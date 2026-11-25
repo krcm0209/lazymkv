@@ -137,7 +137,7 @@ Held since 23 Nov. Identified by TMDb (0.90). One point needs your answer.
    track 4 is:  r regular   s SDH   f forced   c commentary (dropped)   d drop     [Enter = r]
 
 Files as: Movies\<Title (Year)>\<Title (Year)> - 2160p.mkv
-File it now?  y yes   n not yet   x discard the job
+File it now?  y yes   n not yet   x discard the job     [Enter = n]
 ```
 
 Rules of the dialogue:
@@ -329,7 +329,7 @@ The job summary gains `struggling`. No push carries subtitle text. Two items the
 | `secret unset NAME` | `secret_unset` |
 | `plan`, `decide` | gain `--overrides FILE`; the relayed forms pass the job's `review.json` |
 
-Exit codes follow the phase 2 design's part 9.6. `review` exits 0 when the job was filed, held again or left as it was on "not yet", 1 when the engine refused an answer, 2 on an argument error.
+Exit codes follow the phase 2 design's part 9.6. `review` exits 0 once the engine has accepted the answers (it does not wait for the remux and says how to watch the job), on "not yet", and when only the sheet was printed; 1 when the engine refused; 2 on an argument error; 4 when no engine answered or it closed the connection.
 
 ## 12. Changes in core
 
