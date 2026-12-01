@@ -645,5 +645,22 @@ LAZYMKV_OCRS_MODELS="$HOME/.cargo/lazymkv-ocrs-models" cargo`. The numbers the l
 The baseline counts the two layer-2 tests as the Mac's skips (3432 passed and 2 failed with `CI=1`; with them skipped
 the count is 3434 and 0 failed). The numbers for Tasks 2 to 5 were recorded for the `core` crate alone and are left out.
 
-CI's three systems on the head: to be filled in.
+CI's three systems, on the last code commit (`5c3d855`; the commits after it are documents only):
+
+| System | Passed | Failed | Ignored |
+|---|---|---|---|
+| Windows | 3833 | 0 | 13 |
+| Linux | 3746 | 0 | 5 |
+| macOS | not run | | |
+
+The macOS job did not reach its tests on that commit. Homebrew moved MKVToolNix to 104.0 on about 2026-12-01, and the
+workflow's install step accepts only the pinned 103.0 (P33), so the job stops there on every branch; on this run it was
+cancelled while it waited. A new pin is the owner's decision and has its own pull request (#45). The last macOS run
+that reached the tests was on `380eac4`, the fix wave: 3707 passed, 0 failed, 5 ignored. The two commits between
+`380eac4` and `5c3d855` change two test paths that only the Windows job builds.
+
+The Windows job stops at the first test program that fails, so its three runs each showed one failure: the
+closed-folder review test (fixed in the fix wave), then the junction path of
+`discard_preview_counts_the_staging_folder` (`61421f9`), then the junction path of a cleanup test (`5c3d855`). On
+`5c3d855` the job ran every test program, the link and junction tests among them, and passed.
 
