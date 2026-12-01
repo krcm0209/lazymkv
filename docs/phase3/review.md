@@ -641,23 +641,27 @@ LAZYMKV_OCRS_MODELS="$HOME/.cargo/lazymkv-ocrs-models" cargo`. The numbers the l
 | The merge of main (Task 16b) | 3682 | 1 (under load, passes alone) | 5 |
 | The fix wave | 3703 | 0 | 5 |
 | The last code commit (`5c3d855`, after two test-only fixes for Windows) | 3703 | 0 | 5 |
+| Main merged in again (`3e22940`, with the MKVToolNix 104.0 pin) | 3705 | 0 | 5 |
 
 The baseline counts the two layer-2 tests as the Mac's skips (3432 passed and 2 failed with `CI=1`; with them skipped
 the count is 3434 and 0 failed). The numbers for Tasks 2 to 5 were recorded for the `core` crate alone and are left out.
 
-CI's three systems, on the last code commit (`5c3d855`; the commits after it are documents only):
+CI's three systems, on the head with main merged in (`3e22940`):
 
 | System | Passed | Failed | Ignored |
 |---|---|---|---|
 | Windows | 3833 | 0 | 13 |
 | Linux | 3746 | 0 | 5 |
-| macOS | not run | | |
+| macOS | 3707 | 0 | 5 |
 
-The macOS job did not reach its tests on that commit. Homebrew moved MKVToolNix to 104.0 on about 2026-12-01, and the
-workflow's install step accepts only the pinned 103.0 (P33), so the job stops there on every branch; on this run it was
-cancelled while it waited. A new pin is the owner's decision and has its own pull request (#45). The last macOS run
-that reached the tests was on `380eac4`, the fix wave: 3707 passed, 0 failed, 5 ignored. The two commits between
-`380eac4` and `5c3d855` change two test paths that only the Windows job builds.
+Every other check of the pull request passes on that commit too (CodeQL, the FFmpeg build and its Windows smoke test,
+the package dry run, the guards).
+
+The macOS job could not reach its tests for a while. Homebrew moved MKVToolNix to 104.0 on about 2026-12-01, and the
+workflow's install step accepted only the pinned 103.0 (P33), so the job stopped there on every branch. The owner chose
+a new pin in its own pull request (#45, merged as `b228304`), and main was merged into this branch again as `3e22940`.
+On the Mac the whole run on that merge gives 3705 passed, 0 failed, 5 ignored. The numbers CI gives did not change with
+the merge, because CI tests a pull request merged with main, so main's tests were already counted.
 
 The Windows job stops at the first test program that fails, so its three runs each showed one failure: the
 closed-folder review test (fixed in the fix wave), then the junction path of
