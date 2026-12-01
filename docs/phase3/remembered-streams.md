@@ -111,3 +111,81 @@ Rulings made while building:
   This narrows S2 and S7: a title remembered as ignored can be planned on a later rip, when the plan does not take
   the remembered roles because another remembered title matched nothing, and it would then have been held with a
   sentence about answers that were never given. If wrong: nothing is misapplied, since there is no answer to apply.
+
+## The replays, run again
+
+The owner's condition for this pull request was that phase 2's replays be run again. They were run on 2026-12-01 on
+the Mac, on the code of commit `b02ab00` (the commits after it change notes only), with the evidence clone given as
+`LAZYMKV_EVIDENCE`. **No recorded decision changes.**
+
+1. **The whole workspace**: 3,724 passed, 0 failed, 5 ignored, with
+
+   ```
+   cargo test --workspace --exclude lazymkv-ocr --locked --offline --no-fail-fast -- --skip real_mkvmerge --test-threads=2
+   ```
+
+   This holds `compare_job` (5 tests: the engine's
+   plan and decisions against `lazymkvctl plan` and `decide` on a job's own recording), `lazymkv-dev decide` over its
+   stored documents, `crates/dev/tests/decide.rs` (each of the four recordings' rip labels against its goldens and its
+   expected plan and decision), `crates/dev/tests/plan.rs` (15 recorded plans) and the golden check (49 pass, 0 fail,
+   16 skipped).
+2. **What that run skips on the Mac:** the subtitle text comparisons, since the OCR text is kept on the NAS and not in
+   the evidence clone (44 `skipped:` lines, each naming its input). Those sections read no remembered answer.
+3. **The old program against the new one.** `lazymkv-dev` was built from the base commit `34e5108` and from this
+   branch. Each ran `plan` on the four recordings and `decide` on every folder of each: 25 pairs of runs, and in all
+   25 the standard output, the error output and the exit code are the same, byte for byte. Nine of them are whole
+   `decide` documents with their plan and decision sections, four are plans, and twelve are folders that are not rip
+   labels, refused the same way by both.
+4. **Recordings with a remembered file:** there are none. No file named `remembered` is in the corpus or in the
+   evidence clone, so no recorded decision was ever made with one. Decisions with a remembered file exist only in
+   tests on stand-ins, and those pass unchanged: `decide_applies_a_remembered_decisions_track_overrides`,
+   `a_remembered_override_follows_its_stream_under_the_eng_selection`,
+   `a_remembered_decisions_track_overrides_reach_decide_json`,
+   `a_first_pass_decide_applies_the_jobs_remembered_copy_not_the_data_folders_file`,
+   `a_decide_after_restart_applies_the_jobs_remembered_track_overrides` and
+   `the_same_disc_ripped_again_files_without_a_hold`.
+
+What does change, by design: a remembered file written from now on holds `streams` for each title, and a decision
+made with a remembered file whose list differs from the scan's is held instead of filed.
+
+Not run here: the mini PC and the three CI systems. CI runs when the pull request is opened.
+
+One engine timing test, `owner::tests::a_panicking_step_fails_its_job_and_gives_the_token_back`, failed once in an
+earlier run of the suite, made while another process kept the machine busy. It passed in the run above and three
+times out of three alone, and this work does not touch what it tests. For the owner's list, as a test that depends on
+timing.
+
+## Tests
+
+- `core::remembered`: `stream_list_names_the_audio_and_subtitle_streams_in_order`,
+  `a_title_remembered_without_a_list_is_the_same_streams_whatever_the_scan`,
+  `a_missing_an_added_and_a_changed_stream_differ`, `the_same_streams_in_another_order_are_the_same`,
+  `track_answers_gives_the_matched_title_or_says_the_list_differs`,
+  `a_title_remembered_without_a_track_answer_never_differs`,
+  `a_remembered_title_without_a_list_writes_no_streams_key_and_reads_back`.
+- `core::decision`: `a_remembered_list_that_differs_holds_the_title_and_applies_no_remembered_answer` (one of two
+  identical streams missing), `a_remembered_list_that_matches_files_as_before`,
+  `the_owners_answers_still_apply_when_the_remembered_list_differs`,
+  `remember_stores_the_list_for_an_ignored_title_too`, and the expected values of Remember's earlier tests.
+- `core::review` and `core::review_doc`: the reason's spelling and place;
+  `the_remembered_reason_opens_the_audio_and_the_subtitles_point`,
+  `the_remembered_reason_opens_no_subtitles_point_without_a_subtitle_item`,
+  `the_remembered_reason_follows_another_reason_of_its_point`.
+- `lazymkv-dev decide`: `a_remembered_decision_with_the_scans_own_list_decides_the_same` (both selections),
+  `a_remembered_decision_for_another_list_is_held_and_not_applied`.
+- The engine (`crates/fake-tools/tests/engine_file_phase.rs`): `a_remembered_file_for_another_stream_list_holds_the_job`
+  (held, approved unchanged, filed, the earlier file untouched),
+  `a_differing_job_approved_with_an_answer_is_remembered_for_its_own_list` (held, answered, filed, remembered anew,
+  ripped again and filed without a hold), and `a_reviewed_job_is_remembered_when_it_files` now checks the list.
+
+## The final review
+
+One independent review of the whole branch found nothing critical. It asked for the replays to be recorded (above),
+for S4's cost to be stated exactly (done, in S4), and named three gaps in the tests, which were closed. Two small
+points were left as they are, for the owner's list:
+
+- On a sheet of a job that already carries the owner's own answers (a filed job, or one held again after an answer),
+  "The choices below are lazymkv's own." is not exact. A sentence that stays true would be "The choices below were
+  made without them." The owner approved the present wording, so it stands until the owner says otherwise.
+- The reason opens the audio point even for a title that has no audio track to answer (call S6). Such a title would
+  normally be held with `no_wanted_audio` as well.
