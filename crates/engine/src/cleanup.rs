@@ -699,7 +699,8 @@ mod tests {
                     .output().unwrap();
                 assert!(made.status.success(), "mklink /J failed");
             };
-            let folder = folders.0.join("library/.lazymkv-partial");
+            // Joined part by part: `mklink` reads a forward slash in the link's path as the start of a switch.
+            let folder = folders.0.join("library").join(".lazymkv-partial");
             junction(&folder.join(format!("{id}-dirlink.mkv.partial")), &elsewhere);
             junction(&second.join(".lazymkv-partial"), &folders.0.join("target"));
         }
