@@ -1919,11 +1919,13 @@ fn discard_preview_counts_the_staging_folder() {
     fs::create_dir_all(&outside).unwrap();
     fs::write(outside.join("big.mkv"), vec![0u8; 1000]).unwrap();
     #[cfg(unix)]
-    std::os::unix::fs::symlink(&outside, staged.join("rip/link")).unwrap();
+    std::os::unix::fs::symlink(&outside, staged.join("rip").join("link")).unwrap();
     #[cfg(windows)]
     {
-        let made = std::process::Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(staged.join("rip/link"))
-            .arg(&outside).output().unwrap();
+        // The link's path is joined part by part: `mklink` reads a forward slash in it as the start of a switch.
+        let link = staged.join("rip").join("link");
+        let made = std::process::Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(&link).arg(&outside)
+            .output().unwrap();
         assert!(made.status.success(), "mklink /J failed");
     }
     assert_eq!(c.ok("discard_preview", json!({"job": id})), json!({"bytes": 8, "files": 2}));
