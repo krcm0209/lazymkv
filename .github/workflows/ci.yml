@@ -163,7 +163,7 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         env:
-          MKVTOOLNIX_VERSION: "103.0"
+          MKVTOOLNIX_VERSION: "104.0"
         run: |
           set -euo pipefail
           brew install ffmpeg mkvtoolnix
@@ -194,8 +194,8 @@ jobs:
         env:
           FFMPEG_URL: https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-essentials_build.7z
           FFMPEG_SHA256: 4705843ccaaf54257c16ad90f3e952ece33c17df964ecf7bfdbb0f49c7171077
-          MKVTOOLNIX_URL: https://mkvtoolnix.download/windows/releases/103.0/mkvtoolnix-64-bit-103.0-setup.exe
-          MKVTOOLNIX_SHA256: 3bb4b6efe464c8b852a9813f6be4093fa61bb79229ea755b3a70c5fa42489421
+          MKVTOOLNIX_URL: https://mkvtoolnix.download/windows/releases/104.0/mkvtoolnix-64-bit-104.0-setup.exe
+          MKVTOOLNIX_SHA256: 73d02b2f3ab8f1a7975ef7e8f4cb7837ed9f26e57b6f27a0242df00fa0378487
         run: |
           $ErrorActionPreference = 'Stop'
           $ProgressPreference = 'SilentlyContinue'
