@@ -246,6 +246,8 @@ const COMMENTARY_DETECTED: &str = "one track sounds like people talking over the
      does not drop a track on that alone.";
 const SUBTITLE_AMBIGUOUS: &str =
     "two full English tracks that do not match each other. lazymkv cannot tell which one carries the film's dialogue.";
+const REMEMBERED_STREAMS_DIFFER: &str = "this rip lists different tracks than your earlier answers for this disc were \
+     given for, so those answers were not used. The choices below are lazymkv's own.";
 const PATH_COLLISION: &str = "a file this job did not make is already where this title would be filed. lazymkv never \
      replaces a file it did not make without asking.";
 const COPY_HASH_ERRORS: &str =
@@ -278,6 +280,7 @@ fn sentence(reason: ReviewReason) -> &'static str {
         ReviewReason::AudioReferenceUnclear => AUDIO_REFERENCE_UNCLEAR,
         ReviewReason::CommentaryDetected => COMMENTARY_DETECTED,
         ReviewReason::SubtitleAmbiguous => SUBTITLE_AMBIGUOUS,
+        ReviewReason::RememberedStreamsDiffer => REMEMBERED_STREAMS_DIFFER,
         ReviewReason::PathCollision => PATH_COLLISION,
         ReviewReason::CopyHashErrors => COPY_HASH_ERRORS,
         ReviewReason::VerifyFailed => VERIFY_FAILED,
@@ -285,7 +288,9 @@ fn sentence(reason: ReviewReason) -> &'static str {
     }
 }
 
-/// The point kind a reason raises (phase 3 design, part 6.2's table).
+/// The point kind a reason raises (phase 3 design, part 6.2's table). `remembered_streams_differ` raises the audio
+/// point here and the subtitles point too in `raises`: a title's remembered audio and subtitle answers are set aside
+/// together (the remembered-stream-list design).
 fn kind_of(reason: ReviewReason) -> PointKind {
     match reason {
         ReviewReason::IdentityUnknown | ReviewReason::IdentityAmbiguous => PointKind::Identity,
@@ -296,11 +301,20 @@ fn kind_of(reason: ReviewReason) -> PointKind {
         ReviewReason::OriginalLanguageMissing
         | ReviewReason::NoWantedAudio
         | ReviewReason::AudioReferenceUnclear
-        | ReviewReason::CommentaryDetected => PointKind::Audio,
+        | ReviewReason::CommentaryDetected
+        | ReviewReason::RememberedStreamsDiffer => PointKind::Audio,
         ReviewReason::SubtitleAmbiguous => PointKind::Subtitles,
         ReviewReason::PathCollision => PointKind::Collision,
         ReviewReason::CopyHashErrors | ReviewReason::VerifyFailed | ReviewReason::ReadErrors => PointKind::Rip,
     }
+}
+
+/// Whether `reason` raises a title's point of `kind`: `kind_of`'s kind, and for `remembered_streams_differ` the
+/// subtitles point too when it has a track to answer (`has_items`), so no point is opened with nothing to answer (the
+/// remembered-stream-list design, call S6).
+fn raises(reason: ReviewReason, kind: PointKind, has_items: bool) -> bool {
+    kind_of(reason) == kind
+        || (reason == ReviewReason::RememberedStreamsDiffer && kind == PointKind::Subtitles && has_items)
 }
 
 /// The point's label, its reasons' sentences (each after the first capitalised) and its closing sentence.
@@ -657,12 +671,13 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
             }
         }
         for kind in [PointKind::Audio, PointKind::Subtitles, PointKind::Collision, PointKind::Rip] {
-            let raised: Vec<ReviewReason> = reasons.iter().copied().filter(|reason| kind_of(*reason) == kind).collect();
             let ids: Vec<String> = items
                 .iter()
                 .filter(|item| Some(item.kind) == item_kind(kind))
                 .map(|item| item.id.clone())
                 .collect();
+            let raised: Vec<ReviewReason> =
+                reasons.iter().copied().filter(|reason| raises(*reason, kind, !ids.is_empty())).collect();
             let shown_anyway = every && matches!(kind, PointKind::Audio | PointKind::Subtitles) && !ids.is_empty();
             if raised.is_empty() && !shown_anyway {
                 continue;
@@ -1964,6 +1979,73 @@ mod tests {
         assert!(text.starts_with(r#"{"format":"lazymkv review document v1","job":"job-1","held":"gate","#), "{text}");
         assert!(text.contains(r#""kind":"subtitles""#) && text.contains(r#""kind":"subtitle""#), "{text}");
         assert_eq!(serde_json::from_str::<ReviewDoc>(&text).unwrap(), doc);
+    }
+
+    /// The remembered-stream-list design: the reason's sentence, exact.
+    const REMEMBERED_DIFFER: &str = "this rip lists different tracks than your earlier answers for this disc were given \
+         for, so those answers were not used. The choices below are lazymkv's own.";
+
+    #[test]
+    fn the_remembered_reason_opens_the_audio_and_the_subtitles_point() {
+        let disc = film_disc();
+        let mut held = record(&disc);
+        decided(&mut held).reviews = vec![ReviewReason::RememberedStreamsDiffer];
+        let doc = sheet(&held, &disc, false);
+        assert_eq!(doc.reasons, vec![ReviewReason::RememberedStreamsDiffer]);
+        let kinds: Vec<PointKind> = doc.points.iter().map(|point| point.kind).collect();
+        assert_eq!(kinds, vec![PointKind::Audio, PointKind::Subtitles]);
+        for (point, label) in doc.points.iter().zip(["Audio", "Subtitles"]) {
+            assert_eq!(point.reasons, vec![ReviewReason::RememberedStreamsDiffer], "{label}");
+            assert_eq!(point.sentence, format!("{label}: {REMEMBERED_DIFFER}"));
+            assert_eq!(point.title_key.as_deref(), Some(KEY));
+            assert!(point.answerable && !point.items.is_empty(), "{label}");
+        }
+        let text = render(&doc);
+        assert!(text.contains(" 2 points need your answer.\n"), "{text}");
+        assert!(
+            text.contains(
+                "1. Audio: this rip lists different tracks than your earlier answers for this disc were given for, so \
+                 those answers were not used.\n   The choices below are lazymkv's own.\n"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("2. Subtitles: this rip lists different tracks"), "{text}");
+    }
+
+    #[test]
+    fn the_remembered_reason_opens_no_subtitles_point_without_a_subtitle_item() {
+        let disc = film_disc();
+        let mut held = record(&disc);
+        let decision = decided(&mut held);
+        decision.reviews = vec![ReviewReason::RememberedStreamsDiffer];
+        // Only tracks that are never items are left: dropped for their language or as derived.
+        decision.subtitles.kept.clear();
+        let doc = sheet(&held, &disc, false);
+        let kinds: Vec<PointKind> = doc.points.iter().map(|point| point.kind).collect();
+        assert_eq!(kinds, vec![PointKind::Audio]);
+        assert_eq!(doc.points[0].sentence, format!("Audio: {REMEMBERED_DIFFER}"));
+    }
+
+    #[test]
+    fn the_remembered_reason_follows_another_reason_of_its_point() {
+        let disc = film_disc();
+        let mut held = record(&disc);
+        decided(&mut held).reviews = vec![ReviewReason::SubtitleAmbiguous, ReviewReason::RememberedStreamsDiffer];
+        let doc = sheet(&held, &disc, false);
+        let reasons: Vec<(PointKind, Vec<ReviewReason>)> = doc.points.iter().map(|point| (point.kind, point.reasons.clone())).collect();
+        assert_eq!(
+            reasons,
+            vec![
+                (PointKind::Audio, vec![ReviewReason::RememberedStreamsDiffer]),
+                (PointKind::Subtitles, vec![ReviewReason::SubtitleAmbiguous, ReviewReason::RememberedStreamsDiffer]),
+            ]
+        );
+        assert_eq!(
+            doc.points[1].sentence,
+            "Subtitles: two full English tracks that do not match each other. lazymkv cannot tell which one carries the \
+             film's dialogue. This rip lists different tracks than your earlier answers for this disc were given for, so \
+             those answers were not used. The choices below are lazymkv's own."
+        );
     }
 
     #[test]

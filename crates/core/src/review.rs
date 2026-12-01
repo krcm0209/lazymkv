@@ -6,7 +6,8 @@
 //! `as_str` spellings are the spec's snake_case strings; four notes the spec describes only in words take this plan's
 //! spelling (`possible_audio_description`, `lossy_before_lossless`, `direct_mode_fallback`, `label_rule_unavailable`),
 //! which the owner confirmed (ruling OR8, 2026-10-17); the rulings plan adds a thirteenth, `unlisted_label_cut` (OR16),
-//! and phase 2 a fourteenth, `subtitle_text_unread` (design part 10.8, P19).
+//! and phase 2 a fourteenth, `subtitle_text_unread` (design part 10.8, P19). The review reason
+//! `remembered_streams_differ` is spec 5's (the owner's ruling of 2026-12-01, the remembered-stream-list design).
 //! Written from the spec (RP20); used by Tasks 4 to 18.
 
 /// A reason that holds a job for review: spec 8.8's table in its order, with 8.6 "Content"'s commentary_detected placed
@@ -42,6 +43,9 @@ pub enum ReviewReason {
     /// Spec 8.7: an alignment in the in-between band, no dialogue group, more than two dialogue tracks, or text that
     /// disagrees with the counts and timing.
     SubtitleAmbiguous,
+    /// Spec 5 (the owner's ruling of 2026-12-01, the remembered-stream-list design): the scan lists other audio or
+    /// subtitle streams for this title than its remembered answers were given for, so those answers were not applied.
+    RememberedStreamsDiffer,
     /// Spec 7 and 8.9: the final path is taken by a file this job did not create.
     PathCollision,
     /// Spec 6.3 step 6: the whole-disc copy completed with hash failures (MSG:5079).
@@ -55,7 +59,7 @@ pub enum ReviewReason {
 impl ReviewReason {
     /// Every review reason: spec 8.8's table in its order, with commentary_detected (8.6 "Content") after
     /// audio_reference_unclear. Spec 8.8.
-    pub const ALL: [ReviewReason; 15] = [
+    pub const ALL: [ReviewReason; 16] = [
         ReviewReason::IdentityUnknown,
         ReviewReason::IdentityAmbiguous,
         ReviewReason::TitleAmbiguous,
@@ -67,6 +71,7 @@ impl ReviewReason {
         ReviewReason::AudioReferenceUnclear,
         ReviewReason::CommentaryDetected,
         ReviewReason::SubtitleAmbiguous,
+        ReviewReason::RememberedStreamsDiffer,
         ReviewReason::PathCollision,
         ReviewReason::CopyHashErrors,
         ReviewReason::VerifyFailed,
@@ -87,6 +92,7 @@ impl ReviewReason {
             ReviewReason::AudioReferenceUnclear => "audio_reference_unclear",
             ReviewReason::CommentaryDetected => "commentary_detected",
             ReviewReason::SubtitleAmbiguous => "subtitle_ambiguous",
+            ReviewReason::RememberedStreamsDiffer => "remembered_streams_differ",
             ReviewReason::PathCollision => "path_collision",
             ReviewReason::CopyHashErrors => "copy_hash_errors",
             ReviewReason::VerifyFailed => "verify_failed",
@@ -285,6 +291,7 @@ mod tests {
         review_reason_audio_reference_unclear_round_trips: ReviewReason::AudioReferenceUnclear => "audio_reference_unclear",
         review_reason_commentary_detected_round_trips: ReviewReason::CommentaryDetected => "commentary_detected",
         review_reason_subtitle_ambiguous_round_trips: ReviewReason::SubtitleAmbiguous => "subtitle_ambiguous",
+        review_reason_remembered_streams_differ_round_trips: ReviewReason::RememberedStreamsDiffer => "remembered_streams_differ",
         review_reason_path_collision_round_trips: ReviewReason::PathCollision => "path_collision",
         review_reason_copy_hash_errors_round_trips: ReviewReason::CopyHashErrors => "copy_hash_errors",
         review_reason_verify_failed_round_trips: ReviewReason::VerifyFailed => "verify_failed",
@@ -311,7 +318,7 @@ mod tests {
     });
 
     #[test]
-    fn all_review_reasons_are_8_8s_fourteen_and_8_6s_commentary_detected_in_order() {
+    fn all_review_reasons_are_8_8s_table_with_8_6s_commentary_detected_in_order() {
         let spellings: Vec<&str> = ReviewReason::ALL.iter().map(|reason| reason.as_str()).collect();
         assert_eq!(
             spellings,
@@ -327,6 +334,7 @@ mod tests {
                 "audio_reference_unclear",
                 "commentary_detected",
                 "subtitle_ambiguous",
+                "remembered_streams_differ",
                 "path_collision",
                 "copy_hash_errors",
                 "verify_failed",

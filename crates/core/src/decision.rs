@@ -129,6 +129,11 @@ pub struct DecisionInputs<'a> {
     pub read_errors: Vec<ReadError>,
     /// The owner's review decisions (spec 11) at the disposition gate or on re-finalise.
     pub overrides: Option<&'a Overrides>,
+    /// Spec 5 (the remembered-stream-list design): the remembered title matched to this scan title was remembered for
+    /// another list of audio and subtitle streams (`remembered::TrackAnswers::Differ`). `decide` then applies none of
+    /// the remembered track overrides, whatever `audio.remembered` and `subtitles.remembered` hold, and raises
+    /// `remembered_streams_differ`, so the title is held whatever its confidences are.
+    pub remembered_differs: bool,
     /// Spec 14; `decide` reads auto_threshold, movies_root and tv_root, and hands the rest to the rules it calls.
     pub settings: &'a Settings,
 }
@@ -190,7 +195,9 @@ pub const COPY_LABEL_MAX: u32 = 99;
 /// = min(audio, subtitle) after the remembered and review overrides set the parts they cover to 1.00), reviews = plan's
 /// (less the reasons the owner's review answers: identity_unknown and identity_ambiguous when overrides.identity is Some;
 /// title_ambiguous, multiple_features, unnamed_cut and tv_unmapped when overrides.titles is not empty) + audio's +
-/// subtitles' + rip_reviews + path_collision when library.path_collision (and no KeepBoth or Replace answer names the
+/// subtitles' + rip_reviews + remembered_streams_differ when `remembered_differs` (spec 5: the facts' remembered
+/// overrides are then set aside before the two rules run, and only the owner's apply) + path_collision when
+/// library.path_collision (and no KeepBoth or Replace answer names the
 /// decision's plain final path, or no path is built) + read_errors
 /// exactly when `read_errors` is not empty, notes likewise, read_errors carried unchanged, disposition; NeedsReview
 /// whenever path is None. Verification lowers no
@@ -234,6 +241,11 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
     if overrides.is_some() {
         audio_facts.reviewed = reviewed_audio.as_ref();
         subtitle_facts.reviewed = reviewed_subtitles.as_ref();
+    }
+    // Spec 5: answers remembered for another list of streams would land on other streams, so none is applied.
+    if inputs.remembered_differs {
+        audio_facts.remembered = None;
+        subtitle_facts.remembered = None;
     }
     // R4, 8.6 "Languages": the wanted languages of the identity the job is filed under, from its record's original
     // language whenever the record is given. The plan's were computed at planning, when the record may not have been in
@@ -303,6 +315,9 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
         .collect();
     if unmapped {
         reasons.push(ReviewReason::TvUnmapped);
+    }
+    if inputs.remembered_differs {
+        reasons.push(ReviewReason::RememberedStreamsDiffer);
     }
     let resolved = matches!(answered_collision, Some(Collision::KeepBoth) | Some(Collision::Replace));
     if inputs.library.path_collision && !resolved {
@@ -1076,6 +1091,7 @@ mod tests {
             rip_reviews: Vec::new(),
             read_errors: Vec::new(),
             overrides: None,
+            remembered_differs: false,
             settings,
         }
     }
@@ -2594,6 +2610,114 @@ mod tests {
         assert_eq!(again.subtitles.confidence, 1.00);
         assert_eq!(again.confidences, Confidences { identity: 0.95, title: 0.98, track: 1.00 });
         assert_eq!(again.audio.kept.iter().map(|track| track.stream).collect::<Vec<u32>>(), vec![1]);
+    }
+
+    /// `film_disc`'s feature with two identical English PGS streams (`twin`), or with the second of them missing: the
+    /// same playlist, segment map and duration, so a remembered title matches both scans.
+    fn twin_pgs_disc(twin: bool) -> Disc {
+        let both: &[(u32, &[(u32, &str)])] = &[(0, UHD_VIDEO), (1, ENG_DTS_HD_MA_6CH), (2, ENG_PGS), (3, ENG_PGS)];
+        let one: &[(u32, &[(u32, &str)])] = &[(0, UHD_VIDEO), (1, ENG_DTS_HD_MA_6CH), (2, ENG_PGS)];
+        let t0: &[(u32, &str)] =
+            &[(2, "Film"), (8, "24"), (9, "1:58:42"), (11, "40000000000"), (16, "00800.mpls"), (26, "1,2,3")];
+        let text = scan_text(&[(1, "Blu-ray disc"), (2, "Film"), (32, "FILM")], &[(0, t0, if twin { both } else { one })]);
+        disc(&parse(&text)).unwrap()
+    }
+
+    /// The answers remembered on the first rip, of `twin_pgs_disc(true)`: the audio stream kept as the default, the
+    /// first PGS stream dropped, the second kept as regular.
+    fn twin_pgs_answers() -> (Vec<AudioOverrideEntry>, Vec<SubtitleOverrideEntry>) {
+        let first = twin_pgs_disc(true);
+        let streams = &first.title(0).unwrap().streams;
+        let keep = AudioOverride::Keep { order: 0, default: true };
+        let regular = SubtitleOverride::Keep { role: SubtitleRole::Regular };
+        (
+            vec![AudioOverrideEntry { signature: signature(streams, 1), action: keep }],
+            vec![
+                SubtitleOverrideEntry { signature: signature(streams, 2), action: SubtitleOverride::Drop },
+                SubtitleOverrideEntry { signature: signature(streams, 3), action: regular },
+            ],
+        )
+    }
+
+    fn kept_subtitles(decision: &FileDecision) -> Vec<(u32, SubtitleRole, &str)> {
+        decision.subtitles.kept.iter().map(|track| (track.stream, track.role, track.decided_by.as_str())).collect()
+    }
+
+    #[test]
+    fn a_remembered_list_that_matches_files_as_before() {
+        let disc = twin_pgs_disc(true);
+        let plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(0, feature_role(None))]);
+        let record = film_record(12345, "Film", 2010, Some("tt0012345"));
+        let library = LibraryFacts::default();
+        let settings = settings();
+        let (audio, subtitles) = twin_pgs_answers();
+        let mut next = inputs(&plan, &disc, 0, Some(&record), &library, &settings);
+        next.audio.remembered = Some(audio.as_slice());
+        next.subtitles.remembered = Some(subtitles.as_slice());
+        let decision = decide(&next).unwrap();
+        assert_eq!(decision.subtitles.dropped, vec![(2, SubtitleDrop::Remembered)]);
+        assert_eq!(kept_subtitles(&decision), vec![(3, SubtitleRole::Regular, "remembered")]);
+        assert_eq!(decision.confidences.track, 1.00);
+        assert_eq!(decision.reviews, Vec::new());
+        assert_eq!(decision.disposition, Disposition::AutoFile);
+    }
+
+    /// The owner's ruling of 2026-12-01 (phase 3's finding E-I3, ruling T32-E24): a second rip whose scan lacks one of
+    /// two identical streams is held, and the stream left does not take the missing one's answer.
+    #[test]
+    fn a_remembered_list_that_differs_holds_the_title_and_applies_no_remembered_answer() {
+        let disc = twin_pgs_disc(false);
+        let plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(0, feature_role(None))]);
+        let record = film_record(12345, "Film", 2010, Some("tt0012345"));
+        let library = LibraryFacts::default();
+        let settings = settings();
+        let (audio, subtitles) = twin_pgs_answers();
+        let mut next = inputs(&plan, &disc, 0, Some(&record), &library, &settings);
+        next.audio.remembered = Some(audio.as_slice());
+        next.subtitles.remembered = Some(subtitles.as_slice());
+        // What the answers do by signature alone: the stream left is at position 0, takes the drop given to the other
+        // stream, every stream is covered and the job files.
+        let by_signature = decide(&next).unwrap();
+        assert_eq!(by_signature.subtitles.dropped, vec![(2, SubtitleDrop::Remembered)]);
+        assert_eq!(by_signature.disposition, Disposition::AutoFile);
+        // With the list known to differ, no remembered answer is applied and the title is held with its own reason,
+        // though every confidence is at or above the threshold.
+        next.remembered_differs = true;
+        let decision = decide(&next).unwrap();
+        assert_eq!(decision.reviews, vec![ReviewReason::RememberedStreamsDiffer]);
+        assert_eq!(decision.disposition, Disposition::NeedsReview);
+        assert_eq!(decision.subtitles.dropped, Vec::new());
+        assert_eq!(kept_subtitles(&decision), vec![(2, SubtitleRole::Regular, "single")]);
+        assert_eq!(decision.audio.dropped, Vec::new());
+        assert_eq!(decision.audio.confidence, 0.95);
+        assert_eq!(decision.subtitles.confidence, 0.90);
+        assert_eq!(decision.confidences, Confidences { identity: 0.95, title: 0.98, track: 0.90 });
+        assert!(decision.confidences.track >= settings.auto_threshold);
+    }
+
+    #[test]
+    fn the_owners_answers_still_apply_when_the_remembered_list_differs() {
+        let disc = twin_pgs_disc(false);
+        let plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(0, feature_role(None))]);
+        let record = film_record(12345, "Film", 2010, Some("tt0012345"));
+        let library = LibraryFacts::default();
+        let settings = settings();
+        let (audio, subtitles) = twin_pgs_answers();
+        let overrides = Overrides {
+            subtitles: vec![SubtitleTrackOverride { title: 0, stream: 2, action: SubtitleOverride::Drop }],
+            ..Overrides::default()
+        };
+        let mut next = inputs(&plan, &disc, 0, Some(&record), &library, &settings);
+        next.audio.remembered = Some(audio.as_slice());
+        next.subtitles.remembered = Some(subtitles.as_slice());
+        next.remembered_differs = true;
+        next.overrides = Some(&overrides);
+        let decision = decide(&next).unwrap();
+        assert_eq!(decision.subtitles.dropped, vec![(2, SubtitleDrop::Reviewed)]);
+        assert_eq!(kept_subtitles(&decision), Vec::new());
+        // The reason stands until the owner approves it at the gate, as every reason does (`job::blocks_filing`).
+        assert_eq!(decision.reviews, vec![ReviewReason::RememberedStreamsDiffer]);
+        assert_eq!(decision.disposition, Disposition::NeedsReview);
     }
 
     #[test]

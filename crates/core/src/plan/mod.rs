@@ -2434,6 +2434,7 @@ mod tests {
             rip_reviews: Vec::new(),
             read_errors: Vec::new(),
             overrides: None,
+            remembered_differs: false,
             settings: &settings,
         })
         .unwrap();
@@ -2503,6 +2504,7 @@ mod tests {
             rip_reviews: Vec::new(),
             read_errors: Vec::new(),
             overrides: None,
+            remembered_differs: false,
             settings: &settings,
         })
         .unwrap();
