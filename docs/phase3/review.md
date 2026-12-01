@@ -589,14 +589,25 @@ Other documents:
   `rerun::a_staged_folder_that_cannot_be_deleted_waits_with_a_write_error`; the `compare_job` tests and the `fake-tools`
   tests can need `CI=1` (T32-E2). The Mac has no `mkvmerge`, so the layer-2 tests skip there and CI runs them (T32-E3).
 - **The Windows branches of two tests.** The junction branches of the link tests, and the `mklink /J` path of
-  `discard_preview_counts_the_staging_folder`, run only in CI's Windows job. The closed-folder assertions of
+  `discard_preview_counts_the_staging_folder`, run only in CI's Windows job. Two of them built the junction's path with
+  a forward slash, which `mklink` reads as the start of a switch; CI's Windows job found both, one run after the other,
+  because that job stops at the first test program that fails. The closed-folder assertions of
   `review_of_a_job_held_for_a_folder_that_would_not_open_says_nothing_is_there` are made on Unix only, because a Windows
   stand-in folder closed with a share-mode-0 handle still lets a stat of a child through (the product behaves the same
   on both).
 
 ## The owner's reading of one real sheet (Task 17)
 
-To be filled in after the owner's reading.
+On 2026-12-01 the owner read the sheet of a real job kept from phase 2's acceptance (`fama-05`, a film whose two full
+English subtitle tracks do not match each other), and the questions the terminal asks after it. The sheet was printed
+by `lazymkv-dev sheet <job folder> --held --text DIR` with the two tracks' OCR text, so each track showed its line
+count and three of its lines. The text was copied for the reading with the owner's yes and deleted afterwards; nothing
+of it is in the repository.
+
+The one question was: what on this sheet is unclear or missing? The owner's answer: "Nothing unclear".
+
+No sentence was changed after the reading. The wording points under "For the owner to decide", part (c), were not put
+to the owner one by one; they stay open as proposals.
 
 ## Tests
 
@@ -629,6 +640,7 @@ LAZYMKV_OCRS_MODELS="$HOME/.cargo/lazymkv-ocrs-models" cargo`. The numbers the l
 | Task 16 | 3577 | 0 | 5 |
 | The merge of main (Task 16b) | 3682 | 1 (under load, passes alone) | 5 |
 | The fix wave | 3703 | 0 | 5 |
+| The last code commit (`5c3d855`, after two test-only fixes for Windows) | 3703 | 0 | 5 |
 
 The baseline counts the two layer-2 tests as the Mac's skips (3432 passed and 2 failed with `CI=1`; with them skipped
 the count is 3434 and 0 failed). The numbers for Tasks 2 to 5 were recorded for the `core` crate alone and are left out.
