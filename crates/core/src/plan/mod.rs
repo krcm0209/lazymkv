@@ -2753,6 +2753,7 @@ mod tests {
             segment_map: segments.to_string(),
             seconds,
             role,
+            streams: None,
             audio: Vec::new(),
             subtitles: Vec::new(),
         }

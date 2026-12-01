@@ -3133,6 +3133,7 @@ SINFO:0,4,6,0,"PGS"
                 segment_map: "1".to_string(),
                 seconds: 3000,
                 role: TitleRole::Feature,
+                streams: None,
                 audio: Vec::new(),
                 subtitles: Vec::new(),
             }],
@@ -3195,6 +3196,7 @@ SINFO:0,4,6,0,"PGS"
                 segment_map: "1".to_string(),
                 seconds: 3000,
                 role: TitleRole::Feature,
+                streams: None,
                 audio: audio
                     .iter()
                     .map(|(number, action)| AudioOverrideEntry {

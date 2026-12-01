@@ -1651,6 +1651,7 @@ mod tests {
                 segment_map: "1".to_string(),
                 seconds: 6000,
                 role: TitleRole::Feature,
+                streams: None,
                 audio: Vec::new(),
                 subtitles: Vec::new(),
             }],

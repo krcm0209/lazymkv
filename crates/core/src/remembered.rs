@@ -2,7 +2,9 @@
 //! segment map, duration, role, and its audio and subtitle overrides keyed by the stream's signature) and spec 11's
 //! review actions (Set identity, Assign titles, Override tracks, Resolve collision, Remember), RP16: the types, the title
 //! match (source file, segment map and duration within 2 s, never the title key) and the override lookups by signature
-//! within the matched title. A
+//! within the matched title. Each remembered title also keeps the list of its scan title's audio and subtitle stream
+//! signatures (`RememberedTitle.streams`), and its track overrides apply only to a scan title that lists the same
+//! streams (`track_answers`; the owner's ruling of 2026-12-01, the remembered-stream-list design). A
 //! remembered or review decision sets the confidence it covers to 1.00 (`lookup::REMEMBERED_CONFIDENCE`, spec 5 and
 //! 8.8). Persistence is phase 2. Used by the planner (Task 7), the audio and subtitle rules (Tasks 8 and 10), the
 //! decision (Task 13) and the job reducer (Task 14).
@@ -33,7 +35,9 @@ pub enum TitleRole {
 /// One title of a remembered decision (spec 5: "for each title its source file, segment map, duration, role, and its
 /// audio and subtitle overrides keyed by the stream's signature"); `dvd_title` is attribute 24, the DVD's identity of a
 /// title (Review Focus 1). The overrides are the title's own: a signature names a stream within this title, so two
-/// titles of one disc keep their own decisions for streams of one signature. Def: T6. Use: T6, T13.
+/// titles of one disc keep their own decisions for streams of one signature. `streams` is the list those signatures
+/// were counted over; the overrides apply only to a scan title with the same list (`same_streams`). Def: T6. Use: T6,
+/// T13.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RememberedTitle {
     /// Attribute 16 (a Blu-ray's playlist, "00800.mpls"); None on a DVD.
@@ -45,6 +49,11 @@ pub struct RememberedTitle {
     /// Attribute 9 in seconds.
     pub seconds: u32,
     pub role: TitleRole,
+    /// The signatures of the scan title's audio and subtitle streams when the decision was remembered, in scan order
+    /// (`stream_list`). None in a file written before the list existed: its overrides then apply by signature with no
+    /// check, as they always did, and the key is not written. The remembered-stream-list design.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streams: Option<Vec<StreamSignature>>,
     /// The title's audio overrides by signature, in the order Remember wrote them (`apply_audio` reads them for the scan
     /// title `matched_titles` matched to this one).
     pub audio: Vec<AudioOverrideEntry>,
@@ -190,6 +199,32 @@ pub fn signature(streams: &[Stream], index: usize) -> StreamSignature {
     }
 }
 
+/// The signatures of the audio and subtitle streams of `streams`, in order: the list a remembered title keeps
+/// (`RememberedTitle.streams`). Video streams are not listed. Spec 5; the remembered-stream-list design.
+pub fn stream_list(streams: &[Stream]) -> Vec<StreamSignature> {
+    (0..streams.len())
+        .filter(|&index| matches!(streams[index].kind, StreamKind::Audio | StreamKind::Subtitles))
+        .map(|index| signature(streams, index))
+        .collect()
+}
+
+/// Whether `remembered`'s track overrides were given for the streams `streams` lists: true when it keeps no list (a
+/// file written before the list existed); else whether its list and `stream_list(streams)` hold the same signatures,
+/// whatever their order. A signature carries its position among identical streams, so this asks whether every kind,
+/// language, codec and channel count has as many streams as before: a stream missing, a stream added and a stream of
+/// another signature all differ, and the same streams in another order do not, since each override would still land
+/// on a stream of its own signature. Spec 5; the remembered-stream-list design (call S1).
+pub fn same_streams(remembered: &RememberedTitle, streams: &[Stream]) -> bool {
+    let Some(list) = &remembered.streams else {
+        return true;
+    };
+    let mut then = list.clone();
+    let mut now = stream_list(streams);
+    then.sort();
+    now.sort();
+    then == now
+}
+
 /// Stream number to action for every stream of `kind` among `streams` whose signature has an entry (the first entry with
 /// that signature); streams of other kinds are never looked up, so an entry whose signature names another kind is
 /// never applied.
@@ -238,7 +273,7 @@ pub fn match_title(remembered: &RememberedTitle, title: &Title) -> bool {
 /// Every scan title matched to a remembered title, title number to that remembered title (a remembered title is used
 /// once). The scan's titles are taken in number order, each given the first remembered title not yet used that matches
 /// it. The matched title's `audio` and `subtitles` are the overrides `apply_audio` and `apply_subtitles` apply to that
-/// scan title. Spec 5, 6.1 step 2 ("A new job applies any remembered decisions"). Def: PR #3 review (F10). Use: T7,
+/// scan title, when it lists the streams they were remembered for (`track_answers`). Spec 5, 6.1 step 2 ("A new job applies any remembered decisions"). Def: PR #3 review (F10). Use: T7,
 /// T13, phase 2.
 pub fn matched_titles<'a>(remembered: &'a Remembered, disc: &Disc) -> BTreeMap<u32, &'a RememberedTitle> {
     let mut used = vec![false; remembered.titles.len()];
@@ -257,6 +292,34 @@ pub fn matched_titles<'a>(remembered: &'a Remembered, disc: &Disc) -> BTreeMap<u
 /// Def: T6. Use: T7.
 pub fn apply_titles<'a>(remembered: &'a Remembered, disc: &Disc) -> BTreeMap<u32, &'a TitleRole> {
     matched_titles(remembered, disc).into_iter().map(|(number, title)| (number, &title.role)).collect()
+}
+
+/// What a remembered decision gives a scan title's tracks (spec 5; the remembered-stream-list design).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TrackAnswers<'a> {
+    /// No remembered title is matched to the scan title: there is nothing to apply.
+    Unmatched,
+    /// The matched remembered title was remembered for another list of streams: its track overrides are not applied,
+    /// and the title is held with `ReviewReason::RememberedStreamsDiffer`.
+    Differ,
+    /// The matched remembered title, whose `audio` and `subtitles` apply to the scan title's streams.
+    Given(&'a RememberedTitle),
+}
+
+/// The track answers `remembered` gives scan title `title` of `disc`: the remembered title `matched_titles` matches to
+/// it, `Given` when the scan title lists the streams it was remembered for (`same_streams`), else `Differ`;
+/// `Unmatched` without a matched title or when the scan has no such title. The one place a remembered title's track
+/// overrides are taken from: the title's role still applies when the list differs (`apply_titles`), since titles are
+/// matched by source, segment map and duration. Spec 5; the remembered-stream-list design.
+pub fn track_answers<'a>(remembered: &'a Remembered, disc: &Disc, title: u32) -> TrackAnswers<'a> {
+    let (Some(found), Some(scanned)) = (matched_titles(remembered, disc).remove(&title), disc.titles.get(&title)) else {
+        return TrackAnswers::Unmatched;
+    };
+    if same_streams(found, &scanned.streams) {
+        TrackAnswers::Given(found)
+    } else {
+        TrackAnswers::Differ
+    }
 }
 
 /// One title of the owner's Assign titles: the scan title number and its role, flattened into one JSON object
@@ -543,6 +606,7 @@ mod tests {
             segment_map: segment_map.to_string(),
             seconds,
             role,
+            streams: None,
             audio: Vec::new(),
             subtitles: Vec::new(),
         }
@@ -957,5 +1021,116 @@ mod tests {
             remembered_title(Some("00800.mpls"), None, "1,2,3", 6000, TitleRole::Cut { edition: "Extended Cut".to_string() }),
         ]);
         assert_eq!(apply_titles(&two, &scanned), BTreeMap::from([(0, &two.titles[0].role), (1, &two.titles[1].role)]));
+    }
+
+    // ---- the stream list (spec 5, the owner's ruling of 2026-12-01: remembered-stream-list design) ----
+
+    /// A feature's attributes: playlist 00800.mpls, one hour.
+    const FEATURE: &[(u32, &str)] = &[(9, "1:00:00"), (16, "00800.mpls"), (26, "1")];
+    /// A second title's: playlist 00801.mpls, one hour.
+    const SECOND: &[(u32, &str)] = &[(9, "1:00:00"), (16, "00801.mpls"), (26, "2")];
+    /// Video, English DTS-HD MA 5.1, English stereo Dolby Digital and two identical English PGS streams.
+    const FULL: &[&[(u32, &str)]] = &[VIDEO, ENG_DTS_HD_MA_6CH, ENG_AC3_2CH, ENG_PGS, ENG_PGS];
+    /// `FULL` without its second PGS stream.
+    const ONE_PGS: &[&[(u32, &str)]] = &[VIDEO, ENG_DTS_HD_MA_6CH, ENG_AC3_2CH, ENG_PGS];
+
+    fn eng_dts_hd_ma_6() -> StreamSignature {
+        StreamSignature { kind: StreamKind::Audio, language: Some("eng".to_string()), codec: Family::DtsHdMa, channels: Some(6), position: 0 }
+    }
+
+    /// A synthetic Blu-ray scan: each title given by its number, its attributes and its streams (stream n is `streams[n]`).
+    fn disc_with(titles: &[(u32, &[(u32, &str)], &[&[(u32, &str)]])]) -> Disc {
+        let numbered: Vec<Vec<(u32, &[(u32, &str)])>> = titles
+            .iter()
+            .map(|(_, _, streams)| streams.iter().enumerate().map(|(number, attrs)| (number as u32, *attrs)).collect())
+            .collect();
+        let rows: Vec<(u32, &[(u32, &str)], &[(u32, &[(u32, &str)])])> =
+            titles.iter().zip(&numbered).map(|(&(number, attrs, _), streams)| (number, attrs, streams.as_slice())).collect();
+        disc(&parse(&scan_text(&[(1, "Blu-ray disc")], &rows))).unwrap()
+    }
+
+    /// The feature 00800.mpls remembered with the list of `streams`.
+    fn feature_remembered_for(streams: &[&[(u32, &str)]]) -> RememberedTitle {
+        let mut title = remembered_title(Some("00800.mpls"), None, "1", 3600, TitleRole::Feature);
+        title.streams = Some(stream_list(&title_with(streams).streams));
+        title
+    }
+
+    #[test]
+    fn stream_list_names_the_audio_and_subtitle_streams_in_order() {
+        let title = title_with(FULL);
+        assert_eq!(stream_list(&title.streams), vec![eng_dts_hd_ma_6(), eng_ac3_2(0), eng_pgs(0), eng_pgs(1)]);
+        assert_eq!(stream_list(&title_with(&[VIDEO]).streams), Vec::new());
+    }
+
+    #[test]
+    fn a_title_remembered_without_a_list_is_the_same_streams_whatever_the_scan() {
+        let without = remembered_title(Some("00800.mpls"), None, "1", 3600, TitleRole::Feature);
+        assert_eq!(without.streams, None);
+        assert!(same_streams(&without, &title_with(FULL).streams));
+        assert!(same_streams(&without, &title_with(ONE_PGS).streams));
+    }
+
+    #[test]
+    fn a_missing_an_added_and_a_changed_stream_differ() {
+        let remembered = feature_remembered_for(FULL);
+        assert!(same_streams(&remembered, &title_with(FULL).streams));
+        // One of the two identical PGS streams is missing.
+        assert!(!same_streams(&remembered, &title_with(ONE_PGS).streams));
+        // A third identical PGS stream is added.
+        assert!(!same_streams(&remembered, &title_with(&[VIDEO, ENG_DTS_HD_MA_6CH, ENG_AC3_2CH, ENG_PGS, ENG_PGS, ENG_PGS]).streams));
+        // The stereo stream has six channels: another signature.
+        assert!(!same_streams(&remembered, &title_with(&[VIDEO, ENG_DTS_HD_MA_6CH, ENG_AC3, ENG_PGS, ENG_PGS]).streams));
+        // A list remembered for no audio or subtitle stream differs from a scan that has some, and the other way round.
+        assert!(!same_streams(&feature_remembered_for(&[VIDEO]), &title_with(FULL).streams));
+        assert!(!same_streams(&remembered, &title_with(&[VIDEO]).streams));
+    }
+
+    #[test]
+    fn the_same_streams_in_another_order_are_the_same() {
+        let remembered = feature_remembered_for(FULL);
+        assert!(same_streams(&remembered, &title_with(&[VIDEO, ENG_AC3_2CH, ENG_DTS_HD_MA_6CH, ENG_PGS, ENG_PGS]).streams));
+        assert!(same_streams(&remembered, &title_with(&[ENG_PGS, VIDEO, ENG_DTS_HD_MA_6CH, ENG_PGS, ENG_AC3_2CH]).streams));
+    }
+
+    #[test]
+    fn track_answers_gives_the_matched_title_or_says_the_list_differs() {
+        let mut second = remembered_title(Some("00801.mpls"), None, "2", 3600, TitleRole::Cut { edition: "Extended Cut".to_string() });
+        second.streams = Some(stream_list(&title_with(FULL).streams));
+        let remembered = remembered_with(vec![feature_remembered_for(FULL), second]);
+        let third: &[(u32, &str)] = &[(9, "0:10:00"), (16, "00802.mpls"), (26, "3")];
+
+        let unchanged = disc_with(&[(0, FEATURE, FULL), (1, SECOND, FULL), (2, third, FULL)]);
+        assert_eq!(track_answers(&remembered, &unchanged, 0), TrackAnswers::Given(&remembered.titles[0]));
+        assert_eq!(track_answers(&remembered, &unchanged, 1), TrackAnswers::Given(&remembered.titles[1]));
+        // No remembered title matches scan title 2, and the scan has no title 7.
+        assert_eq!(track_answers(&remembered, &unchanged, 2), TrackAnswers::Unmatched);
+        assert_eq!(track_answers(&remembered, &unchanged, 7), TrackAnswers::Unmatched);
+
+        // The second rip's scan lacks one PGS stream of the feature: only the feature's list differs.
+        let lacking = disc_with(&[(0, FEATURE, ONE_PGS), (1, SECOND, FULL)]);
+        assert_eq!(track_answers(&remembered, &lacking, 0), TrackAnswers::Differ);
+        assert_eq!(track_answers(&remembered, &lacking, 1), TrackAnswers::Given(&remembered.titles[1]));
+
+        // A file written before the list existed gives its answers whatever the scan lists.
+        let before = remembered_with(vec![remembered_title(Some("00800.mpls"), None, "1", 3600, TitleRole::Feature)]);
+        assert_eq!(track_answers(&before, &lacking, 0), TrackAnswers::Given(&before.titles[0]));
+    }
+
+    #[test]
+    fn a_remembered_title_without_a_list_writes_no_streams_key_and_reads_back() {
+        let without = remembered_title(Some("00800.mpls"), None, "1", 3600, TitleRole::Feature);
+        let value = serde_json::to_value(&without).unwrap();
+        assert!(value.get("streams").is_none(), "{value}");
+        assert_eq!(serde_json::from_value::<RememberedTitle>(value).unwrap(), without);
+
+        let with = feature_remembered_for(FULL);
+        let value = serde_json::to_value(&with).unwrap();
+        assert_eq!(value["streams"].as_array().map(Vec::len), Some(4), "{value}");
+        // The list is written after the role and before the answers.
+        let text = json_of(&with);
+        let at = |key: &str| text.find(key).unwrap_or_else(|| panic!("{key} is not in {text}"));
+        assert!(at(r#""role""#) < at(r#""streams""#) && at(r#""streams""#) < at(r#""audio""#), "{text}");
+        round_trips(&with);
     }
 }

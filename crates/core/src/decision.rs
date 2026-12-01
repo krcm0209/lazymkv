@@ -18,8 +18,8 @@ use crate::plan::movie::{edition_names, Feature, LibraryFacts};
 use crate::plan::tv::Episode;
 use crate::plan::{assigned_feature, Plan, PlannedRole, PlannedTitle};
 use crate::remembered::{
-    signature, AudioOverride, AudioOverrideEntry, Collision, Overrides, Remembered, RememberedTitle, StreamSignature,
-    SubtitleOverride, SubtitleOverrideEntry, TitleRole,
+    signature, stream_list, AudioOverride, AudioOverrideEntry, Collision, Overrides, Remembered, RememberedTitle,
+    StreamSignature, SubtitleOverride, SubtitleOverrideEntry, TitleRole,
 };
 use crate::review::{sorted_unique, Noted, ReviewReason};
 use crate::settings::{configured_root, same_path, Settings};
@@ -550,7 +550,9 @@ fn episode_name(episode: &Episode, season: u32, record: &TmdbRecord) -> Option<S
 /// planner did not flag theatrical: an unnamed cut or a structural rival the owner must name first, 8.4, even as the
 /// plan's only feature). The owner's Assign titles is stored as the decision and a re-plan apply it (whole: a planned
 /// title it does not name is not remembered, and a title it names that the scan lacks is left out); an unnamed feature
-/// is not `TitleRole::Feature`, which means the theatrical or main cut and would come back as the theatrical cut. Each
+/// is not `TitleRole::Feature`, which means the theatrical or main cut and would come back as the theatrical cut. Every
+/// remembered title, an ignored one included, keeps the list of its scan title's audio and subtitle stream signatures
+/// (`RememberedTitle.streams`, the remembered-stream-list design). Each
 /// decision's kept and dropped audio and subtitle streams become override entries of its own title, keyed by
 /// `remembered::signature` within that title, so two titles that decide streams of one signature differently each keep
 /// their own decision (spec 5: "for each title ... its audio and subtitle overrides"): a kept audio track is `Keep` with
@@ -663,7 +665,9 @@ fn stored_role(role: &PlannedRole, season: Option<u32>) -> Option<TitleRole> {
     }
 }
 
-/// Spec 5's "for each title its source file, segment map, duration, role", with attribute 24 for a DVD (Review Focus 1).
+/// Spec 5's "for each title its source file, segment map, duration, role", with attribute 24 for a DVD (Review Focus 1)
+/// and the list of the scan title's audio and subtitle stream signatures (`remembered::stream_list`), which a later
+/// scan's title must list again for the track overrides to apply (the remembered-stream-list design).
 fn remembered_title(title: &Title, role: TitleRole) -> Result<RememberedTitle, String> {
     let seconds =
         title.seconds.ok_or_else(|| format!("title {} has no duration (attribute 9) to remember", title.number))?;
@@ -673,6 +677,7 @@ fn remembered_title(title: &Title, role: TitleRole) -> Result<RememberedTitle, S
         segment_map: title.segment_map.clone(),
         seconds,
         role,
+        streams: Some(stream_list(&title.streams)),
         audio: Vec::new(),
         subtitles: Vec::new(),
     })
@@ -702,7 +707,7 @@ mod tests {
     use crate::plan::movie::{is_theatrical, TitleRule};
     use crate::plan::{title_key, KindSource, Mode, PlanEvidence};
     use crate::remembered::{
-        apply_audio, apply_subtitles, apply_titles, matched_titles, AudioTrackOverride, CollisionAnswer,
+        apply_audio, apply_subtitles, apply_titles, matched_titles, stream_list, AudioTrackOverride, CollisionAnswer,
         SubtitleTrackOverride, TitleOverrideEntry,
     };
     use crate::review::Note;
@@ -2491,6 +2496,28 @@ mod tests {
         }
     }
 
+    /// The list `remember` stores for scan title `title` of `disc`: its audio and subtitle stream signatures.
+    fn list_of(disc: &Disc, title: u32) -> Option<Vec<StreamSignature>> {
+        Some(stream_list(&disc.title(title).unwrap().streams))
+    }
+
+    #[test]
+    fn remember_stores_the_list_for_an_ignored_title_too() {
+        let disc = film_disc();
+        let plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(0, unnamed_role()), (1, unnamed_role())]);
+        let overrides = Overrides {
+            titles: vec![
+                TitleOverrideEntry { title: 0, role: TitleRole::Ignored },
+                TitleOverrideEntry { title: 1, role: TitleRole::Feature },
+            ],
+            ..Overrides::default()
+        };
+        let remembered = remember(FINGERPRINT, &disc, &plan, &[], &overrides).unwrap();
+        let lists: Vec<Option<Vec<StreamSignature>>> = remembered.titles.iter().map(|title| title.streams.clone()).collect();
+        assert_eq!(lists, vec![list_of(&disc, 0), list_of(&disc, 1)]);
+        assert!(lists.iter().all(|list| list.as_ref().is_some_and(|list| !list.is_empty())), "{lists:?}");
+    }
+
     #[test]
     fn remember_stores_the_identity_every_planned_title_and_every_track_of_the_job() {
         let disc = film_disc();
@@ -2509,6 +2536,10 @@ mod tests {
                     segment_map: "1,2,3".to_string(),
                     seconds: 7122,
                     role: TitleRole::Feature,
+                    streams: Some(vec![
+                        sig(StreamKind::Audio, "eng", Family::DtsHdMa, Some(6)),
+                        sig(StreamKind::Subtitles, "eng", Family::Pgs, None),
+                    ]),
                     audio: vec![AudioOverrideEntry {
                         signature: sig(StreamKind::Audio, "eng", Family::DtsHdMa, Some(6)),
                         action: AudioOverride::Keep { order: 0, default: true },
@@ -2644,6 +2675,7 @@ mod tests {
                 segment_map: "1".to_string(),
                 seconds: 5892,
                 role: TitleRole::Feature,
+                streams: list_of(&disc, 0),
                 audio: remembered.titles[0].audio.clone(),
                 subtitles: remembered.titles[0].subtitles.clone(),
             }]
@@ -2680,6 +2712,7 @@ mod tests {
                     segment_map: "1,2,4".to_string(),
                     seconds: 7570,
                     role: TitleRole::Cut { edition: "Director's Cut".to_string() },
+                    streams: list_of(&disc, 1),
                     audio: vec![],
                     subtitles: vec![],
                 },
@@ -2689,6 +2722,7 @@ mod tests {
                     segment_map: "6".to_string(),
                     seconds: 5700,
                     role: TitleRole::Ignored,
+                    streams: list_of(&disc, 3),
                     audio: vec![],
                     subtitles: vec![],
                 },
@@ -2720,6 +2754,7 @@ mod tests {
                     segment_map: "1,2,3".to_string(),
                     seconds: 7122,
                     role: TitleRole::Ignored,
+                    streams: list_of(&disc, 0),
                     audio: vec![],
                     subtitles: vec![],
                 },
@@ -2729,6 +2764,7 @@ mod tests {
                     segment_map: "1,2,4".to_string(),
                     seconds: 7570,
                     role: TitleRole::Feature,
+                    streams: list_of(&disc, 1),
                     audio: vec![],
                     subtitles: vec![],
                 },
@@ -2760,6 +2796,7 @@ mod tests {
                     segment_map: "1".to_string(),
                     seconds: 1297,
                     role: TitleRole::Episodes { season: 3, episodes: vec![15] },
+                    streams: list_of(&disc, 0),
                     audio: vec![],
                     subtitles: vec![],
                 },
@@ -2769,6 +2806,7 @@ mod tests {
                     segment_map: "4".to_string(),
                     seconds: 2585,
                     role: TitleRole::Episodes { season: 3, episodes: vec![12, 13] },
+                    streams: list_of(&disc, 3),
                     audio: vec![],
                     subtitles: vec![],
                 },
