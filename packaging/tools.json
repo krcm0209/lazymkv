@@ -20,11 +20,11 @@
                  "ffprobe_exe_sha256": "3ece157938d65a7ea38076d0f64d24c989ec1610fcfcdabf0d0cf921df7b0992" } }
   },
   "mkvtoolnix": {
-    "version": "100.0",
-    "portable": { "url": "https://mkvtoolnix.download/windows/releases/100.0/mkvtoolnix-64-bit-100.0.7z",
-                  "sha256": "061de38bd10e7e28697b897e0b890b78d6f2ec8d668a9c198600ed45c19672ab" },
-    "source": { "url": "https://mkvtoolnix.download/sources/mkvtoolnix-100.0.tar.xz",
-                "sha256": "74480d07a261beeaa8baf898248e668ecc56335e2527bbffa841ef056dc028a1" }
+    "version": "104.0",
+    "portable": { "url": "https://mkvtoolnix.download/windows/releases/104.0/mkvtoolnix-64-bit-104.0.7z",
+                  "sha256": "4d14b615819d2e106893d68114e45f7bbe8092dcb4c7c3599a0c0a52313321a9" },
+    "source": { "url": "https://mkvtoolnix.download/sources/mkvtoolnix-104.0.tar.xz",
+                "sha256": "8f07b39d6cea1aad029f253e0e6e6a54c0e0f3ba91bfc3b2157915630d48a62b" }
   },
   "models": {
     "text-detection.onnx": { "url": "https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.onnx",

@@ -206,7 +206,13 @@ the test job's Linux leg moved to `ubuntu-24.04`, keeping T5-R28's pins, and win
 unpinned 9.1, was pinned to gyan.dev's 9.0.2 essentials build by URL and SHA-256, the release `packaging/tools.json`
 ships. FFmpeg 9.1's streamhash muxer writes its format_version 2 by default (`#` header lines, then `<k>, <size>,
 <digest>`), and the owner ruled the same day that `parse_streamhash` reads it beside phase 0's form, a stream line
-counting only under `#hash: MD5` and for a stream its `#media_type` line calls audio. The marker names (reuse): the level folder's
+counting only under `#hash: MD5` and for a stream its `#media_type` line calls audio. On 2026-12-01, with Homebrew's
+formula at MKVToolNix 104.0 (released 2026-11-22) and the macos step failing on every branch, the owner moved the pin
+to 104.0: by brew with the version check on macos and by the installer, by URL and SHA-256, on windows, with ubuntu
+left at noble's 82.0-1build2. In the same pull request the owner moved the MKVToolNix that `packaging/tools.json`
+ships from 100.0 to 104.0, its portable archive and its source archive by URL and SHA-256; that part of the manifest
+is no input of the FFmpeg build's digest, so `built.verified` stands. 104.0's release notes name no change to `-J`'s
+output, to a codec name or to an option lazymkv passes. The marker names (reuse): the level folder's
 name prefix is core's `audio::pass::LEVEL_PREFIX`, which `level_folder` writes and `staged.rs` and `tuning.rs` read,
 and `PROXY_JSON` is step 10a's alone, which `staged_state` and `tuning.rs` read (T5-R68, below). The exit file's
 readers (simplification): `steps::exit_file` is the one reader of a run's `<out>.exit.json` for job.log's `ended` lines
