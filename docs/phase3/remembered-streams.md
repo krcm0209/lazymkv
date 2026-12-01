@@ -116,8 +116,10 @@ Rulings made while building:
 ## The replays, run again
 
 The owner's condition for this pull request was that phase 2's replays be run again. They were run on 2026-12-01 on
-the Mac, on the code of commit `b02ab00` (the commits after it change notes only), with the evidence clone given as
-`LAZYMKV_EVIDENCE`. **No recorded decision changes.**
+the Mac, with the evidence clone given as `LAZYMKV_EVIDENCE`, while the work still sat on pull request 44's branch at
+its last commit, `34e5108`. **No recorded decision changes.** Pull request 44 was then merged as main `11aff38`, whose
+files are the same as that commit's, and this work's commits were moved onto main with no file changed, so the
+results below are those of this pull request's code.
 
 1. **The whole workspace**: 3,724 passed, 0 failed, 5 ignored, with
 
@@ -132,8 +134,8 @@ the Mac, on the code of commit `b02ab00` (the commits after it change notes only
    16 skipped).
 2. **What that run skips on the Mac:** the subtitle text comparisons, since the OCR text is kept on the NAS and not in
    the evidence clone (44 `skipped:` lines, each naming its input). Those sections read no remembered answer.
-3. **The old program against the new one.** `lazymkv-dev` was built from the base commit `34e5108` and from this
-   branch. Each ran `plan` on the four recordings and `decide` on every folder of each: 25 pairs of runs, and in all
+3. **The old program against the new one.** `lazymkv-dev` was built from `34e5108` (the code main now holds as
+   `11aff38`) and from this branch. Each ran `plan` on the four recordings and `decide` on every folder of each: 25 pairs of runs, and in all
    25 the standard output, the error output and the exit code are the same, byte for byte. Nine of them are whole
    `decide` documents with their plan and decision sections, four are plans, and twelve are folders that are not rip
    labels, refused the same way by both.
