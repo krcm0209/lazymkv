@@ -424,8 +424,7 @@ Cross-references between rulings are marked where one amends another.
   `.partial` file beside a film could be replaced or deleted during a cross-volume put-back.
   Decided by the owner on 2026-12-01: see "The owner's decisions".
 - **T32-E32 (a wording point of the put-back).** When the copy back succeeded and the moved file could not be removed,
-  the sentence still ends "is now at <moved>" though the file is in both places. Why: wording, nothing is lost; for Task
-  17 or pull request 3. If wrong: the owner looks in `replaced` for a file that is also back in the library.
+  the sentence still ends "is now at <moved>" though the file is in both places. Why: wording, nothing is lost. If wrong: the owner looks in `replaced` for a file that is also back in the library.
   Decided by the owner on 2026-12-01: see "The owner's decisions".
 
 ## The owner's decisions (2026-12-01)
@@ -467,18 +466,20 @@ judged fine to leave are not listed.
      Decision: leave it in the drive.
 9. **Small parked findings (T32-E30).** Each is harmless today.
    Decision: leave them as built. They are:
-   - The approval event after an answered review records empty overrides (E-M7).
-   - Labels can be written twice if the engine crashes before the approval is granted (E-M8).
-   - A labels write that fails after `review.json` was written leaves the answers saved while the approval is refused
-     (Task 8).
-   - `discard_due` never turns false, so every pass asks each discarded job's library shares (E-M9).
+   - The approval event after an answered review records empty overrides, though the decision applies `review.json`
+     (E-M7).
+   - Labels can be written twice if the engine crashes after writing them and before the approval is granted (E-M8).
+   - A labels write that fails after `review.json` was written leaves the answers saved while the approval is refused;
+     only an I/O failure on the job folder can cause it (Task 8).
+   - `discard_due` never turns false, so every pass asks each discarded job's library shares, and the two `replaced` log
+     lines repeat each pass until retention (E-M9).
    - The word `discard` is not taken at `File it now?`, only `x` (C-M4).
-   - `--answer` without `--yes` on a job that is not held still says to add `--yes` (C-M8).
+   - `--answer` without `--yes` on a job that is not held still says to add `--yes`, and the engine then refuses (C-M8).
    - A few lines in `crates/dev/src/cmd/plan.rs` and elsewhere run past 120 columns (C-M9).
    - The document's serde enums are closed, so an older `lazymkvctl` cannot read a new kind of item (K-M5); the format
      is bumped with each new kind.
    - `render` trusts that lines were cleaned by the caller (K-M4).
-   - Nested override entries ignore unknown keys (K-M7).
+   - Nested override entries ignore unknown keys, though the strict read refuses them at the top level (K-M7).
 
 ### (b) Things left for pull request 3
 
