@@ -424,8 +424,9 @@ Cross-references between rulings are marked where one amends another.
   `.partial` file beside a film could be replaced or deleted during a cross-volume put-back.
   Decided by the owner on 2026-12-01: see "The owner's decisions".
 - **T32-E32 (a wording point of the put-back).** When the copy back succeeded and the moved file could not be removed,
-  the sentence still ends "is now at <moved>" though the file is in both places. Why: wording, nothing is lost. If wrong: the owner looks in `replaced` for a file that is also back in the library.
-  Decided by the owner on 2026-12-01: see "The owner's decisions".
+  the sentence still ends "is now at <moved>" though the file is in both places. Why: wording, nothing is lost. If
+  wrong: the owner looks in `replaced` for a file that is also back in the library. Decided by the owner on 2026-12-01:
+  see "The owner's decisions".
 
 ## The owner's decisions (2026-12-01)
 
