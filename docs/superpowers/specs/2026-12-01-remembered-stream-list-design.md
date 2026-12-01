@@ -95,7 +95,9 @@ Everything below the first two points is the builder's call, listed in part 6 fo
   the key may be present, which the key's presence already tells.
 - **S4.** Approving the hold without changing a track files the job and writes no new remembered file, as today's rule
   says (only an approval that carries an answer is remembered). A third rip with the same differing list is then held
-  again. Changing any track on the sheet remembers the new list. If wrong: one more hold on a third rip.
+  again. Changing any track on the sheet remembers the new list. If wrong: one more hold on a third rip. (Corrected
+  after the final review: the earlier file stays, so every later rip with that list is held, until a track is changed
+  on one of those sheets; `docs/phase3/remembered-streams.md`, S4.)
 - **S5.** A job record that carries the new reason cannot be read by an older lazymkv, as with every reason or note
   added before. It matters only after a downgrade.
 - **S6.** The subtitles point is opened by the reason only when it has a track to answer; the audio point always.

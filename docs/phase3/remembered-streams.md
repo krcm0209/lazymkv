@@ -80,8 +80,13 @@ The design's calls, which the owner approved with it:
 - **S3.** The file format string stays `lazymkv remembered v1`. The list is an added optional key (`streams`), written
   after `role`; an older lazymkv reading a newer file ignores it and behaves as it did. If wrong: nothing breaks.
 - **S4.** Approving the hold without changing a track files the job and writes no new remembered file, as the rule of
-  pull request 2 says (only an approval that carries an answer is remembered, T32-E14). A third rip with the same
-  differing list is then held again. If wrong: one more hold on a third rip.
+  pull request 2 says (only an approval that carries an answer is remembered, T32-E14). The earlier file stays, so
+  every later rip whose scan has the differing list is held again, until the owner changes a track on one of those
+  sheets; that approval writes a new file with the new list, and the next rip files without a hold. The design said
+  "a third rip ... is then held again" and gave the cost as "one more hold on a third rip"; the final review found
+  that this understates it, and the sentence above is the exact one. The other way, which the owner was offered with
+  the design and did not take, is to write the file on a plain approval too. If wrong: a hold on every later rip of
+  such a disc until one answer is changed.
 - **S5.** A job record that carries the new reason cannot be read by an older lazymkv, as with every reason or note
   added before. It matters only after a downgrade.
 - **S6.** The reason opens the subtitles point only when that point has a track to answer; the audio point always.
