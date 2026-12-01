@@ -2129,6 +2129,13 @@ fn signature_in_scan(h: &Harness, id: &str, title: u32, stream: u32) -> lazymkv_
     lazymkv_core::remembered::signature(streams, index)
 }
 
+/// The audio and subtitle stream signatures of the scan's title `title`, as `remembered::stream_list` lists them.
+fn list_in_scan(h: &Harness, id: &str, title: u32) -> Vec<lazymkv_core::remembered::StreamSignature> {
+    let text = fs::read(h.job_dir(id).join("scan.txt")).unwrap();
+    let typed = lazymkv_core::disc::disc(&lazymkv_core::robot::parse(&String::from_utf8_lossy(&text))).unwrap();
+    lazymkv_core::remembered::stream_list(&typed.title(title).unwrap().streams)
+}
+
 /// Phase 3 design, part 6.6: a job approved with an answer writes the disc's remembered decision when it files, with
 /// the dropped subtitle stream's signature and `drop`, and the file is the one the store reads (format v1, this disc).
 #[test]
@@ -2152,8 +2159,45 @@ fn a_reviewed_job_is_remembered_when_it_files() {
     assert_eq!(drops.len(), 1, "{text}");
     assert_eq!(drops[0].signature, dropped, "{text}");
     assert_eq!(remembered.titles[0].subtitles.len(), 2, "the stream that stays is remembered too: {text}");
+    // The remembered-stream-list design: the title keeps the list of the scan title's audio and subtitle streams.
+    let list = list_in_scan(&h, &id, title);
+    assert!(list.contains(&dropped) && list.len() >= 3, "{list:?}");
+    assert_eq!(remembered.titles[0].streams, Some(list), "{text}");
     let log = job_log(&h, &id);
     assert!(!log.contains("remember:"), "{log}");
+}
+
+/// The owner's ruling of 2026-12-01 (the remembered-stream-list design; phase 3's finding E-I3): a remembered decision
+/// given for two identical audio streams, where this rip's scan lists one, is not applied: the stream left does not
+/// take the first stream's answer. The job is held with remembered_streams_differ though its confidences would file
+/// it, the identity stays remembered, and approving the hold unchanged files the job.
+#[test]
+fn a_remembered_file_for_another_stream_list_holds_the_job() {
+    let h = harness(&[], json!({}));
+    let fp = h.fingerprint("movie-direct");
+    let mut remembered: Value = serde_json::from_str(&remembered_keep(&fp)).unwrap();
+    let title = &mut remembered["titles"][0];
+    let first = title["audio"][0]["signature"].clone();
+    let mut second = first.clone();
+    second["position"] = json!(1);
+    title["streams"] = json!([first, second]);
+    fs::create_dir_all(h.data().join("remembered")).unwrap();
+    fs::write(h.data().join("remembered").join(format!("{fp}.json")), remembered.to_string()).unwrap();
+    let id = run_to_or_failed(&h, "NeedsReview");
+    let differ = [ReviewReason::RememberedStreamsDiffer];
+    let held = |e: &Event| matches!(e, Event::DecisionDone { reasons, .. } if *reasons == differ);
+    assert!(events(&h, &id).iter().any(held), "{:?}", events(&h, &id));
+    let doc = json_of(&h.job_dir(&id).join(KEY).join("decide.json"));
+    let decision = &doc["decision"]["decision"];
+    assert_eq!(decision["reviews"], json!(["remembered_streams_differ"]));
+    assert_eq!(decision["disposition"], json!("needs_review"));
+    // The Keep was not applied: the audio part is the rule's 0.95, not the 1.00 of a covered title.
+    assert_eq!(decision["audio"]["confidence"], json!(0.95));
+    assert_eq!(decision["confidences"]["track"], json!(0.95));
+    assert_eq!(h.record(&id).plan.unwrap().identity.step, IdentityStep::Remembered);
+    approve_and_finish(&h, &id, json!({}));
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(fs::read(final_path(&h)).unwrap(), b"lazymkv-test-mkv");
 }
 
 /// Phase 3 design, part 6.6: a second rip of the same disc applies the remembered answers and files without a hold,

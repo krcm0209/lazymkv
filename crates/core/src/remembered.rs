@@ -307,15 +307,18 @@ pub enum TrackAnswers<'a> {
 }
 
 /// The track answers `remembered` gives scan title `title` of `disc`: the remembered title `matched_titles` matches to
-/// it, `Given` when the scan title lists the streams it was remembered for (`same_streams`), else `Differ`;
-/// `Unmatched` without a matched title or when the scan has no such title. The one place a remembered title's track
+/// it, `Given` when the scan title lists the streams it was remembered for (`same_streams`) or when it holds no track
+/// answer at all (an ignored title, or one remembered without a decision: nothing could land on another stream, so
+/// there is nothing to hold the job for), else `Differ`; `Unmatched` without a matched title or when the scan has no
+/// such title. The one place a remembered title's track
 /// overrides are taken from: the title's role still applies when the list differs (`apply_titles`), since titles are
 /// matched by source, segment map and duration. Spec 5; the remembered-stream-list design.
 pub fn track_answers<'a>(remembered: &'a Remembered, disc: &Disc, title: u32) -> TrackAnswers<'a> {
     let (Some(found), Some(scanned)) = (matched_titles(remembered, disc).remove(&title), disc.titles.get(&title)) else {
         return TrackAnswers::Unmatched;
     };
-    if same_streams(found, &scanned.streams) {
+    let no_answers = found.audio.is_empty() && found.subtitles.is_empty();
+    if no_answers || same_streams(found, &scanned.streams) {
         TrackAnswers::Given(found)
     } else {
         TrackAnswers::Differ
@@ -1056,6 +1059,14 @@ mod tests {
         title
     }
 
+    /// The owner's answers for `FULL`'s two PGS streams: the first dropped, the second kept as regular.
+    fn pgs_answers() -> Vec<SubtitleOverrideEntry> {
+        vec![
+            SubtitleOverrideEntry { signature: eng_pgs(0), action: SubtitleOverride::Drop },
+            SubtitleOverrideEntry { signature: eng_pgs(1), action: SubtitleOverride::Keep { role: SubtitleRole::Regular } },
+        ]
+    }
+
     #[test]
     fn stream_list_names_the_audio_and_subtitle_streams_in_order() {
         let title = title_with(FULL);
@@ -1097,7 +1108,10 @@ mod tests {
     fn track_answers_gives_the_matched_title_or_says_the_list_differs() {
         let mut second = remembered_title(Some("00801.mpls"), None, "2", 3600, TitleRole::Cut { edition: "Extended Cut".to_string() });
         second.streams = Some(stream_list(&title_with(FULL).streams));
-        let remembered = remembered_with(vec![feature_remembered_for(FULL), second]);
+        second.subtitles = pgs_answers();
+        let mut feature = feature_remembered_for(FULL);
+        feature.subtitles = pgs_answers();
+        let remembered = remembered_with(vec![feature, second]);
         let third: &[(u32, &str)] = &[(9, "0:10:00"), (16, "00802.mpls"), (26, "3")];
 
         let unchanged = disc_with(&[(0, FEATURE, FULL), (1, SECOND, FULL), (2, third, FULL)]);
@@ -1113,8 +1127,27 @@ mod tests {
         assert_eq!(track_answers(&remembered, &lacking, 1), TrackAnswers::Given(&remembered.titles[1]));
 
         // A file written before the list existed gives its answers whatever the scan lists.
-        let before = remembered_with(vec![remembered_title(Some("00800.mpls"), None, "1", 3600, TitleRole::Feature)]);
+        let mut old = remembered_title(Some("00800.mpls"), None, "1", 3600, TitleRole::Feature);
+        old.subtitles = pgs_answers();
+        let before = remembered_with(vec![old]);
         assert_eq!(track_answers(&before, &lacking, 0), TrackAnswers::Given(&before.titles[0]));
+    }
+
+    /// A remembered title that holds no track answer (an ignored title, or one remembered without a decision) has
+    /// nothing that could land on another stream: its list never makes a scan title differ.
+    #[test]
+    fn a_title_remembered_without_a_track_answer_never_differs() {
+        let ignored = RememberedTitle { role: TitleRole::Ignored, ..feature_remembered_for(FULL) };
+        assert!(ignored.audio.is_empty() && ignored.subtitles.is_empty());
+        let remembered = remembered_with(vec![ignored]);
+        let lacking = disc_with(&[(0, FEATURE, ONE_PGS)]);
+        assert!(!same_streams(&remembered.titles[0], &lacking.title(0).unwrap().streams));
+        assert_eq!(track_answers(&remembered, &lacking, 0), TrackAnswers::Given(&remembered.titles[0]));
+        // One answer is enough for the list to count.
+        let mut answered = feature_remembered_for(FULL);
+        answered.audio = vec![AudioOverrideEntry { signature: eng_ac3_2(0), action: AudioOverride::Drop }];
+        let remembered = remembered_with(vec![answered]);
+        assert_eq!(track_answers(&remembered, &lacking, 0), TrackAnswers::Differ);
     }
 
     #[test]
