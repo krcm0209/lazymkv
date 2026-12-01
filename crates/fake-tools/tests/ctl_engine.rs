@@ -196,7 +196,7 @@ fn review_over_the_test_pipe_files_a_held_job() {
     assert_eq!(harness.state_of(&id), "NeedsReview");
     let (code, out, err) = ctl(&harness, &["review", id.as_str(), "--answer", answer.as_str(), "--yes"], b"");
     assert_eq!((code, err.as_str()), (0, ""));
-    assert_eq!(out, "Accepted. The job is filing; watch it with: lazymkvctl watch\n");
+    assert_eq!(out, "Accepted. The job is queued to file; watch it with: lazymkvctl watch\n");
     harness.wait("Filed or Failed", |h| ["Filed", "Failed"].contains(&h.state_of(&id).as_str()));
     assert_eq!(harness.state_of(&id), "Filed", "{:?}", harness.record(&id).message);
     assert_eq!(fs::read(&target).unwrap(), b"lazymkv-test-mkv");
@@ -223,7 +223,7 @@ fn discard_over_the_test_pipe_frees_a_failed_job() {
     assert!(staged.join("rip").is_dir(), "the failed job's rip is in staging");
     let (code, out, err) = ctl(&harness, &["discard", id.as_str(), "--yes"], b"");
     assert_eq!((code, err.as_str()), (0, ""));
-    assert_eq!(out, "Discarded. The job's rip is being deleted.\n");
+    assert_eq!(out, format!("Discarded. Job {id}'s rip will be deleted (now, or when the staging share answers).\n"));
     assert_eq!(harness.state_of(&id), "Discarded");
     let deleted = format!("cleanup: {id}: deleted its staging folder");
     harness.wait("the cleanup pass", |h| h.engine_log().contains(&deleted));

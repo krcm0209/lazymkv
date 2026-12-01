@@ -111,8 +111,9 @@ review JOB [--all] [--json] [--answer ID=WORD ...] [--yes]
   stands (or `Your answers change nothing: the job would file as it stands.`). For each collision left unanswered it
   prints `Not answered: the file at <path>. Filing now would hold the job again.` Then it asks `File it now?  y yes   n
   not yet   x discard the job     [Enter = n]`.
-  - `y` sends the answers as one approval, prints the same answers as a one-line command, and, when the engine accepts,
-    prints `Accepted. The job is filing; watch it with: lazymkvctl watch`. It does not wait for the remux (T32-R6). With
+  - `y` sends the answers as one approval, prints the same answers as a one-line command under the heading `To give
+    these answers again without the questions:`, and, when the engine accepts, prints `Accepted. The job is queued to
+    file; watch it with: lazymkvctl watch`. It does not wait for the remux (T32-R6). With
     a collision left unanswered it prints `Accepted. The job will be held again until the file at <path> is answered.`
     instead.
   - `n`, `no` or Enter sends nothing and prints `Nothing was changed.` The job stays as it was. The end of the input
@@ -120,14 +121,16 @@ review JOB [--all] [--json] [--answer ID=WORD ...] [--yes]
   - `x` asks the engine what a discard would delete and asks for the word `discard` (see `lazymkvctl discard` below).
 - **Letters.** Audio: `k` keep, `p` keep and play by default, `c` commentary (dropped), `d` drop. Subtitles: `r`
   regular, `s` SDH, `f` forced, `c` commentary (dropped), `d` drop. Collision: `k` keep both, `r` replace the existing
-  file. After `r` on a collision the command asks the owner to type the word `replace`: `Replace files this job's film
-  over the file at <path>. Type replace to go on:`. Any other text prints `Not replaced.` and the collision question is
-  asked again.
+  file. After `r` on a collision the command asks the owner to type the word `replace`: `Replace moves the file now at
+  <path> into this job's replaced folder (kept until its retention ends) and files this film there. Type replace to go
+  on, or anything else to choose again:`. The terminal does not get the number of days, so the sentence does not give
+  it. Any other text prints `Not replaced.` and the collision question is asked again.
 - **A job with several titles** names the title before its questions: `Title <key> (files as <file name>):`.
 - **A job that is not held** (already filed) gets its sheet and the line `This job is not held, so there is nothing to
   answer.`
 - **Not at a terminal, with no answers:** the sheet is printed, then `To answer it, run lazymkvctl review <job> at a
-  terminal, or give --answer ID=WORD and --yes.`
+  terminal, or give --answer ID=WORD and --yes. An ID is "sub 9" or "audio 2" for a track, and "collision" for a file
+  already in the library.` The sheet itself prints no ids.
 - **The one-line form:** `--answer ID=WORD` (as many times as needed) and `--yes` give the answers with no questions.
   `--answer` without `--yes` sends nothing: it prints `Nothing was sent. To send these answers, add --yes:` and the line
   that would send them. `--yes` alone approves the job as it stands. An id is `<title key> audio <stream>`, `<title key>
@@ -170,9 +173,9 @@ Your answers:
   track 10: commentary (dropped)
 File it now?  y yes   n not yet   x discard the job     [Enter = n]
 y
-The same answers in one line, for next time:
+To give these answers again without the questions:
 lazymkvctl review made-up-1 --answer "t00-00801 sub 9=sdh" --answer "t00-00801 sub 10=commentary" --yes
-Accepted. The job is filing; watch it with: lazymkvctl watch
+Accepted. The job is queued to file; watch it with: lazymkvctl watch
 ```
 
 ### `lazymkvctl discard`
@@ -188,8 +191,9 @@ which fails the job so that it can then be discarded), and for a job in any othe
   rip: <n> files, <size>. The disc would have to be ripped again. Type discard to go on:` (`1 file` for one file). When
   the staging share does not answer, the middle reads `its size is unknown (<reason>)`. Only the word `discard` goes on.
   Any other line, or the end of the input, sends nothing and prints `Nothing was changed.` (exit 0).
-- When the engine accepts, it prints `Discarded. The job's rip is being deleted.` The job is `Discarded` at once; its
-  files go at the cleanup's next pass, which may be later when the staging share is down.
+- When the engine accepts, it prints `Discarded. Job <job>'s rip will be deleted (now, or when the staging share
+  answers).` The job is `Discarded` at once; its files go at the cleanup's next pass, which may be later when the
+  staging share is down. `<job>` is the id as the command was given it; review's `x` prints it too.
 - A library file that a "replace" moved aside stays in the job's `replaced` folder until its retention is over.
 - With `--yes` the command sends the discard without asking. Without a terminal and without `--yes` it exits 2 and says
   that the word `discard` needs a terminal.
@@ -371,18 +375,20 @@ Cross-references between rulings are marked where one amends another.
   not built now. Why: the put-back closes the loss; the warning needs a new field in the `discard_preview` reply. If
   wrong: a held job whose replaced file could not be put back loses that file at retention after a discard, with the
   sentence in `job.log` and on the sheet as the only notice. The warning is for the owner's list.
+  Decided by the owner on 2026-12-01: see "The owner's decisions".
 - **T32-E23 (a two-title job held at filing).** Parked for pull request 3, which builds the rule that a job's own filed
   file is not a collision (Z26). A job with several titles that is held at filing after its first title filed is held
   again on its own file after approval, and "replace" (the job's own file moved aside and filed again) is the way out.
   Why: it is real, but nothing is lost, and pull request 3 is next and owns the rule. If wrong: a TV disc that meets a
   folder that will not open mid-filing costs the owner a second answer and a second remux until pull request 3. For the
-  owner's list.
+  owner's list. Decided by the owner on 2026-12-01: see "The owner's decisions".
 - **T32-E24 (remembered answers and a scan that differs).** Parked for the owner. Remembered answers are matched by a
   stream's signature and its position among identical streams (spec 5, phase 2). A second rip of the same disc whose
   scan lacks one of two identical streams gives the remaining one the other's answer, with no hold. The proposed fix is
   to keep each remembered title's signature list and treat a different list as not covered. Why it is parked: this
   changes spec 5's matching, with replays to re-run, and the exposure is low (a reviewed disc ripped again whose scan
   differs). If wrong: one wrongly dropped or kept track on such a second rip.
+  Decided by the owner on 2026-12-01: see "The owner's decisions".
 - **T32-E25 (no wanted audio), amends T32-R2.** An audio track dropped as `unwanted_language` is an item when its title
   carries `no_wanted_audio`. Why: the design's table gives that reason the answer "each track: keep, ..."; the plan
   ruling contradicted it. If wrong: one more kind of item on a rare sheet.
@@ -394,7 +400,7 @@ Cross-references between rulings are marked where one amends another.
   the answers that differ from how the item stands (`Your answers:`) before the question. The final path after the
   changes is not shown, because only the engine can work it out. Why: it is the feasible part of the design's sentence.
   If wrong: the owner wants the new path too, which needs a preview request (the design has Preview as a printed path
-  until phase 5, Z4). For the owner's list.
+  until phase 5, Z4). For the owner's list. Decided by the owner on 2026-12-01: see "The owner's decisions".
 - **T32-E28 (the discard question names the job), amends T32-E15.** The question reads `Discard deletes job <job>'s rip:
   ...` and says `1 file` for one. Why: design 6.8 says "naming the job". If wrong: wording.
 - **T32-E29 (Enter at the last question).** `File it now?` shows `[Enter = n]`, and Enter means not yet (nothing is
@@ -407,8 +413,8 @@ Cross-references between rulings are marked where one amends another.
   line widths (C-M9); the document's closed serde enums (K-M5: `lazymkvctl` and the engine ship together, and the
   document format is bumped with a new kind); `render` cleaning lines again (K-M4); nested override entries reading
   unknown keys (K-M7); and the reviewers' wording points W1, W3 to W6, which go to Task 17. Why: each is harmless today
-  or belongs to a later pull request. If wrong: each is a small local change. Each is described under "For the owner to
-  decide".
+  or belongs to a later pull request. If wrong: each is a small local change. Each is described under "The owner's
+  decisions (2026-12-01)". Decided by the owner on 2026-12-01: see "The owner's decisions".
 - **T32-E31 (the cross-volume put-back).** Parked, and deferred to pull request 3, which reworks replace for fix-after.
   When a put-back crosses volumes, its copy lands at `<final path>.partial` in the library title folder; the checked
   copy's last rename would replace a file already there, a failed copy removes it, and a crash leaves a stray file no
@@ -416,105 +422,104 @@ Cross-references between rulings are marked where one amends another.
   never-replacing rename succeeds), a foreign `<name>.mkv.partial` in a film folder is not expected, and staging and the
   libraries are on one share in production. Landing in `<root>/.lazymkv-partial/` is the fix. If wrong: a foreign
   `.partial` file beside a film could be replaced or deleted during a cross-volume put-back.
+  Decided by the owner on 2026-12-01: see "The owner's decisions".
 - **T32-E32 (a wording point of the put-back).** When the copy back succeeded and the moved file could not be removed,
   the sentence still ends "is now at <moved>" though the file is in both places. Why: wording, nothing is lost; for Task
   17 or pull request 3. If wrong: the owner looks in `replaced` for a file that is also back in the library.
+  Decided by the owner on 2026-12-01: see "The owner's decisions".
 
-## For the owner to decide
+## The owner's decisions (2026-12-01)
 
-Nothing here changes what the code does today. Each item says what happens today, what the choice is, and what was
-proposed. The per-task review findings that the final review judged fine to leave are not listed.
+On 2026-12-01 the owner answered every item that this section listed, as questions with options. Nothing here changed
+what the code does except the five sentences of part (c), which are applied in this pull request. Each item says what
+happens today, then gives the owner's decision and where it lands. The per-task review findings that the final review
+judged fine to leave are not listed.
 
-### (a) Behaviour to rule on
+### (a) Behaviour
 
-1. **A track the menu dropped is an item on the sheet (T32-E20).** That the owner's answer wins over the menu's word
-   was already main's rule (MR-3 of the menu-maps design): a `keep` or `default` answer keeps a track the menu confirms
-   as commentary or audio description. What this pull request added is that such a dropped track shows on the sheet as
-   an item the owner can overrule, as flagged and described tracks do. The choice is whether it should; the proposal is
-   as built.
-2. **Remembered answers after a second review (Task 12 and Task 16b).** A job planned with an earlier remembered file
-   and reviewed again writes a new file in which an audio track the earlier file marked as commentary is stored as a
-   drop, and the titles an earlier "assign titles" answer ignored are left out; keep and drop outcomes survive. A track
-   the menu dropped is also stored as a drop, not as commentary, when the owner gave no answer. The choice is whether a
-   re-review should carry those over; this is a question for `core`, and the ledger records no proposal.
-3. **A remembered file of a newer format (Task 12).** `write_remembered` replaces an existing remembered file even if it
-   is of another major format version, where the drives file's writer refuses. It matters only after a downgrade, when
-   an older engine runs after a newer one. The choice is to refuse as the drives file does, or to keep overwriting; no
-   proposal is recorded.
+1. **A track the menu dropped is an item on the sheet (T32-E20).** Main's rule MR-3 already says the owner's answer wins
+   over the menu's word. This pull request added that such a dropped track shows on the sheet as an item the owner can
+   overrule.
+   Decision: yes, as built.
+2. **Remembered answers after a second review (Task 12 and Task 16b).** A new remembered file stores an audio track an
+   earlier file marked as commentary as a drop, and leaves out the titles an earlier "assign titles" answer ignored.
+   Decision: carry them over. In pull request 3.
+3. **A remembered file of a newer format (Task 12).** `write_remembered` replaces an existing remembered file of another
+   major format version, where the drives file's writer refuses. It matters only after a downgrade.
+   Decision: refuse, as the drives file does. The job still files, the newer file is left alone, and `job.log` says
+   why. In pull request 3.
 4. **A second rip whose scan differs (T32-E24).** Today the remaining one of two identical streams takes the answer of
-   the missing one, with no hold. The choice is whether to change spec 5's matching so a different list of streams is
-   not covered. The proposal is to keep each remembered title's signature list; the change would need replays to be
-   re-run.
+   the missing one, with no hold.
+   Decision: hold such a job. Each remembered title keeps its list of streams, and a scan whose list differs is not
+   covered by the remembered answers. This is its own small pull request, with phase 2's replays run again.
 5. **A warning in the discard question (T32-E22).** Today the question does not say that a `replaced` folder is kept.
-   The put-back closes the loss that made the warning urgent. The choice is whether to add the warning, which needs a
-   new field in the `discard_preview` reply. The proposal is not to build it now.
+   Decision: add the warning. In pull request 3.
 6. **The final path after the changes (T32-E27).** Today the list of answers does not show the file's path after the
-   changes. The choice is whether the owner wants it, which needs a preview request. No proposal beyond waiting for the
-   owner's reading.
+   changes.
+   Decision: not now. The design keeps the preview for phase 5.
 7. **"Keep" on the item that stands as default (Task 4, T32-E30).** Today `keep` is offered on it and changes nothing
-   unless another track is made the default. The choice is to stop offering `keep` there, or to say so on the sheet. The
-   proposal was cheap and was left.
-8. **Two questions the final review left unjudged.** A dataset copy that finishes after a discard lands that job's
-   dataset in `tuning_root`, and a disc stays in the drive when a waiting job of the disc phase is discarded (its token
-   is released). The choices are owner policy; no ruling and no proposal exist.
-9. **Small parked findings, left as built (T32-E30).** Each is harmless today.
-   - The approval event after an answered review records empty overrides, though the decision applies `review.json`
-     (E-M7).
-   - Labels can be written twice if the engine crashes after writing them and before the approval is granted (E-M8).
-   - A labels write that fails after `review.json` was written leaves the answers saved while the approval is refused;
-     only an I/O failure on the job folder can cause it (Task 8).
-   - `discard_due` never turns false, so every pass asks each discarded job's library shares, and the two `replaced` log
-     lines repeat each pass until retention (E-M9).
+   unless another track is made the default.
+   Decision: leave it.
+8. **Two questions the final review left unjudged.**
+   - A dataset copy that finishes after a discard lands that job's dataset in `tuning_root`.
+     Decision: remove it, as a copy that had not started is dropped. In pull request 3.
+   - A disc stays in the drive when a waiting job of the disc phase is discarded (its token is released).
+     Decision: leave it in the drive.
+9. **Small parked findings (T32-E30).** Each is harmless today.
+   Decision: leave them as built. They are:
+   - The approval event after an answered review records empty overrides (E-M7).
+   - Labels can be written twice if the engine crashes before the approval is granted (E-M8).
+   - A labels write that fails after `review.json` was written leaves the answers saved while the approval is refused
+     (Task 8).
+   - `discard_due` never turns false, so every pass asks each discarded job's library shares (E-M9).
    - The word `discard` is not taken at `File it now?`, only `x` (C-M4).
-   - `--answer` without `--yes` on a job that is not held still says to add `--yes`, and the engine then refuses (C-M8).
+   - `--answer` without `--yes` on a job that is not held still says to add `--yes` (C-M8).
    - A few lines in `crates/dev/src/cmd/plan.rs` and elsewhere run past 120 columns (C-M9).
-   - The document's serde enums are closed, so a `lazymkvctl` older than the engine cannot read a document with a new
-     kind of item (K-M5); the document format is to be bumped with each new kind.
+   - The document's serde enums are closed, so an older `lazymkvctl` cannot read a new kind of item (K-M5); the format
+     is bumped with each new kind.
    - `render` trusts that lines were cleaned by the caller (K-M4).
-   - Nested override entries ignore unknown keys, though the strict read refuses them at the top level (K-M7).
+   - Nested override entries ignore unknown keys (K-M7).
 
 ### (b) Things left for pull request 3
 
 1. **A job's own filed file (T32-E23, Z26).** Today a two-title job held at filing meets its own first file after the
-   approval, and "replace" is the way out. The choice is made by pull request 3's rule that a job's own filed file is
-   not a collision. The proposal is to build that rule there; the smallest fix named was to skip a title whose final
-   path holds a file matching its `filed` record.
-2. **"Replace" on a copy-labelled path (K-M1, E-M5).** Today, after a hold at a copy path, the sheet offers an item for
-   that path, and "replace" on it does nothing; the job files at the next free copy. Nothing is lost. The choice is to
-   offer only "keep both" there, or to let `decide` honour "replace" on the path it files to. For the owner's list; the
-   proposal is to settle it with pull request 3's rework of replace.
-3. **A "replace" answer kept after a hold (ledger note).** After a hold for a file that appeared after the move,
-   `review.json` still holds `replace` for that path, so a later approval moves the newcomer aside too (kept in
-   `replaced`, never lost). For the owner's list, with the other replace points; no proposal beyond pull request 3.
-4. **The cross-volume put-back (T32-E31).** Today the copy lands beside the library file. The proposal is to land it in
-   `<root>/.lazymkv-partial/`, in pull request 3.
+   approval, and "replace" is the way out.
+   Decision: pull request 3 builds its rule Z26, that a job's own filed file is not a collision.
+2. **"Replace" on a copy-labelled path (K-M1, E-M5).** Today "replace" on that path does nothing; the job files at the
+   next free copy.
+   Decision: the sheet offers only "keep both" there. In pull request 3.
+3. **A "replace" answer kept after a hold.** After a hold for a file that appeared after the move, `review.json` still
+   holds `replace` for that path.
+   Decision: ask again. The earlier answer is forgotten for that path, and the sheet shows the new file. In pull
+   request 3.
+4. **The cross-volume put-back (T32-E31).** Today the copy lands beside the library file.
+   Decision: fixed in pull request 3. The copy lands in `<root>/.lazymkv-partial/`.
 
 ### (c) Wording
 
-The owner's reading of a real sheet (Task 17) is where wording is settled. These points were raised and left.
-
-1. **The replace question.** `Replace files this job's film over the file at <path>. Type replace to go on:` reads
-   "files" as a noun, and does not say the old file is kept or what any other word does. Proposed: `Replace moves the
-   file now at <path> into this job's replaced folder (kept <n> days) and files this film there. Type replace to go on,
-   or anything else to choose again:`.
-2. **The one-line form's heading.** `The same answers in one line, for next time:` is unclear after the job files.
-   Proposed: `To give these answers again without the questions:`.
-3. **The discard line.** `Discarded. The job's rip is being deleted.` is not right when the staging share is down.
-   Proposed: `Discarded. The job's rip will be deleted (now, or when the staging share answers).`, naming the job.
-4. **The accepted line.** `Accepted. The job is filing; ...` skips that the job first waits for the file-phase slot.
-   Proposed: "The job is queued to file".
-5. **The ids.** `To answer it, run lazymkvctl review <job> at a terminal, or give --answer ID=WORD and --yes.` does not
-   say where ids come from. The sheet shows "track 9", while `--answer` takes `sub 9` or `audio 1`; the sheet prints no
-   ids. Check whether it should.
+1. **The replace question.** Applied now, exactly as proposed, except that the sentence reads "kept until its retention
+   ends" because the terminal does not get the number of days: `Replace moves the file now at <path> into this job's
+   replaced folder (kept until its retention ends) and files this film there. Type replace to go on, or anything else
+   to choose again:`
+   Decision: the proposed sentence, applied now.
+2. **The one-line form's heading.** Now `To give these answers again without the questions:`.
+   Decision: the proposed sentence, applied now.
+3. **The discard line.** Now `Discarded. Job <job>'s rip will be deleted (now, or when the staging share answers).`
+   The job is the id as the command was given it.
+   Decision: the proposed sentence, applied now.
+4. **The accepted line.** Now `Accepted. The job is queued to file; watch it with: lazymkvctl watch`.
+   Decision: the proposed sentence, applied now.
+5. **The ids.** The sheet prints no ids, while `--answer` takes `sub 9` or `audio 1`.
+   Decision: the sheet stays plain. The hint printed without a terminal gains an example id (applied now): `An ID is
+   "sub 9" or "audio 2" for a track, and "collision" for a file already in the library.`
 6. **Sheet sentences of Task 4.** "an SDH track" is an abbreviation; "failed its checks twice"; "TheDiscDB" is named
    twice; a `Flagged` reason gives "commentary or a description"; "Filing it accepts the rip" has no clear subject.
 7. **Identity wording of Task 5.** "Identified by no database (0.00)" and "Identified by TMDb (0.50)" for an ambiguous
    identity read oddly.
-8. **Notes written for logs.** The document's `note` evidence carries texts written by other modules for logs (for
-   example "stream 3 is lossy with 2 channels and not the first eng track"). The printed sheet does not show `note` or
-   `verdict` evidence, only the JSON does. The choice is whether the sheet should show them in plainer words.
+8. **Notes written for logs.** The document's `note` evidence carries texts written by other modules for logs. The
+   printed sheet does not show `note` or `verdict` evidence; only the JSON does.
 9. **The menu's note and verdict.** The document carries main's `menu_dropped` note and the verdict line added here in
-   nearly the same words. The printed sheet shows neither; only the JSON does.
+   nearly the same words. Only the JSON shows them.
 10. **The put-back sentence (T32-E32).** After a successful copy back, the sentence still says "is now at <moved>".
 11. **Control characters.** They are removed from a subtitle line, not turned into spaces, so "Hello" and "world" on two
     lines of one text can join (T32-R5).
@@ -522,19 +527,30 @@ The owner's reading of a real sheet (Task 17) is where wording is settled. These
     both <id> and <id> the default; a title has one default track`, `dropped: its language is not one you want`, the
     nothing-at-the-path sentence without its label (T32-E13), the `Not answered:` and `Your answers:` lines (T32-E26,
     T32-E27) and the unknown-size discard question (T32-E15, T32-E28) were chosen by their authors, not by the owner.
+    Decision for items 6 to 12: left as built, to be taken up when a real sheet shows one to be unclear.
+
+## What pull request 3 takes from these decisions
+
+- Carry remembered answers over after a second review: a "commentary" stored as a drop, and not-wanted titles left out
+  (a, item 2).
+- Refuse a remembered file of a newer format, as the drives file does; the job still files and `job.log` says why (a,
+  item 3).
+- Warn in the discard question when a `replaced` folder is kept (a, item 5).
+- Remove a dataset copy that finishes after a discard (a, item 8, first half).
+- The rule that a job's own filed file is not a collision, Z26 (b, item 1).
+- Offer only "keep both" on a copy-labelled path (b, item 2).
+- Ask again after a hold for a file that appeared: forget the earlier "replace" for that path (b, item 3).
+- Land the cross-volume put-back's copy in `<root>/.lazymkv-partial/` (b, item 4).
+
+The second-rip rule (a, item 4) is its own small pull request, with phase 2's replays run again.
 
 ## What is left for pull requests 3 to 5 that this one met
 
 Pull request 3 (fix-after):
 
-- The rule that a job's own filed file is not a collision (Z26), which two things in this pull request reach: a job with
-  several titles approved after a filing-time hold (T32-E23), and the first title's file when the decision is made
-  again.
-- The rework of replace: a "replace" on a copy-labelled path, the replace answer kept in `review.json` after a hold, and
-  the cross-volume put-back's `.partial` file (T32-E31).
+- What the owner decided on 2026-12-01 is in "What pull request 3 takes from these decisions" and is not repeated here.
 - `lazymkvctl review` on a filed job: guided mode today prints the sheet and asks nothing for such a job (T32-E18), and
   pull request 3 changes that branch.
-- The put-back sentence (T32-E32).
 
 Pull request 4 (unsure discs):
 
@@ -543,7 +559,8 @@ Pull request 4 (unsure discs):
   they touch, and the sentence "lazymkv cannot file episodes yet" changes with phase 4.
 - The engine's Plan step passes no overrides while the relayed child plans with them. This is latent while T32-R1
   refuses identity and title answers.
-- `Remembered` has no collision field (T32-E14); the matching of remembered streams (T32-E24) is a question for spec 5.
+- `Remembered` has no collision field (T32-E14). The matching of remembered streams (T32-E24) is decided above: it is
+  its own small pull request.
 
 Pull request 6 (whole-disc copy): `HeldAs::AfterCopy` is defined and not used until then. The design names three states.
 Guided mode would still ask a job held that way, and the document builder refuses one.
@@ -606,8 +623,8 @@ of it is in the repository.
 
 The one question was: what on this sheet is unclear or missing? The owner's answer: "Nothing unclear".
 
-No sentence was changed after the reading. The wording points under "For the owner to decide", part (c), were not put
-to the owner one by one; they stay open as proposals.
+No sentence was changed after the reading. The wording points were put to the owner afterwards, and the answers are
+under "The owner's decisions (2026-12-01)", part (c).
 
 ## Tests
 

@@ -20,9 +20,12 @@ use crate::{argument_error, Env};
 const NOTHING_CHANGED: &str = "Nothing was changed.";
 /// The line after the engine's `ok` to the answers (ruling T32-R6): it says how to watch the job, and does not wait for
 /// the remux.
-const ACCEPTED: &str = "Accepted. The job is filing; watch it with: lazymkvctl watch";
-/// The line after the engine's `ok` to a discard.
-const DISCARDED: &str = "Discarded. The job's rip is being deleted.";
+const ACCEPTED: &str = "Accepted. The job is queued to file; watch it with: lazymkvctl watch";
+/// The line after the engine's `ok` to a discard: it names the job as the command was given it, and says the rip may be
+/// deleted later when the staging share is down.
+fn discarded(job: &str) -> String {
+    format!("Discarded. Job {job}'s rip will be deleted (now, or when the staging share answers).")
+}
 /// What guided mode says after the sheet of a job that is not held (it is in the library), where nothing can be answered.
 const NOT_HELD: &str = "This job is not held, so there is nothing to answer.";
 /// The question after the last item's; Enter is "not yet" (ruling T32-E29).
@@ -244,7 +247,12 @@ impl Session<'_> {
             let _ = writeln!(self.out, "{NOT_HELD}");
             return 0;
         }
-        let _ = writeln!(self.out, "To answer it, run lazymkvctl review {} at a terminal, or give --answer ID=WORD and --yes.", self.job);
+        let _ = writeln!(
+            self.out,
+            "To answer it, run lazymkvctl review {} at a terminal, or give --answer ID=WORD and --yes. \
+             An ID is \"sub 9\" or \"audio 2\" for a track, and \"collision\" for a file already in the library.",
+            self.job
+        );
         0
     }
 
@@ -377,7 +385,7 @@ impl Session<'_> {
             Ok(answers) => answers,
             Err(message) => return argument_error(self.err, "review", &message),
         };
-        let _ = writeln!(self.out, "The same answers in one line, for next time:");
+        let _ = writeln!(self.out, "To give these answers again without the questions:");
         let _ = writeln!(self.out, "{}", one_line(&self.job, &words));
         self.send(&answers, &unanswered)
     }
@@ -445,7 +453,11 @@ impl Session<'_> {
     /// Whether the owner typed the word `replace` for `item`; None when the input ended.
     fn confirm_replace(&mut self, item: &Item) -> Option<bool> {
         let path = item.path.as_deref().unwrap_or(&item.describe);
-        let _ = writeln!(self.out, "Replace files this job's film over the file at {path}. Type replace to go on:");
+        let _ = writeln!(
+            self.out,
+            "Replace moves the file now at {path} into this job's replaced folder (kept until its retention ends) \
+             and files this film there. Type replace to go on, or anything else to choose again:"
+        );
         let _ = self.out.flush();
         let typed = self.read_line()?;
         if typed != "replace" {
@@ -555,7 +567,7 @@ fn discard_job(peer: &mut Peer, job: &str, input: Option<&mut dyn BufRead>, out:
     }
     match peer.ask("discard", json!({"job": job})) {
         Ok(_) => {
-            let _ = writeln!(out, "{DISCARDED}");
+            let _ = writeln!(out, "{}", discarded(job));
             0
         }
         Err(failure) => failure.report(err),
@@ -644,7 +656,8 @@ mod tests {
     const LINE_BETA: &str = "Made-up line beta";
     const SNAPSHOT: &str = r#"{"v":1,"type":"snapshot","id":null,"payload":{"jobs":[]}}"#;
     const PUSH: &str = r#"{"v":1,"type":"job_update","id":null,"payload":{"id":"made-up-1"}}"#;
-    const ACCEPTED: &str = "Accepted. The job is filing; watch it with: lazymkvctl watch";
+    const DISCARDED_LINE: &str = "Discarded. Job made-up-1's rip will be deleted (now, or when the staging share answers).";
+    const ACCEPTED: &str = "Accepted. The job is queued to file; watch it with: lazymkvctl watch";
     const FILE_IT_NOW_LINE: &str = "File it now?  y yes   n not yet   x discard the job     [Enter = n]";
 
     fn item(kind: ItemKind, id: String, stream: Option<u32>, stands: &str, order: Option<u32>, answers: &[&str]) -> Item {
@@ -887,6 +900,7 @@ mod tests {
         assert!(!out.contains("(files as"), "a job with one title names no title: {out}");
         let one_line = format!("lazymkvctl review {JOB} --answer \"{KEY} sub 9=sdh\" --answer \"{KEY} sub 10=commentary\" --yes");
         assert!(out.ends_with(&format!("{one_line}\n{ACCEPTED}\n")), "{out}");
+        assert!(out.contains(&format!("To give these answers again without the questions:\n{one_line}\n")), "{out}");
     }
 
     #[test]
@@ -1017,7 +1031,7 @@ mod tests {
         assert_eq!(requests[1]["payload"], json!({"job": JOB}));
         assert_eq!(requests[2]["payload"], json!({"job": JOB}));
         assert!(out.contains(&format!("{asked}\n")), "{out}");
-        assert!(out.ends_with("Discarded. The job's rip is being deleted.\n"), "{out}");
+        assert!(out.ends_with(&format!("{DISCARDED_LINE}\n")), "{out}");
         // Any other word asks the engine for nothing more.
         let (code, out, err, requests) = review(&["review", JOB], &doc, vec![Say::Ok(preview)], "x\nno\n", true);
         assert_eq!((code, err.as_str()), (0, ""));
@@ -1028,7 +1042,10 @@ mod tests {
     #[test]
     fn replace_asks_for_the_word_replace() {
         let doc = collision_doc();
-        let asked = format!("Replace files this job's film over the file at {FINAL}. Type replace to go on:");
+        let asked = format!(
+            "Replace moves the file now at {FINAL} into this job's replaced folder (kept until its retention ends) \
+             and files this film there. Type replace to go on, or anything else to choose again:"
+        );
         let (code, out, err, requests) =
             review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "r\nreplace\ny\n", true);
         assert_eq!((code, err.as_str()), (0, ""));
@@ -1235,7 +1252,7 @@ mod tests {
         assert_eq!(requests[0]["id"], 1);
         assert_eq!(requests[1]["id"], 2);
         assert_eq!(requests[1]["payload"], json!({"job": JOB}));
-        assert_eq!(out, format!("{ASKED_KNOWN}Discarded. The job's rip is being deleted.\n"));
+        assert_eq!(out, format!("{ASKED_KNOWN}{DISCARDED_LINE}\n"));
     }
 
     #[test]
@@ -1256,7 +1273,7 @@ mod tests {
             discarding(&["discard", JOB, "--yes"], vec![Say::Ok(Value::Null)], "", false);
         assert_eq!((code, err.as_str()), (0, ""));
         assert_eq!(discard_requests(&requests), vec![json!({"type": "discard", "payload": {"job": JOB}})]);
-        assert_eq!(out, "Discarded. The job's rip is being deleted.\n");
+        assert_eq!(out, format!("{DISCARDED_LINE}\n"));
         // The same at a terminal: no question either.
         let (code, out, _, requests) = discarding(&["discard", "--yes", JOB], vec![Say::Ok(Value::Null)], "", true);
         assert_eq!((code, kinds(&requests)), (0, vec!["discard"]));
@@ -1417,7 +1434,9 @@ mod tests {
         assert!(!out.contains("To answer it"), "{out}");
         // A held job still gets the hint.
         let (_, out, _, _) = review(&["review", JOB], &subtitles_doc(), vec![], "", false);
-        assert!(out.contains("To answer it, run lazymkvctl review"), "{out}");
+        let hint = "To answer it, run lazymkvctl review made-up-1 at a terminal, or give --answer ID=WORD and --yes. \
+                    An ID is \"sub 9\" or \"audio 2\" for a track, and \"collision\" for a file already in the library.\n";
+        assert!(out.ends_with(hint), "{out}");
     }
 
     #[test]
