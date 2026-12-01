@@ -273,8 +273,8 @@ pub fn match_title(remembered: &RememberedTitle, title: &Title) -> bool {
 /// Every scan title matched to a remembered title, title number to that remembered title (a remembered title is used
 /// once). The scan's titles are taken in number order, each given the first remembered title not yet used that matches
 /// it. The matched title's `audio` and `subtitles` are the overrides `apply_audio` and `apply_subtitles` apply to that
-/// scan title, when it lists the streams they were remembered for (`track_answers`). Spec 5, 6.1 step 2 ("A new job applies any remembered decisions"). Def: PR #3 review (F10). Use: T7,
-/// T13, phase 2.
+/// scan title, when it lists the streams they were remembered for (`track_answers`). Spec 5, 6.1 step 2 ("A new job
+/// applies any remembered decisions"). Def: PR #3 review (F10). Use: T7, T13, phase 2.
 pub fn matched_titles<'a>(remembered: &'a Remembered, disc: &Disc) -> BTreeMap<u32, &'a RememberedTitle> {
     let mut used = vec![false; remembered.titles.len()];
     let mut out = BTreeMap::new();
