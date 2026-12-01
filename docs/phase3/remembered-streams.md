@@ -86,7 +86,8 @@ The design's calls, which the owner approved with it:
   "a third rip ... is then held again" and gave the cost as "one more hold on a third rip"; the final review found
   that this understates it, and the sentence above is the exact one. The other way, which the owner was offered with
   the design and did not take, is to write the file on a plain approval too. If wrong: a hold on every later rip of
-  such a disc until one answer is changed.
+  such a disc until one answer is changed. The owner was asked again on 2026-12-01 with this exact cost and answered:
+  "Yes, keep as built".
 - **S5.** A job record that carries the new reason cannot be read by an older lazymkv, as with every reason or note
   added before. It matters only after a downgrade.
 - **S6.** The reason opens the subtitles point only when that point has a track to answer; the audio point always.
