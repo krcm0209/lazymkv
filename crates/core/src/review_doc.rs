@@ -114,7 +114,8 @@ pub struct DocIdentity {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Point {
     pub kind: PointKind,
-    /// The reasons the point answers, sorted; empty for a point shown with `all` or on a filed job that no reason raised.
+    /// The reasons the point answers, sorted; empty for a point shown with `all` and for every point of a filed job,
+    /// where no reason raises a point.
     pub reasons: Vec<ReviewReason>,
     /// The title the point is about; None for an identity or titles point.
     pub title_key: Option<String>,
@@ -654,9 +655,13 @@ pub fn nothing_to_review(record: &JobRecord) -> Option<String> {
 /// The review document of a job held at the disposition gate or filed (phase 3 design, part 6.2; rulings T32-R1 to
 /// T32-R4): its points in spec 8.8's order of reasons (a held job's only for the reasons it carries; with `all`, or for
 /// a filed job, every title also gets an audio and a subtitles point listing all its items), and every ripped title with
-/// its items. Err is `nothing_to_review`'s refusal first, and Err for a title or stream the scan lacks. A title whose
-/// final path is in `nothing_at` (and holds no file) has its collision point without an item and says nothing is there
-/// (phase 3 design, part 6.7). Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14.
+/// its items. No reason raises a point on a filed job: the owner approved its reasons when it was filed, so its sheet
+/// has no open point (phase 3 design, part 7; ruling T33-E27), only the two points of each title that say each track
+/// can still be changed, and no collision item (ruling T33-R1). `ReviewDoc.reasons` still lists what the record
+/// carries. Err is `nothing_to_review`'s refusal
+/// first, and Err for a title or stream the scan lacks. A title whose final path is in `nothing_at` (and holds no file)
+/// has its collision point without an item and says nothing is there (phase 3 design, part 6.7). Def: P3-T4. Use:
+/// P3-T5, P3-T8, P3-T9, P3-T14.
 pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
     let record = inputs.record;
     if let Some(refusal) = nothing_to_review(record) {
@@ -667,16 +672,19 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
         _ => (HeldAs::Gate, record.updated_unix),
     };
     let Some(plan) = record.plan.as_ref() else { unreachable!("nothing_to_review refuses a job with no plan") };
-    let every = inputs.all || held == HeldAs::Filed;
+    let filed = held == HeldAs::Filed;
+    let every = inputs.all || filed;
 
     let mut ordered: Vec<&TitleRecord> = record.titles.iter().collect();
     ordered.sort_by(|a, b| a.key.cmp(&b.key));
-    let mut job_reasons = plan.reviews.clone();
+    let mut job_reasons = if filed { Vec::new() } else { plan.reviews.clone() };
     let mut points = Vec::new();
     let mut titles = Vec::new();
     for title in ordered {
         let reasons = title_reasons(title);
-        job_reasons.extend(reasons.iter().copied());
+        if !filed {
+            job_reasons.extend(reasons.iter().copied());
+        }
         let scanned = inputs.disc.title(title.scan_title)?;
         let mut items = Vec::new();
         // The final path of a title whose collision point has nothing at it: no collision item, only the sentence.
@@ -684,7 +692,10 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
         if let Some(decision) = &title.decision {
             items.extend(audio_items(&title.key, scanned, decision)?);
             items.extend(subtitle_items(inputs, &title.key, scanned, decision)?);
-            if let Some(path) = decision.path.as_ref().filter(|_| reasons.contains(&ReviewReason::PathCollision)) {
+            // A filed job has no collision item (ruling T33-R1), whatever its record still carries.
+            if let Some(path) =
+                decision.path.as_ref().filter(|_| !filed && reasons.contains(&ReviewReason::PathCollision))
+            {
                 if is_empty_spot(inputs, &path.path) {
                     nothing_at = Some(path.path.clone());
                 } else {
@@ -698,8 +709,12 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
                 .filter(|item| Some(item.kind) == item_kind(kind))
                 .map(|item| item.id.clone())
                 .collect();
-            let raised: Vec<ReviewReason> =
-                reasons.iter().copied().filter(|reason| raises(*reason, kind, !ids.is_empty())).collect();
+            // A filed job's reasons were approved with it, so none of them raises a point.
+            let raised: Vec<ReviewReason> = reasons
+                .iter()
+                .copied()
+                .filter(|reason| !filed && raises(*reason, kind, !ids.is_empty()))
+                .collect();
             let shown_anyway = every && matches!(kind, PointKind::Audio | PointKind::Subtitles) && !ids.is_empty();
             if raised.is_empty() && !shown_anyway {
                 continue;
@@ -1077,7 +1092,8 @@ fn step_words(step: &str) -> String {
     }
 }
 
-/// The head line's last sentence: how many open points this sheet can answer and how many it cannot yet.
+/// The head line's last sentence: how many open points this sheet can answer and how many it cannot yet. A filed job
+/// has no open point (`build` raises none for it), so its head line says `Nothing is open.`
 fn open_words(answerable: usize, unanswerable: usize) -> String {
     let count = |n: usize| if n == 1 { "One".to_string() } else { n.to_string() };
     match (answerable, unanswerable) {
@@ -1604,6 +1620,74 @@ mod tests {
         let doc = sheet(&filed, &disc, false);
         assert_eq!((doc.held, doc.since_unix), (HeldAs::Filed, 1_800_001_000));
         assert_eq!(doc.points.iter().map(|point| point.kind).collect::<Vec<_>>(), vec![PointKind::Audio, PointKind::Subtitles]);
+    }
+
+    #[test]
+    fn a_filed_job_that_was_approved_with_a_reason_has_no_open_point() {
+        let disc = film_disc();
+        let mut filed = filed_record(&disc);
+        filed.titles[0].rip_reviews = vec![ReviewReason::ReadErrors];
+        decided(&mut filed).reviews = vec![ReviewReason::SubtitleAmbiguous];
+        let doc = sheet(&filed, &disc, false);
+        // The record's reasons stay on the document: the engine's approval and re-filing read them.
+        assert_eq!(doc.reasons, vec![ReviewReason::SubtitleAmbiguous, ReviewReason::ReadErrors]);
+        let kinds: Vec<PointKind> = doc.points.iter().map(|point| point.kind).collect();
+        assert_eq!(kinds, vec![PointKind::Audio, PointKind::Subtitles]);
+        for point in &doc.points {
+            assert!(point.reasons.is_empty(), "{point:?}");
+            assert!(point.sentence.ends_with(NOTHING_OPEN), "{point:?}");
+        }
+        let text = render(&doc);
+        assert!(text.starts_with("Filed on 15 Jan. Identified by TMDb (0.90). Nothing is open.\n"), "{text}");
+    }
+
+    #[test]
+    fn a_filed_job_with_a_job_reason_shows_no_identity_point() {
+        let disc = film_disc();
+        let mut filed = filed_record(&disc);
+        filed.plan.as_mut().unwrap().reviews = vec![ReviewReason::IdentityUnknown];
+        decided(&mut filed).reviews = vec![ReviewReason::IdentityUnknown];
+        let doc = sheet(&filed, &disc, false);
+        assert!(doc.points.iter().all(|point| point.kind != PointKind::Identity), "{:?}", doc.points);
+        assert!(doc.points.iter().all(|point| point.reasons.is_empty()), "{:?}", doc.points);
+        assert_eq!(doc.reasons, vec![ReviewReason::IdentityUnknown]);
+        assert!(render(&doc).contains(" Nothing is open.\n"));
+    }
+
+    #[test]
+    fn a_filed_job_whose_record_carries_a_collision_has_no_collision_item() {
+        let disc = film_disc();
+        let mut filed = filed_record(&disc);
+        decided(&mut filed).reviews = vec![ReviewReason::PathCollision];
+        assert!(decided(&mut filed).path.is_some());
+        let collisions = BTreeMap::from([(FINAL.to_string(), "40000000000 bytes, 2026-11-01".to_string())]);
+        let doc = doc_with(&filed, &disc, false, &collisions).unwrap();
+        assert_eq!(doc.reasons, vec![ReviewReason::PathCollision]);
+        assert!(doc.titles.iter().flat_map(|title| &title.items).all(|item| item.kind != ItemKind::Collision));
+        assert!(doc.points.iter().all(|point| point.kind != PointKind::Collision), "{:?}", doc.points);
+        assert!(doc.points.iter().all(|point| point.reasons.is_empty()), "{:?}", doc.points);
+        // The same record held still has its collision item.
+        let mut held = record(&disc);
+        decided(&mut held).reviews = vec![ReviewReason::PathCollision];
+        let doc = doc_with(&held, &disc, false, &collisions).unwrap();
+        assert!(doc.titles.iter().flat_map(|title| &title.items).any(|item| item.kind == ItemKind::Collision));
+    }
+
+    #[test]
+    fn a_held_job_with_the_same_reasons_is_unchanged() {
+        let disc = film_disc();
+        let mut held = record(&disc);
+        held.plan.as_mut().unwrap().reviews = vec![ReviewReason::IdentityUnknown];
+        held.titles[0].rip_reviews = vec![ReviewReason::ReadErrors];
+        decided(&mut held).reviews = vec![ReviewReason::IdentityUnknown, ReviewReason::SubtitleAmbiguous];
+        let doc = sheet(&held, &disc, false);
+        let subtitles = doc.points.iter().find(|point| point.kind == PointKind::Subtitles).unwrap();
+        assert_eq!(subtitles.reasons, vec![ReviewReason::SubtitleAmbiguous]);
+        assert!(doc.points.iter().any(|point| point.kind == PointKind::Identity));
+        assert!(doc.points.iter().any(|point| point.kind == PointKind::Rip));
+        let text = render(&doc);
+        let head = text.lines().next().unwrap();
+        assert!(head.ends_with("2 points need your answer. One more cannot be answered yet."), "{text}");
     }
 
     /// The sentences of a filed job that cannot be filed again (T33-R13), as the plan lists them.

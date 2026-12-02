@@ -139,6 +139,11 @@ fn a_filed_job_is_changed_and_its_file_replaced() {
     let doc = document(&mut c, &id);
     assert_eq!(doc.held, HeldAs::Filed);
     assert_eq!(doc.cannot_refile, None);
+    // The job was held for a reason and approved: the record carries it, and the sheet has no open point (T33-E27).
+    assert!(h.record(&id).titles[0].decision.as_ref().unwrap().reviews.contains(&ReviewReason::SubtitleAmbiguous));
+    assert!(!doc.points.is_empty() && doc.points.iter().all(|point| point.reasons.is_empty()), "{:?}", doc.points);
+    let sheet = lazymkv_core::review_doc::render(&doc);
+    assert!(sheet.lines().next().unwrap().ends_with(" Nothing is open."), "{sheet}");
     // Every track of the title is an item: each audio stream the decision kept or dropped, each subtitle stream.
     let decision = h.record(&id).titles[0].decision.clone().unwrap();
     let mut tracks: BTreeSet<(&str, u32)> = BTreeSet::new();
