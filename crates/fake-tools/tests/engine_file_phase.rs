@@ -2100,7 +2100,16 @@ fn review_of_a_job_held_for_a_folder_that_would_not_open_says_nothing_is_there()
 /// track that stays.
 fn held_two_subs_with_a_drop(h: &Harness) -> (String, u32, u32, Value) {
     let id = held(h);
-    let title = h.record(&id).titles[0].clone();
+    let (title, stream, answer) = two_subs_drop_answer(h, &id);
+    fs::remove_file(final_path(h)).unwrap();
+    (id, title, stream, answer)
+}
+
+/// For the held two-subtitle job `id`, with both English subtitle streams kept: the answer that drops the first of
+/// them, with that stream's scan title and number. The stand-in's identification of the remuxed file is set to hold
+/// the one subtitle track that stays.
+fn two_subs_drop_answer(h: &Harness, id: &str) -> (u32, u32, Value) {
+    let title = h.record(id).titles[0].clone();
     let decision = title.decision.expect("the held title was decided");
     assert_eq!(decision.subtitles.kept.len(), 2, "both subtitle streams are kept before the answer");
     let (dropped, other) = (&decision.subtitles.kept[0], &decision.subtitles.kept[1]);
@@ -2110,9 +2119,32 @@ fn held_two_subs_with_a_drop(h: &Harness) -> (String, u32, u32, Value) {
     ident["tracks"].as_array_mut().unwrap().push(json!({"id": 2, "type": "subtitles", "codec": "HDMV PGS", "properties": {
         "language": "eng", "track_name": other.name, "forced_track": other.forced, "flag_hearing_impaired": sdh}}));
     fs::write(h.tools().join("partial-ident.json"), ident.to_string()).unwrap();
-    fs::remove_file(final_path(h)).unwrap();
     let answer = json!({"subtitles": [{"title": title.scan_title, "stream": dropped.stream, "action": "drop"}]});
-    (id, title.scan_title, dropped.stream, answer)
+    (title.scan_title, dropped.stream, answer)
+}
+
+/// The audio and subtitle stream signatures of title 0 of the stand-in disc `scenario`'s scan, as
+/// `remembered::stream_list` lists them (corpus/scenarios/<scenario>/scan.txt, the scan every job of it reads).
+fn scenario_list(scenario: &str) -> Vec<lazymkv_core::remembered::StreamSignature> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios").join(scenario).join("scan.txt");
+    let text = fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let typed = lazymkv_core::disc::disc(&lazymkv_core::robot::parse(&String::from_utf8_lossy(&text))).unwrap();
+    lazymkv_core::remembered::stream_list(&typed.title(0).unwrap().streams)
+}
+
+/// `remembered_keep` for a first rip whose scan listed `scenario`'s streams and one more stream identical to its
+/// stream `twin_of`: the list a second rip that lacks one of two identical streams is compared with.
+fn remembered_for_one_more(fp: &str, scenario: &str, twin_of: usize) -> Value {
+    let mut list = scenario_list(scenario);
+    let mut twin = list[twin_of].clone();
+    let same = |other: &&lazymkv_core::remembered::StreamSignature| {
+        (other.kind, &other.language, other.codec, other.channels) == (twin.kind, &twin.language, twin.codec, twin.channels)
+    };
+    twin.position = list.iter().filter(same).count() as u32;
+    list.push(twin);
+    let mut remembered: Value = serde_json::from_str(&remembered_keep(fp)).unwrap();
+    remembered["titles"][0]["streams"] = serde_json::to_value(&list).unwrap();
+    remembered
 }
 
 /// `<data>/remembered/<fingerprint>.json` of the stand-in disc.
@@ -2127,6 +2159,13 @@ fn signature_in_scan(h: &Harness, id: &str, title: u32, stream: u32) -> lazymkv_
     let streams = &typed.title(title).unwrap().streams;
     let index = streams.iter().position(|candidate| candidate.number == stream).unwrap();
     lazymkv_core::remembered::signature(streams, index)
+}
+
+/// The audio and subtitle stream signatures of the scan's title `title`, as `remembered::stream_list` lists them.
+fn list_in_scan(h: &Harness, id: &str, title: u32) -> Vec<lazymkv_core::remembered::StreamSignature> {
+    let text = fs::read(h.job_dir(id).join("scan.txt")).unwrap();
+    let typed = lazymkv_core::disc::disc(&lazymkv_core::robot::parse(&String::from_utf8_lossy(&text))).unwrap();
+    lazymkv_core::remembered::stream_list(&typed.title(title).unwrap().streams)
 }
 
 /// Phase 3 design, part 6.6: a job approved with an answer writes the disc's remembered decision when it files, with
@@ -2152,8 +2191,93 @@ fn a_reviewed_job_is_remembered_when_it_files() {
     assert_eq!(drops.len(), 1, "{text}");
     assert_eq!(drops[0].signature, dropped, "{text}");
     assert_eq!(remembered.titles[0].subtitles.len(), 2, "the stream that stays is remembered too: {text}");
+    // The remembered-stream-list design: the title keeps the list of the scan title's audio and subtitle streams.
+    let list = list_in_scan(&h, &id, title);
+    assert!(list.contains(&dropped) && list.len() >= 3, "{list:?}");
+    assert_eq!(remembered.titles[0].streams, Some(list), "{text}");
     let log = job_log(&h, &id);
     assert!(!log.contains("remember:"), "{log}");
+}
+
+/// The owner's ruling of 2026-12-01 (the remembered-stream-list design; phase 3's finding E-I3): a remembered decision
+/// given for two identical audio streams, where this rip's scan lists one, is not applied: the stream left does not
+/// take the first stream's answer. The job is held with remembered_streams_differ though its confidences would file
+/// it, the identity stays remembered, and approving the hold unchanged files the job.
+#[test]
+fn a_remembered_file_for_another_stream_list_holds_the_job() {
+    let h = harness(&[], json!({}));
+    let fp = h.fingerprint("movie-direct");
+    // The first rip's list: this scan's own streams and a second audio stream identical to its one audio stream.
+    let own = scenario_list("movie-direct");
+    let audio = own.iter().position(|signature| signature.kind == lazymkv_core::disc::StreamKind::Audio).unwrap();
+    let remembered = remembered_for_one_more(&fp, "movie-direct", audio);
+    assert_eq!(remembered["titles"][0]["streams"].as_array().unwrap().len(), own.len() + 1);
+    assert_eq!(remembered["titles"][0]["audio"][0]["signature"], serde_json::to_value(&own[audio]).unwrap());
+    fs::create_dir_all(h.data().join("remembered")).unwrap();
+    fs::write(remembered_path(&h), remembered.to_string()).unwrap();
+    let id = run_to_or_failed(&h, "NeedsReview");
+    let differ = [ReviewReason::RememberedStreamsDiffer];
+    let held = |e: &Event| matches!(e, Event::DecisionDone { reasons, .. } if *reasons == differ);
+    assert!(events(&h, &id).iter().any(held), "{:?}", events(&h, &id));
+    let doc = json_of(&h.job_dir(&id).join(KEY).join("decide.json"));
+    let decision = &doc["decision"]["decision"];
+    assert_eq!(decision["reviews"], json!(["remembered_streams_differ"]));
+    assert_eq!(decision["disposition"], json!("needs_review"));
+    // The Keep was not applied: the audio part is the rule's 0.95, not the 1.00 of a covered title.
+    assert_eq!(decision["audio"]["confidence"], json!(0.95));
+    assert_eq!(decision["confidences"]["track"], json!(0.95));
+    assert_eq!(h.record(&id).plan.unwrap().identity.step, IdentityStep::Remembered);
+    approve_and_finish(&h, &id, json!({}));
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(fs::read(final_path(&h)).unwrap(), b"lazymkv-test-mkv");
+    // Call S4 (ruling T32-E14): an approval with no answer writes no remembered file, so the earlier one stays.
+    assert_eq!(fs::read_to_string(remembered_path(&h)).unwrap(), remembered.to_string());
+    assert!(!job_log(&h, &id).contains("remember:"));
+}
+
+/// The remembered-stream-list design, the way out of call S4: a job held with remembered_streams_differ and approved
+/// with an answer writes a new remembered file that lists this scan's streams with this review's answers, and the
+/// same disc ripped again then files without a hold.
+#[test]
+fn a_differing_job_approved_with_an_answer_is_remembered_for_its_own_list() {
+    let h = two_subs(&[], json!({}));
+    let fp = h.fingerprint("movie-direct");
+    // The first rip listed a third English subtitle stream, identical to this scan's last one.
+    let own = scenario_list("movie-direct-two-subs");
+    let remembered = remembered_for_one_more(&fp, "movie-direct-two-subs", own.len() - 1);
+    fs::create_dir_all(h.data().join("remembered")).unwrap();
+    fs::write(remembered_path(&h), remembered.to_string()).unwrap();
+    let id = run_to_or_failed(&h, "NeedsReview");
+    // No remembered answer is applied, so the rules decide the two subtitle tracks and raise their own reason too.
+    assert_eq!(
+        h.record(&id).titles[0].decision.clone().unwrap().reviews,
+        vec![ReviewReason::SubtitleAmbiguous, ReviewReason::RememberedStreamsDiffer]
+    );
+    let (title, stream, answer) = two_subs_drop_answer(&h, &id);
+    approve_and_finish(&h, &id, answer);
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    // The new file replaces the earlier one: this scan's list, and the drop the owner just gave.
+    let text = fs::read_to_string(remembered_path(&h)).unwrap();
+    let written: lazymkv_core::remembered::Remembered = serde_json::from_str(&text).unwrap();
+    assert_eq!(written.titles[0].streams, Some(own.clone()), "{text}");
+    assert_eq!(list_in_scan(&h, &id, title), own);
+    let dropped = signature_in_scan(&h, &id, title, stream);
+    let drop = lazymkv_core::remembered::SubtitleOverride::Drop;
+    assert!(written.titles[0].subtitles.iter().any(|entry| entry.signature == dropped && entry.action == drop), "{text}");
+    // The second rip: the list is the same, the answers apply, and nothing holds the job.
+    fs::remove_file(final_path(&h)).unwrap();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    assert_eq!(c.ok("rip_again", json!({"job": id})), Value::Null);
+    h.remove("tok0");
+    h.insert("tok0", "movie-direct");
+    let second = id.replace("-1", "-2");
+    h.wait("the second job Filed", |h| h.job_ids().contains(&second) && h.state_of(&second) == "Filed");
+    h.settle();
+    assert!(!h.transitions(&second).iter().any(|line| line.new.as_str() == "NeedsReview"));
+    let decision = h.record(&second).titles[0].decision.clone().unwrap();
+    assert_eq!(decision.reviews, Vec::new(), "{decision:?}");
+    assert_eq!(decision.subtitles.kept.len(), 1, "{decision:?}");
 }
 
 /// Phase 3 design, part 6.6: a second rip of the same disc applies the remembered answers and files without a hold,

@@ -272,7 +272,9 @@ The plan recorded these rulings (RP1 to RP9 are the port's, in its design). The 
 - RP16. Remembered decisions are a `core` type with pure functions: a remembered title matches a scan title by source
   file, segment map and duration within 2 s, and each title's audio and subtitle overrides, kept with it, are keyed by
   the stream's signature (type, language, codec, channels, position among identical streams; per title since F10
-  below). Keeping them is phase 2's.
+  below). Keeping them is phase 2's. Since 2026-12-01 a remembered title also keeps the list of its stream
+  signatures, and its overrides apply only to a scan title that lists the same ones
+  (`docs/phase3/remembered-streams.md`).
 - RP17. Season sessions (8.5) are a `core` record with pure functions (`find`, `suggest`, `assign`, `close`); keeping
   them is phase 2's.
 - RP18. Edition naming (8.4) takes "the library folder already holds an edition-named file" and "an earlier filed copy

@@ -929,7 +929,9 @@ struct ContentVerdicts {
 /// defaults and none: phase 2 reads the library, RP18). The remembered decision of the inputs (`inputs.remembered`,
 /// `--remembered`'s or the job's remembered.json) gives the audio and subtitle facts the track overrides of the
 /// remembered title matched to the label's title, re-keyed to the narrowed title (`remembered_overrides`; spec 5, F10,
-/// the PR #6 review's V14); without one, or with no matched title, the facts carry none, as before. `decision::decide`
+/// the PR #6 review's V14); without one, or with no matched title, the facts carry none, as before; a matched title
+/// remembered for another list of streams gives none either and sets `DecisionInputs.remembered_differs`, which holds
+/// the title (the remembered-stream-list design). `decision::decide`
 /// then gives the FileDecision, and `decision::same_path_reviews` runs over the job's decisions as phase 2's engine
 /// runs it (decide holds one title, so it adds nothing here). With `--menu`, the roles of the menu section's block
 /// (`title_menu`) that the block confirms when it acts give `AudioFacts.menu` and `FactsSummary.menu_streams` (design
@@ -944,7 +946,7 @@ fn decision_section(inputs: &DecideInputs, plan: &PlanDoc, doc: &DecideDoc) -> R
     let rip_text = inputs.rip_log.as_ref().map(|log| log.text.as_str());
     let report = verify_rip(scanned, &inputs.ident, &selection, rip_text, typed.is_dvd);
     let title = rip_title(scanned, &selection);
-    let (remembered_audio, remembered_subtitles) =
+    let (remembered_audio, remembered_subtitles, remembered_differs) =
         remembered_overrides(inputs.remembered.as_ref(), &typed, scanned, &title);
     let settings = &plan.settings;
     // MSG:4047's removals as decide's own reconcile section counted them (6.2 step 7): not computed a second time.
@@ -1037,6 +1039,7 @@ fn decision_section(inputs: &DecideInputs, plan: &PlanDoc, doc: &DecideDoc) -> R
         rip_reviews,
         read_errors,
         overrides: inputs.overrides.as_ref(),
+        remembered_differs,
         settings,
     };
     // The job-level step after every title is decided (spec 7, 8.9): decide holds one title, so it never raises here.
@@ -1056,16 +1059,23 @@ fn decision_section(inputs: &DecideInputs, plan: &PlanDoc, doc: &DecideDoc) -> R
 /// position counted over the scan title can name another stream of the narrowed one; `Selection::All` drops only 3D
 /// video, so there the entries apply to the streams the matched title's own entries name. The overrides apply per
 /// matched title, whether or not the plan took the remembered title roles (RR1-14(b)). Both None without a remembered
-/// decision or a remembered title matched to `scanned`.
+/// decision or a remembered title matched to `scanned`. The third value is `DecisionInputs.remembered_differs`: the
+/// matched title was remembered for another list of streams than `scanned` lists (`remembered::track_answers`, compared
+/// over the scan title, never the narrowed one), so both lists are None and `decide` holds the title with
+/// remembered_streams_differ (spec 5; the owner's ruling of 2026-12-01, the remembered-stream-list design).
 fn remembered_overrides(
     remembered: Option<&remembered::Remembered>,
     typed: &Disc,
     scanned: &Title,
     title: &Title,
-) -> (Option<Vec<remembered::AudioOverrideEntry>>, Option<Vec<remembered::SubtitleOverrideEntry>>) {
-    let matched = remembered.and_then(|found| remembered::matched_titles(found, typed).remove(&scanned.number));
-    let Some(found) = matched else {
-        return (None, None);
+) -> (Option<Vec<remembered::AudioOverrideEntry>>, Option<Vec<remembered::SubtitleOverrideEntry>>, bool) {
+    let answers = remembered.map_or(remembered::TrackAnswers::Unmatched, |found| {
+        remembered::track_answers(found, typed, scanned.number)
+    });
+    let found = match answers {
+        remembered::TrackAnswers::Unmatched => return (None, None, false),
+        remembered::TrackAnswers::Differ => return (None, None, true),
+        remembered::TrackAnswers::Given(found) => found,
     };
     let audio = remembered::apply_audio(&found.audio, &scanned.streams);
     let subtitles = remembered::apply_subtitles(&found.subtitles, &scanned.streams);
@@ -1081,7 +1091,7 @@ fn remembered_overrides(
             subtitle_entries.push(remembered::SubtitleOverrideEntry { signature, action: (*action).clone() });
         }
     }
-    (Some(audio_entries), Some(subtitle_entries))
+    (Some(audio_entries), Some(subtitle_entries), false)
 }
 
 /// Spec 8.9 "Title and year always come from the same TMDb record as the ID": the record names the file only when it
@@ -3133,6 +3143,7 @@ SINFO:0,4,6,0,"PGS"
                 segment_map: "1".to_string(),
                 seconds: 3000,
                 role: TitleRole::Feature,
+                streams: None,
                 audio: Vec::new(),
                 subtitles: Vec::new(),
             }],
@@ -3195,6 +3206,7 @@ SINFO:0,4,6,0,"PGS"
                 segment_map: "1".to_string(),
                 seconds: 3000,
                 role: TitleRole::Feature,
+                streams: None,
                 audio: audio
                     .iter()
                     .map(|(number, action)| AudioOverrideEntry {
@@ -3379,6 +3391,90 @@ SINFO:0,4,6,0,"PGS"
         assert_eq!(all.audio.dropped, vec![(1, AudioDrop::Flagged { flags: 4 })]);
         assert_eq!(all.audio.confidence, 1.0);
         assert_eq!(layout_streams(&all), [0, 2]);
+    }
+
+    /// The remembered answers of `decide_applies_a_remembered_decisions_track_overrides` for recs/disc-b's title 0,
+    /// without a list of streams (a file written before the list existed).
+    fn disc_b_remembered() -> Remembered {
+        let title = scan_title(&disc_b_scan(), 0);
+        let audio = [
+            (1, AudioOverride::Drop),
+            (2, AudioOverride::Drop),
+            (3, AudioOverride::Keep { order: 0, default: true }),
+            (4, AudioOverride::Drop),
+        ];
+        let subtitles = [(5, SubtitleOverride::Keep { role: SubtitleRole::Sdh })];
+        remembered_for(&title.streams, &audio, &subtitles)
+    }
+
+    /// recs/disc-b's `label` decided with `remembered` given as `--remembered`.
+    fn decided_b_with(root: &Path, label: &str, remembered: &Remembered) -> FileDecision {
+        write(&root.join("remembered.json"), serde_json::to_string(remembered).unwrap());
+        let ctx = Ctx::for_test(root);
+        let rec = resolve_recording(&ctx, None, "recs/disc-b").unwrap();
+        let options = PlanOptions { remembered: Some("remembered.json".into()), ..PlanOptions::default() };
+        let doc = decide_doc(&read_decide_inputs(&ctx, &rec, label, None, None, &options).unwrap());
+        results_of(&doc.decision).decision.clone()
+    }
+
+    /// Whether any track of `decision` was decided by a remembered answer.
+    fn uses_remembered(decision: &FileDecision) -> bool {
+        decision.audio.dropped.iter().any(|(_, why)| *why == AudioDrop::Remembered)
+            || decision.subtitles.dropped.iter().any(|(_, why)| *why == SubtitleDrop::Remembered)
+            || decision.subtitles.kept.iter().any(|track| track.decided_by == "remembered")
+            || decision.audio.confidence == 1.0
+    }
+
+    /// The remembered-stream-list design: a remembered decision that keeps the scan title's own list decides exactly
+    /// as one without a list, under both selections. The list is compared over the scan title, so the eng selection,
+    /// which rips fewer streams, does not make it differ.
+    #[test]
+    fn a_remembered_decision_with_the_scans_own_list_decides_the_same() {
+        let tmp = Scratch::new("remembered-list-same");
+        let root = tmp.0.clone();
+        disc_b(&root);
+        let without = disc_b_remembered();
+        let mut with = without.clone();
+        with.titles[0].streams = Some(remembered::stream_list(&scan_title(&disc_b_scan(), 0).streams));
+        for label in ["all-tracks", "eng-only"] {
+            let before = decided_b_with(&root, label, &without);
+            let after = decided_b_with(&root, label, &with);
+            assert_eq!(after, before, "{label}");
+            assert!(uses_remembered(&after), "{label}: {after:?}");
+            assert!(!after.reviews.contains(&ReviewReason::RememberedStreamsDiffer), "{label}: {:?}", after.reviews);
+        }
+    }
+
+    /// The owner's ruling of 2026-12-01 (the remembered-stream-list design): a remembered decision given for another
+    /// list of streams (one stream fewer, or one more of an existing signature) is not applied. The tracks are decided
+    /// as without `--remembered`, and the title is held with remembered_streams_differ.
+    #[test]
+    fn a_remembered_decision_for_another_list_is_held_and_not_applied() {
+        let tmp = Scratch::new("remembered-list-differs");
+        let root = tmp.0.clone();
+        disc_b(&root);
+        let own = remembered::stream_list(&scan_title(&disc_b_scan(), 0).streams);
+        let fewer = own[..own.len() - 1].to_vec();
+        let mut more = own.clone();
+        more.push(remembered::StreamSignature { position: own[0].position + 7, ..own[0].clone() });
+        for (name, list) in [("one stream fewer", fewer), ("one stream more", more)] {
+            let mut remembered = disc_b_remembered();
+            remembered.titles[0].streams = Some(list);
+            for label in ["all-tracks", "eng-only"] {
+                let decision = decided_b_with(&root, label, &remembered);
+                assert!(decision.reviews.contains(&ReviewReason::RememberedStreamsDiffer), "{name}, {label}: {:?}", decision.reviews);
+                assert_eq!(decision.disposition, Disposition::NeedsReview, "{name}, {label}");
+                assert!(!uses_remembered(&decision), "{name}, {label}: {decision:?}");
+                let plain = doc_b(&root, label);
+                let plain = &results_of(&plain.decision).decision;
+                assert_eq!(decision.audio, plain.audio, "{name}, {label}");
+                assert_eq!(decision.subtitles, plain.subtitles, "{name}, {label}");
+            }
+        }
+        // The command prints the reason with the decision.
+        let (code, out, err) = run_in(&root, &["recs/disc-b", "all-tracks", "--remembered", "remembered.json"]);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert!(out.contains("\"remembered_streams_differ\""), "{out}");
     }
 
     /// `replay_remembered` (the PR #6 review's V14): None without the flag and for a file `plan_doc` refuses, missing

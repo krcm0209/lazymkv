@@ -451,7 +451,8 @@ judged fine to leave are not listed.
 4. **A second rip whose scan differs (T32-E24).** Today the remaining one of two identical streams takes the answer of
    the missing one, with no hold.
    Decision: hold such a job. Each remembered title keeps its list of streams, and a scan whose list differs is not
-   covered by the remembered answers. This is its own small pull request, with phase 2's replays run again.
+   covered by the remembered answers. This is its own small pull request, with phase 2's replays run again. It is
+   built, and its notes are `docs/phase3/remembered-streams.md`.
 5. **A warning in the discard question (T32-E22).** Today the question does not say that a `replaced` folder is kept.
    Decision: add the warning. In pull request 3.
 6. **The final path after the changes (T32-E27).** Today the list of answers does not show the file's path after the

@@ -105,8 +105,8 @@ The sentences are written in `core`, so `lazymkvctl` and the app show the same w
 | identity | `identity_unknown`, `identity_ambiguous` | which film this is (part 8.4) | 4 |
 | titles | `title_ambiguous`, `multiple_features`, `unnamed_cut` | each title: the film, a named cut, or not wanted (part 8.3) | 4 |
 | titles, TV | `tv_unmapped`, or a TV disc with no path | nothing in phase 3: the point says that episodes arrive in phase 4, and only discard is offered (Z12) | 4 |
-| audio | `commentary_detected`, `audio_reference_unclear`, `original_language_missing`, `no_wanted_audio` | each track: keep, commentary (dropped) or drop; which is the default | 2 |
-| subtitles | `subtitle_ambiguous` | each track: regular, SDH, forced, commentary (dropped) or drop | 2 |
+| audio | `commentary_detected`, `audio_reference_unclear`, `original_language_missing`, `no_wanted_audio`, `remembered_streams_differ` | each track: keep, commentary (dropped) or drop; which is the default | 2 |
+| subtitles | `subtitle_ambiguous`, and `remembered_streams_differ` when the title has a subtitle track to answer | each track: regular, SDH, forced, commentary (dropped) or drop | 2 |
 | collision | `path_collision` | keep both, replace the existing file, or discard (part 6.7) | 2 |
 | rip | `verify_failed`, `read_errors`, `copy_hash_errors` | accept the rip as it is, or discard and rip again | 2 |
 
@@ -172,7 +172,7 @@ After a restart the engine reads `review.json` back with the rest of the decisio
 
 ### 6.6 Remember, and labels
 
-**Remember is automatic (Z6).** Every approval or fix-after that carries an answer writes `%ProgramData%\lazymkv\remembered\<fingerprint>.json` through `decision::remember`, once the job is filed. A later job for the same disc then applies the answers and files without a hold. A remembered file that cannot be written is logged in `job.log` and never fails the job. This amends spec 11, where Remember is an action of its own.
+**Remember is automatic (Z6).** Every approval or fix-after that carries an answer writes `%ProgramData%\lazymkv\remembered\<fingerprint>.json` through `decision::remember`, once the job is filed. A later job for the same disc then applies the answers and files without a hold, unless its scan lists other audio or subtitle streams for a title than the answers were given for: that title's track answers are then set aside and the job is held with `remembered_streams_differ` (spec 5; the remembered-stream-list design, `docs/superpowers/specs/2026-12-01-remembered-stream-list-design.md`). A remembered file that cannot be written is logged in `job.log` and never fails the job. This amends spec 11, where Remember is an action of its own.
 
 **Labels (D16, spec 7).** An answer that says what a track is (regular, SDH, forced or commentary for subtitles; commentary for audio) is kept as a label in a file of its own in the job folder, `review-labels.json`, which the tuning refresh copies with the recording as it copies every file of the job folder. Each entry holds the time, the title key, the stream, the label, and the verdict the sheet showed, which is the label it replaced. The owner's own label files, `audio-labels.json` and `subtitle-labels.json`, are never written by the engine, as today (T5-R15). A review label never counts towards spec 17's rows 13 and 14, because the sheet shows lazymkv's verdict before the owner answers; `retune` does not read the new file in phase 3 (Z7). "Keep" and "drop" say what the owner wants, not what the track is, and write no label.
 

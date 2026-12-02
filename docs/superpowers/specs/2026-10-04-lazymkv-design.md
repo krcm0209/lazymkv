@@ -170,6 +170,8 @@ Job state, remembered decisions and `drives.json` are versioned JSON, written to
 
 A remembered-decisions file holds the TMDb ID and kind, and for each title its source file, segment map, duration, role (feature, cut with edition name, episode numbers, or ignored), and its audio and subtitle overrides keyed by the stream's signature (type, language, codec, channels, position among identical streams). Titles are matched by source file, segment map and duration within 2 s, never by title key. A remembered decision sets the confidence it covers to 1.00.
 
+Each title also holds the list of its audio and subtitle stream signatures, as the scan listed them when the decision was remembered. A title's audio and subtitle overrides apply only to a scan title that lists the same signatures, whatever their order. When a later scan's title lists others (a stream missing, a stream added, or a stream of another signature), none of that title's overrides is applied: its tracks are decided by 8.6 and 8.7 as for a new disc, and it gets the review reason `remembered_streams_differ`, so the job is held whatever its confidences are. The title's role, the other titles' overrides and the identity still apply, and a remembered title that holds no override is never held this way. Without this rule the one stream left of two identical ones would take position 0 and with it the answer given to the other stream. A file written before the list existed has none, and its overrides apply by signature alone, as before (the owner's ruling of 2026-12-01; the remembered-stream-list design, `docs/superpowers/specs/2026-12-01-remembered-stream-list-design.md`).
+
 ## 6. Pipeline
 
 One disc is in the disc phase at a time. Every arrival is fingerprinted and matched to its job at once. One job at a time holds the disc phase until that phase ends; meanwhile an arrival that would start a job, or resume a job other than that one, is queued before any job is created. The job in its disc phase releases it while it waits for anything, and queues to take it back (phase 2 design, part 5.4; K8, L2, L10). One job is in the file phase at a time (`file_phase_concurrency`, default 1), in first-in first-out order, with `mkvmerge`, `ffprobe` and `ffmpeg` at below-normal priority. The file phase of earlier discs runs while the next disc rips. Jobs waiting for review occupy neither the drive nor the file-phase slot.
@@ -421,6 +423,7 @@ A job files automatically only if it has no review reason and all three confiden
 | `audio_reference_unclear` | 8.6 (the content rule's veto, D21; since 2026-11-24 also the menu against the programme reference, and kept through a menu drop: "Content") |
 | `commentary_detected` | 8.6 (the content rule's commentary verdict, D15, RP7) |
 | `subtitle_ambiguous` | 8.7 |
+| `remembered_streams_differ` | 5 (a title's remembered track overrides were given for another list of streams) |
 | `path_collision` | 7, 8.9 |
 | `copy_hash_errors` | 6.3 |
 | `verify_failed`, `read_errors` | 6.2 |
@@ -628,7 +631,7 @@ Actions, reached through `lazymkvctl review`, which prints a job's review docume
 - **Approve**: continue with the reviewed decisions (extraction first for disc-copy jobs).
 - **Discard**: delete the job's staging data.
 - **Retry**: for failed jobs.
-- **Remember**: automatic, not an action of its own: every approval or re-finalise that carries an answer stores the decisions against the fingerprint once the job is filed, and a later job for the same fingerprint applies them; a remembered file that cannot be written is logged in `job.log` and never fails the job (phase 3 design, Z6).
+- **Remember**: automatic, not an action of its own: every approval or re-finalise that carries an answer stores the decisions against the fingerprint once the job is filed, and a later job for the same fingerprint applies them (a title's track decisions only while its scan lists the same streams, section 5); a remembered file that cannot be written is logged in `job.log` and never fails the job (phase 3 design, Z6).
 - **Rip again**: arm a new job for a disc that was already ripped.
 - **Re-finalise** (from history, while the raw data is retained): change decisions for a filed job and file again under the rules in section 7.
 
