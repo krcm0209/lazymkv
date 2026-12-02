@@ -65,6 +65,9 @@ This plan covers pull request 3 of the design's part 13. Pull requests 4 to 7 ea
 
 The plan is written for the recommended answer of each. Another answer changes only the tasks named.
 
+**Answered by the owner on 2026-12-02: the recommended answer for each of the four ("As recommended").** No task
+changes. The owner approved the plan with these answers on the same day.
+
 1. **A title that is no longer wanted.** The design's part 7 gives fix-after a third filing rule: a title that is no
    longer wanted has its filed file deleted. Only a title answer can make a title not wanted, and title answers arrive
    with pull request 4 (T32-R1). Options: (a) pull request 4 builds this rule with the title answers, where a whole job
