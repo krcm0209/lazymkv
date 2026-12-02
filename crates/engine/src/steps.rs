@@ -34,7 +34,7 @@ use lazymkv_core::remembered::{Collision, Overrides, Remembered};
 use lazymkv_core::review::{sorted_unique, Note, ReviewReason};
 use lazymkv_core::robot::lines::RunSummary;
 use lazymkv_core::robot::{parse, Scan};
-use lazymkv_core::settings::version_triple;
+use lazymkv_core::settings::{same_path, version_triple};
 use lazymkv_core::subtitle::text::READING;
 use lazymkv_core::tracks::subtitle::step10_runs;
 use lazymkv_core::ustar::{ustar_entry, DEFAULT_PROFILE_NAME};
@@ -2098,7 +2098,9 @@ impl Step<'_> {
     /// 1, V7 and RR1-9).
     ///
     /// Once every title is filed, `remember_answers` writes the job's answers as the disc's remembered decision (phase 3
-    /// design, part 6.6); it feeds no event and never changes the outcome.
+    /// design, part 6.6); it feeds no event and never changes the outcome. Then the job's `Replace` answers are
+    /// forgotten from its review.json (T33-R7) with the job.log line `the replace answers of this filing are used and
+    /// forgotten`; an Err of that is the one job.log line `forget: <error>` and changes nothing else.
     fn file(&self) -> Outcome {
         let failed = |failure| Event::FileFailed { failure };
         let plan = self.job_plan(failed)?;
@@ -2241,6 +2243,12 @@ impl Step<'_> {
             self.record_filed(key, &path.path)?;
         }
         self.remember_answers(plan, &answers);
+        // T33-R7: a replace answer is used once; keep-both answers stay, so a re-filing keeps the copy label.
+        match review_store::forget_collisions(&self.job.job_dir, &|answer| answer.action != Collision::Replace) {
+            Ok(true) => self.log("the replace answers of this filing are used and forgotten"),
+            Ok(false) => {}
+            Err(error) => self.log(&format!("forget: {error}")),
+        }
         Ok(event(Event::FileDone))
     }
 
@@ -2289,11 +2297,22 @@ impl Step<'_> {
 
     /// `collided` with `note`, when it is not empty, after the job.log line's end: `... is deleted. <note>` (ruling
     /// T32-E22: where a library file moved aside now is). Def: T32-E22. Use: T32-E22.
+    ///
+    /// T33-R7: before the record edit is posted, every collision answer of the job's review.json for `path`
+    /// (`settings::same_path`) is forgotten, so the sheet asks again; when one was, the job.log line `<key>: the
+    /// earlier answer for <path> is forgotten, so the sheet asks again` follows the hold's line. A review.json that
+    /// cannot be read or written gives FileFailed { Unknown } with `<key>: <error>`, and the job is not held.
     fn collided_noting(&self, key: &str, path: &str, sentence: &str, note: &str) -> Outcome {
+        let failed = |failure| Event::FileFailed { failure };
+        let forgotten = review_store::forget_collisions(&self.job.job_dir, &|answer| !same_path(&answer.path, path))
+            .map_err(|error| unknown(failed, format!("{key}: {error}")))?;
         let note = if note.is_empty() { String::new() } else { format!(". {note}") };
         self.log(&format!(
             "{key}: {sentence}; the job is held for review with path_collision and its partial file is deleted{note}"
         ));
+        if forgotten {
+            self.log(&format!("{key}: the earlier answer for {path} is forgotten, so the sheet asks again"));
+        }
         let mut after = self.job.record.clone();
         hold_for_collision(&mut after, key, path.to_string());
         let mut reasons = job_summary(&after).review_reasons;

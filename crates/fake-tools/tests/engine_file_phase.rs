@@ -1667,6 +1667,85 @@ fn a_file_that_appears_after_the_move_holds_the_job_and_says_where_the_library_f
     assert_eq!(fs::read(&moved).unwrap(), b"already here");
 }
 
+/// The collision answers of the job folder's review.json, as `[path, action]` pairs.
+fn collision_answers(h: &Harness, id: &str) -> Vec<(String, String)> {
+    let review = json_of(&h.job_dir(id).join("review.json"));
+    let answers = review["overrides"]["collision"].as_array().cloned().unwrap_or_default();
+    answers.iter().map(|a| (a["path"].as_str().unwrap().to_string(), a["action"].as_str().unwrap().to_string())).collect()
+}
+
+/// T33-R7: the hold for a file that appears after the move forgets the replace answer for the path, so an approval
+/// with no answer holds the job again with path_collision and the file that appeared is kept, and the sheet asks
+/// again with the collision item and the file's size.
+#[test]
+fn a_file_that_appears_after_the_move_is_asked_again() {
+    let h = harness(&[], json!({}));
+    let id = held(&h);
+    let target = final_path(&h);
+    h.file_rename_with(|from, to| {
+        if !from_replaced(from) && !to.exists() {
+            fs::write(to, b"late").unwrap();
+        }
+        None
+    });
+    let path = decided_path(&h, &id);
+    let answer = json!({"collision": [{"path": path, "action": "replace"}]});
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": answer}));
+    h.wait("FileCollided", |h| events(h, &id).iter().any(|e| matches!(e, Event::FileCollided { .. })));
+    h.settle();
+    assert_eq!(h.record(&id).state, State::NeedsReview { held: Held::DispositionGate });
+    assert_eq!(collision_answers(&h, &id), vec![], "the replace answer is forgotten");
+    let line = format!("{KEY}: the earlier answer for {path} is forgotten, so the sheet asks again");
+    assert_eq!(job_log(&h, &id).lines().filter(|l| *l == line).count(), 1, "{}", job_log(&h, &id));
+    // An approval with no answer is held again with path_collision, and the file that appeared stays.
+    let before = events(&h, &id).len();
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": {}}));
+    h.wait("held again", |h| events(h, &id).len() > before && h.state_of(&id) == "NeedsReview");
+    h.settle();
+    let record = h.record(&id);
+    assert_eq!(record.state, State::NeedsReview { held: Held::DispositionGate });
+    assert!(record.titles[0].decision.as_ref().unwrap().reviews.contains(&ReviewReason::PathCollision));
+    assert_eq!(fs::read(&target).unwrap(), b"late");
+    let doc = c.ok("review", json!({"job": id}));
+    let items = doc["titles"][0]["items"].as_array().unwrap();
+    let collision = items.iter().find(|item| item["kind"] == json!("collision")).unwrap_or_else(|| panic!("{doc}"));
+    let file: Vec<&str> = collision["evidence"].as_array().unwrap().iter().filter(|e| e["kind"] == json!("file"))
+        .map(|e| e["text"].as_str().unwrap()).collect();
+    assert_eq!(file.len(), 1, "{doc}");
+    assert!(file[0].starts_with("4 bytes, "), "{file:?}");
+}
+
+/// T33-R7: once the job files, its replace answer is forgotten and its track answer stays.
+#[test]
+fn a_used_replace_answer_is_forgotten_once_the_job_files() {
+    let h = two_subs(&[], json!({}));
+    let id = held(&h);
+    let (_, stream, mut answer) = two_subs_drop_answer(&h, &id);
+    answer["collision"] = json!([{"path": decided_path(&h, &id), "action": "replace"}]);
+    approve_and_finish(&h, &id, answer);
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(collision_answers(&h, &id), vec![]);
+    let review = json_of(&h.job_dir(&id).join("review.json"));
+    let subtitles = review["overrides"]["subtitles"].as_array().unwrap();
+    assert!(subtitles.iter().any(|s| s["stream"] == json!(stream) && s["action"] == json!("drop")), "{review}");
+    let line = "the replace answers of this filing are used and forgotten";
+    assert_eq!(job_log(&h, &id).lines().filter(|l| *l == line).count(), 1, "{}", job_log(&h, &id));
+}
+
+/// T33-R7: a keep-both answer stays once the job files, so a job filed under a copy label is filed there again.
+#[test]
+fn a_keep_both_answer_stays_after_the_job_files() {
+    let h = harness(&[], json!({}));
+    let id = held(&h);
+    let path = decided_path(&h, &id);
+    approve_and_finish(&h, &id, json!({"collision": [{"path": path, "action": "keep_both"}]}));
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(collision_answers(&h, &id), vec![(path, "keep_both".to_string())]);
+    assert!(!job_log(&h, &id).contains("forgotten"), "{}", job_log(&h, &id));
+}
+
 #[test]
 fn filed_records_path_size_mtime_and_filed_unix() {
     let h = harness(&[], json!({}));
