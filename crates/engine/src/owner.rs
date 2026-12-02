@@ -1574,9 +1574,10 @@ impl Owner {
     /// dataset copy is retried (`start_copies`, call 10), and every failed recordings refresh (design part 7.5), so on
     /// an idle engine a copy waits for `tuning_root` at most a cleanup period; the pass reads each record as it is when
     /// it starts, so a copy that lands during it frees the staging data at the next pass (C2). Each job's
-    /// `library_roots` are its own settings' `movies_root` and `tv_root` that are set (phase 3 design, part 6.8). A
-    /// Discarded job whose dataset copy thread still runs is left out of the pass, so its staging folder is never
-    /// deleted under a running copy; `copy_ended` starts another pass for it (P3-T10).
+    /// `library_roots` are its own settings' `movies_root` and `tv_root` that are set (phase 3 design, part 6.8), and
+    /// its `tuning_root` its own settings' (ruling T33-R11). A Discarded job whose dataset copy thread still runs is
+    /// left out of the pass, so its staging folder and its dataset copy are never deleted under a running copy;
+    /// `copy_ended` starts another pass for it (P3-T10).
     fn start_cleanup(&mut self) {
         self.start_copies();
         for id in std::mem::take(&mut self.refresh_failed) {
@@ -1598,6 +1599,7 @@ impl Owner {
                     .into_iter()
                     .filter_map(|root| configured_root(root.as_deref()).map(str::to_string))
                     .collect(),
+                tuning_root: job.settings.tuning_root.clone(),
                 retention_days: job.settings.retention_days,
                 lookups: Arc::clone(&job.lookups),
             })
