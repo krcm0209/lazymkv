@@ -489,12 +489,16 @@ pub(crate) fn library_unread(path: &NamedPath, error: &io::Error) -> String {
 /// not be read: <error>`), `<folder>` being the film's folder `<root>/<components[0]>` (or `path.path` without
 /// components), for the final path's metadata, the folder's listing, an entry of it and an entry's metadata. NotFound
 /// reads as absent, as before, so inputs that read without error give the same facts and decide's output is unchanged.
+///
+/// Changed (design part 7, Z26; ruling T33-R4): the job's own files `own` (`is_own`) are left out. Such a file at
+/// `path.path` is no collision, and such a file of the film's folder gives no edition fact. A file at a recorded path
+/// that does not match its record counts as any other file. A read error of `is_own` is the same sentence.
 /// Def: T24, its errors T3-18. Use: T24.
-pub(crate) fn library_facts(path: &NamedPath, style: EditionStyle) -> Result<LibraryFacts, String> {
+pub(crate) fn library_facts(path: &NamedPath, style: EditionStyle, own: &[FiledFile]) -> Result<LibraryFacts, String> {
     let folder = film_folder(path);
     let unread = |error: io::Error| library_unread(path, &error);
     let path_collision = match fs::metadata(&path.path) {
-        Ok(_) => true,
+        Ok(_) => !is_own(Path::new(&path.path), own).map_err(unread)?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => false,
         Err(error) => return Err(unread(error)),
     };
@@ -515,7 +519,7 @@ pub(crate) fn library_facts(path: &NamedPath, style: EditionStyle) -> Result<Lib
             Err(error) if error.kind() == io::ErrorKind::NotFound => false,
             Err(error) => return Err(unread(error)),
         };
-        if is_dir {
+        if is_dir || is_own(&entry.path(), own).map_err(unread)? {
             continue;
         }
         if let Ok(name) = entry.file_name().into_string() {
@@ -939,7 +943,6 @@ pub(crate) fn refetch_stale(
 }
 
 /// The files `record`'s job put in the library: each title's `in_library` (ruling T33-R4). Def: T33-8.
-#[cfg_attr(not(test), allow(dead_code))] // a later task of the pull request uses it
 pub(crate) fn own_files(record: &JobRecord) -> Vec<FiledFile> {
     record.titles.iter().filter_map(|title| title.in_library.clone()).collect()
 }
@@ -947,15 +950,15 @@ pub(crate) fn own_files(record: &JobRecord) -> Vec<FiledFile> {
 /// Whether the file at `path` is one the job put in the library: an entry of `own` names `path` (`same_path`, which
 /// ignores letter case) and `path` is a regular file of that entry's size and modification time in whole seconds. A
 /// path no entry names is not read. A missing file, a folder and any difference are `Ok(false)`; any other read error
-/// is the Err (ruling T33-R4). Def: T33-8.
-#[cfg_attr(not(test), allow(dead_code))] // a later task of the pull request uses it
+/// is the Err (ruling T33-R4). The path is read without following a link, so a link there is never own (T33-E12).
+/// Def: T33-8.
 pub(crate) fn is_own(path: &Path, own: &[FiledFile]) -> io::Result<bool> {
     let shown = path.to_string_lossy();
     let named: Vec<&FiledFile> = own.iter().filter(|entry| same_path(&entry.path, &shown)).collect();
     if named.is_empty() {
         return Ok(false);
     }
-    let meta = match fs::metadata(path) {
+    let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
@@ -1037,6 +1040,19 @@ mod tests {
         assert!(!is_own(&folder, &[entry(folder.to_str().unwrap(), meta.len(), folder_time)]).unwrap());
     }
 
+    /// Ruling T33-E12: a link at a recorded path is never the job's own, even to a file of the recorded size and time.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_at_a_recorded_path_is_not_the_jobs_own() {
+        let s = Scratch::new("own-link");
+        let target = s.write_path("elsewhere/film.mkv", "sixteen bytes!!!");
+        let link = s.0.join("Movies/film.mkv");
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let recorded = FiledFile { path: link.to_str().unwrap().to_string(), ..filed_as(&target, 0) };
+        assert!(!is_own(&link, &[recorded]).unwrap());
+    }
+
     #[test]
     fn the_own_files_of_a_job_are_its_titles_in_library_entries() {
         let entry = |path: &str| FiledFile { path: path.to_string(), size: 1, mtime_unix: 2 };
@@ -1086,7 +1102,7 @@ mod tests {
         s.write(&format!("{folder}/{folder} - 1080p 2.mkv"), "x");
         s.write(&format!("{folder}/poster.jpg"), "x");
         assert_eq!(
-            library_facts(&path, EditionStyle::Jellyfin).unwrap(),
+            library_facts(&path, EditionStyle::Jellyfin, &[]).unwrap(),
             LibraryFacts {
                 folder_has_edition_named_file: true,
                 earlier_edition_names: [("extended cut".to_string(), "Extended Cut".to_string())].into(),
@@ -1094,7 +1110,7 @@ mod tests {
                 copy_labels_taken: 0,
             }
         );
-        assert_eq!(library_facts(&path, EditionStyle::Combined).unwrap(), LibraryFacts::default());
+        assert_eq!(library_facts(&path, EditionStyle::Combined, &[]).unwrap(), LibraryFacts::default());
     }
 
     #[test]
@@ -1104,7 +1120,7 @@ mod tests {
         let folder = path.components[0].clone();
         s.write(&format!("{folder}/{}", path.components[1]), "x");
         s.write(&format!("{folder}/{folder} - 2160p Theatrical Cut {{edition-Theatrical Cut}}.mkv"), "x");
-        let facts = library_facts(&path, EditionStyle::Combined).unwrap();
+        let facts = library_facts(&path, EditionStyle::Combined, &[]).unwrap();
         assert!(facts.path_collision && facts.folder_has_edition_named_file);
         assert_eq!(facts.earlier_edition_names, [("theatrical".to_string(), String::new())].into());
     }
@@ -1112,7 +1128,7 @@ mod tests {
     #[test]
     fn a_missing_film_folder_gives_no_facts() {
         let s = Scratch::new("no-film-folder");
-        assert_eq!(library_facts(&film_path(&s.0), EditionStyle::Jellyfin).unwrap(), LibraryFacts::default());
+        assert_eq!(library_facts(&film_path(&s.0), EditionStyle::Jellyfin, &[]).unwrap(), LibraryFacts::default());
     }
 
     /// Ruling W22: a film folder that cannot be listed is an error naming it, not a folder holding nothing. A regular
@@ -1123,8 +1139,63 @@ mod tests {
         let path = film_path(&s.0);
         let folder = s.0.join(&path.components[0]);
         std::fs::write(&folder, b"").unwrap();
-        let error = library_facts(&path, EditionStyle::Jellyfin).unwrap_err();
+        let error = library_facts(&path, EditionStyle::Jellyfin, &[]).unwrap_err();
         assert!(error.starts_with(&format!("the library folder {} could not be read: ", folder.display())), "{error}");
+    }
+
+    /// The record of the file at `path` as File writes it (ruling T33-R4), its size `size_off` bytes larger.
+    fn filed_as(path: &Path, size_off: u64) -> FiledFile {
+        let meta = fs::metadata(path).unwrap();
+        let mtime_unix = meta.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        FiledFile { path: path.to_str().unwrap().to_string(), size: meta.len() + size_off, mtime_unix }
+    }
+
+    /// Design part 7 (Z26): the job's own file at the final path is no collision and no earlier copy.
+    #[test]
+    fn the_jobs_own_file_at_the_final_path_is_no_collision() {
+        let s = Scratch::new("own-final-path");
+        let path = film_path(&s.0);
+        let own = s.write_path(&format!("{}/{}", path.components[0], path.components[1]), "x");
+        let facts = library_facts(&path, EditionStyle::Jellyfin, &[filed_as(&own, 0)]).unwrap();
+        assert_eq!(facts, LibraryFacts::default());
+    }
+
+    /// Design part 7 (Z26): the job's own plain file is left out of the edition names; another job's edition stays.
+    #[test]
+    fn the_jobs_own_file_is_no_earlier_copy_for_the_edition_names() {
+        let s = Scratch::new("own-edition-names");
+        let path = film_path(&s.0);
+        let folder = path.components[0].clone();
+        let own = s.write_path(&format!("{folder}/{}", path.components[1]), "x");
+        s.write(&format!("{folder}/{folder} - 1080p Director's Cut.mkv"), "x");
+        let facts = library_facts(&path, EditionStyle::Jellyfin, &[filed_as(&own, 0)]).unwrap();
+        assert!(!facts.path_collision);
+        assert!(facts.folder_has_edition_named_file);
+        assert_eq!(facts.earlier_edition_names, [("director's cut".to_string(), "Director's Cut".to_string())].into());
+    }
+
+    /// Ruling T33-R4: a file at a recorded path whose size differs from its record is not the job's own.
+    #[test]
+    fn a_file_at_the_recorded_path_that_does_not_match_counts_as_any_other_file() {
+        let s = Scratch::new("own-mismatch");
+        let path = film_path(&s.0);
+        let file = s.write_path(&format!("{}/{}", path.components[0], path.components[1]), "x");
+        let facts = library_facts(&path, EditionStyle::Jellyfin, &[filed_as(&file, 1)]).unwrap();
+        assert!(facts.path_collision);
+        assert_eq!(facts.earlier_edition_names, [("theatrical".to_string(), String::new())].into());
+    }
+
+    /// Ruling T33-E12: a link at the final path to a file of the recorded size and time is a collision.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_at_the_final_path_is_a_collision() {
+        let s = Scratch::new("own-link-final");
+        let path = film_path(&s.0);
+        let target = s.write_path("elsewhere/film.mkv", "x");
+        fs::create_dir_all(s.0.join(&path.components[0])).unwrap();
+        std::os::unix::fs::symlink(&target, &path.path).unwrap();
+        let recorded = FiledFile { path: path.path.clone(), ..filed_as(&target, 0) };
+        assert!(library_facts(&path, EditionStyle::Jellyfin, &[recorded]).unwrap().path_collision);
     }
 
     /// A library file `Film - 1080p.mkv` holding `bytes` in `<scratch>/library`, and the job's `replaced` folder

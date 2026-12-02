@@ -57,9 +57,9 @@ use serde_json::{json, Value};
 
 use crate::arrival::{chain_inputs, round_inputs};
 use crate::file_phase::{
-    engine_decide_inputs, library_facts, library_unread, lookup_word, move_aside, partial_path, put_back_landing,
-    put_back_with, read_back_inputs, refetch_stale, refreshed_plan, replaced_dir, staged_text, OwedCheck, Refetched,
-    RenameFn,
+    engine_decide_inputs, is_own, library_facts, library_unread, lookup_word, move_aside, own_files, partial_path,
+    put_back_landing, put_back_with, read_back_inputs, refetch_stale, refreshed_plan, replaced_dir, staged_text,
+    OwedCheck, Refetched, RenameFn,
 };
 use crate::owner::{action_tag, panic_text, JobContext, Outbox, StepResult, StepRunner};
 use crate::restart::READ_BACK_LINE;
@@ -1720,9 +1720,11 @@ impl Step<'_> {
     /// hold a collision). The film folder does not change with the edition, so this settles at once; facts seen before
     /// end it too. A keep-both answer for the plain path whose facts were read ends it at the copy-labelled path decide
     /// gives from that plain path, through `free_copy`'s probe for the next free copy label (phase 3 design, part 6.7;
-    /// P3-T11b). The decision fed is the document's (Ruling R24.3). Err is the reason the inputs, the library facts
-    /// (`library_facts`' error, Ruling W22, or `free_copy`'s) or the decision could not be made.
+    /// P3-T11b). The decision fed is the document's (Ruling R24.3). Both reads leave out the job's own files
+    /// (`own_files`; design part 7, Z26). Err is the reason the inputs, the library facts (`library_facts`' error,
+    /// Ruling W22, or `free_copy`'s) or the decision could not be made.
     fn title_doc(&self, ctx: &Ctx, plan: &Plan, key: &str) -> Result<DecideDoc, String> {
+        let own = own_files(&self.job.record);
         let probes = lock(&self.steps.probes).get(&(self.id.to_string(), key.to_string())).cloned();
         let mut inputs = match &probes {
             Some(probes) => engine_decide_inputs(ctx, self.job, plan, key, probes, LibraryFacts::default())?,
@@ -1751,12 +1753,12 @@ impl Step<'_> {
                 inputs.library.path_collision && read_at.as_ref().and_then(answered) == Some(Collision::KeepBoth);
             if let (true, Some(named), Some(plain)) = (kept_both, &path, &read_at) {
                 if named.path != *plain && plain_path_of(&mut inputs).as_ref() == Some(plain) {
-                    return free_copy(&mut inputs, doc, named.clone());
+                    return free_copy(&mut inputs, doc, named.clone(), &own);
                 }
             }
             let style = self.job.settings.edition_style;
             read_at = path.as_ref().map(|named| named.path.clone());
-            let facts = path.map(|path| library_facts(&path, style)).transpose()?.unwrap_or_default();
+            let facts = path.map(|path| library_facts(&path, style, &own)).transpose()?.unwrap_or_default();
             if seen.contains(&facts) {
                 return Ok(doc);
             }
@@ -2458,15 +2460,30 @@ fn plain_path_of(inputs: &mut DecideInputs) -> Option<String> {
 /// there (a file, a folder, a link) `inputs.library.copy_labels_taken` grows by 1 and decide runs again, the plain
 /// path's other facts standing (no `library_facts` read of a copy path). NotFound gives the document deciding that
 /// path; with copy `COPY_LABEL_MAX` taken too it gives that last document, and the never-replacing rename then holds
-/// the job. Any other read error is `library_unread`'s sentence, as `library_facts` gives it (Ruling W22); a skipped
-/// decision is its sentence. It runs in the Decide step, never on the owner thread. Def: P3-T11b. Use: `title_doc`.
-fn free_copy(inputs: &mut DecideInputs, mut doc: DecideDoc, mut copy: NamedPath) -> Result<DecideDoc, String> {
+/// the job. A file there that is the job's own (`is_own` over `own`; design part 7, Z26) counts as free, so
+/// the document deciding that path is given. Any other read error, `is_own`'s too, is `library_unread`'s sentence, as
+/// `library_facts` gives it (Ruling W22); a skipped decision is its sentence. It runs in the Decide step, never on the
+/// owner thread. Def: P3-T11b. Use: `title_doc`.
+fn free_copy(
+    inputs: &mut DecideInputs,
+    mut doc: DecideDoc,
+    mut copy: NamedPath,
+    own: &[FiledFile],
+) -> Result<DecideDoc, String> {
     loop {
         match fs::symlink_metadata(&copy.path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(doc),
             Err(error) => return Err(library_unread(&copy, &error)),
-            Ok(_) if KEEP_BOTH_COPY + inputs.library.copy_labels_taken >= COPY_LABEL_MAX => return Ok(doc),
-            Ok(_) => inputs.library.copy_labels_taken += 1,
+            Ok(_) => {
+                let unread = |error: io::Error| library_unread(&copy, &error);
+                if is_own(Path::new(&copy.path), own).map_err(unread)? {
+                    return Ok(doc);
+                }
+                if KEEP_BOTH_COPY + inputs.library.copy_labels_taken >= COPY_LABEL_MAX {
+                    return Ok(doc);
+                }
+                inputs.library.copy_labels_taken += 1;
+            }
         }
         doc = decide_doc(inputs);
         copy = match &doc.decision {
