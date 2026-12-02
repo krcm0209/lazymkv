@@ -1064,6 +1064,7 @@ impl Step<'_> {
                 rip_reviews: Vec::new(),
                 decision: None,
                 filed: None,
+                in_library: None,
                 rip_started_ms: None,
             })
             .collect();
@@ -2379,14 +2380,20 @@ impl Step<'_> {
     }
 
     /// Records the file at `path` as the title `key`'s filed file: its path, size and modification time (design part
-    /// 6.5). Err is FileFailed { Unknown } when it cannot be read, or the cancelled result.
+    /// 6.5). The same record goes to `in_library`, the job's own file (ruling T33-R4). Err is FileFailed { Unknown }
+    /// when it cannot be read, or the cancelled result.
     fn record_filed(&self, key: &str, path: &str) -> Result<(), StepResult> {
         let failed = |failure| Event::FileFailed { failure };
         let meta = fs::metadata(path).map_err(|error| unknown(failed, format!("{path}: {error}")))?;
         let modified = meta.modified().ok().and_then(|time| time.duration_since(UNIX_EPOCH).ok());
         let mtime_unix = modified.map_or(0, |at| at.as_secs());
         let filed = FiledFile { path: path.to_string(), size: meta.len(), mtime_unix };
-        if !self.post_title(key, move |title| title.filed = Some(filed)) {
+        let in_library = Some(filed.clone());
+        let edit = move |title: &mut TitleRecord| {
+            title.filed = Some(filed);
+            title.in_library = in_library;
+        };
+        if !self.post_title(key, edit) {
             return Err(cancelled());
         }
         Ok(())
@@ -2617,7 +2624,7 @@ mod tests {
         let mut title = TitleRecord {
             key: "t00-00800".to_string(), scan_title: 0, rip_index: None, attempts: 1, verified: false,
             verify_failures: 0, read_errors: Vec::new(), rip_reviews: Vec::new(), decision: None, filed: None,
-            rip_started_ms: Some(1_700_000_000_123),
+            in_library: None, rip_started_ms: Some(1_700_000_000_123),
         };
         assert_eq!(rip_started_text(&title, &host).as_deref(), Some("2023-11-14 22:13:20.123"));
         title.rip_started_ms = None;

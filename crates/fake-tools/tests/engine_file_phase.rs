@@ -1785,6 +1785,7 @@ fn filed_records_path_size_mtime_and_filed_unix() {
     let record = h.record(&id);
     let filed = record.titles[0].filed.clone().unwrap();
     assert_eq!((PathBuf::from(&filed.path), filed.size, filed.mtime_unix), (target.clone(), 16, mtime));
+    assert_eq!(record.titles[0].in_library, record.titles[0].filed);
     assert_eq!(record.filed_unix, Some(h.host().now_unix()));
     let sent: Vec<NotifyEvent> = h.notifications().into_iter().map(|n| n.event).collect();
     assert_eq!(sent, vec![NotifyEvent::DiscDone, NotifyEvent::Filed]);

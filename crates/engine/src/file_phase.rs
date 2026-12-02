@@ -25,7 +25,8 @@ use lazymkv_core::recording::{read_text, text_mode, Encoding, Errors, Tree};
 use lazymkv_core::reconcile::{reconcile, RipLog, RIP_LOG_NAMES};
 use lazymkv_core::review_doc::REVIEW_FILE;
 use lazymkv_core::robot::parse;
-use lazymkv_core::settings::{EditionStyle, Settings};
+use lazymkv_core::record::{FiledFile, JobRecord};
+use lazymkv_core::settings::{same_path, EditionStyle, Settings};
 use lazymkv_core::subtitle::text::READING;
 use lazymkv_dev::cmd::decide::{
     audio_section, read_decide_inputs, read_level_md5, read_subs, read_unread, rec_folder, replay_answers,
@@ -937,11 +938,42 @@ pub(crate) fn refetch_stale(
     done
 }
 
+/// The files `record`'s job put in the library: each title's `in_library` (ruling T33-R4). Def: T33-8.
+#[cfg_attr(not(test), allow(dead_code))] // a later task of the pull request uses it
+pub(crate) fn own_files(record: &JobRecord) -> Vec<FiledFile> {
+    record.titles.iter().filter_map(|title| title.in_library.clone()).collect()
+}
+
+/// Whether the file at `path` is one the job put in the library: an entry of `own` names `path` (`same_path`, which
+/// ignores letter case) and `path` is a regular file of that entry's size and modification time in whole seconds. A
+/// path no entry names is not read. A missing file, a folder and any difference are `Ok(false)`; any other read error
+/// is the Err (ruling T33-R4). Def: T33-8.
+#[cfg_attr(not(test), allow(dead_code))] // a later task of the pull request uses it
+pub(crate) fn is_own(path: &Path, own: &[FiledFile]) -> io::Result<bool> {
+    let shown = path.to_string_lossy();
+    let named: Vec<&FiledFile> = own.iter().filter(|entry| same_path(&entry.path, &shown)).collect();
+    if named.is_empty() {
+        return Ok(false);
+    }
+    let meta = match fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if !meta.is_file() {
+        return Ok(false);
+    }
+    let modified = meta.modified().ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok());
+    let mtime_unix = modified.map_or(0, |at| at.as_secs());
+    Ok(named.iter().any(|entry| entry.size == meta.len() && entry.mtime_unix == mtime_unix))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use lazymkv_clients::{PendingReason, RecordedTransport};
     use lazymkv_core::naming::join;
+    use lazymkv_core::record::{JobRecord, TitleRecord, JOB_FORMAT};
     use lazymkv_core::testsupport::{Scratch, ScratchExt};
 
     #[test]
@@ -970,6 +1002,72 @@ mod tests {
     #[test]
     fn a_partial_file_is_named_by_job_and_title_key() {
         assert_eq!(partial_path("/lib/Movies", "abc-1", "t00-00800"), std::path::Path::new("/lib/Movies/.lazymkv-partial/abc-1-t00-00800.mkv.partial"));
+    }
+
+    /// Ruling T33-R4: the job's own file is the file at an `in_library` path with that entry's size and modification
+    /// time in whole seconds.
+    #[test]
+    fn a_file_is_the_jobs_own_only_at_its_path_size_and_time() {
+        let s = Scratch::new("own-file");
+        let file = s.write_path("Movies/Synthetic Movie (2001)/film.mkv", "sixteen bytes!!!");
+        let mtime = fs::metadata(&file).unwrap().modified().unwrap();
+        let mtime_unix = mtime.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let entry = |path: &str, size: u64, mtime_unix: u64| FiledFile { path: path.to_string(), size, mtime_unix };
+        let shown = file.to_str().unwrap();
+        let named = |own: Vec<FiledFile>| is_own(&file, &own).unwrap();
+        assert!(named(vec![entry(shown, 16, mtime_unix)]));
+        // The same path in another letter case is the same path.
+        let upper = format!("{}/FILM.MKV", file.parent().unwrap().to_str().unwrap());
+        assert!(named(vec![entry(&upper, 16, mtime_unix)]));
+        // Any entry of several can name it.
+        assert!(named(vec![entry("/elsewhere/other.mkv", 16, mtime_unix), entry(shown, 16, mtime_unix)]));
+        // One byte more, a time one second later, a path no entry names, and no entry at all are not own.
+        assert!(!named(vec![entry(shown, 17, mtime_unix)]));
+        assert!(!named(vec![entry(shown, 16, mtime_unix + 1)]));
+        assert!(!named(vec![entry("/elsewhere/other.mkv", 16, mtime_unix)]));
+        assert!(!named(vec![]));
+        // A file that is gone is not own, and is not an error.
+        let gone = file.with_file_name("gone.mkv");
+        assert!(!is_own(&gone, &[entry(gone.to_str().unwrap(), 16, mtime_unix)]).unwrap());
+        // A folder at the path is not own, even with a matching size and time.
+        let folder = s.0.join("Movies/Synthetic Movie (2001)/folder.mkv");
+        fs::create_dir_all(&folder).unwrap();
+        let meta = fs::metadata(&folder).unwrap();
+        let folder_time = meta.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        assert!(!is_own(&folder, &[entry(folder.to_str().unwrap(), meta.len(), folder_time)]).unwrap());
+    }
+
+    #[test]
+    fn the_own_files_of_a_job_are_its_titles_in_library_entries() {
+        let entry = |path: &str| FiledFile { path: path.to_string(), size: 1, mtime_unix: 2 };
+        let title = |key: &str, in_library: Option<FiledFile>| TitleRecord {
+            key: key.to_string(), scan_title: 0, rip_index: None, attempts: 0, verified: false, verify_failures: 0,
+            read_errors: vec![], rip_reviews: vec![], decision: None, filed: None, in_library, rip_started_ms: None,
+        };
+        let record = JobRecord {
+            format: JOB_FORMAT.to_string(),
+            id: "abc-1".to_string(),
+            fingerprint: "ABC".to_string(),
+            disc_id: None,
+            drive: "tok0".to_string(),
+            created_unix: 1,
+            updated_unix: 2,
+            state: State::Filed,
+            message: None,
+            rip_again: false,
+            profile: "job.mmcp.xml".to_string(),
+            plan: None,
+            titles: vec![
+                title("t00", Some(entry("/lib/a.mkv"))),
+                title("t01", None),
+                title("t02", Some(entry("/lib/b.mkv"))),
+            ],
+            filed_unix: Some(3),
+            collisions: vec![],
+            notes: vec![],
+            tuning_copy: None,
+        };
+        assert_eq!(own_files(&record), vec![entry("/lib/a.mkv"), entry("/lib/b.mkv")]);
     }
 
     fn film_path(root: &std::path::Path) -> NamedPath {

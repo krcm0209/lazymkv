@@ -546,6 +546,7 @@ SINFO:0,3,6,0,"PGS"
                 rip_reviews: vec![],
                 decision: Some(decision(disc)),
                 filed: None,
+                in_library: None,
                 rip_started_ms: None,
             }],
             filed_unix: None,
