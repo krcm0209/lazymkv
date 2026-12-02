@@ -2270,7 +2270,7 @@ impl Step<'_> {
             .iter()
             .filter_map(|planned| self.decided(&planned.key).ok().map(|(decision, _)| decision.clone()))
             .collect();
-        remember(&self.job.record.fingerprint, &typed, plan, &decisions, answers)
+        remember(&self.job.record.fingerprint, &typed, plan, &decisions, answers, None)
     }
 
     /// A collision found at filing for the title `key` at `path` (phase 3 design, part 6.7; LIB-8 and L7): the job.log

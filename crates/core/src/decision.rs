@@ -9,6 +9,8 @@
 //! 7, Open point 30). Written from the spec (RP20); used by `lazymkv-dev decide` (Task 16), the job reducer's
 //! `DecisionDone` event (Task 14, `Disposition`) and phase 2's engine.
 
+use std::collections::BTreeMap;
+
 use crate::disc::{Disc, Title};
 use crate::lang::wanted_languages;
 use crate::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord};
@@ -18,8 +20,9 @@ use crate::plan::movie::{edition_names, Feature, LibraryFacts};
 use crate::plan::tv::Episode;
 use crate::plan::{assigned_feature, Plan, PlannedRole, PlannedTitle};
 use crate::remembered::{
-    signature, stream_list, AudioOverride, AudioOverrideEntry, Collision, Overrides, Remembered, RememberedTitle,
-    StreamSignature, SubtitleOverride, SubtitleOverrideEntry, TitleRole,
+    apply_audio, match_title, signature, stream_list, track_answers, AudioOverride, AudioOverrideEntry, Collision,
+    Overrides, Remembered, RememberedTitle, StreamSignature, SubtitleOverride, SubtitleOverrideEntry, TitleRole,
+    TrackAnswers,
 };
 use crate::review::{sorted_unique, Noted, ReviewReason};
 use crate::settings::{configured_root, same_path, Settings};
@@ -576,6 +579,10 @@ fn episode_name(episode: &Episode, season: u32, record: &TmdbRecord) -> Option<S
 /// dropped ones. A remembered title without a decision (Ignored) has no override. Err for a job without an identity, a
 /// planned episode without a season or episode numbers, an unnamed planned cut, a title without a duration, a decision
 /// whose key is not in the plan or whose title the remembered titles do not hold, or a stream its scan title lacks.
+/// `earlier` is the remembered decision the job's plan applied, if any (T33-R12). A dropped audio stream the owner's
+/// answers do not name is stored as `Commentary` when `earlier` marked it so and its track answers applied to the
+/// title (`track_answers` gives `Given`). When the owner's answers name no title, each title of `earlier` that was
+/// `Ignored` and that matches no scan title this file already holds is kept as it was, after the planned titles.
 /// Spec 5, 11. Def: T13. Use: phase 2.
 pub fn remember(
     fingerprint: &str,
@@ -583,6 +590,7 @@ pub fn remember(
     plan: &Plan,
     decisions: &[FileDecision],
     overrides: &Overrides,
+    earlier: Option<&Remembered>,
 ) -> Result<Remembered, String> {
     let tmdb = overrides.identity.or(plan.identity.tmdb).ok_or_else(|| {
         "the job has no TMDb identity to remember: set its identity first (spec 11 Remember)".to_string()
@@ -632,13 +640,22 @@ pub fn remember(
                 )
             })?;
         let reviewed_audio = overrides.audio_of(planned.title).unwrap_or_default();
+        // The earlier file's answers for this scan title, only where they applied (the second-rip rule: `Given`).
+        let earlier_audio = match earlier.map(|earlier| track_answers(earlier, disc, planned.title)) {
+            Some(TrackAnswers::Given(found)) => apply_audio(&found.audio, &title.streams),
+            _ => BTreeMap::new(),
+        };
         for (order, track) in decision.audio.kept.iter().enumerate() {
             let action = AudioOverride::Keep { order: order as u32, default: track.default };
             stored.audio.push(AudioOverrideEntry { signature: stream_signature(title, track.stream)?, action });
         }
         for (stream, _) in &decision.audio.dropped {
-            let action = match reviewed_audio.get(stream) {
-                Some(AudioOverride::Commentary) => AudioOverride::Commentary,
+            // The owner's answer of this job comes first; a stream it does not name stays commentary when the earlier
+            // file marked it so (T33-R12).
+            let action = match (reviewed_audio.get(stream), earlier_audio.get(stream)) {
+                (Some(AudioOverride::Commentary), _) | (None, Some(AudioOverride::Commentary)) => {
+                    AudioOverride::Commentary
+                }
                 _ => AudioOverride::Drop,
             };
             stored.audio.push(AudioOverrideEntry { signature: stream_signature(title, *stream)?, action });
@@ -652,10 +669,26 @@ pub fn remember(
             stored.subtitles.push(SubtitleOverrideEntry { signature, action: SubtitleOverride::Drop });
         }
     }
+    // The titles the earlier file ignored stay ignored, unless this file already holds that title (T33-R12). With the
+    // owner's own answer for which titles to file, nothing is carried over.
+    let carried: Vec<RememberedTitle> = match earlier {
+        Some(earlier) if overrides.titles.is_empty() => earlier
+            .titles
+            .iter()
+            .filter(|old| old.role == TitleRole::Ignored)
+            .filter(|old| {
+                !titles
+                    .iter()
+                    .any(|(number, _)| disc.titles.get(number).is_some_and(|scanned| match_title(old, scanned)))
+            })
+            .cloned()
+            .collect(),
+        _ => Vec::new(),
+    };
     Ok(Remembered {
         fingerprint: fingerprint.to_string(),
         tmdb,
-        titles: titles.into_iter().map(|(_, stored)| stored).collect(),
+        titles: titles.into_iter().map(|(_, stored)| stored).chain(carried).collect(),
     })
 }
 
@@ -1676,7 +1709,7 @@ mod tests {
         assert_eq!(decision.edition, None);
         assert_eq!(path_of(&decision), FILM_PATH);
         assert_eq!(
-            remember(FINGERPRINT, &disc, &plan, &[decision], &Overrides::default()),
+            remember(FINGERPRINT, &disc, &plan, &[decision], &Overrides::default(), None),
             Err("planned title 0 (t00-00800) is a cut without an edition name to remember: name it first (spec 8.4)"
                 .to_string())
         );
@@ -1684,7 +1717,7 @@ mod tests {
         let theatrical = plan_of(&disc, Kind::Movie, Some(FILM), &[(0, feature_role(None))]);
         let decision = decide(&inputs(&theatrical, &disc, 0, Some(&record), &library, &settings)).unwrap();
         assert_eq!(decision.edition.as_deref(), Some("Theatrical Cut"));
-        let remembered = remember(FINGERPRINT, &disc, &theatrical, &[decision], &Overrides::default()).unwrap();
+        let remembered = remember(FINGERPRINT, &disc, &theatrical, &[decision], &Overrides::default(), None).unwrap();
         assert_eq!(remembered.titles[0].role, TitleRole::Feature);
     }
 
@@ -2528,7 +2561,7 @@ mod tests {
             ],
             ..Overrides::default()
         };
-        let remembered = remember(FINGERPRINT, &disc, &plan, &[], &overrides).unwrap();
+        let remembered = remember(FINGERPRINT, &disc, &plan, &[], &overrides, None).unwrap();
         let lists: Vec<Option<Vec<StreamSignature>>> = remembered.titles.iter().map(|title| title.streams.clone()).collect();
         assert_eq!(lists, vec![list_of(&disc, 0), list_of(&disc, 1)]);
         assert!(lists.iter().all(|list| list.as_ref().is_some_and(|list| !list.is_empty())), "{lists:?}");
@@ -2540,7 +2573,7 @@ mod tests {
         let plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(0, feature_role(None))]);
         let record = film_record(12345, "Film", 2010, Some("tt0012345"));
         let decision = decided(&plan, &disc, 0, &record, None);
-        let remembered = remember(FINGERPRINT, &disc, &plan, &[decision], &Overrides::default()).unwrap();
+        let remembered = remember(FINGERPRINT, &disc, &plan, &[decision], &Overrides::default(), None).unwrap();
         assert_eq!(
             remembered,
             Remembered {
@@ -2575,7 +2608,7 @@ mod tests {
         let plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(0, feature_role(None))]);
         let record = film_record(12345, "Film", 2010, Some("tt0012345"));
         let decision = decided(&plan, &disc, 0, &record, None);
-        let remembered = remember(FINGERPRINT, &disc, &plan, &[decision], &Overrides::default()).unwrap();
+        let remembered = remember(FINGERPRINT, &disc, &plan, &[decision], &Overrides::default(), None).unwrap();
         let text = serde_json::to_string(&remembered).unwrap();
         let back: Remembered = serde_json::from_str(&text).unwrap();
         assert_eq!(back, remembered);
@@ -2598,7 +2631,7 @@ mod tests {
         let plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(0, feature_role(None))]);
         let record = film_record(12345, "Film", 2010, Some("tt0012345"));
         let decision = decided(&plan, &disc, 0, &record, None);
-        let remembered = remember(FINGERPRINT, &disc, &plan, &[decision], &Overrides::default()).unwrap();
+        let remembered = remember(FINGERPRINT, &disc, &plan, &[decision], &Overrides::default(), None).unwrap();
         let library = LibraryFacts::default();
         let settings = settings();
         let matched = matched_titles(&remembered, &disc);
@@ -2726,7 +2759,7 @@ mod tests {
         let plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(2, feature_role(None))]);
         let record = film_record(12345, "Film", 2010, Some("tt0012345"));
         let decision = decided(&plan, &disc, 2, &record, None);
-        let remembered = remember(FINGERPRINT, &disc, &plan, &[decision], &Overrides::default()).unwrap();
+        let remembered = remember(FINGERPRINT, &disc, &plan, &[decision], &Overrides::default(), None).unwrap();
         assert_eq!(
             remembered.titles[0].audio,
             vec![
@@ -2767,7 +2800,7 @@ mod tests {
         };
         let decision = decided(&plan, &disc, 2, &record, Some(&overrides));
         assert!(decision.audio.dropped.contains(&(1, AudioDrop::Reviewed)), "{:?}", decision.audio.dropped);
-        let remembered = remember(FINGERPRINT, &disc, &plan, &[decision], &overrides).unwrap();
+        let remembered = remember(FINGERPRINT, &disc, &plan, &[decision], &overrides, None).unwrap();
         assert!(
             remembered.titles[0].audio.contains(&AudioOverrideEntry {
                 signature: sig(StreamKind::Audio, "eng", Family::Ac3, Some(6)),
@@ -2776,6 +2809,120 @@ mod tests {
             "{:?}",
             remembered.titles[0].audio
         );
+    }
+
+    /// `film_disc`'s title 2 (English and Spanish Dolby Digital) planned as the feature, decided with `overrides`: the
+    /// plan, the decision, and the Spanish stream's number (stream 2), which the audio rule drops.
+    fn spanish_dropped(overrides: Option<&Overrides>) -> (Disc, Plan, FileDecision) {
+        let disc = film_disc();
+        let plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(2, feature_role(None))]);
+        let record = film_record(12345, "Film", 2010, Some("tt0012345"));
+        let decision = decided(&plan, &disc, 2, &record, overrides);
+        assert!(decision.audio.dropped.iter().any(|(stream, _)| *stream == 2), "{:?}", decision.audio.dropped);
+        (disc, plan, decision)
+    }
+
+    /// The remembered file of a first rip of `spanish_dropped`, in which the owner had marked the Spanish stream as
+    /// commentary.
+    fn earlier_with_spanish_commentary(disc: &Disc, plan: &Plan, decision: &FileDecision) -> Remembered {
+        let mut earlier = remember(FINGERPRINT, disc, plan, &[decision.clone()], &Overrides::default(), None).unwrap();
+        let spanish = sig(StreamKind::Audio, "spa", Family::Ac3, Some(2));
+        let entry = earlier.titles[0].audio.iter_mut().find(|entry| entry.signature == spanish).unwrap();
+        assert_eq!(entry.action, AudioOverride::Drop);
+        entry.action = AudioOverride::Commentary;
+        earlier
+    }
+
+    /// The action stored for the Spanish stream of `remembered`'s first title.
+    fn spanish_action(remembered: &Remembered) -> &AudioOverride {
+        let spanish = sig(StreamKind::Audio, "spa", Family::Ac3, Some(2));
+        &remembered.titles[0].audio.iter().find(|entry| entry.signature == spanish).unwrap().action
+    }
+
+    #[test]
+    fn a_commentary_an_earlier_file_marked_stays_commentary() {
+        let (disc, plan, decision) = spanish_dropped(None);
+        let earlier = earlier_with_spanish_commentary(&disc, &plan, &decision);
+        let decisions = [decision];
+        let carried = remember(FINGERPRINT, &disc, &plan, &decisions, &Overrides::default(), Some(&earlier)).unwrap();
+        assert_eq!(spanish_action(&carried), &AudioOverride::Commentary);
+        let alone = remember(FINGERPRINT, &disc, &plan, &decisions, &Overrides::default(), None).unwrap();
+        assert_eq!(spanish_action(&alone), &AudioOverride::Drop);
+    }
+
+    #[test]
+    fn an_earlier_commentary_is_not_carried_when_the_stream_list_differs() {
+        let (disc, plan, decision) = spanish_dropped(None);
+        let mut earlier = earlier_with_spanish_commentary(&disc, &plan, &decision);
+        let extra = sig(StreamKind::Audio, "fra", Family::Ac3, Some(2));
+        earlier.titles[0].streams.as_mut().unwrap().push(extra);
+        let remembered =
+            remember(FINGERPRINT, &disc, &plan, &[decision], &Overrides::default(), Some(&earlier)).unwrap();
+        assert_eq!(spanish_action(&remembered), &AudioOverride::Drop);
+    }
+
+    #[test]
+    fn the_owners_answer_for_the_track_wins_over_the_earlier_file() {
+        let overrides = Overrides {
+            audio: vec![AudioTrackOverride { title: 2, stream: 2, action: AudioOverride::Drop }],
+            ..Overrides::default()
+        };
+        let (disc, plan, decision) = spanish_dropped(Some(&overrides));
+        let earlier = earlier_with_spanish_commentary(&disc, &plan, &decision);
+        let remembered = remember(FINGERPRINT, &disc, &plan, &[decision], &overrides, Some(&earlier)).unwrap();
+        assert_eq!(spanish_action(&remembered), &AudioOverride::Drop);
+    }
+
+    /// The remembered file of `film_disc` that holds title 0 as the feature and title 1 as `Ignored`.
+    fn earlier_ignoring_title_1(disc: &Disc) -> Remembered {
+        let plan = plan_of(disc, Kind::Movie, Some(FILM), &[(0, unnamed_role()), (1, unnamed_role())]);
+        let overrides = Overrides {
+            titles: vec![
+                TitleOverrideEntry { title: 0, role: TitleRole::Feature },
+                TitleOverrideEntry { title: 1, role: TitleRole::Ignored },
+            ],
+            ..Overrides::default()
+        };
+        remember(FINGERPRINT, disc, &plan, &[], &overrides, None).unwrap()
+    }
+
+    #[test]
+    fn titles_an_earlier_answer_ignored_are_carried_over() {
+        let disc = film_disc();
+        let earlier = earlier_ignoring_title_1(&disc);
+        let plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(0, feature_role(None))]);
+        let remembered = remember(FINGERPRINT, &disc, &plan, &[], &Overrides::default(), Some(&earlier)).unwrap();
+        assert_eq!(remembered.titles.len(), 2);
+        assert_eq!(remembered.titles[0].role, TitleRole::Feature);
+        assert_eq!(remembered.titles[1], earlier.titles[1]);
+        assert_eq!(remembered.titles[1].role, TitleRole::Ignored);
+    }
+
+    #[test]
+    fn an_ignored_title_the_new_file_already_holds_is_not_carried_twice() {
+        let disc = film_disc();
+        let earlier = earlier_ignoring_title_1(&disc);
+        // The plan now files title 1, which the earlier file ignored.
+        let roles = [(0, feature_role(None)), (1, feature_role(Some("Extended")))];
+        let plan = plan_of(&disc, Kind::Movie, Some(FILM), &roles);
+        let remembered = remember(FINGERPRINT, &disc, &plan, &[], &Overrides::default(), Some(&earlier)).unwrap();
+        assert_eq!(remembered.titles.len(), 2);
+        assert_eq!(remembered.titles[1].role, TitleRole::Cut { edition: "Extended".to_string() });
+        assert_eq!(remembered.titles[1].source_file.as_deref(), Some("00801.mpls"));
+    }
+
+    #[test]
+    fn an_answer_for_which_titles_to_file_carries_no_earlier_title() {
+        let disc = film_disc();
+        let earlier = earlier_ignoring_title_1(&disc);
+        let plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(0, feature_role(None))]);
+        let overrides = Overrides {
+            titles: vec![TitleOverrideEntry { title: 0, role: TitleRole::Feature }],
+            ..Overrides::default()
+        };
+        let remembered = remember(FINGERPRINT, &disc, &plan, &[], &overrides, Some(&earlier)).unwrap();
+        assert_eq!(remembered.titles.len(), 1);
+        assert_eq!(remembered.titles[0].source_file.as_deref(), Some("00800.mpls"));
     }
 
     #[test]
@@ -2790,7 +2937,7 @@ mod tests {
             path_of(&decision),
             r"\\nas\media\Movies\Film (2010) {tmdb-12345}\Film (2010) {tmdb-12345} - 480p.mkv"
         );
-        let remembered = remember(FINGERPRINT, &disc, &plan, &[decision], &Overrides::default()).unwrap();
+        let remembered = remember(FINGERPRINT, &disc, &plan, &[decision], &Overrides::default(), None).unwrap();
         assert_eq!(
             remembered.titles,
             vec![RememberedTitle {
@@ -2825,7 +2972,7 @@ mod tests {
             ],
             ..Overrides::default()
         };
-        let remembered = remember(FINGERPRINT, &disc, &plan, &[], &overrides).unwrap();
+        let remembered = remember(FINGERPRINT, &disc, &plan, &[], &overrides, None).unwrap();
         // Assign titles wins whole (choice 9): planned title 0, which it does not name, is not remembered.
         assert_eq!(
             remembered.titles,
@@ -2868,7 +3015,7 @@ mod tests {
             ],
             ..Overrides::default()
         };
-        let remembered = remember(FINGERPRINT, &disc, &plan, &[], &overrides).unwrap();
+        let remembered = remember(FINGERPRINT, &disc, &plan, &[], &overrides, None).unwrap();
         assert_eq!(
             remembered.titles,
             vec![
@@ -2909,7 +3056,7 @@ mod tests {
             ],
         );
         let overrides = Overrides { season: Some(3), ..Overrides::default() };
-        let remembered = remember(FINGERPRINT, &disc, &plan, &[], &overrides).unwrap();
+        let remembered = remember(FINGERPRINT, &disc, &plan, &[], &overrides, None).unwrap();
         assert_eq!(remembered.tmdb, OFFICE);
         assert_eq!(
             remembered.titles,
@@ -2943,7 +3090,7 @@ mod tests {
         let disc = office_disc();
         let plan = plan_of(&disc, Kind::Tv, Some(OFFICE), &[(0, episode_role(None, &[15], None))]);
         assert_eq!(
-            remember(FINGERPRINT, &disc, &plan, &[], &Overrides::default()),
+            remember(FINGERPRINT, &disc, &plan, &[], &Overrides::default(), None),
             Err("planned title 0 (t00-00001) has no season and episode numbers to remember: assign them first \
                  (spec 8.5)"
                 .to_string())
@@ -2955,7 +3102,7 @@ mod tests {
         let disc = film_disc();
         let plan = plan_of(&disc, Kind::Movie, None, &[(0, feature_role(None))]);
         assert_eq!(
-            remember(FINGERPRINT, &disc, &plan, &[], &Overrides::default()),
+            remember(FINGERPRINT, &disc, &plan, &[], &Overrides::default(), None),
             Err("the job has no TMDb identity to remember: set its identity first (spec 11 Remember)".to_string())
         );
     }
@@ -2966,7 +3113,7 @@ mod tests {
         let plan = plan_of(&disc, Kind::Movie, None, &[(0, feature_role(None))]);
         let chosen = TmdbIdentity { kind: TmdbKind::Movie, id: 54321 };
         let overrides = Overrides { identity: Some(chosen), ..Overrides::default() };
-        let remembered = remember(FINGERPRINT, &disc, &plan, &[], &overrides).unwrap();
+        let remembered = remember(FINGERPRINT, &disc, &plan, &[], &overrides, None).unwrap();
         assert_eq!(remembered.tmdb, chosen);
         assert_eq!(remembered.fingerprint, FINGERPRINT);
     }
@@ -2982,7 +3129,7 @@ mod tests {
         );
         let record = film_record(12345, "Film", 2010, Some("tt0012345"));
         let decisions = [decided(&plan, &disc, 0, &record, None), decided(&plan, &disc, 1, &record, None)];
-        let remembered = remember(FINGERPRINT, &disc, &plan, &decisions, &Overrides::default()).unwrap();
+        let remembered = remember(FINGERPRINT, &disc, &plan, &decisions, &Overrides::default(), None).unwrap();
         assert_eq!(remembered.titles.len(), 2);
         for title in &remembered.titles {
             assert_eq!(title.audio, vec![AudioOverrideEntry {
@@ -3001,7 +3148,7 @@ mod tests {
         let mut decision = decided(&plan, &disc, 0, &record, None);
         decision.title_key = "t09-00999".to_string();
         assert_eq!(
-            remember(FINGERPRINT, &disc, &plan, &[decision], &Overrides::default()),
+            remember(FINGERPRINT, &disc, &plan, &[decision], &Overrides::default(), None),
             Err("decision t09-00999 is not a title of the plan".to_string())
         );
     }
@@ -3011,7 +3158,7 @@ mod tests {
         let disc = film_disc();
         let plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(4, feature_role(None))]);
         assert_eq!(
-            remember(FINGERPRINT, &disc, &plan, &[], &Overrides::default()),
+            remember(FINGERPRINT, &disc, &plan, &[], &Overrides::default(), None),
             Err("title 4 has no duration (attribute 9) to remember".to_string())
         );
     }
@@ -3024,7 +3171,7 @@ mod tests {
         let plan =
             plan_of(&disc, Kind::Movie, Some(FILM), &[(0, feature_role(Some("Theatrical Cut"))), (1, unnamed_role())]);
         assert_eq!(
-            remember(FINGERPRINT, &disc, &plan, &[], &Overrides::default()),
+            remember(FINGERPRINT, &disc, &plan, &[], &Overrides::default(), None),
             Err("planned title 1 (t01-00801) is a cut without an edition name to remember: name it first (spec 8.4)"
                 .to_string())
         );
@@ -3035,7 +3182,7 @@ mod tests {
             ],
             ..Overrides::default()
         };
-        let remembered = remember(FINGERPRINT, &disc, &plan, &[], &overrides).unwrap();
+        let remembered = remember(FINGERPRINT, &disc, &plan, &[], &overrides, None).unwrap();
         assert_eq!(
             remembered.titles.iter().map(|title| title.role.clone()).collect::<Vec<TitleRole>>(),
             vec![
@@ -3208,7 +3355,7 @@ mod tests {
         let reviewed = [decided(&plan, &disc, 0, &record, Some(&overrides)), decided(&plan, &disc, 1, &record, Some(&overrides))];
         assert_eq!(reviewed[0].audio.dropped, vec![(2, AudioDrop::Reviewed)]);
         assert_eq!(reviewed[1].audio.kept.iter().map(|track| track.stream).collect::<Vec<u32>>(), vec![1, 2]);
-        let remembered = remember(FINGERPRINT, &disc, &plan, &reviewed, &overrides).unwrap();
+        let remembered = remember(FINGERPRINT, &disc, &plan, &reviewed, &overrides, None).unwrap();
         let dts = sig(StreamKind::Audio, "eng", Family::DtsHdMa, Some(6));
         let stereo = sig(StreamKind::Audio, "eng", Family::Ac3, Some(2));
         assert_eq!(
@@ -3256,7 +3403,7 @@ mod tests {
         let roles = |decision: &FileDecision| decision.subtitles.kept.iter().map(|track| track.role).collect::<Vec<_>>();
         assert_eq!(roles(&reviewed[0]), vec![SubtitleRole::Sdh]);
         assert_eq!(roles(&reviewed[1]), vec![SubtitleRole::Regular]);
-        let remembered = remember(FINGERPRINT, &disc, &plan, &reviewed, &overrides).unwrap();
+        let remembered = remember(FINGERPRINT, &disc, &plan, &reviewed, &overrides, None).unwrap();
         let pgs = sig(StreamKind::Subtitles, "eng", Family::Pgs, None);
         assert_eq!(
             remembered.titles[0].subtitles,
@@ -3298,7 +3445,7 @@ mod tests {
         let decisions = [decide(&first).unwrap(), decide(&second).unwrap()];
         assert_eq!(decisions[0].subtitles.dropped, vec![(3, SubtitleDrop::DerivedForcedOnlyEmpty)]);
         assert!(decisions[1].subtitles.kept.iter().any(|track| track.stream == 3 && track.role == SubtitleRole::Forced));
-        let remembered = remember(FINGERPRINT, &disc, &plan, &decisions, &Overrides::default()).unwrap();
+        let remembered = remember(FINGERPRINT, &disc, &plan, &decisions, &Overrides::default(), None).unwrap();
         let regular = SubtitleOverrideEntry {
             signature: sig(StreamKind::Subtitles, "eng", Family::Pgs, None),
             action: SubtitleOverride::Keep { role: SubtitleRole::Regular },
