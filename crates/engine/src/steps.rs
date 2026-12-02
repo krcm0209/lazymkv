@@ -31,10 +31,10 @@ use lazymkv_core::profile::{
 use lazymkv_core::record::{FiledFile, JobRecord, TitleRecord};
 use lazymkv_core::recording::files::{FfprobeStreams, MkvmergeIdent, Selection};
 use lazymkv_core::remembered::{Collision, Overrides, Remembered};
-use lazymkv_core::review::{sorted_unique, Note, ReviewReason};
+use lazymkv_core::review::{sorted_unique, Note, Noted, ReviewReason};
 use lazymkv_core::robot::lines::RunSummary;
 use lazymkv_core::robot::{parse, Scan};
-use lazymkv_core::settings::{same_path, version_triple};
+use lazymkv_core::settings::{configured_root, path_inside, same_path, version_triple};
 use lazymkv_core::subtitle::text::READING;
 use lazymkv_core::tracks::subtitle::step10_runs;
 use lazymkv_core::ustar::{ustar_entry, DEFAULT_PROFILE_NAME};
@@ -45,7 +45,8 @@ use lazymkv_dev::cmd::decide::{decide_doc, DecideDoc, DecideInputs, DecisionEntr
 use lazymkv_dev::evidence::Ctx;
 use lazymkv_dev::pyjson::{dumps, Style};
 use lazymkv_platform::{
-    rename_no_replace, write_atomic, Ejector, Host, Platform, ProcessGuard, Reach, SecretStore, ShareConnector,
+    rename_no_replace, rename_replacing, write_atomic, Ejector, Host, Platform, ProcessGuard, Reach, SecretStore,
+    ShareConnector,
 };
 use lazymkv_tools::makemkv::{Kill, EXIT_WAIT_PASSED, LISTING_PAST_LIMIT, SCAN_PAST_LIMIT};
 use lazymkv_tools::{
@@ -58,8 +59,8 @@ use serde_json::{json, Value};
 use crate::arrival::{chain_inputs, round_inputs};
 use crate::file_phase::{
     engine_decide_inputs, is_own, library_facts, library_unread, lookup_word, move_aside, own_files, partial_path,
-    put_back_landing, put_back_with, read_back_inputs, refetch_stale, refreshed_plan, replaced_dir, staged_text,
-    OwedCheck, Refetched, RenameFn,
+    place_with, put_back_landing, put_back_with, read_back_inputs, refetch_stale, refreshed_plan, replaced_dir,
+    settle_earlier, staged_text, Earlier, NotPlaced, OwedCheck, Placed, Refetched, RenameFn,
 };
 use crate::owner::{action_tag, panic_text, JobContext, Outbox, StepResult, StepRunner};
 use crate::restart::READ_BACK_LINE;
@@ -543,6 +544,9 @@ pub(crate) struct RealSteps {
     /// The rename File makes into a title's final path, for tests only (`TestHooks::file_rename`); None renames with
     /// `rename_no_replace`. Def: T32-E22. Use: T32-E22.
     file_rename: Option<RenameFn>,
+    /// The replacing rename File makes over the job's own file at a title's final path, for tests only
+    /// (`TestHooks::file_replace`); None renames with `rename_replacing` (ruling T33-R5). Def: T33-10.
+    file_replace: Option<RenameFn>,
 }
 
 impl RealSteps {
@@ -581,6 +585,7 @@ impl RealSteps {
             ocr: config.ocr.clone(),
             ocr_cap_override: config.ocr_cap_override,
             file_rename: None,
+            file_replace: None,
         }
     }
 
@@ -597,6 +602,22 @@ impl RealSteps {
         match &self.file_rename {
             Some(rename) => rename(from, to),
             None => rename_no_replace(from, to),
+        }
+    }
+
+    /// The runner with `replace` in place of `rename_replacing` for File's replacing renames over the job's own file,
+    /// for tests only (`TestHooks::file_replace`). Def: T33-10.
+    pub(crate) fn with_file_replace(mut self, replace: Option<RenameFn>) -> RealSteps {
+        self.file_replace = replace;
+        self
+    }
+
+    /// `from` renamed over the file at `to` by the testkit's replace when one is set, else by `rename_replacing`. The
+    /// caller checks first that the file at `to` is the job's own (`place_with`). Def: T33-10.
+    fn replace_into_place(&self, from: &Path, to: &Path) -> io::Result<()> {
+        match &self.file_replace {
+            Some(replace) => replace(from, to),
+            None => rename_replacing(from, to),
         }
     }
 }
@@ -2094,6 +2115,15 @@ impl Step<'_> {
     /// that fails, and a hold for a file that appeared at the path after the move, end their sentence and job.log line
     /// with `The library file that was at <final path> is now at <path under replaced>.`
     ///
+    /// The job's own files (T33-R5 to T33-R7; Def: T33-10): the rename is `place_with` over `rename_into_place` and
+    /// `replace_into_place`. A file at the final path that is the job's own (`is_own` over `own_files` of the step's
+    /// record, read immediately before the replacing rename) is replaced in place, with the job.log line `<key>: <path>
+    /// held the job's earlier file, which was replaced`, and `replace_existing` is never called for it. Anything else
+    /// there is met as a file at the path always was. A replacing rename that fails gives FileFailed { Unknown } with
+    /// `<partial> could not replace <path>: <error>`, and both files stay. Once a title is recorded as filed, its
+    /// earlier library file at another path is deleted when it is still the job's own, or left with the note
+    /// `old_file_kept` (`settle_earlier`), which never fails the step.
+    ///
     /// Each title first asks `reach` of its library root, the call that connects with the stored credential (design
     /// part 6.1), and asks again before it reports a partial file gone, because std reads Windows' ERROR_BAD_NETPATH
     /// and ERROR_BAD_NET_NAME as NotFound: only a NotFound on a share that answers counts as a partial file gone or a
@@ -2110,9 +2140,13 @@ impl Step<'_> {
         let plan = self.job_plan(failed)?;
         let answers = review_store::read(&self.job.job_dir).map_err(|error| unknown(failed, error))?;
         let answers = answers.map(|file| file.overrides).unwrap_or_default();
+        let own = own_files(&self.job.record);
         for planned in &plan.titles {
             let key = planned.key.as_str();
             let (_, path) = self.decided(key).map_err(|error| unknown(failed, error))?;
+            // T33-R6: the title's earlier library file as the step's record held it, before `record_filed` replaces it.
+            let title = self.job.record.titles.iter().find(|title| title.key == key);
+            let earlier = title.and_then(|title| title.in_library.clone());
             let partial = partial_path(&path.root, self.id, key);
             let target = Path::new(&path.path);
             let unanswered = |why: &str| {
@@ -2155,6 +2189,7 @@ impl Step<'_> {
                         let shown = &path.path;
                         self.log(&format!("{key}: the partial file is gone and {shown} holds the verified file"));
                         self.record_filed(key, &path.path)?;
+                        self.settle_earlier(key, earlier.as_ref(), path)?;
                         continue;
                     }
                     (Some(_), _) => {
@@ -2194,17 +2229,25 @@ impl Step<'_> {
             }
             self.check_cancel()?;
             let moved = match answers.collision_for(&path.path) {
-                Some(Collision::Replace) => self.replace_existing(key, &path.root, target, &partial)?,
+                // T33-R7: a replace answer never applies to the job's own file, which `place_with` replaces.
+                Some(Collision::Replace) if !matches!(is_own(target, &own), Ok(true)) => {
+                    self.replace_existing(key, &path.root, target, &partial)?
+                }
                 _ => None,
             };
             // Ruling T32-E22: once the library file was moved aside, a rename that fails puts it back, or says where
             // it is when it cannot be put back.
             let now_at =
                 |moved: &Path| format!("The library file that was at {} is now at {}.", path.path, moved.display());
-            match self.steps.rename_into_place(&partial, target) {
-                Ok(()) => {}
+            let rename = |from: &Path, to: &Path| self.steps.rename_into_place(from, to);
+            let replace = |from: &Path, to: &Path| self.steps.replace_into_place(from, to);
+            match place_with(&partial, target, &own, &rename, &replace) {
+                Ok(Placed::Renamed) => {}
+                Ok(Placed::ReplacedOwn) => {
+                    self.log(&format!("{key}: {} held the job's earlier file, which was replaced", path.path));
+                }
                 #[cfg(not(windows))]
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists && one_file(&partial, target) => {
+                Err(NotPlaced::Taken) if one_file(&partial, target) => {
                     // Design part 6.5: an earlier rename stopped between its hard link and its remove.
                     if let Err(error) = fs::remove_file(&partial) {
                         return Ok(unknown(failed, half_done(&partial, &path.path, &error)));
@@ -2212,21 +2255,28 @@ impl Step<'_> {
                     let shown = &path.path;
                     self.log(&format!("{key}: {shown} already held the partial file, so the rename was finished"));
                 }
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                Err(NotPlaced::Taken) => {
                     let sentence = format!("{} already exists", path.path);
                     // Something appeared at the path after the move: putting the library file back would replace it.
                     let note = moved.as_deref().map(now_at).unwrap_or_default();
                     return self.collided_noting(key, &path.path, &sentence, &note);
                 }
+                Err(NotPlaced::ReplaceFailed(error)) => {
+                    // Both files stay: the job's own file at the path and the partial file.
+                    let mut message = format!("{} could not replace {}: {error}", partial.display(), path.path);
+                    if let Some(moved) = moved.as_deref() {
+                        message = format!("{message}. {}", now_at(moved));
+                    }
+                    return Ok(unknown(failed, message));
+                }
                 #[cfg(not(windows))]
-                Err(error) if one_file(&partial, target) => {
+                Err(NotPlaced::Failed(error)) if one_file(&partial, target) => {
                     // The hard link was made and only the remove of the partial name failed.
                     return Ok(unknown(failed, half_done(&partial, &path.path, &error)));
                 }
-                Err(error) => {
+                Err(NotPlaced::Failed(error)) => {
                     let mut message = format!("{} could not be renamed to {}: {error}", partial.display(), path.path);
                     if let Some(moved) = moved.as_deref() {
-                        let rename = |from: &Path, to: &Path| self.steps.rename_into_place(from, to);
                         let landing = put_back_landing(&path.root, self.id, key);
                         match put_back_with(moved, target, &landing, &rename, &|from, to| copy_checked(from, to)) {
                             Ok(()) => {
@@ -2246,6 +2296,7 @@ impl Step<'_> {
                 }
             }
             self.record_filed(key, &path.path)?;
+            self.settle_earlier(key, earlier.as_ref(), path)?;
         }
         self.remember_answers(plan, &answers);
         // T33-R7: a replace answer is used once; keep-both answers stay, so a re-filing keeps the copy label.
@@ -2379,6 +2430,59 @@ impl Step<'_> {
             }
             Err(error) => Err(unknown(failed, format!("{key}: {error}; the partial file {stays} was not renamed"))),
         }
+    }
+
+    /// T33-R6: the title `key`'s earlier library file `earlier` (its `in_library` as the step's record held it), once
+    /// the title is filed at `filed`. None, or the same path (`settings::same_path`), does nothing. Otherwise `reach`
+    /// of the earlier file's library root (`earlier_root`) is asked first, so a share that does not answer is never
+    /// read as a file gone; then `file_phase::settle_earlier`. `Deleted` writes the job.log line `<key>: deleted the
+    /// job's earlier file <old path>; the title is now filed as <new path>`. `Kept(why)` and a root that does not
+    /// answer write `<key>: the earlier file <old path> was left where it is: <why>` and post the note `old_file_kept`
+    /// with that sentence as its detail. None of these fails the step; Err is only the cancelled result.
+    /// Def: T33-10.
+    fn settle_earlier(&self, key: &str, earlier: Option<&FiledFile>, filed: &NamedPath) -> Result<(), StepResult> {
+        let Some(earlier) = earlier.filter(|earlier| !same_path(&earlier.path, &filed.path)) else {
+            return Ok(());
+        };
+        let root = self.earlier_root(earlier, filed);
+        let settled = match self.steps.shares.reach(root) {
+            Reach::Unreachable(why) => Earlier::Kept(library_unanswered(root, &why)),
+            Reach::Reachable => settle_earlier(earlier, &filed.path),
+        };
+        let old = &earlier.path;
+        match settled {
+            Earlier::Same => {}
+            Earlier::Deleted => {
+                let new = &filed.path;
+                self.log(&format!("{key}: deleted the job's earlier file {old}; the title is now filed as {new}"));
+            }
+            Earlier::Kept(why) => {
+                let sentence = format!("{key}: the earlier file {old} was left where it is: {why}");
+                self.log(&sentence);
+                let noted = Noted { note: Note::OldFileKept, stream: None, detail: sentence };
+                let posted = self.post_edit(move |record| {
+                    if !record.notes.contains(&noted) {
+                        record.notes.push(noted);
+                    }
+                    record.notes.sort_by_key(|noted| noted.note);
+                });
+                if !posted {
+                    return Err(cancelled());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The library root that holds `earlier`: the configured `movies_root` or `tv_root` it is inside (`path_inside`),
+    /// else the root of `filed`, the title's new path. Def: T33-10.
+    fn earlier_root<'a>(&'a self, earlier: &FiledFile, filed: &'a NamedPath) -> &'a str {
+        let settings = &self.job.settings;
+        [settings.movies_root.as_deref(), settings.tv_root.as_deref()]
+            .into_iter()
+            .flatten()
+            .find(|root| configured_root(Some(root)).is_some() && path_inside(&earlier.path, root))
+            .unwrap_or(&filed.root)
     }
 
     /// Records the file at `path` as the title `key`'s filed file: its path, size and modification time (design part

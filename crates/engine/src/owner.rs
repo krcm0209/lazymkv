@@ -192,6 +192,9 @@ pub(crate) struct TestHooks {
     /// The rename File makes into a title's final path; None renames with `rename_no_replace` (ruling T32-E22).
     /// Def: T32-E22. Use: T32-E22.
     pub(crate) file_rename: Option<RenameFn>,
+    /// The replacing rename File makes over the job's own file at a title's final path; None renames with
+    /// `rename_replacing` (ruling T33-R5). Def: T33-10.
+    pub(crate) file_replace: Option<RenameFn>,
     /// Sent the job's id once at the end of each refresh of its tuning recordings, whatever its end (design part 7.5).
     /// Def: T5-20. Use: T5-20.
     pub(crate) refresh_done: Option<Sender<String>>,
@@ -316,7 +319,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
     let cleanup_done = hooks.cleanup_done;
     let (copy_done, copy_with) = (hooks.copy_done, hooks.copy_with);
     let refresh_done = hooks.refresh_done;
-    let file_rename = hooks.file_rename;
+    let (file_rename, file_replace) = (hooks.file_rename, hooks.file_replace);
     store.log(&format!("engine started (lazymkv {})", env!("CARGO_PKG_VERSION")));
     remove_work_folder(&store, &config.data);
     let outbox = Outbox::default();
@@ -343,7 +346,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         let (store, outbox, promises) = (Arc::clone(&store), outbox.clone(), Arc::clone(&promises));
         let (http, java_in_use, makemkv) = (Arc::clone(&http), Arc::clone(&java_in_use), Arc::clone(&makemkv));
         let real = RealSteps::new(&config, &platform, http, store, outbox, promises, java_in_use, makemkv);
-        Arc::new(real.with_file_rename(file_rename))
+        Arc::new(real.with_file_rename(file_rename).with_file_replace(file_replace))
     });
     let Platform { drives, ejector, awake, host, secrets, shares, ipc, .. } = platform;
     let notify_stop = notify.stop_flag();

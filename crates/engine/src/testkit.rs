@@ -44,7 +44,8 @@ use lazymkv_platform::fakes::{
     ScriptedDrives,
 };
 use lazymkv_platform::{
-    native_guard, rename_no_replace, DriveEvent, DriveWatcher, GuardedChild, Platform, ProcessGuard, Spawn,
+    native_guard, rename_no_replace, rename_replacing, DriveEvent, DriveWatcher, GuardedChild, Platform, ProcessGuard,
+    Spawn,
 };
 use lazymkv_tools::{exe_name, list_files, CancelToken, Limits};
 use serde_json::{json, Value};
@@ -75,7 +76,8 @@ use crate::{
     EngineConfig, JobContext, NotifySink, Services, ShutdownHandle, StepResult, StepRunner, Timers, WebhookSink,
 };
 
-/// A rename `Harness::file_rename_with` armed: Some is the rename's result, None leaves it to `rename_no_replace`.
+/// A rename `Harness::file_rename_with` or `Harness::file_replace_with` armed: Some is the rename's result, None leaves
+/// it to `rename_no_replace` or `rename_replacing`.
 type ArmedRename = Arc<dyn Fn(&Path, &Path) -> Option<io::Result<()>> + Send + Sync>;
 
 /// How often the harness looks again while it waits.
@@ -512,6 +514,8 @@ pub struct Harness {
     copy_fault: Arc<Mutex<Option<CopyFn>>>,
     /// The rename `file_rename_with` armed, shared with every engine the harness starts (ruling T32-E22).
     rename_fault: Arc<Mutex<Option<ArmedRename>>>,
+    /// The replace `file_replace_with` armed, shared with every engine the harness starts (ruling T33-R5).
+    replace_fault: Arc<Mutex<Option<ArmedRename>>>,
     /// The native run's thread, which returns `run_with`'s exit code (`new_native`); None for every other harness and
     /// once `native_exit`, `stop` or the drop took it.
     #[cfg(windows)]
@@ -732,6 +736,11 @@ impl Harness {
             let armed = lock(&armed_rename).clone();
             armed.and_then(|rename| rename(from, to)).unwrap_or_else(|| rename_no_replace(from, to))
         });
+        let armed_replace = Arc::clone(&self.replace_fault);
+        let file_replace: RenameFn = Arc::new(move |from: &Path, to: &Path| {
+            let armed = lock(&armed_replace).clone();
+            armed.and_then(|replace| replace(from, to)).unwrap_or_else(|| rename_replacing(from, to))
+        });
         let hooks = TestHooks {
             stop_after: Some(stop_after),
             persist_faults: Some(persist_faults),
@@ -740,6 +749,7 @@ impl Harness {
             copy_done: Some(copy_done),
             copy_with: Some(copy_with),
             file_rename: Some(file_rename),
+            file_replace: Some(file_replace),
             refresh_done: Some(refresh_done),
         };
         let engine = start_until(config, services, hooks).expect("the harness's engine starts");
@@ -1228,6 +1238,13 @@ impl Harness {
         *lock(&self.rename_fault) = Some(Arc::new(rename));
     }
 
+    /// Puts `replace` before every replacing rename File makes over the job's own file at a title's final path, from
+    /// the next one on (ruling T33-R5): Some is that rename's result, and None renames with `rename_replacing`.
+    /// Def: T33-10.
+    pub fn file_replace_with(&self, replace: impl Fn(&Path, &Path) -> Option<io::Result<()>> + Send + Sync + 'static) {
+        *lock(&self.replace_fault) = Some(Arc::new(replace));
+    }
+
     /// From the next `start`, `cleanup_minutes: Some(1)` with its period replaced by `period` (design part 5.9).
     /// Def: T4-11. Use: T4-11.
     pub fn schedule_cleanup(&self, period: Duration) {
@@ -1656,6 +1673,7 @@ impl Folders {
             refreshed: Mutex::default(),
             copy_fault: Arc::default(),
             rename_fault: Arc::default(),
+            replace_fault: Arc::default(),
             #[cfg(windows)]
             native: Mutex::default(),
             #[cfg(windows)]

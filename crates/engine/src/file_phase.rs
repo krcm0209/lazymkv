@@ -971,6 +971,90 @@ pub(crate) fn is_own(path: &Path, own: &[FiledFile]) -> io::Result<bool> {
     Ok(named.iter().any(|entry| entry.size == meta.len() && entry.mtime_unix == mtime_unix))
 }
 
+/// How `place_with` put the partial file at the final path. Def: T33-10.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Placed {
+    /// The path was free and the partial file was renamed into it.
+    Renamed,
+    /// The path held the job's own file, which the partial file replaced (ruling T33-R5).
+    ReplacedOwn,
+}
+
+/// Why `place_with` did not put the partial file at the final path. Def: T33-10.
+#[derive(Debug)]
+pub(crate) enum NotPlaced {
+    /// Something that is not the job's own file is at the final path.
+    Taken,
+    /// The rename failed for another reason.
+    Failed(io::Error),
+    /// The file there is the job's own, and the replacing rename failed.
+    ReplaceFailed(io::Error),
+}
+
+/// `rename(partial, target)`, which never replaces. On `AlreadyExists`, when `is_own(target, own)`, `replace(partial,
+/// target)`. An `is_own` that cannot read the file is `Failed`.
+///
+/// Ruling T33-R5: `is_own` reads `target` immediately before the replacing rename, so only a file the job put there is
+/// ever replaced (design part 4). A file that takes its place between the two, a few milliseconds, is replaced. A
+/// replace that fails leaves both files as they were. Def: T33-10.
+pub(crate) fn place_with(
+    partial: &Path,
+    target: &Path,
+    own: &[FiledFile],
+    rename: &dyn Fn(&Path, &Path) -> io::Result<()>,
+    replace: &dyn Fn(&Path, &Path) -> io::Result<()>,
+) -> Result<Placed, NotPlaced> {
+    match rename(partial, target) {
+        Ok(()) => Ok(Placed::Renamed),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => match is_own(target, own) {
+            Ok(true) => replace(partial, target).map(|()| Placed::ReplacedOwn).map_err(NotPlaced::ReplaceFailed),
+            Ok(false) => Err(NotPlaced::Taken),
+            Err(error) => Err(NotPlaced::Failed(error)),
+        },
+        Err(error) => Err(NotPlaced::Failed(error)),
+    }
+}
+
+/// What `settle_earlier` did with a title's earlier library file. Def: T33-10.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Earlier {
+    /// The earlier file is at the path the title is filed at now.
+    Same,
+    /// The earlier file was still the job's own and was removed.
+    Deleted,
+    /// The earlier file was left where it is, and why.
+    Kept(String),
+}
+
+/// What becomes of a title's earlier library file once the title is filed at `filed_path`: `Same` when it is that
+/// path; `Deleted` when it was still the job's own and was removed; `Kept(why)` when it no longer matches its record
+/// (`it no longer matches the job's record`) or could not be read or removed (the error's text).
+///
+/// Ruling T33-R6 and T33-E4: a file that is gone is `Kept("it is no longer there")`, read once before `is_own`, which
+/// reads the file again immediately before the delete. A folder the delete leaves empty stays: spec 7 names only the
+/// file. The caller asks `reach` of the file's library root first, so a NotFound here is a file gone. Def: T33-10.
+pub(crate) fn settle_earlier(earlier: &FiledFile, filed_path: &str) -> Earlier {
+    if same_path(&earlier.path, filed_path) {
+        return Earlier::Same;
+    }
+    let path = Path::new(&earlier.path);
+    match fs::symlink_metadata(path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Earlier::Kept("it is no longer there".to_string())
+        }
+        Err(error) => return Earlier::Kept(error.to_string()),
+    }
+    match is_own(path, std::slice::from_ref(earlier)) {
+        Ok(true) => match fs::remove_file(path) {
+            Ok(()) => Earlier::Deleted,
+            Err(error) => Earlier::Kept(error.to_string()),
+        },
+        Ok(false) => Earlier::Kept("it no longer matches the job's record".to_string()),
+        Err(error) => Earlier::Kept(error.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1765,5 +1849,148 @@ mod tests {
         let mut book = LookupBook::default();
         book.states.insert(Lookup::Search, LookupState::Pending { reason: PendingReason::Status(429) });
         assert_eq!(waiting_message(&book), "search: HTTP 429");
+    }
+
+    /// The rename File makes, which never replaces.
+    fn no_replace(from: &Path, to: &Path) -> io::Result<()> {
+        lazymkv_platform::rename_no_replace(from, to)
+    }
+
+    /// A replace that must not run.
+    fn never_replace(from: &Path, to: &Path) -> io::Result<()> {
+        panic!("{} must not replace {}", from.display(), to.display())
+    }
+
+    /// A library file `<scratch>/library/Film/Film - 1080p.mkv` holding `old`, and the job's partial file holding
+    /// `new` in the library's partial folder.
+    fn files_at(s: &Scratch, old: Option<&str>, new: &str) -> (PathBuf, PathBuf) {
+        let target = s.0.join("library/Film/Film - 1080p.mkv");
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        if let Some(old) = old {
+            fs::write(&target, old).unwrap();
+        }
+        let partial = s.write_path("library/.lazymkv-partial/job-1-t00.mkv.partial", new);
+        (partial, target)
+    }
+
+    /// Ruling T33-R5: the job's own file at the final path is replaced by the partial file in one replacing rename.
+    #[test]
+    fn a_partial_file_replaces_the_jobs_own_file() {
+        let s = Scratch::new("place-own");
+        let (partial, target) = files_at(&s, Some("the earlier filing"), "the new filing, longer");
+        let own = [filed_as(&target, 0)];
+        let replace = |from: &Path, to: &Path| lazymkv_platform::rename_replacing(from, to);
+        let placed = place_with(&partial, &target, &own, &no_replace, &replace);
+        assert!(matches!(placed, Ok(Placed::ReplacedOwn)), "{placed:?}");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "the new filing, longer");
+        assert!(!partial.exists());
+    }
+
+    #[test]
+    fn a_free_path_is_renamed_into_and_nothing_is_replaced() {
+        let s = Scratch::new("place-free");
+        let (partial, target) = files_at(&s, None, "the new filing");
+        let own = [FiledFile { path: target.to_str().unwrap().to_string(), size: 14, mtime_unix: 1 }];
+        let placed = place_with(&partial, &target, &own, &no_replace, &never_replace);
+        assert!(matches!(placed, Ok(Placed::Renamed)), "{placed:?}");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "the new filing");
+        assert!(!partial.exists());
+    }
+
+    /// Review Focus 2 (design part 4): a file the job did not put there is never replaced, whatever it shares with
+    /// the record.
+    #[test]
+    fn a_file_that_is_not_the_jobs_own_is_never_replaced() {
+        // A file of another size than the record.
+        let s = Scratch::new("place-other-size");
+        let (partial, target) = files_at(&s, Some("the owner's file"), "the new filing");
+        let own = [filed_as(&target, 1)];
+        let placed = place_with(&partial, &target, &own, &no_replace, &never_replace);
+        assert!(matches!(placed, Err(NotPlaced::Taken)), "{placed:?}");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "the owner's file");
+        assert_eq!(fs::read_to_string(&partial).unwrap(), "the new filing");
+        // A file of the recorded size, changed later than the record.
+        let s = Scratch::new("place-later-time");
+        let (partial, target) = files_at(&s, Some("the owner's file"), "the new filing");
+        let own = [filed_as(&target, 0)];
+        let later = fs::metadata(&target).unwrap().modified().unwrap() + std::time::Duration::from_secs(10);
+        fs::File::options().write(true).open(&target).unwrap().set_modified(later).unwrap();
+        let placed = place_with(&partial, &target, &own, &no_replace, &never_replace);
+        assert!(matches!(placed, Err(NotPlaced::Taken)), "{placed:?}");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "the owner's file");
+        // A folder at the path, with the recorded size and time.
+        let s = Scratch::new("place-folder");
+        let (partial, target) = files_at(&s, None, "the new filing");
+        fs::create_dir_all(&target).unwrap();
+        let own = [filed_as(&target, 0)];
+        let placed = place_with(&partial, &target, &own, &no_replace, &never_replace);
+        assert!(matches!(placed, Err(NotPlaced::Taken)), "{placed:?}");
+        assert!(target.is_dir());
+        assert_eq!(fs::read_to_string(&partial).unwrap(), "the new filing");
+    }
+
+    /// Review Focus 3: a replacing rename that fails leaves the job's own file and the partial file as they were.
+    #[test]
+    fn a_replace_that_fails_leaves_both_files() {
+        let s = Scratch::new("place-replace-fails");
+        let (partial, target) = files_at(&s, Some("the earlier filing"), "the new filing");
+        let own = [filed_as(&target, 0)];
+        let refused = |_: &Path, _: &Path| Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        let placed = place_with(&partial, &target, &own, &no_replace, &refused);
+        match placed {
+            Err(NotPlaced::ReplaceFailed(error)) => assert_eq!(error.kind(), io::ErrorKind::PermissionDenied),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(fs::read_to_string(&target).unwrap(), "the earlier filing");
+        assert_eq!(fs::read_to_string(&partial).unwrap(), "the new filing");
+    }
+
+    /// The job's earlier file of a title at `<scratch>/library/Old/Old - 1080p.mkv`, holding `bytes`.
+    fn earlier_file(s: &Scratch, bytes: &str) -> PathBuf {
+        s.write_path("library/Old/Old - 1080p.mkv", bytes)
+    }
+
+    /// Ruling T33-R6: the earlier file, still the job's own, is deleted once the title is filed at another path. The
+    /// folder it leaves empty stays.
+    #[test]
+    fn an_earlier_file_that_is_still_the_jobs_own_is_deleted() {
+        let s = Scratch::new("earlier-own");
+        let old = earlier_file(&s, "the earlier filing");
+        let settled = settle_earlier(&filed_as(&old, 0), s.0.join("library/New/New - 1080p.mkv").to_str().unwrap());
+        assert_eq!(settled, Earlier::Deleted);
+        assert!(!old.exists());
+        assert!(old.parent().unwrap().is_dir());
+    }
+
+    #[test]
+    fn an_earlier_file_that_changed_is_kept_saying_why() {
+        let s = Scratch::new("earlier-changed");
+        let old = earlier_file(&s, "the earlier filing");
+        let settled = settle_earlier(&filed_as(&old, 1), s.0.join("library/New/New - 1080p.mkv").to_str().unwrap());
+        assert_eq!(settled, Earlier::Kept("it no longer matches the job's record".to_string()));
+        assert_eq!(fs::read_to_string(&old).unwrap(), "the earlier filing");
+    }
+
+    #[test]
+    fn an_earlier_file_at_the_filed_path_is_the_same() {
+        let s = Scratch::new("earlier-same");
+        let old = earlier_file(&s, "the new filing");
+        let earlier = filed_as(&old, 0);
+        assert_eq!(settle_earlier(&earlier, &earlier.path), Earlier::Same);
+        // The same path in another letter case is the same path.
+        let upper = format!("{}/OLD - 1080P.MKV", old.parent().unwrap().to_str().unwrap());
+        assert_eq!(settle_earlier(&earlier, &upper), Earlier::Same);
+        assert_eq!(fs::read_to_string(&old).unwrap(), "the new filing");
+    }
+
+    /// Ruling T33-E4: an earlier file that is gone is kept, saying so.
+    #[test]
+    fn an_earlier_file_that_is_gone_is_kept_saying_so() {
+        let s = Scratch::new("earlier-gone");
+        let old = earlier_file(&s, "the earlier filing");
+        let earlier = filed_as(&old, 0);
+        fs::remove_file(&old).unwrap();
+        let settled = settle_earlier(&earlier, s.0.join("library/New/New - 1080p.mkv").to_str().unwrap());
+        assert_eq!(settled, Earlier::Kept("it is no longer there".to_string()));
     }
 }
