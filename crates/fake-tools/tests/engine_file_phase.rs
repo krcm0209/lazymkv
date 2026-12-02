@@ -1448,6 +1448,34 @@ fn a_file_that_appears_before_the_rename_holds_the_job_with_path_collision() {
     assert_eq!(fs::read(&target).unwrap(), b"late");
 }
 
+/// Ruling T33-R9: a put-back landing a stopped run left, and its checked copy's partial, are gone after the job's
+/// DeletePartialFile runs (here at the hold for a collision found at filing); another job's landing stays.
+#[test]
+fn a_partial_file_delete_also_removes_a_put_back_landing() {
+    let h = harness(&[], json!({}));
+    let target = final_path(&h);
+    let partials = h.library().join(".lazymkv-partial");
+    let id = job_id(&h);
+    let own = [".put-back.partial", ".put-back.partial.partial"].map(|end| partials.join(format!("{id}-{KEY}{end}")));
+    let other = partials.join(format!("{:032x}-1-{KEY}.put-back.partial", 0xabc));
+    let (late, left, others) = (target.clone(), own.clone(), other.clone());
+    h.on_spawn(&["-J", ".partial"], move || {
+        fs::create_dir_all(late.parent().unwrap()).unwrap();
+        fs::write(&late, b"late").unwrap();
+        for path in &left {
+            fs::write(path, b"stopped run").unwrap();
+        }
+        fs::write(&others, b"other").unwrap();
+    });
+    assert_eq!(run_to(&h, "NeedsReview"), id);
+    h.settle();
+    for path in &own {
+        assert!(!path.exists(), "{}", path.display());
+    }
+    assert_eq!(fs::read(&other).unwrap(), b"other");
+    assert_eq!(fs::read(&target).unwrap(), b"late");
+}
+
 /// Phase 3 design, part 6.7: "keep both" files the new copy under the next copy label and leaves the existing file.
 #[test]
 fn keep_both_files_under_the_copy_label() {

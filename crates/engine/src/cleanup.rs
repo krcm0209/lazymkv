@@ -325,11 +325,11 @@ fn delete_staging_folder(root: &str, id: &str, log: &dyn Fn(String)) {
 
 /// Deletes the partial files of job `id` in `<root>/.lazymkv-partial/`, the share holding `root` having answered this
 /// pass (phase 3 design, part 6.8): each entry directly inside that folder whose name starts with `<id>-` and ends with
-/// `.mkv.partial` and which is a regular file, by its own type, never by a link's target. A partial folder that is
-/// itself a link, or no folder, is left alone; a link, a folder or a deeper entry in it is never deleted or followed;
-/// another job's file is left, since its name starts with its own id and a dash. Each deletion and failure gives `log`
-/// one line. The caller has checked that `id` is shaped like a job ID and that `root` is set. Def: P3-T10. Use:
-/// P3-T15, P3-T16.
+/// `.partial` (its partial files, its put-back landings and their checked copies' partials; ruling T33-R9) and which is
+/// a regular file, by its own type, never by a link's target. A partial folder that is itself a link, or no folder, is
+/// left alone; a link, a folder or a deeper entry in it is never deleted or followed; another job's file is left, since
+/// its name starts with its own id and a dash. Each deletion and failure gives `log` one line. The caller has checked
+/// that `id` is shaped like a job ID and that `root` is set. Def: P3-T10. Changed: T33-R9. Use: P3-T15, P3-T16.
 fn delete_partial_files(root: &str, id: &str, log: &dyn Fn(String)) {
     let folder = Path::new(root).join(PARTIAL_FOLDER);
     match fs::symlink_metadata(&folder) {
@@ -374,8 +374,9 @@ fn delete_partial_files(root: &str, id: &str, log: &dyn Fn(String)) {
     }
 }
 
-/// The end of a partial file's name (`file_phase::partial_path`).
-const PARTIAL_SUFFIX: &str = ".mkv.partial";
+/// The end of the name of each file of a job in the partial folder: a partial file (`file_phase::partial_path`), a
+/// put-back landing (`file_phase::put_back_landing`) and a checked copy's partial (ruling T33-R9).
+const PARTIAL_SUFFIX: &str = ".partial";
 
 #[cfg(test)]
 mod tests {
@@ -662,7 +663,36 @@ mod tests {
         assert_eq!(lines.into_inner(), Vec::<String>::new());
     }
 
-    /// Phase 3 design, part 6.8: only the regular files `<job id>-*.mkv.partial` directly inside `.lazymkv-partial`
+    /// Ruling T33-R9: a discarded job's put-back landing and the landing's checked-copy partial go with its partial
+    /// files, and another job's files of those shapes stay.
+    #[test]
+    fn a_discarded_jobs_put_back_landing_is_deleted_with_its_partial_files() {
+        let folders = Scratch::new("cleanup-put-back-landing");
+        let other = id(2);
+        let id = id(1);
+        let own = ["t00.put-back.partial", "t00.put-back.partial.partial"]
+            .map(|end| folders.write_path(&format!("library/.lazymkv-partial/{id}-{end}"), "p"));
+        let kept = ["t00.put-back.partial", "t00.put-back.partial.partial"]
+            .map(|end| folders.write_path(&format!("library/.lazymkv-partial/{other}-{end}"), "other"));
+        let lines = pass_with_library(&folders, vec![discarded(1)], &FakeShares::new());
+        for path in &own {
+            assert!(!path.exists(), "{}", path.display());
+        }
+        for path in &kept {
+            assert_eq!(fs::read(path).unwrap(), b"other");
+        }
+        let mut lines = lines;
+        lines.sort();
+        assert_eq!(
+            lines,
+            [
+                format!("cleanup: {id}: deleted the partial file {id}-t00.put-back.partial"),
+                format!("cleanup: {id}: deleted the partial file {id}-t00.put-back.partial.partial"),
+            ]
+        );
+    }
+
+    /// Phase 3 design, part 6.8: only the regular files `<job id>-*.partial` directly inside `.lazymkv-partial`
     /// go. Another job's file (one whose number begins with this job's included), a name without the suffix, a folder,
     /// a file outside the partial folder and a link are left, and no link is followed.
     #[test]

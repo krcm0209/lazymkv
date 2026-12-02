@@ -247,15 +247,24 @@ pub(crate) fn move_aside(source: &Path, folder: &Path) -> Result<PathBuf, String
 /// title's final path with, which the testkit replaces (`TestHooks::file_rename`). Def: T32-E22. Use: T32-E22.
 pub(crate) type RenameFn = std::sync::Arc<dyn Fn(&Path, &Path) -> io::Result<()> + Send + Sync>;
 
+/// `<library root>/.lazymkv-partial/<job id>-<title key>.put-back.partial`, where a put-back across volumes lands its
+/// copy (ruling T33-R9), so nothing is ever written beside a library file. Def: T33-R9. Use: T33-R9.
+pub(crate) fn put_back_landing(library_root: &str, job_id: &str, key: &str) -> PathBuf {
+    Path::new(library_root).join(PARTIAL_FOLDER).join(format!("{job_id}-{key}.put-back.partial"))
+}
+
 /// The library file `moved` (`move_aside`'s result) put back at `target`, its path before the move (ruling T32-E22),
 /// with `rename`, which never replaces a file at `target`. A rename refused because the two are on different volumes
-/// (`CrossesDevices`) copies with `copy` (the checked copy) to `<target>.partial` beside `target` instead, renames
-/// that copy to `target` with `rename`, so the copy never replaces a file there either, and removes `moved` only after
-/// that rename succeeded, as `move_aside` does. Err names both paths: a failed copy or a failed rename of the copy
-/// removes the copy, and a failed remove after the copy keeps both. Def: T32-E22. Use: T32-E22.
+/// (`CrossesDevices`) copies with `copy` (the checked copy) to `landing` (`put_back_landing`, in the library root's
+/// partial folder, made when missing; ruling T33-R9) instead, renames `landing` to `target` with `rename`, so the copy
+/// never replaces a file there either, and removes `moved` only after that rename succeeded, as `move_aside` does.
+/// Nothing is written beside `target`. Err names both paths: a failed copy or a failed rename of the landing removes
+/// the landing and the checked copy's own partial, and a failed remove after the copy keeps both. Def: T32-E22.
+/// Changed: T33-R9. Use: T32-E22.
 pub(crate) fn put_back_with(
     moved: &Path,
     target: &Path,
+    landing: &Path,
     rename: &dyn Fn(&Path, &Path) -> io::Result<()>,
     copy: &dyn Fn(&Path, &Path) -> io::Result<()>,
 ) -> Result<(), String> {
@@ -264,15 +273,13 @@ pub(crate) fn put_back_with(
     match rename(moved, target) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
-            let mut landing = target.as_os_str().to_os_string();
-            landing.push(crate::staged::PARTIAL);
-            let landing = PathBuf::from(landing);
-            let landed = copy(moved, &landing).and_then(|()| rename(&landing, target));
+            let made = landing.parent().map_or(Ok(()), fs::create_dir_all);
+            let landed = made.and_then(|()| copy(moved, landing)).and_then(|()| rename(landing, target));
             if let Err(error) = landed {
                 let mut partial = landing.as_os_str().to_os_string();
                 partial.push(crate::staged::PARTIAL);
                 let _ = fs::remove_file(PathBuf::from(partial));
-                let _ = fs::remove_file(&landing);
+                let _ = fs::remove_file(landing);
                 return Err(refused(&error));
             }
             fs::remove_file(moved).map_err(|error| {
@@ -1108,31 +1115,71 @@ mod tests {
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
     }
 
-    /// Ruling T32-E22: across volumes the put-back copies beside the library path and renames the copy in, so the
-    /// library file is back whole and the moved file is gone.
     #[test]
-    fn across_volumes_the_put_back_copies_and_renames_the_copy_in() {
-        let s = Scratch::new("put-back-volumes");
+    fn a_put_back_landing_is_named_by_job_and_title_key() {
+        assert_eq!(
+            put_back_landing("/lib/Movies", "abc-1", "t00-00800"),
+            Path::new("/lib/Movies/.lazymkv-partial/abc-1-t00-00800.put-back.partial")
+        );
+    }
+
+    /// The landing of the put-backs below: `<scratch>/library` is the library root, the job `job-1`, the title `t00`.
+    fn landing_of(s: &Scratch) -> PathBuf {
+        put_back_landing(s.0.join("library").to_str().unwrap(), "job-1", "t00")
+    }
+
+    /// Ruling T33-R9: across volumes the put-back copies to the landing in the partial folder, made for it, and renames
+    /// the landing in. A file named `<target>.partial` beside the library file is never written or removed, after a
+    /// put-back that succeeds and after one whose copy fails.
+    #[test]
+    fn the_put_back_lands_in_the_partial_folder() {
+        let s = Scratch::new("put-back-landing");
         let (target, folder) = aside(&s, b"owner's");
+        let landing = landing_of(&s);
+        let beside = target.with_file_name("Film - 1080p.mkv.partial");
         let moved = move_aside(&target, &folder).unwrap();
+        std::fs::write(&beside, b"someone else's").unwrap();
         let rename = |from: &Path, to: &Path| {
             if from == moved {
                 return Err(io::Error::from(io::ErrorKind::CrossesDevices));
             }
             lazymkv_platform::rename_no_replace(from, to)
         };
-        put_back_with(&moved, &target, &rename, &|from, to| crate::staged::copy_checked(from, to)).unwrap();
+        // A copy that fails after writing its own partial: nothing of it is left, and the moved file is kept.
+        let failing = |_: &Path, to: &Path| -> io::Result<()> {
+            let mut partial = to.as_os_str().to_os_string();
+            partial.push(crate::staged::PARTIAL);
+            std::fs::write(PathBuf::from(partial), b"own")?;
+            Err(io::Error::other("disk full"))
+        };
+        let error = put_back_with(&moved, &target, &landing, &rename, &failing).unwrap_err();
+        assert_eq!(error, format!("{} could not be put back at {}: disk full", moved.display(), target.display()));
+        assert_eq!(std::fs::read(&beside).unwrap(), b"someone else's");
+        assert_eq!(std::fs::read(&moved).unwrap(), b"owner's");
+        assert!(!target.exists());
+        assert_eq!(std::fs::read_dir(landing.parent().unwrap()).unwrap().count(), 0);
+        // A copy that succeeds goes to the landing, which is then renamed to the library path.
+        let copied_to = std::cell::RefCell::new(Vec::new());
+        let copy = |from: &Path, to: &Path| {
+            copied_to.borrow_mut().push(to.to_path_buf());
+            crate::staged::copy_checked(from, to)
+        };
+        put_back_with(&moved, &target, &landing, &rename, &copy).unwrap();
+        assert_eq!(copied_to.into_inner(), [landing.clone()]);
         assert_eq!(std::fs::read(&target).unwrap(), b"owner's");
+        assert_eq!(std::fs::read(&beside).unwrap(), b"someone else's");
         assert!(!moved.exists());
-        assert_eq!(std::fs::read_dir(target.parent().unwrap()).unwrap().count(), 1);
+        assert!(!landing.exists());
+        assert_eq!(std::fs::read_dir(landing.parent().unwrap()).unwrap().count(), 0);
     }
 
-    /// Ruling T32-E22: across volumes a file that appeared at the library path is never replaced: the copy is removed,
-    /// the moved file is kept, and the error names both paths.
+    /// Ruling T32-E22: across volumes a file that appeared at the library path is never replaced: the landing is
+    /// removed, the moved file is kept, and the error names both paths.
     #[test]
     fn across_volumes_the_put_back_never_replaces_a_file_that_appeared() {
         let s = Scratch::new("put-back-appeared");
         let (target, folder) = aside(&s, b"owner's");
+        let landing = landing_of(&s);
         let moved = move_aside(&target, &folder).unwrap();
         std::fs::write(&target, b"late").unwrap();
         let rename = |from: &Path, to: &Path| {
@@ -1141,12 +1188,17 @@ mod tests {
             }
             lazymkv_platform::rename_no_replace(from, to)
         };
-        let error = put_back_with(&moved, &target, &rename, &|from, to| crate::staged::copy_checked(from, to));
+        let copy = |from: &Path, to: &Path| crate::staged::copy_checked(from, to);
+        let error = put_back_with(&moved, &target, &landing, &rename, &copy);
         let head = format!("{} could not be put back at {}: ", moved.display(), target.display());
         assert!(error.as_ref().unwrap_err().starts_with(&head), "{error:?}");
         assert_eq!(std::fs::read(&target).unwrap(), b"late");
         assert_eq!(std::fs::read(&moved).unwrap(), b"owner's");
-        assert_eq!(std::fs::read_dir(target.parent().unwrap()).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(landing.parent().unwrap()).unwrap().count(), 0);
+        let library = std::fs::read_dir(target.parent().unwrap()).unwrap();
+        let beside: Vec<_> = library.map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(beside.len(), 2, "{beside:?}");
+        assert!(beside.contains(&PARTIAL_FOLDER.into()), "{beside:?}");
     }
 
     #[test]

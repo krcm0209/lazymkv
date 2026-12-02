@@ -57,8 +57,9 @@ use serde_json::{json, Value};
 
 use crate::arrival::{chain_inputs, round_inputs};
 use crate::file_phase::{
-    engine_decide_inputs, library_facts, library_unread, lookup_word, move_aside, partial_path, put_back_with,
-    read_back_inputs, refetch_stale, refreshed_plan, replaced_dir, staged_text, OwedCheck, Refetched, RenameFn,
+    engine_decide_inputs, library_facts, library_unread, lookup_word, move_aside, partial_path, put_back_landing,
+    put_back_with, read_back_inputs, refetch_stale, refreshed_plan, replaced_dir, staged_text, OwedCheck, Refetched,
+    RenameFn,
 };
 use crate::owner::{action_tag, panic_text, JobContext, Outbox, StepResult, StepRunner};
 use crate::restart::READ_BACK_LINE;
@@ -2223,7 +2224,8 @@ impl Step<'_> {
                     let mut message = format!("{} could not be renamed to {}: {error}", partial.display(), path.path);
                     if let Some(moved) = moved.as_deref() {
                         let rename = |from: &Path, to: &Path| self.steps.rename_into_place(from, to);
-                        match put_back_with(moved, target, &rename, &|from, to| copy_checked(from, to)) {
+                        let landing = put_back_landing(&path.root, self.id, key);
+                        match put_back_with(moved, target, &landing, &rename, &|from, to| copy_checked(from, to)) {
                             Ok(()) => {
                                 let shown = moved.display();
                                 self.log(&format!(
@@ -2394,7 +2396,9 @@ impl Step<'_> {
     /// before the remux runs again, a missing one ignored and any other error logged; no event. Each title first asks
     /// `reach` of its library root (engine.md:590, design part 6.1); one that does not answer is skipped with the
     /// job.log line `<key>: the library share holding <root> does not answer (<why>); the partial file <partial> was
-    /// not deleted`, and the Remux after it fails naming the share.
+    /// not deleted`, and the Remux after it fails naming the share. The title's put-back landing (`put_back_landing`)
+    /// and its checked copy's partial, which a run stopped during a put-back across volumes leaves, go too (ruling
+    /// T33-R9).
     fn delete_partial_file(&self) -> Outcome {
         let keys = self.job.record.plan.iter().flat_map(|plan| plan.titles.iter().map(|planned| planned.key.as_str()));
         for key in keys {
@@ -2407,11 +2411,16 @@ impl Step<'_> {
                 self.log(&format!("{key}: {head}; the partial file {kept} was not deleted"));
                 continue;
             }
-            match fs::remove_file(&partial) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                    self.log(&format!("{}: {error}", partial.display()));
+            let landing = put_back_landing(&path.root, self.id, key);
+            let mut landing_partial = landing.as_os_str().to_os_string();
+            landing_partial.push(crate::staged::PARTIAL);
+            for file in [partial, landing, PathBuf::from(landing_partial)] {
+                match fs::remove_file(&file) {
+                    Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                        self.log(&format!("{}: {error}", file.display()));
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
         }
         Ok(StepResult { event: None, message: None })
