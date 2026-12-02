@@ -1928,6 +1928,18 @@ fn review_of_a_filed_job_whose_rip_is_gone_says_it_cannot_be_filed_again() {
          disc again (rip-again)."), "{doc}");
 }
 
+/// Sentence 8: while the staging share does not answer, the sheet says so with the reason, and that the job cannot be
+/// filed again now.
+#[test]
+fn review_of_a_filed_job_while_the_staging_share_is_down_says_so() {
+    let (h, mut c, id, _) = filed_two_subs();
+    let staging = h.staging().to_str().unwrap().to_string();
+    h.shares().set_reach(&staging, Reach::Unreachable("cable out".to_string()));
+    let doc = c.ok("review", json!({"job": id}));
+    assert_eq!(doc["cannot_refile"], json!(
+        "The staging share does not answer (cable out), so the job cannot be filed again now."), "{doc}");
+}
+
 /// Ruling T33-E15: past its retention the sheet says the job cannot be filed again, with the day the retention ended,
 /// even while no pass has deleted the rip, as `refinalise` is then refused with that day.
 #[test]

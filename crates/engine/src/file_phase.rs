@@ -479,8 +479,9 @@ pub(crate) fn library_unread(path: &NamedPath, error: &io::Error) -> String {
     format!("the library folder {} could not be read: {error}", film_folder(path).display())
 }
 
-/// LibraryFacts at the namer's path (design part 6.4): `path_collision` when `path.path` exists, and the edition facts
-/// from one listing of the film's folder `<root>/<components[0]>` (Ruling R24.5); a missing folder gives no facts.
+/// LibraryFacts at the namer's path (design part 6.4): `path_collision` when anything but the job's own file is at
+/// `path.path`, read without following a link, so a dangling link counts; and the edition facts from one listing of
+/// the film's folder `<root>/<components[0]>` (Ruling R24.5); a missing folder gives no facts.
 /// The names are read in byte order and the first wins a key: a plain copy gives `theatrical` the name "", and an
 /// edition sets `folder_has_edition_named_file` and gives `theatrical` (for "Theatrical Cut") or its lower-cased name
 /// the edition name.
@@ -497,7 +498,8 @@ pub(crate) fn library_unread(path: &NamedPath, error: &io::Error) -> String {
 pub(crate) fn library_facts(path: &NamedPath, style: EditionStyle, own: &[FiledFile]) -> Result<LibraryFacts, String> {
     let folder = film_folder(path);
     let unread = |error: io::Error| library_unread(path, &error);
-    let path_collision = match fs::metadata(&path.path) {
+    // Read without following a link, so anything at the path is seen, a dangling link included.
+    let path_collision = match fs::symlink_metadata(&path.path) {
         Ok(_) => !is_own(Path::new(&path.path), own).map_err(unread)?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => false,
         Err(error) => return Err(unread(error)),
@@ -1022,17 +1024,20 @@ pub(crate) enum Earlier {
     Same,
     /// The earlier file was still the job's own and was removed.
     Deleted,
+    /// The earlier file is no longer there (ruling T33-E20).
+    Gone,
     /// The earlier file was left where it is, and why.
     Kept(String),
 }
 
 /// What becomes of a title's earlier library file once the title is filed at `filed_path`: `Same` when it is that
-/// path; `Deleted` when it was still the job's own and was removed; `Kept(why)` when it no longer matches its record
-/// (`it no longer matches the job's record`) or could not be read or removed (the error's text).
+/// path; `Deleted` when it was still the job's own and was removed; `Gone` when it is not there; `Kept(why)` when it
+/// no longer matches its record (`it no longer matches the job's record`) or could not be read or removed (the
+/// error's text).
 ///
-/// Ruling T33-R6 and T33-E4: a file that is gone is `Kept("it is no longer there")`, read once before `is_own`, which
-/// reads the file again immediately before the delete. A folder the delete leaves empty stays: spec 7 names only the
-/// file. The caller asks `reach` of the file's library root first, so a NotFound here is a file gone. Def: T33-10.
+/// Ruling T33-R6 and T33-E20 (it amends T33-E4): a file that is gone is `Gone`, read once before `is_own`, which reads
+/// the file again immediately before the delete. A folder the delete leaves empty stays: spec 7 names only the file.
+/// The caller asks `reach` of the file's library root first, so a NotFound here is a file gone. Def: T33-10.
 pub(crate) fn settle_earlier(earlier: &FiledFile, filed_path: &str) -> Earlier {
     if same_path(&earlier.path, filed_path) {
         return Earlier::Same;
@@ -1040,9 +1045,7 @@ pub(crate) fn settle_earlier(earlier: &FiledFile, filed_path: &str) -> Earlier {
     let path = Path::new(&earlier.path);
     match fs::symlink_metadata(path) {
         Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Earlier::Kept("it is no longer there".to_string())
-        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Earlier::Gone,
         Err(error) => return Earlier::Kept(error.to_string()),
     }
     match is_own(path, std::slice::from_ref(earlier)) {
@@ -1280,6 +1283,18 @@ mod tests {
         std::os::unix::fs::symlink(&target, &path.path).unwrap();
         let recorded = FiledFile { path: path.path.clone(), ..filed_as(&target, 0) };
         assert!(library_facts(&path, EditionStyle::Jellyfin, &[recorded]).unwrap().path_collision);
+    }
+
+    /// A dangling link at the final path is a collision: the path is read without following the link, so Decide sees
+    /// what File's rename that never replaces would meet.
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_link_at_the_final_path_is_a_collision() {
+        let s = Scratch::new("dangling-link-final");
+        let path = film_path(&s.0);
+        fs::create_dir_all(s.0.join(&path.components[0])).unwrap();
+        std::os::unix::fs::symlink(s.0.join("nowhere/film.mkv"), &path.path).unwrap();
+        assert!(library_facts(&path, EditionStyle::Jellyfin, &[]).unwrap().path_collision);
     }
 
     /// A library file `Film - 1080p.mkv` holding `bytes` in `<scratch>/library`, and the job's `replaced` folder
@@ -1983,14 +1998,14 @@ mod tests {
         assert_eq!(fs::read_to_string(&old).unwrap(), "the new filing");
     }
 
-    /// Ruling T33-E4: an earlier file that is gone is kept, saying so.
+    /// Ruling T33-E20: an earlier file that is gone is neither deleted nor kept, so no note names it.
     #[test]
-    fn an_earlier_file_that_is_gone_is_kept_saying_so() {
+    fn an_earlier_file_that_is_gone_is_neither_deleted_nor_kept() {
         let s = Scratch::new("earlier-gone");
         let old = earlier_file(&s, "the earlier filing");
         let earlier = filed_as(&old, 0);
         fs::remove_file(&old).unwrap();
         let settled = settle_earlier(&earlier, s.0.join("library/New/New - 1080p.mkv").to_str().unwrap());
-        assert_eq!(settled, Earlier::Kept("it is no longer there".to_string()));
+        assert_eq!(settled, Earlier::Gone);
     }
 }

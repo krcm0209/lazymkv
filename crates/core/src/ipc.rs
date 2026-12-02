@@ -135,7 +135,7 @@ pub enum Request {
         /// The command's words.
         words: Vec<String>,
     },
-    /// `review_action`: the owner's answer to a held job.
+    /// `review_action`: the owner's answer to a held job, or the `refinalise` of a filed job.
     ReviewAction {
         /// The job's ID.
         job: String,

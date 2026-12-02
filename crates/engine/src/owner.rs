@@ -858,11 +858,12 @@ fn is_empty_value(value: Option<&Value>) -> bool {
 }
 
 /// An approval's answers and labels checked against the held job's review document (phase 3 design, parts 6.2, 6.4,
-/// 6.6), giving the labels' entries at `time_unix`. The document is built from local files only: the record and the
-/// job folder's `scan.txt` (read as `Step::planned_scan` reads it), with no staged paths, subtitle lines, unread
-/// reasons, colliding files or empty paths, since the owner thread never reads a share; a collision item needs only the
-/// decision's path and its `path_collision` reason. Err is `build`'s, `check`'s or `label_entries`' refusal, or `<scan.txt>:
-/// <reason>`. Def: P3-T8. Use: P3-T12, P3-T14, P3-T16.
+/// 6.6), giving the labels' entries at `time_unix`. It is also the check of a `refinalise` on a filed job. The
+/// document is built from local files only: the record and the job folder's `scan.txt` (read as `Step::planned_scan`
+/// reads it), with no staged paths, subtitle lines, unread reasons, colliding files or empty paths, since the owner
+/// thread never reads a share; a collision item needs only the decision's path and its `path_collision` reason. Err
+/// is `build`'s, `check`'s or `label_entries`' refusal, or `<scan.txt>: <reason>`. Def: P3-T8. Use: P3-T12, P3-T14,
+/// P3-T16.
 fn review_answers(
     record: &JobRecord,
     job_dir: &Path,
@@ -1115,8 +1116,9 @@ struct Quiet {
     cancelled: Vec<(String, String)>,
 }
 
-/// A `refinalise` whose rip is being checked (ruling T33-R3): its answers and label entries, checked against the filed
-/// job's document, the filed decision's reasons and the request's time, saved only once the check finds the rip kept.
+/// A `refinalise` whose rip is being checked (ruling T33-R3), or that waits for the file-phase slot once the check
+/// found the rip kept: its answers and label entries, checked against the filed job's document, the filed decision's
+/// reasons and the request's time. They are saved only when the slot is granted (`save_refile`, ruling T33-E19).
 /// Def: T33-12.
 struct PendingRefile {
     answers: Overrides,
@@ -1232,6 +1234,10 @@ struct Owner {
     /// The `refinalise` requests whose rip check runs, by job (ruling T33-R3), each taken by its `Msg::RefileChecked`.
     /// Kept in memory only: a restart loses them, and nothing of them was saved (ruling T33-R15). Def: T33-12.
     refiles: BTreeMap<String, PendingRefile>,
+    /// The accepted `refinalise` requests that wait for the file-phase slot with ReFinalise, by job (ruling T33-E19):
+    /// each is saved and taken at its grant (`grant_next`), or taken when the wait ends otherwise. Kept in memory
+    /// only: a restart or a forced shutdown loses the queue and the answers together, and nothing of them was saved.
+    refile_saves: BTreeMap<String, PendingRefile>,
 }
 
 impl Owner {
@@ -1348,6 +1354,7 @@ impl Owner {
             refresh_done,
             reviews: Vec::new(),
             refiles: BTreeMap::new(),
+            refile_saves: BTreeMap::new(),
         };
         owner.restart(present);
         owner
@@ -2469,11 +2476,13 @@ impl Owner {
     /// approval is granted its place and fed it (Task 26); a head whose persisted plan is lookup-pending gets one
     /// lookup round first (design part 8.3), and nothing is granted while that round runs; any other head is granted
     /// its place and fed FilePhaseSlot. A head that is no longer an Ejected job, or whose waiting event its state no
-    /// longer takes, leaves the queue. Nothing is granted during a forced shutdown (PF-29). A grant whose transition
-    /// could not be persisted is undone (review round 1, V1): a Retry or approval leaves the queue, with the job.log
-    /// line `<event> was not delivered: its transition could not be persisted`, so a later `retry` or approval queues
-    /// it again; a FilePhaseSlot goes to the back of the queue and is tried again at the next grant. A head already
-    /// tried in this pass ends it, so a refused grant is never tried in a loop.
+    /// longer takes, leaves the queue. A head that waits with ReFinalise has its answers saved first (`save_refile`,
+    /// ruling T33-E19); when they cannot be saved, nothing is fed, it leaves the queue, stays Filed and job.log says
+    /// `refinalise: <error>; the job stays as it is filed`. Nothing is granted during a forced shutdown (PF-29). A
+    /// grant whose transition could not be persisted is undone (review round 1, V1): a Retry or approval leaves the
+    /// queue, with the job.log line `<event> was not delivered: its transition could not be persisted`, so a later
+    /// `retry` or approval queues it again; a FilePhaseSlot goes to the back of the queue and is tried again at the
+    /// next grant. A head already tried in this pass ends it, so a refused grant is never tried in a loop.
     fn grant_next(&mut self) {
         if self.quiet.is_some() {
             return;
@@ -2484,8 +2493,14 @@ impl Owner {
                 return;
             }
             if let Some(event) = self.slot_events.remove(&head) {
+                let refile = self.refile_saves.remove(&head);
                 let state = self.jobs.get(&head).map(|job| job.record.state.clone());
                 if state.as_ref().is_some_and(|state| reduce(state, &event).is_ok()) {
+                    if let Some(Err(error)) = refile.map(|pending| self.save_refile(&head, pending)) {
+                        self.slots.leave(&head);
+                        self.store.job_log(&head, &format!("refinalise: {error}; the job stays as it is filed"));
+                        continue;
+                    }
                     self.slots.grant(&head);
                     let tag = event_tag(&event);
                     let delivered = self.feed(&head, event, None) == Fed::Persisted;
@@ -3647,6 +3662,7 @@ impl Owner {
     fn delete_job_data(&mut self, id: &str) {
         self.token.forget(id);
         self.slot_events.remove(id);
+        self.refile_saves.remove(id);
         self.rounds_done.remove(id);
         {
             let mut promises = lock(&self.parts.promises);
@@ -3717,8 +3733,9 @@ impl Owner {
     /// refused); no answer and no label (`nothing_to_refile`); answers or labels that do not fit the filed job's
     /// document (`review_answers`); and a labels file that does not read. Then the re-filing is kept in `refiles` and
     /// its rip is checked by `spawn_check` on a thread of its own, kept in `reviews`, which a stop does not wait for;
-    /// the request is answered when the check ends (`refile_checked`). Nothing is written before then. The reasons are
-    /// the filed job's summary's, which its filed decision approved. Def: T33-12.
+    /// the request is answered when the check ends (`refile_checked`). Nothing is written before the file-phase slot
+    /// is granted to the job (`save_refile`, ruling T33-E19). The reasons are the filed job's summary's, which its
+    /// filed decision approved. Def: T33-12.
     fn refinalise(
         &mut self,
         client: u64,
@@ -3777,10 +3794,10 @@ impl Owner {
     /// `Msg::RefileChecked` (rulings T33-R3, T33-R15): the pending re-filing is taken and the request answered. A job
     /// the owner no longer holds gets `no_job`, one that is no longer Filed `not_filed`; a staging share that did not
     /// answer gives `rip_unchecked`, a rip past its retention `rip_deleted` and a title folder with no ripped file
-    /// `rip_missing`, and nothing is written. With the rip kept, the review is recorded in `review.json` with the
-    /// action `refinalise` and the filed decision's reasons (`review_store::record`), the labels are appended to
-    /// `review-labels.json`, the job waits for the file-phase slot with ReFinalise (`wait_for_slot`) and the answer is
-    /// `ok`. Def: T33-12.
+    /// `rip_missing`, and nothing is written. With the rip kept, the answers, labels, reasons and time are kept in
+    /// `refile_saves`, the job waits for the file-phase slot with ReFinalise (`wait_for_slot`) and the answer is `ok`.
+    /// Nothing is written yet: the grant saves them (`save_refile`, ruling T33-E19), in the same code path whether the
+    /// slot is free at once or granted later. Def: T33-12.
     fn refile_checked(&mut self, client: u64, id: Option<u64>, job_id: &str, rip: RipState) {
         let answer = self.refile_kept(job_id, rip);
         self.reply(client, id, answer);
@@ -3800,19 +3817,38 @@ impl Owner {
             RipState::Gone { folder, kept_until_unix: None } => return Err(rip_missing(job_id, &folder)),
             RipState::Kept => {}
         }
-        let job_dir = self.store.job_dir(job_id);
-        let PendingRefile { answers, entries, reasons, time_unix } = pending;
-        let reviewed = Reviewed { time_unix, action: "refinalise".to_string(), reasons: reasons.clone() };
-        review_store::record(&job_dir, &answers, reviewed)?;
-        if !entries.is_empty() {
-            review_store::append_labels(&job_dir, &entries)?;
-        }
-        self.wait_for_slot(job_id, Event::ReFinalise { approved_reasons: reasons });
+        let approved_reasons = pending.reasons.clone();
+        self.refile_saves.insert(job_id.to_string(), pending);
+        self.wait_for_slot(job_id, Event::ReFinalise { approved_reasons });
         Ok(Value::Null)
     }
 
+    /// An accepted `refinalise` saved at its grant, just before ReFinalise is fed (ruling T33-E19): its labels appended
+    /// to `review-labels.json`, then its review recorded in `review.json` with the action `refinalise` and the filed
+    /// decision's reasons (`review_store::record`). Both files are in the engine's local job folder. Def: T33-E19.
+    fn save_refile(&self, id: &str, pending: PendingRefile) -> Result<(), String> {
+        let job_dir = self.store.job_dir(id);
+        let PendingRefile { answers, entries, reasons, time_unix } = pending;
+        if !entries.is_empty() {
+            review_store::append_labels(&job_dir, &entries)?;
+        }
+        let reviewed = Reviewed { time_unix, action: "refinalise".to_string(), reasons };
+        review_store::record(&job_dir, &answers, reviewed)?;
+        Ok(())
+    }
+
+    /// A forced shutdown drops every re-filing that waits for the slot, with its unsaved answers (ruling T33-E19): it
+    /// leaves the queue and `refile_saves`, so nothing of it is saved or fed. Def: T33-E19.
+    fn drop_queued_refiles(&mut self) {
+        for id in std::mem::take(&mut self.refile_saves).into_keys() {
+            self.slot_events.remove(&id);
+            self.slots.leave(&id);
+        }
+    }
+
     /// Whether `id` is being filed again before its ReFinalise is delivered (ruling T33-R15): its rip is being checked
-    /// (`refiles`), or it waits for the file-phase slot with ReFinalise. Def: T33-12.
+    /// (`refiles`), or it waits for the file-phase slot with ReFinalise and its unsaved answers (`refile_saves`).
+    /// Def: T33-12.
     fn refiling(&self, id: &str) -> bool {
         self.refiles.contains_key(id) || matches!(self.slot_events.get(id), Some(Event::ReFinalise { .. }))
     }
@@ -4031,6 +4067,7 @@ impl Owner {
                 }
             }
         }
+        self.drop_queued_refiles();
         self.quiet = Some(Quiet { client, id, cancelled });
     }
 

@@ -2,6 +2,8 @@
 //! a filed job's rip is still there to be filed again. The retention test is the cleanup's own (`retention_ended`), and
 //! the staging share is read on a worker thread only (`spawn_check`), never on the owner thread. Def: T33-12.
 
+use std::fs;
+use std::io;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::Arc;
@@ -22,9 +24,9 @@ use crate::steps::mkv_files;
 pub(crate) enum RipState {
     /// Each title's folder holds one ripped file.
     Kept,
-    /// The staging share did not answer, or no staging root is set: why.
+    /// The staging share did not answer, no staging root is set, or a title folder could not be read: why.
     Unanswered(String),
-    /// `folder` is the first title folder with no ripped file, as shown.
+    /// `folder` is the first title folder that is not there or holds no ripped file, as shown.
     Gone { folder: String, kept_until_unix: Option<u64> },
 }
 
@@ -50,8 +52,9 @@ pub(crate) fn retention_ended(record: &JobRecord, retention_days: u32, now_unix:
 
 /// Runs on a worker thread: `reach` of the staging root, then one `.mkv` in `<staging>/<id>/rip/<key>/` per title.
 /// An unset staging root is `Unanswered("staging_root is unset")`, a root that does not answer is `Unanswered` with
-/// its reason, and the first title folder that does not hold exactly one ripped file (`mkv_files`, a folder that
-/// cannot be listed included) is `Gone`, with `retention_ended`'s value. Def: T33-12.
+/// its reason, and the first title folder that is not there (read without following a link) or that does not hold
+/// exactly one ripped file (`mkv_files`) is `Gone`, with `retention_ended`'s value. A title folder that cannot be read
+/// or listed for any other reason is `Unanswered` with the error's text, `<folder>: <error>`. Def: T33-12.
 pub(crate) fn rip_state(job: &JobContext, shares: &dyn ShareConnector, now_unix: u64) -> RipState {
     let Some(root) = configured_root(job.settings.staging_root.as_deref()) else {
         return RipState::Unanswered("staging_root is unset".to_string());
@@ -61,9 +64,18 @@ pub(crate) fn rip_state(job: &JobContext, shares: &dyn ShareConnector, now_unix:
     }
     for title in &job.record.titles {
         let dir = Path::new(root).join(&job.record.id).join("rip").join(&title.key);
-        if !matches!(mkv_files(&dir).as_deref(), Ok([_])) {
-            let kept_until_unix = retention_ended(&job.record, job.settings.retention_days, now_unix);
-            return RipState::Gone { folder: dir.display().to_string(), kept_until_unix };
+        let listed = match fs::symlink_metadata(&dir) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return RipState::Unanswered(format!("{}: {error}", dir.display())),
+            Ok(_) => Some(mkv_files(&dir)),
+        };
+        match listed {
+            Some(Ok(files)) if files.len() == 1 => {}
+            Some(Err(why)) => return RipState::Unanswered(why),
+            None | Some(Ok(_)) => {
+                let kept_until_unix = retention_ended(&job.record, job.settings.retention_days, now_unix);
+                return RipState::Gone { folder: dir.display().to_string(), kept_until_unix };
+            }
         }
     }
     RipState::Kept
@@ -185,6 +197,24 @@ mod tests {
         assert_eq!(rip_state(&job, &shares, NOW), RipState::Kept);
         s.write(&format!("staging/{ID}/rip/t01/c.mkv"), "c");
         assert!(matches!(rip_state(&job, &shares, NOW), RipState::Gone { .. }));
+    }
+
+    /// A title folder that is there but cannot be listed is not gone: the share did not answer the check, and the
+    /// error's text says why (sentence 13), so the owner is not told to rip the disc again.
+    #[cfg(unix)]
+    #[test]
+    fn a_title_folder_that_cannot_be_read_is_unanswered() {
+        use std::os::unix::fs::PermissionsExt;
+        let s = Scratch::new("refile-unreadable");
+        s.write(&format!("staging/{ID}/rip/t00/a.mkv"), "a");
+        let root = s.0.join("staging").display().to_string();
+        let folder = s.0.join("staging").join(ID).join("rip").join("t00");
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let job = context(record(State::Filed, Some(NOW), &["t00"]), Some(root));
+        let state = rip_state(&job, &FakeShares::new(), NOW);
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let RipState::Unanswered(why) = state else { panic!("{state:?}") };
+        assert!(why.starts_with(&format!("{}: ", folder.display())), "{why}");
     }
 
     #[test]

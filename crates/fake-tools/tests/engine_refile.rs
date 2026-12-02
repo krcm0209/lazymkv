@@ -223,6 +223,36 @@ fn a_file_that_no_longer_matches_its_record_is_left_alone() {
     assert!(notes.iter().any(|noted| noted.note == Note::OldFileKept && noted.detail == line), "{notes:?}");
 }
 
+/// Ruling T33-R14: a re-filing held for a file that no longer matches its record is discarded at the gate. The job is
+/// Discarded, the cleanup pass deletes its staging folder, and the library file stays with the owner's bytes; nothing
+/// else in the film's folder changes.
+#[test]
+fn a_held_refiling_is_discarded_and_its_library_file_stays() {
+    let h = harness();
+    let id = filed_with_both_subtitles(&h);
+    let target = h.library().join(FINAL);
+    let changed: &[u8] = b"the owner's own edit";
+    fs::write(&target, changed).unwrap();
+    let mut c = client(&h);
+    refinalise_dropping(&h, &mut c, &id);
+    assert_eq!(refiling_end(&h, &id, 1), "NeedsReview", "{:?}", h.record(&id).message);
+    assert_held_before_any_remux(&h, &id);
+    let contents = |h: &Harness| -> Vec<(PathBuf, Vec<u8>)> {
+        folder_files(h).into_iter().map(|path| (path.clone(), fs::read(&path).unwrap())).collect()
+    };
+    let before = contents(&h);
+    assert_eq!(before, vec![(target.clone(), changed.to_vec())]);
+    let staged = h.staging().join(&id);
+    assert!(staged.is_dir());
+    assert_eq!(c.ok("discard", json!({"job": id})), Value::Null);
+    assert_eq!(h.record(&id).state, State::Discarded);
+    let deleted = format!("cleanup: {id}: deleted its staging folder");
+    h.wait(&deleted, |h| h.engine_log().contains(&deleted));
+    h.wait("the pass's end", |h| !h.busy());
+    assert!(!staged.exists());
+    assert_eq!(contents(&h), before, "the library file stays with the owner's bytes");
+}
+
 /// Review Focus 2: a file of the recorded size whose modification time is ten seconds later is not the job's own.
 #[test]
 fn the_same_size_at_another_time_is_not_the_jobs_own_file() {
@@ -416,4 +446,40 @@ fn a_file_that_changes_during_the_remux_is_a_collision() {
     // The hold's own action deletes the partial file, after the hold is persisted (spec 10.1).
     let partial = partial_of(&h, &id);
     h.wait("the partial file deleted at the hold", |_| !partial.exists());
+}
+
+/// Ruling T33-E19: an accepted re-filing waits for the slot, which a second rip's Probe holds; at the grant review.json
+/// cannot be written, a folder having taken its name, so nothing is fed, the job stays Filed and job.log says why. The
+/// re-filing is no longer queued: once review.json can be written, the next `refinalise` files the job again.
+#[test]
+fn a_refiling_whose_answers_cannot_be_saved_at_its_grant_stays_filed() {
+    let h = harness();
+    let id = filed_with_both_subtitles(&h);
+    let target = h.library().join(FINAL);
+    let (hold, _) = common::second_rip_holds_the_slot(&h, &id);
+    let (before, review) = (h.transitions(&id).len(), h.job_dir(&id).join("review.json"));
+    let mut c = client(&h);
+    let doc = document(&mut c, &id);
+    let refinalise = json!({"job": id, "action": "refinalise", "overrides": dropping_the_first_kept(&h, &id, &doc)});
+    file_with_one_subtitle(&h, &id);
+    remux_anew(&h);
+    c.ok("review_action", refinalise.clone());
+    fs::create_dir(&review).unwrap();
+    hold.release();
+    let failed = |h: &Harness| {
+        let log = job_log(h, &id);
+        let line = log.lines().find(|line| line.starts_with("refinalise: ")).map(str::to_string);
+        line.filter(|line| line.ends_with("; the job stays as it is filed"))
+    };
+    h.wait("the refinalise line", |h| failed(h).is_some());
+    let line = failed(&h).unwrap();
+    assert!(line.starts_with(&format!("refinalise: {}: ", review.display())), "{line}");
+    assert_eq!(h.record(&id).state, State::Filed);
+    assert_eq!(h.transitions(&id).len(), before, "no ReFinalise was fed");
+    assert_eq!(fs::read(&target).unwrap(), OLD);
+    assert!(review.is_dir());
+    fs::remove_dir(&review).unwrap();
+    c.ok("review_action", refinalise);
+    assert_eq!(refiling_end(&h, &id, 1), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(fs::read(&target).unwrap(), NEW);
 }

@@ -2,9 +2,9 @@
 //! 1009 fallback, the drive listing before every `makemkvcon` call, the scan with its one retry past its limit, the
 //! plan, the rip check, the rip with the index guard, the rip's verification and the eject) and the file phase (the
 //! probe, the decision rendered through `lazymkv-dev`'s `decide_doc`, the remux check, the remux into the library
-//! root's partial folder, the partial file's verification and the rename that never replaces). Every run is recorded
-//! capture-style in the job folder, with a `run` and an `ended` line in job.log (design part 7.2). A step never posts
-//! to the Outbox once its CancelToken is raised (R22.11).
+//! root's partial folder, the partial file's verification and the rename, which replaces a file only when it is the
+//! job's own (T33-R5)). Every run is recorded capture-style in the job folder, with a `run` and an `ended` line in
+//! job.log (design part 7.2). A step never posts to the Outbox once its CancelToken is raised (R22.11).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -2118,11 +2118,14 @@ impl Step<'_> {
     /// The job's own files (T33-R5 to T33-R7; Def: T33-10): the rename is `place_with` over `rename_into_place` and
     /// `replace_into_place`. A file at the final path that is the job's own (`is_own` over `own_files` of the step's
     /// record, read immediately before the replacing rename) is replaced in place, with the job.log line `<key>: <path>
-    /// held the job's earlier file, which was replaced`, and `replace_existing` is never called for it. Anything else
-    /// there is met as a file at the path always was. A replacing rename that fails gives FileFailed { Unknown } with
+    /// held the job's earlier file, which was replaced`, and `replace_existing` is never called for it. Nor is it
+    /// called for a file that `is_own` cannot read: that file is left to `place_with`, whose own read of it fails the
+    /// step (`NotPlaced::Failed`). Anything else there is met as a file at the path always was. A replacing rename that
+    /// fails gives FileFailed { Unknown } with
     /// `<partial> could not replace <path>: <error>`, and both files stay. Once a title is recorded as filed, its
     /// earlier library file at another path is deleted when it is still the job's own, or left with the note
-    /// `old_file_kept` (`settle_earlier`), which never fails the step.
+    /// `old_file_kept` (`settle_earlier`), which never fails the step. An earlier file that is no longer there gets one
+    /// job.log line and no note (ruling T33-E20).
     ///
     /// Each title first asks `reach` of its library root, the call that connects with the stored credential (design
     /// part 6.1), and asks again before it reports a partial file gone, because std reads Windows' ERROR_BAD_NETPATH
@@ -2229,8 +2232,9 @@ impl Step<'_> {
             }
             self.check_cancel()?;
             let moved = match answers.collision_for(&path.path) {
-                // T33-R7: a replace answer never applies to the job's own file, which `place_with` replaces.
-                Some(Collision::Replace) if !matches!(is_own(target, &own), Ok(true)) => {
+                // T33-R7: a replace answer never applies to the job's own file, which `place_with` replaces. A file
+                // that cannot be read is not moved aside either: `place_with` meets the same error and fails the step.
+                Some(Collision::Replace) if matches!(is_own(target, &own), Ok(false)) => {
                     self.replace_existing(key, &path.root, target, &partial)?
                 }
                 _ => None,
@@ -2455,6 +2459,12 @@ impl Step<'_> {
             Earlier::Deleted => {
                 let new = &filed.path;
                 self.log(&format!("{key}: deleted the job's earlier file {old}; the title is now filed as {new}"));
+            }
+            // Ruling T33-E20: a file that is gone gets no note, which could name a file this job itself deleted.
+            Earlier::Gone => {
+                let new = &filed.path;
+                let gone = format!("{key}: the job's earlier file {old} is no longer there");
+                self.log(&format!("{gone}; the title is now filed as {new}"));
             }
             Earlier::Kept(why) => {
                 let sentence = format!("{key}: the earlier file {old} was left where it is: {why}");

@@ -9,6 +9,7 @@ use std::fs;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use lazymkv_core::ipc::{read_reply, Envelope, Reply};
@@ -290,4 +291,75 @@ pub fn remux_subtitle_tracks(h: &Harness) -> Vec<String> {
             None => String::new(),
         })
         .collect()
+}
+
+/// A hold on the next spawn whose arguments hold `-show_streams`, the stand-in ffprobe of a job's Probe, so that job
+/// keeps the file-phase slot until `release` (`Harness::on_spawn`). The held spawn waits at most `WAIT` times
+/// `ci_factor`. Dropping the hold releases it, so a failing test never leaves the engine's stop waiting for the step.
+pub struct ProbeHold(Arc<(Mutex<(bool, bool)>, Condvar)>);
+
+impl ProbeHold {
+    /// Arms the hold on `h`: (reached, released) start false.
+    pub fn new(h: &Harness) -> ProbeHold {
+        let shared = Arc::new((Mutex::new((false, false)), Condvar::new()));
+        let hook = Arc::clone(&shared);
+        h.on_spawn(&["-show_streams"], move || {
+            let (lock, wake) = &*hook;
+            let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            state.0 = true;
+            wake.notify_all();
+            let waited = wake.wait_timeout_while(state, WAIT * ci_factor(), |(_, released)| !*released);
+            drop(waited);
+        });
+        ProbeHold(shared)
+    }
+
+    /// Whether the held Probe started within `WAIT` times `ci_factor`.
+    pub fn wait_reached(&self) -> bool {
+        let (lock, wake) = &*self.0;
+        let state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let waited = wake.wait_timeout_while(state, WAIT * ci_factor(), |(reached, _)| !*reached);
+        let (state, _) = waited.unwrap_or_else(PoisonError::into_inner);
+        state.0
+    }
+
+    /// Lets the held Probe go on.
+    pub fn release(&self) {
+        let (lock, wake) = &*self.0;
+        lock.lock().unwrap_or_else(PoisonError::into_inner).1 = true;
+        wake.notify_all();
+    }
+}
+
+impl Drop for ProbeHold {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+/// The `review_action` of a `refinalise` of the filed job `id`: an answer that drops its first kept subtitle stream
+/// (`dropping_the_first_kept`, from the engine's document) and a `commentary` label for that stream.
+pub fn refinalise_with_a_label(h: &Harness, c: &mut Client, id: &str) -> Value {
+    let doc: ReviewDoc = serde_json::from_value(c.ok("review", json!({"job": id}))).unwrap();
+    let overrides = dropping_the_first_kept(h, id, &doc);
+    let answer = &overrides["subtitles"][0];
+    let (title, stream) = (&answer["title"], &answer["stream"]);
+    let label = json!({"title": title, "stream": stream, "kind": "subtitle", "label": "commentary"});
+    json!({"job": id, "action": "refinalise", "overrides": overrides, "labels": [label]})
+}
+
+/// Makes the file-phase slot busy while the filed movie-direct job `id` waits: `rip_again` on it, and the disc in again
+/// (`tok0`), so a second job of the disc rips and is held in its Probe (`ProbeHold`). Gives the hold and that job's ID.
+pub fn second_rip_holds_the_slot(h: &Harness, id: &str) -> (ProbeHold, String) {
+    let hold = ProbeHold::new(h);
+    let mut c = Client::open(h);
+    c.snapshot();
+    assert_eq!(c.ok("rip_again", json!({"job": id})), Value::Null);
+    h.remove("tok0");
+    h.insert("tok0", "movie-direct");
+    h.deliver();
+    assert!(hold.wait_reached(), "the second rip's job never reached its Probe");
+    let second = id.replace("-1", "-2");
+    assert!(h.job_ids().contains(&second), "{:?}", h.job_ids());
+    (hold, second)
 }

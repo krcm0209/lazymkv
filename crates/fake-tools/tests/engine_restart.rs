@@ -1337,3 +1337,42 @@ fn a_restart_while_a_refiling_waits_for_its_check_leaves_the_job_filed() {
     h.settle();
     unchanged(&h);
 }
+
+/// Ruling T33-E19: an accepted re-filing that waits for the file-phase slot, which a second rip's Probe holds, has
+/// saved nothing yet. A forced shutdown and a restart before the grant lose the queue and the answers together: the
+/// job stays Filed with its file untouched, review.json as it was and no labels file.
+#[test]
+fn a_restart_while_a_refiling_waits_for_the_slot_leaves_the_job_filed_and_saves_nothing() {
+    let (h, id) = filed_two_subs();
+    let target = final_path(&h);
+    let dir = h.job_dir(&id);
+    let (hold, second) = common::second_rip_holds_the_slot(&h, &id);
+    assert_eq!(h.state_of(&second), "Inspecting", "the second rip's job holds the slot");
+    let (old, transitions_before) = (fs::read(&target).unwrap(), transitions(&dir).len());
+    let review_before = fs::read(dir.join("review.json")).ok();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let refinalise = common::refinalise_with_a_label(&h, &mut c, &id);
+    assert_eq!(c.ok("review_action", refinalise.clone()), serde_json::Value::Null);
+    let unchanged = |h: &Harness| {
+        let record = state_json(&h.job_dir(&id));
+        assert_eq!(record.state, State::Filed);
+        assert_eq!(transitions(&h.job_dir(&id)).len(), transitions_before, "no ReFinalise was fed");
+        assert_eq!(fs::read(&target).unwrap(), old);
+        assert_eq!(fs::read(h.job_dir(&id).join("review.json")).ok(), review_before, "no answer was saved");
+        assert!(!h.job_dir(&id).join("review-labels.json").exists(), "no label was saved");
+    };
+    unchanged(&h);
+    assert_eq!(c.err("review_action", refinalise), format!("job {id} is already queued to file again"));
+    h.shutdown_handle().shutdown(true);
+    // The handle's request reaches the owner before this one, so the forced shutdown already waits for the Probe.
+    assert_eq!(c.err("review", json!({"job": id})), "the engine is stopping (design part 3.8)");
+    hold.release();
+    assert!(h.wait_for_exit(common::WAIT * ci_factor()), "the forced shutdown never ended");
+    unchanged(&h);
+    drop(c);
+    h.restart();
+    unchanged(&h);
+    h.settle();
+    unchanged(&h);
+}

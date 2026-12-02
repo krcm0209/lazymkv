@@ -593,7 +593,7 @@ fn subtitle_items(inputs: &DocInputs<'_>, key: &str, scanned: &Title, decision: 
 
 /// A title's collision item: its final path, with the file there when the engine found it. A decision whose path
 /// carries a keep-both copy label (`copy`) has already kept both, so the item offers only `keep_both` (T33-R8):
-/// `replace` would put the file over the first copy that the label's path is not about.
+/// `replace` would act on the owner's file at the plain path, which the copy label kept.
 fn collision_item(inputs: &DocInputs<'_>, key: &str, title: u32, path: &str, copy: Option<u32>) -> Item {
     let file = inputs.collisions.iter().find(|(colliding, _)| same_path(colliding, path)).map(|(_, file)| file);
     Item {

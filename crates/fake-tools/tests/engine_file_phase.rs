@@ -1699,7 +1699,8 @@ fn a_file_that_appears_after_the_move_holds_the_job_and_says_where_the_library_f
 fn collision_answers(h: &Harness, id: &str) -> Vec<(String, String)> {
     let review = json_of(&h.job_dir(id).join("review.json"));
     let answers = review["overrides"]["collision"].as_array().cloned().unwrap_or_default();
-    answers.iter().map(|a| (a["path"].as_str().unwrap().to_string(), a["action"].as_str().unwrap().to_string())).collect()
+    let text = |value: &Value| value.as_str().unwrap().to_string();
+    answers.iter().map(|a| (text(&a["path"]), text(&a["action"]))).collect()
 }
 
 /// T33-R7: the hold for a file that appears after the move forgets the replace answer for the path, so an approval

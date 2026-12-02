@@ -88,8 +88,10 @@ fn options(words: &[String]) -> Result<Options, String> {
 
 /// `lazymkvctl review JOB [--all] [--json] [--answer ID=WORD ...] [--yes]` (`argv[0]` is `review`): one connection,
 /// where request 1 is `review`, then `review_action` (or `discard_preview` and `discard`). Exits 0 when the engine
-/// accepted, when the owner said "not yet" or the input ended, and when only the sheet was printed; 1 when the engine
-/// refused; 2 for an argument error; 4 when no engine answered or it closed the connection.
+/// accepted, a filed job's `refinalise` included (`REFILED`), when the owner said "not yet" or the input ended, when
+/// only the sheet was printed, and when the answers to a filed job change nothing, so nothing is sent
+/// (`NO_CHANGE_FILED`); 1 when the engine refused; 2 for an argument error; 4 when no engine answered or it closed the
+/// connection.
 pub(crate) fn run(argv: &[String], env: Env) -> i32 {
     let Env { connector, stdin, out, err, interactive, .. } = env;
     let options = match options(&argv[1..]) {
@@ -518,9 +520,10 @@ impl Session<'_> {
     }
 
     /// Sends the owner's answers as `review_action`'s `approve` (`refinalise` for a filed job), and says how to watch
-    /// the job when the engine accepts (ruling T32-R6); it does not wait for the remux. With a collision left
-    /// `unanswered` the engine holds the job again, so each of its paths gets `Accepted. The job will be held again
-    /// until the file at <path> is answered.` in place of `ACCEPTED` (ruling T32-E26).
+    /// the job when the engine accepts (ruling T32-R6); it does not wait for the remux. The accepted line is `ACCEPTED`
+    /// for a held job and `REFILED` for a filed job. With a collision left `unanswered` the engine holds the job again,
+    /// so each of its paths gets `Accepted. The job will be held again until the file at <path> is answered.` in place
+    /// of the accepted line (ruling T32-E26).
     fn send(&mut self, answers: &Answers, unanswered: &[String]) -> i32 {
         let (action, accepted) = if self.filed() { ("refinalise", REFILED) } else { ("approve", ACCEPTED) };
         match self.peer.ask("review_action", approval(&self.job, answers, action)) {
@@ -1677,6 +1680,7 @@ mod tests {
         assert_eq!((code, err), (1, format!("lazymkvctl: {refused}\n")));
         assert!(!out.contains(REFILED), "{out}");
     }
+
     #[test]
     fn help_and_the_command_table_name_review() {
         let (_, connector) = MemoryIpc::new();
