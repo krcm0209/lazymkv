@@ -2280,6 +2280,53 @@ fn a_differing_job_approved_with_an_answer_is_remembered_for_its_own_list() {
     assert_eq!(decision.subtitles.kept.len(), 1, "{decision:?}");
 }
 
+/// T33-R12, design part 7.4: a remembered file of a newer major version, there before the disc goes in, is never
+/// overwritten. The job is planned without it, is approved with an answer and files, and job.log says why no
+/// remembered file was written.
+#[test]
+fn a_newer_remembered_file_is_left_alone_and_the_job_files() {
+    let h = two_subs(&[], json!({}));
+    let fp = h.fingerprint("movie-direct");
+    let newer = remembered_keep(&fp).replace("lazymkv remembered v1", "lazymkv remembered v2");
+    fs::create_dir_all(h.data().join("remembered")).unwrap();
+    fs::write(remembered_path(&h), &newer).unwrap();
+    let (id, _, _, answer) = held_two_subs_with_a_drop(&h);
+    approve_and_finish(&h, &id, answer);
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(fs::read_to_string(remembered_path(&h)).unwrap(), newer);
+    let log = job_log(&h, &id);
+    let lines: Vec<&str> = log.lines().filter(|line| line.starts_with("remember: ")).collect();
+    assert_eq!(lines.len(), 1, "{log}");
+    assert!(lines[0].contains(&remembered_path(&h).display().to_string()), "{log}");
+    assert!(lines[0].contains("lazymkv remembered v2"), "{log}");
+}
+
+/// T33-R12: the remembered file the job's plan applied holds a title of role ignored whose source file this scan does
+/// not list. The job's own answers name no title, so the new remembered file keeps that title as it was.
+#[test]
+fn a_reviewed_jobs_new_remembered_file_keeps_an_ignored_title_of_the_earlier_one() {
+    let h = two_subs(&[], json!({}));
+    let fp = h.fingerprint("movie-direct");
+    let own = scenario_list("movie-direct-two-subs");
+    let mut remembered = remembered_for_one_more(&fp, "movie-direct-two-subs", own.len() - 1);
+    let ignored = json!({"source_file": "00999.mpls", "dvd_title": null, "segment_map": "999", "seconds": 61,
+        "role": {"role": "ignored"}, "audio": [], "subtitles": []});
+    remembered["titles"].as_array_mut().unwrap().push(ignored.clone());
+    fs::create_dir_all(h.data().join("remembered")).unwrap();
+    fs::write(remembered_path(&h), remembered.to_string()).unwrap();
+    let id = run_to_or_failed(&h, "NeedsReview");
+    assert!(h.job_dir(&id).join("remembered.json").is_file());
+    let (_, _, answer) = two_subs_drop_answer(&h, &id);
+    approve_and_finish(&h, &id, answer);
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    let written = json_of(&remembered_path(&h));
+    let titles = written["titles"].as_array().unwrap();
+    assert_eq!(titles.len(), 2, "{written}");
+    assert_eq!(titles[0]["streams"], serde_json::to_value(&own).unwrap(), "{written}");
+    assert_eq!(titles[1], ignored, "{written}");
+    assert!(!job_log(&h, &id).contains("remember:"));
+}
+
 /// Phase 3 design, part 6.6: a second rip of the same disc applies the remembered answers and files without a hold,
 /// with no needs_review notification of its own.
 #[test]

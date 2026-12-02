@@ -75,7 +75,7 @@ use crate::staged::{
 use crate::step10;
 use crate::step10::{read_streams, stream_cap, OCR_MISSING};
 use crate::step10a::{has_audio, run_pass, PassEnd, PassInputs, NO_AUDIO, WORK_KIND};
-use crate::store::Store;
+use crate::store::{remembered_file, Store};
 use crate::EngineConfig;
 
 /// Ruling R23.6: a failed rip's staging is out of space below 1 MiB free, because design part 5.6 gives no number.
@@ -2247,7 +2247,8 @@ impl Step<'_> {
     /// Phase 3 design, part 6.6 (Def: P3-T12): once every title is filed, the job's review answers `answers` (any answer
     /// at all, a collision answer included: ruling T32-E14) become the disc's remembered decision,
     /// `<data>/remembered/<fingerprint>.json`, which a later job of the same disc applies. `remember` of the plan, the
-    /// scan the plan was made from and the titles' decisions builds it, `Store::write_remembered` replaces the file.
+    /// scan the plan was made from, the titles' decisions and the job's copy of the remembered file its plan applied
+    /// builds it (T33-R12), `Store::write_remembered` replaces the file, never one of a newer format.
     /// No answer writes nothing. An Err of either is the one job.log line `remember: <error>` and nothing else: the
     /// job is filed whether or not the file is written, and no event or record edit follows from it.
     fn remember_answers(&self, plan: &Plan, answers: &Overrides) {
@@ -2262,7 +2263,9 @@ impl Step<'_> {
         }
     }
 
-    /// `remember`'s file for the job's decisions with `answers`: the titles' decisions in the plan's order.
+    /// `remember`'s file for the job's decisions with `answers`: the titles' decisions in the plan's order, and the
+    /// remembered decision the job's plan applied, `<job>/remembered.json` read with `remembered_file` (T33-R12). No
+    /// copy there gives None; a copy that cannot be read is the Err, `<path>: <reason>`, so no file is written.
     fn remembered_decision(&self, plan: &Plan, answers: &Overrides) -> Result<Remembered, String> {
         let (_, typed) = self.planned_scan()?;
         let decisions: Vec<FileDecision> = plan
@@ -2270,7 +2273,9 @@ impl Step<'_> {
             .iter()
             .filter_map(|planned| self.decided(&planned.key).ok().map(|(decision, _)| decision.clone()))
             .collect();
-        remember(&self.job.record.fingerprint, &typed, plan, &decisions, answers, None)
+        let fingerprint = &self.job.record.fingerprint;
+        let earlier = remembered_file(&self.job.job_dir.join("remembered.json"), fingerprint)?;
+        remember(fingerprint, &typed, plan, &decisions, answers, earlier.as_ref().map(|(earlier, _)| earlier))
     }
 
     /// A collision found at filing for the title `key` at `path` (phase 3 design, part 6.7; LIB-8 and L7): the job.log
