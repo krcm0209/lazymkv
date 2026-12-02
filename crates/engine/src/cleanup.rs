@@ -23,10 +23,11 @@ use lazymkv_core::settings::configured_root;
 use lazymkv_platform::{Reach, ShareConnector};
 
 use crate::file_phase::{PARTIAL_FOLDER, REPLACED_FOLDER};
+use crate::refile::retention_ended;
 use crate::tuning::DATASET;
 
-/// The seconds of one day of `retention_days`.
-const DAY_SECONDS: u64 = 86_400;
+/// The seconds of one day of `retention_days`. Use: T33-12 (`refile::retention_ended`).
+pub(crate) const DAY_SECONDS: u64 = 86_400;
 
 /// One job as the owner thread hands it to a pass (design part 5.9; Ruling T4-R11): its record, its own settings'
 /// staging root and retention_days (ENG-19), and its lookup book, which a round holds for its whole length (R23.1).
@@ -66,15 +67,10 @@ pub(crate) fn job_id_shaped(id: &str) -> bool {
 
 /// Whether the staging folder of `job` is due for deletion at `now_unix` (design part 5.9, S40; C2): the job is Filed
 /// with a `filed_unix`, `now_unix` is later than that plus its `retention_days`, and its dataset copy is not pending
-/// (C2; T5-R14: the note is not read). Def: T4-11, T5-19. Use: T4-11, T5-19.
+/// (C2; T5-R14: the note is not read). It is `refile::retention_ended` being Some, so a `refinalise` is refused
+/// exactly when a pass would delete the rip (ruling T33-R3). Def: T4-11, T5-19. Use: T4-11, T5-19, T33-12.
 pub(crate) fn retention_due(job: &CleanupJob, now_unix: u64) -> bool {
-    let record = &job.record;
-    let Some(filed) = record.filed_unix else {
-        return false;
-    };
-    record.state == State::Filed
-        && now_unix > filed.saturating_add(u64::from(job.retention_days) * DAY_SECONDS)
-        && record.tuning_copy != Some(TuningCopy::Pending)
+    retention_ended(&job.record, job.retention_days, now_unix).is_some()
 }
 
 /// Whether `job`'s staging data and partial files are due for deletion (phase 3 design, part 6.8): its record is

@@ -17,6 +17,7 @@ use lazymkv_core::ipc::{
     SECRET_NAMES,
 };
 use lazymkv_core::job::{reduce, Event, Failure, FailureClass, State};
+use lazymkv_core::lookup::stale::civil_date;
 use lazymkv_core::record::JobRecord;
 use lazymkv_core::settings::SettingsProblem;
 use lazymkv_platform::{IpcTransport, SecretStore};
@@ -89,10 +90,51 @@ pub(crate) fn not_held(id: &str, state: &State) -> String {
     format!("job {id} is {}, not held at the disposition gate", state.as_str())
 }
 
-/// A `review_action` whose action this version does not take (phase 3 design, part 11): only `approve`. Def: P3-T8.
-/// Use: P3-T12, P3-T14, P3-T16.
+/// A `review_action` whose action this version does not take (phase 3 design, part 11): `approve` and `refinalise`
+/// only. Def: P3-T8, its second action T33-12. Use: P3-T12, P3-T14, P3-T16.
 pub(crate) fn not_a_review_action(action: &str) -> String {
-    format!("\"{action}\" is not a review action (approve)")
+    format!("\"{action}\" is not a review action (approve, refinalise)")
+}
+
+/// A `refinalise` of a job that is not filed names its state (phase 3 design, part 7). Def: T33-12.
+pub(crate) fn not_filed(id: &str, state: &State) -> String {
+    format!("job {id} is {}: only a filed job can be filed again", state.as_str())
+}
+
+/// A `refinalise` of a job whose rip is being checked for a re-filing, or that is queued to file again (ruling
+/// T33-R15). Def: T33-12.
+pub(crate) fn already_refiling(id: &str) -> String {
+    format!("job {id} is already queued to file again")
+}
+
+/// A `refinalise` of a job whose retention ended on `kept_until_unix`, named as its day in UTC (ruling T33-R3).
+/// Def: T33-12.
+pub(crate) fn rip_deleted(id: &str, kept_until_unix: u64) -> String {
+    let (year, month, day) = civil_date(kept_until_unix);
+    format!(
+        "job {id}'s rip was kept until {year:04}-{month:02}-{day:02} and is deleted: to change the job, rip the disc \
+         again (rip-again)"
+    )
+}
+
+/// A `refinalise` of a job whose title folder `folder` holds no ripped file (ruling T33-R3). Def: T33-12.
+pub(crate) fn rip_missing(id: &str, folder: &str) -> String {
+    format!(
+        "job {id}'s rip is not on the staging share ({folder} holds no ripped file): to change the job, rip the disc \
+         again (rip-again)"
+    )
+}
+
+/// A `refinalise` whose staging share did not answer the check, with why (ruling T33-R3). Def: T33-12.
+pub(crate) fn rip_unchecked(id: &str, why: &str) -> String {
+    format!(
+        "the staging share did not answer ({why}), so the rip of job {id} could not be checked; nothing was changed"
+    )
+}
+
+/// A `refinalise` with no answer and no label (ruling T33-R2). Def: T33-12.
+pub(crate) fn nothing_to_refile(id: &str) -> String {
+    format!("job {id}: no answer was given, so there is nothing to file again")
 }
 
 /// An `approve` whose answers hold an identity, season or titles answer, which arrive with a later pull request (phase

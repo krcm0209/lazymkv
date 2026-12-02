@@ -1,0 +1,207 @@
+//! The check a `refinalise` runs before anything is saved (phase 3 design, part 7; rulings T33-R3, T33-R15): whether
+//! a filed job's rip is still there to be filed again. The retention test is the cleanup's own (`retention_ended`), and
+//! the staging share is read on a worker thread only (`spawn_check`), never on the owner thread. Def: T33-12.
+
+use std::panic::{self, AssertUnwindSafe};
+use std::path::Path;
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+
+use lazymkv_core::job::State;
+use lazymkv_core::record::{JobRecord, TuningCopy};
+use lazymkv_core::review_doc::RipCheck;
+use lazymkv_core::settings::configured_root;
+use lazymkv_platform::{Reach, ShareConnector};
+
+use crate::cleanup::DAY_SECONDS;
+use crate::owner::{panic_text, JobContext};
+use crate::steps::mkv_files;
+
+/// What the worker found of a filed job's rip (ruling T33-R3). Def: T33-12.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RipState {
+    /// Each title's folder holds one ripped file.
+    Kept,
+    /// The staging share did not answer, or no staging root is set: why.
+    Unanswered(String),
+    /// `folder` is the first title folder with no ripped file, as shown.
+    Gone { folder: String, kept_until_unix: Option<u64> },
+}
+
+impl RipState {
+    /// The sheet's view of this state (`review_doc::RipCheck`).
+    pub(crate) fn check(&self) -> RipCheck<'_> {
+        match self {
+            RipState::Kept => RipCheck::Kept,
+            RipState::Unanswered(why) => RipCheck::Unanswered(why),
+            RipState::Gone { kept_until_unix, .. } => RipCheck::Gone { kept_until_unix: *kept_until_unix },
+        }
+    }
+}
+
+/// `filed_unix` plus `retention_days` days, when the cleanup would delete the job's rip at `now_unix`: the job is
+/// Filed with a `filed_unix`, `now_unix` is later than that end, and its dataset copy is not pending (design part 5.9,
+/// S40; C2). `cleanup::retention_due` is this being Some, so the two cannot differ. Def: T33-12.
+pub(crate) fn retention_ended(record: &JobRecord, retention_days: u32, now_unix: u64) -> Option<u64> {
+    let ended = record.filed_unix?.saturating_add(u64::from(retention_days) * DAY_SECONDS);
+    let due = record.state == State::Filed && now_unix > ended && record.tuning_copy != Some(TuningCopy::Pending);
+    due.then_some(ended)
+}
+
+/// Runs on a worker thread: `reach` of the staging root, then one `.mkv` in `<staging>/<id>/rip/<key>/` per title.
+/// An unset staging root is `Unanswered("staging_root is unset")`, a root that does not answer is `Unanswered` with
+/// its reason, and the first title folder that does not hold exactly one ripped file (`mkv_files`, a folder that
+/// cannot be listed included) is `Gone`, with `retention_ended`'s value. Def: T33-12.
+pub(crate) fn rip_state(job: &JobContext, shares: &dyn ShareConnector, now_unix: u64) -> RipState {
+    let Some(root) = configured_root(job.settings.staging_root.as_deref()) else {
+        return RipState::Unanswered("staging_root is unset".to_string());
+    };
+    if let Reach::Unreachable(why) = shares.reach(root) {
+        return RipState::Unanswered(why);
+    }
+    for title in &job.record.titles {
+        let dir = Path::new(root).join(&job.record.id).join("rip").join(&title.key);
+        if !matches!(mkv_files(&dir).as_deref(), Ok([_])) {
+            let kept_until_unix = retention_ended(&job.record, job.settings.retention_days, now_unix);
+            return RipState::Gone { folder: dir.display().to_string(), kept_until_unix };
+        }
+    }
+    RipState::Kept
+}
+
+/// `rip_state` on a thread of its own, its answer handed to `reply`. A panic is answered as `Unanswered` with its
+/// text, so the owner always hears of the check's end. The owner keeps the handle and does not wait for it at a stop:
+/// it only reads, and a share can stall a read (design part 4.4). Def: T33-12.
+pub(crate) fn spawn_check(
+    job: JobContext,
+    shares: Arc<dyn ShareConnector>,
+    now_unix: u64,
+    reply: impl FnOnce(RipState) + Send + 'static,
+) -> JoinHandle<()> {
+    thread::spawn(move || {
+        let checked = panic::catch_unwind(AssertUnwindSafe(|| rip_state(&job, shares.as_ref(), now_unix)));
+        reply(checked.unwrap_or_else(|payload| {
+            RipState::Unanswered(format!("the check panicked: {}", panic_text(&*payload)))
+        }));
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cleanup::{retention_due, CleanupJob};
+    use lazymkv_clients::LookupBook;
+    use lazymkv_core::job::{FailureClass, Held};
+    use lazymkv_core::profile::JOB_PROFILE_FILE;
+    use lazymkv_core::record::{TitleRecord, JOB_FORMAT};
+    use lazymkv_core::review::{Note, Noted};
+    use lazymkv_core::settings::Settings;
+    use lazymkv_core::testsupport::{Scratch, ScratchExt};
+    use lazymkv_platform::fakes::FakeShares;
+    use std::sync::Mutex;
+
+    const NOW: u64 = 1_792_800_000;
+    const DAY: u64 = 86_400;
+    const ID: &str = "0000000000000000000000000000000a-1";
+
+    fn title(key: &str) -> TitleRecord {
+        TitleRecord {
+            key: key.to_string(), scan_title: 0, rip_index: Some(0), attempts: 1, verified: true, verify_failures: 0,
+            read_errors: vec![], rip_reviews: vec![], decision: None, filed: None, in_library: None,
+            rip_started_ms: None,
+        }
+    }
+
+    fn record(state: State, filed_unix: Option<u64>, keys: &[&str]) -> JobRecord {
+        JobRecord {
+            format: JOB_FORMAT.to_string(), id: ID.to_string(), fingerprint: "0".repeat(31) + "A", disc_id: None,
+            drive: "tok0".to_string(), created_unix: 1, updated_unix: 1, state, message: None, rip_again: false,
+            profile: JOB_PROFILE_FILE.to_string(), plan: None, titles: keys.iter().map(|key| title(key)).collect(),
+            filed_unix, collisions: vec![], notes: vec![], tuning_copy: None,
+        }
+    }
+
+    /// `retention_ended`, asserting that the cleanup's `retention_due` says the same.
+    fn ended(record: &JobRecord, now: u64) -> Option<u64> {
+        let job = CleanupJob {
+            id: record.id.clone(), record: record.clone(), staging_root: None, library_roots: vec![], tuning_root: None,
+            retention_days: 7, lookups: Arc::new(Mutex::new(LookupBook::default())),
+        };
+        let ended = retention_ended(record, 7, now);
+        assert_eq!(retention_due(&job, now), ended.is_some(), "the cleanup and the check differ: {record:?}");
+        ended
+    }
+
+    fn context(record: JobRecord, staging_root: Option<String>) -> JobContext {
+        let settings = Settings { staging_root, ..Settings::default() };
+        JobContext {
+            record, job_dir: "/nowhere".into(), settings, drive_root: None,
+            lookups: Arc::new(Mutex::new(LookupBook::default())),
+        }
+    }
+
+    /// The cases of the cleanup's `retention_is_due_only_for_a_filed_job_older_than_its_days_without_a_pending_copy`:
+    /// the retention ends, on `filed_unix` plus its days, exactly when the cleanup would delete the rip.
+    #[test]
+    fn the_retention_ends_when_the_cleanup_would_delete_the_rip() {
+        let filed_at = NOW - 7 * DAY - 1;
+        let mut filed = record(State::Filed, Some(filed_at), &["t00"]);
+        assert_eq!(ended(&filed, NOW), Some(filed_at + 7 * DAY));
+        filed.filed_unix = Some(NOW - 7 * DAY);
+        assert_eq!(ended(&filed, NOW), None, "exactly its retention is not older");
+        filed.filed_unix = Some(filed_at);
+        filed.tuning_copy = Some(TuningCopy::Pending);
+        assert_eq!(ended(&filed, NOW), None, "a pending copy holds the staging data");
+        filed.tuning_copy = Some(TuningCopy::Done);
+        filed.notes.push(Noted { note: Note::TuningEvidencePending, stream: None, detail: String::new() });
+        assert_eq!(ended(&filed, NOW), Some(filed_at + 7 * DAY), "the note holds nothing once the copy landed");
+        let held = State::NeedsReview { held: Held::DispositionGate };
+        let failed = State::Failed { class: FailureClass::Unknown, from: Box::new(State::Remuxing) };
+        for state in [held, failed, State::Ripping] {
+            assert_eq!(ended(&record(state, Some(NOW - 30 * DAY), &["t00"]), NOW), None);
+        }
+        assert_eq!(ended(&record(State::Filed, None, &["t00"]), NOW), None);
+    }
+
+    #[test]
+    fn a_title_folder_without_a_ripped_file_is_gone_naming_it() {
+        let s = Scratch::new("refile-gone");
+        s.write(&format!("staging/{ID}/rip/t00/a.mkv"), "a");
+        s.write(&format!("staging/{ID}/rip/t01/b.txt"), "b");
+        let root = s.0.join("staging").display().to_string();
+        let shares = FakeShares::new();
+        let job = context(record(State::Filed, Some(NOW - DAY), &["t00", "t01"]), Some(root.clone()));
+        let second = s.0.join("staging").join(ID).join("rip").join("t01").display().to_string();
+        assert_eq!(rip_state(&job, &shares, NOW), RipState::Gone { folder: second.clone(), kept_until_unix: None });
+        // Past its retention, the day it ended is given with the folder.
+        let gone = rip_state(&job, &shares, NOW + 7 * DAY);
+        assert_eq!(gone, RipState::Gone { folder: second, kept_until_unix: Some(NOW + 6 * DAY) });
+        // A folder that is not there at all is gone too, and the first such folder is named.
+        let missing = context(record(State::Filed, Some(NOW), &["t02", "t00"]), Some(root.clone()));
+        let third = s.0.join("staging").join(ID).join("rip").join("t02").display().to_string();
+        assert_eq!(rip_state(&missing, &shares, NOW), RipState::Gone { folder: third, kept_until_unix: None });
+        // Two ripped files in one folder are not the one the title's file phase reads.
+        s.write(&format!("staging/{ID}/rip/t01/b.mkv"), "b");
+        assert_eq!(rip_state(&job, &shares, NOW), RipState::Kept);
+        s.write(&format!("staging/{ID}/rip/t01/c.mkv"), "c");
+        assert!(matches!(rip_state(&job, &shares, NOW), RipState::Gone { .. }));
+    }
+
+    #[test]
+    fn a_staging_share_that_does_not_answer_is_unanswered() {
+        let s = Scratch::new("refile-unanswered");
+        s.write(&format!("staging/{ID}/rip/t00/a.mkv"), "a");
+        let root = s.0.join("staging").display().to_string();
+        let shares = FakeShares::new();
+        shares.set_reach(&root, Reach::Unreachable("cable out".to_string()));
+        let job = context(record(State::Filed, Some(NOW), &["t00"]), Some(root));
+        assert_eq!(rip_state(&job, &shares, NOW), RipState::Unanswered("cable out".to_string()));
+        assert_eq!(rip_state(&job, &shares, NOW).check(), RipCheck::Unanswered("cable out"));
+        let unset = context(record(State::Filed, Some(NOW), &["t00"]), None);
+        assert_eq!(rip_state(&unset, &shares, NOW), RipState::Unanswered("staging_root is unset".to_string()));
+        let (sender, answer) = std::sync::mpsc::channel();
+        let shares: Arc<dyn ShareConnector> = Arc::new(shares);
+        spawn_check(unset, shares, NOW, move |state| sender.send(state).unwrap()).join().unwrap();
+        assert_eq!(answer.recv().unwrap(), RipState::Unanswered("staging_root is unset".to_string()));
+    }
+}

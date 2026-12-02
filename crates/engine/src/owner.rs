@@ -30,7 +30,7 @@ use lazymkv_core::job::{
 use lazymkv_core::profile::JOB_PROFILE_FILE;
 use lazymkv_core::record::{DriveRecord, DrivesFile, JobRecord, Transition, TuningCopy, DRIVES_FORMAT, JOB_FORMAT};
 use lazymkv_core::remembered::{overrides_from_value, Overrides};
-use lazymkv_core::review::{Note, Noted};
+use lazymkv_core::review::{Note, Noted, ReviewReason};
 use lazymkv_core::review_doc::{self, DocInputs, ReviewLabel, RipCheck};
 use lazymkv_core::robot::parse;
 use lazymkv_core::settings::{configured_root, Settings, SettingsProblem};
@@ -48,9 +48,10 @@ use crate::cleanup::{run_pass, CleanupJob};
 use crate::discard::spawn_preview;
 use crate::file_phase::{refreshed_plan, waiting_message, RenameFn, SlotQueue, PARTIAL_FOLDER};
 use crate::ipc_server::{
-    cancel_event, cancel_not_persisted, discard_not_persisted, discard_running, failure_event, history_page, main_tag,
-    no_discard, no_job, no_retry, no_rip_again, no_running_step, not_a_review_action, not_a_secret, not_answered_yet,
-    not_cancellable, not_held, secret_states, settings_refused, snapshot_jobs, spawn_reader, spawn_serve, staging_unset,
+    already_refiling, cancel_event, cancel_not_persisted, discard_not_persisted, discard_running, failure_event,
+    history_page, main_tag, no_discard, no_job, no_retry, no_rip_again, no_running_step, not_a_review_action,
+    not_a_secret, not_answered_yet, not_cancellable, not_filed, not_held, nothing_to_refile, rip_deleted, rip_missing,
+    rip_unchecked, secret_states, settings_refused, snapshot_jobs, spawn_reader, spawn_serve, staging_unset,
     steps_running, Clients, ProgressGate, CLIENT_DRAIN, NO_CLIENT, STOPPING, UI_QUIT_REFUSED,
 };
 use crate::notify::{self, spawn_notifier, NotifySink, NOTIFY_DRAIN_S};
@@ -59,6 +60,7 @@ use crate::relay::{
     CommandJob, CommandRefetch, RetuneRefetch, RunningCommand, COMMAND_BUSY, COMMAND_FORMS, COMMAND_NO_CTL,
     COMMAND_WRITABLE, STALE_EXIT,
 };
+use crate::refile::{retention_ended, spawn_check, RipState};
 use crate::restart::{holds_slot, plan_restart, reads_drive, rebuild_book};
 use crate::review_build::spawn_review;
 use crate::review_store::{self, label_entries, LabelEntry, Reviewed};
@@ -271,6 +273,9 @@ pub(crate) enum Msg {
     /// A `discard_preview` worker ended (phase 3 design, part 6.8; ruling T32-R7): the answer to the request `id` of
     /// `client`, `{"bytes": n, "files": n}` or `{"unknown": "<reason>"}`. Def: P3-T10. Use: P3-T15, P3-T16.
     DiscardPreviewed { client: u64, id: Option<u64>, answer: Value },
+    /// A `refinalise`'s check of the rip ended (phase 3 design, part 7; ruling T33-R3): what `rip_state` found of
+    /// `job`'s rip, for the `review_action` request `id` of `client`, which is answered only now. Def: T33-12.
+    RefileChecked { client: u64, id: Option<u64>, job: String, rip: RipState },
 }
 
 /// How a self-test or a retry's re-check ended (design part 9.4, S81). Def: T26. Use: T26.
@@ -887,6 +892,38 @@ fn review_answers(
     label_entries(&doc, labels, time_unix)
 }
 
+/// A `review_action`'s answers and labels (phase 3 design, parts 6.4, 6.6; ruling T32-R1, and T33-R1 for
+/// `refinalise`): each absent, null or empty field gives nothing; otherwise the answers are read strictly, an identity,
+/// season or titles answer is refused (`not_answered_yet`), and the labels are read. Def: T33-12, from P3-T8's
+/// `review_action`.
+fn read_answers(overrides: Option<&Value>, labels: Option<&Value>) -> Result<(Overrides, Vec<ReviewLabel>), String> {
+    let answers = if is_empty_value(overrides) { None } else { overrides.map(overrides_from_value).transpose()? };
+    if let Some(answers) = &answers {
+        let held = [
+            ("identity", answers.identity.is_some()),
+            ("season", answers.season.is_some()),
+            ("titles", !answers.titles.is_empty()),
+        ];
+        if let Some((key, _)) = held.into_iter().find(|(_, holds)| *holds) {
+            return Err(not_answered_yet(key));
+        }
+    }
+    let labels: Vec<ReviewLabel> = match labels {
+        Some(given) if !is_empty_value(Some(given)) => {
+            serde_json::from_value(given.clone()).map_err(|error| format!("labels: {error}"))?
+        }
+        _ => Vec::new(),
+    };
+    Ok((answers.unwrap_or_default(), labels))
+}
+
+/// Whether a cleanup pass leaves a job out (`Owner::start_cleanup`): a Discarded job whose dataset copy thread runs
+/// (`copy_runs`; P3-T10), and a job being filed again (`refiling`: its rip is checked or it is queued with ReFinalise),
+/// so its rip is never deleted under the re-filing (ruling T33-R15). Def: T33-12.
+fn left_out_of_cleanup(state: &State, copy_runs: bool, refiling: bool) -> bool {
+    (*state == State::Discarded && copy_runs) || refiling
+}
+
 /// The plan's identity title, the `title` of a job's notifications (S42).
 fn title_of(record: &JobRecord) -> Option<String> {
     record.plan.as_ref().and_then(|plan| plan.identity.title.clone())
@@ -1078,6 +1115,16 @@ struct Quiet {
     cancelled: Vec<(String, String)>,
 }
 
+/// A `refinalise` whose rip is being checked (ruling T33-R3): its answers and label entries, checked against the filed
+/// job's document, the filed decision's reasons and the request's time, saved only once the check finds the rip kept.
+/// Def: T33-12.
+struct PendingRefile {
+    answers: Overrides,
+    entries: Vec<LabelEntry>,
+    reasons: Vec<ReviewReason>,
+    time_unix: u64,
+}
+
 /// What `feed` did with an event (review round 1, V1, RR1-16; Ruling W23). Def: T3-20. Use: T3-20.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Fed {
@@ -1182,6 +1229,9 @@ struct Owner {
     /// which does not wait for them: they only read, and a share can stall a read (design part 4.4). Def: P3-T9.
     /// Use: P3-T13, P3-T14, P3-T16.
     reviews: Vec<JoinHandle<()>>,
+    /// The `refinalise` requests whose rip check runs, by job (ruling T33-R3), each taken by its `Msg::RefileChecked`.
+    /// Kept in memory only: a restart loses them, and nothing of them was saved (ruling T33-R15). Def: T33-12.
+    refiles: BTreeMap<String, PendingRefile>,
 }
 
 impl Owner {
@@ -1297,6 +1347,7 @@ impl Owner {
             refresh_failed: BTreeSet::new(),
             refresh_done,
             reviews: Vec::new(),
+            refiles: BTreeMap::new(),
         };
         owner.restart(present);
         owner
@@ -1521,6 +1572,7 @@ impl Owner {
             Msg::Refreshed { job, failed } => self.refresh_ended(&job, failed),
             Msg::ReviewBuilt { client, id, answer } => self.reply(client, id, answer),
             Msg::DiscardPreviewed { client, id, answer } => self.reply(client, id, Ok(answer)),
+            Msg::RefileChecked { client, id, job, rip } => self.refile_checked(client, id, &job, rip),
         }
     }
 
@@ -1559,6 +1611,11 @@ impl Owner {
             Msg::ReviewBuilt { client, id, answer } => self.reply(client, id, answer),
             // A preview counted before the shutdown began still answers its request, as a review does.
             Msg::DiscardPreviewed { client, id, answer } => self.reply(client, id, Ok(answer)),
+            // A re-filing checked during a forced shutdown is refused: nothing of it was saved (ruling T33-R3).
+            Msg::RefileChecked { client, id, job, .. } => {
+                self.refiles.remove(&job);
+                self.parts.clients.send(client, reply_error(id, STOPPING, &[]));
+            }
             Msg::Drive(_)
             | Msg::Arrival(_)
             | Msg::Timer { .. }
@@ -1579,9 +1636,10 @@ impl Owner {
     /// an idle engine a copy waits for `tuning_root` at most a cleanup period; the pass reads each record as it is when
     /// it starts, so a copy that lands during it frees the staging data at the next pass (C2). Each job's
     /// `library_roots` are its own settings' `movies_root` and `tv_root` that are set (phase 3 design, part 6.8), and
-    /// its `tuning_root` its own settings' (ruling T33-R11). A Discarded job whose dataset copy thread still runs is
-    /// left out of the pass, so its staging folder and its dataset copy are never deleted under a running copy;
-    /// `copy_ended` starts another pass for it (P3-T10).
+    /// its `tuning_root` its own settings' (ruling T33-R11). A job `left_out_of_cleanup` names is left out of the pass:
+    /// a Discarded job whose dataset copy thread still runs, so its staging folder and its dataset copy are never
+    /// deleted under a running copy, and `copy_ended` starts another pass for it (P3-T10); and a job whose re-filing is
+    /// checked or queued (`refiling`), so its rip is never deleted under it (ruling T33-R15).
     fn start_cleanup(&mut self) {
         self.start_copies();
         for id in std::mem::take(&mut self.refresh_failed) {
@@ -1590,11 +1648,13 @@ impl Owner {
         if self.cleanup_running {
             return;
         }
-        let copies = &self.copies;
         let jobs: Vec<CleanupJob> = self
             .jobs
             .values()
-            .filter(|job| !(job.record.state == State::Discarded && copies.contains(&job.record.id)))
+            .filter(|job| {
+                let id = &job.record.id;
+                !left_out_of_cleanup(&job.record.state, self.copies.contains(id), self.refiling(id))
+            })
             .map(|job| CleanupJob {
                 id: job.record.id.clone(),
                 record: job.record.clone(),
@@ -2189,8 +2249,9 @@ impl Owner {
 
     /// A transition persisted before any of its actions runs (design part 7.3, R22.3, R24.2): the edits the job's
     /// step posted with it applied in order (`Job::edits`), then the record actions (RefreshIdentity's refreshed plan
-    /// among them, and DeleteJobData's pending dataset copy made `TuningCopy::Dropped`, phase 3 design, part 6.8),
-    /// `filed_unix` on entering Filed, `updated_unix`, the message, then `Store::persist`; then the
+    /// among them, and DeleteJobData's pending dataset copy made `TuningCopy::Dropped`, phase 3 design, part 6.8), for
+    /// ReFinalise each title's `in_library` taken from its `filed` when it has none (ruling T33-R4), `filed_unix` on
+    /// entering Filed, `updated_unix`, the message, then `Store::persist`; then the
     /// promises released or rebuilt and the stop hook. None when it could not be persisted, or when the stop hook
     /// stopped the engine. All of it is applied to a copy of the record, which becomes the job's record only once
     /// persisted, so a transition that could not be persisted takes its posted edits with it (RR1-16). A transition
@@ -2235,6 +2296,12 @@ impl Owner {
             && record.tuning_copy.is_none()
         {
             record.tuning_copy = Some(TuningCopy::Pending);
+        }
+        // Ruling T33-R4: a record written before `in_library` existed takes it from `filed` when it is filed again.
+        if matches!(event, Some(Event::ReFinalise { .. })) {
+            for title in record.titles.iter_mut().filter(|title| title.in_library.is_none()) {
+                title.in_library = title.filed.clone();
+            }
         }
         if new == State::Filed && record.state != State::Filed {
             record.filed_unix = Some(now);
@@ -2778,7 +2845,8 @@ impl Owner {
             let answer = built.and_then(|doc| serde_json::to_value(doc).map_err(|error| error.to_string()));
             let _ = sender.send(Msg::ReviewBuilt { client, id, answer });
         };
-        self.reviews.push(spawn_review(context, all, Arc::clone(&self.parts.shares), answer));
+        let now = self.parts.host.now_unix();
+        self.reviews.push(spawn_review(context, all, Arc::clone(&self.parts.shares), now, answer));
     }
 
     /// `discard_preview` (phase 3 design, parts 6.8, 11; ruling T32-R7): `no_job` for a job the owner does not hold;
@@ -3136,6 +3204,9 @@ impl Owner {
                 .map(|page| serde_json::to_value(page).unwrap_or(Value::Null)),
             Request::Shutdown { force } => return self.shutdown(client, id, force),
             Request::Command { words } => return self.command(client, id, words),
+            Request::ReviewAction { job, action, overrides, labels } if action == "refinalise" => {
+                return self.refinalise(client, id, &job, overrides.as_ref(), labels.as_ref());
+            }
             Request::ReviewAction { job, action, overrides, labels } => {
                 self.review_action(&job, &action, overrides.as_ref(), labels.as_ref())
             }
@@ -3595,14 +3666,15 @@ impl Owner {
         Ok(Value::Null)
     }
 
-    /// `review_action` (design part 9.4, P25, S82; phase 3 design, parts 6.4 to 6.6; ruling T32-R1): only `approve`, of
+    /// `review_action` (design part 9.4, P25, S82; phase 3 design, parts 6.4 to 6.6; ruling T32-R1): `approve` here,
+    /// `refinalise` in `refinalise` (`on_request`), any other action refused (`not_a_review_action`). An approval is of
     /// a job held at the disposition gate, which waits for the slot with `ReviewApproved` and the job's summary's review
     /// reasons. With no answers and no labels (each absent, null or empty) the event carries default overrides and no
     /// file is written, as in phase 2. Otherwise the answers are read strictly, an identity, season or titles answer is
-    /// refused (T32-R1), the labels are read, and both are checked against the job's review document (`review_answers`);
-    /// only then is the review recorded in `review.json` (`review_store::record`), the labels appended to
-    /// `review-labels.json`, and the event given the merged answers. Every refusal comes before anything is written and
-    /// leaves the job as it was. Def: T26, P3-T8. Use: P3-T12, P3-T14, P3-T16.
+    /// refused (T32-R1), the labels are read (`read_answers`), and both are checked against the job's review document
+    /// (`review_answers`); only then is the review recorded in `review.json` (`review_store::record`), the labels
+    /// appended to `review-labels.json`, and the event given the merged answers. Every refusal comes before anything is
+    /// written and leaves the job as it was. Def: T26, P3-T8. Use: P3-T12, P3-T14, P3-T16.
     fn review_action(
         &mut self,
         job_id: &str,
@@ -3618,24 +3690,7 @@ impl Owner {
             return Err(not_held(job_id, &job.record.state));
         }
         let approved_reasons = job_summary(&job.record).review_reasons;
-        let answers = if is_empty_value(overrides) { None } else { overrides.map(overrides_from_value).transpose()? };
-        if let Some(answers) = &answers {
-            let held = [
-                ("identity", answers.identity.is_some()),
-                ("season", answers.season.is_some()),
-                ("titles", !answers.titles.is_empty()),
-            ];
-            if let Some((key, _)) = held.into_iter().find(|(_, holds)| *holds) {
-                return Err(not_answered_yet(key));
-            }
-        }
-        let labels: Vec<ReviewLabel> = match labels {
-            Some(given) if !is_empty_value(Some(given)) => {
-                serde_json::from_value(given.clone()).map_err(|error| format!("labels: {error}"))?
-            }
-            _ => Vec::new(),
-        };
-        let answers = answers.unwrap_or_default();
+        let (answers, labels) = read_answers(overrides, labels)?;
         if answers.is_empty() && labels.is_empty() {
             self.wait_for_slot(job_id, Event::ReviewApproved { overrides: Overrides::default(), approved_reasons });
             return Ok(Value::Null);
@@ -3652,6 +3707,114 @@ impl Owner {
         }
         self.wait_for_slot(job_id, Event::ReviewApproved { overrides: file.overrides, approved_reasons });
         Ok(Value::Null)
+    }
+
+    /// `refinalise` (phase 3 design, parts 7, 11; rulings T33-R1 to T33-R3, T33-R15), on the owner thread with no share
+    /// read, refused in this order: a job the owner does not hold (`no_job`); a job that is not Filed (`not_filed`); a
+    /// job whose rip is being checked for a re-filing or that is queued for the slot with ReFinalise
+    /// (`already_refiling`); a job whose retention has ended, the cleanup's own test (`retention_ended`,
+    /// `rip_deleted`); answers read as `approve` reads them (`read_answers`, an identity, season or titles answer
+    /// refused); no answer and no label (`nothing_to_refile`); answers or labels that do not fit the filed job's
+    /// document (`review_answers`); and a labels file that does not read. Then the re-filing is kept in `refiles` and
+    /// its rip is checked by `spawn_check` on a thread of its own, kept in `reviews`, which a stop does not wait for;
+    /// the request is answered when the check ends (`refile_checked`). Nothing is written before then. The reasons are
+    /// the filed job's summary's, which its filed decision approved. Def: T33-12.
+    fn refinalise(
+        &mut self,
+        client: u64,
+        id: Option<u64>,
+        job_id: &str,
+        overrides: Option<&Value>,
+        labels: Option<&Value>,
+    ) {
+        let now = self.parts.host.now_unix();
+        let checked = self.refile_answers(job_id, overrides, labels, now);
+        let (pending, context) = match checked {
+            Ok(checked) => checked,
+            Err(refusal) => return self.reply(client, id, Err(refusal)),
+        };
+        self.refiles.insert(job_id.to_string(), pending);
+        let sender = self.sender.clone();
+        let job = job_id.to_string();
+        let reply = move |rip: RipState| {
+            let _ = sender.send(Msg::RefileChecked { client, id, job, rip });
+        };
+        self.reviews.push(spawn_check(context, Arc::clone(&self.parts.shares), now, reply));
+    }
+
+    /// `refinalise`'s refusals on the owner thread, in its order, else the pending re-filing and the job's context for
+    /// its check. Def: T33-12.
+    fn refile_answers(
+        &self,
+        job_id: &str,
+        overrides: Option<&Value>,
+        labels: Option<&Value>,
+        now: u64,
+    ) -> Result<(PendingRefile, JobContext), String> {
+        let job = self.jobs.get(job_id).ok_or_else(|| no_job(job_id))?;
+        if job.record.state != State::Filed {
+            return Err(not_filed(job_id, &job.record.state));
+        }
+        if self.refiling(job_id) {
+            return Err(already_refiling(job_id));
+        }
+        if let Some(until) = retention_ended(&job.record, job.settings.retention_days, now) {
+            return Err(rip_deleted(job_id, until));
+        }
+        let (answers, labels) = read_answers(overrides, labels)?;
+        if answers.is_empty() && labels.is_empty() {
+            return Err(nothing_to_refile(job_id));
+        }
+        let job_dir = self.store.job_dir(job_id);
+        let entries = review_answers(&job.record, &job_dir, &answers, &labels, now)?;
+        // A labels file that does not read is refused before anything is checked or written.
+        review_store::read_labels(&job_dir)?;
+        let reasons = job_summary(&job.record).review_reasons;
+        let context = self.context(job_id).ok_or_else(|| no_job(job_id))?;
+        Ok((PendingRefile { answers, entries, reasons, time_unix: now }, context))
+    }
+
+    /// `Msg::RefileChecked` (rulings T33-R3, T33-R15): the pending re-filing is taken and the request answered. A job
+    /// the owner no longer holds gets `no_job`, one that is no longer Filed `not_filed`; a staging share that did not
+    /// answer gives `rip_unchecked`, a rip past its retention `rip_deleted` and a title folder with no ripped file
+    /// `rip_missing`, and nothing is written. With the rip kept, the review is recorded in `review.json` with the
+    /// action `refinalise` and the filed decision's reasons (`review_store::record`), the labels are appended to
+    /// `review-labels.json`, the job waits for the file-phase slot with ReFinalise (`wait_for_slot`) and the answer is
+    /// `ok`. Def: T33-12.
+    fn refile_checked(&mut self, client: u64, id: Option<u64>, job_id: &str, rip: RipState) {
+        let answer = self.refile_kept(job_id, rip);
+        self.reply(client, id, answer);
+    }
+
+    /// `refile_checked`'s answer, the re-filing queued when it is Ok. Def: T33-12.
+    fn refile_kept(&mut self, job_id: &str, rip: RipState) -> Result<Value, String> {
+        let pending = self.refiles.remove(job_id);
+        let job = self.jobs.get(job_id).ok_or_else(|| no_job(job_id))?;
+        let pending = pending.ok_or_else(|| no_job(job_id))?;
+        if job.record.state != State::Filed {
+            return Err(not_filed(job_id, &job.record.state));
+        }
+        match rip {
+            RipState::Unanswered(why) => return Err(rip_unchecked(job_id, &why)),
+            RipState::Gone { kept_until_unix: Some(until), .. } => return Err(rip_deleted(job_id, until)),
+            RipState::Gone { folder, kept_until_unix: None } => return Err(rip_missing(job_id, &folder)),
+            RipState::Kept => {}
+        }
+        let job_dir = self.store.job_dir(job_id);
+        let PendingRefile { answers, entries, reasons, time_unix } = pending;
+        let reviewed = Reviewed { time_unix, action: "refinalise".to_string(), reasons: reasons.clone() };
+        review_store::record(&job_dir, &answers, reviewed)?;
+        if !entries.is_empty() {
+            review_store::append_labels(&job_dir, &entries)?;
+        }
+        self.wait_for_slot(job_id, Event::ReFinalise { approved_reasons: reasons });
+        Ok(Value::Null)
+    }
+
+    /// Whether `id` is being filed again before its ReFinalise is delivered (ruling T33-R15): its rip is being checked
+    /// (`refiles`), or it waits for the file-phase slot with ReFinalise. Def: T33-12.
+    fn refiling(&self, id: &str) -> bool {
+        self.refiles.contains_key(id) || matches!(self.slot_events.get(id), Some(Event::ReFinalise { .. }))
     }
 
     /// Queues a self-test or a re-check; they run one at a time, each on its own thread (design part 4.4).

@@ -761,3 +761,16 @@ fn a_transition_whose_log_line_is_lost_still_runs_its_actions() {
     let lost = format!("{a}: the transitions line of ScanDone into Scanned was lost: lost by the test");
     assert!(h.engine_log().contains(&lost), "{}", h.engine_log());
 }
+
+/// Review Focus 4 (ruling T33-R15): a job queued to file again, or whose rip is being checked for it, is left out of a
+/// cleanup pass whatever its age, so its rip is never deleted under the re-filing; a discarded job whose copy runs is
+/// left out as before, and any other job is in the pass.
+#[test]
+fn a_job_queued_to_file_again_is_left_out_of_a_pass() {
+    assert!(left_out_of_cleanup(&State::Filed, false, true));
+    assert!(!left_out_of_cleanup(&State::Filed, false, false));
+    assert!(!left_out_of_cleanup(&State::Filed, true, false), "a filed job's running copy holds nothing here");
+    assert!(left_out_of_cleanup(&State::Discarded, true, false));
+    assert!(!left_out_of_cleanup(&State::Discarded, false, false));
+    assert!(left_out_of_cleanup(&State::Discarded, false, true));
+}
