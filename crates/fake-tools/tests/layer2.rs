@@ -450,3 +450,55 @@ fn the_layer_2_skip_reads_ffmpegs_version_and_skips_below_7_0() {
     assert_eq!(below_7_0("   "),
         Some("-version printed nothing, so layer 2 cannot tell that it is FFmpeg 7.0 or later (K11)".to_string()));
 }
+
+/// Fix-after's replacing rename on real files (phase 3 design, parts 7 and 14.1; ruling T33-R5): the real mkvmerge
+/// remuxes one lavfi file twice, first with both audio tracks to the final path, as the first filing leaves it, then
+/// with the English one only to a partial file beside it, as a re-filing does; `rename_replacing` puts the second in
+/// place of the first, so the final path holds one audio track and no partial file is left.
+#[test]
+fn real_mkvmerge_writes_a_second_remux_that_replaces_the_first() {
+    let Some(tools) = real_tools(&[MKVMERGE, FFMPEG]) else { return };
+    let (mkvmerge, ffmpeg) = (&tools[0], &tools[1]);
+    let scratch = Scratch::new("layer2-replace");
+    let env = Env::new();
+    let Some(source) = generator(ffmpeg) else { return };
+    let raw = lavfi_mkv(&source, &scratch.0, &[(SURROUND, "spa"), (STEREO, "eng")]);
+    let job = scratch.0.join("job/t00");
+    std::fs::create_dir_all(&job).unwrap();
+    let identified = env.run(|ctx| ident(ctx, mkvmerge, &raw, &job.join("mkvmerge.json"))).unwrap().unwrap();
+    let seconds = identified.container.properties.duration as f64 / 1e9;
+    let staged = VerifyReport { duration_ok: true, expected_seconds: seconds, file_seconds: seconds, chapters_ok: true,
+        scan_chapters: 0, file_chapters: 0, tracks_ok: true, pairs: vec![(0, Some(0)), (1, Some(1)), (2, Some(2))],
+        extra_tracks: Vec::new(), unknown_removed: Vec::new(), mismatches: Vec::new(), unchecked: Vec::new(),
+        read_errors: Vec::new(), ok: true };
+    let track = |stream: u32, kind: StreamKind, language: Option<&str>, default: bool| OutputTrack {
+        stream, kind, language: language.map(String::from), name: None, default, forced: false,
+        hearing_impaired: false, original: false,
+    };
+    let video = track(0, StreamKind::Video, None, true);
+    let english = track(2, StreamKind::Audio, Some("eng"), true);
+    let spanish = track(1, StreamKind::Audio, Some("spa"), false);
+    let both = Layout { tracks: vec![video.clone(), english.clone(), spanish], chapters_kept: true };
+    let one = Layout { tracks: vec![video, english], chapters_kept: true };
+    // The audio tracks of the file at `path`, as (type, language), read with the real mkvmerge -J.
+    let audio_of = |path: &Path, out: &str| -> Vec<(String, Option<serde_json::Value>)> {
+        let found = env.run(|ctx| ident(ctx, mkvmerge, path, &job.join(out))).unwrap().unwrap();
+        found.tracks.iter().filter(|t| t.r#type == "audio")
+            .map(|t| (t.r#type.clone(), t.properties.get("language").cloned())).collect()
+    };
+    let folder = scratch.0.join("lib/Synthetic Movie (2001)");
+    std::fs::create_dir_all(&folder).unwrap();
+    let target = folder.join("Synthetic Movie (2001) - 1080p.mkv");
+    let first = remux_args(&target, &both, &staged, &raw).unwrap();
+    assert_eq!(env.run(|ctx| remux(ctx, mkvmerge, &first, &job.join("remux-1-mkvmerge.txt"))).unwrap(), Ok(()));
+    assert_eq!(audio_of(&target, "first-mkvmerge.json").len(), 2, "the first remux keeps both audio tracks");
+    let partial = folder.join("Synthetic Movie (2001) - 1080p.mkv.partial");
+    let second = remux_args(&partial, &one, &staged, &raw).unwrap();
+    assert_eq!(env.run(|ctx| remux(ctx, mkvmerge, &second, &job.join("remux-2-mkvmerge.txt"))).unwrap(), Ok(()));
+    assert_eq!(audio_of(&partial, "partial-mkvmerge.json").len(), 1, "the second remux keeps one audio track");
+    lazymkv_platform::rename_replacing(&partial, &target).unwrap();
+    assert_eq!(audio_of(&target, "final-mkvmerge.json"), [("audio".to_string(), Some(json!("eng")))]);
+    assert!(!partial.exists(), "no partial file is left");
+    let names: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(names, [target.file_name().unwrap().to_os_string()]);
+}

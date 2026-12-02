@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
-use common::{file_with_one_subtitle, Client, WAIT};
+use common::{file_with_both_subtitles, file_with_one_subtitle, Client, WAIT};
 use lazymkv_clients::{record_url, search_url, OFFLINE};
 use lazymkv_core::decision::Disposition;
 use lazymkv_core::ipc::{read_reply, Reply, CANCELLED, MAX_LINE_BYTES};
@@ -1762,21 +1762,6 @@ fn filed_two_subs() -> (Harness, Client, String, std::path::PathBuf) {
     let target = h.library().join(FINAL);
     assert!(target.is_file(), "the job is filed at {}", target.display());
     (h, c, id, target)
-}
-
-/// The stand-in mkvmerge's identification of the remuxed file, made to hold the video, the audio and both kept subtitle
-/// tracks of the held job's decision, as the file is when it is filed with no answer (the scenario's own lists none).
-fn file_with_both_subtitles(h: &Harness, id: &str) {
-    let decision = h.record(id).titles[0].decision.clone().unwrap();
-    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct/partial-ident.json");
-    let mut ident: Value = serde_json::from_str(&fs::read_to_string(base).unwrap()).unwrap();
-    for (n, track) in (2..).zip(&decision.subtitles.kept) {
-        let sdh = track.role == lazymkv_core::tracks::SubtitleRole::Sdh;
-        ident["tracks"].as_array_mut().unwrap().push(json!({"id": n, "type": "subtitles", "codec": "HDMV PGS",
-            "properties": {"language": "eng", "track_name": track.name, "forced_track": track.forced,
-                           "flag_hearing_impaired": sdh}}));
-    }
-    fs::write(h.tools().join("partial-ident.json"), ident.to_string()).unwrap();
 }
 
 /// A `refinalise` that drops the first kept subtitle stream of `id`, with a `commentary` label for it.

@@ -8,7 +8,10 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{file_with_one_subtitle, first_kept_subtitle, hold_two_subs, subtitle_item_id, Client};
+use common::{
+    dropping_the_first_kept, file_with_one_subtitle, filed_with_both_subtitles, first_kept_subtitle, hold_two_subs,
+    refiling_end, subtitle_item_id, Client,
+};
 use lazymkv_core::ipc::Reply;
 use lazymkv_core::record::TuningCopy;
 use lazymkv_core::review_doc::{answers_of, ReviewDoc};
@@ -183,5 +186,31 @@ fn a_reviewed_jobs_relayed_decide_equals_its_decide_json() {
     let at = words.iter().position(|word| word == "--overrides").unwrap_or_else(|| panic!("no --overrides in {words:?}"));
     assert_eq!(words[at + 1], h.job_dir(&id).join("review.json").display().to_string());
     assert!(fs::read_to_string(h.job_dir(&id).join("review.json")).unwrap().contains("\"drop\""));
+    assert_eq!(compared(&h, &id, &plan, &decide), (0, "compare-job: no difference\n".to_string(), String::new()));
+}
+
+/// A job filed with both subtitle streams and then filed again with a track answer (`refinalise`), built from the
+/// engine's document: the relayed `decide --job` is run with the job's review.json as its `--overrides`, so its output
+/// agrees with the decide.json the re-filing's Decide wrote with that answer.
+#[test]
+fn a_refiled_jobs_relayed_decide_equals_its_decide_json() {
+    let h = harness(&["movie-direct-two-subs"]);
+    let id = filed_with_both_subtitles(&h);
+    h.wait("the copy's state", |h| h.record(&id).tuning_copy == Some(TuningCopy::Done));
+    let mut c = client(&h);
+    let doc: ReviewDoc = serde_json::from_value(c.ok("review", json!({"job": id}))).unwrap();
+    let overrides = dropping_the_first_kept(&h, &id, &doc);
+    file_with_one_subtitle(&h, &id);
+    c.ok("review_action", json!({"job": id, "action": "refinalise", "overrides": overrides}));
+    assert_eq!(refiling_end(&h, &id, 1), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(h.record(&id).titles[0].decision.as_ref().unwrap().subtitles.kept.len(), 1);
+    drop(c);
+    h.restart();
+    let (plan, decide, words) = outputs(&h, &id);
+    let at = words.iter().position(|word| word == "--overrides");
+    let at = at.unwrap_or_else(|| panic!("no --overrides in {words:?}"));
+    assert_eq!(words[at + 1], h.job_dir(&id).join("review.json").display().to_string());
+    let review = fs::read_to_string(h.job_dir(&id).join("review.json")).unwrap();
+    assert!(review.contains("\"refinalise\"") && review.contains("\"drop\""), "{review}");
     assert_eq!(compared(&h, &id, &plan, &decide), (0, "compare-job: no difference\n".to_string(), String::new()));
 }

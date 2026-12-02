@@ -13,6 +13,7 @@ use lazymkv_core::job::{
 };
 use lazymkv_core::record::{JobRecord, Transition};
 use lazymkv_core::review::ReviewReason;
+use lazymkv_core::review_doc::ReviewDoc;
 use lazymkv_dev::cmd::decide::{decide_doc, read_decide_inputs, rec_folder};
 use lazymkv_dev::cmd::plan::PlanOptions;
 use lazymkv_dev::evidence::Ctx;
@@ -1196,4 +1197,143 @@ fn a_stop_during_a_worker_run_kills_it_and_leaves_no_work_folder() {
     h.shutdown_handle().shutdown(true);
     assert!(h.wait_for_exit(Duration::from_secs(30)), "the engine did not stop within 30 s");
     assert!(!work.exists());
+}
+
+// ---- Fix-after (phase 3 design, part 7; rulings T33-R4, T33-R5, T33-R15) ----
+
+/// The bytes of the stand-in remux's file at a re-filing: another size than the first filing's 16 bytes, so a test
+/// can tell the two files apart by their bytes and by the size the record holds.
+const NEW: &[u8] = b"lazymkv-refiled-file";
+
+/// movie-direct with two English subtitle streams, filed with both (`common::filed_with_both_subtitles`), and the
+/// engine restarted, so the stop hook has seen no state yet: the job's ID.
+fn filed_two_subs() -> (Harness, String) {
+    let h = harness(&["movie-direct", "movie-direct-two-subs"], settings());
+    let id = common::filed_with_both_subtitles(&h);
+    h.restart();
+    (h, id)
+}
+
+/// The job's partial file of the title.
+fn partial_of(h: &Harness, id: &str) -> PathBuf {
+    h.library().join(".lazymkv-partial").join(format!("{id}-{KEY}.mkv.partial"))
+}
+
+/// Sends `refinalise` for the filed job `id`, with an answer that drops its first kept subtitle stream built from the
+/// engine's document and the stand-in remux set to keep one subtitle track and write `NEW`, and stops the engine at
+/// the re-filing's first transition into `state` (`run_until`, on a scoped thread).
+fn refile_until(h: &Harness, id: &str, state: &str) {
+    let mut c = Client::open(h);
+    c.snapshot();
+    let doc: ReviewDoc = serde_json::from_value(c.ok("review", json!({"job": id}))).unwrap();
+    let overrides = common::dropping_the_first_kept(h, id, &doc);
+    common::file_with_one_subtitle(h, id);
+    fs::write(h.tools().join("placeholder.mkv"), NEW).unwrap();
+    std::thread::scope(|scope| {
+        let stop = scope.spawn(|| h.run_until(state));
+        // `run_until` arms its hook as soon as its thread runs, and the re-filing reaches `state` only after its rip
+        // check, a Decide, a space check and a remux by a stand-in process, so this pause only lets that thread start.
+        std::thread::sleep(Duration::from_millis(50));
+        c.ok("review_action", json!({"job": id, "action": "refinalise", "overrides": overrides}));
+        stop.join().unwrap();
+    });
+    let record = state_json(&h.job_dir(id));
+    assert_eq!(record.state.as_str(), state, "{:?}", record.message);
+}
+
+/// Review Focus 4: an engine stopped in Remuxing during a re-filing, with a half-written partial file, deletes that
+/// partial when it starts again, remuxes and replaces the job's file; the library held the old file until then.
+#[test]
+fn a_restart_during_a_refiling_remux_finishes_it() {
+    let (h, id) = filed_two_subs();
+    let target = final_path(&h);
+    let old = fs::read(&target).unwrap();
+    refile_until(&h, &id, "Remuxing");
+    assert_eq!(fs::read(&target).unwrap(), old);
+    let partial = partial_of(&h, &id);
+    fs::write(&partial, b"half-written").unwrap();
+    // What the restarted remux finds as it starts: whether the partial file is there, and the library file's bytes.
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let (found, at, library) = (std::sync::Arc::clone(&seen), partial.clone(), target.clone());
+    h.on_spawn(&["--track-order"], move || {
+        *found.lock().unwrap() = Some((at.exists(), fs::read(&library).unwrap()));
+    });
+    h.restart();
+    let record = wait_for_file_end(&h, &id);
+    assert_eq!(record.state, State::Filed, "{:?}", record.message);
+    assert_eq!(*seen.lock().unwrap(), Some((false, old)), "the partial was deleted and the library held the old file");
+    let lines = transitions(&h.job_dir(&id));
+    let restarted = lines.iter().find(|line| matches!(line.event, Some(Event::EngineRestart { .. }))).unwrap();
+    assert_eq!(restarted.old, Some(State::Remuxing));
+    assert_eq!(restarted.actions, vec![Action::DeletePartialFile, Action::Remux]);
+    assert_eq!(fs::read(&target).unwrap(), NEW);
+    assert!(!partial.exists());
+    let files: Vec<PathBuf> = fs::read_dir(target.parent().unwrap()).unwrap().map(|e| e.unwrap().path()).collect();
+    assert_eq!(files, vec![target.clone()]);
+    let own = record.titles[0].in_library.clone().unwrap();
+    assert_eq!((PathBuf::from(own.path), own.size), (target, NEW.len() as u64));
+}
+
+/// Review Focus 4: an engine stopped in Verified during a re-filing, after its replacing rename but before File was
+/// recorded, as the test leaves it by moving the partial file over the library file itself. The restarted File finds
+/// the partial gone and the verified size at the path, records the file, and `in_library` is the new file.
+#[test]
+fn a_restart_after_the_replace_takes_the_rename_as_done() {
+    let (h, id) = filed_two_subs();
+    let target = final_path(&h);
+    refile_until(&h, &id, "Verified");
+    let partial = partial_of(&h, &id);
+    assert_eq!(fs::read(&partial).unwrap(), NEW);
+    fs::rename(&partial, &target).unwrap();
+    h.restart();
+    let record = wait_for_file_end(&h, &id);
+    assert_eq!(record.state, State::Filed, "{:?}", record.message);
+    let lines = transitions(&h.job_dir(&id));
+    let n = lines.len();
+    assert_eq!(lines[n - 2].event, Some(Event::EngineRestart { disc_present: false }));
+    assert_eq!(lines[n - 2].old, Some(State::Verified));
+    assert_eq!(lines[n - 1].event, Some(Event::FileDone));
+    let shown = record.titles[0].filed.as_ref().unwrap().path.clone();
+    let line = format!("{KEY}: the partial file is gone and {shown} holds the verified file");
+    let log = fs::read_to_string(h.job_dir(&id).join("job.log")).unwrap();
+    assert_eq!(log.lines().filter(|l| *l == line).count(), 1, "{log}");
+    assert_eq!(fs::read(&target).unwrap(), NEW);
+    let own = record.titles[0].in_library.clone().unwrap();
+    let modified = fs::metadata(&target).unwrap().modified().unwrap();
+    let mtime_unix = modified.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    assert_eq!((PathBuf::from(own.path), own.size, own.mtime_unix), (target, NEW.len() as u64, mtime_unix));
+}
+
+/// Ruling T33-R15: the engine restarts while a re-filing's rip check waits for the staging share; the re-filing is
+/// lost, so the job stays Filed with its file untouched, and nothing of the answer was saved.
+#[test]
+fn a_restart_while_a_refiling_waits_for_its_check_leaves_the_job_filed() {
+    let (h, id) = filed_two_subs();
+    let target = final_path(&h);
+    let dir = h.job_dir(&id);
+    let (old, transitions_before) = (fs::read(&target).unwrap(), transitions(&dir).len());
+    let review_before = fs::read(dir.join("review.json")).ok();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let doc: ReviewDoc = serde_json::from_value(c.ok("review", json!({"job": id}))).unwrap();
+    let overrides = common::dropping_the_first_kept(&h, &id, &doc);
+    let staging = root(h.staging());
+    let gate = h.shares().stall(&staging);
+    c.send("review_action", json!({"job": id, "action": "refinalise", "overrides": overrides}));
+    assert!(gate.wait_for_caller(common::WAIT * ci_factor()), "the check never reached the staging share");
+    drop(c);
+    h.restart();
+    let unchanged = |h: &Harness| {
+        let record = state_json(&h.job_dir(&id));
+        assert_eq!(record.state, State::Filed);
+        assert_eq!(transitions(&h.job_dir(&id)).len(), transitions_before, "a filed job is not resumed");
+        assert_eq!(fs::read(&target).unwrap(), old);
+        assert_eq!(fs::read(h.job_dir(&id).join("review.json")).ok(), review_before);
+        assert!(!h.job_dir(&id).join("review-labels.json").exists());
+    };
+    unchanged(&h);
+    // The lost check's answer reaches no engine.
+    gate.release();
+    h.settle();
+    unchanged(&h);
 }
