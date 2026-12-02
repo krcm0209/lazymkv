@@ -161,6 +161,10 @@ pub struct FileDecision {
     /// 8.9's final path; None when it cannot be built (no record, identity, root or video height, a record of the
     /// other kind than the role's, or an episode without season or episode number).
     pub path: Option<NamedPath>,
+    /// The keep-both copy label `path` was built with (`Some(n)` exactly when the keep-both rule gave it the label
+    /// `n`, phase 3 design, part 6.7); None otherwise, and then no key is written (T33-R8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<u32>,
     pub confidences: Confidences,
     /// Sorted and unique (`review::sorted_unique`).
     pub reviews: Vec<ReviewReason>,
@@ -276,10 +280,12 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
         (Some(named), Some(given)) => given.collision_for(&named.path),
         _ => None,
     };
+    let mut copy = None;
     let Filing { path, notes: path_notes, unmapped } =
         if answered_collision == Some(Collision::KeepBoth) && inputs.library.path_collision {
-            let copy = KEEP_BOTH_COPY + inputs.library.copy_labels_taken;
-            filing(&role, record, resolution.as_deref(), edition.as_deref(), Some(copy), settings)
+            let label = KEEP_BOTH_COPY + inputs.library.copy_labels_taken;
+            copy = Some(label);
+            filing(&role, record, resolution.as_deref(), edition.as_deref(), Some(label), settings)
         } else {
             plain
         };
@@ -344,6 +350,7 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
         resolution,
         edition,
         path,
+        copy,
         confidences,
         reviews,
         notes,
@@ -1512,6 +1519,7 @@ mod tests {
             r"\\nas\media\Movies\Film (2010) {tmdb-12345}\Film (2010) {tmdb-12345} - 2160p.mkv"
         );
         assert!(plain.reviews.is_empty(), "{:?}", plain.reviews);
+        assert_eq!((decision.copy, plain.copy), (Some(2), None));
     }
 
     #[test]
@@ -1530,6 +1538,7 @@ mod tests {
             r"\\nas\media\Movies\Film (2010) {tmdb-12345}\Film (2010) {tmdb-12345} - 2160p 3.mkv"
         );
         assert!(!decision.reviews.contains(&ReviewReason::PathCollision), "{:?}", decision.reviews);
+        assert_eq!(decision.copy, Some(3));
         let none = LibraryFacts { path_collision: true, copy_labels_taken: 0, ..LibraryFacts::default() };
         let mut input = inputs(&plan, &disc, 0, Some(&record), &none, &settings);
         input.overrides = Some(&overrides);
@@ -1538,6 +1547,7 @@ mod tests {
             path_of(&decision),
             r"\\nas\media\Movies\Film (2010) {tmdb-12345}\Film (2010) {tmdb-12345} - 2160p 2.mkv"
         );
+        assert_eq!(decision.copy, Some(2));
     }
 
     #[test]
@@ -1595,6 +1605,29 @@ mod tests {
         );
         assert!(decision.reviews.is_empty(), "{:?}", decision.reviews);
         assert_eq!(decision.disposition, Disposition::AutoFile);
+        assert_eq!(decision.copy, None);
+    }
+
+    #[test]
+    fn a_decision_without_a_copy_label_writes_no_copy_key() {
+        let disc = film_disc();
+        let plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(0, feature_role(None))]);
+        let record = film_record(12345, "Film", 2010, Some("tt0012345"));
+        let settings = settings();
+        let library = LibraryFacts::default();
+        let plain = decide(&inputs(&plan, &disc, 0, Some(&record), &library, &settings)).unwrap();
+        assert_eq!(plain.copy, None);
+        let value = serde_json::to_value(&plain).unwrap();
+        assert!(value.get("copy").is_none(), "{value}");
+        assert_eq!(serde_json::from_value::<FileDecision>(value).unwrap(), plain);
+        let collided = LibraryFacts { path_collision: true, ..LibraryFacts::default() };
+        let overrides = answered(FILM_PATH, Collision::KeepBoth);
+        let mut input = inputs(&plan, &disc, 0, Some(&record), &collided, &settings);
+        input.overrides = Some(&overrides);
+        let labelled = decide(&input).unwrap();
+        let value = serde_json::to_value(&labelled).unwrap();
+        assert_eq!(value["copy"], serde_json::json!(2));
+        assert_eq!(serde_json::from_value::<FileDecision>(value).unwrap(), labelled);
     }
 
     #[test]

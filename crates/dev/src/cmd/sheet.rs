@@ -465,6 +465,7 @@ SINFO:0,3,6,0,"PGS"
                 components: vec!["Film (2000)".to_string(), "Film (2000).mkv".to_string()],
                 path: "M:/Movies/Film (2000)/Film (2000).mkv".to_string(),
             }),
+            copy: None,
             confidences: Confidences { identity: 0.90, title: 0.98, track: 0.60 },
             reviews: vec![ReviewReason::SubtitleAmbiguous],
             notes: vec![],

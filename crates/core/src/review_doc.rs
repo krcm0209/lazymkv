@@ -575,8 +575,10 @@ fn subtitle_items(inputs: &DocInputs<'_>, key: &str, scanned: &Title, decision: 
     Ok(items)
 }
 
-/// A title's collision item: its final path, with the file there when the engine found it.
-fn collision_item(inputs: &DocInputs<'_>, key: &str, title: u32, path: &str) -> Item {
+/// A title's collision item: its final path, with the file there when the engine found it. A decision whose path
+/// carries a keep-both copy label (`copy`) has already kept both, so the item offers only `keep_both` (T33-R8):
+/// `replace` would put the file over the first copy that the label's path is not about.
+fn collision_item(inputs: &DocInputs<'_>, key: &str, title: u32, path: &str, copy: Option<u32>) -> Item {
     let file = inputs.collisions.iter().find(|(colliding, _)| same_path(colliding, path)).map(|(_, file)| file);
     Item {
         id: format!("{key} collision"),
@@ -587,7 +589,11 @@ fn collision_item(inputs: &DocInputs<'_>, key: &str, title: u32, path: &str) -> 
         describe: path.to_string(),
         stands: String::new(),
         order_if_kept: None,
-        answers: COLLISION_ANSWERS.iter().map(|answer| answer.to_string()).collect(),
+        answers: COLLISION_ANSWERS
+            .iter()
+            .filter(|answer| copy.is_none() || **answer == "keep_both")
+            .map(|answer| answer.to_string())
+            .collect(),
         evidence: file.map(|file| evidence("file", file.clone())).into_iter().collect(),
     }
 }
@@ -666,7 +672,7 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
                 if is_empty_spot(inputs, &path.path) {
                     nothing_at = Some(path.path.clone());
                 } else {
-                    items.push(collision_item(inputs, &title.key, scanned.number, &path.path));
+                    items.push(collision_item(inputs, &title.key, scanned.number, &path.path, decision.copy));
                 }
             }
         }
@@ -1293,6 +1299,7 @@ mod tests {
                 components: vec!["F (2000)".to_string(), "F (2000) - 2160p.mkv".to_string()],
                 path: FINAL.to_string(),
             }),
+            copy: None,
             confidences: Confidences { identity: 0.90, title: 0.98, track: 0.60 },
             reviews: vec![ReviewReason::SubtitleAmbiguous],
             notes: vec![commentary],
@@ -1585,6 +1592,33 @@ mod tests {
         assert_eq!(collision.stands, "");
         assert_eq!((collision.path.as_deref(), collision.describe.as_str(), collision.stream), (Some(FINAL), FINAL, None));
         assert_eq!(collision.evidence, vec![Evidence { kind: "file".to_string(), text: "40000000000 bytes, 2026-11-01".to_string() }]);
+    }
+
+    #[test]
+    fn a_collision_on_a_copy_labelled_path_offers_only_keep_both() {
+        let disc = film_disc();
+        let mut held = record(&disc);
+        decided(&mut held).reviews = vec![ReviewReason::PathCollision];
+        decided(&mut held).copy = Some(2);
+        let doc = doc_with(&held, &disc, false, &BTreeMap::new()).unwrap();
+        let collision = item(&doc, "t00-00801 collision");
+        assert_eq!(collision.answers, vec!["keep_both"]);
+        assert!(question(collision).ends_with("k keep both     [Enter = leave unanswered]"), "{}", question(collision));
+        assert!(!question(collision).contains(" r "), "{}", question(collision));
+        assert_eq!(letter_word(collision, "r"), None);
+        let replace = Overrides {
+            collision: vec![CollisionAnswer { path: FINAL.to_string(), action: Collision::Replace }],
+            ..Overrides::default()
+        };
+        assert_eq!(
+            check(&doc, &replace),
+            Err("\"replace\" is not an answer for t00-00801 collision (keep_both)".to_string())
+        );
+        let keep_both = Overrides {
+            collision: vec![CollisionAnswer { path: FINAL.to_string(), action: Collision::KeepBoth }],
+            ..Overrides::default()
+        };
+        assert_eq!(check(&doc, &keep_both), Ok(()));
     }
 
     /// The fixture's held job with a path collision, and the document of it when the engine looked at its final path

@@ -1072,6 +1072,21 @@ mod tests {
         assert!(out.ends_with("Nothing was changed.\n"), "{out}");
     }
 
+    #[test]
+    fn a_collision_that_offers_only_keep_both_refuses_the_letter_r() {
+        let mut doc = collision_doc();
+        doc.titles[0].items[0].answers = vec!["keep_both".to_string()];
+        let (code, out, err, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "r\nk\ny\n", true);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert_eq!(out.matches("That is not one of the choices.").count(), 1, "{out}");
+        assert!(!out.contains("Type replace to go on"), "{out}");
+        let kept = Overrides {
+            collision: vec![CollisionAnswer { path: FINAL.to_string(), action: Collision::KeepBoth }],
+            ..Overrides::default()
+        };
+        assert_eq!(answers_in(&requests[1]), (kept, vec![]));
+    }
+
     /// Two titles of one job, each holding a subtitle track 9 (the same stream number) kept as regular.
     fn two_titles_doc() -> ReviewDoc {
         let mut doc = subtitles_doc();
