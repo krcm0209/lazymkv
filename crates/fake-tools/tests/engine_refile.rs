@@ -326,7 +326,8 @@ fn a_keep_both_job_whose_collision_is_gone_moves_to_the_plain_path() {
     assert!(!copy.exists());
     assert_eq!(folder_files(&h), BTreeSet::from([target.clone()]));
     let now = in_library(&h, &id);
-    assert_eq!(now, target.display().to_string());
+    // Compared as paths: `FINAL` joins its folder with '/', and the engine's path has '\\' there on Windows.
+    assert_eq!(PathBuf::from(&now), target);
     let line = format!("{KEY}: deleted the job's earlier file {earlier}; the title is now filed as {now}");
     assert_eq!(job_log(&h, &id).lines().filter(|l| *l == line).count(), 1, "{}", job_log(&h, &id));
     assert!(h.record(&id).notes.iter().all(|noted| noted.note != Note::OldFileKept));
@@ -348,7 +349,8 @@ fn a_moved_job_whose_old_file_changed_keeps_it_with_a_note() {
     assert_eq!(fs::read(&target).unwrap(), NEW);
     assert_eq!(fs::read(&copy).unwrap(), changed);
     assert_eq!(folder_files(&h), BTreeSet::from([target.clone(), copy]));
-    assert_eq!(in_library(&h, &id), target.display().to_string());
+    // Compared as paths, as in the test above.
+    assert_eq!(PathBuf::from(in_library(&h, &id)), target);
     let line = format!("{KEY}: the earlier file {earlier} was left where it is: it no longer matches the job's record");
     assert_eq!(job_log(&h, &id).lines().filter(|l| *l == line).count(), 1, "{}", job_log(&h, &id));
     let notes = h.record(&id).notes;

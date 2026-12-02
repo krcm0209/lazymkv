@@ -986,7 +986,8 @@ mod tests {
             value.as_object_mut().unwrap().insert("format".to_string(), json!(format));
             serde_json::to_vec(&value).unwrap()
         };
-        let path = tmp.0.join("remembered/ABC.json");
+        // Joined one name at a time, as the store joins it, so the error's path is this one on Windows too.
+        let path = tmp.0.join("remembered").join("ABC.json");
         fs::create_dir_all(tmp.0.join("remembered")).unwrap();
         let v2 = with_format("lazymkv remembered v2");
         fs::write(&path, &v2).unwrap();
