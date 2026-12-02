@@ -23,7 +23,7 @@ use std::path::Path;
 use lazymkv_core::disc::{disc, Disc};
 use lazymkv_core::job::{Held, State};
 use lazymkv_core::record::{check_format, JobRecord, JOB_FORMAT};
-use lazymkv_core::review_doc::{self, DocInputs};
+use lazymkv_core::review_doc::{self, DocInputs, RipCheck};
 use lazymkv_core::robot::parse;
 use lazymkv_core::recording::files::{read_jsonl, rip_label, MkvmergeIdent};
 use lazymkv_core::recording::{read_text, text_mode, Encoding, Errors, Tree};
@@ -116,6 +116,7 @@ fn inputs<'a>(record: &'a JobRecord, scanned: &'a Disc, read: &'a Read, all: boo
         collisions: &NONE_COLLIDING,
         nothing_at: &NONE_EMPTY,
         all,
+        rip: RipCheck::Kept,
     }
 }
 
@@ -376,7 +377,7 @@ SINFO:0,3,6,0,"PGS"
     use lazymkv_core::plan::{KindSource, Mode, Plan, PlanEvidence, PlannedRole, PlannedTitle};
     use lazymkv_core::record::{JobRecord, TitleRecord, JOB_FORMAT};
     use lazymkv_core::review::{Noted, ReviewReason};
-    use lazymkv_core::review_doc::{build, render, DocInputs};
+    use lazymkv_core::review_doc::{build, render, DocInputs, RipCheck};
     use lazymkv_core::tracks::audio::{AudioDecision, AudioTrack, LangGroup};
     use lazymkv_core::tracks::layout::layout;
     use lazymkv_core::tracks::subtitle::{SubtitleCase, SubtitleDecision, SubtitleDrop, SubtitleTrack};
@@ -587,6 +588,7 @@ SINFO:0,3,6,0,"PGS"
             collisions: &collisions,
             nothing_at: &BTreeSet::new(),
             all,
+            rip: RipCheck::Kept,
         })
         .unwrap();
         render(&doc)

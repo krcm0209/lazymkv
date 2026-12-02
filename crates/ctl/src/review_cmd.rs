@@ -729,6 +729,7 @@ mod tests {
                 final_path: Some(FINAL.to_string()),
                 items,
             }],
+            cannot_refile: None,
         }
     }
 

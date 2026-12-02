@@ -15,7 +15,7 @@ use std::time::UNIX_EPOCH;
 use lazymkv_core::disc::Disc;
 use lazymkv_core::lookup::stale::civil_date;
 use lazymkv_core::record::{JobRecord, TuningCopy};
-use lazymkv_core::review_doc::{self, DocInputs, ReviewDoc};
+use lazymkv_core::review_doc::{self, DocInputs, ReviewDoc, RipCheck};
 use lazymkv_core::settings::configured_root;
 use lazymkv_core::subtitle::text::READING;
 use lazymkv_dev::cmd::sheet::{job_scan, title_reading};
@@ -79,6 +79,7 @@ fn inputs<'a>(record: &'a JobRecord, scanned: &'a Disc, read: &'a Read, all: boo
         collisions: &read.collisions,
         nothing_at: &read.nothing_at,
         all,
+        rip: RipCheck::Kept,
     }
 }
 

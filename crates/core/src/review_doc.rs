@@ -93,6 +93,10 @@ pub struct ReviewDoc {
     pub points: Vec<Point>,
     /// Every ripped title, by key.
     pub titles: Vec<DocTitle>,
+    /// Why a filed job cannot be filed again, as a sentence (T33-R13); None when it can, and always None for a held
+    /// job. A document without the key reads as one that can be filed again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cannot_refile: Option<String>,
 }
 
 /// The plan's identity as the sheet shows it (phase 3 design, part 6.2). Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14.
@@ -192,6 +196,18 @@ pub struct DocInputs<'a> {
     pub nothing_at: &'a BTreeSet<String>,
     /// Every title gets an audio and a subtitles point, not only those a reason raised.
     pub all: bool,
+    /// What the engine found of a filed job's rip. A held job is always `Kept`.
+    pub rip: RipCheck<'a>,
+}
+
+/// What the engine found of a filed job's rip (T33-R3, T33-R13). A held job is always `Kept`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RipCheck<'a> {
+    Kept,
+    /// The staging share did not answer: why.
+    Unanswered(&'a str),
+    /// A title has no ripped file. `kept_until_unix` is the end of the job's retention when that end has passed.
+    Gone { kept_until_unix: Option<u64> },
 }
 
 /// What a label says a track is (phase 3 design, part 6.6). Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14.
@@ -744,7 +760,28 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
         notes: record.notes.clone(),
         points,
         titles,
+        cannot_refile: (held == HeldAs::Filed).then(|| cannot_refile(inputs.rip)).flatten(),
     })
+}
+
+/// The sentence of a filed job that cannot be filed again, for what the engine found of its rip.
+fn cannot_refile(rip: RipCheck<'_>) -> Option<String> {
+    match rip {
+        RipCheck::Kept => None,
+        RipCheck::Gone { kept_until_unix: Some(until) } => Some(format!(
+            "This job's rip was kept until {} and is deleted, so the job cannot be filed again. To change it, rip the \
+             disc again (rip-again).",
+            day_month(until)
+        )),
+        RipCheck::Gone { kept_until_unix: None } => Some(
+            "This job's rip is no longer on the staging share, so the job cannot be filed again. To change it, rip the \
+             disc again (rip-again)."
+                .to_string(),
+        ),
+        RipCheck::Unanswered(why) => {
+            Some(format!("The staging share does not answer ({why}), so the job cannot be filed again now."))
+        }
+    }
 }
 
 fn items_of(doc: &ReviewDoc) -> impl Iterator<Item = &Item> {
@@ -1156,6 +1193,11 @@ pub fn render(doc: &ReviewDoc) -> String {
             out.push_str(&format!("Files as: {path}\n"));
         }
     }
+    if let Some(sentence) = &doc.cannot_refile {
+        out.push('\n');
+        out.push_str(sentence);
+        out.push('\n');
+    }
     out
 }
 
@@ -1403,7 +1445,34 @@ mod tests {
         let staged = BTreeMap::from([(KEY.to_string(), "S:/staging/job-1/title_t00.mkv".to_string())]);
         let lines = BTreeMap::from([((KEY.to_string(), 9), vec!["Where are you going?".to_string(), "Wait.".to_string()])]);
         let unread = BTreeMap::from([((KEY.to_string(), 33), "the time cap was reached".to_string())]);
-        build(&DocInputs { record, disc, staged: &staged, lines: &lines, unread: &unread, collisions, nothing_at: &BTreeSet::new(), all })
+        build(&DocInputs {
+            record,
+            disc,
+            staged: &staged,
+            lines: &lines,
+            unread: &unread,
+            collisions,
+            nothing_at: &BTreeSet::new(),
+            all,
+            rip: RipCheck::Kept,
+        })
+    }
+
+    /// The document of `record` as `doc_with` builds it, with what the engine found of its rip.
+    fn doc_with_rip(record: &JobRecord, disc: &Disc, rip: RipCheck<'_>) -> ReviewDoc {
+        let none = BTreeMap::new();
+        build(&DocInputs {
+            record,
+            disc,
+            staged: &none,
+            lines: &BTreeMap::new(),
+            unread: &BTreeMap::new(),
+            collisions: &none,
+            nothing_at: &BTreeSet::new(),
+            all: false,
+            rip,
+        })
+        .unwrap()
     }
 
     fn sheet(record: &JobRecord, disc: &Disc, all: bool) -> ReviewDoc {
@@ -1537,6 +1606,81 @@ mod tests {
         assert_eq!(doc.points.iter().map(|point| point.kind).collect::<Vec<_>>(), vec![PointKind::Audio, PointKind::Subtitles]);
     }
 
+    /// The sentences of a filed job that cannot be filed again (T33-R13), as the plan lists them.
+    const RIP_GONE_SINCE: &str = "This job's rip was kept until 22 Jan and is deleted, so the job cannot be filed \
+                                  again. To change it, rip the disc again (rip-again).";
+    const RIP_GONE: &str = "This job's rip is no longer on the staging share, so the job cannot be filed again. To \
+                            change it, rip the disc again (rip-again).";
+    const SHARE_SILENT: &str = "The staging share does not answer (timed out), so the job cannot be filed again now.";
+
+    fn filed_record(disc: &Disc) -> JobRecord {
+        let mut filed = record(disc);
+        filed.state = State::Filed;
+        filed.filed_unix = Some(1_800_001_000);
+        filed
+    }
+
+    #[test]
+    fn a_filed_job_whose_rip_is_gone_says_so_and_when() {
+        let disc = film_disc();
+        let filed = filed_record(&disc);
+        let gone = doc_with_rip(&filed, &disc, RipCheck::Gone { kept_until_unix: Some(1_800_604_800) });
+        assert_eq!(gone.cannot_refile.as_deref(), Some(RIP_GONE_SINCE));
+        let gone = doc_with_rip(&filed, &disc, RipCheck::Gone { kept_until_unix: None });
+        assert_eq!(gone.cannot_refile.as_deref(), Some(RIP_GONE));
+        let silent = doc_with_rip(&filed, &disc, RipCheck::Unanswered("timed out"));
+        assert_eq!(silent.cannot_refile.as_deref(), Some(SHARE_SILENT));
+        assert_eq!(doc_with_rip(&filed, &disc, RipCheck::Kept).cannot_refile, None);
+    }
+
+    #[test]
+    fn a_held_job_never_says_it_cannot_be_filed_again() {
+        let disc = film_disc();
+        let held = record(&disc);
+        let gone = RipCheck::Gone { kept_until_unix: Some(1_800_604_800) };
+        for rip in [gone, RipCheck::Gone { kept_until_unix: None }, RipCheck::Unanswered("x")] {
+            assert_eq!(doc_with_rip(&held, &disc, rip).cannot_refile, None, "{rip:?}");
+        }
+    }
+
+    #[test]
+    fn the_sheet_of_a_filed_job_ends_with_why_it_cannot_be_filed_again() {
+        let disc = film_disc();
+        let filed = filed_record(&disc);
+        let kept = render(&doc_with_rip(&filed, &disc, RipCheck::Kept));
+        assert!(kept.ends_with(&format!("Files as: {FINAL}\n")), "{kept}");
+        for (rip, sentence) in [
+            (RipCheck::Gone { kept_until_unix: Some(1_800_604_800) }, RIP_GONE_SINCE),
+            (RipCheck::Gone { kept_until_unix: None }, RIP_GONE),
+            (RipCheck::Unanswered("timed out"), SHARE_SILENT),
+        ] {
+            let text = render(&doc_with_rip(&filed, &disc, rip));
+            assert_eq!(text, format!("{kept}\n{sentence}\n"), "{text}");
+        }
+        // A sheet with no title to file still ends with the sentence, after a blank line.
+        let mut bare = doc_with_rip(&filed, &disc, RipCheck::Kept);
+        bare.titles[0].final_path = None;
+        bare.cannot_refile = Some(RIP_GONE.to_string());
+        assert!(render(&bare).ends_with(&format!("\n\n{RIP_GONE}\n")));
+    }
+
+    #[test]
+    fn a_document_without_the_key_reads_as_one_that_can_be_filed_again() {
+        let disc = film_disc();
+        let doc = doc_with_rip(&filed_record(&disc), &disc, RipCheck::Kept);
+        let text = serde_json::to_string(&doc).unwrap();
+        assert!(!text.contains("cannot_refile"), "{text}");
+        let read: ReviewDoc = serde_json::from_str(&text).unwrap();
+        assert_eq!(read.cannot_refile, None);
+        assert_eq!(read, doc);
+        // The key, when set, is written last and read back.
+        let mut refused = doc;
+        refused.cannot_refile = Some(RIP_GONE.to_string());
+        let text = serde_json::to_string(&refused).unwrap();
+        assert!(text.ends_with(&format!(",\"cannot_refile\":\"{RIP_GONE}\"}}")), "{text}");
+        assert_eq!(serde_json::from_str::<ReviewDoc>(&text).unwrap(), refused);
+    }
+
     #[test]
     fn a_dropped_audio_track_is_described_from_the_scan_and_ordered_after_the_kept_ones() {
         let disc = film_disc();
@@ -1629,8 +1773,18 @@ mod tests {
         decided(&mut held).reviews = vec![ReviewReason::PathCollision];
         let staged = BTreeMap::new();
         let (lines, unread) = (BTreeMap::new(), BTreeMap::new());
-        build(&DocInputs { record: &held, disc, staged: &staged, lines: &lines, unread: &unread, collisions, nothing_at, all: false })
-            .unwrap()
+        build(&DocInputs {
+            record: &held,
+            disc,
+            staged: &staged,
+            lines: &lines,
+            unread: &unread,
+            collisions,
+            nothing_at,
+            all: false,
+            rip: RipCheck::Kept,
+        })
+        .unwrap()
     }
 
     fn only_the_final_path() -> BTreeSet<String> {
@@ -1696,6 +1850,7 @@ mod tests {
             collisions: &BTreeMap::new(),
             nothing_at: &nothing_at,
             all: false,
+            rip: RipCheck::Kept,
         })
         .unwrap();
         assert_eq!(doc.points[0].sentence, format!("Nothing is at {dotted} now. {NOTHING_AT_PATH}"));
@@ -2176,6 +2331,7 @@ mod tests {
             collisions: &none,
             nothing_at: &nowhere,
             all: false,
+            rip: RipCheck::Kept,
         })
         .unwrap()
     }

@@ -31,7 +31,7 @@ use lazymkv_core::profile::JOB_PROFILE_FILE;
 use lazymkv_core::record::{DriveRecord, DrivesFile, JobRecord, Transition, TuningCopy, DRIVES_FORMAT, JOB_FORMAT};
 use lazymkv_core::remembered::{overrides_from_value, Overrides};
 use lazymkv_core::review::{Note, Noted};
-use lazymkv_core::review_doc::{self, DocInputs, ReviewLabel};
+use lazymkv_core::review_doc::{self, DocInputs, ReviewLabel, RipCheck};
 use lazymkv_core::robot::parse;
 use lazymkv_core::settings::{configured_root, Settings, SettingsProblem};
 use lazymkv_core::snapshot::DiscMeta;
@@ -880,6 +880,7 @@ fn review_answers(
         collisions: &collisions,
         nothing_at: &nothing_at,
         all: false,
+        rip: RipCheck::Kept,
     };
     let doc = review_doc::build(&inputs)?;
     review_doc::check(&doc, answers)?;
