@@ -247,7 +247,7 @@ const COMMENTARY_DETECTED: &str = "one track sounds like people talking over the
 const SUBTITLE_AMBIGUOUS: &str =
     "two full English tracks that do not match each other. lazymkv cannot tell which one carries the film's dialogue.";
 const REMEMBERED_STREAMS_DIFFER: &str = "this rip lists different tracks than your earlier answers for this disc were \
-     given for, so those answers were not used. The choices below are lazymkv's own.";
+     given for, so those answers were not used. The choices below were made without them.";
 const PATH_COLLISION: &str = "a file this job did not make is already where this title would be filed. lazymkv never \
      replaces a file it did not make without asking.";
 const COPY_HASH_ERRORS: &str =
@@ -1983,7 +1983,7 @@ mod tests {
 
     /// The remembered-stream-list design: the reason's sentence, exact.
     const REMEMBERED_DIFFER: &str = "this rip lists different tracks than your earlier answers for this disc were given \
-         for, so those answers were not used. The choices below are lazymkv's own.";
+         for, so those answers were not used. The choices below were made without them.";
 
     #[test]
     fn the_remembered_reason_opens_the_audio_and_the_subtitles_point() {
@@ -2005,7 +2005,7 @@ mod tests {
         assert!(
             text.contains(
                 "1. Audio: this rip lists different tracks than your earlier answers for this disc were given for, so \
-                 those answers were not used.\n   The choices below are lazymkv's own.\n"
+                 those answers were not used.\n   The choices below were made without them.\n"
             ),
             "{text}"
         );
@@ -2044,7 +2044,7 @@ mod tests {
             doc.points[1].sentence,
             "Subtitles: two full English tracks that do not match each other. lazymkv cannot tell which one carries the \
              film's dialogue. This rip lists different tracks than your earlier answers for this disc were given for, so \
-             those answers were not used. The choices below are lazymkv's own."
+             those answers were not used. The choices below were made without them."
         );
     }
 

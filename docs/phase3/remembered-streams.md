@@ -48,7 +48,7 @@ The reason opens the title's audio point, and its subtitles point when that poin
 
 ```
 1. Audio: this rip lists different tracks than your earlier answers for this disc were given for, so those answers were not used.
-   The choices below are lazymkv's own.
+   The choices below were made without them.
 ```
 
 Approving the sheet files the job, as for every other reason. Changing any track on the sheet remembers the new list
@@ -184,11 +184,13 @@ timing.
 ## The final review
 
 One independent review of the whole branch found nothing critical. It asked for the replays to be recorded (above),
-for S4's cost to be stated exactly (done, in S4), and named three gaps in the tests, which were closed. Two small
-points were left as they are, for the owner's list:
+for S4's cost to be stated exactly (done, in S4), and named three gaps in the tests, which were closed. It also
+raised two small points:
 
-- On a sheet of a job that already carries the owner's own answers (a filed job, or one held again after an answer),
-  "The choices below are lazymkv's own." is not exact. A sentence that stays true would be "The choices below were
-  made without them." The owner approved the present wording, so it stands until the owner says otherwise.
+- The sheet's second sentence was first "The choices below are lazymkv's own.", as the owner approved it with the
+  design. On a sheet of a job that already carries the owner's own answers (a filed job, or one held again after an
+  answer) that is not exact. The owner was asked on 2026-12-02 whether to change it to "The choices below were made
+  without them.", which stays true there, and answered: "Yes, change it". The sentence, its three tests, the design
+  and the plan were changed that day; nothing else in the code changed, so the replays' results above stand.
 - The reason opens the audio point even for a title that has no audio track to answer (call S6). Such a title would
-  normally be held with `no_wanted_audio` as well.
+  normally be held with `no_wanted_audio` as well. Left as it is, for the owner's list.

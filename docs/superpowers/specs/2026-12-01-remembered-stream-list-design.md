@@ -66,8 +66,11 @@ Everything below the first two points is the builder's call, listed in part 6 fo
 
   ```
   1. Audio: this rip lists different tracks than your earlier answers for this disc were given for, so those answers were not used.
-     The choices below are lazymkv's own.
+     The choices below were made without them.
   ```
+
+  The owner approved this design with the second sentence as "The choices below are lazymkv's own." and changed it
+  on 2026-12-02 to the one above, which is also true on a sheet that already carries the owner's answers.
 
 - **Where the code goes.** `core::remembered` holds the list, the comparison and one function that gives a scan
   title's remembered track answers or says that the list differs; `decision::decide` takes that as an input and raises

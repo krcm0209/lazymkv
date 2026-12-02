@@ -18,7 +18,7 @@
 - Commits are signed with the owner's key and the noreply identity and carry no agent attribution. Nothing is pushed and no pull request is opened without the owner's word.
 - The remembered file's format string stays `lazymkv remembered v1`; the new key is optional, and a file without it behaves exactly as before.
 - The new reason's spelling is `remembered_streams_differ`, placed after `subtitle_ambiguous` and before `path_collision`.
-- The sheet's sentence, exact: `this rip lists different tracks than your earlier answers for this disc were given for, so those answers were not used. The choices below are lazymkv's own.`
+- The sheet's sentence, exact: `this rip lists different tracks than your earlier answers for this disc were given for, so those answers were not used. The choices below were made without them.` (The second sentence was "The choices below are lazymkv's own." when this plan was written and built; the owner changed it on 2026-12-02.)
 - Never wait for a test run with a `pgrep -f` loop.
 
 ## Review Focus
@@ -82,7 +82,7 @@
     - `a_remembered_list_that_matches_files_as_before`: the same facts with `remembered_differs: false` cover every stream, track confidence 1.00, disposition `AutoFile`, no new reason.
     - `the_owners_answers_still_apply_when_the_remembered_list_differs`: with `overrides` dropping one audio stream, that stream is `AudioDrop::Reviewed` and the reason is still raised.
   - `review_doc.rs`:
-    - `the_remembered_reason_opens_the_audio_and_the_subtitles_point`: a held title whose decision carries the reason has an audio point and a subtitles point, each with the reason and a sentence ending in the Global Constraints' text after its label; `render` prints `The choices below are lazymkv's own.` on its own line.
+    - `the_remembered_reason_opens_the_audio_and_the_subtitles_point`: a held title whose decision carries the reason has an audio point and a subtitles point, each with the reason and a sentence ending in the Global Constraints' text after its label; `render` prints `The choices below were made without them.` on its own line.
     - `the_remembered_reason_opens_no_subtitles_point_without_a_subtitle_item`: a decision with no subtitle item gets the audio point only.
 - [ ] **Step 2: Run** `cargo test -p lazymkv-core`. Expected: does not compile.
 - [ ] **Step 3: Implement.** Fix every exhaustive `match` on `ReviewReason` the compiler names in any crate; add the arm, never a wildcard.
