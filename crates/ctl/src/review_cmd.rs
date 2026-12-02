@@ -600,6 +600,7 @@ fn gigabytes(bytes: u64) -> String {
 
 /// The question before a discard, asked on `out` and answered on `input` (ruling T32-E15; shared with `lazymkvctl
 /// discard`). `preview` is the engine's reply to `discard_preview`: `{"bytes", "files"}` for the job's staging folder,
+/// with `{"kept_files", "kept_bytes"}` when it keeps a `replaced` folder (ruling T33-R10), which the question says,
 /// or `{"unknown": <reason>}` when its size is not known. The question names `job` (ruling T32-E28). True only when
 /// the next line read is the word `discard`, white space around it ignored; any other line, or the end of the input,
 /// is false.
@@ -617,9 +618,21 @@ pub(crate) fn confirm_discard(job: &str, preview: &Value, input: &mut dyn BufRea
             format!("its size is unknown ({reason})")
         }
     };
+    let kept_of = |key: &str| preview.get(key).and_then(Value::as_u64);
+    let kept = match (kept_of("kept_files"), kept_of("kept_bytes")) {
+        (Some(files @ 1..), Some(bytes)) => {
+            let noun = if files == 1 { "library file" } else { "library files" };
+            format!(
+                " It keeps {files} {noun} that replace moved aside ({}) in this job's replaced folder until its \
+                 retention ends.",
+                gigabytes(bytes)
+            )
+        }
+        _ => String::new(),
+    };
     let _ = writeln!(
         out,
-        "Discard deletes job {job}'s rip: {size}. The disc would have to be ripped again. Type discard to go on:"
+        "Discard deletes job {job}'s rip: {size}.{kept} The disc would have to be ripped again. Type discard to go on:"
     );
     let _ = out.flush();
     let mut typed = String::new();
@@ -1240,6 +1253,29 @@ mod tests {
                      The disc would have to be ripped again. Type discard to go on:\n";
         assert_eq!(confirmed(unknown.clone(), "discard\n"), (true, asked.to_string()));
         assert_eq!(confirmed(unknown, "stop\n"), (false, asked.to_string()));
+    }
+
+    /// Sentence 5 of the plan's new sentences (ruling T33-R10): the question says which library file is kept.
+    #[test]
+    fn the_discard_question_says_what_is_kept() {
+        let kept = json!({"bytes": 41_300_000_000u64, "files": 3, "kept_bytes": 38_000_000_000u64, "kept_files": 1});
+        let asked = "Discard deletes job made-up-1's rip: 3 files, 41.3 GB. It keeps 1 library file that replace moved \
+                     aside (38.0 GB) in this job's replaced folder until its retention ends. The disc would have to be \
+                     ripped again. Type discard to go on:\n";
+        assert_eq!(confirmed(kept, "discard\n"), (true, asked.to_string()));
+        let two = json!({"bytes": 41_300_000_000u64, "files": 3, "kept_bytes": 76_000_000_000u64, "kept_files": 2});
+        let said = confirmed(two, "").1;
+        assert!(said.contains("It keeps 2 library files that replace moved aside (76.0 GB) in this job's"), "{said}");
+    }
+
+    #[test]
+    fn a_preview_without_kept_files_asks_as_before() {
+        let none = json!({"bytes": 41_300_000_000u64, "files": 12});
+        assert!(!confirmed(none, "").1.contains("keeps"));
+        let zero = json!({"bytes": 41_300_000_000u64, "files": 12, "kept_files": 0, "kept_bytes": 0});
+        assert!(!confirmed(zero, "").1.contains("keeps"));
+        let unknown = json!({"unknown": "the staging share did not answer: cable out"});
+        assert!(!confirmed(unknown, "").1.contains("keeps"));
     }
 
     /// `argv` run against a scripted engine that answers each of `then` (no review document first).
