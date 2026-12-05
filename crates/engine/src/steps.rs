@@ -83,8 +83,9 @@ use crate::EngineConfig;
 /// Ruling R23.6: a failed rip's staging is out of space below 1 MiB free, because design part 5.6 gives no number.
 const OUT_OF_SPACE: u64 = 1_048_576;
 
-/// The message of a Copy plan, which phase 2 does not rip (design part 5.5, P1).
-const COPY_PLAN: &str = "the plan needs whole-disc copy mode, which arrives in phase 3";
+/// The message of a Copy plan, which this version does not rip: the job fails with the disc left in (design part 5.5,
+/// P1; T34-R4).
+const COPY_PLAN: &str = "the plan needs whole-disc copy mode, which this version does not have yet";
 
 /// The class of every failure the engine finds itself (design part 5.2).
 const UNKNOWN: Failure = Failure { class: FailureClass::Unknown, output: None };

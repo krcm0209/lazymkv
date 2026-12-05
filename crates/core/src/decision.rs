@@ -509,6 +509,7 @@ fn job_features(plan: &Plan, disc: &Disc, overrides: Option<&Overrides>) -> Vec<
                 edition: edition.clone(),
                 theatrical: *theatrical,
                 siblings: Vec::new(),
+                unpicked: Vec::new(),
             }),
             PlannedRole::Episode(_) => None,
         })

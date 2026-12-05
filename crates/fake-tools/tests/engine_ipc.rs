@@ -288,7 +288,10 @@ fn settings_set_clearing_the_last_problem_turns_present_discs_into_arrivals() {
 
 #[test]
 fn settings_set_does_not_turn_a_handled_disc_into_an_arrival_again() {
-    let h = stand_in(&["movie-direct", "movie-direct-copy-plan"], settings());
+    // T34-R4: no film below the threshold is ripped directly, so this plan is in copy mode and fails.
+    let mut copy_only = settings();
+    copy_only["direct_candidates_max"] = json!(0);
+    let h = stand_in(&["movie-direct", "movie-direct-copy-plan"], copy_only);
     let mut c = Client::open(&h);
     c.snapshot();
     h.insert("tok0", DISC_A);
@@ -804,7 +807,10 @@ fn a_retry_queues_behind_an_earlier_arrival() {
 /// never happened and waiting for a pull and a reinsertion.
 #[test]
 fn a_retry_after_a_restart_plans_again_with_the_disc_left_in() {
-    let h = stand_in(&["movie-direct", "movie-direct-copy-plan"], settings());
+    // T34-R4: no film below the threshold is ripped directly, so this plan is in copy mode and fails.
+    let mut copy_only = settings();
+    copy_only["direct_candidates_max"] = json!(0);
+    let h = stand_in(&["movie-direct", "movie-direct-copy-plan"], copy_only);
     h.insert("tok0", DISC_A);
     h.run_until("Failed");
     let id = h.job_ids().pop().unwrap();
@@ -827,7 +833,10 @@ fn a_retry_after_a_restart_plans_again_with_the_disc_left_in() {
 /// restart, so the Retry's Plan reads the answers saved there instead of an empty book.
 #[test]
 fn a_retry_after_a_restart_plans_with_the_saved_answers() {
-    let h = stand_in(&["movie-direct", "movie-direct-copy-plan"], settings());
+    // T34-R4: no film below the threshold is ripped directly, so this plan is in copy mode and fails.
+    let mut copy_only = settings();
+    copy_only["direct_candidates_max"] = json!(0);
+    let h = stand_in(&["movie-direct", "movie-direct-copy-plan"], copy_only);
     h.insert("tok0", DISC_A);
     h.run_until("Failed");
     let id = h.job_ids().pop().unwrap();

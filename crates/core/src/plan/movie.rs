@@ -208,6 +208,9 @@ pub struct Feature {
     pub theatrical: bool,
     /// The titles of its group (rule 3) or cut (rule 2) that were not chosen.
     pub siblings: Vec<u32>,
+    /// Rule 3.4 could not pick in its group: the group's other titles still in the running, in title order (design
+    /// part 8.1, the owner's answer to question 2). Empty when the rule picked, and for every other maker of a feature.
+    pub unpicked: Vec<u32>,
 }
 
 /// The movie titles of 8.3 with their confidence and reasons. Def: T5. Use: T7.
@@ -227,6 +230,12 @@ pub struct MoviePlan {
 }
 
 impl MoviePlan {
+    /// The number of candidate titles (design part 8.1): each feature and the titles still in the running in its group
+    /// when rule 3.4 could not pick (`Feature.unpicked`). Def: phase 3 pull request 4. Use: `plan::plan`.
+    pub fn candidates(&self) -> usize {
+        self.features.iter().map(|feature| 1 + feature.unpicked.len()).sum()
+    }
+
     /// Holds the plan for review (spec 8.3): its confidence at most 0.60, title_ambiguous among its reasons, and
     /// `sentence` added to its evidence. Used by rule 4 (`runtime_sanity`) and by rule 3.5's hold of a lone feature that
     /// is itself a play-all of other titles (`plan::plan`, ruling G1). Def: ruling J9. Use: T5, T7.
@@ -335,7 +344,7 @@ pub fn by_database(
             evidence.push(format!("scan title {number} is a further main movie with no edition name"));
         }
         let theatrical = !later_unnamed && is_theatrical(edition.as_deref());
-        features.push(Feature { title: number, edition, theatrical, siblings: Vec::new() });
+        features.push(Feature { title: number, edition, theatrical, siblings: Vec::new(), unpicked: Vec::new() });
         feature_seconds.push(title.seconds);
     }
     let mut reviews = Vec::new();
@@ -378,7 +387,13 @@ pub fn by_database(
                 stream: None,
                 detail: format!("title {number}'s label {comment} names a cut TheDiscDB does not list as a main movie"),
             });
-            features.push(Feature { title: number, edition: None, theatrical: false, siblings: cut.siblings });
+            features.push(Feature {
+                title: number,
+                edition: None,
+                theatrical: false,
+                siblings: cut.siblings,
+                unpicked: Vec::new(),
+            });
             feature_seconds.push(seconds);
             reviews.push(ReviewReason::UnnamedCut);
         }
@@ -542,7 +557,7 @@ pub fn by_labels(disc: &Disc, wanted: &Wanted, candidates: &BTreeSet<u32>) -> Op
         unnamed |= is_unnamed;
         let theatrical = !is_unnamed && is_theatrical(edition.as_deref());
         let siblings = titles.iter().copied().filter(|&number| number != label.title).collect();
-        features.push(Feature { title: label.title, edition, theatrical, siblings });
+        features.push(Feature { title: label.title, edition, theatrical, siblings, unpicked: Vec::new() });
         feature_seconds.push(title.seconds);
     }
     // Two cuts given the same edition name (the table's `none` and `_R` rows) would file to one path (Review Focus 8).
@@ -670,13 +685,13 @@ pub fn by_structure_as_movie(disc: &Disc, groups: &[Group], settings: &Settings)
     let mut feature_seconds = Vec::new();
     let mut reviews = Vec::new();
     for group in &rivals {
-        let (chosen, how, clear) = choose_title(disc, group);
-        if !clear {
+        let (chosen, how, unpicked) = choose_title(disc, group);
+        if !unpicked.is_empty() {
             reviews.push(ReviewReason::TitleAmbiguous);
         }
         evidence.push(format!("rival group {}: title {chosen} ({how})", group.key));
         let siblings = group.titles.iter().copied().filter(|&number| number != chosen).collect();
-        features.push(Feature { title: chosen, edition: None, theatrical: true, siblings });
+        features.push(Feature { title: chosen, edition: None, theatrical: true, siblings, unpicked });
         feature_seconds.push(disc.titles.get(&chosen).and_then(|title| title.seconds));
     }
     if rivals.len() >= 2 {
@@ -724,20 +739,22 @@ fn longest_group(groups: &[Group]) -> &Group {
     longest
 }
 
-/// Rule 3.4 within one rival group: (the title chosen, how, whether the choice is clear). A group of one title is clear;
-/// otherwise the titles with chapters stay in the running when any has chapters (all of them when none has), one left is
-/// chosen, and among several the first whose streams cover every other remaining title's (`Title::signature_counts`: at
-/// least as many streams of each signature, so a title with one more stream of a signature covers the other) is chosen;
-/// when none is, the first remaining title is kept and the choice is not clear.
-fn choose_title(disc: &Disc, group: &Group) -> (u32, &'static str, bool) {
+/// Rule 3.4 within one rival group: (the title chosen, how, the other titles still in the running when the rule
+/// could not pick). A group of one title is clear; otherwise the titles with chapters stay in the running when any has
+/// chapters (all of them when none has), one left is chosen, and among several the first whose streams cover every
+/// other remaining title's (`Title::signature_counts`: at least as many streams of each signature, so a title with one
+/// more stream of a signature covers the other) is chosen; when none is, the first remaining title is kept and the
+/// choice is not clear: the other remaining titles are returned in title order (design part 8.1, question 2). A clear
+/// choice returns none.
+fn choose_title(disc: &Disc, group: &Group) -> (u32, &'static str, Vec<u32>) {
     let members: Vec<&Title> = group.titles.iter().filter_map(|number| disc.titles.get(number)).collect();
     if members.len() <= 1 {
-        return (group.titles[0], "its only title", true);
+        return (group.titles[0], "its only title", Vec::new());
     }
     let with_chapters: Vec<&Title> = members.iter().copied().filter(|title| title.chapters > 0).collect();
     let remaining = if with_chapters.is_empty() { members } else { with_chapters };
     if remaining.len() == 1 {
-        return (remaining[0].number, "the title with chapters", true);
+        return (remaining[0].number, "the title with chapters", Vec::new());
     }
     let signatures: Vec<BTreeMap<_, u32>> = remaining.iter().map(|title| title.signature_counts()).collect();
     let covers = |wide: &BTreeMap<_, u32>, narrow: &BTreeMap<_, u32>| {
@@ -747,8 +764,12 @@ fn choose_title(disc: &Disc, group: &Group) -> (u32, &'static str, bool) {
         (0..remaining.len()).all(|other| other == index || covers(&signatures[index], &signatures[other]))
     });
     match covering {
-        Some(index) => (remaining[index].number, "its streams cover every other title's", true),
-        None => (remaining[0].number, "no title's streams cover every other's", false),
+        Some(index) => (remaining[index].number, "its streams cover every other title's", Vec::new()),
+        None => (
+            remaining[0].number,
+            "no title's streams cover every other's",
+            remaining[1..].iter().map(|title| title.number).collect(),
+        ),
     }
 }
 
@@ -993,7 +1014,13 @@ mod tests {
 
     /// One feature as the rules build it.
     fn feature(title: u32, edition: Option<&str>, theatrical: bool, siblings: &[u32]) -> Feature {
-        Feature { title, edition: edition.map(str::to_string), theatrical, siblings: siblings.to_vec() }
+        Feature {
+            title,
+            edition: edition.map(str::to_string),
+            theatrical,
+            siblings: siblings.to_vec(),
+            unpicked: Vec::new(),
+        }
     }
 
     /// Owned strings, for evidence and rival keys.
@@ -1955,7 +1982,9 @@ mod tests {
             (1, "1:40:00", "12", "5", &[ENG_AC3, SPA_AC3]),
         ]);
         let plan = structure(&disc, &Settings::default());
-        assert_eq!(plan.features, vec![feature(0, None, true, &[1])]);
+        // Title 1 was still in the running when the rule could not pick (design part 8.1).
+        assert_eq!(plan.features, vec![Feature { unpicked: vec![1], ..feature(0, None, true, &[1]) }]);
+        assert_eq!(plan.candidates(), 2);
         assert_eq!((plan.confidence, plan.reviews), (AMBIGUOUS_TITLE_CONFIDENCE, vec![ReviewReason::TitleAmbiguous]));
         assert_eq!(plan.evidence[1], "rival group 5: title 0 (no title's streams cover every other's)");
     }
@@ -1969,7 +1998,9 @@ mod tests {
             (2, "1:40:00", "", "5", &[ENG_AC3, FRA_AC3, SPA_AC3]),
         ]);
         let plan = structure(&disc, &Settings::default());
-        assert_eq!(plan.features, vec![feature(0, None, true, &[1, 2])]);
+        // Title 2 was set aside before the rule failed to pick, so it is not among the titles still in the running.
+        assert_eq!(plan.features, vec![Feature { unpicked: vec![1], ..feature(0, None, true, &[1, 2]) }]);
+        assert_eq!(plan.candidates(), 2);
         assert_eq!((plan.confidence, plan.reviews), (AMBIGUOUS_TITLE_CONFIDENCE, vec![ReviewReason::TitleAmbiguous]));
         assert_eq!(plan.evidence[1], "rival group 5: title 0 (no title's streams cover every other's)");
     }
@@ -2031,9 +2062,9 @@ mod tests {
     #[test]
     fn chernobyl_2_without_thediscdb_is_held_because_its_two_episodes_are_rivals() {
         // Ruling OR1: without TheDiscDB, labels or a season marker, CHERNOBYL_2's extras play-all no longer makes it
-        // TV. The disc is held in copy mode only because its two episodes (65 and 72 minutes) are within 10% of each
+        // TV. The disc is held for review only because its two episodes (65 and 72 minutes) are within 10% of each
         // other, so rule 3 finds two rivals; episodes further apart beside an extras play-all would plan the longer one
-        // alone at 0.85 (accepted by the owner, H6).
+        // alone at 0.85 (accepted by the owner, H6). Its two candidates are ripped directly (design part 8.1).
         let disc = pinned(CHERNOBYL_2);
         let settings = Settings::default();
         let found = groups_of(&disc, &settings);
@@ -2041,7 +2072,10 @@ mod tests {
             StructureOutcome::Plan(plan) => {
                 assert_eq!((plan.rule, plan.confidence), (TitleRule::Structure, 0.60));
                 assert_eq!(plan.reviews, vec![ReviewReason::MultipleFeatures]);
-                assert_eq!(crate::plan::mode(plan.confidence, &settings), crate::plan::Mode::Copy);
+                assert_eq!(plan.candidates(), 2);
+                let kind = crate::plan::Kind::Movie;
+                let planned = crate::plan::mode(kind, plan.confidence, plan.candidates(), &settings);
+                assert_eq!(planned, crate::plan::Mode::Direct);
             }
             other => panic!("{other:?}"),
         }

@@ -155,7 +155,10 @@ fn a_held_job_stays_held_after_a_restart() {
 
 #[test]
 fn a_disc_left_in_after_a_copy_mode_failure_starts_nothing_at_a_restart() {
-    let h = harness(&["movie-direct", "movie-direct-copy-plan"], settings());
+    // T34-R4: no film below the threshold is ripped directly, so this plan is in copy mode and fails.
+    let mut copy_only = settings();
+    copy_only["direct_candidates_max"] = json!(0);
+    let h = harness(&["movie-direct", "movie-direct-copy-plan"], copy_only);
     h.insert("tok0", DISC);
     h.run_until("Failed");
     let id = only_job(&h);

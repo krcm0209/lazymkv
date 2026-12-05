@@ -174,7 +174,8 @@ fn a_1009_on_both_scans_fails_scan_failed_unknown_quoting_makemkv() {
 
 #[test]
 fn a_copy_plan_fails_plan_failed_naming_whole_disc_copy_mode_and_keeps_the_disc_in() {
-    let h = harness(&["movie-direct-copy-plan"], json!({}));
+    // T34-R4: no film below the threshold is ripped directly, so this plan is in copy mode and fails.
+    let h = harness(&["movie-direct-copy-plan"], json!({"direct_candidates_max": 0}));
     let id = run_to(&h, "Failed");
     h.settle();
     let record = h.record(&id);

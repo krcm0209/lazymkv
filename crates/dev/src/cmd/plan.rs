@@ -1485,7 +1485,8 @@ mod tests {
         assert_eq!(doc.settings.auto_threshold, 0.85);
         assert_eq!(doc.settings_problems.iter().map(|problem| problem.key.as_str()).collect::<Vec<_>>(), vec!["tuning_root"]);
         assert_eq!((doc.plan.title_confidence, doc.plan.mode), (0.98, Mode::Direct));
-        // A file naming two keys: every other key keeps its default, no problem is left, and 0.98 is below the bar.
+        // A file naming two keys: every other key keeps its default, no problem is left, and 0.98 is below the bar, so
+        // the film's one candidate is ripped directly (design part 8.1).
         tmp.write("valid.json", r#"{"auto_threshold": 0.99, "tuning_root": "D:\\lazymkv\\tuning"}"#);
         let doc = planned(&tmp, &PlanOptions { settings: Some(PathBuf::from("valid.json")), ..PlanOptions::default() });
         assert_eq!(
@@ -1497,13 +1498,13 @@ mod tests {
             }
         );
         assert_eq!(doc.settings_problems, Vec::<SettingsProblem>::new());
-        assert_eq!((doc.plan.title_confidence, doc.plan.mode), (0.98, Mode::Copy));
+        assert_eq!((doc.plan.title_confidence, doc.plan.mode), (0.98, Mode::Direct));
         // A file whose only problem is validate's: printed, and the plan is made with those settings.
         tmp.write("unset.json", r#"{"auto_threshold": 0.99}"#);
         let doc = planned(&tmp, &PlanOptions { settings: Some(PathBuf::from("unset.json")), ..PlanOptions::default() });
         assert_eq!(doc.settings.auto_threshold, 0.99);
         assert_eq!(doc.settings_problems, Settings::default().validate());
-        assert_eq!(doc.plan.mode, Mode::Copy);
+        assert_eq!(doc.plan.mode, Mode::Direct);
     }
 
     #[test]

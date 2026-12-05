@@ -1,14 +1,16 @@
 //! `lazymkv-dev plan` (ruling RP14 of the phase 1 plan; port spec 3.4) over the nine pinned TheDiscDB scan logs of
 //! corpus/thediscdb, which always run (CI included), and over the four recordings of the evidence clone, which print
-//! "skipped: <reason>" and pass without it. The expectations are the "Expected plans" table of the phase 1 plan's
-//! interfaces: identity, kind, titles in plan order with their keys, title confidence, mode and review reasons (design
-//! spec 6.1 step 5, 8.1 to 8.5, 8.8), and the inputs each source gives (Open point 26 for a pinned log; spec 15
-//! "Recordings" for a recording). Inputs: the repository's corpus/thediscdb and corpus/thediscdb-api, and the evidence
-//! clone (LAZYMKV_EVIDENCE, else corpus/owner under the repository root). A value only the private clone holds (a
-//! fingerprint, a disc ID, a title's duration and size, an episode name, a volume label) is read from the clone when
-//! the test runs, never written here (ruling RP21 of the phase 1 plan).
+//! "skipped: <reason>" and pass without it, as does the mode rule's test over every recorded scan of the clone. The
+//! expectations are the "Expected plans" table of the phase 1 plan's interfaces: identity, kind, titles in plan order
+//! with their keys, title confidence, mode and review reasons (design spec 6.1 step 5, 8.1 to 8.5, 8.8), and the inputs
+//! each source gives (Open point 26 for a pinned log; spec 15 "Recordings" for a recording). Inputs: the repository's
+//! corpus/thediscdb and corpus/thediscdb-api, and the evidence clone (LAZYMKV_EVIDENCE, else corpus/owner under the
+//! repository root). A value only the private clone holds (a fingerprint, a disc ID, a title's duration and size, an
+//! episode name, a volume label) is read from the clone when the test runs, never written here (ruling RP21 of the
+//! phase 1 plan).
 
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use lazymkv_core::audio::labels::is_slug;
@@ -16,10 +18,10 @@ use lazymkv_core::disc::Disc;
 use lazymkv_core::lang::wanted_languages;
 use lazymkv_core::lookup::name::NameSource;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
-use lazymkv_core::lookup::{IdentityStep, Kind};
-use lazymkv_core::plan::movie::{is_theatrical, TitleRule};
+use lazymkv_core::lookup::{IdentityStep, Kind, LookupInputs};
+use lazymkv_core::plan::movie::{is_theatrical, LibraryFacts, TitleRule};
 use lazymkv_core::plan::tv::{AssignedEpisode, Episode, SeasonSession};
-use lazymkv_core::plan::{KindSource, Mode, Plan, PlannedRole, PlannedTitle};
+use lazymkv_core::plan::{KindSource, Mode, Plan, PlanInputs, PlannedRole, PlannedTitle};
 use lazymkv_core::recording::text_mode;
 use lazymkv_core::review::{Note, ReviewReason};
 use lazymkv_core::robot::parse;
@@ -566,6 +568,94 @@ fn recordings_without_a_test_are_listed_as_not_covered() {
             skip(&format!("not covered: {} (crates/dev/tests/plan.rs has no test for it)", slug));
         }
     }
+}
+
+/// The candidate count a plan's mode sentence names ("title confidence 0.60, 5 candidate titles (limit 4): ..."), when
+/// it names one: a film below the threshold.
+fn named_candidates(plan: &Plan) -> Option<usize> {
+    let sentence = plan.evidence.sentences.last()?;
+    let (_, after) = sentence.split_once(", ")?;
+    after.split_once(" candidate title")?.0.parse().ok()
+}
+
+/// Design part 14.1: the mode rule of design part 8.1 on every recorded scan of the evidence clone (each folder's
+/// scan.txt), planned from structure alone: the disc's own name as `plan_doc` builds it, and no TheDiscDB or TMDb
+/// answer. No TV plan is in copy mode, a film below the threshold in Direct mode lists 1 to `direct_candidates_max`
+/// titles, and every plan in copy mode is a film below the threshold. It prints one line of counts and names no
+/// recording: a failure names a scan by its position in the sorted list. It skips without the clone.
+#[test]
+fn the_mode_rule_on_the_recorded_scans_planned_from_structure_alone() {
+    let ctx = context();
+    let evidence = match resolve_evidence(&ctx, None) {
+        Ok(dir) => dir,
+        Err(refused) => return skip(&refused.line),
+    };
+    let mut slugs: Vec<String> = std::fs::read_dir(&evidence)
+        .expect("the evidence clone is readable")
+        .flatten()
+        .filter(|entry| entry.path().join("scan.txt").is_file())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| is_slug(name) && name != "golden")
+        .collect();
+    slugs.sort();
+    let evidence_arg = evidence.to_string_lossy().into_owned();
+    let settings = Settings::default();
+    let library = LibraryFacts::default();
+    let limit = usize::try_from(settings.direct_candidates_max).expect("the limit fits");
+    let (mut direct, mut copy, mut largest) = (0, 0, 0);
+    for (index, slug) in slugs.iter().enumerate() {
+        let at = format!("recorded scan {} of {}", index + 1, slugs.len());
+        let rec = resolve_recording(&ctx, Some(evidence_arg.as_str()), slug)
+            .unwrap_or_else(|_| panic!("{at}: not a recording"));
+        let doc = plan_doc(&ctx, &PlanSource::Recording(&rec), &PlanOptions::default())
+            .unwrap_or_else(|_| panic!("{at}: lazymkv-dev plan refuses it"));
+        let name = doc.plan.evidence.name;
+        let bytes = std::fs::read(evidence.join(slug).join("scan.txt")).unwrap_or_else(|_| panic!("{at}: unreadable"));
+        let disc = lazymkv_core::disc::disc(&parse(&text_mode(&String::from_utf8_lossy(&bytes))))
+            .unwrap_or_else(|_| panic!("{at}: the scan gives no disc"));
+        let inputs = PlanInputs {
+            disc: &disc,
+            fingerprint: None,
+            disc_id: None,
+            lookups: LookupInputs { name: name.as_ref(), ..LookupInputs::default() },
+            remembered: None,
+            overrides: None,
+            sessions: &[],
+            library: &library,
+            settings: &settings,
+        };
+        let plan = lazymkv_core::plan::plan(&inputs).unwrap_or_else(|_| panic!("{at}: the scan lists no title"));
+        let below = plan.title_confidence < settings.auto_threshold;
+        let film_below = plan.kind == Kind::Movie && below;
+        let shape = format!(
+            "{at}: {:?} at {:.2} in {:?} mode with {} titles",
+            plan.kind,
+            plan.title_confidence,
+            plan.mode,
+            plan.titles.len()
+        );
+        match plan.mode {
+            Mode::Direct => {
+                direct += 1;
+                if film_below {
+                    assert!((1..=limit).contains(&plan.titles.len()), "{shape}");
+                }
+            }
+            Mode::Copy => {
+                copy += 1;
+                assert!(plan.kind != Kind::Tv, "{shape}: a TV plan in copy mode");
+                assert!(film_below, "{shape}: a plan in copy mode that is not a film below the threshold");
+            }
+        }
+        if film_below {
+            largest = largest.max(named_candidates(&plan).unwrap_or_else(|| panic!("{shape}: no candidate count")));
+        }
+    }
+    let line = format!(
+        "the mode rule on {} recorded scans: {direct} Direct, {copy} Copy, the largest candidate set {largest}\n",
+        slugs.len()
+    );
+    let _ = std::io::stderr().write_all(line.as_bytes());
 }
 
 /// The command itself over one pinned log: exit 0 and plan_doc's document, printed by pyjson::dumps with indent 1.
