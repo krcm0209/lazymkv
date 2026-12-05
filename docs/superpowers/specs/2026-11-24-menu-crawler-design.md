@@ -1,7 +1,13 @@
 # The menu crawler: lazymkv reads a disc's menu itself: design
 
 Date: 2026-11-24.
-Status: the owner corrected the direction of the menu work on 2026-11-24 and answered five questions in the design
+Status on 2026-12-04: step 1's trial did not pass (no wrong confirmation on the 13 discs, right on 6 of the 11 where
+7 were needed, right on 1 of the 5 held back where 2 were needed), and at the stop of part 8.3 the owner stopped the
+crawler. Steps 2 to 4 are not built as written here. What follows instead is
+`docs/superpowers/specs/2026-12-04-menu-agent-mode-design.md`, whose part 2 gives the trial's numbers. The rest of
+this document is kept as it was written.
+
+Status when written: the owner corrected the direction of the menu work on 2026-11-24 and answered five questions in the design
 conversation that followed (CO-1 to CO-5, part 3). The rest is the designer's, listed in part 15. Nothing is built.
 Only step 1, a trial on the Mac, is to be planned from this document; every later step has its own plan and waits for
 the owner at the stop before it.
