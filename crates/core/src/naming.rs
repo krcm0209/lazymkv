@@ -74,6 +74,17 @@ pub fn edition_label(name: &str) -> String {
     capped_text(name, EDITION_MAX_CHARS)
 }
 
+/// A cut's name as the owner typed it (T34-R8): sanitised as `edition_label` sanitises it, but not cut. Err when it is
+/// empty or has more than EDITION_MAX_CHARS characters; the refusal is the first half of the engine's sentence for a
+/// cut without a name, which names the title. Def: phase 3 pull request 4, Task 6. Use: Tasks 12 and 13.
+pub fn cut_name(typed: &str) -> Result<String, String> {
+    let name = capped_text(typed, usize::MAX);
+    match name.chars().count() {
+        1..=EDITION_MAX_CHARS => Ok(name),
+        _ => Err(format!("a cut needs a name of 1 to {EDITION_MAX_CHARS} characters")),
+    }
+}
+
 /// An episode title as spec 8.9 files it: the character rules of `sanitise` with brackets removed (a slash in
 /// `Part One/Part Two` is removed), the first EPISODE_TITLE_MAX_CHARS characters, trailing spaces and
 /// periods trimmed. `tv_path` takes its episode name through this function.
@@ -587,6 +598,24 @@ mod tests {
         assert_eq!(edition_label("Aux"), "Aux");
         assert_eq!(edition_label("con"), "con");
         assert_eq!(episode_title("Nul"), "Nul");
+    }
+
+    #[test]
+    fn a_cut_name_of_path_characters_only_is_refused() {
+        let refused = Err("a cut needs a name of 1 to 32 characters".to_string());
+        assert_eq!(cut_name("///"), refused);
+        assert_eq!(cut_name(""), refused);
+        assert_eq!(cut_name("  [ ] . "), refused);
+        assert_eq!(cut_name(" Extended: Cut "), Ok("Extended - Cut".to_string()));
+        assert_eq!(cut_name("Final Cut/Uncut?"), Ok("Final CutUncut".to_string()));
+        // The name is not cut: 32 characters pass, 33 are refused.
+        assert_eq!(cut_name(&"a".repeat(32)), Ok("a".repeat(32)));
+        assert_eq!(cut_name(&"a".repeat(33)), refused);
+        // The sanitised name is what is counted: path characters do not count, a colon becomes two characters.
+        assert_eq!(cut_name(&format!("{}/////", "a".repeat(32))), Ok("a".repeat(32)));
+        assert_eq!(cut_name(&format!("{}:", "a".repeat(31))), refused);
+        // Characters, not bytes, are counted.
+        assert_eq!(cut_name(&"\u{e9}".repeat(32)), Ok("\u{e9}".repeat(32)));
     }
 
     #[test]
