@@ -620,6 +620,7 @@ fn the_mode_rule_on_the_recorded_scans_planned_from_structure_alone() {
             lookups: LookupInputs { name: name.as_ref(), ..LookupInputs::default() },
             remembered: None,
             overrides: None,
+            earlier: None,
             sessions: &[],
             library: &library,
             settings: &settings,

@@ -1,5 +1,6 @@
 //! `lazymkv-dev decide (<slug> <label> | --rec DIR) [--text DIR] [--selection all|eng] [--settings FILE]
-//! [--tmdb-search FILE] [--tmdb-record FILE] [--remembered FILE] [--overrides FILE] [--menu MAP] [--evidence DIR]`
+//! [--tmdb-search FILE] [--tmdb-record FILE] [--remembered FILE] [--overrides FILE] [--again FILE] [--menu MAP]
+//! [--evidence DIR]`
 //! (port spec 3.4; `--settings FILE`, spec 14's settings for the plan and decision sections and the subtitles section's
 //! event threshold, is phase 1's; the three replay flags are phase 2's; `--menu MAP` is menu maps increment 3's;
 //! `--overrides FILE` is phase 3's): the first
@@ -50,7 +51,10 @@
 //! Phase 3 (phase 3 design, part 6.4; ruling T32-R9) adds `--overrides FILE`, a job folder's review.json: its
 //! `overrides`, the owner's answers, read strictly by `cmd::plan::replay_overrides`, reach the plan section and the
 //! decision (`DecideInputs.overrides`). A file the flag names that cannot be read or that the strict reader refuses
-//! exits 2 naming it; without the flag every key is what it was.
+//! exits 2 naming it; without the flag every key is what it was. Pull request 4 of phase 3 (ruling T34-R6) adds
+//! `--again FILE`, a job folder's state.json: with answers that hold an identity or a title role, the plan section is
+//! the plan made again from the job's plan (`cmd::plan::PlanOptions.again`), and a title that is not wanted is
+//! skipped with decide's sentence.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -97,14 +101,15 @@ use crate::{usage_error, Args};
 const NAME: &str = "decide";
 /// The usage line, under the command's name: spec 3.4's synopsis with the --evidence flag every slug command takes.
 const USAGE: &str = "decide (<slug> <label> | --rec DIR) [--text DIR] [--selection all|eng] [--settings FILE] \
-                     [--tmdb-search FILE] [--tmdb-record FILE] [--remembered FILE] [--overrides FILE] [--menu MAP] \
-                     [--evidence DIR]";
+                     [--tmdb-search FILE] [--tmdb-record FILE] [--remembered FILE] [--overrides FILE] [--again FILE] \
+                     [--menu MAP] [--evidence DIR]";
 /// decide's long flags, as `run` declares them; lazymkvctl reads a relayed decide's words with them (V10's ruling).
-/// `--overrides` is phase 3's (phase 3 design, part 6.4). Def: PR #14 review round 1 (V10), P3-T7. Use: T19, PR #14
-/// review round 1 (V10), menu maps increment 3 (`--menu`), P3-T8, P3-T12, P3-T16.
-pub const FLAGS: [&str; 10] = [
+/// `--overrides` is phase 3's (phase 3 design, part 6.4), and `--again` pull request 4's (T34-R6). Def: PR #14 review
+/// round 1 (V10), P3-T7. Use: T19, PR #14 review round 1 (V10), menu maps increment 3 (`--menu`), P3-T8, P3-T12,
+/// P3-T16.
+pub const FLAGS: [&str; 11] = [
     "--rec", "--text", "--selection", "--settings", "--tmdb-search", "--tmdb-record", "--remembered", "--overrides",
-    "--evidence", "--menu",
+    "--again", "--evidence", "--menu",
 ];
 /// What -h prints after the usage line.
 const HELP: &str = "
@@ -134,6 +139,8 @@ arguments:
                         decision's track overrides (spec 5)
   --overrides FILE      a job's review.json: the owner's answers, for the plan section and the decision (phase 3
                         design, 6.4)
+  --again FILE          a job's state.json: when the answers give an identity or a title role, the plan section
+                        is made again from its plan, and every ripped title keeps its key (phase 3 design, 6.5)
   --menu MAP            a menu map, its folder or its menu-map.json: adds the menu key, and a commentary or
                         audio description it confirms is dropped (docs/menu-maps/format.md)
   --evidence DIR        the evidence clone (default: LAZYMKV_EVIDENCE, else corpus/owner)
@@ -804,6 +811,10 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write)
         Ok(value) => value,
         Err(message) => return usage_error(err, NAME, USAGE, &message),
     };
+    let again = match parsed.flag("--again") {
+        Ok(value) => value,
+        Err(message) => return usage_error(err, NAME, USAGE, &message),
+    };
     let evidence = match parsed.flag("--evidence") {
         Ok(value) => value,
         Err(message) => return usage_error(err, NAME, USAGE, &message),
@@ -874,6 +885,7 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write)
         tmdb_record: tmdb_record.map(PathBuf::from),
         remembered: remembered.map(PathBuf::from),
         overrides: overrides.map(PathBuf::from),
+        again: again.map(PathBuf::from),
     };
     let mut inputs = match read_decide_inputs(ctx, &rec, &label, text.as_deref(), selection, &options) {
         Ok(inputs) => inputs,
@@ -2010,7 +2022,7 @@ SINFO:0,4,6,0,"PGS"
         let root = tmp.0.clone();
         let usage = "usage: lazymkv-dev decide (<slug> <label> | --rec DIR) [--text DIR] [--selection all|eng] \
                      [--settings FILE] [--tmdb-search FILE] [--tmdb-record FILE] [--remembered FILE] \
-                     [--overrides FILE] [--menu MAP] [--evidence DIR]\n";
+                     [--overrides FILE] [--again FILE] [--menu MAP] [--evidence DIR]\n";
         let cases: [(&[&str], &str); 9] = [
             (&[], "the following arguments are required: slug, label"),
             (&["recs/disc-a"], "the following arguments are required: label"),
@@ -3164,6 +3176,7 @@ SINFO:0,4,6,0,"PGS"
             tmdb_record: Some("record.json".into()),
             remembered: Some("remembered.json".into()),
             overrides: None,
+            again: None,
         };
         let planned = plan_doc(&ctx, &PlanSource::Recording(&rec), &options).unwrap();
         assert_eq!(value["plan"], serde_json::to_value(&planned).unwrap());
@@ -3578,7 +3591,7 @@ SINFO:0,4,6,0,"PGS"
             row.map(|(_, _, synopsis)| *synopsis),
             Some(
                 "(<slug> <label> | --rec DIR) [--text DIR] [--selection all|eng] [--settings FILE] [--tmdb-search FILE] \
-                 [--tmdb-record FILE] [--remembered FILE] [--overrides FILE] [--menu MAP]"
+                 [--tmdb-record FILE] [--remembered FILE] [--overrides FILE] [--again FILE] [--menu MAP]"
             )
         );
     }

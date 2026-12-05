@@ -1066,6 +1066,7 @@ impl Step<'_> {
             lookups: book.lookup_inputs(inputs.name.as_ref()),
             remembered: remembered.as_ref(),
             overrides: None,
+            earlier: None,
             sessions: &[],
             library: &LibraryFacts::default(),
             settings: &self.job.settings,

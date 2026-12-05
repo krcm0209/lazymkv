@@ -117,6 +117,10 @@ pub enum PlannedRole {
     Feature { edition: Option<String>, theatrical: bool },
     /// An episode title (8.5).
     Episode(Episode),
+    /// A ripped title the owner's answers leave out (T34-R5): it keeps its key, its record and its rip, and gets no
+    /// decision, no remux and no path. Only a plan made again (`PlanInputs.earlier`) gives it. Def: phase 3 pull
+    /// request 4.
+    NotWanted,
 }
 
 /// One title of the plan, in plan order (spec 5's title key carries the position). Spec 6.1 step 5. Def: T7.
@@ -199,6 +203,13 @@ pub struct Plan {
     pub evidence: PlanEvidence,
 }
 
+impl Plan {
+    /// Every title whose role is not `PlannedRole::NotWanted`, in plan order (T34-R5). Def: phase 3 pull request 4.
+    pub fn wanted_titles(&self) -> impl Iterator<Item = &PlannedTitle> {
+        self.titles.iter().filter(|title| title.role != PlannedRole::NotWanted)
+    }
+}
+
 /// Everything the disc phase has at step 5. The disc name is `lookups.name` (the caller builds it once with
 /// `lookup::name::disc_name` and searched with it). Def: T7. Use: T15.
 pub struct PlanInputs<'a> {
@@ -210,6 +221,9 @@ pub struct PlanInputs<'a> {
     pub remembered: Option<&'a Remembered>,
     /// The owner's review decisions, when the plan is made again after review (phase 2 re-plans a copy job on approval).
     pub overrides: Option<&'a Overrides>,
+    /// The plan the job's titles were ripped by, when the plan is made again after the rip (T34-R6); None for a first
+    /// plan. Def: phase 3 pull request 4.
+    pub earlier: Option<&'a Plan>,
     pub sessions: &'a [SeasonSession],
     pub library: &'a LibraryFacts,
     pub settings: &'a Settings,
@@ -250,8 +264,10 @@ pub struct PlanInputs<'a> {
 /// the title confidence at 0.60 with title_ambiguous (8.8 "Limits of D1"; a provisional rule: the spec leaves this case
 /// to the owner, and the final review's ruling amends the brief's settled point 12; the mode rule rips such titles
 /// directly, T34-R3). The mode is design part 8.1's (`mode`), and a film ripped directly below the threshold lists its
-/// whole candidate set, each feature followed by the titles still in the running in its group (T34-R2). Err only when
-/// the disc has no title at all. Assigned titles replace the planned ones whole (the owner's Assign titles when it names
+/// whole candidate set, each feature followed by the titles still in the running in its group (T34-R2). With
+/// `inputs.earlier` the plan is made again after the rip from this work and the earlier plan (`made_again`, T34-R6).
+/// Err when the disc has no title at all, and for a plan made again whose title roles leave a ripped title out.
+/// Assigned titles replace the planned ones whole (the owner's Assign titles when it names
 /// any title, else the remembered titles when the scan matches every one of them that is not Ignored): their review
 /// reasons go with them, a title they name that the scan lacks is left out, and they make the disc TV when they assign
 /// only episodes and a movie when they assign only features (a sentence says so when the kind changes); assigned
@@ -505,7 +521,7 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
     }
     let identity_confidence = identity.confidence;
     let labels = label_evidence(disc);
-    Ok(Plan {
+    let planned = Plan {
         identity,
         kind: planned_kind,
         kind_source,
@@ -528,7 +544,81 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
             runtime,
             sentences,
         },
+    };
+    match inputs.earlier {
+        Some(earlier) => made_again(planned, earlier, inputs.overrides),
+        None => Ok(planned),
+    }
+}
+
+/// The evidence sentence of a plan made again after the rip (T34-R6). Def: phase 3 pull request 4.
+pub const MADE_AGAIN: &str =
+    "the plan was made again after the rip: every ripped title keeps its key (phase 3 design, part 6.5)";
+
+/// Ruling T34-R6: the plan made again from `fresh`, the usual work with the owner's answers, and `earlier`, the plan
+/// the titles were ripped by. Kept from `earlier`: every title with its key, order, length, size and source file; the
+/// mode, the kind and its source, the notes and the season session. From `fresh`: the identity, its confidence, its
+/// review reasons (identity_unknown and identity_ambiguous) and the wanted languages, and the evidence, to which
+/// `MADE_AGAIN` is added. With title roles in `answers`: each title's role from them, with the edition name `fresh`
+/// gave it, and `NotWanted` for a title they ignore; the title confidence is 1.00 and the title reasons are gone; a
+/// ripped title they do not name is an Err. Without them: the roles, the title confidence and the title reasons
+/// (`earlier`'s reviews less its identity reasons, as `refresh_identity` takes them) stay. Since only `earlier`'s kept
+/// parts and the usual work go in, making it again from its own result gives the same plan.
+fn made_again(fresh: Plan, earlier: &Plan, answers: Option<&Overrides>) -> Result<Plan, String> {
+    let identity_reason = |reason: &ReviewReason| {
+        matches!(reason, ReviewReason::IdentityUnknown | ReviewReason::IdentityAmbiguous)
+    };
+    let (titles, title_confidence, title_reviews) = match answers.filter(|answers| !answers.titles.is_empty()) {
+        Some(answers) => {
+            let titles = earlier
+                .titles
+                .iter()
+                .map(|ripped| answered_title(ripped, answers, &fresh))
+                .collect::<Result<Vec<_>, String>>()?;
+            (titles, REMEMBERED_CONFIDENCE, Vec::new())
+        }
+        None => (
+            earlier.titles.clone(),
+            earlier.title_confidence,
+            earlier.reviews.iter().copied().filter(|reason| !identity_reason(reason)).collect(),
+        ),
+    };
+    let identity_reviews = fresh.reviews.iter().copied().filter(|reason| identity_reason(reason));
+    let reviews = sorted_unique(identity_reviews.chain(title_reviews).collect());
+    let mut evidence = fresh.evidence;
+    evidence.sentences.push(MADE_AGAIN.to_string());
+    Ok(Plan {
+        identity: fresh.identity,
+        kind: earlier.kind,
+        kind_source: earlier.kind_source,
+        titles,
+        mode: earlier.mode,
+        identity_confidence: fresh.identity_confidence,
+        title_confidence,
+        reviews,
+        notes: earlier.notes.clone(),
+        wanted: fresh.wanted,
+        session: earlier.session.clone(),
+        evidence,
     })
+}
+
+/// A ripped title under the owner's title roles (T34-R6): `NotWanted` when they ignore it, else the role the usual
+/// work's assigned titles gave its scan title. It stays a title of the owner's answers (remembered, not suggested).
+fn answered_title(ripped: &PlannedTitle, answers: &Overrides, fresh: &Plan) -> Result<PlannedTitle, String> {
+    let given = answers.title_role(ripped.title).ok_or_else(|| {
+        format!("the owner's Assign titles does not name title {} ({})", ripped.title, ripped.key)
+    })?;
+    let role = match given {
+        TitleRole::Ignored => PlannedRole::NotWanted,
+        _ => fresh
+            .titles
+            .iter()
+            .find(|planned| planned.title == ripped.title)
+            .map(|planned| planned.role.clone())
+            .ok_or_else(|| format!("title {} ({}) of the earlier plan is not in the scan", ripped.title, ripped.key))?,
+    };
+    Ok(PlannedTitle { role, suggested: false, remembered: true, ..ripped.clone() })
 }
 
 /// The start of the evidence sentence `refresh_identity` adds; a plan whose sentences hold one was planned with a lookup
@@ -795,7 +885,7 @@ fn join_session(
         .iter()
         .filter_map(|planned| match &planned.role {
             PlannedRole::Episode(episode) => Some((planned.title, episode)),
-            PlannedRole::Feature { .. } => None,
+            PlannedRole::Feature { .. } | PlannedRole::NotWanted => None,
         })
         .collect();
     let season = episodes.iter().find_map(|(_, episode)| episode.season)?;
@@ -1176,6 +1266,7 @@ mod tests {
             lookups,
             remembered: None,
             overrides: None,
+            earlier: None,
             sessions: &[],
             library,
             settings,
@@ -3396,6 +3487,176 @@ mod tests {
             }]
         );
         assert_eq!((plan.title_confidence, plan.mode), (1.00, Mode::Direct));
+    }
+
+    /// The first plan of `two_rival_cuts`: both titles ripped as unnamed rivals at 0.60, with no identity (T34-R2).
+    fn two_cuts_first_plan(disc: &Disc) -> Plan {
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        run(&inputs(disc, LookupInputs::default(), &settings, &library))
+    }
+
+    /// The plan of `disc` made again from `earlier` with the owner's `answers` (T34-R6).
+    fn made_again(disc: &Disc, earlier: &Plan, answers: &Overrides) -> Result<Plan, String> {
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let mut again = inputs(disc, LookupInputs::default(), &settings, &library);
+        again.overrides = Some(answers);
+        again.earlier = Some(earlier);
+        plan(&again)
+    }
+
+    /// Answers that give these title roles, in the order given.
+    fn title_roles(roles: &[(u32, TitleRole)]) -> Overrides {
+        Overrides {
+            titles: roles
+                .iter()
+                .map(|(title, role)| TitleOverrideEntry { title: *title, role: role.clone() })
+                .collect(),
+            ..Overrides::default()
+        }
+    }
+
+    fn extended_cut() -> TitleRole {
+        TitleRole::Cut { edition: "Extended Cut".to_string() }
+    }
+
+    /// What a ripped title keeps whatever the answers say: its key, scan title, length, size and source file.
+    fn ripped_facts(plan: &Plan) -> Vec<(String, u32, Option<u32>, Option<u64>, Option<String>)> {
+        plan.titles
+            .iter()
+            .map(|title| (title.key.clone(), title.title, title.seconds, title.size, title.source_file.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn a_plan_made_again_keeps_every_ripped_titles_key_and_order() {
+        let disc = two_rival_cuts();
+        let first = two_cuts_first_plan(&disc);
+        // The answers name title 2 before title 1.
+        let answers = title_roles(&[(2, TitleRole::Feature), (1, extended_cut())]);
+        let again = made_again(&disc, &first, &answers).unwrap();
+        assert_eq!(ripped_facts(&again), ripped_facts(&first));
+        assert_eq!(
+            ripped_facts(&first),
+            vec![
+                ("t00-00001".to_string(), 1, Some(6000), Some(30_000_000_000), Some("00001.mpls".to_string())),
+                ("t01-00002".to_string(), 2, Some(6000), Some(31_000_000_000), Some("00002.mpls".to_string())),
+            ]
+        );
+        // With title 1 not wanted, a plan made anew would key title 2 t00; made again it keeps t01.
+        let answers = title_roles(&[(1, TitleRole::Ignored), (2, TitleRole::Feature)]);
+        let again = made_again(&disc, &first, &answers).unwrap();
+        assert_eq!(ripped_facts(&again), ripped_facts(&first));
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let mut anew = inputs(&disc, LookupInputs::default(), &settings, &library);
+        anew.overrides = Some(&answers);
+        assert_eq!(run(&anew).titles.iter().map(|title| title.key.as_str()).collect::<Vec<_>>(), vec!["t00-00002"]);
+    }
+
+    #[test]
+    fn title_roles_give_names_and_a_title_confidence_of_1_00() {
+        let disc = two_rival_cuts();
+        let first = two_cuts_first_plan(&disc);
+        let answers = title_roles(&[(1, TitleRole::Feature), (2, extended_cut())]);
+        let again = made_again(&disc, &first, &answers).unwrap();
+        assert_eq!(
+            again.titles.iter().map(|title| title.role.clone()).collect::<Vec<_>>(),
+            vec![
+                PlannedRole::Feature { edition: Some("Theatrical Cut".to_string()), theatrical: true },
+                PlannedRole::Feature { edition: Some("Extended Cut".to_string()), theatrical: false },
+            ]
+        );
+        assert!(again.titles.iter().all(|title| title.remembered && !title.suggested));
+        assert_eq!(again.title_confidence, 1.00);
+        assert!(!again.reviews.contains(&ReviewReason::TitleAmbiguous), "{:?}", again.reviews);
+        // The title reasons are gone; the identity's stay.
+        assert_eq!(again.reviews, vec![ReviewReason::IdentityUnknown]);
+        assert_eq!(
+            again.evidence.sentences.last().map(String::as_str),
+            Some("the plan was made again after the rip: every ripped title keeps its key (phase 3 design, part 6.5)")
+        );
+    }
+
+    #[test]
+    fn an_ignored_title_stays_in_the_plan_as_not_wanted() {
+        let disc = two_rival_cuts();
+        let first = two_cuts_first_plan(&disc);
+        let answers = title_roles(&[(1, TitleRole::Feature), (2, TitleRole::Ignored)]);
+        let again = made_again(&disc, &first, &answers).unwrap();
+        assert_eq!(again.titles.len(), 2);
+        assert_eq!((again.titles[1].key.as_str(), &again.titles[1].role), ("t01-00002", &PlannedRole::NotWanted));
+        let wanted: Vec<&str> = again.wanted_titles().map(|title| title.key.as_str()).collect();
+        assert_eq!(wanted, vec!["t00-00001"]);
+        // The one wanted feature is the lone theatrical cut, so it has no edition name (8.4).
+        assert_eq!(again.titles[0].role, PlannedRole::Feature { edition: None, theatrical: true });
+        // Spelt as T34-R5 writes it.
+        assert_eq!(serde_json::to_value(&PlannedRole::NotWanted).unwrap(), json!({"role": "not_wanted"}));
+        let read: PlannedRole = serde_json::from_value(json!({"role": "not_wanted"})).unwrap();
+        assert_eq!(read, PlannedRole::NotWanted);
+    }
+
+    #[test]
+    fn an_identity_alone_keeps_the_roles_and_the_title_confidence() {
+        let disc = two_rival_cuts();
+        let first = two_cuts_first_plan(&disc);
+        assert!(first.reviews.contains(&ReviewReason::IdentityUnknown), "{:?}", first.reviews);
+        let answers = Overrides { identity: Some(movie_id(6537)), ..Overrides::default() };
+        let again = made_again(&disc, &first, &answers).unwrap();
+        assert_eq!((again.identity.step, again.identity_confidence), (IdentityStep::Reviewed, 1.00));
+        assert_eq!(again.identity.tmdb, Some(movie_id(6537)));
+        assert_eq!(again.titles, first.titles);
+        assert_eq!(again.title_confidence, first.title_confidence);
+        assert!(again.reviews.contains(&ReviewReason::TitleAmbiguous), "{:?}", again.reviews);
+        assert!(!again.reviews.contains(&ReviewReason::IdentityUnknown), "{:?}", again.reviews);
+        // T34-R6: the plan made again holds no sentence of refresh_identity.
+        assert!(!again.evidence.sentences.iter().any(|sentence| sentence.starts_with(REFRESHED_IDENTITY)));
+    }
+
+    #[test]
+    fn a_plan_made_again_keeps_the_mode_the_kind_and_the_notes() {
+        let disc = two_rival_cuts();
+        // An earlier plan whose mode, kind, notes and season session the usual work would not give.
+        let mut earlier = two_cuts_first_plan(&disc);
+        earlier.mode = Mode::Copy;
+        earlier.kind = Kind::Tv;
+        earlier.kind_source = KindSource::SeasonMarker;
+        earlier.notes.push(Noted { note: Note::DirectModeFallback, stream: None, detail: "made up".to_string() });
+        earlier.session = Some(SeasonSession::new(99, 1, None));
+        let identity = Overrides { identity: Some(movie_id(6537)), ..Overrides::default() };
+        let roles = title_roles(&[(1, TitleRole::Feature), (2, extended_cut())]);
+        for answers in [identity, roles] {
+            let again = made_again(&disc, &earlier, &answers).unwrap();
+            assert_eq!((again.mode, again.kind, again.kind_source), (Mode::Copy, Kind::Tv, KindSource::SeasonMarker));
+            assert_eq!(again.notes, earlier.notes);
+            assert_eq!(again.session, earlier.session);
+        }
+    }
+
+    #[test]
+    fn making_the_plan_again_twice_gives_the_same_plan() {
+        let disc = two_rival_cuts();
+        let first = two_cuts_first_plan(&disc);
+        let made_again_sentence =
+            "the plan was made again after the rip: every ripped title keeps its key (phase 3 design, part 6.5)";
+        let identity = Overrides { identity: Some(movie_id(6537)), ..Overrides::default() };
+        let roles = title_roles(&[(1, TitleRole::Feature), (2, extended_cut())]);
+        for answers in [roles, identity] {
+            let once = made_again(&disc, &first, &answers).unwrap();
+            let twice = made_again(&disc, &once, &answers).unwrap();
+            assert_eq!(twice, once);
+            let count = once.evidence.sentences.iter().filter(|sentence| *sentence == made_again_sentence).count();
+            assert_eq!(count, 1);
+        }
+    }
+
+    #[test]
+    fn a_role_list_that_leaves_a_ripped_title_out_is_an_error() {
+        let disc = two_rival_cuts();
+        let first = two_cuts_first_plan(&disc);
+        let answers = title_roles(&[(1, TitleRole::Feature)]);
+        assert_eq!(
+            made_again(&disc, &first, &answers),
+            Err("the owner's Assign titles does not name title 2 (t01-00002)".to_string())
+        );
     }
 
     #[test]

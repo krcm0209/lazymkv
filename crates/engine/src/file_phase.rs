@@ -304,6 +304,7 @@ pub(crate) fn replay_options(job_dir: &Path) -> PlanOptions {
         tmdb_record: given("tmdb-record.json"),
         remembered: given("remembered.json"),
         overrides: given(REVIEW_FILE),
+        again: None,
     }
 }
 

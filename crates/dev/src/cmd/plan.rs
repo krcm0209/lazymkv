@@ -1,5 +1,6 @@
 //! `lazymkv-dev plan <slug|recording dir|scan file> [--evidence DIR] [--settings FILE] [--tmdb-search FILE]
-//! [--tmdb-record FILE] [--remembered FILE] [--overrides FILE]` (ruling RP14 of the phase 1 plan; port spec 3.4): the
+//! [--tmdb-record FILE] [--remembered FILE] [--overrides FILE] [--again FILE]` (ruling RP14 of the phase 1 plan; port
+//! spec 3.4): the
 //! disc phase of the design spec's 6.1 step 5 for one recording or one pinned TheDiscDB scan log, printed as one JSON document,
 //! `PlanDoc`: the slug or path, the inputs found, the settings in force (spec 14) with their problems, and the `Plan`
 //! of `lazymkv_core::plan::plan` (the identity of 8.1, the kind of 8.2, the titles of 8.3 to 8.5, the mode of 6.2 and
@@ -21,6 +22,10 @@
 //! Phase 3 (phase 3 design, part 6.4; ruling T32-R9) adds `--overrides FILE`: a job folder's review.json, whose
 //! `overrides` (the owner's answers) the plan is made with. It is read strictly (`replay_overrides`), and a file the
 //! flag names that is missing, is not JSON, has another format or a misspelt answer key exits 2 naming the file.
+//!
+//! Pull request 4 of phase 3 (ruling T34-R6) adds `--again FILE`: a job folder's state.json. When the answers of
+//! `--overrides` hold an identity or a title role, the plan is made again from the job's plan (`read_earlier`), so
+//! every ripped title keeps its key; otherwise the file is not read.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -135,6 +140,10 @@ pub struct PlanOptions {
     /// A review.json whose `overrides` are the owner's answers (phase 3 design, part 6.4; ruling T32-R9), read by
     /// `replay_overrides`. Def: P3-T7. Use: P3-T8, P3-T12, P3-T16.
     pub overrides: Option<PathBuf>,
+    /// A job's state.json: its `plan`, the plan the titles were ripped by, is the earlier plan when the answers of
+    /// `overrides` change the plan (`Overrides::change_the_plan`; ruling T34-R6); otherwise it is not read and changes
+    /// nothing. Def: phase 3 pull request 4. Use: Task 7.
+    pub again: Option<PathBuf>,
 }
 
 /// What a recording or a pinned log gives before the option files: the document's inputs and the parsed answers.
@@ -222,6 +231,10 @@ pub fn plan_doc(ctx: &Ctx, source: &PlanSource<'_>, options: &PlanOptions) -> Re
         None => None,
     };
     let overrides = replay_overrides(ctx, options)?;
+    let earlier = match (&options.again, &overrides) {
+        (Some(path), Some(answers)) if answers.change_the_plan() => Some(read_earlier(ctx, path)?),
+        _ => None,
+    };
     let name = disc_name(found.bdmt_name.as_deref(), found.disc.volume_label.as_deref());
     let record = given_record.as_ref().map(|(_, record)| record).or(found.recorded.as_ref());
     let library = LibraryFacts::default();
@@ -246,6 +259,7 @@ pub fn plan_doc(ctx: &Ctx, source: &PlanSource<'_>, options: &PlanOptions) -> Re
         },
         remembered: remembered.as_ref().map(|(_, remembered)| remembered),
         overrides: overrides.as_ref(),
+        earlier: earlier.as_ref(),
         sessions: &[],
         library: &library,
         settings: &settings,
@@ -545,6 +559,18 @@ pub fn review_overrides(value: &serde_json::Value, shown: &str) -> Result<Overri
     overrides_from_value(answers).map_err(|error| format!("{shown}: {error}"))
 }
 
+/// `--again FILE` (ruling T34-R6): the `plan` of a job's state.json, read with `option_text`; refused as `<file>:
+/// <error>` when it is not JSON or its plan does not parse, and as `<file>: the job has no plan to make again` when it
+/// holds none. Only the plan is read: core stays pure, and the engine's record is not checked here.
+fn read_earlier(ctx: &Ctx, path: &Path) -> Result<Plan, Refused> {
+    let (shown, text) = option_text(ctx, path)?;
+    let value: serde_json::Value = serde_json::from_str(&text).map_err(|error| refused(format!("{shown}: {error}")))?;
+    match value.get("plan") {
+        None | Some(serde_json::Value::Null) => Err(refused(format!("{shown}: the job has no plan to make again"))),
+        Some(plan) => serde_json::from_value(plan.clone()).map_err(|error| refused(format!("{shown}: plan: {error}"))),
+    }
+}
+
 /// A TMDb record answer (8.1): `/movie/{id}` when the object has a non-null `title`, else `/tv/{id}`. Err is the
 /// parser's sentence, prefixed by `shown`. Def: T15. Use: T15, T20.
 pub(crate) fn parse_record(text: &str, shown: &str) -> Result<TmdbRecord, String> {
@@ -625,12 +651,12 @@ const NAME: &str = "plan";
 /// The usage line under the command's name: the COMMANDS synopsis after "plan ", with the --evidence flag every slug
 /// command takes (port spec 3.4).
 const USAGE: &str = "plan <slug|recording dir|scan file> [--evidence DIR] [--settings FILE] [--tmdb-search FILE] \
-                     [--tmdb-record FILE] [--remembered FILE] [--overrides FILE]";
+                     [--tmdb-record FILE] [--remembered FILE] [--overrides FILE] [--again FILE]";
 /// plan's long flags, as parse_args declares them; lazymkvctl reads a relayed plan's words with them (V10's ruling).
-/// `--overrides` is phase 3's (phase 3 design, part 6.4). Def: T15, PR #14 review round 1 (V10), P3-T7. Use: T15,
-/// PR #14 review round 1 (V10), P3-T8, P3-T12, P3-T16.
-pub const FLAGS: [&str; 6] =
-    ["--evidence", "--settings", "--tmdb-search", "--tmdb-record", "--remembered", "--overrides"];
+/// `--overrides` is phase 3's (phase 3 design, part 6.4), and `--again` pull request 4's (T34-R6). Def: T15, PR #14
+/// review round 1 (V10), P3-T7. Use: T15, PR #14 review round 1 (V10), P3-T8, P3-T12, P3-T16.
+pub const FLAGS: [&str; 7] =
+    ["--evidence", "--settings", "--tmdb-search", "--tmdb-record", "--remembered", "--overrides", "--again"];
 /// What -h prints after the usage line.
 const HELP: &str = "
 The disc phase's plan (design spec 6.1 step 5) as one JSON document: the identity (8.1), the kind (8.2), the titles
@@ -646,6 +672,8 @@ arguments:
   --tmdb-record FILE    a TMDb /movie/{id} or /tv/{id} answer (replaces the recording's tmdb.json)
   --remembered FILE     a remembered decision for the disc's fingerprint (spec 5)
   --overrides FILE      a job's review.json: the owner's answers the plan is made with (phase 3 design, 6.4)
+  --again FILE          a job's state.json: when the answers give an identity or a title role, the plan is made
+                        again from its plan, and every ripped title keeps its key (phase 3 design, 6.5)
 
 exit status: 0 when the plan is printed, with or without review reasons or settings problems; 2 for an argument
 error, a scan that cannot be read, typed or planned, a lookup, settings, TMDb, remembered or review file that cannot
@@ -671,13 +699,14 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
     let tmdb_record = parsed.flag("--tmdb-record")?.map(PathBuf::from);
     let remembered = parsed.flag("--remembered")?.map(PathBuf::from);
     let overrides = parsed.flag("--overrides")?.map(PathBuf::from);
+    let again = parsed.flag("--again")?.map(PathBuf::from);
     let words = parsed.positionals()?;
     match words.as_slice() {
         [] => Err("the following arguments are required: source".to_string()),
         [source] => Ok(Parsed {
             source: source.clone(),
             evidence,
-            options: PlanOptions { settings, tmdb_search, tmdb_record, remembered, overrides },
+            options: PlanOptions { settings, tmdb_search, tmdb_record, remembered, overrides, again },
         }),
         [_, rest @ ..] => Err(format!("unrecognized arguments: {}", rest.join(" "))),
     }
@@ -1741,6 +1770,84 @@ mod tests {
         }
     }
 
+    /// Two made-up rival cuts of 1:40:00 without Java, titles 0 (00001.mpls) and 1 (00002.mpls), whose segment maps
+    /// differ in one segment of eight: both are ripped (T34-R2).
+    fn two_cuts_job(tmp: &Scratch, name: &str) {
+        let cut = |playlist: &'static str, segments: &'static str| -> Vec<(u32, &'static str)> {
+            let size = (11, "30000000000");
+            vec![(2, "Made Up Film"), (8, "16"), (9, "1:40:00"), size, (16, playlist), (25, "8"), (26, segments)]
+        };
+        let first = cut("00001.mpls", "1,2,3,4,5,6,7,8");
+        let second = cut("00002.mpls", "1,2,3,4,5,6,7,9");
+        let titles = [(0, first.as_slice(), FILM_STREAMS), (1, second.as_slice(), FILM_STREAMS)];
+        let scan = scan_text_with_messages("2.0.0", false, FILM_DISC, &titles);
+        tmp.write(&format!("{name}/scan.txt"), scan);
+    }
+
+    /// The keys, scan titles and roles of a plan's titles.
+    fn roles_of(plan: &Plan) -> Vec<(String, u32, PlannedRole)> {
+        plan.titles.iter().map(|title| (title.key.clone(), title.title, title.role.clone())).collect()
+    }
+
+    /// A review.json holding these answers.
+    fn review_file(tmp: &Scratch, path: &str, answers: serde_json::Value) {
+        use lazymkv_core::review_doc::REVIEW_FORMAT;
+        tmp.write(path, serde_json::json!({"format": REVIEW_FORMAT, "overrides": answers, "reviews": []}).to_string());
+    }
+
+    #[test]
+    fn again_keeps_the_keys_of_a_job_whose_answers_ignore_its_first_title() {
+        let tmp = Scratch::new("plan-again-keys");
+        two_cuts_job(&tmp, "rec");
+        let first = planned(&tmp, &PlanOptions::default()).plan;
+        let keys: Vec<&str> = first.titles.iter().map(|title| title.key.as_str()).collect();
+        assert_eq!(keys, vec!["t00-00001", "t01-00002"]);
+        tmp.write("rec/state.json", serde_json::json!({"plan": first}).to_string());
+        review_file(&tmp, "rec/review.json", serde_json::json!({"titles": [
+            {"title": 0, "role": "ignored"}, {"title": 1, "role": "feature"}
+        ]}));
+        let answers = PlanOptions { overrides: Some(PathBuf::from("rec/review.json")), ..PlanOptions::default() };
+        let feature = PlannedRole::Feature { edition: None, theatrical: true };
+        // Without --again the plan is made anew, and title 1 is keyed by its new position.
+        assert_eq!(roles_of(&planned(&tmp, &answers).plan), vec![("t00-00002".to_string(), 1, feature.clone())]);
+        // With it every ripped title keeps its key (T34-R6), and title 0 is not wanted.
+        let again = PlanOptions { again: Some(PathBuf::from("rec/state.json")), ..answers.clone() };
+        assert_eq!(
+            roles_of(&planned(&tmp, &again).plan),
+            vec![("t00-00001".to_string(), 0, PlannedRole::NotWanted), ("t01-00002".to_string(), 1, feature)]
+        );
+        // A state.json without a plan cannot be planned again.
+        tmp.write("rec/state.json", "{\"plan\": null}");
+        assert_eq!(
+            refusal(&tmp, &again),
+            Refused { code: 2, line: "rec/state.json: the job has no plan to make again".to_string() }
+        );
+    }
+
+    #[test]
+    fn again_changes_nothing_for_answers_that_name_only_tracks() {
+        use lazymkv_core::remembered::{SubtitleOverride, SubtitleTrackOverride};
+        let tmp = Scratch::new("plan-again-tracks");
+        two_cuts_job(&tmp, "rec");
+        // A saved plan the usual work would not give: if it were read, the mode would show it.
+        let mut saved = planned(&tmp, &PlanOptions::default()).plan;
+        saved.mode = Mode::Copy;
+        tmp.write("rec/state.json", serde_json::json!({"plan": saved}).to_string());
+        let tracks = Overrides {
+            subtitles: vec![SubtitleTrackOverride { title: 0, stream: 3, action: SubtitleOverride::Drop }],
+            ..Overrides::default()
+        };
+        review_file(&tmp, "rec/review.json", serde_json::to_value(&tracks).unwrap());
+        let answers = PlanOptions { overrides: Some(PathBuf::from("rec/review.json")), ..PlanOptions::default() };
+        let without = planned(&tmp, &answers).plan;
+        assert_eq!(without.mode, Mode::Direct);
+        let again = PlanOptions { again: Some(PathBuf::from("rec/state.json")), ..answers.clone() };
+        assert_eq!(planned(&tmp, &again).plan, without);
+        // Nor is the file read: one that is not there changes nothing either.
+        let missing = PlanOptions { again: Some(PathBuf::from("rec/missing.json")), ..answers };
+        assert_eq!(planned(&tmp, &missing).plan, without);
+    }
+
     #[test]
     fn an_option_file_that_cannot_be_read_or_parsed_exits_2() {
         let tmp = Scratch::new("plan-bad-options");
@@ -1981,7 +2088,7 @@ mod tests {
         assert_eq!(
             synopsis,
             "<slug|recording dir|scan file> [--evidence DIR] [--settings FILE] [--tmdb-search FILE] [--tmdb-record FILE] \
-             [--remembered FILE] [--overrides FILE]"
+             [--remembered FILE] [--overrides FILE] [--again FILE]"
         );
         assert_eq!(USAGE.strip_prefix("plan "), Some(synopsis));
         // dispatch reaches the command by its name.

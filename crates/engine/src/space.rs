@@ -437,7 +437,7 @@ mod tests {
             Settings { staging_root: Some("/s".into()), movies_root: Some("/m".into()), ..Settings::default() };
         make_plan(&PlanInputs {
             disc: &typed, fingerprint: Some("AAA"), disc_id: None, lookups: LookupInputs::default(), remembered: None,
-            overrides: None, sessions: &[], library: &LibraryFacts::default(), settings: &settings,
+            overrides: None, earlier: None, sessions: &[], library: &LibraryFacts::default(), settings: &settings,
         })
         .unwrap()
     }
