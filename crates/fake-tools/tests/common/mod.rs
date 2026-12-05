@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use lazymkv_core::ipc::{read_reply, Envelope, Reply};
 use lazymkv_core::job::{Event, State};
-use lazymkv_core::record::JobRecord;
+use lazymkv_core::record::{JobRecord, TitleRecord};
 use lazymkv_core::review_doc::{answers_of, ItemKind, ReviewDoc};
 use lazymkv_core::tracks::subtitle::SubtitleTrack;
 use lazymkv_core::tracks::SubtitleRole;
@@ -168,6 +168,23 @@ impl Client {
 
 /// The final path, under the library, of the stand-in film `movie-direct` is filed as.
 pub const FINAL: &str = "Synthetic Movie (2001) {tmdb-900001}/Synthetic Movie (2001) {tmdb-900001} - 1080p.mkv";
+
+/// The title of `record` whose key is `key`; a panic names the keys the record has.
+pub fn title<'a>(record: &'a JobRecord, key: &str) -> &'a TitleRecord {
+    let found = record.titles.iter().find(|title| title.key == key);
+    found.unwrap_or_else(|| {
+        let keys: Vec<&str> = record.titles.iter().map(|title| title.key.as_str()).collect();
+        panic!("no title {key} in the record: {keys:?}")
+    })
+}
+
+/// Inserts `disc` in tok0 and waits until its job is held for review (`NeedsReview`): the job's ID.
+pub fn held(h: &Harness, disc: &str) -> String {
+    h.insert("tok0", disc);
+    let id = format!("{}-1", h.fingerprint(disc).to_ascii_lowercase());
+    h.wait("the job is held", |h| h.state_of(&id) == "NeedsReview");
+    id
+}
 
 /// Inserts `movie-direct` (with `movie-direct-two-subs` among the harness's scenarios) after putting a file at its final
 /// path, and waits until the job is held at the disposition gate for that path_collision: the job's ID and the colliding
