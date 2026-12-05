@@ -5,13 +5,14 @@ mod common;
 
 use std::path::Path;
 
-use common::{held, title};
+use common::{held, title, Client};
 use lazymkv_core::ipc::Notification;
 use lazymkv_core::job::NotifyEvent;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::lookup::{IdentityStep, Kind};
 use lazymkv_core::plan::{Mode, Plan};
 use lazymkv_core::review::ReviewReason;
+use lazymkv_core::review_doc::{IdentityCandidate, ItemKind, PointKind, ReviewDoc};
 use lazymkv_engine::testkit::Harness;
 use serde_json::json;
 
@@ -120,4 +121,35 @@ fn an_unmapped_tv_disc_is_ripped_title_by_title_and_held() {
     }
     let reasons = held_once_for(&h, &id);
     assert!(reasons.contains(&ReviewReason::TvUnmapped), "{reasons:?}");
+}
+
+/// The engine's review document of the held rivals (T34-R9): the titles point holds the two title items, each with
+/// its staged path to watch, and the shared path gives no collision item, though both decisions hold path_collision.
+/// The identity's list is the saved search's one plausible film, read by the engine's worker from the job folder.
+#[test]
+fn the_review_of_two_rivals_holds_a_title_item_for_each() {
+    let h = harness(&["movie-direct", "movie-direct-rivals"]);
+    let id = held(&h, "movie-direct");
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let doc: ReviewDoc = serde_json::from_value(c.ok("review", json!({"job": id}))).expect("a review document");
+    let titles: Vec<_> = doc.points.iter().filter(|point| point.kind == PointKind::Titles).collect();
+    assert_eq!(titles.len(), 1, "{:?}", doc.points);
+    assert_eq!(titles[0].items, ["t00-00800 title", "t01-00801 title"]);
+    assert!(titles[0].answerable && titles[0].reasons.contains(&ReviewReason::PathCollision), "{:?}", titles[0]);
+    for (key, file) in [("t00-00800", "title_t00.mkv"), ("t01-00801", "title_t01.mkv")] {
+        let shown = doc.titles.iter().find(|shown| shown.key == key).unwrap_or_else(|| panic!("{key}: {doc:?}"));
+        let item = &shown.items[0];
+        assert_eq!((item.id.clone(), item.kind), (format!("{key} title"), ItemKind::Title));
+        let staged = h.staging().join(&id).join("rip").join(key).join(file);
+        assert_eq!(item.path.as_deref(), Some(staged.display().to_string().as_str()));
+        assert_eq!(shown.staged_path, item.path);
+    }
+    let items = doc.titles.iter().flat_map(|shown| &shown.items);
+    assert!(items.clone().all(|item| item.kind != ItemKind::Collision), "{:?}", doc.titles);
+    assert!(doc.points.iter().all(|point| point.kind != PointKind::Collision), "{:?}", doc.points);
+    let title = "Synthetic Movie".to_string();
+    let film = IdentityCandidate { kind: TmdbKind::Movie, id: 900001, title, year: Some(2001) };
+    assert_eq!(doc.identity.candidates, [film]);
+    assert_eq!(doc.only_discard, None);
 }

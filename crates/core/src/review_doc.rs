@@ -1,7 +1,8 @@
 //! The review document (phase 3 design, part 6.2): one value that says what is open on a held or filed job, what
 //! lazymkv knows about each of its tracks, and which answers each item allows; and the way back from the owner's answer
 //! words to `remembered::Overrides` and the labels they carry (part 6.4, 6.6). Pure: the engine hands in the paths,
-//! subtitle lines and colliding files it read. Pull request 2 answers tracks and collisions only (ruling T32-R1).
+//! subtitle lines and colliding files it read. Pull request 2 answers tracks and collisions (ruling T32-R1); pull
+//! request 4 shows each title and the identity as items to answer (rulings T34-R9 to T34-R12, T34-R16).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -10,8 +11,10 @@ use crate::disc::{Disc, Stream, Title};
 use crate::ipc::job_summary;
 use crate::job::{Held, State};
 use crate::lang::is_english;
-use crate::lookup::DescriptionKind;
+use crate::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbSearch};
+use crate::lookup::{DescriptionKind, Kind};
 use crate::menu::AudioRole;
+use crate::plan::{Plan, PlannedRole, PlannedTitle};
 use crate::record::{JobRecord, TitleRecord};
 use crate::remembered::{
     AudioOverride, AudioTrackOverride, Collision, CollisionAnswer, Overrides, SubtitleOverride, SubtitleTrackOverride,
@@ -22,8 +25,22 @@ use crate::tracks::audio::AudioDrop;
 use crate::tracks::subtitle::{SubtitleDrop, SubtitleTrack};
 use crate::tracks::SubtitleRole;
 
-/// The review document's format (phase 3 design, part 6.2). Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14.
-pub const DOC_FORMAT: &str = "lazymkv review document v1";
+/// The review document's format (phase 3 design, part 6.2): v2 adds the title items and the identity's list (T34-R16).
+/// Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14.
+pub const DOC_FORMAT: &str = "lazymkv review document v2";
+
+/// The ID the identity point lists in its `items` (T34-R11): the identity is no `Item`, since an item belongs to a
+/// title; what it offers is `DocIdentity`'s. Def: phase 3 pull request 4, Task 5.
+pub const IDENTITY_ID: &str = "identity";
+
+/// The last line of the sheet of a TV job that cannot be filed (T34-R10, sentence 4). Def: phase 3 pull request 4,
+/// Task 5.
+pub const ONLY_DISCARD: &str =
+    "This is a TV disc. lazymkv cannot file episodes yet, so this job can only be kept as it is or discarded. Its rip \
+     is kept.";
+
+/// The most results of the saved search the identity's list shows when none of them is plausible (T34-R12).
+const CANDIDATES_MAX: usize = 5;
 
 /// The job folder's file of the owner's answers, which `lazymkv-dev`'s `--overrides FILE` also reads (phase 3 design,
 /// part 6.4; ruling T32-R9). Def: P3-T7. Use: P3-T8, P3-T12, P3-T16.
@@ -50,9 +67,9 @@ pub enum HeldAs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PointKind {
-    /// Which film this is: a point of the job, not answerable in pull request 2.
+    /// Which film this is: a point of the job, answered by the ID `IDENTITY_ID`.
     Identity,
-    /// Which titles are the film: a point of the job, not answerable in pull request 2.
+    /// Which titles are the film: a point of the job, answered by each title's item; on a TV job it has no item.
     Titles,
     /// A title's audio tracks.
     Audio,
@@ -71,6 +88,8 @@ pub enum ItemKind {
     Audio,
     Subtitle,
     Collision,
+    /// A title of a film: the film, a named cut, or not wanted (T34-R8). Def: phase 3 pull request 4, Task 5.
+    Title,
 }
 
 /// A job's review document (phase 3 design, part 6.2). Field order is the JSON's key order. Def: P3-T4. Use: P3-T5,
@@ -97,6 +116,10 @@ pub struct ReviewDoc {
     /// job. A document without the key reads as one that can be filed again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cannot_refile: Option<String>,
+    /// `ONLY_DISCARD` for a job whose plan is TV and that has tv_unmapped or a wanted title with no path (T34-R10):
+    /// such a job can only be kept or discarded, and none of its points can be answered. None for every other job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only_discard: Option<String>,
 }
 
 /// The plan's identity as the sheet shows it (phase 3 design, part 6.2). Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14.
@@ -106,6 +129,24 @@ pub struct DocIdentity {
     pub step: String,
     pub confidence: f64,
     pub title: Option<String>,
+    pub year: Option<i32>,
+    /// The plan's TMDb identity; None when it has none.
+    pub tmdb: Option<TmdbIdentity>,
+    /// The list the identity point shows (T34-R12): the plausible results of the job's saved search in the search's
+    /// order, else its first `CANDIDATES_MAX` results; empty with no saved search. An answer may name one by its
+    /// number, counted from 1.
+    pub candidates: Vec<IdentityCandidate>,
+    /// Whether the job has a saved search (T34-E8): only then does an empty list say TMDb gave no result.
+    #[serde(default)]
+    pub searched: bool,
+}
+
+/// One film or TV show of the identity's list (T34-R12). Def: phase 3 pull request 4, Task 5.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct IdentityCandidate {
+    pub kind: TmdbKind,
+    pub id: i64,
+    pub title: String,
     pub year: Option<i32>,
 }
 
@@ -121,9 +162,10 @@ pub struct Point {
     pub title_key: Option<String>,
     /// One plain sentence: what is open, then why lazymkv cannot settle it.
     pub sentence: String,
-    /// Whether this sheet takes answers for it (false for identity, titles and rip points, ruling T32-R1 and T32-R4).
+    /// Whether this sheet takes answers for it: false for a rip point (ruling T32-R4), a point with no item, a TV
+    /// job's titles point, and every point of a job that can only be kept or discarded (T34-R10).
     pub answerable: bool,
-    /// The ids of the items that answer it, as `DocTitle.items` lists them.
+    /// The ids of the items that answer it, as `DocTitle.items` lists them; the identity point's is `IDENTITY_ID`.
     pub items: Vec<String>,
 }
 
@@ -142,26 +184,30 @@ pub struct DocTitle {
     pub staged_path: Option<String>,
     /// The decision's final path as it stands.
     pub final_path: Option<String>,
-    /// The title's items: its audio items by stream, its subtitle items by stream, then its collision item.
+    /// The role as it stands, in the answers' own words: `not_wanted`, `episode`, `cut <name>` for a feature with an
+    /// edition name that is not the theatrical cut (the decision's name, else the plan's), else `feature`.
+    pub role: String,
+    /// The title's items: a film's title item first, then its audio items by stream, its subtitle items by stream,
+    /// then its collision item. A title that is not wanted has only its title item.
     pub items: Vec<Item>,
 }
 
-/// One thing the owner can answer: a track or a collision (phase 3 design, part 6.2; rulings T32-R2, T32-R3). Def:
-/// P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14.
+/// One thing the owner can answer: a title, a track or a collision (phase 3 design, part 6.2; rulings T32-R2, T32-R3,
+/// T34-R8). Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Item {
-    /// `<title key> audio <stream>`, `<title key> sub <stream>` or `<title key> collision`.
+    /// `<title key> title`, `<title key> audio <stream>`, `<title key> sub <stream>` or `<title key> collision`.
     pub id: String,
     pub kind: ItemKind,
     /// The scan's title number.
     pub title: u32,
-    /// The scan's stream number; None for a collision.
+    /// The scan's stream number; None for a title or a collision.
     pub stream: Option<u32>,
-    /// A collision's final path; None for a track.
+    /// A collision's final path; a title's staged file to watch; None for a track.
     pub path: Option<String>,
-    /// The language word, two spaces, then what the track is; a collision's path.
+    /// The language word, two spaces, then what the track is; a collision's path; a title's length, chapters and size.
     pub describe: String,
-    /// The answer word of what the decision did; "" for a collision.
+    /// The answer word of what the decision did; a title's role (`DocTitle.role`); "" for a collision.
     pub stands: String,
     /// An audio track's place among the kept audio tracks (the count of kept tracks for a dropped one); None otherwise.
     pub order_if_kept: Option<u32>,
@@ -199,6 +245,9 @@ pub struct DocInputs<'a> {
     pub all: bool,
     /// What the engine found of a filed job's rip. A held job is always `Kept`.
     pub rip: RipCheck<'a>,
+    /// The job's saved search, `tmdb-search.json` as the engine's worker read it; None when it is absent or cannot be
+    /// read.
+    pub search: Option<&'a TmdbSearch>,
 }
 
 /// What the engine found of a filed job's rip (T33-R3, T33-R13). A held job is always `Kept`.
@@ -240,6 +289,8 @@ pub struct Answers {
 const AUDIO_ANSWERS: [&str; 4] = ["keep", "default", "commentary", "drop"];
 const SUBTITLE_ANSWERS: [&str; 5] = ["regular", "sdh", "forced", "commentary", "drop"];
 const COLLISION_ANSWERS: [&str; 2] = ["keep_both", "replace"];
+/// What a title item offers (T34-R8): `cut` is given with its name.
+const TITLE_ANSWERS: [&str; 3] = ["feature", "cut", "not_wanted"];
 
 // One sentence per review reason: what is open, then why lazymkv cannot settle it. `point_sentence` puts the point's
 // label before them.
@@ -274,14 +325,18 @@ const READ_ERRORS: &str =
     "the drive could not read parts of the disc, so the ripped file may skip or stutter in places.";
 /// After a rip point's reasons (ruling T32-R4).
 const RIP_CHOICE: &str = "Filing it accepts the rip as it is; the other way is to discard the job and rip the disc again.";
-/// After an identity or titles point's reasons (ruling T32-R1).
-const NOT_ON_THIS_SHEET: &str = "This sheet cannot answer it yet.";
+/// The identity's list when the job has none (sentence 3).
+const NO_SEARCH_RESULT: &str = "TMDb gave no result for the disc's own name.";
 /// What a collision point says when nothing is at the path, after "Nothing is at <path> now." (phase 3 design, part
 /// 6.7: the folder the share could not open clears by itself, and the only answer is to try again).
 pub const NOTHING_AT_PATH: &str =
     "A folder the share could not open clears by itself within minutes, so approving tries to file again.";
 /// A point that no reason raised (`all`, or a filed job).
 const NOTHING_OPEN: &str = "nothing is open here, and each track can still be changed.";
+/// An identity point that no reason raised.
+const IDENTITY_NOT_OPEN: &str = "nothing is open here, and the film can still be changed.";
+/// A titles point that no reason raised.
+const TITLES_NOT_OPEN: &str = "nothing is open here, and each title can still be changed.";
 
 /// The sentence of `reason`.
 fn sentence(reason: ReviewReason) -> &'static str {
@@ -334,8 +389,9 @@ fn raises(reason: ReviewReason, kind: PointKind, has_items: bool) -> bool {
         || (reason == ReviewReason::RememberedStreamsDiffer && kind == PointKind::Subtitles && has_items)
 }
 
-/// The point's label, its reasons' sentences (each after the first capitalised) and its closing sentence.
-fn point_sentence(kind: PointKind, reasons: &[ReviewReason]) -> String {
+/// The point's label, its reasons' sentences, then `more`, the first in lower case and each after it capitalised, and
+/// its closing sentence. A titles point's path_collision is said by `more` (sentence 2), not by its own sentence.
+fn point_sentence(kind: PointKind, reasons: &[ReviewReason], more: &[String]) -> String {
     let label = match kind {
         PointKind::Identity => "Which film",
         PointKind::Titles => "Titles",
@@ -344,20 +400,47 @@ fn point_sentence(kind: PointKind, reasons: &[ReviewReason]) -> String {
         PointKind::Collision => "Already in the library",
         PointKind::Rip => "The rip",
     };
+    let said = reasons
+        .iter()
+        .filter(|reason| !(kind == PointKind::Titles && **reason == ReviewReason::PathCollision))
+        .map(|reason| sentence(*reason).to_string());
     let mut parts: Vec<String> = Vec::new();
-    for (at, reason) in reasons.iter().enumerate() {
-        let text = sentence(*reason);
-        parts.push(if at == 0 { text.to_string() } else { capitalised(text) });
+    for (at, text) in said.chain(more.iter().cloned()).enumerate() {
+        parts.push(if at == 0 { lower_first(&text) } else { capitalised(&text) });
     }
     if parts.is_empty() {
-        parts.push(NOTHING_OPEN.to_string());
+        let not_open = match kind {
+            PointKind::Identity => IDENTITY_NOT_OPEN,
+            PointKind::Titles => TITLES_NOT_OPEN,
+            _ => NOTHING_OPEN,
+        };
+        parts.push(not_open.to_string());
     }
-    match kind {
-        PointKind::Identity | PointKind::Titles => parts.push(NOT_ON_THIS_SHEET.to_string()),
-        PointKind::Rip => parts.push(RIP_CHOICE.to_string()),
-        _ => {}
+    if kind == PointKind::Rip {
+        parts.push(RIP_CHOICE.to_string());
     }
     format!("{label}: {}", parts.join(" "))
+}
+
+/// Sentence 2 (T34-R9): the titles whose decisions hold one path, by key, as `a and b` or `a, b and c`.
+fn one_file(keys: &[String]) -> String {
+    let named = match keys {
+        [rest @ .., last] if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => keys.join(""),
+    };
+    format!(
+        "Titles {named} would be filed as one file. Say which is the film, name the other as a cut, or mark it not \
+         wanted."
+    )
+}
+
+/// `text` with its first letter in lower case, for a sentence that follows a point's label.
+fn lower_first(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_lowercase().chain(chars).collect(),
+        None => String::new(),
+    }
 }
 
 fn capitalised(text: &str) -> String {
@@ -628,7 +711,116 @@ fn item_kind(kind: PointKind) -> Option<ItemKind> {
         PointKind::Audio => Some(ItemKind::Audio),
         PointKind::Subtitles => Some(ItemKind::Subtitle),
         PointKind::Collision => Some(ItemKind::Collision),
-        PointKind::Identity | PointKind::Titles | PointKind::Rip => None,
+        PointKind::Titles => Some(ItemKind::Title),
+        PointKind::Identity | PointKind::Rip => None,
+    }
+}
+
+/// `DocTitle.role` of a title: `planned`'s role in the answers' own words, with a feature's edition name taken from
+/// its `decision` when it has one, else from the plan.
+fn role_of(planned: Option<&PlannedTitle>, decision: Option<&FileDecision>) -> String {
+    match planned.map(|planned| &planned.role) {
+        Some(PlannedRole::NotWanted) => "not_wanted".to_string(),
+        Some(PlannedRole::Episode(_)) => "episode".to_string(),
+        Some(PlannedRole::Feature { edition, theatrical }) => {
+            let name = decision.and_then(|decision| decision.edition.clone()).or_else(|| edition.clone());
+            match name.filter(|name| !name.is_empty()) {
+                Some(name) if !theatrical => format!("cut {name}"),
+                _ => "feature".to_string(),
+            }
+        }
+        None => "feature".to_string(),
+    }
+}
+
+/// A title's length as `h:mm:ss`, its chapters and its size in decimal gigabytes, three spaces apart; a length or a
+/// size the scan does not give is left out.
+fn title_facts(scanned: &Title) -> String {
+    let mut facts = Vec::new();
+    if let Some(seconds) = scanned.seconds {
+        facts.push(format!("{}:{:02}:{:02}", seconds / 3600, seconds % 3600 / 60, seconds % 60));
+    }
+    facts.push(match scanned.chapters {
+        0 => "no chapters".to_string(),
+        1 => "1 chapter".to_string(),
+        n => format!("{n} chapters"),
+    });
+    if let Some(bytes) = scanned.size {
+        facts.push(format!("{:.1} GB", bytes as f64 / 1e9));
+    }
+    facts.join("   ")
+}
+
+/// A film's title item (T34-R8): its role as it stands, its facts, and its staged file to watch.
+fn title_item(key: &str, scanned: &Title, staged: Option<&String>, role: &str) -> Item {
+    Item {
+        id: format!("{key} title"),
+        kind: ItemKind::Title,
+        title: scanned.number,
+        stream: None,
+        path: staged.cloned(),
+        describe: title_facts(scanned),
+        stands: role.to_string(),
+        order_if_kept: None,
+        answers: TITLE_ANSWERS.iter().map(|answer| answer.to_string()).collect(),
+        evidence: Vec::new(),
+    }
+}
+
+/// Whether `title` is wanted: its planned role is not `NotWanted` (T34-R5).
+fn wanted(plan: &Plan, title: &TitleRecord) -> bool {
+    !plan.titles.iter().any(|planned| planned.key == title.key && planned.role == PlannedRole::NotWanted)
+}
+
+/// The final paths that the decisions of two or more wanted titles hold (T34-R9), each with its titles' keys in plan
+/// order.
+fn shared_paths(record: &JobRecord, plan: &Plan) -> Vec<(String, Vec<String>)> {
+    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    for planned in &plan.titles {
+        let Some(title) = record.titles.iter().find(|title| title.key == planned.key) else { continue };
+        let path = title.decision.as_ref().and_then(|decision| decision.path.as_ref());
+        let Some(path) = path.filter(|_| planned.role != PlannedRole::NotWanted) else { continue };
+        match groups.iter_mut().find(|(shared, _)| same_path(shared, &path.path)) {
+            Some((_, keys)) => keys.push(title.key.clone()),
+            None => groups.push((path.path.clone(), vec![title.key.clone()])),
+        }
+    }
+    groups.retain(|(_, keys)| keys.len() > 1);
+    groups
+}
+
+/// `ONLY_DISCARD` when `plan` is TV and the job has tv_unmapped, or a wanted title with no path (T34-R10).
+fn only_discard(record: &JobRecord, plan: &Plan) -> Option<String> {
+    if plan.kind != Kind::Tv {
+        return None;
+    }
+    let unmapped = plan.reviews.contains(&ReviewReason::TvUnmapped)
+        || record.titles.iter().any(|title| title_reasons(title).contains(&ReviewReason::TvUnmapped));
+    let has_path = |title: &TitleRecord| title.decision.as_ref().is_some_and(|decision| decision.path.is_some());
+    let pathless = record.titles.iter().any(|title| wanted(plan, title) && !has_path(title));
+    (unmapped || pathless).then(|| ONLY_DISCARD.to_string())
+}
+
+/// The identity's list (T34-R12): the results of `search` whose identity `plan` holds as plausible, in the search's
+/// order; when none is, its first `CANDIDATES_MAX` results; empty with no search.
+fn candidates(plan: &Plan, search: Option<&TmdbSearch>) -> Vec<IdentityCandidate> {
+    let found: Vec<IdentityCandidate> = search
+        .into_iter()
+        .flat_map(|search| &search.results)
+        .filter_map(|result| {
+            let identity = result.identity()?;
+            let title = result.display_title().to_string();
+            Some(IdentityCandidate { kind: identity.kind, id: identity.id, title, year: result.year() })
+        })
+        .collect();
+    let plausible = |each: &&IdentityCandidate| {
+        plan.identity.plausible.contains(&TmdbIdentity { kind: each.kind, id: each.id })
+    };
+    let chosen: Vec<IdentityCandidate> = found.iter().filter(plausible).cloned().collect();
+    if chosen.is_empty() {
+        found.into_iter().take(CANDIDATES_MAX).collect()
+    } else {
+        chosen
     }
 }
 
@@ -654,14 +846,19 @@ pub fn nothing_to_review(record: &JobRecord) -> Option<String> {
 
 /// The review document of a job held at the disposition gate or filed (phase 3 design, part 6.2; rulings T32-R1 to
 /// T32-R4): its points in spec 8.8's order of reasons (a held job's only for the reasons it carries; with `all`, or for
-/// a filed job, every title also gets an audio and a subtitles point listing all its items), and every ripped title with
-/// its items. No reason raises a point on a filed job: the owner approved its reasons when it was filed, so its sheet
-/// has no open point (phase 3 design, part 7; ruling T33-E27), only the two points of each title that say each track
-/// can still be changed, and no collision item (ruling T33-R1). `ReviewDoc.reasons` still lists what the record
-/// carries. Err is `nothing_to_review`'s refusal
-/// first, and Err for a title or stream the scan lacks. A title whose final path is in `nothing_at` (and holds no file)
-/// has its collision point without an item and says nothing is there (phase 3 design, part 6.7). Def: P3-T4. Use:
-/// P3-T5, P3-T8, P3-T9, P3-T14.
+/// a filed job, the identity and titles points, and every title's audio and subtitles points listing all its items),
+/// and every ripped title with its items. No reason raises a point on a filed job: the owner approved its reasons when
+/// it was filed, so its sheet has no open point (phase 3 design, part 7; ruling T33-E27), only the points that say
+/// each item can still be changed, and no collision item (ruling T33-R1). `ReviewDoc.reasons` still lists what the
+/// record carries. The identity point lists `IDENTITY_ID`, and the identity's list comes from `inputs.search`
+/// (T34-R12). A film's titles point holds each title's item in plan order; a TV job's holds none and cannot be
+/// answered. A title that is not wanted has only its title item. When the decisions of two titles hold one path, the
+/// path is the titles point's (T34-R9): path_collision is one of its reasons, its sentence ends with sentence 2, and
+/// the path gives no collision item or point. A TV job with tv_unmapped or a wanted title with no path gets
+/// `only_discard`, and none of its points can be answered (T34-R10). Err is `nothing_to_review`'s refusal first, and
+/// Err for a title or stream the scan lacks. A title whose final path is in `nothing_at` (and holds no file) has its
+/// collision point without an item and says nothing is there (phase 3 design, part 6.7). Def: P3-T4. Use: P3-T5,
+/// P3-T8, P3-T9, P3-T14.
 pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
     let record = inputs.record;
     if let Some(refusal) = nothing_to_review(record) {
@@ -674,6 +871,10 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
     let Some(plan) = record.plan.as_ref() else { unreachable!("nothing_to_review refuses a job with no plan") };
     let filed = held == HeldAs::Filed;
     let every = inputs.all || filed;
+    let tv = plan.kind == Kind::Tv;
+    let only_discard = only_discard(record, plan);
+    // No reason raises a point on a filed job, so a shared path is the titles point's only on a held one.
+    let shared = if filed { Vec::new() } else { shared_paths(record, plan) };
 
     let mut ordered: Vec<&TitleRecord> = record.titles.iter().collect();
     ordered.sort_by(|a, b| a.key.cmp(&b.key));
@@ -686,15 +887,27 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
             job_reasons.extend(reasons.iter().copied());
         }
         let scanned = inputs.disc.title(title.scan_title)?;
+        let planned = plan.titles.iter().find(|planned| planned.key == title.key);
+        let role = role_of(planned, title.decision.as_ref());
         let mut items = Vec::new();
+        if !tv {
+            items.push(title_item(&title.key, scanned, inputs.staged.get(&title.key), &role));
+        }
         // The final path of a title whose collision point has nothing at it: no collision item, only the sentence.
         let mut nothing_at: Option<String> = None;
-        if let Some(decision) = &title.decision {
+        // Whether the title's path is one another title's decision holds too (T34-R9).
+        let mut on_shared_path = false;
+        if let Some(decision) = title.decision.as_ref().filter(|_| wanted(plan, title)) {
             items.extend(audio_items(&title.key, scanned, decision)?);
             items.extend(subtitle_items(inputs, &title.key, scanned, decision)?);
+            on_shared_path = decision.path.as_ref().is_some_and(|path| {
+                shared.iter().any(|(shared, _)| same_path(shared, &path.path))
+            });
             // A filed job has no collision item (ruling T33-R1), whatever its record still carries.
-            if let Some(path) =
-                decision.path.as_ref().filter(|_| !filed && reasons.contains(&ReviewReason::PathCollision))
+            if let Some(path) = decision
+                .path
+                .as_ref()
+                .filter(|_| !filed && !on_shared_path && reasons.contains(&ReviewReason::PathCollision))
             {
                 if is_empty_spot(inputs, &path.path) {
                     nothing_at = Some(path.path.clone());
@@ -709,11 +922,13 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
                 .filter(|item| Some(item.kind) == item_kind(kind))
                 .map(|item| item.id.clone())
                 .collect();
-            // A filed job's reasons were approved with it, so none of them raises a point.
+            // A filed job's reasons were approved with it, so none of them raises a point; a shared path's
+            // path_collision is the titles point's.
+            let shared_collision = |reason: ReviewReason| on_shared_path && reason == ReviewReason::PathCollision;
             let raised: Vec<ReviewReason> = reasons
                 .iter()
                 .copied()
-                .filter(|reason| !filed && raises(*reason, kind, !ids.is_empty()))
+                .filter(|reason| !filed && raises(*reason, kind, !ids.is_empty()) && !shared_collision(*reason))
                 .collect();
             let shown_anyway = every && matches!(kind, PointKind::Audio | PointKind::Subtitles) && !ids.is_empty();
             if raised.is_empty() && !shown_anyway {
@@ -721,14 +936,14 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
             }
             let sentence = match (&nothing_at, kind) {
                 (Some(path), PointKind::Collision) => format!("Nothing is at {path} now. {NOTHING_AT_PATH}"),
-                _ => point_sentence(kind, &raised),
+                _ => point_sentence(kind, &raised, &[]),
             };
             points.push(Point {
                 kind,
                 sentence,
                 reasons: raised,
                 title_key: Some(title.key.clone()),
-                answerable: !ids.is_empty(),
+                answerable: !ids.is_empty() && only_discard.is_none(),
                 items: ids,
             });
         }
@@ -740,22 +955,48 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
             bytes: scanned.size,
             staged_path: inputs.staged.get(&title.key).cloned(),
             final_path: title.decision.as_ref().and_then(|decision| decision.path.as_ref()).map(|path| path.path.clone()),
+            role,
             items,
         });
     }
     let job_reasons = sorted_unique(job_reasons);
-    for kind in [PointKind::Identity, PointKind::Titles] {
-        let raised: Vec<ReviewReason> = job_reasons.iter().copied().filter(|reason| kind_of(*reason) == kind).collect();
-        if !raised.is_empty() {
-            points.push(Point {
-                kind,
-                sentence: point_sentence(kind, &raised),
-                reasons: raised,
-                title_key: None,
-                answerable: false,
-                items: Vec::new(),
-            });
-        }
+    let raised = |kind: PointKind| -> Vec<ReviewReason> {
+        job_reasons.iter().copied().filter(|reason| kind_of(*reason) == kind).collect()
+    };
+    let identity = raised(PointKind::Identity);
+    if !identity.is_empty() || every {
+        points.push(Point {
+            kind: PointKind::Identity,
+            sentence: point_sentence(PointKind::Identity, &identity, &[]),
+            reasons: identity,
+            title_key: None,
+            answerable: only_discard.is_none(),
+            items: vec![IDENTITY_ID.to_string()],
+        });
+    }
+    let mut titles_raised = raised(PointKind::Titles);
+    if !shared.is_empty() {
+        titles_raised.push(ReviewReason::PathCollision);
+    }
+    let titles_raised = sorted_unique(titles_raised);
+    // A TV job's titles point has nothing to show unless a reason raises it.
+    if !titles_raised.is_empty() || (every && !tv) {
+        // Each title's item, in plan order; a TV job's titles have none.
+        let ids: Vec<String> = plan
+            .titles
+            .iter()
+            .filter(|planned| !tv && titles.iter().any(|shown| shown.key == planned.key))
+            .map(|planned| format!("{} title", planned.key))
+            .collect();
+        let more: Vec<String> = shared.iter().map(|(_, keys)| one_file(keys)).collect();
+        points.push(Point {
+            kind: PointKind::Titles,
+            sentence: point_sentence(PointKind::Titles, &titles_raised, &more),
+            reasons: titles_raised,
+            title_key: None,
+            answerable: !ids.is_empty() && only_discard.is_none(),
+            items: ids,
+        });
     }
     // Spec 8.8's order: the kinds follow the table's order of reasons; within a kind, the job's point, then by title.
     points.sort_by(|a, b| (a.kind, &a.title_key).cmp(&(b.kind, &b.title_key)));
@@ -770,12 +1011,16 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
             confidence: plan.identity.confidence,
             title: plan.identity.title.clone(),
             year: plan.identity.year,
+            tmdb: plan.identity.tmdb,
+            candidates: candidates(plan, inputs.search),
+            searched: inputs.search.is_some(),
         },
         reasons: job_summary(record).review_reasons,
         notes: record.notes.clone(),
         points,
         titles,
         cannot_refile: (held == HeldAs::Filed).then(|| cannot_refile(inputs.rip)).flatten(),
+        only_discard,
     })
 }
 
@@ -866,6 +1111,11 @@ pub fn answers_of(doc: &ReviewDoc, words: &[(String, String)]) -> Result<Answers
                     None => SubtitleOverride::Drop,
                 };
                 overrides.subtitles.push(SubtitleTrackOverride { title: item.title, stream: stream_of(item)?, action });
+            }
+            // Task 6 of pull request 4 takes title answers; until then they are refused as `check` refuses them.
+            ItemKind::Title => {
+                let refused = "which film this is and which titles to file cannot be answered on this sheet yet";
+                return Err(refused.to_string());
             }
             ItemKind::Collision => {
                 let action = word.parse::<Collision>()?;
@@ -1021,6 +1271,8 @@ fn choices(kind: ItemKind) -> &'static [Choice] {
         ItemKind::Audio => &AUDIO_CHOICES,
         ItemKind::Subtitle => &SUBTITLE_CHOICES,
         ItemKind::Collision => &COLLISION_CHOICES,
+        // Task 6 of pull request 4 gives a title its choices.
+        ItemKind::Title => &[],
     }
 }
 
@@ -1033,10 +1285,11 @@ pub fn letter_word(item: &Item, letter: &str) -> Option<&'static str> {
         .map(|(_, word, _)| *word)
 }
 
-/// What an item's question calls it: `track <stream>`, or `the file at <path>` for a collision (or an item with no
-/// stream).
+/// What an item's question calls it: `title <key>` for a title, `track <stream>`, or `the file at <path>` for a
+/// collision (or an item with no stream).
 fn item_name(item: &Item) -> String {
     match (item.kind, item.stream) {
+        (ItemKind::Title, _) => format!("title {}", title_key_of(item)),
         (ItemKind::Collision, _) | (_, None) => format!("the file at {}", item.path.as_deref().unwrap_or(&item.describe)),
         (_, Some(stream)) => format!("track {stream}"),
     }
@@ -1092,6 +1345,49 @@ fn step_words(step: &str) -> String {
     }
 }
 
+/// A title item's key: its ID without ` title`.
+fn title_key_of(item: &Item) -> &str {
+    item.id.strip_suffix(" title").unwrap_or(&item.id)
+}
+
+/// A title's role as its row and `As it stands:` say it (sentence 1).
+fn role_words(role: &str) -> String {
+    match role {
+        "feature" => "the film".to_string(),
+        "not_wanted" => "not wanted".to_string(),
+        "episode" => "an episode".to_string(),
+        other => match other.strip_prefix("cut ") {
+            Some(name) => format!("the cut \"{name}\""),
+            None => other.to_string(),
+        },
+    }
+}
+
+/// `film` or `TV show` (sentence 3).
+fn kind_words(kind: TmdbKind) -> &'static str {
+    match kind {
+        TmdbKind::Movie => "film",
+        TmdbKind::Tv => "TV show",
+    }
+}
+
+/// A title and its year in brackets when it has one.
+fn titled(title: &str, year: Option<i32>) -> String {
+    match year {
+        Some(year) => format!("{title} ({year})"),
+        None => title.to_string(),
+    }
+}
+
+/// The identity as it stands: its kind, title and year, and its TMDb ID; `not known` with no TMDb identity.
+fn identity_standing(identity: &DocIdentity) -> String {
+    let Some(tmdb) = identity.tmdb else { return "not known".to_string() };
+    match &identity.title {
+        Some(title) => format!("{} {}, TMDb {}", kind_words(tmdb.kind), titled(title, identity.year), tmdb.id),
+        None => format!("{}, TMDb {}", kind_words(tmdb.kind), tmdb.id),
+    }
+}
+
 /// The head line's last sentence: how many open points this sheet can answer and how many it cannot yet. A filed job
 /// has no open point (`build` raises none for it), so its head line says `Nothing is open.`
 fn open_words(answerable: usize, unanswerable: usize) -> String {
@@ -1123,20 +1419,25 @@ fn evidence_text(item: &Item) -> Option<String> {
 /// What an item stands as, for the point's `As it stands:` line.
 fn standing(item: &Item) -> String {
     match (item.kind, item.stream) {
+        (ItemKind::Title, _) => format!("title {} {}", title_key_of(item), role_words(&item.stands)),
         (ItemKind::Collision, _) | (_, None) => format!("{}: not answered", item.path.as_deref().unwrap_or(&item.describe)),
         (_, Some(stream)) => format!("track {stream} {}", item.stands),
     }
 }
 
 /// The sheet of a review document (phase 3 design, part 6.3), without the questions: the head line, each point with
-/// its sentence, its tracks and what stands, and the path each title files as. Every point is shown in the document's
-/// order, numbered from 1. Def: P3-T5. Use: P3-T9, P3-T13, P3-T14.
+/// its sentence, its rows and what stands, the path each title files as, and last `only_discard`. Every point is shown
+/// in the document's order, numbered from 1. An identity point's rows are the identity's list (sentence 3), a titles
+/// point's are its titles, each with its path to watch (sentence 1), and every other point's are its tracks or its
+/// collision. Def: P3-T5. Use: P3-T9, P3-T13, P3-T14.
 pub fn render(doc: &ReviewDoc) -> String {
     let when = day_month(doc.since_unix);
     let since = if doc.held == HeldAs::Filed { format!("Filed on {when}.") } else { format!("Held since {when}.") };
-    // Identity and titles points wait for a later version; every other open point is settled on this sheet.
+    // A TV job's titles point, and every point of a job that can only be kept or discarded, wait for a later version;
+    // every other open point is settled on this sheet.
     let open = |later: bool| {
-        let waits = |point: &Point| matches!(point.kind, PointKind::Identity | PointKind::Titles);
+        let waits =
+            |point: &Point| doc.only_discard.is_some() || (point.kind == PointKind::Titles && !point.answerable);
         doc.points.iter().filter(|point| !point.reasons.is_empty() && waits(point) == later).count()
     };
     let mut out = format!(
@@ -1149,8 +1450,7 @@ pub fn render(doc: &ReviewDoc) -> String {
         out.push('\n');
         let label = format!("{}. ", number + 1);
         let indent = " ".repeat(label.len());
-        // The closing line below says what NOT_ON_THIS_SHEET says, so it is not shown twice.
-        let body = point.sentence.strip_suffix(NOT_ON_THIS_SHEET).unwrap_or(&point.sentence);
+        let body = point.sentence.as_str();
         // One sentence per line; `split_inclusive` keeps each sentence's own full stop. The nothing-at-the-path sentence
         // holds a path, which may hold ". " ("Dr. X"), so its path part is kept whole and only its fixed part is split off.
         // Any later sentence that holds a path must be added to this guard, or its path is split at a ". " in it.
@@ -1165,7 +1465,11 @@ pub fn render(doc: &ReviewDoc) -> String {
             out.push('\n');
         }
         let items: Vec<&Item> = point.items.iter().filter_map(|id| items_of(doc).find(|item| &item.id == id)).collect();
-        if !items.is_empty() {
+        if point.kind == PointKind::Identity {
+            identity_rows(&mut out, &indent, &doc.identity);
+        } else if point.kind == PointKind::Titles {
+            title_rows(&mut out, &indent, &items);
+        } else if !items.is_empty() {
             out.push('\n');
             let names: Vec<String> = items
                 .iter()
@@ -1197,10 +1501,6 @@ pub fn render(doc: &ReviewDoc) -> String {
             let stands: Vec<String> = items.iter().map(|item| standing(item)).collect();
             out.push_str(&format!("{indent}As it stands: {}.\n", stands.join(", ")));
         }
-        if matches!(point.kind, PointKind::Identity | PointKind::Titles) {
-            out.push('\n');
-            out.push_str(&format!("{indent}This can be answered from a later version of lazymkv.\n"));
-        }
     }
     let finals: Vec<&String> = doc.titles.iter().filter_map(|title| title.final_path.as_ref()).collect();
     if !finals.is_empty() {
@@ -1214,7 +1514,48 @@ pub fn render(doc: &ReviewDoc) -> String {
         out.push_str(sentence);
         out.push('\n');
     }
+    if let Some(sentence) = &doc.only_discard {
+        out.push('\n');
+        out.push_str(sentence);
+        out.push('\n');
+    }
     out
+}
+
+/// The identity point's rows (sentence 3): its list numbered from 1, or that TMDb gave none when the job has a saved
+/// search with no result (T34-E8); then the identity as it stands.
+fn identity_rows(out: &mut String, indent: &str, identity: &DocIdentity) {
+    out.push('\n');
+    for (at, found) in identity.candidates.iter().enumerate() {
+        let (number, kind) = (at + 1, kind_words(found.kind));
+        out.push_str(&format!("{indent}{number}. {kind}   {}   TMDb {}\n", titled(&found.title, found.year), found.id));
+    }
+    if identity.candidates.is_empty() && identity.searched {
+        out.push_str(&format!("{indent}{NO_SEARCH_RESULT}\n"));
+    }
+    if !identity.candidates.is_empty() || identity.searched {
+        out.push('\n');
+    }
+    out.push_str(&format!("{indent}As it stands: {}.\n", identity_standing(identity)));
+}
+
+/// A titles point's rows (sentence 1): each title's key, facts and role, and its path to watch; then the roles as
+/// they stand. A point with no title item has none.
+fn title_rows(out: &mut String, indent: &str, items: &[&Item]) {
+    if items.is_empty() {
+        return;
+    }
+    out.push('\n');
+    for item in items {
+        let (key, role) = (title_key_of(item), role_words(&item.stands));
+        out.push_str(&format!("{indent}title {key}   {}   {role}\n", item.describe));
+        if let Some(path) = &item.path {
+            out.push_str(&format!("{indent}To watch: {path}\n"));
+        }
+    }
+    out.push('\n');
+    let stands: Vec<String> = items.iter().map(|item| standing(item)).collect();
+    out.push_str(&format!("{indent}As it stands: {}.\n", stands.join(", ")));
 }
 
 #[cfg(test)]
@@ -1471,6 +1812,7 @@ mod tests {
             nothing_at: &BTreeSet::new(),
             all,
             rip: RipCheck::Kept,
+            search: None,
         })
     }
 
@@ -1487,6 +1829,7 @@ mod tests {
             nothing_at: &BTreeSet::new(),
             all: false,
             rip,
+            search: None,
         })
         .unwrap()
     }
@@ -1497,6 +1840,10 @@ mod tests {
 
     fn item<'a>(doc: &'a ReviewDoc, id: &str) -> &'a Item {
         doc.titles.iter().flat_map(|title| &title.items).find(|item| item.id == id).unwrap()
+    }
+
+    fn audio_point(doc: &ReviewDoc) -> &Point {
+        doc.points.iter().find(|point| point.kind == PointKind::Audio).unwrap()
     }
 
     fn words(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -1512,8 +1859,17 @@ mod tests {
         assert_eq!(doc.reasons, vec![ReviewReason::SubtitleAmbiguous]);
         assert_eq!(
             doc.identity,
-            DocIdentity { step: "tmdb_one".to_string(), confidence: 0.90, title: Some("F".to_string()), year: Some(2000) }
+            DocIdentity {
+                step: "tmdb_one".to_string(),
+                confidence: 0.90,
+                title: Some("F".to_string()),
+                year: Some(2000),
+                tmdb: Some(TmdbIdentity { kind: TmdbKind::Movie, id: 1 }),
+                candidates: vec![],
+                searched: false,
+            }
         );
+        assert_eq!(doc.only_discard, None);
         assert_eq!(doc.points.len(), 1, "{:?}", doc.points);
         let point = &doc.points[0];
         assert_eq!(point.kind, PointKind::Subtitles);
@@ -1595,8 +1951,8 @@ mod tests {
         let disc = film_disc();
         let doc = sheet(&record(&disc), &disc, true);
         let kinds: Vec<PointKind> = doc.points.iter().map(|point| point.kind).collect();
-        assert_eq!(kinds, vec![PointKind::Audio, PointKind::Subtitles]);
-        let audio = &doc.points[0];
+        assert_eq!(kinds, vec![PointKind::Identity, PointKind::Titles, PointKind::Audio, PointKind::Subtitles]);
+        let audio = &doc.points[2];
         assert_eq!(audio.items, vec!["t00-00801 audio 1", "t00-00801 audio 8"]);
         assert!(audio.reasons.is_empty() && audio.answerable);
         let one = item(&doc, "t00-00801 audio 1");
@@ -1619,7 +1975,8 @@ mod tests {
         filed.filed_unix = Some(1_800_001_000);
         let doc = sheet(&filed, &disc, false);
         assert_eq!((doc.held, doc.since_unix), (HeldAs::Filed, 1_800_001_000));
-        assert_eq!(doc.points.iter().map(|point| point.kind).collect::<Vec<_>>(), vec![PointKind::Audio, PointKind::Subtitles]);
+        let kinds = vec![PointKind::Identity, PointKind::Titles, PointKind::Audio, PointKind::Subtitles];
+        assert_eq!(doc.points.iter().map(|point| point.kind).collect::<Vec<_>>(), kinds);
     }
 
     #[test]
@@ -1632,23 +1989,30 @@ mod tests {
         // The record's reasons stay on the document: the engine's approval and re-filing read them.
         assert_eq!(doc.reasons, vec![ReviewReason::SubtitleAmbiguous, ReviewReason::ReadErrors]);
         let kinds: Vec<PointKind> = doc.points.iter().map(|point| point.kind).collect();
-        assert_eq!(kinds, vec![PointKind::Audio, PointKind::Subtitles]);
+        assert_eq!(kinds, vec![PointKind::Identity, PointKind::Titles, PointKind::Audio, PointKind::Subtitles]);
         for point in &doc.points {
             assert!(point.reasons.is_empty(), "{point:?}");
-            assert!(point.sentence.ends_with(NOTHING_OPEN), "{point:?}");
+            let not_open = match point.kind {
+                PointKind::Identity => IDENTITY_NOT_OPEN,
+                PointKind::Titles => TITLES_NOT_OPEN,
+                _ => NOTHING_OPEN,
+            };
+            assert!(point.sentence.ends_with(not_open), "{point:?}");
         }
         let text = render(&doc);
         assert!(text.starts_with("Filed on 15 Jan. Identified by TMDb (0.90). Nothing is open.\n"), "{text}");
     }
 
+    /// A filed job's identity point is always shown (phase 3 pull request 4, Task 5), and its reason opens nothing.
     #[test]
-    fn a_filed_job_with_a_job_reason_shows_no_identity_point() {
+    fn a_filed_job_with_a_job_reason_shows_its_identity_point_not_open() {
         let disc = film_disc();
         let mut filed = filed_record(&disc);
         filed.plan.as_mut().unwrap().reviews = vec![ReviewReason::IdentityUnknown];
         decided(&mut filed).reviews = vec![ReviewReason::IdentityUnknown];
         let doc = sheet(&filed, &disc, false);
-        assert!(doc.points.iter().all(|point| point.kind != PointKind::Identity), "{:?}", doc.points);
+        let identity = doc.points.iter().find(|point| point.kind == PointKind::Identity).unwrap();
+        assert_eq!(identity.sentence, format!("Which film: {IDENTITY_NOT_OPEN}"));
         assert!(doc.points.iter().all(|point| point.reasons.is_empty()), "{:?}", doc.points);
         assert_eq!(doc.reasons, vec![ReviewReason::IdentityUnknown]);
         assert!(render(&doc).contains(" Nothing is open.\n"));
@@ -1687,7 +2051,7 @@ mod tests {
         assert!(doc.points.iter().any(|point| point.kind == PointKind::Rip));
         let text = render(&doc);
         let head = text.lines().next().unwrap();
-        assert!(head.ends_with("2 points need your answer. One more cannot be answered yet."), "{text}");
+        assert!(head.ends_with(" 3 points need your answer."), "{text}");
     }
 
     /// The sentences of a filed job that cannot be filed again (T33-R13), as the plan lists them.
@@ -1779,7 +2143,8 @@ mod tests {
         // Derived and unwanted-language audio is never an item.
         let mut derived = held.clone();
         decided(&mut derived).audio.dropped = vec![(8, crate::tracks::audio::AudioDrop::Derived)];
-        assert!(doc_with(&derived, &disc, true, &BTreeMap::new()).unwrap().points[0].items == vec!["t00-00801 audio 1"]);
+        let derived_doc = doc_with(&derived, &disc, true, &BTreeMap::new()).unwrap();
+        assert_eq!(audio_point(&derived_doc).items, vec!["t00-00801 audio 1"]);
     }
 
     #[test]
@@ -1791,7 +2156,7 @@ mod tests {
         audio.kept.truncate(1);
         audio.dropped = vec![(8, crate::tracks::audio::AudioDrop::Menu { role: crate::menu::AudioRole::Commentary })];
         let doc = sheet(&held, &disc, true);
-        assert_eq!(doc.points[0].items, vec!["t00-00801 audio 1", "t00-00801 audio 8"]);
+        assert_eq!(audio_point(&doc).items, vec!["t00-00801 audio 1", "t00-00801 audio 8"]);
         let eight = item(&doc, "t00-00801 audio 8");
         assert_eq!(eight.kind, ItemKind::Audio);
         assert_eq!(eight.answers, AUDIO_ANSWERS.iter().map(|answer| answer.to_string()).collect::<Vec<String>>());
@@ -1867,6 +2232,7 @@ mod tests {
             nothing_at,
             all: false,
             rip: RipCheck::Kept,
+            search: None,
         })
         .unwrap()
     }
@@ -1935,6 +2301,7 @@ mod tests {
             nothing_at: &nothing_at,
             all: false,
             rip: RipCheck::Kept,
+            search: None,
         })
         .unwrap();
         assert_eq!(doc.points[0].sentence, format!("Nothing is at {dotted} now. {NOTHING_AT_PATH}"));
@@ -1976,25 +2343,28 @@ mod tests {
         assert_eq!(both, doc);
     }
 
+    /// The TV point is the only one left that this sheet cannot answer (T34-R10): a point of the job with no item, and
+    /// on such a job an identity point cannot be answered either.
     #[test]
     fn an_identity_reason_gives_a_point_that_cannot_be_answered_yet() {
         let disc = film_disc();
-        let mut held = record(&disc);
+        let mut held = tv_record(&disc);
         held.plan.as_mut().unwrap().reviews = vec![ReviewReason::IdentityUnknown];
-        decided(&mut held).reviews = vec![ReviewReason::IdentityUnknown, ReviewReason::SubtitleAmbiguous];
+        decided(&mut held).reviews = vec![ReviewReason::IdentityUnknown, ReviewReason::TvUnmapped];
         let doc = sheet(&held, &disc, false);
-        assert_eq!(doc.points.iter().map(|point| point.kind).collect::<Vec<_>>(), vec![PointKind::Identity, PointKind::Subtitles]);
+        let kinds: Vec<PointKind> = doc.points.iter().map(|point| point.kind).collect();
+        assert_eq!(kinds, vec![PointKind::Identity, PointKind::Titles]);
         let identity = &doc.points[0];
         assert_eq!(identity.reasons, vec![ReviewReason::IdentityUnknown]);
         assert_eq!(identity.title_key, None);
-        assert!(!identity.answerable && identity.items.is_empty());
+        assert!(!identity.answerable);
+        assert_eq!(identity.items, vec![IDENTITY_ID]);
         assert!(identity.sentence.contains("which film"), "{}", identity.sentence);
         assert!(!identity.sentence.contains('_'), "{}", identity.sentence);
-        // A titles reason is the same: a point of the job that cannot be answered here.
-        held.plan.as_mut().unwrap().reviews = vec![ReviewReason::UnnamedCut];
-        decided(&mut held).reviews = vec![ReviewReason::UnnamedCut];
-        let titles = &doc_with(&held, &disc, false, &BTreeMap::new()).unwrap().points[0];
+        let titles = &doc.points[1];
         assert_eq!((titles.kind, titles.title_key.as_deref(), titles.answerable), (PointKind::Titles, None, false));
+        assert_eq!(titles.reasons, vec![ReviewReason::TvUnmapped]);
+        assert!(titles.items.is_empty());
     }
 
     #[test]
@@ -2205,8 +2575,10 @@ mod tests {
         two.plan.as_mut().unwrap().titles.push(planned);
         let doc = sheet(&two, &disc, true);
         let ids = |at: usize| doc.titles[at].items.iter().map(|item| item.id.clone()).collect::<Vec<String>>();
-        assert_eq!(ids(0), vec!["t00-00801 audio 1", "t00-00801 audio 8", "t00-00801 sub 9", "t00-00801 sub 33"]);
-        assert_eq!(ids(1), vec!["t00-00805 audio 1", "t00-00805 audio 8", "t00-00805 sub 9"]);
+        let first =
+            ["t00-00801 title", "t00-00801 audio 1", "t00-00801 audio 8", "t00-00801 sub 9", "t00-00801 sub 33"];
+        assert_eq!(ids(0), first);
+        assert_eq!(ids(1), vec!["t00-00805 title", "t00-00805 audio 1", "t00-00805 audio 8", "t00-00805 sub 9"]);
         let answered = answers_of(&doc, &words(&[("t00-00801 sub 9", "sdh"), ("t00-00805 sub 9", "forced")])).unwrap();
         let subtitles: Vec<(u32, u32, SubtitleOverride)> =
             answered.overrides.subtitles.iter().map(|entry| (entry.title, entry.stream, entry.action.clone())).collect();
@@ -2250,7 +2622,7 @@ mod tests {
         let collisions = BTreeMap::from([(FINAL.to_string(), "1 bytes, 2026-11-01".to_string())]);
         let doc = doc_with(&held, &disc, true, &collisions).unwrap();
         let text = serde_json::to_string(&doc).unwrap();
-        assert!(text.starts_with(r#"{"format":"lazymkv review document v1","job":"job-1","held":"gate","#), "{text}");
+        assert!(text.starts_with(r#"{"format":"lazymkv review document v2","job":"job-1","held":"gate","#), "{text}");
         assert!(text.contains(r#""kind":"subtitles""#) && text.contains(r#""kind":"subtitle""#), "{text}");
         assert_eq!(serde_json::from_str::<ReviewDoc>(&text).unwrap(), doc);
     }
@@ -2416,6 +2788,7 @@ mod tests {
             nothing_at: &nowhere,
             all: false,
             rip: RipCheck::Kept,
+            search: None,
         })
         .unwrap()
     }
@@ -2449,15 +2822,19 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
         assert!(text.contains("track 9   English  1,224 lines   \"Where are you going?\" / \"Wait.\"\n"), "{text}");
     }
 
+    /// The TV point says why it waits, and the sheet ends with sentence 4 (T34-R10); the two lines of pull request 2
+    /// about a later version are gone.
     #[test]
     fn a_point_that_cannot_be_answered_says_when_it_can() {
         let disc = film_disc();
-        let mut held = record(&disc);
-        held.plan.as_mut().unwrap().reviews = vec![ReviewReason::IdentityUnknown];
-        decided(&mut held).reviews = vec![ReviewReason::IdentityUnknown];
+        let mut held = tv_record(&disc);
+        decided(&mut held).reviews = vec![ReviewReason::TvUnmapped];
         let text = render(&sheet(&held, &disc, false));
-        assert!(text.contains("1. Which film: lazymkv could not tell which film this disc holds."), "{text}");
-        assert!(text.contains("\n   This can be answered from a later version of lazymkv.\n"), "{text}");
+        let first = "1. Titles: this looks like a TV disc, and no database says which episodes its titles are.\n";
+        assert!(text.contains(first), "{text}");
+        assert!(text.contains("\n   lazymkv cannot file episodes yet.\n"), "{text}");
+        assert!(text.ends_with(&format!("\n\n{ONLY_DISCARD}\n")), "{text}");
+        assert!(!text.contains("later version"), "{text}");
         assert!(!text.contains("cannot answer it yet"), "{text}");
         assert!(!text.contains("track "), "{text}");
     }
@@ -2483,8 +2860,8 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
         decided(&mut filed).reviews = vec![];
         let text = render(&sheet(&filed, &disc, false));
         assert!(text.starts_with("Filed on 15 Jan. Identified by TMDb (0.90). Nothing is open.\n"), "{text}");
-        assert!(text.contains("1. Audio: nothing is open here, and each track can still be changed.\n"), "{text}");
-        assert!(text.contains("2. Subtitles: "), "{text}");
+        assert!(text.contains("3. Audio: nothing is open here, and each track can still be changed.\n"), "{text}");
+        assert!(text.contains("4. Subtitles: "), "{text}");
     }
 
     #[test]
@@ -2524,16 +2901,16 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
         assert_eq!(letter_word(collision, "d"), None);
     }
 
+    /// On a TV job that can only be kept or discarded no open point can be answered (T34-R10).
     #[test]
     fn the_head_line_says_which_points_cannot_be_answered_yet() {
         let disc = film_disc();
-        let mut held = record(&disc);
-        held.plan.as_mut().unwrap().reviews = vec![ReviewReason::IdentityUnknown];
-        decided(&mut held).reviews = vec![ReviewReason::IdentityUnknown, ReviewReason::SubtitleAmbiguous];
+        let mut held = tv_record(&disc);
+        decided(&mut held).reviews = vec![ReviewReason::TvUnmapped, ReviewReason::SubtitleAmbiguous];
         let text = render(&sheet(&held, &disc, false));
         let head = text.lines().next().unwrap();
-        assert_eq!(head, "Held since 15 Jan. Identified by TMDb (0.90). One point needs your answer. One more cannot be answered yet.");
-        decided(&mut held).reviews = vec![ReviewReason::IdentityUnknown];
+        assert_eq!(head, "Held since 15 Jan. Identified by TMDb (0.90). 2 points are open and cannot be answered yet.");
+        decided(&mut held).reviews = vec![ReviewReason::TvUnmapped];
         let text = render(&sheet(&held, &disc, false));
         let head = text.lines().next().unwrap();
         assert_eq!(head, "Held since 15 Jan. Identified by TMDb (0.90). One point is open and cannot be answered yet.");
@@ -2559,11 +2936,415 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
             held.plan.as_mut().unwrap().reviews = vec![reason];
             decided(&mut held).reviews = vec![reason];
             let text = render(&sheet(&held, &disc, false));
-            let block: Vec<&str> = text.lines().skip(2).take_while(|line| !line.starts_with("Files as")).filter(|line| !line.is_empty()).collect();
-            assert!(block.len() >= 2, "{text}");
+            let block: Vec<&str> = text.lines().skip(2).take_while(|line| !line.is_empty()).collect();
+            assert!(!block.is_empty(), "{text}");
+            let stands = text.lines().find(|line| line.trim_start().starts_with("As it stands: ")).unwrap();
+            assert!(stands.ends_with('.'), "{reason:?}: {stands:?}\n{text}");
             for line in block {
                 assert!(line.ends_with('.'), "{reason:?}: {line:?}\n{text}");
             }
         }
+    }
+
+    // ---- Titles and the identity (phase 3 pull request 4, Task 5; rulings T34-R9, T34-R10, T34-R12) ----
+
+    /// The fixture's job as a TV disc: its one title an episode with no season, and no path.
+    fn tv_record(disc: &Disc) -> JobRecord {
+        let mut held = record(disc);
+        let plan = held.plan.as_mut().unwrap();
+        plan.kind = Kind::Tv;
+        let unmapped = crate::plan::tv::Episode { season: None, episodes: vec![], name: None };
+        plan.titles[0].role = PlannedRole::Episode(unmapped);
+        decided(&mut held).path = None;
+        decided(&mut held).reviews = vec![];
+        held
+    }
+
+    const RIVAL: &str = "t01-00805";
+
+    /// The fixture's disc with a second scan title, 5 (playlist 00805): video, English TrueHD Atmos 7.1 at 1, English
+    /// stereo Dolby Digital at 8 and English PGS at 9; 1:40:00, 20 chapters, 30 GB.
+    fn rival_disc() -> Disc {
+        let other: &[(u32, &[(u32, &str)])] = &[(0, UHD_VIDEO), (1, ENG_TRUEHD_ATMOS), (8, ENG_AC3_2CH), (9, ENG_PGS)];
+        let first: &[(u32, &[(u32, &str)])] = &[
+            (0, UHD_VIDEO),
+            (1, ENG_TRUEHD_ATMOS),
+            (8, ENG_AC3_2CH),
+            (9, ENG_PGS),
+            (10, ENG_PGS),
+            (11, FRA_PGS),
+            (33, ENG_PGS),
+        ];
+        let attrs: &[(u32, &str)] =
+            &[(8, "24"), (9, "1:58:42"), (11, "40000000000"), (16, "00801.mpls"), (26, "1,2,3")];
+        let attrs_5: &[(u32, &str)] = &[(8, "20"), (9, "1:40:00"), (11, "30000000000"), (16, "00805.mpls"), (26, "4")];
+        disc(&parse(&scan_text(&[(1, "Blu-ray disc")], &[(SCAN_TITLE, attrs, first), (5, attrs_5, other)]))).unwrap()
+    }
+
+    /// Two rival titles of one film (T34-R2): the fixture's and scan title 5 as `RIVAL`, both planned as the film with
+    /// no edition, both decided onto the fixture's final path, so each decision holds path_collision (T34-R9); the plan
+    /// holds title_ambiguous.
+    fn rivals(disc: &Disc) -> JobRecord {
+        let mut two = record(disc);
+        let plan = two.plan.as_mut().unwrap();
+        plan.reviews = vec![ReviewReason::TitleAmbiguous];
+        plan.titles[0].role = PlannedRole::Feature { edition: None, theatrical: false };
+        let mut planned = plan.titles[0].clone();
+        (planned.key, planned.title) = (RIVAL.to_string(), 5);
+        plan.titles.push(planned);
+        decided(&mut two).reviews = vec![ReviewReason::PathCollision];
+        let mut second = two.titles[0].clone();
+        (second.key, second.scan_title) = (RIVAL.to_string(), 5);
+        let decision = second.decision.as_mut().unwrap();
+        decision.title_key = RIVAL.to_string();
+        decision.subtitles.kept = vec![kept_subtitle(9, 900)];
+        decision.subtitles.dropped = vec![];
+        (decision.subtitles.full, decision.subtitles.groups) = (vec![9], vec![vec![9]]);
+        two.titles.push(second);
+        two
+    }
+
+    /// The document of `record` with each title's staged file at `S:/staging/job-1/rip/<key>/title.mkv`, the given
+    /// colliding files and the job's saved search.
+    fn built(
+        record: &JobRecord,
+        disc: &Disc,
+        all: bool,
+        collisions: &BTreeMap<String, String>,
+        search: Option<&TmdbSearch>,
+    ) -> ReviewDoc {
+        let staged: BTreeMap<String, String> = record
+            .titles
+            .iter()
+            .map(|title| (title.key.clone(), format!("S:/staging/job-1/rip/{}/title.mkv", title.key)))
+            .collect();
+        let (lines, unread) = (BTreeMap::new(), BTreeMap::new());
+        build(&DocInputs {
+            record,
+            disc,
+            staged: &staged,
+            lines: &lines,
+            unread: &unread,
+            collisions,
+            nothing_at: &BTreeSet::new(),
+            all,
+            rip: RipCheck::Kept,
+            search,
+        })
+        .unwrap()
+    }
+
+    /// A saved search of made-up results: (kind, ID, title, first day).
+    fn search_of(results: &[(TmdbKind, i64, &str, &str)]) -> TmdbSearch {
+        let result = |(kind, id, title, day): &(TmdbKind, i64, &str, &str)| {
+            let (name, date) = (Some(title.to_string()), Some(day.to_string()));
+            let movie = *kind == TmdbKind::Movie;
+            crate::lookup::tmdb::TmdbSearchResult {
+                media_type: kind.as_str().to_string(),
+                id: *id,
+                title: if movie { name.clone() } else { None },
+                name: if movie { None } else { name.clone() },
+                original_title: if movie { name.clone() } else { None },
+                original_name: if movie { None } else { name },
+                release_date: if movie { date.clone() } else { None },
+                first_air_date: if movie { None } else { date },
+            }
+        };
+        TmdbSearch { results: results.iter().map(result).collect() }
+    }
+
+    /// Six made-up results, the second a TV show.
+    fn six_results() -> TmdbSearch {
+        search_of(&[
+            (TmdbKind::Movie, 900001, "Made Up One", "2001-01-01"),
+            (TmdbKind::Tv, 900002, "Made Up Two", "2002-02-02"),
+            (TmdbKind::Movie, 900003, "Made Up Three", "2003-03-03"),
+            (TmdbKind::Movie, 900004, "Made Up Four", "2004-04-04"),
+            (TmdbKind::Movie, 900005, "Made Up Five", "2005-05-05"),
+            (TmdbKind::Movie, 900006, "Made Up Six", "2006-06-06"),
+        ])
+    }
+
+    /// The fixture's job held with identity_unknown: no identity, so no path.
+    fn unknown(disc: &Disc) -> JobRecord {
+        let mut held = record(disc);
+        let plan = held.plan.as_mut().unwrap();
+        plan.identity = Identity {
+            step: IdentityStep::Nothing,
+            confidence: 0.0,
+            tmdb: None,
+            title: None,
+            year: None,
+            original_language: None,
+            review: Some(ReviewReason::IdentityUnknown),
+            plausible: vec![],
+            runtime_check: None,
+            lookup_pending: false,
+            evidence: vec![],
+        };
+        plan.identity_confidence = 0.0;
+        plan.reviews = vec![ReviewReason::IdentityUnknown];
+        decided(&mut held).path = None;
+        decided(&mut held).reviews = vec![ReviewReason::IdentityUnknown];
+        held
+    }
+
+    #[test]
+    fn the_sheet_of_two_rivals_lists_both_titles_and_their_paths_to_play() {
+        let disc = rival_disc();
+        let text = render(&built(&rivals(&disc), &disc, false, &BTreeMap::new(), None));
+        let expected = "\
+Held since 15 Jan. Identified by TMDb (0.90). One point needs your answer.
+
+1. Titles: lazymkv cannot tell which title on the disc is the film.
+   Several titles look alike, or the likeliest one runs far from the film's length.
+   Titles t00-00801 and t01-00805 would be filed as one file.
+   Say which is the film, name the other as a cut, or mark it not wanted.
+
+   title t00-00801   1:58:42   24 chapters   40.0 GB   the film
+   To watch: S:/staging/job-1/rip/t00-00801/title.mkv
+   title t01-00805   1:40:00   20 chapters   30.0 GB   the film
+   To watch: S:/staging/job-1/rip/t01-00805/title.mkv
+
+   As it stands: title t00-00801 the film, title t01-00805 the film.
+
+Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
+Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
+";
+        assert_eq!(text, expected, "\n{text}");
+    }
+
+    #[test]
+    fn two_titles_on_one_path_are_part_of_the_titles_point_and_no_collision() {
+        let disc = rival_disc();
+        // Even with a file of someone else's at the path, the shared path is the titles point's (T34-R9).
+        let collisions = BTreeMap::from([(FINAL.to_string(), "1 bytes, 2026-11-01".to_string())]);
+        let doc = built(&rivals(&disc), &disc, false, &collisions, None);
+        let items = doc.titles.iter().flat_map(|title| &title.items);
+        assert!(items.clone().all(|item| item.kind != ItemKind::Collision), "{:?}", doc.titles);
+        assert_eq!(doc.points.len(), 1, "{:?}", doc.points);
+        let point = &doc.points[0];
+        assert_eq!((point.kind, point.title_key.as_deref(), point.answerable), (PointKind::Titles, None, true));
+        assert_eq!(point.reasons, vec![ReviewReason::TitleAmbiguous, ReviewReason::PathCollision]);
+        assert_eq!(point.items, vec!["t00-00801 title", "t01-00805 title"]);
+        let shared = "Titles t00-00801 and t01-00805 would be filed as one file. Say which is the film, name the other \
+                      as a cut, or mark it not wanted.";
+        assert!(point.sentence.ends_with(shared), "{}", point.sentence);
+        // Each title's item is the first of its items, standing as the film, with its path to play.
+        for (title, key, scan) in [(&doc.titles[0], KEY, SCAN_TITLE), (&doc.titles[1], RIVAL, 5)] {
+            let first = &title.items[0];
+            assert_eq!((first.id.clone(), first.kind, first.title), (format!("{key} title"), ItemKind::Title, scan));
+            assert_eq!((first.stands.as_str(), title.role.as_str()), ("feature", "feature"));
+            assert_eq!(first.path.as_deref(), Some(format!("S:/staging/job-1/rip/{key}/title.mkv").as_str()));
+            assert_eq!(first.stream, None);
+        }
+        // The same path alone on a title with a file there is the ordinary collision.
+        let mut one = record(&disc);
+        decided(&mut one).reviews = vec![ReviewReason::PathCollision];
+        let doc = built(&one, &disc, false, &collisions, None);
+        assert_eq!(doc.points.iter().map(|point| point.kind).collect::<Vec<_>>(), vec![PointKind::Collision]);
+        // Without the shared path the titles point has no second sentence.
+        let mut apart = rivals(&disc);
+        let other = apart.titles[1].decision.as_mut().unwrap();
+        other.path.as_mut().unwrap().path = "M:/Movies/F (2000)/other.mkv".to_string();
+        other.reviews = vec![];
+        decided(&mut apart).reviews = vec![];
+        let doc = built(&apart, &disc, false, &BTreeMap::new(), None);
+        assert_eq!(doc.points[0].reasons, vec![ReviewReason::TitleAmbiguous]);
+        assert!(!doc.points[0].sentence.contains("one file"), "{}", doc.points[0].sentence);
+    }
+
+    #[test]
+    fn the_sheet_of_a_job_with_no_identity_lists_what_tmdb_found() {
+        let disc = film_disc();
+        let held = unknown(&disc);
+        let found = six_results();
+        let text = render(&built(&held, &disc, false, &BTreeMap::new(), Some(&found)));
+        let expected = "\
+Held since 15 Jan. Identified by no database (0.00). One point needs your answer.
+
+1. Which film: lazymkv could not tell which film this disc holds.
+   Neither the disc's name nor the film databases named it.
+
+   1. film   Made Up One (2001)   TMDb 900001
+   2. TV show   Made Up Two (2002)   TMDb 900002
+   3. film   Made Up Three (2003)   TMDb 900003
+   4. film   Made Up Four (2004)   TMDb 900004
+   5. film   Made Up Five (2005)   TMDb 900005
+
+   As it stands: not known.
+";
+        assert_eq!(text, expected, "\n{text}");
+        // A saved search with no result says so (T34-E8).
+        let empty = TmdbSearch::default();
+        let text = render(&built(&held, &disc, false, &BTreeMap::new(), Some(&empty)));
+        let expected = "\
+Held since 15 Jan. Identified by no database (0.00). One point needs your answer.
+
+1. Which film: lazymkv could not tell which film this disc holds.
+   Neither the disc's name nor the film databases named it.
+
+   TMDb gave no result for the disc's own name.
+
+   As it stands: not known.
+";
+        assert_eq!(text, expected, "\n{text}");
+        // With no saved search there is no list and no line about TMDb (T34-E8).
+        let text = render(&built(&held, &disc, false, &BTreeMap::new(), None));
+        let expected = "\
+Held since 15 Jan. Identified by no database (0.00). One point needs your answer.
+
+1. Which film: lazymkv could not tell which film this disc holds.
+   Neither the disc's name nor the film databases named it.
+
+   As it stands: not known.
+";
+        assert_eq!(text, expected, "\n{text}");
+        let doc = built(&held, &disc, false, &BTreeMap::new(), None);
+        assert_eq!((doc.points[0].items.clone(), doc.points[0].answerable), (vec![IDENTITY_ID.to_string()], true));
+    }
+
+    #[test]
+    fn the_identity_list_is_the_plausible_results_or_the_first_five() {
+        let disc = film_disc();
+        let found = six_results();
+        let candidate =
+            |kind, id, title: &str, year| IdentityCandidate { kind, id, title: title.to_string(), year: Some(year) };
+        let mut held = unknown(&disc);
+        // The plausible results in the search's order, whatever order the plan lists them in.
+        let film = |id| TmdbIdentity { kind: TmdbKind::Movie, id };
+        let show = TmdbIdentity { kind: TmdbKind::Tv, id: 900002 };
+        held.plan.as_mut().unwrap().identity.plausible = vec![film(900004), show];
+        let doc = built(&held, &disc, false, &BTreeMap::new(), Some(&found));
+        let expected = vec![
+            candidate(TmdbKind::Tv, 900002, "Made Up Two", 2002),
+            candidate(TmdbKind::Movie, 900004, "Made Up Four", 2004),
+        ];
+        assert_eq!(doc.identity.candidates, expected);
+        // A plausible identity the search lacks is left out; when none is in the search, the first five.
+        held.plan.as_mut().unwrap().identity.plausible = vec![film(900099)];
+        let doc = built(&held, &disc, false, &BTreeMap::new(), Some(&found));
+        let ids: Vec<i64> = doc.identity.candidates.iter().map(|each| each.id).collect();
+        assert_eq!(ids, vec![900001, 900002, 900003, 900004, 900005]);
+        assert_eq!(doc.identity.candidates[0], candidate(TmdbKind::Movie, 900001, "Made Up One", 2001));
+        // No saved search, or one with no result: no list.
+        assert_eq!(built(&held, &disc, false, &BTreeMap::new(), None).identity.candidates, vec![]);
+        let empty = TmdbSearch::default();
+        assert_eq!(built(&held, &disc, false, &BTreeMap::new(), Some(&empty)).identity.candidates, vec![]);
+        // The plan's identity is on the document too.
+        let known = built(&record(&disc), &disc, false, &BTreeMap::new(), Some(&found));
+        assert_eq!(known.identity.tmdb, Some(film(1)));
+        assert_eq!(built(&held, &disc, false, &BTreeMap::new(), None).identity.tmdb, None);
+    }
+
+    #[test]
+    fn a_tv_job_says_it_can_only_be_kept_or_discarded() {
+        let disc = film_disc();
+        let mut unmapped = tv_record(&disc);
+        decided(&mut unmapped).reviews = vec![ReviewReason::TvUnmapped];
+        let mapped = tv_record(&disc);
+        for (held, all) in [(&unmapped, false), (&unmapped, true), (&mapped, false), (&mapped, true)] {
+            let doc = built(held, &disc, all, &BTreeMap::new(), None);
+            assert_eq!(doc.only_discard.as_deref(), Some(ONLY_DISCARD), "all {all}");
+            assert!(doc.points.iter().all(|point| !point.answerable), "all {all}: {:?}", doc.points);
+            assert!(doc.titles.iter().flat_map(|title| &title.items).all(|item| item.kind != ItemKind::Title));
+            assert_eq!(doc.titles[0].role, "episode");
+            assert!(render(&doc).ends_with(&format!("\n\n{ONLY_DISCARD}\n")), "{}", render(&doc));
+        }
+        let doc = built(&unmapped, &disc, false, &BTreeMap::new(), None);
+        let titles = doc.points.iter().find(|point| point.kind == PointKind::Titles).unwrap();
+        assert_eq!((titles.reasons.clone(), titles.items.is_empty()), (vec![ReviewReason::TvUnmapped], true));
+        let text = render(&doc);
+        let expected = format!(
+            "\
+Held since 15 Jan. Identified by TMDb (0.90). One point is open and cannot be answered yet.
+
+1. Titles: this looks like a TV disc, and no database says which episodes its titles are.
+   lazymkv cannot file episodes yet.
+
+{ONLY_DISCARD}
+"
+        );
+        assert_eq!(text, expected, "\n{text}");
+        // A mapped TV disc with no path raises no point: it is held for the missing path, which the last line says.
+        let doc = built(&mapped, &disc, false, &BTreeMap::new(), None);
+        assert!(doc.points.is_empty(), "{:?}", doc.points);
+        assert!(render(&doc).starts_with("Held since 15 Jan. Identified by TMDb (0.90). Nothing is open.\n"));
+        // A TV disc whose titles have their paths is not touched (T34-R10), and a film never is.
+        let mut with_paths = tv_record(&disc);
+        decided(&mut with_paths).path = record(&disc).titles[0].decision.as_ref().unwrap().path.clone();
+        assert_eq!(built(&with_paths, &disc, false, &BTreeMap::new(), None).only_discard, None);
+        let mut film = record(&disc);
+        decided(&mut film).path = None;
+        assert_eq!(built(&film, &disc, false, &BTreeMap::new(), None).only_discard, None);
+    }
+
+    #[test]
+    fn a_filed_job_lists_its_identity_and_titles_and_none_is_open() {
+        let disc = film_disc();
+        let found = search_of(&[(TmdbKind::Movie, 1, "F", "2000-01-01")]);
+        let mut filed = filed_record(&disc);
+        filed.plan.as_mut().unwrap().identity.plausible = vec![TmdbIdentity { kind: TmdbKind::Movie, id: 1 }];
+        let doc = built(&filed, &disc, false, &BTreeMap::new(), Some(&found));
+        let kinds: Vec<PointKind> = doc.points.iter().map(|point| point.kind).collect();
+        assert_eq!(kinds, vec![PointKind::Identity, PointKind::Titles, PointKind::Audio, PointKind::Subtitles]);
+        assert!(doc.points.iter().all(|point| point.reasons.is_empty() && point.answerable), "{:?}", doc.points);
+        assert_eq!(doc.points[0].items, vec![IDENTITY_ID]);
+        assert_eq!(doc.points[1].items, vec!["t00-00801 title"]);
+        let text = render(&doc);
+        assert!(text.starts_with("Filed on 15 Jan. Identified by TMDb (0.90). Nothing is open.\n"), "{text}");
+        let identity = "\
+1. Which film: nothing is open here, and the film can still be changed.
+
+   1. film   F (2000)   TMDb 1
+
+   As it stands: film F (2000), TMDb 1.
+
+2. Titles: nothing is open here, and each title can still be changed.
+
+   title t00-00801   1:58:42   24 chapters   40.0 GB   the film
+   To watch: S:/staging/job-1/rip/t00-00801/title.mkv
+
+   As it stands: title t00-00801 the film.
+
+3. Audio: ";
+        assert!(text.contains(identity), "{text}");
+        // A held job shows both with all, and neither is open there either.
+        let doc = built(&record(&disc), &disc, true, &BTreeMap::new(), None);
+        let kinds: Vec<(PointKind, bool)> =
+            doc.points.iter().map(|point| (point.kind, point.reasons.is_empty())).collect();
+        assert_eq!(kinds[..2], [(PointKind::Identity, true), (PointKind::Titles, true)]);
+    }
+
+    #[test]
+    fn a_title_that_is_not_wanted_shows_so_and_has_no_track_item() {
+        let disc = rival_disc();
+        let mut two = rivals(&disc);
+        decided(&mut two).reviews = vec![];
+        two.plan.as_mut().unwrap().reviews = vec![];
+        // The first is a named cut, by the decision's name over the plan's; the second is not wanted (T34-R5).
+        let named = PlannedRole::Feature { edition: Some("Made Up".to_string()), theatrical: false };
+        two.plan.as_mut().unwrap().titles[0].role = named;
+        decided(&mut two).edition = Some("Made Up Cut".to_string());
+        two.plan.as_mut().unwrap().titles[1].role = PlannedRole::NotWanted;
+        two.titles[1].decision = None;
+        let doc = built(&two, &disc, true, &BTreeMap::new(), None);
+        assert_eq!((doc.titles[0].role.as_str(), doc.titles[1].role.as_str()), ("cut Made Up Cut", "not_wanted"));
+        let ids: Vec<&str> = doc.titles[1].items.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(ids, vec!["t01-00805 title"]);
+        assert_eq!(doc.titles[1].items[0].stands, "not_wanted");
+        assert!(doc.points.iter().all(|point| point.title_key.as_deref() != Some(RIVAL)), "{:?}", doc.points);
+        let text = render(&doc);
+        let cut = "   title t00-00801   1:58:42   24 chapters   40.0 GB   the cut \"Made Up Cut\"\n";
+        assert!(text.contains(cut), "{text}");
+        assert!(text.contains("   title t01-00805   1:40:00   20 chapters   30.0 GB   not wanted\n"), "{text}");
+        let stands = "As it stands: title t00-00801 the cut \"Made Up Cut\", title t01-00805 not wanted.\n";
+        assert!(text.contains(stands), "{text}");
+        // A cut that is the theatrical one, or a feature with no name, is the film.
+        two.plan.as_mut().unwrap().titles[0].role = PlannedRole::Feature { edition: None, theatrical: true };
+        assert_eq!(built(&two, &disc, true, &BTreeMap::new(), None).titles[0].role, "feature");
+        decided(&mut two).edition = None;
+        two.plan.as_mut().unwrap().titles[0].role = PlannedRole::Feature { edition: None, theatrical: false };
+        assert_eq!(built(&two, &disc, true, &BTreeMap::new(), None).titles[0].role, "feature");
     }
 }

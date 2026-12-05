@@ -2315,7 +2315,7 @@ fn evidence(item: &Value, kind: &str) -> Vec<String> {
 fn review_returns_the_document_of_a_held_job_with_its_subtitle_lines() {
     let (h, mut c, id, _) = held_two_subs();
     let doc = c.ok("review", json!({"job": id}));
-    assert_eq!(doc["format"], json!("lazymkv review document v1"));
+    assert_eq!(doc["format"], json!("lazymkv review document v2"));
     assert_eq!(doc["job"], json!(id));
     let items = subtitle_items(&doc);
     assert_eq!(items.len(), 2, "{doc}");

@@ -144,17 +144,20 @@ fn a_filed_job_is_changed_and_its_file_replaced() {
     assert!(!doc.points.is_empty() && doc.points.iter().all(|point| point.reasons.is_empty()), "{:?}", doc.points);
     let sheet = lazymkv_core::review_doc::render(&doc);
     assert!(sheet.lines().next().unwrap().ends_with(" Nothing is open."), "{sheet}");
-    // Every track of the title is an item: each audio stream the decision kept or dropped, each subtitle stream.
+    // Every track of the title is an item: each audio stream the decision kept or dropped, each subtitle stream; and
+    // the title itself, as the film.
     let decision = h.record(&id).titles[0].decision.clone().unwrap();
     let mut tracks: BTreeSet<(&str, u32)> = BTreeSet::new();
     tracks.extend(decision.audio.kept.iter().map(|track| ("audio", track.stream)));
     tracks.extend(decision.audio.dropped.iter().map(|(stream, _)| ("audio", *stream)));
     tracks.extend(decision.subtitles.kept.iter().map(|track| ("subtitle", track.stream)));
     tracks.extend(decision.subtitles.dropped.iter().map(|(stream, _)| ("subtitle", *stream)));
+    tracks.insert(("title", u32::MAX));
     let kind = |item: &lazymkv_core::review_doc::Item| match item.kind {
         ItemKind::Audio => "audio",
         ItemKind::Subtitle => "subtitle",
         ItemKind::Collision => "collision",
+        ItemKind::Title => "title",
     };
     let items = doc.titles.iter().flat_map(|title| &title.items);
     let shown: BTreeSet<(&str, u32)> = items.map(|item| (kind(item), item.stream.unwrap_or(u32::MAX))).collect();

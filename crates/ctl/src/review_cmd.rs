@@ -39,7 +39,8 @@ const FILE_IT_NOW: &str = "File it now?  y yes   n not yet   x discard the job  
 const NO_CHANGE: &str = "Your answers change nothing: the job would file as it stands.";
 /// What is said when a typed line is none of the choices, before the question is asked again.
 const NOT_A_CHOICE: &str = "That is not one of the choices.";
-/// The message of exit 4 when the engine's review document is not one this lazymkvctl reads.
+/// The message of exit 4 when the engine's review document is not one this lazymkvctl reads: one of another format
+/// than `review_doc::DOC_FORMAT` (T34-R16), or one that does not read as a document.
 const UNREADABLE_DOCUMENT: &str = "lazymkvctl: the engine's review document is not one this version of lazymkvctl reads";
 /// The message of exit 4 for a line of the engine that is not a message; serde's text is left out, since it can quote
 /// the line, which can hold the owner's subtitle lines.
@@ -117,9 +118,12 @@ pub(crate) fn run(argv: &[String], env: Env) -> i32 {
         print_json(out, &document);
         return 0;
     }
-    let Ok(doc) = serde_json::from_value::<ReviewDoc>(document) else {
-        let _ = writeln!(err, "{UNREADABLE_DOCUMENT}");
-        return 4;
+    let doc = match serde_json::from_value::<ReviewDoc>(document) {
+        Ok(doc) if doc.format == review_doc::DOC_FORMAT => doc,
+        _ => {
+            let _ = writeln!(err, "{UNREADABLE_DOCUMENT}");
+            return 4;
+        }
     };
     let session = Session { peer, doc, job: options.job.clone(), input: BufReader::new(stdin), out, err };
     if options.yes || !options.answers.is_empty() {
@@ -421,12 +425,14 @@ impl Session<'_> {
 
     /// The items to ask about, each with its title's key, in the sheet's order: those of the points this sheet
     /// answers. A point it does not answer, or that has no item (the rip point; a collision point whose path holds
-    /// nothing now), is shown and not asked.
+    /// nothing now), is shown and not asked. The identity and the title items are shown and not asked yet: their
+    /// questions are pull request 4's Tasks 12 and 13.
     fn questions(&self) -> Vec<(String, Item)> {
         let items = self.doc.titles.iter().flat_map(|title| title.items.iter().map(move |item| (&title.key, item)));
         let asked = self.doc.points.iter().filter(|point| point.answerable).flat_map(|point| &point.items);
         asked
             .filter_map(|id| items.clone().find(|(_, item)| &item.id == id))
+            .filter(|(_, item)| item.kind != ItemKind::Title)
             .map(|(key, item)| (key.clone(), item.clone()))
             .collect()
     }
@@ -685,6 +691,7 @@ mod tests {
         self, DocIdentity, DocTitle, Evidence, HeldAs, Item, ItemKind, LabelKind, Point, PointKind, ReviewDoc,
         ReviewLabel, DOC_FORMAT,
     };
+    use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
     use lazymkv_core::review::ReviewReason;
     use lazymkv_core::testsupport::Scratch;
     use lazymkv_core::tracks::SubtitleRole;
@@ -748,6 +755,9 @@ mod tests {
                 confidence: 0.9,
                 title: Some("Made Up".to_string()),
                 year: Some(2000),
+                tmdb: Some(TmdbIdentity { kind: TmdbKind::Movie, id: 900001 }),
+                candidates: Vec::new(),
+                searched: false,
             },
             reasons: Vec::new(),
             notes: Vec::new(),
@@ -760,9 +770,11 @@ mod tests {
                 bytes: Some(1_000),
                 staged_path: Some("S:/made-up/title.mkv".to_string()),
                 final_path: Some(FINAL.to_string()),
+                role: "feature".to_string(),
                 items,
             }],
             cannot_refile: None,
+            only_discard: None,
         }
     }
 
@@ -1507,6 +1519,54 @@ mod tests {
 
     const FILE_AGAIN_LINE: &str = "File it again with these changes?  y yes   n not yet     [Enter = n]";
     const REFILED: &str = "Accepted. The job is queued to file again; watch it with: lazymkvctl watch";
+    /// A document of another format, as an engine of an earlier version sends it, is not read (T34-R16).
+    #[test]
+    fn a_document_of_another_format_is_not_read() {
+        let mut doc = subtitles_doc();
+        doc.format = "lazymkv review document v1".to_string();
+        let (code, out, err, requests) = review(&["review", JOB], &doc, vec![], "s\nc\ny\n", true);
+        assert_eq!((code, out.as_str()), (4, ""));
+        assert_eq!(err, format!("{}\n", super::UNREADABLE_DOCUMENT));
+        assert_eq!(requests, vec![review_request()]);
+        // `--json` prints any document as it came.
+        let (code, out, _, _) = review(&["review", JOB, "--json"], &doc, vec![], "", true);
+        assert_eq!((code, serde_json::from_str::<Value>(&out).unwrap()), (0, value_of(&doc)));
+    }
+
+    /// The identity point and a title item are shown on the sheet and not asked until Tasks 12 and 13: the questions
+    /// are the track items' only.
+    #[test]
+    fn the_identity_and_the_titles_are_shown_and_not_asked_yet() {
+        let mut doc = subtitles_doc();
+        let words = ["feature", "cut", "not_wanted"];
+        let mut title = item(ItemKind::Title, format!("{KEY} title"), None, "feature", None, &words);
+        title.describe = "1:40:00   12 chapters   0.0 GB".to_string();
+        let identity = Point {
+            kind: PointKind::Identity,
+            reasons: vec![ReviewReason::IdentityAmbiguous],
+            title_key: None,
+            sentence: "Which film: made-up sentence.".to_string(),
+            answerable: true,
+            items: vec!["identity".to_string()],
+        };
+        let titles = Point {
+            kind: PointKind::Titles,
+            reasons: vec![ReviewReason::TitleAmbiguous],
+            title_key: None,
+            sentence: "Titles: made-up sentence.".to_string(),
+            answerable: true,
+            items: vec![title.id.clone()],
+        };
+        doc.points.splice(0..0, [identity, titles]);
+        doc.titles[0].items.insert(0, title);
+        let (code, out, err, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "s\nc\ny\n", true);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert!(out.starts_with(&review_doc::render(&doc)), "{out}");
+        assert!(out.contains(&format!("   title {KEY}   1:40:00   12 chapters   0.0 GB   the film\n")), "{out}");
+        assert_eq!(answers_in(&requests[1]), sdh_and_commentary());
+        assert!(!out.contains(&review_doc::question(&doc.titles[0].items[0])), "{out}");
+    }
+
     const NO_CHANGE_FILED: &str = "Your answers change nothing, so the job stays as it is filed.";
     const CANNOT_REFILE: &str = "This job's rip is no longer on the staging share, so the job cannot be filed again. \
                                  To change it, rip the disc again (rip-again).";

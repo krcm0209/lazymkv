@@ -6,7 +6,8 @@
 //! review sheet of a job folder, for tests and for a wording trial; not an owner command. It reads the folder's
 //! `state.json` and `scan.txt`, builds the document with `review_doc::build` and prints `review_doc::render` of it to
 //! standard output. It looks at no share and writes nothing: no staged file, no collision and no library file is
-//! known to it (`staged`, `collisions` and `nothing_at` are empty). `--text DIR` is one title's OCR reading,
+//! known to it (`staged`, `collisions` and `nothing_at` are empty). The folder's `tmdb-search.json`, when it reads,
+//! gives the identity's list (`job_search`). `--text DIR` is one title's OCR reading,
 //! `DIR/sub-<n>.ocr.jsonl`, and is for a job with one title: it is read for every title of the job, so a job with
 //! several would show the first title's lines on the others. It gives each subtitle stream its lines (`subtitle_lines`
 //! over the title's label folder of the job folder), with the streams the label's `subs-ocr/summary.json` records as
@@ -22,6 +23,7 @@ use std::path::Path;
 
 use lazymkv_core::disc::{disc, Disc};
 use lazymkv_core::job::{Held, State};
+use lazymkv_core::lookup::tmdb::{parse_search, TmdbSearch};
 use lazymkv_core::record::{check_format, JobRecord, JOB_FORMAT};
 use lazymkv_core::review_doc::{self, DocInputs, RipCheck};
 use lazymkv_core::robot::parse;
@@ -44,6 +46,7 @@ const USAGE: &str = "sheet <job folder> [--text DIR (one title's reading: a job 
 struct Read {
     lines: BTreeMap<(String, u32), Vec<String>>,
     unread: BTreeMap<(String, u32), String>,
+    search: Option<TmdbSearch>,
 }
 
 /// `lazymkv-dev sheet`: the arguments, the job folder, the sheet on `out`, the exit code. An error line goes to `err`
@@ -94,7 +97,7 @@ fn sheet(ctx: &Ctx, job: &str, text: Option<&str>, held: bool, all: bool) -> Res
         record.state = State::NeedsReview { held: Held::DispositionGate };
     }
     let scanned = job_scan(&job_dir, &record)?;
-    let mut read = Read::default();
+    let mut read = Read { search: job_search(&job_dir), ..Read::default() };
     if let Some(text) = text {
         read_lines(ctx, &job_dir, &record, &scanned, &ctx.abs(text), &mut read);
     }
@@ -117,7 +120,17 @@ fn inputs<'a>(record: &'a JobRecord, scanned: &'a Disc, read: &'a Read, all: boo
         nothing_at: &NONE_EMPTY,
         all,
         rip: RipCheck::Kept,
+        search: read.search.as_ref(),
     }
+}
+
+/// The job folder's saved TMDb search, `tmdb-search.json`, for the identity's list of the review document (T34-R12);
+/// None when it is absent or cannot be read. The engine's review worker, its check of an answer and this command all
+/// read it so. Def: phase 3 pull request 4, Task 5.
+pub fn job_search(job_dir: &Path) -> Option<TmdbSearch> {
+    let path = job_dir.join("tmdb-search.json");
+    let text = fs::read_to_string(&path).ok()?;
+    parse_search(&text, &path.display().to_string()).ok()
 }
 
 /// The job folder `job_dir`'s `scan.txt`, typed, for the review document of `record` (phase 3 design, part 6.2): when
@@ -589,6 +602,7 @@ SINFO:0,3,6,0,"PGS"
             nothing_at: &BTreeSet::new(),
             all,
             rip: RipCheck::Kept,
+            search: None,
         })
         .unwrap();
         render(&doc)
@@ -626,6 +640,35 @@ SINFO:0,3,6,0,"PGS"
         // Nothing was written: the state file still says Filed.
         let kept: JobRecord = serde_json::from_str(&std::fs::read_to_string(job.join("state.json")).unwrap()).unwrap();
         assert_eq!(kept.state, State::Filed);
+    }
+
+    /// The folder's saved search gives the identity's list (T34-R12); one with no result gives the line that TMDb gave
+    /// none, and one that cannot be read gives neither (T34-E8).
+    #[test]
+    fn the_saved_search_gives_the_identity_list() {
+        let tmp = Scratch::new("sheet-search");
+        let (job, _) = job_folder(&tmp.0, State::NeedsReview { held: Held::DispositionGate });
+        let folder = job.display().to_string();
+        let found = json!({"results": [
+            {"media_type": "movie", "id": 900001, "title": "Made Up One", "release_date": "2001-01-01"},
+            {"media_type": "person", "id": 7, "name": "Made Up Person"}
+        ], "queries": ["MADE UP"], "fetched_at": "2026-12-05"});
+        write(&job.join("tmdb-search.json"), found.to_string());
+        assert_eq!(job_search(&job).unwrap().results.len(), 1);
+        let (code, out, err) = run_sheet(&tmp.0, &[&folder, "--all"]);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert!(out.contains("\n   1. film   Made Up One (2001)   TMDb 900001\n"), "{out}");
+        let none = json!({"results": [], "queries": ["MADE UP"], "fetched_at": "2026-12-05"});
+        write(&job.join("tmdb-search.json"), none.to_string());
+        let (code, out, _) = run_sheet(&tmp.0, &[&folder, "--all"]);
+        assert_eq!(code, 0);
+        assert!(out.contains("\n   TMDb gave no result for the disc's own name.\n"), "{out}");
+        write(&job.join("tmdb-search.json"), "not json");
+        assert_eq!(job_search(&job), None);
+        let (code, out, _) = run_sheet(&tmp.0, &[&folder, "--all"]);
+        assert_eq!(code, 0);
+        assert!(!out.contains("TMDb gave no result"), "{out}");
+        assert!(!out.contains("   1. film"), "{out}");
     }
 
     #[test]

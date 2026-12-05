@@ -36,6 +36,7 @@ use lazymkv_core::robot::parse;
 use lazymkv_core::settings::{configured_root, Settings, SettingsProblem};
 use lazymkv_core::snapshot::DiscMeta;
 use lazymkv_core::subtitle::text::READING;
+use lazymkv_dev::cmd::sheet::job_search;
 use lazymkv_platform::{
     DriveEvent, DriveWatcher, Ejector, Host, IpcStream, IpcTransport, KeepAwake, Platform, Reach, SecretStore,
     ShareConnector, Spawn,
@@ -861,9 +862,9 @@ fn is_empty_value(value: Option<&Value>) -> bool {
 /// 6.6), giving the labels' entries at `time_unix`. It is also the check of a `refinalise` on a filed job. The
 /// document is built from local files only: the record and the job folder's `scan.txt` (read as `Step::planned_scan`
 /// reads it), with no staged paths, subtitle lines, unread reasons, colliding files or empty paths, since the owner
-/// thread never reads a share; a collision item needs only the decision's path and its `path_collision` reason. Err
-/// is `build`'s, `check`'s or `label_entries`' refusal, or `<scan.txt>: <reason>`. Def: P3-T8. Use: P3-T12, P3-T14,
-/// P3-T16.
+/// thread never reads a share; a collision item needs only the decision's path and its `path_collision` reason. The
+/// job folder's saved search is handed in as the review worker hands it in (`job_search`; T34-R12). Err is `build`'s,
+/// `check`'s or `label_entries`' refusal, or `<scan.txt>: <reason>`. Def: P3-T8. Use: P3-T12, P3-T14, P3-T16.
 fn review_answers(
     record: &JobRecord,
     job_dir: &Path,
@@ -877,6 +878,7 @@ fn review_answers(
     let (staged, collisions) = (BTreeMap::new(), BTreeMap::new());
     let (lines, unread) = (BTreeMap::new(), BTreeMap::new());
     let nothing_at = BTreeSet::new();
+    let search = job_search(job_dir);
     let inputs = DocInputs {
         record,
         disc: &scanned,
@@ -887,6 +889,7 @@ fn review_answers(
         nothing_at: &nothing_at,
         all: false,
         rip: RipCheck::Kept,
+        search: search.as_ref(),
     };
     let doc = review_doc::build(&inputs)?;
     review_doc::check(&doc, answers)?;
