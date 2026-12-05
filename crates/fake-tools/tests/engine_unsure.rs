@@ -7,10 +7,10 @@ use std::path::Path;
 
 use common::{held, title, Client};
 use lazymkv_core::ipc::Notification;
-use lazymkv_core::job::NotifyEvent;
+use lazymkv_core::job::{Event, NotifyEvent, State};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::lookup::{IdentityStep, Kind};
-use lazymkv_core::plan::{Mode, Plan};
+use lazymkv_core::plan::{Mode, Plan, PlannedRole, PlannedTitle};
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::{IdentityCandidate, ItemKind, PointKind, ReviewDoc};
 use lazymkv_engine::testkit::Harness;
@@ -152,4 +152,303 @@ fn the_review_of_two_rivals_holds_a_title_item_for_each() {
     let film = IdentityCandidate { kind: TmdbKind::Movie, id: 900001, title, year: Some(2001) };
     assert_eq!(doc.identity.candidates, [film]);
     assert_eq!(doc.only_discard, None);
+}
+
+/// The answer that makes title 0 of the rivals the film and title 1 the cut "Extended Cut".
+fn film_and_cut() -> serde_json::Value {
+    json!({"titles": [{"title": 0, "role": "feature"}, {"title": 1, "role": "cut", "edition": "Extended Cut"}]})
+}
+
+/// The answer that makes title 0 of the rivals the film and leaves title 1 not wanted.
+fn film_and_not_wanted() -> serde_json::Value {
+    json!({"titles": [{"title": 0, "role": "feature"}, {"title": 1, "role": "ignored"}]})
+}
+
+/// Inserts the rivals, waits until they are held and approves them with `overrides`: the job's ID.
+fn approved(h: &Harness, overrides: serde_json::Value) -> String {
+    let id = held(h, "movie-direct");
+    let mut c = Client::open(h);
+    c.snapshot();
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": overrides}));
+    id
+}
+
+/// Waits until `id` is Filed or Failed; the test fails, with the job's message, unless it is Filed.
+fn filed(h: &Harness, id: &str) {
+    h.wait("Filed or Failed", |h| ["Filed", "Failed"].contains(&h.state_of(id).as_str()));
+    assert_eq!(h.state_of(id), "Filed", "{:?}", h.record(id).message);
+}
+
+/// The names of the files in the film's folder of the library, sorted.
+fn film_folder(h: &Harness) -> Vec<String> {
+    let folder = h.library().join("Synthetic Movie (2001) {tmdb-900001}");
+    let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
+    let name = |entry: std::io::Result<std::fs::DirEntry>| entry.unwrap().file_name().to_string_lossy().into_owned();
+    let mut names: Vec<String> = entries.map(name).collect();
+    names.sort();
+    names
+}
+
+/// The disc's remembered file, as JSON.
+fn remembered(h: &Harness) -> serde_json::Value {
+    let path = h.data().join("remembered").join(format!("{}.json", h.fingerprint("movie-direct")));
+    serde_json::from_slice(&std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))).unwrap()
+}
+
+/// The roles of the remembered file's titles, in order, as the file writes them.
+fn remembered_roles(h: &Harness) -> Vec<serde_json::Value> {
+    let file = remembered(h);
+    file["titles"].as_array().unwrap_or_else(|| panic!("{file}")).iter().map(|title| title["role"].clone()).collect()
+}
+
+fn job_log(h: &Harness, id: &str) -> String {
+    std::fs::read_to_string(h.job_dir(id).join("job.log")).unwrap()
+}
+
+/// The edition names of the plan's titles, in plan order; None for a title that is no feature.
+fn editions(plan: &Plan) -> Vec<Option<String>> {
+    let edition = |title: &PlannedTitle| match &title.role {
+        PlannedRole::Feature { edition, .. } => edition.clone(),
+        _ => None,
+    };
+    plan.titles.iter().map(edition).collect()
+}
+
+/// The two rivals filed as two editions, the record's plan made again from the answers, one `filed` notification and
+/// the remembered file holding both roles.
+fn assert_two_editions(h: &Harness, id: &str) {
+    assert_eq!(
+        film_folder(h),
+        [
+            "Synthetic Movie (2001) {tmdb-900001} - 1080p Extended Cut.mkv",
+            "Synthetic Movie (2001) {tmdb-900001} - 1080p Theatrical Cut.mkv",
+        ]
+    );
+    let plan = plan_of(h, id);
+    assert_eq!(keys(&plan), ["t00-00800", "t01-00801"]);
+    assert_eq!(editions(&plan), [Some("Theatrical Cut".to_string()), Some("Extended Cut".to_string())]);
+    assert_eq!(plan.title_confidence, 1.0);
+    assert_eq!(plan.mode, Mode::Direct);
+    let filed = notifications(h, id).into_iter().filter(|n| n.event == NotifyEvent::Filed).count();
+    assert_eq!(filed, 1);
+    assert_eq!(
+        remembered_roles(h),
+        [json!({"role": "feature"}), json!({"role": "cut", "edition": "Extended Cut"})],
+        "{}",
+        remembered(h)
+    );
+}
+
+/// The design's first ending (phase 3 design, part 6.5): two rivals are ripped, held once, assigned as the film and a
+/// cut, and filed as two editions.
+#[test]
+fn two_rivals_assigned_as_the_film_and_a_cut_are_filed_as_two_editions() {
+    let h = harness(&["movie-direct", "movie-direct-rivals"]);
+    let id = approved(&h, film_and_cut());
+    filed(&h, &id);
+    assert_two_editions(&h, &id);
+    assert_eq!(review_reasons(&h, &id).len(), 1, "the job was held once");
+}
+
+/// T34-R5: a rival marked not wanted keeps its key, its record and its rip, and gets no decision, no decide.json and
+/// no remux; job.log says so once.
+#[test]
+fn a_rival_marked_not_wanted_is_not_remuxed_and_its_rip_stays() {
+    let h = harness(&["movie-direct", "movie-direct-rivals"]);
+    let id = held(&h, "movie-direct");
+    assert!(h.job_dir(&id).join("t01-00801").join("decide.json").is_file(), "the held job decided both titles");
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": film_and_not_wanted()}));
+    filed(&h, &id);
+    assert_eq!(film_folder(&h), ["Synthetic Movie (2001) {tmdb-900001} - 1080p.mkv"]);
+    let remuxes = h.spawns().into_iter().filter(|spawn| {
+        spawn.program.file_stem().is_some_and(|stem| stem == "mkvmerge") && spawn.args.iter().any(|arg| arg == "-o")
+    });
+    let remuxed: Vec<_> = remuxes.filter(|spawn| spawn.args.iter().any(|arg| arg.contains("t01-00801"))).collect();
+    assert!(remuxed.is_empty(), "{remuxed:?}");
+    assert!(ripped(&h, &id, "t01-00801", "title_t01.mkv"));
+    let record = h.record(&id);
+    assert_eq!(title(&record, "t01-00801").decision, None);
+    assert_eq!(plan_of(&h, &id).titles[1].role, PlannedRole::NotWanted);
+    assert_eq!(serde_json::to_value(&plan_of(&h, &id).titles[1].role).unwrap(), json!({"role": "not_wanted"}));
+    assert!(!h.job_dir(&id).join("t01-00801").join("decide.json").exists());
+    let line = "t01-00801: not wanted; nothing is filed for it and its rip is kept";
+    assert_eq!(job_log(&h, &id).matches(line).count(), 1, "{}", job_log(&h, &id));
+    assert_eq!(remembered_roles(&h), [json!({"role": "feature"}), json!({"role": "ignored"})], "{}", remembered(&h));
+}
+
+/// Review Focus 3: the engine stops after the answers are saved and before the Decide persists, and starts again with
+/// the job in Decided. The plan is made again from the same plan and the same answers, and the job files the same two
+/// editions.
+#[test]
+fn a_restart_between_the_answers_and_the_decision_files_the_same_two_editions() {
+    let h = harness(&["movie-direct", "movie-direct-rivals"]);
+    let id = held(&h, "movie-direct");
+    let ripped_by = plan_of(&h, &id);
+    // The decision of the approved job and its failure cannot be persisted, so the job keeps the persisted state the
+    // approval gave it, as it does when the engine stops there.
+    let refused = id.clone();
+    h.refuse_persists(move |record, transition| {
+        record.id == refused
+            && (matches!(transition.event, Some(Event::DecisionDone { .. }))
+                || matches!(transition.new, State::Failed { .. }))
+    });
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": film_and_cut()}));
+    let kept = format!("{id}: keeps its persisted state Decided until a restart resumes it");
+    h.wait("the approved job kept in Decided", |h| h.engine_log().contains(&kept));
+    h.settle();
+    assert!(matches!(h.record(&id).state, State::Decided { approved: Some(_) }), "{:?}", h.record(&id).state);
+    assert!(h.job_dir(&id).join("review.json").is_file());
+    assert_eq!(plan_of(&h, &id), ripped_by, "the plan made again was not persisted");
+    assert!(film_folder(&h).is_empty());
+    drop(c);
+    h.allow_persists();
+    h.restart();
+    filed(&h, &id);
+    let restarted = h.transitions(&id).into_iter().find(|line| matches!(line.event, Some(Event::EngineRestart { .. })));
+    let restarted = restarted.expect("an EngineRestart line");
+    assert!(matches!(restarted.old, Some(State::Decided { approved: Some(_) })), "{:?}", restarted.old);
+    assert_two_editions(&h, &id);
+}
+
+/// Review Focus 3: the engine stops after the Decide of a job with a title that is not wanted persisted, and before
+/// its remux persists. After the restart the title that is not wanted is still not remuxed, and its rip stays.
+#[test]
+fn a_restart_after_the_decision_does_not_remux_the_title_not_wanted() {
+    let h = harness(&["movie-direct", "movie-direct-rivals"]);
+    let id = held(&h, "movie-direct");
+    let refused = id.clone();
+    h.refuse_persists(move |record, transition| {
+        record.id == refused
+            && (matches!(transition.event, Some(Event::RemuxDone)) || matches!(transition.new, State::Failed { .. }))
+    });
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": film_and_not_wanted()}));
+    let kept = format!("{id}: keeps its persisted state Remuxing until a restart resumes it");
+    h.wait("the approved job kept in Remuxing", |h| h.engine_log().contains(&kept));
+    h.settle();
+    let made_again = plan_of(&h, &id);
+    assert_eq!(made_again.titles[1].role, PlannedRole::NotWanted);
+    assert_eq!(title(&h.record(&id), "t01-00801").decision, None);
+    drop(c);
+    h.allow_persists();
+    h.restart();
+    filed(&h, &id);
+    assert_eq!(plan_of(&h, &id), made_again);
+    assert_eq!(film_folder(&h), ["Synthetic Movie (2001) {tmdb-900001} - 1080p.mkv"]);
+    let remuxes = h.spawns().into_iter().filter(|spawn| {
+        spawn.program.file_stem().is_some_and(|stem| stem == "mkvmerge") && spawn.args.iter().any(|arg| arg == "-o")
+    });
+    let remuxed: Vec<_> = remuxes.filter(|spawn| spawn.args.iter().any(|arg| arg.contains("t01-00801"))).collect();
+    assert!(remuxed.is_empty(), "{remuxed:?}");
+    assert!(ripped(&h, &id, "t01-00801", "title_t01.mkv"));
+}
+
+/// T34-R6: a plan made again is made again at the next Decide from its own result, and it is the same plan. The first
+/// Decide after the answers meets an owner's file at the cut's path and holds the job; once that file is gone, an
+/// approval with no answer decides again and files the two editions with the plan unchanged.
+#[test]
+fn a_plan_made_again_is_the_same_when_it_is_made_again_from_itself() {
+    let h = harness(&["movie-direct", "movie-direct-rivals"]);
+    let folder = h.library().join("Synthetic Movie (2001) {tmdb-900001}");
+    let owners = folder.join("Synthetic Movie (2001) {tmdb-900001} - 1080p Extended Cut.mkv");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(&owners, b"owner's").unwrap();
+    let id = approved(&h, film_and_cut());
+    h.wait("the job held again", |h| review_reasons(h, &id).len() == 2);
+    assert_eq!(h.state_of(&id), "NeedsReview");
+    let made_again = plan_of(&h, &id);
+    assert_eq!(editions(&made_again), [Some("Theatrical Cut".to_string()), Some("Extended Cut".to_string())]);
+    std::fs::remove_file(&owners).unwrap();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    filed(&h, &id);
+    assert_eq!(plan_of(&h, &id), made_again);
+    assert_two_editions(&h, &id);
+}
+
+/// Review Focus 1: an answer refused by the engine saves nothing and leaves the job held.
+fn assert_refused(h: &Harness, overrides: serde_json::Value, refusal: &str) {
+    let id = held(h, "movie-direct");
+    let before = h.transitions(&id).len();
+    let mut c = Client::open(h);
+    c.snapshot();
+    assert_eq!(c.err("review_action", json!({"job": id, "action": "approve", "overrides": overrides})), refusal);
+    h.settle();
+    assert!(!h.job_dir(&id).join("review.json").exists(), "nothing is saved");
+    assert_eq!(h.state_of(&id), "NeedsReview");
+    assert_eq!(h.transitions(&id).len(), before);
+    assert!(film_folder(h).is_empty());
+}
+
+#[test]
+fn answers_that_leave_nothing_to_file_are_refused_and_nothing_is_saved() {
+    let h = harness(&["movie-direct", "movie-direct-rivals"]);
+    let both = json!({"titles": [{"title": 0, "role": "ignored"}, {"title": 1, "role": "ignored"}]});
+    assert_refused(&h, both, "the answers leave no title to file: at least one title must be the film or a named cut");
+}
+
+#[test]
+fn a_title_the_job_did_not_rip_is_refused() {
+    let h = harness(&["movie-direct", "movie-direct-rivals"]);
+    let answer = json!({"titles": [{"title": 0, "role": "feature"}, {"title": 1, "role": "ignored"},
+                                   {"title": 7, "role": "feature"}]});
+    assert_refused(
+        &h,
+        answer,
+        "the answers name title 7, which this job did not rip: to file it, rip the disc again (rip-again)",
+    );
+}
+
+#[test]
+fn two_titles_given_the_film_are_refused() {
+    let h = harness(&["movie-direct", "movie-direct-rivals"]);
+    let answer = json!({"titles": [{"title": 0, "role": "feature"}, {"title": 1, "role": "feature"}]});
+    assert_refused(&h, answer, "titles 0 and 1 are given the same role and name, so both would be one file");
+}
+
+/// The rivals approved with no answer are held again (T34-R9): both still file on one path.
+#[test]
+fn an_approval_as_it_stands_holds_two_rivals_again() {
+    let h = harness(&["movie-direct", "movie-direct-rivals"]);
+    let id = held(&h, "movie-direct");
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    h.wait("the job held again", |h| review_reasons(h, &id).len() == 2);
+    assert_eq!(h.state_of(&id), "NeedsReview");
+    let again = review_reasons(&h, &id).remove(1);
+    assert!(again.contains(&ReviewReason::PathCollision), "{again:?}");
+    assert!(film_folder(&h).is_empty());
+    assert!(!h.library().join("Synthetic Movie (2001) {tmdb-900001}").exists());
+}
+
+/// T34-R10: a TV job that cannot be filed refuses an approval with sentence 19 and keeps its rips; a discard is still
+/// taken.
+#[test]
+fn an_unmapped_tv_job_refuses_an_approval_and_keeps_its_rips() {
+    let h = harness(&["movie-direct", "movie-direct-no-identity", "tv-direct-unmapped"]);
+    let id = held(&h, "movie-direct");
+    let before = h.transitions(&id).len();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let refusal = format!(
+        "job {id} is a TV disc: lazymkv cannot file episodes yet, so it can only be kept as it is or discarded"
+    );
+    assert_eq!(c.err("review_action", json!({"job": id, "action": "approve"})), refusal);
+    h.settle();
+    assert_eq!(h.state_of(&id), "NeedsReview");
+    assert_eq!(h.transitions(&id).len(), before);
+    assert!(!h.job_dir(&id).join("review.json").exists());
+    let rips = [("t00-00800", "title_t00.mkv"), ("t01-00801", "title_t01.mkv"), ("t02-00802", "title_t02.mkv")];
+    for (key, file) in rips {
+        assert!(ripped(&h, &id, key, file), "{key} is on staging");
+    }
+    assert_eq!(c.ok("discard", json!({"job": id})), serde_json::Value::Null);
+    h.wait("the job discarded", |h| h.state_of(&id) == "Discarded");
 }

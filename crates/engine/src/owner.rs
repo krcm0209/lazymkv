@@ -872,6 +872,25 @@ fn review_answers(
     labels: &[ReviewLabel],
     time_unix: u64,
 ) -> Result<Vec<LabelEntry>, String> {
+    let doc = local_doc(record, job_dir)?;
+    review_doc::check(&doc, answers)?;
+    label_entries(&doc, labels, time_unix)
+}
+
+/// The refusal of a request with no answer and no label for a job that can only be kept or discarded (T34-R10):
+/// sentence 19, `check`'s refusal of every request on a document with `only_discard`. The document is built as
+/// `review_answers` builds it; one that cannot be built refuses nothing here, as such a request checks no answer
+/// against it (phase 2 took an empty approval with no document). Def: phase 3 pull request 4, Task 7.
+fn kept_or_discarded(record: &JobRecord, job_dir: &Path) -> Result<(), String> {
+    match local_doc(record, job_dir) {
+        Ok(doc) => review_doc::check(&doc, &Overrides::default()),
+        Err(_) => Ok(()),
+    }
+}
+
+/// The job's review document from local files only, as `review_answers` describes it. Def: P3-T8 (from
+/// `review_answers`). Use: phase 3 pull request 4, Task 7.
+fn local_doc(record: &JobRecord, job_dir: &Path) -> Result<review_doc::ReviewDoc, String> {
     let path = job_dir.join("scan.txt");
     let bytes = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     let scanned = disc(&parse(&String::from_utf8_lossy(&bytes))).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -891,23 +910,18 @@ fn review_answers(
         rip: RipCheck::Kept,
         search: search.as_ref(),
     };
-    let doc = review_doc::build(&inputs)?;
-    review_doc::check(&doc, answers)?;
-    label_entries(&doc, labels, time_unix)
+    review_doc::build(&inputs)
 }
 
 /// A `review_action`'s answers and labels (phase 3 design, parts 6.4, 6.6; ruling T32-R1, and T33-R1 for
-/// `refinalise`): each absent, null or empty field gives nothing; otherwise the answers are read strictly, an identity,
-/// season or titles answer is refused (`not_answered_yet`), and the labels are read. Def: T33-12, from P3-T8's
-/// `review_action`.
+/// `refinalise`): each absent, null or empty field gives nothing; otherwise the answers are read strictly, an identity
+/// or season answer is refused (`not_answered_yet`), and the labels are read. A titles answer is taken here and checked
+/// against the job's document (`review_answers`; T34-R8). An identity answer is refused until phase 3 pull request 4's
+/// Task 11 takes it. Def: T33-12, from P3-T8's `review_action`. Changed: phase 3 pull request 4, Task 7.
 fn read_answers(overrides: Option<&Value>, labels: Option<&Value>) -> Result<(Overrides, Vec<ReviewLabel>), String> {
     let answers = if is_empty_value(overrides) { None } else { overrides.map(overrides_from_value).transpose()? };
     if let Some(answers) = &answers {
-        let held = [
-            ("identity", answers.identity.is_some()),
-            ("season", answers.season.is_some()),
-            ("titles", !answers.titles.is_empty()),
-        ];
+        let held = [("identity", answers.identity.is_some()), ("season", answers.season.is_some())];
         if let Some((key, _)) = held.into_iter().find(|(_, holds)| *holds) {
             return Err(not_answered_yet(key));
         }
@@ -3688,9 +3702,10 @@ impl Owner {
     /// `review_action` (design part 9.4, P25, S82; phase 3 design, parts 6.4 to 6.6; ruling T32-R1): `approve` here,
     /// `refinalise` in `refinalise` (`on_request`), any other action refused (`not_a_review_action`). An approval is of
     /// a job held at the disposition gate, which waits for the slot with `ReviewApproved` and the job's summary's review
-    /// reasons. With no answers and no labels (each absent, null or empty) the event carries default overrides and no
-    /// file is written, as in phase 2. Otherwise the answers are read strictly, an identity, season or titles answer is
-    /// refused (T32-R1), the labels are read (`read_answers`), and both are checked against the job's review document
+    /// reasons. The answers are read strictly, an identity or season answer is refused (T32-R1), and the labels are
+    /// read (`read_answers`). With no answers and no labels (each absent, null or empty) a job that can only be kept or
+    /// discarded refuses the approval (`kept_or_discarded`, T34-R10, sentence 19); otherwise the event carries default
+    /// overrides and no file is written, as in phase 2. Answers or labels are checked against the job's review document
     /// (`review_answers`); only then is the review recorded in `review.json` (`review_store::record`), the labels
     /// appended to `review-labels.json`, and the event given the merged answers. Every refusal comes before anything is
     /// written and leaves the job as it was. Def: T26, P3-T8. Use: P3-T12, P3-T14, P3-T16.
@@ -3710,11 +3725,13 @@ impl Owner {
         }
         let approved_reasons = job_summary(&job.record).review_reasons;
         let (answers, labels) = read_answers(overrides, labels)?;
+        let job_dir = self.store.job_dir(job_id);
         if answers.is_empty() && labels.is_empty() {
+            // A job that can only be kept or discarded refuses an approval with no answer too (T34-R10).
+            kept_or_discarded(&job.record, &job_dir)?;
             self.wait_for_slot(job_id, Event::ReviewApproved { overrides: Overrides::default(), approved_reasons });
             return Ok(Value::Null);
         }
-        let job_dir = self.store.job_dir(job_id);
         let time_unix = self.parts.host.now_unix();
         let entries = review_answers(&job.record, &job_dir, &answers, &labels, time_unix)?;
         // A labels file that does not read is refused before review.json is written.
@@ -3732,9 +3749,10 @@ impl Owner {
     /// read, refused in this order: a job the owner does not hold (`no_job`); a job that is not Filed (`not_filed`); a
     /// job whose rip is being checked for a re-filing or that is queued for the slot with ReFinalise
     /// (`already_refiling`); a job whose retention has ended, the cleanup's own test (`retention_ended`,
-    /// `rip_deleted`); answers read as `approve` reads them (`read_answers`, an identity, season or titles answer
-    /// refused); no answer and no label (`nothing_to_refile`); answers or labels that do not fit the filed job's
-    /// document (`review_answers`); and a labels file that does not read. Then the re-filing is kept in `refiles` and
+    /// `rip_deleted`); answers read as `approve` reads them (`read_answers`, an identity or season answer refused); no
+    /// answer and no label (`kept_or_discarded`'s sentence 19 for a job that can only be kept or discarded, T34-R10,
+    /// else `nothing_to_refile`); answers or labels that do not fit the filed job's document (`review_answers`); and a
+    /// labels file that does not read. Then the re-filing is kept in `refiles` and
     /// its rip is checked by `spawn_check` on a thread of its own, kept in `reviews`, which a stop does not wait for;
     /// the request is answered when the check ends (`refile_checked`). Nothing is written before the file-phase slot
     /// is granted to the job (`save_refile`, ruling T33-E19). The reasons are the filed job's summary's, which its
@@ -3782,10 +3800,12 @@ impl Owner {
             return Err(rip_deleted(job_id, until));
         }
         let (answers, labels) = read_answers(overrides, labels)?;
+        let job_dir = self.store.job_dir(job_id);
         if answers.is_empty() && labels.is_empty() {
+            // A job that can only be kept or discarded refuses every request with sentence 19 (T34-R10).
+            kept_or_discarded(&job.record, &job_dir)?;
             return Err(nothing_to_refile(job_id));
         }
-        let job_dir = self.store.job_dir(job_id);
         let entries = review_answers(&job.record, &job_dir, &answers, &labels, now)?;
         // A labels file that does not read is refused before anything is checked or written.
         review_store::read_labels(&job_dir)?;

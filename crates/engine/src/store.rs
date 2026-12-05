@@ -21,8 +21,8 @@ use serde::Serialize;
 
 /// The jobs folder under the data folder.
 const JOBS_DIR: &str = "jobs";
-/// A job's state, replaced on every transition (design part 7.3).
-const STATE_FILE: &str = "state.json";
+/// A job's state, replaced on every transition (design part 7.3). `replay_options` hands it as `--again` (T34-R6).
+pub(crate) const STATE_FILE: &str = "state.json";
 /// A job's transition log, one line appended per transition (design part 7.3).
 const TRANSITIONS_FILE: &str = "transitions.jsonl";
 /// The drives' records (design part 7.4).

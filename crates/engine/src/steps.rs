@@ -24,7 +24,7 @@ use lazymkv_core::ipc::{job_summary, OutputStream, CANCELLED};
 use lazymkv_core::job::{classify_title_failure, decision_done, Action, Event, Failure, FailureClass, State, Tool};
 use lazymkv_core::naming::NamedPath;
 use lazymkv_core::plan::movie::LibraryFacts;
-use lazymkv_core::plan::{plan, Kind, Mode, Plan, PlanInputs, PlannedTitle};
+use lazymkv_core::plan::{plan, Kind, Mode, Plan, PlanInputs, PlannedRole, PlannedTitle};
 use lazymkv_core::profile::{
     make_job_profile, ProfileError, ALL_TRACKS_SELECTION, FALLBACK_PROFILE_FILE, FALLBACK_SELECTION, JOB_PROFILE_FILE,
 };
@@ -59,8 +59,8 @@ use serde_json::{json, Value};
 use crate::arrival::{chain_inputs, round_inputs};
 use crate::file_phase::{
     engine_decide_inputs, is_own, library_facts, library_unread, lookup_word, move_aside, own_files, partial_path,
-    place_with, put_back_landing, put_back_with, read_back_inputs, refetch_stale, refreshed_plan, replaced_dir,
-    settle_earlier, staged_text, Earlier, NotPlaced, OwedCheck, Placed, Refetched, RenameFn,
+    place_with, planned_again, put_back_landing, put_back_with, read_back_inputs, refetch_stale, refreshed_plan,
+    replaced_dir, settle_earlier, staged_text, Earlier, NotPlaced, OwedCheck, Placed, Refetched, RenameFn,
 };
 use crate::owner::{action_tag, panic_text, JobContext, Outbox, StepResult, StepRunner};
 use crate::restart::READ_BACK_LINE;
@@ -86,6 +86,14 @@ const OUT_OF_SPACE: u64 = 1_048_576;
 /// The message of a Copy plan, which this version does not rip: the job fails with the disc left in (design part 5.5,
 /// P1; T34-R4).
 const COPY_PLAN: &str = "the plan needs whole-disc copy mode, which this version does not have yet";
+
+/// Decide's failure for a plan that wants no title (T34-R8 refuses such answers, so only a hand-made review.json
+/// reaches it). Def: phase 3 pull request 4, Task 7.
+const NOTHING_WANTED: &str = "no title of this job is wanted";
+
+/// Sentence 22, after `<key>: ` in job.log, for a title the plan does not want (T34-R5). Def: phase 3 pull request 4,
+/// Task 7.
+const NOT_WANTED_LINE: &str = "not wanted; nothing is filed for it and its rip is kept";
 
 /// The class of every failure the engine finds itself (design part 5.2).
 const UNKNOWN: Failure = Failure { class: FailureClass::Unknown, output: None };
@@ -1801,14 +1809,54 @@ impl Step<'_> {
         write_atomic(&path, text.as_bytes()).map_err(|error| shown(&path, error))
     }
 
+    /// The plan Decide decides with, posted to the record before any title is decided (spec 10.1): the plan made again
+    /// or refreshed, and no decision for a title it does not want, so no saved record shows such a title with a
+    /// decision (T34-R5). The edit is persisted with Decide's own transition. Err is the cancelled result.
+    /// Def: phase 3 pull request 4, Task 7.
+    fn post_plan(&self, plan: &Plan) -> Result<(), StepResult> {
+        let posted = plan.clone();
+        let not_wanted = plan.titles.iter().filter(|title| title.role == PlannedRole::NotWanted);
+        let not_wanted: Vec<String> = not_wanted.map(|title| title.key.clone()).collect();
+        if !self.post_edit(move |record| {
+            for title in record.titles.iter_mut().filter(|title| not_wanted.contains(&title.key)) {
+                title.decision = None;
+            }
+            record.plan = Some(posted);
+        }) {
+            return Err(cancelled());
+        }
+        Ok(())
+    }
+
+    /// Each title `plan` does not want (T34-R5): the `<key>/decide.json` an earlier Decide wrote for it removed, and
+    /// sentence 22 written once in job.log, `<key>: not wanted; nothing is filed for it and its rip is kept`. Its key,
+    /// its record and its rip stay. Err is `<path>: <error>` of a decide.json that is there and cannot be removed.
+    /// Def: phase 3 pull request 4, Task 7.
+    fn leave_out_not_wanted(&self, plan: &Plan) -> Result<(), String> {
+        for planned in plan.titles.iter().filter(|title| title.role == PlannedRole::NotWanted) {
+            let key = planned.key.as_str();
+            let path = self.job.job_dir.join(key).join("decide.json");
+            match fs::remove_file(&path) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(shown(&path, error)),
+                _ => {}
+            }
+            self.log(&format!("{key}: {NOT_WANTED_LINE}"));
+        }
+        Ok(())
+    }
+
     /// Decide (design parts 5.7 step 11, 8.4): the job's stale TMDb copies fetched again first (Ruling T4-R9; one that
     /// cannot be fetched, or a season still owed (`for_decide`, Ruling RR1-R2a), gives LookupPending in Inspecting and
-    /// DecisionFailed { Unknown } otherwise, with `refetch_stale`'s sentences); then the record's plan, refreshed from
-    /// the saved answers while it is lookup-pending and persisted so (R24.2); each planned title's `title_doc`;
-    /// `same_path_reviews` over the titles' decisions, written back into their documents; each `<key>/decide.json`; the
-    /// decisions and the colliding paths [ENG-22] recorded; then `decision_done`. A failure gives DecisionFailed {
-    /// Unknown } with its sentence. A title whose step 10 ran decides only when its staged text can be reached: an
-    /// unreachable staging share waits for the share, as a failed staged write does (T5-R56; Task 15's review round 1).
+    /// DecisionFailed { Unknown } otherwise, with `refetch_stale`'s sentences); then the plan made again from the saved
+    /// answers when they change it (`planned_again`, T34-R6); the plan refreshed from the saved answers while it is
+    /// lookup-pending (R24.2); a plan that wants no title fails with `no title of this job is wanted`; a plan made
+    /// again or refreshed posted to the record with no decision for a title it does not want (`post_plan`), persisted
+    /// with Decide's own transition; each title not wanted left out (`leave_out_not_wanted`: its decide.json removed
+    /// and sentence 22 in job.log); each wanted title's `title_doc`; `same_path_reviews` over the titles' decisions,
+    /// written back into their documents; each `<key>/decide.json`; the decisions and the colliding paths [ENG-22]
+    /// recorded; then `decision_done`. A failure gives DecisionFailed { Unknown } with its sentence. A title whose step
+    /// 10 ran decides only when its staged text can be reached: an unreachable staging share waits for the share, as a
+    /// failed staged write does (T5-R56; Task 15's review round 1).
     ///
     /// Before anything else it asks `reach` of the plan kind's library root, when that root is set, as File does
     /// (Ruling W22, review round 1's V7): a root that does not answer gives DecisionFailed { Unknown } with `the
@@ -1831,6 +1879,13 @@ impl Step<'_> {
                 _ => unknown(failed, reason),
             });
         }
+        let ctx = Ctx::from_process();
+        // T34-R6: answers that change the plan make it again at every Decide, from the plan the titles were ripped by.
+        let again = planned_again(&ctx, &self.job.job_dir).map_err(|error| unknown(failed, error))?;
+        let made_again = again.is_some();
+        if let Some(again) = again {
+            plan = again;
+        }
         let settings = &self.job.settings;
         let library = library_root(&plan, settings);
         if let Some(root) = library {
@@ -1842,18 +1897,23 @@ impl Step<'_> {
                 ));
             }
         }
-        if plan.identity.lookup_pending {
+        let refreshed = plan.identity.lookup_pending;
+        if refreshed {
             let job = self.job;
             let refreshed = refreshed_plan(&plan, &job.job_dir, &job.lookups, &job.settings);
             plan = refreshed.map_err(|error| unknown(failed, error))?;
-            let refreshed = plan.clone();
-            if !self.post_edit(move |record| record.plan = Some(refreshed)) {
-                return Err(cancelled());
-            }
         }
-        let ctx = Ctx::from_process();
+        if plan.wanted_titles().next().is_none() {
+            return Ok(unknown(failed, NOTHING_WANTED));
+        }
+        if made_again || refreshed {
+            self.post_plan(&plan)?;
+        }
+        if let Err(error) = self.leave_out_not_wanted(&plan) {
+            return Ok(unknown(failed, error));
+        }
         let mut docs = Vec::new();
-        for planned in &plan.titles {
+        for planned in plan.wanted_titles() {
             let key = planned.key.as_str();
             let ran = self.job.job_dir.join(key).join(READING).join("summary.json").is_file();
             if let (true, Some(root)) = (ran, self.job.settings.staging_root.as_deref()) {
@@ -1942,11 +2002,11 @@ impl Step<'_> {
         Ok(self.space_result(checked))
     }
 
-    /// Remux (design part 5.7 step 13): for each planned title in plan order, the partial folder made inside its
-    /// library root when missing, never the root itself (Review Focus 3; Rulings W15, M12), then `mkvmerge --gui-mode
-    /// -o <partial>` of its staged file with the decision's layout, recorded as `<key>/remux-mkvmerge.txt`, its
-    /// progress forwarded with the title key. No mkvmerge gives ToolMissing { Mkvmerge }; a remux that cannot be built
-    /// or fails gives RemuxFailed { Unknown } with its sentence, and the staged file stays.
+    /// Remux (design part 5.7 step 13): for each wanted planned title in plan order (T34-R5), the partial folder made
+    /// inside its library root when missing, never the root itself (Review Focus 3; Rulings W15, M12), then `mkvmerge
+    /// --gui-mode -o <partial>` of its staged file with the decision's layout, recorded as `<key>/remux-mkvmerge.txt`,
+    /// its progress forwarded with the title key. No mkvmerge gives ToolMissing { Mkvmerge }; a remux that cannot be
+    /// built or fails gives RemuxFailed { Unknown } with its sentence, and the staged file stays.
     ///
     /// Once mkvmerge is found, the job's Remux promise becomes `remux_promise` of the staged sizes, read here on the
     /// step's thread (`refine_remux_promise`; engine.md:585, Ruling T3-17-a), when `staging_root` and the plan kind's
@@ -1976,7 +2036,7 @@ impl Step<'_> {
             refine_remux_promise(staged, library, shares, promises, self.id);
         }
         let (scan, typed) = self.planned_scan().map_err(|error| unknown(failed, error))?;
-        for planned in &plan.titles {
+        for planned in plan.wanted_titles() {
             let key = planned.key.as_str();
             let (decision, path) = self.decided(key).map_err(|error| unknown(failed, error))?;
             if let Reach::Unreachable(why) = self.steps.shares.reach(&path.root) {
@@ -2029,11 +2089,11 @@ impl Step<'_> {
         Ok(event(Event::RemuxDone))
     }
 
-    /// VerifyFile in Remuxing (design part 5.7 step 14): for each planned title, `mkvmerge -J` of its partial file,
-    /// recorded as `<key>/partial-mkvmerge.json`, then `verify_final` against the decision's layout, the scan title and
-    /// the staged file's report. The first title with a difference gives FileVerifyFailed { Unknown } with its
-    /// mismatches joined by "; ", also in job.log; an ident error gives the same with its sentence. When every title
-    /// passes, each title's `filed` records its final path and its partial file's size with `mtime_unix` 0, the
+    /// VerifyFile in Remuxing (design part 5.7 step 14): for each wanted planned title (T34-R5), `mkvmerge -J` of its
+    /// partial file, recorded as `<key>/partial-mkvmerge.json`, then `verify_final` against the decision's layout, the
+    /// scan title and the staged file's report. The first title with a difference gives FileVerifyFailed { Unknown }
+    /// with its mismatches joined by "; ", also in job.log; an ident error gives the same with its sentence. When every
+    /// title passes, each title's `filed` records its final path and its partial file's size with `mtime_unix` 0, the
     /// verified size that File reads after a restart (RP-7, design part 6.5); File then records the filed file's own.
     fn verify_partial(&self) -> Outcome {
         let failed = |failure| Event::FileVerifyFailed { failure };
@@ -2043,7 +2103,7 @@ impl Step<'_> {
         };
         let (scan, typed) = self.planned_scan().map_err(|error| unknown(failed, error))?;
         let mut verified = Vec::new();
-        for planned in &plan.titles {
+        for planned in plan.wanted_titles() {
             let key = planned.key.as_str();
             let (decision, path) = self.decided(key).map_err(|error| unknown(failed, error))?;
             let partial = partial_path(&path.root, self.id, key);
@@ -2086,20 +2146,21 @@ impl Step<'_> {
         Ok(event(Event::FileVerified))
     }
 
-    /// File (design parts 5.7 step 14, 6.5): for each planned title in plan order, the final path's missing folders
-    /// made, then the partial file renamed into it with `rename_no_replace`, and the filed file's path, size and
-    /// modification time recorded. A file already at the final path (LIB-8: it appeared between the decision and the
-    /// rename) holds the job with `collided` (phase 3 design, part 6.7; Def: P3-T11. Use: P3-T16): FileCollided, whose
-    /// row deletes the partial file, and the record keeps the colliding path [ENG-22]. An earlier
+    /// File (design parts 5.7 step 14, 6.5): for each wanted planned title in plan order (T34-R5), the final path's
+    /// missing folders made, then the partial file renamed into it with `rename_no_replace`, and the filed file's path,
+    /// size and modification time recorded. A file already at the final path (LIB-8: it appeared between the decision
+    /// and the rename) holds the job with `collided` (phase 3 design, part 6.7; Def: P3-T11. Use: P3-T16):
+    /// FileCollided, whose row deletes the partial file, and the record keeps the colliding path [ENG-22]. An earlier
     /// rename is taken as done, as design part 6.5 says after a restart in Verified, when the partial file is gone and
     /// the final path holds a file of the verified size (the title's `filed` size, RP-7). A partial file that is gone
     /// with any other file at the final path (another size, or no verified size recorded) is a collision and holds the
     /// job with `collided` (Ruling T32-E8: the row deletes the partial file anyway and the approval remuxes again); a
     /// partial file that is gone with nothing at the final path gives FileFailed { Unknown }. Off Windows, where
-    /// `rename_no_replace` is a hard link then a remove (S13), a rename stopped between the two leaves both names on one file (`one_file`): its partial name is then
-    /// removed and the rename taken as done, and a remove that fails after the link gives FileFailed { Unknown } with a
-    /// message saying the final path holds the file. On Windows `MoveFileExW` renames in one step, so that half state
-    /// cannot arise and those branches are not compiled (Ruling T3-4-b).
+    /// `rename_no_replace` is a hard link then a remove (S13), a rename stopped between the two leaves both names on
+    /// one file (`one_file`): its partial name is then removed and the rename taken as done, and a remove that fails
+    /// after the link gives FileFailed { Unknown } with a message saying the final path holds the file. On Windows
+    /// `MoveFileExW` renames in one step, so that half state cannot arise and those branches are not compiled (Ruling
+    /// T3-4-b).
     ///
     /// L7 (design part 6.5, Ruling W28): once `create_dir_all` of the final path's folder returns Ok or
     /// `AlreadyExists`, that folder is opened with `fs::read_dir` before the rename. A folder that is present but
@@ -2146,7 +2207,7 @@ impl Step<'_> {
         let answers = review_store::read(&self.job.job_dir).map_err(|error| unknown(failed, error))?;
         let answers = answers.map(|file| file.overrides).unwrap_or_default();
         let own = own_files(&self.job.record);
-        for planned in &plan.titles {
+        for planned in plan.wanted_titles() {
             let key = planned.key.as_str();
             let (_, path) = self.decided(key).map_err(|error| unknown(failed, error))?;
             // T33-R6: the title's earlier library file as the step's record held it, before `record_filed` replaces it.
@@ -2517,15 +2578,16 @@ impl Step<'_> {
         Ok(())
     }
 
-    /// DeletePartialFile (design part 5.2; 10.1 "Resuming after a restart"): each decided title's partial file removed
-    /// before the remux runs again, a missing one ignored and any other error logged; no event. Each title first asks
-    /// `reach` of its library root (engine.md:590, design part 6.1); one that does not answer is skipped with the
-    /// job.log line `<key>: the library share holding <root> does not answer (<why>); the partial file <partial> was
-    /// not deleted`, and the Remux after it fails naming the share. The title's put-back landing (`put_back_landing`)
-    /// and its checked copy's partial, which a run stopped during a put-back across volumes leaves, go too (ruling
-    /// T33-R9).
+    /// DeletePartialFile (design part 5.2; 10.1 "Resuming after a restart"): each decided wanted title's partial file
+    /// removed before the remux runs again, a missing one ignored and any other error logged; no event. Each title
+    /// first asks `reach` of its library root (engine.md:590, design part 6.1); one that does not answer is skipped
+    /// with the job.log line `<key>: the library share holding <root> does not answer (<why>); the partial file
+    /// <partial> was not deleted`, and the Remux after it fails naming the share. The title's put-back landing
+    /// (`put_back_landing`) and its checked copy's partial, which a run stopped during a put-back across volumes
+    /// leaves, go too (ruling T33-R9).
     fn delete_partial_file(&self) -> Outcome {
-        let keys = self.job.record.plan.iter().flat_map(|plan| plan.titles.iter().map(|planned| planned.key.as_str()));
+        let wanted = self.job.record.plan.iter().flat_map(|plan| plan.wanted_titles());
+        let keys = wanted.map(|planned| planned.key.as_str());
         for key in keys {
             let Ok((_, path)) = self.decided(key) else {
                 continue;

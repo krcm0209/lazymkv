@@ -33,13 +33,14 @@ use lazymkv_dev::cmd::decide::{
     replay_remembered, subtitle_section, DecideInputs, FileFacts, PlanEntry, RipLogText,
 };
 use lazymkv_dev::cmd::plan::{plan_doc, replay_overrides, PlanOptions, PlanSource};
-use lazymkv_dev::evidence::Ctx;
+use lazymkv_dev::evidence::{resolve_recording, Ctx};
 use lazymkv_platform::write_atomic;
 use serde_json::Value;
 
 use crate::arrival::chain_inputs;
 use crate::owner::JobContext;
 use crate::staged::tuning_dir;
+use crate::store::STATE_FILE;
 
 /// The folder under a library root that holds the partial files (design part 5.7 step 13), where the self-test probes
 /// a library root and a forced shutdown deletes a cancelled job's partial files (design part 3.8). Def: T24. Use: T24,
@@ -291,11 +292,13 @@ pub(crate) fn put_back_with(
     }
 }
 
-/// The five replay files of a job folder as `lazymkv-dev plan` and `decide` take them (design part 7.1):
-/// `settings.json`, `tmdb-search.json`, `tmdb-record.json`, `remembered.json` and the owner's answers `review.json`
-/// (`REVIEW_FILE`, as `--overrides`; phase 3 design, part 6.4), each its absolute path in the job folder, given only
-/// when the file exists. The `command` relay gives the child the same files (design part 9.5). Def: T24, P3-T7.
-/// Use: T24, T3-22, P3-T8, P3-T12, P3-T16.
+/// The replay files of a job folder as `lazymkv-dev plan` and `decide` take them (design part 7.1):
+/// `settings.json`, `tmdb-search.json`, `tmdb-record.json`, `remembered.json`, the owner's answers `review.json`
+/// (`REVIEW_FILE`, as `--overrides`; phase 3 design, part 6.4) and the job's record `state.json` (as `--again`, whose
+/// plan is the earlier plan when the answers change the plan; T34-R6), each its absolute path in the job folder, given
+/// only when the file exists. The `command` relay gives the child the same files (design part 9.5), `state.json` only
+/// once phase 3 pull request 4's Task 14 hands it on. Def: T24, P3-T7. Use: T24, T3-22, P3-T8, P3-T12, P3-T16.
+/// Changed: phase 3 pull request 4, Task 7 (`again`).
 pub(crate) fn replay_options(job_dir: &Path) -> PlanOptions {
     let given = |name: &str| Some(job_dir.join(name)).filter(|path| path.is_file());
     PlanOptions {
@@ -304,8 +307,25 @@ pub(crate) fn replay_options(job_dir: &Path) -> PlanOptions {
         tmdb_record: given("tmdb-record.json"),
         remembered: given("remembered.json"),
         overrides: given(REVIEW_FILE),
-        again: None,
+        again: given(STATE_FILE),
     }
+}
+
+/// The plan made again from the job's saved answers (phase 3 design, part 6.5; T34-R6), when they change the plan
+/// (`Overrides::change_the_plan`: an identity or a title role): the plan of `plan_doc` over the job folder with
+/// `replay_options`, the readers the relay's child uses, whose `again` hands the job's `state.json`, so the plan the
+/// titles were ripped by (or its result, which gives the same plan) is the earlier plan and every ripped title keeps
+/// its key. None when the job has no answers or they do not change the plan. Err is the refusal line of a file that
+/// could not be read, or of the plan. It reads only the local job folder. Def: phase 3 pull request 4, Task 7.
+pub(crate) fn planned_again(ctx: &Ctx, job_dir: &Path) -> Result<Option<Plan>, String> {
+    let options = replay_options(job_dir);
+    let answers = replay_overrides(ctx, &options).map_err(|refused| refused.line)?;
+    if !answers.is_some_and(|answers| answers.change_the_plan()) {
+        return Ok(None);
+    }
+    let rec = resolve_recording(ctx, None, &job_dir.display().to_string()).map_err(|refused| refused.line)?;
+    let found = plan_doc(ctx, &PlanSource::Recording(&rec), &options).map_err(|refused| refused.line)?;
+    Ok(Some(found.plan))
 }
 
 /// The engine's DecideInputs for one title (K5, R-B1, design part 5.7 step 11.3), built from what it measured and read
