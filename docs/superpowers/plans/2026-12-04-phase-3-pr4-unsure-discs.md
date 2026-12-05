@@ -65,6 +65,9 @@ This plan covers pull request 4 of the design's part 13. Pull requests 5 to 7 ea
 
 The plan is written for the recommended answer of each. Another answer changes only the tasks named.
 
+**Answered by the owner on 2026-12-05: the recommended answer for each of the three ("As recommended"): 1 (a), 2 (b),
+3 (a).** No task changes. The owner approved the plan with these answers on the same day.
+
 1. **A TV show as the identity.** The design's part 8.4 lets the owner pick any TMDb result, and its part 8.5 says no TV
    disc can be filed before phase 4. Options: (a) an identity answer must be a film; a TV result is shown in a search
    and refused when picked, with the reason; (b) a TV identity is taken, and the job is then held with no path until
