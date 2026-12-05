@@ -252,8 +252,10 @@ impl Store {
 
     /// Replaces `<data>/remembered/<fingerprint>.json` (phase 3 design, part 6.6; design part 7.4) with `remembered`,
     /// the path `remembered` reads: the folder made, then `write_atomic` of `to_vec_pretty` plus "\n", with the key
-    /// `format` ("lazymkv remembered v1") first. An existing file for the fingerprint is replaced. Every error names
-    /// the folder or file, `<path>: <reason>`, with its `ErrorKind` kept. Def: P3-T12. Use: `Step::file`.
+    /// `format` ("lazymkv remembered v1") first. An existing file for the fingerprint is replaced when it passes the
+    /// check `remembered` reads with. Otherwise, as in `write_drives`, `refuse_foreign`'s check refuses it with
+    /// `ErrorKind::InvalidData` and nothing is written (design part 7.4; T33-R12). Every error names the folder or
+    /// file, `<path>: <reason>`, with its `ErrorKind` kept. Def: P3-T12. Use: `Step::file`.
     pub(crate) fn write_remembered(&self, remembered: &Remembered) -> io::Result<()> {
         /// `Remembered` with its format key, which the type itself does not hold.
         #[derive(Serialize)]
@@ -267,6 +269,10 @@ impl Store {
         let path = dir.join(format!("{}.json", remembered.fingerprint));
         let named = |error: io::Error| located(&path, error);
         fs::create_dir_all(&dir).map_err(|error| located(&dir, error))?;
+        // `refuse_foreign` in two parts, so a read error is named too (a refusal names the file itself).
+        if let Some(bytes) = read_existing(&path).map_err(named)? {
+            check_bytes(&path, &bytes, REMEMBERED_FORMAT)?;
+        }
         let bytes = pretty(&Written { format: REMEMBERED_FORMAT, remembered }).map_err(named)?;
         write_atomic(&path, &bytes).map_err(named)
     }
@@ -803,7 +809,8 @@ mod tests {
         let store = store_in(&tmp.0);
         let title = |key: &str| TitleRecord {
             key: key.to_string(), scan_title: 0, rip_index: None, attempts: 0, verified: false, verify_failures: 0,
-            read_errors: Vec::new(), rip_reviews: Vec::new(), decision: None, filed: None, rip_started_ms: None,
+            read_errors: Vec::new(), rip_reviews: Vec::new(), decision: None, filed: None,
+            in_library: None, rip_started_ms: None,
         };
         let noted = |note: Note| Noted { note, stream: None, detail: "d".to_string() };
         let mut sorted = record(State::Detected, 7);
@@ -961,6 +968,38 @@ mod tests {
         fs::write(tmp.0.join("remembered/ABC.json"), with_format("lazymkv remembered v2")).unwrap();
         let error = store.remembered("ABC").unwrap_err();
         assert!(error.contains("lazymkv remembered v2"), "{error}");
+    }
+
+    /// T33-R12, design part 7.4: a remembered file of a newer major version is never overwritten; a minor version of
+    /// the store's own is replaced.
+    #[test]
+    fn a_remembered_file_of_another_major_version_is_never_overwritten() {
+        let tmp = Temp::new("remembered-newer");
+        let store = store_in(&tmp.0);
+        let remembered = Remembered {
+            fingerprint: "ABC".to_string(),
+            tmdb: TmdbIdentity { kind: TmdbKind::Movie, id: 900001 },
+            titles: Vec::new(),
+        };
+        let with_format = |format: &str| {
+            let mut value = serde_json::to_value(&remembered).unwrap();
+            value.as_object_mut().unwrap().insert("format".to_string(), json!(format));
+            serde_json::to_vec(&value).unwrap()
+        };
+        // Joined one name at a time, as the store joins it, so the error's path is this one on Windows too.
+        let path = tmp.0.join("remembered").join("ABC.json");
+        fs::create_dir_all(tmp.0.join("remembered")).unwrap();
+        let v2 = with_format("lazymkv remembered v2");
+        fs::write(&path, &v2).unwrap();
+        let error = store.write_remembered(&remembered).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
+        assert!(error.to_string().starts_with(&format!("{}: ", path.display())), "{error}");
+        assert!(error.to_string().contains("lazymkv remembered v2"), "{error}");
+        assert_eq!(fs::read(&path).unwrap(), v2);
+        fs::write(&path, with_format("lazymkv remembered v1.3")).unwrap();
+        store.write_remembered(&remembered).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("{\n  \"format\": \"lazymkv remembered v1\",\n"), "{text}");
     }
 
     #[test]

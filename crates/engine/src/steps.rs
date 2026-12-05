@@ -2,9 +2,9 @@
 //! 1009 fallback, the drive listing before every `makemkvcon` call, the scan with its one retry past its limit, the
 //! plan, the rip check, the rip with the index guard, the rip's verification and the eject) and the file phase (the
 //! probe, the decision rendered through `lazymkv-dev`'s `decide_doc`, the remux check, the remux into the library
-//! root's partial folder, the partial file's verification and the rename that never replaces). Every run is recorded
-//! capture-style in the job folder, with a `run` and an `ended` line in job.log (design part 7.2). A step never posts
-//! to the Outbox once its CancelToken is raised (R22.11).
+//! root's partial folder, the partial file's verification and the rename, which replaces a file only when it is the
+//! job's own (T33-R5)). Every run is recorded capture-style in the job folder, with a `run` and an `ended` line in
+//! job.log (design part 7.2). A step never posts to the Outbox once its CancelToken is raised (R22.11).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -31,10 +31,10 @@ use lazymkv_core::profile::{
 use lazymkv_core::record::{FiledFile, JobRecord, TitleRecord};
 use lazymkv_core::recording::files::{FfprobeStreams, MkvmergeIdent, Selection};
 use lazymkv_core::remembered::{Collision, Overrides, Remembered};
-use lazymkv_core::review::{sorted_unique, Note, ReviewReason};
+use lazymkv_core::review::{sorted_unique, Note, Noted, ReviewReason};
 use lazymkv_core::robot::lines::RunSummary;
 use lazymkv_core::robot::{parse, Scan};
-use lazymkv_core::settings::version_triple;
+use lazymkv_core::settings::{configured_root, path_inside, same_path, version_triple};
 use lazymkv_core::subtitle::text::READING;
 use lazymkv_core::tracks::subtitle::step10_runs;
 use lazymkv_core::ustar::{ustar_entry, DEFAULT_PROFILE_NAME};
@@ -45,7 +45,8 @@ use lazymkv_dev::cmd::decide::{decide_doc, DecideDoc, DecideInputs, DecisionEntr
 use lazymkv_dev::evidence::Ctx;
 use lazymkv_dev::pyjson::{dumps, Style};
 use lazymkv_platform::{
-    rename_no_replace, write_atomic, Ejector, Host, Platform, ProcessGuard, Reach, SecretStore, ShareConnector,
+    rename_no_replace, rename_replacing, write_atomic, Ejector, Host, Platform, ProcessGuard, Reach, SecretStore,
+    ShareConnector,
 };
 use lazymkv_tools::makemkv::{Kill, EXIT_WAIT_PASSED, LISTING_PAST_LIMIT, SCAN_PAST_LIMIT};
 use lazymkv_tools::{
@@ -57,8 +58,9 @@ use serde_json::{json, Value};
 
 use crate::arrival::{chain_inputs, round_inputs};
 use crate::file_phase::{
-    engine_decide_inputs, library_facts, library_unread, lookup_word, move_aside, partial_path, put_back_with,
-    read_back_inputs, refetch_stale, refreshed_plan, replaced_dir, staged_text, OwedCheck, Refetched, RenameFn,
+    engine_decide_inputs, is_own, library_facts, library_unread, lookup_word, move_aside, own_files, partial_path,
+    place_with, put_back_landing, put_back_with, read_back_inputs, refetch_stale, refreshed_plan, replaced_dir,
+    settle_earlier, staged_text, Earlier, NotPlaced, OwedCheck, Placed, Refetched, RenameFn,
 };
 use crate::owner::{action_tag, panic_text, JobContext, Outbox, StepResult, StepRunner};
 use crate::restart::READ_BACK_LINE;
@@ -75,7 +77,7 @@ use crate::staged::{
 use crate::step10;
 use crate::step10::{read_streams, stream_cap, OCR_MISSING};
 use crate::step10a::{has_audio, run_pass, PassEnd, PassInputs, NO_AUDIO, WORK_KIND};
-use crate::store::Store;
+use crate::store::{remembered_file, Store};
 use crate::EngineConfig;
 
 /// Ruling R23.6: a failed rip's staging is out of space below 1 MiB free, because design part 5.6 gives no number.
@@ -542,6 +544,9 @@ pub(crate) struct RealSteps {
     /// The rename File makes into a title's final path, for tests only (`TestHooks::file_rename`); None renames with
     /// `rename_no_replace`. Def: T32-E22. Use: T32-E22.
     file_rename: Option<RenameFn>,
+    /// The replacing rename File makes over the job's own file at a title's final path, for tests only
+    /// (`TestHooks::file_replace`); None renames with `rename_replacing` (ruling T33-R5). Def: T33-10.
+    file_replace: Option<RenameFn>,
 }
 
 impl RealSteps {
@@ -580,6 +585,7 @@ impl RealSteps {
             ocr: config.ocr.clone(),
             ocr_cap_override: config.ocr_cap_override,
             file_rename: None,
+            file_replace: None,
         }
     }
 
@@ -596,6 +602,22 @@ impl RealSteps {
         match &self.file_rename {
             Some(rename) => rename(from, to),
             None => rename_no_replace(from, to),
+        }
+    }
+
+    /// The runner with `replace` in place of `rename_replacing` for File's replacing renames over the job's own file,
+    /// for tests only (`TestHooks::file_replace`). Def: T33-10.
+    pub(crate) fn with_file_replace(mut self, replace: Option<RenameFn>) -> RealSteps {
+        self.file_replace = replace;
+        self
+    }
+
+    /// `from` renamed over the file at `to` by the testkit's replace when one is set, else by `rename_replacing`. The
+    /// caller checks first that the file at `to` is the job's own (`place_with`). Def: T33-10.
+    fn replace_into_place(&self, from: &Path, to: &Path) -> io::Result<()> {
+        match &self.file_replace {
+            Some(replace) => replace(from, to),
+            None => rename_replacing(from, to),
         }
     }
 }
@@ -1063,6 +1085,7 @@ impl Step<'_> {
                 rip_reviews: Vec::new(),
                 decision: None,
                 filed: None,
+                in_library: None,
                 rip_started_ms: None,
             })
             .collect();
@@ -1718,9 +1741,11 @@ impl Step<'_> {
     /// hold a collision). The film folder does not change with the edition, so this settles at once; facts seen before
     /// end it too. A keep-both answer for the plain path whose facts were read ends it at the copy-labelled path decide
     /// gives from that plain path, through `free_copy`'s probe for the next free copy label (phase 3 design, part 6.7;
-    /// P3-T11b). The decision fed is the document's (Ruling R24.3). Err is the reason the inputs, the library facts
-    /// (`library_facts`' error, Ruling W22, or `free_copy`'s) or the decision could not be made.
+    /// P3-T11b). The decision fed is the document's (Ruling R24.3). Both reads leave out the job's own files
+    /// (`own_files`; design part 7, Z26). Err is the reason the inputs, the library facts (`library_facts`' error,
+    /// Ruling W22, or `free_copy`'s) or the decision could not be made.
     fn title_doc(&self, ctx: &Ctx, plan: &Plan, key: &str) -> Result<DecideDoc, String> {
+        let own = own_files(&self.job.record);
         let probes = lock(&self.steps.probes).get(&(self.id.to_string(), key.to_string())).cloned();
         let mut inputs = match &probes {
             Some(probes) => engine_decide_inputs(ctx, self.job, plan, key, probes, LibraryFacts::default())?,
@@ -1749,12 +1774,12 @@ impl Step<'_> {
                 inputs.library.path_collision && read_at.as_ref().and_then(answered) == Some(Collision::KeepBoth);
             if let (true, Some(named), Some(plain)) = (kept_both, &path, &read_at) {
                 if named.path != *plain && plain_path_of(&mut inputs).as_ref() == Some(plain) {
-                    return free_copy(&mut inputs, doc, named.clone());
+                    return free_copy(&mut inputs, doc, named.clone(), &own);
                 }
             }
             let style = self.job.settings.edition_style;
             read_at = path.as_ref().map(|named| named.path.clone());
-            let facts = path.map(|path| library_facts(&path, style)).transpose()?.unwrap_or_default();
+            let facts = path.map(|path| library_facts(&path, style, &own)).transpose()?.unwrap_or_default();
             if seen.contains(&facts) {
                 return Ok(doc);
             }
@@ -2090,6 +2115,18 @@ impl Step<'_> {
     /// that fails, and a hold for a file that appeared at the path after the move, end their sentence and job.log line
     /// with `The library file that was at <final path> is now at <path under replaced>.`
     ///
+    /// The job's own files (T33-R5 to T33-R7; Def: T33-10): the rename is `place_with` over `rename_into_place` and
+    /// `replace_into_place`. A file at the final path that is the job's own (`is_own` over `own_files` of the step's
+    /// record, read immediately before the replacing rename) is replaced in place, with the job.log line `<key>: <path>
+    /// held the job's earlier file, which was replaced`, and `replace_existing` is never called for it. Nor is it
+    /// called for a file that `is_own` cannot read: that file is left to `place_with`, whose own read of it fails the
+    /// step (`NotPlaced::Failed`). Anything else there is met as a file at the path always was. A replacing rename that
+    /// fails gives FileFailed { Unknown } with
+    /// `<partial> could not replace <path>: <error>`, and both files stay. Once a title is recorded as filed, its
+    /// earlier library file at another path is deleted when it is still the job's own, or left with the note
+    /// `old_file_kept` (`settle_earlier`), which never fails the step. An earlier file that is no longer there gets one
+    /// job.log line and no note (ruling T33-E20).
+    ///
     /// Each title first asks `reach` of its library root, the call that connects with the stored credential (design
     /// part 6.1), and asks again before it reports a partial file gone, because std reads Windows' ERROR_BAD_NETPATH
     /// and ERROR_BAD_NET_NAME as NotFound: only a NotFound on a share that answers counts as a partial file gone or a
@@ -2098,15 +2135,21 @@ impl Step<'_> {
     /// 1, V7 and RR1-9).
     ///
     /// Once every title is filed, `remember_answers` writes the job's answers as the disc's remembered decision (phase 3
-    /// design, part 6.6); it feeds no event and never changes the outcome.
+    /// design, part 6.6); it feeds no event and never changes the outcome. Then the job's `Replace` answers are
+    /// forgotten from its review.json (T33-R7) with the job.log line `the replace answers of this filing are used and
+    /// forgotten`; an Err of that is the one job.log line `forget: <error>` and changes nothing else.
     fn file(&self) -> Outcome {
         let failed = |failure| Event::FileFailed { failure };
         let plan = self.job_plan(failed)?;
         let answers = review_store::read(&self.job.job_dir).map_err(|error| unknown(failed, error))?;
         let answers = answers.map(|file| file.overrides).unwrap_or_default();
+        let own = own_files(&self.job.record);
         for planned in &plan.titles {
             let key = planned.key.as_str();
             let (_, path) = self.decided(key).map_err(|error| unknown(failed, error))?;
+            // T33-R6: the title's earlier library file as the step's record held it, before `record_filed` replaces it.
+            let title = self.job.record.titles.iter().find(|title| title.key == key);
+            let earlier = title.and_then(|title| title.in_library.clone());
             let partial = partial_path(&path.root, self.id, key);
             let target = Path::new(&path.path);
             let unanswered = |why: &str| {
@@ -2149,6 +2192,7 @@ impl Step<'_> {
                         let shown = &path.path;
                         self.log(&format!("{key}: the partial file is gone and {shown} holds the verified file"));
                         self.record_filed(key, &path.path)?;
+                        self.settle_earlier(key, earlier.as_ref(), path)?;
                         continue;
                     }
                     (Some(_), _) => {
@@ -2188,17 +2232,26 @@ impl Step<'_> {
             }
             self.check_cancel()?;
             let moved = match answers.collision_for(&path.path) {
-                Some(Collision::Replace) => self.replace_existing(key, &path.root, target, &partial)?,
+                // T33-R7: a replace answer never applies to the job's own file, which `place_with` replaces. A file
+                // that cannot be read is not moved aside either: `place_with` meets the same error and fails the step.
+                Some(Collision::Replace) if matches!(is_own(target, &own), Ok(false)) => {
+                    self.replace_existing(key, &path.root, target, &partial)?
+                }
                 _ => None,
             };
             // Ruling T32-E22: once the library file was moved aside, a rename that fails puts it back, or says where
             // it is when it cannot be put back.
             let now_at =
                 |moved: &Path| format!("The library file that was at {} is now at {}.", path.path, moved.display());
-            match self.steps.rename_into_place(&partial, target) {
-                Ok(()) => {}
+            let rename = |from: &Path, to: &Path| self.steps.rename_into_place(from, to);
+            let replace = |from: &Path, to: &Path| self.steps.replace_into_place(from, to);
+            match place_with(&partial, target, &own, &rename, &replace) {
+                Ok(Placed::Renamed) => {}
+                Ok(Placed::ReplacedOwn) => {
+                    self.log(&format!("{key}: {} held the job's earlier file, which was replaced", path.path));
+                }
                 #[cfg(not(windows))]
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists && one_file(&partial, target) => {
+                Err(NotPlaced::Taken) if one_file(&partial, target) => {
                     // Design part 6.5: an earlier rename stopped between its hard link and its remove.
                     if let Err(error) = fs::remove_file(&partial) {
                         return Ok(unknown(failed, half_done(&partial, &path.path, &error)));
@@ -2206,22 +2259,30 @@ impl Step<'_> {
                     let shown = &path.path;
                     self.log(&format!("{key}: {shown} already held the partial file, so the rename was finished"));
                 }
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                Err(NotPlaced::Taken) => {
                     let sentence = format!("{} already exists", path.path);
                     // Something appeared at the path after the move: putting the library file back would replace it.
                     let note = moved.as_deref().map(now_at).unwrap_or_default();
                     return self.collided_noting(key, &path.path, &sentence, &note);
                 }
+                Err(NotPlaced::ReplaceFailed(error)) => {
+                    // Both files stay: the job's own file at the path and the partial file.
+                    let mut message = format!("{} could not replace {}: {error}", partial.display(), path.path);
+                    if let Some(moved) = moved.as_deref() {
+                        message = format!("{message}. {}", now_at(moved));
+                    }
+                    return Ok(unknown(failed, message));
+                }
                 #[cfg(not(windows))]
-                Err(error) if one_file(&partial, target) => {
+                Err(NotPlaced::Failed(error)) if one_file(&partial, target) => {
                     // The hard link was made and only the remove of the partial name failed.
                     return Ok(unknown(failed, half_done(&partial, &path.path, &error)));
                 }
-                Err(error) => {
+                Err(NotPlaced::Failed(error)) => {
                     let mut message = format!("{} could not be renamed to {}: {error}", partial.display(), path.path);
                     if let Some(moved) = moved.as_deref() {
-                        let rename = |from: &Path, to: &Path| self.steps.rename_into_place(from, to);
-                        match put_back_with(moved, target, &rename, &|from, to| copy_checked(from, to)) {
+                        let landing = put_back_landing(&path.root, self.id, key);
+                        match put_back_with(moved, target, &landing, &rename, &|from, to| copy_checked(from, to)) {
                             Ok(()) => {
                                 let shown = moved.display();
                                 self.log(&format!(
@@ -2239,15 +2300,23 @@ impl Step<'_> {
                 }
             }
             self.record_filed(key, &path.path)?;
+            self.settle_earlier(key, earlier.as_ref(), path)?;
         }
         self.remember_answers(plan, &answers);
+        // T33-R7: a replace answer is used once; keep-both answers stay, so a re-filing keeps the copy label.
+        match review_store::forget_collisions(&self.job.job_dir, &|answer| answer.action != Collision::Replace) {
+            Ok(true) => self.log("the replace answers of this filing are used and forgotten"),
+            Ok(false) => {}
+            Err(error) => self.log(&format!("forget: {error}")),
+        }
         Ok(event(Event::FileDone))
     }
 
     /// Phase 3 design, part 6.6 (Def: P3-T12): once every title is filed, the job's review answers `answers` (any answer
     /// at all, a collision answer included: ruling T32-E14) become the disc's remembered decision,
     /// `<data>/remembered/<fingerprint>.json`, which a later job of the same disc applies. `remember` of the plan, the
-    /// scan the plan was made from and the titles' decisions builds it, `Store::write_remembered` replaces the file.
+    /// scan the plan was made from, the titles' decisions and the job's copy of the remembered file its plan applied
+    /// builds it (T33-R12), `Store::write_remembered` replaces the file, never one of a newer format.
     /// No answer writes nothing. An Err of either is the one job.log line `remember: <error>` and nothing else: the
     /// job is filed whether or not the file is written, and no event or record edit follows from it.
     fn remember_answers(&self, plan: &Plan, answers: &Overrides) {
@@ -2262,7 +2331,9 @@ impl Step<'_> {
         }
     }
 
-    /// `remember`'s file for the job's decisions with `answers`: the titles' decisions in the plan's order.
+    /// `remember`'s file for the job's decisions with `answers`: the titles' decisions in the plan's order, and the
+    /// remembered decision the job's plan applied, `<job>/remembered.json` read with `remembered_file` (T33-R12). No
+    /// copy there gives None; a copy that cannot be read is the Err, `<path>: <reason>`, so no file is written.
     fn remembered_decision(&self, plan: &Plan, answers: &Overrides) -> Result<Remembered, String> {
         let (_, typed) = self.planned_scan()?;
         let decisions: Vec<FileDecision> = plan
@@ -2270,7 +2341,9 @@ impl Step<'_> {
             .iter()
             .filter_map(|planned| self.decided(&planned.key).ok().map(|(decision, _)| decision.clone()))
             .collect();
-        remember(&self.job.record.fingerprint, &typed, plan, &decisions, answers)
+        let fingerprint = &self.job.record.fingerprint;
+        let earlier = remembered_file(&self.job.job_dir.join("remembered.json"), fingerprint)?;
+        remember(fingerprint, &typed, plan, &decisions, answers, earlier.as_ref().map(|(earlier, _)| earlier))
     }
 
     /// A collision found at filing for the title `key` at `path` (phase 3 design, part 6.7; LIB-8 and L7): the job.log
@@ -2284,11 +2357,22 @@ impl Step<'_> {
 
     /// `collided` with `note`, when it is not empty, after the job.log line's end: `... is deleted. <note>` (ruling
     /// T32-E22: where a library file moved aside now is). Def: T32-E22. Use: T32-E22.
+    ///
+    /// T33-R7: before the record edit is posted, every collision answer of the job's review.json for `path`
+    /// (`settings::same_path`) is forgotten, so the sheet asks again; when one was, the job.log line `<key>: the
+    /// earlier answer for <path> is forgotten, so the sheet asks again` follows the hold's line. A review.json that
+    /// cannot be read or written gives FileFailed { Unknown } with `<key>: <error>`, and the job is not held.
     fn collided_noting(&self, key: &str, path: &str, sentence: &str, note: &str) -> Outcome {
+        let failed = |failure| Event::FileFailed { failure };
+        let forgotten = review_store::forget_collisions(&self.job.job_dir, &|answer| !same_path(&answer.path, path))
+            .map_err(|error| unknown(failed, format!("{key}: {error}")))?;
         let note = if note.is_empty() { String::new() } else { format!(". {note}") };
         self.log(&format!(
             "{key}: {sentence}; the job is held for review with path_collision and its partial file is deleted{note}"
         ));
+        if forgotten {
+            self.log(&format!("{key}: the earlier answer for {path} is forgotten, so the sheet asks again"));
+        }
         let mut after = self.job.record.clone();
         hold_for_collision(&mut after, key, path.to_string());
         let mut reasons = job_summary(&after).review_reasons;
@@ -2352,15 +2436,80 @@ impl Step<'_> {
         }
     }
 
+    /// T33-R6: the title `key`'s earlier library file `earlier` (its `in_library` as the step's record held it), once
+    /// the title is filed at `filed`. None, or the same path (`settings::same_path`), does nothing. Otherwise `reach`
+    /// of the earlier file's library root (`earlier_root`) is asked first, so a share that does not answer is never
+    /// read as a file gone; then `file_phase::settle_earlier`. `Deleted` writes the job.log line `<key>: deleted the
+    /// job's earlier file <old path>; the title is now filed as <new path>`. `Kept(why)` and a root that does not
+    /// answer write `<key>: the earlier file <old path> was left where it is: <why>` and post the note `old_file_kept`
+    /// with that sentence as its detail. None of these fails the step; Err is only the cancelled result.
+    /// Def: T33-10.
+    fn settle_earlier(&self, key: &str, earlier: Option<&FiledFile>, filed: &NamedPath) -> Result<(), StepResult> {
+        let Some(earlier) = earlier.filter(|earlier| !same_path(&earlier.path, &filed.path)) else {
+            return Ok(());
+        };
+        let root = self.earlier_root(earlier, filed);
+        let settled = match self.steps.shares.reach(root) {
+            Reach::Unreachable(why) => Earlier::Kept(library_unanswered(root, &why)),
+            Reach::Reachable => settle_earlier(earlier, &filed.path),
+        };
+        let old = &earlier.path;
+        match settled {
+            Earlier::Same => {}
+            Earlier::Deleted => {
+                let new = &filed.path;
+                self.log(&format!("{key}: deleted the job's earlier file {old}; the title is now filed as {new}"));
+            }
+            // Ruling T33-E20: a file that is gone gets no note, which could name a file this job itself deleted.
+            Earlier::Gone => {
+                let new = &filed.path;
+                let gone = format!("{key}: the job's earlier file {old} is no longer there");
+                self.log(&format!("{gone}; the title is now filed as {new}"));
+            }
+            Earlier::Kept(why) => {
+                let sentence = format!("{key}: the earlier file {old} was left where it is: {why}");
+                self.log(&sentence);
+                let noted = Noted { note: Note::OldFileKept, stream: None, detail: sentence };
+                let posted = self.post_edit(move |record| {
+                    if !record.notes.contains(&noted) {
+                        record.notes.push(noted);
+                    }
+                    record.notes.sort_by_key(|noted| noted.note);
+                });
+                if !posted {
+                    return Err(cancelled());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The library root that holds `earlier`: the configured `movies_root` or `tv_root` it is inside (`path_inside`),
+    /// else the root of `filed`, the title's new path. Def: T33-10.
+    fn earlier_root<'a>(&'a self, earlier: &FiledFile, filed: &'a NamedPath) -> &'a str {
+        let settings = &self.job.settings;
+        [settings.movies_root.as_deref(), settings.tv_root.as_deref()]
+            .into_iter()
+            .flatten()
+            .find(|root| configured_root(Some(root)).is_some() && path_inside(&earlier.path, root))
+            .unwrap_or(&filed.root)
+    }
+
     /// Records the file at `path` as the title `key`'s filed file: its path, size and modification time (design part
-    /// 6.5). Err is FileFailed { Unknown } when it cannot be read, or the cancelled result.
+    /// 6.5). The same record goes to `in_library`, the job's own file (ruling T33-R4). Err is FileFailed { Unknown }
+    /// when it cannot be read, or the cancelled result.
     fn record_filed(&self, key: &str, path: &str) -> Result<(), StepResult> {
         let failed = |failure| Event::FileFailed { failure };
         let meta = fs::metadata(path).map_err(|error| unknown(failed, format!("{path}: {error}")))?;
         let modified = meta.modified().ok().and_then(|time| time.duration_since(UNIX_EPOCH).ok());
         let mtime_unix = modified.map_or(0, |at| at.as_secs());
         let filed = FiledFile { path: path.to_string(), size: meta.len(), mtime_unix };
-        if !self.post_title(key, move |title| title.filed = Some(filed)) {
+        let in_library = Some(filed.clone());
+        let edit = move |title: &mut TitleRecord| {
+            title.filed = Some(filed);
+            title.in_library = in_library;
+        };
+        if !self.post_title(key, edit) {
             return Err(cancelled());
         }
         Ok(())
@@ -2370,7 +2519,9 @@ impl Step<'_> {
     /// before the remux runs again, a missing one ignored and any other error logged; no event. Each title first asks
     /// `reach` of its library root (engine.md:590, design part 6.1); one that does not answer is skipped with the
     /// job.log line `<key>: the library share holding <root> does not answer (<why>); the partial file <partial> was
-    /// not deleted`, and the Remux after it fails naming the share.
+    /// not deleted`, and the Remux after it fails naming the share. The title's put-back landing (`put_back_landing`)
+    /// and its checked copy's partial, which a run stopped during a put-back across volumes leaves, go too (ruling
+    /// T33-R9).
     fn delete_partial_file(&self) -> Outcome {
         let keys = self.job.record.plan.iter().flat_map(|plan| plan.titles.iter().map(|planned| planned.key.as_str()));
         for key in keys {
@@ -2383,11 +2534,16 @@ impl Step<'_> {
                 self.log(&format!("{key}: {head}; the partial file {kept} was not deleted"));
                 continue;
             }
-            match fs::remove_file(&partial) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                    self.log(&format!("{}: {error}", partial.display()));
+            let landing = put_back_landing(&path.root, self.id, key);
+            let mut landing_partial = landing.as_os_str().to_os_string();
+            landing_partial.push(crate::staged::PARTIAL);
+            for file in [partial, landing, PathBuf::from(landing_partial)] {
+                match fs::remove_file(&file) {
+                    Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                        self.log(&format!("{}: {error}", file.display()));
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
         }
         Ok(StepResult { event: None, message: None })
@@ -2418,15 +2574,30 @@ fn plain_path_of(inputs: &mut DecideInputs) -> Option<String> {
 /// there (a file, a folder, a link) `inputs.library.copy_labels_taken` grows by 1 and decide runs again, the plain
 /// path's other facts standing (no `library_facts` read of a copy path). NotFound gives the document deciding that
 /// path; with copy `COPY_LABEL_MAX` taken too it gives that last document, and the never-replacing rename then holds
-/// the job. Any other read error is `library_unread`'s sentence, as `library_facts` gives it (Ruling W22); a skipped
-/// decision is its sentence. It runs in the Decide step, never on the owner thread. Def: P3-T11b. Use: `title_doc`.
-fn free_copy(inputs: &mut DecideInputs, mut doc: DecideDoc, mut copy: NamedPath) -> Result<DecideDoc, String> {
+/// the job. A file there that is the job's own (`is_own` over `own`; design part 7, Z26) counts as free, so
+/// the document deciding that path is given. Any other read error, `is_own`'s too, is `library_unread`'s sentence, as
+/// `library_facts` gives it (Ruling W22); a skipped decision is its sentence. It runs in the Decide step, never on the
+/// owner thread. Def: P3-T11b. Use: `title_doc`.
+fn free_copy(
+    inputs: &mut DecideInputs,
+    mut doc: DecideDoc,
+    mut copy: NamedPath,
+    own: &[FiledFile],
+) -> Result<DecideDoc, String> {
     loop {
         match fs::symlink_metadata(&copy.path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(doc),
             Err(error) => return Err(library_unread(&copy, &error)),
-            Ok(_) if KEEP_BOTH_COPY + inputs.library.copy_labels_taken >= COPY_LABEL_MAX => return Ok(doc),
-            Ok(_) => inputs.library.copy_labels_taken += 1,
+            Ok(_) => {
+                let unread = |error: io::Error| library_unread(&copy, &error);
+                if is_own(Path::new(&copy.path), own).map_err(unread)? {
+                    return Ok(doc);
+                }
+                if KEEP_BOTH_COPY + inputs.library.copy_labels_taken >= COPY_LABEL_MAX {
+                    return Ok(doc);
+                }
+                inputs.library.copy_labels_taken += 1;
+            }
         }
         doc = decide_doc(inputs);
         copy = match &doc.decision {
@@ -2584,7 +2755,7 @@ mod tests {
         let mut title = TitleRecord {
             key: "t00-00800".to_string(), scan_title: 0, rip_index: None, attempts: 1, verified: false,
             verify_failures: 0, read_errors: Vec::new(), rip_reviews: Vec::new(), decision: None, filed: None,
-            rip_started_ms: Some(1_700_000_000_123),
+            in_library: None, rip_started_ms: Some(1_700_000_000_123),
         };
         assert_eq!(rip_started_text(&title, &host).as_deref(), Some("2023-11-14 22:13:20.123"));
         title.rip_started_ms = None;

@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
-use common::{file_with_one_subtitle, Client, WAIT};
+use common::{file_with_both_subtitles, file_with_one_subtitle, Client, WAIT};
 use lazymkv_clients::{record_url, search_url, OFFLINE};
 use lazymkv_core::decision::Disposition;
 use lazymkv_core::ipc::{read_reply, Reply, CANCELLED, MAX_LINE_BYTES};
@@ -1685,11 +1685,11 @@ fn identity_and_titles_answers_wait_for_a_later_version() {
 }
 
 #[test]
-fn an_unknown_action_is_refused() {
+fn an_unknown_action_names_both_actions() {
     let (h, mut c, id, _) = held_two_subs();
     let before = h.transitions(&id).len();
     assert_eq!(c.err("review_action", json!({"job": id, "action": "set_identity"})),
-               "\"set_identity\" is not a review action (approve)");
+               "\"set_identity\" is not a review action (approve, refinalise)");
     assert_unchanged(&h, &id, before);
 }
 
@@ -1739,6 +1739,264 @@ fn a_corrupt_review_file_refuses_the_approval_naming_it() {
     assert_eq!(h.record(&id).state, State::NeedsReview { held: Held::DispositionGate });
     assert_eq!(h.transitions(&id).len(), before);
     assert_eq!(fs::read(&path).unwrap(), b"{", "the file is left as it was");
+}
+
+// ---- Fix-after (phase 3 design, part 7; rulings T33-R1 to T33-R4, T33-R15) ----
+
+/// The seconds of one day of `retention_days`.
+const DAY: u64 = 86_400;
+
+/// movie-direct with `movie-direct-two-subs`, held for its ambiguous subtitles and approved with no answer, so filed
+/// with both subtitle tracks: the harness, a client that has had its snapshot, the filed job's ID and its library file.
+fn filed_two_subs() -> (Harness, Client, String, std::path::PathBuf) {
+    let h = stand_in(&["movie-direct", "movie-direct-two-subs"], settings());
+    let mut c = Client::open(&h);
+    c.snapshot();
+    h.insert("tok0", DISC_A);
+    h.deliver();
+    let id = c.until_state(None, "NeedsReview")["id"].as_str().unwrap().to_string();
+    file_with_both_subtitles(&h, &id);
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    c.until_state(Some(&id), "Filed");
+    assert_eq!(h.record(&id).titles[0].decision.clone().unwrap().subtitles.kept.len(), 2);
+    let target = h.library().join(FINAL);
+    assert!(target.is_file(), "the job is filed at {}", target.display());
+    (h, c, id, target)
+}
+
+/// A `refinalise` that drops the first kept subtitle stream of `id`, with a `commentary` label for it.
+fn refinalise_dropping(h: &Harness, id: &str) -> Value {
+    let (_, title, stream, _) = kept_subtitle(h, id);
+    json!({"job": id, "action": "refinalise",
+           "overrides": {"subtitles": [{"title": title, "stream": stream, "action": "drop"}]},
+           "labels": [{"title": title, "stream": stream, "kind": "subtitle", "label": "commentary"}]})
+}
+
+/// Asserts that a refused `refinalise` left the filed job as it was: still Filed, no new transition, no answers file,
+/// no labels file, and its library file with the bytes it had.
+fn assert_still_filed(h: &Harness, id: &str, transitions: usize, target: &Path, bytes: &[u8]) {
+    assert_eq!(h.record(id).state, State::Filed);
+    assert_eq!(h.transitions(id).len(), transitions);
+    assert!(!h.job_dir(id).join("review.json").exists(), "no review.json was written");
+    assert!(!h.job_dir(id).join("review-labels.json").exists(), "no review-labels.json was written");
+    assert_eq!(fs::read(target).unwrap(), bytes, "the library file is untouched");
+}
+
+/// The staging folder of the job's first title, which holds its ripped file.
+fn rip_folder(h: &Harness, id: &str) -> std::path::PathBuf {
+    h.staging().join(id).join("rip").join(&h.record(id).titles[0].key)
+}
+
+#[test]
+fn refinalise_files_a_filed_job_again_with_the_answer() {
+    let (h, mut c, id, target) = filed_two_subs();
+    let (key, _, stream, verdict) = kept_subtitle(&h, &id);
+    let first = h.record(&id).filed_unix.unwrap();
+    let later = first + DAY;
+    h.host().set_now_ms(later * 1000);
+    file_with_one_subtitle(&h, &id);
+    c.ok("review_action", refinalise_dropping(&h, &id));
+    c.until_state(Some(&id), "Decided");
+    c.until_state(Some(&id), "Filed");
+    let refinalised =
+        |h: &Harness| h.transitions(&id).iter().any(|t| matches!(t.event, Some(Event::ReFinalise { .. })));
+    h.wait("the ReFinalise line", refinalised);
+    let dir = h.job_dir(&id);
+    let review: Value = serde_json::from_str(&fs::read_to_string(dir.join("review.json")).unwrap()).unwrap();
+    let reviews = review["reviews"].as_array().unwrap();
+    assert_eq!(reviews.len(), 1, "{review}");
+    assert_eq!(reviews[0]["action"], json!("refinalise"));
+    assert_eq!(reviews[0]["time_unix"], json!(later));
+    let labels: Value = serde_json::from_str(&fs::read_to_string(dir.join("review-labels.json")).unwrap()).unwrap();
+    assert_eq!(labels["labels"], json!([{"time_unix": later, "title_key": key, "stream": stream, "kind": "subtitle",
+                                         "label": "commentary", "verdict": verdict}]));
+    // The first remux kept both subtitle tracks; the re-filing's keeps one.
+    let remuxes = common::remux_subtitle_tracks(&h);
+    assert_eq!(remuxes.len(), 2, "{remuxes:?}");
+    assert!(remuxes[0].contains(','), "{remuxes:?}");
+    assert!(!remuxes[1].is_empty() && !remuxes[1].contains(','), "{remuxes:?}");
+    // Z17: the retention counts from the new filing.
+    let record = h.record(&id);
+    assert_eq!(record.state, State::Filed);
+    assert_eq!(record.filed_unix, Some(later));
+    assert!(target.is_file());
+    let filed = |h: &Harness| h.notifications().iter().filter(|n| n.event == NotifyEvent::Filed).count();
+    h.wait("the second filed notification", |h| filed(h) == 2);
+}
+
+#[test]
+fn refinalise_of_a_job_that_is_not_filed_is_refused_naming_its_state() {
+    let (h, mut c, id, _) = held_two_subs();
+    let before = h.transitions(&id).len();
+    assert_eq!(c.err("review_action", refinalise_dropping(&h, &id)),
+               format!("job {id} is NeedsReview: only a filed job can be filed again"));
+    assert_unchanged(&h, &id, before);
+}
+
+#[test]
+fn refinalise_without_an_answer_is_refused() {
+    let (h, mut c, id, target) = filed_two_subs();
+    let (before, bytes) = (h.transitions(&id).len(), fs::read(&target).unwrap());
+    let refused = format!("job {id}: no answer was given, so there is nothing to file again");
+    assert_eq!(c.err("review_action", json!({"job": id, "action": "refinalise"})), refused);
+    let empty = json!({"job": id, "action": "refinalise", "overrides": {}, "labels": []});
+    assert_eq!(c.err("review_action", empty), refused);
+    assert_still_filed(&h, &id, before, &target, &bytes);
+}
+
+#[test]
+fn refinalise_after_the_retention_ended_is_refused_naming_the_day() {
+    let (h, mut c, id, target) = filed_two_subs();
+    let (before, bytes) = (h.transitions(&id).len(), fs::read(&target).unwrap());
+    let filed = h.record(&id).filed_unix.unwrap();
+    // The fixture's retention_days is the default, 7: eight days on, the retention has ended, and no pass has run.
+    h.host().set_now_ms((filed + 8 * DAY) * 1000);
+    assert!(rip_folder(&h, &id).is_dir(), "the rip is still there");
+    let (year, month, day) = lazymkv_core::lookup::stale::civil_date(filed + 7 * DAY);
+    assert_eq!(c.err("review_action", refinalise_dropping(&h, &id)), format!(
+        "job {id}'s rip was kept until {year:04}-{month:02}-{day:02} and is deleted: to change the job, rip the disc \
+         again (rip-again)"));
+    assert_still_filed(&h, &id, before, &target, &bytes);
+}
+
+#[test]
+fn refinalise_of_a_job_whose_rip_is_missing_is_refused_naming_rip_again() {
+    let (h, mut c, id, target) = filed_two_subs();
+    let (before, bytes) = (h.transitions(&id).len(), fs::read(&target).unwrap());
+    let folder = rip_folder(&h, &id);
+    for entry in fs::read_dir(&folder).unwrap() {
+        fs::remove_file(entry.unwrap().path()).unwrap();
+    }
+    assert_eq!(c.err("review_action", refinalise_dropping(&h, &id)), format!(
+        "job {id}'s rip is not on the staging share ({} holds no ripped file): to change the job, rip the disc again \
+         (rip-again)", folder.display()));
+    assert_still_filed(&h, &id, before, &target, &bytes);
+}
+
+#[test]
+fn refinalise_while_the_staging_share_is_down_is_refused_and_nothing_is_saved() {
+    let (h, mut c, id, target) = filed_two_subs();
+    let (before, bytes) = (h.transitions(&id).len(), fs::read(&target).unwrap());
+    let staging = h.staging().to_str().unwrap().to_string();
+    h.shares().set_reach(&staging, Reach::Unreachable("cable out".to_string()));
+    assert_eq!(c.err("review_action", refinalise_dropping(&h, &id)), format!(
+        "the staging share did not answer (cable out), so the rip of job {id} could not be checked; nothing was \
+         changed"));
+    assert_still_filed(&h, &id, before, &target, &bytes);
+}
+
+#[test]
+fn a_second_refinalise_while_the_first_is_checked_is_refused() {
+    let (h, mut c, id, _) = filed_two_subs();
+    file_with_one_subtitle(&h, &id);
+    let staging = h.staging().to_str().unwrap().to_string();
+    let gate = h.shares().stall(&staging);
+    let first = c.send("review_action", refinalise_dropping(&h, &id));
+    assert!(gate.wait_for_caller(WAIT * ci_factor()), "the check never reached the staging share");
+    let mut other = Client::open(&h);
+    other.snapshot();
+    assert_eq!(other.err("review_action", refinalise_dropping(&h, &id)),
+               format!("job {id} is already queued to file again"));
+    assert!(!h.job_dir(&id).join("review.json").exists(), "nothing is saved while the rip is checked");
+    gate.release();
+    assert!(matches!(c.reply_to(first).1, Reply::Ok { .. }), "the first refinalise is accepted");
+    c.until_state(Some(&id), "Filed");
+    let refinalised = h.transitions(&id).iter().filter(|t| matches!(t.event, Some(Event::ReFinalise { .. }))).count();
+    assert_eq!(refinalised, 1);
+}
+
+#[test]
+fn identity_and_titles_answers_are_still_refused_on_a_filed_job() {
+    let (h, mut c, id, target) = filed_two_subs();
+    let (before, bytes) = (h.transitions(&id).len(), fs::read(&target).unwrap());
+    let season = json!({"job": id, "action": "refinalise", "overrides": {"season": 2}});
+    assert_eq!(c.err("review_action", season), "this version does not take season answers yet");
+    let titles = json!({"job": id, "action": "refinalise", "overrides": {"titles": [{"title": 0, "role": "ignored"}]}});
+    assert_eq!(c.err("review_action", titles), "this version does not take titles answers yet");
+    assert_still_filed(&h, &id, before, &target, &bytes);
+}
+
+#[test]
+fn review_of_a_filed_job_whose_rip_is_gone_says_it_cannot_be_filed_again() {
+    let (h, mut c, id, _) = filed_two_subs();
+    let doc = c.ok("review", json!({"job": id}));
+    assert_eq!(doc.get("cannot_refile"), None, "{doc}");
+    fs::remove_dir_all(rip_folder(&h, &id)).unwrap();
+    let doc = c.ok("review", json!({"job": id}));
+    assert_eq!(doc["cannot_refile"], json!(
+        "This job's rip is no longer on the staging share, so the job cannot be filed again. To change it, rip the \
+         disc again (rip-again)."), "{doc}");
+}
+
+/// Sentence 8: while the staging share does not answer, the sheet says so with the reason, and that the job cannot be
+/// filed again now.
+#[test]
+fn review_of_a_filed_job_while_the_staging_share_is_down_says_so() {
+    let (h, mut c, id, _) = filed_two_subs();
+    let staging = h.staging().to_str().unwrap().to_string();
+    h.shares().set_reach(&staging, Reach::Unreachable("cable out".to_string()));
+    let doc = c.ok("review", json!({"job": id}));
+    assert_eq!(doc["cannot_refile"], json!(
+        "The staging share does not answer (cable out), so the job cannot be filed again now."), "{doc}");
+}
+
+/// Ruling T33-E15: past its retention the sheet says the job cannot be filed again, with the day the retention ended,
+/// even while no pass has deleted the rip, as `refinalise` is then refused with that day.
+#[test]
+fn review_of_a_filed_job_past_its_retention_says_it_cannot_be_filed_again() {
+    let (h, mut c, id, _) = filed_two_subs();
+    let filed = h.record(&id).filed_unix.unwrap();
+    h.host().set_now_ms((filed + 8 * DAY) * 1000);
+    assert!(rip_folder(&h, &id).is_dir(), "the rip is still there");
+    let (_, month, day) = lazymkv_core::lookup::stale::civil_date(filed + 7 * DAY);
+    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let doc = c.ok("review", json!({"job": id}));
+    let sentence = format!(
+        "This job's rip was kept until {day} {} and is deleted, so the job cannot be filed again. To change it, rip \
+         the disc again (rip-again).",
+        months[month as usize - 1]
+    );
+    assert_eq!(doc["cannot_refile"], json!(sentence), "{doc}");
+}
+
+/// Ruling T33-R4: a record written before `in_library` existed gets it from `filed` when ReFinalise is delivered, so
+/// the job's own file is no collision and is replaced in place.
+#[test]
+fn a_job_filed_before_in_library_existed_is_filed_again_in_place() {
+    let h = stand_in(&["movie-direct", "movie-direct-two-subs"], settings());
+    h.insert("tok0", DISC_A);
+    h.run_until("NeedsReview");
+    let id = h.job_ids().into_iter().next().unwrap();
+    file_with_both_subtitles(&h, &id);
+    h.restart();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    h.run_until("Filed");
+    let path = h.job_dir(&id).join("state.json");
+    let mut state: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    for title in state["titles"].as_array_mut().unwrap() {
+        assert!(title.as_object_mut().unwrap().remove("in_library").is_some(), "File wrote in_library: {title}");
+    }
+    fs::write(&path, serde_json::to_string_pretty(&state).unwrap()).unwrap();
+    assert_eq!(h.record(&id).titles[0].in_library, None);
+    file_with_one_subtitle(&h, &id);
+    h.restart();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("review_action", refinalise_dropping(&h, &id));
+    h.wait("the job filed again", |h| {
+        let lines = h.transitions(&id);
+        let at = lines.iter().position(|t| matches!(t.event, Some(Event::ReFinalise { .. })));
+        at.is_some_and(|at| lines[at..].last().is_some_and(|t| t.new == State::Filed))
+    });
+    let lines = h.transitions(&id);
+    let at = lines.iter().position(|t| matches!(t.event, Some(Event::ReFinalise { .. }))).unwrap();
+    assert!(lines[at..].iter().all(|t| !matches!(t.new, State::NeedsReview { .. })), "never held: {lines:?}");
+    let target = h.library().join(FINAL);
+    let files: Vec<_> = fs::read_dir(target.parent().unwrap()).unwrap().map(|entry| entry.unwrap().path()).collect();
+    assert_eq!(files, vec![target.clone()], "one file in the film's folder");
+    assert!(h.record(&id).titles[0].in_library.is_some());
 }
 
 // ---- Discard (phase 3 design, part 6.8; ruling T32-R7) ----

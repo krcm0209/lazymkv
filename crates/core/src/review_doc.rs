@@ -93,6 +93,10 @@ pub struct ReviewDoc {
     pub points: Vec<Point>,
     /// Every ripped title, by key.
     pub titles: Vec<DocTitle>,
+    /// Why a filed job cannot be filed again, as a sentence (T33-R13); None when it can, and always None for a held
+    /// job. A document without the key reads as one that can be filed again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cannot_refile: Option<String>,
 }
 
 /// The plan's identity as the sheet shows it (phase 3 design, part 6.2). Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14.
@@ -110,7 +114,8 @@ pub struct DocIdentity {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Point {
     pub kind: PointKind,
-    /// The reasons the point answers, sorted; empty for a point shown with `all` or on a filed job that no reason raised.
+    /// The reasons the point answers, sorted; empty for a point shown with `all` and for every point of a filed job,
+    /// where no reason raises a point.
     pub reasons: Vec<ReviewReason>,
     /// The title the point is about; None for an identity or titles point.
     pub title_key: Option<String>,
@@ -192,6 +197,18 @@ pub struct DocInputs<'a> {
     pub nothing_at: &'a BTreeSet<String>,
     /// Every title gets an audio and a subtitles point, not only those a reason raised.
     pub all: bool,
+    /// What the engine found of a filed job's rip. A held job is always `Kept`.
+    pub rip: RipCheck<'a>,
+}
+
+/// What the engine found of a filed job's rip (T33-R3, T33-R13). A held job is always `Kept`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RipCheck<'a> {
+    Kept,
+    /// The staging share did not answer: why.
+    Unanswered(&'a str),
+    /// A title has no ripped file. `kept_until_unix` is the end of the job's retention when that end has passed.
+    Gone { kept_until_unix: Option<u64> },
 }
 
 /// What a label says a track is (phase 3 design, part 6.6). Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14.
@@ -575,8 +592,10 @@ fn subtitle_items(inputs: &DocInputs<'_>, key: &str, scanned: &Title, decision: 
     Ok(items)
 }
 
-/// A title's collision item: its final path, with the file there when the engine found it.
-fn collision_item(inputs: &DocInputs<'_>, key: &str, title: u32, path: &str) -> Item {
+/// A title's collision item: its final path, with the file there when the engine found it. A decision whose path
+/// carries a keep-both copy label (`copy`) has already kept both, so the item offers only `keep_both` (T33-R8):
+/// `replace` would act on the owner's file at the plain path, which the copy label kept.
+fn collision_item(inputs: &DocInputs<'_>, key: &str, title: u32, path: &str, copy: Option<u32>) -> Item {
     let file = inputs.collisions.iter().find(|(colliding, _)| same_path(colliding, path)).map(|(_, file)| file);
     Item {
         id: format!("{key} collision"),
@@ -587,7 +606,11 @@ fn collision_item(inputs: &DocInputs<'_>, key: &str, title: u32, path: &str) -> 
         describe: path.to_string(),
         stands: String::new(),
         order_if_kept: None,
-        answers: COLLISION_ANSWERS.iter().map(|answer| answer.to_string()).collect(),
+        answers: COLLISION_ANSWERS
+            .iter()
+            .filter(|answer| copy.is_none() || **answer == "keep_both")
+            .map(|answer| answer.to_string())
+            .collect(),
         evidence: file.map(|file| evidence("file", file.clone())).into_iter().collect(),
     }
 }
@@ -632,9 +655,13 @@ pub fn nothing_to_review(record: &JobRecord) -> Option<String> {
 /// The review document of a job held at the disposition gate or filed (phase 3 design, part 6.2; rulings T32-R1 to
 /// T32-R4): its points in spec 8.8's order of reasons (a held job's only for the reasons it carries; with `all`, or for
 /// a filed job, every title also gets an audio and a subtitles point listing all its items), and every ripped title with
-/// its items. Err is `nothing_to_review`'s refusal first, and Err for a title or stream the scan lacks. A title whose
-/// final path is in `nothing_at` (and holds no file) has its collision point without an item and says nothing is there
-/// (phase 3 design, part 6.7). Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14.
+/// its items. No reason raises a point on a filed job: the owner approved its reasons when it was filed, so its sheet
+/// has no open point (phase 3 design, part 7; ruling T33-E27), only the two points of each title that say each track
+/// can still be changed, and no collision item (ruling T33-R1). `ReviewDoc.reasons` still lists what the record
+/// carries. Err is `nothing_to_review`'s refusal
+/// first, and Err for a title or stream the scan lacks. A title whose final path is in `nothing_at` (and holds no file)
+/// has its collision point without an item and says nothing is there (phase 3 design, part 6.7). Def: P3-T4. Use:
+/// P3-T5, P3-T8, P3-T9, P3-T14.
 pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
     let record = inputs.record;
     if let Some(refusal) = nothing_to_review(record) {
@@ -645,16 +672,19 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
         _ => (HeldAs::Gate, record.updated_unix),
     };
     let Some(plan) = record.plan.as_ref() else { unreachable!("nothing_to_review refuses a job with no plan") };
-    let every = inputs.all || held == HeldAs::Filed;
+    let filed = held == HeldAs::Filed;
+    let every = inputs.all || filed;
 
     let mut ordered: Vec<&TitleRecord> = record.titles.iter().collect();
     ordered.sort_by(|a, b| a.key.cmp(&b.key));
-    let mut job_reasons = plan.reviews.clone();
+    let mut job_reasons = if filed { Vec::new() } else { plan.reviews.clone() };
     let mut points = Vec::new();
     let mut titles = Vec::new();
     for title in ordered {
         let reasons = title_reasons(title);
-        job_reasons.extend(reasons.iter().copied());
+        if !filed {
+            job_reasons.extend(reasons.iter().copied());
+        }
         let scanned = inputs.disc.title(title.scan_title)?;
         let mut items = Vec::new();
         // The final path of a title whose collision point has nothing at it: no collision item, only the sentence.
@@ -662,11 +692,14 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
         if let Some(decision) = &title.decision {
             items.extend(audio_items(&title.key, scanned, decision)?);
             items.extend(subtitle_items(inputs, &title.key, scanned, decision)?);
-            if let Some(path) = decision.path.as_ref().filter(|_| reasons.contains(&ReviewReason::PathCollision)) {
+            // A filed job has no collision item (ruling T33-R1), whatever its record still carries.
+            if let Some(path) =
+                decision.path.as_ref().filter(|_| !filed && reasons.contains(&ReviewReason::PathCollision))
+            {
                 if is_empty_spot(inputs, &path.path) {
                     nothing_at = Some(path.path.clone());
                 } else {
-                    items.push(collision_item(inputs, &title.key, scanned.number, &path.path));
+                    items.push(collision_item(inputs, &title.key, scanned.number, &path.path, decision.copy));
                 }
             }
         }
@@ -676,8 +709,12 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
                 .filter(|item| Some(item.kind) == item_kind(kind))
                 .map(|item| item.id.clone())
                 .collect();
-            let raised: Vec<ReviewReason> =
-                reasons.iter().copied().filter(|reason| raises(*reason, kind, !ids.is_empty())).collect();
+            // A filed job's reasons were approved with it, so none of them raises a point.
+            let raised: Vec<ReviewReason> = reasons
+                .iter()
+                .copied()
+                .filter(|reason| !filed && raises(*reason, kind, !ids.is_empty()))
+                .collect();
             let shown_anyway = every && matches!(kind, PointKind::Audio | PointKind::Subtitles) && !ids.is_empty();
             if raised.is_empty() && !shown_anyway {
                 continue;
@@ -738,7 +775,28 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
         notes: record.notes.clone(),
         points,
         titles,
+        cannot_refile: (held == HeldAs::Filed).then(|| cannot_refile(inputs.rip)).flatten(),
     })
+}
+
+/// The sentence of a filed job that cannot be filed again, for what the engine found of its rip.
+fn cannot_refile(rip: RipCheck<'_>) -> Option<String> {
+    match rip {
+        RipCheck::Kept => None,
+        RipCheck::Gone { kept_until_unix: Some(until) } => Some(format!(
+            "This job's rip was kept until {} and is deleted, so the job cannot be filed again. To change it, rip the \
+             disc again (rip-again).",
+            day_month(until)
+        )),
+        RipCheck::Gone { kept_until_unix: None } => Some(
+            "This job's rip is no longer on the staging share, so the job cannot be filed again. To change it, rip the \
+             disc again (rip-again)."
+                .to_string(),
+        ),
+        RipCheck::Unanswered(why) => {
+            Some(format!("The staging share does not answer ({why}), so the job cannot be filed again now."))
+        }
+    }
 }
 
 fn items_of(doc: &ReviewDoc) -> impl Iterator<Item = &Item> {
@@ -1034,7 +1092,8 @@ fn step_words(step: &str) -> String {
     }
 }
 
-/// The head line's last sentence: how many open points this sheet can answer and how many it cannot yet.
+/// The head line's last sentence: how many open points this sheet can answer and how many it cannot yet. A filed job
+/// has no open point (`build` raises none for it), so its head line says `Nothing is open.`
 fn open_words(answerable: usize, unanswerable: usize) -> String {
     let count = |n: usize| if n == 1 { "One".to_string() } else { n.to_string() };
     match (answerable, unanswerable) {
@@ -1149,6 +1208,11 @@ pub fn render(doc: &ReviewDoc) -> String {
         for path in finals {
             out.push_str(&format!("Files as: {path}\n"));
         }
+    }
+    if let Some(sentence) = &doc.cannot_refile {
+        out.push('\n');
+        out.push_str(sentence);
+        out.push('\n');
     }
     out
 }
@@ -1293,6 +1357,7 @@ mod tests {
                 components: vec!["F (2000)".to_string(), "F (2000) - 2160p.mkv".to_string()],
                 path: FINAL.to_string(),
             }),
+            copy: None,
             confidences: Confidences { identity: 0.90, title: 0.98, track: 0.60 },
             reviews: vec![ReviewReason::SubtitleAmbiguous],
             notes: vec![commentary],
@@ -1376,6 +1441,7 @@ mod tests {
                 rip_reviews: vec![],
                 decision: Some(decision(disc)),
                 filed: None,
+                in_library: None,
                 rip_started_ms: None,
             }],
             filed_unix: None,
@@ -1395,7 +1461,34 @@ mod tests {
         let staged = BTreeMap::from([(KEY.to_string(), "S:/staging/job-1/title_t00.mkv".to_string())]);
         let lines = BTreeMap::from([((KEY.to_string(), 9), vec!["Where are you going?".to_string(), "Wait.".to_string()])]);
         let unread = BTreeMap::from([((KEY.to_string(), 33), "the time cap was reached".to_string())]);
-        build(&DocInputs { record, disc, staged: &staged, lines: &lines, unread: &unread, collisions, nothing_at: &BTreeSet::new(), all })
+        build(&DocInputs {
+            record,
+            disc,
+            staged: &staged,
+            lines: &lines,
+            unread: &unread,
+            collisions,
+            nothing_at: &BTreeSet::new(),
+            all,
+            rip: RipCheck::Kept,
+        })
+    }
+
+    /// The document of `record` as `doc_with` builds it, with what the engine found of its rip.
+    fn doc_with_rip(record: &JobRecord, disc: &Disc, rip: RipCheck<'_>) -> ReviewDoc {
+        let none = BTreeMap::new();
+        build(&DocInputs {
+            record,
+            disc,
+            staged: &none,
+            lines: &BTreeMap::new(),
+            unread: &BTreeMap::new(),
+            collisions: &none,
+            nothing_at: &BTreeSet::new(),
+            all: false,
+            rip,
+        })
+        .unwrap()
     }
 
     fn sheet(record: &JobRecord, disc: &Disc, all: bool) -> ReviewDoc {
@@ -1530,6 +1623,149 @@ mod tests {
     }
 
     #[test]
+    fn a_filed_job_that_was_approved_with_a_reason_has_no_open_point() {
+        let disc = film_disc();
+        let mut filed = filed_record(&disc);
+        filed.titles[0].rip_reviews = vec![ReviewReason::ReadErrors];
+        decided(&mut filed).reviews = vec![ReviewReason::SubtitleAmbiguous];
+        let doc = sheet(&filed, &disc, false);
+        // The record's reasons stay on the document: the engine's approval and re-filing read them.
+        assert_eq!(doc.reasons, vec![ReviewReason::SubtitleAmbiguous, ReviewReason::ReadErrors]);
+        let kinds: Vec<PointKind> = doc.points.iter().map(|point| point.kind).collect();
+        assert_eq!(kinds, vec![PointKind::Audio, PointKind::Subtitles]);
+        for point in &doc.points {
+            assert!(point.reasons.is_empty(), "{point:?}");
+            assert!(point.sentence.ends_with(NOTHING_OPEN), "{point:?}");
+        }
+        let text = render(&doc);
+        assert!(text.starts_with("Filed on 15 Jan. Identified by TMDb (0.90). Nothing is open.\n"), "{text}");
+    }
+
+    #[test]
+    fn a_filed_job_with_a_job_reason_shows_no_identity_point() {
+        let disc = film_disc();
+        let mut filed = filed_record(&disc);
+        filed.plan.as_mut().unwrap().reviews = vec![ReviewReason::IdentityUnknown];
+        decided(&mut filed).reviews = vec![ReviewReason::IdentityUnknown];
+        let doc = sheet(&filed, &disc, false);
+        assert!(doc.points.iter().all(|point| point.kind != PointKind::Identity), "{:?}", doc.points);
+        assert!(doc.points.iter().all(|point| point.reasons.is_empty()), "{:?}", doc.points);
+        assert_eq!(doc.reasons, vec![ReviewReason::IdentityUnknown]);
+        assert!(render(&doc).contains(" Nothing is open.\n"));
+    }
+
+    #[test]
+    fn a_filed_job_whose_record_carries_a_collision_has_no_collision_item() {
+        let disc = film_disc();
+        let mut filed = filed_record(&disc);
+        decided(&mut filed).reviews = vec![ReviewReason::PathCollision];
+        assert!(decided(&mut filed).path.is_some());
+        let collisions = BTreeMap::from([(FINAL.to_string(), "40000000000 bytes, 2026-11-01".to_string())]);
+        let doc = doc_with(&filed, &disc, false, &collisions).unwrap();
+        assert_eq!(doc.reasons, vec![ReviewReason::PathCollision]);
+        assert!(doc.titles.iter().flat_map(|title| &title.items).all(|item| item.kind != ItemKind::Collision));
+        assert!(doc.points.iter().all(|point| point.kind != PointKind::Collision), "{:?}", doc.points);
+        assert!(doc.points.iter().all(|point| point.reasons.is_empty()), "{:?}", doc.points);
+        // The same record held still has its collision item.
+        let mut held = record(&disc);
+        decided(&mut held).reviews = vec![ReviewReason::PathCollision];
+        let doc = doc_with(&held, &disc, false, &collisions).unwrap();
+        assert!(doc.titles.iter().flat_map(|title| &title.items).any(|item| item.kind == ItemKind::Collision));
+    }
+
+    #[test]
+    fn a_held_job_with_the_same_reasons_is_unchanged() {
+        let disc = film_disc();
+        let mut held = record(&disc);
+        held.plan.as_mut().unwrap().reviews = vec![ReviewReason::IdentityUnknown];
+        held.titles[0].rip_reviews = vec![ReviewReason::ReadErrors];
+        decided(&mut held).reviews = vec![ReviewReason::IdentityUnknown, ReviewReason::SubtitleAmbiguous];
+        let doc = sheet(&held, &disc, false);
+        let subtitles = doc.points.iter().find(|point| point.kind == PointKind::Subtitles).unwrap();
+        assert_eq!(subtitles.reasons, vec![ReviewReason::SubtitleAmbiguous]);
+        assert!(doc.points.iter().any(|point| point.kind == PointKind::Identity));
+        assert!(doc.points.iter().any(|point| point.kind == PointKind::Rip));
+        let text = render(&doc);
+        let head = text.lines().next().unwrap();
+        assert!(head.ends_with("2 points need your answer. One more cannot be answered yet."), "{text}");
+    }
+
+    /// The sentences of a filed job that cannot be filed again (T33-R13), as the plan lists them.
+    const RIP_GONE_SINCE: &str = "This job's rip was kept until 22 Jan and is deleted, so the job cannot be filed \
+                                  again. To change it, rip the disc again (rip-again).";
+    const RIP_GONE: &str = "This job's rip is no longer on the staging share, so the job cannot be filed again. To \
+                            change it, rip the disc again (rip-again).";
+    const SHARE_SILENT: &str = "The staging share does not answer (timed out), so the job cannot be filed again now.";
+
+    fn filed_record(disc: &Disc) -> JobRecord {
+        let mut filed = record(disc);
+        filed.state = State::Filed;
+        filed.filed_unix = Some(1_800_001_000);
+        filed
+    }
+
+    #[test]
+    fn a_filed_job_whose_rip_is_gone_says_so_and_when() {
+        let disc = film_disc();
+        let filed = filed_record(&disc);
+        let gone = doc_with_rip(&filed, &disc, RipCheck::Gone { kept_until_unix: Some(1_800_604_800) });
+        assert_eq!(gone.cannot_refile.as_deref(), Some(RIP_GONE_SINCE));
+        let gone = doc_with_rip(&filed, &disc, RipCheck::Gone { kept_until_unix: None });
+        assert_eq!(gone.cannot_refile.as_deref(), Some(RIP_GONE));
+        let silent = doc_with_rip(&filed, &disc, RipCheck::Unanswered("timed out"));
+        assert_eq!(silent.cannot_refile.as_deref(), Some(SHARE_SILENT));
+        assert_eq!(doc_with_rip(&filed, &disc, RipCheck::Kept).cannot_refile, None);
+    }
+
+    #[test]
+    fn a_held_job_never_says_it_cannot_be_filed_again() {
+        let disc = film_disc();
+        let held = record(&disc);
+        let gone = RipCheck::Gone { kept_until_unix: Some(1_800_604_800) };
+        for rip in [gone, RipCheck::Gone { kept_until_unix: None }, RipCheck::Unanswered("x")] {
+            assert_eq!(doc_with_rip(&held, &disc, rip).cannot_refile, None, "{rip:?}");
+        }
+    }
+
+    #[test]
+    fn the_sheet_of_a_filed_job_ends_with_why_it_cannot_be_filed_again() {
+        let disc = film_disc();
+        let filed = filed_record(&disc);
+        let kept = render(&doc_with_rip(&filed, &disc, RipCheck::Kept));
+        assert!(kept.ends_with(&format!("Files as: {FINAL}\n")), "{kept}");
+        for (rip, sentence) in [
+            (RipCheck::Gone { kept_until_unix: Some(1_800_604_800) }, RIP_GONE_SINCE),
+            (RipCheck::Gone { kept_until_unix: None }, RIP_GONE),
+            (RipCheck::Unanswered("timed out"), SHARE_SILENT),
+        ] {
+            let text = render(&doc_with_rip(&filed, &disc, rip));
+            assert_eq!(text, format!("{kept}\n{sentence}\n"), "{text}");
+        }
+        // A sheet with no title to file still ends with the sentence, after a blank line.
+        let mut bare = doc_with_rip(&filed, &disc, RipCheck::Kept);
+        bare.titles[0].final_path = None;
+        bare.cannot_refile = Some(RIP_GONE.to_string());
+        assert!(render(&bare).ends_with(&format!("\n\n{RIP_GONE}\n")));
+    }
+
+    #[test]
+    fn a_document_without_the_key_reads_as_one_that_can_be_filed_again() {
+        let disc = film_disc();
+        let doc = doc_with_rip(&filed_record(&disc), &disc, RipCheck::Kept);
+        let text = serde_json::to_string(&doc).unwrap();
+        assert!(!text.contains("cannot_refile"), "{text}");
+        let read: ReviewDoc = serde_json::from_str(&text).unwrap();
+        assert_eq!(read.cannot_refile, None);
+        assert_eq!(read, doc);
+        // The key, when set, is written last and read back.
+        let mut refused = doc;
+        refused.cannot_refile = Some(RIP_GONE.to_string());
+        let text = serde_json::to_string(&refused).unwrap();
+        assert!(text.ends_with(&format!(",\"cannot_refile\":\"{RIP_GONE}\"}}")), "{text}");
+        assert_eq!(serde_json::from_str::<ReviewDoc>(&text).unwrap(), refused);
+    }
+
+    #[test]
     fn a_dropped_audio_track_is_described_from_the_scan_and_ordered_after_the_kept_ones() {
         let disc = film_disc();
         let mut held = record(&disc);
@@ -1587,6 +1823,33 @@ mod tests {
         assert_eq!(collision.evidence, vec![Evidence { kind: "file".to_string(), text: "40000000000 bytes, 2026-11-01".to_string() }]);
     }
 
+    #[test]
+    fn a_collision_on_a_copy_labelled_path_offers_only_keep_both() {
+        let disc = film_disc();
+        let mut held = record(&disc);
+        decided(&mut held).reviews = vec![ReviewReason::PathCollision];
+        decided(&mut held).copy = Some(2);
+        let doc = doc_with(&held, &disc, false, &BTreeMap::new()).unwrap();
+        let collision = item(&doc, "t00-00801 collision");
+        assert_eq!(collision.answers, vec!["keep_both"]);
+        assert!(question(collision).ends_with("k keep both     [Enter = leave unanswered]"), "{}", question(collision));
+        assert!(!question(collision).contains(" r "), "{}", question(collision));
+        assert_eq!(letter_word(collision, "r"), None);
+        let replace = Overrides {
+            collision: vec![CollisionAnswer { path: FINAL.to_string(), action: Collision::Replace }],
+            ..Overrides::default()
+        };
+        assert_eq!(
+            check(&doc, &replace),
+            Err("\"replace\" is not an answer for t00-00801 collision (keep_both)".to_string())
+        );
+        let keep_both = Overrides {
+            collision: vec![CollisionAnswer { path: FINAL.to_string(), action: Collision::KeepBoth }],
+            ..Overrides::default()
+        };
+        assert_eq!(check(&doc, &keep_both), Ok(()));
+    }
+
     /// The fixture's held job with a path collision, and the document of it when the engine looked at its final path
     /// and found nothing there (or, with `collisions`, a file).
     fn nothing_at_the_path(disc: &Disc, collisions: &BTreeMap<String, String>, nothing_at: &BTreeSet<String>) -> ReviewDoc {
@@ -1594,8 +1857,18 @@ mod tests {
         decided(&mut held).reviews = vec![ReviewReason::PathCollision];
         let staged = BTreeMap::new();
         let (lines, unread) = (BTreeMap::new(), BTreeMap::new());
-        build(&DocInputs { record: &held, disc, staged: &staged, lines: &lines, unread: &unread, collisions, nothing_at, all: false })
-            .unwrap()
+        build(&DocInputs {
+            record: &held,
+            disc,
+            staged: &staged,
+            lines: &lines,
+            unread: &unread,
+            collisions,
+            nothing_at,
+            all: false,
+            rip: RipCheck::Kept,
+        })
+        .unwrap()
     }
 
     fn only_the_final_path() -> BTreeSet<String> {
@@ -1661,6 +1934,7 @@ mod tests {
             collisions: &BTreeMap::new(),
             nothing_at: &nothing_at,
             all: false,
+            rip: RipCheck::Kept,
         })
         .unwrap();
         assert_eq!(doc.points[0].sentence, format!("Nothing is at {dotted} now. {NOTHING_AT_PATH}"));
@@ -2141,6 +2415,7 @@ mod tests {
             collisions: &none,
             nothing_at: &nowhere,
             all: false,
+            rip: RipCheck::Kept,
         })
         .unwrap()
     }

@@ -2441,7 +2441,7 @@ mod tests {
         assert_eq!(decision.edition, None);
         let overrides = Overrides { identity: Some(movie_id(77)), ..Overrides::default() };
         assert_eq!(
-            crate::decision::remember("0123456789abcdef0123456789abcdef", &disc, &plan, &[decision], &overrides),
+            crate::decision::remember("0123456789abcdef0123456789abcdef", &disc, &plan, &[decision], &overrides, None),
             Err("planned title 1 (t00-00001) is a cut without an edition name to remember: name it first (spec 8.4)"
                 .to_string())
         );

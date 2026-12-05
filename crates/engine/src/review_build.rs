@@ -13,9 +13,10 @@ use std::thread::{self, JoinHandle};
 use std::time::UNIX_EPOCH;
 
 use lazymkv_core::disc::Disc;
+use lazymkv_core::job::State;
 use lazymkv_core::lookup::stale::civil_date;
 use lazymkv_core::record::{JobRecord, TuningCopy};
-use lazymkv_core::review_doc::{self, DocInputs, ReviewDoc};
+use lazymkv_core::review_doc::{self, DocInputs, ReviewDoc, RipCheck};
 use lazymkv_core::settings::configured_root;
 use lazymkv_core::subtitle::text::READING;
 use lazymkv_dev::cmd::sheet::{job_scan, title_reading};
@@ -24,6 +25,7 @@ use lazymkv_platform::{Reach, ShareConnector};
 
 use crate::file_phase::staged_text;
 use crate::owner::{panic_text, JobContext};
+use crate::refile::{retention_ended, rip_state, RipState};
 use crate::steps::mkv_files;
 use crate::tuning::DATASET;
 
@@ -36,16 +38,17 @@ pub(crate) const REVIEW_PANICKED: &str = "the review could not be built: ";
 /// sends the answer to the asking client. The worker reads `scan.txt` and each title's files from the job folder, the staged file's path and the OCR
 /// reading's lines from the staging share (else the reading of `<tuning_root>\dataset\`), and the colliding library
 /// files, asking each share with `shares.reach` first: a share that does not answer gives `unread` evidence or no
-/// entry, never an error. A panic is answered as `REVIEW_PANICKED` and its text. Def: P3-T9. Use: P3-T13, P3-T14,
-/// P3-T16.
+/// entry, never an error. A filed job's rip is checked at `now_unix` (`refile::rip_state`). A panic is answered as
+/// `REVIEW_PANICKED` and its text. Def: P3-T9, `now_unix` T33-12. Use: P3-T13, P3-T14, P3-T16.
 pub(crate) fn spawn_review(
     job: JobContext,
     all: bool,
     shares: Arc<dyn ShareConnector>,
+    now_unix: u64,
     reply: impl FnOnce(Result<ReviewDoc, String>) + Send + 'static,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
-        let built = panic::catch_unwind(AssertUnwindSafe(|| build_review(&job, all, shares.as_ref())));
+        let built = panic::catch_unwind(AssertUnwindSafe(|| build_review(&job, all, shares.as_ref(), now_unix)));
         reply(built.unwrap_or_else(|payload| Err(format!("{REVIEW_PANICKED}{}", panic_text(&*payload)))));
     })
 }
@@ -58,14 +61,20 @@ struct Read {
     unread: BTreeMap<(String, u32), String>,
     collisions: BTreeMap<String, String>,
     nothing_at: BTreeSet<String>,
+    /// What `rip_state` found of a filed job's rip; None for any other job, whose document is `RipCheck::Kept`, and
+    /// for a filed job past its retention.
+    rip: Option<RipState>,
+    /// The end of a filed job's retention when it has ended (`retention_ended`), which the sheet gives as the rip's
+    /// day whatever is still on the staging share (ruling T33-E15).
+    retention_ended: Option<u64>,
 }
 
 /// The document of `job` (phase 3 design, part 6.2): `review_doc::build` over the job folder's scan and what `read`
 /// found. A job folder whose `scan.txt` cannot be read gives `review_doc::nothing_to_review`'s refusal first (such a
 /// job may have no scan), else the read error naming the file (`job_scan`).
-fn build_review(job: &JobContext, all: bool, shares: &dyn ShareConnector) -> Result<ReviewDoc, String> {
+fn build_review(job: &JobContext, all: bool, shares: &dyn ShareConnector, now_unix: u64) -> Result<ReviewDoc, String> {
     let scanned = job_scan(&job.job_dir, &job.record)?;
-    let read = read_evidence(job, &scanned, shares);
+    let read = read_evidence(job, &scanned, shares, now_unix);
     review_doc::build(&inputs(&job.record, &scanned, &read, all))
 }
 
@@ -79,6 +88,10 @@ fn inputs<'a>(record: &'a JobRecord, scanned: &'a Disc, read: &'a Read, all: boo
         collisions: &read.collisions,
         nothing_at: &read.nothing_at,
         all,
+        rip: match read.retention_ended {
+            Some(until) => RipCheck::Gone { kept_until_unix: Some(until) },
+            None => read.rip.as_ref().map_or(RipCheck::Kept, RipState::check),
+        },
     }
 }
 
@@ -97,8 +110,11 @@ fn subtitle_streams(record: &JobRecord) -> Vec<(String, u32)> {
 /// What only the engine can read for the document: with the staging root answering, each title's staged file (the
 /// one `.mkv` of `<staging_root>\<job id>\rip\<key>\`, as `Step::staged_file` finds it, shown as its path) and the
 /// lines of each subtitle stream step 10 read (`lines_of`); with it not answering, no path and no line, and every
-/// subtitle stream `the staging share did not answer: <why>`. Then the colliding files (`collision_files`).
-fn read_evidence(job: &JobContext, scanned: &Disc, shares: &dyn ShareConnector) -> Read {
+/// subtitle stream `the staging share did not answer: <why>`. Then the colliding files (`collision_files`). For a
+/// Filed job, last, whether it can be filed again (ruling T33-R13): past its retention at `now_unix`
+/// (`retention_ended`), the day it ended, as `refinalise` refuses it then, with no further read (ruling T33-E15);
+/// otherwise what `rip_state` finds of its rip. A held job's stays `RipCheck::Kept`.
+fn read_evidence(job: &JobContext, scanned: &Disc, shares: &dyn ShareConnector, now_unix: u64) -> Read {
     let mut read = Read::default();
     let staging = configured_root(job.settings.staging_root.as_deref());
     let mut tuning = TuningShare::new(job, shares);
@@ -123,6 +139,12 @@ fn read_evidence(job: &JobContext, scanned: &Disc, shares: &dyn ShareConnector) 
         }
     }
     (read.collisions, read.nothing_at) = collision_files(job, shares);
+    if job.record.state == State::Filed {
+        read.retention_ended = retention_ended(&job.record, job.settings.retention_days, now_unix);
+        if read.retention_ended.is_none() {
+            read.rip = Some(rip_state(job, shares, now_unix));
+        }
+    }
     read
 }
 

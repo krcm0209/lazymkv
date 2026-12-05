@@ -9,7 +9,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use lazymkv_core::remembered::Overrides;
+use lazymkv_core::remembered::{CollisionAnswer, Overrides};
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::{LabelKind, ReviewDoc, ReviewLabel, REVIEW_FILE, REVIEW_FORMAT};
 use lazymkv_dev::cmd::plan::review_overrides;
@@ -70,10 +70,32 @@ pub(crate) fn record(job_dir: &Path, answers: &Overrides, review: Reviewed) -> R
     });
     file.overrides = file.overrides.merged(answers);
     file.reviews.push(review);
-    let mut bytes = serde_json::to_vec_pretty(&file).map_err(|error| format!("{}: {error}", path.display()))?;
-    bytes.push(b'\n');
-    write_atomic(&path, &bytes).map_err(|error| format!("{}: {error}", path.display()))?;
+    write(&path, &file)?;
     Ok(file)
+}
+
+/// T33-R7 (a replace answer is used once): `<job_dir>/review.json` written again without the collision answers `keep`
+/// refuses, every other answer and the `reviews` list as they were, with `write_atomic` as `record` writes it. Ok(true)
+/// when an answer was forgotten; Ok(false) when none was, or there is no file, and then nothing is written. A file
+/// `read` refuses is refused and left as it is. Every Err is `<path>: <reason>`. Def: T33-R7.
+pub(crate) fn forget_collisions(job_dir: &Path, keep: &dyn Fn(&CollisionAnswer) -> bool) -> Result<bool, String> {
+    let Some(mut file) = read(job_dir)? else {
+        return Ok(false);
+    };
+    let before = file.overrides.collision.len();
+    file.overrides.collision.retain(|answer| keep(answer));
+    if file.overrides.collision.len() == before {
+        return Ok(false);
+    }
+    write(&job_dir.join(REVIEW_FILE), &file)?;
+    Ok(true)
+}
+
+/// `file` written at `path` with `write_atomic`, pretty-printed with a final newline as the engine writes state.json.
+fn write(path: &Path, file: &ReviewFile) -> Result<(), String> {
+    let mut bytes = serde_json::to_vec_pretty(file).map_err(|error| format!("{}: {error}", path.display()))?;
+    bytes.push(b'\n');
+    write_atomic(path, &bytes).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// The job folder's file of review labels (phase 3 design, part 6.6). Def: P3-T8. Use: P3-T12, P3-T14, P3-T16.
@@ -187,7 +209,7 @@ mod tests {
     use super::*;
     use std::fs;
 
-    use lazymkv_core::remembered::{Overrides, SubtitleOverride, SubtitleTrackOverride};
+    use lazymkv_core::remembered::{Collision, Overrides, SubtitleOverride, SubtitleTrackOverride};
     use lazymkv_core::review::ReviewReason;
     use lazymkv_core::review_doc::{LabelKind, REVIEW_FILE, REVIEW_FORMAT};
     use lazymkv_core::testsupport::{Scratch, ScratchExt};
@@ -296,5 +318,48 @@ mod tests {
     fn a_missing_file_is_no_review() {
         let s = Scratch::new("review-store-missing");
         assert_eq!(read(&s.0), Ok(None));
+    }
+
+    /// A collision answer for `path`.
+    fn collision(path: &str, action: Collision) -> CollisionAnswer {
+        CollisionAnswer { path: path.to_string(), action }
+    }
+
+    #[test]
+    fn forgetting_a_collision_answer_keeps_every_other_answer_and_the_reviews() {
+        let s = Scratch::new("review-store-forget");
+        // No file: nothing to forget, and no file is made.
+        assert_eq!(forget_collisions(&s.0, &|_| false), Ok(false));
+        assert!(!s.0.join(REVIEW_FILE).exists());
+        let answers = Overrides {
+            subtitles: vec![subtitle(5, SubtitleOverride::Drop)],
+            collision: vec![
+                collision("/lib/A/A.mkv", Collision::Replace),
+                collision("/lib/B/B.mkv", Collision::KeepBoth),
+                collision("/lib/C/C.mkv", Collision::Replace),
+            ],
+            ..Overrides::default()
+        };
+        record(&s.0, &answers, approval(100)).unwrap();
+        // Nothing refused: the file is left as it is.
+        let before = fs::read(s.0.join(REVIEW_FILE)).unwrap();
+        assert_eq!(forget_collisions(&s.0, &|_| true), Ok(false));
+        assert_eq!(fs::read(s.0.join(REVIEW_FILE)).unwrap(), before);
+        // The replace answers forgotten: the keep-both answer, the track answer and the review stay.
+        assert_eq!(forget_collisions(&s.0, &|answer| answer.action != Collision::Replace), Ok(true));
+        let expected = ReviewFile {
+            format: REVIEW_FORMAT.to_string(),
+            overrides: Overrides {
+                collision: vec![collision("/lib/B/B.mkv", Collision::KeepBoth)],
+                ..answers.clone()
+            },
+            reviews: vec![approval(100)],
+        };
+        assert_eq!(read(&s.0), Ok(Some(expected)));
+        // A file `read` refuses is refused and left as it is.
+        let path = s.write_path(REVIEW_FILE, r#"{"format": "lazymkv review v9", "overrides": {}, "reviews": []}"#);
+        let refusal = format!("{}: the format is \"lazymkv review v9\", not \"lazymkv review v1\"", path.display());
+        assert_eq!(forget_collisions(&s.0, &|_| false), Err(refusal));
+        assert!(fs::read_to_string(&path).unwrap().contains("v9"));
     }
 }

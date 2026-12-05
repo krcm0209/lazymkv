@@ -20,6 +20,8 @@ use serde_json::{json, Value};
 const KEY: &str = "t00-00800";
 const COPIED: &str = "tuning evidence copied to tuning_root";
 const DAY_MS: u64 = 86_400_000;
+/// movie-direct's final file name in its folder, as engine_ipc.rs's `FINAL`.
+const FINAL_NAME: &str = "Synthetic Movie (2001) {tmdb-900001} - 1080p.mkv";
 
 fn harness(variants: &[&str], settings: Value) -> Harness {
     let mut scenarios = vec!["movie-direct"];
@@ -373,6 +375,65 @@ fn a_blank_root_in_the_jobs_own_settings_leaves_the_copy_pending_as_unset() {
         assert_eq!(h.shares().reaches(blank), 0, "{key} {blank:?}");
         assert!(!dataset(&h, &id).exists());
     }
+}
+
+/// Ruling T33-R11: a job held for review whose dataset copy still runs is discarded, so the copy is dropped. The copy
+/// then writes its files to the dataset and ends, and the pass its end starts deletes `<tuning_root>/dataset/<id>`; the
+/// job folder and `<tuning_root>/recordings/<id>` stay.
+#[test]
+fn a_copy_that_ends_after_a_discard_is_removed() {
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
+    let h = harness(&[], json!({"keep_tuning_evidence": true, "drive_settle_s": 0, "drive_ready_timeout_s": 1}));
+    // The colliding file at the final path holds the job for review.
+    let film = h.library().join("Synthetic Movie (2001) {tmdb-900001}").join(FINAL_NAME);
+    fs::create_dir_all(film.parent().unwrap()).unwrap();
+    fs::write(&film, b"owner's").unwrap();
+    // The copy's first file waits for its release, at most two minutes so a failing test cannot hang its stop; each
+    // file the copy writes is listed.
+    let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+    let written = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+    let (step, list) = (Arc::clone(&gate), Arc::clone(&written));
+    h.copy_with(move |from: &Path, to: &Path| -> io::Result<u64> {
+        let (lock, signal) = &*step;
+        let mut state = lock.lock().unwrap();
+        state.0 = true; // entered
+        signal.notify_all();
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while !state.1 && Instant::now() < deadline {
+            state = signal.wait_timeout(state, Duration::from_millis(50)).unwrap().0;
+        }
+        drop(state);
+        list.lock().unwrap().push(to.to_path_buf());
+        fs::copy(from, to)
+    });
+    let mut c = common::Client::open(&h);
+    c.snapshot();
+    let id = insert(&h);
+    h.deliver();
+    assert_eq!(c.until_state(None, "NeedsReview")["id"].as_str(), Some(id.as_str()));
+    h.wait("the copy runs", |_| gate.0.lock().unwrap().0);
+    let recording = h.tuning().join("recordings").join(&id);
+    h.wait("the job's recording", |h| h.refreshes(&id) >= 1);
+    assert_eq!(c.ok("discard", json!({"job": id})), Value::Null);
+    assert_eq!(h.record(&id).tuning_copy, Some(TuningCopy::Dropped));
+    {
+        let (lock, signal) = &*gate;
+        lock.lock().unwrap().1 = true;
+        signal.notify_all();
+    }
+    assert_eq!(h.wait_copy(), id);
+    let deleted = format!("cleanup: {id}: deleted its dataset copy, which was dropped by the discard");
+    h.wait(&deleted, |h| h.engine_log().contains(&deleted));
+    h.wait("the pass's end", |h| !h.busy());
+    let written = written.lock().unwrap().clone();
+    assert!(written.iter().any(|path| path.starts_with(h.tuning().join("dataset").join(&id))), "{written:?}");
+    assert!(!h.tuning().join("dataset").join(&id).exists());
+    assert!(!h.staging().join(&id).exists());
+    assert!(h.job_dir(&id).join("state.json").is_file());
+    assert!(recording.is_dir(), "the recordings folder stays");
+    assert_eq!(h.record(&id).tuning_copy, Some(TuningCopy::Dropped));
+    assert_eq!(fs::read(&film).unwrap(), b"owner's");
 }
 
 /// The recordings refresh and the cleanup's mirror (design part 7.5; call 11; T5-R15, T5-R16, T5-R57).

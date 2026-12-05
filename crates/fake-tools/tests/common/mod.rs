@@ -1,6 +1,6 @@
 //! What the engine's IPC tests share (Ruling PF3-S21-22-2): `Client`, one client over the harness's in-memory pipe,
-//! and `WAIT`, the bound of its reads. engine_ipc.rs, engine_command.rs, engine_file_phase.rs and engine_restart.rs
-//! each declare `mod common;` and use a part of it, so the parts one test crate leaves unused are allowed.
+//! and `WAIT`, the bound of its reads, and the helpers of the whole jobs through a review and a re-filing. Each test
+//! file that declares `mod common;` uses a part of it, so the parts one test crate leaves unused are allowed.
 
 #![allow(dead_code)]
 
@@ -9,10 +9,15 @@ use std::fs;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use lazymkv_core::ipc::{read_reply, Envelope, Reply};
-use lazymkv_core::review_doc::{ItemKind, ReviewDoc};
+use lazymkv_core::job::{Event, State};
+use lazymkv_core::record::JobRecord;
+use lazymkv_core::review_doc::{answers_of, ItemKind, ReviewDoc};
+use lazymkv_core::tracks::subtitle::SubtitleTrack;
+use lazymkv_core::tracks::SubtitleRole;
 use lazymkv_engine::testkit::{ci_factor, Harness};
 use lazymkv_platform::IpcConnector;
 use serde_json::{json, Value};
@@ -181,13 +186,84 @@ pub fn hold_two_subs(h: &Harness) -> (String, PathBuf) {
 /// subtitle track of the held job's decision, as the file is once the first is dropped (the scenario's own lists none).
 pub fn file_with_one_subtitle(h: &Harness, id: &str) {
     let decision = h.record(id).titles[0].decision.clone().unwrap();
-    let other = &decision.subtitles.kept[1];
+    let other = &decision.subtitles.kept[1..2];
+    fs::write(h.tools().join("partial-ident.json"), ident_with(other).to_string()).unwrap();
+}
+
+/// The stand-in mkvmerge's identification of a remuxed file holding the video and the audio of `movie-direct` and the
+/// subtitle tracks `kept`, in that order (the scenario's own lists none).
+fn ident_with(kept: &[SubtitleTrack]) -> Value {
     let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct/partial-ident.json");
     let mut ident: Value = serde_json::from_str(&fs::read_to_string(base).unwrap()).unwrap();
-    let sdh = other.role == lazymkv_core::tracks::SubtitleRole::Sdh;
-    ident["tracks"].as_array_mut().unwrap().push(json!({"id": 2, "type": "subtitles", "codec": "HDMV PGS", "properties": {
-        "language": "eng", "track_name": other.name, "forced_track": other.forced, "flag_hearing_impaired": sdh}}));
-    fs::write(h.tools().join("partial-ident.json"), ident.to_string()).unwrap();
+    for (n, track) in (2..).zip(kept) {
+        let sdh = track.role == SubtitleRole::Sdh;
+        ident["tracks"].as_array_mut().unwrap().push(json!({"id": n, "type": "subtitles", "codec": "HDMV PGS",
+            "properties": {"language": "eng", "track_name": track.name, "forced_track": track.forced,
+                           "flag_hearing_impaired": sdh}}));
+    }
+    ident
+}
+
+/// The stand-in mkvmerge's identification of the remuxed file, made to hold the video, the audio and both kept subtitle
+/// tracks of the held job's decision, as the file is when it is filed with no answer (the scenario's own lists none).
+pub fn file_with_both_subtitles(h: &Harness, id: &str) {
+    let decision = h.record(id).titles[0].decision.clone().unwrap();
+    fs::write(h.tools().join("partial-ident.json"), ident_with(&decision.subtitles.kept).to_string()).unwrap();
+}
+
+/// Makes the stand-in mkvmerge's identification of the next remux's file from the job's decision as it is persisted
+/// when that remux starts (`Harness::on_spawn`, once): the video, the audio and every kept subtitle track. A test whose
+/// answer changes a track's role or name uses it, since the new decision is made only after the answer is sent.
+pub fn ident_follows_the_next_remux(h: &Harness, id: &str) {
+    let (state, ident) = (h.job_dir(id).join("state.json"), h.tools().join("partial-ident.json"));
+    h.on_spawn(&["--track-order"], move || {
+        let record: JobRecord = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+        let decision = record.titles[0].decision.as_ref();
+        let kept = decision.map(|decision| decision.subtitles.kept.clone()).unwrap_or_default();
+        fs::write(&ident, ident_with(&kept).to_string()).unwrap();
+    });
+}
+
+/// Inserts `movie-direct` (with `movie-direct-two-subs` among the harness's scenarios, and no file at its final path),
+/// approves the job, held for its two English subtitle tracks, with no answer, and waits until it is Filed with both:
+/// the job's ID. The client it approves with is dropped.
+pub fn filed_with_both_subtitles(h: &Harness) -> String {
+    h.insert("tok0", "movie-direct");
+    let id = format!("{}-1", h.fingerprint("movie-direct").to_ascii_lowercase());
+    h.wait("the job is held", |h| h.state_of(&id) == "NeedsReview");
+    file_with_both_subtitles(h, &id);
+    let mut c = Client::open(h);
+    c.snapshot();
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    h.wait("Filed or Failed", |h| ["Filed", "Failed"].contains(&h.state_of(&id).as_str()));
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(h.record(&id).titles[0].decision.clone().unwrap().subtitles.kept.len(), 2);
+    id
+}
+
+/// The `overrides` of an answer that drops the job's first kept subtitle stream, built with `answers_of` from that
+/// stream's item in the engine's document `doc` with the word `drop`, the way `lazymkvctl review --answer` builds it.
+pub fn dropping_the_first_kept(h: &Harness, id: &str, doc: &ReviewDoc) -> Value {
+    let item = subtitle_item_id(doc, first_kept_subtitle(h, id));
+    let answers = answers_of(doc, &[(item, "drop".to_string())]).unwrap_or_else(|message| panic!("{message}"));
+    assert_eq!(answers.overrides.subtitles.len(), 1, "{:?}", answers.overrides);
+    assert!(answers.labels.is_empty(), "a drop gives no label: {:?}", answers.labels);
+    serde_json::to_value(&answers.overrides).unwrap()
+}
+
+/// Waits until the job's `rounds`-th re-filing (its `rounds`-th ReFinalise line) has ended, Filed, Failed or held,
+/// with a line after that ReFinalise; returns the state as `State::as_str`.
+pub fn refiling_end(h: &Harness, id: &str, rounds: usize) -> String {
+    let ended = |h: &Harness| {
+        let lines = h.transitions(id);
+        let refinalised = |n: &usize| matches!(lines[*n].event, Some(Event::ReFinalise { .. }));
+        let at: Vec<usize> = (0..lines.len()).filter(refinalised).collect();
+        let stops = |state: &State| matches!(state, State::Filed | State::Failed { .. } | State::NeedsReview { .. });
+        let last = lines.last().map(|line| &line.new);
+        at.len() == rounds && at.last().is_some_and(|&n| lines.len() > n + 1) && last.is_some_and(stops)
+    };
+    h.wait("the re-filing's end", ended);
+    h.state_of(id)
 }
 
 /// The id, in `doc`, of the subtitle item of scan stream `stream`.
@@ -215,4 +291,75 @@ pub fn remux_subtitle_tracks(h: &Harness) -> Vec<String> {
             None => String::new(),
         })
         .collect()
+}
+
+/// A hold on the next spawn whose arguments hold `-show_streams`, the stand-in ffprobe of a job's Probe, so that job
+/// keeps the file-phase slot until `release` (`Harness::on_spawn`). The held spawn waits at most `WAIT` times
+/// `ci_factor`. Dropping the hold releases it, so a failing test never leaves the engine's stop waiting for the step.
+pub struct ProbeHold(Arc<(Mutex<(bool, bool)>, Condvar)>);
+
+impl ProbeHold {
+    /// Arms the hold on `h`: (reached, released) start false.
+    pub fn new(h: &Harness) -> ProbeHold {
+        let shared = Arc::new((Mutex::new((false, false)), Condvar::new()));
+        let hook = Arc::clone(&shared);
+        h.on_spawn(&["-show_streams"], move || {
+            let (lock, wake) = &*hook;
+            let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            state.0 = true;
+            wake.notify_all();
+            let waited = wake.wait_timeout_while(state, WAIT * ci_factor(), |(_, released)| !*released);
+            drop(waited);
+        });
+        ProbeHold(shared)
+    }
+
+    /// Whether the held Probe started within `WAIT` times `ci_factor`.
+    pub fn wait_reached(&self) -> bool {
+        let (lock, wake) = &*self.0;
+        let state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let waited = wake.wait_timeout_while(state, WAIT * ci_factor(), |(reached, _)| !*reached);
+        let (state, _) = waited.unwrap_or_else(PoisonError::into_inner);
+        state.0
+    }
+
+    /// Lets the held Probe go on.
+    pub fn release(&self) {
+        let (lock, wake) = &*self.0;
+        lock.lock().unwrap_or_else(PoisonError::into_inner).1 = true;
+        wake.notify_all();
+    }
+}
+
+impl Drop for ProbeHold {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+/// The `review_action` of a `refinalise` of the filed job `id`: an answer that drops its first kept subtitle stream
+/// (`dropping_the_first_kept`, from the engine's document) and a `commentary` label for that stream.
+pub fn refinalise_with_a_label(h: &Harness, c: &mut Client, id: &str) -> Value {
+    let doc: ReviewDoc = serde_json::from_value(c.ok("review", json!({"job": id}))).unwrap();
+    let overrides = dropping_the_first_kept(h, id, &doc);
+    let answer = &overrides["subtitles"][0];
+    let (title, stream) = (&answer["title"], &answer["stream"]);
+    let label = json!({"title": title, "stream": stream, "kind": "subtitle", "label": "commentary"});
+    json!({"job": id, "action": "refinalise", "overrides": overrides, "labels": [label]})
+}
+
+/// Makes the file-phase slot busy while the filed movie-direct job `id` waits: `rip_again` on it, and the disc in again
+/// (`tok0`), so a second job of the disc rips and is held in its Probe (`ProbeHold`). Gives the hold and that job's ID.
+pub fn second_rip_holds_the_slot(h: &Harness, id: &str) -> (ProbeHold, String) {
+    let hold = ProbeHold::new(h);
+    let mut c = Client::open(h);
+    c.snapshot();
+    assert_eq!(c.ok("rip_again", json!({"job": id})), Value::Null);
+    h.remove("tok0");
+    h.insert("tok0", "movie-direct");
+    h.deliver();
+    assert!(hold.wait_reached(), "the second rip's job never reached its Probe");
+    let second = id.replace("-1", "-2");
+    assert!(h.job_ids().contains(&second), "{:?}", h.job_ids());
+    (hold, second)
 }

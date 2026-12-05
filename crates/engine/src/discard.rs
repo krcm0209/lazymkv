@@ -23,11 +23,12 @@ pub(crate) const STAGING_UNANSWERED: &str = "the staging share did not answer: "
 
 /// Counts `<staging_root>/<id>/` on a thread of its own and hands the answer to `reply` (phase 3 design, part 6.8;
 /// ruling T32-R7): `{"bytes": n, "files": n}`, the sum of the sizes of the regular files under the folder and their
-/// count, no link followed and a `replaced` folder the discard keeps left out (Ruling T32-E11); zeros for a job with no
-/// staging root set (`configured_root`) or with no folder there; `{"unknown": "<reason>"}` when the share does not
-/// answer (`STAGING_UNANSWERED` and its reason) or a folder under it cannot be read (its path and the error), which a
-/// client shows as a size it does not know. A panic is answered as `unknown` with its text. The owner thread keeps the
-/// handle and does not wait for it at a stop. Def: P3-T10. Use: P3-T15, P3-T16.
+/// count, no link followed and a `replaced` folder the discard keeps left out (Ruling T32-E11) and counted apart as
+/// `kept_files` and `kept_bytes`, which are there only when such a folder is kept (Ruling T33-R10); zeros for a job
+/// with no staging root set (`configured_root`) or with no folder there; `{"unknown": "<reason>"}` when the share does
+/// not answer (`STAGING_UNANSWERED` and its reason) or a folder under it cannot be read (its path and the error), which
+/// a client shows as a size it does not know. A panic is answered as `unknown` with its text. The owner thread keeps
+/// the handle and does not wait for it at a stop. Def: P3-T10. Use: P3-T15, P3-T16.
 pub(crate) fn spawn_preview(
     id: String,
     staging_root: Option<String>,
@@ -49,33 +50,61 @@ fn preview(id: &str, staging_root: Option<&str>, shares: &dyn ShareConnector) ->
         return json!({ "unknown": format!("{STAGING_UNANSWERED}{why}") });
     }
     match count(&Path::new(root).join(id)) {
-        Ok((bytes, files)) => json!({"bytes": bytes, "files": files}),
+        Ok(counted) => {
+            let mut answer = json!({"bytes": counted.bytes, "files": counted.files});
+            if let Some((files, bytes)) = counted.kept {
+                answer["kept_files"] = json!(files);
+                answer["kept_bytes"] = json!(bytes);
+            }
+            answer
+        }
         Err(reason) => json!({ "unknown": reason }),
     }
 }
 
+/// What `count` found under a job's staging folder.
+struct Counted {
+    bytes: u64,
+    files: u64,
+    /// The count and bytes of the regular files in the `replaced` folder a discard keeps; None when none is kept.
+    kept: Option<(u64, u64)>,
+}
+
 /// The bytes and count of the regular files under `folder`, read by each entry's own type, so a link is neither
 /// followed nor counted, and leaving out a `replaced` folder the discard keeps (`cleanup::keeps_replaced`; Ruling
-/// T32-E11, rule 5; P3-T11 fix round 1); (0, 0) when `folder` is not there. Err is the path that could not be read and
-/// the error.
-fn count(folder: &Path) -> Result<(u64, u64), String> {
+/// T32-E11, rule 5; P3-T11 fix round 1), which is counted apart as `kept` (Ruling T33-R10); zeros and no `kept` when
+/// `folder` is not there. Err is the path that could not be read and the error.
+fn count(folder: &Path) -> Result<Counted, String> {
     match fs::symlink_metadata(folder) {
         Ok(metadata) if metadata.is_dir() => {}
-        Ok(_) => return Ok((0, 0)),
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok((0, 0)),
+        Ok(_) => return Ok(Counted { bytes: 0, files: 0, kept: None }),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Counted { bytes: 0, files: 0, kept: None }),
         Err(error) => return Err(format!("{}: {error}", folder.display())),
     }
-    let unread = |path: &Path, error: std::io::Error| format!("{}: {error}", path.display());
-    // Ruling T32-E11, rule 5: a `replaced` folder the discard keeps is not counted.
+    // Ruling T32-E11, rule 5: a `replaced` folder the discard keeps is not counted with the rest.
     let kept = keeps_replaced(folder).then(|| folder.join(REPLACED_FOLDER));
+    let (bytes, files) = walk(folder, kept.as_deref())?;
+    let kept = match kept {
+        Some(replaced) => {
+            let (kept_bytes, kept_files) = walk(&replaced, None)?;
+            Some((kept_files, kept_bytes))
+        }
+        None => None,
+    };
+    Ok(Counted { bytes, files, kept })
+}
+
+/// The bytes and count of the regular files under `start`, not entering the folder `skip`.
+fn walk(start: &Path, skip: Option<&Path>) -> Result<(u64, u64), String> {
+    let unread = |path: &Path, error: std::io::Error| format!("{}: {error}", path.display());
     let (mut bytes, mut files) = (0u64, 0u64);
-    let mut folders: Vec<PathBuf> = vec![folder.to_path_buf()];
+    let mut folders: Vec<PathBuf> = vec![start.to_path_buf()];
     while let Some(next) = folders.pop() {
         for entry in fs::read_dir(&next).map_err(|error| unread(&next, error))? {
             let entry = entry.map_err(|error| unread(&next, error))?;
             let path = entry.path();
             let kind = entry.file_type().map_err(|error| unread(&path, error))?;
-            if kind.is_dir() && kept.as_ref() != Some(&path) {
+            if kind.is_dir() && skip != Some(path.as_path()) {
                 folders.push(path);
             } else if kind.is_file() {
                 bytes += entry.metadata().map_err(|error| unread(&path, error))?.len();
@@ -100,6 +129,27 @@ mod tests {
         s.write("staging/job-1/rip/t00/title_t00.mkv", "12345");
         s.write(&format!("staging/job-1/{REPLACED_FOLDER}/Film - 1080p.mkv"), "owner's film");
         let root = s.0.join("staging").display().to_string();
-        assert_eq!(preview("job-1", Some(&root), &FakeShares::new()), json!({"bytes": 5, "files": 1}));
+        let answer = preview("job-1", Some(&root), &FakeShares::new());
+        assert_eq!((&answer["bytes"], &answer["files"]), (&json!(5), &json!(1)));
+    }
+
+    /// Ruling T33-R10: the kept `replaced` folder is counted apart, as `kept_files` and `kept_bytes`, and a job with no
+    /// such folder has neither key.
+    #[test]
+    fn the_preview_counts_the_kept_replaced_folder_apart() {
+        let s = Scratch::new("preview-kept");
+        s.write("staging/job-1/rip/t00/title_t00.mkv", "12345");
+        s.write(&format!("staging/job-1/{REPLACED_FOLDER}/Film - 1080p.mkv"), "owner's film");
+        s.write("staging/job-2/rip/t00/title_t00.mkv", "12345");
+        let root = s.0.join("staging").display().to_string();
+        assert_eq!(
+            preview("job-1", Some(&root), &FakeShares::new()),
+            json!({"bytes": 5, "files": 1, "kept_bytes": 12, "kept_files": 1})
+        );
+        assert_eq!(preview("job-2", Some(&root), &FakeShares::new()), json!({"bytes": 5, "files": 1}));
+        // An empty `replaced` folder is not kept, so it has no keys either.
+        s.write("staging/job-3/rip/t00/title_t00.mkv", "12345");
+        fs::create_dir_all(s.0.join(format!("staging/job-3/{REPLACED_FOLDER}"))).unwrap();
+        assert_eq!(preview("job-3", Some(&root), &FakeShares::new()), json!({"bytes": 5, "files": 1}));
     }
 }

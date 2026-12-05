@@ -547,6 +547,8 @@ judged fine to leave are not listed.
 
 The second-rip rule (a, item 4) is its own small pull request, with phase 2's replays run again.
 
+2026-12-02: these eight are built in pull request 3 (krcm0209/lazymkv#48); its notes are `docs/phase3/fix-after.md`.
+
 ## What is left for pull requests 3 to 5 that this one met
 
 Pull request 3 (fix-after):

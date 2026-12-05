@@ -148,6 +148,12 @@ pub struct TitleRecord {
     pub decision: Option<FileDecision>,
     /// The filed file, once filed.
     pub filed: Option<FiledFile>,
+    /// The file the job last put in the library for this title: its path, size and modification time (ruling T33-R4).
+    /// File writes it beside `filed`. VerifyFile replaces `filed` with the partial file's size and leaves this key.
+    /// "The job's own file" is a file at this path with this size and time. A record written before the key existed
+    /// reads as None and writes back unchanged. Def: T33-8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_library: Option<FiledFile>,
     /// When the title's last rip started, in Unix milliseconds: RipTitle posts it before `makemkvcon` runs, and
     /// VerifyFile writes rip-summary.json's `started` from it, so the start lives in state.json, not in memory (R23.4,
     /// R23.7; Ruling W16). A record written before the key existed reads as None and writes back unchanged (design
@@ -272,6 +278,7 @@ mod tests {
             rip_reviews: vec![],
             decision: None,
             filed: None,
+            in_library: None,
             rip_started_ms: None,
         }
     }
@@ -315,6 +322,26 @@ mod tests {
         let read: TitleRecord = serde_json::from_str(&text).unwrap();
         assert_eq!(read.rip_started_ms, None);
         assert_eq!(serde_json::to_string(&read).unwrap(), text);
+    }
+
+    /// Ruling T33-R4: a title written before `in_library` existed reads as None and writes back byte for byte, so
+    /// every stored state.json and golden file keeps its bytes.
+    #[test]
+    fn a_title_record_without_in_library_reads_and_writes_back_unchanged() {
+        let text = serde_json::to_string(&title("t00-00800")).unwrap();
+        assert!(!text.contains("in_library"), "{text}");
+        let read: TitleRecord = serde_json::from_str(&text).unwrap();
+        assert_eq!(read.in_library, None);
+        assert_eq!(serde_json::to_string(&read).unwrap(), text);
+    }
+
+    #[test]
+    fn in_library_round_trips() {
+        let mut record = title("t00-00800");
+        record.in_library = Some(FiledFile { path: "/lib/a.mkv".to_string(), size: 16, mtime_unix: 8 });
+        let text = serde_json::to_string(&record).unwrap();
+        assert!(text.contains(r#""in_library":{"path":"/lib/a.mkv","size":16,"mtime_unix":8}"#), "{text}");
+        assert_eq!(serde_json::from_str::<TitleRecord>(&text).unwrap(), record);
     }
 
     #[test]

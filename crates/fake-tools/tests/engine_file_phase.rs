@@ -1448,6 +1448,34 @@ fn a_file_that_appears_before_the_rename_holds_the_job_with_path_collision() {
     assert_eq!(fs::read(&target).unwrap(), b"late");
 }
 
+/// Ruling T33-R9: a put-back landing a stopped run left, and its checked copy's partial, are gone after the job's
+/// DeletePartialFile runs (here at the hold for a collision found at filing); another job's landing stays.
+#[test]
+fn a_partial_file_delete_also_removes_a_put_back_landing() {
+    let h = harness(&[], json!({}));
+    let target = final_path(&h);
+    let partials = h.library().join(".lazymkv-partial");
+    let id = job_id(&h);
+    let own = [".put-back.partial", ".put-back.partial.partial"].map(|end| partials.join(format!("{id}-{KEY}{end}")));
+    let other = partials.join(format!("{:032x}-1-{KEY}.put-back.partial", 0xabc));
+    let (late, left, others) = (target.clone(), own.clone(), other.clone());
+    h.on_spawn(&["-J", ".partial"], move || {
+        fs::create_dir_all(late.parent().unwrap()).unwrap();
+        fs::write(&late, b"late").unwrap();
+        for path in &left {
+            fs::write(path, b"stopped run").unwrap();
+        }
+        fs::write(&others, b"other").unwrap();
+    });
+    assert_eq!(run_to(&h, "NeedsReview"), id);
+    h.settle();
+    for path in &own {
+        assert!(!path.exists(), "{}", path.display());
+    }
+    assert_eq!(fs::read(&other).unwrap(), b"other");
+    assert_eq!(fs::read(&target).unwrap(), b"late");
+}
+
 /// Phase 3 design, part 6.7: "keep both" files the new copy under the next copy label and leaves the existing file.
 #[test]
 fn keep_both_files_under_the_copy_label() {
@@ -1667,6 +1695,86 @@ fn a_file_that_appears_after_the_move_holds_the_job_and_says_where_the_library_f
     assert_eq!(fs::read(&moved).unwrap(), b"already here");
 }
 
+/// The collision answers of the job folder's review.json, as `[path, action]` pairs.
+fn collision_answers(h: &Harness, id: &str) -> Vec<(String, String)> {
+    let review = json_of(&h.job_dir(id).join("review.json"));
+    let answers = review["overrides"]["collision"].as_array().cloned().unwrap_or_default();
+    let text = |value: &Value| value.as_str().unwrap().to_string();
+    answers.iter().map(|a| (text(&a["path"]), text(&a["action"]))).collect()
+}
+
+/// T33-R7: the hold for a file that appears after the move forgets the replace answer for the path, so an approval
+/// with no answer holds the job again with path_collision and the file that appeared is kept, and the sheet asks
+/// again with the collision item and the file's size.
+#[test]
+fn a_file_that_appears_after_the_move_is_asked_again() {
+    let h = harness(&[], json!({}));
+    let id = held(&h);
+    let target = final_path(&h);
+    h.file_rename_with(|from, to| {
+        if !from_replaced(from) && !to.exists() {
+            fs::write(to, b"late").unwrap();
+        }
+        None
+    });
+    let path = decided_path(&h, &id);
+    let answer = json!({"collision": [{"path": path, "action": "replace"}]});
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": answer}));
+    h.wait("FileCollided", |h| events(h, &id).iter().any(|e| matches!(e, Event::FileCollided { .. })));
+    h.settle();
+    assert_eq!(h.record(&id).state, State::NeedsReview { held: Held::DispositionGate });
+    assert_eq!(collision_answers(&h, &id), vec![], "the replace answer is forgotten");
+    let line = format!("{KEY}: the earlier answer for {path} is forgotten, so the sheet asks again");
+    assert_eq!(job_log(&h, &id).lines().filter(|l| *l == line).count(), 1, "{}", job_log(&h, &id));
+    // An approval with no answer is held again with path_collision, and the file that appeared stays.
+    let before = events(&h, &id).len();
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": {}}));
+    h.wait("held again", |h| events(h, &id).len() > before && h.state_of(&id) == "NeedsReview");
+    h.settle();
+    let record = h.record(&id);
+    assert_eq!(record.state, State::NeedsReview { held: Held::DispositionGate });
+    assert!(record.titles[0].decision.as_ref().unwrap().reviews.contains(&ReviewReason::PathCollision));
+    assert_eq!(fs::read(&target).unwrap(), b"late");
+    let doc = c.ok("review", json!({"job": id}));
+    let items = doc["titles"][0]["items"].as_array().unwrap();
+    let collision = items.iter().find(|item| item["kind"] == json!("collision")).unwrap_or_else(|| panic!("{doc}"));
+    let file: Vec<&str> = collision["evidence"].as_array().unwrap().iter().filter(|e| e["kind"] == json!("file"))
+        .map(|e| e["text"].as_str().unwrap()).collect();
+    assert_eq!(file.len(), 1, "{doc}");
+    assert!(file[0].starts_with("4 bytes, "), "{file:?}");
+}
+
+/// T33-R7: once the job files, its replace answer is forgotten and its track answer stays.
+#[test]
+fn a_used_replace_answer_is_forgotten_once_the_job_files() {
+    let h = two_subs(&[], json!({}));
+    let id = held(&h);
+    let (_, stream, mut answer) = two_subs_drop_answer(&h, &id);
+    answer["collision"] = json!([{"path": decided_path(&h, &id), "action": "replace"}]);
+    approve_and_finish(&h, &id, answer);
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(collision_answers(&h, &id), vec![]);
+    let review = json_of(&h.job_dir(&id).join("review.json"));
+    let subtitles = review["overrides"]["subtitles"].as_array().unwrap();
+    assert!(subtitles.iter().any(|s| s["stream"] == json!(stream) && s["action"] == json!("drop")), "{review}");
+    let line = "the replace answers of this filing are used and forgotten";
+    assert_eq!(job_log(&h, &id).lines().filter(|l| *l == line).count(), 1, "{}", job_log(&h, &id));
+}
+
+/// T33-R7: a keep-both answer stays once the job files, so a job filed under a copy label is filed there again.
+#[test]
+fn a_keep_both_answer_stays_after_the_job_files() {
+    let h = harness(&[], json!({}));
+    let id = held(&h);
+    let path = decided_path(&h, &id);
+    approve_and_finish(&h, &id, json!({"collision": [{"path": path, "action": "keep_both"}]}));
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(collision_answers(&h, &id), vec![(path, "keep_both".to_string())]);
+    assert!(!job_log(&h, &id).contains("forgotten"), "{}", job_log(&h, &id));
+}
+
 #[test]
 fn filed_records_path_size_mtime_and_filed_unix() {
     let h = harness(&[], json!({}));
@@ -1678,6 +1786,7 @@ fn filed_records_path_size_mtime_and_filed_unix() {
     let record = h.record(&id);
     let filed = record.titles[0].filed.clone().unwrap();
     assert_eq!((PathBuf::from(&filed.path), filed.size, filed.mtime_unix), (target.clone(), 16, mtime));
+    assert_eq!(record.titles[0].in_library, record.titles[0].filed);
     assert_eq!(record.filed_unix, Some(h.host().now_unix()));
     let sent: Vec<NotifyEvent> = h.notifications().into_iter().map(|n| n.event).collect();
     assert_eq!(sent, vec![NotifyEvent::DiscDone, NotifyEvent::Filed]);
@@ -2278,6 +2387,53 @@ fn a_differing_job_approved_with_an_answer_is_remembered_for_its_own_list() {
     let decision = h.record(&second).titles[0].decision.clone().unwrap();
     assert_eq!(decision.reviews, Vec::new(), "{decision:?}");
     assert_eq!(decision.subtitles.kept.len(), 1, "{decision:?}");
+}
+
+/// T33-R12, design part 7.4: a remembered file of a newer major version, there before the disc goes in, is never
+/// overwritten. The job is planned without it, is approved with an answer and files, and job.log says why no
+/// remembered file was written.
+#[test]
+fn a_newer_remembered_file_is_left_alone_and_the_job_files() {
+    let h = two_subs(&[], json!({}));
+    let fp = h.fingerprint("movie-direct");
+    let newer = remembered_keep(&fp).replace("lazymkv remembered v1", "lazymkv remembered v2");
+    fs::create_dir_all(h.data().join("remembered")).unwrap();
+    fs::write(remembered_path(&h), &newer).unwrap();
+    let (id, _, _, answer) = held_two_subs_with_a_drop(&h);
+    approve_and_finish(&h, &id, answer);
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(fs::read_to_string(remembered_path(&h)).unwrap(), newer);
+    let log = job_log(&h, &id);
+    let lines: Vec<&str> = log.lines().filter(|line| line.starts_with("remember: ")).collect();
+    assert_eq!(lines.len(), 1, "{log}");
+    assert!(lines[0].contains(&remembered_path(&h).display().to_string()), "{log}");
+    assert!(lines[0].contains("lazymkv remembered v2"), "{log}");
+}
+
+/// T33-R12: the remembered file the job's plan applied holds a title of role ignored whose source file this scan does
+/// not list. The job's own answers name no title, so the new remembered file keeps that title as it was.
+#[test]
+fn a_reviewed_jobs_new_remembered_file_keeps_an_ignored_title_of_the_earlier_one() {
+    let h = two_subs(&[], json!({}));
+    let fp = h.fingerprint("movie-direct");
+    let own = scenario_list("movie-direct-two-subs");
+    let mut remembered = remembered_for_one_more(&fp, "movie-direct-two-subs", own.len() - 1);
+    let ignored = json!({"source_file": "00999.mpls", "dvd_title": null, "segment_map": "999", "seconds": 61,
+        "role": {"role": "ignored"}, "audio": [], "subtitles": []});
+    remembered["titles"].as_array_mut().unwrap().push(ignored.clone());
+    fs::create_dir_all(h.data().join("remembered")).unwrap();
+    fs::write(remembered_path(&h), remembered.to_string()).unwrap();
+    let id = run_to_or_failed(&h, "NeedsReview");
+    assert!(h.job_dir(&id).join("remembered.json").is_file());
+    let (_, _, answer) = two_subs_drop_answer(&h, &id);
+    approve_and_finish(&h, &id, answer);
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    let written = json_of(&remembered_path(&h));
+    let titles = written["titles"].as_array().unwrap();
+    assert_eq!(titles.len(), 2, "{written}");
+    assert_eq!(titles[0]["streams"], serde_json::to_value(&own).unwrap(), "{written}");
+    assert_eq!(titles[1], ignored, "{written}");
+    assert!(!job_log(&h, &id).contains("remember:"));
 }
 
 /// Phase 3 design, part 6.6: a second rip of the same disc applies the remembered answers and files without a hold,

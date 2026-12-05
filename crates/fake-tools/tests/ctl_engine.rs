@@ -2,8 +2,11 @@
 
 mod common;
 
-use common::{file_with_one_subtitle, first_kept_subtitle, hold_two_subs, remux_subtitle_tracks, subtitle_item_id};
-use lazymkv_core::review_doc::ReviewDoc;
+use common::{
+    file_with_one_subtitle, filed_with_both_subtitles, first_kept_subtitle, hold_two_subs, refiling_end,
+    remux_subtitle_tracks, subtitle_item_id, FINAL,
+};
+use lazymkv_core::review_doc::{HeldAs, ReviewDoc};
 use lazymkv_core::testsupport::{Scratch, ScratchExt};
 use lazymkv_ctl::{run, Env};
 use lazymkv_dev::evidence::Ctx;
@@ -230,4 +233,34 @@ fn discard_over_the_test_pipe_frees_a_failed_job() {
     harness.wait("the pass's end", |h| !h.busy());
     assert!(!staged.exists());
     assert!(harness.staging().is_dir());
+}
+
+/// `lazymkvctl review JOB --answer ID=drop --yes` on a filed job over the test pipe: the item's id is taken from
+/// `review --json`'s document of the filed job, lazymkvctl sends `refinalise`, and the job is filed again with one of
+/// its two subtitle tracks, at the same path.
+#[test]
+fn review_over_the_test_pipe_files_a_filed_job_again() {
+    let harness = engine_over(&["movie-direct", "movie-direct-two-subs"]);
+    let id = filed_with_both_subtitles(&harness);
+    let target = harness.library().join(FINAL);
+    let (code, out, err) = ctl(&harness, &["review", id.as_str(), "--json"], b"");
+    assert_eq!((code, err.as_str()), (0, ""));
+    let doc: ReviewDoc = serde_json::from_value(json_of(&out)).unwrap();
+    assert_eq!(doc.held, HeldAs::Filed);
+    let dropped = first_kept_subtitle(&harness, &id);
+    let answer = format!("{}=drop", subtitle_item_id(&doc, dropped));
+    file_with_one_subtitle(&harness, &id);
+    let (code, out, err) = ctl(&harness, &["review", id.as_str(), "--answer", answer.as_str(), "--yes"], b"");
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(out, "Accepted. The job is queued to file again; watch it with: lazymkvctl watch\n");
+    assert_eq!(refiling_end(&harness, &id, 1), "Filed", "{:?}", harness.record(&id).message);
+    assert!(target.is_file());
+    let review = json_of(&fs::read_to_string(harness.job_dir(&id).join("review.json")).unwrap());
+    let title = harness.record(&id).titles[0].scan_title;
+    assert_eq!(review["overrides"]["subtitles"], json!([{"title": title, "stream": dropped, "action": "drop"}]));
+    assert_eq!(review["reviews"][0]["action"], json!("refinalise"));
+    assert_eq!(harness.record(&id).titles[0].decision.as_ref().unwrap().subtitles.kept.len(), 1);
+    let kept = remux_subtitle_tracks(&harness);
+    assert_eq!(kept.len(), 2, "{kept:?}");
+    assert!(!kept[1].is_empty() && !kept[1].contains(','), "one subtitle track kept: {kept:?}");
 }

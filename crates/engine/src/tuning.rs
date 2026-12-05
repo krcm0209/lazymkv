@@ -18,7 +18,7 @@ use lazymkv_platform::{write_atomic, Reach, ShareConnector, TEMP_SUFFIX};
 use crate::staged::{copy_checked, copy_checked_with, copy_into_job, evidence_file, tuning_dir, PARTIAL};
 use crate::step10a::PROXY_JSON;
 
-/// The dataset tree's folder under `tuning_root` (design part 7.5). Def: T5-19. Use: T5-19, T5-22.
+/// The dataset tree's folder under `tuning_root` (design part 7.5). Def: T5-19. Use: T5-19, T5-22, T33-R11.
 pub(crate) const DATASET: &str = "dataset";
 
 /// job.log's line when a copy landed (design part 7.1's "a copy to `tuning_root` retried"). Def: T5-19. Use: T5-19.

@@ -4,9 +4,10 @@
 //! pending (C2). A discarded job's staging folder and its own partial files in its library roots' `.lazymkv-partial`
 //! folders go at any pass, whatever its age (phase 3 design, part 6.8), but a non-empty `replaced` folder, which holds
 //! a library file a "replace" moved aside, is kept until the job's own retention has passed (part 6.7, Z27; Ruling
-//! T32-E11). It never touches `tuning_root`, never touches
-//! anything under `jobs/` but the three TMDb copies, never touches a library file, and never follows a link out of a
-//! staging folder or a partial folder.
+//! T32-E11). Under `tuning_root` it deletes only the dataset folder `dataset/<job id>` of a discarded job whose copy
+//! the discard dropped, at any pass (ruling T33-R11); `recordings` and every other folder there stay, and so does the
+//! dataset of every other job. It never touches anything under `jobs/` but the three TMDb copies, never touches a
+//! library file, and never follows a link out of a staging folder, a dataset folder or a partial folder.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -22,9 +23,11 @@ use lazymkv_core::settings::configured_root;
 use lazymkv_platform::{Reach, ShareConnector};
 
 use crate::file_phase::{PARTIAL_FOLDER, REPLACED_FOLDER};
+use crate::refile::retention_ended;
+use crate::tuning::DATASET;
 
-/// The seconds of one day of `retention_days`.
-const DAY_SECONDS: u64 = 86_400;
+/// The seconds of one day of `retention_days`. Use: T33-12 (`refile::retention_ended`).
+pub(crate) const DAY_SECONDS: u64 = 86_400;
 
 /// One job as the owner thread hands it to a pass (design part 5.9; Ruling T4-R11): its record, its own settings'
 /// staging root and retention_days (ENG-19), and its lookup book, which a round holds for its whole length (R23.1).
@@ -40,6 +43,9 @@ pub(crate) struct CleanupJob {
     /// `.lazymkv-partial` folders a discard empties of the job's partial files (phase 3 design, part 6.8). Def: P3-T10.
     /// Use: P3-T15, P3-T16.
     pub(crate) library_roots: Vec<String>,
+    /// The tuning root of the job's own settings, whose `dataset/<id>` folder a pass deletes when a discard dropped the
+    /// job's copy (ruling T33-R11). Def: T33-R11. Use: T33-R11.
+    pub(crate) tuning_root: Option<String>,
     /// The retention_days of the job's own settings.
     pub(crate) retention_days: u32,
     /// The job's lookup book; a pass skips the job while another holder has it locked.
@@ -61,15 +67,10 @@ pub(crate) fn job_id_shaped(id: &str) -> bool {
 
 /// Whether the staging folder of `job` is due for deletion at `now_unix` (design part 5.9, S40; C2): the job is Filed
 /// with a `filed_unix`, `now_unix` is later than that plus its `retention_days`, and its dataset copy is not pending
-/// (C2; T5-R14: the note is not read). Def: T4-11, T5-19. Use: T4-11, T5-19.
+/// (C2; T5-R14: the note is not read). It is `refile::retention_ended` being Some, so a `refinalise` is refused
+/// exactly when a pass would delete the rip (ruling T33-R3). Def: T4-11, T5-19. Use: T4-11, T5-19, T33-12.
 pub(crate) fn retention_due(job: &CleanupJob, now_unix: u64) -> bool {
-    let record = &job.record;
-    let Some(filed) = record.filed_unix else {
-        return false;
-    };
-    record.state == State::Filed
-        && now_unix > filed.saturating_add(u64::from(job.retention_days) * DAY_SECONDS)
-        && record.tuning_copy != Some(TuningCopy::Pending)
+    retention_ended(&job.record, job.retention_days, now_unix).is_some()
 }
 
 /// Whether `job`'s staging data and partial files are due for deletion (phase 3 design, part 6.8): its record is
@@ -86,6 +87,15 @@ pub(crate) fn pass_roots(job: &CleanupJob) -> (Option<&str>, Vec<&str>) {
     (staging, job.library_roots.iter().filter_map(|root| configured_root(Some(root))).collect())
 }
 
+/// The tuning root under which a pass deletes `job`'s dataset folder (ruling T33-R11): Some only when `discard_due`
+/// holds and the discard dropped the job's copy (`TuningCopy::Dropped`), and only for a root `configured_root` takes,
+/// so an absent, blank or whitespace root and `/` are none. A copy that landed before the discard is `Done` and keeps
+/// its dataset. Def: T33-R11. Use: T33-R11.
+pub(crate) fn dropped_dataset_root(job: &CleanupJob) -> Option<&str> {
+    let dropped = discard_due(job) && job.record.tuning_copy == Some(TuningCopy::Dropped);
+    configured_root(job.tuning_root.as_deref()).filter(|_| dropped)
+}
+
 /// One cleanup pass over `jobs`, in the order given (design part 5.9, S40, R-B4; Rulings T4-R11, FR-1). Before each job
 /// the pass reads `stop`, the engine's stop flag, and ends when it is raised, so a stop waits on at most one share
 /// call. For each job: a name not shaped like a job ID is left alone (`job_id_shaped`); a job whose lookup book another
@@ -97,11 +107,13 @@ pub(crate) fn pass_roots(job: &CleanupJob) -> (Option<&str>, Vec<&str>) {
 /// included, is none: `pass_roots`); for a Discarded job within `replaced_kept_for`, everything but a `replaced` folder
 /// `keeps_replaced` keeps (`delete_staging_but_replaced`; Ruling T32-E11). When `discard_due` holds, the job's partial
 /// files in each of its library roots are deleted once that root's share answers (`delete_partial_files`; phase 3
-/// design, part 6.8). The share of each root is asked once per pass and its answer kept for the pass's other jobs.
-/// Every deletion and failure gives `log` one engine.log line, and each root not reached gives one line at the pass's
-/// end with the count of jobs it skipped, naming it a staging or a library root (P3-T10). It returns the ids of the
-/// jobs whose TMDb copies it deleted, in the pass's order, each once, for the refresh's mirror (design part 7.5). Def:
-/// T4-11; the ids: T5-20; the discard: P3-T10. Use: T4-11, T5-20, P3-T15, P3-T16.
+/// design, part 6.8), and, when `dropped_dataset_root` gives a tuning root, its folder `<root>/dataset/<id>` is
+/// deleted once that root's share answers, as the staging folder is (`delete_dataset_folder`; ruling T33-R11). The
+/// share of each root is asked once per pass and its answer kept for the pass's other jobs. Every deletion and failure
+/// gives `log` one engine.log line, and each root not reached gives one line at the pass's end with the count of jobs
+/// it skipped, naming it a staging, a library or a tuning root (P3-T10, T33-R11). It returns the ids of the jobs whose
+/// TMDb copies it deleted, in the pass's order, each once, for the refresh's mirror (design part 7.5). Def: T4-11; the
+/// ids: T5-20; the discard: P3-T10; the dataset: T33-R11. Use: T4-11, T5-20, P3-T15, P3-T16, T33-R11.
 pub(crate) fn run_pass(
     jobs: Vec<CleanupJob>,
     data: &Path,
@@ -156,6 +168,11 @@ pub(crate) fn run_pass(
                 delete_partial_files(root, id, log);
             }
         }
+        if let Some(root) = dropped_dataset_root(&job) {
+            if reached(&mut roots, root, TUNING_ROOT, shares) {
+                delete_dataset_folder(root, id, log);
+            }
+        }
     }
     for RootReach { root, kind, failure, skipped } in roots {
         if let Some(why) = failure {
@@ -169,9 +186,12 @@ pub(crate) fn run_pass(
 const STAGING_ROOT: &str = "staging root";
 /// The name a pass's line gives a library root it did not reach (phase 3 design, part 6.8).
 const LIBRARY_ROOT: &str = "library root";
+/// The name a pass's line gives a tuning root it did not reach (ruling T33-R11).
+const TUNING_ROOT: &str = "tuning root";
 
-/// One root as a pass found it (Ruling FR-1): what kind of root its line names (`STAGING_ROOT` or `LIBRARY_ROOT`, the
-/// kind of its first job's ask), the failure text when its share did not answer, and how many jobs it skipped for that.
+/// One root as a pass found it (Ruling FR-1): what kind of root its line names (`STAGING_ROOT`, `LIBRARY_ROOT` or
+/// `TUNING_ROOT`, the kind of its first job's ask), the failure text when its share did not answer, and how many jobs
+/// it skipped for that.
 struct RootReach {
     root: String,
     kind: &'static str,
@@ -323,13 +343,29 @@ fn delete_staging_folder(root: &str, id: &str, log: &dyn Fn(String)) {
     }
 }
 
+/// Deletes `<root>/dataset/<id>`, the dataset copy of a discarded job whose copy the discard dropped, the share holding
+/// `root` having answered this pass (ruling T33-R11). It is deleted as `delete_staging_folder` deletes a staging
+/// folder: `fs::remove_dir_all` removes the folder, or a link or a junction in its place or inside it, without
+/// following any. Nothing else under `root` is read or deleted. The caller has checked that `id` is shaped like a job
+/// ID and that `root` is set. Def: T33-R11. Use: T33-R11.
+fn delete_dataset_folder(root: &str, id: &str, log: &dyn Fn(String)) {
+    let folder = Path::new(root).join(DATASET).join(id);
+    if matches!(fs::symlink_metadata(&folder), Err(error) if error.kind() == ErrorKind::NotFound) {
+        return;
+    }
+    match fs::remove_dir_all(&folder) {
+        Ok(()) => log(format!("cleanup: {id}: deleted its dataset copy, which was dropped by the discard")),
+        Err(error) => log(format!("cleanup: {id}: its dataset copy could not be deleted: {error}")),
+    }
+}
+
 /// Deletes the partial files of job `id` in `<root>/.lazymkv-partial/`, the share holding `root` having answered this
 /// pass (phase 3 design, part 6.8): each entry directly inside that folder whose name starts with `<id>-` and ends with
-/// `.mkv.partial` and which is a regular file, by its own type, never by a link's target. A partial folder that is
-/// itself a link, or no folder, is left alone; a link, a folder or a deeper entry in it is never deleted or followed;
-/// another job's file is left, since its name starts with its own id and a dash. Each deletion and failure gives `log`
-/// one line. The caller has checked that `id` is shaped like a job ID and that `root` is set. Def: P3-T10. Use:
-/// P3-T15, P3-T16.
+/// `.partial` (its partial files, its put-back landings and their checked copies' partials; ruling T33-R9) and which is
+/// a regular file, by its own type, never by a link's target. A partial folder that is itself a link, or no folder, is
+/// left alone; a link, a folder or a deeper entry in it is never deleted or followed; another job's file is left, since
+/// its name starts with its own id and a dash. Each deletion and failure gives `log` one line. The caller has checked
+/// that `id` is shaped like a job ID and that `root` is set. Def: P3-T10. Changed: T33-R9. Use: P3-T15, P3-T16.
 fn delete_partial_files(root: &str, id: &str, log: &dyn Fn(String)) {
     let folder = Path::new(root).join(PARTIAL_FOLDER);
     match fs::symlink_metadata(&folder) {
@@ -374,8 +410,9 @@ fn delete_partial_files(root: &str, id: &str, log: &dyn Fn(String)) {
     }
 }
 
-/// The end of a partial file's name (`file_phase::partial_path`).
-const PARTIAL_SUFFIX: &str = ".mkv.partial";
+/// The end of the name of each file of a job in the partial folder: a partial file (`file_phase::partial_path`), a
+/// put-back landing (`file_phase::put_back_landing`) and a checked copy's partial (ruling T33-R9).
+const PARTIAL_SUFFIX: &str = ".partial";
 
 #[cfg(test)]
 mod tests {
@@ -413,7 +450,7 @@ mod tests {
             tuning_copy: None,
         };
         CleanupJob {
-            id, record, staging_root: None, library_roots: vec![], retention_days: 7,
+            id, record, staging_root: None, library_roots: vec![], tuning_root: None, retention_days: 7,
             lookups: Arc::new(Mutex::new(LookupBook::default())),
         }
     }
@@ -440,7 +477,8 @@ mod tests {
     }
 
     /// Phase 3 design, part 6.8: a discard deletes at any pass, whatever the job's age, and nothing but its staging
-    /// folder and its own partial files; the job folder, the library's files and the tuning root stay.
+    /// folder and its own partial files; the job folder, the library's files and the tuning root stay (this job's
+    /// settings name no tuning root, so its dropped copy's dataset is not asked for: ruling T33-R11).
     #[test]
     fn a_discarded_job_has_its_staging_folder_and_partial_files_deleted_at_any_age() {
         let folders = Scratch::new("cleanup-discarded");
@@ -632,9 +670,10 @@ mod tests {
     }
 
     /// Fix round 1: a pass never asks or deletes under a blank, whitespace or `/` root, for a discarded job's staging
-    /// and library roots or a filed job's staging root past its retention. Each such root is set unreachable in the
-    /// fake, so a missing guard would show as a "was not reached" line and a reach, never as a deletion: a pass whose
-    /// share does not answer deletes nothing, so the test cannot act on the real `/` or the working folder even then.
+    /// and library roots, a filed job's staging root past its retention, or a dropped copy's tuning root (T33-R11).
+    /// Each such root is set unreachable in the fake, so a missing guard would show as a "was not reached" line and a
+    /// reach, never as a deletion: a pass whose share does not answer deletes nothing, so the test cannot act on the
+    /// real `/` or the working folder even then.
     #[test]
     fn a_pass_never_uses_a_blank_or_slash_root() {
         let folders = Scratch::new("cleanup-blank-roots");
@@ -651,7 +690,9 @@ mod tests {
             filed.staging_root = Some(root.to_string());
             let mut library = discarded(n + 20);
             library.library_roots = vec![root.to_string()];
-            jobs.extend([staging, filed, library]);
+            let mut tuning = dropped(n + 30);
+            tuning.tuning_root = Some(root.to_string());
+            jobs.extend([staging, filed, library, tuning]);
         }
         let lines = RefCell::new(Vec::new());
         let stop = AtomicBool::new(false);
@@ -662,7 +703,36 @@ mod tests {
         assert_eq!(lines.into_inner(), Vec::<String>::new());
     }
 
-    /// Phase 3 design, part 6.8: only the regular files `<job id>-*.mkv.partial` directly inside `.lazymkv-partial`
+    /// Ruling T33-R9: a discarded job's put-back landing and the landing's checked-copy partial go with its partial
+    /// files, and another job's files of those shapes stay.
+    #[test]
+    fn a_discarded_jobs_put_back_landing_is_deleted_with_its_partial_files() {
+        let folders = Scratch::new("cleanup-put-back-landing");
+        let other = id(2);
+        let id = id(1);
+        let own = ["t00.put-back.partial", "t00.put-back.partial.partial"]
+            .map(|end| folders.write_path(&format!("library/.lazymkv-partial/{id}-{end}"), "p"));
+        let kept = ["t00.put-back.partial", "t00.put-back.partial.partial"]
+            .map(|end| folders.write_path(&format!("library/.lazymkv-partial/{other}-{end}"), "other"));
+        let lines = pass_with_library(&folders, vec![discarded(1)], &FakeShares::new());
+        for path in &own {
+            assert!(!path.exists(), "{}", path.display());
+        }
+        for path in &kept {
+            assert_eq!(fs::read(path).unwrap(), b"other");
+        }
+        let mut lines = lines;
+        lines.sort();
+        assert_eq!(
+            lines,
+            [
+                format!("cleanup: {id}: deleted the partial file {id}-t00.put-back.partial"),
+                format!("cleanup: {id}: deleted the partial file {id}-t00.put-back.partial.partial"),
+            ]
+        );
+    }
+
+    /// Phase 3 design, part 6.8: only the regular files `<job id>-*.partial` directly inside `.lazymkv-partial`
     /// go. Another job's file (one whose number begins with this job's included), a name without the suffix, a folder,
     /// a file outside the partial folder and a link are left, and no link is followed.
     #[test]
@@ -822,6 +892,8 @@ mod tests {
         assert_eq!(lines, Vec::<String>::new());
     }
 
+    /// Ruling T33-R11: nothing under `tuning_root` is deleted for a job whose copy is not dropped, whether the job is
+    /// filed past its retention or discarded, and its `recordings` folder is never deleted.
     #[test]
     fn the_cleanup_never_touches_tuning_root() {
         let folders = Scratch::new("cleanup-tuning");
@@ -830,6 +902,159 @@ mod tests {
         folders.write(&format!("staging/{id}/rip/t00/b.mkv"), "b");
         pass(&folders, vec![job(1, State::Filed, Some(NOW - 7 * DAY - 1))], &FakeShares::new(), TODAY, NOW);
         assert_eq!(fs::read(&kept).unwrap(), copy("2019-01-01").as_bytes());
+        let mut jobs = Vec::new();
+        for (n, landed) in (2..).zip([None, Some(TuningCopy::Done), Some(TuningCopy::Pending)]) {
+            let mut filed = job(n, State::Filed, Some(NOW - 30 * DAY));
+            filed.record.tuning_copy = landed;
+            let mut gone = discarded(n + 10);
+            gone.record.tuning_copy = landed.filter(|landed| *landed != TuningCopy::Pending);
+            jobs.extend([filed, gone]);
+        }
+        for job in &jobs {
+            folders.write(&format!("tuning/dataset/{}/t00-00800/a.txt", job.id), "t");
+            folders.write(&format!("tuning/recordings/{}/state.json", job.id), "r");
+        }
+        let before = listing(&folders.0.join("tuning"));
+        pass(&folders, with_tuning(&folders, jobs), &FakeShares::new(), TODAY, NOW);
+        assert_eq!(listing(&folders.0.join("tuning")), before);
+    }
+
+    fn tuning(folders: &Scratch) -> String {
+        folders.0.join("tuning").display().to_string()
+    }
+
+    /// `jobs` with each one's tuning root the scratch `tuning` folder (ruling T33-R11).
+    fn with_tuning(folders: &Scratch, jobs: Vec<CleanupJob>) -> Vec<CleanupJob> {
+        let root = tuning(folders);
+        jobs.into_iter().map(|job| CleanupJob { tuning_root: Some(root.clone()), ..job }).collect()
+    }
+
+    /// A Discarded job whose dataset copy the discard dropped (ruling T33-R11).
+    fn dropped(n: u64) -> CleanupJob {
+        let mut job = discarded(n);
+        job.record.tuning_copy = Some(TuningCopy::Dropped);
+        job
+    }
+
+    /// Ruling T33-R11: a discarded job whose copy was dropped loses `<tuning_root>/dataset/<id>`, and nothing else
+    /// under `tuning_root` goes: its `recordings` folder and another job's dataset stay.
+    #[test]
+    fn a_dropped_copys_dataset_is_deleted_for_a_discarded_job() {
+        let folders = Scratch::new("cleanup-dropped-dataset");
+        let other = id(2);
+        let id = id(1);
+        folders.write(&format!("tuning/dataset/{id}/t00-00800/audio-proxy.mka"), "mka");
+        folders.write(&format!("tuning/dataset/{id}/t00-00800/evidence.mks"), "e");
+        let recording = folders.write_path(&format!("tuning/recordings/{id}/state.json"), "r");
+        let others = folders.write_path(&format!("tuning/dataset/{other}/t00-00800/audio-proxy.mka"), "other");
+        let loose = folders.write_path("tuning/dataset/notes.txt", "n");
+        let lines = pass(&folders, with_tuning(&folders, vec![dropped(1)]), &FakeShares::new(), TODAY, NOW);
+        assert!(!folders.0.join("tuning/dataset").join(&id).exists());
+        assert!(folders.0.join("tuning/dataset").is_dir(), "the dataset folder itself stays");
+        assert_eq!(fs::read(&recording).unwrap(), b"r");
+        assert_eq!(fs::read(&others).unwrap(), b"other");
+        assert_eq!(fs::read(&loose).unwrap(), b"n");
+        assert_eq!(lines, [format!("cleanup: {id}: deleted its dataset copy, which was dropped by the discard")]);
+        // A later pass finds nothing left and says nothing.
+        let lines = pass(&folders, with_tuning(&folders, vec![dropped(1)]), &FakeShares::new(), TODAY, NOW);
+        assert_eq!(lines, Vec::<String>::new());
+    }
+
+    /// Ruling T33-R11: a copy that landed before the discard stays in the dataset.
+    #[test]
+    fn a_discarded_job_whose_copy_landed_keeps_its_dataset() {
+        let folders = Scratch::new("cleanup-landed-dataset");
+        let id = id(1);
+        let landed = folders.write_path(&format!("tuning/dataset/{id}/t00-00800/audio-proxy.mka"), "mka");
+        let mut job = discarded(1);
+        job.record.tuning_copy = Some(TuningCopy::Done);
+        let lines = pass(&folders, with_tuning(&folders, vec![job]), &FakeShares::new(), TODAY, NOW);
+        assert_eq!(fs::read(&landed).unwrap(), b"mka");
+        assert_eq!(lines, Vec::<String>::new());
+    }
+
+    /// Ruling T33-R11: only a discard removes a dataset. A filed job past its retention keeps it, whatever its copy.
+    #[test]
+    fn a_filed_job_past_retention_keeps_its_dataset() {
+        let folders = Scratch::new("cleanup-filed-dataset");
+        let mut jobs = Vec::new();
+        for (n, landed) in (1..).zip([None, Some(TuningCopy::Done), Some(TuningCopy::Dropped)]) {
+            let mut filed = job(n, State::Filed, Some(NOW - 30 * DAY));
+            filed.record.tuning_copy = landed;
+            folders.write(&format!("tuning/dataset/{}/t00-00800/a.txt", filed.id), "t");
+            folders.write(&format!("staging/{}/rip/t00/b.mkv", filed.id), "b");
+            jobs.push(filed);
+        }
+        let ids: Vec<String> = jobs.iter().map(|job| job.id.clone()).collect();
+        let lines = pass(&folders, with_tuning(&folders, jobs), &FakeShares::new(), TODAY, NOW);
+        for id in &ids {
+            assert_eq!(fs::read(folders.0.join(format!("tuning/dataset/{id}/t00-00800/a.txt"))).unwrap(), b"t");
+            assert!(!folders.0.join("staging").join(id).exists(), "{id}");
+        }
+        let expected: Vec<String> = ids.iter().map(|id| format!("cleanup: {id}: deleted its staging folder")).collect();
+        assert_eq!(lines, expected);
+    }
+
+    /// Ruling T33-R11: nothing is deleted under a tuning root whose share does not answer; the root gets its line at
+    /// the pass's end, and a later pass that reaches it deletes the dataset.
+    #[test]
+    fn an_unreached_tuning_root_keeps_the_dataset_and_is_logged() {
+        let folders = Scratch::new("cleanup-unreached-tuning");
+        let id = id(1);
+        let copied = folders.write_path(&format!("tuning/dataset/{id}/t00-00800/audio-proxy.mka"), "mka");
+        let root = tuning(&folders);
+        let shares = FakeShares::new();
+        shares.set_reach(&root, Reach::Unreachable(UNANSWERED.into()));
+        let lines = pass(&folders, with_tuning(&folders, vec![dropped(1)]), &shares, TODAY, NOW);
+        assert_eq!(fs::read(&copied).unwrap(), b"mka");
+        assert_eq!(lines, [format!("cleanup: the tuning root {root} was not reached: {UNANSWERED}; 1 job(s) skipped")]);
+        shares.set_reach(&root, Reach::Reachable);
+        let lines = pass(&folders, with_tuning(&folders, vec![dropped(1)]), &shares, TODAY, NOW);
+        assert!(!folders.0.join("tuning/dataset").join(&id).exists());
+        assert_eq!(lines, [format!("cleanup: {id}: deleted its dataset copy, which was dropped by the discard")]);
+    }
+
+    /// Ruling T33-R11, as the staging folder: a dataset folder that is a link to a folder elsewhere is removed as a
+    /// link, and its target's file stays.
+    #[test]
+    fn a_dataset_folder_that_is_a_link_is_removed_and_not_followed() {
+        let folders = Scratch::new("cleanup-dataset-link");
+        let other = id(2);
+        let id = id(1);
+        let outside = folders.write_path("elsewhere/t00-00800/audio-proxy.mka", "not the dataset's");
+        let elsewhere = folders.0.join("elsewhere");
+        let dataset = folders.0.join("tuning").join("dataset");
+        fs::create_dir_all(&dataset).unwrap();
+        // A link inside the folder too, for a dataset folder that is a real one.
+        let inner = dataset.join(&other).join("t00-00800");
+        fs::create_dir_all(&inner).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&elsewhere, dataset.join(&id)).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, inner.join("link")).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            let junction = |link: &Path, target: &Path| {
+                let made = std::process::Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(link).arg(target)
+                    .output().unwrap();
+                assert!(made.status.success(), "mklink /J failed");
+            };
+            junction(&dataset.join(&id), &elsewhere);
+            junction(&inner.join("link"), &elsewhere);
+        }
+        let jobs = with_tuning(&folders, vec![dropped(1), dropped(2)]);
+        let lines = pass(&folders, jobs, &FakeShares::new(), TODAY, NOW);
+        assert!(fs::symlink_metadata(dataset.join(&id)).is_err());
+        assert!(fs::symlink_metadata(dataset.join(&other)).is_err());
+        assert_eq!(fs::read(&outside).unwrap(), b"not the dataset's");
+        assert_eq!(
+            lines,
+            [
+                format!("cleanup: {id}: deleted its dataset copy, which was dropped by the discard"),
+                format!("cleanup: {other}: deleted its dataset copy, which was dropped by the discard"),
+            ]
+        );
     }
 
     /// C2, R1-evidence-35: pull request 4's real job (filed with the setting on, before step 10a existed) has no staged

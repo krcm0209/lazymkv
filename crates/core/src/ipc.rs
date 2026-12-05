@@ -135,7 +135,7 @@ pub enum Request {
         /// The command's words.
         words: Vec<String>,
     },
-    /// `review_action`: the owner's answer to a held job.
+    /// `review_action`: the owner's answer to a held job, or the `refinalise` of a filed job.
     ReviewAction {
         /// The job's ID.
         job: String,
@@ -618,7 +618,8 @@ mod tests {
 
     fn title(key: &str, rip_reviews: Vec<ReviewReason>) -> TitleRecord {
         TitleRecord { key: key.to_string(), scan_title: 0, rip_index: Some(0), attempts: 2, verified: true,
-            verify_failures: 0, read_errors: vec![], rip_reviews, decision: None, filed: None, rip_started_ms: None }
+            verify_failures: 0, read_errors: vec![], rip_reviews, decision: None, filed: None,
+            in_library: None, rip_started_ms: None }
     }
 
     /// The error reply `parse_request` refused `line` with, read back.

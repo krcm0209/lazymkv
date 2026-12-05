@@ -1,7 +1,8 @@
-//! `lazymkvctl review` (phase 3 design, parts 6.3 and 11; rulings T32-R1, T32-R3, T32-R6, T32-E15): the owner's command
-//! for settling a held job. It opens one connection, asks the engine for the job's review document, prints the sheet
-//! (`review_doc::render`), asks one short question per open item (one letter, or Enter), and sends one `review_action`
-//! with the answers. Standard error never holds a subtitle line: the owner's dialogue text goes to standard output
+//! `lazymkvctl review` (phase 3 design, parts 6.3, 7 and 11; rulings T32-R1, T32-R3, T32-R6, T32-E15, T33-R13): the
+//! owner's command for settling a held job, and for changing a filed one. It opens one connection, asks the engine for
+//! the job's review document, prints the sheet (`review_doc::render`), asks one short question per open item (one
+//! letter, or Enter), and sends one `review_action` with the answers: `approve` for a held job, `refinalise` for a
+//! filed one. Standard error never holds a subtitle line: the owner's dialogue text goes to standard output
 //! only, as part of the sheet.
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -26,8 +27,12 @@ const ACCEPTED: &str = "Accepted. The job is queued to file; watch it with: lazy
 fn discarded(job: &str) -> String {
     format!("Discarded. Job {job}'s rip will be deleted (now, or when the staging share answers).")
 }
-/// What guided mode says after the sheet of a job that is not held (it is in the library), where nothing can be answered.
-const NOT_HELD: &str = "This job is not held, so there is nothing to answer.";
+/// The line after the engine's `ok` to the answers of a filed job (ruling T33-R13): the job is queued to file again.
+const REFILED: &str = "Accepted. The job is queued to file again; watch it with: lazymkvctl watch";
+/// The question after the last item's of a filed job; Enter is "not yet", and there is no discard (ruling T33-R13).
+const FILE_IT_AGAIN: &str = "File it again with these changes?  y yes   n not yet     [Enter = n]";
+/// What is said of a filed job when no answer changes an item: nothing is asked and nothing is sent (ruling T33-R13).
+const NO_CHANGE_FILED: &str = "Your answers change nothing, so the job stays as it is filed.";
 /// The question after the last item's; Enter is "not yet" (ruling T32-E29).
 const FILE_IT_NOW: &str = "File it now?  y yes   n not yet   x discard the job     [Enter = n]";
 /// What is said before `FILE_IT_NOW` when no answer changes an item (ruling T32-E27).
@@ -83,8 +88,10 @@ fn options(words: &[String]) -> Result<Options, String> {
 
 /// `lazymkvctl review JOB [--all] [--json] [--answer ID=WORD ...] [--yes]` (`argv[0]` is `review`): one connection,
 /// where request 1 is `review`, then `review_action` (or `discard_preview` and `discard`). Exits 0 when the engine
-/// accepted, when the owner said "not yet" or the input ended, and when only the sheet was printed; 1 when the engine
-/// refused; 2 for an argument error; 4 when no engine answered or it closed the connection.
+/// accepted, a filed job's `refinalise` included (`REFILED`), when the owner said "not yet" or the input ended, when
+/// only the sheet was printed, and when the answers to a filed job change nothing, so nothing is sent
+/// (`NO_CHANGE_FILED`); 1 when the engine refused; 2 for an argument error; 4 when no engine answered or it closed the
+/// connection.
 pub(crate) fn run(argv: &[String], env: Env) -> i32 {
     let Env { connector, stdin, out, err, interactive, .. } = env;
     let options = match options(&argv[1..]) {
@@ -235,6 +242,11 @@ struct Session<'a> {
 }
 
 impl Session<'_> {
+    /// Whether the job is filed: its answers go to `refinalise`, and it is never discarded from here.
+    fn filed(&self) -> bool {
+        self.doc.held == HeldAs::Filed
+    }
+
     /// The sheet, then a blank line. Standard output only: the sheet holds the owner's subtitle lines.
     fn print_sheet(&mut self) {
         let _ = writeln!(self.out, "{}", review_doc::render(&self.doc));
@@ -243,8 +255,16 @@ impl Session<'_> {
     /// No terminal and no answers: the sheet, and how to answer it.
     fn sheet_only(mut self) -> i32 {
         self.print_sheet();
-        if self.doc.held == HeldAs::Filed {
-            let _ = writeln!(self.out, "{NOT_HELD}");
+        if self.filed() {
+            // A sheet that ends with why the job cannot be filed again says nothing more.
+            if self.doc.cannot_refile.is_none() {
+                let _ = writeln!(
+                    self.out,
+                    "To change it, run lazymkvctl review {} at a terminal, or give --answer ID=WORD and --yes. \
+                     An ID is \"sub 9\" or \"audio 2\" for a track.",
+                    self.job
+                );
+            }
             return 0;
         }
         let _ = writeln!(
@@ -271,6 +291,10 @@ impl Session<'_> {
         if !options.yes {
             let _ = writeln!(self.out, "Nothing was sent. To send these answers, add --yes:");
             let _ = writeln!(self.out, "{}", one_line(&self.job, &words));
+            return 0;
+        }
+        if self.filed() && answers.overrides.is_empty() && answers.labels.is_empty() {
+            let _ = writeln!(self.out, "{NO_CHANGE_FILED}");
             return 0;
         }
         let unanswered = self.unanswered_collisions(&words);
@@ -350,11 +374,12 @@ impl Session<'_> {
         }
     }
 
-    /// The sheet, a question per open item in the sheet's order, then `FILE_IT_NOW`.
+    /// The sheet, a question per open item in the sheet's order, then `FILE_IT_NOW` (`FILE_IT_AGAIN` for a filed job,
+    /// which is asked only when an answer changes an item, and offers no discard; ruling T33-R13). A filed job that
+    /// cannot be filed again is shown and not asked.
     fn guided(mut self) -> i32 {
         self.print_sheet();
-        if self.doc.held == HeldAs::Filed {
-            let _ = writeln!(self.out, "{NOT_HELD}");
+        if self.filed() && self.doc.cannot_refile.is_some() {
             return 0;
         }
         let mut words: Vec<(String, String)> = Vec::new();
@@ -370,6 +395,10 @@ impl Session<'_> {
                 Asked::Word(_) | Asked::Enter => {}
                 Asked::Ended => return self.nothing_changed(),
             }
+        }
+        if self.filed() && words.is_empty() {
+            let _ = writeln!(self.out, "{NO_CHANGE_FILED}");
+            return 0;
         }
         self.print_answers(&words);
         let unanswered = self.unanswered_collisions(&words);
@@ -466,16 +495,18 @@ impl Session<'_> {
         Some(typed == "replace")
     }
 
-    /// Asks `FILE_IT_NOW` until the owner types one of its letters, or Enter, which is "not yet" (ruling T32-E29).
+    /// Asks `FILE_IT_NOW` (`FILE_IT_AGAIN` for a filed job, where `x` is not a choice) until the owner types one of its
+    /// letters, or Enter, which is "not yet" (ruling T32-E29).
     fn ask_file_it(&mut self) -> Verdict {
+        let filed = self.filed();
         loop {
-            let _ = writeln!(self.out, "{FILE_IT_NOW}");
+            let _ = writeln!(self.out, "{}", if filed { FILE_IT_AGAIN } else { FILE_IT_NOW });
             let _ = self.out.flush();
             let Some(typed) = self.read_line() else { return Verdict::Ended };
             match typed.to_lowercase().as_str() {
                 "y" | "yes" => return Verdict::File,
                 "n" | "no" | "" => return Verdict::NotYet,
-                "x" => return Verdict::Discard,
+                "x" if !filed => return Verdict::Discard,
                 _ => {
                     let _ = writeln!(self.out, "{NOT_A_CHOICE}");
                 }
@@ -488,14 +519,16 @@ impl Session<'_> {
         0
     }
 
-    /// Sends the owner's answers as `review_action`'s `approve`, and says how to watch the job when the engine accepts
-    /// (ruling T32-R6); it does not wait for the remux. With a collision left `unanswered` the engine holds the job
-    /// again, so each of its paths gets `Accepted. The job will be held again until the file at <path> is answered.`
-    /// in place of `ACCEPTED` (ruling T32-E26).
+    /// Sends the owner's answers as `review_action`'s `approve` (`refinalise` for a filed job), and says how to watch
+    /// the job when the engine accepts (ruling T32-R6); it does not wait for the remux. The accepted line is `ACCEPTED`
+    /// for a held job and `REFILED` for a filed job. With a collision left `unanswered` the engine holds the job again,
+    /// so each of its paths gets `Accepted. The job will be held again until the file at <path> is answered.` in place
+    /// of the accepted line (ruling T32-E26).
     fn send(&mut self, answers: &Answers, unanswered: &[String]) -> i32 {
-        match self.peer.ask("review_action", approval(&self.job, answers)) {
+        let (action, accepted) = if self.filed() { ("refinalise", REFILED) } else { ("approve", ACCEPTED) };
+        match self.peer.ask("review_action", approval(&self.job, answers, action)) {
             Ok(_) if unanswered.is_empty() => {
-                let _ = writeln!(self.out, "{ACCEPTED}");
+                let _ = writeln!(self.out, "{accepted}");
                 0
             }
             Ok(_) => {
@@ -580,10 +613,10 @@ fn one_line(job: &str, words: &[(String, String)]) -> String {
     format!("lazymkvctl review {job} {answers}--yes")
 }
 
-/// The payload of the `review_action` that approves with `answers`: with no answers and no labels it is the plain
-/// approval, as `approve` sends it.
-fn approval(job: &str, answers: &Answers) -> Value {
-    let mut payload = json!({"job": job, "action": "approve"});
+/// The payload of the `review_action` of `action` (`approve`, or `refinalise` for a filed job) with `answers`: with no
+/// answers and no labels it carries neither key.
+fn approval(job: &str, answers: &Answers, action: &str) -> Value {
+    let mut payload = json!({"job": job, "action": action});
     if !answers.overrides.is_empty() {
         payload["overrides"] = serde_json::to_value(&answers.overrides).expect("overrides serialise");
     }
@@ -600,6 +633,7 @@ fn gigabytes(bytes: u64) -> String {
 
 /// The question before a discard, asked on `out` and answered on `input` (ruling T32-E15; shared with `lazymkvctl
 /// discard`). `preview` is the engine's reply to `discard_preview`: `{"bytes", "files"}` for the job's staging folder,
+/// with `{"kept_files", "kept_bytes"}` when it keeps a `replaced` folder (ruling T33-R10), which the question says,
 /// or `{"unknown": <reason>}` when its size is not known. The question names `job` (ruling T32-E28). True only when
 /// the next line read is the word `discard`, white space around it ignored; any other line, or the end of the input,
 /// is false.
@@ -617,9 +651,21 @@ pub(crate) fn confirm_discard(job: &str, preview: &Value, input: &mut dyn BufRea
             format!("its size is unknown ({reason})")
         }
     };
+    let kept_of = |key: &str| preview.get(key).and_then(Value::as_u64);
+    let kept = match (kept_of("kept_files"), kept_of("kept_bytes")) {
+        (Some(files @ 1..), Some(bytes)) => {
+            let noun = if files == 1 { "library file" } else { "library files" };
+            format!(
+                " It keeps {files} {noun} that replace moved aside ({}) in this job's replaced folder until its \
+                 retention ends.",
+                gigabytes(bytes)
+            )
+        }
+        _ => String::new(),
+    };
     let _ = writeln!(
         out,
-        "Discard deletes job {job}'s rip: {size}. The disc would have to be ripped again. Type discard to go on:"
+        "Discard deletes job {job}'s rip: {size}.{kept} The disc would have to be ripped again. Type discard to go on:"
     );
     let _ = out.flush();
     let mut typed = String::new();
@@ -716,6 +762,7 @@ mod tests {
                 final_path: Some(FINAL.to_string()),
                 items,
             }],
+            cannot_refile: None,
         }
     }
 
@@ -853,9 +900,14 @@ mod tests {
 
     /// The answers a `review_action` request carries, read as the engine reads them.
     fn answers_in(request: &Value) -> (Overrides, Vec<ReviewLabel>) {
+        answers_in_action(request, "approve")
+    }
+
+    /// The same, for a `review_action` of the action `action`.
+    fn answers_in_action(request: &Value, action: &str) -> (Overrides, Vec<ReviewLabel>) {
         let payload = &request["payload"];
         assert_eq!((request["type"].as_str(), payload["job"].as_str(), payload["action"].as_str()),
-                   (Some("review_action"), Some(JOB), Some("approve")));
+                   (Some("review_action"), Some(JOB), Some(action)));
         let overrides = overrides_from_value(&payload["overrides"]).unwrap();
         // A key the request leaves out is the empty list.
         let labels = payload.get("labels").cloned().unwrap_or_else(|| json!([]));
@@ -1072,6 +1124,21 @@ mod tests {
         assert!(out.ends_with("Nothing was changed.\n"), "{out}");
     }
 
+    #[test]
+    fn a_collision_that_offers_only_keep_both_refuses_the_letter_r() {
+        let mut doc = collision_doc();
+        doc.titles[0].items[0].answers = vec!["keep_both".to_string()];
+        let (code, out, err, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "r\nk\ny\n", true);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert_eq!(out.matches("That is not one of the choices.").count(), 1, "{out}");
+        assert!(!out.contains("Type replace to go on"), "{out}");
+        let kept = Overrides {
+            collision: vec![CollisionAnswer { path: FINAL.to_string(), action: Collision::KeepBoth }],
+            ..Overrides::default()
+        };
+        assert_eq!(answers_in(&requests[1]), (kept, vec![]));
+    }
+
     /// Two titles of one job, each holding a subtitle track 9 (the same stream number) kept as regular.
     fn two_titles_doc() -> ReviewDoc {
         let mut doc = subtitles_doc();
@@ -1120,24 +1187,6 @@ mod tests {
         let label = |title, word: &str| ReviewLabel { title, stream: 9, kind: LabelKind::Subtitle, label: word.to_string() };
         assert_eq!(answers_in(&requests[1]), (overrides, vec![label(2, "sdh")]));
         assert!(out.contains("--answer \"t00-00801 sub 9=sdh\" --answer \"t01-00802 sub 9=drop\" --yes"), "{out}");
-    }
-
-    #[test]
-    fn a_job_that_is_not_held_is_shown_and_not_asked() {
-        let mut doc = subtitles_doc();
-        doc.held = HeldAs::Filed;
-        let (code, out, err, requests) = review(&["review", JOB], &doc, vec![], "s\nc\ny\n", true);
-        assert_eq!((code, err.as_str()), (0, ""));
-        assert_eq!(requests, vec![review_request()]);
-        assert!(out.starts_with(&review_doc::render(&doc)), "{out}");
-        assert!(out.ends_with("This job is not held, so there is nothing to answer.\n"), "{out}");
-        assert!(!out.contains("File it now?") && !out.contains(&review_doc::question(&doc.titles[0].items[0])), "{out}");
-        // The one-line form is still sent: the engine's reply is its answer.
-        let refused = "job made-up-1 is filed, not held at the disposition gate";
-        let argv = ["review", JOB, "--answer", "sub 9=sdh", "--yes"];
-        let (code, _, err, requests) = review(&argv, &doc, vec![Say::Error(refused)], "", true);
-        assert_eq!((code, err), (1, format!("lazymkvctl: {refused}\n")));
-        assert_eq!(kinds(&requests), ["review", "review_action"]);
     }
 
     #[test]
@@ -1225,6 +1274,29 @@ mod tests {
                      The disc would have to be ripped again. Type discard to go on:\n";
         assert_eq!(confirmed(unknown.clone(), "discard\n"), (true, asked.to_string()));
         assert_eq!(confirmed(unknown, "stop\n"), (false, asked.to_string()));
+    }
+
+    /// Sentence 5 of the plan's new sentences (ruling T33-R10): the question says which library file is kept.
+    #[test]
+    fn the_discard_question_says_what_is_kept() {
+        let kept = json!({"bytes": 41_300_000_000u64, "files": 3, "kept_bytes": 38_000_000_000u64, "kept_files": 1});
+        let asked = "Discard deletes job made-up-1's rip: 3 files, 41.3 GB. It keeps 1 library file that replace moved \
+                     aside (38.0 GB) in this job's replaced folder until its retention ends. The disc would have to be \
+                     ripped again. Type discard to go on:\n";
+        assert_eq!(confirmed(kept, "discard\n"), (true, asked.to_string()));
+        let two = json!({"bytes": 41_300_000_000u64, "files": 3, "kept_bytes": 76_000_000_000u64, "kept_files": 2});
+        let said = confirmed(two, "").1;
+        assert!(said.contains("It keeps 2 library files that replace moved aside (76.0 GB) in this job's"), "{said}");
+    }
+
+    #[test]
+    fn a_preview_without_kept_files_asks_as_before() {
+        let none = json!({"bytes": 41_300_000_000u64, "files": 12});
+        assert!(!confirmed(none, "").1.contains("keeps"));
+        let zero = json!({"bytes": 41_300_000_000u64, "files": 12, "kept_files": 0, "kept_bytes": 0});
+        assert!(!confirmed(zero, "").1.contains("keeps"));
+        let unknown = json!({"unknown": "the staging share did not answer: cable out"});
+        assert!(!confirmed(unknown, "").1.contains("keeps"));
     }
 
     /// `argv` run against a scripted engine that answers each of `then` (no review document first).
@@ -1424,19 +1496,189 @@ mod tests {
     }
 
     #[test]
-    fn a_job_that_is_not_held_gets_no_hint_to_answer_it() {
-        let mut doc = subtitles_doc();
-        doc.held = HeldAs::Filed;
-        let (code, out, err, requests) = review(&["review", JOB], &doc, vec![], "", false);
+    fn a_held_job_without_a_terminal_gets_the_hint_to_answer_it() {
+        let (code, out, err, requests) = review(&["review", JOB], &subtitles_doc(), vec![], "", false);
         assert_eq!((code, err.as_str()), (0, ""));
         assert_eq!(requests, vec![review_request()]);
-        assert!(out.ends_with("This job is not held, so there is nothing to answer.\n"), "{out}");
-        assert!(!out.contains("To answer it"), "{out}");
-        // A held job still gets the hint.
-        let (_, out, _, _) = review(&["review", JOB], &subtitles_doc(), vec![], "", false);
         let hint = "To answer it, run lazymkvctl review made-up-1 at a terminal, or give --answer ID=WORD and --yes. \
                     An ID is \"sub 9\" or \"audio 2\" for a track, and \"collision\" for a file already in the library.\n";
         assert!(out.ends_with(hint), "{out}");
+    }
+
+    const FILE_AGAIN_LINE: &str = "File it again with these changes?  y yes   n not yet     [Enter = n]";
+    const REFILED: &str = "Accepted. The job is queued to file again; watch it with: lazymkvctl watch";
+    const NO_CHANGE_FILED: &str = "Your answers change nothing, so the job stays as it is filed.";
+    const CANNOT_REFILE: &str = "This job's rip is no longer on the staging share, so the job cannot be filed again. \
+                                 To change it, rip the disc again (rip-again).";
+
+    /// The two subtitle tracks of `subtitles_doc`, on a job that is filed.
+    fn filed_doc() -> ReviewDoc {
+        let mut doc = subtitles_doc();
+        doc.held = HeldAs::Filed;
+        doc
+    }
+
+    /// A filed job whose rip is gone, so it cannot be filed again.
+    fn filed_doc_without_its_rip() -> ReviewDoc {
+        let mut doc = filed_doc();
+        doc.cannot_refile = Some(CANNOT_REFILE.to_string());
+        doc
+    }
+
+    #[test]
+    fn guided_answers_on_a_filed_job_send_refinalise() {
+        let doc = filed_doc();
+        let (code, out, err, requests) =
+            review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "s\nc\ny\n", true);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert_eq!(kinds(&requests), ["review", "review_action"]);
+        assert_eq!(requests[1]["id"], 2);
+        assert_eq!(answers_in_action(&requests[1], "refinalise"), sdh_and_commentary());
+        for item in &doc.titles[0].items {
+            assert_eq!(out.matches(&review_doc::question(item)).count(), 1, "{out}");
+        }
+        let one_line =
+            format!("lazymkvctl review {JOB} --answer \"{KEY} sub 9=sdh\" --answer \"{KEY} sub 10=commentary\" --yes");
+        let listed = format!("Your answers:\n  track 9: SDH\n  track 10: commentary (dropped)\n{FILE_AGAIN_LINE}\n");
+        assert!(out.contains(&listed), "{out}");
+        let again = format!("To give these answers again without the questions:\n{one_line}\n{REFILED}\n");
+        assert!(out.ends_with(&again), "{out}");
+        assert!(!out.contains("File it now?") && !out.contains(ACCEPTED) && !out.contains("discard"), "{out}");
+    }
+
+    /// Review Focus 5: Enter at every question is no change, so nothing is asked after the questions and nothing sent.
+    #[test]
+    fn enter_at_every_question_of_a_filed_job_sends_nothing() {
+        let doc = filed_doc();
+        let (code, out, err, requests) = review(&["review", JOB], &doc, vec![], "\n\n", true);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert_eq!(requests, vec![review_request()]);
+        assert!(out.ends_with(&format!("{NO_CHANGE_FILED}\n")), "{out}");
+        assert!(!out.contains(FILE_AGAIN_LINE) && !out.contains("Your answers:"), "{out}");
+        // An answer equal to how the item stands is no change either.
+        let (code, out, _, requests) = review(&["review", JOB], &doc, vec![], "r\nr\n", true);
+        assert_eq!((code, requests), (0, vec![review_request()]));
+        assert!(out.ends_with(&format!("{NO_CHANGE_FILED}\n")), "{out}");
+    }
+
+    /// Review Focus 5: input that ends among the questions is not "no change": it says `Nothing was changed.`.
+    #[test]
+    fn input_that_ends_in_a_filed_jobs_questions_sends_nothing() {
+        let doc = filed_doc();
+        for stdin in ["s\n", "", "s\nc\n"] {
+            let (code, out, err, requests) = review(&["review", JOB], &doc, vec![], stdin, true);
+            assert_eq!((code, err.as_str()), (0, ""), "{stdin:?}");
+            assert_eq!(requests, vec![review_request()], "{stdin:?}");
+            if stdin == "s\nc\n" {
+                assert!(out.ends_with(&format!("{FILE_AGAIN_LINE}\nNothing was changed.\n")), "{out}");
+            } else {
+                assert!(out.ends_with("Nothing was changed.\n"), "{stdin:?}: {out}");
+                assert!(!out.contains(NO_CHANGE_FILED), "{stdin:?}: {out}");
+            }
+        }
+    }
+
+    #[test]
+    fn not_yet_on_a_filed_job_sends_nothing() {
+        let doc = filed_doc();
+        for typed in ["n", "no", ""] {
+            let (code, out, err, requests) = review(&["review", JOB], &doc, vec![], &format!("s\nc\n{typed}\n"), true);
+            assert_eq!((code, err.as_str()), (0, ""), "{typed:?}");
+            assert_eq!(requests, vec![review_request()], "{typed:?}");
+            assert!(out.ends_with("Nothing was changed.\n"), "{typed:?}: {out}");
+        }
+    }
+
+    #[test]
+    fn x_is_not_a_choice_on_a_filed_job() {
+        let doc = filed_doc();
+        let (code, out, err, requests) = review(&["review", JOB], &doc, vec![], "s\n\nx\nn\n", true);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert_eq!(requests, vec![review_request()]);
+        assert_eq!(out.matches("That is not one of the choices.").count(), 1, "{out}");
+        assert_eq!(out.matches(FILE_AGAIN_LINE).count(), 2, "{out}");
+        assert!(out.ends_with("Nothing was changed.\n"), "{out}");
+    }
+
+    #[test]
+    fn answers_on_the_command_line_file_a_filed_job_again() {
+        let doc = filed_doc();
+        let (first, second) = (format!("{KEY} sub 9=sdh"), "sub 10=commentary");
+        let argv = ["review", JOB, "--answer", &first, "--answer", second, "--yes"];
+        let (code, out, err, requests) = review(&argv, &doc, vec![Say::Ok(Value::Null)], "", false);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert_eq!(kinds(&requests), ["review", "review_action"]);
+        assert_eq!(answers_in_action(&requests[1], "refinalise"), sdh_and_commentary());
+        assert_eq!(out, format!("{REFILED}\n"));
+        // Without --yes nothing is sent, as for a held job.
+        let (code, out, _, requests) = review(&["review", JOB, "--answer", &first], &doc, vec![], "", false);
+        assert_eq!((code, requests), (0, vec![review_request()]));
+        assert!(out.contains("Nothing was sent.") && out.contains("--yes"), "{out}");
+    }
+
+    #[test]
+    fn yes_alone_on_a_filed_job_sends_nothing() {
+        let doc = filed_doc();
+        let (code, out, err, requests) = review(&["review", JOB, "--yes"], &doc, vec![], "", false);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert_eq!(requests, vec![review_request()]);
+        assert_eq!(out, format!("{NO_CHANGE_FILED}\n"));
+        // So do answers that change nothing.
+        let argv = ["review", JOB, "--answer", "sub 9=regular", "--yes"];
+        let (code, out, _, requests) = review(&argv, &doc, vec![], "", false);
+        assert_eq!((code, requests), (0, vec![review_request()]));
+        assert_eq!(out, format!("{NO_CHANGE_FILED}\n"));
+    }
+
+    #[test]
+    fn a_filed_job_that_cannot_be_filed_again_is_shown_and_not_asked() {
+        let doc = filed_doc_without_its_rip();
+        for interactive in [true, false] {
+            let (code, out, err, requests) = review(&["review", JOB], &doc, vec![], "s\nc\ny\n", interactive);
+            assert_eq!((code, err.as_str()), (0, ""));
+            assert_eq!(requests, vec![review_request()]);
+            assert_eq!(out, format!("{}\n", review_doc::render(&doc)), "{out}");
+            assert!(out.trim_end().ends_with(CANNOT_REFILE), "{out}");
+            let asked = review_doc::question(&doc.titles[0].items[0]);
+            assert!(!out.contains(FILE_AGAIN_LINE) && !out.contains(&asked), "{out}");
+            assert!(!out.contains("To change it, run"), "{out}");
+        }
+        // The one-line form is still sent: the engine's refusal is its answer.
+        let refused = "job made-up-1's rip is not on the staging share (made-up/folder holds no ripped file): to \
+                       change the job, rip the disc again (rip-again)";
+        let argv = ["review", JOB, "--answer", "sub 9=sdh", "--yes"];
+        let (code, _, err, requests) = review(&argv, &doc, vec![Say::Error(refused)], "", true);
+        assert_eq!((code, err), (1, format!("lazymkvctl: {refused}\n")));
+        assert_eq!(kinds(&requests), ["review", "review_action"]);
+        assert_eq!(requests[1]["payload"]["action"], "refinalise");
+    }
+
+    #[test]
+    fn a_filed_job_without_a_terminal_says_how_to_change_it() {
+        let doc = filed_doc();
+        let (code, out, err, requests) = review(&["review", JOB], &doc, vec![], "", false);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert_eq!(requests, vec![review_request()]);
+        let said = "To change it, run lazymkvctl review made-up-1 at a terminal, or give --answer ID=WORD and --yes. \
+                    An ID is \"sub 9\" or \"audio 2\" for a track.\n";
+        assert!(out.starts_with(&review_doc::render(&doc)), "{out}");
+        assert!(out.ends_with(said), "{out}");
+        assert!(!out.contains("To answer it") && !out.contains("not held"), "{out}");
+    }
+
+    #[test]
+    fn a_refused_refinalise_exits_1_with_the_engines_words() {
+        let doc = filed_doc();
+        let refused = "job made-up-1 is already queued to file again";
+        let (code, out, err, requests) = review(&["review", JOB], &doc, vec![Say::Error(refused)], "s\nc\ny\n", true);
+        assert_eq!((code, err), (1, format!("lazymkvctl: {refused}\n")));
+        assert_eq!(kinds(&requests), ["review", "review_action"]);
+        assert_eq!(requests[1]["payload"]["action"], "refinalise");
+        assert!(!out.contains(REFILED), "{out}");
+        let argv = ["review", JOB, "--answer", "sub 9=sdh", "--yes"];
+        let (code, out, err, _) = review(&argv, &doc, vec![Say::Error(refused)], "", false);
+        assert_eq!((code, err), (1, format!("lazymkvctl: {refused}\n")));
+        assert!(!out.contains(REFILED), "{out}");
     }
 
     #[test]

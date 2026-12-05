@@ -399,6 +399,22 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// Puts `from` in place of `to`, replacing a file that is there (ruling T33-R5). On Windows it is
+/// `MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`, tried again while the target is held
+/// open, as `write_atomic` does; elsewhere it is `std::fs::rename`. Unlike `rename_no_replace` it never fails because
+/// `to` exists, so the caller checks first that the file at `to` is one it may replace. A target that is a folder, and
+/// `from` on another volume, fail. Def: T33-8.
+pub fn rename_replacing(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        win::move_replacing(from, to)
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::rename(from, to)
+    }
+}
+
 #[cfg(test)]
 #[allow(dead_code)] // ci_factor, skip and cue serve the Windows tests, so the other systems never call them
 mod testutil;
@@ -457,6 +473,29 @@ mod tests {
         let error = write_atomic(&dir.join("absent").join("state.json"), b"{}").unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
         assert!(!dir.join("absent").exists());
+    }
+
+    #[test]
+    fn rename_replacing_puts_the_file_in_place_of_an_existing_one() {
+        let scratch = Scratch::new("rename-replacing");
+        let dir = &scratch.0;
+        let (from, to) = (dir.join("a.mkv.partial"), dir.join("a.mkv"));
+        fs::write(&from, "new").unwrap();
+        fs::write(&to, "old").unwrap();
+        rename_replacing(&from, &to).unwrap();
+        assert_eq!(fs::read_to_string(&to).unwrap(), "new");
+        assert!(!from.exists());
+    }
+
+    #[test]
+    fn rename_replacing_moves_when_the_target_is_free() {
+        let scratch = Scratch::new("rename-replacing-free");
+        let dir = &scratch.0;
+        let (from, to) = (dir.join("a.mkv.partial"), dir.join("a.mkv"));
+        fs::write(&from, "new").unwrap();
+        rename_replacing(&from, &to).unwrap();
+        assert_eq!(fs::read_to_string(&to).unwrap(), "new");
+        assert!(!from.exists());
     }
 
     #[test]
