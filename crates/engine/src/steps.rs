@@ -60,7 +60,8 @@ use crate::arrival::{chain_inputs, round_inputs};
 use crate::file_phase::{
     engine_decide_inputs, is_own, library_facts, library_unread, lookup_word, move_aside, own_files, partial_path,
     place_with, planned_again, put_back_landing, put_back_with, read_back_inputs, refetch_stale, refreshed_plan,
-    replaced_dir, settle_earlier, staged_text, Earlier, NotPlaced, OwedCheck, Placed, Refetched, RenameFn,
+    replaced_dir, settle_earlier, settle_unless_filed_there, settle_unwanted, staged_text, Earlier, NotPlaced,
+    OwedCheck, Placed, Refetched, RenameFn,
 };
 use crate::owner::{action_tag, panic_text, JobContext, Outbox, StepResult, StepRunner};
 use crate::restart::READ_BACK_LINE;
@@ -94,6 +95,16 @@ const NOTHING_WANTED: &str = "no title of this job is wanted";
 /// Sentence 22, after `<key>: ` in job.log, for a title the plan does not want (T34-R5). Def: phase 3 pull request 4,
 /// Task 7.
 const NOT_WANTED_LINE: &str = "not wanted; nothing is filed for it and its rip is kept";
+
+/// The head of sentence 23, after `<key>: ` in job.log, for a title whose filed file File settles because the plan
+/// no longer wants it (T34-R15). Def: phase 3 pull request 4, Task 8.
+const NO_LONGER_WANTED: &str = "the title is no longer wanted";
+
+/// The job.log line for the title `key` whose recorded library file `path` is the final path of the wanted title
+/// `other` in this run, so nothing is deleted there (T34-R15). Def: phase 3 pull request 4, Task 8.
+fn filed_there_line(key: &str, path: &str, other: &str) -> String {
+    format!("{key}: its earlier path {path} now holds title {other}'s file, so nothing is deleted")
+}
 
 /// The class of every failure the engine finds itself (design part 5.2).
 const UNKNOWN: Failure = Failure { class: FailureClass::Unknown, output: None };
@@ -2190,6 +2201,11 @@ impl Step<'_> {
     /// `old_file_kept` (`settle_earlier`), which never fails the step. An earlier file that is no longer there gets one
     /// job.log line and no note (ruling T33-E20).
     ///
+    /// T34-R15 (phase 3 pull request 4, Task 8): no earlier file at the final path of a wanted title in this run is
+    /// deleted (`settle_unless_filed_there`). Once every wanted title is filed and settled, each title the plan does
+    /// not want is settled by `settle_not_wanted`: its filed file deleted while it is still the job's own, or left
+    /// with the note `old_file_kept`, its `filed` and `in_library` cleared, and its own partial file deleted.
+    ///
     /// Each title first asks `reach` of its library root, the call that connects with the stored credential (design
     /// part 6.1), and asks again before it reports a partial file gone, because std reads Windows' ERROR_BAD_NETPATH
     /// and ERROR_BAD_NET_NAME as NotFound: only a NotFound on a share that answers counts as a partial file gone or a
@@ -2207,9 +2223,16 @@ impl Step<'_> {
         let answers = review_store::read(&self.job.job_dir).map_err(|error| unknown(failed, error))?;
         let answers = answers.map(|file| file.overrides).unwrap_or_default();
         let own = own_files(&self.job.record);
+        // T34-R15: each wanted title's key and final path in this run. No settle deletes a file at one of them.
+        let decided = plan.wanted_titles().filter_map(|planned| {
+            self.decided(&planned.key).ok().map(|(_, path)| (planned.key.clone(), path.path.clone()))
+        });
+        let finals: Vec<(String, String)> = decided.collect();
+        let mut job_root = None;
         for planned in plan.wanted_titles() {
             let key = planned.key.as_str();
             let (_, path) = self.decided(key).map_err(|error| unknown(failed, error))?;
+            job_root.get_or_insert(path.root.as_str());
             // T33-R6: the title's earlier library file as the step's record held it, before `record_filed` replaces it.
             let title = self.job.record.titles.iter().find(|title| title.key == key);
             let earlier = title.and_then(|title| title.in_library.clone());
@@ -2255,7 +2278,7 @@ impl Step<'_> {
                         let shown = &path.path;
                         self.log(&format!("{key}: the partial file is gone and {shown} holds the verified file"));
                         self.record_filed(key, &path.path)?;
-                        self.settle_earlier(key, earlier.as_ref(), path)?;
+                        self.settle_earlier(key, earlier.as_ref(), path, &finals)?;
                         continue;
                     }
                     (Some(_), _) => {
@@ -2363,7 +2386,13 @@ impl Step<'_> {
                 }
             }
             self.record_filed(key, &path.path)?;
-            self.settle_earlier(key, earlier.as_ref(), path)?;
+            self.settle_earlier(key, earlier.as_ref(), path, &finals)?;
+        }
+        // T34-R15: once every wanted title is filed and settled, each title not wanted is settled.
+        if let Some(job_root) = job_root {
+            for planned in plan.titles.iter().filter(|title| title.role == PlannedRole::NotWanted) {
+                self.settle_not_wanted(&planned.key, job_root, &finals)?;
+            }
         }
         self.remember_answers(plan, &answers);
         // T33-R7: a replace answer is used once; keep-both answers stay, so a re-filing keeps the copy label.
@@ -2501,22 +2530,38 @@ impl Step<'_> {
 
     /// T33-R6: the title `key`'s earlier library file `earlier` (its `in_library` as the step's record held it), once
     /// the title is filed at `filed`. None, or the same path (`settings::same_path`), does nothing. Otherwise `reach`
-    /// of the earlier file's library root (`earlier_root`) is asked first, so a share that does not answer is never
+    /// of the earlier file's library root (`root_holding`) is asked first, so a share that does not answer is never
     /// read as a file gone; then `file_phase::settle_earlier`. `Deleted` writes the job.log line `<key>: deleted the
     /// job's earlier file <old path>; the title is now filed as <new path>`. `Kept(why)` and a root that does not
     /// answer write `<key>: the earlier file <old path> was left where it is: <why>` and post the note `old_file_kept`
     /// with that sentence as its detail. None of these fails the step; Err is only the cancelled result.
     /// Def: T33-10.
-    fn settle_earlier(&self, key: &str, earlier: Option<&FiledFile>, filed: &NamedPath) -> Result<(), StepResult> {
+    ///
+    /// T34-R15: an earlier path that is the final path of another wanted title in this run, one of `finals`, is never
+    /// read or deleted, and no share is asked: `filed_there_line` is written in job.log and no note is posted.
+    fn settle_earlier(
+        &self,
+        key: &str,
+        earlier: Option<&FiledFile>,
+        filed: &NamedPath,
+        finals: &[(String, String)],
+    ) -> Result<(), StepResult> {
         let Some(earlier) = earlier.filter(|earlier| !same_path(&earlier.path, &filed.path)) else {
             return Ok(());
         };
-        let root = self.earlier_root(earlier, filed);
-        let settled = match self.steps.shares.reach(root) {
+        let root = self.root_holding(&earlier.path, &filed.root);
+        let settled = settle_unless_filed_there(earlier, finals, |earlier| match self.steps.shares.reach(root) {
             Reach::Unreachable(why) => Earlier::Kept(library_unanswered(root, &why)),
             Reach::Reachable => settle_earlier(earlier, &filed.path),
-        };
+        });
         let old = &earlier.path;
+        let settled = match settled {
+            Ok(settled) => settled,
+            Err(other) => {
+                self.log(&filed_there_line(key, old, &other));
+                return Ok(());
+            }
+        };
         match settled {
             Earlier::Same => {}
             Earlier::Deleted => {
@@ -2532,30 +2577,118 @@ impl Step<'_> {
             Earlier::Kept(why) => {
                 let sentence = format!("{key}: the earlier file {old} was left where it is: {why}");
                 self.log(&sentence);
-                let noted = Noted { note: Note::OldFileKept, stream: None, detail: sentence };
-                let posted = self.post_edit(move |record| {
-                    if !record.notes.contains(&noted) {
-                        record.notes.push(noted);
-                    }
-                    record.notes.sort_by_key(|noted| noted.note);
-                });
-                if !posted {
-                    return Err(cancelled());
-                }
+                self.note_old_file_kept(sentence)?;
             }
         }
         Ok(())
     }
 
-    /// The library root that holds `earlier`: the configured `movies_root` or `tv_root` it is inside (`path_inside`),
-    /// else the root of `filed`, the title's new path. Def: T33-10.
-    fn earlier_root<'a>(&'a self, earlier: &FiledFile, filed: &'a NamedPath) -> &'a str {
+    /// T34-R15 (the third filing rule): the title `key`, which the plan does not want, settled once every wanted title
+    /// is filed and settled. Its filed file, its `in_library` as the step's record held it, is passed over when it is
+    /// at the final path of a wanted title in this run, one of `finals` (`filed_there_line` in job.log, no note, no
+    /// share asked). Otherwise `reach` of the library root holding it (`root_holding`, else `job_root`) is asked, then
+    /// `settle_unwanted`: `Deleted` writes sentence 23, `<key>: the title is no longer wanted; deleted the file the job
+    /// had filed for it, <path>`; `Gone` writes `<key>: the title is no longer wanted; the file the job had filed for
+    /// it, <path>, is no longer there` and no note; `Kept(why)` and a root that does not answer write sentence 23's
+    /// second form, `<key>: the title is no longer wanted; its filed file <path> was left where it is: <why>`, and post
+    /// the note `old_file_kept` with it. Then the title's `filed` and `in_library` are cleared, in every case.
+    ///
+    /// The controller's second resolution of Task 8: T34-R5 gives such a title no partial file, but a hold at filing
+    /// whose delete did not run (a share that did not answer, or a stop between the hold's persist and its delete)
+    /// leaves one, and DeletePartialFile then passes over a title that is not wanted. So its own partial file under
+    /// `job_root`, found by the name `partial_path` gives it and only when it is a regular file, is deleted with the
+    /// job.log line `<key>: the title is no longer wanted; deleted its partial file <path>`. A share that does not
+    /// answer, or a delete that fails, is one job.log line and leaves it.
+    ///
+    /// None of these fails the step; Err is only the cancelled result. Def: phase 3 pull request 4, Task 8.
+    fn settle_not_wanted(&self, key: &str, job_root: &str, finals: &[(String, String)]) -> Result<(), StepResult> {
+        let title = self.job.record.titles.iter().find(|title| title.key == key);
+        let recorded = title.and_then(|title| title.in_library.clone());
+        if let Some(earlier) = &recorded {
+            let root = self.root_holding(&earlier.path, job_root);
+            let settled = settle_unless_filed_there(earlier, finals, |earlier| match self.steps.shares.reach(root) {
+                Reach::Unreachable(why) => Earlier::Kept(library_unanswered(root, &why)),
+                Reach::Reachable => settle_unwanted(earlier),
+            });
+            let old = &earlier.path;
+            match settled {
+                Err(other) => self.log(&filed_there_line(key, old, &other)),
+                Ok(Earlier::Deleted) => {
+                    self.log(&format!("{key}: {NO_LONGER_WANTED}; deleted the file the job had filed for it, {old}"));
+                }
+                // Ruling T33-E20: a file that is gone gets no note, which could name a file this job itself deleted.
+                Ok(Earlier::Gone) => {
+                    let gone = format!("the file the job had filed for it, {old}, is no longer there");
+                    self.log(&format!("{key}: {NO_LONGER_WANTED}; {gone}"));
+                }
+                Ok(Earlier::Kept(why)) => {
+                    let left = format!("its filed file {old} was left where it is: {why}");
+                    let sentence = format!("{key}: {NO_LONGER_WANTED}; {left}");
+                    self.log(&sentence);
+                    self.note_old_file_kept(sentence)?;
+                }
+                // `settle_unwanted` never gives Same.
+                Ok(Earlier::Same) => {}
+            }
+        }
+        if title.is_some_and(|title| title.filed.is_some() || title.in_library.is_some())
+            && !self.post_title(key, |title| {
+                title.filed = None;
+                title.in_library = None;
+            })
+        {
+            return Err(cancelled());
+        }
+        self.delete_unwanted_partial(key, job_root);
+        Ok(())
+    }
+
+    /// The partial file of the title `key`, which the plan does not want, deleted from under `job_root`
+    /// (`settle_not_wanted`). Def: phase 3 pull request 4, Task 8.
+    fn delete_unwanted_partial(&self, key: &str, job_root: &str) {
+        let partial = partial_path(job_root, self.id, key);
+        let shown = partial.display();
+        if let Reach::Unreachable(why) = self.steps.shares.reach(job_root) {
+            let head = library_unanswered(job_root, &why);
+            self.log(&format!("{key}: {head}; its partial file {shown} was not checked or deleted"));
+            return;
+        }
+        match fs::symlink_metadata(&partial) {
+            Ok(meta) if meta.is_file() => match fs::remove_file(&partial) {
+                Ok(()) => self.log(&format!("{key}: {NO_LONGER_WANTED}; deleted its partial file {shown}")),
+                Err(error) => self.log(&format!("{key}: {shown}: {error}; the partial file was not deleted")),
+            },
+            // A folder or a link at the name is not the job's partial file, and nothing there is nothing to do.
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => self.log(&format!("{key}: {shown}: {error}; the partial file was not deleted")),
+        }
+    }
+
+    /// The note `old_file_kept` with `sentence` as its detail posted, once. Err is the cancelled result.
+    fn note_old_file_kept(&self, sentence: String) -> Result<(), StepResult> {
+        let noted = Noted { note: Note::OldFileKept, stream: None, detail: sentence };
+        let posted = self.post_edit(move |record| {
+            if !record.notes.contains(&noted) {
+                record.notes.push(noted);
+            }
+            record.notes.sort_by_key(|noted| noted.note);
+        });
+        if !posted {
+            return Err(cancelled());
+        }
+        Ok(())
+    }
+
+    /// The library root that holds `path`: the configured `movies_root` or `tv_root` it is inside (`path_inside`),
+    /// else `fallback` (ruling T33-E14). Def: T33-10.
+    fn root_holding<'a>(&'a self, path: &str, fallback: &'a str) -> &'a str {
         let settings = &self.job.settings;
         [settings.movies_root.as_deref(), settings.tv_root.as_deref()]
             .into_iter()
             .flatten()
-            .find(|root| configured_root(Some(root)).is_some() && path_inside(&earlier.path, root))
-            .unwrap_or(&filed.root)
+            .find(|root| configured_root(Some(root)).is_some() && path_inside(path, root))
+            .unwrap_or(fallback)
     }
 
     /// Records the file at `path` as the title `key`'s filed file: its path, size and modification time (design part

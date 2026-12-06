@@ -3,15 +3,17 @@
 
 mod common;
 
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 
-use common::{held, title, Client};
+use common::{held, refiling_end, title, Client};
 use lazymkv_core::ipc::Notification;
 use lazymkv_core::job::{Event, NotifyEvent, State};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::lookup::{IdentityStep, Kind};
 use lazymkv_core::plan::{Mode, Plan, PlannedRole, PlannedTitle};
-use lazymkv_core::review::ReviewReason;
+use lazymkv_core::record::FiledFile;
+use lazymkv_core::review::{Note, ReviewReason};
 use lazymkv_core::review_doc::{IdentityCandidate, ItemKind, PointKind, ReviewDoc};
 use lazymkv_engine::testkit::Harness;
 use serde_json::json;
@@ -451,4 +453,236 @@ fn an_unmapped_tv_job_refuses_an_approval_and_keeps_its_rips() {
     }
     assert_eq!(c.ok("discard", json!({"job": id})), serde_json::Value::Null);
     h.wait("the job discarded", |h| h.state_of(&id) == "Discarded");
+}
+
+/// The film's folder's file named `name` in the library.
+fn in_film_folder(h: &Harness, name: &str) -> PathBuf {
+    h.library().join("Synthetic Movie (2001) {tmdb-900001}").join(name)
+}
+
+/// The film's plain file, filed when the film is the only wanted title.
+const PLAIN: &str = "Synthetic Movie (2001) {tmdb-900001} - 1080p.mkv";
+
+/// The film's file beside a named cut.
+const THEATRICAL: &str = "Synthetic Movie (2001) {tmdb-900001} - 1080p Theatrical Cut.mkv";
+
+/// The file of the cut "Extended Cut".
+const EXTENDED: &str = "Synthetic Movie (2001) {tmdb-900001} - 1080p Extended Cut.mkv";
+
+/// The bytes the stand-in remux writes for the title `key` once `remux_by_title` ran. The two titles' bytes differ and
+/// have one size, so a test tells by the bytes which title's remux is at a path, and the size alone tells nothing.
+fn refiled(key: &str) -> Vec<u8> {
+    format!("lazymkv-refiled {key}").into_bytes()
+}
+
+/// From now on the stand-in remux of each rival writes `refiled(<its key>)`: the rivals' `mkvmerge.json` with its one
+/// remux answer replaced by one answer per title, matched by the title's key in the partial file's name.
+fn remux_by_title(h: &Harness) {
+    let remux = |key: &str| {
+        let file = format!("remux-{key}.mkv");
+        fs::write(h.tools().join(&file), refiled(key)).unwrap();
+        json!({"args_contain": ["--gui-mode", "-o", key], "stdout": "remux-mkvmerge.txt",
+               "creates": [{"arg_after": "-o", "copy_from": file}]})
+    };
+    let scenario = json!({"responses": [
+        {"args_contain": ["-J", "title_t00.mkv"], "stdout": "ident-raw.json"},
+        {"args_contain": ["-J", "title_t01.mkv"], "stdout": "ident-raw.json"},
+        remux("t00-00800"),
+        remux("t01-00801"),
+        {"args_contain": ["-J", ".partial"], "stdout": "partial-ident.json"},
+        {"args_contain": ["--version"], "stdout": "mkvmerge-version.txt"}]});
+    fs::write(h.tools().join("mkvmerge.json"), scenario.to_string()).unwrap();
+}
+
+/// How many remuxes of the title `key` ran in the whole test.
+fn remuxes_of(h: &Harness, key: &str) -> usize {
+    let remuxes = h.spawns().into_iter().filter(|spawn| {
+        spawn.program.file_stem().is_some_and(|stem| stem == "mkvmerge") && spawn.args.iter().any(|arg| arg == "-o")
+    });
+    remuxes.filter(|spawn| spawn.args.iter().any(|arg| arg.contains(key))).count()
+}
+
+/// Sends `refinalise` for the filed job `id` with `overrides`, the stand-in remux writing `refiled` bytes per title,
+/// and waits until it is filed again.
+fn refinalised(h: &Harness, id: &str, overrides: serde_json::Value) {
+    remux_by_title(h);
+    let mut c = Client::open(h);
+    c.snapshot();
+    c.ok("review_action", json!({"job": id, "action": "refinalise", "overrides": overrides}));
+    assert_eq!(refiling_end(h, id, 1), "Filed", "{:?}", h.record(id).message);
+}
+
+/// The title `key`'s `in_library` path, size and modification time as the record holds them.
+fn in_library(h: &Harness, id: &str, key: &str) -> FiledFile {
+    title(&h.record(id), key).in_library.clone().unwrap_or_else(|| panic!("{key} has no in_library entry"))
+}
+
+/// The job's notes, by kind.
+fn notes(h: &Harness, id: &str) -> Vec<Note> {
+    h.record(id).notes.iter().map(|noted| noted.note).collect()
+}
+
+/// How many lines of job.log are `line`.
+fn logged(h: &Harness, id: &str, line: &str) -> usize {
+    job_log(h, id).lines().filter(|logged| *logged == line).count()
+}
+
+/// T34-R15: the cut of two filed editions is marked not wanted. Its filed file, still the job's own, is deleted; the
+/// film, alone now, is filed under the plain name and its `Theatrical Cut` file is deleted as its earlier file.
+#[test]
+fn a_filed_cut_marked_not_wanted_has_its_file_deleted() {
+    let h = harness(&["movie-direct", "movie-direct-rivals"]);
+    let id = approved(&h, film_and_cut());
+    filed(&h, &id);
+    assert_two_editions(&h, &id);
+    let cut = in_library(&h, &id, "t01-00801").path;
+    let theatrical = in_library(&h, &id, "t00-00800").path;
+    refinalised(&h, &id, film_and_not_wanted());
+    assert_eq!(film_folder(&h), [PLAIN]);
+    assert_eq!(fs::read(in_film_folder(&h, PLAIN)).unwrap(), refiled("t00-00800"));
+    let record = h.record(&id);
+    let second = title(&record, "t01-00801");
+    assert_eq!((&second.filed, &second.in_library), (&None, &None));
+    let film = in_library(&h, &id, "t00-00800");
+    assert_eq!(Path::new(&film.path), in_film_folder(&h, PLAIN));
+    let line = format!("t01-00801: the title is no longer wanted; deleted the file the job had filed for it, {cut}");
+    assert_eq!(logged(&h, &id, &line), 1, "{}", job_log(&h, &id));
+    let filed_as = &film.path;
+    let line = format!("t00-00800: deleted the job's earlier file {theatrical}; the title is now filed as {filed_as}");
+    assert_eq!(logged(&h, &id, &line), 1, "{}", job_log(&h, &id));
+    assert!(!notes(&h, &id).contains(&Note::OldFileKept), "{:?}", record.notes);
+    // The film was remuxed again and the cut was not.
+    assert_eq!((remuxes_of(&h, "t00-00800"), remuxes_of(&h, "t01-00801")), (2, 1));
+}
+
+/// Review Focus 4: the cut's filed file was changed after the filing, so it is no longer the job's own. It stays, with
+/// the note old_file_kept, and the film keeps its `Theatrical Cut` name, since the folder still holds an edition-named
+/// file that is not the job's own.
+#[test]
+fn a_changed_file_of_a_title_no_longer_wanted_is_left_with_a_note() {
+    let h = harness(&["movie-direct", "movie-direct-rivals"]);
+    let id = approved(&h, film_and_cut());
+    filed(&h, &id);
+    assert_two_editions(&h, &id);
+    let cut = in_library(&h, &id, "t01-00801").path;
+    fs::write(&cut, b"the owner's own edit of the cut").unwrap();
+    refinalised(&h, &id, film_and_not_wanted());
+    assert_eq!(film_folder(&h), [EXTENDED, THEATRICAL]);
+    assert_eq!(fs::read(&cut).unwrap(), b"the owner's own edit of the cut");
+    assert_eq!(fs::read(in_film_folder(&h, THEATRICAL)).unwrap(), refiled("t00-00800"));
+    assert_eq!(Path::new(&in_library(&h, &id, "t00-00800").path), in_film_folder(&h, THEATRICAL));
+    assert!(notes(&h, &id).contains(&Note::OldFileKept), "{:?}", h.record(&id).notes);
+    let record = h.record(&id);
+    let second = title(&record, "t01-00801");
+    assert_eq!((&second.filed, &second.in_library), (&None, &None));
+    let line = format!(
+        "t01-00801: the title is no longer wanted; its filed file {cut} was left where it is: it no longer matches the \
+         job's record"
+    );
+    assert_eq!(logged(&h, &id, &line), 1, "{}", job_log(&h, &id));
+}
+
+/// T34-R15: the film and a title not wanted trade places. The plain path holds title 1's new file; title 0's record
+/// of that path is never used to delete it, and no note is added.
+#[test]
+fn the_film_and_a_title_not_wanted_trade_places_and_no_file_is_lost() {
+    let h = harness(&["movie-direct", "movie-direct-rivals"]);
+    // Both filings write files of one size, so only the guard of T34-R15 keeps the new file when the seconds match.
+    remux_by_title(&h);
+    let id = approved(&h, film_and_not_wanted());
+    filed(&h, &id);
+    assert_eq!(film_folder(&h), [PLAIN]);
+    let plain = in_library(&h, &id, "t00-00800").path;
+    let traded = json!({"titles": [{"title": 0, "role": "ignored"}, {"title": 1, "role": "feature"}]});
+    refinalised(&h, &id, traded);
+    assert_eq!(film_folder(&h), [PLAIN]);
+    assert_eq!(fs::read(&plain).unwrap(), refiled("t01-00801"));
+    let film = in_library(&h, &id, "t01-00801");
+    assert_eq!((film.path.as_str(), film.size), (plain.as_str(), refiled("t01-00801").len() as u64));
+    let record = h.record(&id);
+    let first = title(&record, "t00-00800");
+    assert_eq!((&first.filed, &first.in_library), (&None, &None));
+    assert!(!notes(&h, &id).contains(&Note::OldFileKept), "{:?}", record.notes);
+    let line = format!("t00-00800: its earlier path {plain} now holds title t01-00801's file, so nothing is deleted");
+    assert_eq!(logged(&h, &id, &line), 1, "{}", job_log(&h, &id));
+    // Each title was remuxed once: title 0 at the first filing, title 1 at the second.
+    assert_eq!((remuxes_of(&h, "t00-00800"), remuxes_of(&h, "t01-00801")), (1, 1));
+}
+
+/// T34-R15: the film and the cut trade names. Each title's earlier path is the other's final path, so neither is
+/// deleted: both files are there, each the other title's new remux, and no note is added.
+#[test]
+fn the_film_and_a_cut_trade_names_and_both_files_are_there() {
+    let h = harness(&["movie-direct", "movie-direct-rivals"]);
+    // Both filings write files of one size, so only the guard of T34-R15 keeps the new files when the seconds match.
+    remux_by_title(&h);
+    let id = approved(&h, film_and_cut());
+    filed(&h, &id);
+    assert_two_editions(&h, &id);
+    let (theatrical, extended) = (in_film_folder(&h, THEATRICAL), in_film_folder(&h, EXTENDED));
+    let traded =
+        json!({"titles": [{"title": 0, "role": "cut", "edition": "Extended Cut"}, {"title": 1, "role": "feature"}]});
+    refinalised(&h, &id, traded);
+    assert_eq!(film_folder(&h), [EXTENDED, THEATRICAL]);
+    assert_eq!(fs::read(&extended).unwrap(), refiled("t00-00800"));
+    assert_eq!(fs::read(&theatrical).unwrap(), refiled("t01-00801"));
+    assert_eq!(Path::new(&in_library(&h, &id, "t00-00800").path), extended);
+    assert_eq!(Path::new(&in_library(&h, &id, "t01-00801").path), theatrical);
+    assert!(!notes(&h, &id).contains(&Note::OldFileKept), "{:?}", h.record(&id).notes);
+    let (theatrical, extended) = (theatrical.display(), extended.display());
+    let line =
+        format!("t00-00800: its earlier path {theatrical} now holds title t01-00801's file, so nothing is deleted");
+    assert_eq!(logged(&h, &id, &line), 1, "{}", job_log(&h, &id));
+    let line =
+        format!("t01-00801: its earlier path {extended} now holds title t00-00800's file, so nothing is deleted");
+    assert_eq!(logged(&h, &id, &line), 1, "{}", job_log(&h, &id));
+}
+
+/// A title not wanted at the first filing is brought back by a fix-after: its kept rip is remuxed, both editions are
+/// filed, and the film's plain file, still the job's own, is deleted as its earlier file.
+#[test]
+fn a_title_not_wanted_is_brought_back_while_its_rip_is_kept() {
+    let h = harness(&["movie-direct", "movie-direct-rivals"]);
+    let id = approved(&h, film_and_not_wanted());
+    filed(&h, &id);
+    assert_eq!(film_folder(&h), [PLAIN]);
+    let plain = in_library(&h, &id, "t00-00800").path;
+    assert_eq!(remuxes_of(&h, "t01-00801"), 0);
+    assert!(ripped(&h, &id, "t01-00801", "title_t01.mkv"));
+    refinalised(&h, &id, film_and_cut());
+    assert_eq!(film_folder(&h), [EXTENDED, THEATRICAL]);
+    assert_eq!(fs::read(in_film_folder(&h, THEATRICAL)).unwrap(), refiled("t00-00800"));
+    assert_eq!(fs::read(in_film_folder(&h, EXTENDED)).unwrap(), refiled("t01-00801"));
+    let filed_as = in_library(&h, &id, "t00-00800").path;
+    let line = format!("t00-00800: deleted the job's earlier file {plain}; the title is now filed as {filed_as}");
+    assert_eq!(logged(&h, &id, &line), 1, "{}", job_log(&h, &id));
+    assert_eq!(Path::new(&in_library(&h, &id, "t01-00801").path), in_film_folder(&h, EXTENDED));
+    assert!(!notes(&h, &id).contains(&Note::OldFileKept), "{:?}", h.record(&id).notes);
+    assert_eq!((remuxes_of(&h, "t00-00800"), remuxes_of(&h, "t01-00801")), (2, 1));
+}
+
+/// The controller's second resolution of Task 8: a partial file of a title left in the library's partial folder (a
+/// hold whose delete did not run leaves one) is removed when the title is settled as not wanted, with one job.log
+/// line. Only the job's own file goes: another job's partial file of the same key stays.
+#[test]
+fn a_partial_file_left_for_a_title_no_longer_wanted_is_deleted() {
+    let h = harness(&["movie-direct", "movie-direct-rivals"]);
+    let id = held(&h, "movie-direct");
+    let folder = h.library().join(".lazymkv-partial");
+    fs::create_dir_all(&folder).unwrap();
+    let own = folder.join(format!("{id}-t01-00801.mkv.partial"));
+    let other = folder.join("other-1-t01-00801.mkv.partial");
+    fs::write(&own, b"a partial file left by a hold").unwrap();
+    fs::write(&other, b"another job's partial file").unwrap();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": film_and_not_wanted()}));
+    filed(&h, &id);
+    assert_eq!(film_folder(&h), [PLAIN]);
+    assert!(!own.exists());
+    assert_eq!(fs::read(&other).unwrap(), b"another job's partial file");
+    let line = format!("t01-00801: the title is no longer wanted; deleted its partial file {}", own.display());
+    assert_eq!(logged(&h, &id, &line), 1, "{}", job_log(&h, &id));
+    assert_eq!(remuxes_of(&h, "t01-00801"), 0);
+    assert_eq!(remuxes_of(&h, "t00-00800"), 1);
 }

@@ -1063,6 +1063,31 @@ pub(crate) fn settle_earlier(earlier: &FiledFile, filed_path: &str) -> Earlier {
     if same_path(&earlier.path, filed_path) {
         return Earlier::Same;
     }
+    settle_unwanted(earlier)
+}
+
+/// `settle(earlier)`, unless `earlier`'s path is the final path of a wanted title in this run: one of `finals`, each a
+/// title's key and final path, compared with `same_path`. Then nothing is read or deleted, and the Err is that title's
+/// key: that title's file is there, or will be. So two titles that trade paths never delete a file the job has just
+/// filed, though its size and second match the other title's record (T34-R15). Def: phase 3 pull request 4, Task 8.
+pub(crate) fn settle_unless_filed_there(
+    earlier: &FiledFile,
+    finals: &[(String, String)],
+    settle: impl FnOnce(&FiledFile) -> Earlier,
+) -> Result<Earlier, String> {
+    match finals.iter().find(|(_, path)| same_path(&earlier.path, path)) {
+        Some((key, _)) => Err(key.clone()),
+        None => Ok(settle(earlier)),
+    }
+}
+
+/// What becomes of the filed file `earlier` of a title that is no longer wanted (T34-R15), and the second half of
+/// `settle_earlier`: `Deleted` when it was still the job's own (`is_own`) and was removed; `Gone` when it is not there;
+/// `Kept(why)` when it no longer matches its record (`it no longer matches the job's record`; a link there never
+/// does) or could not be read or removed (the error's text). Never `Same`. The file is read once before `is_own`,
+/// which reads it again immediately before the delete. The caller asks `reach` of the file's library root first, so a
+/// NotFound here is a file gone. A folder the delete leaves empty stays. Def: phase 3 pull request 4, Task 8.
+pub(crate) fn settle_unwanted(earlier: &FiledFile) -> Earlier {
     let path = Path::new(&earlier.path);
     match fs::symlink_metadata(path) {
         Ok(_) => {}
@@ -2028,5 +2053,74 @@ mod tests {
         fs::remove_file(&old).unwrap();
         let settled = settle_earlier(&earlier, s.0.join("library/New/New - 1080p.mkv").to_str().unwrap());
         assert_eq!(settled, Earlier::Gone);
+    }
+
+    /// T34-R15: the filed file of a title that is no longer wanted is deleted while it is still the job's own. The
+    /// folder it leaves empty stays.
+    #[test]
+    fn a_file_of_a_title_no_longer_wanted_is_deleted_while_it_matches() {
+        let s = Scratch::new("unwanted-own");
+        let old = earlier_file(&s, "the cut's filing");
+        assert_eq!(settle_unwanted(&filed_as(&old, 0)), Earlier::Deleted);
+        assert!(!old.exists());
+        assert!(old.parent().unwrap().is_dir());
+    }
+
+    #[test]
+    fn one_that_no_longer_matches_is_left() {
+        let s = Scratch::new("unwanted-changed");
+        let old = earlier_file(&s, "the cut's filing");
+        let settled = settle_unwanted(&filed_as(&old, 1));
+        assert_eq!(settled, Earlier::Kept("it no longer matches the job's record".to_string()));
+        assert_eq!(fs::read_to_string(&old).unwrap(), "the cut's filing");
+    }
+
+    #[test]
+    fn one_that_is_gone_is_reported_gone() {
+        let s = Scratch::new("unwanted-gone");
+        let old = earlier_file(&s, "the cut's filing");
+        let earlier = filed_as(&old, 0);
+        fs::remove_file(&old).unwrap();
+        assert_eq!(settle_unwanted(&earlier), Earlier::Gone);
+    }
+
+    /// Ruling T33-E12: a link at the recorded path is never the job's own, so neither it nor its target is deleted.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_at_its_path_is_left() {
+        let s = Scratch::new("unwanted-link");
+        let target = s.write_path("elsewhere/cut.mkv", "the cut's filing");
+        let link = s.0.join("library/Old/Old - 1080p.mkv");
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let recorded = FiledFile { path: link.to_str().unwrap().to_string(), ..filed_as(&target, 0) };
+        let settled = settle_unwanted(&recorded);
+        assert_eq!(settled, Earlier::Kept("it no longer matches the job's record".to_string()));
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "the cut's filing");
+    }
+
+    /// T34-R15: a recorded path that is the final path of a wanted title in this run is never deleted, though the file
+    /// there has the size and second of the record: that title's file is there, or will be. Any other path is settled.
+    #[test]
+    fn a_path_another_wanted_title_files_at_is_never_deleted() {
+        let s = Scratch::new("unwanted-filed-there");
+        let old = earlier_file(&s, "the film's new filing");
+        let recorded = filed_as(&old, 0);
+        // The same path in another letter case is the same path.
+        let upper = format!("{}/OLD - 1080P.MKV", old.parent().unwrap().to_str().unwrap());
+        let finals = [
+            ("t00-00800".to_string(), s.0.join("library/New/New - 1080p.mkv").to_str().unwrap().to_string()),
+            ("t01-00801".to_string(), upper),
+        ];
+        let settled = settle_unless_filed_there(&recorded, &finals, settle_unwanted);
+        assert_eq!(settled, Err("t01-00801".to_string()));
+        assert_eq!(fs::read_to_string(&old).unwrap(), "the film's new filing");
+        let settled = settle_unless_filed_there(&recorded, &finals, |earlier| settle_earlier(earlier, &finals[0].1));
+        assert_eq!(settled, Err("t01-00801".to_string()));
+        assert_eq!(fs::read_to_string(&old).unwrap(), "the film's new filing");
+        // A path no wanted title files at is settled as the rule says.
+        assert_eq!(settle_unless_filed_there(&recorded, &finals[..1], settle_unwanted), Ok(Earlier::Deleted));
+        assert!(!old.exists());
     }
 }
