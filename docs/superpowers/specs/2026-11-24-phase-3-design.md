@@ -112,6 +112,13 @@ The sentences are written in `core`, so `lazymkvctl` and the app show the same w
 
 A path two titles of one job share before the owner has given them roles is part of the titles point, never a collision point.
 
+Settled by pull request 4 (2026-12-06, `docs/phase3/unsure-discs.md`): the document's format is `lazymkv review
+document v2`, with a title item for each title of a film and the ID `identity` for the film (T34-R16). The identity
+point of a plan whose kind is TV cannot be answered (T34-E27), and a TV job's titles point is shown only when a reason
+raises it (T34-E10). The identity's list is the plausible results of the job's saved search, or its first five results
+when none is plausible; a job with no saved search has no list, and the line that TMDb found nothing is shown only for
+a saved search with no result (T34-R12, T34-E8).
+
 Evidence per item: for a subtitle track that step 10 read, three lines of its text, taken at the same three moments of the title for every track of the point, so that a dialogue track and a commentary track can be told apart at a glance (Z3); its event count; the text rule's verdict and the notes on it. For an audio track: codec, channels, language, the content rule's verdict and measures in one sentence, and its notes. For a title: length, chapters, size and the path to play. For a collision: the path, and the existing file's size and date. An `evidence` list on each item is open-ended, so later evidence (timing pairing, a menu map's label) is added without a format change.
 
 Subtitle lines are the only subtitle text that leaves the engine. They are read from the staged OCR reading, or from `tuning_root`'s dataset once the staged copy is gone, put in the document, sent over the pipe and printed. They are never written to the job folder, a recording, `job.log`, `engine.log` or a push message (Z3). A track that was not read shows no lines and says why.
@@ -159,6 +166,15 @@ The engine keeps the job's answers in the job folder as `review.json`: the merge
 
 "Commentary" on a subtitle track is sent as the override Drop, and on an audio track as Commentary; both also carry a label (part 6.6).
 
+Settled by pull request 4 (2026-12-06, `docs/phase3/unsure-discs.md`): once one title is given a role, every title of
+the sheet needs one. A cut's name is sanitised as an edition label and must then have 1 to 32 characters; a longer one
+is refused, not cut. Two titles that would be one file are refused (T34-R8). An identity answer is a film, `movie <id>`
+or a number of the sheet's list, and a TV identity is refused (question 1); so is any identity answer on a plan whose
+kind is TV (T34-E27). A season answer is still refused (T34-E12). A TV job that cannot be filed takes no approval and no
+fix-after (T34-R10, part 8.5). Only an approval with no answer, for a job whose review document cannot be built (no
+`scan.txt`), is still taken, and the job is held again (T34-E14). The relayed `plan --job` and `decide --job` also pass
+`--again` with the job's `state.json`, the plan its titles were ripped by (T34-R6, T34-E25).
+
 ### 6.5 What an approval does
 
 At the disposition gate the engine delivers `ReviewApproved` with the merged overrides and the reasons the document showed, once the file-phase slot is free (as phase 2 does for an unchanged approval). The reducer answers with Decide. The engine's Decide in a job that has answers then runs in this order:
@@ -169,6 +185,14 @@ At the disposition gate the engine delivers `ReviewApproved` with the merged ove
 4. Feed `DecisionDone`. The reducer files the job, or holds it again when the decision raises a reason the owner was not shown, `path_collision` without an answer, or no final path (`blocks_filing`, unchanged).
 
 After a restart the engine reads `review.json` back with the rest of the decision's inputs (phase 2 design, part 5.10).
+
+Settled by pull request 4 (2026-12-06, `docs/phase3/unsure-discs.md`): step 2 runs only when the answers hold an
+identity or a title role (T34-R6). The plan made again keeps every ripped title with its key, order, length, size and
+source file, and the mode, the kind, the notes and the season session; it makes the identity and the wanted languages
+anew. With title roles, the roles and names are the answers' and the title confidence is 1.00. An identity alone keeps
+the roles, the title confidence and the title reasons: spec 8.3's rule 4 is not run again (T34-R7). In step 3 a title
+that is not wanted also loses an earlier decision and its `decide.json` (T34-R5). For a fix-after, step 1's record is
+written when the job's turn to file comes, with the answers (T34-R11).
 
 ### 6.6 Remember, and labels
 
@@ -213,6 +237,17 @@ The job is `Filed` again, `filed` is sent again, the record holds the new file's
 
 Fix-after changes what a title's file holds and how it is named. It cannot add a title that was not ripped; that is `rip-again` (spec 8.8, "Limits of D1").
 
+Settled by pull request 4 (2026-12-06, `docs/phase3/unsure-discs.md`): the third rule is built. Once every wanted title
+is filed, File settles each title that is no longer wanted and has a filed file (T34-R15). The file is deleted while it
+still matches the job's record. It is left, with the note `old_file_kept`, when it no longer matches, cannot be deleted,
+or its library share does not answer. A file that is gone gives a line in `job.log` and no note. A file at a path a
+wanted title was filed to in the same run is left alone. A title filed before the record kept `in_library` has its file
+left, with a line in `job.log` and no note. In every case the title's `filed` and `in_library` are then cleared
+(T34-E16, an open choice for the owner). The job's own partial file of such a title is deleted too (T34-E18). Two titles
+that trade paths, with File ended between them, are held with `path_collision` on the retry, and nothing is deleted
+(T34-E17). An identity answered in a fix-after has its record saved with the answers when the job's turn to file comes
+(T34-R11).
+
 ## 8. Unsure discs (Y3)
 
 ### 8.1 Which mode
@@ -226,6 +261,16 @@ A plan's mode today is `plan::mode(title_confidence, settings)`: Direct at or ab
 
 The candidate set of a film is every title the plan lists, plus, for a rival group in which spec 8.3's rule 3.4 could not pick a title, that group's other titles. The order is the plan's, most likely first, each group's other titles after its pick. The space check is the existing one over the planned titles (spec 7).
 
+Settled by pull request 4 (2026-12-06, `docs/phase3/unsure-discs.md`): `plan::mode` takes the plan's kind, the title
+confidence, the number of candidates and the settings (T34-R1). Rule 2 needs at least one planned title; a TV plan with
+none is Copy (T34-R1, T34-E5). `direct_candidates_max` may be 0, which sends every film below the threshold to copy
+mode. A group's other titles are only those still in the running when rule 3.4 could not pick, so a title without
+chapters beside titles with chapters is not ripped (question 2, T34-R2). "Most likely first" is the plan's own order;
+no new ranking is built. A film whose search identity is of the other kind, and a lone feature shaped like a play-all,
+which were held at 0.60 to be copied whole, now go by the mode rule as any plan does. They are Direct unless the film
+has more candidates than `direct_candidates_max` (T34-R3). A plan in copy mode still fails with the disc left in
+(T34-R4).
+
 ### 8.2 What the job does
 
 The candidates are ripped and verified as any Direct job's titles, the disc is ejected and `disc_done` is sent. Every candidate is then probed, read and decided, and the job is held once at the disposition gate with the plan's reasons and the tracks' reasons together. The owner answers the titles point and any track point in one sitting, with files to play.
@@ -238,15 +283,38 @@ Each ripped title is one of: the film; a named cut, with an edition name of at m
 
 A title marked not wanted keeps its rip until the job's staging data goes, so fix-after can still bring it back.
 
+Settled by pull request 4 (2026-12-06, `docs/phase3/unsure-discs.md`): an episode role is refused, and a cut's name is
+1 to 32 characters once sanitised. Two titles given the film, two cuts of one name, and a cut that names the
+theatrical cut beside the film are refused, since each pair would be one file (T34-R8). A title that is not wanted
+keeps its key, record and rip, and gets no decision, remux or path (T34-R5). When a fix-after makes a filed title not
+wanted, File deletes its filed file while it is still the job's own (T34-R15). The title's `filed` and `in_library`
+are cleared also when its file is left with the note `old_file_kept` (T34-E16, an open choice for the owner).
+
 ### 8.4 Setting the identity
 
 The identity point lists the plausible TMDb results the job saved, numbered, each with its kind, title and year. The owner picks a number, or types a name to search again, or a TMDb ID with its kind. A new request, `identity_search`, runs one TMDb search of both kinds through the engine, which holds the token, and returns the results without saving anything. The chosen identity goes into the answers. When the engine receives them it fetches that identity's record before it accepts the approval, and saves it with the job. If TMDb does not answer, the approval is refused with that reason and nothing changes, so the owner, who is at the terminal, tries again; no job waits on a lookup for an identity it was given (Z22). The lookup chain carries the reviewed identity from then on (the notes' "the reviewed identity (spec 11) carried in `ChainInputs`"). Identity confidence becomes 1.00 (spec 8.8).
 
 This is what resolves a job identified at spec 8.1 step 5 with no record, and a DVD whose name is generic.
 
+Settled by pull request 4 (2026-12-06, `docs/phase3/unsure-discs.md`): the identity must be a film (question 1). It is
+`movie <id>` or a number of a list; a TV result is listed and refused when picked. `identity_search` is one
+`/search/multi` request, its first page, people left out, and the terminal prints the first ten results (T34-R13). The
+record is fetched on a worker thread. It is saved with the job before `review.json`, or for a fix-after held in memory
+and written when the job's turn to file comes (T34-R11). While it is fetched, a second answer for the job is refused.
+Once it is saved, the job's lookup book is made again from the job folder (T34-E22). An answers file that cannot be
+read stops a lookup round and a plan refresh, and the job's log says so (T34-E20, T34-E29). An identity answer alone
+keeps the title confidence (T34-R7).
+
 ### 8.5 TV discs in phase 3
 
 An unmapped TV disc is ripped title by title and held with `tv_unmapped`; a mapped one is held with no path, as today. Neither can be filed before phase 4, when `tv_root` and the episode roles arrive. The sheet says so and offers only discard. The rips stay, as any held job's data does (spec 7), so phase 4's review needs no disc (Z12).
+
+Settled by pull request 4 (2026-12-06, `docs/phase3/unsure-discs.md`): the two cases are a TV plan with `tv_unmapped`
+and a TV plan with a title that has no path; a mapped TV job whose titles have their paths is not touched (T34-R10).
+The engine refuses `approve` and `refinalise` for such a job, with or without answers, while its review document can
+be built, and the terminal asks only whether to discard it. An approval with no answer for a job with no `scan.txt` is
+still taken, and the job is held again (T34-E14). Which show a TV job is cannot be answered on the sheet before phase 4
+(T34-E27).
 
 ## 9. Failures, watchdogs, waits and retention
 
@@ -332,6 +400,15 @@ The job summary gains `struggling`. No push carries subtitle text. Two items the
 | `plan`, `decide` | gain `--overrides FILE`; the relayed forms pass the job's `review.json` |
 
 Exit codes follow the phase 2 design's part 9.6. `review` exits 0 once the engine has accepted the answers (it does not wait for the remux and says how to watch the job), on "not yet", and when only the sheet was printed; 1 when the engine refused; 2 on an argument error; 4 when no engine answered or it closed the connection.
+
+Settled by pull request 4 (2026-12-06, `docs/phase3/unsure-discs.md`): `identity_search` is refused for an unknown job
+and for a blank name; TMDb not answering, a missing token included, is an error, and a 404 is an empty list. A
+`review_action` with an identity answer is answered only once TMDb has given the film's record, and another one for
+the same job meanwhile is refused (T34-R11). The review document is `lazymkv review document v2` (T34-R16).
+`lazymkv-dev plan` and `decide` gain `--again FILE` (T34-R6). `review` prints no line to repeat the answers when one
+holds a character a shell may change, and `--answer` splits at the first `=` (T34-E28). In the guided review, before
+filing, it names a collision, two titles on one path, or an open identity while a title has no path, when one is left
+as it stands, since the engine would hold the job again. `--answer ... --yes` does not (T34-E30).
 
 ## 12. Changes in core
 

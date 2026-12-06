@@ -613,6 +613,9 @@ Pull request 4 (unsure discs):
 - **Another path by an answer.** The design's other-path case is a changed identity or edition, which needs pull
   request 4's answers. Today's whole jobs reach another path only through a copy label.
 
+2026-12-06: pull request 4 took these three (the not-wanted-title rule, the two-title whole job, and another path by an
+answer) in krcm0209/lazymkv#49; its notes are `docs/phase3/unsure-discs.md`.
+
 Pull request 5 (failures):
 
 - **Recording the day of an early deletion** (question 3). Deletion when space is short (design part 9.5) deletes a
