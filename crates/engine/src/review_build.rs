@@ -118,7 +118,8 @@ fn subtitle_streams(record: &JobRecord) -> Vec<(String, u32)> {
 /// subtitle stream `the staging share did not answer: <why>`. Then the colliding files (`collision_files`). For a
 /// Filed job, last, whether it can be filed again (ruling T33-R13): past its retention at `now_unix`
 /// (`retention_ended`), the day it ended, as `refinalise` refuses it then, with no further read (ruling T33-E15);
-/// otherwise what `rip_state` finds of its rip. A held job's stays `RipCheck::Kept`.
+/// otherwise what `rip_state` finds of its rip. A rip deleted early is `rip_state`'s answer from the record, before the
+/// retention is looked at (T35-R24). A held job's stays `RipCheck::Kept`.
 fn read_evidence(job: &JobContext, scanned: &Disc, shares: &dyn ShareConnector, now_unix: u64) -> Read {
     let mut read = Read { search: job_search(&job.job_dir), ..Read::default() };
     let staging = configured_root(job.settings.staging_root.as_deref());
@@ -145,7 +146,10 @@ fn read_evidence(job: &JobContext, scanned: &Disc, shares: &dyn ShareConnector, 
     }
     (read.collisions, read.nothing_at) = collision_files(job, shares);
     if job.record.state == State::Filed {
-        read.retention_ended = retention_ended(&job.record, job.settings.retention_days, now_unix);
+        // A rip deleted early is given its own day from the record, even once the retention has ended (T35-R24).
+        if job.record.rip_deleted_unix.is_none() {
+            read.retention_ended = retention_ended(&job.record, job.settings.retention_days, now_unix);
+        }
         if read.retention_ended.is_none() {
             read.rip = Some(rip_state(job, shares, now_unix));
         }

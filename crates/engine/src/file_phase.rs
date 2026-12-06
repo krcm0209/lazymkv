@@ -1230,6 +1230,7 @@ mod tests {
             collisions: vec![],
             notes: vec![],
             tuning_copy: None,
+            rip_deleted_unix: None,
         };
         assert_eq!(own_files(&record), vec![entry("/lib/a.mkv"), entry("/lib/b.mkv")]);
     }

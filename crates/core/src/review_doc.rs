@@ -293,6 +293,8 @@ pub enum RipCheck<'a> {
     Unanswered(&'a str),
     /// A title has no ripped file. `kept_until_unix` is the end of the job's retention when that end has passed.
     Gone { kept_until_unix: Option<u64> },
+    /// The rip was deleted early to make room for another job, at `on_unix` (design part 9.5; T35-R24).
+    DeletedEarly { on_unix: u64 },
 }
 
 /// What a label says a track is (phase 3 design, part 6.6). Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14.
@@ -1075,6 +1077,11 @@ fn cannot_refile(rip: RipCheck<'_>) -> Option<String> {
         RipCheck::Unanswered(why) => {
             Some(format!("The staging share does not answer ({why}), so the job cannot be filed again now."))
         }
+        RipCheck::DeletedEarly { on_unix } => Some(format!(
+            "This job's rip was deleted on {} to make room for another disc, so the job cannot be filed again. To \
+             change it, rip the disc again (rip-again).",
+            day_month(on_unix)
+        )),
     }
 }
 
@@ -2022,6 +2029,7 @@ mod tests {
             collisions: vec![],
             notes: vec![],
             tuning_copy: None,
+            rip_deleted_unix: None,
         }
     }
 
@@ -2312,6 +2320,23 @@ mod tests {
         let silent = doc_with_rip(&filed, &disc, RipCheck::Unanswered("timed out"));
         assert_eq!(silent.cannot_refile.as_deref(), Some(SHARE_SILENT));
         assert_eq!(doc_with_rip(&filed, &disc, RipCheck::Kept).cannot_refile, None);
+    }
+
+    /// Sentence 1 of the failures plan (design part 9.5): a rip deleted early to make room says the day it went.
+    const RIP_WENT_EARLY: &str = "This job's rip was deleted on 22 Jan to make room for another disc, so the job \
+                                  cannot be filed again. To change it, rip the disc again (rip-again).";
+
+    #[test]
+    fn a_filed_job_whose_rip_went_early_says_the_day() {
+        let disc = film_disc();
+        let filed = filed_record(&disc);
+        let early = doc_with_rip(&filed, &disc, RipCheck::DeletedEarly { on_unix: 1_800_604_800 });
+        assert_eq!(early.cannot_refile.as_deref(), Some(RIP_WENT_EARLY));
+        let kept = render(&doc_with_rip(&filed, &disc, RipCheck::Kept));
+        let text = render(&early);
+        assert_eq!(text, format!("{kept}\n{RIP_WENT_EARLY}\n"), "{text}");
+        let held = record(&disc);
+        assert_eq!(doc_with_rip(&held, &disc, RipCheck::DeletedEarly { on_unix: 1_800_604_800 }).cannot_refile, None);
     }
 
     #[test]

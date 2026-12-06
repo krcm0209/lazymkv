@@ -702,6 +702,7 @@ mod tests {
             drive: "tok0".to_string(), created_unix: 1, updated_unix: 1, state: State::Remuxing, message: None,
             rip_again: false, profile: "job.mmcp.xml".to_string(), plan: Some(plan.clone()),
             titles: Vec::<TitleRecord>::new(), filed_unix: None, collisions: vec![], notes: vec![], tuning_copy: None,
+            rip_deleted_unix: None,
         };
         let shares = FakeShares::new();
         for staged in [false, true] {

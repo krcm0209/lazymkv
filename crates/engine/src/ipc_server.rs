@@ -126,6 +126,16 @@ pub(crate) fn rip_deleted(id: &str, kept_until_unix: u64) -> String {
     )
 }
 
+/// Sentence 3 of the failures plan: a `refinalise` of a job whose rip was deleted early to make room, on `on_unix`,
+/// named as its day in UTC (T35-R24). Def: T35-4.
+pub(crate) fn rip_deleted_early(id: &str, on_unix: u64) -> String {
+    let (year, month, day) = civil_date(on_unix);
+    format!(
+        "job {id}'s rip was deleted on {year:04}-{month:02}-{day:02} to make room for another job: to change the job, \
+         rip the disc again (rip-again)"
+    )
+}
+
 /// A `refinalise` of a job whose title folder `folder` holds no ripped file (ruling T33-R3). Def: T33-12.
 pub(crate) fn rip_missing(id: &str, folder: &str) -> String {
     format!(
@@ -906,13 +916,23 @@ mod tests {
         assert_eq!(secret_host("ftp://h/"), None);
     }
 
+    /// Sentence 3 of the failures plan: the day the rip went, in UTC (1_800_576_000 is 2027-01-22 00:00 UTC).
+    #[test]
+    fn a_rip_deleted_early_is_refused_naming_the_day() {
+        assert_eq!(
+            rip_deleted_early("a-1", 1_800_576_000 + 86_399),
+            "job a-1's rip was deleted on 2027-01-22 to make room for another job: to change the job, rip the disc \
+             again (rip-again)"
+        );
+    }
+
     fn record(n: u64, state: lazymkv_core::job::State) -> lazymkv_core::record::JobRecord {
         let fp = format!("{n:032X}");
         lazymkv_core::record::JobRecord {
             format: lazymkv_core::record::JOB_FORMAT.to_string(), id: format!("{}-1", fp.to_ascii_lowercase()),
             fingerprint: fp, disc_id: None, drive: "tok0".to_string(), created_unix: n, updated_unix: n, state,
             message: None, rip_again: false, profile: "job.mmcp.xml".to_string(), plan: None, titles: vec![],
-            filed_unix: None, collisions: vec![], notes: vec![], tuning_copy: None,
+            filed_unix: None, collisions: vec![], notes: vec![], tuning_copy: None, rip_deleted_unix: None,
         }
     }
 

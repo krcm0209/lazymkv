@@ -56,9 +56,9 @@ use crate::ipc_server::{
     already_answered, already_refiling, cancel_event, cancel_not_persisted, discard_not_persisted, discard_running,
     failure_event, history_page, main_tag, no_discard, no_job, no_retry, no_rip_again, no_running_step,
     not_a_review_action, not_a_secret, not_answered_yet, not_cancellable, not_filed, not_held, nothing_to_refile,
-    rip_deleted, rip_missing, rip_unchecked, secret_states, settings_refused, snapshot_jobs, spawn_reader, spawn_serve,
-    staging_unset, steps_running, Clients, ProgressGate, CLIENT_DRAIN, NO_CLIENT, SEARCH_NEEDS_A_NAME, STOPPING,
-    UI_QUIT_REFUSED,
+    rip_deleted, rip_deleted_early, rip_missing, rip_unchecked, secret_states, settings_refused, snapshot_jobs,
+    spawn_reader, spawn_serve, staging_unset, steps_running, Clients, ProgressGate, CLIENT_DRAIN, NO_CLIENT,
+    SEARCH_NEEDS_A_NAME, STOPPING, UI_QUIT_REFUSED,
 };
 use crate::notify::{self, spawn_notifier, NotifySink, NOTIFY_DRAIN_S};
 use crate::relay::{
@@ -858,6 +858,7 @@ fn new_record(id: &str, meta: &DiscMeta, drive: &str, now: u64) -> JobRecord {
         collisions: Vec::new(),
         notes: Vec::new(),
         tuning_copy: None,
+        rip_deleted_unix: None,
     }
 }
 
@@ -3973,6 +3974,10 @@ impl Owner {
         if self.refiling(job_id) {
             return Err(already_refiling(job_id));
         }
+        // A rip deleted early says its own day, even once the retention has ended too (T35-R24).
+        if let Some(on_unix) = job.record.rip_deleted_unix {
+            return Err(rip_deleted_early(job_id, on_unix));
+        }
         if let Some(until) = retention_ended(&job.record, job.settings.retention_days, now) {
             return Err(rip_deleted(job_id, until));
         }
@@ -3994,11 +3999,12 @@ impl Owner {
     /// `Msg::RefileChecked` (rulings T33-R3, T33-R15): the pending re-filing is taken and the request answered. A job
     /// the owner no longer holds gets `no_job`, one that is no longer Filed `not_filed`; a record fetch that was
     /// refused gives its refusal (sentence 18, ruling T34-R11); a staging share that did not answer gives
-    /// `rip_unchecked`, a rip past its retention `rip_deleted` and a title folder with no ripped file `rip_missing`,
-    /// and nothing is written. With the rip kept, the answers, labels, reasons, time and fetched record are kept in
-    /// `refile_saves`, the job waits for the file-phase slot with ReFinalise (`wait_for_slot`) and the answer is `ok`.
-    /// Nothing is written yet: the grant saves them (`save_refile`, ruling T33-E19), in the same code path whether the
-    /// slot is free at once or granted later. Def: T33-12. Changed: phase 3 pull request 4, Task 11.
+    /// `rip_unchecked`, a rip past its retention `rip_deleted`, a rip deleted early to make room `rip_deleted_early`
+    /// (T35-R24) and a title folder with no ripped file `rip_missing`, and nothing is written. With the rip kept, the
+    /// answers, labels, reasons, time and fetched record are kept in `refile_saves`, the job waits for the file-phase
+    /// slot with ReFinalise (`wait_for_slot`) and the answer is `ok`. Nothing is written yet: the grant saves them
+    /// (`save_refile`, ruling T33-E19), in the same code path whether the slot is free at once or granted later.
+    /// Def: T33-12. Changed: phase 3 pull request 4, Task 11; T35-4.
     fn refile_checked(
         &mut self,
         client: u64,
@@ -4028,6 +4034,7 @@ impl Owner {
             RipState::Unanswered(why) => return Err(rip_unchecked(job_id, &why)),
             RipState::Gone { kept_until_unix: Some(until), .. } => return Err(rip_deleted(job_id, until)),
             RipState::Gone { folder, kept_until_unix: None } => return Err(rip_missing(job_id, &folder)),
+            RipState::DeletedEarly { on_unix } => return Err(rip_deleted_early(job_id, on_unix)),
             RipState::Kept => {}
         }
         pending.files = files;

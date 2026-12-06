@@ -448,6 +448,7 @@ mod tests {
             profile: JOB_PROFILE_FILE.to_string(), plan: None, titles: vec![], filed_unix, collisions: vec![],
             notes: vec![],
             tuning_copy: None,
+            rip_deleted_unix: None,
         };
         CleanupJob {
             id, record, staging_root: None, library_roots: vec![], tuning_root: None, retention_days: 7,

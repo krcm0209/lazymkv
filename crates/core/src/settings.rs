@@ -259,7 +259,8 @@ impl Settings {
     /// 0.0..=1.0 (not-a-number included); feature_min_minutes 0; subs_diff_max above subs_same_min; tuning_root
     /// absent or blank (no path component, so it is inside nothing) while keep_tuning_evidence is on; a set tuning_root
     /// inside staging_root or a library root, whatever keep_tuning_evidence says (one problem per root);
-    /// file_phase_concurrency 0; makemkv_min_version not `N.N.N` (`version_triple`). Empty when valid.
+    /// file_phase_concurrency 0; scan_timeout_min, stall_timeout_s or exit_wait_min 0 (T35-R13); makemkv_min_version
+    /// not `N.N.N` (`version_triple`). Empty when valid.
     /// `Settings::default().validate()` is exactly one problem, keyed `tuning_root` (spec 14's defaults turn
     /// keep_tuning_evidence on and leave tuning_root unset); `lazymkv-dev plan` prints the problems and plans with
     /// them. Spec 7, 14, Open point 21.
@@ -356,6 +357,17 @@ impl Settings {
                 "file_phase_concurrency",
                 "file_phase_concurrency is 0: at least one file-phase job must be able to run (spec 6, 14)",
             ));
+        }
+        // A watchdog limit of 0 would end every run at once (T35-R13). `read_error_rate` may be 0.
+        let watchdog = [
+            ("scan_timeout_min", self.scan_timeout_min),
+            ("stall_timeout_s", self.stall_timeout_s),
+            ("exit_wait_min", self.exit_wait_min),
+        ];
+        for (key, value) in watchdog {
+            if value == 0 {
+                problems.push(problem(key, format!("{key} is 0: it must be at least 1")));
+            }
         }
         if version_triple(&self.makemkv_min_version).is_none() {
             problems.push(problem(
@@ -901,6 +913,29 @@ mod tests {
             vec![problem_of("makemkv_min_version", "makemkv_min_version v2.0.0 is not a version of the form N.N.N (spec 9.1)")]
         );
         assert_eq!(Settings { makemkv_min_version: "2.1.0".to_string(), ..valid() }.validate(), Vec::new());
+    }
+
+    /// T35-R13: a watchdog limit of 0 would end every run at once, so each of the three is a problem with sentence 5,
+    /// in spec 14's key order. `read_error_rate` may be 0.
+    #[test]
+    fn a_watchdog_setting_of_0_is_a_problem() {
+        assert_eq!(valid().validate(), Vec::new());
+        let zero = [
+            Settings { scan_timeout_min: 0, ..valid() },
+            Settings { stall_timeout_s: 0, ..valid() },
+            Settings { exit_wait_min: 0, ..valid() },
+        ];
+        for (settings, key) in zero.into_iter().zip(["scan_timeout_min", "stall_timeout_s", "exit_wait_min"]) {
+            assert_eq!(settings.validate(), vec![problem_of(key, &format!("{key} is 0: it must be at least 1"))]);
+        }
+        assert_eq!(Settings { read_error_rate: 0, ..valid() }.validate(), Vec::new());
+        let all = Settings { scan_timeout_min: 0, stall_timeout_s: 0, exit_wait_min: 0, ..valid() };
+        let all = all.validate();
+        assert_eq!(keys(&all), ["scan_timeout_min", "stall_timeout_s", "exit_wait_min"]);
+        // Read from a file, a 0 is still read, with its problem.
+        let (read, problems) = Settings::from_json(r#"{"stall_timeout_s": 0}"#).unwrap();
+        assert_eq!(read.stall_timeout_s, 0);
+        assert!(problems.contains(&problem_of("stall_timeout_s", "stall_timeout_s is 0: it must be at least 1")));
     }
 
     #[test]
