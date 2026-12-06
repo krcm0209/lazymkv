@@ -48,12 +48,13 @@ use crate::arrival::{read_arrival, spawn_arrival, spawn_recording, Arrival};
 use crate::cleanup::{run_pass, CleanupJob};
 use crate::discard::spawn_preview;
 use crate::file_phase::{refreshed_plan, waiting_message, RenameFn, SlotQueue, PARTIAL_FOLDER};
+use crate::identity::spawn_search;
 use crate::ipc_server::{
     already_refiling, cancel_event, cancel_not_persisted, discard_not_persisted, discard_running, failure_event,
     history_page, main_tag, no_discard, no_job, no_retry, no_rip_again, no_running_step, not_a_review_action,
     not_a_secret, not_answered_yet, not_cancellable, not_filed, not_held, nothing_to_refile, rip_deleted, rip_missing,
     rip_unchecked, secret_states, settings_refused, snapshot_jobs, spawn_reader, spawn_serve, staging_unset,
-    steps_running, Clients, ProgressGate, CLIENT_DRAIN, NO_CLIENT, STOPPING, UI_QUIT_REFUSED,
+    steps_running, Clients, ProgressGate, CLIENT_DRAIN, NO_CLIENT, SEARCH_NEEDS_A_NAME, STOPPING, UI_QUIT_REFUSED,
 };
 use crate::notify::{self, spawn_notifier, NotifySink, NOTIFY_DRAIN_S};
 use crate::relay::{
@@ -277,6 +278,9 @@ pub(crate) enum Msg {
     /// A `refinalise`'s check of the rip ended (phase 3 design, part 7; ruling T33-R3): what `rip_state` found of
     /// `job`'s rip, for the `review_action` request `id` of `client`, which is answered only now. Def: T33-12.
     RefileChecked { client: u64, id: Option<u64>, job: String, rip: RipState },
+    /// An `identity_search` worker ended (ruling T34-R13): the answer to the request `id` of `client`,
+    /// `{"results": [..]}` or the refusal. Def: phase 3 pull request 4, Task 10.
+    IdentitySearched { client: u64, id: Option<u64>, answer: Result<Value, String> },
 }
 
 /// How a self-test or a retry's re-check ended (design part 9.4, S81). Def: T26. Use: T26.
@@ -1597,6 +1601,7 @@ impl Owner {
             Msg::ReviewBuilt { client, id, answer } => self.reply(client, id, answer),
             Msg::DiscardPreviewed { client, id, answer } => self.reply(client, id, Ok(answer)),
             Msg::RefileChecked { client, id, job, rip } => self.refile_checked(client, id, &job, rip),
+            Msg::IdentitySearched { client, id, answer } => self.reply(client, id, answer),
         }
     }
 
@@ -1635,6 +1640,8 @@ impl Owner {
             Msg::ReviewBuilt { client, id, answer } => self.reply(client, id, answer),
             // A preview counted before the shutdown began still answers its request, as a review does.
             Msg::DiscardPreviewed { client, id, answer } => self.reply(client, id, Ok(answer)),
+            // A search sent before the shutdown began still answers its request, as a review does: it saved nothing.
+            Msg::IdentitySearched { client, id, answer } => self.reply(client, id, answer),
             // A re-filing checked during a forced shutdown is refused: nothing of it was saved (ruling T33-R3).
             Msg::RefileChecked { client, id, job, .. } => {
                 self.refiles.remove(&job);
@@ -2881,6 +2888,27 @@ impl Owner {
         self.reviews.push(spawn_review(context, all, Arc::clone(&self.parts.shares), now, answer));
     }
 
+    /// `identity_search` (ruling T34-R13): `no_job` for a job the owner does not hold, and `SEARCH_NEEDS_A_NAME` for an
+    /// empty or blank `query`, both at once; otherwise TMDb is asked by `spawn_search` on a thread of its own, since the
+    /// owner thread never asks the network, kept in `reviews`, which a stop does not wait for; its answer,
+    /// `{"results": [..]}` or the refusal, comes back as `Msg::IdentitySearched` and goes to `client` only. Nothing is
+    /// saved or logged. Def: phase 3 pull request 4, Task 10.
+    fn identity_search(&mut self, client: u64, id: Option<u64>, job_id: &str, query: String) {
+        if !self.jobs.contains_key(job_id) {
+            return self.reply(client, id, Err(no_job(job_id)));
+        }
+        if query.trim().is_empty() {
+            return self.reply(client, id, Err(SEARCH_NEEDS_A_NAME.to_string()));
+        }
+        let sender = self.sender.clone();
+        let answer = move |found: Result<Vec<review_doc::IdentityCandidate>, String>| {
+            let answer = found.map(|results| json!({ "results": results }));
+            let _ = sender.send(Msg::IdentitySearched { client, id, answer });
+        };
+        let (http, token) = (Arc::clone(&self.parts.http), self.parts.secrets.get("tmdb_token"));
+        self.reviews.push(spawn_search(http, token, query, answer));
+    }
+
     /// `discard_preview` (phase 3 design, parts 6.8, 11; ruling T32-R7): `no_job` for a job the owner does not hold;
     /// otherwise the job's staging folder is counted by `spawn_preview` on a thread of its own, since it reads the
     /// staging share the owner thread never reads, kept in `reviews` with the review workers, which a stop does not
@@ -3244,6 +3272,7 @@ impl Owner {
             }
             Request::Review { job, all } => return self.review(client, id, &job, all),
             Request::DiscardPreview { job } => return self.discard_preview(client, id, &job),
+            Request::IdentitySearch { job, query } => return self.identity_search(client, id, &job, query),
             Request::UiQuit => Err(UI_QUIT_REFUSED.to_string()),
         };
         self.reply(client, id, answer);

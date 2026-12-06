@@ -691,3 +691,116 @@ fn a_partial_file_left_for_a_title_no_longer_wanted_is_deleted() {
     assert_eq!(remuxes_of(&h, "t01-00801"), 0);
     assert_eq!(remuxes_of(&h, "t00-00800"), 1);
 }
+
+/// The name the `identity_search` tests search TMDb for, made up.
+const SEARCHED: &str = "made up film";
+
+/// TMDb's answer to the search for `SEARCHED`: two films, one person, who is left out, and one TV show.
+const SEARCH_ANSWER: &str = r#"{"page": 1, "results": [
+    {"media_type": "movie", "id": 900011, "title": "Made Up Film", "release_date": "2001-02-03"},
+    {"media_type": "person", "id": 900019, "name": "A Made Up Person"},
+    {"media_type": "movie", "id": 900012, "title": "Made Up Film Again", "release_date": "2004-05-06"},
+    {"media_type": "tv", "id": 900013, "name": "Made Up Film: The Show", "first_air_date": "2007-08-09"}
+], "total_pages": 1, "total_results": 4}"#;
+
+/// The sorted file names of the job folder, read after a settle.
+fn job_files(h: &Harness, id: &str) -> Vec<String> {
+    h.settle();
+    let entries = fs::read_dir(h.job_dir(id)).unwrap();
+    let names = entries.map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned());
+    let mut names: Vec<String> = names.collect();
+    names.sort();
+    names
+}
+
+/// Holds the film with no identity, answers the search for `SEARCHED` with `SEARCH_ANSWER` and sends
+/// `identity_search` for it: the job's ID, the job folder's file names and `lookup-status.txt` before the request,
+/// and the reply's result.
+fn searched(h: &Harness) -> (String, Vec<String>, Vec<u8>, serde_json::Value) {
+    let id = held(h, "movie-direct");
+    let files = job_files(h, &id);
+    let status = fs::read(h.job_dir(&id).join("lookup-status.txt")).unwrap();
+    h.http().answer(&lazymkv_clients::search_url(SEARCHED), 200, SEARCH_ANSWER.as_bytes());
+    let mut c = Client::open(h);
+    c.snapshot();
+    let result = c.ok("identity_search", json!({"job": id, "query": SEARCHED}));
+    (id, files, status, result)
+}
+
+/// T34-R13: one search, its results in TMDb's order with kind, ID, title and year, people left out; nothing is saved.
+#[test]
+fn identity_search_returns_tmdbs_results_and_saves_nothing() {
+    let h = harness(&["movie-direct", "movie-direct-no-identity"]);
+    let (id, files, status, result) = searched(&h);
+    assert_eq!(result, json!({"results": [
+        {"kind": "movie", "id": 900011, "title": "Made Up Film", "year": 2001},
+        {"kind": "movie", "id": 900012, "title": "Made Up Film Again", "year": 2004},
+        {"kind": "tv", "id": 900013, "title": "Made Up Film: The Show", "year": 2007},
+    ]}));
+    let candidates: Vec<IdentityCandidate> = serde_json::from_value(result["results"].clone()).unwrap();
+    assert_eq!(candidates.len(), 3);
+    let asked = h.http().requests().into_iter().filter(|(url, _)| *url == lazymkv_clients::search_url(SEARCHED));
+    assert_eq!(asked.count(), 1, "one search");
+    assert_eq!(job_files(&h, &id), files);
+    assert_eq!(fs::read(h.job_dir(&id).join("lookup-status.txt")).unwrap(), status);
+    assert_eq!(h.state_of(&id), "NeedsReview");
+}
+
+/// Review Focus 2: TMDb not answering refuses the search with the reason.
+#[test]
+fn identity_search_says_when_tmdb_does_not_answer() {
+    let h = harness(&["movie-direct", "movie-direct-no-identity"]);
+    let id = held(&h, "movie-direct");
+    h.http().fail(&lazymkv_clients::search_url(SEARCHED), lazymkv_clients::TransportError::Timeout);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let refusal = c.err("identity_search", json!({"job": id, "query": SEARCHED}));
+    assert_eq!(refusal, "TMDb did not answer (no answer within 10 s)");
+    assert_eq!(h.state_of(&id), "NeedsReview");
+}
+
+/// Review Focus 2: with no token TMDb is not asked, and the refusal names the missing token.
+#[test]
+fn identity_search_without_a_token_asks_nothing() {
+    let h = harness(&["movie-direct", "movie-direct-no-identity"]);
+    let id = held(&h, "movie-direct");
+    h.secrets().forget("tmdb_token");
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let refusal = c.err("identity_search", json!({"job": id, "query": SEARCHED}));
+    assert_eq!(refusal, "TMDb did not answer (no tmdb_token is set)");
+    let asked = h.http().requests().into_iter().filter(|(url, _)| *url == lazymkv_clients::search_url(SEARCHED));
+    assert_eq!(asked.count(), 0, "no search");
+}
+
+/// Sentence 21: a job the engine does not hold, and an empty or blank name, are refused at once.
+#[test]
+fn identity_search_for_an_unknown_job_or_a_blank_name_is_refused() {
+    let h = harness(&["movie-direct", "movie-direct-no-identity"]);
+    let id = held(&h, "movie-direct");
+    h.settle();
+    let asked = h.http().requests();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    assert_eq!(c.err("identity_search", json!({"job": "nope-1", "query": SEARCHED})), "no job nope-1");
+    for blank in ["", "   ", "\t"] {
+        let refusal = c.err("identity_search", json!({"job": id, "query": blank}));
+        assert_eq!(refusal, "identity_search needs a name to search for", "{blank:?}");
+    }
+    assert_eq!(h.http().requests(), asked, "TMDb is not asked");
+    assert_eq!(h.state_of(&id), "NeedsReview");
+}
+
+/// The global constraint: the TMDb token is in no reply and no log line of a search.
+#[test]
+fn the_token_is_in_no_reply_and_no_log() {
+    let h = harness(&["movie-direct", "movie-direct-no-identity"]);
+    let (id, _, _, result) = searched(&h);
+    let sent = h.http().requests().into_iter().find(|(url, _)| *url == lazymkv_clients::search_url(SEARCHED));
+    let (_, headers) = sent.expect("the search was sent");
+    assert!(headers.iter().any(|(_, value)| value.contains("test-token")), "the request carries the token");
+    h.settle();
+    assert!(!result.to_string().contains("test-token"), "{result}");
+    assert!(!h.engine_log().contains("test-token"), "{}", h.engine_log());
+    assert!(!job_log(&h, &id).contains("test-token"), "{}", job_log(&h, &id));
+}

@@ -51,6 +51,9 @@ pub(crate) const UI_QUIT_REFUSED: &str = "ui_quit waits for phase 5's user inter
 /// Use: T26.
 pub(crate) const STOPPING: &str = "the engine is stopping (design part 3.8)";
 
+/// An `identity_search` whose name is empty or blank (sentence 21). Def: phase 3 pull request 4, Task 10.
+pub(crate) const SEARCH_NEEDS_A_NAME: &str = "identity_search needs a name to search for";
+
 /// `no job <id>` (Ruling S76). Def: T26. Use: T26.
 pub(crate) fn no_job(id: &str) -> String {
     format!("no job {id}")
