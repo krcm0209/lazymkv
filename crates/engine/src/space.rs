@@ -225,10 +225,10 @@ pub(crate) fn rip_promise(plan: &Plan, disc_size: u64) -> u64 {
     staging_bytes_needed(plan, disc_size)
 }
 
-/// The rip check's Remux promise on the library: `write_bytes_needed` of the planned titles' sizes (S54, design part
-/// 5.8). Def: T23. Use: T23, T25.
+/// The rip check's Remux promise on the library: `write_bytes_needed` of the wanted planned titles' sizes (S54, design
+/// part 5.8; a title that is not wanted is not remuxed, T34-R5). Def: T23. Use: T23, T25.
 pub(crate) fn planned_remux_promise(plan: &Plan) -> u64 {
-    write_bytes_needed(plan.titles.iter().map(|title| title.size.unwrap_or(0)).fold(0, u64::saturating_add))
+    write_bytes_needed(plan.wanted_titles().map(|title| title.size.unwrap_or(0)).fold(0, u64::saturating_add))
 }
 
 /// The remux check's Remux promise: `write_bytes_needed(staged_bytes)`, the staged files' sizes (S54, design part
@@ -237,8 +237,9 @@ pub(crate) fn remux_promise(staged_bytes: u64) -> u64 {
     write_bytes_needed(staged_bytes)
 }
 
-/// The staged `.mkv` files' sizes summed: the files of each planned title's staging folder
-/// `<staging>/<id>/rip/<title key>` (design part 5.6 step 6, S54), listed with `mkv_files`. A folder that cannot be
+/// The staged `.mkv` files' sizes summed: the files of each wanted planned title's staging folder
+/// `<staging>/<id>/rip/<title key>` (design part 5.6 step 6, S54; a title that is not wanted is not remuxed, so its
+/// size is not counted, T34-R5), listed with `mkv_files`. A folder that cannot be
 /// listed, a missing one included, or a file whose size cannot be read is an Err naming it (review round 1, V3;
 /// RR1-6(a)), never 0 bytes. It reads staging, so a caller computes it on its own thread before it locks the
 /// `Promises`, never on the owner thread (engine.md:585). Def: PR #6 review (V3). Use: `remux_space`, `space_freed`,
@@ -246,7 +247,7 @@ pub(crate) fn remux_promise(staged_bytes: u64) -> u64 {
 pub(crate) fn staged_bytes(staging: &str, id: &str, plan: &Plan) -> Result<u64, String> {
     let rip = Path::new(staging).join(id).join("rip");
     let mut total: u64 = 0;
-    for planned in &plan.titles {
+    for planned in plan.wanted_titles() {
         for file in mkv_files(&rip.join(&planned.key))? {
             let size = fs::metadata(&file).map_err(|error| format!("{}: {error}", file.display()))?.len();
             total = total.saturating_add(size);
@@ -421,7 +422,7 @@ mod tests {
     use lazymkv_core::job::FailureClass;
     use lazymkv_core::lookup::LookupInputs;
     use lazymkv_core::plan::movie::LibraryFacts;
-    use lazymkv_core::plan::Mode;
+    use lazymkv_core::plan::{Mode, PlannedRole};
     use lazymkv_core::plan::{plan as make_plan, PlanInputs};
     use lazymkv_core::record::Transition;
     use lazymkv_core::record::{TitleRecord, JOB_FORMAT};
@@ -437,7 +438,7 @@ mod tests {
             Settings { staging_root: Some("/s".into()), movies_root: Some("/m".into()), ..Settings::default() };
         make_plan(&PlanInputs {
             disc: &typed, fingerprint: Some("AAA"), disc_id: None, lookups: LookupInputs::default(), remembered: None,
-            overrides: None, sessions: &[], library: &LibraryFacts::default(), settings: &settings,
+            overrides: None, earlier: None, sessions: &[], library: &LibraryFacts::default(), settings: &settings,
         })
         .unwrap()
     }
@@ -554,6 +555,31 @@ mod tests {
         let missing = staged_bytes(s.0.to_str().unwrap(), "b-1", &plan).unwrap_err();
         let folder = s.0.join("b-1").join("rip").join("t00-00800");
         assert!(missing.starts_with(&format!("{}: ", folder.display())), "{missing}");
+    }
+
+    /// T34-R5: a title that is not wanted is not remuxed, so neither its staged file nor its planned size is counted
+    /// for the remux.
+    #[test]
+    fn a_title_not_wanted_is_not_counted_for_the_remux() {
+        let s = Scratch::new("staged-bytes-not-wanted");
+        let mut plan = movie_plan();
+        let mut second = plan.titles[0].clone();
+        second.key = "t01-00801".to_string();
+        plan.titles.push(second);
+        let both = planned_remux_promise(&plan);
+        plan.titles[1].role = PlannedRole::NotWanted;
+        let one = planned_remux_promise(&plan);
+        assert!(one < both, "{one} {both}");
+        plan.titles.truncate(1);
+        assert_eq!(planned_remux_promise(&plan), one);
+        let mut plan_again = plan.clone();
+        let mut not_wanted = plan.titles[0].clone();
+        not_wanted.key = "t01-00801".to_string();
+        not_wanted.role = PlannedRole::NotWanted;
+        plan_again.titles.push(not_wanted);
+        s.write("a-1/rip/t00-00800/title_t00.mkv", [0u8; 16]);
+        s.write("a-1/rip/t01-00801/title_t01.mkv", [0u8; 5]);
+        assert_eq!(staged_bytes(s.0.to_str().unwrap(), "a-1", &plan_again), Ok(16));
     }
 
     /// Review round 1, V3 (RR1-6(b)): staged sizes that cannot be read give ShareLost only when staging does not

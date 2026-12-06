@@ -1,10 +1,10 @@
 //! Spec 8.5 (TV) and spec 5's season sessions (`<tmdb show id>-s<NN>.json`), RP17: the episode titles TheDiscDB maps
 //! (`by_discdb`: title confidence 0.98, play-all titles dropped, multi-episode titles kept as TheDiscDB describes them),
-//! the suggestions by runtime when it does not (`unmapped`: 0.60 with `tv_unmapped`, so whole-disc copy mode is used),
-//! and the season session record with its pure functions `find`, `suggest`, `assign` and `close` (persistence is
-//! phase 2). Task 7's planner calls `by_discdb`, `unmapped`, `find`, `SeasonSession::next_unassigned` and `assign`;
-//! `suggest` and `close` serve phase 2's review (Assign titles, the owner's close); Tasks 11 and 13 read `Episode`
-//! through the plan. No setting is read here.
+//! the suggestions by runtime when it does not (`unmapped`: 0.60 with `tv_unmapped`, so the job is held for review;
+//! its planned titles are still ripped directly, design part 8.1), and the season session record with its pure
+//! functions `find`, `suggest`, `assign` and `close` (persistence is phase 2). Task 7's planner calls `by_discdb`,
+//! `unmapped`, `find`, `SeasonSession::next_unassigned` and `assign`; `suggest` and `close` serve phase 2's review
+//! (Assign titles, the owner's close); Tasks 11 and 13 read `Episode` through the plan. No setting is read here.
 
 use std::collections::{BTreeMap, BTreeSet};
 

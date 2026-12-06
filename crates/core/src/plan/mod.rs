@@ -59,10 +59,20 @@ impl std::str::FromStr for Mode {
     }
 }
 
-/// Direct when `title_confidence >= settings.auto_threshold`, else Copy (6.2, 6.3, 8.8). Reads `settings.auto_threshold`
-/// only. Def: T5. Use: T7.
-pub fn mode(title_confidence: f64, settings: &Settings) -> Mode {
+/// The mode rule of design part 8.1 (spec 6.2, 6.3, 8.8; ruling T34-R1). At or above `settings.auto_threshold`: Direct.
+/// Below it: a TV plan with at least one title is Direct; a film with 1 to `settings.direct_candidates_max` candidate
+/// titles is Direct; any other plan is Copy. `candidates` is a film's candidate set (its features and the titles still
+/// in the running in each group rule 3.4 could not pick) or a TV plan's titles. Reads `settings.auto_threshold` and
+/// `settings.direct_candidates_max` only. Def: T5, phase 3 pull request 4. Use: T7.
+pub fn mode(kind: Kind, title_confidence: f64, candidates: usize, settings: &Settings) -> Mode {
     if title_confidence >= settings.auto_threshold {
+        return Mode::Direct;
+    }
+    let direct = match kind {
+        Kind::Tv => candidates >= 1,
+        Kind::Movie => candidates >= 1 && candidates as u64 <= u64::from(settings.direct_candidates_max),
+    };
+    if direct {
         Mode::Direct
     } else {
         Mode::Copy
@@ -107,6 +117,10 @@ pub enum PlannedRole {
     Feature { edition: Option<String>, theatrical: bool },
     /// An episode title (8.5).
     Episode(Episode),
+    /// A ripped title the owner's answers leave out (T34-R5): it keeps its key, its record and its rip, and gets no
+    /// decision, no remux and no path. Only a plan made again (`PlanInputs.earlier`) gives it. Def: phase 3 pull
+    /// request 4.
+    NotWanted,
 }
 
 /// One title of the plan, in plan order (spec 5's title key carries the position). Spec 6.1 step 5. Def: T7.
@@ -189,6 +203,13 @@ pub struct Plan {
     pub evidence: PlanEvidence,
 }
 
+impl Plan {
+    /// Every title whose role is not `PlannedRole::NotWanted`, in plan order (T34-R5). Def: phase 3 pull request 4.
+    pub fn wanted_titles(&self) -> impl Iterator<Item = &PlannedTitle> {
+        self.titles.iter().filter(|title| title.role != PlannedRole::NotWanted)
+    }
+}
+
 /// Everything the disc phase has at step 5. The disc name is `lookups.name` (the caller builds it once with
 /// `lookup::name::disc_name` and searched with it). Def: T7. Use: T15.
 pub struct PlanInputs<'a> {
@@ -200,6 +221,9 @@ pub struct PlanInputs<'a> {
     pub remembered: Option<&'a Remembered>,
     /// The owner's review decisions, when the plan is made again after review (phase 2 re-plans a copy job on approval).
     pub overrides: Option<&'a Overrides>,
+    /// The plan the job's titles were ripped by, when the plan is made again after the rip (T34-R6); None for a first
+    /// plan. Def: phase 3 pull request 4.
+    pub earlier: Option<&'a Plan>,
     pub sessions: &'a [SeasonSession],
     pub library: &'a LibraryFacts,
     pub settings: &'a Settings,
@@ -213,7 +237,7 @@ pub struct PlanInputs<'a> {
 /// title, and rule 3 runs directly, as TheDiscDB's movie kind would make it anyway; every play-all group of any parts is
 /// left out of the episode-length groups, 8.5 "play all titles are dropped", OR15; when TheDiscDB does not state the
 /// kind and rule 3 plans exactly one feature that is one of those play-all titles, the plan is held at 0.60 with
-/// title_ambiguous and an evidence sentence, so the disc is copied whole, 8.3 rule 3.5 under ruling G1); identify (8.1)
+/// title_ambiguous and an evidence sentence for review, 8.3 rule 3.5 under ruling G1); identify (8.1)
 /// over `inputs.lookups` with `remembered` set to `inputs.remembered.map(|r| r.tmdb)` and `reviewed` to
 /// `inputs.overrides.and_then(|o| o.identity)`; when `identity.original_language` is Some and not English, by_labels
 /// runs again, over the same candidates (J5), with `wanted_languages(identity.original_language)` for a rule 2 plan
@@ -237,10 +261,13 @@ pub struct PlanInputs<'a> {
 /// `Plan.session` is that session or a new one with the disc recorded and no episode assigned (spec 11 Set identity
 /// "attaches the disc to a season session"); None otherwise. A search identity (TmdbOne, TmdbSeveral) whose kind is not
 /// the planned kind adds identity_ambiguous and, unless assigned titles cover the titles (8.8: they stay at 1.00), holds
-/// the title confidence at 0.60 with title_ambiguous, so whole-disc copy mode applies and review never needs the disc
-/// again (6.3, 8.8 "Limits of D1"; a provisional rule: the spec leaves this case to the owner, and the final review's
-/// ruling amends the brief's settled point 12). Err only when
-/// the disc has no title at all. Assigned titles replace the planned ones whole (the owner's Assign titles when it names
+/// the title confidence at 0.60 with title_ambiguous (8.8 "Limits of D1"; a provisional rule: the spec leaves this case
+/// to the owner, and the final review's ruling amends the brief's settled point 12; the mode rule rips such titles
+/// directly, T34-R3). The mode is design part 8.1's (`mode`), and a film ripped directly below the threshold lists its
+/// whole candidate set, each feature followed by the titles still in the running in its group (T34-R2). With
+/// `inputs.earlier` the plan is made again after the rip from this work and the earlier plan (`made_again`, T34-R6).
+/// Err when the disc has no title at all, and for a plan made again whose title roles leave a ripped title out.
+/// Assigned titles replace the planned ones whole (the owner's Assign titles when it names
 /// any title, else the remembered titles when the scan matches every one of them that is not Ignored): their review
 /// reasons go with them, a title they name that the scan lacks is left out, and they make the disc TV when they assign
 /// only episodes and a movie when they assign only features (a sentence says so when the kind changes); assigned
@@ -283,8 +310,9 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
             StructureOutcome::Plan(mut found) => {
                 label_rule_reached = found.rule != TitleRule::Database;
                 // G1: rule 3's only feature is itself 8.5's play-all shape (a play-all of short parts, or extras longer
-                // than the film), so ripping it alone may file the wrong content; the plan is held for whole-disc copy
-                // mode. A disc TheDiscDB knows as a movie keeps such a feature as an ordinary rival (F4).
+                // than the film), so filing it alone may file the wrong content; the plan is held for review. The mode
+                // rule then rips it directly (T34-R3). A disc TheDiscDB knows as a movie keeps such a feature as an
+                // ordinary rival (F4).
                 if kind_source != KindSource::Discdb
                     && found.rule == TitleRule::Structure
                     && matches!(found.features.as_slice(), [feature] if play_all_titles.contains(&feature.title))
@@ -292,7 +320,7 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
                     let title = found.features[0].title;
                     found.hold_ambiguous(format!(
                         "8.3 rule 3.5: the only feature, title {title}, is a play-all of other titles (8.5), so the plan \
-                         is held at 0.60 and the disc is copied whole"
+                         is held at 0.60 for review"
                     ));
                 }
                 found_movie = Some(found);
@@ -424,11 +452,19 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
             (entries, REMEMBERED_CONFIDENCE, Vec::new())
         }
         None => match &planned {
-            Planned::Movie(found) => (movie_entries(found, inputs.library), found.confidence, found.reviews.clone()),
+            Planned::Movie(found) => {
+                (movie_entries(found, inputs.library, false), found.confidence, found.reviews.clone())
+            }
             Planned::Tv(found) => (tv_entries(found), found.confidence, found.reviews.clone()),
         },
     };
-    let titles = planned_titles(disc, entries);
+    // Design part 8.1: a film's candidate set is its features and the titles still in the running in each group rule
+    // 3.4 could not pick; a TV plan's, and assigned titles', is the titles they list.
+    let candidate_count = match (&assigned, &planned) {
+        (None, Planned::Movie(found)) => found.candidates(),
+        _ => entries.len(),
+    };
+    let mut titles = planned_titles(disc, entries);
 
     // The season session (8.5 "A disc joins a session when its identity is confirmed (by TheDiscDB or in review)"): a
     // mapped TV disc whose identity is confirmed (TheDiscDB, a remembered decision or the owner's Set identity; a search
@@ -459,25 +495,33 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
 
     // Not settled by the spec (left to the owner): a search identity of the other kind than the planned disc holds it
     // for review (D1), since its runtime check was its own kind's (8.1). The planned titles may then be the wrong ones
-    // (a TV disc planned as a movie keeps one feature), so they are held at 0.60 with title_ambiguous and the disc is
-    // copied whole (6.3, 8.8 "Limits of D1": review never needs the disc again); assigned titles stay at 1.00.
+    // (a TV disc planned as a movie keeps one feature), so they are held at 0.60 with title_ambiguous (8.8 "Limits of
+    // D1"); the mode rule then rips them directly (T34-R3), and a wrong one needs the disc again (rip-again). Assigned
+    // titles stay at 1.00.
     let kind_review = kind_disagreement(&identity, planned_kind, &mut sentences);
     if kind_review.is_some() && assigned.is_none() {
         title_confidence = title_confidence.min(movie::AMBIGUOUS_TITLE_CONFIDENCE);
         title_reviews.push(ReviewReason::TitleAmbiguous);
         sentences.push(format!(
-            "the kind contradiction holds the titles at {title_confidence:.2} with title_ambiguous, for whole-disc copy \
-             mode (6.3, 8.8 Limits of D1)"
+            "the kind contradiction holds the titles at {title_confidence:.2} with title_ambiguous (8.8 Limits of D1)"
         ));
     }
 
-    // 8.8: identity and title confidence are fixed here; the mode follows the title confidence (6.2, 6.3).
+    // 8.8: identity and title confidence are fixed here; the mode follows the title confidence, the kind and the
+    // candidate set (6.2, 6.3, design part 8.1).
     let reviews = sorted_unique(identity.review.into_iter().chain(title_reviews).chain(kind_review).collect());
-    let planned_mode = mode(title_confidence, settings);
-    sentences.push(mode_sentence(title_confidence, planned_mode));
+    let planned_mode = mode(planned_kind, title_confidence, candidate_count, settings);
+    sentences.push(mode_sentence(planned_kind, title_confidence, candidate_count, settings));
+    // T34-R2: a film ripped directly below the threshold lists its whole candidate set, so every candidate has a key
+    // and a rip. Assigned titles are never widened, and a plan in copy mode keeps its own titles.
+    if let (None, Planned::Movie(found), Mode::Direct) = (&assigned, &planned, planned_mode) {
+        if title_confidence < settings.auto_threshold && candidate_count > found.features.len() {
+            titles = planned_titles(disc, movie_entries(found, inputs.library, true));
+        }
+    }
     let identity_confidence = identity.confidence;
     let labels = label_evidence(disc);
-    Ok(Plan {
+    let planned = Plan {
         identity,
         kind: planned_kind,
         kind_source,
@@ -500,7 +544,81 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
             runtime,
             sentences,
         },
+    };
+    match inputs.earlier {
+        Some(earlier) => made_again(planned, earlier, inputs.overrides),
+        None => Ok(planned),
+    }
+}
+
+/// The evidence sentence of a plan made again after the rip (T34-R6). Def: phase 3 pull request 4.
+pub const MADE_AGAIN: &str =
+    "the plan was made again after the rip: every ripped title keeps its key (phase 3 design, part 6.5)";
+
+/// Ruling T34-R6: the plan made again from `fresh`, the usual work with the owner's answers, and `earlier`, the plan
+/// the titles were ripped by. Kept from `earlier`: every title with its key, order, length, size and source file; the
+/// mode, the kind and its source, the notes and the season session. From `fresh`: the identity, its confidence, its
+/// review reasons (identity_unknown and identity_ambiguous) and the wanted languages, and the evidence, to which
+/// `MADE_AGAIN` is added. With title roles in `answers`: each title's role from them, with the edition name `fresh`
+/// gave it, and `NotWanted` for a title they ignore; the title confidence is 1.00 and the title reasons are gone; a
+/// ripped title they do not name is an Err. Without them: the roles, the title confidence and the title reasons
+/// (`earlier`'s reviews less its identity reasons, as `refresh_identity` takes them) stay. Since only `earlier`'s kept
+/// parts and the usual work go in, making it again from its own result gives the same plan.
+fn made_again(fresh: Plan, earlier: &Plan, answers: Option<&Overrides>) -> Result<Plan, String> {
+    let identity_reason = |reason: &ReviewReason| {
+        matches!(reason, ReviewReason::IdentityUnknown | ReviewReason::IdentityAmbiguous)
+    };
+    let (titles, title_confidence, title_reviews) = match answers.filter(|answers| !answers.titles.is_empty()) {
+        Some(answers) => {
+            let titles = earlier
+                .titles
+                .iter()
+                .map(|ripped| answered_title(ripped, answers, &fresh))
+                .collect::<Result<Vec<_>, String>>()?;
+            (titles, REMEMBERED_CONFIDENCE, Vec::new())
+        }
+        None => (
+            earlier.titles.clone(),
+            earlier.title_confidence,
+            earlier.reviews.iter().copied().filter(|reason| !identity_reason(reason)).collect(),
+        ),
+    };
+    let identity_reviews = fresh.reviews.iter().copied().filter(|reason| identity_reason(reason));
+    let reviews = sorted_unique(identity_reviews.chain(title_reviews).collect());
+    let mut evidence = fresh.evidence;
+    evidence.sentences.push(MADE_AGAIN.to_string());
+    Ok(Plan {
+        identity: fresh.identity,
+        kind: earlier.kind,
+        kind_source: earlier.kind_source,
+        titles,
+        mode: earlier.mode,
+        identity_confidence: fresh.identity_confidence,
+        title_confidence,
+        reviews,
+        notes: earlier.notes.clone(),
+        wanted: fresh.wanted,
+        session: earlier.session.clone(),
+        evidence,
     })
+}
+
+/// A ripped title under the owner's title roles (T34-R6): `NotWanted` when they ignore it, else the role the usual
+/// work's assigned titles gave its scan title. It stays a title of the owner's answers (remembered, not suggested).
+fn answered_title(ripped: &PlannedTitle, answers: &Overrides, fresh: &Plan) -> Result<PlannedTitle, String> {
+    let given = answers.title_role(ripped.title).ok_or_else(|| {
+        format!("the owner's Assign titles does not name title {} ({})", ripped.title, ripped.key)
+    })?;
+    let role = match given {
+        TitleRole::Ignored => PlannedRole::NotWanted,
+        _ => fresh
+            .titles
+            .iter()
+            .find(|planned| planned.title == ripped.title)
+            .map(|planned| planned.role.clone())
+            .ok_or_else(|| format!("title {} ({}) of the earlier plan is not in the scan", ripped.title, ripped.key))?,
+    };
+    Ok(PlannedTitle { role, suggested: false, remembered: true, ..ripped.clone() })
 }
 
 /// The start of the evidence sentence `refresh_identity` adds; a plan whose sentences hold one was planned with a lookup
@@ -594,12 +712,19 @@ fn assigned_roles(inputs: &PlanInputs<'_>, sentences: &mut Vec<String>) -> Optio
 /// Use: T13 (`decision::decide`, `job_features`, and Task 7's `assigned_entries` as Task 13 rewrites it).
 pub(crate) fn assigned_feature(number: u32, role: &TitleRole) -> Option<Feature> {
     match role {
-        TitleRole::Feature => Some(Feature { title: number, edition: None, theatrical: true, siblings: Vec::new() }),
+        TitleRole::Feature => Some(Feature {
+            title: number,
+            edition: None,
+            theatrical: true,
+            siblings: Vec::new(),
+            unpicked: Vec::new(),
+        }),
         TitleRole::Cut { edition } => Some(Feature {
             title: number,
             edition: Some(edition.clone()),
             theatrical: is_theatrical(Some(edition.as_str())),
             siblings: Vec::new(),
+            unpicked: Vec::new(),
         }),
         TitleRole::Episodes { .. } | TitleRole::Ignored => None,
     }
@@ -682,22 +807,21 @@ struct Entry {
 /// The movie titles in feature order (database index order for rule 1, then each labelled cut it does not list (OR5); each
 /// cut's lowest title number for rule 2; group order for rule 3) with 8.4's edition names over the library facts and the
 /// planner's theatrical flag. Two or more structural rivals carry no edition name and are not theatrical: rule 3 names no
-/// cut, and such a plan is held for review, where the owner names the cuts (8.4).
-fn movie_entries(found: &MoviePlan, library: &LibraryFacts) -> Vec<Entry> {
+/// cut, and such a plan is held for review, where the owner names the cuts (8.4). With `with_unpicked` (the candidate
+/// set, T34-R2) each feature is followed by its `unpicked` titles, each with the feature's role.
+fn movie_entries(found: &MoviePlan, library: &LibraryFacts, with_unpicked: bool) -> Vec<Entry> {
     let rivals = found.rule == TitleRule::Structure && found.features.len() >= 2;
     let editions =
         if rivals { vec![None; found.features.len()] } else { movie::edition_names(&found.features, library) };
-    found
-        .features
-        .iter()
-        .zip(editions)
-        .map(|(feature, edition)| Entry {
-            title: feature.title,
-            role: PlannedRole::Feature { edition, theatrical: feature.theatrical && !rivals },
-            suggested: false,
-            remembered: false,
-        })
-        .collect()
+    let mut entries = Vec::new();
+    for (feature, edition) in found.features.iter().zip(editions) {
+        let role = PlannedRole::Feature { edition, theatrical: feature.theatrical && !rivals };
+        let others = if with_unpicked { feature.unpicked.as_slice() } else { &[] };
+        for &title in std::iter::once(&feature.title).chain(others) {
+            entries.push(Entry { title, role: role.clone(), suggested: false, remembered: false });
+        }
+    }
+    entries
 }
 
 /// The episode titles ordered by (season, first episode), those without a season last in title order.
@@ -761,7 +885,7 @@ fn join_session(
         .iter()
         .filter_map(|planned| match &planned.role {
             PlannedRole::Episode(episode) => Some((planned.title, episode)),
-            PlannedRole::Feature { .. } => None,
+            PlannedRole::Feature { .. } | PlannedRole::NotWanted => None,
         })
         .collect();
     let season = episodes.iter().find_map(|(_, episode)| episode.season)?;
@@ -850,7 +974,7 @@ fn kind_source_words(source: KindSource) -> &'static str {
 /// `identity_ambiguous`, with a sentence, when a search identity (8.1 steps 4 and 5) is of the other kind than the
 /// planned disc; None otherwise. The spec does not settle this case (left to the owner): the search's runtime check was
 /// the result's own kind's, so nothing else would hold such a disc (D1). `plan` then also holds the planned titles at
-/// 0.60 with title_ambiguous (whole-disc copy mode, 6.3, 8.8 "Limits of D1") unless assigned titles cover them; this
+/// 0.60 with title_ambiguous (8.8 "Limits of D1") unless assigned titles cover them; this
 /// provisional rule is flagged for the owner with the first. Several plausible results (TmdbSeveral) of which
 /// `identify` picked none (it narrows a mixed-kind list to the planned kind and picks none when every result is of the
 /// other kind) contradict the plan the same way when every plausible result is of the other kind; a mixed-kind list does
@@ -884,13 +1008,26 @@ fn kind_disagreement(identity: &Identity, planned_kind: Kind, sentences: &mut Ve
     Some(ReviewReason::IdentityAmbiguous)
 }
 
-/// The mode the title confidence sets, as a sentence (6.2, 6.3, 8.8).
-fn mode_sentence(title_confidence: f64, planned: Mode) -> String {
-    let mode = match planned {
-        Mode::Direct => "Direct mode (6.2)",
+/// The mode `mode` gives, as a sentence (6.2, 6.3, 8.8; design part 8.1). At or above the threshold
+/// `title confidence 0.90: Direct mode (6.2)`; below it, a TV plan with titles names the TV disc, and any other plan
+/// names its candidate titles and the limit `settings.direct_candidates_max`.
+fn mode_sentence(kind: Kind, title_confidence: f64, candidates: usize, settings: &Settings) -> String {
+    let planned = mode(kind, title_confidence, candidates, settings);
+    if title_confidence >= settings.auto_threshold {
+        return format!("title confidence {title_confidence:.2}: Direct mode (6.2)");
+    }
+    if kind == Kind::Tv && planned == Mode::Direct {
+        return format!("title confidence {title_confidence:.2}, a TV disc: Direct mode for every planned title (8.8)");
+    }
+    let count = match candidates {
+        1 => "1 candidate title".to_string(),
+        n => format!("{n} candidate titles"),
+    };
+    let clause = match planned {
+        Mode::Direct => "Direct mode for all of them (8.8)",
         Mode::Copy => "whole-disc copy mode (6.3)",
     };
-    format!("title confidence {title_confidence:.2}: {mode}")
+    format!("title confidence {title_confidence:.2}, {count} (limit {}): {clause}", settings.direct_candidates_max)
 }
 
 /// Spec 7 "Space checks": 5% over the planned titles' sizes before a Direct rip. Def: T7. Use: phase 2.
@@ -1018,19 +1155,36 @@ mod tests {
 
     #[test]
     fn direct_mode_needs_the_auto_threshold() {
-        let settings = Settings::default();
-        assert_eq!(mode(0.98, &settings), Mode::Direct);
-        assert_eq!(mode(0.85, &settings), Mode::Direct);
-        assert_eq!(mode(0.84, &settings), Mode::Copy);
-        assert_eq!(mode(0.60, &settings), Mode::Copy);
+        // A film of one candidate with no direct rip below the threshold: only the threshold decides.
+        let settings = Settings { direct_candidates_max: 0, ..Settings::default() };
+        assert_eq!(mode(Kind::Movie, 0.98, 1, &settings), Mode::Direct);
+        assert_eq!(mode(Kind::Movie, 0.85, 1, &settings), Mode::Direct);
+        assert_eq!(mode(Kind::Movie, 0.84, 1, &settings), Mode::Copy);
+        assert_eq!(mode(Kind::Movie, 0.60, 1, &settings), Mode::Copy);
     }
 
     #[test]
     fn a_higher_auto_threshold_sends_a_0_85_plan_to_copy_mode() {
-        let settings = Settings { auto_threshold: 0.90, ..Settings::default() };
-        assert_eq!(mode(0.85, &settings), Mode::Copy);
-        assert_eq!(mode(0.90, &settings), Mode::Direct);
-        assert_eq!(mode(0.98, &settings), Mode::Direct);
+        let settings = Settings { auto_threshold: 0.90, direct_candidates_max: 0, ..Settings::default() };
+        assert_eq!(mode(Kind::Movie, 0.85, 1, &settings), Mode::Copy);
+        assert_eq!(mode(Kind::Movie, 0.90, 1, &settings), Mode::Direct);
+        assert_eq!(mode(Kind::Movie, 0.98, 1, &settings), Mode::Direct);
+    }
+
+    #[test]
+    fn the_mode_rule_follows_design_part_8_1() {
+        let settings = Settings::default();
+        assert_eq!(settings.direct_candidates_max, 4);
+        assert_eq!(mode(Kind::Movie, 0.85, 1, &settings), Mode::Direct);
+        assert_eq!(mode(Kind::Movie, 0.60, 1, &settings), Mode::Direct);
+        assert_eq!(mode(Kind::Movie, 0.60, 4, &settings), Mode::Direct);
+        assert_eq!(mode(Kind::Movie, 0.60, 5, &settings), Mode::Copy);
+        assert_eq!(mode(Kind::Movie, 0.60, 0, &settings), Mode::Copy);
+        assert_eq!(mode(Kind::Tv, 0.60, 9, &settings), Mode::Direct);
+        assert_eq!(mode(Kind::Tv, 0.60, 0, &settings), Mode::Copy);
+        let none = Settings { direct_candidates_max: 0, ..Settings::default() };
+        assert_eq!(mode(Kind::Movie, 0.60, 1, &none), Mode::Copy);
+        assert_eq!(mode(Kind::Movie, 0.85, 1, &none), Mode::Direct);
     }
 
     #[test]
@@ -1112,6 +1266,7 @@ mod tests {
             lookups,
             remembered: None,
             overrides: None,
+            earlier: None,
             sessions: &[],
             library,
             settings,
@@ -1714,8 +1869,29 @@ mod tests {
 
     #[test]
     fn mode_sentences_name_the_confidence_and_the_mode() {
-        assert_eq!(mode_sentence(0.90, Mode::Direct), "title confidence 0.90: Direct mode (6.2)");
-        assert_eq!(mode_sentence(0.6, Mode::Copy), "title confidence 0.60: whole-disc copy mode (6.3)");
+        let settings = Settings::default();
+        assert_eq!(mode_sentence(Kind::Movie, 0.90, 1, &settings), "title confidence 0.90: Direct mode (6.2)");
+        assert_eq!(mode_sentence(Kind::Tv, 0.98, 3, &settings), "title confidence 0.98: Direct mode (6.2)");
+        assert_eq!(
+            mode_sentence(Kind::Tv, 0.6, 3, &settings),
+            "title confidence 0.60, a TV disc: Direct mode for every planned title (8.8)"
+        );
+        assert_eq!(
+            mode_sentence(Kind::Movie, 0.6, 1, &settings),
+            "title confidence 0.60, 1 candidate title (limit 4): Direct mode for all of them (8.8)"
+        );
+        assert_eq!(
+            mode_sentence(Kind::Movie, 0.6, 4, &settings),
+            "title confidence 0.60, 4 candidate titles (limit 4): Direct mode for all of them (8.8)"
+        );
+        assert_eq!(
+            mode_sentence(Kind::Movie, 0.6, 5, &settings),
+            "title confidence 0.60, 5 candidate titles (limit 4): whole-disc copy mode (6.3)"
+        );
+        assert_eq!(
+            mode_sentence(Kind::Tv, 0.6, 0, &settings),
+            "title confidence 0.60, 0 candidate titles (limit 4): whole-disc copy mode (6.3)"
+        );
     }
 
     #[test]
@@ -1751,27 +1927,26 @@ mod tests {
         assert_eq!((plan.kind, plan.kind_source), (Kind::Movie, KindSource::Default));
         assert_eq!(plan.titles, vec![planned("t00-00001", 1, feature(None), 6000, 30_000_000_000, Some("00001.mpls"))]);
         // Not settled by the spec (left to the owner): the identity's kind contradicts the plan, so D1 holds the disc,
-        // and the planned titles are held at 0.60 so the disc is copied whole (6.3, 8.8 "Limits of D1").
-        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Copy));
+        // and the planned titles are held at 0.60 (8.8 "Limits of D1"). Its one candidate is ripped directly (T34-R3).
+        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Direct));
         assert_eq!(plan.reviews, vec![ReviewReason::IdentityAmbiguous, ReviewReason::TitleAmbiguous]);
         assert!(plan
             .evidence
             .sentences
             .contains(&"the TMDb identity is TV but the disc is planned as a movie".to_string()));
         assert!(plan.evidence.sentences.contains(
-            &"the kind contradiction holds the titles at 0.60 with title_ambiguous, for whole-disc copy mode (6.3, 8.8 \
-              Limits of D1)"
-                .to_string()
+            &"the kind contradiction holds the titles at 0.60 with title_ambiguous (8.8 Limits of D1)".to_string()
         ));
         assert_eq!(plan.session, None);
     }
 
     #[test]
-    fn firefly_disc_1_without_thediscdb_and_a_tv_search_identity_is_copied_whole() {
+    fn firefly_disc_1_without_thediscdb_and_a_tv_search_identity_is_held() {
         // Firefly disc 1 (DVD) with TheDiscDB unreachable: the double-length pilot defeats 8.2's 15% spread, there is no
         // season marker and a DVD has no play-all rule, so the disc is a movie and rule 3 keeps the pilot alone at 0.85.
         // TMDb's one plausible result is the show, whose episodes last about 43 minutes, so its own TV check passes at
-        // step 4. Copy mode keeps every title on staging, so review can assign the episodes without the disc (D1).
+        // step 4. The plan is held (D1) and its one title is ripped directly (T34-R3): if the episodes are wanted, the
+        // disc is needed again (rip-again).
         let log = pinned_log(FIREFLY_1, FIREFLY_1_API);
         let search = parse_search(&search_json(&[("tv", 1437, "Firefly", "Firefly", "2002-09-20")]), "search.json").unwrap();
         let episodes: &[(u32, &str, Option<u32>)] =
@@ -1783,7 +1958,7 @@ mod tests {
         assert_eq!(plan.identity.step, IdentityStep::TmdbOne);
         assert_eq!(plan.identity.tmdb, Some(show_id(1437)));
         assert_eq!(plan.reviews, vec![ReviewReason::IdentityAmbiguous, ReviewReason::TitleAmbiguous]);
-        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Copy));
+        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Direct));
     }
 
     #[test]
@@ -1801,7 +1976,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unnamed_cut_holds_the_plan_at_0_60_in_copy_mode() {
+    fn an_unnamed_cut_holds_the_plan_at_0_60_for_a_direct_rip() {
         let disc = made_disc(
             true,
             "TWO_CUTS",
@@ -1821,11 +1996,11 @@ mod tests {
                 planned("t01-00002", 2, cut(None), 6000, 31_000_000_000, Some("00002.mpls")),
             ]
         );
-        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Copy));
+        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Direct));
         assert_eq!(plan.reviews, vec![ReviewReason::IdentityUnknown, ReviewReason::UnnamedCut]);
         assert_eq!(
             plan.evidence.sentences.last().map(String::as_str),
-            Some("title confidence 0.60: whole-disc copy mode (6.3)")
+            Some("title confidence 0.60, 2 candidate titles (limit 4): Direct mode for all of them (8.8)")
         );
     }
 
@@ -1847,7 +2022,7 @@ mod tests {
             ]
         );
         assert_eq!(plan.evidence.rivals, vec!["1".to_string(), "2".to_string()]);
-        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Copy));
+        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Direct));
         assert_eq!(plan.reviews, vec![ReviewReason::IdentityUnknown, ReviewReason::MultipleFeatures]);
 
         // 48: only the 50-minute title is kept, one rival (rule 3.5).
@@ -1892,7 +2067,8 @@ mod tests {
         let plan = run(&inputs(&log.disc, log.name_only(), &default, &library));
         assert_eq!((plan.title_confidence, plan.mode), (0.85, Mode::Direct));
 
-        let stricter = Settings { auto_threshold: 0.90, ..Settings::default() };
+        // With no direct rip below the threshold (design part 8.1), so that the threshold alone decides.
+        let stricter = Settings { auto_threshold: 0.90, direct_candidates_max: 0, ..Settings::default() };
         let plan = run(&inputs(&log.disc, log.name_only(), &stricter, &library));
         assert_eq!((plan.title_confidence, plan.mode), (0.85, Mode::Copy));
     }
@@ -1916,7 +2092,7 @@ mod tests {
                 suggested("t02-00003", 3, Some(2), &[3], None),
             ]
         );
-        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Copy));
+        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Direct));
         assert_eq!(plan.reviews, vec![ReviewReason::IdentityUnknown, ReviewReason::TvUnmapped]);
         assert_eq!(plan.session, None);
         assert_eq!(plan.evidence.title_rule, None);
@@ -2069,7 +2245,7 @@ mod tests {
             ]
         );
         assert_eq!(plan.evidence.title_rule, None);
-        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Copy));
+        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Direct));
         assert_eq!(plan.reviews, vec![ReviewReason::IdentityUnknown, ReviewReason::TvUnmapped]);
         // Rule 2 was reached (rule 1 had no record) and MakeMKV did not report Java: the label rule's note (10.2).
         assert_eq!(
@@ -2226,9 +2402,9 @@ mod tests {
         // lists as titles 1 and 2 (00001.m2ts, 00002.m2ts). The 10-minute clip is not episode-length, so under OR1 the
         // group is not rule 3.1's play-all title. TheDiscDB knows the disc as a movie but lists no title, so rule 1 gives
         // no plan and rule 3 runs directly (as TheDiscDB's movie kind would make it anyway): the 110-minute "1,2" and the
-        // 100-minute "1" are rivals (within 10%), whose segments differ by half, so the plan is 0.60 multiple_features in
-        // copy mode. Dropping the play-all-shaped group would have planned the body clip alone at 0.85 and filed the movie
-        // without its last clip.
+        // 100-minute "1" are rivals (within 10%), whose segments differ by half, so the plan is 0.60 multiple_features
+        // and both are ripped directly. Dropping the play-all-shaped group would have planned the body clip alone at
+        // 0.85 and filed the movie without its last clip.
         let disc = made_disc(
             false,
             "FILM_DISC",
@@ -2251,7 +2427,7 @@ mod tests {
         assert_eq!(plan.evidence.title_rule, Some(TitleRule::Structure));
         assert_eq!(plan.evidence.rivals, vec!["1".to_string(), "1,2".to_string()]);
         assert_eq!(plan.titles.iter().map(|planned| planned.title).collect::<Vec<_>>(), vec![1, 3]);
-        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Copy));
+        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Direct));
         assert_eq!(plan.reviews, vec![ReviewReason::MultipleFeatures]);
     }
 
@@ -2259,7 +2435,7 @@ mod tests {
     fn held_play_all_sentence(title: u32) -> String {
         format!(
             "8.3 rule 3.5: the only feature, title {title}, is a play-all of other titles (8.5), so the plan is held at \
-             0.60 and the disc is copied whole"
+             0.60 for review"
         )
     }
 
@@ -2268,7 +2444,7 @@ mod tests {
         // G1: four 11-minute titles (segments 1 to 4) and their 44-minute play-all (title 5), with no TheDiscDB answer,
         // no Java and no season marker. The parts are not episode-length, so under OR1 the play-all is not rule 3.1's
         // and the disc stays a movie; no group lasts feature_min_minutes, so rule 3 keeps the longest, the play-all, as
-        // its one rival. It is 8.5's play-all shape, so the plan is held at 0.60 and the disc is copied whole.
+        // its one rival. It is 8.5's play-all shape, so the plan is held at 0.60; it is ripped directly (T34-R3).
         let disc = made_disc(
             false,
             "EXAMPLE_SHORTS",
@@ -2287,7 +2463,7 @@ mod tests {
         assert_eq!((plan.kind, plan.kind_source), (Kind::Movie, KindSource::Default));
         assert_eq!(plan.evidence.title_rule, Some(TitleRule::Structure));
         assert_eq!(plan.titles.iter().map(|planned| planned.title).collect::<Vec<_>>(), vec![5]);
-        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Copy));
+        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Direct));
         assert!(plan.reviews.contains(&ReviewReason::TitleAmbiguous), "{:?}", plan.reviews);
         assert!(plan.evidence.sentences.contains(&held_play_all_sentence(5)), "{:?}", plan.evidence.sentences);
     }
@@ -2297,7 +2473,8 @@ mod tests {
         // G1: a 95-minute feature (title 1), twelve 10-minute extras (titles 2 to 13, segments 2 to 13) and their
         // 120-minute play-all (title 14). Before OR1 the play-all made this disc TV; under OR1 rule 3 keeps both long
         // groups, and the feature is not within 10% of the play-all, so the play-all is the one rival. Ripping it alone
-        // would file the extras as the film: the plan is held at 0.60 and the disc is copied whole instead.
+        // would file the extras as the film: the plan is held at 0.60 instead, and the play-all is ripped directly
+        // (T34-R3), so review never files it unseen.
         let playlists: Vec<String> = (1..=14).map(|number| format!("{number:05}.mpls")).collect();
         let parts: Vec<String> = (2..=13).map(|segment| segment.to_string()).collect();
         let play_all = parts.join(",");
@@ -2314,7 +2491,7 @@ mod tests {
         assert_eq!((plan.kind, plan.kind_source), (Kind::Movie, KindSource::Default));
         assert_eq!(plan.evidence.title_rule, Some(TitleRule::Structure));
         assert_eq!(plan.titles.iter().map(|planned| planned.title).collect::<Vec<_>>(), vec![14]);
-        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Copy));
+        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Direct));
         assert!(plan.reviews.contains(&ReviewReason::TitleAmbiguous), "{:?}", plan.reviews);
         assert!(plan.evidence.sentences.contains(&held_play_all_sentence(14)), "{:?}", plan.evidence.sentences);
     }
@@ -2354,7 +2531,7 @@ mod tests {
         let plan = run(&inputs(&disc, unknown, &settings, &library));
         assert_eq!((plan.kind, plan.kind_source), (Kind::Movie, KindSource::Default));
         assert_eq!(plan.titles.iter().map(|planned| planned.title).collect::<Vec<_>>(), vec![3]);
-        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Copy));
+        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Direct));
         assert!(plan.reviews.contains(&ReviewReason::TitleAmbiguous), "{:?}", plan.reviews);
         assert!(plan.evidence.sentences.contains(&held_play_all_sentence(3)), "{:?}", plan.evidence.sentences);
     }
@@ -2377,7 +2554,7 @@ mod tests {
     fn several_search_results_all_of_the_other_kind_hold_the_disc_planned_as_a_movie() {
         // The disc of a_search_identity_of_the_other_kind_than_the_planned_disc_is_held (one 100-minute title named
         // SHOW, planned as a movie at 0.85), with two plausible shows of that name: identify picks none (none is of the
-        // planned kind), and every plausible result is TV, so the kind contradiction holds the titles for copy mode.
+        // planned kind), and every plausible result is TV, so the kind contradiction holds the titles at 0.60.
         let disc = made_disc(false, "SHOW", &[made(1, "1:40:00", "16", "00001.mpls", "1", "30000000000", "", ENG)]);
         let name = disc_name(None, disc.volume_label.as_deref());
         let two_shows = search_json(&[("tv", 99, "Show", "Show", "2010-01-01"), ("tv", 98, "Show", "Show", "2005-03-24")]);
@@ -2387,7 +2564,7 @@ mod tests {
         assert_eq!((plan.identity.step, plan.identity.tmdb), (IdentityStep::TmdbSeveral, None));
         assert_eq!(plan.identity.plausible, vec![show_id(99), show_id(98)]);
         assert_eq!((plan.kind, plan.kind_source), (Kind::Movie, KindSource::Default));
-        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Copy));
+        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Direct));
         assert_eq!(plan.reviews, vec![ReviewReason::IdentityAmbiguous, ReviewReason::TitleAmbiguous]);
         assert!(plan
             .evidence
@@ -2421,7 +2598,7 @@ mod tests {
         let plan = run(&inputs(&disc, lookups, &settings, &library));
         assert_eq!(plan.titles.iter().map(|planned| planned.role.clone()).collect::<Vec<_>>(), vec![cut(None)]);
         assert!(plan.reviews.contains(&ReviewReason::UnnamedCut), "{:?}", plan.reviews);
-        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Copy));
+        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Direct));
         let decision = crate::decision::decide(&crate::decision::DecisionInputs {
             plan: &plan,
             disc: &disc,
@@ -2798,7 +2975,7 @@ mod tests {
         let plan = run(&planned_inputs);
         assert_eq!(plan.identity_confidence, 1.00);
         assert_eq!(plan.titles.len(), 2);
-        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Copy));
+        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Direct));
         assert_eq!(plan.reviews, vec![ReviewReason::MultipleFeatures]);
     }
 
@@ -2863,7 +3040,7 @@ mod tests {
         // Direct job that silently leaves the other cut out (8.8 "Limits of D1"). The titles are planned instead.
         assert_eq!(plan.titles.len(), 2);
         assert!(plan.titles.iter().all(|planned| !planned.remembered));
-        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Copy));
+        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Direct));
         assert_eq!(plan.reviews, vec![ReviewReason::MultipleFeatures]);
         assert!(plan
             .evidence
@@ -2908,7 +3085,7 @@ mod tests {
         assert_eq!((plan.identity.step, plan.identity_confidence), (IdentityStep::Reviewed, 1.00));
         assert_eq!((plan.identity.tmdb, plan.identity.review), (Some(movie_id(6537)), None));
         // Set identity covers the identity only (8.8): the titles stay ambiguous.
-        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Copy));
+        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Direct));
         assert_eq!(plan.reviews, vec![ReviewReason::MultipleFeatures]);
     }
 
@@ -3006,7 +3183,13 @@ mod tests {
         let role = TitleRole::Cut { edition: "Theatrical Version".to_string() };
         assert_eq!(
             assigned_feature(1, &role),
-            Some(Feature { title: 1, edition: Some("Theatrical Version".to_string()), theatrical: true, siblings: Vec::new() })
+            Some(Feature {
+                title: 1,
+                edition: Some("Theatrical Version".to_string()),
+                theatrical: true,
+                siblings: Vec::new(),
+                unpicked: Vec::new(),
+            })
         );
     }
 
@@ -3033,7 +3216,7 @@ mod tests {
                 suggested("t02-00003", 3, Some(2), &[6], None),
             ]
         );
-        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Copy));
+        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Direct));
         assert_eq!(plan.reviews, vec![ReviewReason::TvUnmapped]);
         // Spec 11 Set identity "attaches the disc to a season session": the disc is recorded, no episode is assigned.
         let earlier = "EARLIER".to_string();
@@ -3093,7 +3276,7 @@ mod tests {
         planned_inputs.overrides = Some(&overrides);
         let plan = run(&planned_inputs);
         assert_eq!(plan.identity.step, IdentityStep::Reviewed);
-        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Copy));
+        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Direct));
         assert_eq!(plan.reviews, vec![ReviewReason::TitleAmbiguous]);
 
         // 105 minutes: 4.8% off, within rule 4's 10%.
@@ -3104,6 +3287,432 @@ mod tests {
         let plan = run(&planned_inputs);
         assert_eq!((plan.title_confidence, plan.mode), (0.85, Mode::Direct));
         assert_eq!(plan.reviews, Vec::<ReviewReason>::new());
+    }
+
+    /// Spanish audio only (Dolby Digital 5.1).
+    const SPA: &[&[(u32, &str)]] = &[SPA_AC3];
+
+    /// Two 100-minute rival features without Java whose segment maps differ by 0.25 (8.3 rule 3.6): each group has
+    /// one title, so rule 3.4 picks in both, and the plan is 0.60 with title_ambiguous.
+    fn two_rival_cuts() -> Disc {
+        made_disc(
+            false,
+            "TWO_CUTS",
+            &[
+                made(1, "1:40:00", "16", "00001.mpls", "1,2,3,4,5,6,7,8", "30000000000", "", ENG),
+                made(2, "1:40:00", "16", "00002.mpls", "1,2,3,4,5,6,7,9", "31000000000", "", ENG),
+            ],
+        )
+    }
+
+    /// One rival group of three 100-minute titles on segment map 1, without Java: titles 1 and 2 have chapters and
+    /// different audio (English, Spanish), so rule 3.4 cannot pick between them; title 3 has no chapters.
+    fn three_in_one_group() -> Disc {
+        made_disc(
+            false,
+            "ONE_GROUP",
+            &[
+                made(1, "1:40:00", "16", "00001.mpls", "1", "30000000000", "", ENG),
+                made(2, "1:40:00", "16", "00002.mpls", "1", "31000000000", "", SPA),
+                made(3, "1:40:00", "0", "00003.mpls", "1", "32000000000", "", ENG),
+            ],
+        )
+    }
+
+    #[test]
+    fn two_rival_cuts_are_both_planned_for_a_direct_rip() {
+        let disc = two_rival_cuts();
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let plan = run(&inputs(&disc, LookupInputs::default(), &settings, &library));
+        assert_eq!(plan.evidence.rivals.len(), 2);
+        assert_eq!(
+            plan.titles,
+            vec![
+                planned("t00-00001", 1, cut(None), 6000, 30_000_000_000, Some("00001.mpls")),
+                planned("t01-00002", 2, cut(None), 6000, 31_000_000_000, Some("00002.mpls")),
+            ]
+        );
+        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Direct));
+        assert!(plan.reviews.contains(&ReviewReason::TitleAmbiguous), "{:?}", plan.reviews);
+        assert_eq!(
+            plan.evidence.sentences.last().map(String::as_str),
+            Some("title confidence 0.60, 2 candidate titles (limit 4): Direct mode for all of them (8.8)")
+        );
+    }
+
+    #[test]
+    fn a_group_rule_3_4_could_not_pick_lists_its_other_titles_after_its_pick() {
+        let disc = three_in_one_group();
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let plan = run(&inputs(&disc, LookupInputs::default(), &settings, &library));
+        let groups: Vec<Vec<u32>> = plan.evidence.groups.iter().map(|group| group.titles.clone()).collect();
+        assert_eq!(groups, vec![vec![1, 2, 3]]);
+        // The pick, title 1, then title 2, which was still in the running, with the pick's role. Title 3 has no
+        // chapters, so rule 3.4 set it aside before it failed to pick (question 2): it is not a candidate.
+        assert_eq!(
+            plan.titles,
+            vec![
+                planned("t00-00001", 1, feature(None), 6000, 30_000_000_000, Some("00001.mpls")),
+                planned("t01-00002", 2, feature(None), 6000, 31_000_000_000, Some("00002.mpls")),
+            ]
+        );
+        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Direct));
+        assert!(plan.reviews.contains(&ReviewReason::TitleAmbiguous), "{:?}", plan.reviews);
+        assert_eq!(
+            plan.evidence.sentences.last().map(String::as_str),
+            Some("title confidence 0.60, 2 candidate titles (limit 4): Direct mode for all of them (8.8)")
+        );
+    }
+
+    #[test]
+    fn five_candidates_plan_copy_mode_with_the_plans_own_titles() {
+        // Five rival groups of 130 minutes (longer than an episode, so 8.2 says movie) whose segments share nothing.
+        let playlists: Vec<String> = (1..=5).map(|number| format!("{number:05}.mpls")).collect();
+        let segments: Vec<String> = (1..=5).map(|number| number.to_string()).collect();
+        let titles: Vec<Made<'_>> = (0..5)
+            .map(|index| {
+                made(index as u32 + 1, "2:10:00", "20", &playlists[index], &segments[index], "40000000000", "", ENG)
+            })
+            .collect();
+        let disc = made_disc(false, "FIVE_CUTS", &titles);
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let plan = run(&inputs(&disc, LookupInputs::default(), &settings, &library));
+        assert_eq!(plan.kind, Kind::Movie);
+        let expected: Vec<PlannedTitle> = (0..5)
+            .map(|index| {
+                let key = format!("t{index:02}-{:05}", index + 1);
+                planned(&key, index as u32 + 1, cut(None), 7800, 40_000_000_000, Some(playlists[index].as_str()))
+            })
+            .collect();
+        assert_eq!(plan.titles, expected);
+        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Copy));
+        assert_eq!(
+            plan.evidence.sentences.last().map(String::as_str),
+            Some("title confidence 0.60, 5 candidate titles (limit 4): whole-disc copy mode (6.3)")
+        );
+    }
+
+    #[test]
+    fn direct_candidates_max_0_copies_every_film_below_the_threshold() {
+        let none = Settings { direct_candidates_max: 0, ..Settings::default() };
+        let library = LibraryFacts::default();
+
+        let disc = two_rival_cuts();
+        let plan = run(&inputs(&disc, LookupInputs::default(), &none, &library));
+        assert_eq!((plan.title_confidence, plan.mode, plan.titles.len()), (0.60, Mode::Copy, 2));
+        assert_eq!(
+            plan.evidence.sentences.last().map(String::as_str),
+            Some("title confidence 0.60, 2 candidate titles (limit 0): whole-disc copy mode (6.3)")
+        );
+
+        // A plan in copy mode lists its titles as today: the pick alone, without the titles still in the running.
+        let disc = three_in_one_group();
+        let plan = run(&inputs(&disc, LookupInputs::default(), &none, &library));
+        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Copy));
+        assert_eq!(plan.titles.iter().map(|planned| planned.title).collect::<Vec<_>>(), vec![1]);
+
+        // One feature held by rule 4: one candidate, Direct by default and Copy with 0.
+        let disc = one_feature("30000000000");
+        let overrides = Overrides { identity: Some(movie_id(6537)), ..Overrides::default() };
+        let far = orphanage_record("en", Some(120));
+        let default = Settings::default();
+        let direct = "title confidence 0.60, 1 candidate title (limit 4): Direct mode for all of them (8.8)";
+        let copy = "title confidence 0.60, 1 candidate title (limit 0): whole-disc copy mode (6.3)";
+        for (settings, expected, sentence) in [(&default, Mode::Direct, direct), (&none, Mode::Copy, copy)] {
+            let lookups = LookupInputs { record: Some(&far), ..LookupInputs::default() };
+            let mut planned_inputs = inputs(&disc, lookups, settings, &library);
+            planned_inputs.overrides = Some(&overrides);
+            let plan = run(&planned_inputs);
+            assert_eq!((plan.title_confidence, plan.mode, plan.titles.len()), (0.60, expected, 1));
+            assert_eq!(plan.evidence.sentences.last().map(String::as_str), Some(sentence));
+        }
+
+        // At or above the threshold the limit does not count.
+        let disc = one_feature("30000000000");
+        let plan = run(&inputs(&disc, LookupInputs::default(), &none, &library));
+        assert_eq!((plan.title_confidence, plan.mode), (0.85, Mode::Direct));
+        assert_eq!(
+            plan.evidence.sentences.last().map(String::as_str),
+            Some("title confidence 0.85: Direct mode (6.2)")
+        );
+    }
+
+    #[test]
+    fn a_plan_with_no_candidate_is_copy_mode() {
+        // One 100-second title: shorter than minlength_s, so nothing passes the candidate filter and rule 3 plans no
+        // feature.
+        let disc = made_disc(false, "SHORT", &[made(1, "0:01:40", "0", "00001.mpls", "1", "100000000", "", ENG)]);
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let plan = run(&inputs(&disc, LookupInputs::default(), &settings, &library));
+        assert_eq!(plan.evidence.candidates, Vec::<u32>::new());
+        assert_eq!(plan.titles, Vec::<PlannedTitle>::new());
+        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Copy));
+        assert_eq!(
+            plan.evidence.sentences.last().map(String::as_str),
+            Some("title confidence 0.60, 0 candidate titles (limit 4): whole-disc copy mode (6.3)")
+        );
+    }
+
+    #[test]
+    fn an_unmapped_tv_disc_is_planned_for_a_direct_rip() {
+        // The disc of an_unmapped_tv_disc_is_suggested_by_runtime_at_0_60_with_tv_unmapped.
+        let disc = episodes_disc("SHOW_S2_D1", true);
+        let name = disc_name(None, disc.volume_label.as_deref());
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let lookups = LookupInputs { name: name.as_ref(), ..LookupInputs::default() };
+        let plan = run(&inputs(&disc, lookups, &settings, &library));
+        assert_eq!(plan.kind, Kind::Tv);
+        assert_eq!(plan.titles.len(), 3);
+        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Direct));
+        assert_eq!(
+            plan.evidence.sentences.last().map(String::as_str),
+            Some("title confidence 0.60, a TV disc: Direct mode for every planned title (8.8)")
+        );
+    }
+
+    #[test]
+    fn assigned_titles_are_never_widened() {
+        // A remembered decision that names title 1 of the group rule 3.4 cannot decide: the plan lists title 1 alone.
+        let disc = three_in_one_group();
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let remembered = remembered_film(vec![remembered_title("00001.mpls", "1", 6000, TitleRole::Feature)]);
+        let mut planned_inputs = inputs(&disc, LookupInputs::default(), &settings, &library);
+        planned_inputs.remembered = Some(&remembered);
+        let plan = run(&planned_inputs);
+        assert_eq!(
+            plan.titles,
+            vec![PlannedTitle {
+                remembered: true,
+                ..planned("t00-00001", 1, feature(None), 6000, 30_000_000_000, Some("00001.mpls"))
+            }]
+        );
+        assert_eq!((plan.title_confidence, plan.mode), (1.00, Mode::Direct));
+    }
+
+    /// The first plan of `two_rival_cuts`: both titles ripped as unnamed rivals at 0.60, with no identity (T34-R2).
+    fn two_cuts_first_plan(disc: &Disc) -> Plan {
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        run(&inputs(disc, LookupInputs::default(), &settings, &library))
+    }
+
+    /// The plan of `disc` made again from `earlier` with the owner's `answers` (T34-R6).
+    fn made_again(disc: &Disc, earlier: &Plan, answers: &Overrides) -> Result<Plan, String> {
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let mut again = inputs(disc, LookupInputs::default(), &settings, &library);
+        again.overrides = Some(answers);
+        again.earlier = Some(earlier);
+        plan(&again)
+    }
+
+    /// Answers that give these title roles, in the order given.
+    fn title_roles(roles: &[(u32, TitleRole)]) -> Overrides {
+        Overrides {
+            titles: roles
+                .iter()
+                .map(|(title, role)| TitleOverrideEntry { title: *title, role: role.clone() })
+                .collect(),
+            ..Overrides::default()
+        }
+    }
+
+    fn extended_cut() -> TitleRole {
+        TitleRole::Cut { edition: "Extended Cut".to_string() }
+    }
+
+    /// What a ripped title keeps whatever the answers say: its key, scan title, length, size and source file.
+    fn ripped_facts(plan: &Plan) -> Vec<(String, u32, Option<u32>, Option<u64>, Option<String>)> {
+        plan.titles
+            .iter()
+            .map(|title| (title.key.clone(), title.title, title.seconds, title.size, title.source_file.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn a_plan_made_again_keeps_every_ripped_titles_key_and_order() {
+        let disc = two_rival_cuts();
+        let first = two_cuts_first_plan(&disc);
+        // The answers name title 2 before title 1.
+        let answers = title_roles(&[(2, TitleRole::Feature), (1, extended_cut())]);
+        let again = made_again(&disc, &first, &answers).unwrap();
+        assert_eq!(ripped_facts(&again), ripped_facts(&first));
+        assert_eq!(
+            ripped_facts(&first),
+            vec![
+                ("t00-00001".to_string(), 1, Some(6000), Some(30_000_000_000), Some("00001.mpls".to_string())),
+                ("t01-00002".to_string(), 2, Some(6000), Some(31_000_000_000), Some("00002.mpls".to_string())),
+            ]
+        );
+        // With title 1 not wanted, a plan made anew would key title 2 t00; made again it keeps t01.
+        let answers = title_roles(&[(1, TitleRole::Ignored), (2, TitleRole::Feature)]);
+        let again = made_again(&disc, &first, &answers).unwrap();
+        assert_eq!(ripped_facts(&again), ripped_facts(&first));
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let mut anew = inputs(&disc, LookupInputs::default(), &settings, &library);
+        anew.overrides = Some(&answers);
+        assert_eq!(run(&anew).titles.iter().map(|title| title.key.as_str()).collect::<Vec<_>>(), vec!["t00-00002"]);
+    }
+
+    #[test]
+    fn title_roles_give_names_and_a_title_confidence_of_1_00() {
+        let disc = two_rival_cuts();
+        let first = two_cuts_first_plan(&disc);
+        let answers = title_roles(&[(1, TitleRole::Feature), (2, extended_cut())]);
+        let again = made_again(&disc, &first, &answers).unwrap();
+        assert_eq!(
+            again.titles.iter().map(|title| title.role.clone()).collect::<Vec<_>>(),
+            vec![
+                PlannedRole::Feature { edition: Some("Theatrical Cut".to_string()), theatrical: true },
+                PlannedRole::Feature { edition: Some("Extended Cut".to_string()), theatrical: false },
+            ]
+        );
+        assert!(again.titles.iter().all(|title| title.remembered && !title.suggested));
+        assert_eq!(again.title_confidence, 1.00);
+        assert!(!again.reviews.contains(&ReviewReason::TitleAmbiguous), "{:?}", again.reviews);
+        // The title reasons are gone; the identity's stay.
+        assert_eq!(again.reviews, vec![ReviewReason::IdentityUnknown]);
+        assert_eq!(
+            again.evidence.sentences.last().map(String::as_str),
+            Some("the plan was made again after the rip: every ripped title keeps its key (phase 3 design, part 6.5)")
+        );
+    }
+
+    #[test]
+    fn an_ignored_title_stays_in_the_plan_as_not_wanted() {
+        let disc = two_rival_cuts();
+        let first = two_cuts_first_plan(&disc);
+        let answers = title_roles(&[(1, TitleRole::Feature), (2, TitleRole::Ignored)]);
+        let again = made_again(&disc, &first, &answers).unwrap();
+        assert_eq!(again.titles.len(), 2);
+        assert_eq!((again.titles[1].key.as_str(), &again.titles[1].role), ("t01-00002", &PlannedRole::NotWanted));
+        let wanted: Vec<&str> = again.wanted_titles().map(|title| title.key.as_str()).collect();
+        assert_eq!(wanted, vec!["t00-00001"]);
+        // The one wanted feature is the lone theatrical cut, so it has no edition name (8.4).
+        assert_eq!(again.titles[0].role, PlannedRole::Feature { edition: None, theatrical: true });
+        // Spelt as T34-R5 writes it.
+        assert_eq!(serde_json::to_value(&PlannedRole::NotWanted).unwrap(), json!({"role": "not_wanted"}));
+        let read: PlannedRole = serde_json::from_value(json!({"role": "not_wanted"})).unwrap();
+        assert_eq!(read, PlannedRole::NotWanted);
+    }
+
+    #[test]
+    fn an_identity_alone_keeps_the_roles_and_the_title_confidence() {
+        let disc = two_rival_cuts();
+        let first = two_cuts_first_plan(&disc);
+        assert!(first.reviews.contains(&ReviewReason::IdentityUnknown), "{:?}", first.reviews);
+        let answers = Overrides { identity: Some(movie_id(6537)), ..Overrides::default() };
+        let again = made_again(&disc, &first, &answers).unwrap();
+        assert_eq!((again.identity.step, again.identity_confidence), (IdentityStep::Reviewed, 1.00));
+        assert_eq!(again.identity.tmdb, Some(movie_id(6537)));
+        assert_eq!(again.titles, first.titles);
+        assert_eq!(again.title_confidence, first.title_confidence);
+        assert!(again.reviews.contains(&ReviewReason::TitleAmbiguous), "{:?}", again.reviews);
+        assert!(!again.reviews.contains(&ReviewReason::IdentityUnknown), "{:?}", again.reviews);
+        // T34-R6: the plan made again holds no sentence of refresh_identity.
+        assert!(!again.evidence.sentences.iter().any(|sentence| sentence.starts_with(REFRESHED_IDENTITY)));
+    }
+
+    #[test]
+    fn a_plan_made_again_keeps_the_mode_the_kind_and_the_notes() {
+        let disc = two_rival_cuts();
+        // An earlier plan whose mode, kind, notes and season session the usual work would not give.
+        let mut earlier = two_cuts_first_plan(&disc);
+        earlier.mode = Mode::Copy;
+        earlier.kind = Kind::Tv;
+        earlier.kind_source = KindSource::SeasonMarker;
+        earlier.notes.push(Noted { note: Note::DirectModeFallback, stream: None, detail: "made up".to_string() });
+        earlier.session = Some(SeasonSession::new(99, 1, None));
+        let identity = Overrides { identity: Some(movie_id(6537)), ..Overrides::default() };
+        let roles = title_roles(&[(1, TitleRole::Feature), (2, extended_cut())]);
+        for answers in [identity, roles] {
+            let again = made_again(&disc, &earlier, &answers).unwrap();
+            assert_eq!((again.mode, again.kind, again.kind_source), (Mode::Copy, Kind::Tv, KindSource::SeasonMarker));
+            assert_eq!(again.notes, earlier.notes);
+            assert_eq!(again.session, earlier.session);
+        }
+    }
+
+    #[test]
+    fn making_the_plan_again_twice_gives_the_same_plan() {
+        let disc = two_rival_cuts();
+        let first = two_cuts_first_plan(&disc);
+        let made_again_sentence =
+            "the plan was made again after the rip: every ripped title keeps its key (phase 3 design, part 6.5)";
+        let identity = Overrides { identity: Some(movie_id(6537)), ..Overrides::default() };
+        let roles = title_roles(&[(1, TitleRole::Feature), (2, extended_cut())]);
+        for answers in [roles, identity] {
+            let once = made_again(&disc, &first, &answers).unwrap();
+            let twice = made_again(&disc, &once, &answers).unwrap();
+            assert_eq!(twice, once);
+            let count = once.evidence.sentences.iter().filter(|sentence| *sentence == made_again_sentence).count();
+            assert_eq!(count, 1);
+        }
+    }
+
+    #[test]
+    fn a_role_list_that_leaves_a_ripped_title_out_is_an_error() {
+        let disc = two_rival_cuts();
+        let first = two_cuts_first_plan(&disc);
+        let answers = title_roles(&[(1, TitleRole::Feature)]);
+        assert_eq!(
+            made_again(&disc, &first, &answers),
+            Err("the owner's Assign titles does not name title 2 (t01-00002)".to_string())
+        );
+    }
+
+    #[test]
+    fn a_ripped_title_the_scan_lacks_is_an_error() {
+        let disc = two_rival_cuts();
+        let mut first = two_cuts_first_plan(&disc);
+        // An earlier plan that ripped a title 9, which this scan does not have.
+        let mut lost = first.titles[1].clone();
+        (lost.key, lost.title) = ("t02-00009".to_string(), 9);
+        first.titles.push(lost);
+        let answers = title_roles(&[(1, TitleRole::Feature), (2, TitleRole::Ignored), (9, extended_cut())]);
+        assert_eq!(
+            made_again(&disc, &first, &answers),
+            Err("title 9 (t02-00009) of the earlier plan is not in the scan".to_string())
+        );
+    }
+
+    #[test]
+    fn a_new_identity_makes_the_wanted_languages_anew() {
+        let disc = two_rival_cuts();
+        let first = two_cuts_first_plan(&disc);
+        assert_eq!(first.wanted, wanted_languages(None));
+        let record = tmdb_movie_json(6537, "Film", "Film", "2010-01-01", "es", Some(100));
+        let tmdb = parse_movie(&record, "movie.json").unwrap();
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let lookups = LookupInputs { record: Some(&tmdb), ..LookupInputs::default() };
+        let answers = Overrides { identity: Some(movie_id(6537)), ..Overrides::default() };
+        let mut again = inputs(&disc, lookups, &settings, &library);
+        again.overrides = Some(&answers);
+        again.earlier = Some(&first);
+        let again = plan(&again).unwrap();
+        assert_eq!(again.identity.tmdb, Some(movie_id(6537)));
+        assert_eq!(again.wanted, wanted_languages(Some("es")));
+    }
+
+    #[test]
+    fn an_identity_and_title_roles_together_give_both() {
+        let disc = two_rival_cuts();
+        let first = two_cuts_first_plan(&disc);
+        let roles = title_roles(&[(1, TitleRole::Feature), (2, extended_cut())]);
+        let answers = Overrides { identity: Some(movie_id(6537)), ..roles };
+        let again = made_again(&disc, &first, &answers).unwrap();
+        assert_eq!((again.identity.step, again.identity.tmdb), (IdentityStep::Reviewed, Some(movie_id(6537))));
+        assert_eq!(again.identity_confidence, 1.00);
+        assert_eq!(ripped_facts(&again), ripped_facts(&first));
+        assert_eq!(
+            again.titles.iter().map(|title| title.role.clone()).collect::<Vec<_>>(),
+            vec![
+                PlannedRole::Feature { edition: Some("Theatrical Cut".to_string()), theatrical: true },
+                PlannedRole::Feature { edition: Some("Extended Cut".to_string()), theatrical: false },
+            ]
+        );
+        assert_eq!(again.title_confidence, 1.00);
+        assert_eq!(again.reviews, Vec::<ReviewReason>::new());
+        let twice = made_again(&disc, &again, &answers).unwrap();
+        assert_eq!(twice, again);
     }
 
     #[test]
@@ -3135,7 +3744,9 @@ mod tests {
     #[test]
     fn a_whole_disc_copy_needs_the_disc_size_plus_2_percent() {
         let disc = two_rivals();
-        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        // With no direct rip below the threshold (design part 8.1), so that the plan is in copy mode.
+        let settings = Settings { direct_candidates_max: 0, ..Settings::default() };
+        let library = LibraryFacts::default();
         let plan = run(&inputs(&disc, LookupInputs::default(), &settings, &library));
         assert_eq!(plan.mode, Mode::Copy);
         // The 56.9 GB UHD of EXP-03: 56,900,000,000 bytes times 1.02; the planned titles do not count in copy mode.

@@ -288,7 +288,10 @@ fn settings_set_clearing_the_last_problem_turns_present_discs_into_arrivals() {
 
 #[test]
 fn settings_set_does_not_turn_a_handled_disc_into_an_arrival_again() {
-    let h = stand_in(&["movie-direct", "movie-direct-copy-plan"], settings());
+    // T34-R4: no film below the threshold is ripped directly, so this plan is in copy mode and fails.
+    let mut copy_only = settings();
+    copy_only["direct_candidates_max"] = json!(0);
+    let h = stand_in(&["movie-direct", "movie-direct-copy-plan"], copy_only);
     let mut c = Client::open(&h);
     c.snapshot();
     h.insert("tok0", DISC_A);
@@ -804,7 +807,10 @@ fn a_retry_queues_behind_an_earlier_arrival() {
 /// never happened and waiting for a pull and a reinsertion.
 #[test]
 fn a_retry_after_a_restart_plans_again_with_the_disc_left_in() {
-    let h = stand_in(&["movie-direct", "movie-direct-copy-plan"], settings());
+    // T34-R4: no film below the threshold is ripped directly, so this plan is in copy mode and fails.
+    let mut copy_only = settings();
+    copy_only["direct_candidates_max"] = json!(0);
+    let h = stand_in(&["movie-direct", "movie-direct-copy-plan"], copy_only);
     h.insert("tok0", DISC_A);
     h.run_until("Failed");
     let id = h.job_ids().pop().unwrap();
@@ -827,7 +833,10 @@ fn a_retry_after_a_restart_plans_again_with_the_disc_left_in() {
 /// restart, so the Retry's Plan reads the answers saved there instead of an empty book.
 #[test]
 fn a_retry_after_a_restart_plans_with_the_saved_answers() {
-    let h = stand_in(&["movie-direct", "movie-direct-copy-plan"], settings());
+    // T34-R4: no film below the threshold is ripped directly, so this plan is in copy mode and fails.
+    let mut copy_only = settings();
+    copy_only["direct_candidates_max"] = json!(0);
+    let h = stand_in(&["movie-direct", "movie-direct-copy-plan"], copy_only);
     h.insert("tok0", DISC_A);
     h.run_until("Failed");
     let id = h.job_ids().pop().unwrap();
@@ -1666,17 +1675,22 @@ fn a_misspelt_key_is_refused_naming_it() {
     assert_unchanged(&h, &id, before);
 }
 
+/// A season answer is refused before anything else; a titles answer is checked against the job's sheet, so one that
+/// leaves the job's only title not wanted is refused with sentence 15 (T34-R8).
 #[test]
-fn identity_and_titles_answers_wait_for_a_later_version() {
+fn a_season_answer_is_refused_and_titles_answers_are_checked_against_the_sheet() {
     let (h, mut c, id, _) = held_two_subs();
     let before = h.transitions(&id).len();
     assert_eq!(c.err("review_action", json!({"job": id, "action": "approve", "overrides": {"season": 2}})),
                "this version does not take season answers yet");
-    let titles = json!({"titles": [{"title": 0, "role": "ignored"}], "season": 2});
+    let (_, title, stream, _) = kept_subtitle(&h, &id);
+    let titles = json!({"titles": [{"title": title, "role": "ignored"}], "season": 2});
     assert_eq!(c.err("review_action", json!({"job": id, "action": "approve", "overrides": titles})),
                "this version does not take season answers yet");
+    let ignored = json!({"titles": [{"title": title, "role": "ignored"}]});
+    assert_eq!(c.err("review_action", json!({"job": id, "action": "approve", "overrides": ignored})),
+               "the answers leave no title to file: at least one title must be the film or a named cut");
     // A whole serialised Overrides with nothing in those three keys is not refused for them.
-    let (_, title, stream, _) = kept_subtitle(&h, &id);
     let whole = json!({"identity": null, "season": null, "titles": [], "audio": [], "collision": [],
                        "subtitles": [{"title": title, "stream": stream, "action": "bogus"}]});
     let refused = c.err("review_action", json!({"job": id, "action": "approve", "overrides": whole}));
@@ -1905,14 +1919,19 @@ fn a_second_refinalise_while_the_first_is_checked_is_refused() {
     assert_eq!(refinalised, 1);
 }
 
+/// On a filed job too: a season answer is refused, and a titles answer that leaves the job's only title not wanted is
+/// refused with sentence 15; the filed file stays as it is.
 #[test]
-fn identity_and_titles_answers_are_still_refused_on_a_filed_job() {
+fn on_a_filed_job_a_season_answer_is_refused_and_titles_answers_are_checked() {
     let (h, mut c, id, target) = filed_two_subs();
     let (before, bytes) = (h.transitions(&id).len(), fs::read(&target).unwrap());
     let season = json!({"job": id, "action": "refinalise", "overrides": {"season": 2}});
     assert_eq!(c.err("review_action", season), "this version does not take season answers yet");
-    let titles = json!({"job": id, "action": "refinalise", "overrides": {"titles": [{"title": 0, "role": "ignored"}]}});
-    assert_eq!(c.err("review_action", titles), "this version does not take titles answers yet");
+    let title = h.record(&id).titles[0].scan_title;
+    let ignored = json!({"titles": [{"title": title, "role": "ignored"}]});
+    let titles = json!({"job": id, "action": "refinalise", "overrides": ignored});
+    assert_eq!(c.err("review_action", titles),
+               "the answers leave no title to file: at least one title must be the film or a named cut");
     assert_still_filed(&h, &id, before, &target, &bytes);
 }
 
@@ -2306,7 +2325,7 @@ fn evidence(item: &Value, kind: &str) -> Vec<String> {
 fn review_returns_the_document_of_a_held_job_with_its_subtitle_lines() {
     let (h, mut c, id, _) = held_two_subs();
     let doc = c.ok("review", json!({"job": id}));
-    assert_eq!(doc["format"], json!("lazymkv review document v1"));
+    assert_eq!(doc["format"], json!("lazymkv review document v2"));
     assert_eq!(doc["job"], json!(id));
     let items = subtitle_items(&doc);
     assert_eq!(items.len(), 2, "{doc}");

@@ -51,6 +51,9 @@ pub(crate) const UI_QUIT_REFUSED: &str = "ui_quit waits for phase 5's user inter
 /// Use: T26.
 pub(crate) const STOPPING: &str = "the engine is stopping (design part 3.8)";
 
+/// An `identity_search` whose name is empty or blank (sentence 21). Def: phase 3 pull request 4, Task 10.
+pub(crate) const SEARCH_NEEDS_A_NAME: &str = "identity_search needs a name to search for";
+
 /// `no job <id>` (Ruling S76). Def: T26. Use: T26.
 pub(crate) fn no_job(id: &str) -> String {
     format!("no job {id}")
@@ -105,6 +108,12 @@ pub(crate) fn not_filed(id: &str, state: &State) -> String {
 /// T33-R15). Def: T33-12.
 pub(crate) fn already_refiling(id: &str) -> String {
     format!("job {id} is already queued to file again")
+}
+
+/// Sentence 21's second half: a `review_action` for a job whose approval waits while TMDb is asked for its identity's
+/// record (ruling T34-R11). Def: phase 3 pull request 4, Task 11.
+pub(crate) fn already_answered(id: &str) -> String {
+    format!("job {id} is already being answered")
 }
 
 /// A `refinalise` of a job whose retention ended on `kept_until_unix`, named as its day in UTC (ruling T33-R3).

@@ -15,7 +15,7 @@ use lazymkv_clients::{
     SeasonsFetched, StaleCopy,
 };
 use lazymkv_core::job::State;
-use lazymkv_core::lookup::search_queries;
+use lazymkv_core::lookup::{search_queries, LookupInputs};
 use lazymkv_core::lookup::tmdb::TmdbRecord;
 use lazymkv_core::naming::{edition_label, NamedPath};
 use lazymkv_core::plan::movie::{LibraryFacts, THEATRICAL_CUT};
@@ -33,13 +33,14 @@ use lazymkv_dev::cmd::decide::{
     replay_remembered, subtitle_section, DecideInputs, FileFacts, PlanEntry, RipLogText,
 };
 use lazymkv_dev::cmd::plan::{plan_doc, replay_overrides, PlanOptions, PlanSource};
-use lazymkv_dev::evidence::Ctx;
+use lazymkv_dev::evidence::{resolve_recording, Ctx};
 use lazymkv_platform::write_atomic;
 use serde_json::Value;
 
-use crate::arrival::chain_inputs;
+use crate::arrival::{chain_inputs, reviewed_identity};
 use crate::owner::JobContext;
 use crate::staged::tuning_dir;
+use crate::store::STATE_FILE;
 
 /// The folder under a library root that holds the partial files (design part 5.7 step 13), where the self-test probes
 /// a library root and a forced shutdown deletes a cancelled job's partial files (design part 3.8). Def: T24. Use: T24,
@@ -291,11 +292,13 @@ pub(crate) fn put_back_with(
     }
 }
 
-/// The five replay files of a job folder as `lazymkv-dev plan` and `decide` take them (design part 7.1):
-/// `settings.json`, `tmdb-search.json`, `tmdb-record.json`, `remembered.json` and the owner's answers `review.json`
-/// (`REVIEW_FILE`, as `--overrides`; phase 3 design, part 6.4), each its absolute path in the job folder, given only
-/// when the file exists. The `command` relay gives the child the same files (design part 9.5). Def: T24, P3-T7.
-/// Use: T24, T3-22, P3-T8, P3-T12, P3-T16.
+/// The replay files of a job folder as `lazymkv-dev plan` and `decide` take them (design part 7.1):
+/// `settings.json`, `tmdb-search.json`, `tmdb-record.json`, `remembered.json`, the owner's answers `review.json`
+/// (`REVIEW_FILE`, as `--overrides`; phase 3 design, part 6.4) and the job's record `state.json` (as `--again`, whose
+/// plan is the earlier plan when the answers change the plan; T34-R6), each its absolute path in the job folder, given
+/// only when the file exists. The `command` relay gives the child the same files (design part 9.5), `state.json` only
+/// once phase 3 pull request 4's Task 14 hands it on. Def: T24, P3-T7. Use: T24, T3-22, P3-T8, P3-T12, P3-T16.
+/// Changed: phase 3 pull request 4, Task 7 (`again`).
 pub(crate) fn replay_options(job_dir: &Path) -> PlanOptions {
     let given = |name: &str| Some(job_dir.join(name)).filter(|path| path.is_file());
     PlanOptions {
@@ -304,7 +307,25 @@ pub(crate) fn replay_options(job_dir: &Path) -> PlanOptions {
         tmdb_record: given("tmdb-record.json"),
         remembered: given("remembered.json"),
         overrides: given(REVIEW_FILE),
+        again: given(STATE_FILE),
     }
+}
+
+/// The plan made again from the job's saved answers (phase 3 design, part 6.5; T34-R6), when they change the plan
+/// (`Overrides::change_the_plan`: an identity or a title role): the plan of `plan_doc` over the job folder with
+/// `replay_options`, the readers the relay's child uses, whose `again` hands the job's `state.json`, so the plan the
+/// titles were ripped by (or its result, which gives the same plan) is the earlier plan and every ripped title keeps
+/// its key. None when the job has no answers or they do not change the plan. Err is the refusal line of a file that
+/// could not be read, or of the plan. It reads only the local job folder. Def: phase 3 pull request 4, Task 7.
+pub(crate) fn planned_again(ctx: &Ctx, job_dir: &Path) -> Result<Option<Plan>, String> {
+    let options = replay_options(job_dir);
+    let answers = replay_overrides(ctx, &options).map_err(|refused| refused.line)?;
+    if !answers.is_some_and(|answers| answers.change_the_plan()) {
+        return Ok(None);
+    }
+    let rec = resolve_recording(ctx, None, &job_dir.display().to_string()).map_err(|refused| refused.line)?;
+    let found = plan_doc(ctx, &PlanSource::Recording(&rec), &options).map_err(|refused| refused.line)?;
+    Ok(Some(found.plan))
 }
 
 /// The engine's DecideInputs for one title (K5, R-B1, design part 5.7 step 11.3), built from what it measured and read
@@ -546,8 +567,11 @@ pub(crate) fn library_facts(path: &NamedPath, style: EditionStyle, own: &[FiledF
 }
 
 /// The plan with its identity made again from the job's saved answers (design part 8.4, R24.2): `refresh_identity`
-/// over the book's `lookup_inputs` with the disc name of `chain_inputs(job_dir)` and the job's settings, the book
-/// locked only for the refresh. Err is chain_inputs' sentence. Def: T24. Use: T24.
+/// over the book's `lookup_inputs` with the disc name of `chain_inputs(job_dir)`, the identity of the job's
+/// `review.json` as `reviewed` (T34-R14) and the job's settings, the book locked only for the refresh. Err is
+/// chain_inputs' sentence, or the sentence of a `review.json` that cannot be read (T34-E20: the plan is not refreshed
+/// with another film's identity); each caller keeps the plan it has and says so. It also runs on the owner thread and
+/// reads only the job folder. Def: T24, T34-9. Use: T24, T34-9.
 pub(crate) fn refreshed_plan(
     plan: &Plan,
     job_dir: &Path,
@@ -555,8 +579,10 @@ pub(crate) fn refreshed_plan(
     settings: &Settings,
 ) -> Result<Plan, String> {
     let inputs = chain_inputs(job_dir)?;
+    let reviewed = reviewed_identity(job_dir)?;
     let book = lookups.lock().unwrap_or_else(PoisonError::into_inner);
-    Ok(refresh_identity(plan, &book.lookup_inputs(inputs.name.as_ref()), settings))
+    let lookup = LookupInputs { reviewed, ..book.lookup_inputs(inputs.name.as_ref()) };
+    Ok(refresh_identity(plan, &lookup, settings))
 }
 
 /// A lookup's word in the waiting message and job.log, the first word of its status line except the record's
@@ -714,7 +740,8 @@ fn owed_by_book(book: &LookupBook) -> Option<(TmdbRecord, Value, Vec<u32>)> {
 /// `lookup-status.txt` written from the book with the round's writer (`status_file`; S46's words), so the states a
 /// refetch set persist across a restart (PR #15 review round 1, R4). Err is the sentence of a write that failed.
 fn write_status(job_dir: &Path, book: &LookupBook, inputs: Option<&ChainInputs>) -> Result<(), String> {
-    let fallback = ChainInputs { fingerprint: String::new(), disc_id: None, name: None, remembered: None };
+    let fallback =
+        ChainInputs { fingerprint: String::new(), disc_id: None, name: None, remembered: None, reviewed: None };
     let file = status_file(book, inputs.unwrap_or(&fallback));
     let path = job_dir.join(&file.name);
     write_atomic(&path, &file.bytes)
@@ -790,7 +817,8 @@ pub(crate) enum OwedCheck {
 /// `Pending { Stale(<first failed file of its fetch>) }`, so the next round asks them again. A record fetched again
 /// sets its states with `answer_record` in place of the flip above (each season merged answered 200, one TMDb
 /// answered 404 or the record no longer lists answered 404), and once it is installed `lookup-status.txt` is written
-/// from the book with `status_file` over `chain_inputs`, the book locked (PR #15 review round 1, R4).
+/// from the book with `status_file` over `chain_inputs`, the book locked (PR #15 review round 1, R4); a `review.json`
+/// that cannot be read leaves that file as it was and adds its sentence to `failed` (T34-E20).
 ///
 /// PR #15 review round 1, R2 (the owner's ruling): a TV refetch that stopped at a pending season still writes both
 /// record files and installs the record with the seasons it merged; the pending season and each after it stay
@@ -830,7 +858,12 @@ pub(crate) fn refetch_stale(
     if copies.is_empty() && owed_seasons.is_none() {
         return done;
     }
-    let inputs = chain_inputs(job_dir).ok();
+    // The status file this writes names the reviewed identity's record while the record is not in hand (T34-R14). When
+    // the answers cannot be read, the status file is not written, so it never names another film's record (T34-E20),
+    // and the sentence joins `failed`.
+    let answers = reviewed_identity(job_dir);
+    let reviewed = answers.as_ref().ok().copied().flatten();
+    let inputs = chain_inputs(job_dir).ok().map(|inputs| ChainInputs { reviewed, ..inputs });
     let name = inputs.as_ref().and_then(|inputs| inputs.name.clone());
     let mut failed: BTreeMap<&str, PendingReason> = BTreeMap::new();
     let mut installed = false;
@@ -932,7 +965,7 @@ pub(crate) fn refetch_stale(
         for (lookup, file) in marked {
             book.states.insert(lookup, LookupState::Pending { reason: PendingReason::Stale(file.to_string()) });
         }
-        if installed {
+        if installed && answers.is_ok() {
             status_error = write_status(job_dir, &book, inputs.as_ref()).err();
         }
     }
@@ -941,6 +974,9 @@ pub(crate) fn refetch_stale(
         copies.iter().filter_map(|copy| failed.get(copy.file).map(|reason| stale_sentence(job_dir, copy, reason))),
     );
     done.failed.extend(status_error);
+    if let Err(error) = answers {
+        done.failed.push(format!("{error}; the lookup status was not written from this refetch"));
+    }
     done
 }
 
@@ -1042,6 +1078,31 @@ pub(crate) fn settle_earlier(earlier: &FiledFile, filed_path: &str) -> Earlier {
     if same_path(&earlier.path, filed_path) {
         return Earlier::Same;
     }
+    settle_unwanted(earlier)
+}
+
+/// `settle(earlier)`, unless `earlier`'s path is the final path of a wanted title in this run: one of `finals`, each a
+/// title's key and final path, compared with `same_path`. Then nothing is read or deleted, and the Err is that title's
+/// key: that title's file is there, or will be. So two titles that trade paths never delete a file the job has just
+/// filed, though its size and second match the other title's record (T34-R15). Def: phase 3 pull request 4, Task 8.
+pub(crate) fn settle_unless_filed_there(
+    earlier: &FiledFile,
+    finals: &[(String, String)],
+    settle: impl FnOnce(&FiledFile) -> Earlier,
+) -> Result<Earlier, String> {
+    match finals.iter().find(|(_, path)| same_path(&earlier.path, path)) {
+        Some((key, _)) => Err(key.clone()),
+        None => Ok(settle(earlier)),
+    }
+}
+
+/// What becomes of the filed file `earlier` of a title that is no longer wanted (T34-R15), and the second half of
+/// `settle_earlier`: `Deleted` when it was still the job's own (`is_own`) and was removed; `Gone` when it is not there;
+/// `Kept(why)` when it no longer matches its record (`it no longer matches the job's record`; a link there never
+/// does) or could not be read or removed (the error's text). Never `Same`. The file is read once before `is_own`,
+/// which reads it again immediately before the delete. The caller asks `reach` of the file's library root first, so a
+/// NotFound here is a file gone. A folder the delete leaves empty stays. Def: phase 3 pull request 4, Task 8.
+pub(crate) fn settle_unwanted(earlier: &FiledFile) -> Earlier {
     let path = Path::new(&earlier.path);
     match fs::symlink_metadata(path) {
         Ok(_) => {}
@@ -1469,6 +1530,60 @@ mod tests {
         assert!(beside.contains(&PARTIAL_FOLDER.into()), "{beside:?}");
     }
 
+    /// T34-R14: a refresh of a plan's identity passes the identity the job's answers hold, so a search that names
+    /// another film does not replace it.
+    #[test]
+    fn a_refresh_keeps_an_identity_the_answers_hold() {
+        use lazymkv_core::disc::disc;
+        use lazymkv_core::lookup::tmdb::{parse_search, TmdbIdentity, TmdbKind};
+        use lazymkv_core::lookup::IdentityStep;
+        use lazymkv_core::plan::movie::LibraryFacts;
+        use lazymkv_core::plan::{plan as make_plan, PlanInputs};
+        use lazymkv_core::robot::parse;
+        use lazymkv_core::settings::Settings;
+        use lazymkv_core::testsupport::search_json;
+
+        let scan = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct/scan.txt");
+        let typed = disc(&parse(&fs::read_to_string(scan).unwrap())).unwrap();
+        let settings = Settings::default();
+        let movie = |id| TmdbIdentity { kind: TmdbKind::Movie, id };
+        let mut plan = make_plan(&PlanInputs {
+            disc: &typed, fingerprint: Some("ABC"), disc_id: None, lookups: LookupInputs::default(), remembered: None,
+            overrides: None, earlier: None, sessions: &[], library: &LibraryFacts::default(), settings: &settings,
+        })
+        .unwrap();
+        plan.identity.step = IdentityStep::TmdbOne;
+        plan.identity.tmdb = Some(movie(900001));
+        let job = Scratch::new("refresh-reviewed");
+        job.write(
+            "meta.json",
+            concat!(
+                r#"{"volume_label":"SYNTHETIC_MOVIE","format":"bluray","fingerprint":"ABC","disc_id":null,"#,
+                r#""file_count":5,"total_bytes":1,"captured_unix":7}"#
+            ),
+        );
+        let page = search_json(&[("movie", 900002, "Synthetic Movie", "Synthetic Movie", "2001-02-03")]);
+        let mut book = LookupBook::default();
+        book.answers.search = Some(parse_search(&page, "search").unwrap());
+        let lookups = Mutex::new(book);
+        // Without answers the search's film is the identity.
+        let refreshed = refreshed_plan(&plan, &job.0, &lookups, &settings).unwrap();
+        assert_eq!(refreshed.identity.tmdb, Some(movie(900002)));
+        assert_ne!(refreshed.identity.step, IdentityStep::Reviewed);
+        // With an identity in review.json it is the reviewed one.
+        job.write(
+            "review.json",
+            r#"{"format":"lazymkv review v1","overrides":{"identity":{"kind":"movie","id":900003}},"reviews":[]}"#,
+        );
+        let refreshed = refreshed_plan(&plan, &job.0, &lookups, &settings).unwrap();
+        assert_eq!((refreshed.identity.step, refreshed.identity.tmdb), (IdentityStep::Reviewed, Some(movie(900003))));
+        // A file that cannot be read is an Err naming it, and no plan: the search's film does not replace the answer.
+        job.write("review.json", "not json");
+        let error = refreshed_plan(&plan, &job.0, &lookups, &settings).unwrap_err();
+        let path = job.0.join("review.json");
+        assert!(error.starts_with(&format!("{}: ", path.display())), "{error}");
+    }
+
     #[test]
     fn the_waiting_message_names_each_pending_lookup_and_its_reason() {
         let mut book = LookupBook::default();
@@ -1553,6 +1668,62 @@ mod tests {
 
     const TODAY: &str = "2026-10-23";
     const TOKEN: &str = "token-sentinel-5d2e";
+
+    /// `stale_folder` with both record copies stale on `TODAY`, a meta.json, the answer of movie 900001's record, and
+    /// the book a restart reads from it.
+    fn stale_record_job() -> (Scratch, RecordedTransport, Mutex<LookupBook>) {
+        let s = stale_folder(&[("tmdb.json", "2026-01-01"), ("tmdb-record.json", "2026-01-01")]);
+        s.write(
+            "meta.json",
+            concat!(
+                r#"{"volume_label":"SYNTHETIC_MOVIE","format":"bluray","fingerprint":"ABC","disc_id":null,"#,
+                r#""file_count":5,"total_bytes":1,"captured_unix":7}"#
+            ),
+        );
+        let t = RecordedTransport::new();
+        let record = concat!(
+            r#"{"id": 900001, "title": "Synthetic Movie", "original_title": "Synthetic Movie", "#,
+            r#""release_date": "2001-02-03", "original_language": "en", "runtime": 119, "#,
+            r#""external_ids": {"imdb_id": "tt0900001"}}"#
+        );
+        let (kind, id) = (lazymkv_core::lookup::tmdb::TmdbKind::Movie, 900001);
+        let identity = lazymkv_core::lookup::tmdb::TmdbIdentity { kind, id };
+        t.answer(&lazymkv_clients::record_url(identity), 200, record.as_bytes());
+        let book = Mutex::new(crate::restart::rebuild_book(&s.0, TODAY));
+        (s, t, book)
+    }
+
+    /// T34-E20: answers that cannot be read are said in `failed`, and the status file is left as it was.
+    #[test]
+    fn refetch_stale_says_when_the_answers_cannot_be_read_and_leaves_the_status_file() {
+        let (s, t, book) = stale_record_job();
+        s.write("review.json", "not json");
+        // Lines out of order, which a status file written from the book would put right.
+        s.write("lookup-status.txt", "tmdb movie/900001 200\ndischash 404\nsearch 200\n");
+        let before = status_of(&s);
+        let refetched = refetch_stale(&s.0, None, &book, &t, Some(TOKEN), TODAY, OwedCheck::TryLock);
+        assert_eq!(refetched.fetched, ["tmdb.json", "tmdb-record.json"]);
+        let path = s.0.join("review.json");
+        let [sentence] = refetched.failed.as_slice() else { panic!("{:?}", refetched.failed) };
+        assert!(sentence.starts_with(&format!("{}: ", path.display())), "{sentence}");
+        assert!(sentence.ends_with("the lookup status was not written from this refetch"), "{sentence}");
+        assert!(refetched.for_plan().is_err() && refetched.for_decide().is_err());
+        assert_eq!(status_of(&s), before);
+    }
+
+    /// The same refetch with readable answers (one that names an identity too) says nothing and writes the status.
+    #[test]
+    fn refetch_stale_with_readable_answers_writes_the_status_file() {
+        let (s, t, book) = stale_record_job();
+        s.write(
+            "review.json",
+            r#"{"format":"lazymkv review v1","overrides":{"identity":{"kind":"movie","id":900002}},"reviews":[]}"#,
+        );
+        let refetched = refetch_stale(&s.0, None, &book, &t, Some(TOKEN), TODAY, OwedCheck::TryLock);
+        assert_eq!(refetched.failed, Vec::<String>::new());
+        assert_eq!(refetched.fetched, ["tmdb.json", "tmdb-record.json"]);
+        assert_eq!(status_of(&s), "dischash 404\nsearch 200\ntmdb movie/900001 200\n");
+    }
     const SHOW: lazymkv_core::lookup::tmdb::TmdbIdentity =
         lazymkv_core::lookup::tmdb::TmdbIdentity { kind: lazymkv_core::lookup::tmdb::TmdbKind::Tv, id: 1437 };
 
@@ -1828,6 +1999,39 @@ mod tests {
         assert_eq!(status_of(&s), "dischash 404\nseason-1 200\nseason-2 200\ntmdb tv/1437 200\n");
     }
 
+    /// T34-E22 (Task 11, fix round 1): a held TV job with a season still owed is answered with a film. Once the film's
+    /// record is taken (`identity::take_record`), the book is the film's, so Decide's refetch of owed seasons asks
+    /// nothing and the film's `tmdb-record.json` and its line `tmdb movie/900001 200` stay.
+    #[test]
+    fn an_identity_answer_leaves_no_season_of_the_earlier_show_owed() {
+        use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+        let s = Scratch::new("owed-season-answered");
+        s.write("lookup-status.txt", "dischash 404\nseason-1 200\nseason-2 000\ntmdb tv/1437 200\n");
+        let raw: Value = serde_json::from_str(&show_body(&[1, 2])).unwrap();
+        let mut file = lazymkv_clients::slim_record(&raw, TmdbKind::Tv, "2026-10-01");
+        lazymkv_clients::splice_season(&mut file, &serde_json::from_str(&season_body(1)).unwrap());
+        s.write("tmdb-record.json", format!("{}\n", serde_json::to_string_pretty(&file).unwrap()));
+        s.write("tmdb.json", r#"{"id": 1437, "fetched_at": "2026-10-01"}"#);
+        let book = rebuilt(&s);
+        assert!(matches!(lock(&book).states[&Lookup::Season(2)], LookupState::Pending { .. }));
+        let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900001 };
+        let raw = serde_json::json!({"id": 900001, "title": "Synthetic Movie", "original_title": "Synthetic Movie",
+                                     "release_date": "2001-02-03", "original_language": "en", "runtime": 119});
+        let files = [
+            json_file("tmdb.json", &lazymkv_clients::slim_tmdb(&raw, TODAY)),
+            json_file("tmdb-record.json", &lazymkv_clients::slim_record(&raw, film.kind, TODAY)),
+        ];
+        crate::identity::take_record(&s.0, film, &files, &book, TODAY).unwrap();
+        assert_eq!(lock(&book).answers.record.as_ref().map(|record| record.identity), Some(film));
+        let t = RecordedTransport::new();
+        t.answer(&lazymkv_clients::season_url(1437, 2), 200, season_body(2).as_bytes());
+        assert_eq!(decided(&s.0, None, &book, &t, Some(TOKEN), TODAY), Ok(vec![]));
+        assert_eq!(t.requests().len(), 0, "no season of the earlier show is asked");
+        let saved: Value = serde_json::from_slice(&std::fs::read(s.0.join("tmdb-record.json")).unwrap()).unwrap();
+        assert_eq!((saved["id"].as_i64(), saved["title"].as_str()), (Some(900001), Some("Synthetic Movie")));
+        assert_eq!(status_of(&s), "dischash 404\ntmdb movie/900001 200\n");
+    }
+
     /// A /search/multi first page holding the one movie `id`.
     fn one_result_page(id: i64, title: &str) -> String {
         format!(r#"{{"page": 1, "results": [{{"media_type": "movie", "id": {id}, "title": "{title}", "original_title": "{title}", "release_date": "2010-08-20"}}], "total_pages": 1, "total_results": 1}}"#)
@@ -2007,5 +2211,74 @@ mod tests {
         fs::remove_file(&old).unwrap();
         let settled = settle_earlier(&earlier, s.0.join("library/New/New - 1080p.mkv").to_str().unwrap());
         assert_eq!(settled, Earlier::Gone);
+    }
+
+    /// T34-R15: the filed file of a title that is no longer wanted is deleted while it is still the job's own. The
+    /// folder it leaves empty stays.
+    #[test]
+    fn a_file_of_a_title_no_longer_wanted_is_deleted_while_it_matches() {
+        let s = Scratch::new("unwanted-own");
+        let old = earlier_file(&s, "the cut's filing");
+        assert_eq!(settle_unwanted(&filed_as(&old, 0)), Earlier::Deleted);
+        assert!(!old.exists());
+        assert!(old.parent().unwrap().is_dir());
+    }
+
+    #[test]
+    fn one_that_no_longer_matches_is_left() {
+        let s = Scratch::new("unwanted-changed");
+        let old = earlier_file(&s, "the cut's filing");
+        let settled = settle_unwanted(&filed_as(&old, 1));
+        assert_eq!(settled, Earlier::Kept("it no longer matches the job's record".to_string()));
+        assert_eq!(fs::read_to_string(&old).unwrap(), "the cut's filing");
+    }
+
+    #[test]
+    fn one_that_is_gone_is_reported_gone() {
+        let s = Scratch::new("unwanted-gone");
+        let old = earlier_file(&s, "the cut's filing");
+        let earlier = filed_as(&old, 0);
+        fs::remove_file(&old).unwrap();
+        assert_eq!(settle_unwanted(&earlier), Earlier::Gone);
+    }
+
+    /// Ruling T33-E12: a link at the recorded path is never the job's own, so neither it nor its target is deleted.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_at_its_path_is_left() {
+        let s = Scratch::new("unwanted-link");
+        let target = s.write_path("elsewhere/cut.mkv", "the cut's filing");
+        let link = s.0.join("library/Old/Old - 1080p.mkv");
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let recorded = FiledFile { path: link.to_str().unwrap().to_string(), ..filed_as(&target, 0) };
+        let settled = settle_unwanted(&recorded);
+        assert_eq!(settled, Earlier::Kept("it no longer matches the job's record".to_string()));
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "the cut's filing");
+    }
+
+    /// T34-R15: a recorded path that is the final path of a wanted title in this run is never deleted, though the file
+    /// there has the size and second of the record: that title's file is there, or will be. Any other path is settled.
+    #[test]
+    fn a_path_another_wanted_title_files_at_is_never_deleted() {
+        let s = Scratch::new("unwanted-filed-there");
+        let old = earlier_file(&s, "the film's new filing");
+        let recorded = filed_as(&old, 0);
+        // The same path in another letter case is the same path.
+        let upper = format!("{}/OLD - 1080P.MKV", old.parent().unwrap().to_str().unwrap());
+        let finals = [
+            ("t00-00800".to_string(), s.0.join("library/New/New - 1080p.mkv").to_str().unwrap().to_string()),
+            ("t01-00801".to_string(), upper),
+        ];
+        let settled = settle_unless_filed_there(&recorded, &finals, settle_unwanted);
+        assert_eq!(settled, Err("t01-00801".to_string()));
+        assert_eq!(fs::read_to_string(&old).unwrap(), "the film's new filing");
+        let settled = settle_unless_filed_there(&recorded, &finals, |earlier| settle_earlier(earlier, &finals[0].1));
+        assert_eq!(settled, Err("t01-00801".to_string()));
+        assert_eq!(fs::read_to_string(&old).unwrap(), "the film's new filing");
+        // A path no wanted title files at is settled as the rule says.
+        assert_eq!(settle_unless_filed_there(&recorded, &finals[..1], settle_unwanted), Ok(Earlier::Deleted));
+        assert!(!old.exists());
     }
 }

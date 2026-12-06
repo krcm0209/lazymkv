@@ -160,6 +160,14 @@ pub enum Request {
         /// The job's ID.
         job: String,
     },
+    /// `identity_search`: asks TMDb for a name and saves nothing (ruling T34-R13). Def: phase 3 pull request 4,
+    /// Task 10.
+    IdentitySearch {
+        /// The job's ID.
+        job: String,
+        /// The name to search for; the engine refuses one that is empty or blank.
+        query: String,
+    },
     /// `ui_quit`: the UI closed its window.
     UiQuit,
 }
@@ -215,6 +223,13 @@ struct ReviewDocPayload {
     all: bool,
 }
 
+/// The payload of `identity_search`: both keys are required.
+#[derive(serde::Deserialize)]
+struct IdentitySearchPayload {
+    job: String,
+    query: String,
+}
+
 /// Decodes `payload` as the request type `kind`'s payload `T`; Err is the refusal text.
 fn decode<T: serde::de::DeserializeOwned>(kind: &str, payload: Value) -> Result<T, String> {
     serde_json::from_value(payload).map_err(|e| format!("the {kind} payload does not fit: {e}"))
@@ -251,7 +266,7 @@ pub fn parse_request(line: &str) -> Result<(Option<u64>, Request), String> {
         "run_selftest" => Request::RunSelftest,
         "ui_quit" => Request::UiQuit,
         "settings_set" | "secret_set" | "retry" | "cancel" | "discard" | "rip_again" | "history" | "shutdown"
-        | "command" | "review_action" | "review" | "discard_preview" => {
+        | "command" | "review_action" | "review" | "discard_preview" | "identity_search" => {
             let payload = match payload {
                 Value::Null if kind != "settings_set" => Value::Object(Map::new()),
                 other => other,
@@ -293,6 +308,10 @@ fn decode_request(kind: &str, payload: Value) -> Result<Request, String> {
             Request::Review { job, all }
         }
         "discard_preview" => Request::DiscardPreview { job: decode::<JobPayload>(kind, payload)?.job },
+        "identity_search" => {
+            let IdentitySearchPayload { job, query } = decode(kind, payload)?;
+            Request::IdentitySearch { job, query }
+        }
         _ => return Err(format!("unknown message type \"{kind}\"")),
     })
 }
@@ -679,6 +698,23 @@ mod tests {
             error(Some(4), "the retry payload does not fit: missing field `job`"));
         assert_eq!(refusal(r#"{"v":1,"type":"settings_set","id":2,"payload":[1]}"#),
             error(Some(2), "the settings_set payload is not an object"));
+    }
+
+    #[test]
+    fn identity_search_is_parsed_with_its_job_and_query() {
+        let line = r#"{"v":1,"type":"identity_search","id":5,"payload":{"job":"a-1","query":"made up film"}}"#;
+        let expected = Request::IdentitySearch { job: "a-1".to_string(), query: "made up film".to_string() };
+        assert_eq!(parse_request(line), Ok((Some(5), expected)));
+    }
+
+    #[test]
+    fn identity_search_without_a_query_is_refused() {
+        assert_eq!(refusal(r#"{"v":1,"type":"identity_search","id":5,"payload":{"job":"a-1"}}"#),
+            error(Some(5), "the identity_search payload does not fit: missing field `query`"));
+        assert_eq!(refusal(r#"{"v":1,"type":"identity_search","id":5,"payload":{"query":"made up film"}}"#),
+            error(Some(5), "the identity_search payload does not fit: missing field `job`"));
+        assert_eq!(refusal(r#"{"v":1,"type":"identity_search","id":5,"payload":null}"#),
+            error(Some(5), "the identity_search payload does not fit: missing field `job`"));
     }
 
     #[test]

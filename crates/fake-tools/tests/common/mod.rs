@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use lazymkv_core::ipc::{read_reply, Envelope, Reply};
 use lazymkv_core::job::{Event, State};
-use lazymkv_core::record::JobRecord;
+use lazymkv_core::record::{JobRecord, TitleRecord};
 use lazymkv_core::review_doc::{answers_of, ItemKind, ReviewDoc};
 use lazymkv_core::tracks::subtitle::SubtitleTrack;
 use lazymkv_core::tracks::SubtitleRole;
@@ -168,6 +168,23 @@ impl Client {
 
 /// The final path, under the library, of the stand-in film `movie-direct` is filed as.
 pub const FINAL: &str = "Synthetic Movie (2001) {tmdb-900001}/Synthetic Movie (2001) {tmdb-900001} - 1080p.mkv";
+
+/// The title of `record` whose key is `key`; a panic names the keys the record has.
+pub fn title<'a>(record: &'a JobRecord, key: &str) -> &'a TitleRecord {
+    let found = record.titles.iter().find(|title| title.key == key);
+    found.unwrap_or_else(|| {
+        let keys: Vec<&str> = record.titles.iter().map(|title| title.key.as_str()).collect();
+        panic!("no title {key} in the record: {keys:?}")
+    })
+}
+
+/// Inserts `disc` in tok0 and waits until its job is held for review (`NeedsReview`): the job's ID.
+pub fn held(h: &Harness, disc: &str) -> String {
+    h.insert("tok0", disc);
+    let id = format!("{}-1", h.fingerprint(disc).to_ascii_lowercase());
+    h.wait("the job is held", |h| h.state_of(&id) == "NeedsReview");
+    id
+}
 
 /// Inserts `movie-direct` (with `movie-direct-two-subs` among the harness's scenarios) after putting a file at its final
 /// path, and waits until the job is held at the disposition gate for that path_collision: the job's ID and the colliding
@@ -362,4 +379,37 @@ pub fn second_rip_holds_the_slot(h: &Harness, id: &str) -> (ProbeHold, String) {
     let second = id.replace("-1", "-2");
     assert!(h.job_ids().contains(&second), "{:?}", h.job_ids());
     (hold, second)
+}
+
+/// The stand-in mkvmerge of the rivals, each title's remux writing `lazymkv-remux <key>`; with `hang`, the remux of
+/// that title writes its partial file and then hangs until it is killed.
+pub fn rivals_mkvmerge(h: &Harness, hang: Option<&str>) {
+    let remux = |key: &str| {
+        let file = format!("remux-{key}.mkv");
+        fs::write(h.tools().join(&file), format!("lazymkv-remux {key}")).unwrap();
+        let create = json!([{"arg_after": "-o", "copy_from": file}]);
+        if hang == Some(key) {
+            json!({"args_contain": ["--gui-mode", "-o", key], "stdout": "remux-mkvmerge.txt",
+                   "creates_first": create, "hang_after_line": 0})
+        } else {
+            json!({"args_contain": ["--gui-mode", "-o", key], "stdout": "remux-mkvmerge.txt", "creates": create})
+        }
+    };
+    let scenario = json!({"responses": [
+        {"args_contain": ["-J", "title_t00.mkv"], "stdout": "ident-raw.json"},
+        {"args_contain": ["-J", "title_t01.mkv"], "stdout": "ident-raw.json"},
+        remux("t00-00800"),
+        remux("t01-00801"),
+        {"args_contain": ["-J", ".partial"], "stdout": "partial-ident.json"},
+        {"args_contain": ["--version"], "stdout": "mkvmerge-version.txt"}]});
+    fs::write(h.tools().join("mkvmerge.json"), scenario.to_string()).unwrap();
+}
+
+/// How many remuxes of the title `key` were spawned.
+pub fn remuxes_of(h: &Harness, key: &str) -> usize {
+    let remuxes = h.spawns().into_iter().filter(|spawn| {
+        let remux = spawn.args.iter().any(|arg| arg == "--gui-mode");
+        spawn.program.file_stem().is_some_and(|stem| stem == "mkvmerge") && remux
+    });
+    remuxes.filter(|spawn| spawn.args.iter().any(|arg| arg.contains(key))).count()
 }

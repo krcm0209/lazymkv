@@ -6,6 +6,9 @@ mod cleanup;
 /// part 6.8; ruling T32-R7). Def: P3-T10. Use: P3-T15, P3-T16.
 mod discard;
 mod file_phase;
+/// The `identity_search` request's worker, which asks TMDb for a name off the owner thread (ruling T34-R13). Def: phase
+/// 3 pull request 4, Task 10.
+mod identity;
 mod ipc_server;
 /// The engine on Windows (design parts 3.1 to 3.8). Def: T3-23. Use: T3-23.
 #[cfg(windows)]

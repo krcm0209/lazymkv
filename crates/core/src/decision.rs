@@ -235,6 +235,10 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
             planned.title, planned.key
         ));
     }
+    // T34-R5: a title that is not wanted keeps its rip and gets no decision.
+    if planned.role == PlannedRole::NotWanted {
+        return Err(format!("title {} ({}) is not wanted, so nothing is filed for it", planned.title, planned.key));
+    }
     let role = filed_role(planned, overrides)?;
     let identity = overrides.and_then(|given| given.identity).or(plan.identity.tmdb);
     let record = naming_record(inputs.record, identity)?;
@@ -271,7 +275,7 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
     let resolution = title.video_height().map(|height| resolution_label(height).to_string());
     let edition = match &role {
         PlannedRole::Feature { .. } => filed_edition(plan, inputs.disc, planned.title, overrides, inputs.library),
-        PlannedRole::Episode(_) => None,
+        PlannedRole::Episode(_) | PlannedRole::NotWanted => None,
     };
     // Spec 11's Resolve collision answers the plain final path the owner was shown: only an answer for this decision's
     // own plain path resolves its collision (spec 7).
@@ -509,8 +513,9 @@ fn job_features(plan: &Plan, disc: &Disc, overrides: Option<&Overrides>) -> Vec<
                 edition: edition.clone(),
                 theatrical: *theatrical,
                 siblings: Vec::new(),
+                unpicked: Vec::new(),
             }),
-            PlannedRole::Episode(_) => None,
+            PlannedRole::Episode(_) | PlannedRole::NotWanted => None,
         })
         .collect()
 }
@@ -552,6 +557,7 @@ fn filing(
                 _ => unbuilt(false),
             }
         }
+        PlannedRole::NotWanted => unbuilt(false),
     }
 }
 
@@ -609,8 +615,9 @@ pub fn remember(
     let mut titles: Vec<(u32, RememberedTitle)> = Vec::new();
     if overrides.titles.is_empty() {
         for planned in &plan.titles {
+            // A title that is not wanted is stored as Ignored, so it never reaches this sentence.
             let role = stored_role(&planned.role, overrides.season).ok_or_else(|| match &planned.role {
-                PlannedRole::Feature { .. } => format!(
+                PlannedRole::Feature { .. } | PlannedRole::NotWanted => format!(
                     "planned title {} ({}) is a cut without an edition name to remember: name it first (spec 8.4)",
                     planned.title, planned.key
                 ),
@@ -710,6 +717,7 @@ fn stored_role(role: &PlannedRole, season: Option<u32>) -> Option<TitleRole> {
         PlannedRole::Feature { edition: None, theatrical: false } => None,
         PlannedRole::Feature { edition: None, theatrical: true } => Some(TitleRole::Feature),
         PlannedRole::Feature { edition: Some(edition), .. } => Some(TitleRole::Cut { edition: edition.clone() }),
+        PlannedRole::NotWanted => Some(TitleRole::Ignored),
         PlannedRole::Episode(episode) => {
             let season = episode.season.or(season)?;
             if episode.episodes.is_empty() {
@@ -2034,6 +2042,26 @@ mod tests {
             decide(&input),
             Err("the owner's Assign titles ignores title 0 (t00-00800), so nothing is filed for it".to_string())
         );
+    }
+
+    #[test]
+    fn a_title_that_is_not_wanted_is_never_decided() {
+        let disc = film_disc();
+        let plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(0, PlannedRole::NotWanted)]);
+        let record = film_record(12345, "Film", 2010, Some("tt0012345"));
+        let library = LibraryFacts::default();
+        let settings = settings();
+        // T34-R5: with or without the answers that made it so, such a title gets no decision.
+        let ignored = TitleOverrideEntry { title: 0, role: TitleRole::Ignored };
+        let overrides = Overrides { titles: vec![ignored], ..Overrides::default() };
+        for given in [None, Some(&overrides)] {
+            let mut input = inputs(&plan, &disc, 0, Some(&record), &library, &settings);
+            input.overrides = given;
+            assert_eq!(
+                decide(&input),
+                Err("title 0 (t00-00800) is not wanted, so nothing is filed for it".to_string())
+            );
+        }
     }
 
     #[test]

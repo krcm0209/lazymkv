@@ -141,6 +141,7 @@ fn assert_dev_renders_decide_json(h: &Harness, id: &str) {
         tmdb_record: Some(dir.join("tmdb-record.json")),
         remembered: None,
         overrides: None,
+        again: None,
     };
     let read = read_decide_inputs(&ctx, &rec, &label, None, None, &options).unwrap_or_else(|r| panic!("{}", r.line));
     let mut written = json_of(&dir.join(KEY).join("decide.json"));
@@ -228,6 +229,7 @@ fn replay_files(dir: &Path) -> PlanOptions {
         tmdb_record: Some(dir.join("tmdb-record.json")),
         remembered: None,
         overrides: None,
+        again: None,
     }
 }
 
@@ -265,6 +267,26 @@ fn still_pending_after_the_round_waits_in_awaiting_lookup_with_a_60_minute_timer
     assert_eq!(h.record(&id).state, State::AwaitingLookup { return_to: Box::new(State::Ejected { after_copy: false }) });
     assert_eq!(h.timers().pending(), vec![60]);
     assert!(h.notifications().iter().any(|n| n.event == NotifyEvent::Waiting { reason: WaitReason::Lookup }));
+}
+
+/// The whole-branch review's B2 (ruling T34-E29): a round whose job has a review.json that cannot be read asks
+/// nothing, and job.log says the round could not run, naming the file. The job keeps waiting for the lookup.
+#[test]
+fn a_round_with_an_unreadable_review_json_asks_nothing_and_job_log_says_why() {
+    let h = harness(&["movie-direct-lookup-down"], json!({}));
+    h.scan_waits_for_lookups(false);
+    let id = run_to(&h, "AwaitingLookup");
+    h.settle();
+    let answers = h.job_dir(&id).join("review.json");
+    fs::write(&answers, b"not json").unwrap();
+    let asked = h.http().requests();
+    h.fire_timers();
+    let head = format!("the lookup round could not run: {}: ", answers.display());
+    h.wait("the round's line", |h| job_log(h, &id).lines().any(|line| line.starts_with(&head)));
+    h.settle();
+    assert_eq!(h.http().requests(), asked, "nothing is asked");
+    let waiting = State::AwaitingLookup { return_to: Box::new(State::Ejected { after_copy: false }) };
+    assert_eq!(h.record(&id).state, waiting);
 }
 
 #[test]
@@ -714,6 +736,7 @@ fn the_engines_decide_inputs_render_as_read_decide_inputs_over_the_finished_job_
         tmdb_record: Some(dir.join("tmdb-record.json")),
         remembered: None,
         overrides: None,
+        again: None,
     };
     let read = read_decide_inputs(&ctx, &rec, &label, None, None, &options).unwrap_or_else(|r| panic!("{}", r.line));
     let mut written = json_of(&dir.join(KEY).join("decide.json"));
@@ -819,6 +842,7 @@ fn a_remembered_decisions_track_overrides_reach_decide_json() {
         tmdb_record: given("tmdb-record.json"),
         remembered: given("remembered.json"),
         overrides: None,
+        again: None,
     };
     let read = read_decide_inputs(&ctx, &rec, &label, None, None, &options).unwrap_or_else(|r| panic!("{}", r.line));
     let mut written = doc.clone();

@@ -14,12 +14,13 @@ use std::time::UNIX_EPOCH;
 
 use lazymkv_core::disc::Disc;
 use lazymkv_core::job::State;
+use lazymkv_core::lookup::tmdb::TmdbSearch;
 use lazymkv_core::lookup::stale::civil_date;
 use lazymkv_core::record::{JobRecord, TuningCopy};
 use lazymkv_core::review_doc::{self, DocInputs, ReviewDoc, RipCheck};
 use lazymkv_core::settings::configured_root;
 use lazymkv_core::subtitle::text::READING;
-use lazymkv_dev::cmd::sheet::{job_scan, title_reading};
+use lazymkv_dev::cmd::sheet::{job_scan, job_search, title_reading};
 use lazymkv_dev::evidence::Ctx;
 use lazymkv_platform::{Reach, ShareConnector};
 
@@ -35,7 +36,8 @@ pub(crate) const REVIEW_PANICKED: &str = "the review could not be built: ";
 
 /// Builds `job`'s review document on a thread of its own and hands it to `reply` (phase 3 design, part 6.2): the owner
 /// thread starts it, keeps the handle (a stop does not wait for it: it only reads, and a share can stall a read) and
-/// sends the answer to the asking client. The worker reads `scan.txt` and each title's files from the job folder, the staged file's path and the OCR
+/// sends the answer to the asking client. The worker reads `scan.txt`, the saved search `tmdb-search.json` (absent or
+/// unreadable gives no list, T34-R12) and each title's files from the job folder, the staged file's path and the OCR
 /// reading's lines from the staging share (else the reading of `<tuning_root>\dataset\`), and the colliding library
 /// files, asking each share with `shares.reach` first: a share that does not answer gives `unread` evidence or no
 /// entry, never an error. A filed job's rip is checked at `now_unix` (`refile::rip_state`). A panic is answered as
@@ -67,6 +69,8 @@ struct Read {
     /// The end of a filed job's retention when it has ended (`retention_ended`), which the sheet gives as the rip's
     /// day whatever is still on the staging share (ruling T33-E15).
     retention_ended: Option<u64>,
+    /// The job folder's saved search (`job_search`), for the identity's list.
+    search: Option<TmdbSearch>,
 }
 
 /// The document of `job` (phase 3 design, part 6.2): `review_doc::build` over the job folder's scan and what `read`
@@ -92,6 +96,7 @@ fn inputs<'a>(record: &'a JobRecord, scanned: &'a Disc, read: &'a Read, all: boo
             Some(until) => RipCheck::Gone { kept_until_unix: Some(until) },
             None => read.rip.as_ref().map_or(RipCheck::Kept, RipState::check),
         },
+        search: read.search.as_ref(),
     }
 }
 
@@ -115,7 +120,7 @@ fn subtitle_streams(record: &JobRecord) -> Vec<(String, u32)> {
 /// (`retention_ended`), the day it ended, as `refinalise` refuses it then, with no further read (ruling T33-E15);
 /// otherwise what `rip_state` finds of its rip. A held job's stays `RipCheck::Kept`.
 fn read_evidence(job: &JobContext, scanned: &Disc, shares: &dyn ShareConnector, now_unix: u64) -> Read {
-    let mut read = Read::default();
+    let mut read = Read { search: job_search(&job.job_dir), ..Read::default() };
     let staging = configured_root(job.settings.staging_root.as_deref());
     let mut tuning = TuningShare::new(job, shares);
     match staging.map(|root| (root, shares.reach(root))) {

@@ -81,6 +81,9 @@ pub struct ChainInputs {
     /// The remembered decision's TMDb identity, which `record_to_fetch` takes before any answer (spec 5, spec 8.1;
     /// engine.md "Pull request 4"; Ruling T4-R6). Def: T4-5. Use: T4-5, T4-9.
     pub remembered: Option<TmdbIdentity>,
+    /// The TMDb identity the owner chose, from the job's saved answers: `record_to_fetch` takes it before the
+    /// remembered one, so a round keeps the chosen film's record (T34-R14). Def: T34-9. Use: T34-9.
+    pub reviewed: Option<TmdbIdentity>,
 }
 
 impl LookupBook {
@@ -187,11 +190,12 @@ fn status_word(state: &LookupState) -> Option<String> {
     Some(word)
 }
 
-/// The record the chain wants: `record_to_fetch` over the book with the remembered identity, which it takes before
-/// any answer (Ruling T4-R6).
+/// The record the chain wants: `record_to_fetch` over the book with the reviewed and the remembered identity, which it
+/// takes before any answer, the reviewed one first (Rulings T4-R6, T34-R14).
 fn wanted(book: &LookupBook, inputs: &ChainInputs) -> Option<TmdbIdentity> {
     let mut lookup = book.lookup_inputs(inputs.name.as_ref());
     lookup.remembered = inputs.remembered;
+    lookup.reviewed = inputs.reviewed;
     record_to_fetch(&lookup)
 }
 
@@ -519,6 +523,7 @@ mod tests {
             disc_id: disc_id.map(str::to_string),
             name: label.and_then(|label| disc_name(None, Some(label))),
             remembered: None,
+            reviewed: None,
         }
     }
 
@@ -1359,6 +1364,41 @@ mod tests {
         assert_eq!(urls(&t), [dischash_url(FP), discid_url(DISC_ID), search_url("JOHN WICK"), record_url(movie(7))]);
         assert_eq!(book.answers.record.as_ref().map(|record| record.identity), Some(movie(7)));
         assert!(last_status(&saved).contains(&"tmdb movie/7 200".to_string()));
+    }
+
+    #[test]
+    fn the_reviewed_identity_is_fetched_before_the_remembered_one() {
+        let t = RecordedTransport::new();
+        let inputs = ChainInputs {
+            remembered: Some(movie(7)),
+            reviewed: Some(movie(8)),
+            ..chain(Some(DISC_ID), Some("JOHN_WICK"))
+        };
+        misses(&t);
+        t.answer(&search_of(&inputs), 200, &search_body(&[(9, "John Wick", "2014-10-22")]));
+        t.answer(&record_url(movie(8)), 200, &movie_body(8, "Reviewed Movie", "2003-04-05"));
+        t.answer(&record_url(movie(7)), 200, &movie_body(7, "Remembered Movie", "2001-02-03"));
+        let mut book = LookupBook::default();
+        let saved = round(&t, &mut book, &inputs);
+        let records: Vec<String> = urls(&t).into_iter().filter(|url| url.contains("/movie/")).collect();
+        assert_eq!(records, [record_url(movie(8))]);
+        assert_eq!(book.answers.record.as_ref().map(|record| record.identity), Some(movie(8)));
+        let file = saved.iter().rev().find(|file| file.name == "tmdb-record.json").expect("a record file");
+        assert!(String::from_utf8_lossy(&file.bytes).contains("Reviewed Movie"));
+    }
+
+    #[test]
+    fn the_status_file_names_the_reviewed_identitys_record() {
+        let mut book = LookupBook::default();
+        book.states.insert(Lookup::Dischash, LookupState::Answered { status: 404 });
+        book.states.insert(Lookup::Record, LookupState::InFlight);
+        let inputs = ChainInputs {
+            remembered: Some(movie(7)),
+            reviewed: Some(movie(8)),
+            ..chain(None, None)
+        };
+        let text = String::from_utf8(status_file(&book, &inputs).bytes).unwrap();
+        assert_eq!(text, "dischash 404\ntmdb movie/8 000\n");
     }
 
     #[test]

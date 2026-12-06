@@ -103,6 +103,7 @@
    "minlength_s": 120,
    "cache_mb": 1024,
    "auto_threshold": 0.85,
+   "direct_candidates_max": 4,
    "feature_min_minutes": 45,
    "tmdb_only_autofile": true,
    "prefer_most_channels": true,

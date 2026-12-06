@@ -14,11 +14,13 @@ use lazymkv_clients::ChainInputs;
 use lazymkv_core::disc::{bdmt_candidates, bdmt_name};
 use lazymkv_core::job::{Event, Failure, FailureClass};
 use lazymkv_core::lookup::name::disc_name;
+use lazymkv_core::lookup::tmdb::TmdbIdentity;
 use lazymkv_core::snapshot::{disc_meta, unit_key_file, DiscMeta};
 use lazymkv_platform::Host;
 use lazymkv_tools::{list_files, snapshot};
 
 use crate::owner::{panic_text, Msg, StepResult, PANICKED};
+use crate::review_store;
 use crate::store::{remembered_file, Store};
 
 /// How often the wait for a volume looks for its root (design part 5.4).
@@ -151,15 +153,28 @@ pub(crate) fn chain_inputs(job_dir: &Path) -> Result<ChainInputs, String> {
         .and_then(|first| fs::read(dl.join(first)).ok())
         .and_then(|bytes| bdmt_name(&String::from_utf8_lossy(&bytes)));
     let name = disc_name(bdmt.as_deref(), meta["volume_label"].as_str());
-    Ok(ChainInputs { fingerprint, disc_id, name, remembered: None })
+    Ok(ChainInputs { fingerprint, disc_id, name, remembered: None, reviewed: None })
 }
 
-/// `chain_inputs` with the remembered identity (Ruling T4-R6): the job's own `remembered.json` when it reads Ok(Some)
-/// (the copy Plan applied, V14), else the data folder's `remembered/<fingerprint>.json`; an Err from either gives None
-/// and the engine.log line `<id>: the remembered decision is refused: <reason>` (Plan's line in `steps.rs`), `<id>`
-/// being the job folder's name. Err is chain_inputs' sentence. Def: T4-5. Use: T4-5.
+/// The identity the owner chose, from the answers of the job's `review.json` (T34-R14), read with the engine's own
+/// reader of that file (`review_store::read`). None when the file is absent or holds no identity; Err is the reader's
+/// sentence for a file that cannot be read. The engine's local job folder only: never a share. Def: T34-9. Use: T34-9.
+pub(crate) fn reviewed_identity(job_dir: &Path) -> Result<Option<TmdbIdentity>, String> {
+    Ok(review_store::read(job_dir)?.and_then(|file| file.overrides.identity))
+}
+
+/// `chain_inputs` with the reviewed identity (T34-R14: the identity in the job's `review.json`), and the remembered
+/// identity (Ruling T4-R6): the job's own `remembered.json` when it reads Ok(Some) (the copy Plan applied, V14), else
+/// the data folder's `remembered/<fingerprint>.json`; an Err from either gives None and the engine.log line `<id>: the
+/// remembered decision is refused: <reason>` (Plan's line in `steps.rs`), `<id>` being the job folder's name. Both
+/// files are read on the calling thread, which is a round's worker thread, from the engine's local job folder and data
+/// folder. Err is chain_inputs' sentence, or the reader's sentence of a `review.json` that cannot be read (T34-E29, as
+/// `refreshed_plan` gives it, T34-E20), so the round does not run and cannot write another film's record over the
+/// reviewed one. Def: T4-5, T34-9. Use: T4-5, T34-9.
 pub(crate) fn round_inputs(job_dir: &Path, store: &Store) -> Result<ChainInputs, String> {
     let mut inputs = chain_inputs(job_dir)?;
+    let id = || job_dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    inputs.reviewed = reviewed_identity(job_dir)?;
     let read = match remembered_file(&job_dir.join("remembered.json"), &inputs.fingerprint) {
         Ok(None) => store.remembered(&inputs.fingerprint),
         read => read,
@@ -167,8 +182,7 @@ pub(crate) fn round_inputs(job_dir: &Path, store: &Store) -> Result<ChainInputs,
     inputs.remembered = match read {
         Ok(read) => read.map(|(remembered, _)| remembered.tmdb),
         Err(error) => {
-            let id = job_dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-            store.log(&format!("{id}: the remembered decision is refused: {error}"));
+            store.log(&format!("{}: the remembered decision is refused: {error}", id()));
             None
         }
     };
@@ -231,6 +245,30 @@ mod tests {
         assert_eq!(inputs.remembered, movie(1));
         let plain = chain_inputs(&job.0).unwrap();
         assert_eq!((inputs.fingerprint, inputs.disc_id, inputs.name), (plain.fingerprint, plain.disc_id, plain.name));
+    }
+
+    #[test]
+    fn round_inputs_take_the_reviewed_identity_from_the_jobs_answers() {
+        let data = Scratch::new("round-reviewed-data");
+        let store = Store::new(data.0.clone(), Arc::new(|| 7), None);
+        let job = Scratch::new("round-reviewed-job");
+        job.write("meta.json", META);
+        data.write("remembered/ABC.json", &remembered_text("ABC", 2));
+        assert_eq!(round_inputs(&job.0, &store).unwrap().reviewed, None);
+        job.write(
+            "review.json",
+            r#"{"format":"lazymkv review v1","overrides":{"identity":{"kind":"movie","id":5}},"reviews":[]}"#,
+        );
+        let inputs = round_inputs(&job.0, &store).unwrap();
+        assert_eq!((inputs.reviewed, inputs.remembered), (movie(5), movie(2)));
+        // A file that cannot be read is the reader's Err (T34-E29), so the round does not run, and engine.log has no
+        // line about it.
+        job.write("review.json", "not json");
+        let refused = round_inputs(&job.0, &store).map(|_| ()).unwrap_err();
+        let shown = job.0.join("review.json").display().to_string();
+        assert!(refused.starts_with(&format!("{shown}: ")), "{refused}");
+        let log = fs::read_to_string(data.0.join("engine.log")).unwrap_or_default();
+        assert!(!log.contains("the answers are not read"), "{log}");
     }
 
     #[test]

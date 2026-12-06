@@ -85,6 +85,9 @@ pub struct Settings {
     pub cache_mb: u32,
     /// 0.85: the confidence needed to file automatically (8.8; 6.2 and 6.3 choose the mode by it).
     pub auto_threshold: f64,
+    /// 4: the most candidate titles a film below the threshold may have to be ripped title by title (T34-R1); 0
+    /// sends every such film to whole-disc copy mode.
+    pub direct_candidates_max: u32,
     /// 45: the shortest title considered a feature, in minutes (8.3 rule 3.2).
     pub feature_min_minutes: u32,
     /// true: D9, a TMDb-only identification may file automatically (8.1 caps it at 0.84 when false).
@@ -142,6 +145,7 @@ impl Default for Settings {
             minlength_s: 120,
             cache_mb: 1024,
             auto_threshold: 0.85,
+            direct_candidates_max: 4,
             feature_min_minutes: 45,
             tmdb_only_autofile: true,
             prefer_most_channels: true,
@@ -426,6 +430,7 @@ mod tests {
         assert_eq!(settings.minlength_s, 120);
         assert_eq!(settings.cache_mb, 1024);
         assert_eq!(settings.auto_threshold, 0.85);
+        assert_eq!(settings.direct_candidates_max, 4);
         assert_eq!(settings.feature_min_minutes, 45);
         assert!(settings.tmdb_only_autofile);
         assert!(settings.prefer_most_channels);
@@ -460,7 +465,8 @@ mod tests {
             text,
             concat!(
                 r#"{"staging_root":null,"movies_root":null,"tv_root":null,"minlength_s":120,"cache_mb":1024,"#,
-                r#""auto_threshold":0.85,"feature_min_minutes":45,"tmdb_only_autofile":true,"#,
+                r#""auto_threshold":0.85,"direct_candidates_max":4,"feature_min_minutes":45,"#,
+                r#""tmdb_only_autofile":true,"#,
                 r#""prefer_most_channels":true,"original_language_first":true,"subs_tolerance_ms":300,"#,
                 r#""subs_same_min":0.7,"subs_diff_max":0.3,"sub_clear_max_bytes":64,"edition_style":"jellyfin","#,
                 r#""jellyfin10_compat":false,"retention_days":7,"keep_tuning_evidence":true,"tuning_root":null,"#,
@@ -1040,6 +1046,15 @@ mod tests {
                 vec![problem_of("auto_threshold", "auto_threshold 1.5 is outside 0 to 1: it is a confidence (spec 8.8)")]
             ))
         );
+    }
+
+    #[test]
+    fn direct_candidates_max_reads_from_a_settings_file_and_may_be_0() {
+        let text = r#"{"direct_candidates_max":0,"keep_tuning_evidence":false}"#;
+        let (settings, problems) = Settings::from_json(text).unwrap();
+        assert_eq!(settings.direct_candidates_max, 0);
+        assert_eq!(problems, Vec::new());
+        assert!(Settings::from_json(r#"{"direct_candidates_max":-1}"#).is_err());
     }
 
     #[test]
