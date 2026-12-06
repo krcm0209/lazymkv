@@ -377,14 +377,17 @@ fn a_plan_made_again_is_the_same_when_it_is_made_again_from_itself() {
 /// Review Focus 1: an answer refused by the engine saves nothing and leaves the job held.
 fn assert_refused(h: &Harness, overrides: serde_json::Value, refusal: &str) {
     let id = held(h, "movie-direct");
-    let before = h.transitions(&id).len();
+    // state.json is replaced before the transition's line is appended, so `held` can return a moment before the line
+    // of the hold itself lands: settle first, then take the list.
+    h.settle();
+    let before = h.transitions(&id);
     let mut c = Client::open(h);
     c.snapshot();
     assert_eq!(c.err("review_action", json!({"job": id, "action": "approve", "overrides": overrides})), refusal);
     h.settle();
     assert!(!h.job_dir(&id).join("review.json").exists(), "nothing is saved");
     assert_eq!(h.state_of(&id), "NeedsReview");
-    assert_eq!(h.transitions(&id).len(), before);
+    assert_eq!(h.transitions(&id), before);
     assert!(film_folder(h).is_empty());
 }
 
@@ -436,7 +439,9 @@ fn an_approval_as_it_stands_holds_two_rivals_again() {
 fn an_unmapped_tv_job_refuses_an_approval_and_keeps_its_rips() {
     let h = harness(&["movie-direct", "movie-direct-no-identity", "tv-direct-unmapped"]);
     let id = held(&h, "movie-direct");
-    let before = h.transitions(&id).len();
+    // As in `assert_refused`: the hold's own line can land after `held` returns.
+    h.settle();
+    let before = h.transitions(&id);
     let mut c = Client::open(&h);
     c.snapshot();
     let refusal = format!(
@@ -445,7 +450,7 @@ fn an_unmapped_tv_job_refuses_an_approval_and_keeps_its_rips() {
     assert_eq!(c.err("review_action", json!({"job": id, "action": "approve"})), refusal);
     h.settle();
     assert_eq!(h.state_of(&id), "NeedsReview");
-    assert_eq!(h.transitions(&id).len(), before);
+    assert_eq!(h.transitions(&id), before);
     assert!(!h.job_dir(&id).join("review.json").exists());
     let rips = [("t00-00800", "title_t00.mkv"), ("t01-00801", "title_t01.mkv"), ("t02-00802", "title_t02.mkv")];
     for (key, file) in rips {

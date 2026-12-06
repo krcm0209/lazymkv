@@ -2836,6 +2836,59 @@ mod tests {
         assert_eq!(full.free_reads("/s"), 1);
     }
 
+    /// T34-R14: a round in a job whose answers hold an identity fetches that film's record, though the saved search
+    /// names another film, and the status line and the saved copies name the reviewed film.
+    #[test]
+    fn a_round_keeps_the_record_of_an_identity_the_answers_hold() {
+        use lazymkv_clients::{dischash_url, record_url, search_url, RecordedTransport};
+        use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+        use lazymkv_core::testsupport::{search_json, tmdb_movie_json};
+        let data = Scratch::new("round-reviewed-data");
+        let job = Scratch::new("round-reviewed-job");
+        let store = Arc::new(Store::new(data.0.clone(), Arc::new(|| 7), None));
+        job.write(
+            "meta.json",
+            concat!(
+                r#"{"volume_label":"SYNTHETIC_MOVIE","format":"bluray","fingerprint":"ABC","disc_id":null,"#,
+                r#""file_count":5,"total_bytes":1,"captured_unix":7}"#
+            ),
+        );
+        job.write(
+            "review.json",
+            r#"{"format":"lazymkv review v1","overrides":{"identity":{"kind":"movie","id":900002}},"reviews":[]}"#,
+        );
+        let movie = |id| TmdbIdentity { kind: TmdbKind::Movie, id };
+        let http = Arc::new(RecordedTransport::new());
+        http.answer(&dischash_url("ABC"), 404, b"");
+        let search = search_json(&[("movie", 900001, "Synthetic Movie", "Synthetic Movie", "2001-02-03")]);
+        http.answer(&search_url("SYNTHETIC MOVIE"), 200, search.as_bytes());
+        let other = tmdb_movie_json(900001, "Synthetic Movie", "Synthetic Movie", "2001-02-03", "en", Some(100));
+        http.answer(&record_url(movie(900001)), 200, other.as_bytes());
+        let chosen = tmdb_movie_json(900002, "Another Film", "Another Film", "2004-05-06", "en", Some(100));
+        http.answer(&record_url(movie(900002)), 200, chosen.as_bytes());
+        let lookups = Arc::new(Mutex::new(LookupBook::default()));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        spawn_round(
+            job.0.clone(),
+            Arc::clone(&lookups),
+            http.clone(),
+            Some("tok".to_string()),
+            "2026-10-23".to_string(),
+            store,
+            Box::new(move |result| sender.send(result).unwrap()),
+        );
+        assert_eq!(receiver.recv_timeout(Duration::from_secs(30)).unwrap(), Ok((false, false)));
+        let asked: Vec<String> = http.requests().into_iter().map(|(url, _)| url).collect();
+        assert!(asked.contains(&record_url(movie(900002))), "{asked:?}");
+        assert!(!asked.contains(&record_url(movie(900001))), "{asked:?}");
+        let record = fs::read_to_string(job.0.join("tmdb-record.json")).unwrap();
+        assert!(record.contains("Another Film") && !record.contains("\"Synthetic Movie\""), "{record}");
+        assert!(fs::read_to_string(job.0.join("tmdb.json")).unwrap().contains("Another Film"));
+        let status = fs::read_to_string(job.0.join("lookup-status.txt")).unwrap();
+        assert!(status.lines().any(|line| line == "tmdb movie/900002 200"), "{status}");
+        assert!(!status.contains("900001"), "{status}");
+    }
+
     #[test]
     fn version_of_reads_the_banner_or_a_bare_version() {
         assert_eq!(version_of("MakeMKV v2.0.0 win(x64-release)"), Some((2, 0, 0)));

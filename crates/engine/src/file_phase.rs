@@ -15,7 +15,7 @@ use lazymkv_clients::{
     SeasonsFetched, StaleCopy,
 };
 use lazymkv_core::job::State;
-use lazymkv_core::lookup::search_queries;
+use lazymkv_core::lookup::{search_queries, LookupInputs};
 use lazymkv_core::lookup::tmdb::TmdbRecord;
 use lazymkv_core::naming::{edition_label, NamedPath};
 use lazymkv_core::plan::movie::{LibraryFacts, THEATRICAL_CUT};
@@ -37,7 +37,7 @@ use lazymkv_dev::evidence::{resolve_recording, Ctx};
 use lazymkv_platform::write_atomic;
 use serde_json::Value;
 
-use crate::arrival::chain_inputs;
+use crate::arrival::{chain_inputs, reviewed_identity};
 use crate::owner::JobContext;
 use crate::staged::tuning_dir;
 use crate::store::STATE_FILE;
@@ -567,8 +567,11 @@ pub(crate) fn library_facts(path: &NamedPath, style: EditionStyle, own: &[FiledF
 }
 
 /// The plan with its identity made again from the job's saved answers (design part 8.4, R24.2): `refresh_identity`
-/// over the book's `lookup_inputs` with the disc name of `chain_inputs(job_dir)` and the job's settings, the book
-/// locked only for the refresh. Err is chain_inputs' sentence. Def: T24. Use: T24.
+/// over the book's `lookup_inputs` with the disc name of `chain_inputs(job_dir)`, the identity of the job's
+/// `review.json` as `reviewed` (T34-R14) and the job's settings, the book locked only for the refresh. Err is
+/// chain_inputs' sentence, or the sentence of a `review.json` that cannot be read (T34-E20: the plan is not refreshed
+/// with another film's identity); each caller keeps the plan it has and says so. It also runs on the owner thread and
+/// reads only the job folder. Def: T24, T34-9. Use: T24, T34-9.
 pub(crate) fn refreshed_plan(
     plan: &Plan,
     job_dir: &Path,
@@ -576,8 +579,10 @@ pub(crate) fn refreshed_plan(
     settings: &Settings,
 ) -> Result<Plan, String> {
     let inputs = chain_inputs(job_dir)?;
+    let reviewed = reviewed_identity(job_dir)?;
     let book = lookups.lock().unwrap_or_else(PoisonError::into_inner);
-    Ok(refresh_identity(plan, &book.lookup_inputs(inputs.name.as_ref()), settings))
+    let lookup = LookupInputs { reviewed, ..book.lookup_inputs(inputs.name.as_ref()) };
+    Ok(refresh_identity(plan, &lookup, settings))
 }
 
 /// A lookup's word in the waiting message and job.log, the first word of its status line except the record's
@@ -735,7 +740,8 @@ fn owed_by_book(book: &LookupBook) -> Option<(TmdbRecord, Value, Vec<u32>)> {
 /// `lookup-status.txt` written from the book with the round's writer (`status_file`; S46's words), so the states a
 /// refetch set persist across a restart (PR #15 review round 1, R4). Err is the sentence of a write that failed.
 fn write_status(job_dir: &Path, book: &LookupBook, inputs: Option<&ChainInputs>) -> Result<(), String> {
-    let fallback = ChainInputs { fingerprint: String::new(), disc_id: None, name: None, remembered: None };
+    let fallback =
+        ChainInputs { fingerprint: String::new(), disc_id: None, name: None, remembered: None, reviewed: None };
     let file = status_file(book, inputs.unwrap_or(&fallback));
     let path = job_dir.join(&file.name);
     write_atomic(&path, &file.bytes)
@@ -811,7 +817,8 @@ pub(crate) enum OwedCheck {
 /// `Pending { Stale(<first failed file of its fetch>) }`, so the next round asks them again. A record fetched again
 /// sets its states with `answer_record` in place of the flip above (each season merged answered 200, one TMDb
 /// answered 404 or the record no longer lists answered 404), and once it is installed `lookup-status.txt` is written
-/// from the book with `status_file` over `chain_inputs`, the book locked (PR #15 review round 1, R4).
+/// from the book with `status_file` over `chain_inputs`, the book locked (PR #15 review round 1, R4); a `review.json`
+/// that cannot be read leaves that file as it was and adds its sentence to `failed` (T34-E20).
 ///
 /// PR #15 review round 1, R2 (the owner's ruling): a TV refetch that stopped at a pending season still writes both
 /// record files and installs the record with the seasons it merged; the pending season and each after it stay
@@ -851,7 +858,12 @@ pub(crate) fn refetch_stale(
     if copies.is_empty() && owed_seasons.is_none() {
         return done;
     }
-    let inputs = chain_inputs(job_dir).ok();
+    // The status file this writes names the reviewed identity's record while the record is not in hand (T34-R14). When
+    // the answers cannot be read, the status file is not written, so it never names another film's record (T34-E20),
+    // and the sentence joins `failed`.
+    let answers = reviewed_identity(job_dir);
+    let reviewed = answers.as_ref().ok().copied().flatten();
+    let inputs = chain_inputs(job_dir).ok().map(|inputs| ChainInputs { reviewed, ..inputs });
     let name = inputs.as_ref().and_then(|inputs| inputs.name.clone());
     let mut failed: BTreeMap<&str, PendingReason> = BTreeMap::new();
     let mut installed = false;
@@ -953,7 +965,7 @@ pub(crate) fn refetch_stale(
         for (lookup, file) in marked {
             book.states.insert(lookup, LookupState::Pending { reason: PendingReason::Stale(file.to_string()) });
         }
-        if installed {
+        if installed && answers.is_ok() {
             status_error = write_status(job_dir, &book, inputs.as_ref()).err();
         }
     }
@@ -962,6 +974,9 @@ pub(crate) fn refetch_stale(
         copies.iter().filter_map(|copy| failed.get(copy.file).map(|reason| stale_sentence(job_dir, copy, reason))),
     );
     done.failed.extend(status_error);
+    if let Err(error) = answers {
+        done.failed.push(format!("{error}; the lookup status was not written from this refetch"));
+    }
     done
 }
 
@@ -1515,6 +1530,60 @@ mod tests {
         assert!(beside.contains(&PARTIAL_FOLDER.into()), "{beside:?}");
     }
 
+    /// T34-R14: a refresh of a plan's identity passes the identity the job's answers hold, so a search that names
+    /// another film does not replace it.
+    #[test]
+    fn a_refresh_keeps_an_identity_the_answers_hold() {
+        use lazymkv_core::disc::disc;
+        use lazymkv_core::lookup::tmdb::{parse_search, TmdbIdentity, TmdbKind};
+        use lazymkv_core::lookup::IdentityStep;
+        use lazymkv_core::plan::movie::LibraryFacts;
+        use lazymkv_core::plan::{plan as make_plan, PlanInputs};
+        use lazymkv_core::robot::parse;
+        use lazymkv_core::settings::Settings;
+        use lazymkv_core::testsupport::search_json;
+
+        let scan = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct/scan.txt");
+        let typed = disc(&parse(&fs::read_to_string(scan).unwrap())).unwrap();
+        let settings = Settings::default();
+        let movie = |id| TmdbIdentity { kind: TmdbKind::Movie, id };
+        let mut plan = make_plan(&PlanInputs {
+            disc: &typed, fingerprint: Some("ABC"), disc_id: None, lookups: LookupInputs::default(), remembered: None,
+            overrides: None, earlier: None, sessions: &[], library: &LibraryFacts::default(), settings: &settings,
+        })
+        .unwrap();
+        plan.identity.step = IdentityStep::TmdbOne;
+        plan.identity.tmdb = Some(movie(900001));
+        let job = Scratch::new("refresh-reviewed");
+        job.write(
+            "meta.json",
+            concat!(
+                r#"{"volume_label":"SYNTHETIC_MOVIE","format":"bluray","fingerprint":"ABC","disc_id":null,"#,
+                r#""file_count":5,"total_bytes":1,"captured_unix":7}"#
+            ),
+        );
+        let page = search_json(&[("movie", 900002, "Synthetic Movie", "Synthetic Movie", "2001-02-03")]);
+        let mut book = LookupBook::default();
+        book.answers.search = Some(parse_search(&page, "search").unwrap());
+        let lookups = Mutex::new(book);
+        // Without answers the search's film is the identity.
+        let refreshed = refreshed_plan(&plan, &job.0, &lookups, &settings).unwrap();
+        assert_eq!(refreshed.identity.tmdb, Some(movie(900002)));
+        assert_ne!(refreshed.identity.step, IdentityStep::Reviewed);
+        // With an identity in review.json it is the reviewed one.
+        job.write(
+            "review.json",
+            r#"{"format":"lazymkv review v1","overrides":{"identity":{"kind":"movie","id":900003}},"reviews":[]}"#,
+        );
+        let refreshed = refreshed_plan(&plan, &job.0, &lookups, &settings).unwrap();
+        assert_eq!((refreshed.identity.step, refreshed.identity.tmdb), (IdentityStep::Reviewed, Some(movie(900003))));
+        // A file that cannot be read is an Err naming it, and no plan: the search's film does not replace the answer.
+        job.write("review.json", "not json");
+        let error = refreshed_plan(&plan, &job.0, &lookups, &settings).unwrap_err();
+        let path = job.0.join("review.json");
+        assert!(error.starts_with(&format!("{}: ", path.display())), "{error}");
+    }
+
     #[test]
     fn the_waiting_message_names_each_pending_lookup_and_its_reason() {
         let mut book = LookupBook::default();
@@ -1599,6 +1668,62 @@ mod tests {
 
     const TODAY: &str = "2026-10-23";
     const TOKEN: &str = "token-sentinel-5d2e";
+
+    /// `stale_folder` with both record copies stale on `TODAY`, a meta.json, the answer of movie 900001's record, and
+    /// the book a restart reads from it.
+    fn stale_record_job() -> (Scratch, RecordedTransport, Mutex<LookupBook>) {
+        let s = stale_folder(&[("tmdb.json", "2026-01-01"), ("tmdb-record.json", "2026-01-01")]);
+        s.write(
+            "meta.json",
+            concat!(
+                r#"{"volume_label":"SYNTHETIC_MOVIE","format":"bluray","fingerprint":"ABC","disc_id":null,"#,
+                r#""file_count":5,"total_bytes":1,"captured_unix":7}"#
+            ),
+        );
+        let t = RecordedTransport::new();
+        let record = concat!(
+            r#"{"id": 900001, "title": "Synthetic Movie", "original_title": "Synthetic Movie", "#,
+            r#""release_date": "2001-02-03", "original_language": "en", "runtime": 119, "#,
+            r#""external_ids": {"imdb_id": "tt0900001"}}"#
+        );
+        let (kind, id) = (lazymkv_core::lookup::tmdb::TmdbKind::Movie, 900001);
+        let identity = lazymkv_core::lookup::tmdb::TmdbIdentity { kind, id };
+        t.answer(&lazymkv_clients::record_url(identity), 200, record.as_bytes());
+        let book = Mutex::new(crate::restart::rebuild_book(&s.0, TODAY));
+        (s, t, book)
+    }
+
+    /// T34-E20: answers that cannot be read are said in `failed`, and the status file is left as it was.
+    #[test]
+    fn refetch_stale_says_when_the_answers_cannot_be_read_and_leaves_the_status_file() {
+        let (s, t, book) = stale_record_job();
+        s.write("review.json", "not json");
+        // Lines out of order, which a status file written from the book would put right.
+        s.write("lookup-status.txt", "tmdb movie/900001 200\ndischash 404\nsearch 200\n");
+        let before = status_of(&s);
+        let refetched = refetch_stale(&s.0, None, &book, &t, Some(TOKEN), TODAY, OwedCheck::TryLock);
+        assert_eq!(refetched.fetched, ["tmdb.json", "tmdb-record.json"]);
+        let path = s.0.join("review.json");
+        let [sentence] = refetched.failed.as_slice() else { panic!("{:?}", refetched.failed) };
+        assert!(sentence.starts_with(&format!("{}: ", path.display())), "{sentence}");
+        assert!(sentence.ends_with("the lookup status was not written from this refetch"), "{sentence}");
+        assert!(refetched.for_plan().is_err() && refetched.for_decide().is_err());
+        assert_eq!(status_of(&s), before);
+    }
+
+    /// The same refetch with readable answers (one that names an identity too) says nothing and writes the status.
+    #[test]
+    fn refetch_stale_with_readable_answers_writes_the_status_file() {
+        let (s, t, book) = stale_record_job();
+        s.write(
+            "review.json",
+            r#"{"format":"lazymkv review v1","overrides":{"identity":{"kind":"movie","id":900002}},"reviews":[]}"#,
+        );
+        let refetched = refetch_stale(&s.0, None, &book, &t, Some(TOKEN), TODAY, OwedCheck::TryLock);
+        assert_eq!(refetched.failed, Vec::<String>::new());
+        assert_eq!(refetched.fetched, ["tmdb.json", "tmdb-record.json"]);
+        assert_eq!(status_of(&s), "dischash 404\nsearch 200\ntmdb movie/900001 200\n");
+    }
     const SHOW: lazymkv_core::lookup::tmdb::TmdbIdentity =
         lazymkv_core::lookup::tmdb::TmdbIdentity { kind: lazymkv_core::lookup::tmdb::TmdbKind::Tv, id: 1437 };
 

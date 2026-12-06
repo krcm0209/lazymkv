@@ -1069,6 +1069,7 @@ mod tests {
                 disc_id: Some(DISC_ID.to_string()),
                 name: Some(name.clone()),
                 remembered: None,
+                reviewed: None,
             };
             let dir = tmp.0.join("rec");
             run_round(&http, Some("token-sentinel-5d2e"), &mut book, &inputs, "2026-10-13", &mut |file: SavedFile| {
