@@ -1380,3 +1380,149 @@ fn a_restart_while_a_refiling_waits_for_the_slot_leaves_the_job_filed_and_saves_
     h.settle();
     unchanged(&h);
 }
+
+// ---- Title and identity answers (phase 3 pull request 4; T34-R6, T34-R11) ----
+
+/// TMDb's record URL of the film `id`.
+fn film_url(id: i64) -> String {
+    lazymkv_clients::record_url(lazymkv_core::lookup::tmdb::TmdbIdentity {
+        kind: lazymkv_core::lookup::tmdb::TmdbKind::Movie,
+        id,
+    })
+}
+
+/// The sorted file names of the job folder.
+fn job_files(h: &Harness, id: &str) -> Vec<String> {
+    let mut names: Vec<String> =
+        fs::read_dir(h.job_dir(id)).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    names
+}
+
+/// T34-R11: the engine restarts while TMDb is asked for an identity answer's record. The waiting request lived in the
+/// engine's memory only, so it is lost: the job stays held with nothing saved, and TMDb's late answer changes nothing.
+/// The same answer, given again to the restarted engine, files the job.
+#[test]
+fn a_restart_while_tmdb_is_asked_loses_the_request_and_the_job_stays_held() {
+    let h = harness(&["movie-direct", "movie-direct-no-identity"], settings());
+    let id = common::held(&h, DISC);
+    h.settle();
+    let (before, files) = (fs::read(h.job_dir(&id).join("transitions.jsonl")).unwrap(), job_files(&h, &id));
+    let film = json!({"identity": {"kind": "movie", "id": 900001}});
+    let record = fs::read(h.tools().join("tmdb-movie-answer.json")).unwrap();
+    let gate = h.http().gate(&film_url(900001));
+    h.http().answer(&film_url(900001), 200, &record);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let sent = c.send("review_action", json!({"job": id, "action": "approve", "overrides": film}));
+    let asked = |h: &Harness| h.http().requests().iter().any(|(url, _)| *url == film_url(900001));
+    h.wait("TMDb asked for the film", asked);
+    h.restart();
+    // The client's connection was closed by the stop, and no reply to the request came before that.
+    while let Some(line) = c.line() {
+        let reply = lazymkv_core::ipc::read_reply(line.trim_end()).unwrap();
+        let answered = matches!(reply, lazymkv_core::ipc::Reply::Ok { id: Some(n), .. }
+                                     | lazymkv_core::ipc::Reply::Error { id: Some(n), .. } if n == sent);
+        assert!(!answered, "the lost request was answered: {line}");
+    }
+    let unchanged = |h: &Harness| {
+        h.settle();
+        assert_eq!(state_json(&h.job_dir(&id)).state, State::NeedsReview { held: Held::DispositionGate });
+        assert_eq!(fs::read(h.job_dir(&id).join("transitions.jsonl")).unwrap(), before);
+        assert_eq!(job_files(h, &id), files, "nothing is saved");
+        assert!(!h.library().join("Synthetic Movie (2001) {tmdb-900001}").exists());
+    };
+    unchanged(&h);
+    gate.open();
+    unchanged(&h);
+    // The restarted engine has no request waiting for the job, so the same answer is taken and the job files.
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": film}));
+    let record = wait_for_file_end(&h, &id);
+    assert_eq!(record.state, State::Filed, "{:?}", record.message);
+    assert!(final_path(&h).is_file());
+    assert!(h.job_dir(&id).join("tmdb-record.json").is_file());
+}
+
+/// The stand-in mkvmerge of the rivals, each title's remux writing `lazymkv-remux <key>`; with `hang`, the remux of
+/// that title writes its partial file and then hangs until it is killed.
+fn rivals_mkvmerge(h: &Harness, hang: Option<&str>) {
+    let remux = |key: &str| {
+        let file = format!("remux-{key}.mkv");
+        fs::write(h.tools().join(&file), format!("lazymkv-remux {key}")).unwrap();
+        let create = json!([{"arg_after": "-o", "copy_from": file}]);
+        if hang == Some(key) {
+            json!({"args_contain": ["--gui-mode", "-o", key], "stdout": "remux-mkvmerge.txt",
+                   "creates_first": create, "hang_after_line": 0})
+        } else {
+            json!({"args_contain": ["--gui-mode", "-o", key], "stdout": "remux-mkvmerge.txt", "creates": create})
+        }
+    };
+    let scenario = json!({"responses": [
+        {"args_contain": ["-J", "title_t00.mkv"], "stdout": "ident-raw.json"},
+        {"args_contain": ["-J", "title_t01.mkv"], "stdout": "ident-raw.json"},
+        remux("t00-00800"),
+        remux("t01-00801"),
+        {"args_contain": ["-J", ".partial"], "stdout": "partial-ident.json"},
+        {"args_contain": ["--version"], "stdout": "mkvmerge-version.txt"}]});
+    fs::write(h.tools().join("mkvmerge.json"), scenario.to_string()).unwrap();
+}
+
+/// How many remuxes of the title `key` were spawned.
+fn remuxes_of(h: &Harness, key: &str) -> usize {
+    let remuxes = h.spawns().into_iter().filter(|spawn| {
+        let remux = spawn.args.iter().any(|arg| arg == "--gui-mode");
+        spawn.program.file_stem().is_some_and(|stem| stem == "mkvmerge") && remux
+    });
+    remuxes.filter(|spawn| spawn.args.iter().any(|arg| arg.contains(key))).count()
+}
+
+/// Review Focus 3: the rivals are assigned as the film and the cut "Extended Cut", and the engine stops while the
+/// second title is remuxed, after the first title's remux ended. The restarted engine resumes Remuxing with the plan
+/// made from the answers, remuxes both titles again and files both editions.
+#[test]
+fn a_restart_in_the_second_titles_remux_files_both_editions() {
+    let h = harness(&["movie-direct", "movie-direct-rivals"], settings());
+    let id = common::held(&h, DISC);
+    rivals_mkvmerge(&h, Some("t01-00801"));
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let answers = json!({"titles": [{"title": 0, "role": "feature"},
+                                    {"title": 1, "role": "cut", "edition": "Extended Cut"}]});
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": answers}));
+    let partials = h.library().join(".lazymkv-partial");
+    let second = partials.join(format!("{id}-t01-00801.mkv.partial"));
+    // The hanging remux writes its partial file before it hangs, so the file says the second remux has started.
+    h.wait("the second title's remux", |_| second.is_file());
+    assert_eq!(h.state_of(&id), "Remuxing");
+    assert_eq!((remuxes_of(&h, "t00-00800"), remuxes_of(&h, "t01-00801")), (1, 1));
+    let plan = state_json(&h.job_dir(&id)).plan.unwrap();
+    rivals_mkvmerge(&h, None);
+    drop(c);
+    h.restart();
+    let record = wait_for_file_end(&h, &id);
+    assert_eq!(record.state, State::Filed, "{:?}", record.message);
+    let lines = transitions(&h.job_dir(&id));
+    let restarted = lines.iter().find(|line| matches!(line.event, Some(Event::EngineRestart { .. }))).unwrap();
+    assert_eq!(restarted.old, Some(State::Remuxing));
+    assert_eq!(restarted.actions, vec![Action::DeletePartialFile, Action::Remux]);
+    assert_eq!(record.plan.unwrap(), plan, "the plan made from the answers is kept");
+    assert_eq!((remuxes_of(&h, "t00-00800"), remuxes_of(&h, "t01-00801")), (2, 2));
+    let folder = h.library().join("Synthetic Movie (2001) {tmdb-900001}");
+    let mut names: Vec<String> =
+        fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "Synthetic Movie (2001) {tmdb-900001} - 1080p Extended Cut.mkv",
+            "Synthetic Movie (2001) {tmdb-900001} - 1080p Theatrical Cut.mkv",
+        ]
+    );
+    let read = |name: &str| fs::read(folder.join(format!("Synthetic Movie (2001) {{tmdb-900001}} - 1080p {name}.mkv")));
+    assert_eq!(read("Theatrical Cut").unwrap(), b"lazymkv-remux t00-00800");
+    assert_eq!(read("Extended Cut").unwrap(), b"lazymkv-remux t01-00801");
+    let left: Vec<_> = fs::read_dir(&partials).unwrap().map(|e| e.unwrap().path()).collect();
+    assert!(left.is_empty(), "{left:?}");
+}

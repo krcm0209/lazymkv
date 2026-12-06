@@ -6,6 +6,7 @@ use common::{
     file_with_one_subtitle, filed_with_both_subtitles, first_kept_subtitle, hold_two_subs, refiling_end,
     remux_subtitle_tracks, subtitle_item_id, FINAL,
 };
+use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::review_doc::{HeldAs, ReviewDoc};
 use lazymkv_core::testsupport::{Scratch, ScratchExt};
 use lazymkv_ctl::{run, Env};
@@ -34,13 +35,18 @@ fn engine(filed_job: bool) -> (Harness, Option<String>) {
 }
 
 fn ctl(harness: &Harness, argv: &[&str], stdin: &[u8]) -> (i32, String, String) {
+    ctl_as(harness, argv, stdin, false)
+}
+
+/// `ctl` at a terminal when `interactive`, so `review` asks its questions and reads the answers from `stdin`.
+fn ctl_as(harness: &Harness, argv: &[&str], stdin: &[u8], interactive: bool) -> (i32, String, String) {
     let scratch = Scratch::new("ctl-engine");
     let ctx = Ctx::for_test(&scratch.0);
     let connector = harness.client();
     let mut input = stdin;
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let argv: Vec<String> = argv.iter().map(|word| word.to_string()).collect();
-    let code = run(&argv, Env { ctx: &ctx, connector: Some(&connector), stdin: &mut input, out: &mut out, err: &mut err, interactive: false });
+    let code = run(&argv, Env { ctx: &ctx, connector: Some(&connector), stdin: &mut input, out: &mut out, err: &mut err, interactive });
     (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
 }
 
@@ -263,4 +269,82 @@ fn review_over_the_test_pipe_files_a_filed_job_again() {
     let kept = remux_subtitle_tracks(&harness);
     assert_eq!(kept.len(), 2, "{kept:?}");
     assert!(!kept[1].is_empty() && !kept[1].contains(','), "one subtitle track kept: {kept:?}");
+}
+
+/// The rivals' film folder in the library.
+const RIVALS: &str = "Synthetic Movie (2001) {tmdb-900001}";
+
+/// The names of the files in `folder` of the library, sorted; empty when it is not there.
+fn library_folder(harness: &Harness, folder: &str) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(harness.library().join(folder)) else { return Vec::new() };
+    let name = |entry: std::io::Result<fs::DirEntry>| entry.unwrap().file_name().to_string_lossy().into_owned();
+    let mut names: Vec<String> = entries.map(name).collect();
+    names.sort();
+    names
+}
+
+/// Waits until `id` is Filed or Failed; the test fails, with the job's message, unless it is Filed.
+fn filed(harness: &Harness, id: &str) {
+    harness.wait("Filed or Failed", |h| ["Filed", "Failed"].contains(&h.state_of(id).as_str()));
+    assert_eq!(harness.state_of(id), "Filed", "{:?}", harness.record(id).message);
+}
+
+/// `lazymkvctl review JOB --answer "KEY title=WORD" ... --yes` over the test pipe: the two rivals are given as the
+/// film and the cut "Extended Cut" in the one-line form, and the job files them as two editions.
+#[test]
+fn review_over_the_test_pipe_files_two_editions() {
+    let harness = engine_over(&["movie-direct", "movie-direct-rivals"]);
+    let id = common::held(&harness, "movie-direct");
+    let argv = ["review", id.as_str(), "--answer", "t00-00800 title=feature", "--answer",
+                "t01-00801 title=cut Extended Cut", "--yes"];
+    let (code, out, err) = ctl(&harness, &argv, b"");
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(out, "Accepted. The job is queued to file; watch it with: lazymkvctl watch\n");
+    filed(&harness, &id);
+    assert_eq!(
+        library_folder(&harness, RIVALS),
+        [format!("{RIVALS} - 1080p Extended Cut.mkv"), format!("{RIVALS} - 1080p Theatrical Cut.mkv")]
+    );
+    // The engine took the answers as lazymkvctl serialised them.
+    let review = json_of(&fs::read_to_string(harness.job_dir(&id).join("review.json")).unwrap());
+    let titles = json!([{"title": 0, "role": "feature"}, {"title": 1, "role": "cut", "edition": "Extended Cut"}]);
+    assert_eq!(review["overrides"]["titles"], titles, "{review}");
+}
+
+/// The name the identity test searches TMDb for, and TMDb's made-up answer: one film and one TV show.
+const SEARCHED: &str = "made up film";
+const SEARCH_ANSWER: &str = r#"{"page": 1, "results": [
+    {"media_type": "tv", "id": 900013, "name": "Made Up Film: The Show", "first_air_date": "2007-08-09"},
+    {"media_type": "movie", "id": 900011, "title": "Made Up Film", "release_date": "2001-02-03"}
+], "total_pages": 1, "total_results": 2}"#;
+
+/// `lazymkvctl review JOB` at a terminal over the test pipe, for a film TMDb gave no identity for: a typed name is
+/// searched through the engine, the number 2 picks the film of the rows, `y` files it, and the job is filed under the
+/// picked film, whose record the engine fetched. The search and the record are answered at run time.
+#[test]
+fn review_over_the_test_pipe_gives_a_job_its_identity() {
+    let harness = engine_over(&["movie-direct", "movie-direct-no-identity"]);
+    let id = common::held(&harness, "movie-direct");
+    harness.http().answer(&lazymkv_clients::search_url(SEARCHED), 200, SEARCH_ANSWER.as_bytes());
+    let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900011 };
+    let record = json!({"id": 900011, "title": "Made Up Film", "original_title": "Made Up Film",
+                        "release_date": "2001-02-03", "original_language": "en", "runtime": 119,
+                        "external_ids": {"imdb_id": "tt900011"}});
+    harness.http().answer(&lazymkv_clients::record_url(film), 200, record.to_string().as_bytes());
+    let stdin = format!("{SEARCHED}\n2\ny\n");
+    let (code, out, err) = ctl_as(&harness, &["review", id.as_str()], stdin.as_bytes(), true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.contains("1. TV show   Made Up Film: The Show (2007)   TMDb 900013\n"), "{out}");
+    assert!(out.contains("2. film   Made Up Film (2001)   TMDb 900011\n"), "{out}");
+    let one_line = format!("lazymkvctl review {id} --answer \"identity=movie 900011\" --yes");
+    assert!(out.contains(&format!("{one_line}\n")), "{out}");
+    assert!(out.ends_with("Accepted. The job is queued to file; watch it with: lazymkvctl watch\n"), "{out}");
+    filed(&harness, &id);
+    let folder = "Made Up Film (2001) {tmdb-900011}";
+    assert_eq!(library_folder(&harness, folder), [format!("{folder} - 1080p.mkv")]);
+    let searched = lazymkv_clients::search_url(SEARCHED);
+    let searches = harness.http().requests().into_iter().filter(|(url, _)| *url == searched).count();
+    assert_eq!(searches, 1, "one search");
+    let review = json_of(&fs::read_to_string(harness.job_dir(&id).join("review.json")).unwrap());
+    assert_eq!(review["overrides"]["identity"], json!({"kind": "movie", "id": 900011}), "{review}");
 }

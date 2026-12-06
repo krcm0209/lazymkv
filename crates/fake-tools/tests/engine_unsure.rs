@@ -1105,3 +1105,94 @@ fn a_filed_jobs_identity_is_changed_and_its_file_moves() {
     let in_library = title(&h.record(&id), &h.record(&id).titles[0].key).in_library.clone().unwrap();
     assert_eq!(Path::new(&in_library.path), moved);
 }
+
+/// The collision items of `doc`, over every title.
+fn collision_items(doc: &ReviewDoc) -> Vec<lazymkv_core::review_doc::Item> {
+    let items = doc.titles.iter().flat_map(|shown| &shown.items);
+    items.filter(|item| item.kind == ItemKind::Collision).cloned().collect()
+}
+
+/// T33-R16 (T32-E23's case): two editions are assigned, and a file appears at the cut's final path while the cut is
+/// remuxed. The film is filed first and the job is held at filing for the cut alone. Answered keep_both, the job's
+/// next filing meets the film's file as its own and replaces it, and files the cut under a copy label.
+#[test]
+fn a_two_title_job_held_at_filing_meets_its_own_first_file() {
+    let h = harness(&["movie-direct", "movie-direct-rivals"]);
+    let extended = in_film_folder(&h, EXTENDED);
+    let late = extended.clone();
+    h.on_spawn(&["--gui-mode", "-o", "t01-00801"], move || {
+        fs::create_dir_all(late.parent().unwrap()).unwrap();
+        fs::write(&late, b"the owner's own cut").unwrap();
+    });
+    let id = approved(&h, film_and_cut());
+    h.wait("the job held again", |h| review_reasons(h, &id).len() == 2);
+    h.settle();
+    assert_eq!(h.state_of(&id), "NeedsReview");
+    let collided = h.transitions(&id).into_iter().filter_map(|line| line.event).filter_map(|event| match event {
+        Event::FileCollided { reasons } => Some(reasons),
+        _ => None,
+    });
+    let collided: Vec<Vec<ReviewReason>> = collided.collect();
+    assert_eq!(collided.len(), 1, "{collided:?}");
+    assert!(collided[0].contains(&ReviewReason::PathCollision), "{collided:?}");
+    // The film was filed before the cut met the file.
+    let theatrical = in_film_folder(&h, THEATRICAL);
+    assert_eq!(film_folder(&h), [EXTENDED, THEATRICAL]);
+    assert_eq!(Path::new(&in_library(&h, &id, "t00-00800").path), theatrical);
+    assert_eq!(title(&h.record(&id), "t01-00801").in_library, None, "the cut is not filed");
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let doc: ReviewDoc = serde_json::from_value(c.ok("review", json!({"job": id}))).expect("a review document");
+    let collisions = collision_items(&doc);
+    assert_eq!(collisions.len(), 1, "{:?}", doc.titles);
+    assert_eq!(collisions[0].path.as_deref(), Some(extended.display().to_string().as_str()), "{:?}", collisions[0]);
+    let cut = doc.titles.iter().find(|shown| shown.items.iter().any(|item| item.kind == ItemKind::Collision));
+    assert_eq!(cut.map(|shown| shown.key.as_str()), Some("t01-00801"));
+    let words = [(collisions[0].id.clone(), "keep_both".to_string())];
+    let answers = lazymkv_core::review_doc::answers_of(&doc, &words).unwrap_or_else(|message| panic!("{message}"));
+    remux_by_title(&h);
+    let overrides = serde_json::to_value(&answers.overrides).unwrap();
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": overrides}));
+    filed(&h, &id);
+    h.settle();
+    let copy = "Synthetic Movie (2001) {tmdb-900001} - 1080p 2 Extended Cut.mkv";
+    assert_eq!(film_folder(&h), [copy, EXTENDED, THEATRICAL]);
+    assert_eq!(fs::read(&extended).unwrap(), b"the owner's own cut");
+    assert_eq!(fs::read(&theatrical).unwrap(), refiled("t00-00800"));
+    assert_eq!(fs::read(in_film_folder(&h, copy)).unwrap(), refiled("t01-00801"));
+    assert_eq!(Path::new(&in_library(&h, &id, "t01-00801").path), in_film_folder(&h, copy));
+    let line = format!("t00-00800: {} held the job's earlier file, which was replaced", theatrical.display());
+    assert_eq!(logged(&h, &id, &line), 1, "{}", job_log(&h, &id));
+    assert_eq!(review_reasons(&h, &id).len(), 2, "the job was held twice, and not again");
+}
+
+/// A second fix-after renames the cut: the file with the new name is there, the one with the old name is gone, and
+/// the film's file stays where it was. A re-filing remuxes every wanted title, so the film's file is the job's new
+/// remux, put in place of its own earlier file at the same path; it is not moved, deleted or copy-labelled.
+#[test]
+fn a_second_fix_after_renames_a_cut_and_moves_its_file() {
+    let h = harness(&["movie-direct", "movie-direct-rivals"]);
+    let id = approved(&h, film_and_cut());
+    filed(&h, &id);
+    assert_two_editions(&h, &id);
+    let theatrical = in_film_folder(&h, THEATRICAL);
+    assert_eq!(Path::new(&in_library(&h, &id, "t00-00800").path), theatrical);
+    let renamed =
+        json!({"titles": [{"title": 0, "role": "feature"}, {"title": 1, "role": "cut", "edition": "Final Cut"}]});
+    refinalised(&h, &id, renamed);
+    h.settle();
+    let final_cut = "Synthetic Movie (2001) {tmdb-900001} - 1080p Final Cut.mkv";
+    assert_eq!(film_folder(&h), [final_cut, THEATRICAL]);
+    assert!(!in_film_folder(&h, EXTENDED).exists());
+    assert_eq!(fs::read(in_film_folder(&h, final_cut)).unwrap(), refiled("t01-00801"));
+    assert_eq!(Path::new(&in_library(&h, &id, "t01-00801").path), in_film_folder(&h, final_cut));
+    assert_eq!(Path::new(&in_library(&h, &id, "t00-00800").path), theatrical, "the film keeps its path");
+    assert_eq!(fs::read(&theatrical).unwrap(), refiled("t00-00800"));
+    let line = format!("t00-00800: {} held the job's earlier file, which was replaced", theatrical.display());
+    assert_eq!(logged(&h, &id, &line), 1, "{}", job_log(&h, &id));
+    let (old_name, new_name) = (in_film_folder(&h, EXTENDED), in_film_folder(&h, final_cut));
+    let (old_name, new_name) = (old_name.display(), new_name.display());
+    let line = format!("t01-00801: deleted the job's earlier file {old_name}; the title is now filed as {new_name}");
+    assert_eq!(logged(&h, &id, &line), 1, "{}", job_log(&h, &id));
+    assert!(!notes(&h, &id).contains(&Note::OldFileKept), "{:?}", h.record(&id).notes);
+}
