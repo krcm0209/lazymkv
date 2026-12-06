@@ -35,8 +35,8 @@ impl Session<'_> {
             let _ = writeln!(self.out, "{NO_CHANGE_FILED}");
             return 0;
         }
-        let unanswered: Vec<String> =
-            self.unanswered_collisions(&words).iter().map(|path| format!("the file at {path}")).collect();
+        let mut unanswered = self.unanswered_points(&words);
+        unanswered.extend(self.unanswered_collisions(&words).iter().map(|path| format!("the file at {path}")));
         self.send(&answers, &unanswered)
     }
 

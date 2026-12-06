@@ -1664,11 +1664,13 @@ fn standing(item: &Item) -> String {
 pub fn render(doc: &ReviewDoc) -> String {
     let when = day_month(doc.since_unix);
     let since = if doc.held == HeldAs::Filed { format!("Filed on {when}.") } else { format!("Held since {when}.") };
-    // A TV job's titles point, and every point of a job that can only be kept or discarded, wait for a later version;
-    // every other open point is settled on this sheet.
+    // A TV plan's titles and identity points, and every point of a job that can only be kept or discarded, wait for a
+    // later version; every other open point is settled on this sheet (T35-R2).
     let open = |later: bool| {
-        let waits =
-            |point: &Point| doc.only_discard.is_some() || (point.kind == PointKind::Titles && !point.answerable);
+        let waits = |point: &Point| {
+            doc.only_discard.is_some()
+                || (matches!(point.kind, PointKind::Titles | PointKind::Identity) && !point.answerable)
+        };
         doc.points.iter().filter(|point| !point.reasons.is_empty() && waits(point) == later).count()
     };
     let mut out = format!(
@@ -3962,6 +3964,22 @@ Held since 15 Jan. Identified by TMDb (0.90). One point is open and cannot be an
         let mut mapped = tv_record(disc);
         decided(&mut mapped).path = record(disc).titles[0].decision.as_ref().unwrap().path.clone();
         mapped
+    }
+
+    /// T35-R2: the identity point of a mapped TV plan cannot be answered, so the head line says so.
+    #[test]
+    fn a_mapped_tv_plans_head_line_says_its_point_cannot_be_answered_yet() {
+        let disc = film_disc();
+        let mut held = mapped_tv_with_a_path(&disc);
+        held.plan.as_mut().unwrap().reviews = vec![ReviewReason::IdentityUnknown];
+        decided(&mut held).reviews = vec![ReviewReason::IdentityUnknown];
+        let doc = built(&held, &disc, false, &BTreeMap::new(), None);
+        assert_eq!(doc.only_discard, None);
+        let kinds: Vec<(PointKind, bool)> = doc.points.iter().map(|point| (point.kind, point.answerable)).collect();
+        assert_eq!(kinds, vec![(PointKind::Identity, false)]);
+        let text = render(&doc);
+        let head = text.lines().next().unwrap();
+        assert_eq!(head, "Held since 15 Jan. Identified by TMDb (0.90). One point is open and cannot be answered yet.");
     }
 
     #[test]

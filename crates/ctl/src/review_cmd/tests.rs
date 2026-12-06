@@ -1718,6 +1718,30 @@ fn titles_left_as_they_stand_at_one_path_are_said_before_and_after_filing() {
     assert!(out.ends_with(&format!("{ACCEPTED}\n")), "{out}");
 }
 
+/// T35-R3: `--answer ... --yes` says the job will be held again for the open titles point, as the guided form does.
+#[test]
+fn the_one_line_form_says_an_approval_will_be_held_again_for_open_titles() {
+    let mut doc = rivals_doc();
+    let track = item(ItemKind::Subtitle, format!("{KEY} sub 9"), Some(9), "regular", None, &SUBTITLE_WORDS);
+    doc.titles[0].items.push(track);
+    let answer = format!("{KEY} sub 9=sdh");
+    let held = "Accepted. The job will be held again until which title is the film is answered.\n";
+    let argv = ["review", JOB, "--answer", &answer, "--yes"];
+    let (code, out, err, requests) = review(&argv, &doc, vec![Say::Ok(Value::Null)], "", false);
+    assert_eq!((code, err.as_str(), out.as_str()), (0, "", held));
+    assert_eq!(kinds(&requests), ["review", "review_action"]);
+}
+
+#[test]
+fn the_one_line_form_with_nothing_left_open_says_queued_to_file() {
+    let doc = subtitles_doc();
+    let answer = format!("{KEY} sub 9=sdh");
+    let argv = ["review", JOB, "--answer", &answer, "--yes"];
+    let (code, out, err, requests) = review(&argv, &doc, vec![Say::Ok(Value::Null)], "", false);
+    assert_eq!((code, err.as_str(), out), (0, "", format!("{ACCEPTED}\n")));
+    assert_eq!(kinds(&requests), ["review", "review_action"]);
+}
+
 #[test]
 fn an_open_identity_left_as_it_is_without_a_final_path_is_said_before_and_after_filing() {
     let mut doc = identity_doc(three_listed());
