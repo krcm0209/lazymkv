@@ -134,9 +134,9 @@ pub enum ScanOutcome {
 
 /// Runs and records the scan into `out`, killing it past `limits.scan` while it has not printed its final message, and
 /// by the exit wait after it (S57); the engine lists the drives and retries once after the limit's kill (RP-5; design
-/// parts 5.3, 5.4 step 4). Every call writes `out` from the start (S58). A licence message gives
-/// `Failed { Licence }`, `MSG:1009` gives `ProfileRejected`, and a scan without `MSG:5011` and a `TCOUNT` line fails
-/// whatever its exit code. Def: T13. Use: T23.
+/// parts 5.3, 5.4 step 4). Every call writes `out` from the start (S58). A message the table of message classes
+/// names gives `Failed` with its class and text (T35-R4), `MSG:1009` gives `ProfileRejected`, and a scan without
+/// `MSG:5011` and a `TCOUNT` line fails whatever its exit code. Def: T13. Use: T23.
 pub fn scan(ctx: &ToolCtx, program: &Path, flags: &MakemkvFlags, drive: u32, out: &Path) -> io::Result<ScanOutcome> {
     let failed = |failure, message: &str| ScanOutcome::Failed { failure, message: message.to_string() };
     let ran = run_makemkv(ctx, program, &scan_args(flags, drive), out, Some(ctx.limits.scan), Call::Scan);
@@ -149,8 +149,8 @@ pub fn scan(ctx: &ToolCtx, program: &Path, flags: &MakemkvFlags, drive: u32, out
         Kill::ExitWait => failed(UNKNOWN, EXIT_WAIT_PASSED),
         Kill::Cancel => failed(UNKNOWN, CANCELLED),
         Kill::None | Kill::LineKill => {
-            if let Some(licence) = &summary.licence {
-                failed(Failure { class: FailureClass::Licence, output: None }, &licence.text)
+            if let Some((class, message)) = &summary.classed {
+                failed(Failure { class: *class, output: None }, &message.text)
             } else if let Some(text) = &summary.profile_rejected {
                 ScanOutcome::ProfileRejected { text: text.clone() }
             } else if !summary.scan_complete {
@@ -237,10 +237,10 @@ pub fn rip(
     Ok(RipRun { outcome, run, summary })
 }
 
-/// The verdict of a rip that ran, in design part 5.6 step 6's order: the kills, the index guard, a licence message, a
-/// rejected profile, then the summary and the title folder. A title folder that cannot be listed is a failed title,
-/// classed with `staging` like any other (spec 10.2: the share is checked first), and the listing error, naming the
-/// folder, is appended to the message (review round 1, V6).
+/// The verdict of a rip that ran, in design part 5.6 step 6's order: the kills, the index guard, a licence message,
+/// a message of another class the table names (T35-R4), a rejected profile, then the summary and the title folder.
+/// A title folder that cannot be listed is a failed title, classed with `staging` like any other (spec 10.2: the
+/// share is checked first), and the listing error, naming the folder, is appended to the message (review round 1, V6).
 fn rip_outcome(
     run: &RunResult,
     summary: &RunSummary,
@@ -259,6 +259,9 @@ fn rip_outcome(
     }
     if let Some(licence) = &summary.licence {
         return RipOutcome::Licence { message: licence.text.clone() };
+    }
+    if let Some((class, message)) = &summary.classed {
+        return RipOutcome::Failed { failure: Failure { class: *class, output: None }, message: message.text.clone() };
     }
     if let Some(text) = &summary.profile_rejected {
         return failed(format!("MakeMKV rejected the profile on the rip: {text}"));
@@ -570,13 +573,14 @@ fn run_makemkv(
             let mut action = LineAction::Continue;
             for event in reader.feed(line) {
                 match event {
-                    LineEvent::Progress { fraction } => (ctx.on_progress)(fraction),
+                    // `moved` and `ReadError` are not used here yet (T35-R5).
+                    LineEvent::Progress { fraction, .. } => (ctx.on_progress)(fraction),
                     LineEvent::IndexMismatch => {
                         line_kill = true;
                         action = LineAction::Kill;
                     }
                     // A licence message does not kill the run: MakeMKV ends it itself (S59).
-                    LineEvent::Licence { .. } | LineEvent::ProfileRejected { .. } => {}
+                    LineEvent::Licence { .. } | LineEvent::ProfileRejected { .. } | LineEvent::ReadError => {}
                 }
             }
             action
@@ -752,6 +756,33 @@ mod tests {
             "the link was not refused as a link; saved: {}", saved.is_ok());
         assert!(!dir.join("scan.txt.makemkv-debug.txt").exists(), "a copy was written through the link");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// T35-R4: a message the table names with a class other than `Licence` fails the title with that class and the
+    /// message's text, before the summary and the title folder are read.
+    #[test]
+    fn a_classed_message_of_another_class_fails_the_title_with_it() {
+        let run = RunResult {
+            exit_code: Some(0),
+            lines: 0,
+            elapsed_ms: 0,
+            started_unix: 0,
+            timed_out: false,
+            cancelled: false,
+            stdout: Vec::new(),
+        };
+        let text = "the drive cannot read this disc".to_string();
+        let message = robot::Message { code: 9999, text, params: Vec::new() };
+        let summary = RunSummary { classed: Some((FailureClass::DriveIncapable, message)), ..RunSummary::default() };
+        let staging = || StagingHealth { share_healthy: true, out_of_space: false };
+        let dir = Path::new("no-such-title-folder");
+        assert_eq!(
+            rip_outcome(&run, &summary, Kill::None, dir, &staging),
+            RipOutcome::Failed {
+                failure: Failure { class: FailureClass::DriveIncapable, output: None },
+                message: "the drive cannot read this disc".to_string(),
+            }
+        );
     }
 
     /// Review round 1, V6: a title folder that cannot be listed still reads the staging health, once, and is classed

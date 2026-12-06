@@ -3,6 +3,7 @@
 
 use super::{message, split_fields, Drive, Message, Scan};
 use crate::disc::TitleSource;
+use crate::job::FailureClass;
 
 /// Which makemkvcon call the lines come from (design part 5.3, PIPE-10). Def: T5. Use: T13.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -18,8 +19,11 @@ pub enum Call {
 /// What one line tells the driver at once (design part 5.3). Def: T5. Use: T13.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LineEvent {
-    /// A `PRGV` line: the share of the work done, `total / max`.
-    Progress { fraction: f64 },
+    /// A `PRGV` line: the share of the work done, `total / max`. `moved` is true when its three numbers differ from
+    /// the `PRGV` line before it, and for the first one (T35-R5). Def: T5; T35 adds `moved`. Use: T13, T35.
+    Progress { fraction: f64, moved: bool },
+    /// A `MSG:2003` line: MakeMKV printed a read error. One per line. Def: T35. Use: T35.
+    ReadError,
     /// The index guard failed at the saving message (spec 6.2 step 6).
     IndexMismatch,
     /// One of spec 9.4's licence and key messages.
@@ -37,8 +41,10 @@ pub struct RunSummary {
     pub java: bool,
     /// The text of the first `MSG:1009`.
     pub profile_rejected: Option<String>,
-    /// The first licence or key message.
+    /// The first licence or key message: Some exactly when `classed` is of class `Licence`.
     pub licence: Option<Message>,
+    /// The first message whose code `MESSAGE_CLASSES` names, with its class (T35-R4). Def: T35. Use: T35.
+    pub classed: Option<(FailureClass, Message)>,
     /// The index guard's verdict: None until a rip's saving message, then whether the planned title kept its index.
     pub index_guard: Option<bool>,
     /// `MSG:2003` appeared.
@@ -57,8 +63,24 @@ pub struct RunSummary {
     pub drives: Vec<Drive>,
 }
 
-/// Spec 9.4's licence and key messages, which `LineReader` reports as `LineEvent::Licence`. Def: T5. Use: T5.
+/// Spec 9.4's licence and key messages: today the rows of `MESSAGE_CLASSES`, each of class `Licence`, which
+/// `LineReader` reports as `LineEvent::Licence`. Def: T5. Use: T5, T35.
 pub const LICENCE_CODES: [u32; 5] = [5021, 5050, 5052, 5055, 5095];
+
+/// The MakeMKV message codes with the failure class each one gives (T35-R4). A scan fails with the class, and a rip
+/// too unless it is `Licence`, so a new row needs no other change. Def: T35. Use: T35.
+pub const MESSAGE_CLASSES: [(u32, FailureClass); 5] = [
+    (5021, FailureClass::Licence),
+    (5050, FailureClass::Licence),
+    (5052, FailureClass::Licence),
+    (5055, FailureClass::Licence),
+    (5095, FailureClass::Licence),
+];
+
+/// The class `MESSAGE_CLASSES` gives `code`, or None when the table does not name it (T35-R4). Def: T35. Use: T35.
+pub fn message_class(code: u32) -> Option<FailureClass> {
+    MESSAGE_CLASSES.iter().find(|(row, _)| *row == code).map(|(_, class)| *class)
+}
 
 /// The per-line reader (PIPE-10); holds a scratch `Scan` so `robot::message` builds each Message. Def: T5. Use: T13.
 pub struct LineReader {
@@ -73,6 +95,8 @@ pub struct LineReader {
     /// The index (Blu-ray) or DVD title number the guard read from the line it trusts.
     recorded: Option<u32>,
     verdict_fixed: bool,
+    /// The three numbers of the last `PRGV` line read, to tell whether the next one moved (T35-R5).
+    last_progress: Option<[u64; 3]>,
 }
 
 impl LineReader {
@@ -87,6 +111,7 @@ impl LineReader {
             counted: 0,
             recorded: None,
             verdict_fixed: false,
+            last_progress: None,
         }
     }
 
@@ -109,7 +134,7 @@ impl LineReader {
                 self.summary.scan_complete = self.seen_5011;
                 Vec::new()
             }
-            "PRGV" => progress(rest).into_iter().collect(),
+            "PRGV" => self.on_progress(rest).into_iter().collect(),
             "MSG" => {
                 if message(&mut self.scratch, &split_fields(rest)).is_err() {
                     return Vec::new();
@@ -128,10 +153,30 @@ impl LineReader {
         self.summary
     }
 
+    /// A `PRGV` line's `[current, total, max]` as `total / max`, only when all three are numbers and `max` is above 0.
+    /// It has moved when its three numbers differ from the last `PRGV` line with three numbers (T35-R5).
+    fn on_progress(&mut self, rest: &str) -> Option<LineEvent> {
+        let fields = split_fields(rest);
+        let [current, total, max, ..] = fields.as_slice() else {
+            return None;
+        };
+        let numbers = [current.parse::<u64>().ok()?, total.parse::<u64>().ok()?, max.parse::<u64>().ok()?];
+        let moved = self.last_progress != Some(numbers);
+        self.last_progress = Some(numbers);
+        let [_, total, max] = numbers;
+        (max > 0).then(|| LineEvent::Progress { fraction: total as f64 / max as f64, moved })
+    }
+
     /// One `MSG` line, by its code. A code not named here has no effect (PIPE-14: `5010` on the drive listing among
-    /// them).
+    /// them). The first message `MESSAGE_CLASSES` names is kept with its class (T35-R4).
     fn on_message(&mut self, message: Message) -> Vec<LineEvent> {
         let mut events = Vec::new();
+        if let (None, Some(class)) = (&self.summary.classed, message_class(message.code)) {
+            if class == FailureClass::Licence {
+                self.summary.licence = Some(message.clone());
+            }
+            self.summary.classed = Some((class, message.clone()));
+        }
         match message.code {
             1005 => {
                 if !self.seen_version {
@@ -144,11 +189,13 @@ impl LineReader {
                 self.summary.profile_rejected.get_or_insert_with(|| message.text.clone());
                 events.push(LineEvent::ProfileRejected { text: message.text });
             }
-            code if LICENCE_CODES.contains(&code) => {
-                events.push(LineEvent::Licence { code, text: message.text.clone() });
-                self.summary.licence.get_or_insert(message);
+            code if message_class(code) == Some(FailureClass::Licence) => {
+                events.push(LineEvent::Licence { code, text: message.text });
             }
-            2003 => self.summary.read_errors = true,
+            2003 => {
+                self.summary.read_errors = true;
+                events.push(LineEvent::ReadError);
+            }
             2019 => self.summary.write_error = true,
             4047 => self.summary.removed.push(message),
             5005 | 5036 => {
@@ -213,17 +260,6 @@ impl LineReader {
         self.summary.index_guard = Some(kept);
         (!kept).then_some(LineEvent::IndexMismatch)
     }
-}
-
-/// A `PRGV` line's `[current, total, max]` as `total / max`, only when all three are numbers and `max` is above 0.
-fn progress(rest: &str) -> Option<LineEvent> {
-    let fields = split_fields(rest);
-    let [current, total, max, ..] = fields.as_slice() else {
-        return None;
-    };
-    current.parse::<u64>().ok()?;
-    let (total, max) = (total.parse::<u64>().ok()?, max.parse::<u64>().ok()?);
-    (max > 0).then(|| LineEvent::Progress { fraction: total as f64 / max as f64 })
 }
 
 /// The `N.N.N` of a `MSG:1005`: the run of non-space characters after "MakeMKV v" in the first parameter, else in the
@@ -426,7 +462,49 @@ mod tests {
     #[test]
     fn prgv_gives_total_over_max() {
         let (events, _) = read(rip_file(0), &["PRGV:10,32768,65536", "PRGV:0,0,0", "PRGV:x,1,2"]);
-        assert_eq!(events, vec![LineEvent::Progress { fraction: 0.5 }]);
+        assert_eq!(events, vec![LineEvent::Progress { fraction: 0.5, moved: true }]);
+    }
+
+    #[test]
+    fn every_row_of_the_message_table_is_a_licence_code_today() {
+        assert_eq!(MESSAGE_CLASSES.map(|(code, _)| code), LICENCE_CODES);
+        for (code, class) in MESSAGE_CLASSES {
+            assert_eq!(class, FailureClass::Licence);
+            assert_eq!(message_class(code), Some(FailureClass::Licence));
+        }
+    }
+
+    #[test]
+    fn a_code_outside_the_table_has_no_class() {
+        for code in [2003, 2019, 5003, 0] {
+            assert_eq!(message_class(code), None, "code {code}");
+        }
+    }
+
+    #[test]
+    fn the_first_classed_message_is_kept_with_its_class() {
+        let lines = [msg(5050, "first key problem", &[]), msg(5021, "second key problem", &[])];
+        let summary = read(Call::Scan, &lines).1;
+        let first = Message { code: 5050, text: "first key problem".to_string(), params: Vec::new() };
+        assert_eq!(summary.classed, Some((FailureClass::Licence, first.clone())));
+        assert_eq!(summary.licence, Some(first));
+        assert_eq!(read(Call::Scan, &[msg(2003, "read error", &[])]).1.classed, None);
+    }
+
+    #[test]
+    fn a_prgv_line_with_the_numbers_of_the_one_before_has_not_moved() {
+        let (events, _) = read(rip_file(0), &["PRGV:1,2,10", "PRGV:1,2,10", "PRGV:2,2,10"]);
+        let progress = |moved| LineEvent::Progress { fraction: 0.2, moved };
+        assert_eq!(events, vec![progress(true), progress(false), progress(true)]);
+    }
+
+    #[test]
+    fn every_2003_line_gives_a_read_error_event() {
+        let text = "Error '%1' occurred while reading '%2' at offset '%3'";
+        let read_error = msg(2003, text, &["Scsi error", "BD-RE", "0"]);
+        let (events, summary) = read(rip_file(0), &[read_error.clone(), read_error.clone(), read_error]);
+        assert_eq!(events, vec![LineEvent::ReadError; 3]);
+        assert!(summary.read_errors);
     }
 
     #[test]
