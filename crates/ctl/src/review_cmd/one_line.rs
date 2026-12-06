@@ -1,0 +1,147 @@
+use lazymkv_core::review_doc::{self, Answers, IdentityCandidate, Item, ItemKind, IDENTITY_ID};
+use serde_json::{json, Value};
+
+use crate::argument_error;
+
+use super::{Options, Session, NO_CHANGE, NO_CHANGE_FILED, NO_PLAIN_LINE};
+
+impl Session<'_> {
+    /// `--answer` words, or `--yes`: no questions. Without `--yes` the answers are shown, with the one line that sends
+    /// them, and nothing is sent.
+    pub(super) fn on_the_command_line(mut self, options: &Options) -> i32 {
+        let words: Vec<(String, String)> =
+            options.answers.iter().map(|(id, word)| (self.full_id(id), word.clone())).collect();
+        if let Err(message) = self.refuse_given(&words) {
+            return argument_error(self.err, "review", &message);
+        }
+        let answers = match review_doc::answers_of(&self.doc, &words) {
+            Ok(answers) => answers,
+            Err(message) => return argument_error(self.err, "review", &message),
+        };
+        if !options.yes {
+            match one_line(&self.job, &words) {
+                Some(line) => {
+                    let _ = writeln!(self.out, "Nothing was sent. To send these answers, add --yes:");
+                    let _ = writeln!(self.out, "{line}");
+                }
+                None => {
+                    let _ = writeln!(self.out, "Nothing was sent. To send these answers, add --yes.");
+                    let _ = writeln!(self.out, "{NO_PLAIN_LINE}");
+                }
+            }
+            return 0;
+        }
+        if self.filed() && answers.overrides.is_empty() && answers.labels.is_empty() {
+            let _ = writeln!(self.out, "{NO_CHANGE_FILED}");
+            return 0;
+        }
+        let unanswered: Vec<String> =
+            self.unanswered_collisions(&words).iter().map(|path| format!("the file at {path}")).collect();
+        self.send(&answers, &unanswered)
+    }
+
+    /// The `--answer` words refused before anything is sent: a second answer for one item (its full and its short id
+    /// count as one), in core's words for an item named twice; and, on a job with several titles, an id without its
+    /// title key, with core's refusal and how to give the key.
+    fn refuse_given(&self, words: &[(String, String)]) -> Result<(), String> {
+        let ids: Vec<&String> = self.doc.titles.iter().flat_map(|title| &title.items).map(|item| &item.id).collect();
+        let mut seen: Vec<&str> = Vec::new();
+        for (id, word) in words {
+            if seen.contains(&id.as_str()) {
+                return Err(review_doc::named_twice(id));
+            }
+            seen.push(id);
+            // The film belongs to no title: core refuses a word that is no answer, and a title key would not help.
+            if id == IDENTITY_ID {
+                continue;
+            }
+            let keyed = self.doc.titles.iter().any(|title| id.starts_with(&format!("{} ", title.key)));
+            if self.doc.titles.len() > 1 && !keyed && !ids.contains(&id) {
+                let refusal = match review_doc::answers_of(&self.doc, &[(id.clone(), word.clone())]) {
+                    Err(refusal) => refusal,
+                    Ok(_) => continue,
+                };
+                let example = ids.iter().find(|each| each.ends_with(&format!(" {id}"))).or(ids.first());
+                if let Some(example) = example {
+                    return Err(format!("{refusal} (this job has several titles: give the title key, as in {example})"));
+                }
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
+
+    /// The answers that change an item, before `FILE_IT_NOW` (ruling T32-E27; design part 6.3): `Your answers:` and
+    /// one line per answer (`review_doc::answer_line`), under each title's line when the job has several titles; or
+    /// `NO_CHANGE` when none changes an item. A film picked at the identity question comes first, as `the film:
+    /// <film>`.
+    pub(super) fn print_answers(&mut self, words: &[(String, String)], identity: Option<&str>) {
+        let questions = self.questions();
+        let changed: Vec<(&String, &Item, &str)> = questions
+            .iter()
+            .filter_map(|(key, item)| {
+                words.iter().find(|(id, _)| *id == item.id).map(|(_, word)| (key, item, word.as_str()))
+            })
+            .collect();
+        if changed.is_empty() && identity.is_none() {
+            let _ = writeln!(self.out, "{NO_CHANGE}");
+            return;
+        }
+        let _ = writeln!(self.out, "Your answers:");
+        if let Some(film) = identity {
+            let _ = writeln!(self.out, "  the film: {film}");
+        }
+        let mut named: Option<&str> = None;
+        for (key, item, word) in changed {
+            // A title's own line names it, so it needs no heading.
+            if item.kind != ItemKind::Title && self.doc.titles.len() > 1 && named != Some(key.as_str()) {
+                let _ = writeln!(self.out, "{}", self.title_line(key));
+                named = Some(key);
+            }
+            let _ = writeln!(self.out, "  {}", answer_text(item, word));
+        }
+    }
+}
+
+/// One answer as the list before `File it now?` shows it: `answer_line`'s, but a cut reads as the sheet reads it,
+/// `the cut "<name>"`, and not as the raw word `cut <name>`.
+fn answer_text(item: &Item, word: &str) -> String {
+    match (item.kind, word.strip_prefix("cut ")) {
+        (ItemKind::Title, Some(name)) => {
+            format!("title {}: the cut \"{name}\"", item.id.strip_suffix(" title").unwrap_or(&item.id))
+        }
+        _ => review_doc::answer_line(item, word),
+    }
+}
+
+/// A listed film's title with its year in brackets when it has one.
+pub(super) fn titled(found: &IdentityCandidate) -> String {
+    match found.year {
+        Some(year) => format!("{} ({year})", found.title),
+        None => found.title.clone(),
+    }
+}
+
+/// The command line that gives `words` in one go: `lazymkvctl review JOB --answer "ID=WORD" ... --yes`. None when an
+/// answer holds a character that is not plain, which a shell may change inside double quotes (ruling T34-E28).
+pub(super) fn one_line(job: &str, words: &[(String, String)]) -> Option<String> {
+    let plain = |text: &str| text.chars().all(|c| c.is_alphanumeric() || " .,-_()+=".contains(c));
+    if !words.iter().all(|(id, word)| plain(id) && plain(word)) {
+        return None;
+    }
+    let answers: String = words.iter().map(|(id, word)| format!("--answer \"{id}={word}\" ")).collect();
+    Some(format!("lazymkvctl review {job} {answers}--yes"))
+}
+
+/// The payload of the `review_action` of `action` (`approve`, or `refinalise` for a filed job) with `answers`: with no
+/// answers and no labels it carries neither key.
+pub(super) fn approval(job: &str, answers: &Answers, action: &str) -> Value {
+    let mut payload = json!({"job": job, "action": action});
+    if !answers.overrides.is_empty() {
+        payload["overrides"] = serde_json::to_value(&answers.overrides).expect("overrides serialise");
+    }
+    if !answers.labels.is_empty() {
+        payload["labels"] = serde_json::to_value(&answers.labels).expect("labels serialise");
+    }
+    payload
+}
