@@ -9,10 +9,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::{
-    dropping_the_first_kept, file_with_one_subtitle, filed_with_both_subtitles, first_kept_subtitle, hold_two_subs,
-    refiling_end, subtitle_item_id, Client,
+    dropping_the_first_kept, file_with_one_subtitle, filed_with_both_subtitles, first_kept_subtitle, held,
+    hold_two_subs, refiling_end, subtitle_item_id, Client,
 };
 use lazymkv_core::ipc::Reply;
+use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::record::TuningCopy;
 use lazymkv_core::review_doc::{answers_of, ReviewDoc};
 use lazymkv_dev::evidence::Ctx;
@@ -84,23 +85,46 @@ fn saved(h: &Harness, id: &str, words: &[&str], file: &str) -> (PathBuf, Vec<Str
     (path, spawned)
 }
 
-/// Runs `compare-job` over the job folder with the saved plan and the saved decide of KEY.
-fn compared(h: &Harness, id: &str, plan: &Path, decide: &Path) -> (i32, String, String) {
+/// A relayed `decide --job --title`'s saved output: the title's key, the scratch file and the relay's words.
+struct Decided {
+    key: String,
+    file: PathBuf,
+    words: Vec<String>,
+}
+
+/// Runs `compare-job` over the job folder with the saved plan and one `--decide` for each of `decided` whose key is in
+/// `keys`, in the order of `decided`.
+fn compared(h: &Harness, id: &str, plan: &Path, decided: &[Decided], keys: &[&str]) -> (i32, String, String) {
     let ctx = Ctx::for_test(&h.job_dir(id));
-    let job = h.job_dir(id).display().to_string();
-    let pair = format!("{KEY}={}", decide.display());
-    let argv: Vec<String> =
-        ["compare-job", &job, "--plan", &plan.display().to_string(), "--decide", &pair].map(String::from).to_vec();
+    let (job, plan) = (h.job_dir(id).display().to_string(), plan.display().to_string());
+    let mut argv: Vec<String> = ["compare-job", &job, "--plan", &plan].map(String::from).to_vec();
+    for one in decided.iter().filter(|one| keys.contains(&one.key.as_str())) {
+        argv.extend(["--decide".to_string(), format!("{}={}", one.key, one.file.display())]);
+    }
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let code = lazymkv_dev::dispatch(&ctx, &argv, &mut out, &mut err);
     (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
 }
 
-/// One job's saved outputs through the relay's words: the plan's file, the decide's file and the decide's words.
-fn outputs(h: &Harness, id: &str) -> (PathBuf, PathBuf, Vec<String>) {
+/// One job's saved outputs through the relay's words: the plan's file, and a relayed decide for each of `keys`.
+fn outputs(h: &Harness, id: &str, keys: &[&str]) -> (PathBuf, Vec<Decided>) {
     let (plan, _) = saved(h, id, &["plan", "--job", id], "saved-plan.json");
-    let (decide, words) = saved(h, id, &["decide", "--job", id, "--title", KEY], "saved-decide.json");
-    (plan, decide, words)
+    let decide = |key: &&str| {
+        let (file, words) = saved(h, id, &["decide", "--job", id, "--title", key], &format!("saved-decide-{key}.json"));
+        Decided { key: key.to_string(), file, words }
+    };
+    (plan, keys.iter().map(decide).collect())
+}
+
+/// The words of `decided`'s only relayed decide.
+fn only_words(decided: &[Decided]) -> &[String] {
+    assert_eq!(decided.len(), 1);
+    &decided[0].words
+}
+
+/// `compare-job`'s answer when nothing differs.
+fn no_difference() -> (i32, String, String) {
+    (0, "compare-job: no difference\n".to_string(), String::new())
 }
 
 /// One English subtitle stream: step 10 does not run, so the relayed decide gets no `--text` and its output agrees with
@@ -108,8 +132,9 @@ fn outputs(h: &Harness, id: &str) -> (PathBuf, PathBuf, Vec<String>) {
 #[test]
 fn a_single_stream_job_compares_equal_through_the_relays_words() {
     let (h, id) = filed_with_copy(&[], "Filed");
-    let (plan, decide, words) = outputs(&h, &id);
-    assert_eq!(compared(&h, &id, &plan, &decide), (0, "compare-job: no difference\n".to_string(), String::new()));
+    let (plan, decided) = outputs(&h, &id, &[KEY]);
+    assert_eq!(compared(&h, &id, &plan, &decided, &[KEY]), no_difference());
+    let words = only_words(&decided);
     assert!(!words.iter().any(|word| word == TEXT), "{words:?}");
 }
 
@@ -118,21 +143,22 @@ fn a_single_stream_job_compares_equal_through_the_relays_words() {
 #[test]
 fn a_two_stream_job_compares_equal_through_the_relays_words() {
     let (h, id) = filed_with_copy(&["movie-direct-two-subs"], "NeedsReview");
-    let (plan, decide, words) = outputs(&h, &id);
+    let (plan, decided) = outputs(&h, &id, &[KEY]);
+    let words = only_words(&decided);
     let at = words.iter().position(|word| word == TEXT).unwrap_or_else(|| panic!("no --text in {words:?}"));
     assert_eq!(words[at + 1], h.tuning().join("dataset").display().to_string());
-    assert_eq!(compared(&h, &id, &plan, &decide), (0, "compare-job: no difference\n".to_string(), String::new()));
+    assert_eq!(compared(&h, &id, &plan, &decided, &[KEY]), no_difference());
 }
 
 /// A saved plan whose title confidence was changed is a difference: exit 1 and one line about that value.
 #[test]
 fn a_changed_saved_value_is_a_difference() {
     let (h, id) = filed_with_copy(&[], "Filed");
-    let (plan, decide, _) = outputs(&h, &id);
+    let (plan, decided) = outputs(&h, &id, &[KEY]);
     let mut value: Value = serde_json::from_slice(&fs::read(&plan).unwrap()).unwrap();
     value["plan"]["title_confidence"] = json!(0.0);
     fs::write(&plan, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
-    let (code, out, err) = compared(&h, &id, &plan, &decide);
+    let (code, out, err) = compared(&h, &id, &plan, &decided, &[KEY]);
     assert_eq!((code, err.as_str()), (1, ""));
     // The whole output: the one line about that value, then the verdict (item F of the whole-branch review).
     assert_eq!(out, "plan: /title_confidence: 0.85 != 0.0\ncompare-job: 1 difference(s)\n");
@@ -147,10 +173,10 @@ fn a_lookup_pending_job_compares_its_identity_only_through_the_relays_words() {
     let h = harness(&["movie-direct-lookup-late"]);
     h.scan_waits_for_lookups(false);
     let (h, id) = settled(h, "Filed");
-    let (plan, decide, _) = outputs(&h, &id);
+    let (plan, decided) = outputs(&h, &id, &[KEY]);
     let pending = "the job was planned with a lookup pending: only the plan's identity is compared (design part 12.7)";
     assert_eq!(
-        compared(&h, &id, &plan, &decide),
+        compared(&h, &id, &plan, &decided, &[KEY]),
         (0, format!("{pending}\ncompare-job: no difference\n"), String::new())
     );
 }
@@ -182,11 +208,12 @@ fn reviewed_with_a_track_answer() -> (Harness, String) {
 #[test]
 fn a_reviewed_jobs_relayed_decide_equals_its_decide_json() {
     let (h, id) = reviewed_with_a_track_answer();
-    let (plan, decide, words) = outputs(&h, &id);
+    let (plan, decided) = outputs(&h, &id, &[KEY]);
+    let words = only_words(&decided);
     let at = words.iter().position(|word| word == "--overrides").unwrap_or_else(|| panic!("no --overrides in {words:?}"));
     assert_eq!(words[at + 1], h.job_dir(&id).join("review.json").display().to_string());
     assert!(fs::read_to_string(h.job_dir(&id).join("review.json")).unwrap().contains("\"drop\""));
-    assert_eq!(compared(&h, &id, &plan, &decide), (0, "compare-job: no difference\n".to_string(), String::new()));
+    assert_eq!(compared(&h, &id, &plan, &decided, &[KEY]), no_difference());
 }
 
 /// A job filed with both subtitle streams and then filed again with a track answer (`refinalise`), built from the
@@ -206,11 +233,79 @@ fn a_refiled_jobs_relayed_decide_equals_its_decide_json() {
     assert_eq!(h.record(&id).titles[0].decision.as_ref().unwrap().subtitles.kept.len(), 1);
     drop(c);
     h.restart();
-    let (plan, decide, words) = outputs(&h, &id);
+    let (plan, decided) = outputs(&h, &id, &[KEY]);
+    let words = only_words(&decided);
     let at = words.iter().position(|word| word == "--overrides");
     let at = at.unwrap_or_else(|| panic!("no --overrides in {words:?}"));
     assert_eq!(words[at + 1], h.job_dir(&id).join("review.json").display().to_string());
     let review = fs::read_to_string(h.job_dir(&id).join("review.json")).unwrap();
     assert!(review.contains("\"refinalise\"") && review.contains("\"drop\""), "{review}");
-    assert_eq!(compared(&h, &id, &plan, &decide), (0, "compare-job: no difference\n".to_string(), String::new()));
+    assert_eq!(compared(&h, &id, &plan, &decided, &[KEY]), no_difference());
+}
+
+/// The second key of `movie-direct-rivals`: the rival of KEY.
+const RIVAL: &str = "t01-00801";
+
+/// The film with `variants` over the disc, held, approved with `overrides` (an identity answer's film record answered
+/// first when `record` is given) and filed: its tuning copy lands and the engine restarts, so no step runs.
+fn answered(variants: &[&str], overrides: Value, record: Option<i64>) -> (Harness, String) {
+    let h = harness(variants);
+    let id = held(&h, "movie-direct");
+    if let Some(film) = record {
+        let url = lazymkv_clients::record_url(TmdbIdentity { kind: TmdbKind::Movie, id: film });
+        h.http().answer(&url, 200, &fs::read(h.tools().join("tmdb-movie-answer.json")).unwrap());
+    }
+    let mut c = client(&h);
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": overrides}));
+    h.wait("Filed or Failed", |h| ["Filed", "Failed"].contains(&h.state_of(&id).as_str()));
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    h.wait("the copy's state", |h| h.record(&id).tuning_copy == Some(TuningCopy::Done));
+    drop(c);
+    h.restart();
+    (h, id)
+}
+
+/// Whether the relay handed the job's state.json on as `--again` (T34-R6).
+fn hands_the_plan_on(h: &Harness, id: &str, words: &[String]) -> bool {
+    let at = words.iter().position(|word| word == "--again");
+    at.is_some_and(|at| words[at + 1] == h.job_dir(id).join("state.json").display().to_string())
+}
+
+/// T34-R6: two rivals answered as the film and a cut and filed as two editions. The relay hands the earlier plan on,
+/// so the relayed plan is made again as the engine's Decide made it, and each title's relayed decide agrees with its
+/// decide.json.
+#[test]
+fn a_job_filed_as_two_editions_compares_with_no_difference() {
+    let answers = json!({"titles": [{"title": 0, "role": "feature"},
+                                    {"title": 1, "role": "cut", "edition": "Extended Cut"}]});
+    let (h, id) = answered(&["movie-direct-rivals"], answers, None);
+    let (plan, decided) = outputs(&h, &id, &[KEY, RIVAL]);
+    assert!(decided.iter().all(|one| hands_the_plan_on(&h, &id, &one.words)));
+    assert_eq!(compared(&h, &id, &plan, &decided, &[KEY, RIVAL]), no_difference());
+}
+
+/// T34-R5: a rival answered as not wanted has no decide.json, so only the wanted title is compared; the relayed decide
+/// of the other title prints its skipped entry.
+#[test]
+fn a_job_with_a_title_not_wanted_compares_with_no_difference() {
+    let answers = json!({"titles": [{"title": 0, "role": "feature"}, {"title": 1, "role": "ignored"}]});
+    let (h, id) = answered(&["movie-direct-rivals"], answers, None);
+    assert!(!h.job_dir(&id).join(RIVAL).join("decide.json").exists());
+    let (plan, decided) = outputs(&h, &id, &[KEY, RIVAL]);
+    let rival: Value = serde_json::from_slice(&fs::read(&decided[1].file).unwrap()).unwrap();
+    let skipped = "title 1 (t01-00801) is not wanted, so nothing is filed for it";
+    assert_eq!(rival["decision"], json!({"skipped": skipped}), "{rival}");
+    let lines = format!("not compared: title {RIVAL} has no decide.json\ncompare-job: no difference\n");
+    assert_eq!(compared(&h, &id, &plan, &decided, &[KEY]), (0, lines, String::new()));
+}
+
+/// T34-R11: a film TMDb gave no identity for is given one at the gate and filed. The relay hands the earlier plan on
+/// with the saved record and answers, so the relayed outputs agree with the job's own.
+#[test]
+fn a_job_given_an_identity_compares_with_no_difference() {
+    let answers = json!({"identity": {"kind": "movie", "id": 900001}});
+    let (h, id) = answered(&["movie-direct-no-identity"], answers, Some(900001));
+    let (plan, decided) = outputs(&h, &id, &[KEY]);
+    assert!(hands_the_plan_on(&h, &id, only_words(&decided)));
+    assert_eq!(compared(&h, &id, &plan, &decided, &[KEY]), no_difference());
 }
