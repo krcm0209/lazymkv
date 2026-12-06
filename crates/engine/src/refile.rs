@@ -90,12 +90,15 @@ pub(crate) fn spawn_check(
     now_unix: u64,
     reply: impl FnOnce(RipState) + Send + 'static,
 ) -> JoinHandle<()> {
-    thread::spawn(move || {
-        let checked = panic::catch_unwind(AssertUnwindSafe(|| rip_state(&job, shares.as_ref(), now_unix)));
-        reply(checked.unwrap_or_else(|payload| {
-            RipState::Unanswered(format!("the check panicked: {}", panic_text(&*payload)))
-        }));
-    })
+    thread::spawn(move || reply(checked_rip(&job, shares.as_ref(), now_unix)))
+}
+
+/// `rip_state` with a panic answered as `Unanswered` with its text: `spawn_check`'s work, and the second half of a
+/// fix-after's worker that fetched an identity's record first (ruling T34-R11). Def: T33-12 (from `spawn_check`).
+/// Use: phase 3 pull request 4, Task 11.
+pub(crate) fn checked_rip(job: &JobContext, shares: &dyn ShareConnector, now_unix: u64) -> RipState {
+    let checked = panic::catch_unwind(AssertUnwindSafe(|| rip_state(job, shares, now_unix)));
+    checked.unwrap_or_else(|payload| RipState::Unanswered(format!("the check panicked: {}", panic_text(&*payload))))
 }
 
 #[cfg(test)]

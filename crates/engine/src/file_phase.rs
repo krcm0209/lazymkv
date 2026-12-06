@@ -1999,6 +1999,39 @@ mod tests {
         assert_eq!(status_of(&s), "dischash 404\nseason-1 200\nseason-2 200\ntmdb tv/1437 200\n");
     }
 
+    /// T34-E22 (Task 11, fix round 1): a held TV job with a season still owed is answered with a film. Once the film's
+    /// record is taken (`identity::take_record`), the book is the film's, so Decide's refetch of owed seasons asks
+    /// nothing and the film's `tmdb-record.json` and its line `tmdb movie/900001 200` stay.
+    #[test]
+    fn an_identity_answer_leaves_no_season_of_the_earlier_show_owed() {
+        use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+        let s = Scratch::new("owed-season-answered");
+        s.write("lookup-status.txt", "dischash 404\nseason-1 200\nseason-2 000\ntmdb tv/1437 200\n");
+        let raw: Value = serde_json::from_str(&show_body(&[1, 2])).unwrap();
+        let mut file = lazymkv_clients::slim_record(&raw, TmdbKind::Tv, "2026-10-01");
+        lazymkv_clients::splice_season(&mut file, &serde_json::from_str(&season_body(1)).unwrap());
+        s.write("tmdb-record.json", format!("{}\n", serde_json::to_string_pretty(&file).unwrap()));
+        s.write("tmdb.json", r#"{"id": 1437, "fetched_at": "2026-10-01"}"#);
+        let book = rebuilt(&s);
+        assert!(matches!(lock(&book).states[&Lookup::Season(2)], LookupState::Pending { .. }));
+        let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900001 };
+        let raw = serde_json::json!({"id": 900001, "title": "Synthetic Movie", "original_title": "Synthetic Movie",
+                                     "release_date": "2001-02-03", "original_language": "en", "runtime": 119});
+        let files = [
+            json_file("tmdb.json", &lazymkv_clients::slim_tmdb(&raw, TODAY)),
+            json_file("tmdb-record.json", &lazymkv_clients::slim_record(&raw, film.kind, TODAY)),
+        ];
+        crate::identity::take_record(&s.0, film, &files, &book, TODAY).unwrap();
+        assert_eq!(lock(&book).answers.record.as_ref().map(|record| record.identity), Some(film));
+        let t = RecordedTransport::new();
+        t.answer(&lazymkv_clients::season_url(1437, 2), 200, season_body(2).as_bytes());
+        assert_eq!(decided(&s.0, None, &book, &t, Some(TOKEN), TODAY), Ok(vec![]));
+        assert_eq!(t.requests().len(), 0, "no season of the earlier show is asked");
+        let saved: Value = serde_json::from_slice(&std::fs::read(s.0.join("tmdb-record.json")).unwrap()).unwrap();
+        assert_eq!((saved["id"].as_i64(), saved["title"].as_str()), (Some(900001), Some("Synthetic Movie")));
+        assert_eq!(status_of(&s), "dischash 404\ntmdb movie/900001 200\n");
+    }
+
     /// A /search/multi first page holding the one movie `id`.
     fn one_result_page(id: i64, title: &str) -> String {
         format!(r#"{{"page": 1, "results": [{{"media_type": "movie", "id": {id}, "title": "{title}", "original_title": "{title}", "release_date": "2010-08-20"}}], "total_pages": 1, "total_results": 1}}"#)

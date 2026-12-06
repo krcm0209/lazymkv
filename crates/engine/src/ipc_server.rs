@@ -110,6 +110,12 @@ pub(crate) fn already_refiling(id: &str) -> String {
     format!("job {id} is already queued to file again")
 }
 
+/// Sentence 21's second half: a `review_action` for a job whose approval waits while TMDb is asked for its identity's
+/// record (ruling T34-R11). Def: phase 3 pull request 4, Task 11.
+pub(crate) fn already_answered(id: &str) -> String {
+    format!("job {id} is already being answered")
+}
+
 /// A `refinalise` of a job whose retention ended on `kept_until_unix`, named as its day in UTC (ruling T33-R3).
 /// Def: T33-12.
 pub(crate) fn rip_deleted(id: &str, kept_until_unix: u64) -> String {

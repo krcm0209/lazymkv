@@ -804,3 +804,304 @@ fn the_token_is_in_no_reply_and_no_log() {
     assert!(!h.engine_log().contains("test-token"), "{}", h.engine_log());
     assert!(!job_log(&h, &id).contains("test-token"), "{}", job_log(&h, &id));
 }
+
+/// The identity answer `movie <id>`, as `lazymkvctl` sends it.
+fn film_answer(id: i64) -> serde_json::Value {
+    json!({"identity": {"kind": "movie", "id": id}})
+}
+
+/// TMDb's record URL of the film `id`.
+fn film_url(id: i64) -> String {
+    lazymkv_clients::record_url(TmdbIdentity { kind: TmdbKind::Movie, id })
+}
+
+/// TMDb's record of `movie-direct`'s film, 900001, as the scenario answers it.
+fn synthetic_record(h: &Harness) -> Vec<u8> {
+    fs::read(h.tools().join("tmdb-movie-answer.json")).unwrap()
+}
+
+/// A made-up record of the film `id`, named `title` and released in `year`.
+fn made_up_record(id: i64, title: &str, year: u32) -> Vec<u8> {
+    let record = json!({"id": id, "title": title, "original_title": title, "release_date": format!("{year}-05-06"),
+                        "original_language": "en", "runtime": 119, "external_ids": {"imdb_id": format!("tt{id}")}});
+    record.to_string().into_bytes()
+}
+
+/// A JSON file of the job folder, read after a settle.
+fn job_json(h: &Harness, id: &str, name: &str) -> serde_json::Value {
+    h.settle();
+    let path = h.job_dir(id).join(name);
+    serde_json::from_slice(&fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))).unwrap()
+}
+
+/// The TMDb ID and title `tmdb-record.json` of the job holds.
+fn saved_record(h: &Harness, id: &str) -> (i64, String) {
+    let record = job_json(h, id, "tmdb-record.json");
+    (record["id"].as_i64().unwrap(), record["title"].as_str().unwrap().to_string())
+}
+
+/// Whether any request so far asked `url`, one still held at a gate included.
+fn asked(h: &Harness, url: &str) -> bool {
+    h.http().requests().iter().any(|(sent, _)| sent == url)
+}
+
+/// The film with no identity, held: the job's ID, its transitions and its folder's files, read after a settle.
+fn held_with_no_identity(h: &Harness) -> (String, Vec<lazymkv_core::record::Transition>, Vec<String>) {
+    let id = held(h, "movie-direct");
+    // As in `assert_refused`: the hold's own line can land after `held` returns.
+    h.settle();
+    let (transitions, files) = (h.transitions(&id), job_files(h, &id));
+    (id, transitions, files)
+}
+
+/// Review Focus 2: a refused identity answer changes nothing: no file in the job folder, no transition, still held.
+fn assert_unchanged(h: &Harness, id: &str, transitions: &[lazymkv_core::record::Transition], files: &[String]) {
+    assert_eq!(job_files(h, id), files, "nothing is saved");
+    assert!(!h.job_dir(id).join("review.json").exists());
+    assert!(!h.job_dir(id).join("tmdb-record.json").exists());
+    assert_eq!(h.state_of(id), "NeedsReview");
+    assert_eq!(h.transitions(id), transitions);
+    assert!(film_folder(h).is_empty());
+}
+
+/// The design's second ending (T34-R11): a film TMDb gave no identity for is given one at the gate, checked with TMDb
+/// and filed under it. The record is saved before the answers, and the plan's identity is the reviewed one.
+#[test]
+fn a_job_with_no_identity_is_given_one_and_filed() {
+    let h = harness(&["movie-direct", "movie-direct-no-identity"]);
+    let (id, _, _) = held_with_no_identity(&h);
+    h.http().answer(&film_url(900001), 200, &synthetic_record(&h));
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": film_answer(900001)}));
+    filed(&h, &id);
+    assert_eq!(film_folder(&h), [PLAIN]);
+    let identity = plan_of(&h, &id).identity;
+    assert_eq!((identity.step, identity.confidence), (IdentityStep::Reviewed, 1.0));
+    assert_eq!(identity.tmdb, Some(TmdbIdentity { kind: TmdbKind::Movie, id: 900001 }));
+    assert_eq!(saved_record(&h, &id), (900001, "Synthetic Movie".to_string()));
+    assert_eq!(job_json(&h, &id, "tmdb.json")["id"], json!(900001));
+    let status = fs::read_to_string(h.job_dir(&id).join("lookup-status.txt")).unwrap();
+    assert!(status.lines().any(|line| line == "tmdb movie/900001 200"), "{status}");
+    assert_eq!(job_json(&h, &id, "review.json")["overrides"]["identity"], json!({"kind": "movie", "id": 900001}));
+    assert_eq!(remembered(&h)["tmdb"], json!({"kind": "movie", "id": 900001}), "{}", remembered(&h));
+}
+
+/// Review Focus 2: TMDb not answering refuses the answer with sentence 18's first form and changes nothing; the same
+/// answer, sent again once TMDb answers, files the job.
+#[test]
+fn an_identity_tmdb_does_not_answer_for_is_refused_and_nothing_changes() {
+    let h = harness(&["movie-direct", "movie-direct-no-identity"]);
+    let (id, transitions, files) = held_with_no_identity(&h);
+    h.http().fail(&film_url(900001), lazymkv_clients::TransportError::Timeout);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let approve = json!({"job": id, "action": "approve", "overrides": film_answer(900001)});
+    assert_eq!(
+        c.err("review_action", approve.clone()),
+        "TMDb did not answer (no answer within 10 s), so movie 900001 could not be checked; nothing was changed"
+    );
+    assert_unchanged(&h, &id, &transitions, &files);
+    h.http().answer(&film_url(900001), 200, &synthetic_record(&h));
+    c.ok("review_action", approve);
+    filed(&h, &id);
+    assert_eq!(film_folder(&h), [PLAIN]);
+}
+
+/// Review Focus 2: an ID TMDb does not have is refused with sentence 18's second form.
+#[test]
+fn an_identity_tmdb_does_not_have_is_refused() {
+    let h = harness(&["movie-direct", "movie-direct-no-identity"]);
+    let (id, transitions, files) = held_with_no_identity(&h);
+    h.http().answer(&film_url(900001), 404, b"");
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let approve = json!({"job": id, "action": "approve", "overrides": film_answer(900001)});
+    assert_eq!(c.err("review_action", approve), "TMDb has no movie 900001; nothing was changed");
+    assert_unchanged(&h, &id, &transitions, &files);
+}
+
+/// Review Focus 2: with no token TMDb is not asked, and the answer is refused naming the missing token.
+#[test]
+fn an_identity_answer_without_a_token_is_refused() {
+    let h = harness(&["movie-direct", "movie-direct-no-identity"]);
+    let (id, transitions, files) = held_with_no_identity(&h);
+    h.secrets().forget("tmdb_token");
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let approve = json!({"job": id, "action": "approve", "overrides": film_answer(900001)});
+    assert_eq!(
+        c.err("review_action", approve),
+        "TMDb did not answer (no tmdb_token is set), so movie 900001 could not be checked; nothing was changed"
+    );
+    assert!(!asked(&h, &film_url(900001)), "TMDb is not asked");
+    assert_unchanged(&h, &id, &transitions, &files);
+}
+
+/// Sentence 17 (question 1): a TV identity is refused by the checks on the owner thread, before TMDb is asked.
+#[test]
+fn a_tv_identity_is_refused_before_tmdb_is_asked() {
+    let h = harness(&["movie-direct", "movie-direct-no-identity"]);
+    let (id, transitions, files) = held_with_no_identity(&h);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let show = json!({"identity": {"kind": "tv", "id": 900013}});
+    assert_eq!(
+        c.err("review_action", json!({"job": id, "action": "approve", "overrides": show})),
+        "lazymkv cannot file a TV show yet, so a TV identity is not taken"
+    );
+    let shows: Vec<String> =
+        h.http().requests().into_iter().map(|(url, _)| url).filter(|url| url.contains("/tv/")).collect();
+    assert!(shows.is_empty(), "{shows:?}");
+    assert_unchanged(&h, &id, &transitions, &files);
+}
+
+/// Sentence 21: while TMDb is asked for the first answer's film, a second `review_action` for the job is refused; once
+/// TMDb answers, the first is taken and the job is filed.
+#[test]
+fn a_second_answer_while_tmdb_is_asked_is_refused() {
+    let h = harness(&["movie-direct", "movie-direct-no-identity"]);
+    let (id, _, _) = held_with_no_identity(&h);
+    let gate = h.http().gate(&film_url(900001));
+    h.http().answer(&film_url(900001), 200, &synthetic_record(&h));
+    let mut first = Client::open(&h);
+    first.snapshot();
+    let sent = first.send("review_action", json!({"job": id, "action": "approve", "overrides": film_answer(900001)}));
+    h.wait("TMDb asked for the film", |h| asked(h, &film_url(900001)));
+    let mut second = Client::open(&h);
+    second.snapshot();
+    let refusal = format!("job {id} is already being answered");
+    assert_eq!(second.err("review_action", json!({"job": id, "action": "approve"})), refusal);
+    let again = json!({"job": id, "action": "approve", "overrides": film_answer(900001)});
+    assert_eq!(second.err("review_action", again), refusal);
+    assert!(!h.job_dir(&id).join("tmdb-record.json").exists(), "nothing is saved while TMDb is asked");
+    gate.open();
+    match first.reply_to(sent).1 {
+        lazymkv_core::ipc::Reply::Ok { .. } => {}
+        other => panic!("the first answer: {other:?}"),
+    }
+    filed(&h, &id);
+    assert_eq!(film_folder(&h), [PLAIN]);
+}
+
+/// A job discarded while TMDb is asked takes no answer: the request is refused once TMDb answers, and neither of the
+/// record's files nor the answers are written.
+#[test]
+fn a_job_discarded_while_tmdb_is_asked_takes_no_answer() {
+    let h = harness(&["movie-direct", "movie-direct-no-identity"]);
+    let (id, _, _) = held_with_no_identity(&h);
+    let gate = h.http().gate(&film_url(900001));
+    h.http().answer(&film_url(900001), 200, &synthetic_record(&h));
+    let mut first = Client::open(&h);
+    first.snapshot();
+    let sent = first.send("review_action", json!({"job": id, "action": "approve", "overrides": film_answer(900001)}));
+    h.wait("TMDb asked for the film", |h| asked(h, &film_url(900001)));
+    let mut second = Client::open(&h);
+    second.snapshot();
+    assert_eq!(second.ok("discard", json!({"job": id})), serde_json::Value::Null);
+    h.wait("the job discarded", |h| h.state_of(&id) == "Discarded");
+    gate.open();
+    match first.reply_to(sent).1 {
+        lazymkv_core::ipc::Reply::Error { message, .. } => {
+            assert_eq!(message, format!("job {id} is Discarded, not held at the disposition gate"))
+        }
+        other => panic!("the first answer: {other:?}"),
+    }
+    h.settle();
+    for name in ["tmdb.json", "tmdb-record.json", "review.json"] {
+        assert!(!h.job_dir(&id).join(name).exists(), "{name} is not written");
+    }
+    assert_eq!(h.state_of(&id), "Discarded");
+}
+
+/// Review Focus 3: the engine stops after the identity answer is taken (its record and answers saved, ReviewApproved
+/// persisted) and before the Decide persists; after the restart the plan is made again from the saved record and
+/// answers, and the job is filed under its new identity.
+#[test]
+fn a_restart_after_the_answer_files_the_job_under_its_new_identity() {
+    let h = harness(&["movie-direct", "movie-direct-no-identity"]);
+    let (id, _, _) = held_with_no_identity(&h);
+    h.http().answer(&film_url(900001), 200, &synthetic_record(&h));
+    let refused = id.clone();
+    h.refuse_persists(move |record, transition| {
+        record.id == refused
+            && (matches!(transition.event, Some(Event::DecisionDone { .. }))
+                || matches!(transition.new, State::Failed { .. }))
+    });
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": film_answer(900001)}));
+    let kept = format!("{id}: keeps its persisted state Decided until a restart resumes it");
+    h.wait("the approved job kept in Decided", |h| h.engine_log().contains(&kept));
+    h.settle();
+    assert!(matches!(h.record(&id).state, State::Decided { approved: Some(_) }), "{:?}", h.record(&id).state);
+    assert_eq!(saved_record(&h, &id), (900001, "Synthetic Movie".to_string()));
+    assert!(h.job_dir(&id).join("review.json").is_file());
+    assert!(film_folder(&h).is_empty());
+    drop(c);
+    h.allow_persists();
+    h.restart();
+    filed(&h, &id);
+    let restarted = h.transitions(&id).into_iter().find(|line| matches!(line.event, Some(Event::EngineRestart { .. })));
+    assert!(restarted.is_some(), "an EngineRestart line");
+    assert_eq!(film_folder(&h), [PLAIN]);
+    assert_eq!(plan_of(&h, &id).identity.step, IdentityStep::Reviewed);
+}
+
+/// T34-R11 and R12: of two plausible films the sheet lists both, and the word `2` picks the second, a film of 1961,
+/// whose record is fetched and under which the job is filed.
+#[test]
+fn a_job_with_two_plausible_films_is_given_the_second_and_filed() {
+    let h = harness(&["movie-direct", "movie-direct-two-films"]);
+    let id = held(&h, "movie-direct");
+    h.http().answer(&film_url(900002), 200, &made_up_record(900002, "Synthetic Movie", 1961));
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let doc: ReviewDoc = serde_json::from_value(c.ok("review", json!({"job": id}))).expect("a review document");
+    let film = |id, year| IdentityCandidate { kind: TmdbKind::Movie, id, title: "Synthetic Movie".into(), year };
+    assert_eq!(doc.identity.candidates, [film(900001, Some(2001)), film(900002, Some(1961))]);
+    let words = [(lazymkv_core::review_doc::IDENTITY_ID.to_string(), "2".to_string())];
+    let answers = lazymkv_core::review_doc::answers_of(&doc, &words).unwrap_or_else(|message| panic!("{message}"));
+    let overrides = serde_json::to_value(&answers.overrides).unwrap();
+    assert_eq!(overrides["identity"], json!({"kind": "movie", "id": 900002}));
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": overrides}));
+    filed(&h, &id);
+    let folder = h.library().join("Synthetic Movie (1961) {tmdb-900002}");
+    let file = folder.join("Synthetic Movie (1961) {tmdb-900002} - 1080p.mkv");
+    assert!(file.is_file(), "{}: {:?}", file.display(), fs::read_dir(h.library()).map(|d| d.count()));
+    assert!(film_folder(&h).is_empty());
+    assert_eq!(saved_record(&h, &id), (900002, "Synthetic Movie".to_string()));
+}
+
+/// T34-R11 (a fix-after, T33-E19): a filed job's identity is changed while a second job holds the file-phase slot. The
+/// record is fetched and checked at once, but written only at the slot's grant: while the job waits, its
+/// `tmdb-record.json` is still the first film's. Once filed again, its file is in the new film's folder and the earlier
+/// file is gone.
+#[test]
+fn a_filed_jobs_identity_is_changed_and_its_file_moves() {
+    let settings = json!({"keep_tuning_evidence": false, "drive_settle_s": 0, "drive_ready_timeout_s": 1});
+    let fake = Path::new(env!("CARGO_BIN_EXE_fake-tool"));
+    let h = Harness::new(fake, &["movie-direct", "movie-direct-two-subs"], settings);
+    let id = common::filed_with_both_subtitles(&h);
+    let earlier = h.library().join(common::FINAL);
+    assert!(earlier.is_file());
+    assert_eq!(saved_record(&h, &id), (900001, "Synthetic Movie".to_string()));
+    h.http().answer(&film_url(900003), 200, &made_up_record(900003, "Another Made Up Film", 1999));
+    let (hold, _) = common::second_rip_holds_the_slot(&h, &id);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("review_action", json!({"job": id, "action": "refinalise", "overrides": film_answer(900003)}));
+    assert!(asked(&h, &film_url(900003)), "the record was fetched before the answer");
+    h.settle();
+    assert_eq!(saved_record(&h, &id), (900001, "Synthetic Movie".to_string()), "nothing is written while it waits");
+    assert_eq!(h.state_of(&id), "Filed");
+    hold.release();
+    assert_eq!(refiling_end(&h, &id, 1), "Filed", "{:?}", h.record(&id).message);
+    let moved = h.library().join("Another Made Up Film (1999) {tmdb-900003}");
+    let moved = moved.join("Another Made Up Film (1999) {tmdb-900003} - 1080p.mkv");
+    assert!(moved.is_file(), "{}", moved.display());
+    assert!(!earlier.exists(), "{}", earlier.display());
+    assert_eq!(saved_record(&h, &id), (900003, "Another Made Up Film".to_string()));
+    let in_library = title(&h.record(&id), &h.record(&id).titles[0].key).in_library.clone().unwrap();
+    assert_eq!(Path::new(&in_library.path), moved);
+}

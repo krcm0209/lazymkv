@@ -1675,11 +1675,10 @@ fn a_misspelt_key_is_refused_naming_it() {
     assert_unchanged(&h, &id, before);
 }
 
-/// A season answer, and an identity answer until a later task takes it, are refused before anything else; a titles
-/// answer is checked against the job's sheet, so one that leaves the job's only title not wanted is refused with
-/// sentence 15 (T34-R8).
+/// A season answer is refused before anything else; a titles answer is checked against the job's sheet, so one that
+/// leaves the job's only title not wanted is refused with sentence 15 (T34-R8).
 #[test]
-fn identity_and_titles_answers_wait_for_a_later_version() {
+fn season_and_titles_answers_wait_for_a_later_version() {
     let (h, mut c, id, _) = held_two_subs();
     let before = h.transitions(&id).len();
     assert_eq!(c.err("review_action", json!({"job": id, "action": "approve", "overrides": {"season": 2}})),
@@ -1688,9 +1687,6 @@ fn identity_and_titles_answers_wait_for_a_later_version() {
     let titles = json!({"titles": [{"title": title, "role": "ignored"}], "season": 2});
     assert_eq!(c.err("review_action", json!({"job": id, "action": "approve", "overrides": titles})),
                "this version does not take season answers yet");
-    let identity = json!({"identity": {"kind": "movie", "id": 900001}});
-    assert_eq!(c.err("review_action", json!({"job": id, "action": "approve", "overrides": identity})),
-               "this version does not take identity answers yet");
     let ignored = json!({"titles": [{"title": title, "role": "ignored"}]});
     assert_eq!(c.err("review_action", json!({"job": id, "action": "approve", "overrides": ignored})),
                "the answers leave no title to file: at least one title must be the film or a named cut");
@@ -1923,17 +1919,14 @@ fn a_second_refinalise_while_the_first_is_checked_is_refused() {
     assert_eq!(refinalised, 1);
 }
 
-/// On a filed job too: a season answer and an identity answer are refused, and a titles answer that leaves the job's
-/// only title not wanted is refused with sentence 15; the filed file stays as it is.
+/// On a filed job too: a season answer is refused, and a titles answer that leaves the job's only title not wanted is
+/// refused with sentence 15; the filed file stays as it is.
 #[test]
-fn identity_and_titles_answers_are_still_refused_on_a_filed_job() {
+fn season_and_titles_answers_are_still_refused_on_a_filed_job() {
     let (h, mut c, id, target) = filed_two_subs();
     let (before, bytes) = (h.transitions(&id).len(), fs::read(&target).unwrap());
     let season = json!({"job": id, "action": "refinalise", "overrides": {"season": 2}});
     assert_eq!(c.err("review_action", season), "this version does not take season answers yet");
-    let film = json!({"identity": {"kind": "movie", "id": 900001}});
-    let identity = json!({"job": id, "action": "refinalise", "overrides": film});
-    assert_eq!(c.err("review_action", identity), "this version does not take identity answers yet");
     let title = h.record(&id).titles[0].scan_title;
     let ignored = json!({"titles": [{"title": title, "role": "ignored"}]});
     let titles = json!({"job": id, "action": "refinalise", "overrides": ignored});
