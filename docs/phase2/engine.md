@@ -496,6 +496,15 @@ the yes the Mac's first build of `lazymkv-ocr` printed 12 `Downloaded` lines, th
 all. Only `lazymkv-ocr` depends on `ocrs` (`=0.14.0`, default features off, features `onnx`) and `rten` (`=0.28.0`,
 default features off), and `cargo tree -i rten` still finds rten in no program but `lazymkv-ocr`.
 
+On 2026-12-06 the owner said yes to one pull request, krcm0209/lazymkv#50, that takes the three crate bumps Dependabot
+had open (The crate bumps of 2026-12-06: the owner's decision, below): `regex` 1.13.1 to 1.13.2 with `regex-automata`
+0.4.18 to 0.4.19 and `regex-syntax` 0.8.11 to 0.8.12 (#40), `fancy-regex` 0.20.0 to 0.20.2 (#27) and `ureq` 3.5.1 to
+3.5.2 (#26). The licences are as before, MIT for `fancy-regex` and MIT OR Apache-2.0 for the four others. The lock's
+package count stays 123, no entry is added or removed and no dependency list changes. The five versions were
+published between 2026-11-11 and 2026-11-18, 18 to 25 days before, none is yanked, and each lock checksum equals the
+one crates.io's API gives. The lock's ten changed lines are Dependabot's own, applied to `main` at `67e73d5` without
+a run of cargo (DB-E2, below). The workspace's `ureq` requirement and the lock test of T5-R36 now name 3.5.2.
+
 ## Rulings
 
 The plan of pull request 2 recorded the rulings S1 to S88: S1 to S54 in its Rulings section, under the group headings
@@ -2002,6 +2011,22 @@ The controller's rulings at the trial, each with what was decided, why, and what
 - U-E10 (the records compared across the versions). The records of arm R and of arm R' from the two runs were compared on the share by a read-only desktop job that prints rows, counts and member names, from a script kept out of the repository with the two others of the sitting (the listing and the move of U-E6). Why: the parity measures are counts, and equal counts do not show equal readings; read-only use of the share needs no separate yes (T7-E14, T7-E17). Cost if wrong: the comparison cannot be run again from the repository alone. Accepted by the owner on 2026-11-24.
 - U-E11 (the mini PC afterwards). The engine was started again and `lazymkvctl selftest` run once, since a started engine shows ten of its eleven checks as not checked until then; `C:\lazymkv\src` and the three release programs the build replaced were put back as found. Left there at first, since deleting needs the owner's yes, and deleted on that yes the same day: `C:\lazymkv\tmp\ocrs014` (98 MB: the earlier source mirror's archive, the earlier three programs and the worker check's two) and 26 logs named `ocrs014-*` under `C:\lazymkv\phase0\logs`. Why: the task was to leave the mini PC as found, with the engine up. Cost if wrong: the self-test wrote and removed its probe file on each of the three roots and asked TMDb and the webhook host once; the programs in `C:\lazymkv\target\release` are again the builds of 2026-11-11 on ocrs 0.13.1, which a reader may take for this branch's. Accepted by the owner on 2026-11-24.
 
+### The crate bumps of 2026-12-06: the owner's decision
+
+Four Dependabot pull requests were open on 2026-12-06. The rust-toolchain bump to 1.100.1 (#47) touches no frozen
+path and stays its own pull request. The three crate bumps each move `Cargo.lock`, a frozen path (T5-R54), and no
+lock change had landed since the freeze's commit `bfbc653` (U-E9). #40 (`regex`) was green but for a macOS job that
+was cancelled; #27 (`fancy-regex`) sat on a base whose ubuntu job could no longer install its MKVToolNix, so ubuntu's
+tests never ran on it; #26 (`ureq`) failed the exact-version lock test of T5-R36 on three systems, as #19 had before
+#22. Pull request krcm0209/lazymkv#50 takes the three (The Cargo.lock delta, above).
+
+- DB1 (no new trial): "Yes, combined PR", to the question whether one pull request takes the three bumps and goes in on green CI without reopening the trial of design part 10.9. Told beforehand: all three crates are in `lazymkv-ocr`'s build; `regex` is used by the frozen bitmap pipeline itself (`evidence.rs`, four patterns, `is_match` only); `fancy-regex` is not used in the frozen paths; `ureq` only downloads the two models in `lazymkv-ocr-models`' build script, which checks them against their SHA-256 pins; the five versions are past the 14-day age rule; and the alternative was to hold all three for the next reopened trial, 2026-12-06
+
+Rulings made during execution, each not yet ruled on by the owner:
+
+- DB-E1 (what the yes covers). The yes is read as covering these three bumps alone: T5-R54 is otherwise unchanged, a later change to a frozen path still goes to the owner, and the frozen paths are measured from `bfbc653` with this pull request's lines in `Cargo.toml` and `Cargo.lock` taken as part of the base. Why: the owner answered a question about three named bumps, and a freeze check against `bfbc653` alone would report them as a difference for ever (U-E9's reason). Cost if wrong: if the owner meant a standing rule, the next crate bump asks a question that needed no asking.
+- DB-E2 (the lock written without cargo, and no run on the Mac). The lock's lines are those of Dependabot's three commits (`10f4313`, `8b0180f` and `457efb2`), applied as patches to `main` at `67e73d5`; each checksum and each new version's requirements were then read against crates.io's API. Nothing was built or tested on the Mac, whose cargo cache lacks the five crate files, so the pull request's CI on three systems, built with `--locked`, is the first build of the combined lock. Why: a download needs the owner's yes, and the owner was told beforehand that the check would be CI after a push. Cost if wrong: a lock that cargo would write differently fails CI's `--locked` build, which costs one more push.
+
 ## Rulings on the open points
 
 These are the planner's rulings of 2026-10-24 on the nine points the plan left open (OPEN 1 to OPEN 9). The owner made
@@ -2201,7 +2226,7 @@ request 3, R27).
 - a `retune` over two or more folders writes no snapshot or baseline, and `--snapshot`, `--compare` and `--text` need a single `--evidence` (D1, T5-R29, T5-R31);
 - `lazymkv-ocr` builds and runs on CI's ubuntu runner only, and the Windows worker is first built on the mini PC (call 23, F1); the `ocr-trial` feature builds and tests on ubuntu only (T5-R27);
 - the worker's capture, whose standard error can hold subtitle text, never reaches the job folder; its exit code and wall time are kept in `summary.json` and `job.log` (T5-R57);
-- the trial's build is frozen from commit `bfbc653`, the build of the trial reopened for the ocrs 0.14 upgrade (U3, U-E9; `164099d` until 2026-11-24): a later change to the bitmap pipeline, the worker, its driver, the models or the pins is a new trial (design parts 10.6 and 10.9, T5-R54);
+- the trial's build is frozen from commit `bfbc653`, the build of the trial reopened for the ocrs 0.14 upgrade (U3, U-E9; `164099d` until 2026-11-24): a later change to the bitmap pipeline, the worker, its driver, the models or the pins is a new trial (design parts 10.6 and 10.9, T5-R54); the three crate bumps of 2026-12-06 went in without one on the owner's yes (DB1);
 - the final review's confirmed and left items, all doc, style or rare-case: about 24 pub items and four helpers cite no design part, `pub-docs.pl` sees only bare `pub` and not `pub(crate)`, `retune`'s `USAGE` writes `[--set NAME=VALUE]` where the command table writes `[--set NAME=VALUE ...]` (pinned byte for byte, K5), a relayed `retune --jobs --subtitles` exits 2 until the first dataset copy creates `<tuning_root>\dataset`, a one-folder relayed `retune --jobs` shows the engine's recordings as `corpus/owner/<job id>` (K5), `copy_checked_with` leaves a `.partial` after a failed write that the next copy removes, the recordings refresh's retry set is in memory so an engine restart forgets it, the ubuntu MKVToolNix pin is the noble package while the matrix runs on `ubuntu-latest`, the rten guard in `ci.yml` accepts any "did not match any packages", about 386 added lines exceed 120 characters (321 copied from the plan, 25 in frozen paths) and test fixtures are copied between test files (the final review's list `final-left.md`, items 1 to 20).
 
 **Accepted in pull request 6 and left as they are** (every item the whole-branch review's three reviewers marked to leave, or that the controller left out of the fix wave; each reviewer triaged the tasks' deferred minors):
