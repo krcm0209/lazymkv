@@ -9,7 +9,10 @@ use std::io::{BufRead, BufReader, Read, Write};
 
 use lazymkv_core::ipc::{read_reply, Envelope, Reply, PROTOCOL_VERSION};
 use lazymkv_core::naming::cut_name;
-use lazymkv_core::review_doc::{self, Answers, HeldAs, Item, ItemKind, ReviewDoc};
+use lazymkv_core::lookup::tmdb::TmdbKind;
+use lazymkv_core::review_doc::{
+    self, Answers, HeldAs, IdentityCandidate, Item, ItemKind, PointKind, ReviewDoc, IDENTITY_ID,
+};
 use lazymkv_core::settings::SettingsProblem;
 use lazymkv_dev::Args;
 use lazymkv_platform::IpcStream;
@@ -222,6 +225,25 @@ fn unreadable(message: &str) -> &str {
     }
 }
 
+/// The most rows of a search that are printed, and that a number can pick (T34-R13).
+const SEARCH_ROWS: usize = 10;
+/// A TV row was picked (sentence 9).
+const TV_ROW: &str = "That is a TV show. lazymkv cannot file episodes yet, so only a film can be chosen.";
+/// How the engine's refusal of a search that TMDb did not answer starts (sentence 8 gives it back with a full stop).
+const TMDB_SILENT: &str = "TMDb did not answer (";
+
+/// What the owner typed at the identity question.
+enum Identified {
+    /// The answer word for the ID `identity` (`movie <id>`), and how the list of answers names the film.
+    Word(String, String),
+    /// Enter, or a line of spaces: the identity stays as it is.
+    Enter,
+    /// The input ended.
+    Ended,
+    /// A search was refused by the engine, or the connection failed: the exit code, after the failure was printed.
+    Failed(i32),
+}
+
 /// What the owner typed at an item's question.
 enum Asked {
     /// A letter of the item's: the answer word it stands for; for a title's `c`, `cut <name>`.
@@ -327,6 +349,10 @@ impl Session<'_> {
                 return Err(review_doc::named_twice(id));
             }
             seen.push(id);
+            // The film belongs to no title: core refuses a word that is no answer, and a title key would not help.
+            if id == IDENTITY_ID {
+                continue;
+            }
             let keyed = self.doc.titles.iter().any(|title| id.starts_with(&format!("{} ", title.key)));
             if self.doc.titles.len() > 1 && !keyed && !ids.contains(&id) {
                 let refusal = match review_doc::answers_of(&self.doc, &[(id.clone(), word.clone())]) {
@@ -357,8 +383,9 @@ impl Session<'_> {
 
     /// The answers that change an item, before `FILE_IT_NOW` (ruling T32-E27; design part 6.3): `Your answers:` and
     /// one line per answer (`review_doc::answer_line`), under each title's line when the job has several titles; or
-    /// `NO_CHANGE` when none changes an item.
-    fn print_answers(&mut self, words: &[(String, String)]) {
+    /// `NO_CHANGE` when none changes an item. A film picked at the identity question comes first, as `the film:
+    /// <film>`.
+    fn print_answers(&mut self, words: &[(String, String)], identity: Option<&str>) {
         let questions = self.questions();
         let changed: Vec<(&String, &Item, &str)> = questions
             .iter()
@@ -366,11 +393,14 @@ impl Session<'_> {
                 words.iter().find(|(id, _)| *id == item.id).map(|(_, word)| (key, item, word.as_str()))
             })
             .collect();
-        if changed.is_empty() {
+        if changed.is_empty() && identity.is_none() {
             let _ = writeln!(self.out, "{NO_CHANGE}");
             return;
         }
         let _ = writeln!(self.out, "Your answers:");
+        if let Some(film) = identity {
+            let _ = writeln!(self.out, "  the film: {film}");
+        }
         let mut named: Option<&str> = None;
         for (key, item, word) in changed {
             // A title's own line names it, so it needs no heading.
@@ -403,6 +433,19 @@ impl Session<'_> {
             return self.only_discard();
         }
         let mut words: Vec<(String, String)> = Vec::new();
+        let mut identity: Option<String> = None;
+        // The identity is asked before the titles and the tracks (T34-R17).
+        if self.asks_identity() {
+            match self.ask_identity() {
+                Identified::Word(word, film) => {
+                    words.push((IDENTITY_ID.to_string(), word));
+                    identity = Some(film);
+                }
+                Identified::Enter => {}
+                Identified::Ended => return self.nothing_changed(),
+                Identified::Failed(code) => return code,
+            }
+        }
         let mut named: Option<String> = None;
         // The titles the owner has said are not wanted: their tracks are not asked (T34-R17).
         let mut not_wanted: Vec<String> = Vec::new();
@@ -433,7 +476,7 @@ impl Session<'_> {
             let _ = writeln!(self.out, "{NO_CHANGE_FILED}");
             return 0;
         }
-        self.print_answers(&words);
+        self.print_answers(&words, identity.as_deref());
         let unanswered = self.unanswered_collisions(&words);
         for path in &unanswered {
             let _ = writeln!(self.out, "Not answered: the file at {path}. Filing now would hold the job again.");
@@ -490,7 +533,7 @@ impl Session<'_> {
 
     /// The items to ask about, each with its title's key, in the sheet's order: those of the points this sheet
     /// answers. A point it does not answer, or that has no item (the rip point; a collision point whose path holds
-    /// nothing now), is shown and not asked. The identity has no item here: its question is pull request 4's Task 13.
+    /// nothing now), is shown and not asked. The identity has no item: `ask_identity` asks it before these.
     fn questions(&self) -> Vec<(String, Item)> {
         let items = self.doc.titles.iter().flat_map(|title| title.items.iter().map(move |item| (&title.key, item)));
         let asked = self.doc.points.iter().filter(|point| point.answerable).flat_map(|point| &point.items);
@@ -514,6 +557,84 @@ impl Session<'_> {
             Some(file) => format!("Title {key} (files as {file}):"),
             None => format!("Title {key}:"),
         }
+    }
+
+    /// Whether the sheet asks which film this is: it has an identity point that takes answers (a held job's open
+    /// point, or any filed job's or `--all`'s). A TV job's has none that does.
+    fn asks_identity(&self) -> bool {
+        self.doc.points.iter().any(|point| {
+            point.kind == PointKind::Identity && point.answerable && point.items.iter().any(|id| id == IDENTITY_ID)
+        })
+    }
+
+    /// The identity question (sentence 7), asked until the owner types Enter, a film, or the input ends. A number picks
+    /// from the list last shown: the sheet's, then the latest search's first ten rows; a TV row is refused (sentence 9)
+    /// and a number off the list is no choice. `movie <id>` is taken as typed, and the engine asks TMDb about it when
+    /// it takes the answer. Any other text is searched, and the question is asked again.
+    fn ask_identity(&mut self) -> Identified {
+        let mut listed: Vec<IdentityCandidate> = self.doc.identity.candidates.clone();
+        loop {
+            let _ = writeln!(self.out, "{}", review_doc::identity_question());
+            let _ = self.out.flush();
+            let Some(typed) = self.read_line() else { return Identified::Ended };
+            if typed.is_empty() {
+                return Identified::Enter;
+            }
+            if let Some(id) = movie_id(&typed) {
+                return Identified::Word(format!("movie {id}"), format!("TMDb {id}"));
+            }
+            if typed.bytes().all(|byte| byte.is_ascii_digit()) {
+                let picked = typed.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).and_then(|at| listed.get(at));
+                match picked {
+                    Some(found) if found.kind == TmdbKind::Movie => {
+                        let film = format!("{}, TMDb {}", titled(found), found.id);
+                        return Identified::Word(format!("movie {}", found.id), film);
+                    }
+                    Some(_) => {
+                        let _ = writeln!(self.out, "{TV_ROW}");
+                    }
+                    None => {
+                        let _ = writeln!(self.out, "{NOT_A_CHOICE}");
+                    }
+                }
+                continue;
+            }
+            match self.search(&typed) {
+                Ok(Some(rows)) => listed = rows,
+                Ok(None) => {}
+                Err(code) => return Identified::Failed(code),
+            }
+        }
+    }
+
+    /// Searches TMDb for `text` through the engine and prints the first ten rows (sentence 3's form). Ok(None) when
+    /// there is no row to pick from: TMDb found nothing, or did not answer (sentence 8), which are said here. Err is
+    /// the exit code of any other failure, which is reported on standard error.
+    fn search(&mut self, text: &str) -> Result<Option<Vec<IdentityCandidate>>, i32> {
+        let reply = self.peer.ask("identity_search", json!({"job": self.job, "query": text}));
+        let result = match reply {
+            Ok(result) => result,
+            Err(Failure::Refused { message, .. }) if message.starts_with(TMDB_SILENT) => {
+                let _ = writeln!(self.out, "{message}.");
+                return Ok(None);
+            }
+            Err(failure) => return Err(failure.report(self.err)),
+        };
+        let rows = result.get("results").cloned();
+        let rows = rows.and_then(|rows| serde_json::from_value::<Vec<IdentityCandidate>>(rows).ok());
+        let Some(mut rows) = rows else {
+            return Err(Failure::Gone(format!("lazymkvctl: {UNREADABLE_REPLY}")).report(self.err));
+        };
+        rows.truncate(SEARCH_ROWS);
+        if rows.is_empty() {
+            let _ = writeln!(self.out, "TMDb found nothing for \"{text}\".");
+            return Ok(None);
+        }
+        for (at, row) in rows.iter().enumerate() {
+            let kind = if row.kind == TmdbKind::Movie { "film" } else { "TV show" };
+            let _ = writeln!(self.out, "{}. {kind}   {}   TMDb {}", at + 1, titled(row), row.id);
+        }
+        Ok(Some(rows))
     }
 
     /// One line of the owner's input, without its line end; None when the input ended or cannot be read.
@@ -708,6 +829,25 @@ fn answer_text(item: &Item, word: &str) -> String {
     }
 }
 
+/// `movie <id>` as typed: the word `movie` in any case and a whole TMDb ID above 0, with white space between. Any other
+/// text, `movie night` too, is a name to search for.
+fn movie_id(typed: &str) -> Option<i64> {
+    match typed.split_whitespace().collect::<Vec<&str>>().as_slice() {
+        [word, id] if word.eq_ignore_ascii_case("movie") && id.bytes().all(|byte| byte.is_ascii_digit()) => {
+            id.parse::<i64>().ok().filter(|id| *id > 0)
+        }
+        _ => None,
+    }
+}
+
+/// A listed film's title with its year in brackets when it has one.
+fn titled(found: &IdentityCandidate) -> String {
+    match found.year {
+        Some(year) => format!("{} ({year})", found.title),
+        None => found.title.clone(),
+    }
+}
+
 /// The command line that gives `words` in one go: `lazymkvctl review JOB --answer "ID=WORD" ... --yes`.
 fn one_line(job: &str, words: &[(String, String)]) -> String {
     let answers: String = words.iter().map(|(id, word)| format!("--answer \"{id}={word}\" ")).collect();
@@ -783,8 +923,8 @@ mod tests {
         SubtitleTrackOverride,
     };
     use lazymkv_core::review_doc::{
-        self, DocIdentity, DocTitle, Evidence, HeldAs, Item, ItemKind, LabelKind, Point, PointKind, ReviewDoc,
-        ReviewLabel, DOC_FORMAT,
+        self, DocIdentity, DocTitle, Evidence, HeldAs, IdentityCandidate, Item, ItemKind, LabelKind, Point, PointKind,
+        ReviewDoc, ReviewLabel, DOC_FORMAT,
     };
     use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
     use lazymkv_core::review::ReviewReason;
@@ -1641,35 +1781,6 @@ mod tests {
         assert_eq!((code, serde_json::from_str::<Value>(&out).unwrap()), (0, value_of(&doc)));
     }
 
-    /// The identity point is shown on the sheet and not asked until Task 13; the title item is asked before the tracks.
-    #[test]
-    fn the_identity_is_shown_and_not_asked_yet_and_the_title_is_asked_first() {
-        let mut doc = subtitles_doc();
-        let title = title_item(KEY, 2, "feature");
-        let identity = Point {
-            kind: PointKind::Identity,
-            reasons: vec![ReviewReason::IdentityAmbiguous],
-            title_key: None,
-            sentence: "Which film: made-up sentence.".to_string(),
-            answerable: true,
-            items: vec!["identity".to_string()],
-        };
-        let titles = titles_point(&[&title]);
-        doc.points.splice(0..0, [identity, titles]);
-        doc.titles[0].items.insert(0, title);
-        let then = vec![Say::Ok(Value::Null)];
-        let (code, out, err, requests) = review(&["review", JOB], &doc, then, "\ns\nc\ny\n", true);
-        assert_eq!((code, err.as_str()), (0, ""));
-        assert!(out.starts_with(&review_doc::render(&doc)), "{out}");
-        assert!(out.contains(&format!("   title {KEY}   1:40:00   12 chapters   0.0 GB   the film\n")), "{out}");
-        assert_eq!(answers_in(&requests[1]), sdh_and_commentary());
-        let question = review_doc::question(&doc.titles[0].items[0]);
-        assert_eq!(out.matches(&question).count(), 1, "{out}");
-        assert!(!out.contains("Which film is this?"), "{out}");
-        let asked_first = out.find(&question).unwrap();
-        assert!(asked_first < out.find(&review_doc::question(&doc.titles[0].items[1])).unwrap(), "{out}");
-    }
-
     const NO_CHANGE_FILED: &str = "Your answers change nothing, so the job stays as it is filed.";
     const CANNOT_REFILE: &str = "This job's rip is no longer on the staging share, so the job cannot be filed again. \
                                  To change it, rip the disc again (rip-again).";
@@ -2119,6 +2230,309 @@ mod tests {
             assert!(out.contains(LINE_ALPHA), "{out}");
             assert!(!err.contains(LINE_ALPHA), "{err}");
             assert_eq!(code, if stdin.ends_with("y\n") { 1 } else { 0 });
+        }
+    }
+
+    const QUESTION_7: &str = "Which film is this? Type a number from the list, a name to search TMDb for, or \"movie\" \
+                              and a TMDb ID.     [Enter = leave it as it is]";
+    const TV_ROW: &str = "That is a TV show. lazymkv cannot file episodes yet, so only a film can be chosen.";
+
+    fn candidate(kind: TmdbKind, id: i64, title: &str, year: Option<i32>) -> IdentityCandidate {
+        IdentityCandidate { kind, id, title: title.to_string(), year }
+    }
+
+    /// The identity point of the sheet: it is answered by the ID `identity`.
+    fn identity_point() -> Point {
+        Point {
+            kind: PointKind::Identity,
+            reasons: vec![ReviewReason::IdentityAmbiguous],
+            title_key: None,
+            sentence: "Which film: made-up sentence.".to_string(),
+            answerable: true,
+            items: vec!["identity".to_string()],
+        }
+    }
+
+    /// A job whose only open point is the identity, with `list` as the sheet's list.
+    fn identity_doc(list: Vec<IdentityCandidate>) -> ReviewDoc {
+        let mut doc = doc_of(vec![identity_point()], Vec::new());
+        doc.identity.searched = !list.is_empty();
+        doc.identity.candidates = list;
+        doc
+    }
+
+    /// The sheet's list of three: a film, a TV show, a film.
+    fn three_listed() -> Vec<IdentityCandidate> {
+        vec![
+            candidate(TmdbKind::Movie, 11, "Made Up One", Some(2001)),
+            candidate(TmdbKind::Tv, 22, "Made Up Show", Some(2002)),
+            candidate(TmdbKind::Movie, 33, "Made Up Three", None),
+        ]
+    }
+
+    /// The reply of `identity_search` for `rows`, as (kind, id, title, year).
+    fn found(rows: &[(&str, i64, &str, Option<i32>)]) -> Say {
+        let results: Vec<Value> =
+            rows.iter().map(|(kind, id, title, year)| json!({"kind": kind, "id": id, "title": title, "year": year}))
+                .collect();
+        Say::Ok(json!({ "results": results }))
+    }
+
+    /// The identity an approval's overrides carry.
+    fn identity_in(request: &Value) -> Option<TmdbIdentity> {
+        answers_in(request).0.identity
+    }
+
+    fn the_film(id: i64) -> Option<TmdbIdentity> {
+        Some(TmdbIdentity { kind: TmdbKind::Movie, id })
+    }
+
+    #[test]
+    fn a_number_picks_a_film_of_the_sheets_list() {
+        let doc = identity_doc(three_listed());
+        let (code, out, err, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "3\ny\n", true);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert_eq!(kinds(&requests), ["review", "review_action"]);
+        assert_eq!(identity_in(&requests[1]), the_film(33));
+        assert_eq!(out.matches(QUESTION_7).count(), 1, "{out}");
+        assert!(out.contains("3. film   Made Up Three   TMDb 33\n"), "the sheet shows the list: {out}");
+        // The list before the question names the film that was picked, and the line that gives it again has the film
+        // form, not the number.
+        assert!(out.contains("Your answers:\n  the film: Made Up Three, TMDb 33\n"), "{out}");
+        let one_line = format!("lazymkvctl review {JOB} --answer \"identity=movie 33\" --yes");
+        assert!(out.contains(&format!("To give these answers again without the questions:\n{one_line}\n")), "{out}");
+        assert!(out.ends_with(&format!("{one_line}\n{ACCEPTED}\n")), "{out}");
+        // A number outside the list is no choice.
+        let (code, out, _, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "0\n4\n1\ny\n", true);
+        assert_eq!(code, 0);
+        assert_eq!(out.matches(QUESTION_7).count(), 3, "{out}");
+        assert_eq!(out.matches("That is not one of the choices.\n").count(), 2, "{out}");
+        assert_eq!(kinds(&requests), ["review", "review_action"]);
+        assert_eq!(identity_in(&requests[1]), the_film(11));
+    }
+
+    #[test]
+    fn a_typed_name_searches_tmdb_and_a_number_picks_from_its_results() {
+        let doc = identity_doc(vec![candidate(TmdbKind::Movie, 11, "Made Up One", Some(2001))]);
+        let results = found(&[("movie", 500, "Made Up", Some(2000)), ("tv", 501, "Made Up Show", Some(1999)),
+                              ("movie", 502, "Made Up Again", None)]);
+        let then = vec![results, Say::Ok(Value::Null)];
+        let (code, out, err, requests) = review(&["review", JOB], &doc, then, "made up\n3\ny\n", true);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert_eq!(kinds(&requests), ["review", "identity_search", "review_action"]);
+        assert_eq!(requests[1]["payload"], json!({"job": JOB, "query": "made up"}));
+        // The rows are sentence 3's, numbered from 1, and the question is asked again after them.
+        let rows = "1. film   Made Up (2000)   TMDb 500\n2. TV show   Made Up Show (1999)   TMDb 501\n\
+                    3. film   Made Up Again   TMDb 502\n";
+        assert!(out.contains(&format!("{rows}{QUESTION_7}\n")), "{out}");
+        assert_eq!(out.matches(QUESTION_7).count(), 2, "{out}");
+        // The number picks from the search, not from the sheet's list (whose number 1 is film 11).
+        assert_eq!(identity_in(&requests[1 + 1]), the_film(502));
+        // Nothing but the picked film is sent: the search saved nothing.
+        let (overrides, labels) = answers_in(&requests[2]);
+        assert!(labels.is_empty() && overrides.titles.is_empty() && overrides.audio.is_empty());
+        // A second search replaces the list; its number 1 is its own first row.
+        let first = found(&[("movie", 1, "First", None)]);
+        let then = vec![first, found(&[("movie", 2, "Second", None)]), Say::Ok(Value::Null)];
+        let (_, _, _, requests) = review(&["review", JOB], &doc, then, "one\ntwo\n1\ny\n", true);
+        assert_eq!(kinds(&requests), ["review", "identity_search", "identity_search", "review_action"]);
+        assert_eq!(identity_in(&requests[3]), the_film(2));
+    }
+
+    #[test]
+    fn only_the_first_ten_results_of_a_search_are_listed_and_picked() {
+        let doc = identity_doc(Vec::new());
+        let rows: Vec<(&str, i64, &str, Option<i32>)> = (1..=12).map(|id| ("movie", 600 + id, "Row", None)).collect();
+        let then = vec![found(&rows), Say::Ok(Value::Null)];
+        let (code, out, _, requests) = review(&["review", JOB], &doc, then, "row\n11\n10\ny\n", true);
+        assert_eq!(code, 0);
+        assert!(out.contains("10. film   Row   TMDb 610\n"), "{out}");
+        assert!(!out.contains("11. film"), "{out}");
+        assert_eq!(out.matches("That is not one of the choices.\n").count(), 1, "{out}");
+        assert_eq!(identity_in(&requests[2]), the_film(610));
+    }
+
+    #[test]
+    fn movie_and_an_id_is_taken_as_typed() {
+        let doc = identity_doc(three_listed());
+        for (typed, id) in [("movie 777", 777), ("MOVIE   778", 778), ("  movie 779  ", 779)] {
+            let stdin = format!("{typed}\ny\n");
+            let (code, out, _, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], &stdin, true);
+            assert_eq!(code, 0, "{typed:?}");
+            // No search: TMDb is asked about the ID by the engine, when it takes the answer.
+            assert_eq!(kinds(&requests), ["review", "review_action"], "{typed:?}");
+            assert_eq!(identity_in(&requests[1]), the_film(id), "{typed:?}");
+            let one_line = format!("--answer \"identity=movie {id}\" --yes\n");
+            assert!(out.contains(&one_line), "{typed:?}: {out}");
+            assert!(out.contains(&format!("Your answers:\n  the film: TMDb {id}\n")), "{typed:?}: {out}");
+        }
+        // "movie" with anything but an ID is a name to search for.
+        let then = vec![found(&[]), Say::Ok(Value::Null)];
+        let (_, _, _, requests) = review(&["review", JOB], &doc, then, "movie night\nmovie 5\ny\n", true);
+        assert_eq!(kinds(&requests), ["review", "identity_search", "review_action"]);
+        assert_eq!(requests[1]["payload"]["query"], "movie night");
+    }
+
+    #[test]
+    fn a_tv_row_cannot_be_chosen() {
+        // The sheet's list: its number 2 is a TV show.
+        let doc = identity_doc(three_listed());
+        let (code, out, _, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "2\n3\ny\n", true);
+        assert_eq!(code, 0);
+        assert_eq!(out.matches(TV_ROW).count(), 1, "{out}");
+        assert_eq!(out.matches(QUESTION_7).count(), 2, "{out}");
+        assert!(out.find(TV_ROW).unwrap() < out.rfind(QUESTION_7).unwrap(), "{out}");
+        assert_eq!(identity_in(&requests[1]), the_film(33));
+        // A search's TV row, too.
+        let doc = identity_doc(Vec::new());
+        let rows = found(&[("tv", 9, "Made Up Show", Some(2003)), ("movie", 8, "Made Up", None)]);
+        let then = vec![rows, Say::Ok(Value::Null)];
+        let (_, out, _, requests) = review(&["review", JOB], &doc, then, "made up\n1\n2\ny\n", true);
+        assert_eq!(out.matches(TV_ROW).count(), 1, "{out}");
+        assert_eq!(identity_in(&requests[2]), the_film(8));
+        // The only thing sent for the TV row was the search.
+        assert_eq!(kinds(&requests), ["review", "identity_search", "review_action"]);
+    }
+
+    #[test]
+    fn a_search_with_no_result_and_a_search_tmdb_does_not_answer_ask_again() {
+        let doc = identity_doc(Vec::new());
+        let then = vec![found(&[]), Say::Error("TMDb did not answer (made-up reason)"), Say::Ok(Value::Null)];
+        let stdin = "no such film\nsecond try\nmovie 5\ny\n";
+        let (code, out, err, requests) = review(&["review", JOB], &doc, then, stdin, true);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert_eq!(kinds(&requests), ["review", "identity_search", "identity_search", "review_action"]);
+        let nothing = format!("TMDb found nothing for \"no such film\".\n{QUESTION_7}\n");
+        assert!(out.contains(&nothing), "{out}");
+        let silent = format!("TMDb did not answer (made-up reason).\n{QUESTION_7}\n");
+        assert!(out.contains(&silent), "{out}");
+        assert_eq!(out.matches(QUESTION_7).count(), 3, "{out}");
+        assert_eq!(identity_in(&requests[3]), the_film(5));
+        // A list that was shown before stays the one a number picks from.
+        let doc = identity_doc(three_listed());
+        let then = vec![found(&[]), Say::Ok(Value::Null)];
+        let (_, _, _, requests) = review(&["review", JOB], &doc, then, "zzz\n3\ny\n", true);
+        assert_eq!(identity_in(&requests[2]), the_film(33));
+        // Any other refusal of the search ends the review with the engine's words.
+        let refused = Say::Error("no job made-up-1");
+        let (code, out, err, requests) = review(&["review", JOB], &doc, vec![refused], "zzz\ny\n", true);
+        assert_eq!((code, err.as_str()), (1, "lazymkvctl: no job made-up-1\n"));
+        assert_eq!(kinds(&requests), ["review", "identity_search"]);
+        assert!(!out.contains(ACCEPTED), "{out}");
+    }
+
+    #[test]
+    fn enter_leaves_the_identity_as_it_is() {
+        let doc = identity_doc(three_listed());
+        for stdin in ["\ny\n", "   \ny\n"] {
+            let (code, out, err, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], stdin, true);
+            assert_eq!((code, err.as_str()), (0, ""), "{stdin:?}");
+            // A line of spaces is no name to search for: nothing is asked of TMDb.
+            assert_eq!(kinds(&requests), ["review", "review_action"], "{stdin:?}");
+            assert_eq!(requests[1]["payload"], json!({"job": JOB, "action": "approve"}), "{stdin:?}");
+            assert!(out.contains("Your answers change nothing: the job would file as it stands.\n"), "{out}");
+        }
+        // On a filed job nothing is sent.
+        let mut filed = doc.clone();
+        filed.held = HeldAs::Filed;
+        let (code, out, _, requests) = review(&["review", JOB], &filed, vec![], "\n", true);
+        assert_eq!((code, requests), (0, vec![review_request()]));
+        assert!(out.ends_with(&format!("{NO_CHANGE_FILED}\n")), "{out}");
+    }
+
+    #[test]
+    fn input_that_ends_in_the_identity_question_sends_nothing() {
+        let doc = identity_doc(three_listed());
+        let (code, out, err, requests) = review(&["review", JOB], &doc, vec![], "", true);
+        assert_eq!((code, err.as_str(), requests), (0, "", vec![review_request()]));
+        assert!(out.ends_with(&format!("{QUESTION_7}\nNothing was changed.\n")), "{out}");
+        // Nor after a search: the search is asked, and no answer is sent.
+        let then = vec![found(&[("movie", 1, "A", None)])];
+        let (code, out, _, requests) = review(&["review", JOB], &doc, then, "a\n", true);
+        assert_eq!((code, kinds(&requests)), (0, vec!["review", "identity_search"]));
+        assert!(out.ends_with(&format!("{QUESTION_7}\nNothing was changed.\n")), "{out}");
+    }
+
+    #[test]
+    fn the_identity_is_asked_before_the_titles_and_the_tracks() {
+        let mut doc = subtitles_doc();
+        let title = title_item(KEY, 2, "feature");
+        let titles = titles_point(&[&title]);
+        doc.points.splice(0..0, [identity_point(), titles]);
+        doc.titles[0].items.insert(0, title);
+        doc.identity.candidates = three_listed();
+        let then = vec![Say::Ok(Value::Null)];
+        let (code, out, err, requests) = review(&["review", JOB], &doc, then, "3\n\ns\nc\ny\n", true);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert!(out.starts_with(&review_doc::render(&doc)), "{out}");
+        let (overrides, _) = answers_in(&requests[1]);
+        assert_eq!(overrides.identity, the_film(33));
+        assert_eq!(overrides.subtitles.len(), 2);
+        let title_at = out.find(&review_doc::question(&doc.titles[0].items[0])).unwrap();
+        let track_at = out.find(&review_doc::question(&doc.titles[0].items[1])).unwrap();
+        let identity_at = out.find(QUESTION_7).unwrap();
+        assert!(identity_at < title_at && title_at < track_at, "{out}");
+        assert_eq!(out.matches(QUESTION_7).count(), 1, "{out}");
+        // The line that gives the answers again names the identity first.
+        let again = format!(
+            "--answer \"identity=movie 33\" --answer \"{KEY} sub 9=sdh\" --answer \"{KEY} sub 10=commentary\" --yes"
+        );
+        assert!(out.contains(&again), "{out}");
+        // A filed job is asked the identity too, and refinalises with it.
+        let mut filed = doc.clone();
+        filed.held = HeldAs::Filed;
+        let then = vec![Say::Ok(Value::Null)];
+        let (code, out, _, requests) = review(&["review", JOB], &filed, then, "movie 44\n\n\n\ny\n", true);
+        assert_eq!(code, 0);
+        let title_question = review_doc::question(&filed.titles[0].items[0]);
+        assert!(out.find(QUESTION_7).unwrap() < out.find(&title_question).unwrap(), "{out}");
+        assert_eq!(answers_in_action(&requests[1], "refinalise").0.identity, the_film(44));
+        // A job whose sheet has no identity point asks no identity.
+        let (_, out, _, _) = review(&["review", JOB], &subtitles_doc(), vec![Say::Ok(Value::Null)], "s\nc\ny\n", true);
+        assert!(!out.contains("Which film is this?"), "{out}");
+    }
+
+    #[test]
+    fn the_one_line_form_takes_an_identity() {
+        let doc = identity_doc(three_listed());
+        let (_, _, _, guided) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "3\ny\n", true);
+        for word in ["movie 33", "3"] {
+            let given = format!("identity={word}");
+            let argv = ["review", JOB, "--answer", &given, "--yes"];
+            let (code, out, err, requests) = review(&argv, &doc, vec![Say::Ok(Value::Null)], "", false);
+            assert_eq!((code, err.as_str(), out.as_str()), (0, "", format!("{ACCEPTED}\n").as_str()), "{word}");
+            assert_eq!(requests[1], guided[1], "{word}");
+        }
+        // Without --yes the answer is shown and nothing is sent.
+        let argv = ["review", JOB, "--answer", "identity=movie 33"];
+        let (code, out, _, requests) = review(&argv, &doc, vec![], "", false);
+        assert_eq!((code, requests), (0, vec![review_request()]));
+        assert!(out.contains("--answer \"identity=movie 33\" --yes"), "{out}");
+        // A TV row and a number off the list are refused before anything is sent, on a job with several titles too.
+        let mut two = titles_doc(["feature", "feature"]);
+        two.identity.candidates = three_listed();
+        let refusals = [("2", "lazymkv cannot file a TV show yet"), ("9", "9 is not a number of the list (it has 3)")];
+        for (word, refusal) in refusals {
+            let given = format!("identity={word}");
+            let argv = ["review", JOB, "--answer", &given, "--yes"];
+            let (code, out, err, requests) = review(&argv, &two, vec![], "", false);
+            assert_eq!((code, out.as_str(), requests), (2, "", vec![review_request()]), "{word}");
+            assert!(err.contains(refusal) && !err.contains("several titles"), "{word}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_of_the_engine_is_printed_and_exits_1() {
+        let doc = identity_doc(three_listed());
+        for refused in [
+            "TMDb did not answer (made-up reason), so movie 33 could not be checked; nothing was changed",
+            "TMDb has no movie 33; nothing was changed",
+        ] {
+            let (code, out, err, requests) = review(&["review", JOB], &doc, vec![Say::Error(refused)], "3\ny\n", true);
+            assert_eq!((code, err), (1, format!("lazymkvctl: {refused}\n")));
+            assert_eq!(kinds(&requests), ["review", "review_action"]);
+            assert_eq!(identity_in(&requests[1]), the_film(33));
+            assert!(out.contains(QUESTION_7) && !out.contains(ACCEPTED), "{out}");
         }
     }
 
