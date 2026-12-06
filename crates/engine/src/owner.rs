@@ -894,11 +894,15 @@ fn review_answers(
 /// The refusal of a request with no answer and no label for a job that can only be kept or discarded (T34-R10):
 /// sentence 19, `check`'s refusal of every request on a document with `only_discard`. The document is built as
 /// `review_answers` builds it; one that cannot be built refuses nothing here, as such a request checks no answer
-/// against it (phase 2 took an empty approval with no document). Def: phase 3 pull request 4, Task 7.
-fn kept_or_discarded(record: &JobRecord, job_dir: &Path) -> Result<(), String> {
+/// against it (phase 2 took an empty approval with no document; T34-E14), and `store`'s engine.log gets the line
+/// `<id>: the review document could not be built to check the request: <error>`. Def: phase 3 pull request 4, Task 7.
+fn kept_or_discarded(store: &Store, record: &JobRecord, job_dir: &Path) -> Result<(), String> {
     match local_doc(record, job_dir) {
         Ok(doc) => review_doc::check(&doc, &Overrides::default()),
-        Err(_) => Ok(()),
+        Err(error) => {
+            store.log(&format!("{}: the review document could not be built to check the request: {error}", record.id));
+            Ok(())
+        }
     }
 }
 
@@ -2921,9 +2925,9 @@ impl Owner {
         self.reviews.push(spawn_review(context, all, Arc::clone(&self.parts.shares), now, answer));
     }
 
-    /// `identity_search` (ruling T34-R13): `no_job` for a job the owner does not hold, and `SEARCH_NEEDS_A_NAME` for an
-    /// empty or blank `query`, both at once; otherwise TMDb is asked by `spawn_search` on a thread of its own, since the
-    /// owner thread never asks the network, kept in `reviews`, which a stop does not wait for; its answer,
+    /// `identity_search` (ruling T34-R13): `no_job` for a job the owner does not hold, and `SEARCH_NEEDS_A_NAME` for
+    /// an empty or blank `query`, both at once; otherwise TMDb is asked by `spawn_search` on a thread of its own, since
+    /// the owner thread never asks the network, kept in `reviews`, which a stop does not wait for; its answer,
     /// `{"results": [..]}` or the refusal, comes back as `Msg::IdentitySearched` and goes to `client` only. Nothing is
     /// saved or logged. Def: phase 3 pull request 4, Task 10.
     fn identity_search(&mut self, client: u64, id: Option<u64>, job_id: &str, query: String) {
@@ -3818,7 +3822,7 @@ impl Owner {
         let job_dir = self.store.job_dir(job_id);
         if answers.is_empty() && labels.is_empty() {
             // A job that can only be kept or discarded refuses an approval with no answer too (T34-R10).
-            kept_or_discarded(&job.record, &job_dir)?;
+            kept_or_discarded(&self.store, &job.record, &job_dir)?;
             let approved = Event::ReviewApproved { overrides: Overrides::default(), approved_reasons: reasons };
             self.wait_for_slot(job_id, approved);
             return Ok(None);
@@ -3976,7 +3980,7 @@ impl Owner {
         let job_dir = self.store.job_dir(job_id);
         if answers.is_empty() && labels.is_empty() {
             // A job that can only be kept or discarded refuses every request with sentence 19 (T34-R10).
-            kept_or_discarded(&job.record, &job_dir)?;
+            kept_or_discarded(&self.store, &job.record, &job_dir)?;
             return Err(nothing_to_refile(job_id));
         }
         let entries = review_answers(&job.record, &job_dir, &answers, &labels, now)?;

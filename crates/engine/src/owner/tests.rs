@@ -774,3 +774,32 @@ fn a_job_queued_to_file_again_is_left_out_of_a_pass() {
     assert!(!left_out_of_cleanup(&State::Discarded, false, false));
     assert!(left_out_of_cleanup(&State::Discarded, false, true));
 }
+
+/// T34-E14 and the whole-branch review's B3: a request with no answer for a job whose review document cannot be built
+/// is not refused, and engine.log says why the document was not built.
+#[test]
+fn a_request_whose_document_cannot_be_built_is_taken_and_engine_log_says_why() {
+    use lazymkv_core::snapshot::DiscMeta;
+    use lazymkv_core::testsupport::Scratch;
+    let data = Scratch::new("kept-or-discarded-data");
+    let job = Scratch::new("kept-or-discarded-job");
+    let store = Store::new(data.0.clone(), Arc::new(|| 7), None);
+    let meta = DiscMeta {
+        volume_label: "SYNTHETIC_MOVIE".to_string(),
+        format: Some("bluray".to_string()),
+        fingerprint: Some("ABC".to_string()),
+        disc_id: None,
+        file_count: 5,
+        total_bytes: 1,
+        captured_unix: 7,
+    };
+    let record = new_record("abc-1", &meta, "tok0", 7);
+    assert_eq!(kept_or_discarded(&store, &record, &job.0), Ok(()));
+    let missing = fs::read(job.0.join("scan.txt")).unwrap_err();
+    let line = format!(
+        "abc-1: the review document could not be built to check the request: {}: {missing}",
+        job.0.join("scan.txt").display()
+    );
+    let log = fs::read_to_string(data.0.join("engine.log")).unwrap();
+    assert_eq!(log.lines().filter(|logged| logged.ends_with(&line)).count(), 1, "{log}");
+}

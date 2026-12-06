@@ -1678,7 +1678,7 @@ fn a_misspelt_key_is_refused_naming_it() {
 /// A season answer is refused before anything else; a titles answer is checked against the job's sheet, so one that
 /// leaves the job's only title not wanted is refused with sentence 15 (T34-R8).
 #[test]
-fn season_and_titles_answers_wait_for_a_later_version() {
+fn a_season_answer_is_refused_and_titles_answers_are_checked_against_the_sheet() {
     let (h, mut c, id, _) = held_two_subs();
     let before = h.transitions(&id).len();
     assert_eq!(c.err("review_action", json!({"job": id, "action": "approve", "overrides": {"season": 2}})),
@@ -1922,7 +1922,7 @@ fn a_second_refinalise_while_the_first_is_checked_is_refused() {
 /// On a filed job too: a season answer is refused, and a titles answer that leaves the job's only title not wanted is
 /// refused with sentence 15; the filed file stays as it is.
 #[test]
-fn season_and_titles_answers_are_still_refused_on_a_filed_job() {
+fn on_a_filed_job_a_season_answer_is_refused_and_titles_answers_are_checked() {
     let (h, mut c, id, target) = filed_two_subs();
     let (before, bytes) = (h.transitions(&id).len(), fs::read(&target).unwrap());
     let season = json!({"job": id, "action": "refinalise", "overrides": {"season": 2}});

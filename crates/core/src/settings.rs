@@ -85,7 +85,8 @@ pub struct Settings {
     pub cache_mb: u32,
     /// 0.85: the confidence needed to file automatically (8.8; 6.2 and 6.3 choose the mode by it).
     pub auto_threshold: f64,
-    /// 4: the most candidates a title may have for the direct mode (T34-R1); 0 sends every job to review.
+    /// 4: the most candidate titles a film below the threshold may have to be ripped title by title (T34-R1); 0
+    /// sends every such film to whole-disc copy mode.
     pub direct_candidates_max: u32,
     /// 45: the shortest title considered a feature, in minutes (8.3 rule 3.2).
     pub feature_min_minutes: u32,

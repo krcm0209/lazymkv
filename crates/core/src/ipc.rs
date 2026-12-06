@@ -160,7 +160,8 @@ pub enum Request {
         /// The job's ID.
         job: String,
     },
-    /// `identity_search`: asks TMDb for a name and saves nothing (ruling T34-R13). Def: phase 3 pull request 4, Task 10.
+    /// `identity_search`: asks TMDb for a name and saves nothing (ruling T34-R13). Def: phase 3 pull request 4,
+    /// Task 10.
     IdentitySearch {
         /// The job's ID.
         job: String,

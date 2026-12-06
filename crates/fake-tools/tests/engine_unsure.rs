@@ -6,16 +6,17 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{held, refiling_end, title, Client};
+use common::{held, refiling_end, remuxes_of, rivals_mkvmerge, title, Client};
 use lazymkv_core::ipc::Notification;
-use lazymkv_core::job::{Event, NotifyEvent, State};
+use lazymkv_core::job::{Event, FailureClass, Held, NotifyEvent, State};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::lookup::{IdentityStep, Kind};
 use lazymkv_core::plan::{Mode, Plan, PlannedRole, PlannedTitle};
-use lazymkv_core::record::FiledFile;
+use lazymkv_core::record::{FiledFile, JobRecord};
 use lazymkv_core::review::{Note, ReviewReason};
 use lazymkv_core::review_doc::{IdentityCandidate, ItemKind, PointKind, ReviewDoc};
 use lazymkv_engine::testkit::Harness;
+use lazymkv_platform::Reach;
 use serde_json::json;
 
 fn harness(scenarios: &[&str]) -> Harness {
@@ -118,8 +119,8 @@ fn an_unmapped_tv_disc_is_ripped_title_by_title_and_held() {
     for (key, file) in planned.into_iter().zip(["title_t00.mkv", "title_t01.mkv", "title_t02.mkv"]) {
         assert!(title(&record, key).verified, "{key} is verified");
         assert!(ripped(&h, &id, key, file), "{key} is on staging");
-        let path = title(&record, key).decision.as_ref().and_then(|decision| decision.path.as_ref());
-        assert_eq!(path, None, "{key} has no path");
+        let decision = title(&record, key).decision.as_ref().expect("a decision");
+        assert!(decision.path.is_none(), "{key} has no path");
     }
     let reasons = held_once_for(&h, &id);
     assert!(reasons.contains(&ReviewReason::TvUnmapped), "{reasons:?}");
@@ -474,43 +475,17 @@ const THEATRICAL: &str = "Synthetic Movie (2001) {tmdb-900001} - 1080p Theatrica
 /// The file of the cut "Extended Cut".
 const EXTENDED: &str = "Synthetic Movie (2001) {tmdb-900001} - 1080p Extended Cut.mkv";
 
-/// The bytes the stand-in remux writes for the title `key` once `remux_by_title` ran. The two titles' bytes differ and
-/// have one size, so a test tells by the bytes which title's remux is at a path, and the size alone tells nothing.
+/// The bytes the stand-in remux writes for the title `key` once `common::rivals_mkvmerge` ran. The two titles' bytes
+/// differ and have one size, so a test tells by the bytes which title's remux is at a path, and the size alone tells
+/// nothing.
 fn refiled(key: &str) -> Vec<u8> {
-    format!("lazymkv-refiled {key}").into_bytes()
-}
-
-/// From now on the stand-in remux of each rival writes `refiled(<its key>)`: the rivals' `mkvmerge.json` with its one
-/// remux answer replaced by one answer per title, matched by the title's key in the partial file's name.
-fn remux_by_title(h: &Harness) {
-    let remux = |key: &str| {
-        let file = format!("remux-{key}.mkv");
-        fs::write(h.tools().join(&file), refiled(key)).unwrap();
-        json!({"args_contain": ["--gui-mode", "-o", key], "stdout": "remux-mkvmerge.txt",
-               "creates": [{"arg_after": "-o", "copy_from": file}]})
-    };
-    let scenario = json!({"responses": [
-        {"args_contain": ["-J", "title_t00.mkv"], "stdout": "ident-raw.json"},
-        {"args_contain": ["-J", "title_t01.mkv"], "stdout": "ident-raw.json"},
-        remux("t00-00800"),
-        remux("t01-00801"),
-        {"args_contain": ["-J", ".partial"], "stdout": "partial-ident.json"},
-        {"args_contain": ["--version"], "stdout": "mkvmerge-version.txt"}]});
-    fs::write(h.tools().join("mkvmerge.json"), scenario.to_string()).unwrap();
-}
-
-/// How many remuxes of the title `key` ran in the whole test.
-fn remuxes_of(h: &Harness, key: &str) -> usize {
-    let remuxes = h.spawns().into_iter().filter(|spawn| {
-        spawn.program.file_stem().is_some_and(|stem| stem == "mkvmerge") && spawn.args.iter().any(|arg| arg == "-o")
-    });
-    remuxes.filter(|spawn| spawn.args.iter().any(|arg| arg.contains(key))).count()
+    format!("lazymkv-remux {key}").into_bytes()
 }
 
 /// Sends `refinalise` for the filed job `id` with `overrides`, the stand-in remux writing `refiled` bytes per title,
 /// and waits until it is filed again.
 fn refinalised(h: &Harness, id: &str, overrides: serde_json::Value) {
-    remux_by_title(h);
+    rivals_mkvmerge(h, None);
     let mut c = Client::open(h);
     c.snapshot();
     c.ok("review_action", json!({"job": id, "action": "refinalise", "overrides": overrides}));
@@ -593,7 +568,7 @@ fn a_changed_file_of_a_title_no_longer_wanted_is_left_with_a_note() {
 fn the_film_and_a_title_not_wanted_trade_places_and_no_file_is_lost() {
     let h = harness(&["movie-direct", "movie-direct-rivals"]);
     // Both filings write files of one size, so only the guard of T34-R15 keeps the new file when the seconds match.
-    remux_by_title(&h);
+    rivals_mkvmerge(&h, None);
     let id = approved(&h, film_and_not_wanted());
     filed(&h, &id);
     assert_eq!(film_folder(&h), [PLAIN]);
@@ -620,7 +595,7 @@ fn the_film_and_a_title_not_wanted_trade_places_and_no_file_is_lost() {
 fn the_film_and_a_cut_trade_names_and_both_files_are_there() {
     let h = harness(&["movie-direct", "movie-direct-rivals"]);
     // Both filings write files of one size, so only the guard of T34-R15 keeps the new files when the seconds match.
-    remux_by_title(&h);
+    rivals_mkvmerge(&h, None);
     let id = approved(&h, film_and_cut());
     filed(&h, &id);
     assert_two_editions(&h, &id);
@@ -746,16 +721,18 @@ fn identity_search_returns_tmdbs_results_and_saves_nothing() {
     assert_eq!(h.state_of(&id), "NeedsReview");
 }
 
-/// Review Focus 2: TMDb not answering refuses the search with the reason.
+/// Review Focus 2: TMDb not answering refuses the search with the reason, and nothing is saved.
 #[test]
 fn identity_search_says_when_tmdb_does_not_answer() {
     let h = harness(&["movie-direct", "movie-direct-no-identity"]);
     let id = held(&h, "movie-direct");
+    let files = job_files(&h, &id);
     h.http().fail(&lazymkv_clients::search_url(SEARCHED), lazymkv_clients::TransportError::Timeout);
     let mut c = Client::open(&h);
     c.snapshot();
     let refusal = c.err("identity_search", json!({"job": id, "query": SEARCHED}));
     assert_eq!(refusal, "TMDb did not answer (no answer within 10 s)");
+    assert_eq!(job_files(&h, &id), files, "nothing is saved");
     assert_eq!(h.state_of(&id), "NeedsReview");
 }
 
@@ -1150,7 +1127,7 @@ fn a_two_title_job_held_at_filing_meets_its_own_first_file() {
     assert_eq!(cut.map(|shown| shown.key.as_str()), Some("t01-00801"));
     let words = [(collisions[0].id.clone(), "keep_both".to_string())];
     let answers = lazymkv_core::review_doc::answers_of(&doc, &words).unwrap_or_else(|message| panic!("{message}"));
-    remux_by_title(&h);
+    rivals_mkvmerge(&h, None);
     let overrides = serde_json::to_value(&answers.overrides).unwrap();
     c.ok("review_action", json!({"job": id, "action": "approve", "overrides": overrides}));
     filed(&h, &id);
@@ -1195,4 +1172,176 @@ fn a_second_fix_after_renames_a_cut_and_moves_its_file() {
     let line = format!("t01-00801: deleted the job's earlier file {old_name}; the title is now filed as {new_name}");
     assert_eq!(logged(&h, &id, &line), 1, "{}", job_log(&h, &id));
     assert!(!notes(&h, &id).contains(&Note::OldFileKept), "{:?}", h.record(&id).notes);
+}
+
+/// Reads the job's state.json, lets `edit` change the record, and writes it back, as a stopped engine left it.
+fn edit_record(h: &Harness, id: &str, edit: impl FnOnce(&mut JobRecord)) {
+    let path = h.job_dir(id).join("state.json");
+    let mut record: JobRecord = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    edit(&mut record);
+    fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+}
+
+/// The title `key` of `record`, to change.
+fn title_mut<'a>(record: &'a mut JobRecord, key: &str) -> &'a mut lazymkv_core::record::TitleRecord {
+    record.titles.iter_mut().find(|title| title.key == key).unwrap_or_else(|| panic!("no title {key}"))
+}
+
+/// The whole-branch review's B1: a wanted title with no decision fails File before anything in the library is
+/// touched. The engine stops with both rivals remuxed, state.json is set to Verified and title 1's decision is taken
+/// away; after the restart File fails naming the title, the film's folder is empty, and title 0's partial file is still
+/// there, not renamed.
+#[test]
+fn a_wanted_title_without_a_decision_fails_file_before_the_library_is_touched() {
+    let h = harness(&["movie-direct", "movie-direct-rivals"]);
+    rivals_mkvmerge(&h, None);
+    h.refuse_persists(|_, transition| {
+        transition.event == Some(Event::FileVerified) || matches!(transition.new, State::Failed { .. })
+    });
+    let id = approved(&h, film_and_cut());
+    let kept = format!("{id}: keeps its persisted state Remuxing until a restart resumes it");
+    h.wait("FileVerified kept", |h| h.engine_log().contains(&kept));
+    h.settle();
+    h.run_until("Remuxing");
+    edit_record(&h, &id, |record| {
+        record.state = State::Verified;
+        title_mut(record, "t01-00801").decision = None;
+    });
+    h.allow_persists();
+    h.restart();
+    h.wait("Failed", |h| h.state_of(&id) == "Failed");
+    let record = h.record(&id);
+    assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Verified) });
+    assert_eq!(record.message.as_deref(), Some("t01-00801 has no decision"));
+    assert!(film_folder(&h).is_empty(), "{:?}", film_folder(&h));
+    let partial = h.library().join(".lazymkv-partial").join(format!("{id}-t00-00800.mkv.partial"));
+    assert_eq!(fs::read(&partial).unwrap(), refiled("t00-00800"));
+}
+
+/// The whole-branch review's B4: a title filed before `in_library` existed has `filed` and no `in_library`. A fix-after
+/// cannot show it, since ReFinalise takes `in_library` from `filed` (T33-R4), so the job is set back to held at the
+/// gate, as an earlier version's hold after filing the cut would leave it, and approved with the cut not wanted. The
+/// cut's file stays byte for byte, job.log names the path that was left, and its `filed` is cleared, with no note.
+#[test]
+fn a_title_filed_before_in_library_existed_keeps_its_file_and_job_log_names_it() {
+    let h = harness(&["movie-direct", "movie-direct-rivals"]);
+    let id = approved(&h, film_and_cut());
+    filed(&h, &id);
+    h.settle();
+    let cut = title(&h.record(&id), "t01-00801").filed.clone().expect("the cut was filed").path;
+    let bytes = fs::read(&cut).unwrap();
+    h.run_until("Filed");
+    edit_record(&h, &id, |record| {
+        record.state = State::NeedsReview { held: Held::DispositionGate };
+        title_mut(record, "t01-00801").in_library = None;
+    });
+    h.restart();
+    rivals_mkvmerge(&h, None);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": film_and_not_wanted()}));
+    filed(&h, &id);
+    h.settle();
+    assert_eq!(fs::read(&cut).unwrap_or_else(|error| panic!("{error}: {}", job_log(&h, &id))), bytes);
+    let line = format!(
+        "t01-00801: the title is no longer wanted; its filed file {cut} was left where it is: it was filed by an \
+         earlier version, whose record cannot show it is still the job's own"
+    );
+    assert_eq!(logged(&h, &id, &line), 1, "{}", job_log(&h, &id));
+    let record = h.record(&id);
+    let second = title(&record, "t01-00801");
+    assert_eq!((&second.filed, &second.in_library), (&None, &None));
+    assert!(!notes(&h, &id).contains(&Note::OldFileKept), "{:?}", record.notes);
+}
+
+/// The sorted file names of the library folder `name`.
+fn library_folder(h: &Harness, name: &str) -> Vec<String> {
+    let entries = fs::read_dir(h.library().join(name)).unwrap_or_else(|error| panic!("{name}: {error}"));
+    let names = entries.map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned());
+    let mut names: Vec<String> = names.collect();
+    names.sort();
+    names
+}
+
+/// The whole-branch review's D1: one approval gives the identity and the titles' roles together. TMDb is asked for the
+/// answered film's record at run time, the two editions are filed in that film's folder, and the job folder's
+/// `tmdb-record.json` and `review.json` name the answered film, `review.json` with the roles.
+#[test]
+fn an_identity_and_title_roles_in_one_answer_file_two_editions_of_the_answered_film() {
+    let h = harness(&["movie-direct", "movie-direct-rivals"]);
+    let id = held(&h, "movie-direct");
+    h.http().answer(&film_url(900003), 200, &made_up_record(900003, "Another Made Up Film", 1999));
+    let mut overrides = film_and_cut();
+    overrides["identity"] = json!({"kind": "movie", "id": 900003});
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": overrides}));
+    filed(&h, &id);
+    assert!(asked(&h, &film_url(900003)));
+    let folder = "Another Made Up Film (1999) {tmdb-900003}";
+    assert_eq!(
+        library_folder(&h, folder),
+        [
+            "Another Made Up Film (1999) {tmdb-900003} - 1080p Extended Cut.mkv",
+            "Another Made Up Film (1999) {tmdb-900003} - 1080p Theatrical Cut.mkv",
+        ]
+    );
+    assert!(film_folder(&h).is_empty(), "{:?}", film_folder(&h));
+    assert_eq!(saved_record(&h, &id), (900003, "Another Made Up Film".to_string()));
+    let answers = job_json(&h, &id, "review.json")["overrides"].clone();
+    assert_eq!(answers["identity"], json!({"kind": "movie", "id": 900003}), "{answers}");
+    assert_eq!(answers["titles"], film_and_cut()["titles"], "{answers}");
+}
+
+/// Files the rivals as the film and a cut, then sends the fix-after that leaves the cut not wanted. With `answered`
+/// set, the library root answers `reach` that many times during the fix-after and does not answer after them. The
+/// job's ID, the cut's path and bytes, and how many times the fix-after asked `reach` of the library root.
+fn cut_dropped(h: &Harness, answered: Option<usize>) -> (String, String, Vec<u8>, usize) {
+    let id = approved(h, film_and_cut());
+    filed(h, &id);
+    h.settle();
+    let cut = in_library(h, &id, "t01-00801").path;
+    let bytes = fs::read(&cut).unwrap();
+    let root = h.library().to_str().unwrap().to_string();
+    let before = h.shares().reaches(&root);
+    if let Some(calls) = answered {
+        h.shares().set_reach_after(&root, calls, Reach::Unreachable("cable out".into()));
+    }
+    refinalised(h, &id, film_and_not_wanted());
+    h.settle();
+    (id, cut, bytes, h.shares().reaches(&root) - before)
+}
+
+/// The whole-branch review's D2: during a fix-after's File the library root of the title no longer wanted stops
+/// answering. A twin run counts the fix-after's `reach` calls of the root; the last two are the settle of the title
+/// not wanted, its filed file and then its partial file. Its file stays byte for byte, the note old_file_kept carries
+/// sentence 23's second form with the root's sentence, the partial file is not checked, `filed` and `in_library` are
+/// cleared (T34-E16), and the job is filed.
+#[test]
+fn a_title_no_longer_wanted_whose_library_root_does_not_answer_keeps_its_file() {
+    let twin = harness(&["movie-direct", "movie-direct-rivals"]);
+    let (_, _, _, calls) = cut_dropped(&twin, None);
+    assert!(calls >= 2, "{calls}");
+    let h = harness(&["movie-direct", "movie-direct-rivals"]);
+    let (id, cut, bytes, _) = cut_dropped(&h, Some(calls - 2));
+    assert_eq!(h.state_of(&id), "Filed");
+    assert_eq!(fs::read(&cut).unwrap(), bytes);
+    let root = h.library().display().to_string();
+    let unanswered = format!("the library share holding {root} does not answer (cable out)");
+    let sentence =
+        format!("t01-00801: the title is no longer wanted; its filed file {cut} was left where it is: {unanswered}");
+    assert_eq!(logged(&h, &id, &sentence), 1, "{}", job_log(&h, &id));
+    let record = h.record(&id);
+    let kept: Vec<&str> = record
+        .notes
+        .iter()
+        .filter(|noted| noted.note == Note::OldFileKept)
+        .map(|noted| noted.detail.as_str())
+        .collect();
+    assert_eq!(kept, [sentence.as_str()]);
+    let partial = h.library().join(".lazymkv-partial").join(format!("{id}-t01-00801.mkv.partial"));
+    let line = format!("t01-00801: {unanswered}; its partial file {} was not checked or deleted", partial.display());
+    assert_eq!(logged(&h, &id, &line), 1, "{}", job_log(&h, &id));
+    let second = title(&record, "t01-00801");
+    assert_eq!((&second.filed, &second.in_library), (&None, &None));
 }

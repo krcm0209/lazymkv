@@ -1445,39 +1445,6 @@ fn a_restart_while_tmdb_is_asked_loses_the_request_and_the_job_stays_held() {
     assert!(h.job_dir(&id).join("tmdb-record.json").is_file());
 }
 
-/// The stand-in mkvmerge of the rivals, each title's remux writing `lazymkv-remux <key>`; with `hang`, the remux of
-/// that title writes its partial file and then hangs until it is killed.
-fn rivals_mkvmerge(h: &Harness, hang: Option<&str>) {
-    let remux = |key: &str| {
-        let file = format!("remux-{key}.mkv");
-        fs::write(h.tools().join(&file), format!("lazymkv-remux {key}")).unwrap();
-        let create = json!([{"arg_after": "-o", "copy_from": file}]);
-        if hang == Some(key) {
-            json!({"args_contain": ["--gui-mode", "-o", key], "stdout": "remux-mkvmerge.txt",
-                   "creates_first": create, "hang_after_line": 0})
-        } else {
-            json!({"args_contain": ["--gui-mode", "-o", key], "stdout": "remux-mkvmerge.txt", "creates": create})
-        }
-    };
-    let scenario = json!({"responses": [
-        {"args_contain": ["-J", "title_t00.mkv"], "stdout": "ident-raw.json"},
-        {"args_contain": ["-J", "title_t01.mkv"], "stdout": "ident-raw.json"},
-        remux("t00-00800"),
-        remux("t01-00801"),
-        {"args_contain": ["-J", ".partial"], "stdout": "partial-ident.json"},
-        {"args_contain": ["--version"], "stdout": "mkvmerge-version.txt"}]});
-    fs::write(h.tools().join("mkvmerge.json"), scenario.to_string()).unwrap();
-}
-
-/// How many remuxes of the title `key` were spawned.
-fn remuxes_of(h: &Harness, key: &str) -> usize {
-    let remuxes = h.spawns().into_iter().filter(|spawn| {
-        let remux = spawn.args.iter().any(|arg| arg == "--gui-mode");
-        spawn.program.file_stem().is_some_and(|stem| stem == "mkvmerge") && remux
-    });
-    remuxes.filter(|spawn| spawn.args.iter().any(|arg| arg.contains(key))).count()
-}
-
 /// Review Focus 3: the rivals are assigned as the film and the cut "Extended Cut", and the engine stops while the
 /// second title is remuxed, after the first title's remux ended. The restarted engine resumes Remuxing with the plan
 /// made from the answers, remuxes both titles again and files both editions.
@@ -1485,7 +1452,7 @@ fn remuxes_of(h: &Harness, key: &str) -> usize {
 fn a_restart_in_the_second_titles_remux_files_both_editions() {
     let h = harness(&["movie-direct", "movie-direct-rivals"], settings());
     let id = common::held(&h, DISC);
-    rivals_mkvmerge(&h, Some("t01-00801"));
+    common::rivals_mkvmerge(&h, Some("t01-00801"));
     let mut c = Client::open(&h);
     c.snapshot();
     let answers = json!({"titles": [{"title": 0, "role": "feature"},
@@ -1496,9 +1463,9 @@ fn a_restart_in_the_second_titles_remux_files_both_editions() {
     // The hanging remux writes its partial file before it hangs, so the file says the second remux has started.
     h.wait("the second title's remux", |_| second.is_file());
     assert_eq!(h.state_of(&id), "Remuxing");
-    assert_eq!((remuxes_of(&h, "t00-00800"), remuxes_of(&h, "t01-00801")), (1, 1));
+    assert_eq!((common::remuxes_of(&h, "t00-00800"), common::remuxes_of(&h, "t01-00801")), (1, 1));
     let plan = state_json(&h.job_dir(&id)).plan.unwrap();
-    rivals_mkvmerge(&h, None);
+    common::rivals_mkvmerge(&h, None);
     drop(c);
     h.restart();
     let record = wait_for_file_end(&h, &id);
@@ -1508,7 +1475,7 @@ fn a_restart_in_the_second_titles_remux_files_both_editions() {
     assert_eq!(restarted.old, Some(State::Remuxing));
     assert_eq!(restarted.actions, vec![Action::DeletePartialFile, Action::Remux]);
     assert_eq!(record.plan.unwrap(), plan, "the plan made from the answers is kept");
-    assert_eq!((remuxes_of(&h, "t00-00800"), remuxes_of(&h, "t01-00801")), (2, 2));
+    assert_eq!((common::remuxes_of(&h, "t00-00800"), common::remuxes_of(&h, "t01-00801")), (2, 2));
     let folder = h.library().join("Synthetic Movie (2001) {tmdb-900001}");
     let mut names: Vec<String> =
         fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();

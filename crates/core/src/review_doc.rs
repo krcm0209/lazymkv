@@ -11,10 +11,10 @@ use crate::disc::{Disc, Stream, Title};
 use crate::ipc::job_summary;
 use crate::job::{Held, State};
 use crate::lang::is_english;
-use crate::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbSearch};
+use crate::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbSearch, TmdbSearchResult};
 use crate::lookup::{DescriptionKind, Kind};
 use crate::menu::AudioRole;
-use crate::naming::{cut_name, EDITION_MAX_CHARS};
+use crate::naming::{cut_name, edition_label, is_hiding_mark, EDITION_MAX_CHARS};
 use crate::plan::movie::is_theatrical;
 use crate::plan::{Plan, PlannedRole, PlannedTitle};
 use crate::record::{JobRecord, TitleRecord};
@@ -123,6 +123,10 @@ pub struct ReviewDoc {
     /// such a job can only be kept or discarded, and none of its points can be answered. None for every other job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only_discard: Option<String>,
+    /// Whether the job's plan is TV (A1): its identity point cannot be answered, and `check` refuses an identity
+    /// answer. A film's document does not hold the key, so it is saved as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tv: bool,
 }
 
 /// The plan's identity as the sheet shows it (phase 3 design, part 6.2). Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14.
@@ -151,6 +155,34 @@ pub struct IdentityCandidate {
     pub id: i64,
     pub title: String,
     pub year: Option<i32>,
+}
+
+impl IdentityCandidate {
+    /// The candidate of one TMDb search result (A2): its identity, its title as `shown_text` shows it, and its year;
+    /// None for a result that is neither a film nor a TV show. The sheet's list and the engine's `identity_search`
+    /// both make their rows with it. Def: the fix wave of the whole-branch review of pull request 4.
+    pub fn of(result: &TmdbSearchResult) -> Option<Self> {
+        let identity = result.identity()?;
+        Some(IdentityCandidate {
+            kind: identity.kind,
+            id: identity.id,
+            title: shown_text(result.display_title()),
+            year: result.year(),
+        })
+    }
+}
+
+/// Text from outside lazymkv as the terminal shows it: without control characters and `is_hiding_mark`'s format
+/// characters, which can hide text or move the cursor.
+fn shown_text(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control() && !is_hiding_mark(*c)).collect()
+}
+
+/// A row of the identity's list (sentence 3), numbered `number`: `<n>. film   <Title> (<year>)   TMDb <id>`, or `TV
+/// show` for `film`. The sheet and the terminal's search rows print it. Def: the fix wave of the whole-branch review
+/// of pull request 4.
+pub fn identity_row(number: usize, found: &IdentityCandidate) -> String {
+    format!("{number}. {}   {}   TMDb {}", kind_words(found.kind), titled(&found.title, found.year), found.id)
 }
 
 /// One point of the review: what is open and why, and the items that answer it (phase 3 design, part 6.2). Def: P3-T4.
@@ -720,13 +752,14 @@ fn item_kind(kind: PointKind) -> Option<ItemKind> {
 }
 
 /// `DocTitle.role` of a title: `planned`'s role in the answers' own words, with a feature's edition name taken from
-/// its `decision` when it has one, else from the plan.
+/// its `decision` when it has one, else from the plan through `naming::edition_label`, as the decision's was made.
 fn role_of(planned: Option<&PlannedTitle>, decision: Option<&FileDecision>) -> String {
     match planned.map(|planned| &planned.role) {
         Some(PlannedRole::NotWanted) => "not_wanted".to_string(),
         Some(PlannedRole::Episode(_)) => "episode".to_string(),
         Some(PlannedRole::Feature { edition, theatrical }) => {
-            let name = decision.and_then(|decision| decision.edition.clone()).or_else(|| edition.clone());
+            let planned_name = || edition.as_deref().map(edition_label);
+            let name = decision.and_then(|decision| decision.edition.clone()).or_else(planned_name);
             match name.filter(|name| !name.is_empty()) {
                 Some(name) if !theatrical => format!("cut {name}"),
                 _ => "feature".to_string(),
@@ -810,11 +843,7 @@ fn candidates(plan: &Plan, search: Option<&TmdbSearch>) -> Vec<IdentityCandidate
     let found: Vec<IdentityCandidate> = search
         .into_iter()
         .flat_map(|search| &search.results)
-        .filter_map(|result| {
-            let identity = result.identity()?;
-            let title = result.display_title().to_string();
-            Some(IdentityCandidate { kind: identity.kind, id: identity.id, title, year: result.year() })
-        })
+        .filter_map(IdentityCandidate::of)
         .collect();
     let plausible = |each: &&IdentityCandidate| {
         plan.identity.plausible.contains(&TmdbIdentity { kind: each.kind, id: each.id })
@@ -973,7 +1002,8 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
             sentence: point_sentence(PointKind::Identity, &identity, &[]),
             reasons: identity,
             title_key: None,
-            answerable: only_discard.is_none(),
+            // Which show a TV disc is cannot be answered here yet (A1).
+            answerable: only_discard.is_none() && !tv,
             items: vec![IDENTITY_ID.to_string()],
         });
     }
@@ -1024,6 +1054,7 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
         titles,
         cannot_refile: (held == HeldAs::Filed).then(|| cannot_refile(inputs.rip)).flatten(),
         only_discard,
+        tv,
     })
 }
 
@@ -1079,6 +1110,9 @@ fn stream_of(item: &Item) -> Result<u32, String> {
 
 /// The refusal of a TV identity (sentence 17).
 const TV_IDENTITY: &str = "lazymkv cannot file a TV show yet, so a TV identity is not taken";
+
+/// The refusal of any identity answer on a job whose plan is TV (A1), in the form of the season's (T34-E12).
+const TV_PLAN_IDENTITY: &str = "which show this is cannot be answered on this sheet yet";
 
 /// The refusal of a cut with no usable name (sentence 16, first half), naming the scan title `title`.
 fn cut_needs_name(title: u32) -> String {
@@ -1311,18 +1345,22 @@ fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), S
 /// each audio and subtitle entry a track item and its word (`keep` or `default` for a kept audio action, `commentary`
 /// for an audio commentary, a role's word for a subtitle keep, `drop` for a drop), each collision a collision item whose
 /// path is the entry's (`settings::same_path`) and `keep_both` or `replace`. Nothing is taken for a job whose document
-/// has `only_discard` (sentence 19), and a TV identity is refused (sentence 17, question 1 of pull request 4); a season
-/// answer is not answered on this sheet yet (ruling T32-R1); the title answers are refused as `check_titles` says. Two
-/// entries for one item (the same track, or two paths of the same collision) are refused with `the answers name <item
-/// id> twice`, since the first would otherwise win silently (P3-T8), and two `default` answers for one title's audio
-/// with `the answers make both <first id> and <second id> the default; a title has one default track` (final review,
-/// K-I1). Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14, phase 3 pull request 4 Tasks 7 and 11.
+/// has `only_discard` (sentence 19), any identity answer on a job whose plan is TV is refused (`TV_PLAN_IDENTITY`;
+/// A1), and a TV identity is refused (sentence 17, question 1 of pull request 4); a season answer is not answered on
+/// this sheet yet (ruling T32-R1); the title answers are refused as `check_titles` says. Two entries for one item (the
+/// same track, or two paths of the same collision) are refused with `the answers name <item id> twice`, since the
+/// first would otherwise win silently (P3-T8), and two `default` answers for one title's audio with `the answers make
+/// both <first id> and <second id> the default; a title has one default track` (final review, K-I1). Def: P3-T4. Use:
+/// P3-T5, P3-T8, P3-T9, P3-T14, phase 3 pull request 4 Tasks 7 and 11.
 pub fn check(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
     if doc.only_discard.is_some() {
         return Err(format!(
             "job {} is a TV disc: lazymkv cannot file episodes yet, so it can only be kept as it is or discarded",
             doc.job
         ));
+    }
+    if doc.tv && overrides.identity.is_some() {
+        return Err(TV_PLAN_IDENTITY.to_string());
     }
     if overrides.identity.is_some_and(|identity| identity.kind == TmdbKind::Tv) {
         return Err(TV_IDENTITY.to_string());
@@ -1378,17 +1416,6 @@ pub const LINE_MOMENTS: [f64; 3] = [0.25, 0.50, 0.75];
 /// The most characters of a subtitle line the sheet shows (ruling T32-R5; phase 3 design, part 6.3). Def: P3-T5. Use:
 /// P3-T9, P3-T13, P3-T14.
 pub const LINE_WIDTH: usize = 60;
-
-/// The format characters a line loses besides control characters (final review, K-M3): the zero-width and direction
-/// marks U+200B to U+200F, the direction embeddings and overrides U+202A to U+202E, the invisible operators U+2060 to
-/// U+2064, the direction isolates U+2066 to U+2069, and the byte order mark U+FEFF, any of which can hide text or turn
-/// a terminal line around.
-fn is_hiding_mark(c: char) -> bool {
-    matches!(
-        c,
-        '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'
-    )
-}
 
 /// One event's text for the sheet: its lines joined by a space, control characters and `is_hiding_mark`'s format
 /// characters removed, cut to `LINE_WIDTH` characters; None when nothing but blanks is left.
@@ -1580,11 +1607,14 @@ fn titled(title: &str, year: Option<i32>) -> String {
     }
 }
 
-/// The identity as it stands: its kind, title and year, and its TMDb ID; `not known` with no TMDb identity.
+/// The identity as it stands: its kind, title (as `shown_text` shows it) and year, and its TMDb ID; `not known` with
+/// no TMDb identity.
 fn identity_standing(identity: &DocIdentity) -> String {
     let Some(tmdb) = identity.tmdb else { return "not known".to_string() };
     match &identity.title {
-        Some(title) => format!("{} {}, TMDb {}", kind_words(tmdb.kind), titled(title, identity.year), tmdb.id),
+        Some(title) => {
+            format!("{} {}, TMDb {}", kind_words(tmdb.kind), titled(&shown_text(title), identity.year), tmdb.id)
+        }
         None => format!("{}, TMDb {}", kind_words(tmdb.kind), tmdb.id),
     }
 }
@@ -1728,8 +1758,7 @@ pub fn render(doc: &ReviewDoc) -> String {
 fn identity_rows(out: &mut String, indent: &str, identity: &DocIdentity) {
     out.push('\n');
     for (at, found) in identity.candidates.iter().enumerate() {
-        let (number, kind) = (at + 1, kind_words(found.kind));
-        out.push_str(&format!("{indent}{number}. {kind}   {}   TMDb {}\n", titled(&found.title, found.year), found.id));
+        out.push_str(&format!("{indent}{}\n", identity_row(at + 1, found)));
     }
     if identity.candidates.is_empty() && identity.searched {
         out.push_str(&format!("{indent}{NO_SEARCH_RESULT}\n"));
@@ -3923,6 +3952,123 @@ Held since 15 Jan. Identified by TMDb (0.90). One point is open and cannot be an
             identity_question(),
             "Which film is this? Type a number from the list, a name to search TMDb for, or \"movie\" and a TMDb \
              ID.     [Enter = leave it as it is]"
+        );
+    }
+
+    // ---- The fix wave of the whole-branch review (A1 to A3, A7) ----
+
+    /// The fixture's job as a mapped TV disc whose title has its path: it is not only kept or discarded.
+    fn mapped_tv_with_a_path(disc: &Disc) -> JobRecord {
+        let mut mapped = tv_record(disc);
+        decided(&mut mapped).path = record(disc).titles[0].decision.as_ref().unwrap().path.clone();
+        mapped
+    }
+
+    #[test]
+    fn the_identity_point_of_a_tv_plan_cannot_be_answered() {
+        let disc = film_disc();
+        let doc = built(&mapped_tv_with_a_path(&disc), &disc, true, &BTreeMap::new(), None);
+        assert_eq!(doc.only_discard, None);
+        let identity = doc.points.iter().find(|point| point.kind == PointKind::Identity).unwrap();
+        assert!(!identity.answerable, "{identity:?}");
+        // A film's stays answerable.
+        let film = built(&record(&disc), &disc, true, &BTreeMap::new(), None);
+        let identity = film.points.iter().find(|point| point.kind == PointKind::Identity).unwrap();
+        assert!(identity.answerable, "{identity:?}");
+        // The document of a film is saved as before: it holds no key about the plan's kind.
+        let saved = serde_json::to_value(&film).unwrap();
+        assert!(saved.get("tv").is_none(), "{saved}");
+    }
+
+    #[test]
+    fn an_identity_answer_on_a_tv_plan_is_refused() {
+        let disc = film_disc();
+        let refused = Err("which show this is cannot be answered on this sheet yet".to_string());
+        for all in [false, true] {
+            let doc = built(&mapped_tv_with_a_path(&disc), &disc, all, &BTreeMap::new(), None);
+            for kind in [TmdbKind::Movie, TmdbKind::Tv] {
+                let given = Overrides { identity: Some(TmdbIdentity { kind, id: 900001 }), ..Overrides::default() };
+                assert_eq!(check(&doc, &given), refused, "all {all}, {kind:?}");
+            }
+            assert_eq!(check(&doc, &Overrides::default()), Ok(()), "all {all}");
+        }
+        // On a film the same answers are taken, or refused as a TV identity.
+        let film = built(&record(&disc), &disc, false, &BTreeMap::new(), None);
+        let movie = Overrides { identity: Some(TmdbIdentity { kind: TmdbKind::Movie, id: 1 }), ..Overrides::default() };
+        assert_eq!(check(&film, &movie), Ok(()));
+    }
+
+    fn result_titled(kind: TmdbKind, title: &str) -> crate::lookup::tmdb::TmdbSearchResult {
+        search_of(&[(kind, 900007, title, "2007-07-07")]).results.remove(0)
+    }
+
+    #[test]
+    fn a_candidate_is_made_from_a_tmdb_result_with_a_clean_title() {
+        let made = IdentityCandidate::of(&result_titled(TmdbKind::Movie, "Made\u{1b}[2J Up\u{200b} Film\u{202e}\u{7}"));
+        let title = "Made[2J Up Film".to_string();
+        let clean = IdentityCandidate { kind: TmdbKind::Movie, id: 900007, title, year: Some(2007) };
+        assert_eq!(made, Some(clean));
+        let show = IdentityCandidate::of(&result_titled(TmdbKind::Tv, "Made Up Show")).unwrap();
+        assert_eq!((show.kind, show.title.as_str()), (TmdbKind::Tv, "Made Up Show"));
+        // A result that is neither a film nor a TV show is no candidate.
+        let mut person = result_titled(TmdbKind::Movie, "Somebody");
+        person.media_type = "person".to_string();
+        assert_eq!(IdentityCandidate::of(&person), None);
+    }
+
+    #[test]
+    fn the_sheet_shows_tmdb_titles_without_control_characters_or_hiding_marks() {
+        let disc = film_disc();
+        let mut held = unknown(&disc);
+        let found = search_of(&[(TmdbKind::Movie, 900001, "Made\u{1b}]0;x\u{7} Up\u{2066} One", "2001-01-01")]);
+        let doc = built(&held, &disc, false, &BTreeMap::new(), Some(&found));
+        assert_eq!(doc.identity.candidates[0].title, "Made]0;x Up One");
+        assert!(render(&doc).contains("   1. film   Made]0;x Up One (2001)   TMDb 900001\n"), "{}", render(&doc));
+        // The identity as it stands is filtered the same way.
+        let plan = held.plan.as_mut().unwrap();
+        plan.identity.tmdb = Some(TmdbIdentity { kind: TmdbKind::Movie, id: 900001 });
+        plan.identity.title = Some("Made\u{1b}[31m Up\u{200b} One".to_string());
+        plan.identity.year = Some(2001);
+        let text = render(&built(&held, &disc, false, &BTreeMap::new(), None));
+        assert!(text.contains("   As it stands: film Made[31m Up One (2001), TMDb 900001.\n"), "{text}");
+    }
+
+    #[test]
+    fn an_identity_row_is_sentence_3s() {
+        let film = IdentityCandidate { kind: TmdbKind::Movie, id: 900001, title: "Made Up".into(), year: Some(2001) };
+        assert_eq!(identity_row(1, &film), "1. film   Made Up (2001)   TMDb 900001");
+        let show = IdentityCandidate { kind: TmdbKind::Tv, id: 900002, title: "Made Up".into(), year: None };
+        assert_eq!(identity_row(10, &show), "10. TV show   Made Up   TMDb 900002");
+    }
+
+    #[test]
+    fn a_plan_edition_name_stands_as_its_label() {
+        let disc = rival_disc();
+        let mut two = rivals(&disc);
+        // A plan's name of 40 characters, with no decision to give its own.
+        let long = "A".repeat(40);
+        two.plan.as_mut().unwrap().titles[1].role = PlannedRole::Feature { edition: Some(long), theatrical: false };
+        two.titles[1].decision = None;
+        let doc = built(&two, &disc, false, &BTreeMap::new(), None);
+        let label = "A".repeat(32);
+        assert_eq!(doc.titles[1].role, format!("cut {label}"));
+        // The owner names only the first title; the second stands as its label, and check takes it.
+        let answers = answers_of(&doc, &words(&[(FIRST_ID, "not_wanted")])).unwrap();
+        assert_eq!(answers.overrides.titles, vec![entry(SCAN_TITLE, TitleRole::Ignored), entry(SECOND, cut(&label))]);
+        assert_eq!(check(&doc, &answers.overrides), Ok(()));
+        // A name that sanitising empties stands as the film.
+        two.plan.as_mut().unwrap().titles[1].role =
+            PlannedRole::Feature { edition: Some("\u{7}///".to_string()), theatrical: false };
+        assert_eq!(built(&two, &disc, false, &BTreeMap::new(), None).titles[1].role, "feature");
+    }
+
+    #[test]
+    fn three_titles_on_one_path_are_named_in_one_sentence() {
+        let keys = ["t00-00801", "t01-00805", "t02-00806"].map(str::to_string);
+        assert_eq!(
+            one_file(&keys),
+            "Titles t00-00801, t01-00805 and t02-00806 would be filed as one file. Say which is the film, name the \
+             other as a cut, or mark it not wanted."
         );
     }
 }

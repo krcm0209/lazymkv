@@ -1,8 +1,8 @@
 //! `lazymkv-dev plan <slug|recording dir|scan file> [--evidence DIR] [--settings FILE] [--tmdb-search FILE]
 //! [--tmdb-record FILE] [--remembered FILE] [--overrides FILE] [--again FILE]` (ruling RP14 of the phase 1 plan; port
-//! spec 3.4): the
-//! disc phase of the design spec's 6.1 step 5 for one recording or one pinned TheDiscDB scan log, printed as one JSON document,
-//! `PlanDoc`: the slug or path, the inputs found, the settings in force (spec 14) with their problems, and the `Plan`
+//! spec 3.4): the disc phase of the design spec's 6.1 step 5 for one recording or one pinned TheDiscDB scan log,
+//! printed as one JSON document, `PlanDoc`: the slug or path, the inputs found, the settings in force (spec 14) with
+//! their problems, and the `Plan`
 //! of `lazymkv_core::plan::plan` (the identity of 8.1, the kind of 8.2, the titles of 8.3 to 8.5, the mode of 6.2 and
 //! 6.3, the identity and title confidences and the review reasons of 8.8). A recording is read from its scan.txt,
 //! meta.json, nav/BDMV/META/DL/bdmt_*.xml, thediscdb-hash.json, thediscdb-discid.json, tmdb.json and

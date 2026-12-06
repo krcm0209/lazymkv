@@ -100,6 +100,10 @@ const NOT_WANTED_LINE: &str = "not wanted; nothing is filed for it and its rip i
 /// no longer wants it (T34-R15). Def: phase 3 pull request 4, Task 8.
 const NO_LONGER_WANTED: &str = "the title is no longer wanted";
 
+/// Why the filed file of a title no longer wanted is left when the record has no `in_library` for it, which a record
+/// written before that key existed lacks (the whole-branch review's B4).
+const FILED_BEFORE: &str = "it was filed by an earlier version, whose record cannot show it is still the job's own";
+
 /// The job.log line for the title `key` whose recorded library file `path` is the final path of the wanted title
 /// `other` in this run, so nothing is deleted there (T34-R15). Def: phase 3 pull request 4, Task 8.
 fn filed_there_line(key: &str, path: &str, other: &str) -> String {
@@ -483,8 +487,8 @@ pub(crate) fn rip_started_text(title: &TitleRecord, host: &dyn Host) -> Option<S
 
 /// One lookup round on its own thread (design part 8.2): run_round over the locked book with `round_inputs` (the
 /// remembered identity, Ruling T4-R6), each SavedFile written with write_atomic into the job folder (a write that fails
-/// is logged in engine.log); `done` gets `book.pending()` or chain_inputs' Err. The round holds the book for the whole
-/// round (R23.1). Each lookup the round leaves `Pending { Unparsed(sentence) }` writes the job.log line
+/// is logged in engine.log); `done` gets `book.pending()` or `round_inputs`' Err. The round holds the book for the
+/// whole round (R23.1). Each lookup the round leaves `Pending { Unparsed(sentence) }` writes the job.log line
 /// `lookup <word>: <sentence>` (design part 8.3, R24.6). A panic of the round is caught and given to `done` as an Err.
 /// Def: T23. Use: T23, T24.
 pub(crate) fn spawn_round(
@@ -2223,11 +2227,15 @@ impl Step<'_> {
         let answers = review_store::read(&self.job.job_dir).map_err(|error| unknown(failed, error))?;
         let answers = answers.map(|file| file.overrides).unwrap_or_default();
         let own = own_files(&self.job.record);
-        // T34-R15: each wanted title's key and final path in this run. No settle deletes a file at one of them.
-        let decided = plan.wanted_titles().filter_map(|planned| {
-            self.decided(&planned.key).ok().map(|(_, path)| (planned.key.clone(), path.path.clone()))
-        });
-        let finals: Vec<(String, String)> = decided.collect();
+        // T34-R15: each wanted title's key and final path in this run. No settle deletes a file at one of them. A
+        // wanted title with no decision or no path fails the step here, before anything in the library is touched.
+        let finals = plan
+            .wanted_titles()
+            .map(|planned| {
+                let (_, path) = self.decided(&planned.key).map_err(|error| unknown(failed, error))?;
+                Ok((planned.key.clone(), path.path.clone()))
+            })
+            .collect::<Result<Vec<(String, String)>, StepResult>>()?;
         let mut job_root = None;
         for planned in plan.wanted_titles() {
             let key = planned.key.as_str();
@@ -2591,7 +2599,10 @@ impl Step<'_> {
     /// had filed for it, <path>`; `Gone` writes `<key>: the title is no longer wanted; the file the job had filed for
     /// it, <path>, is no longer there` and no note; `Kept(why)` and a root that does not answer write sentence 23's
     /// second form, `<key>: the title is no longer wanted; its filed file <path> was left where it is: <why>`, and post
-    /// the note `old_file_kept` with it. Then the title's `filed` and `in_library` are cleared, in every case.
+    /// the note `old_file_kept` with it. A title filed before `in_library` existed has `filed` and no `in_library`:
+    /// its file is left and job.log gets `<key>: the title is no longer wanted; its filed file <path> was left where it
+    /// is: <FILED_BEFORE>`, with no note (the whole-branch review's B4). Then the title's `filed` and `in_library` are
+    /// cleared, in every case.
     ///
     /// The controller's second resolution of Task 8: T34-R5 gives such a title no partial file, but a hold at filing
     /// whose delete did not run (a share that did not answer, or a stop between the hold's persist and its delete)
@@ -2630,6 +2641,10 @@ impl Step<'_> {
                 // `settle_unwanted` never gives Same.
                 Ok(Earlier::Same) => {}
             }
+        } else if let Some(filed) = title.and_then(|title| title.filed.as_ref()) {
+            // A title filed before `in_library` existed: nothing shows the file is still the job's own, so it stays.
+            let path = &filed.path;
+            self.log(&format!("{key}: {NO_LONGER_WANTED}; its filed file {path} was left where it is: {FILED_BEFORE}"));
         }
         if title.is_some_and(|title| title.filed.is_some() || title.in_library.is_some())
             && !self.post_title(key, |title| {
@@ -2887,6 +2902,41 @@ mod tests {
         let status = fs::read_to_string(job.0.join("lookup-status.txt")).unwrap();
         assert!(status.lines().any(|line| line == "tmdb movie/900002 200"), "{status}");
         assert!(!status.contains("900001"), "{status}");
+    }
+
+    /// T34-E29: a round in a job whose `review.json` cannot be read does not run: `done` gets the reader's sentence,
+    /// which the owner writes to job.log as `the lookup round could not run: <sentence>`, and nothing is asked.
+    #[test]
+    fn a_round_with_unreadable_answers_asks_nothing() {
+        use lazymkv_clients::RecordedTransport;
+        let data = Scratch::new("round-unreadable-data");
+        let job = Scratch::new("round-unreadable-job");
+        let store = Arc::new(Store::new(data.0.clone(), Arc::new(|| 7), None));
+        job.write(
+            "meta.json",
+            concat!(
+                r#"{"volume_label":"SYNTHETIC_MOVIE","format":"bluray","fingerprint":"ABC","disc_id":null,"#,
+                r#""file_count":5,"total_bytes":1,"captured_unix":7}"#
+            ),
+        );
+        job.write("review.json", "not json");
+        let http = Arc::new(RecordedTransport::new());
+        let lookups = Arc::new(Mutex::new(LookupBook::default()));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        spawn_round(
+            job.0.clone(),
+            Arc::clone(&lookups),
+            http.clone(),
+            Some("tok".to_string()),
+            "2026-10-23".to_string(),
+            store,
+            Box::new(move |result| sender.send(result).unwrap()),
+        );
+        let refused = receiver.recv_timeout(Duration::from_secs(30)).unwrap().unwrap_err();
+        let shown = job.0.join("review.json").display().to_string();
+        assert!(refused.starts_with(&format!("{shown}: ")), "{refused}");
+        assert_eq!(http.requests(), Vec::new());
+        assert!(!job.0.join("lookup-status.txt").exists());
     }
 
     #[test]

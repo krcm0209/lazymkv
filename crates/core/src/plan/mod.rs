@@ -3660,6 +3660,62 @@ mod tests {
     }
 
     #[test]
+    fn a_ripped_title_the_scan_lacks_is_an_error() {
+        let disc = two_rival_cuts();
+        let mut first = two_cuts_first_plan(&disc);
+        // An earlier plan that ripped a title 9, which this scan does not have.
+        let mut lost = first.titles[1].clone();
+        (lost.key, lost.title) = ("t02-00009".to_string(), 9);
+        first.titles.push(lost);
+        let answers = title_roles(&[(1, TitleRole::Feature), (2, TitleRole::Ignored), (9, extended_cut())]);
+        assert_eq!(
+            made_again(&disc, &first, &answers),
+            Err("title 9 (t02-00009) of the earlier plan is not in the scan".to_string())
+        );
+    }
+
+    #[test]
+    fn a_new_identity_makes_the_wanted_languages_anew() {
+        let disc = two_rival_cuts();
+        let first = two_cuts_first_plan(&disc);
+        assert_eq!(first.wanted, wanted_languages(None));
+        let record = tmdb_movie_json(6537, "Film", "Film", "2010-01-01", "es", Some(100));
+        let tmdb = parse_movie(&record, "movie.json").unwrap();
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let lookups = LookupInputs { record: Some(&tmdb), ..LookupInputs::default() };
+        let answers = Overrides { identity: Some(movie_id(6537)), ..Overrides::default() };
+        let mut again = inputs(&disc, lookups, &settings, &library);
+        again.overrides = Some(&answers);
+        again.earlier = Some(&first);
+        let again = plan(&again).unwrap();
+        assert_eq!(again.identity.tmdb, Some(movie_id(6537)));
+        assert_eq!(again.wanted, wanted_languages(Some("es")));
+    }
+
+    #[test]
+    fn an_identity_and_title_roles_together_give_both() {
+        let disc = two_rival_cuts();
+        let first = two_cuts_first_plan(&disc);
+        let roles = title_roles(&[(1, TitleRole::Feature), (2, extended_cut())]);
+        let answers = Overrides { identity: Some(movie_id(6537)), ..roles };
+        let again = made_again(&disc, &first, &answers).unwrap();
+        assert_eq!((again.identity.step, again.identity.tmdb), (IdentityStep::Reviewed, Some(movie_id(6537))));
+        assert_eq!(again.identity_confidence, 1.00);
+        assert_eq!(ripped_facts(&again), ripped_facts(&first));
+        assert_eq!(
+            again.titles.iter().map(|title| title.role.clone()).collect::<Vec<_>>(),
+            vec![
+                PlannedRole::Feature { edition: Some("Theatrical Cut".to_string()), theatrical: true },
+                PlannedRole::Feature { edition: Some("Extended Cut".to_string()), theatrical: false },
+            ]
+        );
+        assert_eq!(again.title_confidence, 1.00);
+        assert_eq!(again.reviews, Vec::<ReviewReason>::new());
+        let twice = made_again(&disc, &again, &answers).unwrap();
+        assert_eq!(twice, again);
+    }
+
+    #[test]
     fn the_space_margins_are_spec_7s() {
         assert_eq!((DIRECT_SPACE_MARGIN, COPY_SPACE_MARGIN, WRITE_SPACE_MARGIN), (0.05, 0.02, 0.05));
     }

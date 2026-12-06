@@ -43,18 +43,11 @@ pub(crate) fn spawn_search(
     })
 }
 
-/// The search itself: `tmdb_search`'s outcome as the list of candidates, or the refusal.
+/// The search itself: `tmdb_search`'s outcome as the list of candidates, each made by `IdentityCandidate::of` (so its
+/// title holds no control character or hiding mark), or the refusal.
 fn search(http: &dyn HttpTransport, token: Option<&str>, query: &str) -> Result<Vec<IdentityCandidate>, String> {
     match tmdb_search(http, token, query) {
-        Outcome::Answered { value, .. } => Ok(value
-            .results
-            .iter()
-            .filter_map(|result| {
-                let identity = result.identity()?;
-                let title = result.display_title().to_string();
-                Some(IdentityCandidate { kind: identity.kind, id: identity.id, title, year: result.year() })
-            })
-            .collect()),
+        Outcome::Answered { value, .. } => Ok(value.results.iter().filter_map(IdentityCandidate::of).collect()),
         Outcome::Miss { .. } => Ok(Vec::new()),
         Outcome::Pending { reason, .. } => Err(format!("TMDb did not answer ({})", reason_text(&reason))),
     }
@@ -253,6 +246,16 @@ mod tests {
         std::fs::remove_file(dir.join(STATUS_FILE)).unwrap();
         save_record(dir, film(900003), &[]).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join(STATUS_FILE)).unwrap(), "tmdb movie/900003 200\n");
+    }
+
+    #[test]
+    fn a_title_with_control_characters_and_hiding_marks_comes_back_clean() {
+        let http = RecordedTransport::new();
+        let title = r#""title": "Made\u001b[2J Up\u200b Film\u0007""#;
+        let body = format!(r#"{{"results": [{{"media_type": "movie", "id": 900012, {title}}}]}}"#);
+        http.answer(&search_url("made up film"), 200, body.as_bytes());
+        let film = IdentityCandidate { kind: TmdbKind::Movie, id: 900012, title: "Made[2J Up Film".into(), year: None };
+        assert_eq!(searched(http, Some("t0k")), Ok(vec![film]));
     }
 
     #[test]
