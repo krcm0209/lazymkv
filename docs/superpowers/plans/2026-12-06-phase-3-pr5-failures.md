@@ -73,6 +73,10 @@ This plan covers pull request 5 of the design's part 13. Pull requests 6 and 7 e
 
 The plan is written for the recommended answer of each. Another answer changes only the tasks named.
 
+**Answered by the owner on 2026-12-06: the recommended answer for each of the two ("As recommended"): 1 (a), 2 (a).**
+No task changes. The owner approved the plan with these answers on the same day. Answer 2 (a) is the owner's yes to
+the one download on the Mac that Task 0 makes.
+
 1. **The three small things pull request 4 left for the review command.** They are: splitting
    `crates/ctl/src/review_cmd.rs` into parts, the head line of a mapped TV plan's sheet ("One point needs your answer."
    while nothing can be answered), and `--answer ... --yes` not saying that an approval will be held again. None of
