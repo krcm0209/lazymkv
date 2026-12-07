@@ -240,6 +240,8 @@ pub trait SecretStore: Send + Sync {
     fn get(&self, name: &str) -> Option<String>;
     /// Stores `value` under `name`. Err holds the reason in words.
     fn set(&self, name: &str, value: &str) -> Result<(), String>;
+    /// Removes the secret called `name`. Ok also when none is stored. Err holds the reason in words.
+    fn remove(&self, name: &str) -> Result<(), String>;
 }
 
 /// One accepted connection of the engine's pipe: a line reader and a writer (spec 4.3, design part 4.2).

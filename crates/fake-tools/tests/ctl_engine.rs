@@ -129,6 +129,22 @@ fn secret_set_reads_the_value_from_stdin() {
 }
 
 #[test]
+fn secret_unset_over_the_test_pipe() {
+    let (harness, _) = engine(false);
+    let url = b"http://ha.local:8123/api/webhook/hook-secret-7f3a\n";
+    assert_eq!(ctl(&harness, &["secret", "set", "ha_webhook_url"], url), (0, String::new(), String::new()));
+    let (_, status, _) = ctl(&harness, &["status"], b"");
+    assert_eq!(json_of(&status)["secrets"]["ha_webhook_url"]["set"], true);
+    let (code, out, err) = ctl(&harness, &["secret", "unset", "ha_webhook_url"], b"");
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "", ""));
+    let (_, status, _) = ctl(&harness, &["status"], b"");
+    assert_eq!(json_of(&status)["secrets"]["ha_webhook_url"]["set"], false);
+    let (code, _, err) = ctl(&harness, &["secret", "unset", "nope"], b"");
+    assert_eq!(code, 1);
+    assert_eq!(err, "lazymkvctl: nope is not a secret name (design part 9.4)\n");
+}
+
+#[test]
 fn selftest_sends_run_selftest_and_prints_the_result() {
     let (harness, _) = engine(false);
     let (code, out, err) = ctl(&harness, &["selftest"], b"");

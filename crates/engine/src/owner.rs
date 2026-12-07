@@ -3605,6 +3605,7 @@ impl Owner {
         let answer = match request {
             Request::SettingsSet { changes } => return self.settings_set(client, id, changes),
             Request::SecretSet { name, value } => self.secret_set(&name, &value),
+            Request::SecretUnset { name } => self.secret_unset(&name),
             Request::Retry { job } => return self.retry(client, id, &job),
             Request::Cancel { job } => return self.cancel(client, id, &job),
             Request::Discard { job } => self.discard(&job),
@@ -3896,6 +3897,17 @@ impl Owner {
         if !SECRET_NAMES.contains(&name) {
             self.share_secrets.insert(name.to_string());
         }
+        Ok(Value::Null)
+    }
+
+    /// `secret_unset` (T35-R27): a name `is_secret_name` takes is removed through `SecretStore`, which is Ok when
+    /// nothing was stored; a share name leaves the names the snapshot lists. It handles the name only.
+    fn secret_unset(&mut self, name: &str) -> Result<Value, String> {
+        if !is_secret_name(name) {
+            return Err(not_a_secret(name));
+        }
+        self.parts.secrets.remove(name).map_err(|error| format!("{name} could not be removed: {error}"))?;
+        self.share_secrets.remove(name);
         Ok(Value::Null)
     }
 

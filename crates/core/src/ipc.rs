@@ -98,6 +98,11 @@ pub enum Request {
         /// The secret's value.
         value: String,
     },
+    /// `secret_unset`: remove a stored secret (a name accepted by `is_secret_name`). It carries no value.
+    SecretUnset {
+        /// The secret's name.
+        name: String,
+    },
     /// `retry`: run a failed or waiting job again.
     Retry {
         /// The job's ID.
@@ -185,6 +190,12 @@ struct SecretPayload {
     value: String,
 }
 
+/// The payload of `secret_unset`.
+#[derive(serde::Deserialize)]
+struct SecretNamePayload {
+    name: String,
+}
+
 /// The payload of `history`.
 #[derive(serde::Deserialize)]
 struct HistoryPayload {
@@ -265,8 +276,8 @@ pub fn parse_request(line: &str) -> Result<(Option<u64>, Request), String> {
     let request = match kind.as_str() {
         "run_selftest" => Request::RunSelftest,
         "ui_quit" => Request::UiQuit,
-        "settings_set" | "secret_set" | "retry" | "cancel" | "discard" | "rip_again" | "history" | "shutdown"
-        | "command" | "review_action" | "review" | "discard_preview" | "identity_search" => {
+        "settings_set" | "secret_set" | "secret_unset" | "retry" | "cancel" | "discard" | "rip_again" | "history"
+        | "shutdown" | "command" | "review_action" | "review" | "discard_preview" | "identity_search" => {
             let payload = match payload {
                 Value::Null if kind != "settings_set" => Value::Object(Map::new()),
                 other => other,
@@ -292,6 +303,7 @@ fn decode_request(kind: &str, payload: Value) -> Result<Request, String> {
             let SecretPayload { name, value } = decode(kind, payload)?;
             Request::SecretSet { name, value }
         }
+        "secret_unset" => Request::SecretUnset { name: decode::<SecretNamePayload>(kind, payload)?.name },
         "retry" => Request::Retry { job: decode::<JobPayload>(kind, payload)?.job },
         "cancel" => Request::Cancel { job: decode::<JobPayload>(kind, payload)?.job },
         "discard" => Request::Discard { job: decode::<JobPayload>(kind, payload)?.job },
@@ -737,6 +749,8 @@ mod tests {
         let cases: Vec<(&str, Request)> = vec![
             (r#"{"v":1,"type":"secret_set","id":2,"payload":{"name":"tmdb_token","value":"t0k"}}"#,
                 Request::SecretSet { name: "tmdb_token".to_string(), value: "t0k".to_string() }),
+            (r#"{"v":1,"type":"secret_unset","id":2,"payload":{"name":"tmdb_token"}}"#,
+                Request::SecretUnset { name: "tmdb_token".to_string() }),
             (r#"{"v":1,"type":"retry","id":2,"payload":{"job":"a-1"}}"#, Request::Retry { job: job() }),
             (r#"{"v":1,"type":"cancel","id":2,"payload":{"job":"a-1"}}"#, Request::Cancel { job: job() }),
             (r#"{"v":1,"type":"discard","id":2,"payload":{"job":"a-1"}}"#, Request::Discard { job: job() }),

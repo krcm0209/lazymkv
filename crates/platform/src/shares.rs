@@ -358,6 +358,9 @@ mod tests {
         fn set(&self, name: &str, value: &str) -> Result<(), String> {
             self.inner.set(name, value)
         }
+        fn remove(&self, name: &str) -> Result<(), String> {
+            self.inner.remove(name)
+        }
     }
 
     fn counted(entries: &[(&str, &str)]) -> Arc<Counted> {

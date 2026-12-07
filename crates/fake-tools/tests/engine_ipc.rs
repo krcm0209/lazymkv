@@ -475,6 +475,86 @@ fn a_secret_the_store_refuses_is_named_and_its_share_not_listed() {
     assert_eq!(h.secrets().get(name), None);
 }
 
+/// Task 14, T35-R27: `secret_unset` removes a stored secret, and the snapshot shows it unset.
+#[test]
+fn secret_unset_removes_a_stored_secret_and_the_snapshot_shows_it_unset() {
+    let h = scripted(vec![]);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let url = "http://ha.local:8123/api/webhook/hook-sentinel-1c4b";
+    assert_eq!(c.ok("secret_set", json!({"name": "ha_webhook_url", "value": url})), Value::Null);
+    assert_eq!(c.ok("secret_unset", json!({"name": "ha_webhook_url"})), Value::Null);
+    assert_eq!(h.secrets().get("ha_webhook_url"), None);
+    let mut d = Client::open(&h);
+    let line = d.line().unwrap();
+    assert!(!line.contains("sentinel"), "{line}");
+    let secrets = serde_json::from_str::<Value>(&line).unwrap()["payload"]["secrets"].clone();
+    assert_eq!(secrets["ha_webhook_url"], json!({"set": false, "host": null}));
+    assert!(!h.engine_log().contains("sentinel"));
+}
+
+#[test]
+fn secret_unset_refuses_an_unknown_name() {
+    let h = scripted(vec![]);
+    h.secrets().set("tmdb_token", "token-sentinel-5d2e").unwrap();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    assert_eq!(c.err("secret_unset", json!({"name": "tmdb"})), "tmdb is not a secret name (design part 9.4)");
+    let folder = r"share:\\nas";
+    assert_eq!(c.err("secret_unset", json!({"name": folder})), format!("{folder} is not a secret name (design part 9.4)"));
+    assert_eq!(h.secrets().get("tmdb_token").as_deref(), Some("token-sentinel-5d2e"));
+}
+
+#[test]
+fn secret_unset_of_a_share_credential_takes_its_share_off_the_list() {
+    let h = scripted(vec![]);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let name = r"share:\\nas\media";
+    assert_eq!(c.ok("secret_set", json!({"name": name, "value": "user-sentinel-7c1e\npass-sentinel-4b9d"})), Value::Null);
+    let mut d = Client::open(&h);
+    let listed = serde_json::from_str::<Value>(&d.line().unwrap()).unwrap()["payload"]["secrets"].clone();
+    assert_eq!(listed[name], json!({"set": true, "host": null}));
+    assert_eq!(c.ok("secret_unset", json!({"name": name})), Value::Null);
+    assert_eq!(h.secrets().get(name), None);
+    let mut e = Client::open(&h);
+    let line = e.line().unwrap();
+    assert!(!line.contains("sentinel"), "{line}");
+    assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["payload"]["secrets"].get(name), None);
+    assert!(!h.engine_log().contains("sentinel"));
+}
+
+/// The store's reason follows the name, as `secret_set`'s does, and the secret stays set.
+#[test]
+fn a_secret_the_store_cannot_remove_is_an_error_and_stays_set() {
+    let h = scripted(vec![]);
+    let name = r"share:\\nas\media";
+    h.secrets().set(name, "user-sentinel-7c1e\npass-sentinel-4b9d").unwrap();
+    h.secrets().refuse_removes("Credential Manager could not remove the entry: test refusal");
+    let mut c = Client::open(&h);
+    c.snapshot();
+    assert_eq!(c.ok("secret_set", json!({"name": name, "value": "user-sentinel-7c1e\npass-sentinel-4b9d"})), Value::Null);
+    let message = c.err("secret_unset", json!({"name": name}));
+    let reason = "Credential Manager could not remove the entry: test refusal";
+    assert_eq!(message, format!("{name} could not be removed: {reason}"));
+    assert!(h.secrets().get(name).is_some());
+    let mut d = Client::open(&h);
+    let line = d.line().unwrap();
+    assert!(!line.contains("sentinel"), "{line}");
+    assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["payload"]["secrets"][name], json!({"set": true, "host": null}));
+    assert!(!h.engine_log().contains("sentinel"));
+}
+
+#[test]
+fn secret_unset_of_a_name_not_stored_is_ok() {
+    let h = scripted(vec![]);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    assert_eq!(c.ok("secret_unset", json!({"name": "webhook_url"})), Value::Null);
+    assert_eq!(c.ok("secret_unset", json!({"name": r"share:\\nas\media"})), Value::Null);
+    assert_eq!(h.secrets().get("webhook_url"), None);
+}
+
 // ---- Retry (design part 9.4, L3) ----
 
 #[test]

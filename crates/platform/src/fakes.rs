@@ -430,12 +430,14 @@ pub struct MemorySecrets {
     secrets: Mutex<BTreeMap<String, String>>,
     /// What every `set` fails with after `refuse_sets`; None until then.
     refusal: Mutex<Option<String>>,
+    /// What every `remove` fails with after `refuse_removes`; None until then.
+    removal_refusal: Mutex<Option<String>>,
 }
 
 impl MemorySecrets {
     /// An empty store (design part 4.2). Def: T8. Use: T22 to T29.
     pub fn new() -> MemorySecrets {
-        MemorySecrets { secrets: Mutex::default(), refusal: Mutex::new(None) }
+        MemorySecrets { secrets: Mutex::default(), refusal: Mutex::new(None), removal_refusal: Mutex::new(None) }
     }
 
     /// The store with `name` already set to `value` (design part 4.2). Def: T8. Use: T22 to T29.
@@ -449,6 +451,12 @@ impl MemorySecrets {
     /// Use: PR #14 review round 1 (R24).
     pub fn refuse_sets(&self, reason: &str) {
         *lock(&self.refusal) = Some(reason.to_string());
+    }
+
+    /// Makes every later `remove` fail with Err(reason), removing nothing, as Credential Manager's `remove` can.
+    /// Def: phase 3 pull request 5, Task 14. Use: the same.
+    pub fn refuse_removes(&self, reason: &str) {
+        *lock(&self.removal_refusal) = Some(reason.to_string());
     }
 
     /// Removes `name`. A test double's removal, as the owner deleting a Credential Manager entry by hand; the engine
@@ -474,6 +482,14 @@ impl SecretStore for MemorySecrets {
             return Err(reason.clone());
         }
         lock(&self.secrets).insert(name.to_string(), value.to_string());
+        Ok(())
+    }
+
+    fn remove(&self, name: &str) -> Result<(), String> {
+        if let Some(reason) = lock(&self.removal_refusal).as_ref() {
+            return Err(reason.clone());
+        }
+        lock(&self.secrets).remove(name);
         Ok(())
     }
 }
@@ -1070,6 +1086,26 @@ mod tests {
         fn spawn(&self, _: &Spawn) -> io::Result<Box<dyn GuardedChild>> {
             Err(io::Error::new(io::ErrorKind::Unsupported, "no processes in this test"))
         }
+    }
+
+    #[test]
+    fn a_removed_secret_reads_as_unset_and_removing_it_again_is_ok() {
+        let secrets = MemorySecrets::new().with("tmdb_token", "token-sentinel-5d2e");
+        assert_eq!(secrets.get("tmdb_token").as_deref(), Some("token-sentinel-5d2e"));
+        assert_eq!(secrets.remove("tmdb_token"), Ok(()));
+        assert_eq!(secrets.get("tmdb_token"), None);
+        assert_eq!(secrets.remove("tmdb_token"), Ok(()));
+        assert_eq!(secrets.remove("webhook_url"), Ok(()));
+    }
+
+    #[test]
+    fn a_store_that_refuses_removes_keeps_the_secret_and_still_takes_sets() {
+        let secrets = MemorySecrets::new().with("tmdb_token", "token-sentinel-5d2e");
+        secrets.refuse_removes("Credential Manager refused the removal: test refusal");
+        let refused = secrets.remove("tmdb_token").unwrap_err();
+        assert_eq!(refused, "Credential Manager refused the removal: test refusal");
+        assert_eq!(secrets.get("tmdb_token").as_deref(), Some("token-sentinel-5d2e"));
+        assert_eq!(secrets.set("tmdb_token", "token-sentinel-9a1f"), Ok(()));
     }
 
     #[test]
