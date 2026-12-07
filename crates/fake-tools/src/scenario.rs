@@ -43,6 +43,18 @@ pub struct Response {
     /// Print this many standard output lines, then sleep until killed.
     #[serde(default)]
     pub hang_after_line: Option<usize>,
+    /// Sleeps taken while the lines are printed, in file order (T35-R30).
+    #[serde(default)]
+    pub pauses: Vec<Pause>,
+}
+
+/// A sleep of a response: once it has printed `after_line` lines of standard output (0 is before the first), the
+/// stand-in sleeps `ms` milliseconds. Several pauses are taken in file order. A pause past the last line is taken
+/// after it. Def: T35-5. Use: T35-5.
+#[derive(Debug, Deserialize)]
+pub struct Pause {
+    pub after_line: usize,
+    pub ms: u64,
 }
 
 /// A file a response creates (design part 12.2). Exactly one of `dir_arg`, `dir_arg_from_end`, `arg_after` and
@@ -207,6 +219,20 @@ mod tests {
         assert_eq!(scenario.responses[0].creates_first[0].name.as_deref(), Some("sub-0.ocr.jsonl"));
         assert!(scenario.responses[0].creates.is_empty());
         assert!(scenario.responses[1].creates_first.is_empty());
+    }
+
+    #[test]
+    fn pauses_parse_in_order_and_default_to_none() {
+        let scenario: Scenario = serde_json::from_str(
+            r#"{"responses":[
+                {"args_contain":["mkv"],"pauses":[{"after_line":0,"ms":5},{"after_line":3,"ms":7}]},
+                {"args_contain":["info"]}
+            ]}"#,
+        )
+        .unwrap();
+        let pauses: Vec<(usize, u64)> = scenario.responses[0].pauses.iter().map(|p| (p.after_line, p.ms)).collect();
+        assert_eq!(pauses, vec![(0, 5), (3, 7)]);
+        assert!(scenario.responses[1].pauses.is_empty());
     }
 
     #[test]

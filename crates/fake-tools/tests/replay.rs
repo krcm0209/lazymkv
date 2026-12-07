@@ -241,6 +241,41 @@ fn files_created_first_exist_while_the_run_hangs() {
     assert_eq!(fs::read_to_string(&file).unwrap(), "{\"pts\":1.0,\"size\":900}\n");
 }
 
+/// T35-R30: a response pauses once it has printed the lines a pause names. No upper bound is asserted (T35-E4).
+/// The pause is 1000 ms but the gap asserted is 300 ms, so a reader that wakes up to 700 ms late for line 1 still passes.
+#[test]
+fn a_response_pauses_after_the_lines_it_names() {
+    let dir = Scratch::new("fake-pause");
+    let tool = stand_in(&dir.0, "makemkvcon64");
+    dir.write(
+        "makemkvcon64.json",
+        r#"{"responses":[{"args_contain":["mkv"],"stdout":"rip.txt","pauses":[{"after_line":1,"ms":1000}]}]}"#,
+    );
+    dir.write("rip.txt", "one\ntwo\nthree\n");
+    let started = Instant::now();
+    let mut child = retry_busy(|| {
+        Command::new(&tool)
+            .args(["-r", "mkv", "disc:0", "0", "out"])
+            .env_remove("LAZYMKV_FAKE_DIR")
+            .stdout(Stdio::piped())
+            .spawn()
+    })
+    .unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let (mut first, mut second, mut third) = (String::new(), String::new(), String::new());
+    stdout.read_line(&mut first).unwrap();
+    let first_at = Instant::now();
+    stdout.read_line(&mut second).unwrap();
+    let second_at = Instant::now();
+    stdout.read_line(&mut third).unwrap();
+    assert!(child.wait().unwrap().success());
+    let took = started.elapsed();
+
+    assert_eq!((first.as_str(), second.as_str(), third.as_str()), ("one\n", "two\n", "three\n"));
+    assert!(second_at - first_at >= Duration::from_millis(300), "no pause after line 1: {:?}", second_at - first_at);
+    assert!(took >= Duration::from_millis(1000), "the run took {took:?}");
+}
+
 #[test]
 fn output_stops_at_the_given_line_and_exits_with_the_given_code() {
     let dir = Scratch::new("fake-stop");

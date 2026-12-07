@@ -498,6 +498,8 @@ pub struct Harness {
     /// the recorded transport (`use_offline_services`, `use_webhook_sink`); a native harness passes its own
     /// (`new_native`, `new_native_with_webhook_sink`).
     services: Mutex<ServicesMode>,
+    /// The `EngineConfig.limits_override` the next `start` passes (`set_limits`, T35-E5).
+    limits: Mutex<Limits>,
     /// The `EngineConfig.cleanup_minutes` the next `start` passes; None until `schedule_cleanup` (design part 5.9).
     cleanup_minutes: Mutex<Option<u32>>,
     /// The `TestHooks::cleanup_period` the next `start` passes (design part 5.9).
@@ -685,12 +687,7 @@ impl Harness {
         let config = EngineConfig {
             data: self.data.clone(),
             resources: None,
-            limits_override: Some(Limits {
-                header: Duration::from_secs(10),
-                scan: Duration::from_secs(10),
-                exit_wait: Duration::from_secs(10),
-                after_kill: Duration::from_millis(50),
-            }),
+            limits_override: Some(*lock(&self.limits)),
             path_var: Some(OsString::new()),
             ctl: self.ctl.clone(),
             console: Some(Box::new(self.console_buffer())),
@@ -1245,6 +1242,13 @@ impl Harness {
         *lock(&self.replace_fault) = Some(Arc::new(replace));
     }
 
+    /// The limits the next `start` passes as `EngineConfig.limits_override`, so a test calls it and then `restart()`
+    /// before it inserts a disc. A limit a healthy run must stay under (`no_line`, `exit_wait`, `header`, `scan`) is
+    /// never set below 2 s times `ci_factor()` (T35-E5). Def: T35-5. Use: T35-5.
+    pub fn set_limits(&self, limits: Limits) {
+        *lock(&self.limits) = limits;
+    }
+
     /// From the next `start`, `cleanup_minutes: Some(1)` with its period replaced by `period` (design part 5.9).
     /// Def: T4-11. Use: T4-11.
     pub fn schedule_cleanup(&self, period: Duration) {
@@ -1665,6 +1669,15 @@ impl Folders {
             faults: Arc::default(),
             engine: Mutex::default(),
             services: Mutex::new(ServicesMode::Recorded),
+            limits: Mutex::new(Limits {
+                header: Duration::from_secs(10),
+                scan: Duration::from_secs(10),
+                exit_wait: Duration::from_secs(10),
+                after_kill: Duration::from_millis(50),
+                stall: Duration::from_secs(10),
+                no_line: Duration::from_secs(10),
+                read_error_rate: 20,
+            }),
             cleanup_minutes: Mutex::default(),
             cleanup_period: Mutex::default(),
             cleanup_done: Mutex::default(),

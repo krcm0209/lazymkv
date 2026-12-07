@@ -214,6 +214,9 @@ struct SharesState {
     /// Per root, `set_reach_after`'s countdown: how many more `reach` calls answer as before, and the answer that
     /// takes over after them. Def: PR #14 review round 1 (R28). Use: PR #14 review round 1 (R28).
     reach_after: BTreeMap<String, (usize, Reach)>,
+    /// Per root, `set_free_after`'s countdown: how many more `free_bytes` calls answer as before, and the free bytes
+    /// that take over after them. Def: T35-5. Use: T35-5.
+    free_after: BTreeMap<String, (usize, u64)>,
 }
 
 /// One stall's state: whether it was released, and how many calls wait on it (engine.md:584).
@@ -306,6 +309,13 @@ impl FakeShares {
         lock(&self.state).reach_after.insert(root.to_string(), (calls, reach));
     }
 
+    /// Lets the next `reads` calls of `free_bytes(root)` answer as before; every later one answers `bytes`, as if
+    /// `set_free(root, bytes)` had run just before it. A later `set_free_after` of the same root replaces the
+    /// countdown. Def: T35-5. Use: T35-5.
+    pub fn set_free_after(&self, root: &str, reads: usize, bytes: u64) {
+        lock(&self.state).free_after.insert(root.to_string(), (reads, bytes));
+    }
+
     /// Waits while `root`'s stall is closed, with no lock of the fake held, so other roots answer (engine.md:584).
     fn pass(&self, root: &str) {
         let Some(gate) = lock(&self.state).stalls.get(root).cloned() else {
@@ -380,7 +390,18 @@ impl ShareConnector for FakeShares {
     fn free_bytes(&self, root: &str) -> io::Result<u64> {
         *lock(&self.state).free_reads.entry(root.to_string()).or_default() += 1;
         self.pass(root);
-        let state = lock(&self.state);
+        let mut state = lock(&self.state);
+        // `set_free_after`'s countdown: answer as before while reads are left, then take the new free bytes for good.
+        match state.free_after.remove(root) {
+            Some((left, bytes)) if left > 0 => {
+                state.free_after.insert(root.to_string(), (left - 1, bytes));
+            }
+            Some((_, bytes)) => {
+                state.free.insert(root.to_string(), bytes);
+                state.free_errors.remove(root);
+            }
+            None => {}
+        }
         if let Some(Reach::Unreachable(message)) = state.reach.get(root) {
             return Err(io::Error::other(message.clone()));
         }
@@ -803,6 +824,20 @@ mod tests {
         assert_eq!(answered, (Reach::Reachable, Some(u64::MAX)));
         drop(shares.stall("/s"));
         assert_eq!(shares.reach("/s"), Reach::Reachable);
+    }
+
+    #[test]
+    fn free_space_changes_after_the_reads_it_was_given() {
+        let shares = FakeShares::new();
+        shares.set_free("/s", 500);
+        shares.set_free_after("/s", 2, 7);
+        assert_eq!(shares.free_bytes("/s").unwrap(), 500);
+        assert_eq!(shares.free_bytes("/s").unwrap(), 500);
+        assert_eq!(shares.free_bytes("/s").unwrap(), 7);
+        assert_eq!(shares.free_bytes("/s").unwrap(), 7);
+        assert_eq!(shares.free_bytes("/other").unwrap(), u64::MAX);
+        shares.set_free_after("/s", 0, 9);
+        assert_eq!(shares.free_bytes("/s").unwrap(), 9);
     }
 
     #[test]

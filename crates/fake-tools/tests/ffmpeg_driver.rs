@@ -44,7 +44,8 @@ impl ProcessGuard for Recording {
 fn run<R>(guard: &dyn ProcessGuard, cancel: &CancelToken, f: impl FnOnce(&ToolCtx) -> R) -> R {
     let host = FakeHost::new("2026-10-23", 1_800_000_000);
     let limits = Limits { header: Duration::from_secs(120), scan: Duration::from_secs(60),
-        exit_wait: Duration::from_secs(60), after_kill: Duration::from_millis(300) };
+        exit_wait: Duration::from_secs(60), after_kill: Duration::from_millis(300),
+        stall: Duration::from_secs(60), no_line: Duration::from_secs(60), read_error_rate: 20 };
     let on_output = |_: OutputStream, _: &str| {};
     let on_progress = |_: f64| {};
     let ctx = ToolCtx { guard, host: &host, limits: &limits, cancel: cancel.clone(), on_output: &on_output,

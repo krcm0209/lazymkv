@@ -103,17 +103,29 @@ pub struct Limits {
     /// The pause a driver takes after any kill before it returns, so that no `makemkvcon` call starts within this
     /// time of a kill (design part 5.3, S56). Task 13's drivers sleep it; `run_recorded` does not.
     pub after_kill: Duration,
+    /// How long a rip's progress may stand still before the drive is marked struggling (`stall_timeout_s`). Nothing
+    /// reads it before the watchdog of a later task (T35-E5).
+    pub stall: Duration,
+    /// How long a scan, a drive listing or an `mkvmerge` run without a progress line may print no line
+    /// (`stall_timeout_s`). Nothing reads it before the watchdog of a later task (T35-E5).
+    pub no_line: Duration,
+    /// How many read errors a rip may report before it counts as failing (`read_error_rate`). Nothing reads it before
+    /// the watchdog of a later task.
+    pub read_error_rate: u32,
 }
 
 impl Limits {
-    /// The limits of design part 5.3: 120 s for a header call, the settings' scan and exit-wait minutes, and 10 s
-    /// after a kill. Def: T11. Use: T13, T14, T23.
+    /// The limits of design part 5.3: 120 s for a header call, the settings' scan and exit-wait minutes, 10 s
+    /// after a kill, and the settings' stall seconds and read error rate. Def: T11. Use: T13, T14, T23.
     pub fn from_settings(settings: &Settings) -> Limits {
         Limits {
             header: Duration::from_secs(120),
             scan: Duration::from_secs(u64::from(settings.scan_timeout_min) * 60),
             exit_wait: Duration::from_secs(u64::from(settings.exit_wait_min) * 60),
             after_kill: Duration::from_secs(10),
+            stall: Duration::from_secs(u64::from(settings.stall_timeout_s)),
+            no_line: Duration::from_secs(u64::from(settings.stall_timeout_s)),
+            read_error_rate: settings.read_error_rate,
         }
     }
 }
@@ -439,6 +451,9 @@ mod tests {
                 scan: Duration::from_secs(30 * 60),
                 exit_wait: Duration::from_secs(30 * 60),
                 after_kill: Duration::from_secs(10),
+                stall: Duration::from_secs(300),
+                no_line: Duration::from_secs(300),
+                read_error_rate: 20,
             }
         );
         let short = Settings { scan_timeout_min: 2, exit_wait_min: 3, ..Settings::default() };

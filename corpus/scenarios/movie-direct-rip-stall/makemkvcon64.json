@@ -1,0 +1,4 @@
+{"responses":[
+ {"args_contain":["info","disc:9999"],"stdout":"drive-list.txt"},
+ {"args_contain":["info","disc:0"],"stdout":"scan.txt","timing":"scan.txt.timing.jsonl"},
+ {"args_contain":["mkv","disc:0","t00-00800"],"stdout":"rip-stall.txt","pauses":[{"after_line":4,"ms":500},{"after_line":5,"ms":500},{"after_line":6,"ms":500},{"after_line":7,"ms":500},{"after_line":8,"ms":500}],"creates":[{"dir_arg_from_end":1,"name":"title_t00.mkv","copy_from":"placeholder.mkv"}]}]}

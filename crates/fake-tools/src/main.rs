@@ -92,11 +92,19 @@ fn run() -> Result<i32, String> {
 
     let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
     let mut waited_ms = 0u64;
+    let pause_before = |line: usize| {
+        for pause in response.pauses.iter().filter(|pause| pause.after_line == line) {
+            thread::sleep(Duration::from_millis(pause.ms));
+        }
+    };
     for (stream, index, t_ms) in schedule(&out_ms, out_lines.len(), &err_ms, err_lines.len()) {
         if stream == Stream::Out
             && (response.stop_after_line == Some(index) || response.hang_after_line == Some(index))
         {
             break;
+        }
+        if stream == Stream::Out {
+            pause_before(index);
         }
         if speed > 0.0 {
             let due_ms = (t_ms as f64 * speed) as u64;
@@ -111,6 +119,12 @@ fn run() -> Result<i32, String> {
         };
         writer.write_all(line).map_err(|error| error.to_string())?;
         writer.flush().map_err(|error| error.to_string())?;
+    }
+    // A pause named past the last line is taken after it, unless the run was cut short.
+    if response.stop_after_line.is_none() && response.hang_after_line.is_none() {
+        for pause in response.pauses.iter().filter(|pause| pause.after_line >= out_lines.len()) {
+            thread::sleep(Duration::from_millis(pause.ms));
+        }
     }
     // The walk ends at the cut line, or at the last line when the cut is at or above the line count.
     if response.stop_after_line.is_some() {

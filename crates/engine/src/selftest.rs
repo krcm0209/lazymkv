@@ -975,7 +975,8 @@ mod tests {
         let host = lazymkv_platform::fakes::FakeHost::new("2026-10-23", 1_792_800_000);
         let guard = lazymkv_platform::native_guard();
         let second = Duration::from_secs(1);
-        let limits = Limits { header: second * 10, scan: second, exit_wait: second, after_kill: Duration::ZERO };
+        let limits = Limits { header: second * 10, scan: second, exit_wait: second, after_kill: Duration::ZERO,
+            stall: second, no_line: second, read_error_rate: 20 };
         let on_output = |_: OutputStream, _: &str| {};
         let on_progress = |_: f64| {};
         let ctx = ToolCtx {
