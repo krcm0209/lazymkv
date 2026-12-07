@@ -498,18 +498,29 @@ fn finished_newest_first(jobs: &[JobRecord]) -> Vec<&JobRecord> {
     done
 }
 
+/// `job_summary` of `record`, marked `struggling` when its job is among `struggling`, the owner thread's marks
+/// (T35-R12). Def: T35-9. Use: T35-9.
+fn summary_of(record: &JobRecord, struggling: &BTreeSet<String>) -> JobSummary {
+    JobSummary { struggling: struggling.contains(&record.id), ..job_summary(record) }
+}
+
 /// The snapshot's jobs: every unfinished job by (created_unix, id), then the 50 most recently finished by
-/// (updated_unix, id) descending (design part 9.2). Def: T26. Use: T26.
-pub(crate) fn snapshot_jobs(jobs: &[JobRecord]) -> Vec<JobSummary> {
+/// (updated_unix, id) descending (design part 9.2), each marked when it is among `struggling` (T35-R12). Def: T26.
+/// Use: T26, T35-9.
+pub(crate) fn snapshot_jobs(jobs: &[JobRecord], struggling: &BTreeSet<String>) -> Vec<JobSummary> {
     let mut open: Vec<&JobRecord> = jobs.iter().filter(|record| !finished(record)).collect();
     open.sort_by(|a, b| (a.created_unix, &a.id).cmp(&(b.created_unix, &b.id)));
     let done = finished_newest_first(jobs);
-    open.into_iter().chain(done.into_iter().take(HISTORY_PAGE)).map(job_summary).collect()
+    open.into_iter().chain(done.into_iter().take(HISTORY_PAGE)).map(|record| summary_of(record, struggling)).collect()
 }
 
-/// The finished jobs after `before` in that descending order, at most HISTORY_PAGE; Err("no job <id>"). Def: T26.
-/// Use: T26.
-pub(crate) fn history_page(jobs: &[JobRecord], before: Option<&str>) -> Result<Vec<JobSummary>, String> {
+/// The finished jobs after `before` in that descending order, at most HISTORY_PAGE, each marked when it is among
+/// `struggling` (T35-R12); Err("no job <id>"). Def: T26. Use: T26, T35-9.
+pub(crate) fn history_page(
+    jobs: &[JobRecord],
+    struggling: &BTreeSet<String>,
+    before: Option<&str>,
+) -> Result<Vec<JobSummary>, String> {
     let after = match before {
         None => None,
         Some(id) => {
@@ -521,7 +532,7 @@ pub(crate) fn history_page(jobs: &[JobRecord], before: Option<&str>) -> Result<V
         .into_iter()
         .filter(|record| after.is_none_or(|after| (record.updated_unix, record.id.as_str()) < after))
         .take(HISTORY_PAGE)
-        .map(job_summary)
+        .map(|record| summary_of(record, struggling))
         .collect();
     Ok(page)
 }
@@ -942,7 +953,7 @@ mod tests {
         let mut jobs: Vec<_> = (1..=60).map(|n| record(n, State::Filed)).collect();
         jobs.push(record(61, State::Ejected { after_copy: false }));
         jobs.push(record(0, State::Ripping));
-        let summaries = snapshot_jobs(&jobs);
+        let summaries = snapshot_jobs(&jobs, &BTreeSet::new());
         assert_eq!(summaries.len(), 52);
         assert_eq!(summaries[0].created_unix, 0);
         assert_eq!(summaries[1].created_unix, 61);
@@ -954,12 +965,26 @@ mod tests {
     fn history_pages_at_most_50_before_a_job() {
         use lazymkv_core::job::State;
         let jobs: Vec<_> = (1..=60).map(|n| record(n, State::Filed)).collect();
-        let first = history_page(&jobs, None).unwrap();
+        let none = BTreeSet::new();
+        let first = history_page(&jobs, &none, None).unwrap();
         assert_eq!(first.len(), 50);
         assert_eq!((first[0].updated_unix, first[49].updated_unix), (60, 11));
-        let next = history_page(&jobs, Some(&first[49].id)).unwrap();
+        let next = history_page(&jobs, &none, Some(&first[49].id)).unwrap();
         assert_eq!(next.iter().map(|s| s.updated_unix).collect::<Vec<_>>(), (1..=10).rev().collect::<Vec<_>>());
-        assert_eq!(history_page(&jobs, Some("nope-1")), Err("no job nope-1".to_string()));
+        assert_eq!(history_page(&jobs, &none, Some("nope-1")), Err("no job nope-1".to_string()));
+    }
+
+    /// T35-R12: a summary is marked struggling only when the owner's marks name its job.
+    #[test]
+    fn the_snapshot_and_a_history_page_mark_only_the_jobs_the_owner_marked() {
+        use lazymkv_core::job::State;
+        let jobs = vec![record(1, State::Ripping), record(2, State::Ripping), record(3, State::Filed)];
+        let marked = BTreeSet::from([jobs[1].id.clone(), jobs[2].id.clone()]);
+        let shown: Vec<bool> = snapshot_jobs(&jobs, &marked).iter().map(|summary| summary.struggling).collect();
+        assert_eq!(shown, [false, true, true]);
+        let page = history_page(&jobs, &marked, None).unwrap();
+        assert_eq!(page.iter().map(|summary| summary.struggling).collect::<Vec<_>>(), [true]);
+        assert!(snapshot_jobs(&jobs, &BTreeSet::new()).iter().all(|summary| !summary.struggling));
     }
 
     /// Review round 1 (V11, RR1-12; V1): a step that ended with no event feeds its state's own failure row; ShareLost

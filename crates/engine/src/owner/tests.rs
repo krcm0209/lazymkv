@@ -803,3 +803,20 @@ fn a_request_whose_document_cannot_be_built_is_taken_and_engine_log_says_why() {
     let log = fs::read_to_string(data.0.join("engine.log")).unwrap();
     assert_eq!(log.lines().filter(|logged| logged.ends_with(&line)).count(), 1, "{log}");
 }
+
+/// T35-E9: a mark is taken only from the job's running step; a late mark of an ended or cancelled step, whose
+/// generation is not the running one, is dropped, and a job is marked once until its mark is cleared.
+#[test]
+fn a_struggling_mark_of_another_generation_is_dropped() {
+    let mut marks = Struggling::default();
+    assert!(!marks.mark("job-1", 0, Some(1)), "a mark of the cancelled step");
+    assert!(!marks.mark("job-1", 1, None), "a mark with no step running");
+    assert!(!marks.has("job-1"));
+    assert!(marks.mark("job-1", 1, Some(1)));
+    assert!(!marks.mark("job-1", 1, Some(1)), "already marked");
+    assert!(marks.has("job-1") && !marks.has("job-2"));
+    assert_eq!(marks.jobs().iter().collect::<Vec<_>>(), ["job-1"]);
+    assert!(marks.clear("job-1"));
+    assert!(!marks.clear("job-1"));
+    assert!(!marks.has("job-1"));
+}

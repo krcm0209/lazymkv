@@ -1516,3 +1516,44 @@ fn a_restart_in_the_second_titles_remux_files_both_editions() {
     let left: Vec<_> = fs::read_dir(&partials).unwrap().map(|e| e.unwrap().path()).collect();
     assert!(left.is_empty(), "{left:?}");
 }
+
+/// Review Focus 3, T35-R12: the mark of a struggling drive lives in the owner thread's memory only. A restart while a
+/// rip is marked starts with no job marked: the snapshot shows the job unmarked, and its record never holds the mark.
+#[test]
+fn a_restart_starts_with_no_job_struggling() {
+    let h = harness(&[DISC, "movie-direct-hang"], settings());
+    let limits = |stall| Limits {
+        header: Duration::from_secs(10),
+        scan: Duration::from_secs(10),
+        exit_wait: Duration::from_secs(10),
+        after_kill: Duration::from_millis(50),
+        stall,
+        no_line: Duration::from_secs(10),
+        read_error_rate: 20,
+    };
+    // The hanging rip makes no progress, so a 100 ms stall marks it at once.
+    h.set_limits(limits(Duration::from_millis(100)));
+    h.restart();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    h.insert("tok0", DISC);
+    h.deliver();
+    let id = loop {
+        let envelope = c.push();
+        if envelope.kind == "job_update" && envelope.payload["struggling"] == json!(true) {
+            break envelope.payload["id"].as_str().unwrap().to_string();
+        }
+    };
+    drop(c);
+    // The rip that runs again after the restart is not marked within this test.
+    h.set_limits(limits(Duration::from_secs(10)));
+    h.restart();
+    let mut c = Client::open(&h);
+    let snapshot = c.snapshot();
+    let jobs = snapshot["jobs"].as_array().unwrap();
+    let job = jobs.iter().find(|job| job["id"] == json!(id)).unwrap_or_else(|| panic!("{snapshot}"));
+    assert_eq!(job["struggling"], json!(false), "{job}");
+    let saved = fs::read(h.job_dir(&id).join("state.json")).unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    assert!(saved.get("struggling").is_none(), "{saved}");
+}

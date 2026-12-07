@@ -143,6 +143,9 @@ pub struct JobContext {
     pub drive_root: Option<PathBuf>,
     /// The job's lookups (design part 8.2).
     pub lookups: Arc<Mutex<LookupBook>>,
+    /// The job's generation when the step was handed, which `Msg::Struggling` carries back so that a late mark of an
+    /// ended step is dropped (T35-E9). Def: T35-9. Use: T35-9.
+    pub generation: u64,
 }
 
 /// Runs every action the owner thread does not perform itself (design part 5.2, the sheet's owner/runner split): all
@@ -218,6 +221,9 @@ pub(crate) enum Msg {
     StepDone { job: String, generation: u64, result: StepResult },
     /// A running step's progress: the running action's serde tag, the title key and the fraction (S7).
     Progress { job: String, step: String, title: Option<String>, fraction: f64 },
+    /// The drive of the job's step handed at `generation` is struggling (design part 9.3; T35-R12, T35-E9).
+    /// Def: T35-9. Use: T35-9.
+    Struggling { job: String, generation: u64 },
     /// A StartTimer timer of the job ran out; a refeed timer sends `Refeed` instead (Ruling T3-20-a).
     Timer { job: String },
     /// A refeed timer of the job ran out: its kept event, if it still has one, is fed again (Rulings W23, T3-20-a).
@@ -362,17 +368,23 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
     };
     // PF-28: the MakeMKV check at start runs to its end before any step runs or any client is accepted (S79).
     let selftest = first_selftest(env.makemkv_check(&store.settings().0, false));
+    let (sender, inbox) = channel::<Msg>();
     let steps = steps.unwrap_or_else(|| {
         let (store, outbox, promises) = (Arc::clone(&store), outbox.clone(), Arc::clone(&promises));
         let (http, java_in_use, makemkv) = (Arc::clone(&http), Arc::clone(&java_in_use), Arc::clone(&makemkv));
         let real = RealSteps::new(&config, &platform, http, store, outbox, promises, java_in_use, makemkv);
-        Arc::new(real.with_file_rename(file_rename).with_file_replace(file_replace))
+        // T35-R12: a rip's struggling drive reaches the owner thread as `Msg::Struggling`.
+        let marks = sender.clone();
+        let struggling = move |job: &str, generation: u64| {
+            let _ = marks.send(Msg::Struggling { job: job.to_string(), generation });
+        };
+        let real = real.with_file_rename(file_rename).with_file_replace(file_replace);
+        Arc::new(real.with_struggling(Arc::new(struggling)))
     });
     let Platform { drives, ejector, awake, host, secrets, shares, ipc, .. } = platform;
     let notify_stop = notify.stop_flag();
     let (delivered, notifier_done) = channel::<()>();
     let notifications = spawn_notifier(Box::new(Delivered { sink: notify, _done: delivered }), Arc::clone(&store));
-    let (sender, inbox) = channel::<Msg>();
     let shown = Arc::new(Mutex::new(BTreeMap::new()));
     let busy = Arc::new(AtomicBool::new(false));
     let drive_stop = Arc::new(AtomicBool::new(false));
@@ -1119,6 +1131,35 @@ impl Worker {
     }
 }
 
+/// The jobs whose running step's drive is struggling (design part 9.3; T35-R12). Kept in the owner thread's memory
+/// only, never in a record, so a restart starts with no job marked. A mark is taken only from the job's running step,
+/// the worker of its current generation (T35-E9). Def: T35-9. Use: T35-9.
+#[derive(Default)]
+struct Struggling(BTreeSet<String>);
+
+impl Struggling {
+    /// Marks `job` for a mark sent by its step of `generation`, when `running`, the generation of the job's running
+    /// step, is that one; a late mark of an ended or cancelled step is dropped. True when the job was not marked.
+    fn mark(&mut self, job: &str, generation: u64, running: Option<u64>) -> bool {
+        running == Some(generation) && self.0.insert(job.to_string())
+    }
+
+    /// Clears `job`'s mark; true when it had one.
+    fn clear(&mut self, job: &str) -> bool {
+        self.0.remove(job)
+    }
+
+    /// Whether `job` is marked.
+    fn has(&self, job: &str) -> bool {
+        self.0.contains(job)
+    }
+
+    /// The marked jobs.
+    fn jobs(&self) -> &BTreeSet<String> {
+        &self.0
+    }
+}
+
 /// A running step the owner cancelled (design part 9.4, R-A7): the failure fed once the step has ended, in place of
 /// its own result, and the `cancel` requests answered then (S78).
 struct Cancelled {
@@ -1217,6 +1258,9 @@ struct Owner {
     stopping: bool,
     /// At most one progress push a second per job (design part 9.2).
     gate: ProgressGate,
+    /// The jobs whose running step's drive is struggling (T35-R12): set by `Msg::Struggling`, cleared when that step
+    /// ends, is cancelled or is dropped. Def: T35-9. Use: T35-9.
+    struggling: Struggling,
     /// The last self-test, which every snapshot shows (design part 9.2, S80).
     selftest: SelfTest,
     /// The share names a `secret_set` of this run stored, which the snapshot lists (Ruling S77).
@@ -1380,6 +1424,7 @@ impl Owner {
             awake_held: false,
             stopping: false,
             gate: ProgressGate::new(),
+            struggling: Struggling::default(),
             selftest,
             share_secrets: BTreeSet::new(),
             checks: VecDeque::new(),
@@ -1606,6 +1651,7 @@ impl Owner {
             Msg::Arrival(outcome) => self.on_arrival(outcome),
             Msg::StepDone { job, generation, result } => self.on_step_done(&job, generation, result),
             Msg::Progress { job, step, title, fraction } => self.on_progress(job, step, title, fraction),
+            Msg::Struggling { job, generation } => self.on_struggling(&job, generation),
             Msg::Timer { job } => self.on_timer(&job),
             Msg::Refeed { job } => self.on_refeed(&job),
             Msg::RoundDone { job, pending } => self.on_round_done(&job, pending),
@@ -1685,7 +1731,9 @@ impl Owner {
                 self.answering.remove(&job);
                 self.parts.clients.send(client, reply_error(id, STOPPING, &[]));
             }
+            // The forced shutdown cancelled every running rip and bumped its generation, so no mark is taken.
             Msg::Drive(_)
+            | Msg::Struggling { .. }
             | Msg::Arrival(_)
             | Msg::Timer { .. }
             | Msg::Refeed { .. }
@@ -2905,6 +2953,7 @@ impl Owner {
             settings: job.settings.clone(),
             drive_root,
             lookups: Arc::clone(&job.lookups),
+            generation: job.generation,
         })
     }
 
@@ -2974,11 +3023,16 @@ impl Owner {
         Some(worker)
     }
 
-    /// A worker's result (design part 5.2), `step_done`; then, once no `makemkvcon` step is listed, the token
+    /// A worker's result (design part 5.2): the job's struggling mark is cleared first when the worker was its running
+    /// step (T35-R12), then `step_done`; then, once no `makemkvcon` step is listed, the token
     /// `KILLED_HOLDER` held for a pulled disc's killed step is freed and what waited is routed (design part 5.3). The
     /// release follows every result, a cancelled step's included, and comes after the job's own result is handled, so
     /// a queued reinsertion of the same disc never resumes the job before its step's failure is fed.
     fn on_step_done(&mut self, id: &str, generation: u64, result: StepResult) {
+        // T35-R12: the running step ended, so its mark goes; a stale step's went when its generation was bumped.
+        if self.jobs.get(id).is_some_and(|job| job.generation == generation) {
+            self.unmark(id);
+        }
         self.step_done(id, generation, result);
         if !self.stopping {
             self.release_killed_token();
@@ -3140,6 +3194,7 @@ impl Owner {
             if killed {
                 self.token.hold_for(KILLED_HOLDER);
             }
+            self.unmark(&id);
             self.feed(&id, Event::MediaRemoved, None);
             if self.stopping {
                 return;
@@ -3228,8 +3283,28 @@ impl Owner {
         let record = &job.record;
         let held = matches!(record.state, State::NeedsReview { .. }) && !record.collisions.is_empty();
         let collisions = held.then(|| record.collisions.clone());
-        let update = JobUpdate { summary: job_summary(record), plan: record.plan.clone(), collisions };
+        let summary = JobSummary { struggling: self.struggling.has(id), ..job_summary(record) };
+        let update = JobUpdate { summary, plan: record.plan.clone(), collisions };
         clients.broadcast(&push_line(&Push::JobUpdate(update), None));
+    }
+
+    /// `Msg::Struggling` (design part 9.3; T35-R12, T35-E9): the job is marked when the mark comes from its running
+    /// step, the worker of its current generation, and a `job_update` goes out when the mark is new. A mark of an
+    /// ended or cancelled step is dropped. Def: T35-9. Use: T35-9.
+    fn on_struggling(&mut self, id: &str, generation: u64) {
+        let running = self.jobs.get(id).map(|job| job.generation).filter(|current| {
+            self.workers.iter().any(|worker| worker.job == id && worker.generation == *current)
+        });
+        if self.struggling.mark(id, generation, running) {
+            self.publish(id);
+        }
+    }
+
+    /// Clears the job's struggling mark, with a `job_update` when it had one (T35-R12). Def: T35-9. Use: T35-9.
+    fn unmark(&mut self, id: &str) {
+        if self.struggling.clear(id) {
+            self.publish(id);
+        }
     }
 
     /// Performs only the Notify actions of `actions`: a transition during a forced shutdown (PF-29), or a delivery
@@ -3275,7 +3350,8 @@ impl Owner {
             problems.push(staging_unset());
         }
         let secrets = secret_states(self.parts.secrets.as_ref(), &self.share_secrets);
-        Snapshot { jobs: snapshot_jobs(&self.records()), settings, problems, secrets, selftest: self.selftest.clone() }
+        let jobs = snapshot_jobs(&self.records(), self.struggling.jobs());
+        Snapshot { jobs, settings, problems, secrets, selftest: self.selftest.clone() }
     }
 
     /// Sends `client` the `ok` of `answer`'s result, or its `error` with no problems.
@@ -3298,7 +3374,7 @@ impl Owner {
             Request::Discard { job } => self.discard(&job),
             Request::RipAgain { job } => self.rip_again(&job),
             Request::RunSelftest => return self.queue_check(client, id, CheckWork::Selftest),
-            Request::History { before } => history_page(&self.records(), before.as_deref())
+            Request::History { before } => history_page(&self.records(), self.struggling.jobs(), before.as_deref())
                 .map(|page| serde_json::to_value(page).unwrap_or(Value::Null)),
             Request::Shutdown { force } => return self.shutdown(client, id, force),
             Request::Command { words } => return self.command(client, id, words),
@@ -3684,8 +3760,8 @@ impl Owner {
     /// `cancel` (design part 9.4, R-A7, S78): refused for a job with no running step, naming its state, and for a
     /// CheckSpace or Eject. The running step is the worker of the job's current generation, or one an earlier `cancel`
     /// is stopping; a stale step left by a removal is not one. Otherwise the step's CancelToken is raised, the job's
-    /// generation bumped so the step's own result is stale, and the `ok` waits until the step has ended and its
-    /// failure is persisted (`on_step_done`).
+    /// generation bumped so the step's own result is stale, its struggling mark cleared (T35-R12), and the `ok` waits
+    /// until the step has ended and its failure is persisted (`on_step_done`).
     fn cancel(&mut self, client: u64, id: Option<u64>, job_id: &str) {
         let Some(job) = self.jobs.get_mut(job_id) else {
             return self.reply(client, id, Err(no_job(job_id)));
@@ -3711,6 +3787,7 @@ impl Owner {
                 job.generation += 1;
             }
         }
+        self.unmark(job_id);
     }
 
     /// `discard` (phase 3 design, part 6.8): refused, in this order, for a job the owner does not hold (`no_job`), for
@@ -4294,6 +4371,9 @@ impl Owner {
                     job.generation += 1;
                 }
             }
+        }
+        for (job, _) in &cancelled {
+            self.unmark(job);
         }
         self.drop_queued_refiles();
         self.quiet = Some(Quiet { client, id, cancelled });

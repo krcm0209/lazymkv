@@ -12,6 +12,7 @@ use std::fs;
 use std::io;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
@@ -48,11 +49,11 @@ use lazymkv_platform::{
     did_not_answer, rename_no_replace, rename_replacing, within, write_atomic, Ejector, Host, Platform, ProcessGuard,
     Reach, SecretStore, ShareConnector, SHARE_CALL_LIMIT,
 };
-use lazymkv_tools::makemkv::{Kill, EXIT_WAIT_PASSED, LISTING_PAST_LIMIT, LISTING_SILENT, SCAN_PAST_LIMIT};
+use lazymkv_tools::makemkv::{Kill, EXIT_WAIT_PASSED, LISTING_PAST_LIMIT, LISTING_SILENT, SCAN_PAST_LIMIT, SCAN_SILENT};
 use lazymkv_tools::{
     drive_list_args, find_tool, ident, ident_args, list_drives, pass_ceiling, probe, probe_args, remux, remux_args, rip,
     rip_args, save_debug_log, scan, scan_args, snapshot, with_suffix, CancelToken, Limits, MakemkvFlags, RipOutcome,
-    RipWatch, RunResult, ScanOutcome, StagingHealth, ToolCtx,
+    RipWatch, RunResult, ScanOutcome, StagingHealth, Struggle, ToolCtx,
 };
 use serde_json::{json, Value};
 
@@ -134,6 +135,12 @@ fn with(event: Event, message: impl Into<String>) -> StepResult {
 /// A result feeding `failed(Unknown)` with `message`.
 fn unknown(failed: fn(Failure) -> Event, message: impl Into<String>) -> StepResult {
     with(failed(UNKNOWN), message)
+}
+
+/// Whether a scan's failure is a kill that takes the scan's one retry: past `scan_timeout_min` (RP-5) or silent for
+/// `stall_timeout_s` (T35-R9). Def: T35-9. Use: T35-9.
+fn killed_scan(message: &str) -> bool {
+    message == SCAN_PAST_LIMIT || message == SCAN_SILENT
 }
 
 /// The head of every sentence about a library share that does not answer: `the library share holding <root> does not
@@ -581,7 +588,14 @@ pub(crate) struct RealSteps {
     /// The replacing rename File makes over the job's own file at a title's final path, for tests only
     /// (`TestHooks::file_replace`); None renames with `rename_replacing` (ruling T33-R5). Def: T33-10.
     file_replace: Option<RenameFn>,
+    /// Tells the owner thread that the drive of a job's step is struggling, with the job's ID and the step's
+    /// generation (`Msg::Struggling`; T35-R12, T35-E9); None tells nobody. Def: T35-9. Use: T35-9.
+    struggling: Option<StruggleFn>,
 }
+
+/// What `RealSteps` tells of a struggling drive: the job's ID and the generation its step was handed at. Def: T35-9.
+/// Use: T35-9.
+pub(crate) type StruggleFn = Arc<dyn Fn(&str, u64) + Send + Sync>;
 
 impl RealSteps {
     /// The runner over the engine's configuration and platform parts (design part 5.2). `java_in_use` holds the last
@@ -620,7 +634,14 @@ impl RealSteps {
             ocr_cap_override: config.ocr_cap_override,
             file_rename: None,
             file_replace: None,
+            struggling: None,
         }
+    }
+
+    /// The runner with `struggling` told of each struggling drive (T35-R12). Def: T35-9. Use: T35-9.
+    pub(crate) fn with_struggling(mut self, struggling: StruggleFn) -> RealSteps {
+        self.struggling = Some(struggling);
+        self
     }
 
     /// The runner with `rename` in place of `rename_no_replace` for File's renames into a title's final path, for
@@ -963,6 +984,9 @@ impl Step<'_> {
     /// RunScan (design parts 5.2, 5.4 steps 1, 3 and 4). No makemkvcon, then no mkvmerge, gives ToolMissing for that
     /// tool before the drives are listed, the lookups start or the job profile is written: without mkvmerge no disc is
     /// started (spec 10.2; review round 1, V8), since the disc phase's first mkvmerge run is VerifyFile's, after a rip.
+    /// A scan killed past `scan_timeout_min` or for printing no line for `stall_timeout_s` takes one retry after a
+    /// fresh listing; a second kill fails the job as `Unknown`, its sentence followed by ` twice` when both kills were
+    /// the same and by `, after one retry` otherwise (RP-5, T35-R9, sentence 9).
     fn run_scan(&self) -> Outcome {
         let failed = |failure| Event::ScanFailed { failure };
         let record = &self.job.record;
@@ -987,7 +1011,8 @@ impl Step<'_> {
             }
         }
         let mut profile = record.profile.clone();
-        let mut retried = false;
+        // The first kill's sentence once the scan took its one retry (RP-5, T35-R9).
+        let mut retried: Option<String> = None;
         loop {
             let (index, summary) = self.listing(&makemkvcon, failed)?;
             self.check_version(&makemkvcon, &summary)?;
@@ -1017,14 +1042,17 @@ impl Step<'_> {
                 Ok(ScanOutcome::ProfileRejected { text }) => {
                     return Ok(unknown(failed, format!("MakeMKV rejected the fallback profile: {text}")));
                 }
-                Ok(ScanOutcome::Failed { message, .. }) if message == SCAN_PAST_LIMIT && !retried => {
-                    // RP-5, S58: the engine lists the drives again and scans once more into the same scan.txt.
-                    retried = true;
-                    self.log(&format!("scan.txt: {message}; the drives are listed and the disc scanned once more"));
-                }
-                Ok(ScanOutcome::Failed { message, .. }) if message == SCAN_PAST_LIMIT => {
-                    return Ok(unknown(failed, format!("{SCAN_PAST_LIMIT} twice")));
-                }
+                Ok(ScanOutcome::Failed { message, .. }) if killed_scan(&message) => match retried {
+                    None => {
+                        // RP-5, S58, T35-R9: the engine lists the drives again and scans once more into the same
+                        // scan.txt.
+                        self.log(&format!("scan.txt: {message}; the drives are listed and the disc scanned once more"));
+                        retried = Some(message);
+                    }
+                    // Sentence 9: the second kill of one scan.
+                    Some(first) if first == message => return Ok(unknown(failed, format!("{message} twice"))),
+                    Some(_) => return Ok(unknown(failed, format!("{message}, after one retry"))),
+                },
                 Ok(ScanOutcome::Failed { failure, message }) => return Ok(with(failed(failure), message)),
             }
         }
@@ -1249,7 +1277,8 @@ impl Step<'_> {
     /// makemkvcon, then no mkvmerge, gives ToolMissing for that tool before any file is touched, so no title is ripped
     /// that VerifyFile could not check (spec 10.2; review round 1, V8). A staging folder that cannot be emptied or made
     /// gives TitleRipFailed classed by the share check, `staging_write_failure` (review round 1, V5 and RR1-8), with
-    /// `<folder>: <error>`.
+    /// `<folder>: <error>`. A drive the rip marks as struggling writes sentence 20 or 21 to job.log and is told to the
+    /// owner thread, once per kind and run (T35-R12).
     fn rip_title(&self) -> Outcome {
         let failed = |failure| Event::TitleRipFailed { failure };
         let record = &self.job.record;
@@ -1273,14 +1302,30 @@ impl Step<'_> {
         }
         let flags = self.flags(&record.profile);
         let health = || self.staging_health();
-        // Task 9 shows a struggling drive; until then the mark is dropped.
-        let watch = RipWatch { staging: &health, struggling: &|_| {} };
+        // T35-R12: each kind of struggle is written to job.log and told to the owner once per run.
+        let (stalled, erring) = (AtomicBool::new(false), AtomicBool::new(false));
+        let rate = self.limits.read_error_rate;
+        let struggling = |struggle: Struggle| {
+            let (told, why) = match struggle {
+                Struggle::NoProgress => (&stalled, "no progress for stall_timeout_s".to_string()),
+                Struggle::ReadErrors => (&erring, format!("more than {rate} read errors in a minute")),
+            };
+            if !told.swap(true, Ordering::SeqCst) {
+                self.log(&format!("{key}: the drive is struggling: {why}"));
+                if let Some(tell) = &self.steps.struggling {
+                    tell(self.id, self.job.generation);
+                }
+            }
+        };
+        let watch = RipWatch { staging: &health, struggling: &struggling };
         let on_progress = |fraction: f64| (self.progress)(Some(key), fraction);
         let out = key_dir.join("rip.txt");
         let name = format!("{key}/rip.txt");
         let mut index = title.rip_index.unwrap_or(title.scan_title);
         let mut moved = 0;
         loop {
+            stalled.store(false, Ordering::SeqCst);
+            erring.store(false, Ordering::SeqCst);
             if let Err(error) = empty_dir(&rip_dir) {
                 // The share is probed once, after the failure, on this worker thread.
                 let failure = staging_write_failure(self.staging_health());

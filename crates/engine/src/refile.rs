@@ -159,7 +159,7 @@ mod tests {
         let settings = Settings { staging_root, ..Settings::default() };
         JobContext {
             record, job_dir: "/nowhere".into(), settings, drive_root: None,
-            lookups: Arc::new(Mutex::new(LookupBook::default())),
+            lookups: Arc::new(Mutex::new(LookupBook::default())), generation: 0,
         }
     }
 
