@@ -20,6 +20,7 @@ use lazymkv_dev::evidence::Ctx;
 use lazymkv_dev::pyjson::{dumps, Style};
 use lazymkv_engine::testkit::{ci_factor, Harness};
 use lazymkv_platform::Reach;
+use lazymkv_tools::Limits;
 use serde_json::json;
 
 /// The disc of the base scenario, as Task 22's Harness::insert names it.
@@ -208,6 +209,22 @@ fn a_restart_after_a_late_answer_decides_with_the_refreshed_identity() {
     assert_eq!(Path::new(&record.titles[0].filed.as_ref().unwrap().path), final_path(&h).as_path());
 }
 
+/// The harness's limits with a `no_line` of 600 s, set and then started by a restart before any disc goes in, so a
+/// remux stand-in that hangs without a progress line on purpose is never ended by T35-R10's rule while a test holds a
+/// job in Remuxing. The limits are the harness's own and hold across every later restart.
+fn hang_without_the_stall_rule(h: &Harness) {
+    h.set_limits(Limits {
+        header: Duration::from_secs(10),
+        scan: Duration::from_secs(10),
+        exit_wait: Duration::from_secs(10),
+        after_kill: Duration::from_millis(50),
+        stall: Duration::from_secs(10),
+        no_line: Duration::from_secs(600),
+        read_error_rate: 20,
+    });
+    h.restart();
+}
+
 #[test]
 fn a_rebuilt_remux_promise_counts_against_another_jobs_rip_check() {
     // One volume for staging and the library. A's rip check needs 4301 + 4301 (S54) and passes; A's Remux step,
@@ -216,6 +233,8 @@ fn a_rebuilt_remux_promise_counts_against_another_jobs_rip_check() {
     // estimate, so with 8618 free it waits with either, whatever the timing; with no promise from A it would need 8602
     // and pass.
     let h = harness(&["movie-direct", "movie-direct-remux-hang"], settings());
+    // A's remux hangs without a progress line and must outlast the restart and B's check.
+    hang_without_the_stall_rule(&h);
     let (staging, movies) = (h.staging().to_str().unwrap().to_string(), h.library().to_str().unwrap().to_string());
     h.shares().same_volume(&staging, &movies);
     h.shares().set_free(&staging, 8618);
@@ -237,6 +256,8 @@ fn a_rebuilt_remux_promise_counts_against_another_jobs_rip_check() {
 #[test]
 fn a_resumed_remux_step_refines_the_rebuilt_promise_before_another_jobs_rip_check() {
     let h = harness(&["movie-direct", "movie-direct-remux-hang"], settings());
+    // A's remux hangs without a progress line and must outlast the restart and B's check.
+    hang_without_the_stall_rule(&h);
     let (staging, movies) = (root(h.staging()), root(h.library()));
     h.shares().same_volume(&staging, &movies);
     h.shares().set_free(&staging, 8619);
@@ -1451,6 +1472,8 @@ fn a_restart_while_tmdb_is_asked_loses_the_request_and_the_job_stays_held() {
 #[test]
 fn a_restart_in_the_second_titles_remux_files_both_editions() {
     let h = harness(&["movie-direct", "movie-direct-rivals"], settings());
+    // The second remux hangs without a progress line and must last until the restart.
+    hang_without_the_stall_rule(&h);
     let id = common::held(&h, DISC);
     common::rivals_mkvmerge(&h, Some("t01-00801"));
     let mut c = Client::open(&h);

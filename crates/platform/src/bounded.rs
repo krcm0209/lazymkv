@@ -21,15 +21,21 @@ pub const SHARE_CALL_LIMIT: Duration = Duration::from_secs(30);
 /// seconds, else seconds as a decimal without trailing zeros (ruling T35-E7). `Bounded` names a root with it, and the
 /// bounded listings name a folder. Def: T35-6. Use: T35-6.
 pub fn did_not_answer(name: &str, limit: Duration) -> String {
+    format!("{name} did not answer within {} s", seconds_text(limit))
+}
+
+/// `duration` in seconds as the sentences that name a limit write it: whole seconds when it is a whole number of
+/// seconds, else a decimal without trailing zeros, such as `30`, `0.3` or `1.118` (ruling T35-E7). Sentences 12 and 17
+/// use it. Def: T35-6. Use: T35-6, T35-8.
+pub fn seconds_text(duration: Duration) -> String {
     // Built from integers, so no float rounding shows: 9 digits of nanoseconds, trailing zeros trimmed.
-    let nanos = limit.as_nanos();
+    let nanos = duration.as_nanos();
     let (whole, rest) = (nanos / 1_000_000_000, nanos % 1_000_000_000);
-    let seconds = if rest == 0 {
+    if rest == 0 {
         whole.to_string()
     } else {
         format!("{whole}.{}", format!("{rest:09}").trim_end_matches('0'))
-    };
-    format!("{name} did not answer within {seconds} s")
+    }
 }
 
 /// `call`'s value, or None when it has not returned within `limit` (T35-R17). It runs on a thread of its own, which

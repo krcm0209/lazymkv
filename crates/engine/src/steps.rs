@@ -50,9 +50,9 @@ use lazymkv_platform::{
 };
 use lazymkv_tools::makemkv::{Kill, EXIT_WAIT_PASSED, LISTING_PAST_LIMIT, LISTING_SILENT, SCAN_PAST_LIMIT};
 use lazymkv_tools::{
-    drive_list_args, find_tool, ident, ident_args, list_drives, probe, probe_args, remux, remux_args, rip, rip_args,
-    save_debug_log, scan, scan_args, snapshot, with_suffix, CancelToken, Limits, MakemkvFlags, RipOutcome, RipWatch,
-    RunResult, ScanOutcome, StagingHealth, ToolCtx,
+    drive_list_args, find_tool, ident, ident_args, list_drives, pass_ceiling, probe, probe_args, remux, remux_args, rip,
+    rip_args, save_debug_log, scan, scan_args, snapshot, with_suffix, CancelToken, Limits, MakemkvFlags, RipOutcome,
+    RipWatch, RunResult, ScanOutcome, StagingHealth, ToolCtx,
 };
 use serde_json::{json, Value};
 
@@ -1680,6 +1680,9 @@ impl Step<'_> {
             let label_dir = self.job.job_dir.join(key);
             let tuning = tuning_dir(staging, self.id, key);
             let step10 = self.needs_step10(&scan, &typed, planned).map_err(|error| unknown(failed, error))?;
+            // T35-R11: each run of step 10a and each packet listing gets the longer of the exit wait and the title.
+            let title_seconds = typed.title(planned.title).ok().and_then(|title| title.seconds).map_or(0, u64::from);
+            let ceiling = pass_ceiling(&self.limits, title_seconds);
             let audio = match has_audio(&label_dir) {
                 Ok(audio) => audio,
                 Err(error) => return Ok(unit_result(error, || self.staging_health())),
@@ -1713,9 +1716,8 @@ impl Step<'_> {
                 let ident = self.staged_ident(key).map_err(|error| unknown(failed, error))?;
                 let evidence = evidence_file(staging, self.id, key);
                 let extracted = self.ctx(&no_progress, |ctx| {
-                    step10::extract(ctx, &mkvmerge, &ffprobe, &raw, &ident, &evidence, &label_dir, &|line: &str| {
-                        self.log(line)
-                    })
+                    let log = |line: &str| self.log(line);
+                    step10::extract(ctx, &mkvmerge, &ffprobe, &raw, &ident, &evidence, &label_dir, ceiling, &log)
                 });
                 self.check_cancel()?;
                 let extracted = match extracted {
@@ -1745,6 +1747,7 @@ impl Step<'_> {
                 title_work: &title_work,
                 keep: self.job.settings.keep_tuning_evidence, // the job's own settings (R5-code-33)
                 audio,
+                ceiling,
             };
             let log = |line: &str| self.log(line);
             let ended = self.ctx(&no_progress, |ctx| run_pass(ctx, &ffmpeg, &ffprobe, &inputs, &log));

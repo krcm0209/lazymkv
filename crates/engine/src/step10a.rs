@@ -3,7 +3,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 
 use lazymkv_core::audio::dataset::levels_args;
 use lazymkv_core::audio::pass::{
@@ -16,7 +16,9 @@ use lazymkv_core::ipc::CANCELLED;
 use lazymkv_core::recording::files::FfprobeStreams;
 use lazymkv_core::recording::PathKey;
 use lazymkv_dev::evidence::DiskTree;
-use lazymkv_tools::{layouts_args, proxy_check_args, run_ffmpeg, streamhash_args, with_suffix, RunResult, ToolCtx};
+use lazymkv_tools::{
+    ceiling_passed, layouts_args, proxy_check_args, run_ffmpeg, streamhash_args, with_suffix, RunResult, ToolCtx,
+};
 use serde_json::Value;
 
 use crate::staged::{copy_checked, copy_into_job, UnitError};
@@ -50,8 +52,8 @@ const JOB_LINE: &str = "scripts/phase0/job.sh audio-levels.ps1 ";
 
 /// What one title's pass reads and where it writes (design part 5.7 step 10a; T5-R39): the staged file, the job ID
 /// and title key, the job folder's `<title key>\`, the staged tuning folder, the work folder, the job's own
-/// `keep_tuning_evidence` (ENG-19), and whether Probe's ffprobe-streams.json lists an audio stream (`has_audio`,
-/// T5-R66). Def: T5-17. Use: T5-17.
+/// `keep_tuning_evidence` (ENG-19), whether Probe's ffprobe-streams.json lists an audio stream (`has_audio`,
+/// T5-R66), and the ceiling of each of its runs (`pass_ceiling`, T35-R11). Def: T5-17. Use: T5-17.
 pub(crate) struct PassInputs<'a> {
     pub(crate) raw: &'a Path,
     pub(crate) job_id: &'a str,
@@ -61,6 +63,7 @@ pub(crate) struct PassInputs<'a> {
     pub(crate) title_work: &'a Path,
     pub(crate) keep: bool,
     pub(crate) audio: bool,
+    pub(crate) ceiling: Duration,
 }
 
 /// How a pass ended (design part 5.7 step 10a): the level folder's name and whether a proxy was kept (C1, call 22),
@@ -119,19 +122,21 @@ fn last_stderr_line(out: &Path) -> String {
     text.lines().map(str::trim).filter(|line| !line.is_empty()).last().unwrap_or("").to_string()
 }
 
-/// What every run of the pass shares: the tool context, the title key, the work folder and job.log.
+/// What every run of the pass shares: the tool context, the title key, the work folder, job.log and the ceiling of
+/// each run (T35-R11).
 struct Runner<'a, 'c> {
     ctx: &'a ToolCtx<'c>,
     key: &'a str,
     title_work: &'a Path,
     log: &'a dyn Fn(&str),
+    ceiling: Duration,
 }
 
 impl Runner<'_, '_> {
     /// One run recorded into `out` with `cwd` as its working folder: the `run <key>/<name>` line, the run through
-    /// `run_ffmpeg` (below normal, no limit), then the `ended` line from `<out>.exit.json`, `<name>` being `out`'s
-    /// path below the work folder with `/`. A run that could not start, a cancel (`CANCELLED`) and any end but exit 0
-    /// are `Failed` with the pass's sentences.
+    /// `run_ffmpeg` (below normal, under the ceiling), then the `ended` line from `<out>.exit.json`, `<name>` being
+    /// `out`'s path below the work folder with `/`. A run that could not start, a cancel (`CANCELLED`), a run killed at
+    /// the ceiling (`<key>: ` and sentence 12) and any end but exit 0 are `Failed` with the pass's sentences.
     fn run(&self, ran: Ran, program: &Path, args: &[String], out: &Path, cwd: &Path) -> Result<RunResult, UnitError> {
         let below = out.strip_prefix(self.title_work).unwrap_or(out);
         let below: Vec<String> =
@@ -139,7 +144,7 @@ impl Runner<'_, '_> {
         let name = format!("{}/{}", self.key, below.join("/"));
         let _ = fs::remove_file(with_suffix(out, ".exit.json"));
         (self.log)(&run_line(&name, program, args));
-        let result = run_ffmpeg(self.ctx, program, args, out, Some(cwd));
+        let result = run_ffmpeg(self.ctx, program, args, out, Some(cwd), self.ceiling);
         match &result {
             Ok(_) => (self.log)(&ended_line(&name, out)),
             Err(error) => (self.log)(&not_run_line(&name, error)),
@@ -149,6 +154,9 @@ impl Runner<'_, '_> {
             Err(error) => Err(UnitError::Failed(format!("{key}: step 10a's ffmpeg pass could not run: {error}"))),
             Ok(Ok(run)) => Ok(run),
             Ok(Err(why)) if why == CANCELLED => Err(UnitError::Failed(CANCELLED.to_string())),
+            Ok(Err(why)) if why == ceiling_passed(program, self.ceiling) => {
+                Err(UnitError::Failed(format!("{key}: {why}")))
+            }
             Ok(Err(_)) => {
                 let code = code_text(exit_file(out).and_then(|(code, _)| code));
                 Err(UnitError::Failed(match ran {
@@ -184,7 +192,7 @@ pub(crate) fn run_pass(
     let ended = fs::create_dir_all(inputs.tuning)
         .map_err(|error| UnitError::Staging(shown(inputs.tuning, error)))
         .and_then(|()| {
-            let runner = Runner { ctx, key: inputs.key, title_work: work, log };
+            let runner = Runner { ctx, key: inputs.key, title_work: work, log, ceiling: inputs.ceiling };
             if !inputs.audio {
                 no_audio_pass(inputs)
             } else if inputs.keep {

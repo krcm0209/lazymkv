@@ -2,12 +2,32 @@
 
 use std::io;
 use std::path::Path;
+use std::time::Duration;
 
 use lazymkv_core::ipc::CANCELLED;
-use lazymkv_platform::Spawn;
+use lazymkv_platform::{seconds_text, Spawn};
 
 use crate::mkvmerge::code_text;
-use crate::record::{run_recorded_in, LineAction, RunResult, ToolCtx};
+use crate::record::{run_recorded_in, LineAction, Limits, RunResult, ToolCtx};
+
+/// The ceiling of each run of step 10a and of step 10's packet listing for a title of `title_seconds`: the longer of
+/// `limits.exit_wait` and the title's own running time, so a pass slower than the film plays is taken as stuck
+/// (T35-R11, T35-E13). A title without a running time gives 0, so the exit wait. Def: T35-8. Use: T35-8.
+pub fn pass_ceiling(limits: &Limits, title_seconds: u64) -> Duration {
+    limits.exit_wait.max(Duration::from_secs(title_seconds))
+}
+
+/// Sentence 12, `<program> did not finish within <n> s and was killed`: `<program>` is the program's file stem and
+/// `<n>` the ceiling in the form of sentence 17 (T35-R11). `run_ffmpeg` and `ffprobe::packets` give it for a run killed
+/// at its ceiling. Def: T35-8. Use: T35-8.
+pub fn ceiling_passed(program: &Path, ceiling: Duration) -> String {
+    format!("{} did not finish within {} s and was killed", stem(program), seconds_text(ceiling))
+}
+
+/// `program`'s file name without its extension, or "" when it has none.
+fn stem(program: &Path) -> String {
+    program.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default()
+}
 
 /// `["-hide_banner","-layouts"]`: ffmpeg's table of channel layouts, which phase 0's `audio-levels.ps1` read (line 122)
 /// before it named a layout in a filter (design part 5.7 step 10a). Def: T5-13. Use: T5-17, T5-24.
@@ -29,18 +49,21 @@ pub fn streamhash_args(raw: &Path, out: &str) -> Vec<String> {
 }
 
 /// Runs `program`, any program of the FFmpeg suite, with `args` below normal priority (R1-evidence-5: the tool
-/// lookup's program under `ProcessGuard`, design part 5.3), with no time limit, no extra environment variable and
-/// `cwd` as its working folder when given, recorded into `out` as design part 7.2 records a tool (`<out>`, `.stderr`,
-/// `.timing.jsonl`, `.exit.json`). A kill, a cancel or an error of the recorder pauses `limits.after_kill` before the
-/// return (S56). Exit code 0 gives the run, whose `stdout` the caller reads (`-layouts` needs it); a cancel gives
-/// `CANCELLED` and any other end `<program stem> exited with code <c>` (`none` for a run without an exit code).
-/// Task 17 runs step 10a's ffmpeg passes, `-layouts` and its ffprobe proxy check through it. Def: T5-13. Use: T5-17.
+/// lookup's program under `ProcessGuard`, design part 5.3), killed once `ceiling` has passed since its start
+/// (T35-R11), with no extra environment variable and `cwd` as its working folder when given, recorded into `out` as
+/// design part 7.2 records a tool (`<out>`, `.stderr`, `.timing.jsonl`, `.exit.json`). A kill, a cancel or an error of
+/// the recorder pauses `limits.after_kill` before the return (S56). Exit code 0 gives the run, whose `stdout` the
+/// caller reads (`-layouts` needs it); a cancel gives `CANCELLED`, the ceiling `ceiling_passed` (sentence 12), and any
+/// other end `<program stem> exited with code <c>` (`none` for a run without an exit code).
+/// Task 17 runs step 10a's ffmpeg passes, `-layouts` and its ffprobe proxy check through it. Def: T5-13, T35-8.
+/// Use: T5-17.
 pub fn run_ffmpeg(
     ctx: &ToolCtx,
     program: &Path,
     args: &[String],
     out: &Path,
     cwd: Option<&Path>,
+    ceiling: Duration,
 ) -> io::Result<Result<RunResult, String>> {
     let spawn = Spawn {
         program: program.to_path_buf(),
@@ -50,18 +73,19 @@ pub fn run_ffmpeg(
         cwd: cwd.map(Path::to_path_buf),
         memory_limit: None,
     };
-    let ran = run_recorded_in(ctx, &spawn, out, None, &mut |_| LineAction::Continue);
+    let ran = run_recorded_in(ctx, &spawn, out, Some(ceiling), &mut |_| LineAction::Continue);
     if ran.as_ref().map_or(true, |run| run.timed_out || run.cancelled) {
         std::thread::sleep(ctx.limits.after_kill);
     }
     let run = ran?;
     Ok(if run.cancelled {
         Err(CANCELLED.to_string())
+    } else if run.timed_out {
+        Err(ceiling_passed(program, ceiling))
     } else if run.exit_code == Some(0) {
         Ok(run)
     } else {
-        let stem = program.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
-        Err(format!("{stem} exited with code {}", code_text(run.exit_code)))
+        Err(format!("{} exited with code {}", stem(program), code_text(run.exit_code)))
     })
 }
 
@@ -81,5 +105,29 @@ mod tests {
             streamhash_args(Path::new("raw.mkv"), "streamhash.txt"),
             ["-i", "raw.mkv", "-map", "0:a", "-c", "copy", "-f", "streamhash", "-hash", "md5", "streamhash.txt"]
         );
+    }
+
+    fn limits(exit_wait: Duration) -> Limits {
+        Limits { header: Duration::from_secs(120), scan: Duration::from_secs(60), exit_wait,
+            after_kill: Duration::from_secs(10), stall: Duration::from_secs(300), no_line: Duration::from_secs(300),
+            read_error_rate: 20 }
+    }
+
+    #[test]
+    fn the_ceiling_is_the_longer_of_the_exit_wait_and_the_title() {
+        let half_hour = limits(Duration::from_secs(1800));
+        assert_eq!(pass_ceiling(&half_hour, 7000), Duration::from_secs(7000));
+        assert_eq!(pass_ceiling(&half_hour, 600), Duration::from_secs(1800));
+        assert_eq!(pass_ceiling(&half_hour, 0), Duration::from_secs(1800), "a title without a running time");
+        assert_eq!(pass_ceiling(&limits(Duration::from_secs(60)), 60), Duration::from_secs(60));
+    }
+
+    #[test]
+    fn the_ceiling_sentence_names_the_programs_stem_and_the_seconds() {
+        let program = Path::new("tools").join(format!("ffprobe{}", std::env::consts::EXE_SUFFIX));
+        let sentence = "ffprobe did not finish within 1 s and was killed";
+        assert_eq!(ceiling_passed(&program, Duration::from_secs(1)), sentence);
+        assert_eq!(ceiling_passed(Path::new("ffmpeg"), Duration::from_millis(300)),
+            "ffmpeg did not finish within 0.3 s and was killed");
     }
 }

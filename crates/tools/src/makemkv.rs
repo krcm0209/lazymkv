@@ -10,7 +10,6 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
-use std::thread::Thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use lazymkv_core::disc::TitleSource;
@@ -19,7 +18,7 @@ use lazymkv_core::job::{classify_title_failure, Failure, FailureClass, OutputCau
 use lazymkv_core::robot::{self, lines::{Call, LineEvent, LineReader, RunSummary}};
 use lazymkv_platform::{did_not_answer, within, Host, SHARE_CALL_LIMIT};
 
-use crate::record::{run_recorded, with_suffix, CancelToken, LineAction, RunResult, ToolCtx};
+use crate::record::{ms_since, run_recorded, run_watched, with_suffix, LineAction, RunResult, ToolCtx};
 
 /// The flags a job fixes for every makemkvcon call (design parts 5.3, 5.4; spec 9.2). Def: T13. Use: T23.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -480,9 +479,6 @@ const MAKEMKV_PROCESSES: [&str; 3] = ["makemkvcon64", "makemkvcon", "makemkv"];
 /// The prefixes of a rip's final messages (S57).
 const RIP_ENDINGS: [&str; 4] = ["MSG:5004,", "MSG:5005,", "MSG:5036,", "MSG:5037,"];
 
-/// How often the watcher of `run_makemkv` copies the cancel and checks the exit wait.
-const WATCH_EVERY: Duration = Duration::from_millis(20);
-
 /// Which kill ended a run (S56, S57). `LineKill` only ever ends a rip. Public for the drive listings, whose callers
 /// tell the kills apart by it (review round 1 of pull request 3, R31). Def: T13, public PR #14 review round 1 (R31).
 /// Use: T13, T23, T26.
@@ -578,19 +574,6 @@ impl Ending {
     }
 }
 
-/// Tells the watcher of `run_makemkv` to finish, however the run ends, a panic included.
-struct StopWatcher<'a> {
-    done: &'a AtomicBool,
-    watcher: Thread,
-}
-
-impl Drop for StopWatcher<'_> {
-    fn drop(&mut self) {
-        self.done.store(true, Ordering::SeqCst);
-        self.watcher.unpark();
-    }
-}
-
 /// A rip's read errors within the last `READ_ERROR_WINDOW`, by the driver's own clock (T35-R8).
 struct ReadErrorRate {
     rate: u32,
@@ -613,11 +596,6 @@ impl ReadErrorRate {
     }
 }
 
-/// The time since `started`, in whole milliseconds, as the watch clocks of `run_makemkv` keep it.
-fn ms_since(started: Instant) -> u64 {
-    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
-}
-
 /// The run all three drivers share (design part 5.3): S55's check, then `run_recorded` with no limit of its own, a
 /// `LineReader` fed each line, `Progress` forwarded to `ctx.on_progress`, an `IndexMismatch` answered with a kill, and
 /// a watcher that copies `ctx.cancel`, kills once `limit` has passed since the call started while no final message has
@@ -627,9 +605,9 @@ fn ms_since(started: Instant) -> u64 {
 /// exit wait's kill. After any kill it sleeps `limits.after_kill` (S56). It sleeps too when the recorder gives `Err`,
 /// because the recorder kills the tool on its error paths without saying so.
 ///
-/// The watchdogs, before the final message only (T35-R5 to T35-R9). The watcher thread decides them every
-/// `WATCH_EVERY`, by `Instant`s taken from `started`; the line callback restarts their counts. Every line of standard
-/// output restarts the silence count, a `MSG:2003` line included (Z14). With `watch` None, as a scan and a listing
+/// The watchdogs, before the final message only (T35-R5 to T35-R9). The watcher thread of `run_watched` decides them
+/// every `WATCH_EVERY`, by `Instant`s taken from `started`; the line callback restarts their counts. Every line of
+/// standard output restarts the silence count, a `MSG:2003` line included (Z14). With `watch` None, as a scan and a listing
 /// pass, `limits.no_line` without a line kills the run as `Kill::NoLine`. With `watch`, as a rip passes:
 /// `limits.exit_wait` without a line kills it as `Kill::Silence`; each time `limits.stall` passes since the start or
 /// the last moved `PRGV`, `watch.staging` is asked on the watcher thread, and a share that does not answer kills the
@@ -651,11 +629,9 @@ fn run_makemkv(
     }
     let mut ending = Ending::of(&call);
     let mut reader = LineReader::new(call);
-    let inner = CancelToken::default();
     let final_at: OnceLock<Instant> = OnceLock::new();
-    // The watcher's reason for raising `inner`, the first one only.
+    // The watcher's reason for raising the inner cancel token of `run_watched`, the first one only.
     let reason: OnceLock<Kill> = OnceLock::new();
-    let done = AtomicBool::new(false);
     let mut line_kill = false;
     // Taken before the spawn, as `run_recorded`'s own limit clock is (Ruling R29.c2b).
     let started = Instant::now();
@@ -664,69 +640,58 @@ fn run_makemkv(
     let last_progress = AtomicU64::new(0);
     let mut read_errors = ReadErrorRate::new(ctx.limits.read_error_rate);
     let mut read_errors_marked = false;
-    let ran = std::thread::scope(|scope| {
-        let cancel = ctx.cancel.clone();
-        let (exit_wait, stall, no_line) = (ctx.limits.exit_wait, ctx.limits.stall, ctx.limits.no_line);
-        let (inner_ref, final_ref, reason_ref, done_ref) = (&inner, &final_at, &reason, &done);
-        let (line_ref, progress_ref) = (&last_line, &last_progress);
-        // How long since a clock's last mark.
-        let quiet = move |clock: &AtomicU64| {
-            started.elapsed().saturating_sub(Duration::from_millis(clock.load(Ordering::SeqCst)))
+    let cancel = ctx.cancel.clone();
+    let (exit_wait, stall, no_line) = (ctx.limits.exit_wait, ctx.limits.stall, ctx.limits.no_line);
+    let (final_ref, reason_ref) = (&final_at, &reason);
+    let (line_ref, progress_ref) = (&last_line, &last_progress);
+    // How long since a clock's last mark.
+    let quiet = move |clock: &AtomicU64| {
+        started.elapsed().saturating_sub(Duration::from_millis(clock.load(Ordering::SeqCst)))
+    };
+    // `done` says the run has returned, which `run_watched` keeps.
+    let verdict = move |done: &AtomicBool| -> Option<Kill> {
+        if cancel.is_cancelled() {
+            return Some(Kill::Cancel);
+        }
+        if let Some(at) = final_ref.get() {
+            return (at.elapsed() >= exit_wait).then_some(Kill::ExitWait);
+        }
+        if limit.is_some_and(|limit| started.elapsed() >= limit) {
+            return Some(Kill::Limit);
+        }
+        let Some(watch) = watch else {
+            return (quiet(line_ref) >= no_line).then_some(Kill::NoLine);
         };
-        let verdict = move || -> Option<Kill> {
-            if cancel.is_cancelled() {
-                return Some(Kill::Cancel);
-            }
-            if let Some(at) = final_ref.get() {
-                return (at.elapsed() >= exit_wait).then_some(Kill::ExitWait);
-            }
-            if limit.is_some_and(|limit| started.elapsed() >= limit) {
-                return Some(Kill::Limit);
-            }
-            let Some(watch) = watch else {
-                return (quiet(line_ref) >= no_line).then_some(Kill::NoLine);
-            };
-            if quiet(line_ref) >= exit_wait {
-                return Some(Kill::Silence);
-            }
-            if quiet(progress_ref) < stall {
-                return None;
-            }
-            let health = (watch.staging)();
-            if cancel.is_cancelled() {
-                return Some(Kill::Cancel);
-            }
-            if done_ref.load(Ordering::SeqCst) || final_ref.get().is_some() {
-                return None;
-            }
-            if !health.share_healthy {
-                return Some(Kill::ShareLost);
-            }
-            (watch.struggling)(Struggle::NoProgress);
-            progress_ref.store(ms_since(started), Ordering::SeqCst);
-            None
-        };
-        let watcher = scope.spawn(move || {
-            while !done_ref.load(Ordering::SeqCst) {
-                if reason_ref.get().is_none() {
-                    if let Some(kill) = verdict() {
-                        let _ = reason_ref.set(kill);
-                        inner_ref.cancel();
-                    }
-                }
-                std::thread::park_timeout(WATCH_EVERY);
-            }
-        });
-        let _stop = StopWatcher { done: &done, watcher: watcher.thread().clone() };
-        let inner_ctx = ToolCtx {
-            guard: ctx.guard,
-            host: ctx.host,
-            limits: ctx.limits,
-            cancel: inner.clone(),
-            on_output: ctx.on_output,
-            on_progress: ctx.on_progress,
-        };
-        run_recorded(&inner_ctx, program, args, out, None, false, &mut |line| {
+        if quiet(line_ref) >= exit_wait {
+            return Some(Kill::Silence);
+        }
+        if quiet(progress_ref) < stall {
+            return None;
+        }
+        let health = (watch.staging)();
+        if cancel.is_cancelled() {
+            return Some(Kill::Cancel);
+        }
+        if done.load(Ordering::SeqCst) || final_ref.get().is_some() {
+            return None;
+        }
+        if !health.share_healthy {
+            return Some(Kill::ShareLost);
+        }
+        (watch.struggling)(Struggle::NoProgress);
+        progress_ref.store(ms_since(started), Ordering::SeqCst);
+        None
+    };
+    // The first kill's reason is kept; `run_watched` then raises the inner token and asks no more.
+    let decide = move |done: &AtomicBool| match verdict(done) {
+        Some(kill) => {
+            let _ = reason_ref.set(kill);
+            true
+        }
+        None => false,
+    };
+    let ran = run_watched(ctx, decide, |inner_ctx| {
+        run_recorded(inner_ctx, program, args, out, None, false, &mut |line| {
             last_line.store(ms_since(started), Ordering::SeqCst);
             let line = line.strip_suffix('\r').unwrap_or(line);
             if ending.is_final(line) {

@@ -37,6 +37,8 @@ use lazymkv_tools::{
 use serde_json::json;
 
 /// Layer 2's three tools, each with the variable that names it (design part 12.1).
+/// The ceiling of every ffmpeg-suite run here, far above what the three-second made-up files take (T35-R11).
+const CEILING: Duration = Duration::from_secs(600);
 const MKVMERGE: (&str, Tool) = ("LAZYMKV_TEST_MKVMERGE", Tool::Mkvmerge);
 const FFPROBE: (&str, Tool) = ("LAZYMKV_TEST_FFPROBE", Tool::Ffprobe);
 const FFMPEG: (&str, Tool) = ("LAZYMKV_TEST_FFMPEG", Tool::Ffmpeg);
@@ -261,7 +263,7 @@ fn real_mkvmerge_keeps_zlib_on_a_pgs_track_and_ffprobe_lists_its_inflated_sizes(
     let made: Vec<(i64, u64)> = times.iter().copied().zip(sizes.iter().copied()).collect();
     assert_eq!(by_reader, made, "mkvmerge kept each event's time and bytes");
     let listing = job.join("subs/sub-0.packets.json");
-    assert_eq!(env.run(|ctx| packets(ctx, ffprobe, &packets_args(0, &evidence), &listing)).unwrap(), Ok(()));
+    assert_eq!(env.run(|ctx| packets(ctx, ffprobe, &packets_args(0, &evidence), &listing, CEILING)).unwrap(), Ok(()));
     let listed: PacketsFile = serde_json::from_slice(&std::fs::read(&listing).unwrap()).unwrap();
     let by_ffprobe: Vec<(i64, u64)> = listed
         .packets()
@@ -288,7 +290,8 @@ fn real_ffmpeg_step_10a_pass_writes_phase_0s_level_files_over_a_lavfi_file() {
     let probed = env.run(|ctx| probe(ctx, ffprobe, &raw, &label.join("ffprobe-streams.json"))).unwrap().unwrap();
     let audio = pass_streams(&probed.streams);
     assert_eq!(audio.iter().map(|s| (s.index, s.channels)).collect::<Vec<_>>(), [(1, 6), (2, 2)]);
-    let listed = env.run(|ctx| run_ffmpeg(ctx, ffmpeg, &layouts_args(), &work.join("ffmpeg-layouts.txt"), Some(&work)));
+    let layouts_out = work.join("ffmpeg-layouts.txt");
+    let listed = env.run(|ctx| run_ffmpeg(ctx, ffmpeg, &layouts_args(), &layouts_out, Some(&work), CEILING));
     let layouts = parse_layouts(&String::from_utf8_lossy(&listed.unwrap().unwrap().stdout)).unwrap();
     let main_centre = centre(&audio[0], &layouts);
     assert!(main_centre.has_fc && main_centre.guessed.is_none(), "{main_centre:?}");
@@ -300,7 +303,7 @@ fn real_ffmpeg_step_10a_pass_writes_phase_0s_level_files_over_a_lavfi_file() {
     std::fs::write(work.join("graph.txt"), &graph.text).unwrap();
     let args = ffmpeg_args(&raw.display().to_string(), &graph, true, Some("audio-proxy.mka.partial"));
     assert!(args.iter().any(|a| a == "-/filter_complex"), "K11: the pass hands its graph over as -/filter_complex graph.txt");
-    let pass = env.run(|ctx| run_ffmpeg(ctx, ffmpeg, &args, &work.join("pass.txt"), Some(&work))).unwrap();
+    let pass = env.run(|ctx| run_ffmpeg(ctx, ffmpeg, &args, &work.join("pass.txt"), Some(&work), CEILING)).unwrap();
     pass.unwrap_or_else(|why| panic!("{why}: {}", read(&work.join("pass.txt.stderr"))));
     let hashes = parse_streamhash(&read(&work.join("streamhash.txt")), audio.len()).unwrap();
     assert_eq!(hashes.iter().map(|(k, _)| *k).collect::<Vec<_>>(), [0, 1]);
@@ -324,7 +327,8 @@ fn real_ffmpeg_step_10a_pass_writes_phase_0s_level_files_over_a_lavfi_file() {
     }
     assert!(work.join("audio-proxy.mka.partial").is_file());
     let check = env.run(|ctx| {
-        run_ffmpeg(ctx, ffprobe, &proxy_check_args("audio-proxy.mka.partial"), &work.join("proxy-check.txt"), Some(&work))
+        let args = proxy_check_args("audio-proxy.mka.partial");
+        run_ffmpeg(ctx, ffprobe, &args, &work.join("proxy-check.txt"), Some(&work), CEILING)
     });
     check.unwrap().unwrap();
     let durations = proxy_check(&read(&work.join("proxy-check.json")), &graph.proxy).unwrap();
@@ -348,7 +352,8 @@ fn real_ffmpeg_streamhash_pass_lists_every_audio_stream() {
     let work = scratch.0.join("work/levels-j-t00");
     std::fs::create_dir_all(&work).unwrap();
     let args = streamhash_args(&raw, "streamhash.txt");
-    let run = env.run(|ctx| run_ffmpeg(ctx, ffmpeg, &args, &work.join("streamhash-ffmpeg.txt"), Some(&work))).unwrap();
+    let out = work.join("streamhash-ffmpeg.txt");
+    let run = env.run(|ctx| run_ffmpeg(ctx, ffmpeg, &args, &out, Some(&work), CEILING)).unwrap();
     run.unwrap_or_else(|why| panic!("{why}: {}", read(&work.join("streamhash-ffmpeg.txt.stderr"))));
     let text = read(&work.join("streamhash.txt"));
     let hashes = parse_streamhash(&text, 3).unwrap();

@@ -56,8 +56,8 @@ struct Summary {
     evidence_ms: Option<u64>,
 }
 
-/// Step 10's extraction and packet lists for one title (design part 10.2 steps 1 and 2; T5-R56). Def: T5-14.
-/// Use: T5-14, T5-18.
+/// Step 10's extraction and packet lists for one title (design part 10.2 steps 1 and 2; T5-R56). Each packet listing
+/// runs under `ceiling` (`pass_ceiling`, T35-R11). Def: T5-14. Use: T5-14, T5-18.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn extract(
     ctx: &ToolCtx,
@@ -67,10 +67,11 @@ pub(crate) fn extract(
     ident: &MkvmergeIdent,
     evidence: &Path,
     label_dir: &Path,
+    ceiling: Duration,
     log: &dyn Fn(&str),
 ) -> Result<Extracted, UnitError> {
     let mut summary = Summary::default();
-    let made = extract_into(ctx, mkvmerge, ffprobe, raw, ident, evidence, label_dir, log, &mut summary);
+    let made = extract_into(ctx, mkvmerge, ffprobe, raw, ident, evidence, label_dir, ceiling, log, &mut summary);
     let path = label_dir.join("probe-summary.json");
     match made {
         Ok(extracted) => {
@@ -121,6 +122,7 @@ fn extract_into(
     ident: &MkvmergeIdent,
     evidence: &Path,
     label_dir: &Path,
+    ceiling: Duration,
     log: &dyn Fn(&str),
     summary: &mut Summary,
 ) -> Result<Extracted, UnitError> {
@@ -178,7 +180,7 @@ fn extract_into(
         let out = subs.join(format!("sub-{n}.packets.json"));
         let name = format!("{key}/subs/sub-{n}.packets.json");
         let args = ffprobe::packets_args(stream, evidence);
-        match recorded(&name, ffprobe, &args, &out, log, || ffprobe::packets(ctx, ffprobe, &args, &out)) {
+        match recorded(&name, ffprobe, &args, &out, log, || ffprobe::packets(ctx, ffprobe, &args, &out, ceiling)) {
             Err(error) => return Err(UnitError::Failed(format!("ffprobe could not run: {error}"))),
             Ok(Err(message)) => return Err(UnitError::Failed(format!("subtitle stream s:{n}: {message}"))),
             Ok(Ok(())) => {}

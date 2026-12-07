@@ -1,13 +1,15 @@
 //! The ffprobe driver (design parts 5.3, 5.7): the streams read of step 9, below normal priority under
-//! `limits.header`, step 10's packet listing (below normal priority, no limit) and the argument list of step 10a's
-//! proxy check.
+//! `limits.header`, step 10's packet listing (below normal priority, under a ceiling) and the argument list of step
+//! 10a's proxy check.
 
 use std::io;
 use std::path::Path;
+use std::time::Duration;
 
 use lazymkv_core::ipc::CANCELLED;
 use lazymkv_core::recording::files::FfprobeStreams;
 
+use crate::ffmpeg::ceiling_passed;
 use crate::mkvmerge::{code_text, run_header, run_paused};
 use crate::record::{LineAction, ToolCtx};
 
@@ -49,15 +51,24 @@ pub fn packets_args(stream: i64, evidence: &Path) -> Vec<String> {
         .collect()
 }
 
-/// The packet listing of `args`, below normal priority, with no time limit (design part 5.3's 120 s covers only the
-/// header calls `mkvmerge -J` and `ffprobe -show_streams`), recorded into `out`, which is the listing
-/// `subs\sub-<n>.packets.json` names, read later by `core::verify::read_packets_file`. Exit code 0 gives `Ok`; a
-/// cancel gives `CANCELLED` and any other exit code `ffprobe exited with code <c>`, as phase 0's `probe-title.ps1`
-/// refuses any exit but 0 (design part 5.7 step 10). Def: T5-13. Use: T5-14, T5-24.
-pub fn packets(ctx: &ToolCtx, program: &Path, args: &[String], out: &Path) -> io::Result<Result<(), String>> {
-    let run = run_paused(ctx, program, args, out, None, &mut |_| LineAction::Continue)?;
+/// The packet listing of `args`, below normal priority, killed once `ceiling` has passed since its start (T35-R11;
+/// design part 5.3's 120 s covers only the header calls `mkvmerge -J` and `ffprobe -show_streams`), recorded into
+/// `out`, which is the listing `subs\sub-<n>.packets.json` names, read later by `core::verify::read_packets_file`.
+/// Exit code 0 gives `Ok`; a cancel gives `CANCELLED`, the ceiling `ffmpeg::ceiling_passed` (sentence 12), and any
+/// other exit code `ffprobe exited with code <c>`, as phase 0's `probe-title.ps1` refuses any exit but 0 (design part
+/// 5.7 step 10). Def: T5-13, T35-8. Use: T5-14, T5-24.
+pub fn packets(
+    ctx: &ToolCtx,
+    program: &Path,
+    args: &[String],
+    out: &Path,
+    ceiling: Duration,
+) -> io::Result<Result<(), String>> {
+    let run = run_paused(ctx, program, args, out, Some(ceiling), &mut |_| LineAction::Continue)?;
     Ok(if run.cancelled {
         Err(CANCELLED.to_string())
+    } else if run.timed_out {
+        Err(ceiling_passed(program, ceiling))
     } else if run.exit_code == Some(0) {
         Ok(())
     } else {
