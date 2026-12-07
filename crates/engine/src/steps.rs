@@ -48,11 +48,11 @@ use lazymkv_platform::{
     did_not_answer, rename_no_replace, rename_replacing, within, write_atomic, Ejector, Host, Platform, ProcessGuard,
     Reach, SecretStore, ShareConnector, SHARE_CALL_LIMIT,
 };
-use lazymkv_tools::makemkv::{Kill, EXIT_WAIT_PASSED, LISTING_PAST_LIMIT, SCAN_PAST_LIMIT};
+use lazymkv_tools::makemkv::{Kill, EXIT_WAIT_PASSED, LISTING_PAST_LIMIT, LISTING_SILENT, SCAN_PAST_LIMIT};
 use lazymkv_tools::{
     drive_list_args, find_tool, ident, ident_args, list_drives, probe, probe_args, remux, remux_args, rip, rip_args,
-    save_debug_log, scan, scan_args, snapshot, with_suffix, CancelToken, Limits, MakemkvFlags, RipOutcome, RunResult,
-    ScanOutcome, StagingHealth, ToolCtx,
+    save_debug_log, scan, scan_args, snapshot, with_suffix, CancelToken, Limits, MakemkvFlags, RipOutcome, RipWatch,
+    RunResult, ScanOutcome, StagingHealth, ToolCtx,
 };
 use serde_json::{json, Value};
 
@@ -862,9 +862,10 @@ impl Step<'_> {
     /// index <index>`. Its (version, licence code) is observed into the engine's MakeMKV state (S79), unless the step
     /// was cancelled. A listing the exit wait killed after its final message gives `failed(Unknown)` with
     /// `EXIT_WAIT_PASSED`, the process not having exited (design part 5.3, spec 10.4), and one a limit killed
-    /// `LISTING_PAST_LIMIT`, read from the listing's `kill` (review round 1 of pull request 3, R31). A listing with no
-    /// DRV line for the job's drive gives `failed(Unknown)` with `MakeMKV's drive listing has no drive <drive>` (RP-2).
-    /// A job's listing has no time limit (S57; Ruling W20 bounds only the checks).
+    /// `LISTING_PAST_LIMIT`, read from the listing's `kill` (review round 1 of pull request 3, R31). A listing that
+    /// printed no line for `stall_timeout_s` gives `failed(Unknown)` with `LISTING_SILENT` (T35-R9, T35-E8). A listing
+    /// with no DRV line for the job's drive gives `failed(Unknown)` with `MakeMKV's drive listing has no drive <drive>`
+    /// (RP-2). A job's listing has no time limit (S57; Ruling W20 bounds only the checks).
     fn listing(&self, program: &Path, failed: fn(Failure) -> Event) -> Result<(u32, RunSummary), StepResult> {
         let drive = self.job.record.drive.as_str();
         if drive.is_empty() {
@@ -892,7 +893,9 @@ impl Step<'_> {
         match listing.kill {
             Kill::ExitWait => return Err(unknown(failed, EXIT_WAIT_PASSED)),
             Kill::Limit => return Err(unknown(failed, LISTING_PAST_LIMIT)),
-            Kill::None | Kill::LineKill | Kill::Cancel => {}
+            Kill::NoLine => return Err(unknown(failed, LISTING_SILENT)),
+            // Only a rip is killed for silence or a lost share.
+            Kill::None | Kill::LineKill | Kill::Cancel | Kill::Silence | Kill::ShareLost => {}
         }
         match listing.index {
             Some(index) => {
@@ -1270,6 +1273,8 @@ impl Step<'_> {
         }
         let flags = self.flags(&record.profile);
         let health = || self.staging_health();
+        // Task 9 shows a struggling drive; until then the mark is dropped.
+        let watch = RipWatch { staging: &health, struggling: &|_| {} };
         let on_progress = |fraction: f64| (self.progress)(Some(key), fraction);
         let out = key_dir.join("rip.txt");
         let name = format!("{key}/rip.txt");
@@ -1288,7 +1293,7 @@ impl Step<'_> {
             }
             self.started(&name, &makemkvcon, &rip_args(&flags, drive, index, &rip_dir));
             let ripped = self.ctx(&on_progress, |ctx| {
-                rip(ctx, &makemkvcon, &flags, drive, index, planned.source(), &rip_dir, &out, &health)
+                rip(ctx, &makemkvcon, &flags, drive, index, planned.source(), &rip_dir, &out, &watch)
             });
             let ripped = match ripped {
                 Ok(ripped) => ripped,

@@ -23,7 +23,7 @@ use lazymkv_core::record::JobRecord;
 use lazymkv_core::settings::{version_triple, Settings};
 use lazymkv_core::toolver::{self, Standing};
 use lazymkv_platform::{rename_no_replace, write_atomic, Host, ProcessGuard, Reach, SecretStore, ShareConnector};
-use lazymkv_tools::makemkv::{Kill, EXIT_WAIT_PASSED, LISTING_PAST_LIMIT};
+use lazymkv_tools::makemkv::{Kill, EXIT_WAIT_PASSED, LISTING_PAST_LIMIT, LISTING_SILENT};
 use lazymkv_tools::{
     find_tool, list_drives, run_recorded, save_debug_log, with_suffix, CancelToken, Found, LineAction, Limits, ToolCtx,
     ToolLocation,
@@ -491,8 +491,9 @@ impl CheckEnv {
     /// prints a version of at least `makemkv_min_version` and no licence message. The check becomes the last one. A
     /// listing the check's cancel token ended is not observed and does not become the last check. The listing runs
     /// under `limits.header` (Ruling W20): one that limit killed is not ok with `LISTING_PAST_LIMIT`, reports no
-    /// version and is not observed; one the exit wait killed is not ok with `EXIT_WAIT_PASSED` (M2), with its version
-    /// reported and observed (S79). Def: T26. Use: T26.
+    /// version and is not observed; one that printed no line for `limits.no_line` is the same with `LISTING_SILENT`
+    /// (T35-E8); one the exit wait killed is not ok with `EXIT_WAIT_PASSED` (M2), with its version reported and
+    /// observed (S79). Def: T26. Use: T26.
     pub(crate) fn makemkv_check(&self, settings: &Settings, busy: bool) -> SelfTestCheck {
         let name = Tool::Makemkvcon.as_str();
         if busy {
@@ -522,6 +523,7 @@ impl CheckEnv {
             }
             // A listing the header limit killed is partial and may have stopped before a licence message (Ruling W20).
             Ok(listing) if listing.kill == Kill::Limit => (false, LISTING_PAST_LIMIT.to_string(), None),
+            Ok(listing) if listing.kill == Kill::NoLine => (false, LISTING_SILENT.to_string(), None),
             Ok(listing) => {
                 let summary = listing.summary;
                 self.makemkv.observe(summary.version.clone(), summary.licence.as_ref().map(|message| message.code));

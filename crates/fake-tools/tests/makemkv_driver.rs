@@ -7,12 +7,15 @@ use lazymkv_core::testsupport::{Scratch, ScratchExt};
 use lazymkv_platform::fakes::FakeHost;
 use lazymkv_engine::testkit::BusyRetry;
 use lazymkv_platform::StdProcessGuard;
-use lazymkv_tools::makemkv::Kill;
+use lazymkv_core::ipc::CANCELLED;
+use lazymkv_tools::makemkv::{Kill, EXIT_WAIT_PASSED, LISTING_SILENT, RIP_SHARE_LOST, RIP_SILENT, SCAN_SILENT};
 use lazymkv_tools::{
-    list_drives, rip, scan, CancelToken, Limits, MakemkvFlags, RipOutcome, RipRun, ScanOutcome, StagingHealth, ToolCtx,
+    list_drives, rip, scan, CancelToken, Limits, MakemkvFlags, RipOutcome, RipRun, RipWatch, ScanOutcome,
+    StagingHealth, Struggle, ToolCtx,
 };
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -32,6 +35,16 @@ const LICENCE: &str = "MSG:5050,0,0,\"Synthetic licence message\",\"Synthetic li
 const REJECTED: &str = "MSG:1009,0,1,\"Profile parsing error: synthetic\",\"Profile parsing error: %1\",\"synthetic\"\n";
 const DRIVES: &str = "DRV:0,2,999,12,\"BD-RE SYNTHETIC DRIVE 1.00 SERIAL\",\"SYNTHETIC_MOVIE\",\"tok0\"\nDRV:1,256,999,0,\"\",\"\",\"\"\nMSG:5010,0,0,\"Failed to open disc\",\"Failed to open disc\"\n";
 const HEALTHY: StagingHealth = StagingHealth { share_healthy: true, out_of_space: false };
+const LOST: StagingHealth = StagingHealth { share_healthy: false, out_of_space: false };
+const MOVED: &str = "PRGV:65536,65536,65536\n";
+const SAVE_FAILED: &str = concat!(
+    "MSG:5003,0,2,\"Failed to save title 0 to file title_t00.mkv\",\"Failed to save title %1 to file %2\",",
+    "\"0\",\"title_t00.mkv\"\n"
+);
+const WRITE_ERROR: &str = concat!(
+    "MSG:2019,0,3,\"Error 'The disk is full' occurred while writing 'title_t00.mkv' at offset '4096'\",",
+    "\"Error '%1' occurred while writing '%2' at offset '%3'\",\"The disk is full\",\"title_t00.mkv\",\"4096\"\n"
+);
 
 /// A stand-in makemkvcon64 in `<scratch>/tools/` with its scenario and replay files beside it (S15).
 fn stand_in(scratch: &Scratch, scenario: &str, files: &[(&str, &[u8])]) -> PathBuf {
@@ -118,16 +131,47 @@ fn scan_once(scratch: &Scratch, env: &Env, stdout: &[u8], exit_code: i32) -> (Sc
     (outcome, out)
 }
 
-/// Runs one rip of title index 0 (source 00800.mpls) under `scenario`, with `rip.txt` holding `stdout`.
-fn rip_once(scratch: &Scratch, env: &Env, scenario: &str, stdout: &str, staging: StagingHealth) -> (RipRun, PathBuf, PathBuf) {
+/// Every mark a rip's watch was given, in order.
+#[derive(Default)]
+struct Marks(Mutex<Vec<Struggle>>);
+
+impl Marks {
+    fn taken(&self) -> Vec<Struggle> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+/// Runs one rip of title index 0 (source 00800.mpls) under `scenario`, with `rip.txt` holding `stdout`; `staging`
+/// answers the watch's share check and `marks` keeps what it marked.
+fn rip_watched(
+    scratch: &Scratch,
+    env: &Env,
+    scenario: &str,
+    stdout: &str,
+    staging: &(dyn Fn() -> StagingHealth + Sync),
+    marks: &Marks,
+) -> (RipRun, PathBuf, PathBuf) {
     let program = stand_in(scratch, scenario, &[("rip.txt", stdout.as_bytes()), ("placeholder.mkv", b"placeholder bytes")]);
     let dir = scratch.0.join("staging/j-1/rip/t00-00800");
     let out = scratch.0.join("job/t00-00800/rip.txt");
     fs::create_dir_all(&dir).unwrap();
     fs::create_dir_all(out.parent().unwrap()).unwrap();
     let source = TitleSource::File { name: "00800.mpls".to_string() };
-    let ran = env.run(|ctx| rip(ctx, &program, &flags(scratch), 0, 0, source, &dir, &out, &|| staging)).unwrap();
+    let struggling = |struggle: Struggle| marks.0.lock().unwrap().push(struggle);
+    let watch = RipWatch { staging, struggling: &struggling };
+    let ran = env.run(|ctx| rip(ctx, &program, &flags(scratch), 0, 0, source, &dir, &out, &watch)).unwrap();
     (ran, dir, out)
+}
+
+/// `rip_watched` with a share that always answers `staging`, and the marks dropped.
+fn rip_once(
+    scratch: &Scratch,
+    env: &Env,
+    scenario: &str,
+    stdout: &str,
+    staging: StagingHealth,
+) -> (RipRun, PathBuf, PathBuf) {
+    rip_watched(scratch, env, scenario, stdout, &move || staging, &Marks::default())
 }
 
 const ONE_MKV: &str = r#"{"responses":[{"args_contain":["mkv","disc:0"],"stdout":"rip.txt",
@@ -457,7 +501,8 @@ fn a_rip_whose_title_folder_cannot_be_listed_is_classed_with_the_staging_share()
     assert_ne!(unlisted.kind(), std::io::ErrorKind::NotFound, "the guard: a file is not a missing folder");
     let rip_with = |staging: StagingHealth| {
         let source = TitleSource::File { name: "00800.mpls".to_string() };
-        env.run(|ctx| rip(ctx, &program, &flags(&scratch), 0, 0, source, &dir, &out, &|| staging))
+        let watch = RipWatch { staging: &move || staging, struggling: &|_| {} };
+        env.run(|ctx| rip(ctx, &program, &flags(&scratch), 0, 0, source, &dir, &out, &watch))
             .expect("a folder that cannot be listed fails the title, it is not an error of the run")
     };
 
@@ -477,19 +522,24 @@ fn a_rip_whose_title_folder_cannot_be_listed_is_classed_with_the_staging_share()
     assert!(message.contains(&dir.display().to_string()), "{message}");
 }
 
+/// T35-R7: a rip the exit wait killed after its final message is classed by the share check with "read errors" true,
+/// so a healthy share gives `MediaReadError`, and its message is sentence 7. The exit wait is also the silence limit
+/// before the final message, so it is 2 s here: long enough for a freshly copied stand-in to print its first line
+/// while the other tests run.
 #[test]
 fn a_rip_that_does_not_exit_within_the_exit_wait_is_killed_and_fails_saying_so() {
     let scratch = Scratch::new("rip-exit-wait");
     let mut env = Env::new();
-    env.limits.exit_wait = Duration::from_millis(300);
+    env.limits.exit_wait = Duration::from_secs(2);
     env.watchdog();
     let scenario = r#"{"responses":[{"args_contain":["mkv","disc:0"],"stdout":"rip.txt","hang_after_line":4}]}"#;
-    let started = Instant::now();
     let (ran, _, _) = rip_once(&scratch, &env, scenario, &format!("{VERSION}{ADDED_0}{SAVING}{SAVED}{FILLER}"), HEALTHY);
-    assert!(started.elapsed() < Duration::from_secs(20));
     let (failure, message) = rip_failure(&ran.outcome);
-    assert_eq!(failure, UNKNOWN);
-    assert_eq!(message, "makemkvcon did not exit within exit_wait_min of its final message and was killed");
+    assert_eq!(failure, Failure { class: FailureClass::MediaReadError, output: None });
+    assert_eq!(message, format!("{EXIT_WAIT_PASSED}: process did not exit"));
+    let sentence =
+        "makemkvcon did not exit within exit_wait_min of its final message and was killed: process did not exit";
+    assert_eq!(message, sentence);
     assert!(ran.run.timed_out);
     assert!(!ran.run.cancelled);
 }
@@ -510,4 +560,248 @@ fn another_makemkvcon_running_fails_the_step_naming_it() {
     env.host.set_running(vec!["MakeMKV.exe".to_string()]);
     let (ran, _, _) = rip_once(&scratch, &env, ONE_MKV, &format!("{VERSION}{ADDED_0}{SAVING}{SAVED}"), HEALTHY);
     assert_eq!(rip_failure(&ran.outcome), (UNKNOWN, "another MakeMKV process is running: MakeMKV.exe".to_string()));
+}
+
+// ---- The watchdogs of makemkvcon (T35-R5 to T35-R9) ----
+
+/// The shape of `movie-direct-rip-stall`, shortened (T35-E6): the first lines and a `PRGV` line, then the same `PRGV`
+/// line twice with 500 ms before each, then a moved `PRGV` line and the success summary. The title is saved.
+const STALLED_RIP: &str = r#"{"responses":[{"args_contain":["mkv","disc:0"],"stdout":"rip.txt",
+    "pauses":[{"after_line":4,"ms":500},{"after_line":5,"ms":500}],
+    "creates":[{"dir_arg_from_end":1,"name":"title_t00.mkv","copy_from":"placeholder.mkv"}]}]}"#;
+
+fn stalled_text() -> String {
+    format!("{VERSION}{ADDED_0}{SAVING}{PROGRESS}{PROGRESS}{PROGRESS}{MOVED}{SAVED}")
+}
+
+/// The shape of `movie-direct-hang`: the first three lines, then silence until killed.
+const SILENT_RIP: &str = r#"{"responses":[{"args_contain":["mkv","disc:0"],"stdout":"rip.txt","hang_after_line":3}]}"#;
+
+/// A rip that exits 1 with no file, as `movie-direct-read-errors` and `movie-direct-write-error` do.
+const FAILED_RIP: &str = r#"{"responses":[{"args_contain":["mkv","disc:0"],"stdout":"rip.txt","exit_code":1}]}"#;
+
+/// `count` read errors after the first three lines, then `MSG:5003` and the final `MSG:5037`.
+fn read_errors_text(count: usize) -> String {
+    format!("{VERSION}{ADDED_0}{SAVING}{}{SAVE_FAILED}{FAILED}", READ_ERROR.repeat(count))
+}
+
+const MEDIA_READ_ERROR: Failure = Failure { class: FailureClass::MediaReadError, output: None };
+
+/// T35-R6: each time `stall` passes without progress the share is asked; a healthy one marks the drive and the count
+/// starts again, so the rip goes on and saves its title.
+#[test]
+fn a_rip_without_progress_and_a_healthy_share_is_marked_struggling_and_goes_on() {
+    let scratch = Scratch::new("rip-stall-healthy");
+    let mut env = Env::new();
+    env.limits.stall = Duration::from_millis(100);
+    env.watchdog();
+    let marks = Marks::default();
+    let asked = AtomicUsize::new(0);
+    let staging = || {
+        asked.fetch_add(1, Ordering::SeqCst);
+        HEALTHY
+    };
+    let (ran, dir, _) = rip_watched(&scratch, &env, STALLED_RIP, &stalled_text(), &staging, &marks);
+    assert_eq!(ran.outcome, RipOutcome::Ripped { file: dir.join("title_t00.mkv") });
+    let taken = marks.taken();
+    assert!(taken.contains(&Struggle::NoProgress), "{taken:?}");
+    assert!(!taken.contains(&Struggle::ReadErrors), "{taken:?}");
+    // The count starts again after a healthy answer, so one stall asks the share again.
+    assert!(asked.load(Ordering::SeqCst) > 1, "asked {} times", asked.load(Ordering::SeqCst));
+}
+
+/// T35-R6: a rip without progress whose staging share does not answer is ended, failing as `Output` with
+/// `ShareUnreachable` and sentence 8.
+#[test]
+fn a_rip_without_progress_and_a_lost_share_is_ended_as_output() {
+    let scratch = Scratch::new("rip-stall-lost");
+    let mut env = Env::new();
+    env.limits.stall = Duration::from_millis(100);
+    env.watchdog();
+    let marks = Marks::default();
+    let (ran, _, _) = rip_watched(&scratch, &env, STALLED_RIP, &stalled_text(), &|| LOST, &marks);
+    let (failure, message) = rip_failure(&ran.outcome);
+    assert_eq!(failure, Failure { class: FailureClass::Output, output: Some(OutputCause::ShareUnreachable) });
+    assert_eq!(message, RIP_SHARE_LOST);
+    assert_eq!(
+        RIP_SHARE_LOST,
+        "makemkvcon made no progress for stall_timeout_s and the staging share does not answer; the rip was ended"
+    );
+    assert_eq!(ran.run.exit_code, None, "the stand-in was killed");
+    assert!(!ran.run.cancelled);
+    assert!(marks.taken().is_empty(), "{:?}", marks.taken());
+}
+
+/// T35-R6: the share is asked each time `stall` passes, not once, so a share that drops later in one long stall is
+/// still seen and ends the rip.
+#[test]
+fn a_share_lost_later_in_one_stall_still_ends_the_rip() {
+    let scratch = Scratch::new("rip-stall-lost-later");
+    let mut env = Env::new();
+    env.limits.stall = Duration::from_millis(100);
+    env.watchdog();
+    let marks = Marks::default();
+    let asked = AtomicUsize::new(0);
+    let staging = || if asked.fetch_add(1, Ordering::SeqCst) == 0 { HEALTHY } else { LOST };
+    let (ran, _, _) = rip_watched(&scratch, &env, STALLED_RIP, &stalled_text(), &staging, &marks);
+    let (failure, message) = rip_failure(&ran.outcome);
+    assert_eq!(failure, Failure { class: FailureClass::Output, output: Some(OutputCause::ShareUnreachable) });
+    assert_eq!(message, RIP_SHARE_LOST);
+    assert_eq!(marks.taken(), vec![Struggle::NoProgress], "the healthy first answer marked the drive");
+    assert_eq!(ran.run.exit_code, None, "the stand-in was killed");
+}
+
+/// T35-R7: a rip that prints no line for `exit_wait` before its final message is killed, and a healthy share classes
+/// it as `MediaReadError` with sentence 6.
+#[test]
+fn a_silent_rip_is_killed_after_the_exit_wait_and_fails_as_media_read_error() {
+    let scratch = Scratch::new("rip-silent");
+    let mut env = Env::new();
+    env.limits.exit_wait = Duration::from_millis(300);
+    env.limits.stall = Duration::from_secs(10);
+    env.watchdog();
+    let (ran, _, _) = rip_once(&scratch, &env, SILENT_RIP, &format!("{VERSION}{ADDED_0}{SAVING}{SAVED}"), HEALTHY);
+    let (failure, message) = rip_failure(&ran.outcome);
+    assert_eq!(failure, MEDIA_READ_ERROR);
+    assert_eq!(message, RIP_SILENT);
+    assert_eq!(RIP_SILENT, "makemkvcon printed no line for exit_wait_min and was killed: process did not exit");
+    assert_eq!(ran.run.exit_code, None);
+    assert!(ran.run.timed_out);
+    assert!(!ran.run.cancelled);
+}
+
+/// T35-R7: the silent rip's share check comes first, so a lost share gives `Output` with `ShareUnreachable`.
+#[test]
+fn a_silent_rip_with_the_share_lost_fails_as_output() {
+    let scratch = Scratch::new("rip-silent-lost");
+    let mut env = Env::new();
+    env.limits.exit_wait = Duration::from_millis(300);
+    env.limits.stall = Duration::from_secs(10);
+    env.watchdog();
+    let (ran, _, _) = rip_once(&scratch, &env, SILENT_RIP, &format!("{VERSION}{ADDED_0}{SAVING}{SAVED}"), LOST);
+    let (failure, message) = rip_failure(&ran.outcome);
+    assert_eq!(failure, Failure { class: FailureClass::Output, output: Some(OutputCause::ShareUnreachable) });
+    assert_eq!(message, RIP_SILENT);
+}
+
+/// T35-R8: more than `read_error_rate` read errors within a minute mark the drive struggling; the rip still ends by
+/// itself and fails as `MediaReadError`.
+#[test]
+fn more_read_errors_in_a_minute_than_the_rate_mark_the_drive_struggling() {
+    let scratch = Scratch::new("rip-read-errors");
+    let mut env = Env::new();
+    env.limits.read_error_rate = 20;
+    let marks = Marks::default();
+    let (ran, _, _) = rip_watched(&scratch, &env, FAILED_RIP, &read_errors_text(25), &|| HEALTHY, &marks);
+    assert_eq!(marks.taken(), vec![Struggle::ReadErrors]);
+    let (failure, _) = rip_failure(&ran.outcome);
+    assert_eq!(failure, MEDIA_READ_ERROR);
+    assert_eq!(ran.run.exit_code, Some(1));
+}
+
+/// T35-R8: exactly the rate does not mark the drive.
+#[test]
+fn read_errors_at_the_rate_do_not_mark_it() {
+    let scratch = Scratch::new("rip-read-errors-rate");
+    let mut env = Env::new();
+    env.limits.read_error_rate = 25;
+    let marks = Marks::default();
+    let (ran, _, _) = rip_watched(&scratch, &env, FAILED_RIP, &read_errors_text(25), &|| HEALTHY, &marks);
+    assert!(marks.taken().is_empty(), "{:?}", marks.taken());
+    assert_eq!(rip_failure(&ran.outcome).0, MEDIA_READ_ERROR);
+}
+
+/// Z14 (review focus 5): a `MSG:2003` line is a line, so a rip that prints only read errors for longer than the exit
+/// wait is never killed as silent. The shape of `movie-direct-read-errors-slow`: 30 read errors with 100 ms before
+/// each, then the same ending. The exit wait is 2 s, so a freshly copied stand-in's start stays well under it.
+#[test]
+fn a_rip_that_keeps_printing_read_errors_is_never_killed_as_silent() {
+    let scratch = Scratch::new("rip-read-errors-slow");
+    let mut env = Env::new();
+    env.limits.exit_wait = Duration::from_secs(2);
+    env.watchdog();
+    let pauses: Vec<String> = (3..33).map(|line| format!(r#"{{"after_line":{line},"ms":100}}"#)).collect();
+    let scenario = format!(
+        r#"{{"responses":[{{"args_contain":["mkv","disc:0"],"stdout":"rip.txt","exit_code":1,"pauses":[{}]}}]}}"#,
+        pauses.join(",")
+    );
+    let started = Instant::now();
+    let (ran, _, _) = rip_once(&scratch, &env, &scenario, &read_errors_text(30), HEALTHY);
+    assert!(started.elapsed() > env.limits.exit_wait, "{:?}", started.elapsed());
+    assert_eq!(ran.run.exit_code, Some(1), "the run ended by itself");
+    assert!(!ran.run.timed_out);
+    assert_eq!(rip_failure(&ran.outcome).0, MEDIA_READ_ERROR);
+}
+
+/// The shape of `movie-direct-write-error`: one `MSG:2019`, then `MSG:5003` and the final message, exit 1.
+#[test]
+fn a_write_error_fails_the_title_as_output() {
+    let scratch = Scratch::new("rip-write-error");
+    let env = Env::new();
+    let text = format!("{VERSION}{ADDED_0}{SAVING}{WRITE_ERROR}{SAVE_FAILED}{FAILED}");
+    let (ran, _, _) = rip_once(&scratch, &env, FAILED_RIP, &text, HEALTHY);
+    let (failure, _) = rip_failure(&ran.outcome);
+    assert_eq!(failure, Failure { class: FailureClass::Output, output: Some(OutputCause::WriteError) });
+}
+
+/// T35-R9 and T35-E5: a scan that prints no line for `no_line` before its final message is killed and fails as
+/// `Unknown` with sentence 9, well inside the scan's own limit. The shape of `movie-direct-scan-hang`.
+#[test]
+fn a_silent_scan_is_killed_after_the_stall_limit() {
+    let scratch = Scratch::new("scan-silent");
+    let mut env = Env::new();
+    env.limits.no_line = Duration::from_millis(300);
+    env.limits.scan = Duration::from_secs(10);
+    env.watchdog();
+    let program = stand_in(&scratch,
+        r#"{"responses":[{"args_contain":["info","disc:0"],"stdout":"scan.txt","hang_after_line":0}]}"#,
+        &[("scan.txt", format!("{VERSION}{ADDED_0}").as_bytes())]);
+    let out = scratch.0.join("job/scan.txt");
+    fs::create_dir_all(out.parent().unwrap()).unwrap();
+    let outcome = env.run(|ctx| scan(ctx, &program, &flags(&scratch), 0, &out)).unwrap();
+    assert_eq!(scan_failure(&outcome), (UNKNOWN, SCAN_SILENT.to_string()));
+    assert_eq!(SCAN_SILENT, "the scan printed no line for stall_timeout_s and was killed");
+}
+
+/// T35-R9 and T35-E8: a drive listing without a limit of its own that prints no line for `no_line` before its final
+/// message is killed as `NoLine`. The shape of `movie-direct-listing-hang`.
+#[test]
+fn a_silent_job_listing_is_killed_after_the_stall_limit() {
+    let scratch = Scratch::new("drive-list-silent");
+    let mut env = Env::new();
+    env.limits.no_line = Duration::from_millis(300);
+    env.watchdog();
+    let program = stand_in(&scratch,
+        r#"{"responses":[{"args_contain":["info","disc:9999"],"stdout":"drive-list.txt","hang_after_line":1}]}"#,
+        &[("drive-list.txt", DRIVES.as_bytes())]);
+    let out = scratch.0.join("job/drive-list.txt");
+    fs::create_dir_all(out.parent().unwrap()).unwrap();
+    let listing = env.run(|ctx| list_drives(ctx, &program, false, "tok0", &out, None)).unwrap();
+    assert_eq!(listing.kill, Kill::NoLine);
+    assert!(listing.run.timed_out);
+    assert!(!listing.run.cancelled);
+    assert_eq!(
+        LISTING_SILENT,
+        "makemkvcon printed no line of the drive listing for stall_timeout_s and was killed"
+    );
+}
+
+/// Review focus 2 and T35-R6: a cancel raised while the share is asked waits for its answer and then wins, so the rip
+/// ends as cancelled and the drive is not marked.
+#[test]
+fn a_cancel_during_the_share_check_ends_the_rip_as_cancelled() {
+    let scratch = Scratch::new("rip-stall-cancel");
+    let mut env = Env::new();
+    env.limits.stall = Duration::from_millis(100);
+    let marks = Marks::default();
+    let cancel = env.cancel.clone();
+    let staging = move || {
+        cancel.cancel();
+        std::thread::sleep(Duration::from_millis(300));
+        HEALTHY
+    };
+    let (ran, _, _) = rip_watched(&scratch, &env, STALLED_RIP, &stalled_text(), &staging, &marks);
+    assert_eq!(rip_failure(&ran.outcome), (UNKNOWN, CANCELLED.to_string()));
+    assert!(ran.run.cancelled);
+    assert!(marks.taken().is_empty(), "{:?}", marks.taken());
 }

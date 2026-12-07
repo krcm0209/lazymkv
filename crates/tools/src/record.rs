@@ -103,14 +103,14 @@ pub struct Limits {
     /// The pause a driver takes after any kill before it returns, so that no `makemkvcon` call starts within this
     /// time of a kill (design part 5.3, S56). Task 13's drivers sleep it; `run_recorded` does not.
     pub after_kill: Duration,
-    /// How long a rip's progress may stand still before the drive is marked struggling (`stall_timeout_s`). Nothing
-    /// reads it before the watchdog of a later task (T35-E5).
+    /// How long a rip's progress may stand still before the staging share is asked and the drive is marked
+    /// struggling (`stall_timeout_s`; T35-R6, T35-E5).
     pub stall: Duration,
     /// How long a scan, a drive listing or an `mkvmerge` run without a progress line may print no line
-    /// (`stall_timeout_s`). Nothing reads it before the watchdog of a later task (T35-E5).
+    /// (`stall_timeout_s`; T35-R9, T35-E5). The makemkvcon drivers read it; `mkvmerge`'s rule is a later task's.
     pub no_line: Duration,
-    /// How many read errors a rip may report before it counts as failing (`read_error_rate`). Nothing reads it before
-    /// the watchdog of a later task.
+    /// How many read errors a rip may report within 60 s before its drive is marked struggling (`read_error_rate`;
+    /// T35-R8).
     pub read_error_rate: u32,
 }
 

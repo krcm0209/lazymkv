@@ -2,19 +2,20 @@
 //! no other MakeMKV process runs, records its run with `run_recorded`, reads each line with `LineReader`, kills the
 //! run past its limits, and pauses `limits.after_kill` after any kill before it returns (S55 to S59).
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::fs;
 use std::io;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::thread::Thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use lazymkv_core::disc::TitleSource;
 use lazymkv_core::ipc::CANCELLED;
-use lazymkv_core::job::{classify_title_failure, Failure, FailureClass};
+use lazymkv_core::job::{classify_title_failure, Failure, FailureClass, OutputCause};
 use lazymkv_core::robot::{self, lines::{Call, LineEvent, LineReader, RunSummary}};
 use lazymkv_platform::{did_not_answer, within, Host, SHARE_CALL_LIMIT};
 
@@ -107,8 +108,10 @@ pub struct DriveListing {
 /// by the exit wait after its `MSG:5010` (`run.timed_out`) or by the cancel (`run.cancelled`). With `Some(limit)`, as
 /// the MakeMKV check at engine start and the self-test pass `limits.header` (Ruling W20, amending S57 for the listings
 /// outside a job), it is also killed once `limit` has passed since the call started with no `MSG:5010` yet, which
-/// sets `kill` to `Kill::Limit` and `run.timed_out`. `kill` is what `run_makemkv` reports. Def: T13; T3-19 adds
-/// `limit`. Use: T23, T26, T3-19.
+/// sets `kill` to `Kill::Limit` and `run.timed_out`. With or without a limit, a listing that prints no line for
+/// `limits.no_line` before its final message is killed as `Kill::NoLine` with `run.timed_out` (T35-R9, T35-E8);
+/// whichever passes first ends it. `kill` is what `run_makemkv` reports. Def: T13; T3-19 adds `limit`. Use: T23, T26,
+/// T3-19.
 pub fn list_drives(
     ctx: &ToolCtx,
     program: &Path,
@@ -117,7 +120,8 @@ pub fn list_drives(
     out: &Path,
     limit: Option<Duration>,
 ) -> io::Result<DriveListing> {
-    let (run, summary, kill) = run_makemkv(ctx, program, &drive_list_args(debug), out, limit, Call::DriveList)?;
+    let args = drive_list_args(debug);
+    let (run, summary, kill) = run_makemkv(ctx, program, &args, out, limit, Call::DriveList, None)?;
     Ok(DriveListing { index: drive_index(&summary.drives, drive), summary, run, kill })
 }
 
@@ -134,21 +138,27 @@ pub enum ScanOutcome {
 
 /// Runs and records the scan into `out`, killing it past `limits.scan` while it has not printed its final message, and
 /// by the exit wait after it (S57); the engine lists the drives and retries once after the limit's kill (RP-5; design
-/// parts 5.3, 5.4 step 4). Every call writes `out` from the start (S58). A message the table of message classes
-/// names gives `Failed` with its class and text (T35-R4), `MSG:1009` gives `ProfileRejected`, and a scan without
-/// `MSG:5011` and a `TCOUNT` line fails whatever its exit code. Def: T13. Use: T23.
+/// parts 5.3, 5.4 step 4). A scan that prints no line for `limits.no_line` before its final message is killed and
+/// fails as `Unknown` with `SCAN_SILENT` (T35-R9, T35-E5). Every call writes `out` from the start (S58). A message the
+/// table of message classes names gives `Failed` with its class and text (T35-R4), `MSG:1009` gives
+/// `ProfileRejected`, and a scan without `MSG:5011` and a `TCOUNT` line fails whatever its exit code. Def: T13.
+/// Use: T23.
 pub fn scan(ctx: &ToolCtx, program: &Path, flags: &MakemkvFlags, drive: u32, out: &Path) -> io::Result<ScanOutcome> {
     let failed = |failure, message: &str| ScanOutcome::Failed { failure, message: message.to_string() };
-    let ran = run_makemkv(ctx, program, &scan_args(flags, drive), out, Some(ctx.limits.scan), Call::Scan);
+    let args = scan_args(flags, drive);
+    let ran = run_makemkv(ctx, program, &args, out, Some(ctx.limits.scan), Call::Scan, None);
     let (run, summary, kill) = match ran {
         Ok(ran) => ran,
         Err(error) => return busy_message(error).map(|message| failed(UNKNOWN, &message)),
     };
     Ok(match kill {
         Kill::Limit => failed(UNKNOWN, SCAN_PAST_LIMIT),
+        Kill::NoLine => failed(UNKNOWN, SCAN_SILENT),
+        // T35-R7: a scan the exit wait killed stays `Unknown`; it wrote nothing to staging.
         Kill::ExitWait => failed(UNKNOWN, EXIT_WAIT_PASSED),
         Kill::Cancel => failed(UNKNOWN, CANCELLED),
-        Kill::None | Kill::LineKill => {
+        // Only a rip is killed for silence or a lost share.
+        Kill::None | Kill::LineKill | Kill::Silence | Kill::ShareLost => {
             if let Some((class, message)) = &summary.classed {
                 failed(Failure { class: *class, output: None }, &message.text)
             } else if let Some(text) = &summary.profile_rejected {
@@ -163,14 +173,33 @@ pub fn scan(ctx: &ToolCtx, program: &Path, flags: &MakemkvFlags, drive: u32, out
     })
 }
 
-/// `classify_title_failure`'s first two arguments, read when a rip has failed (design part 5.6 step 6). Def: T13.
-/// Use: T23.
+/// `classify_title_failure`'s first two arguments, read when a rip has failed (design part 5.6 step 6) and when a
+/// rip has made no progress for `limits.stall` (T35-R6). Def: T13. Use: T23.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StagingHealth {
     /// Whether the staging share can be reached.
     pub share_healthy: bool,
     /// Whether the staging share is out of space.
     pub out_of_space: bool,
+}
+
+/// Why a rip marks its drive as struggling (design part 9.3). Def: T35-7. Use: T35-7, T35-9.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Struggle {
+    /// `limits.stall` passed without progress while the staging share answered (T35-R6).
+    NoProgress,
+    /// More than `limits.read_error_rate` read errors came within 60 s (T35-R8).
+    ReadErrors,
+}
+
+/// What a rip asks and tells while it runs (T35-R6, T35-R8). Both are called from the driver's own threads, so they
+/// must be `Sync`. Def: T35-7. Use: T35-7, T35-9.
+pub struct RipWatch<'a> {
+    /// The staging share's health: asked each time `limits.stall` passes without progress, and once when the rip has
+    /// failed.
+    pub staging: &'a (dyn Fn() -> StagingHealth + Sync),
+    /// Told that the drive is struggling, and why.
+    pub struggling: &'a (dyn Fn(Struggle) + Sync),
 }
 
 /// How a rip ended (design part 5.6 step 6). Def: T13. Use: T23.
@@ -200,9 +229,11 @@ pub struct RipRun {
 
 /// Runs and records one title's rip into `out`, with the index guard (design part 5.6 step 6). `title` is the title's
 /// index in the scan and `source` how the guard recognises it; `dir` is the title's empty rip folder. A mismatch kills
-/// the rip; a licence message does not (S59). `staging` is read only when the rip has failed. A title folder that
-/// cannot be listed fails the title, classed like any failed title (review round 1, V6); `Err` comes only from a run
-/// that could not be started or recorded, never from S55's refusal, which is `Failed`. Def: T13. Use: T23.
+/// the rip; a licence message does not (S59). `watch.staging` is read when the rip has failed and by the stall rule;
+/// `watch.struggling` is told of a stall on a healthy share and of too many read errors (T35-R6, T35-R8). A title
+/// folder that cannot be listed fails the title, classed like any failed title (review round 1, V6); `Err` comes only
+/// from a run that could not be started or recorded, never from S55's refusal, which is `Failed`. Def: T13; T35-7
+/// replaces `staging` with `watch`. Use: T23.
 #[allow(clippy::too_many_arguments)]
 pub fn rip(
     ctx: &ToolCtx,
@@ -213,10 +244,11 @@ pub fn rip(
     source: TitleSource,
     dir: &Path,
     out: &Path,
-    staging: &dyn Fn() -> StagingHealth,
+    watch: &RipWatch,
 ) -> io::Result<RipRun> {
     let call = Call::Rip { index: title, source };
-    let (run, summary, kill) = match run_makemkv(ctx, program, &rip_args(flags, drive, title, dir), out, None, call) {
+    let args = rip_args(flags, drive, title, dir);
+    let (run, summary, kill) = match run_makemkv(ctx, program, &args, out, None, call, Some(watch)) {
         Ok(ran) => ran,
         Err(error) => {
             let message = busy_message(error)?;
@@ -233,12 +265,16 @@ pub fn rip(
             return Ok(RipRun { outcome, run, summary: RunSummary::default() });
         }
     };
-    let outcome = rip_outcome(&run, &summary, kill, dir, staging);
+    let outcome = rip_outcome(&run, &summary, kill, dir, watch.staging);
     Ok(RipRun { outcome, run, summary })
 }
 
 /// The verdict of a rip that ran, in design part 5.6 step 6's order: the kills, the index guard, a licence message,
 /// a message of another class the table names (T35-R4), a rejected profile, then the summary and the title folder.
+/// A rip ended for a lost share fails as `Output` with `ShareUnreachable` and `RIP_SHARE_LOST`, and asks the share no
+/// more (T35-R6). A rip killed for silence or by the exit wait is classed by `staging` with "read errors" true, with
+/// `RIP_SILENT` or `EXIT_WAIT_PASSED` and `: process did not exit` (T35-R7).
+///
 /// A title folder that cannot be listed is a failed title, classed with `staging` like any other (spec 10.2: the
 /// share is checked first), and the listing error, naming the folder, is appended to the message (review round 1, V6).
 /// The listing runs through `within(SHARE_CALL_LIMIT, ..)`: a share that does not answer is the error
@@ -251,10 +287,21 @@ fn rip_outcome(
     staging: &dyn Fn() -> StagingHealth,
 ) -> RipOutcome {
     let failed = |message: String| RipOutcome::Failed { failure: UNKNOWN, message };
+    let did_not_exit = |message: String| {
+        let health = staging();
+        let failure = classify_title_failure(health.share_healthy, health.out_of_space, summary.write_error, true);
+        RipOutcome::Failed { failure, message }
+    };
     match kill {
         Kill::Cancel => return failed(CANCELLED.to_string()),
-        Kill::ExitWait => return failed(EXIT_WAIT_PASSED.to_string()),
-        Kill::None | Kill::Limit | Kill::LineKill => {}
+        Kill::ShareLost => {
+            let failure = Failure { class: FailureClass::Output, output: Some(OutputCause::ShareUnreachable) };
+            return RipOutcome::Failed { failure, message: RIP_SHARE_LOST.to_string() };
+        }
+        Kill::Silence => return did_not_exit(RIP_SILENT.to_string()),
+        Kill::ExitWait => return did_not_exit(format!("{EXIT_WAIT_PASSED}{DID_NOT_EXIT}")),
+        // A rip has no limit and no no-line rule of its own.
+        Kill::None | Kill::Limit | Kill::NoLine | Kill::LineKill => {}
     }
     if summary.index_guard == Some(false) {
         return RipOutcome::IndexMismatch;
@@ -399,8 +446,32 @@ pub const LISTING_PAST_LIMIT: &str =
     "makemkvcon did not finish the drive listing within the header limit and was killed";
 
 /// The message of a run killed by the exit wait (S57), also the engine's for a drive listing it killed (design part
-/// 5.3). Def: T13. Use: T13, T23.
+/// 5.3). A rip's message adds `DID_NOT_EXIT` (sentence 7, T35-R7). Def: T13. Use: T13, T23.
 pub const EXIT_WAIT_PASSED: &str = "makemkvcon did not exit within exit_wait_min of its final message and was killed";
+
+/// What a rip killed for silence or by the exit wait adds to its sentence (sentences 6 and 7).
+const DID_NOT_EXIT: &str = ": process did not exit";
+
+/// The message of a rip killed for printing no line for `limits.exit_wait` before its final message (sentence 6,
+/// T35-R7). Def: T35-7. Use: T35-7.
+pub const RIP_SILENT: &str = "makemkvcon printed no line for exit_wait_min and was killed: process did not exit";
+
+/// The message of a rip ended because it made no progress for `limits.stall` and the staging share did not answer
+/// (sentence 8, T35-R6). Def: T35-7. Use: T35-7.
+pub const RIP_SHARE_LOST: &str =
+    "makemkvcon made no progress for stall_timeout_s and the staging share does not answer; the rip was ended";
+
+/// The message of a scan killed for printing no line for `limits.no_line` before its final message (sentence 9,
+/// T35-R9). Def: T35-7. Use: T35-7, T35-9.
+pub const SCAN_SILENT: &str = "the scan printed no line for stall_timeout_s and was killed";
+
+/// The message of a job's drive listing killed for printing no line for `limits.no_line` before its final message
+/// (sentence 10, T35-R9, T35-E8). Def: T35-7. Use: T35-7.
+pub const LISTING_SILENT: &str =
+    "makemkvcon printed no line of the drive listing for stall_timeout_s and was killed";
+
+/// The window in which a rip's read errors are counted against `limits.read_error_rate` (T35-R8).
+const READ_ERROR_WINDOW: Duration = Duration::from_secs(60);
 
 /// The process names, lower-cased and without `.exe`, that stop a call when running: the two command-line programs
 /// and the graphical one (S55).
@@ -427,6 +498,13 @@ pub enum Kill {
     LineKill,
     /// The owner's cancel.
     Cancel,
+    /// A rip printed no line of standard output for `limits.exit_wait` before its final message (T35-R7).
+    Silence,
+    /// A scan or a drive listing printed no line of standard output for `limits.no_line` before its final message
+    /// (T35-R9, T35-E5).
+    NoLine,
+    /// A rip made no progress for `limits.stall` and its staging share did not answer (T35-R6).
+    ShareLost,
 }
 
 /// S55's refusal, carried inside the `io::Error` so that `scan` and `rip` can tell it from any other error.
@@ -513,6 +591,33 @@ impl Drop for StopWatcher<'_> {
     }
 }
 
+/// A rip's read errors within the last `READ_ERROR_WINDOW`, by the driver's own clock (T35-R8).
+struct ReadErrorRate {
+    rate: u32,
+    seen: VecDeque<Instant>,
+}
+
+impl ReadErrorRate {
+    fn new(rate: u32) -> ReadErrorRate {
+        ReadErrorRate { rate, seen: VecDeque::new() }
+    }
+
+    /// Counts one read error at `at`, and says whether more than the rate came within the window that ends at `at`.
+    /// Exactly the rate is not more.
+    fn over(&mut self, at: Instant) -> bool {
+        self.seen.push_back(at);
+        while self.seen.front().is_some_and(|first| at.saturating_duration_since(*first) >= READ_ERROR_WINDOW) {
+            self.seen.pop_front();
+        }
+        self.seen.len() > self.rate as usize
+    }
+}
+
+/// The time since `started`, in whole milliseconds, as the watch clocks of `run_makemkv` keep it.
+fn ms_since(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
 /// The run all three drivers share (design part 5.3): S55's check, then `run_recorded` with no limit of its own, a
 /// `LineReader` fed each line, `Progress` forwarded to `ctx.on_progress`, an `IndexMismatch` answered with a kill, and
 /// a watcher that copies `ctx.cancel`, kills once `limit` has passed since the call started while no final message has
@@ -521,6 +626,17 @@ impl Drop for StopWatcher<'_> {
 /// review). The result's `cancelled` reflects only `ctx.cancel`, and its `timed_out` is true after the limit's or the
 /// exit wait's kill. After any kill it sleeps `limits.after_kill` (S56). It sleeps too when the recorder gives `Err`,
 /// because the recorder kills the tool on its error paths without saying so.
+///
+/// The watchdogs, before the final message only (T35-R5 to T35-R9). The watcher thread decides them every
+/// `WATCH_EVERY`, by `Instant`s taken from `started`; the line callback restarts their counts. Every line of standard
+/// output restarts the silence count, a `MSG:2003` line included (Z14). With `watch` None, as a scan and a listing
+/// pass, `limits.no_line` without a line kills the run as `Kill::NoLine`. With `watch`, as a rip passes:
+/// `limits.exit_wait` without a line kills it as `Kill::Silence`; each time `limits.stall` passes since the start or
+/// the last moved `PRGV`, `watch.staging` is asked on the watcher thread, and a share that does not answer kills the
+/// run as `Kill::ShareLost`, while a healthy one gives `watch.struggling(NoProgress)` and starts the count again. A
+/// cancel raised during that check wins once the share has answered. In the line callback, more than
+/// `limits.read_error_rate` read errors within 60 s give `watch.struggling(ReadErrors)`, once per run. These kills
+/// also set `timed_out`.
 fn run_makemkv(
     ctx: &ToolCtx,
     program: &Path,
@@ -528,6 +644,7 @@ fn run_makemkv(
     out: &Path,
     limit: Option<Duration>,
     call: Call,
+    watch: Option<&RipWatch>,
 ) -> io::Result<(RunResult, RunSummary, Kill)> {
     if let Some(name) = makemkv_running(ctx.host) {
         return Err(io::Error::new(io::ErrorKind::ResourceBusy, Busy(name)));
@@ -542,20 +659,60 @@ fn run_makemkv(
     let mut line_kill = false;
     // Taken before the spawn, as `run_recorded`'s own limit clock is (Ruling R29.c2b).
     let started = Instant::now();
+    // The last line of standard output and the last progress, in milliseconds since `started`.
+    let last_line = AtomicU64::new(0);
+    let last_progress = AtomicU64::new(0);
+    let mut read_errors = ReadErrorRate::new(ctx.limits.read_error_rate);
+    let mut read_errors_marked = false;
     let ran = std::thread::scope(|scope| {
-        let (cancel, exit_wait) = (ctx.cancel.clone(), ctx.limits.exit_wait);
+        let cancel = ctx.cancel.clone();
+        let (exit_wait, stall, no_line) = (ctx.limits.exit_wait, ctx.limits.stall, ctx.limits.no_line);
         let (inner_ref, final_ref, reason_ref, done_ref) = (&inner, &final_at, &reason, &done);
+        let (line_ref, progress_ref) = (&last_line, &last_progress);
+        // How long since a clock's last mark.
+        let quiet = move |clock: &AtomicU64| {
+            started.elapsed().saturating_sub(Duration::from_millis(clock.load(Ordering::SeqCst)))
+        };
+        let verdict = move || -> Option<Kill> {
+            if cancel.is_cancelled() {
+                return Some(Kill::Cancel);
+            }
+            if let Some(at) = final_ref.get() {
+                return (at.elapsed() >= exit_wait).then_some(Kill::ExitWait);
+            }
+            if limit.is_some_and(|limit| started.elapsed() >= limit) {
+                return Some(Kill::Limit);
+            }
+            let Some(watch) = watch else {
+                return (quiet(line_ref) >= no_line).then_some(Kill::NoLine);
+            };
+            if quiet(line_ref) >= exit_wait {
+                return Some(Kill::Silence);
+            }
+            if quiet(progress_ref) < stall {
+                return None;
+            }
+            let health = (watch.staging)();
+            if cancel.is_cancelled() {
+                return Some(Kill::Cancel);
+            }
+            if done_ref.load(Ordering::SeqCst) || final_ref.get().is_some() {
+                return None;
+            }
+            if !health.share_healthy {
+                return Some(Kill::ShareLost);
+            }
+            (watch.struggling)(Struggle::NoProgress);
+            progress_ref.store(ms_since(started), Ordering::SeqCst);
+            None
+        };
         let watcher = scope.spawn(move || {
             while !done_ref.load(Ordering::SeqCst) {
-                if cancel.is_cancelled() {
-                    let _ = reason_ref.set(Kill::Cancel);
-                    inner_ref.cancel();
-                } else if final_ref.get().is_some_and(|at| at.elapsed() >= exit_wait) {
-                    let _ = reason_ref.set(Kill::ExitWait);
-                    inner_ref.cancel();
-                } else if limit.is_some_and(|limit| final_ref.get().is_none() && started.elapsed() >= limit) {
-                    let _ = reason_ref.set(Kill::Limit);
-                    inner_ref.cancel();
+                if reason_ref.get().is_none() {
+                    if let Some(kill) = verdict() {
+                        let _ = reason_ref.set(kill);
+                        inner_ref.cancel();
+                    }
                 }
                 std::thread::park_timeout(WATCH_EVERY);
             }
@@ -570,6 +727,7 @@ fn run_makemkv(
             on_progress: ctx.on_progress,
         };
         run_recorded(&inner_ctx, program, args, out, None, false, &mut |line| {
+            last_line.store(ms_since(started), Ordering::SeqCst);
             let line = line.strip_suffix('\r').unwrap_or(line);
             if ending.is_final(line) {
                 let _ = final_at.set(Instant::now());
@@ -577,14 +735,25 @@ fn run_makemkv(
             let mut action = LineAction::Continue;
             for event in reader.feed(line) {
                 match event {
-                    // `moved` and `ReadError` are not used here yet (T35-R5).
-                    LineEvent::Progress { fraction, .. } => (ctx.on_progress)(fraction),
+                    LineEvent::Progress { fraction, moved } => {
+                        if moved {
+                            last_progress.store(ms_since(started), Ordering::SeqCst);
+                        }
+                        (ctx.on_progress)(fraction);
+                    }
                     LineEvent::IndexMismatch => {
                         line_kill = true;
                         action = LineAction::Kill;
                     }
+                    LineEvent::ReadError => {
+                        let over = read_errors.over(Instant::now());
+                        if let Some(watch) = watch.filter(|_| over && !read_errors_marked && final_at.get().is_none()) {
+                            read_errors_marked = true;
+                            (watch.struggling)(Struggle::ReadErrors);
+                        }
+                    }
                     // A licence message does not kill the run: MakeMKV ends it itself (S59).
-                    LineEvent::Licence { .. } | LineEvent::ProfileRejected { .. } | LineEvent::ReadError => {}
+                    LineEvent::Licence { .. } | LineEvent::ProfileRejected { .. } => {}
                 }
             }
             action
@@ -606,7 +775,7 @@ fn run_makemkv(
         Kill::None
     };
     run.cancelled = ctx.cancel.is_cancelled();
-    run.timed_out = matches!(kill, Kill::Limit | Kill::ExitWait);
+    run.timed_out = matches!(kill, Kill::Limit | Kill::ExitWait | Kill::Silence | Kill::NoLine | Kill::ShareLost);
     if kill != Kill::None {
         std::thread::sleep(ctx.limits.after_kill);
     }
@@ -787,6 +956,79 @@ mod tests {
                 message: "the drive cannot read this disc".to_string(),
             }
         );
+    }
+
+    fn killed_run() -> RunResult {
+        RunResult {
+            exit_code: None,
+            lines: 0,
+            elapsed_ms: 0,
+            started_unix: 0,
+            timed_out: true,
+            cancelled: false,
+            stdout: Vec::new(),
+        }
+    }
+
+    /// T35-R6: a rip ended for a lost share is `Output` with `ShareUnreachable` and sentence 8, and the share is not
+    /// asked again.
+    #[test]
+    fn a_rip_ended_for_a_lost_share_fails_as_output_without_asking_again() {
+        use lazymkv_core::job::OutputCause;
+
+        let staging = || -> StagingHealth { panic!("the share was asked already") };
+        let outcome = rip_outcome(&killed_run(), &RunSummary::default(), Kill::ShareLost, Path::new("none"), &staging);
+        assert_eq!(
+            outcome,
+            RipOutcome::Failed {
+                failure: Failure { class: FailureClass::Output, output: Some(OutputCause::ShareUnreachable) },
+                message: RIP_SHARE_LOST.to_string(),
+            }
+        );
+    }
+
+    /// T35-R7: a rip killed for silence or by the exit wait is classed by the share check with "read errors" true, so
+    /// the share and the summary's write error come first and a healthy share gives `MediaReadError`.
+    #[test]
+    fn a_rip_that_did_not_exit_is_classed_with_read_errors() {
+        use lazymkv_core::job::OutputCause;
+
+        let exit_wait = format!("{EXIT_WAIT_PASSED}: process did not exit");
+        let read = Failure { class: FailureClass::MediaReadError, output: None };
+        let output = |cause| Failure { class: FailureClass::Output, output: Some(cause) };
+        let written = RunSummary { write_error: true, ..RunSummary::default() };
+        let cases = [
+            (Kill::Silence, true, false, RunSummary::default(), read, RIP_SILENT),
+            (Kill::ExitWait, true, false, RunSummary::default(), read, exit_wait.as_str()),
+            (Kill::Silence, false, false, RunSummary::default(), output(OutputCause::ShareUnreachable), RIP_SILENT),
+            (Kill::Silence, true, true, RunSummary::default(), output(OutputCause::OutOfSpace), RIP_SILENT),
+            (Kill::ExitWait, true, false, written, output(OutputCause::WriteError), exit_wait.as_str()),
+        ];
+        for (kill, share_healthy, out_of_space, summary, failure, message) in cases {
+            let staging = || StagingHealth { share_healthy, out_of_space };
+            assert_eq!(
+                rip_outcome(&killed_run(), &summary, kill, Path::new("none"), &staging),
+                RipOutcome::Failed { failure, message: message.to_string() },
+                "{kill:?}"
+            );
+        }
+    }
+
+    /// T35-R8: more than the rate within 60 s is over it; exactly the rate is not, and an error 60 s old no longer
+    /// counts.
+    #[test]
+    fn read_errors_are_over_the_rate_only_past_it_within_a_minute() {
+        let start = Instant::now();
+        let mut rate = ReadErrorRate::new(2);
+        assert!(!rate.over(start));
+        assert!(!rate.over(start + Duration::from_secs(1)));
+        assert!(rate.over(start + Duration::from_secs(59)), "three within a minute");
+        let mut rate = ReadErrorRate::new(2);
+        assert!(!rate.over(start));
+        assert!(!rate.over(start + Duration::from_secs(30)));
+        assert!(!rate.over(start + Duration::from_secs(60)), "the first is 60 s old and no longer counts");
+        let mut none = ReadErrorRate::new(0);
+        assert!(none.over(start), "a rate of 0: one error is more");
     }
 
     /// Review round 1, V6: a title folder that cannot be listed still reads the staging health, once, and is classed
