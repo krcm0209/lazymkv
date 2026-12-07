@@ -70,7 +70,7 @@ use crate::refile::{checked_rip, retention_ended, spawn_check, RipState};
 use crate::restart::{holds_slot, plan_restart, reads_drive, rebuild_book};
 use crate::review_build::spawn_review;
 use crate::review_store::{self, label_entries, LabelEntry, Reviewed};
-use crate::selftest::{first_selftest, not_checked, CheckEnv, MakeMkv, MakeMkvState, RecheckJob};
+use crate::selftest::{first_selftest, not_checked, CheckEnv, JudgedTools, MakeMkv, MakeMkvState, RecheckJob};
 use crate::space::{rebuild_promises, released_steps, Promises, PromisedStep};
 use crate::staged;
 use crate::steps::{spawn_round, RealSteps};
@@ -360,6 +360,8 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
     let promises = Arc::new(Mutex::new(Promises::default()));
     let java_in_use = Arc::new(Mutex::new(None));
     let makemkv = Arc::new(MakeMkv::new(MakeMkvState::open(&config.data)));
+    // T35-R20, T35-E11: one memory of judged tools, shared by the checks and the steps.
+    let judged = Arc::new(JudgedTools::default());
     let env = CheckEnv {
         data: config.data.clone(),
         resources: config.resources.clone(),
@@ -373,6 +375,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         makemkv: Arc::clone(&makemkv),
         cancel: CancelToken::default(),
         shares: Arc::clone(&platform.shares),
+        judged: Arc::clone(&judged),
     };
     // PF-28: the MakeMKV check at start runs to its end before any step runs or any client is accepted (S79).
     let selftest = first_selftest(env.makemkv_check(&store.settings().0, false));
@@ -380,7 +383,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
     let steps = steps.unwrap_or_else(|| {
         let (store, outbox, promises) = (Arc::clone(&store), outbox.clone(), Arc::clone(&promises));
         let (http, java_in_use, makemkv) = (Arc::clone(&http), Arc::clone(&java_in_use), Arc::clone(&makemkv));
-        let real = RealSteps::new(&config, &platform, http, store, outbox, promises, java_in_use, makemkv);
+        let real = RealSteps::new(&config, &platform, http, store, outbox, promises, java_in_use, makemkv, judged);
         // T35-R12: a rip's struggling drive reaches the owner thread as `Msg::Struggling`.
         let marks = sender.clone();
         let struggling = move |job: &str, generation: u64| {
@@ -4537,7 +4540,9 @@ impl Owner {
     }
 
     /// After a self-test, each AwaitingTool job whose re-check passes gets ToolFound (Ruling S81, design part 9.4): its
-    /// tools found with its own settings, and the self-test's MakeMKV check for a disc-phase return.
+    /// tools found with its own settings (the tools its return state's steps use, ffmpeg included for Inspecting),
+    /// none of them remembered below its minimum (T35-R20; no tool runs on this thread), and the self-test's MakeMKV
+    /// check for a disc-phase return.
     fn deliver_tool_found(&mut self, selftest: &SelfTest) {
         let makemkv = selftest.checks.iter().find(|check| check.name == Tool::Makemkvcon.as_str()).cloned();
         let waiting: Vec<(String, State, Settings)> = self
@@ -4552,7 +4557,7 @@ impl Owner {
             .collect();
         for (id, return_to, settings) in waiting {
             let check = makemkv.clone().unwrap_or_else(|| not_checked(Tool::Makemkvcon.as_str()));
-            if let Some(event) = self.parts.env.tool_found(&settings, &return_to, || check) {
+            if let Some(event) = self.parts.env.tool_found(&settings, &return_to, None, || check) {
                 self.deliver(&id, event);
                 if self.stopping {
                     return;

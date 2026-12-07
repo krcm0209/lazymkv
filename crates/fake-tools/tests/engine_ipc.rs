@@ -2651,10 +2651,10 @@ fn a_tool_whose_version_run_did_not_complete_fails_its_check() {
     assert!(detail.starts_with("java could not run: ") && detail.ends_with("; no scan yet"), "{detail}");
 }
 
-/// Call 9: a tool below its minimum fails the self-test only; no job is held for it, so a disc inserted with the
-/// same two scenarios is ripped, remuxed and filed.
+/// T35-R20: a tool below its minimum holds a job as a missing one does. With the same two scenarios, mkvmerge 64.0
+/// holds the job before its scan in AwaitingTool, returning to Fingerprinted, with sentence 16 as its message.
 #[test]
-fn no_job_is_held_for_a_tool_below_its_minimum() {
+fn a_job_is_held_for_a_tool_below_its_minimum() {
     let h = stand_in(&["movie-direct", "movie-direct-old-tools"], settings());
     let mut c = Client::open(&h);
     c.snapshot();
@@ -2662,8 +2662,14 @@ fn no_job_is_held_for_a_tool_below_its_minimum() {
     assert_eq!((&check(&result, "mkvmerge")["ok"], &check(&result, "ffmpeg")["ok"]), (&json!(false), &json!(false)));
     h.insert("tok0", DISC_A);
     h.deliver();
-    // Filed: no stand-in of the job runs beside the self-test's version calls (the stand-ins' counter files).
-    c.until_state(None, "Filed");
+    let id = c.until_state(None, "AwaitingTool")["id"].as_str().unwrap().to_string();
+    h.settle();
+    let record = h.record(&id);
+    assert_eq!(record.state, State::AwaitingTool { return_to: Box::new(State::Fingerprinted) });
+    assert_eq!(record.message.as_deref(), Some("mkvmerge is version 64.0, below the minimum 65.0"));
+    assert!(!h.job_dir(&id).join("scan.txt").exists(), "a scan ran");
+    let scans = h.spawns().into_iter().filter(|spawn| spawn.args.iter().any(|arg| arg == "--messages=-stdout"));
+    assert_eq!(scans.count(), 0, "a scan ran");
 }
 
 #[test]

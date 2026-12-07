@@ -14,6 +14,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::SystemTime;
 
 use lazymkv_clients::{authentication_url, user_agent, webhook_target, HttpTransport, TransportError, WebhookTarget};
 use lazymkv_core::ipc::{OutputStream, SelfTest, SelfTestCheck, WEBHOOK_SECRETS};
@@ -243,14 +244,20 @@ pub(crate) enum VersionRun {
     Cancelled,
 }
 
+/// The arguments of `tool`'s version run: `--version` for mkvmerge, `-version` for the others. Def: T35-12.
+/// Use: T35-12.
+pub(crate) fn version_args(tool: Tool) -> Vec<String> {
+    let flag = if tool == Tool::Mkvmerge { "--version" } else { "-version" };
+    vec![flag.to_string()]
+}
+
 /// Runs `<program> --version` (mkvmerge) or `-version` (ffprobe, ffmpeg, java) under `limits.header`, recorded at
 /// `out` (`<data>/selftest/<tool>-version.txt`, design part 7.2): a run that completed, whatever its exit code, is
 /// read with `version_in`; a run that could not be recorded or started, one the header limit killed and one the
 /// cancel token ended are each told apart, with no version (the review of pull request #21 (X3)). Def: T26.
 /// Use: T26.
 pub(crate) fn tool_version(ctx: &ToolCtx, tool: Tool, program: &Path, out: &Path) -> VersionRun {
-    let flag = if tool == Tool::Mkvmerge { "--version" } else { "-version" };
-    let ran = run_recorded(ctx, program, &[flag.to_string()], out, Some(ctx.limits.header), false, &mut |_| {
+    let ran = run_recorded(ctx, program, &version_args(tool), out, Some(ctx.limits.header), false, &mut |_| {
         LineAction::Continue
     });
     let run = match ran {
@@ -285,6 +292,69 @@ pub(crate) fn version_check(name: &str, run: VersionRun, minimum: Option<&str>) 
             (false, format!("{name} did not finish its version run within the header limit and was killed"), None)
         }
         VersionRun::Cancelled => (false, "the version run was cancelled".to_string(), None),
+    }
+}
+
+/// Sentence 16 when `run` read a version of `tool` below its minimum (T35-R20): `<tool> is version <version>, below
+/// the minimum <minimum>`, the self-test's words (`judged`). No version, one that cannot be read, a run that did not
+/// complete and a tool with no minimum (makemkvcon, java) give None. Def: T35-12. Use: T35-12.
+pub(crate) fn below_its_minimum(tool: Tool, run: &VersionRun) -> Option<String> {
+    let VersionRun::Completed(Some(version)) = run else {
+        return None;
+    };
+    let minimum = toolver::minimum(tool)?;
+    let (ok, detail) = judged(tool.as_str(), Some(version), Some(minimum));
+    (!ok).then_some(detail)
+}
+
+/// A tool file's size and modification time, which say whether it changed since it was judged.
+type Stamp = (u64, Option<SystemTime>);
+
+/// The stamp of the file at `path`, None when it cannot be read.
+fn stamp(path: &Path) -> Option<Stamp> {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()))
+}
+
+/// The engine's memory of judged tool files (T35-R20, ruling T35-E11): for each file of mkvmerge, ffprobe or ffmpeg
+/// whose version ran in this engine run, its stamp then and sentence 16 when the version was below the minimum. One
+/// value is made where the engine starts and shared by the steps (`RealSteps`) and the checks (`CheckEnv`), so a file
+/// is judged once per engine run, and again when its size or time changes. A check of a waiting job runs the version
+/// again and replaces the entry. Def: T35-12. Use: T35-12.
+#[derive(Default)]
+pub(crate) struct JudgedTools {
+    files: Mutex<BTreeMap<PathBuf, (Stamp, Option<String>)>>,
+}
+
+impl JudgedTools {
+    /// What the memory holds of the file at `path` while its stamp is unchanged: Some(sentence 16) for a version below
+    /// the minimum, Some(None) for one that holds nothing; None when the file was not judged or changed since. Reads
+    /// the file's stamp and runs nothing, so the owner thread may ask it. Def: T35-12. Use: T35-12.
+    pub(crate) fn remembered(&self, path: &Path) -> Option<Option<String>> {
+        let now = stamp(path)?;
+        let files = lock(&self.files);
+        let (then, below) = files.get(path)?;
+        (*then == now).then(|| below.clone())
+    }
+
+    /// Judges `tool`'s file at `path` by `run`, its version run, and returns the run. The stamp is read before the run.
+    /// A run that completed or that the header limit killed replaces the memory's entry. A run that could not run
+    /// removes the entry, since a failed run holds nothing (T35-R20), so an earlier "below" no longer holds the job.
+    /// A cancelled run says nothing of the file and leaves the entry, and a tool with no minimum is never kept.
+    /// Def: T35-12. Use: T35-12.
+    pub(crate) fn judge(&self, tool: Tool, path: &Path, run: impl FnOnce() -> VersionRun) -> VersionRun {
+        let before = stamp(path);
+        let run = run();
+        match (&run, before, toolver::minimum(tool)) {
+            (_, _, None) | (VersionRun::Cancelled, _, _) => {}
+            (VersionRun::NotRun(_), _, _) | (_, None, _) => {
+                lock(&self.files).remove(path);
+            }
+            (_, Some(before), Some(_)) => {
+                lock(&self.files).insert(path.to_path_buf(), (before, below_its_minimum(tool, &run)));
+            }
+        }
+        run
     }
 }
 
@@ -452,6 +522,9 @@ pub(crate) struct CheckEnv {
     /// The shares: each root check asks `reach` before its probe (spec 13, Ruling W15), and a retry's re-check
     /// (`recheck`: share_back, space_freed) reads them (review round 1 of pull request 3, R53).
     pub(crate) shares: Arc<dyn ShareConnector>,
+    /// The engine's memory of judged tool files, shared with the steps (T35-R20, ruling T35-E11): the self-test's
+    /// version runs fill it, and `tool_found` reads it or, in a re-check, runs the version again.
+    pub(crate) judged: Arc<JudgedTools>,
 }
 
 impl CheckEnv {
@@ -559,7 +632,8 @@ impl CheckEnv {
     /// (Ruling T6-R5), so the tool is ok unless its version is below its minimum, and a run that could not be recorded
     /// or started, that the header limit killed or that the check's cancel token ended is not ok, with no version (the
     /// review of pull request #21 (X3)). The java check's detail also says Java use at the last scan, or that no scan
-    /// ran yet. Once the check's cancel token is raised, no tool runs.
+    /// ran yet. Once the check's cancel token is raised, no tool runs. Each run is judged into the engine's memory of
+    /// judged tools, on the self-test's thread (T35-R20).
     fn tool_check(&self, settings: &Settings, tool: Tool) -> SelfTestCheck {
         let name = tool.as_str();
         if self.cancel.is_cancelled() {
@@ -569,7 +643,9 @@ impl CheckEnv {
             None => check(name, false, format!("{name} was not found")),
             Some(location) => {
                 let run = match self.record_path(&format!("{name}-version.txt")) {
-                    Ok(out) => self.with_ctx(settings, |ctx| tool_version(ctx, tool, &location.path, &out)),
+                    Ok(out) => self.judged.judge(tool, &location.path, || {
+                        self.with_ctx(settings, |ctx| tool_version(ctx, tool, &location.path, &out))
+                    }),
                     Err(error) => VersionRun::NotRun(error.to_string()),
                 };
                 let (ok, detail, version) = version_check(name, run, toolver::minimum(tool));
@@ -616,19 +692,33 @@ impl CheckEnv {
 
     /// AwaitingTool's re-check (Ruling S81): for a disc-phase return (or an extraction), `makemkvcon` and `mkvmerge`
     /// found and `makemkv`'s check showing a usable `makemkvcon` (found, and a version of at least
-    /// `makemkv_min_version`, or running for a job) give ToolFound { Makemkvcon }; for a file-phase return, `mkvmerge`
-    /// and `ffprobe` found give ToolFound { Mkvmerge }. `makemkv` runs only once both tools are found. Def: T26.
-    /// Use: T26.
+    /// `makemkv_min_version`, or running for a job) give ToolFound { Makemkvcon }; for a file-phase return, the tools
+    /// its steps use found give ToolFound { Mkvmerge }: `mkvmerge`, `ffprobe` and `ffmpeg` for Inspecting (Probe, then
+    /// ExtractSubtitleEvidence with step 10's mkvmerge) and Ejected (Inspecting's steps come next), none for Verified
+    /// (File runs no tool), and `mkvmerge` for any other (Remux and VerifyFile in Remuxing) (`needed_tools`). A
+    /// needed tool below its minimum gives None too (T35-R20): with `job_dir`, a re-check on its own thread, its
+    /// version runs again, recorded at `<job_dir>/<tool>-version.txt`, and replaces the memory's entry, and a run the
+    /// check's cancel token ended gives None; without, on the owner thread after a self-test, the memory alone is
+    /// read, so no tool runs there and a file not judged since it changed holds nothing. `makemkv` runs only once
+    /// every needed tool is found and none is below its minimum.
+    /// Def: T26, T35-12. Use: T26, T35-12.
     pub(crate) fn tool_found(
         &self,
         settings: &Settings,
         return_to: &State,
+        job_dir: Option<&Path>,
         makemkv: impl FnOnce() -> SelfTestCheck,
     ) -> Option<Event> {
         let disc = return_to.is_disc_phase() || matches!(return_to, State::Extracting);
-        let needed = if disc { [Tool::Makemkvcon, Tool::Mkvmerge] } else { [Tool::Mkvmerge, Tool::Ffprobe] };
-        if needed.iter().any(|tool| self.locate(*tool, settings).is_none()) {
-            return None;
+        for &tool in needed_tools(return_to) {
+            let location = self.locate(tool, settings)?;
+            let holds = match job_dir {
+                Some(job_dir) => self.holds_again(settings, tool, &location.path, job_dir),
+                None => self.judged.remembered(&location.path).flatten().is_some(),
+            };
+            if holds {
+                return None;
+            }
         }
         if !disc {
             return Some(Event::ToolFound { tool: Tool::Mkvmerge });
@@ -637,6 +727,18 @@ impl CheckEnv {
         let minimum = &settings.makemkv_min_version;
         let version_ok = check.version.as_deref().is_some_and(|version| !below_minimum(version, minimum));
         (check.found.is_some() && (check.busy || version_ok)).then_some(Event::ToolFound { tool: Tool::Makemkvcon })
+    }
+
+    /// Whether `tool`'s file at `path` still holds the job, its version run again in a re-check, recorded at
+    /// `<job_dir>/<tool>-version.txt` and judged into the memory (T35-R20): true when it is below its minimum, or when
+    /// the check's cancel token ended the run, so a stopped check returns no job. A tool with no minimum does not run.
+    fn holds_again(&self, settings: &Settings, tool: Tool, path: &Path, job_dir: &Path) -> bool {
+        if toolver::minimum(tool).is_none() {
+            return false;
+        }
+        let out = job_dir.join(format!("{}-version.txt", tool.as_str()));
+        let run = self.judged.judge(tool, path, || self.with_ctx(settings, |ctx| tool_version(ctx, tool, path, &out)));
+        run == VersionRun::Cancelled || below_its_minimum(tool, &run).is_some()
     }
 
     /// What a `retry` in a waiting state re-checks (Ruling S81), as the event its cleared condition gives, or None:
@@ -655,10 +757,25 @@ impl CheckEnv {
                 None
             }
             State::AwaitingTool { return_to } => {
-                self.tool_found(settings, return_to, || self.makemkv_check(settings, busy))
+                self.tool_found(settings, return_to, Some(&job.job_dir), || self.makemkv_check(settings, busy))
             }
             _ => None,
         }
+    }
+}
+
+/// The tools a job returning to `return_to` from AwaitingTool needs, those its steps use (Ruling S81, T35-R20): a
+/// disc-phase return (RunScan, RipTitle, VerifyFile in Ripping) and an extraction need `makemkvcon` and `mkvmerge`;
+/// Inspecting (Probe, ExtractSubtitleEvidence) and Ejected, whose next steps are Inspecting's, need `mkvmerge`,
+/// `ffprobe` and `ffmpeg`; Verified (File) needs none; any other file-phase return (Remux and VerifyFile in Remuxing,
+/// and Decided, which goes on to Remuxing) needs `mkvmerge`.
+fn needed_tools(return_to: &State) -> &'static [Tool] {
+    match return_to {
+        _ if return_to.is_disc_phase() => &[Tool::Makemkvcon, Tool::Mkvmerge],
+        State::Extracting => &[Tool::Makemkvcon, Tool::Mkvmerge],
+        State::Inspecting | State::Ejected { .. } => &[Tool::Mkvmerge, Tool::Ffprobe, Tool::Ffmpeg],
+        State::Verified => &[],
+        _ => &[Tool::Mkvmerge],
     }
 }
 
@@ -1139,6 +1256,123 @@ mod tests {
         assert_eq!(MakeMkvState::open(&s.0).recorded, Some((Some("2.0.0".to_string()), None)));
         makemkv.observe(Some("2.0.0".to_string()), None);
         assert!(!makemkv.take_changed());
+    }
+
+    /// A CheckEnv over fakes and `data`, with a memory of judged tools of its own.
+    fn fake_env(data: &Path) -> CheckEnv {
+        CheckEnv {
+            data: data.to_path_buf(),
+            resources: None,
+            path_var: None,
+            limits_override: None,
+            processes: lazymkv_platform::native_guard(),
+            host: Arc::new(lazymkv_platform::fakes::FakeHost::new("2026-10-23", 1_792_800_000)),
+            http: Arc::new(RecordedTransport::new()),
+            secrets: Arc::new(lazymkv_platform::fakes::MemorySecrets::new()),
+            java_in_use: Arc::new(Mutex::new(None)),
+            makemkv: Arc::new(MakeMkv::new(MakeMkvState { last: None, recorded: None, file: None })),
+            cancel: CancelToken::default(),
+            shares: Arc::new(FakeShares::new()),
+            judged: Arc::new(JudgedTools::default()),
+        }
+    }
+
+    /// T35-R20: on the owner thread `tool_found` reads the memory of judged tools only. A needed tool remembered below
+    /// its minimum gives None; one never judged, one remembered at its minimum, or one whose file changed since it was
+    /// judged gives ToolFound.
+    #[test]
+    fn tool_found_is_none_while_a_needed_tool_is_below_its_minimum() {
+        let s = Scratch::new("tool-found-below");
+        let (mkvmerge, ffprobe, ffmpeg) = (s.0.join("mkvmerge"), s.0.join("ffprobe"), s.0.join("ffmpeg"));
+        for tool in [&mkvmerge, &ffprobe, &ffmpeg] {
+            fs::write(tool, "a made-up tool\n").unwrap();
+        }
+        let mut settings = Settings::default();
+        settings.tool_paths.mkvmerge = Some(mkvmerge.display().to_string());
+        settings.tool_paths.ffprobe = Some(ffprobe.display().to_string());
+        settings.tool_paths.ffmpeg = Some(ffmpeg.display().to_string());
+        let env = fake_env(&s.0);
+        let found = Some(Event::ToolFound { tool: Tool::Mkvmerge });
+        let tool_found = || env.tool_found(&settings, &State::Inspecting, None, || not_checked("makemkvcon"));
+        assert_eq!(tool_found(), found, "a tool never judged");
+        let completed = |version: &str| VersionRun::Completed(Some(version.to_string()));
+        env.judged.judge(Tool::Mkvmerge, &mkvmerge, || completed("64.0"));
+        assert_eq!(tool_found(), None);
+        env.judged.judge(Tool::Mkvmerge, &mkvmerge, || completed("65.0"));
+        assert_eq!(tool_found(), found);
+        env.judged.judge(Tool::Ffprobe, &ffprobe, || completed("6.1"));
+        assert_eq!(tool_found(), None);
+        // A file whose size changed since it was judged is judged again at its next use; until then it holds nothing.
+        fs::write(&ffprobe, "a made-up tool, replaced\n").unwrap();
+        assert_eq!(tool_found(), found);
+        // A version that cannot be read, or a run that did not complete, holds nothing either.
+        env.judged.judge(Tool::Ffprobe, &ffprobe, || completed("N-121000-g0a1b2c3d4e"));
+        assert_eq!(tool_found(), found);
+        env.judged.judge(Tool::Ffprobe, &ffprobe, || VersionRun::PastLimit);
+        assert_eq!(tool_found(), found);
+        // Fix round 1: ffmpeg holds a job that returns to Inspecting, whose ExtractSubtitleEvidence runs it, and not
+        // one that returns to Remuxing, which never runs it.
+        env.judged.judge(Tool::Ffmpeg, &ffmpeg, || completed("6.1.1"));
+        assert_eq!(tool_found(), None);
+        let remuxing = env.tool_found(&settings, &State::Remuxing, None, || not_checked("makemkvcon"));
+        assert_eq!(remuxing, found);
+    }
+
+    /// The tools of each return state (fix round 1): those its steps use.
+    #[test]
+    fn each_return_state_needs_the_tools_its_steps_use() {
+        let disc = [Tool::Makemkvcon, Tool::Mkvmerge];
+        for state in [State::Fingerprinted, State::Ripping, State::Extracting] {
+            assert_eq!(needed_tools(&state), disc, "{state:?}");
+        }
+        let inspecting = [Tool::Mkvmerge, Tool::Ffprobe, Tool::Ffmpeg];
+        for state in [State::Inspecting, State::Ejected { after_copy: false }] {
+            assert_eq!(needed_tools(&state), inspecting, "{state:?}");
+        }
+        let decided = State::Decided { approved: None };
+        for state in [State::Remuxing, decided] {
+            assert_eq!(needed_tools(&state), [Tool::Mkvmerge], "{state:?}");
+        }
+        assert_eq!(needed_tools(&State::Verified), []);
+    }
+
+    /// Fix round 1 (T35-R20): a re-check whose version run cannot start drops the memory's earlier "below", so the
+    /// tool holds no job afterwards, and a re-check whose run the check's cancel token ended returns no job.
+    #[cfg(unix)]
+    #[test]
+    fn a_recheck_that_cannot_run_the_tool_drops_its_entry_and_a_cancelled_one_returns_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let s = Scratch::new("recheck-not-run");
+        let job_dir = s.0.join("job");
+        fs::create_dir(&job_dir).unwrap();
+        // Not executable: its version run cannot start.
+        let mkvmerge = s.0.join("mkvmerge");
+        fs::write(&mkvmerge, "a made-up tool\n").unwrap();
+        let mut settings = Settings::default();
+        settings.tool_paths.mkvmerge = Some(mkvmerge.display().to_string());
+        let env = fake_env(&s.0);
+        let found = Some(Event::ToolFound { tool: Tool::Mkvmerge });
+        let remuxing = |job_dir: Option<&Path>| {
+            env.tool_found(&settings, &State::Remuxing, job_dir, || not_checked("makemkvcon"))
+        };
+        env.judged.judge(Tool::Mkvmerge, &mkvmerge, || VersionRun::Completed(Some("64.0".to_string())));
+        assert_eq!(remuxing(None), None);
+        assert_eq!(remuxing(Some(&job_dir)), found);
+        assert_eq!(env.judged.remembered(&mkvmerge), None, "the earlier entry was kept");
+        assert_eq!(remuxing(None), found);
+        // A program that runs until killed, its check already cancelled.
+        let slow = s.0.join("slow-mkvmerge");
+        fs::write(&slow, "#!/bin/sh\nsleep 30\n").unwrap();
+        fs::set_permissions(&slow, fs::Permissions::from_mode(0o755)).unwrap();
+        settings.tool_paths.mkvmerge = Some(slow.display().to_string());
+        let cancel = CancelToken::default();
+        cancel.cancel();
+        // Rulings R29.c3, R29.c4: on Linux the script just written may be refused with ETXTBSY while another test
+        // thread's fork holds its write handle, so the spawn is tried again; a refusal would read as NotRun.
+        let processes = Arc::new(crate::testkit::BusyRetry(lazymkv_platform::StdProcessGuard));
+        let stopped = CheckEnv { cancel, processes, ..fake_env(&s.0) };
+        let checked = stopped.tool_found(&settings, &State::Remuxing, Some(&job_dir), || not_checked("makemkvcon"));
+        assert_eq!(checked, None);
     }
 
     #[test]

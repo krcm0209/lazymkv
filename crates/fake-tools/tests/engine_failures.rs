@@ -939,3 +939,123 @@ fn a_timed_check_that_panics_still_arms_the_next_check() {
     h.settle();
     assert!(h.transitions(&id).iter().any(|line| line.event == Some(Event::MakeMkvChanged)));
 }
+
+/// T35-R20: an ffprobe below its minimum lets the disc phase finish: the title is ripped, the disc is ejected, and the
+/// job waits in AwaitingTool to return to Inspecting with sentence 16 for ffprobe.
+#[test]
+fn an_old_ffprobe_lets_the_disc_phase_finish_and_holds_the_file_phase() {
+    let (h, mut c) = watched("movie-direct-old-ffprobe", limits(|_| {}));
+    insert(&h);
+    let id = id_of(&updates_until(&mut c, "AwaitingTool")[0]);
+    h.settle();
+    let record = h.record(&id);
+    assert_eq!(record.state, State::AwaitingTool { return_to: Box::new(State::Inspecting) });
+    assert_eq!(record.message.as_deref(), Some("ffprobe is version 6.1, below the minimum 7.0"));
+    assert!(h.transitions(&id).iter().any(|line| line.new.as_str() == "Ejected"), "the disc was not ejected");
+    assert!(h.job_dir(&id).join("ffprobe-version.txt").is_file(), "the version run was not recorded");
+}
+
+/// T35-R20: a tool whose version cannot be read is not below its minimum, so it holds no job.
+#[test]
+fn a_tool_whose_version_cannot_be_read_holds_no_job() {
+    let (h, mut c) = watched_over(&[], limits(|_| {}));
+    for tool in ["mkvmerge", "ffprobe", "ffmpeg"] {
+        fs::write(h.tools().join(format!("{tool}-version.txt")), "a made-up build with no version line\n").unwrap();
+    }
+    insert(&h);
+    let updates = updates_until_any(&mut c, &["Filed", "AwaitingTool"]);
+    assert_eq!(updates.last().unwrap()["state"]["state"], json!("Filed"), "{updates:?}");
+}
+
+/// The version runs among the harness's spawns, as (tool, count), for the three judged tools.
+fn version_runs(h: &Harness) -> Vec<(String, usize)> {
+    let spawns = h.spawns();
+    ["mkvmerge", "ffprobe", "ffmpeg"]
+        .into_iter()
+        .map(|tool| {
+            let runs = spawns.iter().filter(|spawn| {
+                spawn.program.file_stem().is_some_and(|stem| stem == tool)
+                    && spawn.args.iter().any(|arg| arg == "--version" || arg == "-version")
+            });
+            (tool.to_string(), runs.count())
+        })
+        .collect()
+}
+
+/// T35-R20: a tool file is judged once per engine run. Two jobs run every step that needs a judged tool, and the
+/// spawns hold one version run per tool.
+#[test]
+fn a_tool_is_judged_once_per_engine_run() {
+    let (h, mut c) = watched_over(&[], limits(|_| {}));
+    insert(&h);
+    let id = id_of(&updates_until(&mut c, "Filed")[0]);
+    for film in films_under(h.library()) {
+        fs::remove_file(film).unwrap();
+    }
+    c.ok("rip_again", json!({"job": id}));
+    h.remove("tok0");
+    insert(&h);
+    let second = id.replace("-1", "-2");
+    c.until_state(Some(&second), "Filed");
+    let once = ["mkvmerge", "ffprobe", "ffmpeg"].map(|tool| (tool.to_string(), 1)).to_vec();
+    assert_eq!(version_runs(&h), once);
+}
+
+/// T35-R20: a job held for a tool below its minimum returns once a check finds the tool new enough. The tool file is
+/// the same; only its stand-in's answer changes, as the base scenario's version lines are put back in the tools
+/// folder. The re-check runs the version again, so `retry` gives ToolFound and the job is filed.
+#[test]
+fn the_check_returns_a_held_job_once_the_tool_is_new_enough() {
+    let (h, mut c) = watched("movie-direct-old-tools", limits(|_| {}));
+    insert(&h);
+    let id = id_of(&updates_until(&mut c, "AwaitingTool")[0]);
+    h.settle();
+    assert_eq!(h.record(&id).state, State::AwaitingTool { return_to: Box::new(State::Fingerprinted) });
+    let lines = h.transitions(&id).len();
+    c.ok("retry", json!({"job": id}));
+    h.settle();
+    assert_eq!(h.transitions(&id).len(), lines, "a retry returned the job while the tool was still too old");
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct");
+    for tool in ["mkvmerge", "ffprobe", "ffmpeg"] {
+        let name = format!("{tool}-version.txt");
+        fs::copy(base.join(&name), h.tools().join(&name)).unwrap();
+    }
+    c.ok("retry", json!({"job": id}));
+    c.until_state(Some(&id), "Filed");
+    h.settle();
+    assert!(h.transitions(&id).iter().any(|line| matches!(line.event, Some(Event::ToolFound { .. }))));
+}
+
+/// The probe runs among the harness's spawns.
+fn probe_runs(h: &Harness) -> usize {
+    h.spawns().iter().filter(|spawn| spawn.args.iter().any(|arg| arg == "-show_streams")).count()
+}
+
+/// T35-R20 (fix round 1): an ffmpeg below its minimum holds the job in Inspecting's ExtractSubtitleEvidence. A timed
+/// check runs ffmpeg's version again and, while it is still old, leaves the job waiting: no second probe and no
+/// `resumed`. Once ffmpeg's answer is new enough, the next check returns the job and it is filed.
+#[test]
+fn a_job_held_for_an_old_ffmpeg_stays_until_a_check_finds_it_new_enough() {
+    let (h, mut c) = watched("movie-direct-old-ffmpeg", limits(|_| {}));
+    insert(&h);
+    let id = id_of(&updates_until(&mut c, "AwaitingTool")[0]);
+    h.settle();
+    let record = h.record(&id);
+    assert_eq!(record.state, State::AwaitingTool { return_to: Box::new(State::Inspecting) });
+    assert_eq!(record.message.as_deref(), Some("ffmpeg is version 6.1, below the minimum 7.0"));
+    assert_eq!(h.timers().pending(), vec![TOOL_CHECK_MINUTES]);
+    assert_eq!(probe_runs(&h), 1);
+    let lines = h.transitions(&id).len();
+    h.timers().fire_lasting(TOOL_CHECK_MINUTES);
+    armed_again(&h, &[TOOL_CHECK_MINUTES]);
+    assert_eq!(h.state_of(&id), "AwaitingTool");
+    assert_eq!(h.transitions(&id).len(), lines, "the check returned the job");
+    assert_eq!(probe_runs(&h), 1, "the job probed again");
+    assert!(!h.notifications().iter().any(|n| n.event == NotifyEvent::Resumed));
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct/ffmpeg-version.txt");
+    fs::copy(base, h.tools().join("ffmpeg-version.txt")).unwrap();
+    h.timers().fire_lasting(TOOL_CHECK_MINUTES);
+    updates_until(&mut c, "Filed");
+    h.settle();
+    assert!(h.transitions(&id).iter().any(|line| matches!(line.event, Some(Event::ToolFound { .. }))));
+}

@@ -39,6 +39,7 @@ use lazymkv_core::robot::lines::RunSummary;
 use lazymkv_core::robot::{parse, Scan};
 use lazymkv_core::settings::{configured_root, path_inside, same_path, version_triple};
 use lazymkv_core::subtitle::text::READING;
+use lazymkv_core::toolver;
 use lazymkv_core::tracks::subtitle::step10_runs;
 use lazymkv_core::ustar::{ustar_entry, DEFAULT_PROFILE_NAME};
 use lazymkv_core::verify::{
@@ -69,7 +70,7 @@ use crate::file_phase::{
 use crate::owner::{action_tag, panic_text, JobContext, Outbox, StepResult, StepRunner};
 use crate::restart::READ_BACK_LINE;
 use crate::review_store;
-use crate::selftest::MakeMkv;
+use crate::selftest::{below_its_minimum, tool_version, version_args, JudgedTools, MakeMkv, VersionRun};
 use crate::space::{
     library_root, make_root, planned_remux_promise, refine_remux_promise, rip_check_reached, rip_promise, staged_bytes,
     staged_remux_check, unreachable, Promises,
@@ -609,6 +610,8 @@ pub(crate) struct RealSteps {
     java_in_use: Arc<Mutex<Option<bool>>>,
     /// The MakeMKV state each drive listing is observed into (design part 3.7, S79).
     makemkv: Arc<MakeMkv>,
+    /// The engine's memory of judged tool files, shared with the checks (T35-R20, ruling T35-E11). Def: T35-12.
+    judged: Arc<JudgedTools>,
     /// The probe of each (job, title key) Probe ran in this engine run, which Decide reads (design part 5.7 step 11.3).
     probes: Mutex<BTreeMap<(String, String), FfprobeStreams>>,
     /// The data folder's work folder, `<data>\work` (B1 (the worker's folder)). Def: T5-14. Use: T5-15.
@@ -636,7 +639,8 @@ impl RealSteps {
     /// The runner over the engine's configuration and platform parts (design part 5.2). `java_in_use` holds the last
     /// scan's MSG:3344 verdict (design part 5.4 step 4); the owner keeps the same Arc for Task 26's self-test, which
     /// reads Java use from the last scan (design part 9.4). `makemkv` is the engine's MakeMKV state, which every drive
-    /// listing feeds (S79). Def: T23. Use: T23, T26.
+    /// listing feeds (S79). `judged` is the engine's memory of judged tool files, which the checks share (T35-R20).
+    /// Def: T23, T35-12. Use: T23, T26, T35-12.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         config: &EngineConfig,
@@ -647,6 +651,7 @@ impl RealSteps {
         promises: Arc<Mutex<Promises>>,
         java_in_use: Arc<Mutex<Option<bool>>>,
         makemkv: Arc<MakeMkv>,
+        judged: Arc<JudgedTools>,
     ) -> RealSteps {
         RealSteps {
             resources: config.resources.clone(),
@@ -663,6 +668,7 @@ impl RealSteps {
             promises,
             java_in_use,
             makemkv,
+            judged,
             probes: Mutex::default(),
             work_root: config.data.join(WORK),
             ocr: config.ocr.clone(),
@@ -811,6 +817,43 @@ impl Step<'_> {
         let resources = steps.resources.as_deref();
         let found = find_tool(tool, settings, resources, steps.host.as_ref(), steps.path_var.as_deref());
         found.map(|found| found.path).filter(|path| path.is_file())
+    }
+
+    /// `tool`'s path when it is found and not below its minimum (T35-R20): ToolMissing { tool } when it is not found,
+    /// and ToolMissing { tool } with sentence 16 when its version is below the minimum, so the job waits in
+    /// AwaitingTool in both cases. mkvmerge, ffprobe and ffmpeg are judged: a file the engine's memory holds with its
+    /// stamp unchanged is not run again; otherwise its version runs on this step's thread, recorded at
+    /// `<job folder>/<tool>-version.txt` with its job.log lines, and is judged into the memory. No version, one that
+    /// cannot be read and a run that did not complete hold nothing; a cancelled run ends the step as cancelled.
+    /// makemkvcon (`check_version`) and java are not judged here. Def: T35-12. Use: T35-12.
+    fn usable(&self, tool: Tool) -> Result<PathBuf, StepResult> {
+        let path = self.tool(tool).ok_or_else(|| event(Event::ToolMissing { tool }))?;
+        if toolver::minimum(tool).is_none() {
+            return Ok(path);
+        }
+        let judged = &self.steps.judged;
+        let below = match judged.remembered(&path) {
+            Some(below) => below,
+            None => {
+                let name = format!("{}-version.txt", tool.as_str());
+                let out = self.job.job_dir.join(&name);
+                let _ = fs::remove_file(with_suffix(&out, ".exit.json"));
+                self.started(&name, &path, &version_args(tool));
+                let run = judged.judge(tool, &path, || {
+                    self.ctx(&no_progress, |ctx| tool_version(ctx, tool, &path, &out))
+                });
+                match &run {
+                    VersionRun::NotRun(error) => self.log(&format!("ended {name}: {error}")),
+                    _ => self.ended_from_file(&name, &out),
+                }
+                self.check_cancel()?;
+                below_its_minimum(tool, &run)
+            }
+        };
+        match below {
+            Some(sentence) => Err(with(Event::ToolMissing { tool }, sentence)),
+            None => Ok(path),
+        }
     }
 
     /// Whether every makemkvcon call gets `--debug` (S45).
@@ -1029,9 +1072,7 @@ impl Step<'_> {
         let Some(makemkvcon) = self.tool(Tool::Makemkvcon) else {
             return Ok(event(Event::ToolMissing { tool: Tool::Makemkvcon }));
         };
-        if self.tool(Tool::Mkvmerge).is_none() {
-            return Ok(event(Event::ToolMissing { tool: Tool::Mkvmerge }));
-        }
+        self.usable(Tool::Mkvmerge)?;
         let noted = record.notes.iter().any(|noted| noted.note == Note::LabelRuleUnavailable);
         if self.tool(Tool::Java).is_none() && !noted {
             self.check_cancel()?;
@@ -1347,9 +1388,7 @@ impl Step<'_> {
         let Some(makemkvcon) = self.tool(Tool::Makemkvcon) else {
             return Ok(event(Event::ToolMissing { tool: Tool::Makemkvcon }));
         };
-        if self.tool(Tool::Mkvmerge).is_none() {
-            return Ok(event(Event::ToolMissing { tool: Tool::Mkvmerge }));
-        }
+        self.usable(Tool::Mkvmerge)?;
         let rip_dir = self.rip_dir(key).ok_or_else(|| unknown(failed, "staging_root is unset"))?;
         let (_, typed) = self.planned_scan().map_err(|error| unknown(failed, error))?;
         let planned = typed.title(title.scan_title).map_err(|error| unknown(failed, error))?;
@@ -1550,9 +1589,7 @@ impl Step<'_> {
             }
         };
         self.write_rip_summary(title, &rip_dir, &files);
-        let Some(mkvmerge) = self.tool(Tool::Mkvmerge) else {
-            return Ok(event(Event::ToolMissing { tool: Tool::Mkvmerge }));
-        };
+        let mkvmerge = self.usable(Tool::Mkvmerge)?;
         let [file] = files.as_slice() else {
             let message = format!("the title folder holds {} .mkv files, not one", files.len());
             return self.verify_failed(key, second, last, None, message);
@@ -1724,9 +1761,7 @@ impl Step<'_> {
     fn probe(&self) -> Outcome {
         let failed = |failure| Event::ProbeFailed { failure };
         let plan = self.job_plan(failed)?;
-        let Some(ffprobe) = self.tool(Tool::Ffprobe) else {
-            return Ok(event(Event::ToolMissing { tool: Tool::Ffprobe }));
-        };
+        let ffprobe = self.usable(Tool::Ffprobe)?;
         let staging = [self.job.settings.staging_root.as_deref()];
         let mut probed = Vec::new();
         for planned in &plan.titles {
@@ -1778,12 +1813,8 @@ impl Step<'_> {
         let failed = |failure| Event::DecisionFailed { failure };
         let plan = self.job_plan(failed)?;
         let (scan, typed) = self.planned_scan().map_err(|error| unknown(failed, error))?;
-        let Some(ffmpeg) = self.tool(Tool::Ffmpeg) else {
-            return Ok(event(Event::ToolMissing { tool: Tool::Ffmpeg }));
-        };
-        let Some(ffprobe) = self.tool(Tool::Ffprobe) else {
-            return Ok(event(Event::ToolMissing { tool: Tool::Ffprobe }));
-        };
+        let ffmpeg = self.usable(Tool::Ffmpeg)?;
+        let ffprobe = self.usable(Tool::Ffprobe)?;
         let staging = self.job.settings.staging_root.as_deref().ok_or_else(|| unknown(failed, "staging_root is unset"))?;
         for planned in &plan.titles {
             let key = planned.key.as_str();
@@ -1818,9 +1849,7 @@ impl Step<'_> {
                 self.log(&format!("{key}: {CLEARED_INCOMPLETE}"));
             }
             if step10 {
-                let Some(mkvmerge) = self.tool(Tool::Mkvmerge) else {
-                    return Ok(event(Event::ToolMissing { tool: Tool::Mkvmerge }));
-                };
+                let mkvmerge = self.usable(Tool::Mkvmerge)?;
                 let Some(worker) = self.steps.ocr.clone().filter(|path| path.is_file()) else {
                     return Ok(unknown(failed, OCR_MISSING));
                 };
@@ -2176,9 +2205,7 @@ impl Step<'_> {
     fn remux(&self) -> Outcome {
         let failed = |failure| Event::RemuxFailed { failure };
         let plan = self.job_plan(failed)?;
-        let Some(mkvmerge) = self.tool(Tool::Mkvmerge) else {
-            return Ok(event(Event::ToolMissing { tool: Tool::Mkvmerge }));
-        };
+        let mkvmerge = self.usable(Tool::Mkvmerge)?;
         let settings = &self.job.settings;
         let library = library_root(plan, settings);
         if let (Some(staging), Some(library)) = (settings.staging_root.as_deref(), library) {
@@ -2259,9 +2286,7 @@ impl Step<'_> {
     fn verify_partial(&self) -> Outcome {
         let failed = |failure| Event::FileVerifyFailed { failure };
         let plan = self.job_plan(failed)?;
-        let Some(mkvmerge) = self.tool(Tool::Mkvmerge) else {
-            return Ok(event(Event::ToolMissing { tool: Tool::Mkvmerge }));
-        };
+        let mkvmerge = self.usable(Tool::Mkvmerge)?;
         let (scan, typed) = self.planned_scan().map_err(|error| unknown(failed, error))?;
         let mut verified = Vec::new();
         for planned in plan.wanted_titles() {
