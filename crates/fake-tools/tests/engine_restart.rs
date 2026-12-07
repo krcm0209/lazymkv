@@ -1631,3 +1631,57 @@ fn a_restart_after_the_mark_lets_the_next_pass_delete_the_rip() {
     let refused = c.err("review_action", json!({"job": id, "action": "refinalise"}));
     assert!(refused.starts_with(&format!("job {id}'s rip was deleted on 2026-10-24 ")), "{refused}");
 }
+
+/// Review Focus 3, design parts 9.4 and 9.5 (T35-R18, T35-R25): a restart while a job waits for space arms its
+/// ten-minute check again, and that check asks for room again. Filed job A's rip is on another staging root, which the
+/// fake shares take as another volume, so job W, short of room, finds nothing to delete and waits. That root is then
+/// put on the staging volume and the engine started again: the restart itself deletes nothing, and W's timed check
+/// takes A's rip and W is filed, with no request after its disc went in.
+#[test]
+fn a_restart_while_a_job_waits_for_space_asks_for_room_again() {
+    let h = harness(&[DISC], settings());
+    h.insert("tok0", DISC);
+    h.run_until("Filed");
+    let a = only_job(&h);
+    // A's staging folder and its own staging root move to a second root.
+    let second = h.staging().with_file_name("staging-2");
+    fs::create_dir_all(&second).unwrap();
+    fs::rename(h.staging().join(&a), second.join(&a)).unwrap();
+    let path = h.job_dir(&a).join("settings.json");
+    let mut own: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    own["staging_root"] = json!(root(&second));
+    fs::write(&path, serde_json::to_vec_pretty(&own).unwrap()).unwrap();
+    fs::remove_file(final_path(&h)).unwrap();
+    let staging = root(h.staging());
+    h.shares().set_free(&staging, 1);
+    h.restart();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("rip_again", json!({"job": a}));
+    h.remove("tok0");
+    h.insert("tok0", DISC);
+    h.deliver();
+    let w = a.replace("-1", "-2");
+    c.until_state(Some(&w), "AwaitingSpace");
+    h.settle();
+    assert!(second.join(&a).join("rip").join(KEY).is_dir(), "a rip on another volume went");
+    assert_eq!(h.timers().pending(), vec![lazymkv_engine::SPACE_CHECK_MINUTES]);
+    drop(c);
+    h.shares().same_volume(&staging, &root(&second));
+    h.restart();
+    h.settle();
+    assert_eq!(h.state_of(&w), "AwaitingSpace");
+    assert!(second.join(&a).join("rip").join(KEY).is_dir(), "the restart deleted A's rip");
+    assert_eq!(h.timers().pending(), vec![lazymkv_engine::SPACE_CHECK_MINUTES]);
+    h.shares().set_free_after(&staging, 1, u64::MAX);
+    h.timers().fire_lasting(lazymkv_engine::SPACE_CHECK_MINUTES);
+    h.wait("W filed", |h| matches!(h.state_of(&w).as_str(), "Filed" | "Failed"));
+    h.settle();
+    assert_eq!(h.state_of(&w), "Filed", "{:?}", h.record(&w).message);
+    assert!(transitions(&h.job_dir(&w)).iter().any(|t| t.event == Some(Event::SpaceFreed)));
+    assert!(!second.join(&a).join("rip").exists(), "A's rip was not taken");
+    assert!(h.record(&a).rip_deleted_unix.is_some());
+    let line = format!("cleanup: {a}: its rip is deleted early to make room for job {w}");
+    let log = fs::read_to_string(h.job_dir(&w).join("job.log")).unwrap();
+    assert!(log.contains(&line), "{log}");
+}

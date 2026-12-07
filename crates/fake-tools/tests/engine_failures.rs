@@ -1475,3 +1475,207 @@ fn the_sheet_of_a_job_whose_rip_went_early_names_the_day() {
                     again. To change it, rip the disc again (rip-again).";
     assert_eq!(doc["cannot_refile"], json!(sentence), "{doc}");
 }
+
+// Whole jobs with no command (design parts 9.2 to 9.5, 14.1, 14.2 item 4): once the disc is in, the test's client sends
+// no request. It only reads pushes, fires timers and changes what the fake shares answer.
+
+/// The notifications of the job `id`, in order, as their events.
+fn events_of(h: &Harness, id: &str) -> Vec<NotifyEvent> {
+    h.notifications().into_iter().filter(|n| n.job_id.as_deref() == Some(id)).map(|n| n.event).collect()
+}
+
+/// The runs of the base title's rip among the harness's spawns.
+fn rips(h: &Harness) -> usize {
+    let needles = ["mkv", "disc:0", KEY];
+    let holds = |args: &[String]| needles.iter().all(|needle| args.iter().any(|arg| arg.contains(needle)));
+    h.spawns().iter().filter(|spawn| holds(&spawn.args)).count()
+}
+
+/// Design part 14.2 item 4 on stand-ins (design part 9.4, spec 10.1): the staging share drops when the rip starts, so
+/// the stalled rip is ended and the job waits in AwaitingShare. The share answers again and the one-minute check
+/// returns the job: its title folder is emptied, the title is ripped again from its start (the first attempt's output
+/// moved aside) and the job is filed. The notifications are `waiting`, `resumed`, `disc_done` and `filed`.
+#[test]
+fn a_share_dropped_mid_rip_and_back_files_with_no_command() {
+    let (h, mut c) = watched("movie-direct-rip-stall", limits(|limits| limits.stall = STALL));
+    let staging = root(h.staging());
+    let loss = lose_at_spawn(&h, &["mkv", "disc:0", KEY]);
+    insert(&h);
+    loss.lose(&h, &staging);
+    let id = id_of(&updates_until(&mut c, "AwaitingShare")[0]);
+    h.settle();
+    assert_eq!(h.record(&id).state, State::AwaitingShare { return_to: Box::new(State::Ripping) });
+    assert_eq!(h.record(&id).message.as_deref(), Some(RIP_SHARE_LOST));
+    assert_eq!(rips(&h), 1);
+    // A file left in the title folder by the ended rip, which the return must empty.
+    let left = h.staging().join(&id).join("rip").join(KEY).join("left-by-the-first-rip.bin");
+    fs::write(&left, b"partial").unwrap();
+    assert_eq!(h.timers().pending(), vec![SHARE_CHECK_MINUTES]);
+    h.shares().set_reach(&staging, Reach::Reachable);
+    h.timers().fire_lasting(SHARE_CHECK_MINUTES);
+    // `push` fails the test on any reply line: the client sent nothing, and the timed check answers no one.
+    updates_until(&mut c, "Filed");
+    h.settle();
+    assert_eq!(h.state_of(&id), "Filed");
+    assert!(!left.exists(), "the title folder was not emptied");
+    assert_eq!(rips(&h), 2);
+    assert!(h.job_dir(&id).join(KEY).join("attempt-1").join("rip.txt").is_file(), "the first rip was not moved aside");
+    assert!(h.transitions(&id).iter().any(|line| line.event == Some(Event::ShareBack)));
+    let expected = [
+        NotifyEvent::Waiting { reason: WaitReason::Share },
+        NotifyEvent::Resumed,
+        NotifyEvent::DiscDone,
+        NotifyEvent::Filed,
+    ];
+    assert_eq!(events_of(&h, &id), expected);
+}
+
+/// Design part 9.5 (T35-R22, T35-R25): a job short of room before its rip takes the rip of the one filed job and is
+/// filed, never waiting for space. The staging root reads 1 byte free at the new job's first check and enough after
+/// the filed rip went.
+#[test]
+fn a_job_short_of_room_files_after_an_older_rip_is_deleted_with_no_command() {
+    let (h, mut c, ids) = filed_jobs(&[], json!({}), 1);
+    let older = &ids[0];
+    let staging = root(h.staging());
+    h.shares().set_free(&staging, 1);
+    h.shares().set_free_after(&staging, 1, u64::MAX);
+    // `next_job` sends `rip_again` before the disc goes in; after it the client only reads.
+    let next = next_job(&h, &mut c, older);
+    // `rip_again` itself pushes the older job's update, so the wait names the new job.
+    c.until_state(Some(&next), "Filed");
+    h.settle();
+    assert_eq!(h.state_of(&next), "Filed");
+    assert!(!h.staging().join(older).join("rip").exists(), "the older rip is still there");
+    assert!(h.record(older).rip_deleted_unix.is_some());
+    assert!(job_log(&h, &next).contains(&went_early(older, &next)), "{}", job_log(&h, &next));
+    assert!(!h.transitions(&next).iter().any(|line| line.new.as_str() == "AwaitingSpace"));
+    assert_eq!(events_of(&h, &next), [NotifyEvent::DiscDone, NotifyEvent::Filed]);
+    assert!(h.timers().pending().is_empty(), "{:?}", h.timers().pending());
+}
+
+/// Design parts 9.4 and 9.5 (T35-R18, T35-R26): with no filed rip to delete, a job short of room waits in AwaitingSpace
+/// with sentence 15. Room appears, the ten-minute check returns the job and it is filed. Nothing was deleted early.
+#[test]
+fn a_job_short_of_room_with_nothing_to_delete_returns_by_itself_when_room_appears() {
+    let (h, mut c) = watched_over(&[], limits(|_| {}));
+    let staging = root(h.staging());
+    h.shares().set_free(&staging, 1);
+    insert(&h);
+    let id = id_of(&updates_until(&mut c, "AwaitingSpace")[0]);
+    h.settle();
+    let record = h.record(&id);
+    assert_eq!(record.state, State::AwaitingSpace { return_to: Box::new(State::Planned { mode: Mode::Direct }) });
+    let message = record.message.unwrap_or_default();
+    assert!(message.starts_with(&format!("{staging} needs ")), "{message}");
+    assert!(message.ends_with(" GB needed, 0.0 GB free)"), "{message}");
+    assert_eq!(h.timers().pending(), vec![SPACE_CHECK_MINUTES]);
+    h.shares().set_free(&staging, u64::MAX);
+    h.timers().fire_lasting(SPACE_CHECK_MINUTES);
+    updates_until(&mut c, "Filed");
+    h.settle();
+    assert_eq!(h.state_of(&id), "Filed");
+    assert!(h.transitions(&id).iter().any(|line| line.event == Some(Event::SpaceFreed)));
+    assert!(!h.engine_log().contains("deleted early"), "{}", h.engine_log());
+    let expected = [
+        NotifyEvent::Waiting { reason: WaitReason::Space },
+        NotifyEvent::Resumed,
+        NotifyEvent::DiscDone,
+        NotifyEvent::Filed,
+    ];
+    assert_eq!(events_of(&h, &id), expected);
+}
+
+/// Adds, after the hanging `--gui-mode` response of the harness's `mkvmerge.json`, the same response without the hang,
+/// so the first remux hangs and every later one runs as the base scenario's does. The stand-in hands out matching
+/// responses one per run, in file order.
+fn the_remux_hangs_once(h: &Harness) {
+    let path = h.tools().join("mkvmerge.json");
+    let mut scenario: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let responses = scenario["responses"].as_array_mut().unwrap();
+    let at = responses.iter().position(|response| response.get("hang_after_line").is_some()).unwrap();
+    let mut healthy = responses[at].clone();
+    healthy.as_object_mut().unwrap().remove("hang_after_line");
+    responses.insert(at + 1, healthy);
+    fs::write(&path, serde_json::to_vec(&scenario).unwrap()).unwrap();
+}
+
+/// Design parts 9.2 to 9.4 (T35-R10, T35-R14): a remux killed without a progress line while the library share stops
+/// answering waits in AwaitingShare. The share answers again, the one-minute check returns the job, the remux runs
+/// again and the film is filed once, with no partial file left.
+#[test]
+fn a_stalled_remux_files_once_the_library_share_is_back_with_no_command() {
+    let (h, mut c) = watched("movie-direct-remux-hang", limits(|limits| limits.no_line = floor()));
+    the_remux_hangs_once(&h);
+    let library = root(h.library());
+    let loss = lose_at_spawn(&h, &["--gui-mode"]);
+    insert(&h);
+    loss.lose(&h, &library);
+    let message = format!("{STALLED}; {}", unanswered(&library));
+    let failed = Event::RemuxFailed { failure: SHARE_LOST };
+    let id = waits_for_the_share(&h, &mut c, State::Remuxing, failed, &message);
+    assert_eq!(h.timers().pending(), vec![SHARE_CHECK_MINUTES]);
+    h.shares().set_reach(&library, Reach::Reachable);
+    h.timers().fire_lasting(SHARE_CHECK_MINUTES);
+    updates_until(&mut c, "Filed");
+    h.settle();
+    assert_eq!(h.state_of(&id), "Filed");
+    assert_eq!(films_under(h.library()), vec![final_of(&h, &id)]);
+    let remuxes = h.spawns().iter().filter(|spawn| spawn.args.iter().any(|arg| arg == "--gui-mode")).count();
+    assert_eq!(remuxes, 2);
+    let expected = [
+        NotifyEvent::DiscDone,
+        NotifyEvent::Waiting { reason: WaitReason::Share },
+        NotifyEvent::Resumed,
+        NotifyEvent::Filed,
+    ];
+    assert_eq!(events_of(&h, &id), expected);
+}
+
+/// Spec 10.2 and 10.4, design part 9.2 (T35-R8): a disc whose title fails with read errors marks the drive, fails the
+/// job as MediaReadError from Ripping, and the `failed` notification tells the owner to try the other drive. No timer
+/// is left to bring the job back.
+#[test]
+fn a_disc_with_read_errors_ends_failed_and_says_to_try_the_other_drive() {
+    let (h, mut c) = watched("movie-direct-read-errors", limits(|_| {}));
+    insert(&h);
+    let updates = updates_until_any(&mut c, &["Failed", "Filed"]);
+    let id = id_of(&updates[0]);
+    assert!(updates.iter().any(|update| update["struggling"] == json!(true)), "{updates:?}");
+    assert_eq!(updates.last().unwrap()["struggling"], json!(false));
+    h.settle();
+    let failed = State::Failed { class: FailureClass::MediaReadError, from: Box::new(State::Ripping) };
+    assert_eq!(h.record(&id).state, failed);
+    let sent: Vec<_> = h.notifications().into_iter().filter(|n| n.job_id.as_deref() == Some(id.as_str())).collect();
+    let last = sent.last().expect("a notification");
+    assert_eq!(last.event, NotifyEvent::Failed { class: FailureClass::MediaReadError });
+    assert!(last.message.ends_with("; try the other drive"), "{}", last.message);
+    assert!(h.timers().pending().is_empty(), "{:?}", h.timers().pending());
+}
+
+/// Review Focus 1, T35-R19: a share that refuses every write. Each timed check returns the job, whose rip fails at once
+/// and waits again, so each next check comes after twice the minutes. Six firings of the pending timer give at most
+/// six rips, and the pending period after them is 60 minutes, the most.
+#[test]
+fn a_share_that_refuses_every_write_does_not_rip_every_minute() {
+    let (h, mut c) = watched("movie-direct-write-error", limits(|_| {}));
+    insert(&h);
+    let id = id_of(&updates_until(&mut c, "AwaitingShare")[0]);
+    h.settle();
+    let before = rips(&h);
+    let mut fired = Vec::new();
+    for _ in 0..6 {
+        let pending = h.timers().pending();
+        assert_eq!(pending.len(), 1, "{pending:?}");
+        h.timers().fire_lasting(pending[0]);
+        fired.push(pending[0]);
+        c.until_state(Some(&id), "Ripping");
+        c.until_state(Some(&id), "AwaitingShare");
+        h.wait("the next timed check's timer", |h| h.timers().pending().len() == 1);
+        h.settle();
+    }
+    assert_eq!(fired, [1, 2, 4, 8, 16, 32]);
+    assert!(rips(&h) - before <= 6, "{} rips after {fired:?}", rips(&h) - before);
+    assert_eq!(h.timers().pending(), vec![lazymkv_engine::WAIT_CHECK_MOST_MINUTES], "after {fired:?}");
+    assert_eq!(h.record(&id).state, State::AwaitingShare { return_to: Box::new(State::Ripping) });
+}
