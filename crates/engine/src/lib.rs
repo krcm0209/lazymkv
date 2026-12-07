@@ -91,6 +91,20 @@ pub const USAGE: &str = "usage: lazymkv-engine [--data DIR]";
 /// The binary's cleanup period: hourly (design part 5.9). Def: T4-11. Use: T4-17.
 pub const CLEANUP_MINUTES: u32 = 60;
 
+/// The period of the timed check of a job in AwaitingShare (design part 9.4; T35-R18). Def: T35-11. Use: T35-11.
+pub const SHARE_CHECK_MINUTES: u32 = 1;
+
+/// The period of the timed check of a job in AwaitingSpace (design part 9.4; T35-R18). Def: T35-11. Use: T35-11.
+pub const SPACE_CHECK_MINUTES: u32 = 10;
+
+/// The period of the timed check of a job in AwaitingTool or AwaitingMakeMkv (design part 9.4; T35-R18).
+/// Def: T35-11. Use: T35-11.
+pub const TOOL_CHECK_MINUTES: u32 = 60;
+
+/// The longest period of a timed check, however often a timed check returned the job (T35-R19). Def: T35-11.
+/// Use: T35-11.
+pub const WAIT_CHECK_MOST_MINUTES: u32 = 60;
+
 /// The lazymkv-engine binary's run (design parts 3.1, 4.2, 4.6; S28; Rulings W1, W2). On Windows it is
 /// `native::run_with(args, err, NativeOptions::production())`. Elsewhere it reads the arguments with `data_arg`: a
 /// usage error prints `USAGE` and `lazymkv-engine: error: <message>` to `err` and returns 2; otherwise it prints

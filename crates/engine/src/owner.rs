@@ -81,7 +81,9 @@ use crate::timers::Timers;
 use crate::tuning::{
     copy_dataset, pending_line, refresh_recordings, CopyEnd, CopyFn, TuningJob, COPIED, RECORDINGS,
 };
-use crate::EngineConfig;
+use crate::{
+    EngineConfig, SHARE_CHECK_MINUTES, SPACE_CHECK_MINUTES, TOOL_CHECK_MINUTES, WAIT_CHECK_MOST_MINUTES,
+};
 
 /// How long the drive thread waits for each drive event before it looks at its stop flag again.
 const DRIVE_POLL: Duration = Duration::from_millis(50);
@@ -228,6 +230,9 @@ pub(crate) enum Msg {
     Timer { job: String },
     /// A refeed timer of the job ran out: its kept event, if it still has one, is fed again (Rulings W23, T3-20-a).
     Refeed { job: String },
+    /// A waiting job's timed check is due (design part 9.4; T35-R18): its timer of `round`, which does nothing unless
+    /// it is the job's current round. Def: T35-11. Use: T35-11.
+    WaitCheck { job: String, round: u64 },
     /// A lookup round of the job ended (design part 8.3): `book.pending()`, or why the round could not run.
     RoundDone { job: String, pending: Result<(bool, bool), String> },
     /// The eject of an already-ripped disc returned.
@@ -305,6 +310,9 @@ pub(crate) enum CheckOutcome {
     Selftest(SelfTest),
     /// A waiting job's re-check, with the event its cleared condition gives.
     Recheck { job: String, event: Option<Event> },
+    /// A waiting job's timed check, which answers no client (T35-R18), with the event its cleared condition gives, or
+    /// the text of the panic that ended it. Def: T35-11. Use: T35-11.
+    Timed { job: String, event: Result<Option<Event>, String> },
     /// The check's thread panicked, with the panic's text.
     Panicked(String),
 }
@@ -1160,6 +1168,96 @@ impl Struggling {
     }
 }
 
+/// The timed checks of the waiting jobs (design part 9.4; T35-R18, T35-R19). Kept in the owner thread's memory only,
+/// so a restart starts every count again and arms a timer for each loaded job that waits. Def: T35-11. Use: T35-11.
+#[derive(Default)]
+struct WaitChecks {
+    /// Each job's running timer's round, none when no timer of it may run a check, how often a timed check returned
+    /// it since a step of it last succeeded, and whether a timed check's return is on its way.
+    jobs: BTreeMap<String, WaitCheck>,
+    /// The round the next timer gets.
+    next: u64,
+}
+
+/// One job's entry in `WaitChecks`.
+#[derive(Default)]
+struct WaitCheck {
+    round: Option<u64>,
+    returns: u32,
+    /// A timed check delivered an event that returns the job, which may wait in the disc-phase token's queue; the
+    /// return is counted when the job really leaves its waiting state (`left`).
+    returning: bool,
+}
+
+impl WaitChecks {
+    /// A new round for `job`'s next timer, which replaces any other of its timers; returns it with the job's count of
+    /// returns.
+    fn arm(&mut self, job: &str) -> (u64, u32) {
+        self.next += 1;
+        let entry = self.jobs.entry(job.to_string()).or_default();
+        entry.round = Some(self.next);
+        (self.next, entry.returns)
+    }
+
+    /// Whether `round` is `job`'s current round; if it is, the round is used up, so its timer runs one check.
+    fn take(&mut self, job: &str, round: u64) -> bool {
+        match self.jobs.get_mut(job) {
+            Some(entry) if entry.round == Some(round) => {
+                entry.round = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `job` has a timer that may still run a check.
+    fn armed(&self, job: &str) -> bool {
+        self.jobs.get(job).is_some_and(|entry| entry.round.is_some())
+    }
+
+    /// A timed check delivered an event that returns `job`, at once or once it holds the disc-phase token.
+    fn returning(&mut self, job: &str) {
+        self.jobs.entry(job.to_string()).or_default().returning = true;
+    }
+
+    /// `job` is in no waiting state the engine checks: no timer of it runs a check any more, and when it has just
+    /// left a waiting state (`from_waiting`) on a timed check's return, that return is counted, once.
+    fn left(&mut self, job: &str, from_waiting: bool) {
+        if let Some(entry) = self.jobs.get_mut(job) {
+            entry.round = None;
+            if from_waiting && entry.returning {
+                entry.returns += 1;
+            }
+            entry.returning = false;
+        }
+    }
+
+    /// A step of `job` succeeded: its count starts again.
+    fn reset(&mut self, job: &str) {
+        if let Some(entry) = self.jobs.get_mut(job) {
+            entry.returns = 0;
+        }
+    }
+}
+
+/// The period of a timed check in `state`, before it is doubled (T35-R18); none for a state the engine does not check
+/// by itself. Def: T35-11. Use: T35-11.
+fn wait_check_minutes(state: &State) -> Option<u32> {
+    match state {
+        State::AwaitingShare { .. } => Some(SHARE_CHECK_MINUTES),
+        State::AwaitingSpace { .. } => Some(SPACE_CHECK_MINUTES),
+        State::AwaitingTool { .. } | State::AwaitingMakeMkv { .. } => Some(TOOL_CHECK_MINUTES),
+        _ => None,
+    }
+}
+
+/// `minutes` doubled once for each of `returns`, never above `WAIT_CHECK_MOST_MINUTES` (T35-R19). Def: T35-11.
+/// Use: T35-11.
+fn doubled_minutes(minutes: u32, returns: u32) -> u32 {
+    let doubled = u64::from(minutes) << returns.min(16);
+    u32::try_from(doubled).unwrap_or(u32::MAX).min(WAIT_CHECK_MOST_MINUTES)
+}
+
 /// A running step the owner cancelled (design part 9.4, R-A7): the failure fed once the step has ended, in place of
 /// its own result, and the `cancel` requests answered then (S78).
 struct Cancelled {
@@ -1180,6 +1278,9 @@ enum CheckWork {
     Selftest,
     /// A `retry` of the waiting job.
     Recheck(String),
+    /// A timed check of the waiting job, the re-check `retry` runs with no client to answer (T35-R18). Def: T35-11.
+    /// Use: T35-11.
+    Timed(String),
 }
 
 /// A forced shutdown waiting for its steps to end (design part 3.8, S83): the `shutdown` request to answer and the
@@ -1261,6 +1362,8 @@ struct Owner {
     /// The jobs whose running step's drive is struggling (T35-R12): set by `Msg::Struggling`, cleared when that step
     /// ends, is cancelled or is dropped. Def: T35-9. Use: T35-9.
     struggling: Struggling,
+    /// The timed checks of the waiting jobs (T35-R18, T35-R19). Def: T35-11. Use: T35-11.
+    wait_checks: WaitChecks,
     /// The last self-test, which every snapshot shows (design part 9.2, S80).
     selftest: SelfTest,
     /// The share names a `secret_set` of this run stored, which the snapshot lists (Ruling S77).
@@ -1425,6 +1528,7 @@ impl Owner {
             stopping: false,
             gate: ProgressGate::new(),
             struggling: Struggling::default(),
+            wait_checks: WaitChecks::default(),
             selftest,
             share_secrets: BTreeSet::new(),
             checks: VecDeque::new(),
@@ -1570,6 +1674,19 @@ impl Owner {
         for (id, actions) in resumed {
             self.perform(&id, &actions, None);
         }
+        // T35-R18: a restart loses every timer, so each loaded job that waits in one of the four states gets its timed
+        // check again, its count of returns started again.
+        let waiting: Vec<String> = self
+            .jobs
+            .values()
+            .filter(|job| wait_check_minutes(&job.record.state).is_some())
+            .map(|job| job.record.id.clone())
+            .collect();
+        for id in waiting {
+            if !self.stopping && !self.wait_checks.armed(&id) {
+                self.arm_wait_check(&id);
+            }
+        }
         self.grant_next();
         // Design part 7.5, call 10: a pending dataset copy is retried at engine start.
         self.start_copies();
@@ -1654,6 +1771,7 @@ impl Owner {
             Msg::Struggling { job, generation } => self.on_struggling(&job, generation),
             Msg::Timer { job } => self.on_timer(&job),
             Msg::Refeed { job } => self.on_refeed(&job),
+            Msg::WaitCheck { job, round } => self.on_wait_check(&job, round),
             Msg::RoundDone { job, pending } => self.on_round_done(&job, pending),
             Msg::Ejected { drive } => self.on_ejected(&drive),
             Msg::Connect(stream) => self.on_connect(stream),
@@ -1700,11 +1818,14 @@ impl Owner {
                 self.retry_rounds.remove(&job);
             }
             Msg::Request { client, id, .. } => self.parts.clients.send(client, reply_error(id, STOPPING, &[])),
-            Msg::Checked { client, id, .. } => {
+            Msg::Checked { client, id, outcome } => {
                 self.checking = false;
                 self.check_cancel = None;
                 self.release_check_token();
-                self.parts.clients.send(client, reply_error(id, STOPPING, &[]));
+                // T35-R18: a timed check answers no client.
+                if !matches!(outcome, CheckOutcome::Timed { .. }) {
+                    self.parts.clients.send(client, reply_error(id, STOPPING, &[]));
+                }
             }
             Msg::CheckListed => self.release_check_token(),
             Msg::Connect(stream) => drop(stream),
@@ -1737,6 +1858,7 @@ impl Owner {
             | Msg::Arrival(_)
             | Msg::Timer { .. }
             | Msg::Refeed { .. }
+            | Msg::WaitCheck { .. }
             | Msg::Cleanup
             | Msg::TuningCopy
             | Msg::Refresh { .. }
@@ -1804,13 +1926,27 @@ impl Owner {
 
     /// `Msg::CleanupDone` (design part 5.9): no pass runs any more, and the testkit hears of it. When `cleanup_again`
     /// is set, another pass starts at once, except during a stop or a forced shutdown (phase 3 design, part 6.8;
-    /// P3-T10).
+    /// P3-T10). Outside those, every job in AwaitingSpace gets a timed check first, since the pass may have freed room
+    /// (design part 9.4; T35-R18).
     fn cleanup_ended(&mut self) {
         self.cleanup_running = false;
         if let Some(done) = &self.cleanup_done {
             let _ = done.send(());
         }
-        if self.cleanup_again && !self.stopping && self.quiet.is_none() {
+        if self.stopping || self.quiet.is_some() {
+            return;
+        }
+        // Design part 9.4: a pass may have freed room, so every job in AwaitingSpace is checked at once.
+        let short: Vec<String> = self
+            .jobs
+            .values()
+            .filter(|job| matches!(job.record.state, State::AwaitingSpace { .. }))
+            .map(|job| job.record.id.clone())
+            .collect();
+        for id in short {
+            self.queue_timed(&id);
+        }
+        if self.cleanup_again {
             self.cleanup_again = false;
             self.start_cleanup();
         }
@@ -2298,14 +2434,17 @@ impl Owner {
     }
 
     /// Feeds `event` to `id`'s reducer and says what came of it (`Fed`): a refused event writes the job.log line
-    /// `rejected <event> in <state>` and changes nothing.
+    /// `rejected <event> in <state>` and changes nothing. A persisted transition tends the job's timed checks
+    /// (`waited`).
     fn feed(&mut self, id: &str, event: Event, message: Option<String>) -> Fed {
         let Some(job) = self.jobs.get(id) else {
             return Fed::Rejected;
         };
-        match reduce(&job.record.state, &event) {
+        let old = job.record.state.clone();
+        match reduce(&old, &event) {
             Ok((new, actions)) => {
-                if self.commit(id, Some(event), new, actions, message, None) {
+                if self.commit(id, Some(event), new.clone(), actions, message, None) {
+                    self.waited(id, &old, &new);
                     Fed::Persisted
                 } else {
                     Fed::NotPersisted
@@ -3228,6 +3367,62 @@ impl Owner {
         self.refeed_armed.remove(id);
         if let Some((event, message)) = self.refeed.remove(id) {
             self.feed_again(id, event, message);
+        }
+    }
+
+    /// Tends `id`'s timed checks after its persisted transition from `old` into `new` (T35-R18, T35-R19). A job that
+    /// entered AwaitingShare, AwaitingSpace, AwaitingTool or AwaitingMakeMkv, moved from one to another, or stays in
+    /// one with no timer that may run a check, gets its timer (`arm_wait_check`). A job in no such state runs no check
+    /// of an earlier timer; when it has just left a waiting state on a timed check's event, delivered at once or from
+    /// the disc-phase token's queue, that return is counted, once (T35-R19). A transition that neither enters nor
+    /// leaves a waiting state starts the job's count of returns again. Nothing is done when a transition fed meanwhile
+    /// has moved the job on, since that one tended it, nor during a stop or a forced shutdown. Def: T35-11.
+    /// Use: T35-11.
+    fn waited(&mut self, id: &str, old: &State, new: &State) {
+        if self.stopping || self.quiet.is_some() {
+            return;
+        }
+        if self.jobs.get(id).map(|job| &job.record.state) != Some(new) {
+            return;
+        }
+        if wait_check_minutes(new).is_some() {
+            if old != new || !self.wait_checks.armed(id) {
+                self.arm_wait_check(id);
+            }
+            return;
+        }
+        self.wait_checks.left(id, old.is_waiting());
+        if !old.is_waiting() && !new.is_waiting() {
+            self.wait_checks.reset(id);
+        }
+    }
+
+    /// Starts the timer of `id`'s next timed check when it waits in AwaitingShare, AwaitingSpace, AwaitingTool or
+    /// AwaitingMakeMkv: the state's minutes (`wait_check_minutes`), doubled once for each time a timed check returned
+    /// the job since a step of it last succeeded, and never above `WAIT_CHECK_MOST_MINUTES` (T35-R18, T35-R19). The
+    /// timer gets a new round, so any earlier timer of the job does nothing. Def: T35-11. Use: T35-11.
+    fn arm_wait_check(&mut self, id: &str) {
+        let Some(minutes) = self.jobs.get(id).and_then(|job| wait_check_minutes(&job.record.state)) else {
+            return;
+        };
+        let (round, returns) = self.wait_checks.arm(id);
+        let (sender, job) = (self.sender.clone(), id.to_string());
+        self.parts.timers.start(
+            doubled_minutes(minutes, returns),
+            Box::new(move || {
+                let _ = sender.send(Msg::WaitCheck { job, round });
+            }),
+        );
+    }
+
+    /// `Msg::WaitCheck` (T35-R18): a timer of the job's current round queues the job's timed check while it still waits
+    /// in one of the four states; any other timer does nothing. Def: T35-11. Use: T35-11.
+    fn on_wait_check(&mut self, id: &str, round: u64) {
+        if !self.wait_checks.take(id, round) {
+            return;
+        }
+        if self.jobs.get(id).is_some_and(|job| wait_check_minutes(&job.record.state).is_some()) {
+            self.queue_timed(id);
         }
     }
 
@@ -4173,7 +4368,7 @@ impl Owner {
     /// Whether `work` runs the MakeMKV check's drive listing: a self-test, or the re-check of a job in AwaitingMakeMkv
     /// or in AwaitingTool returning to the disc phase or an extraction (Ruling S81).
     fn lists_drives(&self, work: &CheckWork) -> bool {
-        let CheckWork::Recheck(job) = work else {
+        let (CheckWork::Recheck(job) | CheckWork::Timed(job)) = work else {
             return true;
         };
         match self.jobs.get(job).map(|job| &job.record.state) {
@@ -4213,20 +4408,29 @@ impl Owner {
                 })
             }
             CheckWork::Recheck(job) => {
-                let Some(held) = self.jobs.get(&job) else {
+                let Some(input) = self.recheck_input(&job) else {
                     self.release_check_token();
                     self.reply(client, id, Err(no_job(&job)));
                     return self.start_check();
-                };
-                let input = RecheckJob {
-                    record: held.record.clone(),
-                    settings: held.settings.clone(),
-                    job_dir: self.store.job_dir(&job),
                 };
                 let promises = Arc::clone(&self.parts.promises);
                 Box::new(move || {
                     let event = env.recheck(&input, busy, &promises);
                     CheckOutcome::Recheck { job, event }
+                })
+            }
+            // T35-R18: the same re-check, for a job that still waits in one of the four states; it answers no client.
+            CheckWork::Timed(job) => {
+                let waits = self.jobs.get(&job).is_some_and(|held| wait_check_minutes(&held.record.state).is_some());
+                let Some(input) = self.recheck_input(&job).filter(|_| waits) else {
+                    self.release_check_token();
+                    return self.start_check();
+                };
+                let promises = Arc::clone(&self.parts.promises);
+                // A panic is caught here, with the job, so its next timer is still armed (`timed_checked`).
+                Box::new(move || {
+                    let checked = panic::catch_unwind(AssertUnwindSafe(|| env.recheck(&input, busy, &promises)));
+                    CheckOutcome::Timed { job, event: checked.map_err(|payload| panic_text(&*payload)) }
                 })
             }
         };
@@ -4240,10 +4444,29 @@ impl Owner {
         }));
     }
 
+    /// What a re-check of the job `job` reads: its record, its own settings and its folder. None when there is no such
+    /// job.
+    fn recheck_input(&self, job: &str) -> Option<RecheckJob> {
+        let held = self.jobs.get(job)?;
+        Some(RecheckJob {
+            record: held.record.clone(),
+            settings: held.settings.clone(),
+            job_dir: self.store.job_dir(job),
+        })
+    }
+
+    /// Queues a timed check of `id` (T35-R18) unless one is queued for it already.
+    fn queue_timed(&mut self, id: &str) {
+        let queued = self.checks.iter().any(|check| matches!(&check.work, CheckWork::Timed(job) if job == id));
+        if !queued {
+            self.queue_check(NO_CLIENT, None, CheckWork::Timed(id.to_string()));
+        }
+    }
+
     /// A check ended (design part 9.4, S78, S81). The disc-phase token it may still hold is freed first. A self-test
     /// becomes the last one, is pushed to every client as `selftest_result`, then answers its request with itself, and
     /// every AwaitingTool job whose re-check passes gets ToolFound. A re-check's event is delivered, then its `retry`
-    /// gets `ok`. The next check starts.
+    /// gets `ok`. A timed check answers no client (`timed_checked`). The next check starts.
     fn on_checked(&mut self, client: u64, id: Option<u64>, outcome: CheckOutcome) {
         self.checking = false;
         self.check_cancel = None;
@@ -4261,6 +4484,7 @@ impl Owner {
                 }
                 self.reply(client, id, Ok(Value::Null));
             }
+            CheckOutcome::Timed { job, event } => self.timed_checked(&job, event),
             CheckOutcome::Panicked(text) => {
                 self.store.log(&format!("a check panicked: {text}"));
                 self.reply(client, id, Err(format!("the check panicked: {text}")));
@@ -4268,6 +4492,39 @@ impl Owner {
         }
         if !self.stopping {
             self.start_check();
+        }
+    }
+
+    /// A timed check of `id` ended (T35-R18, T35-R19). A check that panicked writes the engine.log line `a check
+    /// panicked: <text>` and is taken as one that found nothing. While the job still waits in one of the four states,
+    /// the check's event is delivered, as a `retry`'s is, and marked as a return when it takes the job out of waiting;
+    /// the return is counted only when the job leaves (`waited`), so an event that waits in the disc-phase token's
+    /// queue, which later checks find again, is counted once. Then a job that still waits with no timer that may run a
+    /// check gets its next one (`arm_wait_check`), at the period its count gives: so while its return waits for the
+    /// token it keeps a timer. A job that left its waiting state meanwhile is left alone. Def: T35-11. Use: T35-11.
+    fn timed_checked(&mut self, id: &str, event: Result<Option<Event>, String>) {
+        let event = event.unwrap_or_else(|text| {
+            self.store.log(&format!("a check panicked: {text}"));
+            None
+        });
+        let Some(state) = self.jobs.get(id).map(|job| job.record.state.clone()) else {
+            return;
+        };
+        if wait_check_minutes(&state).is_none() {
+            return;
+        }
+        if let Some(event) = event {
+            if reduce(&state, &event).is_ok_and(|(new, _)| !new.is_waiting()) {
+                self.wait_checks.returning(id);
+            }
+            self.deliver(id, event);
+        }
+        if self.stopping || self.quiet.is_some() {
+            return;
+        }
+        let waits = self.jobs.get(id).is_some_and(|job| wait_check_minutes(&job.record.state).is_some());
+        if waits && !self.wait_checks.armed(id) {
+            self.arm_wait_check(id);
         }
     }
 

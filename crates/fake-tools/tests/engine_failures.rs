@@ -11,9 +11,11 @@ use std::time::Duration;
 
 use common::{Client, WAIT};
 use lazymkv_core::ipc::Reply;
-use lazymkv_core::job::{Event, Failure, FailureClass, NotifyEvent, OutputCause, State};
+use lazymkv_core::job::{Event, Failure, FailureClass, NotifyEvent, OutputCause, State, WaitReason};
 use lazymkv_core::plan::Mode;
-use lazymkv_engine::testkit::{ci_factor, Harness};
+use lazymkv_engine::testkit::{ci_factor, Harness, StepScript};
+use lazymkv_engine::StepResult;
+use lazymkv_engine::{SHARE_CHECK_MINUTES, SPACE_CHECK_MINUTES, TOOL_CHECK_MINUTES};
 use lazymkv_platform::Reach;
 use lazymkv_tools::mkvmerge::STALLED;
 use lazymkv_tools::Limits;
@@ -654,4 +656,286 @@ fn a_partial_folder_that_cannot_be_made_with_the_library_lost_waits_as_remux_rea
     );
     assert_eq!(record.message.as_deref(), Some(sentence.as_str()));
     assert_eq!(last_event(&h, &id), Some(Event::ShareLost));
+}
+
+/// A harness over the base scenario and each of `variants`, with the staging root not answering (`gone`), and a client
+/// that has read its snapshot; the disc is inserted and the job waits in AwaitingShare to return to Planned. Returns
+/// the harness, the client and the job.
+fn waiting_for_the_share(variants: &[&str]) -> (Harness, Client, String) {
+    let (h, mut c) = watched_over(variants, limits(|_| {}));
+    h.shares().set_reach(&root(h.staging()), Reach::Unreachable("gone".to_string()));
+    insert(&h);
+    let id = id_of(&updates_until(&mut c, "AwaitingShare")[0]);
+    h.settle();
+    let planned = State::Planned { mode: Mode::Direct };
+    assert_eq!(h.record(&id).state, State::AwaitingShare { return_to: Box::new(planned) });
+    (h, c, id)
+}
+
+/// Waits until a timed check has armed the job's next timer, so the pending timers are `pending`, then settles. Call it
+/// right after a `fire_lasting`, which takes the fired timers out at once.
+fn armed_again(h: &Harness, pending: &[u32]) {
+    h.wait("the next timed check's timer", |h| h.timers().pending() == pending);
+    h.settle();
+}
+
+/// T35-R18: a job waiting for the share is checked by the engine a minute later; once the share answers, the check
+/// returns the job, which is filed with no request from any client. The notifications hold `waiting`, then `resumed`.
+#[test]
+fn a_job_waiting_for_the_share_returns_by_itself_when_the_share_is_back() {
+    let (h, mut c, id) = waiting_for_the_share(&[]);
+    assert_eq!(h.timers().pending(), vec![SHARE_CHECK_MINUTES]);
+    h.shares().set_reach(&root(h.staging()), Reach::Reachable);
+    h.timers().fire_lasting(SHARE_CHECK_MINUTES);
+    // `push` fails the test on any reply line: the client sent nothing, and the timed check answers no one.
+    updates_until(&mut c, "Filed");
+    h.settle();
+    assert_eq!(h.state_of(&id), "Filed");
+    assert!(h.transitions(&id).iter().any(|line| line.event == Some(Event::ShareBack)));
+    let sent: Vec<NotifyEvent> = h.notifications().into_iter().map(|n| n.event).collect();
+    let waiting = sent.iter().position(|e| *e == NotifyEvent::Waiting { reason: WaitReason::Share });
+    let resumed = sent.iter().position(|e| *e == NotifyEvent::Resumed);
+    assert!(waiting.is_some() && resumed.is_some() && waiting < resumed, "{sent:?}");
+}
+
+/// T35-R18: a timed check that finds the share still down leaves the job waiting and arms the next one-minute check.
+#[test]
+fn a_share_still_down_keeps_the_job_waiting_and_arms_the_next_check() {
+    let (h, _c, id) = waiting_for_the_share(&[]);
+    let staging = root(h.staging());
+    let lines = h.transitions(&id).len();
+    let before = h.shares().reaches(&staging);
+    h.timers().fire_lasting(SHARE_CHECK_MINUTES);
+    armed_again(&h, &[SHARE_CHECK_MINUTES]);
+    assert!(h.shares().reaches(&staging) > before, "the timed check did not ask the share");
+    assert_eq!(h.state_of(&id), "AwaitingShare");
+    assert_eq!(h.transitions(&id).len(), lines);
+}
+
+/// A harness whose staging root has 1 byte free, with the job waiting in AwaitingSpace and its ten-minute timer
+/// pending; returns the harness, the client and the job.
+fn waiting_for_space() -> (Harness, Client, String) {
+    let (h, mut c) = watched_over(&[], limits(|_| {}));
+    h.shares().set_free(&root(h.staging()), 1);
+    insert(&h);
+    let id = id_of(&updates_until(&mut c, "AwaitingSpace")[0]);
+    h.settle();
+    assert_eq!(h.timers().pending(), vec![SPACE_CHECK_MINUTES]);
+    (h, c, id)
+}
+
+/// Design part 9.4: the end of a cleanup pass checks every job in AwaitingSpace at once, with no timer fired.
+#[test]
+fn a_job_waiting_for_space_is_checked_after_a_cleanup_pass() {
+    let (h, mut c, id) = waiting_for_space();
+    h.shares().set_free(&root(h.staging()), u64::MAX);
+    h.run_cleanup();
+    updates_until(&mut c, "Filed");
+    h.settle();
+    assert!(h.transitions(&id).iter().any(|line| line.event == Some(Event::SpaceFreed)));
+    assert_eq!(h.timers().pending(), vec![SPACE_CHECK_MINUTES], "the ten-minute timer did not fire");
+}
+
+/// T35-R18: a job waiting for space is checked every ten minutes.
+#[test]
+fn a_job_waiting_for_space_is_checked_every_ten_minutes() {
+    let (h, mut c, id) = waiting_for_space();
+    h.shares().set_free(&root(h.staging()), u64::MAX);
+    h.timers().fire_lasting(SPACE_CHECK_MINUTES);
+    updates_until(&mut c, "Filed");
+    h.settle();
+    assert!(h.transitions(&id).iter().any(|line| line.event == Some(Event::SpaceFreed)));
+}
+
+/// T35-R18: a job waiting for `makemkvcon`, which was moved aside, is checked hourly; once the tool is back the check
+/// returns the job and it goes on.
+#[test]
+fn a_job_waiting_for_a_tool_is_checked_hourly() {
+    let (h, mut c) = watched_over(&[], limits(|_| {}));
+    let stored: Value = serde_json::from_slice(&fs::read(h.data().join("settings.json")).unwrap()).unwrap();
+    let tool = PathBuf::from(stored["tool_paths"]["makemkvcon"].as_str().unwrap());
+    let aside = tool.with_extension("aside");
+    fs::rename(&tool, &aside).unwrap();
+    insert(&h);
+    let id = id_of(&updates_until(&mut c, "AwaitingTool")[0]);
+    h.settle();
+    assert_eq!(h.record(&id).state, State::AwaitingTool { return_to: Box::new(State::Fingerprinted) });
+    assert_eq!(h.timers().pending(), vec![TOOL_CHECK_MINUTES]);
+    fs::rename(&aside, &tool).unwrap();
+    h.timers().fire_lasting(TOOL_CHECK_MINUTES);
+    updates_until(&mut c, "Filed");
+    h.settle();
+    assert!(h.transitions(&id).iter().any(|line| matches!(line.event, Some(Event::ToolFound { .. }))));
+}
+
+/// A harness over the base scenario and `movie-direct-licence-update`, not started again, and a client that has read
+/// its snapshot; the disc is inserted. With no restart the engine's start used listing 1 and the job's own listing
+/// listing 2, both the old version, so only the next check (listing 3) sees the change.
+fn waiting_for_makemkv() -> (Harness, Client) {
+    let scenarios = ["movie-direct", "movie-direct-licence-update"];
+    let h = Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &scenarios, json!({}));
+    let mut c = Client::open(&h);
+    c.snapshot();
+    insert(&h);
+    (h, c)
+}
+
+/// T35-R18: a job waiting for MakeMKV is checked hourly; the check lists the drives, sees the version change
+/// (listing 3 of the variant) and MakeMkvChanged returns the job.
+#[test]
+fn a_job_waiting_for_makemkv_is_checked_hourly() {
+    let (h, mut c) = waiting_for_makemkv();
+    let id = id_of(&updates_until(&mut c, "AwaitingMakeMkv")[0]);
+    h.settle();
+    assert_eq!(h.state_of(&id), "AwaitingMakeMkv", "the job returned before any check");
+    assert_eq!(h.timers().pending(), vec![TOOL_CHECK_MINUTES]);
+    h.timers().fire_lasting(TOOL_CHECK_MINUTES);
+    c.until_state(Some(&id), "Fingerprinted");
+    h.settle();
+    assert!(h.transitions(&id).iter().any(|line| line.event == Some(Event::MakeMkvChanged)));
+}
+
+/// Review Focus 1, T35-R19: a share that answers `reach` but refuses every write. Each timed check returns the job,
+/// whose rip fails with a write error at once, so it waits again before any step succeeds; each such return doubles
+/// the next check's minutes: 2, then 4.
+#[test]
+fn a_job_that_waits_again_right_after_its_return_is_checked_half_as_often() {
+    let (h, mut c) = watched("movie-direct-write-error", limits(|_| {}));
+    insert(&h);
+    let id = id_of(&updates_until(&mut c, "AwaitingShare")[0]);
+    h.settle();
+    assert_eq!(h.record(&id).state, State::AwaitingShare { return_to: Box::new(State::Ripping) });
+    assert_eq!(h.timers().pending(), vec![1]);
+    for (fired, next) in [(1, 2), (2, 4)] {
+        h.timers().fire_lasting(fired);
+        c.until_state(Some(&id), "Ripping");
+        c.until_state(Some(&id), "AwaitingShare");
+        armed_again(&h, &[next]);
+        assert_eq!(h.record(&id).state, State::AwaitingShare { return_to: Box::new(State::Ripping) });
+    }
+}
+
+/// T35-R19: a step that succeeds starts the count again. The timed check returns the job to Planned, its CheckSpace
+/// succeeds, and its rip's write error makes it wait again: the next check comes after one minute, not two.
+#[test]
+fn a_step_that_succeeds_starts_the_count_again() {
+    let (h, mut c, id) = waiting_for_the_share(&["movie-direct-write-error"]);
+    assert_eq!(h.timers().pending(), vec![1]);
+    h.shares().set_reach(&root(h.staging()), Reach::Reachable);
+    h.timers().fire_lasting(1);
+    c.until_state(Some(&id), "Ripping");
+    c.until_state(Some(&id), "AwaitingShare");
+    armed_again(&h, &[1]);
+    assert_eq!(h.record(&id).state, State::AwaitingShare { return_to: Box::new(State::Ripping) });
+}
+
+/// T35-R18: a timer of an earlier wait does nothing. The job waits, `retry` returns it, it waits again; the two
+/// one-minute timers fire together, and only the second wait's runs a check: it asks the share as often as one check
+/// alone does, and arms one timer.
+#[test]
+fn a_timer_of_an_earlier_wait_does_nothing() {
+    let (h, mut c, id) = waiting_for_the_share(&["movie-direct-write-error"]);
+    let staging = root(h.staging());
+    h.shares().set_reach(&staging, Reach::Reachable);
+    c.ok("retry", json!({"job": id}));
+    c.until_state(Some(&id), "Ripping");
+    c.until_state(Some(&id), "AwaitingShare");
+    h.settle();
+    assert_eq!(h.timers().pending(), vec![1, 1]);
+    h.shares().set_reach(&staging, Reach::Unreachable("gone".to_string()));
+    let before = h.shares().reaches(&staging);
+    h.timers().fire_lasting(1);
+    armed_again(&h, &[1]);
+    let both = h.shares().reaches(&staging) - before;
+    let before = h.shares().reaches(&staging);
+    h.timers().fire_lasting(1);
+    armed_again(&h, &[1]);
+    let one = h.shares().reaches(&staging) - before;
+    assert!(one > 0);
+    assert_eq!(both, one, "the earlier wait's timer ran a check");
+    assert_eq!(h.state_of(&id), "AwaitingShare");
+}
+
+/// T35-R18: a timed check answers no client: after it ran, the next line a connected client reads that is not a push
+/// is the reply to its own request.
+#[test]
+fn a_timed_check_answers_no_client() {
+    let (h, mut c, _id) = waiting_for_the_share(&[]);
+    h.timers().fire_lasting(SHARE_CHECK_MINUTES);
+    armed_again(&h, &[SHARE_CHECK_MINUTES]);
+    let sent = c.send("retry", json!({"job": "no-such-job"}));
+    match c.reply_to(sent).1 {
+        Reply::Error { id, .. } => assert_eq!(id, Some(sent)),
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+/// A scripted step's result: `event`, with no message.
+fn scripted(event: Event) -> StepScript {
+    StepScript::Result(StepResult { event: Some(event), message: None })
+}
+
+/// T35-R19 (fix round 1): a timed check's return that waits for the disc-phase token is counted once, when the job
+/// really returns. Job B waits for the share to return to Planned; job A then holds the token in a rip that hangs.
+/// Three timed checks find the share back and B's return waits in the token's queue: B keeps a one-minute timer, so
+/// nothing is counted yet. Once A is cancelled B returns, its CheckSpace loses the share again, and its next check
+/// comes after 2 minutes: one return counted, not three.
+#[test]
+fn a_return_that_waits_for_the_token_is_counted_once() {
+    let plan = || scripted(Event::PlanDone { mode: Mode::Direct });
+    let script = vec![
+        ("RunScan", scripted(Event::ScanDone)),
+        ("RunScan", scripted(Event::ScanDone)),
+        ("Plan", plan()),
+        ("Plan", plan()),
+        ("CheckSpace", scripted(Event::ShareLost)),
+        ("CheckSpace", scripted(Event::SpaceOk)),
+        ("CheckSpace", scripted(Event::ShareLost)),
+        ("RipTitle", StepScript::Hang),
+    ];
+    let settings = json!({"keep_tuning_evidence": false, "drive_settle_s": 0, "drive_ready_timeout_s": 1});
+    let h = Harness::new_scripted(script, settings);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    h.insert("tok1", "disc-b");
+    let b = format!("{}-1", h.fingerprint("disc-b").to_ascii_lowercase());
+    c.until_state(Some(&b), "AwaitingShare");
+    h.insert("tok0", "disc-a");
+    let a = format!("{}-1", h.fingerprint("disc-a").to_ascii_lowercase());
+    h.wait("A's rip", |h| h.steps().calls().iter().any(|call| call == "RipTitle"));
+    h.settle();
+    assert_eq!(h.timers().pending(), vec![1]);
+    for _ in 0..3 {
+        h.timers().fire_lasting(1);
+        armed_again(&h, &[1]);
+        assert_eq!(h.state_of(&b), "AwaitingShare");
+    }
+    c.ok("cancel", json!({"job": a}));
+    c.until_state(Some(&b), "Planned");
+    c.until_state(Some(&b), "AwaitingShare");
+    h.settle();
+    // The last one-minute timer, whose round B's return used up, and B's new timer.
+    assert_eq!(h.timers().pending(), vec![1, 2]);
+    let backs = h.transitions(&b).iter().filter(|line| line.event == Some(Event::ShareBack)).count();
+    assert_eq!(backs, 1);
+}
+
+/// Fix round 1: a timed check whose thread panics (here the drive listing's spawn) writes `a check panicked: <text>`
+/// and still arms the job's next timer, whose check then returns the job.
+#[test]
+fn a_timed_check_that_panics_still_arms_the_next_check() {
+    let (h, mut c) = waiting_for_makemkv();
+    let id = id_of(&updates_until(&mut c, "AwaitingMakeMkv")[0]);
+    h.settle();
+    assert_eq!(h.state_of(&id), "AwaitingMakeMkv", "the job returned before any check");
+    assert_eq!(h.timers().pending(), vec![TOOL_CHECK_MINUTES]);
+    h.on_spawn(&["info", "disc:9999"], || panic!("a stand-in panic"));
+    h.timers().fire_lasting(TOOL_CHECK_MINUTES);
+    armed_again(&h, &[TOOL_CHECK_MINUTES]);
+    assert!(h.engine_log().contains("a check panicked: a stand-in panic"), "{}", h.engine_log());
+    assert_eq!(h.state_of(&id), "AwaitingMakeMkv");
+    h.timers().fire_lasting(TOOL_CHECK_MINUTES);
+    c.until_state(Some(&id), "Fingerprinted");
+    h.settle();
+    assert!(h.transitions(&id).iter().any(|line| line.event == Some(Event::MakeMkvChanged)));
 }

@@ -1498,7 +1498,8 @@ fn a_refused_makemkv_changed_is_kept_and_fed_again_after_makemkv_recorded_the_ch
     let recorded: Value =
         serde_json::from_slice(&fs::read(h.data().join("selftest/makemkv-check.json")).unwrap()).unwrap();
     assert_eq!(recorded["version"], json!("2.0.1"), "{recorded}");
-    assert_eq!(h.timers().pending(), vec![1]);
+    // T35-R18: the job's hourly timed check, armed when it began to wait, then the one-minute refeed timer.
+    assert_eq!(h.timers().pending(), vec![lazymkv_engine::TOOL_CHECK_MINUTES, 1]);
     h.allow_persists();
     h.fire_timers();
     c.until_state(Some(&id), "Fingerprinted");

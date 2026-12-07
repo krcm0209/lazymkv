@@ -428,6 +428,41 @@ fn a_restart_in_ripping_with_the_staging_share_gone_waits_in_awaiting_share() {
     assert_eq!(job_lookup(&[(id.clone(), state, false)]), JobLookup::Resume(id));
 }
 
+/// The base scenario's job waiting in AwaitingShare, its staging root not answering, before the engine is started
+/// again; returns the harness and the job.
+fn waiting_for_the_share_then_restarted() -> (Harness, String) {
+    let h = harness(&["movie-direct"], settings());
+    h.shares().set_reach(&root(h.staging()), Reach::Unreachable("gone".into()));
+    h.insert("tok0", DISC);
+    h.wait("AwaitingShare", |h| h.job_ids().iter().any(|id| h.state_of(id) == "AwaitingShare"));
+    h.settle();
+    let id = only_job(&h);
+    assert_eq!(h.timers().pending(), vec![lazymkv_engine::SHARE_CHECK_MINUTES]);
+    h.restart();
+    h.settle();
+    (h, id)
+}
+
+/// Review Focus 3, T35-R18: a restart loses every timer, so it arms the timed check of a job that waits.
+#[test]
+fn a_restart_arms_the_check_of_a_waiting_job() {
+    let (h, id) = waiting_for_the_share_then_restarted();
+    assert_eq!(h.state_of(&id), "AwaitingShare");
+    assert_eq!(h.timers().pending(), vec![lazymkv_engine::SHARE_CHECK_MINUTES]);
+}
+
+/// Review Focus 3, T35-R18: after a restart while the job waits for the share, the share comes back and the job's
+/// timed check returns it, with no request, and it is filed.
+#[test]
+fn a_restart_while_waiting_for_the_share_returns_by_itself() {
+    let (h, id) = waiting_for_the_share_then_restarted();
+    h.shares().set_reach(&root(h.staging()), Reach::Reachable);
+    h.timers().fire_lasting(lazymkv_engine::SHARE_CHECK_MINUTES);
+    h.wait("Filed", |h| h.state_of(&id) == "Filed");
+    h.settle();
+    assert!(transitions(&h.job_dir(&id)).iter().any(|t| t.event == Some(Event::ShareBack)));
+}
+
 /// Review round 1, V7 (design part 6.1; RR1-9): File asks `reach` of the library root before it touches any path, so a
 /// library share that does not answer at a restart in Verified makes the job wait in AwaitingShare (ShareLost,
 /// T35-R14) naming the share, the title and the way out, renames nothing and records no collision. The retry that
@@ -1316,6 +1351,7 @@ fn a_restart_after_the_replace_takes_the_rename_as_done() {
     h.restart();
     let record = wait_for_file_end(&h, &id);
     assert_eq!(record.state, State::Filed, "{:?}", record.message);
+    h.settle();
     let lines = transitions(&h.job_dir(&id));
     let n = lines.len();
     assert_eq!(lines[n - 2].event, Some(Event::EngineRestart { disc_present: false }));
