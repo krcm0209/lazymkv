@@ -48,7 +48,7 @@ use lazymkv_tools::CancelToken;
 use serde_json::{json, Map, Value};
 
 use crate::arrival::{read_arrival, spawn_arrival, spawn_recording, Arrival};
-use crate::cleanup::{run_pass, CleanupJob};
+use crate::cleanup::{job_id_shaped, run_pass, CleanupJob};
 use crate::discard::spawn_preview;
 use crate::file_phase::{refreshed_plan, waiting_message, RenameFn, SlotQueue, PARTIAL_FOLDER};
 use crate::identity::{spawn_fetch, spawn_search, take_record};
@@ -70,8 +70,11 @@ use crate::refile::{checked_rip, retention_ended, spawn_check, RipState};
 use crate::restart::{holds_slot, plan_restart, reads_drive, rebuild_book};
 use crate::review_build::spawn_review;
 use crate::review_store::{self, label_entries, LabelEntry, Reviewed};
-use crate::selftest::{first_selftest, not_checked, CheckEnv, JudgedTools, MakeMkv, MakeMkvState, RecheckJob};
-use crate::space::{rebuild_promises, released_steps, Promises, PromisedStep};
+use crate::room::{deleted_early, Ask, EngineDesk, RoomDesk, RoomGrant};
+use crate::selftest::{
+    first_selftest, not_checked, CheckEnv, JudgedTools, MakeMkv, MakeMkvState, RecheckJob, RoomLog,
+};
+use crate::space::{rebuild_promises, released_steps, volume_of, Promises, PromisedStep};
 use crate::staged;
 use crate::steps::{spawn_round, RealSteps};
 #[cfg(any(test, feature = "testkit"))]
@@ -302,6 +305,10 @@ pub(crate) enum Msg {
     /// An approval's fetch of its identity's record ended (ruling T34-R11): the record's two files or the refusal, for
     /// the `review_action` request `id` of `client`, which is answered only now. Def: phase 3 pull request 4, Task 11.
     IdentityFetched { client: u64, id: Option<u64>, job: String, fetched: Result<Vec<SavedFile>, String> },
+    /// A job short of room on `volume` asks for a filed job's rip (design part 9.5; T35-R22, T35-R23): `reply` gets the
+    /// job whose record now says its rip went early, or None. `ask` is the handshake the owner claims before it writes
+    /// a mark, so no mark is written for an asker that gave up. Def: T35-13. Use: T35-13.
+    RoomAsk { for_job: String, volume: String, ask: Ask, reply: Sender<Option<RoomGrant>> },
 }
 
 /// How a self-test or a retry's re-check ended (design part 9.4, S81). Def: T26. Use: T26.
@@ -362,6 +369,15 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
     let makemkv = Arc::new(MakeMkv::new(MakeMkvState::open(&config.data)));
     // T35-R20, T35-E11: one memory of judged tools, shared by the checks and the steps.
     let judged = Arc::new(JudgedTools::default());
+    let (sender, inbox) = channel::<Msg>();
+    let drive_stop = Arc::new(AtomicBool::new(false));
+    // T35-R25: one desk where the steps and the checks ask the owner thread for room, which a stop closes.
+    let room: Arc<dyn RoomDesk> = Arc::new(EngineDesk::new(sender.clone(), Arc::clone(&drive_stop)));
+    let room_store = Arc::clone(&store);
+    let room_log: RoomLog = Arc::new(move |job: Option<&str>, line: String| match job {
+        Some(id) => room_store.job_log(id, &line),
+        None => room_store.log(&line),
+    });
     let env = CheckEnv {
         data: config.data.clone(),
         resources: config.resources.clone(),
@@ -376,14 +392,16 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         cancel: CancelToken::default(),
         shares: Arc::clone(&platform.shares),
         judged: Arc::clone(&judged),
+        room: Arc::clone(&room),
+        room_log,
     };
     // PF-28: the MakeMKV check at start runs to its end before any step runs or any client is accepted (S79).
     let selftest = first_selftest(env.makemkv_check(&store.settings().0, false));
-    let (sender, inbox) = channel::<Msg>();
     let steps = steps.unwrap_or_else(|| {
         let (store, outbox, promises) = (Arc::clone(&store), outbox.clone(), Arc::clone(&promises));
         let (http, java_in_use, makemkv) = (Arc::clone(&http), Arc::clone(&java_in_use), Arc::clone(&makemkv));
-        let real = RealSteps::new(&config, &platform, http, store, outbox, promises, java_in_use, makemkv, judged);
+        let real =
+            RealSteps::new(&config, &platform, http, store, outbox, promises, java_in_use, makemkv, judged, room);
         // T35-R12: a rip's struggling drive reaches the owner thread as `Msg::Struggling`.
         let marks = sender.clone();
         let struggling = move |job: &str, generation: u64| {
@@ -398,7 +416,6 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
     let notifications = spawn_notifier(Box::new(Delivered { sink: notify, _done: delivered }), Arc::clone(&store));
     let shown = Arc::new(Mutex::new(BTreeMap::new()));
     let busy = Arc::new(AtomicBool::new(false));
-    let drive_stop = Arc::new(AtomicBool::new(false));
     let clients = Arc::new(Clients::new());
     let parts = Parts {
         host,
@@ -536,6 +553,16 @@ impl EngineHandle {
     #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn cleanup_now(&self) {
         let _ = self.sender.send(Msg::Cleanup);
+    }
+
+    /// Sends `Msg::RoomAsk` for `for_job` on `volume` with `ask` and gives the channel of its answer (design part 9.5).
+    /// Def: T35-13 fix round 1. Use: T35-13.
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn ask_room(&self, for_job: &str, volume: &str, ask: Ask) -> Receiver<Option<RoomGrant>> {
+        let (reply, answer) = channel();
+        let asked = Msg::RoomAsk { for_job: for_job.to_string(), volume: volume.to_string(), ask, reply };
+        let _ = self.sender.send(asked);
+        answer
     }
 
     /// Sends `Msg::TuningCopy` (design part 7.5). Def: T5-19. Use: T5-19.
@@ -1801,6 +1828,9 @@ impl Owner {
             Msg::RefileChecked { client, id, job, checked } => self.refile_checked(client, id, &job, checked),
             Msg::IdentitySearched { client, id, answer } => self.reply(client, id, answer),
             Msg::IdentityFetched { client, id, job, fetched } => self.identity_fetched(client, id, &job, fetched),
+            Msg::RoomAsk { for_job, volume, ask, reply } => {
+                let _ = reply.send(self.room_for(&for_job, &volume, &ask));
+            }
         }
     }
 
@@ -1854,6 +1884,10 @@ impl Owner {
             Msg::IdentityFetched { client, id, job, .. } => {
                 self.answering.remove(&job);
                 self.parts.clients.send(client, reply_error(id, STOPPING, &[]));
+            }
+            // Nothing is deleted for room while a forced shutdown waits: the asking job waits for space.
+            Msg::RoomAsk { reply, .. } => {
+                let _ = reply.send(None);
             }
             // The forced shutdown cancelled every running rip and bumped its generation, so no mark is taken.
             Msg::Drive(_)
@@ -2205,6 +2239,10 @@ impl Owner {
                 }
                 Ok(Msg::Ejected { .. }) => self.ejects = self.ejects.saturating_sub(1),
                 Ok(Msg::Log(line)) => self.store.log(&line),
+                // A stop grants no room: the asking step was cancelled.
+                Ok(Msg::RoomAsk { reply, .. }) => {
+                    let _ = reply.send(None);
+                }
                 Ok(_) => {}
                 Err(_) => break,
             }
@@ -4188,8 +4226,10 @@ impl Owner {
     /// `refinalise` (phase 3 design, parts 7, 11; rulings T33-R1 to T33-R3, T33-R15), on the owner thread with no share
     /// read, refused in this order: a job the owner does not hold (`no_job`); a job that is not Filed (`not_filed`); a
     /// job whose rip is being checked for a re-filing or that is queued for the slot with ReFinalise
-    /// (`already_refiling`); a job whose retention has ended, the cleanup's own test (`retention_ended`,
-    /// `rip_deleted`); answers read as `approve` reads them (`read_answers`, a season answer refused); no answer and no
+    /// (`already_refiling`); a job whose rip was deleted early to make room for another job (`rip_deleted_early`,
+    /// sentence 3, naming the day of its record's `rip_deleted_unix` even once its retention has ended too: T35-R24,
+    /// ruling T35-E16); a job whose retention has ended, the cleanup's own test (`retention_ended`, `rip_deleted`);
+    /// answers read as `approve` reads them (`read_answers`, a season answer refused); no answer and no
     /// label (`kept_or_discarded`'s sentence 19 for a job that can only be kept or discarded, T34-R10, else
     /// `nothing_to_refile`); answers or labels that do not fit the filed job's document (`review_answers`, a TV
     /// identity refused with sentence 17); and a labels file that does not read. Then the re-filing is kept in
@@ -4234,7 +4274,9 @@ impl Owner {
     }
 
     /// `refinalise`'s refusals on the owner thread, in its order, else the pending re-filing and the job's context for
-    /// its check. Def: T33-12.
+    /// its check: no such job, not Filed, already being filed again, then a rip deleted early to make room
+    /// (`rip_deleted_early`, sentence 3), which comes before a retention that has ended (`rip_deleted`) and names its
+    /// own day even when both hold (T35-R24, ruling T35-E16), then the answers. Def: T33-12. Changed: T35-4, T35-13.
     fn refile_answers(
         &self,
         job_id: &str,
@@ -4354,6 +4396,65 @@ impl Owner {
     /// Def: T33-12.
     fn refiling(&self, id: &str) -> bool {
         self.refiles.contains_key(id) || matches!(self.slot_events.get(id), Some(Event::ReFinalise { .. }))
+    }
+
+    /// `Msg::RoomAsk` (design part 9.5; T35-R22 to T35-R24), on the owner thread with no share read: the job whose rip
+    /// may go to make room for `for_job` on `volume`, its record marked first. A job may give its rip when it is not
+    /// `for_job`, its name is shaped like a job ID, it is `Filed` with a filing day, the staging root of its own
+    /// settings is set and on `volume` (`ShareConnector::volume`, which reads no share), its dataset copy is not
+    /// pending and does not run, it is not being filed again (`refiling`), its rip did not go early before, and its
+    /// retention has not ended (the cleanup's own test, `retention_ended`, at one `now`; ruling T35-E24: such a rip is
+    /// the cleanup pass's, and is most often gone already). The oldest filing goes first; of two filed in one second,
+    /// the lower job ID. Nothing is granted once the engine's stop flag is raised. The owner then claims `ask`
+    /// (`Ask::claim`) and grants nothing when the asker gave up. Its record gets `rip_deleted_unix` and `updated_unix`
+    /// now and is written (`Store::write_record`) before anything else; then it becomes the job's record and is
+    /// published, engine.log gets sentence 18, and the grant names the job and its staging root. A record that cannot
+    /// be written grants nothing: engine.log gets `<id>: state.json could not be written for the early deletion:
+    /// <error>`, the record stays as it was and the answer is None (T35-R23). Def: T35-13. Use: T35-13.
+    fn room_for(&mut self, for_job: &str, volume: &str, ask: &Ask) -> Option<RoomGrant> {
+        if self.drive_stop.load(Ordering::SeqCst) {
+            return None;
+        }
+        let shares = self.parts.shares.as_ref();
+        let now = self.parts.host.now_unix();
+        let (id, staging_root) = self
+            .jobs
+            .values()
+            .filter(|job| {
+                let (record, id) = (&job.record, job.record.id.as_str());
+                id != for_job
+                    && job_id_shaped(id)
+                    && record.state == State::Filed
+                    && record.filed_unix.is_some()
+                    && record.rip_deleted_unix.is_none()
+                    && record.tuning_copy != Some(TuningCopy::Pending)
+                    && !self.copies.contains(id)
+                    && !self.refiling(id)
+                    && retention_ended(record, job.settings.retention_days, now).is_none()
+            })
+            .filter_map(|job| {
+                let root = configured_root(job.settings.staging_root.as_deref())?;
+                (volume_of(shares, root) == volume).then(|| (job.record.filed_unix, job.record.id.clone(), root))
+            })
+            .min()
+            .map(|(_, id, root)| (id, root.to_string()))?;
+        if !ask.claim() {
+            return None;
+        }
+        let mut record = self.jobs.get(&id)?.record.clone();
+        record.rip_deleted_unix = Some(now);
+        record.updated_unix = now;
+        if let Err(error) = self.store.write_record(&record) {
+            self.store.log(&format!("{id}: state.json could not be written for the early deletion: {error}"));
+            return None;
+        }
+        lock(&self.shown).insert(id.clone(), record.clone());
+        if let Some(job) = self.jobs.get_mut(&id) {
+            job.record = record;
+        }
+        self.publish(&id);
+        self.store.log(&deleted_early(&id, for_job));
+        Some(RoomGrant { job: id, staging_root })
     }
 
     /// Queues a self-test or a re-check; they run one at a time, each on its own thread (design part 4.4).

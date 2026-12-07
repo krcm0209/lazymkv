@@ -291,14 +291,21 @@ fn a_third_mismatch_fails_the_title_as_unknown() {
     assert!(dir.join("rescan-2.txt").is_file() && dir.join("rescan-3.txt").is_file() && !dir.join("rescan-4.txt").exists());
 }
 
+/// Design part 9.5, T35-R26: with no filed rip to delete, the job waits, and its message and the `waiting`
+/// notification say how much room the staging root is missing (sentence 15).
 #[test]
 fn short_staging_space_waits_in_awaiting_space() {
     let h = harness(&[], json!({}));
     h.shares().set_free(&root(h.staging()), 100);
     let id = run_to(&h, "AwaitingSpace");
     h.settle();
-    assert_eq!(h.record(&id).state, State::AwaitingSpace { return_to: Box::new(State::Planned { mode: Mode::Direct }) });
-    assert!(h.notifications().iter().any(|n| n.event == NotifyEvent::Waiting { reason: WaitReason::Space }));
+    let record = h.record(&id);
+    assert_eq!(record.state, State::AwaitingSpace { return_to: Box::new(State::Planned { mode: Mode::Direct }) });
+    let message = record.message.unwrap_or_default();
+    assert!(message.starts_with(&format!("{} needs ", root(h.staging()))), "{message}");
+    assert!(message.ends_with(" GB needed, 0.0 GB free)"), "{message}");
+    let waiting = h.notifications().into_iter().find(|n| n.event == NotifyEvent::Waiting { reason: WaitReason::Space });
+    assert_eq!(waiting.expect("a waiting notification").message, format!("waiting: space: {message}"));
 }
 
 #[test]

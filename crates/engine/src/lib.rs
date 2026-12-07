@@ -26,6 +26,8 @@ mod review_build;
 /// The job's review answers, `review.json`, and its review labels, `review-labels.json` (phase 3 design, parts 6.4,
 /// 6.6). Def: P3-T7. Use: P3-T8, P3-T12, P3-T16.
 mod review_store;
+/// Room made from filed jobs' rips before a job waits for space (design part 9.5; T35-R21 to T35-R25). Def: T35-13.
+mod room;
 mod selftest;
 mod space;
 mod staged;

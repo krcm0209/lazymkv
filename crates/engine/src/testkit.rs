@@ -70,6 +70,8 @@ use crate::native::{run_with, NativeOptions};
 #[cfg(windows)]
 use crate::owner::panic_text;
 use crate::owner::{action_tag, start_until, EngineHandle, StopAfter, TestHooks, NO_EVENT_ACTIONS};
+use crate::room::Ask;
+use crate::space::volume_of;
 use crate::store::{PersistFault, PersistFaults};
 use crate::tuning::CopyFn;
 use crate::{
@@ -1166,6 +1168,22 @@ impl Harness {
         if ends.recv_timeout(cap).is_err() {
             panic!("run_cleanup: the pass did not end within {} s", cap.as_secs());
         }
+    }
+
+    /// One ask for room straight to the owner thread, as a short job's thread asks (design part 9.5): `for_job` asks on
+    /// the volume of the harness's staging root. With `abandoned`, the ask was given up before the owner saw it, as an
+    /// asker does at a stop or after its limit. Gives the job the owner granted, None for no grant; panics when no
+    /// answer comes within 10 s times `ci_factor()`. Def: T35-13 fix round 1. Use: T35-13.
+    pub fn ask_room(&self, for_job: &str, abandoned: bool) -> Option<String> {
+        self.deliver();
+        let ask = Ask::new();
+        if abandoned {
+            assert!(ask.abandon());
+        }
+        let volume = volume_of(self.shares.as_ref(), &self.staging.display().to_string());
+        let answer = lock(&self.engine).as_ref().expect("an engine runs").ask_room(for_job, &volume, ask);
+        let cap = WAIT_CAP * ci_factor();
+        answer.recv_timeout(cap).expect("the owner answers an ask for room").map(|grant| grant.job)
     }
 
     /// The tuning root, `<root>/tuning` (spec 7, design part 7.5). Def: T5-19. Use: T5-19, T5-20, T5-22.

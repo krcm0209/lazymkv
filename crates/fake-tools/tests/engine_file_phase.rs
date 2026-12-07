@@ -1939,9 +1939,9 @@ fn an_unreadable_title_folder_at_the_remux_check_uses_the_planned_promise() {
     assert!(log.contains(&line), "{log}");
 }
 
-/// The final review of review round 1 (N1): when the staged sizes cannot be read and the plan's estimate does not fit
-/// the library, the job waits in AwaitingSpace saying what any shortage says, `waiting: space`, and the read error is
-/// only a job.log line.
+/// The final review of review round 1 (N1), as T35-R26 changes it: when the staged sizes cannot be read and the plan's
+/// estimate does not fit the library, the job waits in AwaitingSpace saying how much room the library root is missing
+/// (sentence 15), and the read error is only a job.log line.
 #[test]
 fn an_unreadable_title_folder_at_a_short_remux_check_waits_naming_only_the_shortage() {
     let h = harness(&[], json!({}));
@@ -1951,10 +1951,13 @@ fn an_unreadable_title_folder_at_a_short_remux_check_waits_naming_only_the_short
     h.wait("AwaitingSpace", |h| h.state_of(&id) == "AwaitingSpace");
     h.settle();
     let record = h.record(&id);
-    assert_eq!(record.message, None);
+    let message = record.message.unwrap_or_default();
+    assert!(message.starts_with(&format!("{} needs ", h.library().display())), "{message}");
+    assert!(message.ends_with(" GB needed, 0.0 GB free)"), "{message}");
+    assert!(!message.contains("staged files"), "{message}");
     let waiting = h.notifications().into_iter().last().unwrap();
     assert_eq!(waiting.event, NotifyEvent::Waiting { reason: WaitReason::Space });
-    assert_eq!(waiting.message, "waiting: space");
+    assert_eq!(waiting.message, format!("waiting: space: {message}"));
     let log = fs::read_to_string(h.job_dir(&id).join("job.log")).unwrap();
     let line = format!("check space: the staged files could not be read: {}: ", dir.display());
     assert!(log.contains(&line), "{log}");

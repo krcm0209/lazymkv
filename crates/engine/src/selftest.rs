@@ -32,8 +32,9 @@ use lazymkv_tools::{
 use serde_json::{json, Value};
 
 use crate::file_phase::PARTIAL_FOLDER;
+use crate::room::{with_room, RoomDesk};
 use crate::space::{
-    make_root, planned_remux_promise, rip_check, rip_promise, staged_bytes, staged_remux_check, Promises,
+    make_root, planned_remux_promise, rip_check, rip_promise, staged_bytes, staged_remux_check, volume_of, Promises,
 };
 use crate::steps::version_of;
 
@@ -525,7 +526,15 @@ pub(crate) struct CheckEnv {
     /// The engine's memory of judged tool files, shared with the steps (T35-R20, ruling T35-E11): the self-test's
     /// version runs fill it, and `tool_found` reads it or, in a re-check, runs the version again.
     pub(crate) judged: Arc<JudgedTools>,
+    /// Where AwaitingSpace's re-check asks for room, the desk the steps share (design part 9.5, T35-R25).
+    pub(crate) room: Arc<dyn RoomDesk>,
+    /// Where that re-check writes sentences 18 and 19: a job's `job.log`, or `engine.log` for None (T35-R25).
+    pub(crate) room_log: RoomLog,
 }
+
+/// What `with_room` writes through, from a thread that is not the owner's: a line for the job's `job.log`, or for
+/// `engine.log` when no job is given. Def: T35-13. Use: T35-13.
+pub(crate) type RoomLog = Arc<dyn Fn(Option<&str>, String) + Send + Sync>;
 
 impl CheckEnv {
     /// `find_tool` of `tool` (design part 3.6), when its path is a file: a tool named in the settings but not there
@@ -751,7 +760,10 @@ impl CheckEnv {
         let shares = self.shares.as_ref();
         match &job.record.state {
             State::AwaitingShare { .. } => share_back(&job.record, settings, shares),
-            State::AwaitingSpace { return_to } => space_freed(job, return_to, shares, promises),
+            State::AwaitingSpace { return_to } => {
+                let cancelled = || self.cancel.is_cancelled();
+                space_freed(job, return_to, shares, promises, self.room.as_ref(), self.room_log.as_ref(), &cancelled)
+            }
             State::AwaitingMakeMkv { .. } => {
                 self.makemkv_check(settings, busy);
                 None
@@ -810,31 +822,42 @@ fn share_back(record: &JobRecord, settings: &Settings, shares: &dyn ShareConnect
 
 /// AwaitingSpace's re-check (Ruling S81): the CheckSpace computation of the return, `rip_check` before a rip and
 /// `staged_remux_check` of the staged files' sizes before a remux (the plan's estimate when they cannot be read; review
-/// round 1, V3), giving SpaceFreed where it gives SpaceOk. Its event is not fed, so a condition not cleared feeds
-/// nothing, ShareLost included. It takes no lock of its own: the job folder and staging are read first, and each check
-/// reads the shares before it locks the `Promises` (engine.md:584).
+/// round 1, V3), giving SpaceFreed where it gives SpaceOk. The computation runs through `with_room`, so while it is
+/// short on the staging volume the rips of filed jobs go first, oldest filing first, and `log` writes sentences 18 and
+/// 19 (design parts 9.4, 9.5; T35-R25); `cancelled`, the check's cancel token, is read before each ask (ruling
+/// T35-E26). Its event is not fed, so a condition not cleared feeds nothing, ShareLost
+/// included. It takes no lock of its own: the job folder and staging are read first, and each check reads the shares
+/// before it locks the `Promises` (engine.md:584).
 fn space_freed(
     job: &RecheckJob,
     return_to: &State,
     shares: &dyn ShareConnector,
     promises: &Mutex<Promises>,
+    room: &dyn RoomDesk,
+    log: &dyn Fn(Option<&str>, String),
+    cancelled: &dyn Fn() -> bool,
 ) -> Option<Event> {
     let (record, settings) = (&job.record, &job.settings);
     let plan = record.plan.as_ref()?;
     let staging = settings.staging_root.as_deref()?;
     let library = library_root(record, settings);
-    let (event, _) = if return_to.is_disc_phase() {
+    let staging_volume = volume_of(shares, staging);
+    let checked = if return_to.is_disc_phase() {
         let meta = fs::read(job.job_dir.join("meta.json")).ok();
         let meta = meta.and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
         let disc_size = meta.and_then(|meta| meta["total_bytes"].as_u64()).unwrap_or(0);
         let (rip, remux) = (rip_promise(plan, disc_size), planned_remux_promise(plan));
-        rip_check(rip, remux, staging, library, shares, promises, &record.id)
+        let mut check = || rip_check(rip, remux, staging, library, shares, promises, &record.id);
+        with_room(room, &record.id, &staging_volume, &mut check, log, cancelled)
     } else {
         let library = library?;
-        let staged = staged_bytes(staging, &record.id, plan);
-        staged_remux_check(staged, plan, staging, library, shares, promises, &record.id)
+        let mut check = || {
+            let staged = staged_bytes(staging, &record.id, plan);
+            staged_remux_check(staged, plan, staging, library, shares, promises, &record.id)
+        };
+        with_room(room, &record.id, &staging_volume, &mut check, log, cancelled)
     };
-    (event == Event::SpaceOk).then_some(Event::SpaceFreed)
+    (checked.event == Event::SpaceOk).then_some(Event::SpaceFreed)
 }
 
 #[cfg(test)]
@@ -1274,6 +1297,8 @@ mod tests {
             cancel: CancelToken::default(),
             shares: Arc::new(FakeShares::new()),
             judged: Arc::new(JudgedTools::default()),
+            room: Arc::new(crate::room::NoRoom),
+            room_log: Arc::new(|_, _| {}),
         }
     }
 

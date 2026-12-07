@@ -1596,3 +1596,38 @@ fn a_restart_starts_with_no_job_struggling() {
     let saved: serde_json::Value = serde_json::from_slice(&saved).unwrap();
     assert!(saved.get("struggling").is_none(), "{saved}");
 }
+
+/// Review Focus 3, T35-R23: a crash after the owner marked a filed job's rip for early deletion and before the rip was
+/// deleted leaves the day in the record and the rip on staging, as this test writes them. After the restart the next
+/// cleanup pass deletes the rip, keeps the `replaced` folder with its file, and refuses a fix-after from the record.
+#[test]
+fn a_restart_after_the_mark_lets_the_next_pass_delete_the_rip() {
+    let h = harness(&[DISC], settings());
+    h.insert("tok0", DISC);
+    h.run_until("Filed");
+    let id = only_job(&h);
+    let folder = h.staging().join(&id);
+    assert!(folder.join("rip").join(KEY).is_dir());
+    let moved = folder.join("replaced").join("Film - 1080p.mkv");
+    fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    fs::write(&moved, b"owner's film").unwrap();
+    let path = h.job_dir(&id).join("state.json");
+    let mut record = state_json(&h.job_dir(&id));
+    record.rip_deleted_unix = Some(1_792_800_000);
+    fs::write(&path, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
+    h.restart();
+    assert!(folder.join("rip").is_dir(), "the rip went before the pass");
+    h.run_cleanup();
+    let left: Vec<String> =
+        fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    assert_eq!(left, ["replaced"]);
+    assert_eq!(fs::read(&moved).unwrap(), b"owner's film");
+    let line = format!("cleanup: {id}: deleted its staging folder but its replaced folder");
+    assert_eq!(h.engine_log().matches(&line).count(), 1, "{}", h.engine_log());
+    h.run_cleanup();
+    assert_eq!(h.engine_log().matches(&line).count(), 1, "a pass with only replaced left wrote again");
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let refused = c.err("review_action", json!({"job": id, "action": "refinalise"}));
+    assert!(refused.starts_with(&format!("job {id}'s rip was deleted on 2026-10-24 ")), "{refused}");
+}

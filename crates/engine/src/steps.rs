@@ -70,10 +70,11 @@ use crate::file_phase::{
 use crate::owner::{action_tag, panic_text, JobContext, Outbox, StepResult, StepRunner};
 use crate::restart::READ_BACK_LINE;
 use crate::review_store;
+use crate::room::{with_room, RoomDesk};
 use crate::selftest::{below_its_minimum, tool_version, version_args, JudgedTools, MakeMkv, VersionRun};
 use crate::space::{
     library_root, make_root, planned_remux_promise, refine_remux_promise, rip_check_reached, rip_promise, staged_bytes,
-    staged_remux_check, unreachable, Promises,
+    staged_remux_check, unreachable, volume_of, Promises, SpaceCheck,
 };
 use crate::staged::{
     clear_incomplete, copy_checked, evidence_file, staged_state, tuning_dir, unit_outputs_left, work_dir, Staged,
@@ -612,6 +613,8 @@ pub(crate) struct RealSteps {
     makemkv: Arc<MakeMkv>,
     /// The engine's memory of judged tool files, shared with the checks (T35-R20, ruling T35-E11). Def: T35-12.
     judged: Arc<JudgedTools>,
+    /// Where CheckSpace asks for room, the desk the checks share (design part 9.5, T35-R25). Def: T35-13.
+    room: Arc<dyn RoomDesk>,
     /// The probe of each (job, title key) Probe ran in this engine run, which Decide reads (design part 5.7 step 11.3).
     probes: Mutex<BTreeMap<(String, String), FfprobeStreams>>,
     /// The data folder's work folder, `<data>\work` (B1 (the worker's folder)). Def: T5-14. Use: T5-15.
@@ -640,7 +643,8 @@ impl RealSteps {
     /// scan's MSG:3344 verdict (design part 5.4 step 4); the owner keeps the same Arc for Task 26's self-test, which
     /// reads Java use from the last scan (design part 9.4). `makemkv` is the engine's MakeMKV state, which every drive
     /// listing feeds (S79). `judged` is the engine's memory of judged tool files, which the checks share (T35-R20).
-    /// Def: T23, T35-12. Use: T23, T26, T35-12.
+    /// `room` is where CheckSpace asks for room, the desk the checks share (T35-R25).
+    /// Def: T23, T35-12, T35-13. Use: T23, T26, T35-12, T35-13.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         config: &EngineConfig,
@@ -652,6 +656,7 @@ impl RealSteps {
         java_in_use: Arc<Mutex<Option<bool>>>,
         makemkv: Arc<MakeMkv>,
         judged: Arc<JudgedTools>,
+        room: Arc<dyn RoomDesk>,
     ) -> RealSteps {
         RealSteps {
             resources: config.resources.clone(),
@@ -669,6 +674,7 @@ impl RealSteps {
             java_in_use,
             makemkv,
             judged,
+            room,
             probes: Mutex::default(),
             work_root: config.data.join(WORK),
             ocr: config.ocr.clone(),
@@ -1271,24 +1277,33 @@ impl Step<'_> {
         }
     }
 
-    /// CheckSpace's result from a check's `(event, sentence)` (design part 6.1, "the error says which"; review round 1,
-    /// V15): with a sentence, the job.log line `check space: <sentence>` and the event carrying it, so the record, the
-    /// waiting notification and job.log name the root and why; otherwise the event alone. A SpaceShort never carries
-    /// its sentence, which only `staged_remux_check` gives it (staged files that could not be read): the sentence stays
-    /// a job.log line, and AwaitingSpace's message and notification say what any shortage says, `waiting: space` (the
-    /// final review of review round 1, N1). Called once the `Promises` guard is dropped.
-    fn space_result(&self, (found, why): (Event, Option<String>)) -> StepResult {
-        match why {
+    /// CheckSpace's result from a check (design part 6.1, "the error says which"; review round 1, V15): with a
+    /// sentence, the job.log line `check space: <sentence>` and the event carrying it, so the record, the waiting
+    /// notification and job.log name the root and why. A SpaceShort carries sentence 15, how much room is missing
+    /// (design part 9.5, T35-R26; this reverses the final review's N1 of review round 1). Otherwise the event alone.
+    /// Called once the `Promises` guard is dropped.
+    fn space_result(&self, checked: SpaceCheck) -> StepResult {
+        match checked.why {
             Some(why) => {
                 self.log(&format!("check space: {why}"));
-                if found == Event::SpaceShort {
-                    event(found)
-                } else {
-                    with(found, why)
-                }
+                with(checked.event, why)
             }
-            None => event(found),
+            None => event(checked.event),
         }
+    }
+
+    /// `check` through `with_room` (design part 9.5, T35-R25): while it is short on the volume of `staging`, the rips
+    /// of filed jobs go first, oldest filing first, with sentences 18 and 19 in job.log and engine.log. The step's
+    /// cancel token is read before each ask (ruling T35-E26).
+    fn with_room(&self, staging: &str, check: &mut dyn FnMut() -> SpaceCheck) -> SpaceCheck {
+        let store = &self.steps.store;
+        let log = |job: Option<&str>, line: String| match job {
+            Some(id) => store.job_log(id, &line),
+            None => store.log(&line),
+        };
+        let staging_volume = volume_of(self.steps.shares.as_ref(), staging);
+        let cancelled = || self.cancel.is_cancelled();
+        with_room(self.steps.room.as_ref(), self.id, &staging_volume, check, &log, &cancelled)
     }
 
     /// CheckSpace in Planned (design part 5.8): `rip_check_reached` of the plan's rip and remux promises, staging
@@ -1299,7 +1314,9 @@ impl Step<'_> {
     /// root that cannot be made ShareLost with `make_root`'s sentence; nothing after it is reached. Each root's job.log
     /// line `share access for <root>: <access>`, when `access` reports one, follows its own root's reach, so job.log
     /// names only accesses this check used (design parts 6.1, 7.1; review round 1 of pull request 3, R11). Every share
-    /// read runs here, on the step's thread, before `rip_check_reached` locks the promises (engine.md:584).
+    /// read runs here, on the step's thread, before `rip_check_reached` locks the promises (engine.md:584). The check
+    /// runs through `with_room`, so while it is short on the staging volume the rips of filed jobs go first (design
+    /// part 9.5, T35-R25); a root that does not answer is ShareLost before any room is asked for.
     fn check_space(&self) -> Outcome {
         let record = &self.job.record;
         let Some(plan) = &record.plan else {
@@ -1307,7 +1324,7 @@ impl Step<'_> {
         };
         let settings = &self.job.settings;
         let Some(staging) = settings.staging_root.as_deref() else {
-            return Ok(self.space_result((Event::ShareLost, Some("staging_root is unset".to_string()))));
+            return Ok(self.space_result(SpaceCheck::lost("staging_root is unset".to_string())));
         };
         let library = library_root(plan, settings);
         let meta = read_json(&self.job.job_dir.join("meta.json"));
@@ -1326,10 +1343,10 @@ impl Step<'_> {
         };
         let ready = reached(staging).and_then(|()| make_root(staging)).and_then(|()| library.map_or(Ok(()), reached));
         let checked = match ready {
-            Err(sentence) => (Event::ShareLost, Some(sentence)),
-            Ok(()) => {
+            Err(sentence) => SpaceCheck::lost(sentence),
+            Ok(()) => self.with_room(staging, &mut || {
                 rip_check_reached(rip_bytes, remux_bytes, staging, library, shares, &self.steps.promises, self.id)
-            }
+            }),
         };
         Ok(self.space_result(checked))
     }
@@ -2154,7 +2171,11 @@ impl Step<'_> {
     /// `Promises` lock, against the library root of the plan's kind, its result through `space_result`. Sizes that
     /// cannot be read give ShareLost only when staging does not answer, and otherwise the plan's estimate (review round
     /// 1, V3 and RR1-6(b)). An unset library root or `staging_root` gives ShareLost saying so. Its share reads all come
-    /// before the check locks the promises (engine.md:584).
+    /// before the check locks the promises (engine.md:584). The check runs through `with_room`, reading the staged
+    /// sizes again at each run, so while it is short on the staging volume (a library on that volume) the rips of filed
+    /// jobs go first (design part 9.5, T35-R25). A SpaceShort's record names the shortage alone (sentence 15), and
+    /// staged files that could not be read are a job.log line `check space: the staged files could not be read:
+    /// <error>` (the final review of review round 1, N1).
     fn remux_space(&self) -> Outcome {
         let Some(plan) = &self.job.record.plan else {
             return Ok(none("the job has no plan"));
@@ -2165,15 +2186,23 @@ impl Step<'_> {
             Kind::Tv => ("tv_root", settings.tv_root.as_deref()),
         };
         let Some(library) = library else {
-            return Ok(self.space_result((Event::ShareLost, Some(format!("{name} is unset")))));
+            return Ok(self.space_result(SpaceCheck::lost(format!("{name} is unset"))));
         };
         let Some(staging) = settings.staging_root.as_deref() else {
-            return Ok(self.space_result((Event::ShareLost, Some("staging_root is unset".to_string()))));
+            return Ok(self.space_result(SpaceCheck::lost("staging_root is unset".to_string())));
         };
-        let staged = staged_bytes(staging, self.id, plan);
         self.check_cancel()?;
         let shares = self.steps.shares.as_ref();
-        let checked = staged_remux_check(staged, plan, staging, library, shares, &self.steps.promises, self.id);
+        let mut unread = None;
+        let checked = self.with_room(staging, &mut || {
+            let staged = staged_bytes(staging, self.id, plan);
+            unread = staged.as_ref().err().cloned();
+            staged_remux_check(staged, plan, staging, library, shares, &self.steps.promises, self.id)
+        });
+        // The record names the shortage alone; staged files that could not be read stay a job.log line (N1).
+        if let (Event::SpaceShort, Some(error)) = (&checked.event, unread) {
+            self.log(&format!("check space: the staged files could not be read: {error}"));
+        }
         Ok(self.space_result(checked))
     }
 

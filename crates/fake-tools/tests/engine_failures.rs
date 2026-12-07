@@ -1,5 +1,6 @@
-//! Failures on stand-ins: a share that does not answer (design part 9.3; T35-R16, T35-R17), and a drive that
-//! struggles, a rip or a scan that falls silent (design part 9.3, spec 10.4; T35-R5 to T35-R9, T35-R12).
+//! Failures on stand-ins: a share that does not answer (design part 9.3; T35-R16, T35-R17), a drive that struggles, a
+//! rip or a scan that falls silent (design part 9.3, spec 10.4; T35-R5 to T35-R9, T35-R12), and room made from filed
+//! jobs' rips before a job waits for space (design part 9.5; T35-R21 to T35-R26).
 
 mod common;
 
@@ -9,10 +10,12 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use common::{Client, WAIT};
+use common::{dropping_the_first_kept, file_with_both_subtitles, filed_with_both_subtitles, Client, WAIT};
 use lazymkv_core::ipc::Reply;
-use lazymkv_core::job::{Event, Failure, FailureClass, NotifyEvent, OutputCause, State, WaitReason};
-use lazymkv_core::plan::Mode;
+use lazymkv_core::job::{Event, Failure, FailureClass, Held, NotifyEvent, OutputCause, State, WaitReason};
+use lazymkv_core::plan::{staging_bytes_needed, Mode};
+use lazymkv_core::record::{JobRecord, TuningCopy};
+use lazymkv_core::review_doc::ReviewDoc;
 use lazymkv_engine::testkit::{ci_factor, Harness, StepScript};
 use lazymkv_engine::StepResult;
 use lazymkv_engine::{SHARE_CHECK_MINUTES, SPACE_CHECK_MINUTES, TOOL_CHECK_MINUTES};
@@ -1058,4 +1061,417 @@ fn a_job_held_for_an_old_ffmpeg_stays_until_a_check_finds_it_new_enough() {
     updates_until(&mut c, "Filed");
     h.settle();
     assert!(h.transitions(&id).iter().any(|line| matches!(line.event, Some(Event::ToolFound { .. }))));
+}
+
+/// Removes every film in the library, so the next job of the base disc is not held for a collision.
+fn clear_the_library(h: &Harness) {
+    for film in films_under(h.library()) {
+        fs::remove_file(film).unwrap();
+    }
+}
+
+/// The next job of the base disc after the job `last`: the library is emptied, `last` is armed with `rip_again`, and
+/// the disc goes in again. Returns the new job's ID; it does not wait for it.
+fn next_job(h: &Harness, c: &mut Client, last: &str) -> String {
+    clear_the_library(h);
+    c.ok("rip_again", json!({"job": last}));
+    h.remove("tok0");
+    insert(h);
+    let (stem, number) = last.rsplit_once('-').unwrap();
+    format!("{stem}-{}", number.parse::<u32>().unwrap() + 1)
+}
+
+/// `count` jobs of the base disc filed one after the other (the first is the oldest, A), on a harness over `variants`
+/// with `settings`, and a client that has read its snapshot. A job's filing day is the harness's fixed second, so the
+/// owner orders them by job ID.
+fn filed_jobs(variants: &[&str], settings: Value, count: usize) -> (Harness, Client, Vec<String>) {
+    let mut scenarios = vec!["movie-direct"];
+    scenarios.extend_from_slice(variants);
+    let h = Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &scenarios, settings);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    insert(&h);
+    let mut ids = vec![format!("{}-1", h.fingerprint("movie-direct").to_ascii_lowercase())];
+    c.until_state(Some(&ids[0]), "Filed");
+    while ids.len() < count {
+        let next = next_job(&h, &mut c, ids.last().unwrap());
+        c.until_state(Some(&next), "Filed");
+        ids.push(next);
+    }
+    h.settle();
+    (h, c, ids)
+}
+
+/// Whether the job's rip is in the staging folder under `staging`.
+fn rip_there(staging: &Path, id: &str) -> bool {
+    staging.join(id).join("rip").join(KEY).is_dir()
+}
+
+/// Sentence 18.
+fn went_early(id: &str, other: &str) -> String {
+    format!("cleanup: {id}: its rip is deleted early to make room for job {other}")
+}
+
+/// `bytes` in decimal gigabytes with one decimal, rounded up or to the nearest tenth, as sentence 15 writes them.
+fn gigabytes(bytes: u64, up: bool) -> String {
+    let tenths = if up { bytes.div_ceil(100_000_000) } else { (bytes + 50_000_000) / 100_000_000 };
+    format!("{}.{}", tenths / 10, tenths % 10)
+}
+
+/// Rewrites the job's state.json with `change` made; the running engine reads it at its next start.
+fn rewrite_record(h: &Harness, id: &str, change: impl FnOnce(&mut JobRecord)) {
+    let path = h.job_dir(id).join("state.json");
+    let mut record: JobRecord = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    change(&mut record);
+    fs::write(&path, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
+}
+
+/// Design part 9.5: a rip short of room on staging deletes the oldest filed rip, A's, and goes on. The staging root
+/// reads 1 byte free at the third job's first check and enough after it. B's rip stays, A's record has the day, the
+/// three logs hold sentence 18, and the third job never waited for space and is filed.
+#[test]
+fn a_rip_short_of_room_deletes_the_oldest_filed_rip_and_goes_on() {
+    let (h, mut c, ids) = filed_jobs(&[], json!({}), 2);
+    let (a, b) = (&ids[0], &ids[1]);
+    let staging = root(h.staging());
+    h.shares().set_free(&staging, 1);
+    h.shares().set_free_after(&staging, 1, u64::MAX);
+    let third = next_job(&h, &mut c, b);
+    c.until_state(Some(&third), "Filed");
+    h.settle();
+    assert!(!h.staging().join(a).join("rip").exists(), "A's rip is still there");
+    assert_eq!(fs::read_dir(h.staging().join(a)).unwrap().count(), 0);
+    assert!(rip_there(h.staging(), b), "B's rip went");
+    assert!(h.record(a).rip_deleted_unix.is_some());
+    assert_eq!(h.record(b).rip_deleted_unix, None);
+    let line = went_early(a, &third);
+    assert_eq!(h.engine_log().matches(&line).count(), 1, "{}", h.engine_log());
+    assert!(job_log(&h, a).contains(&line), "{}", job_log(&h, a));
+    assert!(job_log(&h, &third).contains(&line), "{}", job_log(&h, &third));
+    assert!(!h.transitions(&third).iter().any(|line| line.new.as_str() == "AwaitingSpace"));
+    assert_eq!(h.state_of(&third), "Filed");
+}
+
+/// Design part 9.5, T35-R26: with no filed rip left to delete, the job waits in AwaitingSpace; its message is sentence
+/// 15, which the `waiting` notification carries after `waiting: space: `.
+#[test]
+fn with_no_filed_rip_left_the_job_waits_and_the_notification_says_how_much_is_missing() {
+    let (h, mut c, ids) = filed_jobs(&[], json!({}), 1);
+    let staging = root(h.staging());
+    h.shares().set_free(&staging, 1);
+    let next = next_job(&h, &mut c, &ids[0]);
+    c.until_state(Some(&next), "AwaitingSpace");
+    h.settle();
+    assert!(!rip_there(h.staging(), &ids[0]), "the filed rip was not taken first");
+    let record = h.record(&next);
+    let meta: Value = serde_json::from_slice(&fs::read(h.job_dir(&next).join("meta.json")).unwrap()).unwrap();
+    let needed = staging_bytes_needed(record.plan.as_ref().unwrap(), meta["total_bytes"].as_u64().unwrap_or(0));
+    let sentence = format!(
+        "{staging} needs {} GB more room ({} GB needed, 0.0 GB free)",
+        gigabytes(needed - 1, true),
+        gigabytes(needed, false)
+    );
+    assert_eq!(record.message.as_deref(), Some(sentence.as_str()));
+    let space = NotifyEvent::Waiting { reason: WaitReason::Space };
+    let waiting = h.notifications().into_iter().filter(|n| n.event == space).last();
+    assert_eq!(waiting.expect("a waiting notification").message, format!("waiting: space: {sentence}"));
+}
+
+/// Review Focus 4: a held job, a failed one and one waiting for the share keep their rips, and so does the asking job
+/// itself, running its remux check and then waiting with the missing amount named; a timed check of the wait deletes
+/// nothing either. The library shares staging's volume, so the remux check's shortage is on the staging volume.
+#[test]
+fn a_rip_is_never_deleted_for_room_while_its_job_is_held_failed_waiting_or_running() {
+    let (h, mut c, ids) = filed_jobs(&[], json!({"file_phase_concurrency": 2}), 3);
+    let (staging, library) = (root(h.staging()), root(h.library()));
+    let next = next_job(&h, &mut c, &ids[2]);
+    let held = State::NeedsReview { held: Held::DispositionGate };
+    let failed = State::Failed { class: FailureClass::Unknown, from: Box::new(State::Remuxing) };
+    let waiting = State::AwaitingShare { return_to: Box::new(State::Verified) };
+    for (id, state) in ids.iter().zip([held, failed, waiting]) {
+        rewrite_record(&h, id, |record| record.state = state);
+    }
+    h.shares().same_volume(&staging, &library);
+    h.shares().set_free(&library, 1);
+    h.restart();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.until_state(Some(&next), "AwaitingSpace");
+    h.settle();
+    let decided = State::AwaitingSpace { return_to: Box::new(State::Decided { approved: None }) };
+    assert_eq!(h.record(&next).state, decided);
+    assert!(h.record(&next).message.unwrap_or_default().starts_with(&format!("{library} needs ")));
+    h.timers().fire_lasting(SPACE_CHECK_MINUTES);
+    armed_again(&h, &[SHARE_CHECK_MINUTES, SPACE_CHECK_MINUTES]);
+    assert_eq!(h.state_of(&next), "AwaitingSpace");
+    for id in ids.iter().chain([&next]) {
+        assert!(rip_there(h.staging(), id), "{id}'s rip went");
+        assert_eq!(h.record(id).rip_deleted_unix, None, "{id}");
+    }
+    assert!(!h.engine_log().contains("deleted early"), "{}", h.engine_log());
+}
+
+/// C2, design part 9.5: a filed job whose dataset copy is pending keeps its rip; the next oldest filed job's rip goes.
+#[test]
+fn a_filed_job_with_a_pending_tuning_copy_is_never_deleted_for_room() {
+    let (h, mut c, ids) = filed_jobs(&[], json!({}), 2);
+    let (a, b) = (&ids[0], &ids[1]);
+    let third = next_job(&h, &mut c, b);
+    rewrite_record(&h, a, |record| record.tuning_copy = Some(TuningCopy::Pending));
+    // The start's copy attempt waits for tuning_root, so A's copy stays pending.
+    h.shares().set_reach(&root(h.tuning()), Reach::Unreachable("cable out".to_string()));
+    let staging = root(h.staging());
+    h.shares().set_free(&staging, 1);
+    h.shares().set_free_after(&staging, 1, u64::MAX);
+    h.restart();
+    assert_eq!(h.wait_copy(), *a);
+    assert_eq!(h.record(a).tuning_copy, Some(TuningCopy::Pending));
+    h.wait("the third job filed", |h| h.state_of(&third) == "Filed");
+    h.settle();
+    assert!(rip_there(h.staging(), a), "A's rip went while its copy was pending");
+    assert_eq!(h.record(a).rip_deleted_unix, None);
+    assert!(!h.staging().join(b).join("rip").exists(), "B's rip was not taken");
+    assert!(h.engine_log().contains(&went_early(b, &third)), "{}", h.engine_log());
+}
+
+/// T35-R23: a mark that cannot be written grants nothing. A's state.json is made unreadable while the engine runs, so
+/// the owner's write of the day is refused: A's rip stays, engine.log says why, and the job short of room waits.
+#[test]
+fn a_rip_whose_mark_cannot_be_written_is_kept() {
+    let (h, mut c, ids) = filed_jobs(&[], json!({}), 1);
+    let a = &ids[0];
+    clear_the_library(&h);
+    c.ok("rip_again", json!({"job": a}));
+    // After the rip_again's own write, so only the mark meets it.
+    let state = h.job_dir(a).join("state.json");
+    fs::write(&state, b"not a record").unwrap();
+    h.shares().set_free(&root(h.staging()), 1);
+    h.remove("tok0");
+    insert(&h);
+    let next = a.replace("-1", "-2");
+    c.until_state(Some(&next), "AwaitingSpace");
+    h.settle();
+    assert!(rip_there(h.staging(), a), "a rip whose mark was not written went");
+    assert_eq!(fs::read(&state).unwrap(), b"not a record");
+    let refused = format!("{a}: state.json could not be written for the early deletion: ");
+    assert!(h.engine_log().contains(&refused), "{}", h.engine_log());
+    assert!(!h.engine_log().contains("deleted early"), "{}", h.engine_log());
+}
+
+/// Ruling T35-E24: a filed job whose retention has ended is never picked for room, whether the cleanup pass already
+/// deleted its staging folder (A) or not yet (B). Neither record changes, engine.log has no sentence 18 for them, and
+/// the next job that may give its rip (C) is picked. B's folder is left to the pass, which deletes it by retention and
+/// does not mark it as deleted early.
+#[test]
+fn a_filed_job_whose_retention_has_ended_is_never_picked_for_room() {
+    let (h, _c, ids) = filed_jobs(&[], json!({"retention_days": 7}), 3);
+    let (a, b, c) = (&ids[0], &ids[1], &ids[2]);
+    rewrite_record(&h, a, |record| record.filed_unix = Some(NOW - 30 * 86_400));
+    rewrite_record(&h, b, |record| record.filed_unix = Some(NOW - 20 * 86_400));
+    fs::remove_dir_all(h.staging().join(a)).unwrap();
+    h.restart();
+    let state = |id: &str| fs::read(h.job_dir(id).join("state.json")).unwrap();
+    let (before_a, before_b) = (state(a), state(b));
+    assert_eq!(h.ask_room("asker-1", false).as_deref(), Some(c.as_str()));
+    assert_eq!(state(a), before_a);
+    assert_eq!(state(b), before_b);
+    assert_eq!(h.record(a).rip_deleted_unix, None);
+    assert_eq!(h.record(b).rip_deleted_unix, None);
+    assert!(h.record(c).rip_deleted_unix.is_some());
+    assert!(rip_there(h.staging(), b), "B's folder was touched");
+    let log = h.engine_log();
+    assert!(!log.contains(&format!("cleanup: {a}: its rip is deleted early")), "{log}");
+    assert!(!log.contains(&format!("cleanup: {b}: its rip is deleted early")), "{log}");
+    assert_eq!(log.matches(&went_early(c, "asker-1")).count(), 1, "{log}");
+    assert_eq!(h.ask_room("asker-1", false), None, "a job whose retention has ended was picked");
+    h.run_cleanup();
+    assert!(!h.staging().join(b).exists(), "the pass left B's folder");
+    assert_eq!(h.record(b).rip_deleted_unix, None);
+}
+
+/// Fix round 1 of Task 13 (I1): an ask its asker gave up before the owner saw it, as at a stop or after the answer
+/// limit, marks nothing: the record is unchanged and engine.log has no sentence 18. The same ask, still waiting, is
+/// granted.
+#[test]
+fn an_ask_the_asker_gave_up_marks_nothing() {
+    let (h, _c, ids) = filed_jobs(&[], json!({}), 1);
+    let a = &ids[0];
+    let before = fs::read(h.job_dir(a).join("state.json")).unwrap();
+    assert_eq!(h.ask_room("asker-1", true), None);
+    h.settle();
+    assert_eq!(fs::read(h.job_dir(a).join("state.json")).unwrap(), before);
+    assert_eq!(h.record(a).rip_deleted_unix, None);
+    assert!(!h.engine_log().contains("deleted early"), "{}", h.engine_log());
+    assert_eq!(h.ask_room("asker-1", false).as_deref(), Some(a.as_str()));
+    assert!(h.record(a).rip_deleted_unix.is_some());
+}
+
+/// Fix round 1 of Task 13 (I3): two jobs short of room at once get different rips, never the same one, and no more
+/// is granted than was asked for: two asks on two threads take the two filed jobs, each marked once, and a third ask
+/// gets none.
+#[test]
+fn two_short_jobs_at_once_get_different_rips() {
+    let (h, _c, ids) = filed_jobs(&[], json!({}), 2);
+    let (first, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| h.ask_room("asker-1", false));
+        let second = scope.spawn(|| h.ask_room("asker-2", false));
+        (first.join().unwrap(), second.join().unwrap())
+    });
+    let mut granted = vec![first.expect("the first asker got a rip"), second.expect("the second asker got a rip")];
+    granted.sort();
+    assert_eq!(granted, ids);
+    assert_eq!(h.ask_room("asker-3", false), None);
+    let log = h.engine_log();
+    for id in &ids {
+        assert!(h.record(id).rip_deleted_unix.is_some());
+        assert_eq!(log.matches(&format!("cleanup: {id}: its rip is deleted early")).count(), 1, "{log}");
+    }
+}
+
+/// Moves the job's staging folder to `<harness>/staging-2` and its own settings' staging root with it, as a job ripped
+/// to another staging root; returns that root. The engine reads the job's settings at its next start.
+fn on_a_second_staging_root(h: &Harness, id: &str) -> String {
+    let second = h.staging().with_file_name("staging-2");
+    fs::create_dir_all(&second).unwrap();
+    fs::rename(h.staging().join(id), second.join(id)).unwrap();
+    let path = h.job_dir(id).join("settings.json");
+    let mut settings: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    settings["staging_root"] = json!(root(&second));
+    fs::write(&path, serde_json::to_vec_pretty(&settings).unwrap()).unwrap();
+    root(&second)
+}
+
+/// T35-R21, T35-R22: a filed job whose own staging root is on another volume (here another root, which the fake shares
+/// take as its own volume) keeps its rip, and the job short of room waits. Once the fakes put that root on the staging
+/// volume (`FakeShares::same_volume`), a `retry` takes the rip and the job goes on.
+#[test]
+fn a_filed_job_on_another_volume_is_never_deleted_for_room() {
+    let (h, mut c, ids) = filed_jobs(&[], json!({}), 1);
+    let a = &ids[0];
+    let second = on_a_second_staging_root(&h, a);
+    let next = next_job(&h, &mut c, a);
+    let staging = root(h.staging());
+    h.shares().set_free(&staging, 1);
+    h.restart();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.until_state(Some(&next), "AwaitingSpace");
+    h.settle();
+    assert!(rip_there(Path::new(&second), a), "a rip on another volume went");
+    assert_eq!(h.record(a).rip_deleted_unix, None);
+    h.shares().same_volume(&staging, &second);
+    h.shares().set_free_after(&staging, 1, u64::MAX);
+    c.ok("retry", json!({"job": next}));
+    c.until_state(Some(&next), "Ripping");
+    h.settle();
+    assert!(!Path::new(&second).join(a).join("rip").exists(), "the rip on the staging volume was not taken");
+    assert!(h.record(a).rip_deleted_unix.is_some());
+}
+
+/// Ruling T33-R15, T35-R22: a filed job whose `refinalise` check is held by its stalled share is being filed again, so
+/// its rip is never deleted for room, and the job short of room waits. The filed job's staging root is another root on
+/// the staging volume, so only its own share stalls.
+#[test]
+fn a_filed_job_being_filed_again_is_never_deleted_for_room() {
+    let settings = json!({"keep_tuning_evidence": false, "drive_settle_s": 0, "drive_ready_timeout_s": 1});
+    let scenarios = ["movie-direct", "movie-direct-two-subs"];
+    let h = Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &scenarios, settings);
+    let a = filed_with_both_subtitles(&h);
+    let second = on_a_second_staging_root(&h, &a);
+    let staging = root(h.staging());
+    h.shares().same_volume(&staging, &second);
+    h.restart();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let doc: ReviewDoc = serde_json::from_value(c.ok("review", json!({"job": a}))).unwrap();
+    let overrides = dropping_the_first_kept(&h, &a, &doc);
+    let gate = h.shares().stall(&second);
+    let mut asking = Client::open(&h);
+    asking.snapshot();
+    asking.send("review_action", json!({"job": a, "action": "refinalise", "overrides": overrides}));
+    assert!(gate.wait_for_caller(WAIT * ci_factor()), "the refinalise check never reached the share");
+    h.shares().set_free(&staging, 1);
+    let next = next_job(&h, &mut c, &a);
+    c.until_state(Some(&next), "AwaitingSpace");
+    h.settle();
+    assert!(rip_there(Path::new(&second), &a), "the rip went while its job was being filed again");
+    assert_eq!(h.record(&a).rip_deleted_unix, None);
+    assert!(!h.engine_log().contains("deleted early"), "{}", h.engine_log());
+    drop(gate);
+}
+
+/// Design parts 9.4, 9.5: a job waiting for space gets the room pass at its timed check. Job F is held for its two
+/// subtitle streams, so job W, the next job of the disc, finds no filed rip and waits; then F is approved and filed.
+/// The ten-minute check finds staging short at its first read, deletes F's rip, and W returns.
+#[test]
+fn a_job_waiting_for_space_gets_the_room_pass_at_its_check() {
+    let settings = json!({"keep_tuning_evidence": false, "drive_settle_s": 0, "drive_ready_timeout_s": 1});
+    let scenarios = ["movie-direct", "movie-direct-two-subs"];
+    let h = Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &scenarios, settings);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    insert(&h);
+    let f = format!("{}-1", h.fingerprint("movie-direct").to_ascii_lowercase());
+    c.until_state(Some(&f), "NeedsReview");
+    let staging = root(h.staging());
+    h.shares().set_free(&staging, 1);
+    let w = next_job(&h, &mut c, &f);
+    c.until_state(Some(&w), "AwaitingSpace");
+    file_with_both_subtitles(&h, &f);
+    c.ok("review_action", json!({"job": f, "action": "approve"}));
+    c.until_state(Some(&f), "Filed");
+    h.settle();
+    assert_eq!(h.state_of(&w), "AwaitingSpace");
+    assert!(rip_there(h.staging(), &f));
+    h.shares().set_free_after(&staging, 1, u64::MAX);
+    h.timers().fire_lasting(SPACE_CHECK_MINUTES);
+    c.until_state(Some(&w), "Planned");
+    h.settle();
+    assert!(h.transitions(&w).iter().any(|line| line.event == Some(Event::SpaceFreed)));
+    assert!(!h.staging().join(&f).join("rip").exists(), "F's rip is still there");
+    assert!(h.record(&f).rip_deleted_unix.is_some());
+    assert!(job_log(&h, &w).contains(&went_early(&f, &w)), "{}", job_log(&h, &w));
+}
+
+/// One filed job, A, whose rip went early for the next job, which is filed; returns the harness, a client, A and the
+/// day the rip went.
+fn a_rip_gone_early() -> (Harness, Client, String) {
+    let (h, mut c, ids) = filed_jobs(&[], json!({}), 1);
+    let staging = root(h.staging());
+    h.shares().set_free(&staging, 1);
+    h.shares().set_free_after(&staging, 1, u64::MAX);
+    let next = next_job(&h, &mut c, &ids[0]);
+    c.until_state(Some(&next), "Filed");
+    h.settle();
+    assert_eq!(h.record(&ids[0]).rip_deleted_unix, Some(NOW));
+    (h, c, ids[0].clone())
+}
+
+/// The harness's clock, the second A's rip went at: 2026-10-24 00:00 UTC.
+const NOW: u64 = 1_792_800_000;
+
+/// T35-R24, ruling T35-E16: a `refinalise` of a job whose rip went early is refused with sentence 3, naming the day;
+/// once its retention has ended too, the refusal still names that day.
+#[test]
+fn refinalise_of_a_job_whose_rip_went_early_is_refused_naming_the_day() {
+    let (h, mut c, a) = a_rip_gone_early();
+    let sentence = format!(
+        "job {a}'s rip was deleted on 2026-10-24 to make room for another job: to change the job, rip the disc again \
+         (rip-again)"
+    );
+    let refinalise = json!({"job": a, "action": "refinalise"});
+    assert_eq!(c.err("review_action", refinalise.clone()), sentence);
+    h.host().set_now_ms((NOW + 60 * 86_400) * 1000);
+    assert_eq!(c.err("review_action", refinalise), sentence);
+}
+
+/// Task 4's sentence 1: the `review` answer of a job whose rip went early says it cannot be filed again, naming the
+/// day.
+#[test]
+fn the_sheet_of_a_job_whose_rip_went_early_names_the_day() {
+    let (_h, mut c, a) = a_rip_gone_early();
+    let doc = c.ok("review", json!({"job": a}));
+    let sentence = "This job's rip was deleted on 24 Oct to make room for another disc, so the job cannot be filed \
+                    again. To change it, rip the disc again (rip-again).";
+    assert_eq!(doc["cannot_refile"], json!(sentence), "{doc}");
 }

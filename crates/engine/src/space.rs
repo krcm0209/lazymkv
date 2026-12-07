@@ -74,6 +74,65 @@ pub(crate) fn volume_of(shares: &dyn ShareConnector, root: &str) -> String {
     shares.volume(root).unwrap_or_else(|| root.to_string())
 }
 
+/// What a short check found (design part 9.5, T35-R26): the root whose volume is short, that volume, and the bytes
+/// missing, needed and free there. Def: T35-13. Use: T35-13.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Shortfall {
+    pub root: String,
+    pub volume: String,
+    pub missing: u64,
+    pub needed: u64,
+    pub free: u64,
+}
+
+/// A space check's answer: the event it gives, its sentence, and what is missing when it gives SpaceShort. ShareLost
+/// carries the sentence that names the root and why; SpaceShort carries sentence 15 (`short_sentence`) and `short`;
+/// SpaceOk carries no sentence unless the staged files could not be read (`staged_remux_check`). Def: T35-13.
+/// Use: T35-13.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SpaceCheck {
+    pub event: Event,
+    pub why: Option<String>,
+    pub short: Option<Shortfall>,
+}
+
+impl SpaceCheck {
+    /// SpaceOk with no sentence.
+    pub(crate) fn ok() -> SpaceCheck {
+        SpaceCheck { event: Event::SpaceOk, why: None, short: None }
+    }
+
+    /// ShareLost with its sentence.
+    pub(crate) fn lost(why: String) -> SpaceCheck {
+        SpaceCheck { event: Event::ShareLost, why: Some(why), short: None }
+    }
+
+    /// SpaceShort of `root` on `volume`, which holds `free` bytes of the `needed`, with sentence 15.
+    pub(crate) fn short(root: &str, volume: &str, needed: u64, free: u64) -> SpaceCheck {
+        let missing = needed.saturating_sub(free);
+        let short = Shortfall { root: root.to_string(), volume: volume.to_string(), missing, needed, free };
+        SpaceCheck { event: Event::SpaceShort, why: Some(short_sentence(&short)), short: Some(short) }
+    }
+}
+
+/// Sentence 15 (design part 9.5, T35-R26): `<root> needs <n> GB more room (<needed> GB needed, <free> GB free)`, in
+/// decimal gigabytes with one decimal, the missing amount rounded up and the two others to the nearest tenth. Def:
+/// T35-13. Use: T35-13.
+pub(crate) fn short_sentence(short: &Shortfall) -> String {
+    let missing = gigabytes(u128::from(short.missing).div_ceil(TENTH_GB));
+    let needed = gigabytes((u128::from(short.needed) + TENTH_GB / 2) / TENTH_GB);
+    let free = gigabytes((u128::from(short.free) + TENTH_GB / 2) / TENTH_GB);
+    format!("{} needs {missing} GB more room ({needed} GB needed, {free} GB free)", short.root)
+}
+
+/// The bytes of a tenth of a decimal gigabyte.
+const TENTH_GB: u128 = 100_000_000;
+
+/// `tenths` tenths of a gigabyte as `<whole>.<tenth>`.
+fn gigabytes(tenths: u128) -> String {
+    format!("{}.{}", tenths / 10, tenths % 10)
+}
+
 /// ShareLost's sentence for a root that does not answer: `<root> is unreachable: <why>` (design part 6.1, "the error
 /// says which"; review round 1, V15). CheckSpace words its own reach with it (review round 1 of pull request 3, R33).
 pub(crate) fn unreachable(root: &str, why: &str) -> String {
@@ -155,7 +214,8 @@ pub(crate) fn released_steps(transition: &Transition) -> Vec<PromisedStep> {
 /// gives ShareLost and a short volume SpaceShort. Otherwise the job is promised Rip on staging and Remux on the
 /// library (on staging when no library is set), and the check gives SpaceOk. ShareLost comes with its sentence, which
 /// names the root and why (`<root> is unreachable: <why>`, staging first, or `the free space of <root> could not be
-/// read: <error>`; design part 6.1, review round 1's V15); every other event comes with none. It reads `reach`,
+/// read: <error>`; design part 6.1, review round 1's V15); SpaceShort comes with sentence 15 and what is missing on the
+/// short root's volume (`SpaceCheck::short`, T35-R26); SpaceOk comes with none. It reads `reach`,
 /// `volume` and `free_bytes` (staging's, and the library's when on its own volume) before it locks `promises`, and
 /// holds the lock only to add the promised amounts, compare and promise, so a share that stalls never holds the lock
 /// the owner thread takes (engine.md:584). It reaches the roots and then runs `rip_check_reached`. Def: T23, its
@@ -168,10 +228,10 @@ pub(crate) fn rip_check(
     shares: &dyn ShareConnector,
     promises: &Mutex<Promises>,
     job: &str,
-) -> (Event, Option<String>) {
+) -> SpaceCheck {
     for root in std::iter::once(staging).chain(library) {
         if let Reach::Unreachable(why) = shares.reach(root) {
-            return (Event::ShareLost, Some(unreachable(root, &why)));
+            return SpaceCheck::lost(unreachable(root, &why));
         }
     }
     rip_check_reached(rip_bytes, remux_bytes, staging, library, shares, promises, job)
@@ -189,7 +249,7 @@ pub(crate) fn rip_check_reached(
     shares: &dyn ShareConnector,
     promises: &Mutex<Promises>,
     job: &str,
-) -> (Event, Option<String>) {
+) -> SpaceCheck {
     let staging_volume = volume_of(shares, staging);
     let library_volume = library.map(|root| volume_of(shares, root));
     let shared = library_volume.as_deref().is_none_or(|volume| volume == staging_volume);
@@ -202,21 +262,21 @@ pub(crate) fn rip_check_reached(
     let staging_needs = rip_bytes
         .saturating_add(if shared && library.is_some() { remux_bytes } else { 0 })
         .saturating_add(promises.promised(&staging_volume, job));
-    let mut checks = vec![(staging, staging_free, staging_needs)];
+    let mut checks = vec![(staging, staging_volume.as_str(), staging_free, staging_needs)];
     if let Some((root, volume, free)) = library_free {
-        checks.push((root, free, remux_bytes.saturating_add(promises.promised(volume, job))));
+        checks.push((root, volume, free, remux_bytes.saturating_add(promises.promised(volume, job))));
     }
-    for (root, free, needs) in checks {
+    for (root, volume, free, needs) in checks {
         match free {
-            Err(error) => return (Event::ShareLost, Some(free_space_unread(root, &error))),
-            Ok(free) if free < needs => return (Event::SpaceShort, None),
+            Err(error) => return SpaceCheck::lost(free_space_unread(root, &error)),
+            Ok(free) if free < needs => return SpaceCheck::short(root, volume, needs, free),
             Ok(_) => {}
         }
     }
     promises.promise(job, PromisedStep::Rip, &staging_volume, rip_bytes);
     let remux_volume = library_volume.unwrap_or(staging_volume);
     promises.promise(job, PromisedStep::Remux, &remux_volume, remux_bytes);
-    (Event::SpaceOk, None)
+    SpaceCheck::ok()
 }
 
 /// The Rip promise on staging: `staging_bytes_needed(plan, disc_size)` (plan/mod.rs; design part 5.8). Def: T23.
@@ -261,11 +321,11 @@ pub(crate) fn staged_bytes(staging: &str, id: &str, plan: &Plan) -> Result<u64, 
 /// unreachable gives ShareLost naming it, the staging error after it, and no promise is touched; staging that answers
 /// gives `remux_check` of the rip check's estimate, `planned_remux_promise(plan)`, never 0 bytes (design part 5.8: a
 /// passed check means the job can finish), with `the staged files could not be read: <error>` as the sentence when the
-/// check gives none: CheckSpace carries it with SpaceOk and writes it only to job.log with SpaceShort, whose message
-/// stays the shortage's (`space_result`; the final review of review round 1, N1). ShareLost is never fed for a staging
-/// error on a share that answers, which AwaitingShare's re-check, reading no staged file (S81, Ruling W21), could not
-/// clear. Its share reads, as `remux_check`'s, come before the `promises` lock (engine.md:584). Def: PR #6 review
-/// (V3), its lock T3-17. Use: `remux_space`, `space_freed`.
+/// check gives none: CheckSpace carries it with SpaceOk, and with SpaceShort, which carries sentence 15, CheckSpace
+/// writes the staged error only to job.log (`remux_space`; the final review of review round 1, N1). ShareLost is
+/// never fed for a staging error on a share that answers, which AwaitingShare's re-check, reading no staged file (S81,
+/// Ruling W21), could not clear. Its share reads, as `remux_check`'s, come before the `promises` lock
+/// (engine.md:584). Def: PR #6 review (V3), its lock T3-17. Use: `remux_space`, `space_freed`.
 pub(crate) fn staged_remux_check(
     staged: Result<u64, String>,
     plan: &Plan,
@@ -274,17 +334,19 @@ pub(crate) fn staged_remux_check(
     shares: &dyn ShareConnector,
     promises: &Mutex<Promises>,
     job: &str,
-) -> (Event, Option<String>) {
+) -> SpaceCheck {
     let error = match staged {
         Ok(bytes) => return remux_check(remux_promise(bytes), library, shares, promises, job),
         Err(error) => error,
     };
     if let Reach::Unreachable(why) = shares.reach(staging) {
-        let sentence = format!("{}; the staged files could not be read: {error}", unreachable(staging, &why));
-        return (Event::ShareLost, Some(sentence));
+        return SpaceCheck::lost(format!("{}; the staged files could not be read: {error}", unreachable(staging, &why)));
     }
-    let (found, sentence) = remux_check(planned_remux_promise(plan), library, shares, promises, job);
-    (found, sentence.or_else(|| Some(format!("the staged files could not be read: {error}"))))
+    let mut checked = remux_check(planned_remux_promise(plan), library, shares, promises, job);
+    if checked.why.is_none() {
+        checked.why = Some(format!("the staged files could not be read: {error}"));
+    }
+    checked
 }
 
 /// The promises a job holds across a restart, a return from a wait or a Retry, which no check made in this engine run
@@ -362,30 +424,30 @@ pub(crate) fn library_root<'a>(plan: &Plan, settings: &'a Settings) -> Option<&'
 /// The remux's check (design part 5.8, S54): the staged files' sizes; SpaceOk replaces this job's Remux promise. An
 /// unreachable library root, or a `free_bytes` error, gives ShareLost, with its sentence naming the root and why
 /// (design part 6.1; review round 1, V15); a library that does not hold `remux_bytes` plus what other jobs were
-/// promised on its volume gives SpaceShort. Otherwise `job`'s Remux promise becomes `remux_bytes` on the library's
-/// volume and the check gives SpaceOk. It reads `reach`, `volume` and `free_bytes` before it locks `promises`, and
-/// holds the lock only to add the promised amounts, compare and promise (engine.md:584). Def: T24, its sentence PR #6
-/// review (V15), its lock T3-17. Use: T24, T3-17.
+/// promised on its volume gives SpaceShort with sentence 15 (T35-R26). Otherwise `job`'s Remux promise becomes
+/// `remux_bytes` on the library's volume and the check gives SpaceOk. It reads `reach`, `volume` and `free_bytes`
+/// before it locks `promises`, and holds the lock only to add the promised amounts, compare and promise
+/// (engine.md:584). Def: T24, its sentence PR #6 review (V15), its lock T3-17. Use: T24, T3-17.
 pub(crate) fn remux_check(
     remux_bytes: u64,
     library: &str,
     shares: &dyn ShareConnector,
     promises: &Mutex<Promises>,
     job: &str,
-) -> (Event, Option<String>) {
+) -> SpaceCheck {
     if let Reach::Unreachable(why) = shares.reach(library) {
-        return (Event::ShareLost, Some(unreachable(library, &why)));
+        return SpaceCheck::lost(unreachable(library, &why));
     }
     let volume = volume_of(shares, library);
     let free = shares.free_bytes(library);
     let mut promises = promises.lock().unwrap_or_else(PoisonError::into_inner);
     let needs = remux_bytes.saturating_add(promises.promised(&volume, job));
     match free {
-        Err(error) => (Event::ShareLost, Some(free_space_unread(library, &error))),
-        Ok(free) if free < needs => (Event::SpaceShort, None),
+        Err(error) => SpaceCheck::lost(free_space_unread(library, &error)),
+        Ok(free) if free < needs => SpaceCheck::short(library, &volume, needs, free),
         Ok(_) => {
             promises.promise(job, PromisedStep::Remux, &volume, remux_bytes);
-            (Event::SpaceOk, None)
+            SpaceCheck::ok()
         }
     }
 }
@@ -450,10 +512,10 @@ mod tests {
         shares.set_free("/s", 8601);
         shares.set_free("/m", 8601);
         let promises = Mutex::new(Promises::default());
-        assert_eq!(rip_check(4301, 4301, "/s", Some("/m"), &shares, &promises, "a-1"), (Event::SpaceShort, None));
+        assert_eq!(rip_check(4301, 4301, "/s", Some("/m"), &shares, &promises, "a-1").event, Event::SpaceShort);
         shares.set_free("/s", 8602);
         shares.set_free("/m", 8602);
-        assert_eq!(rip_check(4301, 4301, "/s", Some("/m"), &shares, &promises, "a-1"), (Event::SpaceOk, None));
+        assert_eq!(rip_check(4301, 4301, "/s", Some("/m"), &shares, &promises, "a-1"), SpaceCheck::ok());
         assert_eq!(promises.lock().unwrap().promised(&volume_of(&shares, "/s"), "other"), 8602);
     }
 
@@ -465,10 +527,10 @@ mod tests {
         promises.lock().unwrap().promise("a-1", PromisedStep::Remux, &volume_of(&shares, "/m"), 4301);
         shares.set_free("/s", 12902);
         shares.set_free("/m", 12902);
-        assert_eq!(rip_check(4301, 4301, "/s", Some("/m"), &shares, &promises, "b-1"), (Event::SpaceShort, None));
+        assert_eq!(rip_check(4301, 4301, "/s", Some("/m"), &shares, &promises, "b-1").event, Event::SpaceShort);
         shares.set_free("/s", 12903);
         shares.set_free("/m", 12903);
-        assert_eq!(rip_check(4301, 4301, "/s", Some("/m"), &shares, &promises, "b-1"), (Event::SpaceOk, None));
+        assert_eq!(rip_check(4301, 4301, "/s", Some("/m"), &shares, &promises, "b-1"), SpaceCheck::ok());
     }
 
     #[test]
@@ -478,10 +540,10 @@ mod tests {
         let library = volume_of(&shares, "/m");
         promises.lock().unwrap().promise("a-1", PromisedStep::Remux, &library, 4301);
         shares.set_free("/m", 17);
-        assert_eq!(remux_check(17, "/m", &shares, &promises, "a-1"), (Event::SpaceOk, None));
+        assert_eq!(remux_check(17, "/m", &shares, &promises, "a-1"), SpaceCheck::ok());
         assert_eq!(promises.lock().unwrap().promised(&library, "b-1"), 17);
         shares.set_free("/m", 16);
-        assert_eq!(remux_check(17, "/m", &shares, &promises, "a-1"), (Event::SpaceShort, None));
+        assert_eq!(remux_check(17, "/m", &shares, &promises, "a-1").event, Event::SpaceShort);
     }
 
     #[test]
@@ -503,10 +565,10 @@ mod tests {
         shares.set_reach("/m", Reach::Unreachable("cable out".to_string()));
         let promises = Mutex::new(Promises::default());
         let lost = rip_check(4301, 4301, "/s", Some("/m"), &shares, &promises, "a-1");
-        assert_eq!(lost, (Event::ShareLost, Some("/m is unreachable: cable out".to_string())));
+        assert_eq!(lost, SpaceCheck::lost("/m is unreachable: cable out".to_string()));
         shares.set_reach("/s", Reach::Unreachable("gone".to_string()));
         let lost = rip_check(4301, 4301, "/s", Some("/m"), &shares, &promises, "a-1");
-        assert_eq!(lost, (Event::ShareLost, Some("/s is unreachable: gone".to_string())));
+        assert_eq!(lost, SpaceCheck::lost("/s is unreachable: gone".to_string()));
         assert_eq!(promises.lock().unwrap().promised(&volume_of(&shares, "/s"), "b-1"), 0);
         assert_eq!(promises.lock().unwrap().promised(&volume_of(&shares, "/m"), "b-1"), 0);
     }
@@ -521,7 +583,7 @@ mod tests {
         promises.lock().unwrap().promise("a-1", PromisedStep::Remux, &library, 4301);
         shares.set_reach("/m", Reach::Unreachable("cable out".to_string()));
         let lost = remux_check(17, "/m", &shares, &promises, "a-1");
-        assert_eq!(lost, (Event::ShareLost, Some("/m is unreachable: cable out".to_string())));
+        assert_eq!(lost, SpaceCheck::lost("/m is unreachable: cable out".to_string()));
         assert_eq!(promises.lock().unwrap().promised(&library, "b-1"), 4301);
     }
 
@@ -529,13 +591,13 @@ mod tests {
     /// checks. `/m` answers while its free space cannot be read (`FakeShares::set_free_error`, Ruling W21).
     #[test]
     fn a_free_space_error_is_named_with_its_root() {
-        let named = Some("the free space of /m could not be read: access is denied".to_string());
+        let named = SpaceCheck::lost("the free space of /m could not be read: access is denied".to_string());
         let shares = FakeShares::new();
         shares.set_free_error("/m", "access is denied");
         let promises = Mutex::new(Promises::default());
         let rip = rip_check(4301, 4301, "/s", Some("/m"), &shares, &promises, "a-1");
-        assert_eq!(rip, (Event::ShareLost, named.clone()));
-        assert_eq!(remux_check(17, "/m", &shares, &promises, "a-1"), (Event::ShareLost, named));
+        assert_eq!(rip, named.clone());
+        assert_eq!(remux_check(17, "/m", &shares, &promises, "a-1"), named);
         assert_eq!(promises.lock().unwrap().promised("/m", "b-1"), 0);
     }
 
@@ -595,19 +657,20 @@ mod tests {
         promises.lock().unwrap().promise("a-1", PromisedStep::Remux, &library, 4301);
         let unread = || Err::<u64, String>("/s/a-1/rip/t00-00800: not found".to_string());
         shares.set_reach("/s", Reach::Unreachable("gone".to_string()));
-        let (found, why) = staged_remux_check(unread(), &plan, "/s", "/m", &shares, &promises, "a-1");
+        let SpaceCheck { event: found, why, .. } =
+            staged_remux_check(unread(), &plan, "/s", "/m", &shares, &promises, "a-1");
         assert_eq!(found, Event::ShareLost);
         let named = "/s is unreachable: gone; the staged files could not be read: /s/a-1/rip/t00-00800: not found";
         assert_eq!(why.as_deref(), Some(named));
         assert_eq!(promises.lock().unwrap().promised(&library, "b-1"), 4301);
         shares.set_reach("/s", Reach::Reachable);
-        let (found, why) = staged_remux_check(unread(), &plan, "/s", "/m", &shares, &promises, "a-1");
+        let SpaceCheck { event: found, why, .. } =
+            staged_remux_check(unread(), &plan, "/s", "/m", &shares, &promises, "a-1");
         assert_eq!(found, Event::SpaceOk);
         assert_eq!(why.as_deref(), Some("the staged files could not be read: /s/a-1/rip/t00-00800: not found"));
         assert!(estimate > 0);
         assert_eq!(promises.lock().unwrap().promised(&library, "b-1"), estimate);
-        let (found, why) = staged_remux_check(Ok(16), &plan, "/s", "/m", &shares, &promises, "a-1");
-        assert_eq!((found, why), (Event::SpaceOk, None));
+        assert_eq!(staged_remux_check(Ok(16), &plan, "/s", "/m", &shares, &promises, "a-1"), SpaceCheck::ok());
         assert_eq!(promises.lock().unwrap().promised(&library, "b-1"), remux_promise(16));
     }
 
@@ -632,11 +695,11 @@ mod tests {
     fn the_checks_read_the_shares_before_they_take_the_promises_lock() {
         let promises = Arc::new(Mutex::new(Promises::default()));
         let probe = LockProbe(Arc::clone(&promises));
-        assert_eq!(rip_check(1, 1, "/s", Some("/m"), &probe, &promises, "a-1"), (Event::SpaceOk, None));
-        assert_eq!(remux_check(1, "/m", &probe, &promises, "a-1"), (Event::SpaceOk, None));
+        assert_eq!(rip_check(1, 1, "/s", Some("/m"), &probe, &promises, "a-1"), SpaceCheck::ok());
+        assert_eq!(remux_check(1, "/m", &probe, &promises, "a-1"), SpaceCheck::ok());
         let unread = Err("/s/a-1/rip/t00-00800: not found".to_string());
-        let (found, _) = staged_remux_check(unread, &movie_plan(), "/s", "/m", &probe, &promises, "a-1");
-        assert_eq!(found, Event::SpaceOk);
+        let checked = staged_remux_check(unread, &movie_plan(), "/s", "/m", &probe, &promises, "a-1");
+        assert_eq!(checked.event, Event::SpaceOk);
     }
 
     #[test]
@@ -728,5 +791,45 @@ mod tests {
         promises.lock().unwrap().release("a-1", PromisedStep::Remux);
         refine_remux_promise(Ok(16), "/m", &shares, &promises, "a-1");
         assert_eq!(promises.lock().unwrap().promised(&library, "b-1"), 0);
+    }
+
+    /// Design part 9.5, T35-R26: a short check names the short root, its volume and the bytes missing, needed and
+    /// free there, in its sentence and in `short`; a shared volume names staging, a library on its own volume itself.
+    #[test]
+    fn a_short_check_names_the_root_and_the_missing_bytes() {
+        let shares = FakeShares::new();
+        shares.set_free("/s", 2_000_000_000);
+        let promises = Mutex::new(Promises::default());
+        let short = rip_check(4_250_000_000, 1, "/s", Some("/m"), &shares, &promises, "a-1");
+        let expected = Shortfall {
+            root: "/s".to_string(), volume: volume_of(&shares, "/s"), missing: 2_250_000_000, needed: 4_250_000_000,
+            free: 2_000_000_000,
+        };
+        assert_eq!(short.event, Event::SpaceShort);
+        assert_eq!(short.why.as_deref(), Some("/s needs 2.3 GB more room (4.3 GB needed, 2.0 GB free)"));
+        assert_eq!(short.short, Some(expected));
+        shares.set_free("/s", u64::MAX);
+        shares.set_free("/m", 300_000_000);
+        let library = rip_check(1, 400_000_000, "/s", Some("/m"), &shares, &promises, "a-1");
+        assert_eq!(library.short.as_ref().map(|short| (short.root.as_str(), short.missing)), Some(("/m", 100_000_000)));
+        assert_eq!(library.why.as_deref(), Some("/m needs 0.1 GB more room (0.4 GB needed, 0.3 GB free)"));
+        let remux = remux_check(400_000_000, "/m", &shares, &promises, "a-1");
+        assert_eq!(remux, library);
+        assert_eq!(promises.lock().unwrap().promised(&volume_of(&shares, "/m"), "b-1"), 0);
+    }
+
+    /// T35-R26: the missing amount is rounded up, so 1 byte missing reads 0.1 GB; the needed and free amounts are
+    /// rounded to the nearest tenth.
+    #[test]
+    fn the_sentence_rounds_the_missing_amount_up() {
+        let short = |needed: u64, free: u64| {
+            let missing = needed - free;
+            short_sentence(&Shortfall { root: "/s".to_string(), volume: "/s".to_string(), missing, needed, free })
+        };
+        assert_eq!(short(4_301, 4_300), "/s needs 0.1 GB more room (0.0 GB needed, 0.0 GB free)");
+        assert_eq!(short(1_000_000_002, 1), "/s needs 1.1 GB more room (1.0 GB needed, 0.0 GB free)");
+        assert_eq!(short(1_050_000_000, 949_999_999), "/s needs 0.2 GB more room (1.1 GB needed, 0.9 GB free)");
+        let most = "/s needs 18446744073.8 GB more room (18446744073.7 GB needed, 0.0 GB free)";
+        assert_eq!(short(u64::MAX, 0), most);
     }
 }
