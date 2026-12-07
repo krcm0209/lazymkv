@@ -58,8 +58,10 @@ pub(crate) fn retention_ended(record: &JobRecord, retention_days: u32, now_unix:
 /// per title. An unset staging root is `Unanswered("staging_root is unset")`, a root that does not answer is
 /// `Unanswered` with its reason, and the first title folder that is not there (read without following a link) or that
 /// does not hold exactly one ripped file (`mkv_files`) is `Gone`, with `retention_ended`'s value. A title folder that
-/// cannot be read or listed for any other reason is `Unanswered` with the error's text, `<folder>: <error>`.
-/// Def: T33-12. Changed: T35-4.
+/// cannot be read or listed for any other reason is `Unanswered` with the error's text, `<folder>: <error>`. A folder
+/// that reads as not found is `Gone` only when `reach` of the staging root still answers, because Windows reports a
+/// dropped share as "not found" (T35-R15); otherwise it is `Unanswered` with the share's reason.
+/// Def: T33-12. Changed: T35-4, T35-10.
 pub(crate) fn rip_state(job: &JobContext, shares: &dyn ShareConnector, now_unix: u64) -> RipState {
     if let Some(on_unix) = job.record.rip_deleted_unix {
         return RipState::DeletedEarly { on_unix };
@@ -73,7 +75,12 @@ pub(crate) fn rip_state(job: &JobContext, shares: &dyn ShareConnector, now_unix:
     for title in &job.record.titles {
         let dir = Path::new(root).join(&job.record.id).join("rip").join(&title.key);
         let listed = match fs::symlink_metadata(&dir) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if let Reach::Unreachable(why) = shares.reach(root) {
+                    return RipState::Unanswered(why);
+                }
+                None
+            }
             Err(error) => return RipState::Unanswered(format!("{}: {error}", dir.display())),
             Ok(_) => Some(mkv_files(&dir)),
         };
@@ -226,6 +233,20 @@ mod tests {
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
         let RipState::Unanswered(why) = state else { panic!("{state:?}") };
         assert!(why.starts_with(&format!("{}: ", folder.display())), "{why}");
+    }
+
+    /// T35-R15: Windows reports a dropped share as "not found", so a title folder that reads as missing after the
+    /// share stopped answering is `Unanswered` with the share's reason, never `Gone`.
+    #[test]
+    fn a_rip_folder_that_reads_as_missing_on_a_lost_share_is_unanswered() {
+        let s = Scratch::new("refile-lost-share");
+        fs::create_dir_all(s.0.join("staging")).unwrap();
+        let root = s.0.join("staging").display().to_string();
+        let shares = FakeShares::new();
+        shares.set_reach_after(&root, 1, Reach::Unreachable("cable out".to_string()));
+        let job = context(record(State::Filed, Some(NOW), &["t00"]), Some(root.clone()));
+        assert_eq!(rip_state(&job, &shares, NOW), RipState::Unanswered("cable out".to_string()));
+        assert_eq!(shares.reaches(&root), 2);
     }
 
     /// T35-R24: a record that says its rip was deleted early is answered from the record alone. No share is asked, and

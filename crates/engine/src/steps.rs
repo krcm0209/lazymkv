@@ -22,7 +22,9 @@ use lazymkv_core::audio::rule::RULE_VERSION;
 use lazymkv_core::decision::{remember, same_path_reviews, Disposition, FileDecision, COPY_LABEL_MAX, KEEP_BOTH_COPY};
 use lazymkv_core::disc::{disc, same_scan_title, Disc, Title};
 use lazymkv_core::ipc::{job_summary, OutputStream, CANCELLED};
-use lazymkv_core::job::{classify_title_failure, decision_done, Action, Event, Failure, FailureClass, State, Tool};
+use lazymkv_core::job::{
+    classify_title_failure, decision_done, Action, Event, Failure, FailureClass, OutputCause, State, Tool,
+};
 use lazymkv_core::naming::NamedPath;
 use lazymkv_core::plan::movie::LibraryFacts;
 use lazymkv_core::plan::{plan, Kind, Mode, Plan, PlanInputs, PlannedRole, PlannedTitle};
@@ -135,6 +137,34 @@ fn with(event: Event, message: impl Into<String>) -> StepResult {
 /// A result feeding `failed(Unknown)` with `message`.
 fn unknown(failed: fn(Failure) -> Event, message: impl Into<String>) -> StepResult {
     with(failed(UNKNOWN), message)
+}
+
+/// The class of a step's tool or file error while a root the step uses does not answer (T35-R14): the job waits in
+/// AwaitingShare. Def: T35-10.
+const SHARE_LOST: Failure = Failure { class: FailureClass::Output, output: Some(OutputCause::ShareUnreachable) };
+
+/// Sentence 13: `<root> does not answer (<why>)`, added after `; ` to the sentence of a step that failed while that
+/// root was down (T35-R14). Def: T35-10. Use: T35-10.
+fn root_unanswered(root: &str, why: &str) -> String {
+    format!("{root} does not answer ({why})")
+}
+
+/// A step's tool or file error `message` classed by the share check (T35-R14): `lost` is asked after the failure, and
+/// a root's sentence 13 from it gives `failed` of Output with ShareUnreachable and `<message>; <sentence 13>`;
+/// otherwise `failed(Unknown)` with `message` unchanged. A cancel's message is never classed and asks no share.
+/// Def: T35-10. Use: T35-10.
+fn share_checked(
+    failed: fn(Failure) -> Event,
+    message: String,
+    lost: impl FnOnce() -> Option<String>,
+) -> StepResult {
+    if message == CANCELLED {
+        return unknown(failed, message);
+    }
+    match lost() {
+        Some(lost) => with(failed(SHARE_LOST), format!("{message}; {lost}")),
+        None => unknown(failed, message),
+    }
 }
 
 /// Whether a scan's failure is a kill that takes the scan's one retry: past `scan_timeout_min` (RP-5) or silent for
@@ -286,12 +316,17 @@ fn staging_write_failure(health: StagingHealth) -> Failure {
     classify_title_failure(health.share_healthy, health.out_of_space, true, false)
 }
 
-/// A unit error as the step's result (T5-R56): `Failed` gives `DecisionFailed { Unknown }`, `Staging` gives
+/// A unit error as the step's result (T5-R56): `Failed` gives `DecisionFailed` classed by the share check
+/// (`share_checked` over `lost`, T35-R14), so `Unknown` while the staging share answers; `Staging` gives
 /// `DecisionFailed` with `staging_write_failure(health())`; the message is the error's sentence. `health` is read only
-/// for `Staging`. Def: T5-14. Use: T5-14, T5-15, T5-17.
-fn unit_result(error: UnitError, health: impl FnOnce() -> StagingHealth) -> StepResult {
+/// for `Staging`, `lost` only for `Failed`. Def: T5-14. Use: T5-14, T5-15, T5-17. Changed: T35-10.
+fn unit_result(
+    error: UnitError,
+    health: impl FnOnce() -> StagingHealth,
+    lost: impl FnOnce() -> Option<String>,
+) -> StepResult {
     match error {
-        UnitError::Failed(message) => unknown(|failure| Event::DecisionFailed { failure }, message),
+        UnitError::Failed(message) => share_checked(|failure| Event::DecisionFailed { failure }, message, lost),
         UnitError::Staging(message) => {
             with(Event::DecisionFailed { failure: staging_write_failure(health()) }, message)
         }
@@ -1272,6 +1307,28 @@ impl Step<'_> {
         staging_health_of(self.steps.shares.as_ref(), staging)
     }
 
+    /// The first of `roots` that is set and does not answer `reach`, asked in order, as sentence 13; None when every
+    /// root that is set answers (T35-R14). Def: T35-10. Use: T35-10.
+    fn lost_root(&self, roots: &[Option<&str>]) -> Option<String> {
+        roots.iter().flatten().find_map(|root| match self.steps.shares.reach(root) {
+            Reach::Unreachable(why) => Some(root_unanswered(root, &why)),
+            Reach::Reachable => None,
+        })
+    }
+
+    /// A tool or file error of a step, classed after it by `reach` of the roots the step uses (T35-R14): with a root
+    /// lost, `failed` of Output with ShareUnreachable and `<message>; <sentence 13>`; otherwise `failed(Unknown)` with
+    /// `message`. Def: T35-10. Use: T35-10.
+    fn share_or_unknown(&self, failed: fn(Failure) -> Event, roots: &[Option<&str>], message: String) -> StepResult {
+        share_checked(failed, message, || self.lost_root(roots))
+    }
+
+    /// `unit_result` of `error` for the staging root: a unit's `Failed` is classed by `reach` of `staging_root`.
+    fn unit_end(&self, error: UnitError) -> StepResult {
+        let staging = self.job.settings.staging_root.as_deref();
+        unit_result(error, || self.staging_health(), || self.lost_root(&[staging]))
+    }
+
     /// RipTitle (design part 5.6 step 6): the first title not done, its earlier attempt moved aside, its staging folder
     /// emptied, then the listing and the rip, with the index guard's rescan and remap up to the third mismatch. No
     /// makemkvcon, then no mkvmerge, gives ToolMissing for that tool before any file is touched, so no title is ripped
@@ -1467,7 +1524,9 @@ impl Step<'_> {
     /// - A header read that fails (its time limit, an exit code other than 0 or 1, JSON that does not parse, a spawn
     ///   error), a planned scan that cannot be read and a scan title whose streams cannot be selected give
     ///   TitleRipFailed { Unknown } with their sentence, as `cancel` counts the step (design parts 5.3, 9.4; review
-    ///   round 1, V9): no comparison was made, so nothing is counted and no re-rip is silent.
+    ///   round 1, V9): no comparison was made, so nothing is counted and no re-rip is silent. A header read that fails
+    ///   is classed by `reach` of the staging root first (`share_or_unknown`, T35-R14): while it does not answer, the
+    ///   failure is Output with ShareUnreachable and its sentence is followed by `; ` and sentence 13.
     /// - A folder that cannot be listed writes no rip-summary.json and gives TitleRipFailed classed by the share check
     ///   (`unlisted_title_failure`) with `<folder>: <error>`: Output while staging does not answer or is full, else
     ///   Unknown (RR1-7).
@@ -1498,6 +1557,7 @@ impl Step<'_> {
             let message = format!("the title folder holds {} .mkv files, not one", files.len());
             return self.verify_failed(key, second, last, None, message);
         };
+        let staging = self.job.settings.staging_root.as_deref();
         let out = self.job.job_dir.join(key).join("mkvmerge.json");
         let name = format!("{key}/mkvmerge.json");
         let _ = fs::remove_file(with_suffix(&out, ".exit.json"));
@@ -1510,15 +1570,15 @@ impl Step<'_> {
         self.check_cancel()?;
         let header = match read {
             Ok(Ok(header)) => header,
-            Ok(Err(message)) => return Ok(self.unverified(key, "the rip's header read failed", message)),
+            Ok(Err(message)) => return Ok(self.unverified(key, "the rip's header read failed", &[staging], message)),
             Err(error) => {
                 let message = format!("mkvmerge -J could not run: {error}");
-                return Ok(self.unverified(key, "the rip's header read failed", message));
+                return Ok(self.unverified(key, "the rip's header read failed", &[staging], message));
             }
         };
         let (scan, typed) = match self.planned_scan() {
             Ok(read) => read,
-            Err(message) => return Ok(self.unverified(key, "the rip could not be verified", message)),
+            Err(message) => return Ok(self.unverified(key, "the rip could not be verified", &[], message)),
         };
         let checked = typed.title(title.scan_title).and_then(|planned| {
             let selection = selected_streams(&scan, title.scan_title, Selection::All)?;
@@ -1529,7 +1589,7 @@ impl Step<'_> {
         });
         let report = match checked {
             Ok(report) => report,
-            Err(message) => return Ok(self.unverified(key, "the rip could not be verified", message)),
+            Err(message) => return Ok(self.unverified(key, "the rip could not be verified", &[], message)),
         };
         if !report.ok {
             let message = report.mismatches.join("; ");
@@ -1548,11 +1608,11 @@ impl Step<'_> {
     }
 
     /// A rip VerifyFile could not compare (design part 5.3, spec 6.2 step 7; review round 1, V9): the job.log line
-    /// `<key>: <what>: <message>` and TitleRipFailed { Unknown } with the message, never counted as a failed
-    /// verification.
-    fn unverified(&self, key: &str, what: &str, message: String) -> StepResult {
+    /// `<key>: <what>: <message>` and TitleRipFailed classed by `reach` of `roots` (`share_or_unknown`, T35-R14), so
+    /// Unknown with the message while they answer, never counted as a failed verification. Changed: T35-10.
+    fn unverified(&self, key: &str, what: &str, roots: &[Option<&str>], message: String) -> StepResult {
         self.log(&format!("{key}: {what}: {message}"));
-        unknown(|failure| Event::TitleRipFailed { failure }, message)
+        self.share_or_unknown(|failure| Event::TitleRipFailed { failure }, roots, message)
     }
 
     /// A failed verification of the title `key` (design part 5.6 step 7, spec 6.2 step 7): the job.log line `<key>: the
@@ -1659,17 +1719,19 @@ impl Step<'_> {
 
     /// Probe (design part 5.7 step 9): `ffprobe` of each planned title's staged file, in plan order, recorded as
     /// `<key>/ffprobe-streams.json` and kept in memory for Decide. No ffprobe gives ToolMissing { Ffprobe }, so the
-    /// file phase waits; a probe that fails gives ProbeFailed { Unknown } with its sentence.
+    /// file phase waits; a staged file that cannot be found or a probe that fails gives ProbeFailed classed by `reach`
+    /// of the staging root (`share_or_unknown`, T35-R14): Unknown with its sentence while it answers.
     fn probe(&self) -> Outcome {
         let failed = |failure| Event::ProbeFailed { failure };
         let plan = self.job_plan(failed)?;
         let Some(ffprobe) = self.tool(Tool::Ffprobe) else {
             return Ok(event(Event::ToolMissing { tool: Tool::Ffprobe }));
         };
+        let staging = [self.job.settings.staging_root.as_deref()];
         let mut probed = Vec::new();
         for planned in &plan.titles {
             let key = planned.key.as_str();
-            let raw = self.staged_file(key).map_err(|error| unknown(failed, error))?;
+            let raw = self.staged_file(key).map_err(|error| self.share_or_unknown(failed, &staging, error))?;
             let out = self.job.job_dir.join(key).join("ffprobe-streams.json");
             let name = format!("{key}/ffprobe-streams.json");
             let _ = fs::remove_file(with_suffix(&out, ".exit.json"));
@@ -1682,8 +1744,10 @@ impl Step<'_> {
             self.check_cancel()?;
             match read {
                 Ok(Ok(streams)) => probed.push((key.to_string(), streams)),
-                Ok(Err(message)) => return Ok(unknown(failed, message)),
-                Err(error) => return Ok(unknown(failed, format!("ffprobe could not run: {error}"))),
+                Ok(Err(message)) => return Ok(self.share_or_unknown(failed, &staging, message)),
+                Err(error) => {
+                    return Ok(self.share_or_unknown(failed, &staging, format!("ffprobe could not run: {error}")));
+                }
             }
         }
         let mut probes = lock(&self.steps.probes);
@@ -1707,7 +1771,9 @@ impl Step<'_> {
     /// again (notes C3; T5-R12, T5-R13), and when either is there (`unit_outputs_left`), a staging share that does not
     /// answer gives the staging failure before anything is deleted. Their errors feed DecisionFailed, a staging write
     /// classed by the share check (`unit_result`, T5-R56); a cancelled step posts nothing. It returns no event when
-    /// every title is done.
+    /// every title is done. A staged file that cannot be found and every other unit failure (a tool's error, a kill by
+    /// `STALLED` or by the ceiling, a file error) are classed by `reach` of the staging root (T35-R14): Unknown while
+    /// it answers, else Output with ShareUnreachable and `; ` and sentence 13 after the sentence.
     fn extract_subtitle_evidence(&self) -> Outcome {
         let failed = |failure| Event::DecisionFailed { failure };
         let plan = self.job_plan(failed)?;
@@ -1721,7 +1787,7 @@ impl Step<'_> {
         let staging = self.job.settings.staging_root.as_deref().ok_or_else(|| unknown(failed, "staging_root is unset"))?;
         for planned in &plan.titles {
             let key = planned.key.as_str();
-            let raw = self.staged_file(key).map_err(|error| unknown(failed, error))?;
+            let raw = self.staged_file(key).map_err(|error| self.share_or_unknown(failed, &[Some(staging)], error))?;
             let label_dir = self.job.job_dir.join(key);
             let tuning = tuning_dir(staging, self.id, key);
             let step10 = self.needs_step10(&scan, &typed, planned).map_err(|error| unknown(failed, error))?;
@@ -1730,7 +1796,7 @@ impl Step<'_> {
             let ceiling = pass_ceiling(&self.limits, title_seconds);
             let audio = match has_audio(&label_dir) {
                 Ok(audio) => audio,
-                Err(error) => return Ok(unit_result(error, || self.staging_health())),
+                Err(error) => return Ok(self.unit_end(error)),
             };
             let state = staged_state(&tuning, self.job.settings.keep_tuning_evidence, audio, step10);
             if state == Staged::Complete {
@@ -1740,13 +1806,13 @@ impl Step<'_> {
             if state == Staged::Incomplete || unit_outputs_left(&label_dir) {
                 if let Reach::Unreachable(why) = self.steps.shares.reach(staging) {
                     let error = UnitError::Staging(format!("{}: {why}", tuning.display()));
-                    return Ok(unit_result(error, || self.staging_health()));
+                    return Ok(self.unit_end(error));
                 }
             }
             if let Err(error) = clear_incomplete(&tuning, &label_dir) {
                 let message =
                     format!("{}: the incomplete staged tuning folder could not be deleted: {error}", tuning.display());
-                return Ok(unit_result(UnitError::Staging(message), || self.staging_health()));
+                return Ok(self.unit_end(UnitError::Staging(message)));
             }
             if state == Staged::Incomplete {
                 self.log(&format!("{key}: {CLEARED_INCOMPLETE}"));
@@ -1767,7 +1833,7 @@ impl Step<'_> {
                 self.check_cancel()?;
                 let extracted = match extracted {
                     Ok(extracted) => extracted,
-                    Err(error) => return Ok(unit_result(error, || self.staging_health())),
+                    Err(error) => return Ok(self.unit_end(error)),
                 };
                 let title_work = work_dir(&self.steps.work_root, "ocr", self.id, key);
                 let over = self.steps.ocr_cap_override;
@@ -1779,7 +1845,7 @@ impl Step<'_> {
                 });
                 self.check_cancel()?;
                 if let Err(error) = read {
-                    return Ok(unit_result(error, || self.staging_health()));
+                    return Ok(self.unit_end(error));
                 }
             }
             let title_work = work_dir(&self.steps.work_root, WORK_KIND, self.id, key);
@@ -1806,7 +1872,7 @@ impl Step<'_> {
                 }
                 Ok(PassEnd::Streamhash) => self.log(&format!("{key}: step 10a wrote streamhash.txt")),
                 Ok(PassEnd::NoAudio) => self.log(&format!("{key}: {NO_AUDIO}")),
-                Err(error) => return Ok(unit_result(error, || self.staging_health())),
+                Err(error) => return Ok(self.unit_end(error)),
             }
         }
         Ok(StepResult { event: None, message: None })
@@ -1937,16 +2003,17 @@ impl Step<'_> {
     /// failed staged write does (T5-R56; Task 15's review round 1).
     ///
     /// Before anything else it asks `reach` of the plan kind's library root, when that root is set, as File does
-    /// (Ruling W22, review round 1's V7): a root that does not answer gives DecisionFailed { Unknown } with `the
-    /// library share holding <root> does not answer (<why>); the library was not read, and a retry once the share
-    /// answers decides again`. Once its title documents are built, and before any decision is collected, written or
-    /// posted, it asks `reach` of that root again, as File's second `reach` does, made unconditional because every new
-    /// film's folder reads NotFound anyway (std reads Windows' 53 and 67 as NotFound): a root that no longer answers
-    /// gives DecisionFailed { Unknown } with `the library share holding <root> does not answer (<why>); what was read
-    /// of the library was not used, and a retry once the share answers decides again`, and no decide.json is written
-    /// and no decision or collision recorded (review round 1 of pull request 3, R28). So a share that does not answer
-    /// before or after Decide's reads never reads as an empty library. An unset root asks nothing, as the namer then
-    /// gives no path. A library read that fails is DecisionFailed { Unknown } with `library_facts`' error.
+    /// (Ruling W22, review round 1's V7): a root that does not answer gives ShareLost (T35-R14) with `the library
+    /// share holding <root> does not answer (<why>); the library was not read, and the job decides again once the
+    /// share answers`. Once its title documents are built, and before any decision is collected, written or posted, it
+    /// asks `reach` of that root again, as File's second `reach` does, made unconditional because every new film's
+    /// folder reads NotFound anyway (std reads Windows' 53 and 67 as NotFound): a root that no longer answers gives
+    /// ShareLost with `the library share holding <root> does not answer (<why>); what was read of the library was not
+    /// used, and the job decides again once the share answers`, and no decide.json is written and no decision or
+    /// collision recorded (review round 1 of pull request 3, R28). So a share that does not answer before or after
+    /// Decide's reads never reads as an empty library. An unset root asks nothing, as the namer then gives no path. A
+    /// title document that cannot be built, a library read that fails included, is DecisionFailed classed by `reach` of
+    /// that root (`share_or_unknown`, T35-R14): Unknown with its error while it answers.
     fn decide(&self) -> Outcome {
         let failed = |failure| Event::DecisionFailed { failure };
         let mut plan = self.job_plan(failed)?.clone();
@@ -1969,9 +2036,9 @@ impl Step<'_> {
         if let Some(root) = library {
             if let Reach::Unreachable(why) = self.steps.shares.reach(root) {
                 let head = library_unanswered(root, &why);
-                return Ok(unknown(
-                    failed,
-                    format!("{head}; the library was not read, and a retry once the share answers decides again"),
+                return Ok(with(
+                    Event::ShareLost,
+                    format!("{head}; the library was not read, and the job decides again once the share answers"),
                 ));
             }
         }
@@ -1998,19 +2065,20 @@ impl Step<'_> {
                 if let Reach::Unreachable(why) = self.steps.shares.reach(root) {
                     let text = tuning_dir(root, self.id, key).join(READING);
                     let error = UnitError::Staging(format!("{}: {why}", text.display()));
-                    return Ok(unit_result(error, || self.staging_health()));
+                    return Ok(self.unit_end(error));
                 }
             }
-            docs.push(self.title_doc(&ctx, &plan, &planned.key).map_err(|error| unknown(failed, error))?);
+            let doc = self.title_doc(&ctx, &plan, &planned.key);
+            docs.push(doc.map_err(|error| self.share_or_unknown(failed, &[library], error))?);
         }
         if let Some(root) = library {
             if let Reach::Unreachable(why) = self.steps.shares.reach(root) {
                 let head = library_unanswered(root, &why);
-                return Ok(unknown(
-                    failed,
+                return Ok(with(
+                    Event::ShareLost,
                     format!(
-                        "{head}; what was read of the library was not used, and a retry once the share answers \
-                         decides again"
+                        "{head}; what was read of the library was not used, and the job decides again once the share \
+                         answers"
                     ),
                 ));
             }
@@ -2084,19 +2152,24 @@ impl Step<'_> {
     /// inside its library root when missing, never the root itself (Review Focus 3; Rulings W15, M12), then `mkvmerge
     /// --gui-mode -o <partial>` of its staged file with the decision's layout, recorded as `<key>/remux-mkvmerge.txt`,
     /// its progress forwarded with the title key. No mkvmerge gives ToolMissing { Mkvmerge }; a remux that cannot be
-    /// built or fails gives RemuxFailed { Unknown } with its sentence, and the staged file stays.
+    /// built or fails gives RemuxFailed { Unknown } with its sentence, and the staged file stays. A staged file that
+    /// cannot be found and a remux that fails or is killed by `STALLED` are classed by `reach` of the staging root and
+    /// then the title's library root (`share_or_unknown`, T35-R10, T35-R14): while one does not answer, RemuxFailed is
+    /// Output with ShareUnreachable and its sentence is followed by `; ` and sentence 13.
     ///
     /// Once mkvmerge is found, the job's Remux promise becomes `remux_promise` of the staged sizes, read here on the
     /// step's thread (`refine_remux_promise`; engine.md:585, Ruling T3-17-a), when `staging_root` and the plan kind's
     /// library root are set. Each title asks `reach` of its library root before it touches the share, the call that
-    /// connects with the stored credential (design part 6.1); a root that does not answer gives RemuxFailed
-    /// { Unknown } with `<key>: the library share holding <root> does not answer (<why>); the remux was not started,
-    /// and a retry once the share answers runs it`, so a restart into Remuxing writes nothing to a share it has not
-    /// reached (engine.md:590, as File does since review round 1's V7).
+    /// connects with the stored credential (design part 6.1); a root that does not answer gives ShareLost (T35-R14)
+    /// with `<key>: the library share holding <root> does not answer (<why>); the remux was not started, and it runs
+    /// once the share answers`, so a restart into Remuxing writes nothing to a share it has not reached (engine.md:590,
+    /// as File does since review round 1's V7).
     ///
     /// The partial folder is made with `fs::create_dir`, whose error is ignored when the folder is then a folder
-    /// (std's own `create_dir_all` test, covering AlreadyExists and a race). Otherwise, when the library root is a
-    /// folder, it gives RemuxFailed { Unknown } with `<folder>: <error>`; when it is not, RemuxFailed { Unknown } with
+    /// (std's own `create_dir_all` test, covering AlreadyExists and a race). Otherwise `reach` of the library root is
+    /// asked again, and a root that no longer answers gives the ShareLost above with its sentence (T35-E22). When it
+    /// answers and the library root is a folder, it gives RemuxFailed { Unknown } with `<folder>: <error>`; when it is
+    /// not, RemuxFailed { Unknown } with
     /// `<key>: the library root <root> is not a folder (<error>); the engine never creates a library root, so the remux
     /// was not started, and a retry once the folder exists runs it`, keeping the OS error, so a dropped share (53, 67)
     /// is told apart from a missing folder (3) (review round 1 of pull request 3, R25).
@@ -2117,35 +2190,41 @@ impl Step<'_> {
         for planned in plan.wanted_titles() {
             let key = planned.key.as_str();
             let (decision, path) = self.decided(key).map_err(|error| unknown(failed, error))?;
+            let root_lost = |why: &str| {
+                let head = library_unanswered(&path.root, why);
+                let sentence = format!("{key}: {head}; the remux was not started, and it runs once the share answers");
+                with(Event::ShareLost, sentence)
+            };
             if let Reach::Unreachable(why) = self.steps.shares.reach(&path.root) {
-                let head = library_unanswered(&path.root, &why);
-                return Ok(unknown(
-                    failed,
-                    format!("{key}: {head}; the remux was not started, and a retry once the share answers runs it"),
-                ));
+                return Ok(root_lost(&why));
             }
+            // T35-R14: a tool or file error of the remux is classed by the staging root, then the library root.
+            let roots = [settings.staging_root.as_deref(), Some(path.root.as_str())];
             let partial = partial_path(&path.root, self.id, key);
             if let Some(folder) = partial.parent() {
                 match fs::create_dir(folder) {
                     Err(_) if folder.is_dir() => {}
-                    Err(error) if Path::new(&path.root).is_dir() => {
-                        return Ok(unknown(failed, format!("{}: {error}", folder.display())));
-                    }
                     Err(error) => {
+                        // T35-E22: a root that stopped answering since the `reach` above is met as that check meets it.
+                        if let Reach::Unreachable(why) = self.steps.shares.reach(&path.root) {
+                            return Ok(root_lost(&why));
+                        }
                         let root = &path.root;
-                        return Ok(unknown(
-                            failed,
+                        let message = if Path::new(root).is_dir() {
+                            format!("{}: {error}", folder.display())
+                        } else {
                             format!(
                                 "{key}: the library root {root} is not a folder ({error}); the engine never creates a \
                                  library root, so the remux was not started, and a retry once the folder exists runs it"
-                            ),
-                        ));
+                            )
+                        };
+                        return Ok(unknown(failed, message));
                     }
                     Ok(()) => {}
                 }
             }
             let staged = self.staged_report(&scan, &typed, planned).map_err(|error| unknown(failed, error))?;
-            let raw = self.staged_file(key).map_err(|error| unknown(failed, error))?;
+            let raw = self.staged_file(key).map_err(|error| self.share_or_unknown(failed, &roots, error))?;
             let args = remux_args(&partial, &decision.layout, &staged, &raw).map_err(|error| unknown(failed, error))?;
             let out = self.job.job_dir.join(key).join("remux-mkvmerge.txt");
             let name = format!("{key}/remux-mkvmerge.txt");
@@ -2160,8 +2239,10 @@ impl Step<'_> {
             self.check_cancel()?;
             match ran {
                 Ok(Ok(())) => {}
-                Ok(Err(message)) => return Ok(unknown(failed, message)),
-                Err(error) => return Ok(unknown(failed, format!("the remux could not run: {error}"))),
+                Ok(Err(message)) => return Ok(self.share_or_unknown(failed, &roots, message)),
+                Err(error) => {
+                    return Ok(self.share_or_unknown(failed, &roots, format!("the remux could not run: {error}")));
+                }
             }
         }
         Ok(event(Event::RemuxDone))
@@ -2170,7 +2251,9 @@ impl Step<'_> {
     /// VerifyFile in Remuxing (design part 5.7 step 14): for each wanted planned title (T34-R5), `mkvmerge -J` of its
     /// partial file, recorded as `<key>/partial-mkvmerge.json`, then `verify_final` against the decision's layout, the
     /// scan title and the staged file's report. The first title with a difference gives FileVerifyFailed { Unknown }
-    /// with its mismatches joined by "; ", also in job.log; an ident error gives the same with its sentence. When every
+    /// with its mismatches joined by "; ", also in job.log; an ident error gives the same with its sentence, and it and
+    /// a partial file whose size cannot be read are classed by `reach` of the title's library root first
+    /// (`share_or_unknown`, T35-R14): Output with ShareUnreachable while it does not answer. When every
     /// title passes, each title's `filed` records its final path and its partial file's size with `mtime_unix` 0, the
     /// verified size that File reads after a restart (RP-7, design part 6.5); File then records the filed file's own.
     fn verify_partial(&self) -> Outcome {
@@ -2195,10 +2278,13 @@ impl Step<'_> {
                 Err(error) => self.not_run(&name, error),
             }
             self.check_cancel()?;
+            let library = [Some(path.root.as_str())];
             let header = match read {
                 Ok(Ok(header)) => header,
-                Ok(Err(message)) => return Ok(unknown(failed, message)),
-                Err(error) => return Ok(unknown(failed, format!("mkvmerge -J could not run: {error}"))),
+                Ok(Err(message)) => return Ok(self.share_or_unknown(failed, &library, message)),
+                Err(error) => {
+                    return Ok(self.share_or_unknown(failed, &library, format!("mkvmerge -J could not run: {error}")));
+                }
             };
             let staged = self.staged_report(&scan, &typed, planned).map_err(|error| unknown(failed, error))?;
             let title = typed.title(planned.title).map_err(|error| unknown(failed, error))?;
@@ -2209,7 +2295,9 @@ impl Step<'_> {
                 return Ok(unknown(failed, message));
             }
             let size = fs::metadata(&partial).map(|meta| meta.len());
-            let size = size.map_err(|error| unknown(failed, format!("{}: {error}", partial.display())))?;
+            let size = size.map_err(|error| {
+                self.share_or_unknown(failed, &library, format!("{}: {error}", partial.display()))
+            })?;
             verified.push((key.to_string(), FiledFile { path: path.path.clone(), size, mtime_unix: 0 }));
         }
         if !self.post_edit(move |record| {
@@ -2245,7 +2333,10 @@ impl Step<'_> {
     /// cannot be opened, as phase 0's experiment 9 met on the share, holds the job with `collided` (phase 3 design,
     /// part 6.7: it clears by itself within minutes, and the approval remuxes again), and renames nothing. The folder
     /// opened is the title's own, never the library root, so LIB-7 stands. Any other `create_dir_all` error gives
-    /// FileFailed { Unknown } with `<folder>: <error>`.
+    /// FileFailed with `<folder>: <error>`, classed by `reach` of the library root (`share_or_unknown`, T35-E21):
+    /// Unknown while it answers. A rename that fails with nothing moved aside is classed the same way, with
+    /// `<partial> could not be renamed to <path>: <error>`; a replacing rename that fails, and every failure after a
+    /// file was moved aside, stay Unknown.
     ///
     /// Replace (phase 3 design, part 6.7; Def: P3-T11. Use: P3-T16): for a title whose final path has a `Replace`
     /// answer in the job's review.json, and only then, `replace_existing` moves the file found at exactly that path
@@ -2276,9 +2367,11 @@ impl Step<'_> {
     /// Each title first asks `reach` of its library root, the call that connects with the stored credential (design
     /// part 6.1), and asks again before it reports a partial file gone, because std reads Windows' ERROR_BAD_NETPATH
     /// and ERROR_BAD_NET_NAME as NotFound: only a NotFound on a share that answers counts as a partial file gone or a
-    /// final path holding no file. A root that does not answer, or any other metadata error, gives FileFailed
-    /// { Unknown } naming the title, the root or path, and the error (design part 5.2 keeps the class; review round
-    /// 1, V7 and RR1-9).
+    /// final path holding no file. A root that does not answer gives ShareLost (T35-R14) with `<key>: the library share
+    /// holding <root> does not answer (<why>); the partial file <partial> was not checked or renamed, and the job files
+    /// it once the share answers`. Any other metadata error, the filed file's included, gives FileFailed naming the
+    /// title, the path and the error, classed by `reach` of the library root (`share_or_unknown`, T35-R14): Unknown
+    /// while it answers (design part 5.2; review round 1, V7 and RR1-9).
     ///
     /// Once every title is filed, `remember_answers` writes the job's answers as the disc's remembered decision (phase 3
     /// design, part 6.6); it feeds no event and never changes the outcome. Then the job's `Replace` answers are
@@ -2312,13 +2405,14 @@ impl Step<'_> {
             let unanswered = |why: &str| {
                 let (head, stays) = (library_unanswered(&path.root, why), partial.display());
                 format!(
-                    "{key}: {head}; the partial file {stays} was not checked or renamed, and a retry once the share \
-                     answers files it"
+                    "{key}: {head}; the partial file {stays} was not checked or renamed, and the job files it once the \
+                     share answers"
                 )
             };
             if let Reach::Unreachable(why) = self.steps.shares.reach(&path.root) {
-                return Ok(unknown(failed, unanswered(&why)));
+                return Ok(with(Event::ShareLost, unanswered(&why)));
             }
+            let library = [Some(path.root.as_str())];
             let present = match fs::metadata(&partial) {
                 Ok(_) => true,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => false,
@@ -2326,7 +2420,7 @@ impl Step<'_> {
                     let shown = partial.display();
                     let message =
                         format!("{key}: {shown}: {error}; the partial file was not checked, so it was not renamed");
-                    return Ok(unknown(failed, message));
+                    return Ok(self.share_or_unknown(failed, &library, message));
                 }
             };
             if !present {
@@ -2341,14 +2435,14 @@ impl Step<'_> {
                             "{key}: {shown}: {error}; the final path was not checked, and the partial file {gone} was \
                              not found"
                         );
-                        return Ok(unknown(failed, message));
+                        return Ok(self.share_or_unknown(failed, &library, message));
                     }
                 };
                 match (found, verified) {
                     (Some(meta), Some(size)) if meta.len() == size => {
                         let shown = &path.path;
                         self.log(&format!("{key}: the partial file is gone and {shown} holds the verified file"));
-                        self.record_filed(key, &path.path)?;
+                        self.record_filed(key, path)?;
                         self.settle_earlier(key, earlier.as_ref(), path, &finals)?;
                         continue;
                     }
@@ -2364,7 +2458,7 @@ impl Step<'_> {
                     (None, _) => {
                         // A share that stopped answering since the first `reach` reports a missing path as NotFound.
                         if let Reach::Unreachable(why) = self.steps.shares.reach(&path.root) {
-                            return Ok(unknown(failed, unanswered(&why)));
+                            return Ok(with(Event::ShareLost, unanswered(&why)));
                         }
                         let (gone, shown) = (partial.display(), &path.path);
                         let message = format!("the partial file {gone} is gone and {shown} holds no file");
@@ -2376,7 +2470,11 @@ impl Step<'_> {
                 match fs::create_dir_all(folder) {
                     Ok(()) => {}
                     Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                    Err(error) => return Ok(unknown(failed, format!("{}: {error}", folder.display()))),
+                    Err(error) => {
+                        // T35-E21: a final folder that cannot be made is classed by the library root.
+                        let message = format!("{}: {error}", folder.display());
+                        return Ok(self.share_or_unknown(failed, &library, message));
+                    }
                 }
                 // L7 (Ruling W28): a folder that is present but cannot be opened stops the rename.
                 if let Err(error) = fs::read_dir(folder) {
@@ -2437,26 +2535,28 @@ impl Step<'_> {
                 }
                 Err(NotPlaced::Failed(error)) => {
                     let mut message = format!("{} could not be renamed to {}: {error}", partial.display(), path.path);
-                    if let Some(moved) = moved.as_deref() {
-                        let landing = put_back_landing(&path.root, self.id, key);
-                        match put_back_with(moved, target, &landing, &rename, &|from, to| copy_checked(from, to)) {
-                            Ok(()) => {
-                                let shown = moved.display();
-                                self.log(&format!(
-                                    "{key}: the rename failed, so the library file moved to {shown} was put back at {}",
-                                    path.path
-                                ));
-                            }
-                            Err(refused) => {
-                                message = format!("{message}; {refused}. {}", now_at(moved));
-                                self.log(&format!("{key}: {message}"));
-                            }
+                    let Some(moved) = moved.as_deref() else {
+                        // T35-E21: with nothing moved aside, the rename's failure is classed by the library root.
+                        return Ok(self.share_or_unknown(failed, &library, message));
+                    };
+                    let landing = put_back_landing(&path.root, self.id, key);
+                    match put_back_with(moved, target, &landing, &rename, &|from, to| copy_checked(from, to)) {
+                        Ok(()) => {
+                            let shown = moved.display();
+                            self.log(&format!(
+                                "{key}: the rename failed, so the library file moved to {shown} was put back at {}",
+                                path.path
+                            ));
+                        }
+                        Err(refused) => {
+                            message = format!("{message}; {refused}. {}", now_at(moved));
+                            self.log(&format!("{key}: {message}"));
                         }
                     }
                     return Ok(unknown(failed, message));
                 }
             }
-            self.record_filed(key, &path.path)?;
+            self.record_filed(key, path)?;
             self.settle_earlier(key, earlier.as_ref(), path, &finals)?;
         }
         // T34-R15: once every wanted title is filed and settled, each title not wanted is settled.
@@ -2769,12 +2869,15 @@ impl Step<'_> {
             .unwrap_or(fallback)
     }
 
-    /// Records the file at `path` as the title `key`'s filed file: its path, size and modification time (design part
-    /// 6.5). The same record goes to `in_library`, the job's own file (ruling T33-R4). Err is FileFailed { Unknown }
-    /// when it cannot be read, or the cancelled result.
-    fn record_filed(&self, key: &str, path: &str) -> Result<(), StepResult> {
+    /// Records the file at `named`'s path as the title `key`'s filed file: its path, size and modification time (design
+    /// part 6.5). The same record goes to `in_library`, the job's own file (ruling T33-R4). Err is FileFailed when it
+    /// cannot be read, classed by `reach` of `named`'s root (`share_or_unknown`, T35-R14), or the cancelled result.
+    fn record_filed(&self, key: &str, named: &NamedPath) -> Result<(), StepResult> {
         let failed = |failure| Event::FileFailed { failure };
-        let meta = fs::metadata(path).map_err(|error| unknown(failed, format!("{path}: {error}")))?;
+        let path = named.path.as_str();
+        let library = [Some(named.root.as_str())];
+        let meta = fs::metadata(path)
+            .map_err(|error| self.share_or_unknown(failed, &library, format!("{path}: {error}")))?;
         let modified = meta.modified().ok().and_then(|time| time.duration_since(UNIX_EPOCH).ok());
         let mtime_unix = modified.map_or(0, |at| at.as_secs());
         let filed = FiledFile { path: path.to_string(), size: meta.len(), mtime_unix };
@@ -3093,22 +3196,39 @@ mod tests {
     }
 
     /// Ruling T5-R56 (design part 5.6 step 6, review round 1 of pull request 3, V5): a unit's write error on the staging
-    /// share waits for the share as a failed rip does, and any other unit failure is Unknown without asking the share.
+    /// share waits for the share as a failed rip does, and any other unit failure is Unknown while the staging share
+    /// answers, without reading its health.
     #[test]
     fn a_unit_staging_error_is_classed_by_the_share_check_and_a_failed_one_is_unknown() {
         use lazymkv_core::job::OutputCause;
         let output = |cause| Failure { class: FailureClass::Output, output: Some(cause) };
         let down = || StagingHealth { share_healthy: false, out_of_space: false };
-        let staged = unit_result(UnitError::Staging("S/abc-1/evidence: denied".to_string()), down);
+        let unasked = || -> Option<String> { panic!("a staging error asks no root") };
+        let staged = unit_result(UnitError::Staging("S/abc-1/evidence: denied".to_string()), down, unasked);
         assert_eq!(staged.event, Some(Event::DecisionFailed { failure: output(OutputCause::ShareUnreachable) }));
         assert_eq!(staged.message.as_deref(), Some("S/abc-1/evidence: denied"));
         let full = || StagingHealth { share_healthy: true, out_of_space: true };
-        let staged = unit_result(UnitError::Staging("S/abc-1/evidence/t00.mks: no space".to_string()), full);
+        let staged = unit_result(UnitError::Staging("S/abc-1/evidence/t00.mks: no space".to_string()), full, unasked);
         assert_eq!(staged.event, Some(Event::DecisionFailed { failure: output(OutputCause::OutOfSpace) }));
-        let unasked = || -> StagingHealth { panic!("a failed unit asks no share") };
-        let failed = unit_result(UnitError::Failed("mkvmerge exited with code 2".to_string()), unasked);
+        let unread = || -> StagingHealth { panic!("a failed unit reads no health") };
+        let failed = unit_result(UnitError::Failed("mkvmerge exited with code 2".to_string()), unread, || None);
         assert_eq!(failed.event, Some(Event::DecisionFailed { failure: UNKNOWN }));
         assert_eq!(failed.message.as_deref(), Some("mkvmerge exited with code 2"));
+    }
+
+    /// T35-R14: a failed unit while the staging root does not answer waits for the share, its message followed by `; `
+    /// and sentence 13; a cancel is never classed and asks no root.
+    #[test]
+    fn a_failed_unit_on_a_lost_staging_share_waits_for_it_and_a_cancel_is_not_classed() {
+        let unread = || -> StagingHealth { panic!("a failed unit reads no health") };
+        let lost = || Some(root_unanswered("S", "gone"));
+        let failed = unit_result(UnitError::Failed("mkvmerge exited with code 2".to_string()), unread, lost);
+        assert_eq!(failed.event, Some(Event::DecisionFailed { failure: SHARE_LOST }));
+        assert_eq!(failed.message.as_deref(), Some("mkvmerge exited with code 2; S does not answer (gone)"));
+        let unasked = || -> Option<String> { panic!("a cancel asks no root") };
+        let cancelled = unit_result(UnitError::Failed(CANCELLED.to_string()), unread, unasked);
+        assert_eq!(cancelled.event, Some(Event::DecisionFailed { failure: UNKNOWN }));
+        assert_eq!(cancelled.message.as_deref(), Some(CANCELLED));
     }
 
     /// Ruling W16: `started` is the record's start, not the clock at VerifyFile.

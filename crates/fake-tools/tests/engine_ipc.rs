@@ -12,7 +12,7 @@ use common::{file_with_both_subtitles, file_with_one_subtitle, Client, WAIT};
 use lazymkv_clients::{record_url, search_url, OFFLINE};
 use lazymkv_core::decision::Disposition;
 use lazymkv_core::ipc::{read_reply, Reply, CANCELLED, MAX_LINE_BYTES};
-use lazymkv_core::job::{Action, Event, Failure, FailureClass, Held, NotifyEvent, State};
+use lazymkv_core::job::{Action, Event, Failure, FailureClass, Held, NotifyEvent, State, WaitReason};
 use lazymkv_core::lookup::name::disc_name;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::plan::Mode;
@@ -688,10 +688,11 @@ fn an_unreachable_staging_at_the_remux_check_waits_for_the_share_and_retry_files
     assert!(h.transitions(&id).iter().any(|t| t.event == Some(Event::ShareBack)));
 }
 
-/// Review round 1, V7 (RR1-9): File with the library share not answering fails naming the share, the title and the way
-/// out in the failed notification, and a retry once the share answers files the verified partial.
+/// Review round 1, V7 (RR1-9), T35-R14: File with the library share not answering waits for the share, naming the
+/// share, the title and the way out in the waiting notification, and a retry once the share answers files the
+/// verified partial.
 #[test]
-fn file_with_the_library_share_unreachable_fails_naming_the_share_and_a_retry_files_it() {
+fn file_with_the_library_share_lost_waits_naming_the_share_and_a_retry_files_it() {
     let h = stand_in(&["movie-direct"], settings());
     h.insert("tok0", DISC_A);
     h.run_until("Verified");
@@ -699,13 +700,13 @@ fn file_with_the_library_share_unreachable_fails_naming_the_share_and_a_retry_fi
     let library = h.library().to_str().unwrap().to_string();
     h.shares().set_reach(&library, Reach::Unreachable("cable out".to_string()));
     h.restart();
-    h.wait("File's failure", |h| matches!(h.state_of(&id).as_str(), "Failed" | "Filed"));
+    h.wait("File's end", |h| matches!(h.state_of(&id).as_str(), "AwaitingShare" | "Failed" | "Filed"));
     h.settle();
-    assert_eq!(h.record(&id).state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Verified) });
-    let failed = h.notifications().into_iter().last().unwrap();
-    assert_eq!(failed.event, NotifyEvent::Failed { class: FailureClass::Unknown });
-    for part in ["t00-00800", "cable out", "a retry once the share answers"] {
-        assert!(failed.message.contains(part), "{part}: {}", failed.message);
+    assert_eq!(h.record(&id).state, State::AwaitingShare { return_to: Box::new(State::Verified) });
+    let waiting = h.notifications().into_iter().last().unwrap();
+    assert_eq!(waiting.event, NotifyEvent::Waiting { reason: WaitReason::Share });
+    for part in ["t00-00800", "cable out", "the job files it once the share answers"] {
+        assert!(waiting.message.contains(part), "{part}: {}", waiting.message);
     }
     h.shares().set_reach(&library, Reach::Reachable);
     let mut c = Client::open(&h);

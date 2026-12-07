@@ -282,9 +282,9 @@ fn a_resumed_remux_step_refines_the_rebuilt_promise_before_another_jobs_rip_chec
 
 /// engine.md:590 (V7): a restart into Remuxing runs DeletePartialFile and Remux, and each asks `reach` of the title's
 /// library root before it touches the share, so with the share not answering nothing there is deleted or written and
-/// Remux fails naming the share and the way out.
+/// the job waits in AwaitingShare (ShareLost, T35-R14), naming the share and the way out.
 #[test]
-fn a_restart_into_remuxing_with_the_library_share_unreachable_fails_remux_without_writing() {
+fn a_restart_into_remuxing_with_the_library_share_lost_waits_without_writing() {
     let h = harness(&["movie-direct"], settings());
     h.insert("tok0", DISC);
     h.run_until("Remuxing");
@@ -295,12 +295,13 @@ fn a_restart_into_remuxing_with_the_library_share_unreachable_fails_remux_withou
     fs::write(&partial, b"sentinel").unwrap();
     h.shares().set_reach(&library, Reach::Unreachable("cable out".into()));
     h.restart();
-    h.wait("Failed", |h| h.state_of(&id) == "Failed");
+    h.wait("AwaitingShare", |h| h.state_of(&id) == "AwaitingShare");
+    h.settle();
     let record = state_json(&h.job_dir(&id));
-    assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Remuxing) });
+    assert_eq!(record.state, State::AwaitingShare { return_to: Box::new(State::Remuxing) });
     let why = format!(
-        "t00-00800: the library share holding {library} does not answer (cable out); the remux was not started, and a \
-         retry once the share answers runs it"
+        "t00-00800: the library share holding {library} does not answer (cable out); the remux was not started, and it \
+         runs once the share answers"
     );
     assert_eq!(record.message.as_deref(), Some(why.as_str()));
     assert_eq!(fs::read(&partial).unwrap(), b"sentinel");
@@ -428,9 +429,9 @@ fn a_restart_in_ripping_with_the_staging_share_gone_waits_in_awaiting_share() {
 }
 
 /// Review round 1, V7 (design part 6.1; RR1-9): File asks `reach` of the library root before it touches any path, so a
-/// library share that does not answer at a restart in Verified fails File naming the share, the title and the way out,
-/// renames nothing and records no collision. The retry that files it is `engine_ipc.rs`'s
-/// `file_with_the_library_share_unreachable_fails_naming_the_share_and_a_retry_files_it`.
+/// library share that does not answer at a restart in Verified makes the job wait in AwaitingShare (ShareLost,
+/// T35-R14) naming the share, the title and the way out, renames nothing and records no collision. The retry that
+/// files it is `engine_ipc.rs`'s `file_with_the_library_share_lost_waits_naming_the_share_and_a_retry_files_it`.
 #[test]
 fn file_asks_the_library_share_before_touching_the_partial() {
     let h = harness(&["movie-direct"], settings());
@@ -440,12 +441,14 @@ fn file_asks_the_library_share_before_touching_the_partial() {
     let partial = fs::read_dir(h.library().join(".lazymkv-partial")).unwrap().next().unwrap().unwrap().path();
     h.shares().set_reach(&root(h.library()), Reach::Unreachable("cable out".into()));
     h.restart();
-    let record = wait_for_file_end(&h, &id);
-    assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Verified) });
+    h.wait("File's end", |h| matches!(h.state_of(&id).as_str(), "AwaitingShare" | "Failed" | "Filed"));
+    h.settle();
+    let record = state_json(&h.job_dir(&id));
+    assert_eq!(record.state, State::AwaitingShare { return_to: Box::new(State::Verified) });
     assert!(partial.is_file());
     assert!(!final_path(&h).exists());
     let message = record.message.unwrap_or_default();
-    for part in ["cable out", "t00-00800", "a retry once the share answers"] {
+    for part in ["cable out", "t00-00800", "the job files it once the share answers"] {
         assert!(message.contains(part), "{part}: {message}");
     }
     assert!(!message.contains("is gone"), "{message}");

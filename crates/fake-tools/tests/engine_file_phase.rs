@@ -1368,6 +1368,7 @@ fn a_staging_share_that_stops_answering_during_the_extraction_waits_as_awaiting_
     h.shares().set_reach(&staging, Reach::Unreachable("cable out".into()));
     h.restart();
     h.wait("AwaitingShare", |h| h.state_of(&id) == "AwaitingShare");
+    h.settle();
     let record = h.record(&id);
     assert_eq!(record.state, State::AwaitingShare { return_to: Box::new(State::Inspecting) });
     let share = Failure { class: FailureClass::Output, output: Some(OutputCause::ShareUnreachable) };
@@ -2096,7 +2097,7 @@ fn an_absent_library_folder_still_reads_as_no_file() {
 }
 
 /// Ruling W22 (V7, design part 6.1): Decide asks `reach` of the library root before it reads the library, so a share
-/// that does not answer fails Decide naming it instead of reading as an empty folder.
+/// that does not answer makes the job wait for it (ShareLost, T35-R14) instead of reading as an empty folder.
 #[test]
 fn decide_asks_the_library_share_before_reading_it() {
     let h = harness(&[], json!({}));
@@ -2106,22 +2107,25 @@ fn decide_asks_the_library_share_before_reading_it() {
     let library = h.library().to_str().unwrap().to_string();
     h.shares().set_reach(&library, Reach::Unreachable("cable out".into()));
     h.restart();
-    h.wait("Failed", |h| h.state_of(&id) == "Failed");
+    h.wait("AwaitingShare", |h| h.state_of(&id) == "AwaitingShare");
+    h.settle();
     let record = h.record(&id);
-    assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Inspecting) });
+    assert_eq!(record.state, State::AwaitingShare { return_to: Box::new(State::Inspecting) });
+    assert!(events(&h, &id).contains(&Event::ShareLost));
     let why = format!(
-        "the library share holding {library} does not answer (cable out); the library was not read, and a retry once \
-         the share answers decides again"
+        "the library share holding {library} does not answer (cable out); the library was not read, and the job \
+         decides again once the share answers"
     );
     assert_eq!(record.message.as_deref(), Some(why.as_str()));
 }
 
 /// Review round 1 of pull request 3 (R28; Ruling W22): a library share that answers Decide's first `reach` and stops
-/// answering before its reads are done fails Decide naming the share, and nothing is written: no decide.json and no
-/// decision in the record, so a share that drops during the reads never reads as an empty library. If an earlier
-/// caller used up the count, the first reach's message appears instead and the test fails.
+/// answering before its reads are done makes the job wait for it in AwaitingShare (ShareLost, T35-R14) naming the
+/// share, and nothing is written: no decide.json and no decision in the record, so a share that drops during the reads
+/// never reads as an empty library. If an earlier caller used up the count, the first reach's message appears instead
+/// and the test fails.
 #[test]
-fn a_library_share_that_stops_answering_during_decide_fails_it_and_writes_nothing() {
+fn a_library_share_lost_during_decide_waits_in_awaiting_share_and_writes_nothing() {
     let h = harness(&[], json!({}));
     h.insert("tok0", "movie-direct");
     h.run_until("Inspecting");
@@ -2129,12 +2133,14 @@ fn a_library_share_that_stops_answering_during_decide_fails_it_and_writes_nothin
     let library = h.library().to_str().unwrap().to_string();
     h.shares().set_reach_after(&library, 1, Reach::Unreachable("cable out".into()));
     h.restart();
-    h.wait("Failed", |h| h.state_of(&id) == "Failed");
+    h.wait("AwaitingShare", |h| h.state_of(&id) == "AwaitingShare");
+    h.settle();
     let record = h.record(&id);
-    assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Inspecting) });
+    assert_eq!(record.state, State::AwaitingShare { return_to: Box::new(State::Inspecting) });
+    assert!(events(&h, &id).contains(&Event::ShareLost));
     let why = format!(
         "the library share holding {library} does not answer (cable out); what was read of the library was not used, \
-         and a retry once the share answers decides again"
+         and the job decides again once the share answers"
     );
     assert_eq!(record.message.as_deref(), Some(why.as_str()));
     assert!(!h.job_dir(&id).join(KEY).join("decide.json").exists());
@@ -2349,6 +2355,7 @@ fn a_remembered_file_for_another_stream_list_holds_the_job() {
     fs::create_dir_all(h.data().join("remembered")).unwrap();
     fs::write(remembered_path(&h), remembered.to_string()).unwrap();
     let id = run_to_or_failed(&h, "NeedsReview");
+    h.settle();
     let differ = [ReviewReason::RememberedStreamsDiffer];
     let held = |e: &Event| matches!(e, Event::DecisionDone { reasons, .. } if *reasons == differ);
     assert!(events(&h, &id).iter().any(held), "{:?}", events(&h, &id));
