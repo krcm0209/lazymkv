@@ -12,6 +12,7 @@ use lazymkv_core::ipc::CANCELLED;
 use lazymkv_core::recording::files::MkvmergeIdent;
 use lazymkv_core::tracks::layout::Layout;
 use lazymkv_core::verify::VerifyReport;
+use lazymkv_platform::seconds_text;
 
 use crate::record::{ms_since, run_recorded, run_watched, LineAction, RunResult, ToolCtx};
 
@@ -224,7 +225,7 @@ pub(crate) fn run_header(
     Ok(if run.cancelled {
         Err(CANCELLED.to_string())
     } else if run.timed_out {
-        Err(format!("{label} did not finish within {} s and was killed", ctx.limits.header.as_secs()))
+        Err(format!("{label} did not finish within {} s and was killed", seconds_text(ctx.limits.header)))
     } else {
         Ok(run)
     })

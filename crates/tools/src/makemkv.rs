@@ -607,12 +607,13 @@ impl ReadErrorRate {
 ///
 /// The watchdogs, before the final message only (T35-R5 to T35-R9). The watcher thread of `run_watched` decides them
 /// every `WATCH_EVERY`, by `Instant`s taken from `started`; the line callback restarts their counts. Every line of
-/// standard output restarts the silence count, a `MSG:2003` line included (Z14). With `watch` None, as a scan and a listing
-/// pass, `limits.no_line` without a line kills the run as `Kill::NoLine`. With `watch`, as a rip passes:
+/// standard output restarts the silence count, a `MSG:2003` line included (Z14). With `watch` None, as a scan and a
+/// listing pass, `limits.no_line` without a line kills the run as `Kill::NoLine`. With `watch`, as a rip passes:
 /// `limits.exit_wait` without a line kills it as `Kill::Silence`; each time `limits.stall` passes since the start or
 /// the last moved `PRGV`, `watch.staging` is asked on the watcher thread, and a share that does not answer kills the
-/// run as `Kill::ShareLost`, while a healthy one gives `watch.struggling(NoProgress)` and starts the count again. A
-/// cancel raised during that check wins once the share has answered. In the line callback, more than
+/// run as `Kill::ShareLost`, unless progress moved while it was asked, while a healthy one gives
+/// `watch.struggling(NoProgress)` and starts the count again. A cancel raised during that check wins once the share
+/// has answered. In the line callback, more than
 /// `limits.read_error_rate` read errors within 60 s give `watch.struggling(ReadErrors)`, once per run. These kills
 /// also set `timed_out`.
 fn run_makemkv(
@@ -676,6 +677,10 @@ fn run_makemkv(
             return None;
         }
         if !health.share_healthy {
+            // A share that hung and came back during the check lets MakeMKV move again: a working rip is kept.
+            if quiet(progress_ref) < stall {
+                return None;
+            }
             return Some(Kill::ShareLost);
         }
         (watch.struggling)(Struggle::NoProgress);

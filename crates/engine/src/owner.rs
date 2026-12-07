@@ -1224,25 +1224,33 @@ impl Cleaned {
     }
 }
 
-/// The timed checks of the waiting jobs (design part 9.4; T35-R18, T35-R19). Kept in the owner thread's memory only,
-/// so a restart starts every count again and arms a timer for each loaded job that waits. Def: T35-11. Use: T35-11.
+/// The timed checks of the waiting jobs (design part 9.4; T35-R18, T35-R19, T35-E30). Kept in the owner thread's
+/// memory only, so a restart starts every count again and arms a timer for each loaded job that waits.
+/// Def: T35-11. Use: T35-11.
 #[derive(Default)]
 struct WaitChecks {
-    /// Each job's running timer's round, none when no timer of it may run a check, how often a timed check returned
-    /// it since a step of it last succeeded, and whether a timed check's return is on its way.
+    /// Each job's running timer's round, none when no timer of it may run a check, its count of returns, whether a
+    /// timed check's return is on its way, whether a step of it succeeded since its last timed wait, and the state
+    /// of that wait.
     jobs: BTreeMap<String, WaitCheck>,
     /// The round the next timer gets.
     next: u64,
 }
 
-/// One job's entry in `WaitChecks`.
+/// One job's entry in `WaitChecks`. The count of returns starts again only when a step of the job succeeded and the
+/// job then waits in another state than at its last timed wait (T35-E30, amends T35-R19).
 #[derive(Default)]
 struct WaitCheck {
     round: Option<u64>,
+    /// How often a timed check returned the job since its count last started again.
     returns: u32,
     /// A timed check delivered an event that returns the job, which may wait in the disc-phase token's queue; the
     /// return is counted when the job really leaves its waiting state (`left`).
     returning: bool,
+    /// A step of the job succeeded since its last timed wait (`stepped`). Def: T35-E30.
+    stepped: bool,
+    /// The state of the job's last timed wait, the same `State` value with its `return_to`. Def: T35-E30.
+    last_wait: Option<State>,
 }
 
 impl WaitChecks {
@@ -1288,11 +1296,23 @@ impl WaitChecks {
         }
     }
 
-    /// A step of `job` succeeded: its count starts again.
-    fn reset(&mut self, job: &str) {
+    /// A step of `job` succeeded: marked, so its count may start again at its next timed wait (`entered`, T35-E30).
+    fn stepped(&mut self, job: &str) {
         if let Some(entry) = self.jobs.get_mut(job) {
+            entry.stepped = true;
+        }
+    }
+
+    /// `job` enters the timed wait `state`. Its count starts again when a step of it succeeded since its last timed
+    /// wait and `state` differs from that wait's state; a job back in the same wait keeps its count (T35-E30). In
+    /// every case the mark of a step is cleared and `state` is kept as the last timed wait.
+    fn entered(&mut self, job: &str, state: &State) {
+        let entry = self.jobs.entry(job.to_string()).or_default();
+        if entry.stepped && entry.last_wait.as_ref() != Some(state) {
             entry.returns = 0;
         }
+        entry.stepped = false;
+        entry.last_wait = Some(state.clone());
     }
 }
 
@@ -3485,9 +3505,11 @@ impl Owner {
     /// one with no timer that may run a check, gets its timer (`arm_wait_check`). A job in no such state runs no check
     /// of an earlier timer; when it has just left a waiting state on a timed check's event, delivered at once or from
     /// the disc-phase token's queue, that return is counted, once (T35-R19). A transition that neither enters nor
-    /// leaves a waiting state starts the job's count of returns again. Nothing is done when a transition fed meanwhile
-    /// has moved the job on, since that one tended it, nor during a stop or a forced shutdown. Def: T35-11.
-    /// Use: T35-11.
+    /// leaves a waiting state marks that a step succeeded. On entering a waiting state other than `old`, before the
+    /// timer is armed, the count starts again only when a step succeeded since the last timed wait and `new` differs
+    /// from that wait's state; a job back in the same wait keeps its count (T35-E30). Nothing is done when a
+    /// transition fed meanwhile has moved the job on, since that one tended it, nor during a stop or a forced
+    /// shutdown. Def: T35-11. Use: T35-11.
     fn waited(&mut self, id: &str, old: &State, new: &State) {
         if self.stopping || self.quiet.is_some() {
             return;
@@ -3496,6 +3518,9 @@ impl Owner {
             return;
         }
         if wait_check_minutes(new).is_some() {
+            if old != new {
+                self.wait_checks.entered(id, new);
+            }
             if old != new || !self.wait_checks.armed(id) {
                 self.arm_wait_check(id);
             }
@@ -3503,14 +3528,16 @@ impl Owner {
         }
         self.wait_checks.left(id, old.is_waiting());
         if !old.is_waiting() && !new.is_waiting() {
-            self.wait_checks.reset(id);
+            self.wait_checks.stepped(id);
         }
     }
 
     /// Starts the timer of `id`'s next timed check when it waits in AwaitingShare, AwaitingSpace, AwaitingTool or
     /// AwaitingMakeMkv: the state's minutes (`wait_check_minutes`), doubled once for each time a timed check returned
-    /// the job since a step of it last succeeded, and never above `WAIT_CHECK_MOST_MINUTES` (T35-R18, T35-R19). The
-    /// timer gets a new round, so any earlier timer of the job does nothing. Def: T35-11. Use: T35-11.
+    /// the job since its count last started again, and never above `WAIT_CHECK_MOST_MINUTES` (T35-R18, T35-R19). The
+    /// count starts again only when a step succeeded and the job then waits in another state than at its last timed
+    /// wait (T35-E30). The timer gets a new round, so any earlier timer of the job does nothing. Def: T35-11.
+    /// Use: T35-11.
     fn arm_wait_check(&mut self, id: &str) {
         let Some(minutes) = self.jobs.get(id).and_then(|job| wait_check_minutes(&job.record.state)) else {
             return;

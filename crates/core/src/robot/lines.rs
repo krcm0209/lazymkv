@@ -475,6 +475,14 @@ mod tests {
     }
 
     #[test]
+    fn no_code_is_in_two_rows_of_the_message_table() {
+        let mut codes = MESSAGE_CLASSES.map(|(code, _)| code).to_vec();
+        codes.sort_unstable();
+        codes.dedup();
+        assert_eq!(codes.len(), MESSAGE_CLASSES.len(), "a code is in two rows: {MESSAGE_CLASSES:?}");
+    }
+
+    #[test]
     fn a_code_outside_the_table_has_no_class() {
         for code in [2003, 2019, 5003, 0] {
             assert_eq!(message_class(code), None, "code {code}");

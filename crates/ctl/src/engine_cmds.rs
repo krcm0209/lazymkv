@@ -236,14 +236,13 @@ fn settings_file(ctx: &Ctx, file: &str) -> Result<Value, String> {
 }
 
 /// `secret unset NAME` sends NAME as `secret_unset` and reads no standard input. `secret set NAME` sends NAME and
-/// standard input's value (T28-f) as `secret_set`. The owner types `tmdb_token` (the
-/// TMDb token the lookups and the self-test's token check send, design part 8.1) and the two webhook URLs this way
-/// only, never as an argument, at the elevated console (design part 9.6, A6); the value is never printed, and a
-/// refusal never holds it.
+/// standard input's value (T28-f) as `secret_set`. The owner types `tmdb_token` (the TMDb token the lookups and the
+/// self-test's token check send, design part 8.1) and the two webhook URLs this way only, never as an argument, at
+/// the elevated console (design part 9.6, A6); the value is never printed, and a refusal never holds it.
 fn secret(words: &[String], stdin: &mut dyn Read) -> Result<Exchange, String> {
     let words = Args::new(words, &[]).positionals()?;
     let name = match words.split_first() {
-        None => return Err("the following arguments are required: set".to_string()),
+        None => return Err("the following arguments are required: set or unset".to_string()),
         Some((action, rest)) if action == "set" || action == "unset" => {
             let (name, rest) = rest.split_first().ok_or("the following arguments are required: NAME")?;
             unrecognized(rest)?;
@@ -718,6 +717,19 @@ mod tests {
         assert_eq!((code, out.as_str(), err.lines().last()), (2, "", Some(missing)));
         let (code, _, err) = call(&["secret", "unset", "a", "b"], Some(&connector), b"", &scratch.0);
         assert_eq!(code, 2, "{err}");
+    }
+
+    #[test]
+    fn secret_with_no_action_names_both_actions() {
+        let scratch = Scratch::new("ctl-secret-no-action");
+        let connector = MemoryConnector::failing(ConnectError::NotRunning);
+        let (code, out, err) = call(&["secret"], Some(&connector), b"", &scratch.0);
+        assert_eq!((code, out.as_str()), (2, ""));
+        assert_eq!(err, [
+            "usage: lazymkvctl secret set NAME | secret unset NAME".to_string(),
+            "lazymkvctl secret: error: the following arguments are required: set or unset".to_string(),
+            String::new(),
+        ].join("\n"));
     }
 
     #[test]

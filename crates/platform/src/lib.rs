@@ -232,6 +232,15 @@ pub trait ShareConnector: Send + Sync {
     fn access(&self, _root: &str) -> Option<&'static str> {
         None
     }
+    /// The bound of the two listings a step's verdict rests on (design part 9.3; T35-R17): `SHARE_CALL_LIMIT`, or
+    /// the limit `Bounded` was given. Def: whole-branch review B1. Use: the engine's bounded listings.
+    fn listing_limit(&self) -> Duration {
+        SHARE_CALL_LIMIT
+    }
+    /// Called on a bounded listing's own thread just before it lists `dir`. It does nothing here; a fake share may
+    /// hold the listing there, as a share that does not answer would. Def: whole-branch review B1. Use: the engine's
+    /// bounded listings.
+    fn before_listing(&self, _dir: &Path) {}
 }
 
 /// Holds the owner's secrets outside the settings files (spec 4.3, design part 4.2). Def: T8. Use: T26.

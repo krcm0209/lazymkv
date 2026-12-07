@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::panic;
+use std::path::Path;
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
@@ -202,6 +203,14 @@ impl ShareConnector for Bounded {
 
     fn access(&self, root: &str) -> Option<&'static str> {
         self.inner.access(root)
+    }
+
+    fn listing_limit(&self) -> Duration {
+        self.limit
+    }
+
+    fn before_listing(&self, dir: &Path) {
+        self.inner.before_listing(dir);
     }
 }
 

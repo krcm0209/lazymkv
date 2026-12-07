@@ -290,12 +290,56 @@ fn empty_dir(dir: &Path) -> io::Result<()> {
 /// RR1-6(a)). The tools crate's copy, which reads a missing folder as empty for the rip's own count, stays separate.
 ///
 /// Changed (T35-R17): the listing runs through `within(SHARE_CALL_LIMIT, ..)`, so a share that does not answer is an
-/// Err `<dir> did not answer within 30 s` after the limit, and the step goes on.
+/// Err `<dir> did not answer within 30 s` after the limit, and the caller goes on. A step whose verdict rests on the
+/// listing uses `step_mkv_files` instead.
 /// Def: T23, its Err PR #6 review (V3), its bound T35-6. Use: T23, T24, T25, T35-6.
 pub(crate) fn mkv_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
     let listed = dir.to_path_buf();
     within(SHARE_CALL_LIMIT, move || list_mkv_files(&listed))
         .unwrap_or_else(|| Err(did_not_answer(&dir.display().to_string(), SHARE_CALL_LIMIT)))
+}
+
+/// A bounded listing's error (design part 9.3; T35-E28): its sentence, and whether it is the listing that did not
+/// answer within the share limit. Such a listing is a lost share at once; any other error is classed by `reach` as
+/// before. A plain sentence converts to one that did not time out. Def: whole-branch review B1.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Unlisted {
+    pub(crate) message: String,
+    pub(crate) timed_out: bool,
+}
+
+impl From<String> for Unlisted {
+    fn from(message: String) -> Unlisted {
+        Unlisted { message, timed_out: false }
+    }
+}
+
+/// `list` of the folder `dir` bounded by `shares.listing_limit()`, with `shares.before_listing(dir)` called first on
+/// the listing's own thread (T35-R17). No answer within the limit is sentence 17 for `name` with `timed_out` set
+/// (T35-E28). Def: whole-branch review B1. Use: `step_mkv_files`, `file_phase::library_facts`.
+pub(crate) fn bounded_listing<T: Send + 'static>(
+    shares: &Arc<dyn ShareConnector>,
+    dir: &Path,
+    name: &str,
+    list: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, Unlisted> {
+    let (connector, at, limit) = (Arc::clone(shares), dir.to_path_buf(), shares.listing_limit());
+    let listed = within(limit, move || {
+        connector.before_listing(&at);
+        list()
+    });
+    match listed {
+        Some(listed) => listed.map_err(Unlisted::from),
+        None => Err(Unlisted { message: did_not_answer(name, limit), timed_out: true }),
+    }
+}
+
+/// `mkv_files` of a title folder a step's verdict rests on (VerifyFile in Ripping and `Step::staged_file`), bounded
+/// through `bounded_listing`, so a listing that does not answer is told apart (T35-E28). Def: whole-branch review B1.
+/// Use: `Step::verify_rip`, `Step::staged_file`.
+pub(crate) fn step_mkv_files(shares: &Arc<dyn ShareConnector>, dir: &Path) -> Result<Vec<PathBuf>, Unlisted> {
+    let listed = dir.to_path_buf();
+    bounded_listing(shares, dir, &dir.display().to_string(), move || list_mkv_files(&listed))
 }
 
 /// `mkv_files`' listing, with no bound.
@@ -1381,6 +1425,16 @@ impl Step<'_> {
         share_checked(failed, message, || self.lost_root(roots))
     }
 
+    /// A bounded listing's error as the step's result (design part 9.3; T35-E28): a listing that did not answer
+    /// within the share limit is `failed` of Output with ShareUnreachable at once, its sentence (sentence 17 in it) as
+    /// the message, and no `reach` is asked; any other error is `share_or_unknown`. Def: whole-branch review B1.
+    fn unlisted(&self, failed: fn(Failure) -> Event, roots: &[Option<&str>], error: Unlisted) -> StepResult {
+        if error.timed_out {
+            return with(failed(SHARE_LOST), error.message);
+        }
+        self.share_or_unknown(failed, roots, error.message)
+    }
+
     /// `unit_result` of `error` for the staging root: a unit's `Failed` is classed by `reach` of `staging_root`.
     fn unit_end(&self, error: UnitError) -> StepResult {
         let staging = self.job.settings.staging_root.as_deref();
@@ -1585,7 +1639,8 @@ impl Step<'_> {
     ///   failure is Output with ShareUnreachable and its sentence is followed by `; ` and sentence 13.
     /// - A folder that cannot be listed writes no rip-summary.json and gives TitleRipFailed classed by the share check
     ///   (`unlisted_title_failure`) with `<folder>: <error>`: Output while staging does not answer or is full, else
-    ///   Unknown (RR1-7).
+    ///   Unknown (RR1-7). A listing that does not answer within the share limit is Output with ShareUnreachable at
+    ///   once, with sentence 17 and no `reach` asked (T35-E28).
     fn verify_rip(&self) -> Outcome {
         let failed = |failure| Event::TitleRipFailed { failure };
         let record = &self.job.record;
@@ -1597,11 +1652,12 @@ impl Step<'_> {
         let last = record.titles[at + 1..].iter().all(is_done);
         let second = title.verify_failures > 0;
         let rip_dir = self.rip_dir(key).ok_or_else(|| none("staging_root is unset"))?;
-        let files = match mkv_files(&rip_dir) {
+        let files = match step_mkv_files(&self.steps.shares, &rip_dir) {
             Ok(files) => files,
-            Err(message) => {
+            Err(Unlisted { message, timed_out }) => {
                 self.log(&format!("{key}/rip-summary.json was not written: {message}"));
-                let failure = unlisted_title_failure(self.staging_health());
+                // A listing that did not answer is a lost share at once, with no second `reach` (T35-E28).
+                let failure = if timed_out { SHARE_LOST } else { unlisted_title_failure(self.staging_health()) };
                 return Ok(with(failed(failure), message));
             }
         };
@@ -1733,12 +1789,13 @@ impl Step<'_> {
 
     /// The staged file of the title `key`: the one `.mkv` of its staging folder (design part 5.6 step 6). A folder that
     /// cannot be listed is an Err naming it and the error, which Probe and Remux feed as class Unknown (design part
-    /// 5.2, K9; review round 1, V3).
-    fn staged_file(&self, key: &str) -> Result<PathBuf, String> {
+    /// 5.2, K9; review round 1, V3). A listing that does not answer within the share limit is sentence 17 with
+    /// `timed_out` set, which they feed as a lost share (`unlisted`, T35-E28).
+    fn staged_file(&self, key: &str) -> Result<PathBuf, Unlisted> {
         let dir = self.rip_dir(key).ok_or_else(|| "staging_root is unset".to_string())?;
-        match mkv_files(&dir)?.as_slice() {
+        match step_mkv_files(&self.steps.shares, &dir)?.as_slice() {
             [file] => Ok(file.clone()),
-            files => Err(format!("{} holds {} .mkv files, not one", dir.display(), files.len())),
+            files => Err(format!("{} holds {} .mkv files, not one", dir.display(), files.len()).into()),
         }
     }
 
@@ -1783,7 +1840,7 @@ impl Step<'_> {
         let mut probed = Vec::new();
         for planned in &plan.titles {
             let key = planned.key.as_str();
-            let raw = self.staged_file(key).map_err(|error| self.share_or_unknown(failed, &staging, error))?;
+            let raw = self.staged_file(key).map_err(|error| self.unlisted(failed, &staging, error))?;
             let out = self.job.job_dir.join(key).join("ffprobe-streams.json");
             let name = format!("{key}/ffprobe-streams.json");
             let _ = fs::remove_file(with_suffix(&out, ".exit.json"));
@@ -1835,7 +1892,7 @@ impl Step<'_> {
         let staging = self.job.settings.staging_root.as_deref().ok_or_else(|| unknown(failed, "staging_root is unset"))?;
         for planned in &plan.titles {
             let key = planned.key.as_str();
-            let raw = self.staged_file(key).map_err(|error| self.share_or_unknown(failed, &[Some(staging)], error))?;
+            let raw = self.staged_file(key).map_err(|error| self.unlisted(failed, &[Some(staging)], error))?;
             let label_dir = self.job.job_dir.join(key);
             let tuning = tuning_dir(staging, self.id, key);
             let step10 = self.needs_step10(&scan, &typed, planned).map_err(|error| unknown(failed, error))?;
@@ -1943,8 +2000,9 @@ impl Step<'_> {
     /// gives from that plain path, through `free_copy`'s probe for the next free copy label (phase 3 design, part 6.7;
     /// P3-T11b). The decision fed is the document's (Ruling R24.3). Both reads leave out the job's own files
     /// (`own_files`; design part 7, Z26). Err is the reason the inputs, the library facts (`library_facts`' error,
-    /// Ruling W22, or `free_copy`'s) or the decision could not be made.
-    fn title_doc(&self, ctx: &Ctx, plan: &Plan, key: &str) -> Result<DecideDoc, String> {
+    /// Ruling W22, or `free_copy`'s) or the decision could not be made; only a library listing that did not answer
+    /// within the share limit is an Err with `timed_out` set (T35-E28).
+    fn title_doc(&self, ctx: &Ctx, plan: &Plan, key: &str) -> Result<DecideDoc, Unlisted> {
         let own = own_files(&self.job.record);
         let probes = lock(&self.steps.probes).get(&(self.id.to_string(), key.to_string())).cloned();
         let mut inputs = match &probes {
@@ -1963,7 +2021,7 @@ impl Step<'_> {
             let doc = decide_doc(&inputs);
             let path = match &doc.decision {
                 DecisionEntry::Results(found) => found.decision.path.clone(),
-                DecisionEntry::Skipped { skipped } => return Err(skipped.clone()),
+                DecisionEntry::Skipped { skipped } => return Err(skipped.clone().into()),
             };
             // Phase 3 design, part 6.7 (P3-T11, P3-T11b): a keep-both answer for the colliding path whose facts were
             // read gives a copy-labelled path, which is no new edition, so those facts stand; reading the copy's own
@@ -1974,12 +2032,13 @@ impl Step<'_> {
                 inputs.library.path_collision && read_at.as_ref().and_then(answered) == Some(Collision::KeepBoth);
             if let (true, Some(named), Some(plain)) = (kept_both, &path, &read_at) {
                 if named.path != *plain && plain_path_of(&mut inputs).as_ref() == Some(plain) {
-                    return free_copy(&mut inputs, doc, named.clone(), &own);
+                    return free_copy(&mut inputs, doc, named.clone(), &own).map_err(Unlisted::from);
                 }
             }
             let style = self.job.settings.edition_style;
             read_at = path.as_ref().map(|named| named.path.clone());
-            let facts = path.map(|path| library_facts(&path, style, &own)).transpose()?.unwrap_or_default();
+            let shares = &self.steps.shares;
+            let facts = path.map(|path| library_facts(shares, &path, style, &own)).transpose()?.unwrap_or_default();
             if seen.contains(&facts) {
                 return Ok(doc);
             }
@@ -2115,7 +2174,7 @@ impl Step<'_> {
                 }
             }
             let doc = self.title_doc(&ctx, &plan, &planned.key);
-            docs.push(doc.map_err(|error| self.share_or_unknown(failed, &[library], error))?);
+            docs.push(doc.map_err(|error| self.unlisted(failed, &[library], error))?);
         }
         if let Some(root) = library {
             if let Reach::Unreachable(why) = self.steps.shares.reach(root) {
@@ -2280,7 +2339,7 @@ impl Step<'_> {
                 }
             }
             let staged = self.staged_report(&scan, &typed, planned).map_err(|error| unknown(failed, error))?;
-            let raw = self.staged_file(key).map_err(|error| self.share_or_unknown(failed, &roots, error))?;
+            let raw = self.staged_file(key).map_err(|error| self.unlisted(failed, &roots, error))?;
             let args = remux_args(&partial, &decision.layout, &staged, &raw).map_err(|error| unknown(failed, error))?;
             let out = self.job.job_dir.join(key).join("remux-mkvmerge.txt");
             let name = format!("{key}/remux-mkvmerge.txt");
@@ -3221,6 +3280,24 @@ mod tests {
         let dir = s.0.join("t00-00800");
         let error = mkv_files(&dir).unwrap_err();
         assert!(error.starts_with(&format!("{}: ", dir.display())), "{error}");
+    }
+
+    /// B1, T35-E28: a step's title folder listing that does not answer within the share limit is sentence 17 with
+    /// `timed_out` set; a listing error of another kind is the same sentence as `mkv_files` gives, with it unset.
+    #[test]
+    fn a_title_folder_listing_that_does_not_answer_is_told_apart() {
+        let s = Scratch::new("mkv-files-unanswered");
+        let dir = s.0.join("t00-00800");
+        let fake = Arc::new(lazymkv_platform::fakes::FakeShares::new());
+        let limit = Duration::from_millis(100);
+        let shares: Arc<dyn ShareConnector> = Arc::new(lazymkv_platform::Bounded::new(Arc::clone(&fake) as _, limit));
+        let missing = step_mkv_files(&shares, &dir).unwrap_err();
+        assert_eq!(missing, Unlisted { message: mkv_files(&dir).unwrap_err(), timed_out: false });
+        let gate = fake.stall_listings(s.0.to_str().unwrap());
+        let error = step_mkv_files(&shares, &dir).unwrap_err();
+        gate.release();
+        let message = format!("{} did not answer within 0.1 s", dir.display());
+        assert_eq!(error, Unlisted { message, timed_out: true });
     }
 
     /// Review round 1, V5 (RR1-8): a staging folder that cannot be emptied is a write error on staging, so its class is

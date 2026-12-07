@@ -36,9 +36,9 @@ use lazymkv_tools::{
 };
 use serde_json::json;
 
-/// Layer 2's three tools, each with the variable that names it (design part 12.1).
 /// The ceiling of every ffmpeg-suite run here, far above what the three-second made-up files take (T35-R11).
 const CEILING: Duration = Duration::from_secs(600);
+/// Layer 2's three tools, each with the variable that names it (design part 12.1).
 const MKVMERGE: (&str, Tool) = ("LAZYMKV_TEST_MKVMERGE", Tool::Mkvmerge);
 const FFPROBE: (&str, Tool) = ("LAZYMKV_TEST_FFPROBE", Tool::Ffprobe);
 const FFMPEG: (&str, Tool) = ("LAZYMKV_TEST_FFMPEG", Tool::Ffmpeg);

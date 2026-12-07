@@ -228,7 +228,19 @@ fn the_ninth_review_request_is_refused() {
     }
     answered.sort_unstable();
     assert_eq!(answered, waiting);
-    document(&mut c, &id);
+    // A worker answers before its thread has finished, and the owner counts threads not yet finished, so the next
+    // request may still be refused for a moment. It is sent again until it is taken, within a bounded wait.
+    let deadline = std::time::Instant::now() + WAIT * ci_factor();
+    let doc = loop {
+        match c.request("review", json!({"job": id})) {
+            Reply::Ok { result, .. } => break result,
+            Reply::Error { message, .. } if message == busy && std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            other => panic!("the review after the eight was not taken: {other:?}"),
+        }
+    };
+    let _: ReviewDoc = serde_json::from_value(doc).expect("the engine's document is a review document");
 }
 
 /// T35-R29: a discarded job whose data a pass found gone on every root is left out of the later passes of the engine

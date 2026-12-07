@@ -1635,8 +1635,8 @@ fn a_restart_after_the_mark_lets_the_next_pass_delete_the_rip() {
 /// Review Focus 3, design parts 9.4 and 9.5 (T35-R18, T35-R25): a restart while a job waits for space arms its
 /// ten-minute check again, and that check asks for room again. Filed job A's rip is on another staging root, which the
 /// fake shares take as another volume, so job W, short of room, finds nothing to delete and waits. That root is then
-/// put on the staging volume and the engine started again: the restart itself deletes nothing, and W's timed check
-/// takes A's rip and W is filed, with no request after its disc went in.
+/// put on the staging volume and the engine started again: with no cleanup pass scheduled, the restart itself deletes
+/// nothing, and W's timed check takes A's rip and W is filed, with no request after its disc went in.
 #[test]
 fn a_restart_while_a_job_waits_for_space_asks_for_room_again() {
     let h = harness(&[DISC], settings());
@@ -1671,7 +1671,8 @@ fn a_restart_while_a_job_waits_for_space_asks_for_room_again() {
     h.restart();
     h.settle();
     assert_eq!(h.state_of(&w), "AwaitingSpace");
-    assert!(second.join(&a).join("rip").join(KEY).is_dir(), "the restart deleted A's rip");
+    let kept = second.join(&a).join("rip").join(KEY).is_dir();
+    assert!(kept, "with no cleanup pass scheduled, the restart itself deleted A's rip");
     assert_eq!(h.timers().pending(), vec![lazymkv_engine::SPACE_CHECK_MINUTES]);
     h.shares().set_free_after(&staging, 1, u64::MAX);
     h.timers().fire_lasting(lazymkv_engine::SPACE_CHECK_MINUTES);

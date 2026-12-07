@@ -127,6 +127,14 @@ pub(crate) fn not_deleted_early(id: &str, error: &str) -> String {
     format!("cleanup: {id}: its rip could not be deleted early: {error}")
 }
 
+/// Sentence 22: `cleanup: <root> shows no more room after the rip of <id> was deleted; no other rip is deleted for job
+/// <other>`, `<root>` as sentence 15 names it (ruling T35-E29). Def: whole-branch review B2. Use: `with_room`.
+pub(crate) fn no_more_room(root: &str, id: &str, other: &str) -> String {
+    format!(
+        "cleanup: {root} shows no more room after the rip of {id} was deleted; no other rip is deleted for job {other}"
+    )
+}
+
 /// Design part 9.5 (T35-R21, T35-R25): runs `check`; while it gives SpaceShort on `staging_volume`, asks `desk` for a
 /// filed job's rip, deletes that job's staging folder but its `replaced` folder (`delete_rip_but_replaced`), and runs
 /// `check` again. A deletion writes sentence 18 to both jobs' `job.log`; one that fails writes sentence 19 there and
@@ -136,9 +144,12 @@ pub(crate) fn not_deleted_early(id: &str, error: &str) -> String {
 /// that the desk gave before, deletes nothing and writes sentence 19, and the next is asked for. It ends with the last
 /// check's answer: when it is not short, when it is short on another volume (nothing is deleted for a library on a
 /// volume of its own, T35-R21), when the desk gives None, or when `cancelled` says the step or check was cancelled,
-/// which is read before each ask (ruling T35-E26).
+/// which is read before each ask (ruling T35-E26). After a deletion that succeeded, a next check still short on
+/// `staging_volume` whose free room is no higher than before that deletion ends the run too, as on a share with a
+/// recycle bin or snapshots: sentence 22 goes to `for_job`'s `job.log` and to `engine.log`, no other rip is asked for,
+/// and the short check is the answer (ruling T35-E29). A deletion that raised the free room, but not enough, goes on.
 /// The check that gave SpaceShort answered the staging volume's free space just before, so the share holding the
-/// granted folder has answered. Def: T35-13. Use: T35-13.
+/// granted folder has answered. Def: T35-13. Use: T35-13. Changed: whole-branch review B2.
 pub(crate) fn with_room(
     desk: &dyn RoomDesk,
     for_job: &str,
@@ -148,13 +159,26 @@ pub(crate) fn with_room(
     cancelled: &dyn Fn() -> bool,
 ) -> SpaceCheck {
     let mut granted = BTreeSet::new();
+    // The job whose rip the last run deleted, and the free room the check before that deletion read.
+    let mut deleted_last: Option<(String, u64)> = None;
     loop {
         let checked = check();
-        let short_here = checked.event == Event::SpaceShort
-            && checked.short.as_ref().is_some_and(|short| short.volume == staging_volume);
-        if !short_here || cancelled() {
+        let short = checked.short.as_ref().filter(|short| short.volume == staging_volume);
+        let Some(short) = short.filter(|_| checked.event == Event::SpaceShort) else {
+            return checked;
+        };
+        if cancelled() {
             return checked;
         }
+        if let Some((job, before)) = deleted_last.take() {
+            if short.free <= before {
+                let line = no_more_room(&short.root, &job, for_job);
+                log(Some(for_job), line.clone());
+                log(None, line);
+                return checked;
+            }
+        }
+        let free_before = short.free;
         let Some(RoomGrant { job, staging_root }) = desk.ask(for_job, staging_volume) else {
             return checked;
         };
@@ -175,6 +199,7 @@ pub(crate) fn with_room(
                 let line = deleted_early(&job, for_job);
                 log(Some(&job), line.clone());
                 log(Some(for_job), line);
+                deleted_last = Some((job, free_before));
             }
             Err((error, failed)) => {
                 let line = not_deleted_early(&job, &error);
@@ -245,12 +270,13 @@ mod tests {
         (s, root)
     }
 
-    /// A check that is short on `volume` its first `short` runs and then passes, counting its runs.
+    /// A check that is short on `volume` its first `short` runs and then passes, counting its runs. Its free room rises
+    /// by one byte at each run, so each deletion shows more room (whole-branch review B2).
     fn short_then_ok<'a>(volume: &'static str, short: usize, runs: &'a Cell<usize>) -> impl FnMut() -> SpaceCheck + 'a {
         move || {
             runs.set(runs.get() + 1);
             if runs.get() <= short {
-                SpaceCheck::short("/s", volume, 10, 1)
+                SpaceCheck::short("/s", volume, 10, runs.get() as u64)
             } else {
                 SpaceCheck::ok()
             }
@@ -299,7 +325,7 @@ mod tests {
         let (runs, lines) = (Cell::new(0), Lines::default());
         let mut check = short_then_ok("/s", usize::MAX, &runs);
         let checked = with_room(&desk, &asker(), "/s", &mut check, &logger(&lines), &|| false);
-        assert_eq!(checked, SpaceCheck::short("/s", "/s", 10, 1));
+        assert_eq!(checked, SpaceCheck::short("/s", "/s", 10, 2));
         assert_eq!(runs.get(), 2);
         assert_eq!(desk.asked().len(), 2);
         assert!(!there(&s, 1));
@@ -392,6 +418,58 @@ mod tests {
         with_room(&desk, &asker(), "/s", &mut check, &logger(&lines), &|| cancel.get());
         assert_eq!(desk.asked().len(), 1);
         assert!(!there(&s, 1) && there(&s, 2) && there(&s, 3));
+    }
+
+    /// B2, ruling T35-E29: a deletion that succeeded but shows no more free room on the next check, as on a share with
+    /// a recycle bin or snapshots, ends the run. The desk grants three rips; only the first is asked for and deleted,
+    /// sentence 22 goes to the asking job's job.log and to engine.log, and the run ends with the short check.
+    #[test]
+    fn a_deletion_that_frees_no_room_ends_the_run() {
+        let (s, root) = staging("room-no-rise");
+        let desk = Desk::new(&root, &[id(1), id(2), id(3)]);
+        let (runs, lines) = (Cell::new(0), Lines::default());
+        let mut check = || {
+            runs.set(runs.get() + 1);
+            SpaceCheck::short("/s", "/s", 10, 4)
+        };
+        let checked = with_room(&desk, &asker(), "/s", &mut check, &logger(&lines), &|| false);
+        assert_eq!(checked, SpaceCheck::short("/s", "/s", 10, 4));
+        assert_eq!(runs.get(), 2);
+        assert_eq!(desk.asked().len(), 1, "the second and third rips were asked for");
+        assert!(!there(&s, 1));
+        assert!(there(&s, 2) && there(&s, 3));
+        let deleted = deleted_early(&id(1), &asker());
+        let none = no_more_room("/s", &id(1), &asker());
+        let expected = vec![
+            (Some(id(1)), deleted.clone()),
+            (Some(asker()), deleted),
+            (Some(asker()), none.clone()),
+            (None, none),
+        ];
+        assert_eq!(lines.into_inner(), expected);
+        let sentence = format!(
+            "cleanup: /s shows no more room after the rip of {} was deleted; no other rip is deleted for job b-2",
+            id(1)
+        );
+        assert_eq!(no_more_room("/s", &id(1), "b-2"), sentence);
+    }
+
+    /// B2's twin: free room that rises a little after each deletion, though not enough, goes on to the next rip; all
+    /// three are asked for and deleted until the check passes, and no sentence 22 is written.
+    #[test]
+    fn a_deletion_that_frees_some_room_goes_on_to_the_next_rip() {
+        let (s, root) = staging("room-small-rise");
+        let desk = Desk::new(&root, &[id(1), id(2), id(3)]);
+        let (runs, lines) = (Cell::new(0), Lines::default());
+        let checked =
+            with_room(&desk, &asker(), "/s", &mut short_then_ok("/s", 3, &runs), &logger(&lines), &|| false);
+        assert_eq!(checked, SpaceCheck::ok());
+        assert_eq!(runs.get(), 4);
+        assert_eq!(desk.asked().len(), 3);
+        assert!(!there(&s, 1) && !there(&s, 2) && !there(&s, 3));
+        let lines = lines.into_inner();
+        assert_eq!(lines.len(), 6, "{lines:?}");
+        assert!(lines.iter().all(|(_, line)| !line.contains("shows no more room")), "{lines:?}");
     }
 
     /// The engine's desk gives the owner's answer, and None once the engine stops or when the owner is gone, so a stop

@@ -19,6 +19,7 @@ use lazymkv_core::review_doc::ReviewDoc;
 use lazymkv_engine::testkit::{ci_factor, Harness, StepScript};
 use lazymkv_engine::StepResult;
 use lazymkv_engine::{SHARE_CHECK_MINUTES, SPACE_CHECK_MINUTES, TOOL_CHECK_MINUTES};
+use lazymkv_platform::fakes::StallGate;
 use lazymkv_platform::Reach;
 use lazymkv_tools::mkvmerge::STALLED;
 use lazymkv_tools::Limits;
@@ -280,6 +281,99 @@ fn a_silent_scan_is_retried_once_and_the_job_goes_on() {
     h.settle();
     let retry = format!("scan.txt: {SCAN_SILENT}; the drives are listed and the disc scanned once more");
     assert_eq!(job_log(&h, &id).matches(&retry).count(), 1, "{}", job_log(&h, &id));
+}
+
+/// Rewrites the stand-in's scenario `name` in the tools folder with `change` made to its responses. The engine may be
+/// running, so the new text goes to a file beside it that is then renamed over it: a stand-in that reads the scenario
+/// meanwhile gets the old file or the new one, never half of one.
+fn change_responses(h: &Harness, name: &str, change: impl FnOnce(&mut Vec<Value>)) {
+    let path = h.tools().join(name);
+    let mut scenario: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    change(scenario["responses"].as_array_mut().unwrap());
+    let partial = path.with_extension("json.partial");
+    fs::write(&partial, serde_json::to_vec(&scenario).unwrap()).unwrap();
+    fs::rename(&partial, &path).unwrap();
+}
+
+/// Whether `response` answers a makemkvcon call whose arguments hold `needle` (`disc:0` for the scan, `disc:9999`
+/// for a drive listing).
+fn answers(response: &Value, needle: &str) -> bool {
+    response["args_contain"].as_array().unwrap().iter().any(|arg| arg == needle)
+}
+
+/// Waits for the job of `c`'s first `job_update` to fail, settles, and checks that it failed from Fingerprinted as
+/// Unknown with `message`. Returns the job.
+fn scan_fails_with(h: &Harness, c: &mut Client, message: &str) -> String {
+    let updates = updates_until_any(c, &["Failed", "Filed"]);
+    let id = id_of(&updates[0]);
+    h.settle();
+    let record = h.record(&id);
+    assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Fingerprinted) });
+    assert_eq!(record.message.as_deref(), Some(message));
+    id
+}
+
+/// Sentence 9, C7: a scan that prints no line on its first run and on its one retry is killed twice the same way, so
+/// the job fails as Unknown with sentence 9 and ` twice`. Every scan of `movie-direct-scan-hang` hangs here.
+#[test]
+fn a_scan_silent_on_both_runs_fails_saying_twice() {
+    let (h, mut c) = watched("movie-direct-scan-hang", limits(|limits| {
+        limits.no_line = floor();
+        limits.scan = floor() * 5;
+    }));
+    change_responses(&h, "makemkvcon64.json", |responses| {
+        responses.retain(|response| !answers(response, "disc:0") || response.get("hang_after_line").is_some());
+    });
+    insert(&h);
+    let twice = format!("{SCAN_SILENT} twice");
+    assert_eq!(twice, "the scan printed no line for stall_timeout_s and was killed twice");
+    let id = scan_fails_with(&h, &mut c, &twice);
+    let retry = format!("scan.txt: {SCAN_SILENT}; the drives are listed and the disc scanned once more");
+    assert_eq!(job_log(&h, &id).matches(&retry).count(), 1, "{}", job_log(&h, &id));
+}
+
+/// Sentence 9, C7: a scan silent on its first run whose retry prints a line often but passes the scan's own limit is
+/// killed another way, so the message is the second kill's sentence and `, after one retry`. The retry's gap between
+/// lines is a tenth of `no_line`, and the scan's limit is twice `no_line`, well before its last line.
+#[test]
+fn a_scan_killed_another_way_on_its_retry_fails_saying_after_one_retry() {
+    let (h, mut c) = watched("movie-direct-scan-hang", limits(|limits| {
+        limits.no_line = floor();
+        limits.scan = floor() * 2;
+    }));
+    let gap = u64::try_from((floor() / 10).as_millis()).unwrap();
+    let filler = "MSG:1004,0,0,\"Synthetic debug line\",\"Synthetic debug line\"\n";
+    fs::write(h.tools().join("scan-slow.txt"), filler.repeat(60)).unwrap();
+    let pauses: Vec<Value> = (1..60).map(|line| json!({"after_line": line, "ms": gap})).collect();
+    change_responses(&h, "makemkvcon64.json", |responses| {
+        for response in responses.iter_mut() {
+            if answers(response, "disc:0") && response.get("hang_after_line").is_none() {
+                *response = json!({"args_contain": ["info", "disc:0"], "stdout": "scan-slow.txt", "pauses": pauses});
+            }
+        }
+    });
+    insert(&h);
+    let past = "the scan did not finish within scan_timeout_min and was killed";
+    scan_fails_with(&h, &mut c, &format!("{past}, after one retry"));
+}
+
+/// C8, T35-R9: the job's drive listing prints no line, so it is killed after `no_line` and the job fails as Unknown
+/// from Fingerprinted with sentence 10. The listings of the engine's start have run by then; only the job's hangs.
+#[test]
+fn a_silent_drive_listing_fails_the_job_with_sentence_10() {
+    let (h, mut c) = watched_over(&[], limits(|limits| limits.no_line = floor()));
+    h.settle();
+    change_responses(&h, "makemkvcon64.json", |responses| {
+        for response in responses.iter_mut().filter(|response| answers(response, "disc:9999")) {
+            response["hang_after_line"] = json!(0);
+        }
+    });
+    insert(&h);
+    let silent = "makemkvcon printed no line of the drive listing for stall_timeout_s and was killed";
+    let id = scan_fails_with(&h, &mut c, silent);
+    assert!(h.job_dir(&id).join("drive-list.txt").is_file());
+    let scans = h.spawns().iter().filter(|spawn| spawn.args.iter().any(|arg| arg == "disc:0")).count();
+    assert_eq!(scans, 0, "no scan ran after the silent listing");
 }
 
 /// T35-R12: the mark of a struggling drive goes when its step is cancelled; the next `job_update` shows it cleared.
@@ -1590,14 +1684,12 @@ fn a_job_short_of_room_with_nothing_to_delete_returns_by_itself_when_room_appear
 /// so the first remux hangs and every later one runs as the base scenario's does. The stand-in hands out matching
 /// responses one per run, in file order.
 fn the_remux_hangs_once(h: &Harness) {
-    let path = h.tools().join("mkvmerge.json");
-    let mut scenario: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    let responses = scenario["responses"].as_array_mut().unwrap();
-    let at = responses.iter().position(|response| response.get("hang_after_line").is_some()).unwrap();
-    let mut healthy = responses[at].clone();
-    healthy.as_object_mut().unwrap().remove("hang_after_line");
-    responses.insert(at + 1, healthy);
-    fs::write(&path, serde_json::to_vec(&scenario).unwrap()).unwrap();
+    change_responses(h, "mkvmerge.json", |responses| {
+        let at = responses.iter().position(|response| response.get("hang_after_line").is_some()).unwrap();
+        let mut healthy = responses[at].clone();
+        healthy.as_object_mut().unwrap().remove("hang_after_line");
+        responses.insert(at + 1, healthy);
+    });
 }
 
 /// Design parts 9.2 to 9.4 (T35-R10, T35-R14): a remux killed without a progress line while the library share stops
@@ -1675,7 +1767,93 @@ fn a_share_that_refuses_every_write_does_not_rip_every_minute() {
         h.settle();
     }
     assert_eq!(fired, [1, 2, 4, 8, 16, 32]);
+    // With manual timers this cannot fail; the proof is the fired sequence 1, 2, 4, 8, 16, 32 and the pending 60.
     assert!(rips(&h) - before <= 6, "{} rips after {fired:?}", rips(&h) - before);
     assert_eq!(h.timers().pending(), vec![lazymkv_engine::WAIT_CHECK_MOST_MINUTES], "after {fired:?}");
     assert_eq!(h.record(&id).state, State::AwaitingShare { return_to: Box::new(State::Ripping) });
+}
+
+// ---- A bounded listing that does not answer (design part 9.3; T35-E28) ----
+
+/// The base scenario with the share limit `SHARE_LIMIT`, every bounded listing of a folder under the root `root_of`
+/// gives held by the returned gate while that root still answers `reach`, and a client that has read its snapshot. No
+/// disc is in yet. The gate is dropped before the harness, so it is released however the test ends.
+fn listings_stalled(root_of: fn(&Harness) -> &Path) -> (Harness, StallGate, Client) {
+    let h = harness();
+    h.set_share_limit(SHARE_LIMIT);
+    h.restart();
+    let gate = h.shares().stall_listings(&root(root_of(&h)));
+    let mut c = Client::open(&h);
+    c.snapshot();
+    (h, gate, c)
+}
+
+/// B1, T35-E28: the title folder's listing after the rip (VerifyFile in Ripping, `mkv_files`) does not answer within
+/// the share limit while the staging root still answers `reach`. The listing is a lost share at once: the job waits
+/// in AwaitingShare to return to Ripping, with sentence 17 for the folder as its message.
+#[test]
+fn a_title_folder_listing_that_does_not_answer_waits_in_awaiting_share() {
+    let (h, gate, mut c) = listings_stalled(Harness::staging);
+    insert(&h);
+    let id = id_of(&updates_until_any(&mut c, &["AwaitingShare", "Failed", "Filed"])[0]);
+    h.settle();
+    let record = h.record(&id);
+    assert_eq!(record.state, State::AwaitingShare { return_to: Box::new(State::Ripping) }, "{:?}", record.message);
+    let folder = h.staging().join(&id).join("rip").join(KEY);
+    let message = format!("{} did not answer within 0.3 s", folder.display());
+    assert_eq!(record.message.as_deref(), Some(message.as_str()));
+    assert_eq!(last_event(&h, &id), Some(Event::TitleRipFailed { failure: SHARE_LOST }));
+    gate.release();
+}
+
+/// B1, T35-E28: Decide's listing of the film's library folder (`library_facts`) does not answer within the share
+/// limit while the library root still answers `reach`. The job waits in AwaitingShare, with sentence 17 for that
+/// folder as its message, where it failed as Unknown before.
+#[test]
+fn a_library_folder_listing_that_does_not_answer_waits_in_awaiting_share() {
+    let (h, gate, mut c) = listings_stalled(Harness::library);
+    insert(&h);
+    let id = id_of(&updates_until_any(&mut c, &["AwaitingShare", "Failed", "Filed"])[0]);
+    h.settle();
+    let record = h.record(&id);
+    assert_eq!(record.state, State::AwaitingShare { return_to: Box::new(State::Inspecting) }, "{:?}", record.message);
+    let message = record.message.unwrap();
+    let library = format!("{}{}", root(h.library()), std::path::MAIN_SEPARATOR);
+    assert!(message.starts_with(&library) && message.ends_with(" did not answer within 0.3 s"), "{message}");
+    assert_eq!(last_event(&h, &id), Some(Event::DecisionFailed { failure: SHARE_LOST }));
+    gate.release();
+}
+
+/// B1 with T35-R18, T35-R19 and T35-E30: the job returns by its timed check, the rip runs again and succeeds, the
+/// title folder's listing does not answer again, and the job waits again in the same AwaitingShare with the same
+/// message. A job back in the same wait keeps its count although a step succeeded in between (T35-E30), so the
+/// checks come after 1, 2, 4 and 8 times the period, and the next is 16 times it.
+#[test]
+fn a_listing_that_keeps_not_answering_is_checked_half_as_often_each_time() {
+    let (h, gate, mut c) = listings_stalled(Harness::staging);
+    insert(&h);
+    let id = id_of(&updates_until_any(&mut c, &["AwaitingShare", "Failed", "Filed"])[0]);
+    h.settle();
+    assert_eq!(h.state_of(&id), "AwaitingShare", "{:?}", h.record(&id).message);
+    let message = h.record(&id).message;
+    let before = rips(&h);
+    let mut fired = Vec::new();
+    for _ in 0..4 {
+        let pending = h.timers().pending();
+        assert_eq!(pending.len(), 1, "{pending:?}");
+        h.timers().fire_lasting(pending[0]);
+        fired.push(pending[0]);
+        c.until_state(Some(&id), "Ripping");
+        c.until_state(Some(&id), "AwaitingShare");
+        h.wait("the next timed check's timer", |h| h.timers().pending().len() == 1);
+        h.settle();
+        assert_eq!(h.record(&id).state, State::AwaitingShare { return_to: Box::new(State::Ripping) });
+        assert_eq!(h.record(&id).message, message);
+        assert_eq!(last_event(&h, &id), Some(Event::TitleRipFailed { failure: SHARE_LOST }));
+    }
+    assert_eq!(rips(&h) - before, 4, "one rip per return");
+    let m = SHARE_CHECK_MINUTES;
+    assert_eq!(fired, [m, 2 * m, 4 * m, 8 * m]);
+    assert_eq!(h.timers().pending(), vec![16 * m]);
+    gate.release();
 }

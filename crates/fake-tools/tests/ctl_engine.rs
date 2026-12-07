@@ -390,13 +390,16 @@ impl Write for SharedOut {
 }
 
 /// Stops the engine when the test's thread unwinds, so a `watch` thread waiting for the connection to close ends and
-/// `std::thread::scope` can join it: a failed wait or assertion then fails the test instead of hanging it.
+/// `std::thread::scope` can join it: a failed wait or assertion then fails the test instead of hanging it. The drop
+/// cannot panic: a panic inside `Drop` while the thread already unwinds would abort the whole test binary, so a
+/// panic of `restart` is caught and dropped.
 struct StopOnPanic<'a>(&'a Harness);
 
 impl Drop for StopOnPanic<'_> {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            self.0.restart();
+            let harness = self.0;
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| harness.restart()));
         }
     }
 }

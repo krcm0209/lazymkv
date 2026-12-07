@@ -805,3 +805,37 @@ fn a_cancel_during_the_share_check_ends_the_rip_as_cancelled() {
     assert!(ran.run.cancelled);
     assert!(marks.taken().is_empty(), "{:?}", marks.taken());
 }
+
+/// A1: a share that hung and came back while it was asked lets MakeMKV move again. The answer is "not healthy", but
+/// a moved `PRGV` arrived during the check, so the run is not killed and saves its title. The first check waits until
+/// the moved line has come and then says the share does not answer; later checks find it healthy.
+#[test]
+fn a_share_check_that_fails_after_progress_moved_meanwhile_does_not_end_the_rip() {
+    let scratch = Scratch::new("rip-stall-moved-during-check");
+    let mut env = Env::new();
+    env.limits.stall = Duration::from_millis(100);
+    env.watchdog();
+    // The first lines and a `PRGV`, 300 ms, a moved `PRGV`, 500 ms, then the success summary.
+    let scenario = r#"{"responses":[{"args_contain":["mkv","disc:0"],"stdout":"rip.txt",
+        "pauses":[{"after_line":4,"ms":300},{"after_line":5,"ms":500}],
+        "creates":[{"dir_arg_from_end":1,"name":"title_t00.mkv","copy_from":"placeholder.mkv"}]}]}"#;
+    let text = format!("{VERSION}{ADDED_0}{SAVING}{PROGRESS}{MOVED}{SAVED}");
+    let asked = AtomicUsize::new(0);
+    let progress = &env.progress;
+    let staging = || {
+        if asked.fetch_add(1, Ordering::SeqCst) > 0 {
+            return HEALTHY;
+        }
+        // The moved `PRGV` reads as 1.0. The wait is bounded, so a run that never moves fails instead of hanging.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !progress.lock().unwrap().contains(&1.0) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        LOST
+    };
+    let marks = Marks::default();
+    let (ran, dir, _) = rip_watched(&scratch, &env, scenario, &text, &staging, &marks);
+    assert_eq!(ran.outcome, RipOutcome::Ripped { file: dir.join("title_t00.mkv") });
+    assert!(!ran.run.timed_out);
+    assert!(asked.load(Ordering::SeqCst) >= 1);
+}

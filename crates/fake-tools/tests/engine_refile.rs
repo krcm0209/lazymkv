@@ -467,6 +467,7 @@ fn a_refiling_whose_answers_cannot_be_saved_at_its_grant_stays_filed() {
     let id = filed_with_both_subtitles(&h);
     let target = h.library().join(FINAL);
     let (hold, _) = common::second_rip_holds_the_slot(&h, &id);
+    h.settle();
     let (before, review) = (h.transitions(&id).len(), h.job_dir(&id).join("review.json"));
     let mut c = client(&h);
     let doc = document(&mut c, &id);

@@ -594,6 +594,7 @@ fn a_staging_share_that_stops_answering_during_step_10a_waits_as_awaiting_share(
     h.shares().set_reach(&h.staging().display().to_string(), Reach::Unreachable("cable out".into()));
     h.restart();
     h.wait("AwaitingShare", |h| h.state_of(&id) == "AwaitingShare");
+    h.settle();
     assert_eq!(h.record(&id).state, State::AwaitingShare { return_to: Box::new(State::Inspecting) });
     assert!(events(&h, &id).iter().any(|e| matches!(e, Event::DecisionFailed { failure } if failure.class == FailureClass::Output)));
     assert!(h.job_dir(&id).join(KEY).join("streamhash.txt").is_file(), "the job folder's copy lands first");
@@ -2923,6 +2924,7 @@ mod rerun {
         fs::write(&staged, b"a file where the folder goes").unwrap();
         h.fire_timers();
         h.wait("AwaitingShare", |h| h.state_of(&id) == "AwaitingShare");
+        h.settle();
         let record = h.record(&id);
         assert_eq!(record.state, State::AwaitingShare { return_to: Box::new(State::Inspecting) });
         let write = Failure { class: FailureClass::Output, output: Some(OutputCause::WriteError) };

@@ -464,7 +464,8 @@ fn a_panicking_step_fails_its_job_and_gives_the_token_back() {
     let h = Harness::new_scripted(script, json!({}));
     h.insert("tok0", "disc-a");
     let a = id_of(&h, "disc-a");
-    h.wait("Failed", |h| h.state_of(&a) == "Failed");
+    // The store writes state.json before the transitions line, so the wait is on the line the test reads.
+    h.wait("Failed", |h| reached(h, &a, "Failed"));
     let record = h.record(&a);
     assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Fingerprinted) });
     assert_eq!(record.message.as_deref(), Some("the step panicked: scripted panic"));
@@ -722,7 +723,8 @@ fn a_rip_result_that_cannot_be_persisted_fails_the_job_and_gives_the_token_back(
     h.refuse_persists(|_, transition| transition.event == Some(Event::TitleRipped));
     h.insert("tok0", "disc-a");
     let a = id_of(&h, "disc-a");
-    h.wait("Failed", |h| h.state_of(&a) == "Failed");
+    // The store writes state.json before the transitions line, so the wait is on the line the test reads.
+    h.wait("Failed", |h| reached(h, &a, "Failed"));
     let record = h.record(&a);
     assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Ripping) });
     let message = "the TitleRipped transition into Ripping could not be persisted: refused by the test";

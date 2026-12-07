@@ -3315,6 +3315,8 @@ fn notifications_reach_the_sink_in_order() {
     h.insert("tok0", DISC_A);
     h.deliver();
     c.until_state(None, "Failed");
+    // The notifier runs on its own thread, so the test waits until the sink holds both.
+    h.wait("the two notifications", |h| h.notifications().len() >= 2);
     let events: Vec<&str> = h.notifications().iter().map(|n| n.event.as_str()).collect();
     assert_eq!(events, ["disc_done", "failed"]);
 }
@@ -3329,6 +3331,9 @@ fn a_media_read_error_failure_message_says_try_the_other_drive() {
     h.insert("tok0", DISC_A);
     h.deliver();
     c.until_state(None, "Failed");
+    // The notifier runs on its own thread, so the test waits until the sink holds the failed notification.
+    let failed_sent = |h: &Harness| h.notifications().iter().any(|n| matches!(n.event, NotifyEvent::Failed { .. }));
+    h.wait("the failed notification", failed_sent);
     let failed = h.notifications().pop().unwrap();
     assert_eq!(failed.event, NotifyEvent::Failed { class: FailureClass::MediaReadError });
     assert!(failed.message.ends_with("; try the other drive"), "{}", failed.message);

@@ -203,6 +203,8 @@ struct SharesState {
     reach: BTreeMap<String, Reach>,
     volumes: BTreeMap<String, String>,
     stalls: BTreeMap<String, Gate>,
+    /// Each root whose bounded listings `stall_listings` holds, with its gate. Def: whole-branch review B1.
+    listing_stalls: BTreeMap<String, Gate>,
     access: BTreeMap<String, &'static str>,
     free_errors: BTreeMap<String, String>,
     /// The `reach` calls of each root, counted at entry, before a stall. Def: PR #14 review round 1 (R33).
@@ -277,6 +279,15 @@ impl FakeShares {
         StallGate { gate }
     }
 
+    /// Makes every bounded listing of a folder under `root` (`before_listing`) block until the returned gate is
+    /// released or dropped, while `reach` and `free_bytes` of `root` still answer (design part 9.3). A later
+    /// `stall_listings` of the same root puts a new gate in place. Def: whole-branch review B1. Use: the same.
+    pub fn stall_listings(&self, root: &str) -> StallGate {
+        let gate = Gate::default();
+        lock(&self.state).listing_stalls.insert(root.to_string(), Arc::clone(&gate));
+        StallGate { gate }
+    }
+
     /// Sets what `access(root)` reports (design part 7.1's job.log line); while `set_reach(root, Unreachable(..))`
     /// holds, `access(root)` is None, as after a failed reach of the real connector. Def: T3-17. Use: T3-17.
     pub fn set_access(&self, root: &str, access: &'static str) {
@@ -318,19 +329,25 @@ impl FakeShares {
 
     /// Waits while `root`'s stall is closed, with no lock of the fake held, so other roots answer (engine.md:584).
     fn pass(&self, root: &str) {
-        let Some(gate) = lock(&self.state).stalls.get(root).cloned() else {
-            return;
-        };
-        let (state, opened) = &*gate;
-        let mut state = lock(state);
-        if state.open {
-            return;
-        }
-        state.waiting += 1;
-        opened.notify_all();
-        let mut state = opened.wait_while(state, |state| !state.open).unwrap_or_else(PoisonError::into_inner);
-        state.waiting -= 1;
+        let gate = lock(&self.state).stalls.get(root).cloned();
+        wait_open(gate);
     }
+}
+
+/// Waits while `gate` is closed, counted as one of its waiting calls; returns at once with no gate.
+fn wait_open(gate: Option<Gate>) {
+    let Some(gate) = gate else {
+        return;
+    };
+    let (state, opened) = &*gate;
+    let mut state = lock(state);
+    if state.open {
+        return;
+    }
+    state.waiting += 1;
+    opened.notify_all();
+    let mut state = opened.wait_while(state, |state| !state.open).unwrap_or_else(PoisonError::into_inner);
+    state.waiting -= 1;
 }
 
 /// A stall `FakeShares::stall` made (engine.md:584). Dropping it releases it. Def: T3-17. Use: T3-17.
@@ -422,6 +439,13 @@ impl ShareConnector for FakeShares {
             return None;
         }
         state.access.get(root).copied()
+    }
+
+    fn before_listing(&self, dir: &Path) {
+        let gate = lock(&self.state).listing_stalls.iter().find(|(root, _)| dir.starts_with(root)).map(|(_, gate)| {
+            Arc::clone(gate)
+        });
+        wait_open(gate);
     }
 }
 
@@ -840,6 +864,24 @@ mod tests {
         assert_eq!(answered, (Reach::Reachable, Some(u64::MAX)));
         drop(shares.stall("/s"));
         assert_eq!(shares.reach("/s"), Reach::Reachable);
+    }
+
+    #[test]
+    fn a_stalled_listing_blocks_until_released_while_the_root_answers() {
+        let shares = Arc::new(FakeShares::new());
+        let gate = shares.stall_listings("/s");
+        let (sent, got) = std::sync::mpsc::channel();
+        let caller = Arc::clone(&shares);
+        std::thread::spawn(move || {
+            caller.before_listing(Path::new("/s/job/rip"));
+            sent.send(()).unwrap();
+        });
+        assert!(gate.wait_for_caller(Duration::from_secs(5) * crate::testutil::ci_factor()));
+        assert!(got.recv_timeout(Duration::from_millis(100)).is_err(), "a listing went through a closed gate");
+        assert_eq!(shares.reach("/s"), Reach::Reachable);
+        shares.before_listing(Path::new("/other/rip"));
+        gate.release();
+        got.recv_timeout(Duration::from_secs(5) * crate::testutil::ci_factor()).unwrap();
     }
 
     #[test]
