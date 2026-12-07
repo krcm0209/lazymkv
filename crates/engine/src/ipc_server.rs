@@ -54,6 +54,12 @@ pub(crate) const STOPPING: &str = "the engine is stopping (design part 3.8)";
 /// An `identity_search` whose name is empty or blank (sentence 21). Def: phase 3 pull request 4, Task 10.
 pub(crate) const SEARCH_NEEDS_A_NAME: &str = "identity_search needs a name to search for";
 
+/// Sentence 4 of the failures plan: a request that would start a review worker while `most` of them still run
+/// (T35-R28). Def: T35-15.
+pub(crate) fn reviews_busy(most: usize) -> String {
+    format!("the engine is working on {most} review requests already; ask again in a moment")
+}
+
 /// `no job <id>` (Ruling S76). Def: T26. Use: T26.
 pub(crate) fn no_job(id: &str) -> String {
     format!("no job {id}")

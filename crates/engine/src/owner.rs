@@ -48,7 +48,7 @@ use lazymkv_tools::CancelToken;
 use serde_json::{json, Map, Value};
 
 use crate::arrival::{read_arrival, spawn_arrival, spawn_recording, Arrival};
-use crate::cleanup::{job_id_shaped, run_pass, CleanupJob};
+use crate::cleanup::{job_id_shaped, run_pass, without_roots, CleanupJob};
 use crate::discard::spawn_preview;
 use crate::file_phase::{refreshed_plan, waiting_message, RenameFn, SlotQueue, PARTIAL_FOLDER};
 use crate::identity::{spawn_fetch, spawn_search, take_record};
@@ -56,9 +56,9 @@ use crate::ipc_server::{
     already_answered, already_refiling, cancel_event, cancel_not_persisted, discard_not_persisted, discard_running,
     failure_event, history_page, main_tag, no_discard, no_job, no_retry, no_rip_again, no_running_step,
     not_a_review_action, not_a_secret, not_answered_yet, not_cancellable, not_filed, not_held, nothing_to_refile,
-    rip_deleted, rip_deleted_early, rip_missing, rip_unchecked, secret_states, settings_refused, snapshot_jobs,
-    spawn_reader, spawn_serve, staging_unset, steps_running, Clients, ProgressGate, CLIENT_DRAIN, NO_CLIENT,
-    SEARCH_NEEDS_A_NAME, STOPPING, UI_QUIT_REFUSED,
+    reviews_busy, rip_deleted, rip_deleted_early, rip_missing, rip_unchecked, secret_states, settings_refused,
+    snapshot_jobs, spawn_reader, spawn_serve, staging_unset, steps_running, Clients, ProgressGate, CLIENT_DRAIN,
+    NO_CLIENT, SEARCH_NEEDS_A_NAME, STOPPING, UI_QUIT_REFUSED,
 };
 use crate::notify::{self, spawn_notifier, NotifySink, NOTIFY_DRAIN_S};
 use crate::relay::{
@@ -97,6 +97,11 @@ const REFEED_MINUTES: u32 = 1;
 /// The refusal of a webhook value that is not an http or https URL with a host (Ruling T4-R15), after `<name> could
 /// not be stored: `, as SHARE_VALUE_SHAPE is for a share. Def: T4-13. Use: T4-13.
 const WEBHOOK_VALUE_SHAPE: &str = "the value must be an http or https URL with a host";
+
+/// The most review workers that run at a time (T35-R28): `review`, `identity_search`, `discard_preview`, a
+/// `refinalise`'s check of the rip and an approval's fetch of its identity's record. Another such request is refused
+/// with sentence 4 while that many still run. Def: T35-15. Use: T35-15.
+pub(crate) const REVIEW_WORKERS_MOST: usize = 8;
 
 /// The actions whose step returns no event, so their result writes no `returned no event` line (design part 5.2, PF-6:
 /// `ExtractSubtitleEvidence` runs with `Decide` as one unit). Def: T22. Use: T22, T24.
@@ -309,6 +314,9 @@ pub(crate) enum Msg {
     /// job whose record now says its rip went early, or None. `ask` is the handshake the owner claims before it writes
     /// a mark, so no mark is written for an asker that gave up. Def: T35-13. Use: T35-13.
     RoomAsk { for_job: String, volume: String, ask: Ask, reply: Sender<Option<RoomGrant>> },
+    /// A cleanup pass found every root of the discarded job reached and nothing of the job left on it (T35-R29), so
+    /// the later passes of this engine run ask no share for it. Def: T35-15. Use: T35-15.
+    DiscardCleaned { job: String },
 }
 
 /// How a self-test or a retry's re-check ended (design part 9.4, S81). Def: T26. Use: T26.
@@ -1198,6 +1206,24 @@ impl Struggling {
     }
 }
 
+/// The discarded jobs whose data a cleanup pass found gone on every root (T35-R29): set by `Msg::DiscardCleaned` and
+/// never cleared, since a Discarded job stays so. Kept in the owner thread's memory only, so the first pass after a
+/// restart checks each discarded job once more. Def: T35-15. Use: T35-15.
+#[derive(Default)]
+struct Cleaned(BTreeSet<String>);
+
+impl Cleaned {
+    /// Notes that a pass found `job`'s data gone.
+    fn note(&mut self, job: String) {
+        self.0.insert(job);
+    }
+
+    /// Whether a pass found `job`'s data gone.
+    fn has(&self, job: &str) -> bool {
+        self.0.contains(job)
+    }
+}
+
 /// The timed checks of the waiting jobs (design part 9.4; T35-R18, T35-R19). Kept in the owner thread's memory only,
 /// so a restart starts every count again and arms a timer for each loaded job that waits. Def: T35-11. Use: T35-11.
 #[derive(Default)]
@@ -1437,6 +1463,9 @@ struct Owner {
     cleanup_again: bool,
     /// Sent once at the end of each cleanup pass, for the testkit (`TestHooks::cleanup_done`).
     cleanup_done: Option<Sender<()>>,
+    /// The discarded jobs whose data a pass found gone on every root (T35-R29), handed to later passes
+    /// `without_roots`. Def: T35-15. Use: T35-15.
+    cleaned: Cleaned,
     /// The jobs with a dataset copy thread running (design part 7.5).
     copies: BTreeSet<String>,
     /// Sent the job's id at the end of each copy attempt, for the testkit (`TestHooks::copy_done`).
@@ -1575,6 +1604,7 @@ impl Owner {
             cleanup_running: false,
             cleanup_again: false,
             cleanup_done,
+            cleaned: Cleaned::default(),
             copies: BTreeSet::new(),
             copy_done,
             copy_with,
@@ -1831,6 +1861,7 @@ impl Owner {
             Msg::RoomAsk { for_job, volume, ask, reply } => {
                 let _ = reply.send(self.room_for(&for_job, &volume, &ask));
             }
+            Msg::DiscardCleaned { job } => self.cleaned.note(job),
         }
     }
 
@@ -1889,6 +1920,8 @@ impl Owner {
             Msg::RoomAsk { reply, .. } => {
                 let _ = reply.send(None);
             }
+            // A pass that ran on during the forced shutdown found the job's data gone, as outside one.
+            Msg::DiscardCleaned { job } => self.cleaned.note(job),
             // The forced shutdown cancelled every running rip and bumped its generation, so no mark is taken.
             Msg::Drive(_)
             | Msg::Struggling { .. }
@@ -1915,7 +1948,11 @@ impl Owner {
     /// its `tuning_root` its own settings' (ruling T33-R11). A job `left_out_of_cleanup` names is left out of the pass:
     /// a Discarded job whose dataset copy thread still runs, so its staging folder and its dataset copy are never
     /// deleted under a running copy, and `copy_ended` starts another pass for it (P3-T10); and a job whose re-filing is
-    /// checked or queued (`refiling`), so its rip is never deleted under it (ruling T33-R15).
+    /// checked or queued (`refiling`), so its rip is never deleted under it (ruling T33-R15). A Discarded job that an
+    /// earlier pass of this engine run found cleaned (`cleaned`) is handed `without_roots`, so no share is asked for it
+    /// and no root's line counts it as skipped; its TMDb copies still go (T35-R29). The pass sends `Msg::Refresh` for
+    /// each job whose TMDb copy it deleted and `Msg::DiscardCleaned` for each discarded job it found cleaned, both
+    /// before `Msg::CleanupDone`.
     fn start_cleanup(&mut self) {
         self.start_copies();
         for id in std::mem::take(&mut self.refresh_failed) {
@@ -1931,17 +1968,25 @@ impl Owner {
                 let id = &job.record.id;
                 !left_out_of_cleanup(&job.record.state, self.copies.contains(id), self.refiling(id))
             })
-            .map(|job| CleanupJob {
-                id: job.record.id.clone(),
-                record: job.record.clone(),
-                staging_root: job.settings.staging_root.clone(),
-                library_roots: [&job.settings.movies_root, &job.settings.tv_root]
-                    .into_iter()
-                    .filter_map(|root| configured_root(root.as_deref()).map(str::to_string))
-                    .collect(),
-                tuning_root: job.settings.tuning_root.clone(),
-                retention_days: job.settings.retention_days,
-                lookups: Arc::clone(&job.lookups),
+            .map(|job| {
+                let handed = CleanupJob {
+                    id: job.record.id.clone(),
+                    record: job.record.clone(),
+                    staging_root: job.settings.staging_root.clone(),
+                    library_roots: [&job.settings.movies_root, &job.settings.tv_root]
+                        .into_iter()
+                        .filter_map(|root| configured_root(root.as_deref()).map(str::to_string))
+                        .collect(),
+                    tuning_root: job.settings.tuning_root.clone(),
+                    retention_days: job.settings.retention_days,
+                    lookups: Arc::clone(&job.lookups),
+                };
+                let cleaned = job.record.state == State::Discarded && self.cleaned.has(&job.record.id);
+                if cleaned {
+                    without_roots(handed)
+                } else {
+                    handed
+                }
             })
             .collect();
         self.cleanup_running = true;
@@ -1952,10 +1997,14 @@ impl Owner {
         let sender = self.sender.clone();
         let stop = Arc::clone(&self.drive_stop);
         self.threads.push(thread::spawn(move || {
-            let deleted = run_pass(jobs, &data, shares.as_ref(), &today, now, &stop, &|line| store.log(&line));
+            let done = run_pass(jobs, &data, shares.as_ref(), &today, now, &stop, &|line| store.log(&line));
             // Design part 7.5: the owner reads every Refresh before the pass's end.
-            for job in deleted {
+            for job in done.refreshed {
                 let _ = sender.send(Msg::Refresh { job });
+            }
+            // T35-R29: so is every discarded job the pass found cleaned.
+            for job in done.cleaned {
+                let _ = sender.send(Msg::DiscardCleaned { job });
             }
             let _ = sender.send(Msg::CleanupDone);
         }));
@@ -3146,6 +3195,9 @@ impl Owner {
         let Some(context) = self.context(job_id) else {
             return self.reply(client, id, Err(no_job(job_id)));
         };
+        if let Err(busy) = self.review_room() {
+            return self.reply(client, id, Err(busy));
+        }
         let sender = self.sender.clone();
         let answer = move |built: Result<review_doc::ReviewDoc, String>| {
             let answer = built.and_then(|doc| serde_json::to_value(doc).map_err(|error| error.to_string()));
@@ -3167,6 +3219,9 @@ impl Owner {
         if query.trim().is_empty() {
             return self.reply(client, id, Err(SEARCH_NEEDS_A_NAME.to_string()));
         }
+        if let Err(busy) = self.review_room() {
+            return self.reply(client, id, Err(busy));
+        }
         let sender = self.sender.clone();
         let answer = move |found: Result<Vec<review_doc::IdentityCandidate>, String>| {
             let answer = found.map(|results| json!({ "results": results }));
@@ -3185,12 +3240,26 @@ impl Owner {
         let Some(job) = self.jobs.get(job_id) else {
             return self.reply(client, id, Err(no_job(job_id)));
         };
+        let (staging_root, shares) = (job.settings.staging_root.clone(), Arc::clone(&self.parts.shares));
+        if let Err(busy) = self.review_room() {
+            return self.reply(client, id, Err(busy));
+        }
         let sender = self.sender.clone();
         let answer = move |answer: Value| {
             let _ = sender.send(Msg::DiscardPreviewed { client, id, answer });
         };
-        let (staging_root, shares) = (job.settings.staging_root.clone(), Arc::clone(&self.parts.shares));
         self.reviews.push(spawn_preview(job_id.to_string(), staging_root, shares, answer));
+    }
+
+    /// Room for one more review worker (T35-R28): the ended workers are dropped from `reviews` first, then
+    /// `REVIEW_WORKERS_MOST` that still run refuse the request with sentence 4. Called before a request that starts a
+    /// review worker keeps anything of it, after its own refusals. Def: T35-15. Use: T35-15.
+    fn review_room(&mut self) -> Result<(), String> {
+        self.reviews.retain(|thread| !thread.is_finished());
+        if self.reviews.len() >= REVIEW_WORKERS_MOST {
+            return Err(reviews_busy(REVIEW_WORKERS_MOST));
+        }
+        Ok(())
     }
 
     /// Takes the worker of (`id`, `generation`) off the list, clearing the ejecting mark of the drive it ejected.
@@ -4171,6 +4240,9 @@ impl Owner {
         identity: TmdbIdentity,
         pending: PendingApproval,
     ) {
+        if let Err(busy) = self.review_room() {
+            return self.reply(client, id, Err(busy));
+        }
         self.answering.insert(job_id.to_string(), pending);
         let sender = self.sender.clone();
         let job = job_id.to_string();
@@ -4265,6 +4337,9 @@ impl Owner {
             Ok(checked) => checked,
             Err(refusal) => return self.reply(client, id, Err(refusal)),
         };
+        if let Err(busy) = self.review_room() {
+            return self.reply(client, id, Err(busy));
+        }
         let identity = pending.answers.identity;
         self.refiles.insert(job_id.to_string(), pending);
         let sender = self.sender.clone();
