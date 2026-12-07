@@ -44,8 +44,8 @@ use lazymkv_platform::fakes::{
     ScriptedDrives,
 };
 use lazymkv_platform::{
-    native_guard, rename_no_replace, rename_replacing, DriveEvent, DriveWatcher, GuardedChild, Platform, ProcessGuard,
-    Spawn,
+    native_guard, rename_no_replace, rename_replacing, Bounded, DriveEvent, DriveWatcher, GuardedChild, Platform,
+    ProcessGuard, ShareConnector, Spawn,
 };
 use lazymkv_tools::{exe_name, list_files, CancelToken, Limits};
 use serde_json::{json, Value};
@@ -500,6 +500,9 @@ pub struct Harness {
     services: Mutex<ServicesMode>,
     /// The `EngineConfig.limits_override` the next `start` passes (`set_limits`, T35-E5).
     limits: Mutex<Limits>,
+    /// The limit of the `Bounded` the next `start` wraps the fake shares in; None passes them bare
+    /// (`set_share_limit`, T35-R16).
+    share_limit: Mutex<Option<Duration>>,
     /// The `EngineConfig.cleanup_minutes` the next `start` passes; None until `schedule_cleanup` (design part 5.9).
     cleanup_minutes: Mutex<Option<u32>>,
     /// The `TestHooks::cleanup_period` the next `start` passes (design part 5.9).
@@ -661,7 +664,7 @@ impl Harness {
             ejector: Arc::clone(&self.ejector) as _,
             processes: Arc::clone(&self.processes),
             awake: Arc::clone(&self.awake) as _,
-            shares: Arc::clone(&self.shares) as _,
+            shares: self.engine_shares(),
             secrets: Arc::clone(&self.secrets) as _,
             ipc: ipc as _,
             host: Arc::clone(&self.host) as _,
@@ -1244,9 +1247,25 @@ impl Harness {
 
     /// The limits the next `start` passes as `EngineConfig.limits_override`, so a test calls it and then `restart()`
     /// before it inserts a disc. A limit a healthy run must stay under (`no_line`, `exit_wait`, `header`, `scan`) is
-    /// never set below 2 s times `ci_factor()` (T35-E5). Def: T35-5. Use: T35-5.
+    /// never set below 2 s times `ci_factor()` (T35-E5). Def: T35-E5. Use: T35-E5.
     pub fn set_limits(&self, limits: Limits) {
         *lock(&self.limits) = limits;
+    }
+
+    /// Makes the next `start` wrap the fake shares in `Bounded::new(.., limit)`, as the native engine wraps its
+    /// connector with `SHARE_CALL_LIMIT`, so a test calls it and then `restart()` before it inserts a disc. A test
+    /// gives a short limit, never the real 30 s. `shares` still gives the fake (T35-R16). Def: T35-6. Use: T35-6.
+    pub fn set_share_limit(&self, limit: Duration) {
+        *lock(&self.share_limit) = Some(limit);
+    }
+
+    /// The share connector `start` gives the engine: the fake shares, in a `Bounded` when `set_share_limit` gave one.
+    fn engine_shares(&self) -> Arc<dyn ShareConnector> {
+        let shares: Arc<dyn ShareConnector> = Arc::clone(&self.shares) as _;
+        match *lock(&self.share_limit) {
+            Some(limit) => Arc::new(Bounded::new(shares, limit)),
+            None => shares,
+        }
     }
 
     /// From the next `start`, `cleanup_minutes: Some(1)` with its period replaced by `period` (design part 5.9).
@@ -1678,6 +1697,7 @@ impl Folders {
                 no_line: Duration::from_secs(10),
                 read_error_rate: 20,
             }),
+            share_limit: Mutex::default(),
             cleanup_minutes: Mutex::default(),
             cleanup_period: Mutex::default(),
             cleanup_done: Mutex::default(),

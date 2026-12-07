@@ -45,8 +45,8 @@ use lazymkv_dev::cmd::decide::{decide_doc, DecideDoc, DecideInputs, DecisionEntr
 use lazymkv_dev::evidence::Ctx;
 use lazymkv_dev::pyjson::{dumps, Style};
 use lazymkv_platform::{
-    rename_no_replace, rename_replacing, write_atomic, Ejector, Host, Platform, ProcessGuard, Reach, SecretStore,
-    ShareConnector,
+    did_not_answer, rename_no_replace, rename_replacing, within, write_atomic, Ejector, Host, Platform, ProcessGuard,
+    Reach, SecretStore, ShareConnector, SHARE_CALL_LIMIT,
 };
 use lazymkv_tools::makemkv::{Kill, EXIT_WAIT_PASSED, LISTING_PAST_LIMIT, SCAN_PAST_LIMIT};
 use lazymkv_tools::{
@@ -249,8 +249,18 @@ fn empty_dir(dir: &Path) -> io::Result<()> {
 /// folder holds one). Every caller runs after RipTitle made the folder, so a folder that cannot be listed, a missing
 /// one included, and an entry that cannot be read are an Err naming the folder, `<dir>: <error>` (review round 1, V3;
 /// RR1-6(a)). The tools crate's copy, which reads a missing folder as empty for the rip's own count, stays separate.
-/// Def: T23, its Err PR #6 review (V3). Use: T23, T24, T25.
+///
+/// Changed (T35-R17): the listing runs through `within(SHARE_CALL_LIMIT, ..)`, so a share that does not answer is an
+/// Err `<dir> did not answer within 30 s` after the limit, and the step goes on.
+/// Def: T23, its Err PR #6 review (V3), its bound T35-6. Use: T23, T24, T25, T35-6.
 pub(crate) fn mkv_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let listed = dir.to_path_buf();
+    within(SHARE_CALL_LIMIT, move || list_mkv_files(&listed))
+        .unwrap_or_else(|| Err(did_not_answer(&dir.display().to_string(), SHARE_CALL_LIMIT)))
+}
+
+/// `mkv_files`' listing, with no bound.
+fn list_mkv_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
     let mut files = Vec::new();
     for entry in fs::read_dir(dir).map_err(|error| shown(dir, error))? {
         let path = entry.map_err(|error| shown(dir, error))?.path();

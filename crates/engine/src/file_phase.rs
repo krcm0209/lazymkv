@@ -34,7 +34,7 @@ use lazymkv_dev::cmd::decide::{
 };
 use lazymkv_dev::cmd::plan::{plan_doc, replay_overrides, PlanOptions, PlanSource};
 use lazymkv_dev::evidence::{resolve_recording, Ctx};
-use lazymkv_platform::write_atomic;
+use lazymkv_platform::{did_not_answer, within, write_atomic, SHARE_CALL_LIMIT};
 use serde_json::Value;
 
 use crate::arrival::{chain_inputs, reviewed_identity};
@@ -515,8 +515,18 @@ pub(crate) fn library_unread(path: &NamedPath, error: &io::Error) -> String {
 /// Changed (design part 7, Z26; ruling T33-R4): the job's own files `own` (`is_own`) are left out. Such a file at
 /// `path.path` is no collision, and such a file of the film's folder gives no edition fact. A file at a recorded path
 /// that does not match its record counts as any other file. A read error of `is_own` is the same sentence.
-/// Def: T24, its errors T3-18. Use: T24.
+///
+/// Changed (T35-R17): the reads run through `within(SHARE_CALL_LIMIT, ..)`, so a library share that does not answer
+/// is Err(`<folder> did not answer within 30 s`) after the limit, `<folder>` being the same film's folder.
+/// Def: T24, its errors T3-18, its bound T35-6. Use: T24, T35-6.
 pub(crate) fn library_facts(path: &NamedPath, style: EditionStyle, own: &[FiledFile]) -> Result<LibraryFacts, String> {
+    let (read, owned) = (path.clone(), own.to_vec());
+    within(SHARE_CALL_LIMIT, move || read_library_facts(&read, style, &owned))
+        .unwrap_or_else(|| Err(did_not_answer(&film_folder(path).display().to_string(), SHARE_CALL_LIMIT)))
+}
+
+/// `library_facts`' reads, with no bound.
+fn read_library_facts(path: &NamedPath, style: EditionStyle, own: &[FiledFile]) -> Result<LibraryFacts, String> {
     let folder = film_folder(path);
     let unread = |error: io::Error| library_unread(path, &error);
     // Read without following a link, so anything at the path is seen, a dangling link included.

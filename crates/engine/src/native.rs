@@ -26,7 +26,8 @@ use lazymkv_platform::win::{
     CredentialStore, EngineMutex, MutexRefusal, PipeServer, WinDrives, WinEjector, WinHost, WinKeepAwake,
 };
 use lazymkv_platform::{
-    native_guard, DriveWatcher, Ejector, Platform, ProcessGuard, SecretStore, MUTEX_NAME, PIPE_NAME,
+    native_guard, Bounded, DriveWatcher, Ejector, Platform, ProcessGuard, SecretStore, MUTEX_NAME, PIPE_NAME,
+    SHARE_CALL_LIMIT,
 };
 
 use crate::{
@@ -189,8 +190,9 @@ fn run(data: Option<String>, options: NativeOptions) -> Result<(), String> {
     let notify: Box<dyn NotifySink> =
         notify.unwrap_or_else(|| Box::new(WebhookSink::new(Arc::clone(&http), Arc::clone(&secrets))));
     // The one share connector of this run: its memory of refused credentials is its own (Review Focus 5), so every
-    // consumer, the steps, the checks and the self-test, reads it through `Platform.shares`.
-    let shares = share_connector(Arc::clone(&secrets));
+    // consumer, the steps, the checks and the self-test, reads it through `Platform.shares`. Each of its calls answers
+    // within 30 s, or counts as unreachable (T35-R16).
+    let shares = Arc::new(Bounded::new(share_connector(Arc::clone(&secrets)), SHARE_CALL_LIMIT));
     let platform = Platform {
         drives,
         ejector,

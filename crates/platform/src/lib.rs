@@ -41,6 +41,11 @@ pub mod drives;
 mod process;
 pub use process::StdProcessGuard;
 
+/// The bound on every share call: `Bounded` around the share connector, and `within` for the two listings a step's
+/// verdict rests on (design part 9.3; T35-R16, T35-R17). Def: T35-6. Use: T35-6.
+mod bounded;
+pub use bounded::{did_not_answer, within, Bounded, SHARE_CALL_LIMIT};
+
 /// The process runner the engine uses on this system (spec 4.3, design part 4.2; Ruling W7): `win::JobProcessGuard`
 /// on Windows, `StdProcessGuard` elsewhere. Def: T3-5. Use: T3-5 (testkit), T3-23.
 pub fn native_guard() -> Arc<dyn ProcessGuard> {

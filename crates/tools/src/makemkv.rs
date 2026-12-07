@@ -16,7 +16,7 @@ use lazymkv_core::disc::TitleSource;
 use lazymkv_core::ipc::CANCELLED;
 use lazymkv_core::job::{classify_title_failure, Failure, FailureClass};
 use lazymkv_core::robot::{self, lines::{Call, LineEvent, LineReader, RunSummary}};
-use lazymkv_platform::Host;
+use lazymkv_platform::{did_not_answer, within, Host, SHARE_CALL_LIMIT};
 
 use crate::record::{run_recorded, with_suffix, CancelToken, LineAction, RunResult, ToolCtx};
 
@@ -241,6 +241,8 @@ pub fn rip(
 /// a message of another class the table names (T35-R4), a rejected profile, then the summary and the title folder.
 /// A title folder that cannot be listed is a failed title, classed with `staging` like any other (spec 10.2: the
 /// share is checked first), and the listing error, naming the folder, is appended to the message (review round 1, V6).
+/// The listing runs through `within(SHARE_CALL_LIMIT, ..)`: a share that does not answer is the error
+/// `<dir> did not answer within 30 s` (T35-R17).
 fn rip_outcome(
     run: &RunResult,
     summary: &RunSummary,
@@ -266,9 +268,11 @@ fn rip_outcome(
     if let Some(text) = &summary.profile_rejected {
         return failed(format!("MakeMKV rejected the profile on the rip: {text}"));
     }
-    let (mut files, unlisted) = match mkv_files(dir) {
-        Ok(files) => (files, None),
-        Err(error) => (Vec::new(), Some(error)),
+    let listed = dir.to_path_buf();
+    let (mut files, unlisted) = match within(SHARE_CALL_LIMIT, move || mkv_files(&listed)) {
+        Some(Ok(files)) => (files, None),
+        Some(Err(error)) => (Vec::new(), Some(format!("{}: {error}", dir.display()))),
+        None => (Vec::new(), Some(did_not_answer(&dir.display().to_string(), SHARE_CALL_LIMIT))),
     };
     if summary.title_saved && !summary.title_failed && files.len() == 1 {
         return RipOutcome::Ripped { file: files.remove(0) };
@@ -284,7 +288,7 @@ fn rip_outcome(
         format!("the title folder holds {} .mkv files, not one", files.len())
     };
     if let Some(error) = unlisted {
-        message.push_str(&format!("; {}: {error}", dir.display()));
+        message.push_str(&format!("; {error}"));
     }
     let health = staging();
     let failure =
