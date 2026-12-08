@@ -627,7 +627,8 @@ fn a_rip_without_progress_and_a_lost_share_is_ended_as_output() {
         RIP_SHARE_LOST,
         "makemkvcon made no progress for stall_timeout_s and the staging share does not answer; the rip was ended"
     );
-    assert_eq!(ran.run.exit_code, None, "the stand-in was killed");
+    // A killed process has no exit code on Unix and exit code 1 on Windows. Left alone, the stand-in ends with 0.
+    assert_ne!(ran.run.exit_code, Some(0), "the stand-in was killed");
     assert!(!ran.run.cancelled);
     assert!(marks.taken().is_empty(), "{:?}", marks.taken());
 }
@@ -648,7 +649,7 @@ fn a_share_lost_later_in_one_stall_still_ends_the_rip() {
     assert_eq!(failure, Failure { class: FailureClass::Output, output: Some(OutputCause::ShareUnreachable) });
     assert_eq!(message, RIP_SHARE_LOST);
     assert_eq!(marks.taken(), vec![Struggle::NoProgress], "the healthy first answer marked the drive");
-    assert_eq!(ran.run.exit_code, None, "the stand-in was killed");
+    assert_ne!(ran.run.exit_code, Some(0), "the stand-in was killed");
 }
 
 /// T35-R7: a rip that prints no line for `exit_wait` before its final message is killed, and a healthy share classes
@@ -665,7 +666,7 @@ fn a_silent_rip_is_killed_after_the_exit_wait_and_fails_as_media_read_error() {
     assert_eq!(failure, MEDIA_READ_ERROR);
     assert_eq!(message, RIP_SILENT);
     assert_eq!(RIP_SILENT, "makemkvcon printed no line for exit_wait_min and was killed: process did not exit");
-    assert_eq!(ran.run.exit_code, None);
+    assert_ne!(ran.run.exit_code, Some(0), "the stand-in was killed");
     assert!(ran.run.timed_out);
     assert!(!ran.run.cancelled);
 }
