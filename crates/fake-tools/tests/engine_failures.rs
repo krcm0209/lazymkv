@@ -1278,7 +1278,14 @@ fn with_no_filed_rip_left_the_job_waits_and_the_notification_says_how_much_is_mi
 fn a_rip_is_never_deleted_for_room_while_its_job_is_held_failed_waiting_or_running() {
     let (h, mut c, ids) = filed_jobs(&[], json!({"file_phase_concurrency": 2}), 3);
     let (staging, library) = (root(h.staging()), root(h.library()));
-    let next = next_job(&h, &mut c, &ids[2]);
+    // The third job is armed and the disc taken out while the old engine runs, and the old engine is let to settle. The
+    // new job is made by the new engine: the disc goes in after the restart, so no restart cuts the job short.
+    clear_the_library(&h);
+    c.ok("rip_again", json!({"job": &ids[2]}));
+    h.remove("tok0");
+    h.settle();
+    let (stem, number) = ids[2].rsplit_once('-').unwrap();
+    let next = format!("{stem}-{}", number.parse::<u32>().unwrap() + 1);
     let held = State::NeedsReview { held: Held::DispositionGate };
     let failed = State::Failed { class: FailureClass::Unknown, from: Box::new(State::Remuxing) };
     let waiting = State::AwaitingShare { return_to: Box::new(State::Verified) };
@@ -1290,6 +1297,7 @@ fn a_rip_is_never_deleted_for_room_while_its_job_is_held_failed_waiting_or_runni
     h.restart();
     let mut c = Client::open(&h);
     c.snapshot();
+    insert(&h);
     c.until_state(Some(&next), "AwaitingSpace");
     h.settle();
     let decided = State::AwaitingSpace { return_to: Box::new(State::Decided { approved: None }) };
@@ -1308,18 +1316,21 @@ fn a_rip_is_never_deleted_for_room_while_its_job_is_held_failed_waiting_or_runni
 /// C2, design part 9.5: a filed job whose dataset copy is pending keeps its rip; the next oldest filed job's rip goes.
 #[test]
 fn a_filed_job_with_a_pending_tuning_copy_is_never_deleted_for_room() {
-    let (h, mut c, ids) = filed_jobs(&[], json!({}), 2);
+    let (h, _c, ids) = filed_jobs(&[], json!({}), 2);
     let (a, b) = (&ids[0], &ids[1]);
-    let third = next_job(&h, &mut c, b);
     rewrite_record(&h, a, |record| record.tuning_copy = Some(TuningCopy::Pending));
     // The start's copy attempt waits for tuning_root, so A's copy stays pending.
     h.shares().set_reach(&root(h.tuning()), Reach::Unreachable("cable out".to_string()));
-    let staging = root(h.staging());
-    h.shares().set_free(&staging, 1);
-    h.shares().set_free_after(&staging, 1, u64::MAX);
     h.restart();
     assert_eq!(h.wait_copy(), *a);
     assert_eq!(h.record(a).tuning_copy, Some(TuningCopy::Pending));
+    // The third job lives wholly in the new engine, and staging is made short just before it starts.
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let staging = root(h.staging());
+    h.shares().set_free(&staging, 1);
+    h.shares().set_free_after(&staging, 1, u64::MAX);
+    let third = next_job(&h, &mut c, b);
     h.wait("the third job filed", |h| h.state_of(&third) == "Filed");
     h.settle();
     assert!(rip_there(h.staging(), a), "A's rip went while its copy was pending");
@@ -1440,15 +1451,15 @@ fn on_a_second_staging_root(h: &Harness, id: &str) -> String {
 /// volume (`FakeShares::same_volume`), a `retry` takes the rip and the job goes on.
 #[test]
 fn a_filed_job_on_another_volume_is_never_deleted_for_room() {
-    let (h, mut c, ids) = filed_jobs(&[], json!({}), 1);
+    let (h, _c, ids) = filed_jobs(&[], json!({}), 1);
     let a = &ids[0];
     let second = on_a_second_staging_root(&h, a);
-    let next = next_job(&h, &mut c, a);
-    let staging = root(h.staging());
-    h.shares().set_free(&staging, 1);
     h.restart();
     let mut c = Client::open(&h);
     c.snapshot();
+    let staging = root(h.staging());
+    h.shares().set_free(&staging, 1);
+    let next = next_job(&h, &mut c, a);
     c.until_state(Some(&next), "AwaitingSpace");
     h.settle();
     assert!(rip_there(Path::new(&second), a), "a rip on another volume went");
