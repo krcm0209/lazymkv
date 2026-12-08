@@ -248,6 +248,12 @@ that trade paths, with File ended between them, are held with `path_collision` o
 (T34-E17). An identity answered in a fix-after has its record saved with the answers when the job's turn to file comes
 (T34-R11).
 
+Settled by pull request 5 (2026-12-08, `docs/phase3/failures.md`): the engine now records the day a rip was deleted
+early to make room (part 9.5), as `rip_deleted_unix` in the job's record (T35-R23, T35-R24). The sheet of such a job
+names that day and says that `rip-again` is the way, and a fix-after of it is refused with that day before any share is
+asked. That day wins over an ended retention (T35-E16, not yet ruled on by the owner). A rip the cleanup deleted at the
+end of its retention is still not recorded; that day is computed from the filing day, as before.
+
 ## 8. Unsure discs (Y3)
 
 ### 8.1 Which mode
@@ -332,11 +338,39 @@ Spec 10.2's table stands. A table in `core` maps MakeMKV's message codes to clas
 
 "Drive struggling" is a field of the job summary, shown by `status` and `watch`, cleared when the step ends. It sends no notification (Z15).
 
+Settled by pull request 5 (2026-12-08, `docs/phase3/failures.md`): built for a rip, a scan, a drive listing, `mkvmerge`
+and `ffmpeg`; a copy's watchdogs come with copy mode in pull request 6. Progress is a `PRGV` line whose three values
+differ from the line before it, and silence is no line on standard output; standard error does not count (T35-R5). The
+share is asked each time `stall_timeout_s` passes without progress, not once (T35-R6). A check that does not answer
+"healthy" ends the rip only when no progress moved while it was asked, and the job waits in AwaitingShare. A cancel
+during that check can wait up to 60 s, since both the reach and the free space are asked (T35-E18, not yet ruled on by
+the owner). A silent rip, and a rip killed by the exit wait after its final message, is classed by the share check with
+read errors, so a healthy share gives `MediaReadError`; a scan or a drive listing killed by the exit wait stays
+`Unknown` (T35-R7). More than `read_error_rate` `MSG:2003` lines within any 60 s mark the drive; exactly the rate does
+not (T35-R8). A job's drive listing that prints no line for `stall_timeout_s` is killed and fails its step as `Unknown`
+(T35-R9). For `mkvmerge` any `#GUI#progress` line counts, moved or not; a remux is classed by the staging and library
+roots, an extraction by the staging root (T35-R10). "Drive struggling" is kept in the owner thread's memory, never in
+the record; it is set at a step's first mark with a line in `job.log`, and a restart starts with no job marked
+(T35-R12). `stall_timeout_s`, `exit_wait_min` and `scan_timeout_min` of 0 are settings problems (T35-R13).
+
 ### 9.3 Share loss in any step
 
 Phase 2 classes only a rip by the share check; a share lost during Decide, Remux, the file verification or File fails the job as `Unknown` (V7). In phase 3 every step that finds a root it needs unreachable, before it starts or as the cause of a tool's failure, feeds `ShareLost` or a failure of class `Output`, and the job waits in AwaitingShare. The reducer already takes both in every working state.
 
 Every share call (reachability, free space, a listing) gets a time bound of 30 s; a call that does not answer counts as unreachable (Z16).
+
+Settled by pull request 5 (2026-12-08, `docs/phase3/failures.md`): the steps are VerifyFile in Ripping, Probe, the
+extraction, step 10a, Decide, Remux, VerifyFile in Remuxing and File. A root found unreachable before a step touches it
+feeds `ShareLost` with a sentence; a step's tool or file error is classed after it, as `Output` with `ShareUnreachable`
+when a root it uses does not answer, and otherwise stays `Unknown` (T35-R14). File's creation of its folder and its
+plain rename failure are classed so too; a failed replace with a file moved aside stays `Unknown` (T35-E21, not yet
+ruled on by the owner). A rip folder that reads as "not found" is asked again before it is called gone (T35-R15). The
+bound is one wrapper around the share connector, with at most one call per root and kind at a time (T35-R16). The
+listings it bounds are the title folder after a rip and the library folder Decide reads; other file calls keep the
+system's own time-out (T35-R17). A listing by a step (VerifyFile in Ripping, Probe, the extraction, Remux, Decide)
+past the bound is a lost share at once, with no second reachability check, so the job waits in AwaitingShare; the
+rip's own listing is not, and a rip whose listing does not answer while the root answers fails `Unknown` as in phase 2
+(T35-E28 and T35-E31, an open question for the owner).
 
 ### 9.4 Waiting states that end by themselves
 
@@ -351,11 +385,32 @@ Phase 2 leaves a waiting state only on what spec 10.1 names or on `retry`. Phase
 
 `retry` still checks at once. A return to the disc phase with the disc still in the drive runs the interrupted step again from its start (spec 10.1: the title's folder is emptied and the title ripped again), so a share that drops mid-rip costs one more read of that title and no action from the owner. A job is also held in AwaitingTool for a tool below its minimum version, which phase 2 only reports (the notes, "Phase 3").
 
+Settled by pull request 5 (2026-12-08, `docs/phase3/failures.md`): the checks are the engine's timers, and a timed check
+is the re-check `retry` runs, with no client to answer. The first check comes one period after the job starts to wait
+(T35-R18). A job that a timed check returns and that waits again before any step of it succeeds is checked half as often
+each time, up to once an hour; `retry` is not slowed (T35-R19). Its count starts again only when a step succeeded and
+the job then waits in another state than at its last timed wait (T35-E30, which amends T35-R19, an open question for the
+owner). The tool-minimum hold is for `mkvmerge`, `ffprobe` and `ffmpeg`; only a version read as below the minimum holds
+(T35-R20). A tool file is judged once per engine run, and the hourly check runs its version again, recorded in the job
+folder as `<tool>-version.txt` (T35-E11, not yet ruled on by the owner).
+
 ### 9.5 Deletion when space is short (spec 7, P4)
 
 When a space check is short on a volume, the engine first asks the cleanup task for room: it deletes the raw data of `Filed` jobs on that volume, oldest filing first, whatever their age, until the check passes or none is left. It never deletes the data of a held, failed, waiting or running job, nor of a filed job whose tuning copy is pending, nor a library file that "replace" moved into a job's `replaced\` folder (part 6.7). Only then is `SpaceShort` fed, and a job waiting in AwaitingSpace gets the same pass again at each check of part 9.4. `job.log` and `engine.log` name every job whose rip went early and the job it went for, and the `waiting` notification says how much room is missing.
 
 A rip deleted this way ends that job's fix-after early. That is the price of Y1's long window: the owner's `retention_days` is set to 30 at acceptance (Z18), the default stays 7, and this rule is what makes a long window safe.
+
+Settled by pull request 5 (2026-12-08, `docs/phase3/failures.md`): room is made only on the staging volume (T35-R21). A
+rip may go when its job is `Filed` with a filing day, its staging root is on the short volume, its tuning copy is not
+pending, it is not being filed again and its rip did not go early before; the oldest filing goes first, then the lower
+job ID (T35-R22). Its retention must not have ended: such a rip is the cleanup pass's (T35-E24, not yet ruled on by the
+owner). The owner thread writes the day into the record before the folder is deleted, and `replaced\` is kept (T35-R23).
+The asks come from CheckSpace before a rip and before a remux, and from AwaitingSpace's check (T35-R25). `SpaceShort`
+carries a sentence that says how much room is missing, which the record and the `waiting` notification show; `status`
+does not, since a summary carries a message only for a failed job (T35-R26). The first deletion that fails ends the run,
+and no other rip is asked for (T35-E25, an open question for the owner). A deletion after which the volume shows no more
+free room also ends the run, with its own line in `engine.log` and the asking job's `job.log`, so the engine deletes
+less than "until the check passes or none is left" says, never more (T35-E29, an open question for the owner).
 
 ### 9.6 Resume
 
@@ -409,6 +464,12 @@ the same job meanwhile is refused (T34-R11). The review document is `lazymkv rev
 holds a character a shell may change, and `--answer` splits at the first `=` (T34-E28). In the guided review, before
 filing, it names a collision, two titles on one path, or an open identity while a title has no path, when one is left
 as it stands, since the engine would hold the job again. `--answer ... --yes` does not (T34-E30).
+
+Settled by pull request 5 (2026-12-08, `docs/phase3/failures.md`): `--answer ... --yes` now names the open titles point
+and the open identity and says when the job will be held again; it still sends the approval (T35-R3). `secret_unset` of
+a name that is not stored is `ok`, and an unknown name is refused as `secret_set` refuses it (T35-R27). `struggling` is
+a boolean that is always written (T35-R12). At most 8 review workers run at a time; one more request is refused with a
+sentence (T35-R28).
 
 ## 12. Changes in core
 
@@ -487,6 +548,10 @@ Read errors, stalls, a hung `makemkvcon` and deletion when space is short cannot
 - **Z14.** A rip or copy that prints no line of any kind for `exit_wait_min` is killed and failed as `MediaReadError`, with the share healthy. A run that keeps printing read errors is never killed by lazymkv. Spec 10.4 can also be read as never killing a silent run.
 - **Z15.** "Drive struggling" is shown in `status` and sends no notification.
 - **Z16.** A share call is bounded at 30 s, and the waiting states are checked every 60 s, 10 minutes and hour as part 9.4 lists.
+  Settled by pull request 5 (2026-12-08, `docs/phase3/failures.md`): built so. A job that returns and waits again at
+  once is checked half as often each time, up to once an hour (T35-R19, amended by T35-E30, an open question for the
+  owner), and a listing by a step past the 30 s bound is a lost share; the rip's own listing is not (T35-E28 and
+  T35-E31, an open question for the owner).
 - **Z17.** Filing again restarts the retention count.
 - **Z18.** The owner's `retention_days` becomes 30 at acceptance; the default stays 7. The owner was asked and gave no answer, so this is the designer's.
 - **Z19.** Whole-disc copy is the last piece and starts with a trial on two discs; a failed trial comes back to the owner.
@@ -503,6 +568,10 @@ Read errors, stalls, a hung `makemkvcon` and deletion when space is short cannot
 ## 17. Left to the builder, and left for later
 
 Left to the builder: the document's field names and the answer grammar of `--answer`, fixed as serde types and tests in pull request 2; which three moments the subtitle lines are taken at; how a ripped title keeps its key through a plan made again; whether `ffmpeg`'s level pass can take the silence rule or needs a ceiling; the layout of `review.json`.
+
+Settled by pull request 5 (2026-12-08, `docs/phase3/failures.md`): `ffmpeg`'s passes run with `-nostats` and print
+nothing, so they cannot take the silence rule. Each run of step 10a, and the `ffprobe` packets run, has a ceiling: the
+longer of `exit_wait_min` and the title's own running time (T35-R11).
 
 Left for later:
 

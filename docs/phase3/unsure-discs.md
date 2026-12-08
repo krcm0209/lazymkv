@@ -792,6 +792,9 @@ Pull request 5 (failures):
 - **The mapped TV plan's head line** (T34-E32, item 1), if it is not settled sooner.
 - From pull request 3's notes, still open: recording the day of an early deletion.
 
+2026-12-08: pull request 5 built these three (the split into seven files, the head line, and the day of an early
+deletion) in krcm0209/lazymkv#51; its notes are `docs/phase3/failures.md`.
+
 Pull request 6 (whole-disc copy):
 
 - A film with more candidates than `direct_candidates_max`, or with none, plans copy mode and still fails with the

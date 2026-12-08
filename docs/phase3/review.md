@@ -580,6 +580,12 @@ design's part 13 gives to pull request 5:
 - A discarded job is checked at every later pass and counts in "N job(s) skipped" while a share is down (T32-E30's
   `discard_due`).
 
+2026-12-08: pull request 5 took these three in krcm0209/lazymkv#51; its notes are `docs/phase3/failures.md`. The
+Windows mapping is kept, and a rip folder that reads as "not found" is asked again with `reach` before it is called
+gone (T35-R15). At most 8 review workers run at a time and a ninth request is refused; the workers are still not joined
+at a stop (T35-R28). A discarded job whose data is gone is handed to later passes with no root, so it asks no share and
+counts in no "skipped" line (T35-R29, T35-E27).
+
 Other documents:
 
 - `docs/phase2/engine.md` S76 still quotes the retired refusal texts (`discard waits for phase 3's review commands` and
