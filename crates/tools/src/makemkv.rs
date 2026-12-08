@@ -276,14 +276,33 @@ pub fn rip(
 ///
 /// A title folder that cannot be listed is a failed title, classed with `staging` like any other (spec 10.2: the
 /// share is checked first), and the listing error, naming the folder, is appended to the message (review round 1, V6).
-/// The listing runs through `within(SHARE_CALL_LIMIT, ..)`: a share that does not answer is the error
-/// `<dir> did not answer within 30 s` (T35-R17).
+/// The listing runs through `within(SHARE_CALL_LIMIT, ..)` (T35-R17). A listing that answers with an error is classed
+/// as above. A listing that does not answer is a lost share at once, as an engine step's listing is (T35-E28): the
+/// rip fails as `Output` with `ShareUnreachable`, with the message chosen as above and `; <dir> did not answer within
+/// 30 s` after it, and `staging` is not asked (T35-E33). That holds whatever the summary says.
 fn rip_outcome(
     run: &RunResult,
     summary: &RunSummary,
     kill: Kill,
     dir: &Path,
     staging: &dyn Fn() -> StagingHealth,
+) -> RipOutcome {
+    let list = |dir: &Path| {
+        let listed = dir.to_path_buf();
+        within(SHARE_CALL_LIMIT, move || mkv_files(&listed))
+    };
+    rip_outcome_listing(run, summary, kill, dir, staging, &list)
+}
+
+/// `rip_outcome` with the title folder's listing given: `None` is a listing that did not answer. A seam for tests,
+/// which cannot wait for `SHARE_CALL_LIMIT`.
+fn rip_outcome_listing(
+    run: &RunResult,
+    summary: &RunSummary,
+    kill: Kill,
+    dir: &Path,
+    staging: &dyn Fn() -> StagingHealth,
+    list: &dyn Fn(&Path) -> Option<io::Result<Vec<PathBuf>>>,
 ) -> RipOutcome {
     let failed = |message: String| RipOutcome::Failed { failure: UNKNOWN, message };
     let did_not_exit = |message: String| {
@@ -314,8 +333,9 @@ fn rip_outcome(
     if let Some(text) = &summary.profile_rejected {
         return failed(format!("MakeMKV rejected the profile on the rip: {text}"));
     }
-    let listed = dir.to_path_buf();
-    let (mut files, unlisted) = match within(SHARE_CALL_LIMIT, move || mkv_files(&listed)) {
+    let listing = list(dir);
+    let silent = listing.is_none();
+    let (mut files, unlisted) = match listing {
         Some(Ok(files)) => (files, None),
         Some(Err(error)) => (Vec::new(), Some(format!("{}: {error}", dir.display()))),
         None => (Vec::new(), Some(did_not_answer(&dir.display().to_string(), SHARE_CALL_LIMIT))),
@@ -335,6 +355,10 @@ fn rip_outcome(
     };
     if let Some(error) = unlisted {
         message.push_str(&format!("; {error}"));
+    }
+    if silent {
+        let failure = Failure { class: FailureClass::Output, output: Some(OutputCause::ShareUnreachable) };
+        return RipOutcome::Failed { failure, message };
     }
     let health = staging();
     let failure =
@@ -1040,5 +1064,74 @@ mod tests {
             assert_eq!(calls.get(), 1, "staging is read once");
         }
         let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    fn exited_run() -> RunResult {
+        RunResult {
+            exit_code: Some(0),
+            lines: 0,
+            elapsed_ms: 0,
+            started_unix: 0,
+            timed_out: false,
+            cancelled: false,
+            stdout: Vec::new(),
+        }
+    }
+
+    /// T35-E33: a title folder whose listing does not answer is a lost share at once, whatever the summary says:
+    /// `Output` with `ShareUnreachable`, the message of the summary and then the did-not-answer sentence, and the
+    /// staging share is not asked.
+    #[test]
+    fn a_rip_whose_listing_does_not_answer_fails_as_a_lost_share_without_asking_staging() {
+        use lazymkv_core::job::OutputCause;
+        use std::cell::Cell;
+
+        let dir = Path::new("title-folder");
+        let silent = did_not_answer(&dir.display().to_string(), SHARE_CALL_LIMIT);
+        let saved = RunSummary { title_saved: true, ..RunSummary::default() };
+        let failed = RunSummary { title_failed: true, ..RunSummary::default() };
+        let cases = [
+            (saved, "the title folder could not be listed (exit code 0)"),
+            (failed, "MakeMKV reported the title failed (exit code 0)"),
+            (RunSummary::default(), "the rip ended without a success summary (exit code 0)"),
+        ];
+        for (summary, start) in cases {
+            let calls = Cell::new(0);
+            let staging = || {
+                calls.set(calls.get() + 1);
+                StagingHealth { share_healthy: true, out_of_space: false }
+            };
+            let list = |_: &Path| -> Option<io::Result<Vec<PathBuf>>> { None };
+            assert_eq!(
+                rip_outcome_listing(&exited_run(), &summary, Kill::None, dir, &staging, &list),
+                RipOutcome::Failed {
+                    failure: Failure { class: FailureClass::Output, output: Some(OutputCause::ShareUnreachable) },
+                    message: format!("{start}; {silent}"),
+                }
+            );
+            assert_eq!(calls.get(), 0, "staging was asked for {start}");
+        }
+    }
+
+    /// T35-E33: a listing that answers with an error is still classed by the staging share, as before.
+    #[test]
+    fn a_rip_whose_listing_answers_with_an_error_is_still_classed_by_staging() {
+        use std::cell::Cell;
+
+        let summary = RunSummary { title_failed: true, read_errors: true, ..RunSummary::default() };
+        let calls = Cell::new(0);
+        let staging = || {
+            calls.set(calls.get() + 1);
+            StagingHealth { share_healthy: true, out_of_space: false }
+        };
+        let list = |_: &Path| Some(Err(io::Error::new(io::ErrorKind::PermissionDenied, "refused")));
+        match rip_outcome_listing(&exited_run(), &summary, Kill::None, Path::new("title-folder"), &staging, &list) {
+            RipOutcome::Failed { failure, message } => {
+                assert_eq!(failure, Failure { class: FailureClass::MediaReadError, output: None });
+                assert!(message.ends_with("; title-folder: refused"), "{message}");
+            }
+            other => panic!("expected Failed, got {other:?}"),
+        }
+        assert_eq!(calls.get(), 1);
     }
 }
