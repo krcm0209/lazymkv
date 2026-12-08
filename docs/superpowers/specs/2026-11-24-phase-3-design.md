@@ -368,9 +368,9 @@ ruled on by the owner). A rip folder that reads as "not found" is asked again be
 bound is one wrapper around the share connector, with at most one call per root and kind at a time (T35-R16). The
 listings it bounds are the title folder after a rip and the library folder Decide reads; other file calls keep the
 system's own time-out (T35-R17). A listing by a step (VerifyFile in Ripping, Probe, the extraction, Remux, Decide)
-past the bound is a lost share at once, with no second reachability check, so the job waits in AwaitingShare; the
-rip's own listing is not, and a rip whose listing does not answer while the root answers fails `Unknown` as in phase 2
-(T35-E28 and T35-E31, an open question for the owner).
+past the bound is a lost share at once, with no second reachability check, so the job waits in AwaitingShare
+(T35-E28). The owner kept this on 2026-12-08 and ruled that the rip's own listing follows (OR-2): a rip whose title
+folder listing does not answer is a lost share too, and the job waits where it failed `Unknown` before (T35-E33).
 
 ### 9.4 Waiting states that end by themselves
 
@@ -389,10 +389,11 @@ Settled by pull request 5 (2026-12-08, `docs/phase3/failures.md`): the checks ar
 is the re-check `retry` runs, with no client to answer. The first check comes one period after the job starts to wait
 (T35-R18). A job that a timed check returns and that waits again before any step of it succeeds is checked half as often
 each time, up to once an hour; `retry` is not slowed (T35-R19). Its count starts again only when a step succeeded and
-the job then waits in another state than at its last timed wait (T35-E30, which amends T35-R19, an open question for the
-owner). The tool-minimum hold is for `mkvmerge`, `ffprobe` and `ffmpeg`; only a version read as below the minimum holds
-(T35-R20). A tool file is judged once per engine run, and the hourly check runs its version again, recorded in the job
-folder as `<tool>-version.txt` (T35-E11, not yet ruled on by the owner).
+the job then waits in another state than at its last timed wait (T35-E30, which amends T35-R19; kept by the owner on
+2026-12-08, OR-4). A job that ends (Filed, NeedsReview, Failed or Discarded) loses its count, so its next wait is first
+checked after one period (OR-4, T35-E34). The tool-minimum hold is for `mkvmerge`, `ffprobe` and `ffmpeg`; only a
+version read as below the minimum holds (T35-R20). A tool file is judged once per engine run, and the hourly check runs
+its version again, recorded in the job folder as `<tool>-version.txt` (T35-E11, not yet ruled on by the owner).
 
 ### 9.5 Deletion when space is short (spec 7, P4)
 
@@ -408,9 +409,11 @@ owner). The owner thread writes the day into the record before the folder is del
 The asks come from CheckSpace before a rip and before a remux, and from AwaitingSpace's check (T35-R25). `SpaceShort`
 carries a sentence that says how much room is missing, which the record and the `waiting` notification show; `status`
 does not, since a summary carries a message only for a failed job (T35-R26). The first deletion that fails ends the run,
-and no other rip is asked for (T35-E25, an open question for the owner). A deletion after which the volume shows no more
-free room also ends the run, with its own line in `engine.log` and the asking job's `job.log`, so the engine deletes
-less than "until the check passes or none is left" says, never more (T35-E29, an open question for the owner).
+and no other rip is asked for (T35-E25). A deletion after which the volume shows no more free room also ends the run,
+with its own line in `engine.log` and the asking job's `job.log`, so the engine deletes less than "until the check
+passes or none is left" says, never more (T35-E29). The owner kept both on 2026-12-08 and capped them (OR-1, OR-3):
+nothing more is granted on a volume while an early deletion there has not finished, and after a deletion that freed
+nothing, nothing more is granted on that volume until it shows more room (T35-E32).
 
 ### 9.6 Resume
 
@@ -549,9 +552,9 @@ Read errors, stalls, a hung `makemkvcon` and deletion when space is short cannot
 - **Z15.** "Drive struggling" is shown in `status` and sends no notification.
 - **Z16.** A share call is bounded at 30 s, and the waiting states are checked every 60 s, 10 minutes and hour as part 9.4 lists.
   Settled by pull request 5 (2026-12-08, `docs/phase3/failures.md`): built so. A job that returns and waits again at
-  once is checked half as often each time, up to once an hour (T35-R19, amended by T35-E30, an open question for the
-  owner), and a listing by a step past the 30 s bound is a lost share; the rip's own listing is not (T35-E28 and
-  T35-E31, an open question for the owner).
+  once is checked half as often each time, up to once an hour (T35-R19, amended by T35-E30), and a listing past the
+  30 s bound is a lost share, the rip's own listing too (T35-E28, T35-E33). The owner kept both on 2026-12-08 (OR-2,
+  OR-4).
 - **Z17.** Filing again restarts the retention count.
 - **Z18.** The owner's `retention_days` becomes 30 at acceptance; the default stays 7. The owner was asked and gave no answer, so this is the designer's.
 - **Z19.** Whole-disc copy is the last piece and starts with a trial on two discs; a failed trial comes back to the owner.
