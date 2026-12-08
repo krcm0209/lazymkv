@@ -890,3 +890,100 @@ fn a_job_that_failed_and_waits_again_is_first_checked_after_one_period() {
     first_wait(&h, 4);
     assert_eq!(h.timers().pending(), vec![period], "a job that ended starts again at one period");
 }
+
+/// T35-E32: a volume's hold keeps its two facts apart. The `unfinished` job stands while its job does and ends when
+/// that job is gone or no longer Filed and marked; a report for another job never clears it; the floor ends only
+/// at an ask that reads more room; either fact holds the volume.
+#[test]
+fn a_rooms_hold_keeps_its_two_facts_apart() {
+    let stands = |job: &str| job == "b-1";
+    let mut hold = RoomHold { unfinished: Some("a-1".to_string()), floor: None };
+    // The job of `unfinished` is gone or no longer Filed and marked: the fact ends and the volume is free.
+    assert!(!hold.held(0, &stands));
+    assert_eq!(hold, RoomHold::default());
+    hold.unfinished = Some("b-1".to_string());
+    assert!(hold.held(0, &stands));
+    // A report of another job's deletion, with or without gain, leaves `unfinished` alone; the floor is set.
+    hold.done("a-1", RoomEnd::Deleted);
+    hold.done("a-1", RoomEnd::NoGain { free: 4 });
+    assert_eq!(hold, RoomHold { unfinished: Some("b-1".to_string()), floor: Some(4) });
+    // More room than the floor ends the floor only.
+    assert!(hold.held(9, &stands));
+    assert_eq!(hold, RoomHold { unfinished: Some("b-1".to_string()), floor: None });
+    // A pass naming another job leaves it; one naming the job ends it. The floor stays through a pass.
+    hold.done("c-1", RoomEnd::NoGain { free: 7 });
+    hold.rips_gone(&["a-1".to_string()]);
+    assert_eq!(hold.unfinished.as_deref(), Some("b-1"));
+    hold.rips_gone(&["b-1".to_string()]);
+    assert_eq!(hold, RoomHold { unfinished: None, floor: Some(7) });
+    assert!(hold.held(7, &stands));
+    assert!(!hold.held(8, &stands));
+    // The deletion's own report clears `unfinished` and sets the floor.
+    hold.unfinished = Some("b-1".to_string());
+    hold.done("b-1", RoomEnd::NoGain { free: 3 });
+    assert_eq!(hold, RoomHold { unfinished: None, floor: Some(3) });
+    // The larger floor is kept: a late smaller reading lowers nothing, a larger one raises it.
+    hold.done("c-1", RoomEnd::NoGain { free: 6 });
+    assert_eq!(hold.floor, Some(6));
+    hold.done("d-1", RoomEnd::NoGain { free: 4 });
+    assert_eq!(hold.floor, Some(6));
+    hold.done("d-1", RoomEnd::NoGain { free: 9 });
+    assert_eq!(hold.floor, Some(9));
+}
+
+/// A job as the owner holds it, with a record in `state` and `rip_deleted_unix` as given.
+fn held_job(id: &str, state: State, rip_deleted_unix: Option<u64>) -> Job {
+    let record = lazymkv_core::record::JobRecord {
+        format: lazymkv_core::record::JOB_FORMAT.to_string(),
+        id: id.to_string(),
+        fingerprint: "0".repeat(32),
+        disc_id: None,
+        drive: "tok0".to_string(),
+        created_unix: 1,
+        updated_unix: 1,
+        state,
+        message: None,
+        rip_again: false,
+        profile: lazymkv_core::profile::JOB_PROFILE_FILE.to_string(),
+        plan: None,
+        titles: vec![],
+        filed_unix: Some(1),
+        collisions: vec![],
+        notes: vec![],
+        tuning_copy: None,
+        rip_deleted_unix,
+    };
+    Job {
+        record,
+        settings: lazymkv_core::settings::Settings::default(),
+        generation: 0,
+        disc: None,
+        lookups: Arc::new(Mutex::new(Default::default())),
+        edits: vec![],
+    }
+}
+
+/// T35-E32: the owner's real predicate for the `unfinished` fact, through `room_held_in`: the hold stands only while
+/// its job is among the owner's jobs, `Filed`, with `rip_deleted_unix` set. Gone, no longer `Filed` and unmarked each
+/// end the hold, so the ask is not refused for it; a job that is `Filed` and marked refuses the ask.
+#[test]
+fn the_owners_unfinished_hold_stands_only_for_a_filed_marked_job() {
+    let held = |jobs: &BTreeMap<String, Job>| {
+        let mut holds = BTreeMap::new();
+        holds.insert("/v".to_string(), RoomHold { unfinished: Some("a-1".to_string()), floor: None });
+        let refused = room_held_in(&mut holds, jobs, "/v", 0);
+        assert_eq!(holds.contains_key("/v"), refused, "a volume with no fact is removed");
+        refused
+    };
+    let mut jobs = BTreeMap::new();
+    assert!(!held(&jobs), "the job is gone from the engine's jobs");
+    jobs.insert("a-1".to_string(), held_job("a-1", State::Discarded, Some(5)));
+    assert!(!held(&jobs), "the job is no longer Filed");
+    jobs.insert("a-1".to_string(), held_job("a-1", State::Filed, None));
+    assert!(!held(&jobs), "the job is Filed but not marked");
+    jobs.insert("a-1".to_string(), held_job("a-1", State::Filed, Some(5)));
+    assert!(held(&jobs), "the job is Filed and marked");
+    // Another volume says nothing.
+    let mut holds = BTreeMap::new();
+    assert!(!room_held_in(&mut holds, &jobs, "/w", 0));
+}

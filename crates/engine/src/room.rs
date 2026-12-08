@@ -29,7 +29,24 @@ pub(crate) struct RoomGrant {
 /// Where a job short of room on `volume` asks for a filed job's rip (T35-R22, T35-R23). An answer is a job whose record
 /// already says its rip went early; None when no job may give its rip. Def: T35-13. Use: T35-13.
 pub(crate) trait RoomDesk: Send + Sync {
-    fn ask(&self, for_job: &str, volume: &str) -> Option<RoomGrant>;
+    /// `free` is the free room of the short check that made the asker ask (T35-E32). Def: T35-13. Changed: T35-E32.
+    fn ask(&self, for_job: &str, volume: &str, free: u64) -> Option<RoomGrant>;
+
+    /// Reports how the deletion of the rip `job`, which an earlier ask on `volume` was granted, ended (T35-E32): one
+    /// report per deletion that succeeded, made with the reading of the asker's next check, before its next ask. It
+    /// waits for no answer. A deletion that failed and a grant that was refused report nothing: the hold stands.
+    /// Def: T35-E32. Use: `with_room`.
+    fn done(&self, volume: &str, job: &str, end: RoomEnd);
+}
+
+/// How a granted early deletion ended, as its asker reports it with the next check's reading (T35-E32). Def: T35-E32.
+/// Use: `with_room`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RoomEnd {
+    /// The deletion succeeded and the check after it passed, was short on another volume or showed more room.
+    Deleted,
+    /// The deletion succeeded and the check after it, still short on the volume, read `free`, no higher than before.
+    NoGain { free: u64 },
 }
 
 /// The longest an asking thread waits for the owner thread before it gives up. The owner reads no share to answer,
@@ -83,10 +100,11 @@ impl EngineDesk {
 }
 
 impl RoomDesk for EngineDesk {
-    fn ask(&self, for_job: &str, volume: &str) -> Option<RoomGrant> {
+    fn ask(&self, for_job: &str, volume: &str, free: u64) -> Option<RoomGrant> {
         let (reply, answer) = channel();
         let ask = Ask::new();
-        let asked = Msg::RoomAsk { for_job: for_job.to_string(), volume: volume.to_string(), ask: ask.clone(), reply };
+        let (for_job, volume) = (for_job.to_string(), volume.to_string());
+        let asked = Msg::RoomAsk { for_job, volume, free, ask: ask.clone(), reply };
         self.sender.send(asked).ok()?;
         let until = Instant::now() + ANSWER_LIMIT;
         loop {
@@ -104,6 +122,11 @@ impl RoomDesk for EngineDesk {
             }
         }
     }
+
+    /// Sends `Msg::RoomDone` on this thread's own sender, so it reaches the owner before this thread's next ask.
+    fn done(&self, volume: &str, job: &str, end: RoomEnd) {
+        let _ = self.sender.send(Msg::RoomDone { volume: volume.to_string(), job: job.to_string(), end });
+    }
 }
 
 /// A desk that never grants a rip, for the checks' tests. Def: T35-13. Use: T35-13.
@@ -112,9 +135,11 @@ pub(crate) struct NoRoom;
 
 #[cfg(test)]
 impl RoomDesk for NoRoom {
-    fn ask(&self, _for_job: &str, _volume: &str) -> Option<RoomGrant> {
+    fn ask(&self, _for_job: &str, _volume: &str, _free: u64) -> Option<RoomGrant> {
         None
     }
+
+    fn done(&self, _volume: &str, _job: &str, _end: RoomEnd) {}
 }
 
 /// Sentence 18: `cleanup: <id>: its rip is deleted early to make room for job <other>`. Def: T35-13. Use: T35-13.
@@ -148,8 +173,18 @@ pub(crate) fn no_more_room(root: &str, id: &str, other: &str) -> String {
 /// `staging_volume` whose free room is no higher than before that deletion ends the run too, as on a share with a
 /// recycle bin or snapshots: sentence 22 goes to `for_job`'s `job.log` and to `engine.log`, no other rip is asked for,
 /// and the short check is the answer (ruling T35-E29). A deletion that raised the free room, but not enough, goes on.
+/// Each ask carries the free room of the short check that made it (`short.free`), and the owner keeps one hold per
+/// volume (ruling T35-E32; the owner's rulings OR-1 and OR-3): while an early deletion it granted has not finished, and
+/// after one that freed nothing until the volume shows more room than that, it grants nothing more there. So the run
+/// tells the desk how a granted deletion ended (`RoomDesk::done`), once per deletion that succeeded and with the
+/// reading of the next check, right after it and before anything else: `RoomEnd::NoGain` with that free room when the
+/// check is still short on `staging_volume` and reads no more than before the deletion (sentence 22 is written then,
+/// before the cancel test, so a floor is never set without it), `RoomEnd::Deleted` for any other answer. So the owner's
+/// hold on the deletion stands until the asker has read the room after it. A deletion that failed and a grant that was
+/// refused report nothing, so the hold stands and a share that refuses deletions loses no other filed job's rip at each
+/// later check.
 /// The check that gave SpaceShort answered the staging volume's free space just before, so the share holding the
-/// granted folder has answered. Def: T35-13. Use: T35-13. Changed: whole-branch review B2.
+/// granted folder has answered. Def: T35-13. Use: T35-13. Changed: whole-branch review B2, T35-E32.
 pub(crate) fn with_room(
     desk: &dyn RoomDesk,
     for_job: &str,
@@ -164,22 +199,28 @@ pub(crate) fn with_room(
     loop {
         let checked = check();
         let short = checked.short.as_ref().filter(|short| short.volume == staging_volume);
-        let Some(short) = short.filter(|_| checked.event == Event::SpaceShort) else {
+        let short = short.filter(|_| checked.event == Event::SpaceShort);
+        // One report per deletion, made with this check's reading, before anything else (T35-E32).
+        if let Some((job, before)) = deleted_last.take() {
+            match short.filter(|short| short.free <= before) {
+                Some(short) => {
+                    let line = no_more_room(&short.root, &job, for_job);
+                    log(Some(for_job), line.clone());
+                    log(None, line);
+                    desk.done(staging_volume, &job, RoomEnd::NoGain { free: short.free });
+                    return checked;
+                }
+                None => desk.done(staging_volume, &job, RoomEnd::Deleted),
+            }
+        }
+        let Some(short) = short else {
             return checked;
         };
         if cancelled() {
             return checked;
         }
-        if let Some((job, before)) = deleted_last.take() {
-            if short.free <= before {
-                let line = no_more_room(&short.root, &job, for_job);
-                log(Some(for_job), line.clone());
-                log(None, line);
-                return checked;
-            }
-        }
         let free_before = short.free;
-        let Some(RoomGrant { job, staging_root }) = desk.ask(for_job, staging_volume) else {
+        let Some(RoomGrant { job, staging_root }) = desk.ask(for_job, staging_volume, short.free) else {
             return checked;
         };
         let refused = if !granted.insert(job.clone()) {
@@ -240,23 +281,48 @@ mod tests {
         grants: Mutex<VecDeque<String>>,
         root: String,
         asked: Mutex<Vec<(String, String)>>,
+        /// Each ask's free room and each `done`, in the order they came.
+        events: Mutex<Vec<DeskEvent>>,
+    }
+
+    /// What reached the desk, in order.
+    #[derive(Debug, PartialEq, Eq)]
+    enum DeskEvent {
+        Ask(u64),
+        Done(String, String, RoomEnd),
+        /// A check ran.
+        Check,
     }
 
     impl Desk {
         fn new(root: &str, jobs: &[String]) -> Desk {
-            Desk { grants: Mutex::new(jobs.iter().cloned().collect()), root: root.to_string(), asked: Mutex::default() }
+            Desk {
+                grants: Mutex::new(jobs.iter().cloned().collect()),
+                root: root.to_string(),
+                asked: Mutex::default(),
+                events: Mutex::default(),
+            }
         }
 
         fn asked(&self) -> Vec<(String, String)> {
             self.asked.lock().unwrap().clone()
         }
+
+        fn events(&self) -> Vec<DeskEvent> {
+            std::mem::take(&mut *self.events.lock().unwrap())
+        }
     }
 
     impl RoomDesk for Desk {
-        fn ask(&self, for_job: &str, volume: &str) -> Option<RoomGrant> {
+        fn ask(&self, for_job: &str, volume: &str, free: u64) -> Option<RoomGrant> {
             self.asked.lock().unwrap().push((for_job.to_string(), volume.to_string()));
+            self.events.lock().unwrap().push(DeskEvent::Ask(free));
             let job = self.grants.lock().unwrap().pop_front()?;
             Some(RoomGrant { job, staging_root: self.root.clone() })
+        }
+
+        fn done(&self, volume: &str, job: &str, end: RoomEnd) {
+            self.events.lock().unwrap().push(DeskEvent::Done(volume.to_string(), job.to_string(), end));
         }
     }
 
@@ -474,6 +540,108 @@ mod tests {
         assert!(lines.iter().all(|(_, line)| !line.contains("shows no more room")), "{lines:?}");
     }
 
+    /// T35-E32: each ask carries the free room of the short check that made it, and a deletion that succeeded is
+    /// reported once, right after the next check ran and before the next ask.
+    #[test]
+    fn an_ask_carries_the_free_room_and_a_deletion_is_reported_after_the_next_check() {
+        let (_s, root) = staging("room-reports");
+        let desk = Desk::new(&root, &[id(1), id(2)]);
+        let (lines, runs) = (Lines::default(), Cell::new(0));
+        let mut check = || {
+            runs.set(runs.get() + 1);
+            desk.events.lock().unwrap().push(DeskEvent::Check);
+            if runs.get() <= 2 {
+                SpaceCheck::short("/s", "/s", 10, 100 * runs.get() as u64)
+            } else {
+                SpaceCheck::ok()
+            }
+        };
+        with_room(&desk, &asker(), "/s", &mut check, &logger(&lines), &|| false);
+        let done = |n: u64| DeskEvent::Done("/s".to_string(), id(n), RoomEnd::Deleted);
+        let expected = [
+            DeskEvent::Check,
+            DeskEvent::Ask(100),
+            DeskEvent::Check,
+            done(1),
+            DeskEvent::Ask(200),
+            DeskEvent::Check,
+            done(2),
+        ];
+        assert_eq!(desk.events(), expected);
+    }
+
+    /// T35-E32: a deletion after which the check is still short and reads no more than before it reports `NoGain` with
+    /// the free room that check read (3, not the 4 read before), and no `Deleted`; the run ends there.
+    #[test]
+    fn a_deletion_after_which_the_room_is_no_higher_reports_no_gain_with_the_reading_after_it() {
+        let (_s, root) = staging("room-reports-no-gain");
+        let desk = Desk::new(&root, &[id(1), id(2)]);
+        let (lines, runs) = (Lines::default(), Cell::new(0));
+        let mut check = || {
+            runs.set(runs.get() + 1);
+            SpaceCheck::short("/s", "/s", 10, if runs.get() == 1 { 4 } else { 3 })
+        };
+        with_room(&desk, &asker(), "/s", &mut check, &logger(&lines), &|| false);
+        let done = |end| DeskEvent::Done("/s".to_string(), id(1), end);
+        assert_eq!(desk.events(), [DeskEvent::Ask(4), done(RoomEnd::NoGain { free: 3 })]);
+        assert_eq!(lines.borrow().iter().filter(|(job, _)| job.is_none()).count(), 1);
+    }
+
+    /// T35-E32: a deletion after which the check passes reports `Deleted`; so does one after which the room rose but
+    /// stays short, and the run goes on to the next ask.
+    #[test]
+    fn a_deletion_after_which_the_check_passes_or_the_room_rose_reports_deleted() {
+        let (_s, root) = staging("room-reports-deleted");
+        let desk = Desk::new(&root, &[id(1)]);
+        let (runs, lines) = (Cell::new(0), Lines::default());
+        with_room(&desk, &asker(), "/s", &mut short_then_ok("/s", 1, &runs), &logger(&lines), &|| false);
+        assert_eq!(desk.events(), [DeskEvent::Ask(1), DeskEvent::Done("/s".to_string(), id(1), RoomEnd::Deleted)]);
+        let (_s, root) = staging("room-reports-deleted-rose");
+        let desk = Desk::new(&root, &[id(1), id(2)]);
+        let runs = Cell::new(0);
+        with_room(&desk, &asker(), "/s", &mut short_then_ok("/s", 2, &runs), &logger(&lines), &|| false);
+        let done = |n: u64| DeskEvent::Done("/s".to_string(), id(n), RoomEnd::Deleted);
+        assert_eq!(desk.events(), [DeskEvent::Ask(1), done(1), DeskEvent::Ask(2), done(2)]);
+    }
+
+    /// T35-E32: a run cancelled after a deletion that freed nothing still reports `NoGain` and writes sentence 22, so
+    /// a floor is never set without it.
+    #[test]
+    fn a_cancelled_run_after_a_deletion_that_freed_nothing_still_reports_no_gain() {
+        let (_s, root) = staging("room-reports-cancelled");
+        let desk = Desk::new(&root, &[id(1), id(2)]);
+        let (cancel, runs, lines) = (Cell::new(false), Cell::new(0), Lines::default());
+        let mut check = || {
+            runs.set(runs.get() + 1);
+            // The step is cancelled while the second check runs.
+            cancel.set(runs.get() == 2);
+            SpaceCheck::short("/s", "/s", 10, if runs.get() == 1 { 4 } else { 3 })
+        };
+        with_room(&desk, &asker(), "/s", &mut check, &logger(&lines), &|| cancel.get());
+        let events = desk.events();
+        assert_eq!(events.last(), Some(&DeskEvent::Done("/s".to_string(), id(1), RoomEnd::NoGain { free: 3 })));
+        let lines = lines.into_inner();
+        assert!(lines.iter().any(|(job, line)| job.is_none() && line.contains("shows no more room")), "{lines:?}");
+    }
+
+    /// T35-E32: a deletion that failed reports nothing, and neither does a grant that was refused.
+    #[test]
+    fn a_deletion_that_failed_and_a_refused_grant_report_nothing() {
+        let s = Scratch::new("room-reports-nothing");
+        s.write(&format!("staging/{}", id(1)), "not a folder");
+        let root = s.0.join("staging").display().to_string();
+        let desk = Desk::new(&root, &[id(1)]);
+        let (runs, lines) = (Cell::new(0), Lines::default());
+        with_room(&desk, &asker(), "/s", &mut short_then_ok("/s", 2, &runs), &logger(&lines), &|| false);
+        assert_eq!(desk.events(), [DeskEvent::Ask(1)]);
+        let desk = Desk::new(&root, &["..".to_string(), asker()]);
+        let mut check = short_then_ok("/s", usize::MAX, &runs);
+        with_room(&desk, &asker(), "/s", &mut check, &logger(&lines), &|| false);
+        let events = desk.events();
+        assert!(events.iter().all(|event| matches!(event, DeskEvent::Ask(_))), "{events:?}");
+        assert_eq!(events.len(), 3);
+    }
+
     /// The engine's desk gives the owner's answer, and None once the engine stops or when the owner is gone, so a stop
     /// never waits on an ask.
     #[test]
@@ -482,7 +650,7 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let desk = EngineDesk::new(sender, Arc::clone(&stop));
         let owner = std::thread::spawn(move || {
-            if let Ok(Msg::RoomAsk { for_job, volume, ask, reply }) = inbox.recv() {
+            if let Ok(Msg::RoomAsk { for_job, volume, ask, reply, .. }) = inbox.recv() {
                 assert!(ask.claim());
                 let _ = reply.send(Some(RoomGrant { job: for_job, staging_root: volume }));
             }
@@ -491,13 +659,13 @@ mod tests {
             assert!(matches!(second, Ok(Msg::RoomAsk { .. })));
             second
         });
-        let granted = desk.ask("a-1", "/s");
+        let granted = desk.ask("a-1", "/s", 5);
         assert_eq!(granted, Some(RoomGrant { job: "a-1".to_string(), staging_root: "/s".to_string() }));
         stop.store(true, Ordering::SeqCst);
-        assert_eq!(desk.ask("a-1", "/s"), None);
+        assert_eq!(desk.ask("a-1", "/s", 5), None);
         drop(owner.join().unwrap());
         stop.store(false, Ordering::SeqCst);
-        assert_eq!(desk.ask("a-1", "/s"), None);
+        assert_eq!(desk.ask("a-1", "/s", 5), None);
     }
 
     /// A grant that is not a job's folder, or that names the asking job, deletes nothing.
@@ -551,8 +719,8 @@ mod tests {
             drop(reply);
             claimed
         });
-        assert_eq!(desk.ask(&asker(), "/s"), Some(RoomGrant { job: id(1), staging_root: "/s".to_string() }));
-        assert_eq!(desk.ask(&asker(), "/s"), None);
+        assert_eq!(desk.ask(&asker(), "/s", 5), Some(RoomGrant { job: id(1), staging_root: "/s".to_string() }));
+        assert_eq!(desk.ask(&asker(), "/s", 5), None);
         gave_up.send(()).unwrap();
         assert!(!owner.join().unwrap(), "the owner claimed an ask its asker gave up");
     }

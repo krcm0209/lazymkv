@@ -70,7 +70,7 @@ use crate::refile::{checked_rip, retention_ended, spawn_check, RipState};
 use crate::restart::{holds_slot, plan_restart, reads_drive, rebuild_book};
 use crate::review_build::spawn_review;
 use crate::review_store::{self, label_entries, LabelEntry, Reviewed};
-use crate::room::{deleted_early, Ask, EngineDesk, RoomDesk, RoomGrant};
+use crate::room::{deleted_early, Ask, EngineDesk, RoomDesk, RoomEnd, RoomGrant};
 use crate::selftest::{
     first_selftest, not_checked, CheckEnv, JudgedTools, MakeMkv, MakeMkvState, RecheckJob, RoomLog,
 };
@@ -312,8 +312,16 @@ pub(crate) enum Msg {
     IdentityFetched { client: u64, id: Option<u64>, job: String, fetched: Result<Vec<SavedFile>, String> },
     /// A job short of room on `volume` asks for a filed job's rip (design part 9.5; T35-R22, T35-R23): `reply` gets the
     /// job whose record now says its rip went early, or None. `ask` is the handshake the owner claims before it writes
-    /// a mark, so no mark is written for an asker that gave up. Def: T35-13. Use: T35-13.
-    RoomAsk { for_job: String, volume: String, ask: Ask, reply: Sender<Option<RoomGrant>> },
+    /// a mark, so no mark is written for an asker that gave up. `free` is the free room of the short check that made
+    /// the job ask (ruling T35-E32). Def: T35-13. Use: T35-13. Changed: T35-E32.
+    RoomAsk { for_job: String, volume: String, free: u64, ask: Ask, reply: Sender<Option<RoomGrant>> },
+    /// How the early deletion of `job`'s rip, granted on `volume`, ended (ruling T35-E32): one report per deletion,
+    /// made with the reading of the asker's next check, sent before its next ask and answered by
+    /// nothing. Def: T35-E32. Use: T35-E32.
+    RoomDone { volume: String, job: String, end: RoomEnd },
+    /// A cleanup pass found the rip of each of `jobs`, marked as gone early, gone (`PassDone::rip_gone`; ruling
+    /// T35-E32). Def: T35-E32. Use: T35-E32.
+    RipsGone { jobs: Vec<String> },
     /// A cleanup pass found every root of the discarded job reached and nothing of the job left on it (T35-R29), so
     /// the later passes of this engine run ask no share for it. Def: T35-15. Use: T35-15.
     DiscardCleaned { job: String },
@@ -566,11 +574,17 @@ impl EngineHandle {
     /// Sends `Msg::RoomAsk` for `for_job` on `volume` with `ask` and gives the channel of its answer (design part 9.5).
     /// Def: T35-13 fix round 1. Use: T35-13.
     #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn ask_room(&self, for_job: &str, volume: &str, ask: Ask) -> Receiver<Option<RoomGrant>> {
+    pub(crate) fn ask_room(&self, for_job: &str, volume: &str, free: u64, ask: Ask) -> Receiver<Option<RoomGrant>> {
         let (reply, answer) = channel();
-        let asked = Msg::RoomAsk { for_job: for_job.to_string(), volume: volume.to_string(), ask, reply };
-        let _ = self.sender.send(asked);
+        let (for_job, volume) = (for_job.to_string(), volume.to_string());
+        let _ = self.sender.send(Msg::RoomAsk { for_job, volume, free, ask, reply });
         answer
+    }
+
+    /// Sends `Msg::RoomDone` as an asker does (ruling T35-E32). Def: T35-E32. Use: T35-E32.
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn room_done(&self, volume: &str, job: &str, end: RoomEnd) {
+        let _ = self.sender.send(Msg::RoomDone { volume: volume.to_string(), job: job.to_string(), end });
     }
 
     /// Sends `Msg::TuningCopy` (design part 7.5). Def: T5-19. Use: T5-19.
@@ -1224,6 +1238,67 @@ impl Cleaned {
     }
 }
 
+/// Why nothing more is granted on a volume (ruling T35-E32; the owner's rulings OR-1 and OR-3). Either fact holds the
+/// volume, and the two are independent: one asker's report never clears the other's fact. Def: T35-E32.
+/// Use: `Owner::room_for`.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct RoomHold {
+    /// The job whose early deletion was granted and is not known to have finished.
+    unfinished: Option<String>,
+    /// The free room read after a deletion that freed nothing: nothing is granted until an ask reads more.
+    floor: Option<u64>,
+}
+
+impl RoomHold {
+    /// Whether the volume is held for an ask that read `free`; a fact that ended is cleared. `unfinished_stands` says
+    /// whether the job of `unfinished` is still `Filed` with its mark. Def: T35-E32. Use: `Owner::room_held`.
+    fn held(&mut self, free: u64, unfinished_stands: &dyn Fn(&str) -> bool) -> bool {
+        if self.unfinished.as_deref().is_some_and(|job| !unfinished_stands(job)) {
+            self.unfinished = None;
+        }
+        if self.floor.is_some_and(|floor| free > floor) {
+            self.floor = None;
+        }
+        self.unfinished.is_some() || self.floor.is_some()
+    }
+
+    /// A report of how `job`'s deletion ended: `unfinished` is cleared when it is that job, never another; `NoGain`
+    /// raises the floor to its free room when that is higher than the floor there is (the larger floor is kept, so a
+    /// late report of a smaller reading lowers nothing). Def: T35-E32. Use: `Owner::room_done`.
+    fn done(&mut self, job: &str, end: RoomEnd) {
+        if self.unfinished.as_deref() == Some(job) {
+            self.unfinished = None;
+        }
+        if let RoomEnd::NoGain { free } = end {
+            self.floor = Some(self.floor.map_or(free, |floor| floor.max(free)));
+        }
+    }
+
+    /// A pass found the rips of `jobs` gone: `unfinished` is cleared when it is one of them; the floor stays.
+    fn rips_gone(&mut self, jobs: &[String]) {
+        if self.unfinished.as_ref().is_some_and(|job| jobs.contains(job)) {
+            self.unfinished = None;
+        }
+    }
+}
+
+/// `Owner::room_held` over the owner's holds and jobs (ruling T35-E32): the real predicate of the `unfinished` fact is
+/// that its job is still among `jobs`, `Filed`, with `rip_deleted_unix` set. A volume left with neither fact is
+/// removed. Def: T35-E32. Use: `Owner::room_held`.
+fn room_held_in(holds: &mut BTreeMap<String, RoomHold>, jobs: &BTreeMap<String, Job>, volume: &str, free: u64) -> bool {
+    let Some(hold) = holds.get_mut(volume) else {
+        return false;
+    };
+    let stands = |job: &str| {
+        jobs.get(job).is_some_and(|job| job.record.state == State::Filed && job.record.rip_deleted_unix.is_some())
+    };
+    let held = hold.held(free, &stands);
+    if !held {
+        holds.remove(volume);
+    }
+    held
+}
+
 /// The timed checks of the waiting jobs (design part 9.4; T35-R18, T35-R19, T35-E30). Kept in the owner thread's
 /// memory only, so a restart starts every count again and arms a timer for each loaded job that waits.
 /// Def: T35-11. Use: T35-11.
@@ -1492,6 +1567,9 @@ struct Owner {
     /// The discarded jobs whose data a pass found gone on every root (T35-R29), handed to later passes
     /// `without_roots`. Def: T35-15. Use: T35-15.
     cleaned: Cleaned,
+    /// Why nothing more is granted on each volume (ruling T35-E32), in memory only: a restart forgets them, as it
+    /// forgets `cleaned`. Def: T35-E32. Use: `room_for`.
+    room_holds: BTreeMap<String, RoomHold>,
     /// The jobs with a dataset copy thread running (design part 7.5).
     copies: BTreeSet<String>,
     /// Sent the job's id at the end of each copy attempt, for the testkit (`TestHooks::copy_done`).
@@ -1631,6 +1709,7 @@ impl Owner {
             cleanup_again: false,
             cleanup_done,
             cleaned: Cleaned::default(),
+            room_holds: BTreeMap::new(),
             copies: BTreeSet::new(),
             copy_done,
             copy_with,
@@ -1884,9 +1963,11 @@ impl Owner {
             Msg::RefileChecked { client, id, job, checked } => self.refile_checked(client, id, &job, checked),
             Msg::IdentitySearched { client, id, answer } => self.reply(client, id, answer),
             Msg::IdentityFetched { client, id, job, fetched } => self.identity_fetched(client, id, &job, fetched),
-            Msg::RoomAsk { for_job, volume, ask, reply } => {
-                let _ = reply.send(self.room_for(&for_job, &volume, &ask));
+            Msg::RoomAsk { for_job, volume, free, ask, reply } => {
+                let _ = reply.send(self.room_for(&for_job, &volume, free, &ask));
             }
+            Msg::RoomDone { volume, job, end } => self.room_done(volume, &job, end),
+            Msg::RipsGone { jobs } => self.rips_gone(&jobs),
             Msg::DiscardCleaned { job } => self.cleaned.note(job),
         }
     }
@@ -1948,6 +2029,9 @@ impl Owner {
             }
             // A pass that ran on during the forced shutdown found the job's data gone, as outside one.
             Msg::DiscardCleaned { job } => self.cleaned.note(job),
+            // The reports of the rooms are dropped like the asks, not the holds: a stop or a forced shutdown grants
+            // nothing, and a restart forgets the holds (ruling T35-E32).
+            Msg::RoomDone { .. } | Msg::RipsGone { .. } => {}
             // The forced shutdown cancelled every running rip and bumped its generation, so no mark is taken.
             Msg::Drive(_)
             | Msg::Struggling { .. }
@@ -1977,8 +2061,8 @@ impl Owner {
     /// checked or queued (`refiling`), so its rip is never deleted under it (ruling T33-R15). A Discarded job that an
     /// earlier pass of this engine run found cleaned (`cleaned`) is handed `without_roots`, so no share is asked for it
     /// and no root's line counts it as skipped; its TMDb copies still go (T35-R29). The pass sends `Msg::Refresh` for
-    /// each job whose TMDb copy it deleted and `Msg::DiscardCleaned` for each discarded job it found cleaned, both
-    /// before `Msg::CleanupDone`.
+    /// each job whose TMDb copy it deleted, `Msg::DiscardCleaned` for each discarded job it found cleaned and one
+    /// `Msg::RipsGone` for the marked jobs whose rip it found gone (T35-E32), all before `Msg::CleanupDone`.
     fn start_cleanup(&mut self) {
         self.start_copies();
         for id in std::mem::take(&mut self.refresh_failed) {
@@ -2031,6 +2115,10 @@ impl Owner {
             // T35-R29: so is every discarded job the pass found cleaned.
             for job in done.cleaned {
                 let _ = sender.send(Msg::DiscardCleaned { job });
+            }
+            // T35-E32: so are the marked jobs whose rip the pass found gone.
+            if !done.rip_gone.is_empty() {
+                let _ = sender.send(Msg::RipsGone { jobs: done.rip_gone });
             }
             let _ = sender.send(Msg::CleanupDone);
         }));
@@ -4535,9 +4623,19 @@ impl Owner {
     /// now and is written (`Store::write_record`) before anything else; then it becomes the job's record and is
     /// published, engine.log gets sentence 18, and the grant names the job and its staging root. A record that cannot
     /// be written grants nothing: engine.log gets `<id>: state.json could not be written for the early deletion:
-    /// <error>`, the record stays as it was and the answer is None (T35-R23). Def: T35-13. Use: T35-13.
-    fn room_for(&mut self, for_job: &str, volume: &str, ask: &Ask) -> Option<RoomGrant> {
+    /// <error>`, the record stays as it was and the answer is None (T35-R23). Before it picks a job it looks at the
+    /// hold of `volume` (ruling T35-E32; the owner's rulings OR-1 and OR-3, the asker's `free` is the free room of its
+    /// short check). While the volume is held (`room_held`) the answer is None. After a grant the volume's
+    /// `unfinished` is the job, which stays until its asker reports on the deletion with the reading of its next
+    /// check (`room_done`), a pass finds the rip gone (`rips_gone`), or the job is gone or no longer `Filed` with its
+    /// mark (`room_held`); so no other asker is granted in between. An asker that gave up and a record that could not
+    /// be written set no hold. A hold on one volume says nothing of another. Def: T35-13. Use: T35-13.
+    /// Changed: T35-E32.
+    fn room_for(&mut self, for_job: &str, volume: &str, free: u64, ask: &Ask) -> Option<RoomGrant> {
         if self.drive_stop.load(Ordering::SeqCst) {
+            return None;
+        }
+        if self.room_held(volume, free) {
             return None;
         }
         let shares = self.parts.shares.as_ref();
@@ -4579,7 +4677,36 @@ impl Owner {
         }
         self.publish(&id);
         self.store.log(&deleted_early(&id, for_job));
+        self.room_holds.entry(volume.to_string()).or_default().unfinished = Some(id.clone());
         Some(RoomGrant { job: id, staging_root })
+    }
+
+    /// Whether `volume` is held for an ask that read `free` (ruling T35-E32): its `unfinished` job is still `Filed`
+    /// with `rip_deleted_unix` set, or its `floor` is not below `free`. A fact that ended is cleared, and an entry with
+    /// neither is removed. An ask whose reading was taken before another asker's deletion can pass a floor set after
+    /// it: the window is the time between a check and its ask. Def: T35-E32. Use: `room_for`.
+    fn room_held(&mut self, volume: &str, free: u64) -> bool {
+        room_held_in(&mut self.room_holds, &self.jobs, volume, free)
+    }
+
+    /// `Msg::RoomDone` (ruling T35-E32): the one report of `job`'s deletion, made with the next check's reading.
+    /// `unfinished` is cleared when it is `job`, never another job; `NoGain { free }` raises the volume's floor to
+    /// `free` when that is higher than the floor there is. Def: T35-E32. Use: T35-E32.
+    fn room_done(&mut self, volume: String, job: &str, end: RoomEnd) {
+        let hold = self.room_holds.entry(volume.clone()).or_default();
+        hold.done(job, end);
+        if *hold == RoomHold::default() {
+            self.room_holds.remove(&volume);
+        }
+    }
+
+    /// `Msg::RipsGone` (ruling T35-E32): each volume's `unfinished` that is one of `jobs` ends, since a pass found that
+    /// job's rip gone; floors stay. A waiting job's check after the pass asks again. Def: T35-E32. Use: T35-E32.
+    fn rips_gone(&mut self, jobs: &[String]) {
+        for hold in self.room_holds.values_mut() {
+            hold.rips_gone(jobs);
+        }
+        self.room_holds.retain(|_, hold| *hold != RoomHold::default());
     }
 
     /// Queues a self-test or a re-check; they run one at a time, each on its own thread (design part 4.4).

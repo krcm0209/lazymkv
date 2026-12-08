@@ -1378,6 +1378,8 @@ fn a_filed_job_whose_retention_has_ended_is_never_picked_for_room() {
     let state = |id: &str| fs::read(h.job_dir(id).join("state.json")).unwrap();
     let (before_a, before_b) = (state(a), state(b));
     assert_eq!(h.ask_room("asker-1", false).as_deref(), Some(c.as_str()));
+    // C's deletion has finished, so no hold of T35-E32 refuses the next ask.
+    h.room_done(c, None);
     assert_eq!(state(a), before_a);
     assert_eq!(state(b), before_b);
     assert_eq!(h.record(a).rip_deleted_unix, None);
@@ -1411,9 +1413,10 @@ fn an_ask_the_asker_gave_up_marks_nothing() {
     assert!(h.record(a).rip_deleted_unix.is_some());
 }
 
-/// Fix round 1 of Task 13 (I3): two jobs short of room at once get different rips, never the same one, and no more
-/// is granted than was asked for: two asks on two threads take the two filed jobs, each marked once, and a third ask
-/// gets none.
+/// Fix round 1 of Task 13 (I3), changed by T35-E32 (the owner's ruling OR-1): two jobs short of room at once get
+/// different rips, never the same one, and no more is granted than was asked for. Two asks on two threads: one takes
+/// a filed job, the other is refused while that deletion has not finished. Once it has, the next ask takes the other
+/// filed job, each marked once, and a third ask gets none. Before T35-E32 both asks of the first step were granted.
 #[test]
 fn two_short_jobs_at_once_get_different_rips() {
     let (h, _c, ids) = filed_jobs(&[], json!({}), 2);
@@ -1422,7 +1425,10 @@ fn two_short_jobs_at_once_get_different_rips() {
         let second = scope.spawn(|| h.ask_room("asker-2", false));
         (first.join().unwrap(), second.join().unwrap())
     });
-    let mut granted = vec![first.expect("the first asker got a rip"), second.expect("the second asker got a rip")];
+    let mut granted: Vec<String> = first.iter().chain(second.iter()).cloned().collect();
+    assert_eq!(granted.len(), 1, "{first:?} {second:?}: the second asker was granted while the first rip was going");
+    h.room_done(&granted[0], None);
+    granted.push(h.ask_room("asker-2", false).expect("the next ask got the other rip"));
     granted.sort();
     assert_eq!(granted, ids);
     assert_eq!(h.ask_room("asker-3", false), None);
@@ -1503,6 +1509,118 @@ fn a_filed_job_being_filed_again_is_never_deleted_for_room() {
     assert_eq!(h.record(&a).rip_deleted_unix, None);
     assert!(!h.engine_log().contains("deleted early"), "{}", h.engine_log());
     drop(gate);
+}
+
+/// Makes A's staging folder a file, so the deletion of A's rip fails on every system (sentence 19).
+fn make_the_rip_undeletable(h: &Harness, id: &str) {
+    fs::remove_dir_all(h.staging().join(id)).unwrap();
+    fs::write(h.staging().join(id), b"not a folder").unwrap();
+}
+
+/// T35-E32, the owner's ruling OR-1 ("grant nothing more on a volume while an early deletion there has not
+/// finished"): A's rip cannot be deleted, so the short job writes sentence 19 for A and waits for space. Its timed
+/// check marks nothing more: B's record has no `rip_deleted_unix`, B's rip is there and no sentence 18 names B. Then
+/// A's rip is made deletable and a cleanup pass deletes it, which ends the hold; the job's check after the pass is
+/// granted B's rip and the job goes on (the room is enough after B's rip, as the stand-in's free room is read: it
+/// shows the job short once more, then plenty).
+#[test]
+fn while_an_early_deletion_has_not_finished_no_other_rip_is_granted_on_the_volume() {
+    let (h, mut c, ids) = filed_jobs(&[], json!({}), 2);
+    let (a, b) = (&ids[0], &ids[1]);
+    make_the_rip_undeletable(&h, a);
+    let staging = root(h.staging());
+    h.shares().set_free(&staging, 1);
+    let next = next_job(&h, &mut c, b);
+    c.until_state(Some(&next), "AwaitingSpace");
+    armed_again(&h, &[SPACE_CHECK_MINUTES]);
+    assert!(h.record(a).rip_deleted_unix.is_some());
+    let log = h.engine_log();
+    assert!(log.contains(&format!("cleanup: {a}: its rip could not be deleted early: ")), "{log}");
+    assert_eq!(h.record(b).rip_deleted_unix, None);
+    // The next timed check asks again with the same free room: nothing more is granted.
+    h.timers().fire_lasting(SPACE_CHECK_MINUTES);
+    armed_again(&h, &[SPACE_CHECK_MINUTES]);
+    assert_eq!(h.state_of(&next), "AwaitingSpace");
+    assert_eq!(h.record(b).rip_deleted_unix, None, "a second filed job was marked while A's deletion had not ended");
+    assert!(rip_there(h.staging(), b), "B's rip went");
+    assert!(!h.engine_log().contains(&format!("cleanup: {b}: its rip is deleted early")), "{}", h.engine_log());
+    // A's rip is deletable now; the pass deletes it and ends the hold, and the job's check after the pass takes B's.
+    fs::remove_file(h.staging().join(a)).unwrap();
+    fs::create_dir_all(h.staging().join(a).join("rip").join(KEY)).unwrap();
+    fs::write(h.staging().join(a).join("rip").join(KEY).join("film.mkv"), b"rip").unwrap();
+    h.shares().set_free(&staging, 1);
+    h.shares().set_free_after(&staging, 1, u64::MAX);
+    h.run_cleanup();
+    c.until_state(Some(&next), "Planned");
+    h.settle();
+    assert!(!h.staging().join(a).join("rip").exists(), "the pass left A's rip");
+    assert!(h.record(b).rip_deleted_unix.is_some(), "the job after the pass was not granted B's rip");
+    assert!(!rip_there(h.staging(), b), "B's rip is still there");
+    assert!(h.engine_log().contains(&went_early(b, &next)), "{}", h.engine_log());
+    assert!(h.transitions(&next).iter().any(|line| line.event == Some(Event::SpaceFreed)));
+}
+
+/// T35-E32, the owner's ruling OR-3 ("after a deletion that freed nothing, grant nothing more on that volume until it
+/// shows more room"): A's rip goes and the free room does not rise (sentence 22), so the job waits. Its next timed
+/// check reads the same free room and marks nothing: B keeps its rip and its record. Then the volume shows more room,
+/// still short of the need, and the next check is granted B's rip.
+#[test]
+fn after_a_deletion_that_freed_no_room_nothing_is_granted_until_the_volume_shows_more_room() {
+    let (h, mut c, ids) = filed_jobs(&[], json!({}), 2);
+    let (a, b) = (&ids[0], &ids[1]);
+    let staging = root(h.staging());
+    h.shares().set_free(&staging, 1);
+    let next = next_job(&h, &mut c, b);
+    c.until_state(Some(&next), "AwaitingSpace");
+    armed_again(&h, &[SPACE_CHECK_MINUTES]);
+    assert!(!h.staging().join(a).join("rip").exists(), "A's rip is still there");
+    assert!(h.record(a).rip_deleted_unix.is_some());
+    assert!(h.engine_log().contains(&format!("cleanup: {staging} shows no more room after the rip of {a}")));
+    h.timers().fire_lasting(SPACE_CHECK_MINUTES);
+    armed_again(&h, &[SPACE_CHECK_MINUTES]);
+    assert_eq!(h.record(b).rip_deleted_unix, None, "B was marked with no more room shown");
+    assert!(rip_there(h.staging(), b), "B's rip went");
+    // More room, still short.
+    h.shares().set_free(&staging, 2);
+    h.timers().fire_lasting(SPACE_CHECK_MINUTES);
+    armed_again(&h, &[SPACE_CHECK_MINUTES]);
+    assert!(h.record(b).rip_deleted_unix.is_some(), "B was not granted once the volume showed more room");
+    assert!(!rip_there(h.staging(), b), "B's rip is still there");
+    assert_eq!(h.state_of(&next), "AwaitingSpace");
+}
+
+/// T35-E32: a hold on the staging volume does not stop a grant on another volume. A's rip is granted on the staging
+/// volume and not finished, so that volume gives no other rip though B's is there; C's staging root is a volume of its
+/// own, where C's rip is granted.
+#[test]
+fn a_hold_on_one_volume_does_not_stop_a_grant_on_another_volume() {
+    let (h, _c, ids) = filed_jobs(&[], json!({}), 3);
+    let a = &ids[0];
+    let second = on_a_second_staging_root(&h, &ids[2]);
+    h.restart();
+    assert_eq!(h.ask_room("asker-1", false).as_deref(), Some(a.as_str()));
+    assert_eq!(h.ask_room("asker-2", false), None, "the staging volume granted while A's deletion had not ended");
+    assert!(h.record(&ids[1]).rip_deleted_unix.is_none());
+    assert_eq!(h.ask_room_at("asker-2", &second).as_deref(), Some(ids[2].as_str()));
+}
+
+/// T35-E32 fix round 1: two askers on one volume. X is granted A; Y's ask before X's report is refused. X reports that
+/// A's deletion freed nothing (floor 5); Y reads more room and is granted B, which stands as unfinished through a late
+/// second `NoGain` report for A, and an ask that reads more room than the floor is still refused while B is unfinished.
+#[test]
+fn a_report_for_one_deletion_never_clears_the_hold_of_another() {
+    let (h, _c, ids) = filed_jobs(&[], json!({}), 3);
+    let (a, b) = (&ids[0], &ids[1]);
+    assert_eq!(h.ask_room_reading("x-1", false, 10).as_deref(), Some(a.as_str()));
+    assert_eq!(h.ask_room_reading("y-1", false, 10), None, "Y was granted before X reported");
+    h.room_done(a, Some(5));
+    assert_eq!(h.ask_room_reading("y-1", false, 5), None, "the floor does not hold");
+    assert_eq!(h.ask_room_reading("y-1", false, 6).as_deref(), Some(b.as_str()));
+    h.room_done(a, Some(4));
+    assert_eq!(h.ask_room_reading("y-1", false, 100), None, "B's deletion had not finished");
+    assert_eq!(h.record(&ids[2]).rip_deleted_unix, None);
+    h.room_done(b, None);
+    assert_eq!(h.ask_room_reading("y-1", false, 5).as_deref(), Some(ids[2].as_str()));
 }
 
 /// Design parts 9.4, 9.5: a job waiting for space gets the room pass at its timed check. Job F is held for its two

@@ -70,7 +70,7 @@ use crate::native::{run_with, NativeOptions};
 #[cfg(windows)]
 use crate::owner::panic_text;
 use crate::owner::{action_tag, start_until, EngineHandle, StopAfter, TestHooks, NO_EVENT_ACTIONS};
-use crate::room::Ask;
+use crate::room::{Ask, RoomEnd};
 use crate::space::volume_of;
 use crate::store::{PersistFault, PersistFaults};
 use crate::tuning::CopyFn;
@@ -1172,18 +1172,51 @@ impl Harness {
 
     /// One ask for room straight to the owner thread, as a short job's thread asks (design part 9.5): `for_job` asks on
     /// the volume of the harness's staging root. With `abandoned`, the ask was given up before the owner saw it, as an
-    /// asker does at a stop or after its limit. Gives the job the owner granted, None for no grant; panics when no
-    /// answer comes within 10 s times `ci_factor()`. Def: T35-13 fix round 1. Use: T35-13.
+    /// asker does at a stop or after its limit. The ask's free room is the highest there is, so no `NoGain` hold
+    /// refuses it. Gives the job the owner granted, None for no grant; panics when no answer comes within 10 s times
+    /// `ci_factor()`. Def: T35-13 fix round 1. Use: T35-13. Changed: T35-E32.
     pub fn ask_room(&self, for_job: &str, abandoned: bool) -> Option<String> {
+        self.ask_room_reading(for_job, abandoned, u64::MAX)
+    }
+
+    /// `ask_room` for an asker whose short check read `free` bytes free (ruling T35-E32). Def: T35-E32.
+    /// Use: T35-E32.
+    pub fn ask_room_reading(&self, for_job: &str, abandoned: bool, free: u64) -> Option<String> {
+        let volume = self.staging_volume();
+        self.ask_room_on(for_job, abandoned, free, &volume)
+    }
+
+    /// `ask_room_reading` on the volume of the staging root `root`, which the fake shares may count as a volume of its
+    /// own (ruling T35-E32). Def: T35-E32. Use: T35-E32.
+    pub fn ask_room_at(&self, for_job: &str, root: &str) -> Option<String> {
+        let volume = volume_of(self.shares.as_ref(), root);
+        self.ask_room_on(for_job, false, u64::MAX, &volume)
+    }
+
+    fn ask_room_on(&self, for_job: &str, abandoned: bool, free: u64, volume: &str) -> Option<String> {
         self.deliver();
         let ask = Ask::new();
         if abandoned {
             assert!(ask.abandon());
         }
-        let volume = volume_of(self.shares.as_ref(), &self.staging.display().to_string());
-        let answer = lock(&self.engine).as_ref().expect("an engine runs").ask_room(for_job, &volume, ask);
+        let answer = lock(&self.engine).as_ref().expect("an engine runs").ask_room(for_job, volume, free, ask);
         let cap = WAIT_CAP * ci_factor();
         answer.recv_timeout(cap).expect("the owner answers an ask for room").map(|grant| grant.job)
+    }
+
+    /// Tells the owner, as an asker does, how the early deletion of `job`'s rip on the harness's staging volume ended
+    /// (ruling T35-E32): with `no_gain` Some(free) a deletion that freed nothing and left `free` bytes, otherwise a
+    /// deletion that succeeded. Def: T35-E32. Use: T35-E32.
+    pub fn room_done(&self, job: &str, no_gain: Option<u64>) {
+        self.deliver();
+        let end = no_gain.map_or(RoomEnd::Deleted, |free| RoomEnd::NoGain { free });
+        let volume = self.staging_volume();
+        lock(&self.engine).as_ref().expect("an engine runs").room_done(&volume, job, end);
+    }
+
+    /// The volume of the harness's staging root.
+    fn staging_volume(&self) -> String {
+        volume_of(self.shares.as_ref(), &self.staging.display().to_string())
     }
 
     /// The tuning root, `<root>/tuning` (spec 7, design part 7.5). Def: T5-19. Use: T5-19, T5-20, T5-22.
