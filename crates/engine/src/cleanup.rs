@@ -1004,8 +1004,10 @@ mod tests {
         let folders = Scratch::new("cleanup-rip-deletion");
         let root = staging(&folders);
         let file = folders.write_path(&format!("staging/{}", id(1)), "not a folder");
+        // The text names the path as the code joins it, so the separator is the system's own.
+        let shown = Path::new(&root).join(id(1));
         let refused = delete_rip_but_replaced(&root, &id(1)).unwrap_err();
-        assert_eq!(refused.to_string(), format!("{} is not a folder", file.display()));
+        assert_eq!(refused.to_string(), format!("{} is not a folder", shown.display()));
         assert_eq!(fs::read(&file).unwrap(), b"not a folder");
         assert!(delete_rip_but_replaced(&root, &id(2)).is_ok());
         #[cfg(unix)]

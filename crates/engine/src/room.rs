@@ -390,8 +390,10 @@ mod tests {
         assert_eq!(desk.asked().len(), 1);
         assert_eq!(fs::read(&file).unwrap(), b"not a folder");
         assert!(there(&s, 2));
+        // The text names the path as the code joins it, so the separator is the system's own.
+        let shown = std::path::Path::new(&root).join(id(1));
         let failed =
-            format!("cleanup: {}: its rip could not be deleted early: {} is not a folder", id(1), file.display());
+            format!("cleanup: {}: its rip could not be deleted early: {} is not a folder", id(1), shown.display());
         let expected = vec![(Some(id(1)), failed.clone()), (Some(asker()), failed.clone()), (None, failed)];
         assert_eq!(lines.into_inner(), expected);
     }
