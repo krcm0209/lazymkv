@@ -1296,6 +1296,12 @@ impl WaitChecks {
         }
     }
 
+    /// `job` has ended (Filed, NeedsReview, Failed or Discarded): its entry is removed, so its count starts again and
+    /// a timer of it that fires later runs no check (`take`), as for a job with no entry (T35-E34).
+    fn ended(&mut self, job: &str) {
+        self.jobs.remove(job);
+    }
+
     /// A step of `job` succeeded: marked, so its count may start again at its next timed wait (`entered`, T35-E30).
     fn stepped(&mut self, job: &str) {
         if let Some(entry) = self.jobs.get_mut(job) {
@@ -3509,7 +3515,8 @@ impl Owner {
     /// timer is armed, the count starts again only when a step succeeded since the last timed wait and `new` differs
     /// from that wait's state; a job back in the same wait keeps its count (T35-E30). Nothing is done when a
     /// transition fed meanwhile has moved the job on, since that one tended it, nor during a stop or a forced
-    /// shutdown. Def: T35-11. Use: T35-11.
+    /// shutdown. A job whose new state is none of the disc phase, the file phase and a waiting state has ended: its
+    /// entry is removed, so its next wait starts at one period (T35-E34). Def: T35-11. Use: T35-11.
     fn waited(&mut self, id: &str, old: &State, new: &State) {
         if self.stopping || self.quiet.is_some() {
             return;
@@ -3524,6 +3531,10 @@ impl Owner {
             if old != new || !self.wait_checks.armed(id) {
                 self.arm_wait_check(id);
             }
+            return;
+        }
+        if !new.is_disc_phase() && !new.is_file_phase() && !new.is_waiting() {
+            self.wait_checks.ended(id);
             return;
         }
         self.wait_checks.left(id, old.is_waiting());

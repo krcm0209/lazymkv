@@ -822,3 +822,71 @@ fn a_struggling_mark_of_another_generation_is_dropped() {
     assert!(!marks.clear("job-1"));
     assert!(!marks.has("job-1"));
 }
+
+/// T35-E34: a job whose count of returns is 2 and that ends has no entry any more: its timer of that round runs no
+/// check, and entering the same wait again arms its next timer with a count of 0. A job back in the same wait without
+/// ending keeps its count (T35-E30).
+#[test]
+fn an_ended_jobs_count_of_returns_starts_again_at_its_next_wait() {
+    let wait = State::AwaitingShare { return_to: Box::new(State::Ripping) };
+    let mut checks = WaitChecks::default();
+    checks.entered("job-1", &wait);
+    assert_eq!(checks.arm("job-1").1, 0);
+    for expected in 1..=2 {
+        // A timed check returns the job, a step of it succeeds, and it waits in the same state again.
+        checks.returning("job-1");
+        checks.left("job-1", true);
+        checks.stepped("job-1");
+        checks.entered("job-1", &wait);
+        assert_eq!(checks.arm("job-1").1, expected, "back in the same wait keeps its count");
+    }
+    let round = checks.next;
+    assert!(checks.armed("job-1"));
+    checks.ended("job-1");
+    assert!(!checks.armed("job-1"));
+    assert!(!checks.take("job-1", round), "a timer of the ended job runs no check");
+    checks.entered("job-1", &wait);
+    assert_eq!(checks.arm("job-1").1, 0, "the next wait starts at one period");
+}
+
+/// T35-E34 with T35-R19: a job returned twice by its timed check fails and takes `retry`, then waits in the same
+/// AwaitingShare again. Its first timed check is due after one period, not after the doubled one.
+#[test]
+fn a_job_that_failed_and_waits_again_is_first_checked_after_one_period() {
+    let share = Failure { class: FailureClass::Output, output: Some(lazymkv_core::job::OutputCause::ShareUnreachable) };
+    let lost = || ok(Event::TitleRipFailed { failure: share });
+    let script = vec![
+        ("RunScan", ok(Event::ScanDone)),
+        ("Plan", ok(Event::PlanDone { mode: Mode::Direct })),
+        ("CheckSpace", ok(Event::SpaceOk)),
+        ("RipTitle", lost()),
+        ("RipTitle", lost()),
+        ("RipTitle", ok(Event::TitleRipFailed { failure: failure(FailureClass::Unknown) })),
+        ("CheckSpace", ok(Event::SpaceOk)),
+        ("RipTitle", lost()),
+        ("RipTitle", StepScript::Hang),
+    ];
+    let h = Harness::new_scripted(script, json!({}));
+    h.insert("tok0", "disc-a");
+    let a = id_of(&h, "disc-a");
+    let waiting = State::AwaitingShare { return_to: Box::new(State::Ripping) };
+    let rips = |h: &Harness| h.steps().calls().iter().filter(|call| *call == "RipTitle").count();
+    let first_wait = |h: &Harness, rips_so_far: usize| {
+        h.wait("the job waits in AwaitingShare", |h| {
+            h.state_of(&a) == "AwaitingShare" && rips(h) == rips_so_far && h.timers().pending().len() == 1
+        });
+        h.settle();
+        assert_eq!(h.record(&a).state, waiting);
+    };
+    first_wait(&h, 1);
+    let period = h.timers().pending()[0];
+    h.timers().fire_lasting(period);
+    first_wait(&h, 2);
+    assert_eq!(h.timers().pending(), vec![2 * period], "the second wait is checked after twice the period");
+    h.timers().fire_lasting(2 * period);
+    h.wait("the job failed", |h| h.state_of(&a) == "Failed");
+    h.settle();
+    assert_eq!(request(&h, "retry", json!({"job": a}))["type"], json!("ok"));
+    first_wait(&h, 4);
+    assert_eq!(h.timers().pending(), vec![period], "a job that ended starts again at one period");
+}
