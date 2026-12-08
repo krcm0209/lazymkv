@@ -11,15 +11,16 @@ design"), parts 9, 11, 12, 13 item 5, 14.1, 16 and 17, and the plan is
 `docs/phase3/review.md`. These notes are written for the owner and for whoever builds pull requests 6 and 7. "Ruling"
 below means a decision with its reason and its cost if it is wrong. The plan's own rulings are named T35-R1 to T35-R30,
 and the rulings made while the work ran are named T35-E0 to T35-E34. The owner's rulings of 2026-12-08 are named OR-1
-to OR-4. The work was recorded in a build ledger in a git-ignored working folder; these notes carry everything of it
+to OR-5. The work was recorded in a build ledger in a git-ignored working folder; these notes carry everything of it
 that matters.
 
 The owner approved the plan on 2026-12-06 with the recommended answer to each of its two questions, said "Yes, build it"
 the same day, and said "Yes, push it" on 2026-12-08. Four rulings were open questions put to the owner: T35-E25 (with
 its stricter rule), T35-E28 (with T35-E31), T35-E29 (with the new sentence 22) and T35-E30 (which amends T35-R19). The
 owner answered all four on 2026-12-08 (OR-1 to OR-4), and three changes were built for the answers (T35-E32 to
-T35-E34). Every other ruling of T35-E0 to T35-E27, and the details of T35-E32 to T35-E34 beyond the owner's words, has
-not been ruled on by the owner yet.
+T35-E34). The owner then left the four narrow cases of T35-E32 as they are (OR-5). Every other ruling of T35-E0 to
+T35-E27, and the other details of T35-E32 to T35-E34 beyond the owner's words, has not been ruled on by the owner
+yet.
 
 ## What this pull request delivers
 
@@ -347,13 +348,19 @@ under "The execution rulings". Each was built by one implementer, reviewed befor
 - `20b801a` "engine: a job's count of returns is dropped when the job ends" (T35-E34);
 - `6370826` "engine: a volume is held while an early deletion is unfinished or freed nothing" (T35-E32).
 
+**OR-5 (on the narrow cases of T35-E32), the same day.** The owner was told of the four narrow cases in which one more
+filed job can still be marked for no room, and that the second and third could be closed at the price of a hold that
+only a restart ends when an asking thread dies. Asked "Leave the cap's four narrow cases as recorded, or close two of
+them before the merge?", the owner answered "Leave them". So the four cases stay under "Known limits" and nothing
+more is built for them. The words cover the four cases and nothing wider.
+
 ## Rulings
 
 Each ruling has what was decided, why, and what it costs if it is wrong. The plan's rulings are its calls where the
 design is silent or leaves the choice to the builder; their reasons are the plan's own words where it gives one, and
 the plan gives no cost for T35-R22 and T35-R30. The execution rulings are taken from the ledger, each as it finally
 stands. Where one ruling amends another, it is marked. The owner has ruled on T35-E25, T35-E28, T35-E29 and T35-E30
-(OR-1 to OR-4, above), and on no other execution ruling.
+(OR-1 to OR-4, above) and on the four narrow cases of T35-E32 (OR-5), and on no other execution ruling.
 
 ### The plan's rulings (T35-R1 to T35-R30)
 
@@ -690,7 +697,8 @@ stands. Where one ruling amends another, it is marked. The owner has ruled on T3
   while older rips could go, until the stuck deletion finishes or the volume shows more room; a share that always
   refuses a deletion holds its volume until a restart (the cost the owner was told). The owner's words are OR-1 and
   OR-3; what "finished" means, when each fact ends, the larger floor, that a restart forgets the holds and that no
-  log line is added are the builder's and are not ruled on. The task's first review found a fault in the first form
+  log line is added are the builder's and are not ruled on; the four narrow cases are left as they are by the owner
+  (OR-5). The task's first review found a fault in the first form
   of this ruling (with two askers on one volume a second filed job could be granted in a gap); the form above is the
   amended one, and its re-review traced the orders in which two or three askers, a pass and a stop can meet and found
   at most one grant outstanding per volume. Tests: in `room.rs`
@@ -899,8 +907,8 @@ in: a stall with the share lost and back (`a_share_dropped_mid_rip_and_back_file
      narrow cases are left in which one more filed job can be marked for no room (all under "Known limits"): a
      restart, which forgets the holds; a cleanup pass that ends a hold before the asker has read the room; a failed
      deletion that a later pass finishes; and an ask whose reading was taken before another asker's deletion. The
-     second and third can be closed, at the price of a hold that only a restart ends when an asking thread dies; say
-     so if you want it.
+     second and third could be closed, at the price of a hold that only a restart ends when an asking thread dies.
+     You answered "Leave them" (OR-5), so the four stay as they are.
    - T35-E33: a title MakeMKV reported failed, whose listing then does not answer, waits for the share and is ripped
      once more before it fails for its real cause.
    - T35-E34: "a job ends" is read as Filed, NeedsReview, Failed or Discarded.
