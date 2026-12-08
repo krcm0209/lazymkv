@@ -12,9 +12,13 @@ use lazymkv_core::testsupport::{Scratch, ScratchExt};
 use lazymkv_ctl::{run, Env};
 use lazymkv_dev::evidence::Ctx;
 use lazymkv_engine::testkit::Harness;
+use lazymkv_tools::Limits;
 use serde_json::{json, Value};
 use std::fs;
+use std::io::{self, Write};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// An engine on the movie-direct scenario; with `filed_job`, its disc is taken to Filed and the engine restarted, so
 /// that the job is Filed and no step runs. Returns the job's ID when there is one.
@@ -126,6 +130,22 @@ fn secret_set_reads_the_value_from_stdin() {
     assert_eq!(code, 1);
     assert!(err.starts_with("lazymkvctl: "), "{err}");
     assert!(!out.contains("hidden-value") && !err.contains("hidden-value"));
+}
+
+#[test]
+fn secret_unset_over_the_test_pipe() {
+    let (harness, _) = engine(false);
+    let url = b"http://ha.local:8123/api/webhook/hook-secret-7f3a\n";
+    assert_eq!(ctl(&harness, &["secret", "set", "ha_webhook_url"], url), (0, String::new(), String::new()));
+    let (_, status, _) = ctl(&harness, &["status"], b"");
+    assert_eq!(json_of(&status)["secrets"]["ha_webhook_url"]["set"], true);
+    let (code, out, err) = ctl(&harness, &["secret", "unset", "ha_webhook_url"], b"");
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "", ""));
+    let (_, status, _) = ctl(&harness, &["status"], b"");
+    assert_eq!(json_of(&status)["secrets"]["ha_webhook_url"]["set"], false);
+    let (code, _, err) = ctl(&harness, &["secret", "unset", "nope"], b"");
+    assert_eq!(code, 1);
+    assert_eq!(err, "lazymkvctl: nope is not a secret name (design part 9.4)\n");
 }
 
 #[test]
@@ -347,4 +367,104 @@ fn review_over_the_test_pipe_gives_a_job_its_identity() {
     assert_eq!(searches, 1, "one search");
     let review = json_of(&fs::read_to_string(harness.job_dir(&id).join("review.json")).unwrap());
     assert_eq!(review["overrides"]["identity"], json!({"kind": "movie", "id": 900011}), "{review}");
+}
+
+/// Standard output shared with the test while `lazymkvctl watch` writes to it on its own thread.
+#[derive(Clone, Default)]
+struct SharedOut(Arc<Mutex<Vec<u8>>>);
+
+impl SharedOut {
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
+impl Write for SharedOut {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Stops the engine when the test's thread unwinds, so a `watch` thread waiting for the connection to close ends and
+/// `std::thread::scope` can join it: a failed wait or assertion then fails the test instead of hanging it. The drop
+/// cannot panic: a panic inside `Drop` while the thread already unwinds would abort the whole test binary, so a
+/// panic of `restart` is caught and dropped.
+struct StopOnPanic<'a>(&'a Harness);
+
+impl Drop for StopOnPanic<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let harness = self.0;
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| harness.restart()));
+        }
+    }
+}
+
+/// The JSON lines `watch` printed whose job is `id` and whose `struggling` is true.
+fn struggling_lines(out: &str, id: &str) -> Vec<Value> {
+    let lines = out.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok());
+    let jobs = lines.flat_map(|line| match line["type"].as_str() {
+        Some("job_update") => vec![line["payload"].clone()],
+        Some("snapshot") => line["payload"]["jobs"].as_array().cloned().unwrap_or_default(),
+        _ => Vec::new(),
+    });
+    jobs.filter(|job| job["id"] == json!(id) && job["struggling"] == json!(true)).collect()
+}
+
+/// Design part 9.2, T35-R12: a rip whose progress stands still marks its drive; `lazymkvctl status` shows the job with
+/// `struggling` true, and `lazymkvctl watch`, started before the disc went in, prints a line that shows it too. The
+/// rip hangs with no line and its silence limit is long, so the mark lasts until the engine stops, which ends `watch`.
+#[test]
+fn status_and_watch_show_struggling_over_the_test_pipe() {
+    let harness = engine_over(&["movie-direct", "movie-direct-hang"]);
+    harness.set_limits(Limits {
+        header: Duration::from_secs(10),
+        scan: Duration::from_secs(10),
+        exit_wait: Duration::from_secs(600),
+        after_kill: Duration::from_millis(50),
+        stall: Duration::from_millis(100),
+        no_line: Duration::from_secs(10),
+        read_error_rate: 20,
+    });
+    harness.restart();
+    let out = SharedOut::default();
+    std::thread::scope(|scope| {
+        let watching = {
+            let (harness, mut out) = (&harness, out.clone());
+            scope.spawn(move || {
+                let scratch = Scratch::new("ctl-watch-struggling");
+                let ctx = Ctx::for_test(&scratch.0);
+                let connector = harness.client();
+                let (mut input, mut err) = (&b""[..], Vec::new());
+                let argv = vec!["watch".to_string()];
+                let env = Env { ctx: &ctx, connector: Some(&connector), stdin: &mut input, out: &mut out, err: &mut err,
+                                interactive: false };
+                (run(&argv, env), String::from_utf8(err).unwrap())
+            })
+        };
+        let _stop = StopOnPanic(&harness);
+        harness.wait("watch's snapshot", |_| out.text().contains("\"type\":\"snapshot\""));
+        harness.insert("tok0", "movie-direct");
+        let id = format!("{}-1", harness.fingerprint("movie-direct").to_ascii_lowercase());
+        let marked = |h: &Harness| {
+            let (code, status, _) = ctl(h, &["status"], b"");
+            code == 0 && json_of(&status)["jobs"].as_array().unwrap().iter().any(|job| {
+                job["id"] == json!(id) && job["struggling"] == json!(true)
+            })
+        };
+        harness.wait("status shows the job struggling", marked);
+        let (_, status, _) = ctl(&harness, &["status"], b"");
+        let job = json_of(&status)["jobs"].as_array().unwrap().iter().find(|job| job["id"] == json!(id)).cloned();
+        assert_eq!(job.as_ref().map(|job| job["state"].clone()), Some(json!({"state": "Ripping"})), "{status}");
+        harness.wait("watch shows the job struggling", |_| !struggling_lines(&out.text(), &id).is_empty());
+        harness.restart();
+        let (code, err) = watching.join().unwrap();
+        assert_eq!((code, err.as_str()), (0, ""));
+        let shown = struggling_lines(&out.text(), &id);
+        assert!(shown.iter().all(|job| job["state"] == json!({"state": "Ripping"})), "{shown:?}");
+    });
 }

@@ -1,0 +1,318 @@
+//! `lazymkvctl review` (phase 3 design, parts 6.3, 7 and 11; rulings T32-R1, T32-R3, T32-R6, T32-E15, T33-R13): the
+//! owner's command for settling a held job, and for changing a filed one. It opens one connection, asks the engine for
+//! the job's review document, prints the sheet (`review_doc::render`), asks one short question per open item (one
+//! letter, or Enter), and sends one `review_action` with the answers: `approve` for a held job, `refinalise` for a
+//! filed one. Standard error never holds a subtitle line: the owner's dialogue text goes to standard output
+//! only, as part of the sheet.
+
+mod discard;
+mod guided;
+mod identity;
+mod one_line;
+mod peer;
+#[cfg(test)]
+mod tests;
+
+use std::io::{BufRead, BufReader, Read, Write};
+
+use lazymkv_core::review_doc::{self, Answers, DocTitle, HeldAs, Item, ItemKind, PointKind, ReviewDoc, IDENTITY_ID};
+use lazymkv_dev::Args;
+use serde_json::json;
+
+use crate::engine_cmds::{ENGINE_COMMANDS, print_json};
+use crate::{argument_error, Env};
+
+pub(crate) use discard::discard;
+use one_line::approval;
+use peer::Peer;
+
+/// The line that ends a review nothing came of: the owner said "not yet", or the input ended.
+const NOTHING_CHANGED: &str = "Nothing was changed.";
+/// The line after the engine's `ok` to the answers (ruling T32-R6): it says how to watch the job, and does not wait for
+/// the remux.
+const ACCEPTED: &str = "Accepted. The job is queued to file; watch it with: lazymkvctl watch";
+/// The line after the engine's `ok` to a discard: it names the job as the command was given it, and says the rip may be
+/// deleted later when the staging share is down.
+fn discarded(job: &str) -> String {
+    format!("Discarded. Job {job}'s rip will be deleted (now, or when the staging share answers).")
+}
+/// The line after the engine's `ok` to the answers of a filed job (ruling T33-R13): the job is queued to file again.
+const REFILED: &str = "Accepted. The job is queued to file again; watch it with: lazymkvctl watch";
+/// The question after the last item's of a filed job; Enter is "not yet", and there is no discard (ruling T33-R13).
+const FILE_IT_AGAIN: &str = "File it again with these changes?  y yes   n not yet     [Enter = n]";
+/// What is said of a filed job when no answer changes an item: nothing is asked and nothing is sent (ruling T33-R13).
+const NO_CHANGE_FILED: &str = "Your answers change nothing, so the job stays as it is filed.";
+/// The question after the last item's; Enter is "not yet" (ruling T32-E29).
+const FILE_IT_NOW: &str = "File it now?  y yes   n not yet   x discard the job     [Enter = n]";
+/// What is said before `FILE_IT_NOW` when no answer changes an item (ruling T32-E27).
+const NO_CHANGE: &str = "Your answers change nothing: the job would file as it stands.";
+/// What is said when a typed line is none of the choices, before the question is asked again.
+const NOT_A_CHOICE: &str = "That is not one of the choices.";
+/// Said after `NOT_A_CHOICE` when a number typed at the identity question is not on the list last shown (ruling
+/// T34-E31).
+const NUMBER_NAME: &str =
+    "To search TMDb for a name that is a number, add a word to it, or type \"movie\" and its TMDb ID.";
+/// Said in place of the line that gives the answers again when an answer holds a character a shell may change (ruling
+/// T34-E28).
+const NO_PLAIN_LINE: &str = "These answers hold characters a shell may change, so no line to repeat them is printed.";
+/// What is left unanswered when the titles stand as they are and two wanted titles share a final path (ruling
+/// T34-E30).
+const TITLES_UNANSWERED: &str = "which title is the film";
+/// What is left unanswered when the open identity is left as it is and a wanted title has no final path (ruling
+/// T34-E30).
+const IDENTITY_UNANSWERED: &str = "which film this is";
+/// Sentence 6: asked after `c` at a title's question, until the typed name is one a cut can have (T34-R8).
+const CUT_NAME: &str = "Name of this cut, 1 to 32 characters:";
+/// Sentence 10: the only question of a TV job, which cannot be filed yet (T34-R10). Enter is `n`.
+const DISCARD_THE_JOB: &str = "Discard the job?  x discard the job   n keep it as it is     [Enter = n]";
+/// The message of exit 4 when the engine's review document is not one this lazymkvctl reads: one of another format
+/// than `review_doc::DOC_FORMAT` (T34-R16), or one that does not read as a document.
+const UNREADABLE_DOCUMENT: &str = "lazymkvctl: the engine's review document is not one this version of lazymkvctl reads";
+/// The message of exit 4 for a line of the engine that is not a message; serde's text is left out, since it can quote
+/// the line, which can hold the owner's subtitle lines.
+const UNREADABLE_REPLY: &str = "the engine's reply could not be read";
+
+/// What the words after `review` ask for.
+struct Options {
+    job: String,
+    /// `--all`: the document lists every item, not only those awaiting an answer.
+    all: bool,
+    /// `--json`: print the document itself, and nothing more.
+    json: bool,
+    /// Each `--answer ID=WORD`, as given: the title key may be left out of the id.
+    answers: Vec<(String, String)>,
+    /// `--yes`: send the answers without asking.
+    yes: bool,
+}
+
+/// The words after `review` read as `Options`; Err is the argument error's text.
+fn options(words: &[String]) -> Result<Options, String> {
+    let mut args = Args::new(words, &["--all", "--json", "--answer", "--yes"]);
+    let (all, json, yes) = (args.switch("--all"), args.switch("--json"), args.switch("--yes"));
+    let given = args.flags("--answer")?;
+    let mut left = args.positionals()?;
+    if left.is_empty() {
+        return Err("the following arguments are required: JOB".to_string());
+    }
+    let job = left.remove(0);
+    if !left.is_empty() {
+        return Err(format!("unrecognized arguments: {}", left.join(" ")));
+    }
+    let mut answers = Vec::new();
+    for answer in given {
+        // No item ID holds `=`, so the word after the first one is the answer, `=` and all (ruling T34-E28).
+        match answer.split_once('=') {
+            Some((id, word)) if !id.trim().is_empty() && !word.trim().is_empty() => {
+                answers.push((id.trim().to_string(), word.trim().to_string()));
+            }
+            _ => return Err(format!("--answer takes ID=WORD, as in \"t00-00801 sub 9=sdh\", not \"{answer}\"")),
+        }
+    }
+    if json && (yes || !answers.is_empty()) {
+        return Err("--json prints the document and sends nothing; it does not go with --answer or --yes".to_string());
+    }
+    Ok(Options { job, all, json, answers, yes })
+}
+
+/// `lazymkvctl review JOB [--all] [--json] [--answer ID=WORD ...] [--yes]` (`argv[0]` is `review`): one connection,
+/// where request 1 is `review`, then `review_action` (or `discard_preview` and `discard`). Exits 0 when the engine
+/// accepted, a filed job's `refinalise` included (`REFILED`), when the owner said "not yet" or the input ended, when
+/// only the sheet was printed, and when the answers to a filed job change nothing, so nothing is sent
+/// (`NO_CHANGE_FILED`); 1 when the engine refused; 2 for an argument error; 4 when no engine answered or it closed the
+/// connection.
+pub(crate) fn run(argv: &[String], env: Env) -> i32 {
+    let Env { connector, stdin, out, err, interactive, .. } = env;
+    let options = match options(&argv[1..]) {
+        Ok(options) => options,
+        Err(message) => {
+            let synopsis = ENGINE_COMMANDS.iter().find(|(command, _)| *command == "review").map_or("review", |(_, text)| text);
+            let _ = writeln!(err, "usage: lazymkvctl {synopsis}");
+            return argument_error(err, "review", &message);
+        }
+    };
+    let mut peer = match Peer::connect(connector) {
+        Ok(peer) => peer,
+        Err(message) => {
+            let _ = writeln!(err, "{message}");
+            return 4;
+        }
+    };
+    let document = match peer.ask("review", json!({"job": options.job, "all": options.all})) {
+        Ok(document) => document,
+        Err(failure) => return failure.report(err),
+    };
+    if options.json {
+        print_json(out, &document);
+        return 0;
+    }
+    let doc = match serde_json::from_value::<ReviewDoc>(document) {
+        Ok(doc) if doc.format == review_doc::DOC_FORMAT => doc,
+        _ => {
+            let _ = writeln!(err, "{UNREADABLE_DOCUMENT}");
+            return 4;
+        }
+    };
+    let session = Session { peer, doc, job: options.job.clone(), input: BufReader::new(stdin), out, err };
+    if options.yes || !options.answers.is_empty() {
+        session.on_the_command_line(&options)
+    } else if interactive {
+        session.guided()
+    } else {
+        session.sheet_only()
+    }
+}
+
+/// One review: the connection, the document, and the owner's streams.
+struct Session<'a> {
+    peer: Peer,
+    doc: ReviewDoc,
+    job: String,
+    input: BufReader<&'a mut dyn Read>,
+    out: &'a mut dyn Write,
+    err: &'a mut dyn Write,
+}
+
+impl Session<'_> {
+    /// Whether the job is filed: its answers go to `refinalise`, and it is never discarded from here.
+    fn filed(&self) -> bool {
+        self.doc.held == HeldAs::Filed
+    }
+
+    /// The sheet, then a blank line. Standard output only: the sheet holds the owner's subtitle lines.
+    fn print_sheet(&mut self) {
+        let _ = writeln!(self.out, "{}", review_doc::render(&self.doc));
+    }
+
+    /// No terminal and no answers: the sheet, and how to answer it.
+    fn sheet_only(mut self) -> i32 {
+        self.print_sheet();
+        // A sheet of a TV job ends with what can be done (sentence 4), and it cannot be answered.
+        if self.doc.only_discard.is_some() {
+            return 0;
+        }
+        if self.filed() {
+            // A sheet that ends with why the job cannot be filed again says nothing more.
+            if self.doc.cannot_refile.is_none() {
+                let _ = writeln!(
+                    self.out,
+                    "To change it, run lazymkvctl review {} at a terminal, or give --answer ID=WORD and --yes. \
+                     An ID is \"sub 9\" or \"audio 2\" for a track, \"title\" for a title, and \"identity\" for the \
+                     film.",
+                    self.job
+                );
+            }
+            return 0;
+        }
+        let _ = writeln!(
+            self.out,
+            "To answer it, run lazymkvctl review {} at a terminal, or give --answer ID=WORD and --yes. \
+             An ID is \"sub 9\" or \"audio 2\" for a track, \"title\" for a title, \"identity\" for the film, and \
+             \"collision\" for a file already in the library.",
+            self.job
+        );
+        0
+    }
+
+    /// Ruling T34-E30, read from the document and `words` only: `IDENTITY_UNANSWERED` when the identity point is open
+    /// (answerable, with a reason), `words` give no identity and a wanted title has no final path; then
+    /// `TITLES_UNANSWERED` when `words` give no title answer and two or more wanted titles share a final path. The
+    /// engine holds such a job again.
+    fn unanswered_points(&self, words: &[(String, String)]) -> Vec<String> {
+        let wanted: Vec<&DocTitle> = self.doc.titles.iter().filter(|title| title.role != "not_wanted").collect();
+        let mut unanswered = Vec::new();
+        let identity_open = self.doc.points.iter().any(|point| {
+            point.kind == PointKind::Identity
+                && point.answerable
+                && !point.reasons.is_empty()
+                && point.items.iter().any(|id| id == IDENTITY_ID)
+        });
+        let identity_given = words.iter().any(|(id, _)| id == IDENTITY_ID);
+        if identity_open && !identity_given && wanted.iter().any(|title| title.final_path.is_none()) {
+            unanswered.push(IDENTITY_UNANSWERED.to_string());
+        }
+        let items = self.doc.titles.iter().flat_map(|title| &title.items);
+        let title_ids: Vec<&String> = items.filter(|item| item.kind == ItemKind::Title).map(|item| &item.id).collect();
+        let titles_given = words.iter().any(|(id, _)| title_ids.contains(&id));
+        let paths: Vec<&String> = wanted.iter().filter_map(|title| title.final_path.as_ref()).collect();
+        let shared = paths.iter().enumerate().any(|(at, path)| paths[at + 1..].contains(path));
+        if !titles_given && shared {
+            unanswered.push(TITLES_UNANSWERED.to_string());
+        }
+        unanswered
+    }
+
+    /// The path of each collision item the sheet asks about that `words` leave unanswered: approving without an
+    /// answer for it holds the job again (ruling T32-E26).
+    fn unanswered_collisions(&self, words: &[(String, String)]) -> Vec<String> {
+        let answered = |item: &Item| words.iter().any(|(id, _)| *id == item.id);
+        let dropped = self.not_wanted_keys(words);
+        self.questions()
+            .into_iter()
+            .filter(|(key, item)| item.kind == ItemKind::Collision && !answered(item) && !dropped.contains(key))
+            .map(|(_, item)| item.path.clone().unwrap_or(item.describe))
+            .collect()
+    }
+
+    /// `id` as the document names an item: whole, or without its title key when the job has one title.
+    fn full_id(&self, id: &str) -> String {
+        let named = |each: &str| self.doc.titles.iter().flat_map(|title| &title.items).any(|item| item.id == each);
+        match self.doc.titles.as_slice() {
+            [only] if !named(id) && named(&format!("{} {id}", only.key)) => format!("{} {id}", only.key),
+            _ => id.to_string(),
+        }
+    }
+
+    /// `words` in the order of the document's items, so the line that gives them again reads as the sheet does; an id
+    /// that is no item's (the identity's) comes first.
+    fn in_document_order(&self, mut words: Vec<(String, String)>) -> Vec<(String, String)> {
+        let ids: Vec<&String> = self.doc.titles.iter().flat_map(|title| &title.items).map(|item| &item.id).collect();
+        words.sort_by_key(|(id, _)| ids.iter().position(|each| *each == id).map_or(0, |at| at + 1));
+        words
+    }
+
+    /// The keys of the titles that `words` answer `not_wanted`.
+    fn not_wanted_keys(&self, words: &[(String, String)]) -> Vec<String> {
+        let given_up = |item: &Item| {
+            item.kind == ItemKind::Title && words.iter().any(|(id, word)| *id == item.id && word == "not_wanted")
+        };
+        self.doc.titles.iter().filter(|title| title.items.iter().any(given_up)).map(|title| title.key.clone()).collect()
+    }
+
+    /// One line of the owner's input, without its line end; None when the input ended or cannot be read.
+    fn read_line(&mut self) -> Option<String> {
+        let mut line = String::new();
+        match self.input.read_line(&mut line) {
+            Ok(0) | Err(_) => None,
+            Ok(_) => Some(line.trim().to_string()),
+        }
+    }
+
+    fn nothing_changed(&mut self) -> i32 {
+        let _ = writeln!(self.out, "{NOTHING_CHANGED}");
+        0
+    }
+
+    /// Sends the owner's answers as `review_action`'s `approve` (`refinalise` for a filed job), and says how to watch
+    /// the job when the engine accepts (ruling T32-R6); it does not wait for the remux. The accepted line is `ACCEPTED`
+    /// for a held job and `REFILED` for a filed job. With something left `unanswered` the engine holds the job again,
+    /// so each gets `Accepted. The job will be held again until <what> is answered.` in place of the accepted line:
+    /// `the file at <path>` for a collision (ruling T32-E26), `TITLES_UNANSWERED` or `IDENTITY_UNANSWERED` (ruling
+    /// T34-E30).
+    fn send(&mut self, answers: &Answers, unanswered: &[String]) -> i32 {
+        let (action, accepted) = if self.filed() { ("refinalise", REFILED) } else { ("approve", ACCEPTED) };
+        match self.peer.ask("review_action", approval(&self.job, answers, action)) {
+            Ok(_) if unanswered.is_empty() => {
+                let _ = writeln!(self.out, "{accepted}");
+                0
+            }
+            Ok(_) => {
+                for what in unanswered {
+                    let said = format!("Accepted. The job will be held again until {what} is answered.");
+                    let _ = writeln!(self.out, "{said}");
+                }
+                0
+            }
+            Err(failure) => failure.report(self.err),
+        }
+    }
+}

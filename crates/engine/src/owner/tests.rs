@@ -464,7 +464,8 @@ fn a_panicking_step_fails_its_job_and_gives_the_token_back() {
     let h = Harness::new_scripted(script, json!({}));
     h.insert("tok0", "disc-a");
     let a = id_of(&h, "disc-a");
-    h.wait("Failed", |h| h.state_of(&a) == "Failed");
+    // The store writes state.json before the transitions line, so the wait is on the line the test reads.
+    h.wait("Failed", |h| reached(h, &a, "Failed"));
     let record = h.record(&a);
     assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Fingerprinted) });
     assert_eq!(record.message.as_deref(), Some("the step panicked: scripted panic"));
@@ -722,7 +723,8 @@ fn a_rip_result_that_cannot_be_persisted_fails_the_job_and_gives_the_token_back(
     h.refuse_persists(|_, transition| transition.event == Some(Event::TitleRipped));
     h.insert("tok0", "disc-a");
     let a = id_of(&h, "disc-a");
-    h.wait("Failed", |h| h.state_of(&a) == "Failed");
+    // The store writes state.json before the transitions line, so the wait is on the line the test reads.
+    h.wait("Failed", |h| reached(h, &a, "Failed"));
     let record = h.record(&a);
     assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Ripping) });
     let message = "the TitleRipped transition into Ripping could not be persisted: refused by the test";
@@ -802,4 +804,186 @@ fn a_request_whose_document_cannot_be_built_is_taken_and_engine_log_says_why() {
     );
     let log = fs::read_to_string(data.0.join("engine.log")).unwrap();
     assert_eq!(log.lines().filter(|logged| logged.ends_with(&line)).count(), 1, "{log}");
+}
+
+/// T35-E9: a mark is taken only from the job's running step; a late mark of an ended or cancelled step, whose
+/// generation is not the running one, is dropped, and a job is marked once until its mark is cleared.
+#[test]
+fn a_struggling_mark_of_another_generation_is_dropped() {
+    let mut marks = Struggling::default();
+    assert!(!marks.mark("job-1", 0, Some(1)), "a mark of the cancelled step");
+    assert!(!marks.mark("job-1", 1, None), "a mark with no step running");
+    assert!(!marks.has("job-1"));
+    assert!(marks.mark("job-1", 1, Some(1)));
+    assert!(!marks.mark("job-1", 1, Some(1)), "already marked");
+    assert!(marks.has("job-1") && !marks.has("job-2"));
+    assert_eq!(marks.jobs().iter().collect::<Vec<_>>(), ["job-1"]);
+    assert!(marks.clear("job-1"));
+    assert!(!marks.clear("job-1"));
+    assert!(!marks.has("job-1"));
+}
+
+/// T35-E34: a job whose count of returns is 2 and that ends has no entry any more: its timer of that round runs no
+/// check, and entering the same wait again arms its next timer with a count of 0. A job back in the same wait without
+/// ending keeps its count (T35-E30).
+#[test]
+fn an_ended_jobs_count_of_returns_starts_again_at_its_next_wait() {
+    let wait = State::AwaitingShare { return_to: Box::new(State::Ripping) };
+    let mut checks = WaitChecks::default();
+    checks.entered("job-1", &wait);
+    assert_eq!(checks.arm("job-1").1, 0);
+    for expected in 1..=2 {
+        // A timed check returns the job, a step of it succeeds, and it waits in the same state again.
+        checks.returning("job-1");
+        checks.left("job-1", true);
+        checks.stepped("job-1");
+        checks.entered("job-1", &wait);
+        assert_eq!(checks.arm("job-1").1, expected, "back in the same wait keeps its count");
+    }
+    let round = checks.next;
+    assert!(checks.armed("job-1"));
+    checks.ended("job-1");
+    assert!(!checks.armed("job-1"));
+    assert!(!checks.take("job-1", round), "a timer of the ended job runs no check");
+    checks.entered("job-1", &wait);
+    assert_eq!(checks.arm("job-1").1, 0, "the next wait starts at one period");
+}
+
+/// T35-E34 with T35-R19: a job returned twice by its timed check fails and takes `retry`, then waits in the same
+/// AwaitingShare again. Its first timed check is due after one period, not after the doubled one.
+#[test]
+fn a_job_that_failed_and_waits_again_is_first_checked_after_one_period() {
+    let share = Failure { class: FailureClass::Output, output: Some(lazymkv_core::job::OutputCause::ShareUnreachable) };
+    let lost = || ok(Event::TitleRipFailed { failure: share });
+    let script = vec![
+        ("RunScan", ok(Event::ScanDone)),
+        ("Plan", ok(Event::PlanDone { mode: Mode::Direct })),
+        ("CheckSpace", ok(Event::SpaceOk)),
+        ("RipTitle", lost()),
+        ("RipTitle", lost()),
+        ("RipTitle", ok(Event::TitleRipFailed { failure: failure(FailureClass::Unknown) })),
+        ("CheckSpace", ok(Event::SpaceOk)),
+        ("RipTitle", lost()),
+        ("RipTitle", StepScript::Hang),
+    ];
+    let h = Harness::new_scripted(script, json!({}));
+    h.insert("tok0", "disc-a");
+    let a = id_of(&h, "disc-a");
+    let waiting = State::AwaitingShare { return_to: Box::new(State::Ripping) };
+    let rips = |h: &Harness| h.steps().calls().iter().filter(|call| *call == "RipTitle").count();
+    let first_wait = |h: &Harness, rips_so_far: usize| {
+        h.wait("the job waits in AwaitingShare", |h| {
+            h.state_of(&a) == "AwaitingShare" && rips(h) == rips_so_far && h.timers().pending().len() == 1
+        });
+        h.settle();
+        assert_eq!(h.record(&a).state, waiting);
+    };
+    first_wait(&h, 1);
+    let period = h.timers().pending()[0];
+    h.timers().fire_lasting(period);
+    first_wait(&h, 2);
+    assert_eq!(h.timers().pending(), vec![2 * period], "the second wait is checked after twice the period");
+    h.timers().fire_lasting(2 * period);
+    h.wait("the job failed", |h| h.state_of(&a) == "Failed");
+    h.settle();
+    assert_eq!(request(&h, "retry", json!({"job": a}))["type"], json!("ok"));
+    first_wait(&h, 4);
+    assert_eq!(h.timers().pending(), vec![period], "a job that ended starts again at one period");
+}
+
+/// T35-E32: a volume's hold keeps its two facts apart. The `unfinished` job stands while its job does and ends when
+/// that job is gone or no longer Filed and marked; a report for another job never clears it; the floor ends only
+/// at an ask that reads more room; either fact holds the volume.
+#[test]
+fn a_rooms_hold_keeps_its_two_facts_apart() {
+    let stands = |job: &str| job == "b-1";
+    let mut hold = RoomHold { unfinished: Some("a-1".to_string()), floor: None };
+    // The job of `unfinished` is gone or no longer Filed and marked: the fact ends and the volume is free.
+    assert!(!hold.held(0, &stands));
+    assert_eq!(hold, RoomHold::default());
+    hold.unfinished = Some("b-1".to_string());
+    assert!(hold.held(0, &stands));
+    // A report of another job's deletion, with or without gain, leaves `unfinished` alone; the floor is set.
+    hold.done("a-1", RoomEnd::Deleted);
+    hold.done("a-1", RoomEnd::NoGain { free: 4 });
+    assert_eq!(hold, RoomHold { unfinished: Some("b-1".to_string()), floor: Some(4) });
+    // More room than the floor ends the floor only.
+    assert!(hold.held(9, &stands));
+    assert_eq!(hold, RoomHold { unfinished: Some("b-1".to_string()), floor: None });
+    // A pass naming another job leaves it; one naming the job ends it. The floor stays through a pass.
+    hold.done("c-1", RoomEnd::NoGain { free: 7 });
+    hold.rips_gone(&["a-1".to_string()]);
+    assert_eq!(hold.unfinished.as_deref(), Some("b-1"));
+    hold.rips_gone(&["b-1".to_string()]);
+    assert_eq!(hold, RoomHold { unfinished: None, floor: Some(7) });
+    assert!(hold.held(7, &stands));
+    assert!(!hold.held(8, &stands));
+    // The deletion's own report clears `unfinished` and sets the floor.
+    hold.unfinished = Some("b-1".to_string());
+    hold.done("b-1", RoomEnd::NoGain { free: 3 });
+    assert_eq!(hold, RoomHold { unfinished: None, floor: Some(3) });
+    // The larger floor is kept: a late smaller reading lowers nothing, a larger one raises it.
+    hold.done("c-1", RoomEnd::NoGain { free: 6 });
+    assert_eq!(hold.floor, Some(6));
+    hold.done("d-1", RoomEnd::NoGain { free: 4 });
+    assert_eq!(hold.floor, Some(6));
+    hold.done("d-1", RoomEnd::NoGain { free: 9 });
+    assert_eq!(hold.floor, Some(9));
+}
+
+/// A job as the owner holds it, with a record in `state` and `rip_deleted_unix` as given.
+fn held_job(id: &str, state: State, rip_deleted_unix: Option<u64>) -> Job {
+    let record = lazymkv_core::record::JobRecord {
+        format: lazymkv_core::record::JOB_FORMAT.to_string(),
+        id: id.to_string(),
+        fingerprint: "0".repeat(32),
+        disc_id: None,
+        drive: "tok0".to_string(),
+        created_unix: 1,
+        updated_unix: 1,
+        state,
+        message: None,
+        rip_again: false,
+        profile: lazymkv_core::profile::JOB_PROFILE_FILE.to_string(),
+        plan: None,
+        titles: vec![],
+        filed_unix: Some(1),
+        collisions: vec![],
+        notes: vec![],
+        tuning_copy: None,
+        rip_deleted_unix,
+    };
+    Job {
+        record,
+        settings: lazymkv_core::settings::Settings::default(),
+        generation: 0,
+        disc: None,
+        lookups: Arc::new(Mutex::new(Default::default())),
+        edits: vec![],
+    }
+}
+
+/// T35-E32: the owner's real predicate for the `unfinished` fact, through `room_held_in`: the hold stands only while
+/// its job is among the owner's jobs, `Filed`, with `rip_deleted_unix` set. Gone, no longer `Filed` and unmarked each
+/// end the hold, so the ask is not refused for it; a job that is `Filed` and marked refuses the ask.
+#[test]
+fn the_owners_unfinished_hold_stands_only_for_a_filed_marked_job() {
+    let held = |jobs: &BTreeMap<String, Job>| {
+        let mut holds = BTreeMap::new();
+        holds.insert("/v".to_string(), RoomHold { unfinished: Some("a-1".to_string()), floor: None });
+        let refused = room_held_in(&mut holds, jobs, "/v", 0);
+        assert_eq!(holds.contains_key("/v"), refused, "a volume with no fact is removed");
+        refused
+    };
+    let mut jobs = BTreeMap::new();
+    assert!(!held(&jobs), "the job is gone from the engine's jobs");
+    jobs.insert("a-1".to_string(), held_job("a-1", State::Discarded, Some(5)));
+    assert!(!held(&jobs), "the job is no longer Filed");
+    jobs.insert("a-1".to_string(), held_job("a-1", State::Filed, None));
+    assert!(!held(&jobs), "the job is Filed but not marked");
+    jobs.insert("a-1".to_string(), held_job("a-1", State::Filed, Some(5)));
+    assert!(held(&jobs), "the job is Filed and marked");
+    // Another volume says nothing.
+    let mut holds = BTreeMap::new();
+    assert!(!room_held_in(&mut holds, &jobs, "/w", 0));
 }

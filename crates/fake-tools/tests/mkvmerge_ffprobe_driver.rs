@@ -1,7 +1,7 @@
 //! The mkvmerge and ffprobe drivers against the stand-in (design parts 5.3, 5.7, 5.11; Ruling S12), step 10's
 //! extraction and packet listing, and call 24's size cross-check against the runner's own ffprobe.
 
-use lazymkv_core::ipc::OutputStream;
+use lazymkv_core::ipc::{OutputStream, CANCELLED};
 use lazymkv_core::job::Tool;
 use lazymkv_core::recording::files::PacketsFile;
 use lazymkv_core::subtitle::bitmap::mkv::read_stream;
@@ -9,8 +9,9 @@ use lazymkv_core::subtitle::bitmap::CODEC_PGS;
 use lazymkv_core::testsupport::mks::{mks, pgs_display_set, MksBlock, MksEncoding, MksShape, MksTrack};
 use lazymkv_core::testsupport::{Scratch, ScratchExt};
 use lazymkv_platform::fakes::FakeHost;
-use lazymkv_engine::testkit::BusyRetry;
+use lazymkv_engine::testkit::{ci_factor, BusyRetry};
 use lazymkv_platform::StdProcessGuard;
+use lazymkv_tools::mkvmerge::STALLED;
 use lazymkv_tools::{exe_name, extract, extract_args, ident, packets, packets_args, probe, remux, CancelToken, Limits, ToolCtx};
 use std::fs;
 use std::path::PathBuf;
@@ -18,6 +19,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const EXE: &str = std::env::consts::EXE_SUFFIX;
+/// A ceiling no healthy packet listing comes near (T35-R11).
+const CEILING: Duration = Duration::from_secs(60);
 const IDENT: &str = r#"{"container":{"properties":{"duration":7150000000000}},"tracks":[{"id":0,"type":"video","codec":"MPEG-H/HEVC/H.265","properties":{"language":"und"}},{"id":1,"type":"audio","codec":"DTS-HD Master Audio","properties":{"language":"eng","audio_channels":6}}],"chapters":[{"num_entries":12}]}
 "#;
 
@@ -38,7 +41,8 @@ impl Env {
         Env {
             host: FakeHost::new("2026-10-23", 1_800_000_000),
             limits: Limits { header: Duration::from_secs(120), scan: Duration::from_secs(60),
-                exit_wait: Duration::from_secs(60), after_kill: Duration::from_millis(10) },
+                exit_wait: Duration::from_secs(60), after_kill: Duration::from_millis(10),
+                stall: Duration::from_secs(60), no_line: Duration::from_secs(60), read_error_rate: 20 },
             cancel: CancelToken::default(),
             progress: Mutex::new(Vec::new()),
         }
@@ -203,10 +207,128 @@ fn a_packet_listing_keeps_ffprobes_json_and_refuses_another_exit_code() {
     let evidence = scratch.0.join("t00.mks");
     let out = |n: i64| scratch.0.join(format!("job/t00/subs/sub-{n}.packets.json"));
     fs::create_dir_all(out(0).parent().unwrap()).unwrap();
-    assert_eq!(env.run(|ctx| packets(ctx, &program, &packets_args(0, &evidence), &out(0))).unwrap(), Ok(()));
+    assert_eq!(env.run(|ctx| packets(ctx, &program, &packets_args(0, &evidence), &out(0), CEILING)).unwrap(), Ok(()));
     assert_eq!(fs::read_to_string(out(0)).unwrap(), PACKETS);
-    assert_eq!(env.run(|ctx| packets(ctx, &program, &packets_args(1, &evidence), &out(1))).unwrap(),
+    assert_eq!(env.run(|ctx| packets(ctx, &program, &packets_args(1, &evidence), &out(1), CEILING)).unwrap(),
         Err("ffprobe exited with code 1".to_string()));
+}
+
+// ---- mkvmerge without a progress line, and the packet listing's ceiling (T35-R10, T35-R11) ----
+
+/// The remux's arguments for a partial file in `scratch`, its capture file, and the folders both need.
+fn remux_files(scratch: &Scratch) -> (Vec<String>, PathBuf) {
+    let partial = scratch.0.join("lib/.lazymkv-partial/j-1-t00-00800.mkv.partial");
+    fs::create_dir_all(partial.parent().unwrap()).unwrap();
+    let args = vec!["--gui-mode".to_string(), "-o".to_string(), partial.display().to_string(), "raw.mkv".to_string()];
+    let out = scratch.0.join("job/t00-00800/remux-mkvmerge.txt");
+    fs::create_dir_all(out.parent().unwrap()).unwrap();
+    (args, out)
+}
+
+/// The shape of `movie-direct-remux-hang`: the remux prints no line and hangs until killed.
+const REMUX_HANG: &str = r#"{"responses":[{"args_contain":["--gui-mode","-o"],"hang_after_line":0,
+    "creates":[{"arg_after":"-o","copy_from":"placeholder.mkv"}]}]}"#;
+
+/// T35-R10 and T35-E5: a remux that prints no `#GUI#progress` line for `no_line` since its start is killed, gives
+/// sentence 11 and pauses after the kill (S56).
+#[test]
+fn a_remux_without_a_progress_line_is_killed_after_the_stall_limit() {
+    let scratch = Scratch::new("remux-stalled");
+    let mut env = Env::new();
+    env.limits.no_line = Duration::from_millis(300);
+    env.limits.after_kill = Duration::from_millis(300);
+    env.watchdog();
+    let program = stand_in(&scratch, "mkvmerge", REMUX_HANG, &[("placeholder.mkv", b"placeholder bytes")]);
+    let (args, out) = remux_files(&scratch);
+    let started = Instant::now();
+    assert_eq!(env.run(|ctx| remux(ctx, &program, &args, &out)).unwrap(), Err(STALLED.to_string()));
+    assert_eq!(STALLED, "mkvmerge printed no progress line for stall_timeout_s and was killed");
+    assert!(!env.cancel.is_cancelled(), "the stall rule killed the run, not the test's cancel");
+    assert!(started.elapsed() >= Duration::from_millis(600), "the driver returned before limits.after_kill (S56)");
+}
+
+/// T35-R10: each `#GUI#progress` line starts the count again, so a remux slower than `no_line` in all but never
+/// silent that long is not killed. The shape of `movie-direct-remux-slow` (T35-E6): `#GUI#progress 10%`, then five
+/// pauses of 500 ms with a progress line after each, then a normal ending. One more pause of 500 ms comes before the
+/// first line, so the first progress line comes late but inside the limit (review focus 5). `no_line` is ten times the
+/// longest gap.
+#[test]
+fn a_remux_that_keeps_printing_progress_is_not_killed() {
+    let scratch = Scratch::new("remux-slow");
+    let mut env = Env::new();
+    env.limits.no_line = Duration::from_secs(5);
+    env.watchdog();
+    let pauses: Vec<String> = (0..=5).map(|line| format!(r#"{{"after_line":{line},"ms":500}}"#)).collect();
+    let scenario = format!(
+        r#"{{"responses":[{{"args_contain":["--gui-mode","-o"],"stdout":"remux.txt","pauses":[{}],
+        "creates":[{{"arg_after":"-o","copy_from":"placeholder.mkv"}}]}}]}}"#,
+        pauses.join(",")
+    );
+    let lines: String = (1..=6).map(|tenth| format!("#GUI#progress {}%\n", tenth * 10)).collect();
+    let program = stand_in(&scratch, "mkvmerge", &scenario,
+        &[("remux.txt", lines.as_bytes()), ("placeholder.mkv", b"placeholder bytes")]);
+    let (args, out) = remux_files(&scratch);
+    let started = Instant::now();
+    assert_eq!(env.run(|ctx| remux(ctx, &program, &args, &out)).unwrap(), Ok(()));
+    assert!(started.elapsed() >= Duration::from_secs(3), "{:?}", started.elapsed());
+    assert_eq!(*env.progress.lock().unwrap(), vec![0.1, 0.2, 0.3, 0.4, 0.5, 0.6]);
+}
+
+/// T35-R10: step 10's extraction takes the same rule as the remux.
+#[test]
+fn an_extraction_without_a_progress_line_is_killed_after_the_stall_limit() {
+    let scratch = Scratch::new("extract-stalled");
+    let mut env = Env::new();
+    env.limits.no_line = Duration::from_millis(300);
+    env.watchdog();
+    let program = stand_in(&scratch, "mkvmerge", r#"{"responses":[{"args_contain":["--gui-mode","-D","-A","-s"],
+        "stdout":"extract.txt","hang_after_line":1}]}"#, &[("extract.txt", b"#GUI#warning synthetic\n")]);
+    let evidence = scratch.0.join("staging/j/evidence/t00.mks");
+    fs::create_dir_all(evidence.parent().unwrap()).unwrap();
+    let args = extract_args(&evidence, &[3], &scratch.0.join("raw.mkv"));
+    let out = scratch.0.join("job/t00/evidence-mkvmerge.txt");
+    fs::create_dir_all(out.parent().unwrap()).unwrap();
+    assert_eq!(env.run(|ctx| extract(ctx, &program, &args, &out)).unwrap(), Err(STALLED.to_string()));
+    assert!(!env.cancel.is_cancelled());
+}
+
+/// The owner's cancel of a remux is a cancel, not the stall rule's kill, and pauses after the kill (S56).
+#[test]
+fn a_cancelled_remux_is_cancelled_and_not_stalled() {
+    let scratch = Scratch::new("remux-cancel");
+    let mut env = Env::new();
+    env.limits.after_kill = Duration::from_millis(300);
+    let program = stand_in(&scratch, "mkvmerge", REMUX_HANG, &[("placeholder.mkv", b"placeholder bytes")]);
+    let (args, out) = remux_files(&scratch);
+    let delay = Duration::from_millis(200) * ci_factor();
+    let later = env.cancel.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(delay);
+        later.cancel();
+    });
+    let started = Instant::now();
+    assert_eq!(env.run(|ctx| remux(ctx, &program, &args, &out)).unwrap(), Err(CANCELLED.to_string()));
+    assert!(started.elapsed() >= delay + Duration::from_millis(300), "the driver returned before limits.after_kill");
+}
+
+/// T35-R11: a packet listing past its ceiling is killed, and its text is sentence 12 with the program's stem and the
+/// ceiling in the form of sentence 17.
+#[test]
+fn a_packet_listing_past_its_ceiling_is_killed_and_says_so() {
+    let scratch = Scratch::new("packets-ceiling");
+    let mut env = Env::new();
+    env.limits.after_kill = Duration::from_millis(300);
+    env.watchdog();
+    let program = stand_in(&scratch, "ffprobe",
+        r#"{"responses":[{"args_contain":["s:0","packet=pts_time"],"hang_after_line":0}]}"#, &[]);
+    let out = scratch.0.join("job/t00/subs/sub-0.packets.json");
+    fs::create_dir_all(out.parent().unwrap()).unwrap();
+    let ceiling = Duration::from_millis(300);
+    let started = Instant::now();
+    let listed = env.run(|ctx| packets(ctx, &program, &packets_args(0, &scratch.0.join("t00.mks")), &out, ceiling));
+    assert_eq!(listed.unwrap(), Err("ffprobe did not finish within 0.3 s and was killed".to_string()));
+    assert!(!env.cancel.is_cancelled());
+    assert!(started.elapsed() >= Duration::from_millis(600), "the driver returned before limits.after_kill (S56)");
 }
 
 /// The ffprobe call 24's cross-check runs: `LAZYMKV_TEST_FFPROBE`, else the first `ffprobe` on `PATH` (K11's lookup
@@ -255,7 +377,7 @@ fn the_runners_ffprobe_lists_a_zlib_pgs_tracks_inflated_sizes_as_the_reader_does
     let evidence = scratch.write_path("staging/j/evidence/t00.mks", &bytes);
     let out = scratch.0.join("job/t00/subs/sub-0.packets.json");
     fs::create_dir_all(out.parent().unwrap()).unwrap();
-    assert_eq!(env.run(|ctx| packets(ctx, &ffprobe, &packets_args(0, &evidence), &out)).unwrap(), Ok(()));
+    assert_eq!(env.run(|ctx| packets(ctx, &ffprobe, &packets_args(0, &evidence), &out, CEILING)).unwrap(), Ok(()));
     let listed: PacketsFile = serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
     let by_ffprobe: Vec<(i64, u64)> = listed
         .packets()

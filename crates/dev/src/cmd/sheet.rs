@@ -567,6 +567,7 @@ SINFO:0,3,6,0,"PGS"
             collisions: vec![],
             notes: vec![],
             tuning_copy: None,
+            rip_deleted_unix: None,
         }
     }
 

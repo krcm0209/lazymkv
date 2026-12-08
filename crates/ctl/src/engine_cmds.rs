@@ -19,7 +19,8 @@ use crate::{argument_error, relayed_paths, retune_spec, Env, NOT_ELEVATED, NOT_R
 /// Def: T28. Use: T28.
 pub(crate) const ENGINE_COMMANDS: [(&str, &str); 13] = [
     ("status", "status"), ("watch", "watch"), ("history", "history [--before JOB]"),
-    ("settings", "settings get | settings set FILE"), ("secret", "secret set NAME"), ("selftest", "selftest"),
+    ("settings", "settings get | settings set FILE"), ("secret", "secret set NAME | secret unset NAME"),
+    ("selftest", "selftest"),
     ("retry", "retry JOB"), ("cancel", "cancel JOB"), ("rip-again", "rip-again JOB"), ("approve", "approve JOB"),
     ("stop", "stop [--force]"), ("review", "review JOB [--all] [--json] [--answer ID=WORD ...] [--yes]"),
     ("discard", "discard JOB [--yes]"),
@@ -234,20 +235,23 @@ fn settings_file(ctx: &Ctx, file: &str) -> Result<Value, String> {
     }
 }
 
-/// `secret set NAME` sends NAME and standard input's value (T28-f) as `secret_set`. The owner types `tmdb_token` (the
-/// TMDb token the lookups and the self-test's token check send, design part 8.1) and the two webhook URLs this way
-/// only, never as an argument, at the elevated console (design part 9.6, A6); the value is never printed, and a
-/// refusal never holds it.
+/// `secret unset NAME` sends NAME as `secret_unset` and reads no standard input. `secret set NAME` sends NAME and
+/// standard input's value (T28-f) as `secret_set`. The owner types `tmdb_token` (the TMDb token the lookups and the
+/// self-test's token check send, design part 8.1) and the two webhook URLs this way only, never as an argument, at
+/// the elevated console (design part 9.6, A6); the value is never printed, and a refusal never holds it.
 fn secret(words: &[String], stdin: &mut dyn Read) -> Result<Exchange, String> {
     let words = Args::new(words, &[]).positionals()?;
     let name = match words.split_first() {
-        None => return Err("the following arguments are required: set".to_string()),
-        Some((action, rest)) if action == "set" => {
+        None => return Err("the following arguments are required: set or unset".to_string()),
+        Some((action, rest)) if action == "set" || action == "unset" => {
             let (name, rest) = rest.split_first().ok_or("the following arguments are required: NAME")?;
             unrecognized(rest)?;
+            if action == "unset" {
+                return Ok(Exchange::ask("secret_unset", json!({ "name": name }), Answer::Nothing));
+            }
             name
         }
-        Some((action, _)) => return Err(format!("invalid choice: '{action}' (choose from 'set')")),
+        Some((action, _)) => return Err(format!("invalid choice: '{action}' (choose from 'set', 'unset')")),
     };
     let value = stdin_value(stdin)?;
     Ok(Exchange::ask("secret_set", json!({ "name": name, "value": value }), Answer::Nothing))
@@ -494,7 +498,7 @@ mod tests {
         let (code, out, err) = call(&["secret", "set", "tmdb_token"], Some(&connector), value.as_bytes(), &scratch.0);
         assert_eq!((code, out.as_str()), (2, ""));
         assert_eq!(err, [
-            "usage: lazymkvctl secret set NAME".to_string(),
+            "usage: lazymkvctl secret set NAME | secret unset NAME".to_string(),
             format!("lazymkvctl secret: error: {REQUEST_TOO_LONG}"),
             String::new(),
         ].join("\n"));
@@ -588,6 +592,7 @@ mod tests {
             (vec!["settings", "set", list], b"", "settings"),
             (vec!["secret", "set"], b"", "secret"),
             (vec!["secret", "set", "tmdb_token"], b"", "secret"),
+            (vec!["secret", "unset"], b"", "secret"),
             (vec!["selftest", "x"], b"", "selftest"),
             (vec!["retry"], b"", "retry"),
             (vec!["cancel", "a-1", "b-1"], b"", "cancel"),
@@ -681,6 +686,50 @@ mod tests {
             assert_eq!(request["payload"], json!({"name": name, "value": value}));
             assert_eq!((code, out.as_str(), err.as_str()), (0, "", ""));
         }
+    }
+
+    #[test]
+    fn secret_unset_sends_the_name_and_reads_no_stdin() {
+        let scratch = Scratch::new("ctl-secret-unset");
+        let (ipc, connector) = MemoryIpc::new();
+        let server = peer(ipc, vec![SNAPSHOT.to_string()], Some(vec![reply_ok(Some(1), Value::Null)]));
+        // A value on standard input is never read, so it cannot reach the request.
+        let (code, out, err) =
+            call(&["secret", "unset", "tmdb_token"], Some(&connector), b"token-sentinel-5d2e\n", &scratch.0);
+        let request = request_of(&finish(server, connector));
+        assert_eq!(request, json!({"v": 1, "type": "secret_unset", "id": 1, "payload": {"name": "tmdb_token"}}));
+        assert_eq!((code, out.as_str(), err.as_str()), (0, "", ""));
+    }
+
+    #[test]
+    fn secret_with_another_action_is_an_argument_error() {
+        let scratch = Scratch::new("ctl-secret-action");
+        let connector = MemoryConnector::failing(ConnectError::NotRunning);
+        let (code, out, err) = call(&["secret", "forget", "tmdb_token"], Some(&connector), b"", &scratch.0);
+        assert_eq!((code, out.as_str()), (2, ""));
+        assert_eq!(err, [
+            "usage: lazymkvctl secret set NAME | secret unset NAME".to_string(),
+            "lazymkvctl secret: error: invalid choice: 'forget' (choose from 'set', 'unset')".to_string(),
+            String::new(),
+        ].join("\n"));
+        let (code, out, err) = call(&["secret", "unset"], Some(&connector), b"", &scratch.0);
+        let missing = "lazymkvctl secret: error: the following arguments are required: NAME";
+        assert_eq!((code, out.as_str(), err.lines().last()), (2, "", Some(missing)));
+        let (code, _, err) = call(&["secret", "unset", "a", "b"], Some(&connector), b"", &scratch.0);
+        assert_eq!(code, 2, "{err}");
+    }
+
+    #[test]
+    fn secret_with_no_action_names_both_actions() {
+        let scratch = Scratch::new("ctl-secret-no-action");
+        let connector = MemoryConnector::failing(ConnectError::NotRunning);
+        let (code, out, err) = call(&["secret"], Some(&connector), b"", &scratch.0);
+        assert_eq!((code, out.as_str()), (2, ""));
+        assert_eq!(err, [
+            "usage: lazymkvctl secret set NAME | secret unset NAME".to_string(),
+            "lazymkvctl secret: error: the following arguments are required: set or unset".to_string(),
+            String::new(),
+        ].join("\n"));
     }
 
     #[test]

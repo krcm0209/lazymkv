@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError, TryLockError};
+use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 
 use lazymkv_clients::{
     json_file, reason_text, refetch_record, refetch_search, refetch_seasons, stale_copies, status_file, status_record,
@@ -34,11 +34,12 @@ use lazymkv_dev::cmd::decide::{
 };
 use lazymkv_dev::cmd::plan::{plan_doc, replay_overrides, PlanOptions, PlanSource};
 use lazymkv_dev::evidence::{resolve_recording, Ctx};
-use lazymkv_platform::write_atomic;
+use lazymkv_platform::{write_atomic, ShareConnector};
 use serde_json::Value;
 
 use crate::arrival::{chain_inputs, reviewed_identity};
 use crate::owner::JobContext;
+use crate::steps::{bounded_listing, Unlisted};
 use crate::staged::tuning_dir;
 use crate::store::STATE_FILE;
 
@@ -515,8 +516,24 @@ pub(crate) fn library_unread(path: &NamedPath, error: &io::Error) -> String {
 /// Changed (design part 7, Z26; ruling T33-R4): the job's own files `own` (`is_own`) are left out. Such a file at
 /// `path.path` is no collision, and such a file of the film's folder gives no edition fact. A file at a recorded path
 /// that does not match its record counts as any other file. A read error of `is_own` is the same sentence.
-/// Def: T24, its errors T3-18. Use: T24.
-pub(crate) fn library_facts(path: &NamedPath, style: EditionStyle, own: &[FiledFile]) -> Result<LibraryFacts, String> {
+///
+/// Changed (T35-R17): the reads run through `bounded_listing`, bounded by `shares.listing_limit()`, so a library
+/// share that does not answer is Err(`<folder> did not answer within <n> s`) after the limit, `<folder>` being the
+/// same film's folder, with `timed_out` set: Decide then waits for the share (T35-E28). Every other error has
+/// `timed_out` unset.
+/// Def: T24, its errors T3-18, its bound T35-6. Use: T24, T35-6. Changed: whole-branch review B1.
+pub(crate) fn library_facts(
+    shares: &Arc<dyn ShareConnector>,
+    path: &NamedPath,
+    style: EditionStyle,
+    own: &[FiledFile],
+) -> Result<LibraryFacts, Unlisted> {
+    let (read, owned, folder) = (path.clone(), own.to_vec(), film_folder(path));
+    bounded_listing(shares, &folder, &folder.display().to_string(), move || read_library_facts(&read, style, &owned))
+}
+
+/// `library_facts`' reads, with no bound.
+fn read_library_facts(path: &NamedPath, style: EditionStyle, own: &[FiledFile]) -> Result<LibraryFacts, String> {
     let folder = film_folder(path);
     let unread = |error: io::Error| library_unread(path, &error);
     // Read without following a link, so anything at the path is seen, a dangling link included.
@@ -1230,8 +1247,34 @@ mod tests {
             collisions: vec![],
             notes: vec![],
             tuning_copy: None,
+            rip_deleted_unix: None,
         };
         assert_eq!(own_files(&record), vec![entry("/lib/a.mkv"), entry("/lib/b.mkv")]);
+    }
+
+    /// `library_facts` over shares that answer at once, its Err as its sentence.
+    fn facts(path: &NamedPath, style: EditionStyle, own: &[FiledFile]) -> Result<LibraryFacts, String> {
+        let shares: Arc<dyn ShareConnector> = Arc::new(lazymkv_platform::fakes::FakeShares::new());
+        library_facts(&shares, path, style, own).map_err(|error| {
+            assert!(!error.timed_out, "{error:?}");
+            error.message
+        })
+    }
+
+    /// B1, T35-E28: a film folder whose listing does not answer within the share limit is an Err with sentence 17
+    /// for the folder and `timed_out` set, which Decide classes as a lost share; the gate is released after.
+    #[test]
+    fn a_film_folder_listing_that_does_not_answer_is_told_apart() {
+        let s = Scratch::new("unanswered-film");
+        let path = film_path(&s.0);
+        let fake = Arc::new(lazymkv_platform::fakes::FakeShares::new());
+        let limit = std::time::Duration::from_millis(100);
+        let shares: Arc<dyn ShareConnector> = Arc::new(lazymkv_platform::Bounded::new(Arc::clone(&fake) as _, limit));
+        let gate = fake.stall_listings(&path.root);
+        let error = library_facts(&shares, &path, EditionStyle::Jellyfin, &[]).unwrap_err();
+        gate.release();
+        let message = format!("{} did not answer within 0.1 s", s.0.join(&path.components[0]).display());
+        assert_eq!(error, Unlisted { message, timed_out: true });
     }
 
     fn film_path(root: &std::path::Path) -> NamedPath {
@@ -1250,7 +1293,7 @@ mod tests {
         s.write(&format!("{folder}/{folder} - 1080p 2.mkv"), "x");
         s.write(&format!("{folder}/poster.jpg"), "x");
         assert_eq!(
-            library_facts(&path, EditionStyle::Jellyfin, &[]).unwrap(),
+            facts(&path, EditionStyle::Jellyfin, &[]).unwrap(),
             LibraryFacts {
                 folder_has_edition_named_file: true,
                 earlier_edition_names: [("extended cut".to_string(), "Extended Cut".to_string())].into(),
@@ -1258,7 +1301,7 @@ mod tests {
                 copy_labels_taken: 0,
             }
         );
-        assert_eq!(library_facts(&path, EditionStyle::Combined, &[]).unwrap(), LibraryFacts::default());
+        assert_eq!(facts(&path, EditionStyle::Combined, &[]).unwrap(), LibraryFacts::default());
     }
 
     #[test]
@@ -1268,7 +1311,7 @@ mod tests {
         let folder = path.components[0].clone();
         s.write(&format!("{folder}/{}", path.components[1]), "x");
         s.write(&format!("{folder}/{folder} - 2160p Theatrical Cut {{edition-Theatrical Cut}}.mkv"), "x");
-        let facts = library_facts(&path, EditionStyle::Combined, &[]).unwrap();
+        let facts = facts(&path, EditionStyle::Combined, &[]).unwrap();
         assert!(facts.path_collision && facts.folder_has_edition_named_file);
         assert_eq!(facts.earlier_edition_names, [("theatrical".to_string(), String::new())].into());
     }
@@ -1276,7 +1319,7 @@ mod tests {
     #[test]
     fn a_missing_film_folder_gives_no_facts() {
         let s = Scratch::new("no-film-folder");
-        assert_eq!(library_facts(&film_path(&s.0), EditionStyle::Jellyfin, &[]).unwrap(), LibraryFacts::default());
+        assert_eq!(facts(&film_path(&s.0), EditionStyle::Jellyfin, &[]).unwrap(), LibraryFacts::default());
     }
 
     /// Ruling W22: a film folder that cannot be listed is an error naming it, not a folder holding nothing. A regular
@@ -1287,7 +1330,7 @@ mod tests {
         let path = film_path(&s.0);
         let folder = s.0.join(&path.components[0]);
         std::fs::write(&folder, b"").unwrap();
-        let error = library_facts(&path, EditionStyle::Jellyfin, &[]).unwrap_err();
+        let error = facts(&path, EditionStyle::Jellyfin, &[]).unwrap_err();
         assert!(error.starts_with(&format!("the library folder {} could not be read: ", folder.display())), "{error}");
     }
 
@@ -1304,7 +1347,7 @@ mod tests {
         let s = Scratch::new("own-final-path");
         let path = film_path(&s.0);
         let own = s.write_path(&format!("{}/{}", path.components[0], path.components[1]), "x");
-        let facts = library_facts(&path, EditionStyle::Jellyfin, &[filed_as(&own, 0)]).unwrap();
+        let facts = facts(&path, EditionStyle::Jellyfin, &[filed_as(&own, 0)]).unwrap();
         assert_eq!(facts, LibraryFacts::default());
     }
 
@@ -1316,7 +1359,7 @@ mod tests {
         let folder = path.components[0].clone();
         let own = s.write_path(&format!("{folder}/{}", path.components[1]), "x");
         s.write(&format!("{folder}/{folder} - 1080p Director's Cut.mkv"), "x");
-        let facts = library_facts(&path, EditionStyle::Jellyfin, &[filed_as(&own, 0)]).unwrap();
+        let facts = facts(&path, EditionStyle::Jellyfin, &[filed_as(&own, 0)]).unwrap();
         assert!(!facts.path_collision);
         assert!(facts.folder_has_edition_named_file);
         assert_eq!(facts.earlier_edition_names, [("director's cut".to_string(), "Director's Cut".to_string())].into());
@@ -1328,7 +1371,7 @@ mod tests {
         let s = Scratch::new("own-mismatch");
         let path = film_path(&s.0);
         let file = s.write_path(&format!("{}/{}", path.components[0], path.components[1]), "x");
-        let facts = library_facts(&path, EditionStyle::Jellyfin, &[filed_as(&file, 1)]).unwrap();
+        let facts = facts(&path, EditionStyle::Jellyfin, &[filed_as(&file, 1)]).unwrap();
         assert!(facts.path_collision);
         assert_eq!(facts.earlier_edition_names, [("theatrical".to_string(), String::new())].into());
     }
@@ -1343,7 +1386,7 @@ mod tests {
         fs::create_dir_all(s.0.join(&path.components[0])).unwrap();
         std::os::unix::fs::symlink(&target, &path.path).unwrap();
         let recorded = FiledFile { path: path.path.clone(), ..filed_as(&target, 0) };
-        assert!(library_facts(&path, EditionStyle::Jellyfin, &[recorded]).unwrap().path_collision);
+        assert!(facts(&path, EditionStyle::Jellyfin, &[recorded]).unwrap().path_collision);
     }
 
     /// A dangling link at the final path is a collision: the path is read without following the link, so Decide sees
@@ -1355,7 +1398,7 @@ mod tests {
         let path = film_path(&s.0);
         fs::create_dir_all(s.0.join(&path.components[0])).unwrap();
         std::os::unix::fs::symlink(s.0.join("nowhere/film.mkv"), &path.path).unwrap();
-        assert!(library_facts(&path, EditionStyle::Jellyfin, &[]).unwrap().path_collision);
+        assert!(facts(&path, EditionStyle::Jellyfin, &[]).unwrap().path_collision);
     }
 
     /// A library file `Film - 1080p.mkv` holding `bytes` in `<scratch>/library`, and the job's `replaced` folder

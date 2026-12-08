@@ -1,0 +1,6 @@
+MSG:1005,0,1,"MakeMKV v2.0.0 win(x64-release) started","%1 started","MakeMKV v2.0.0 win(x64-release)"
+MSG:3307,16777216,2,"File 00800.mpls was added as title #0","File %1 was added as title #%2","00800.mpls","0"
+MSG:5015,0,0,"Saving 1 titles into directory","Saving %1 titles into directory %2","1","file://title"
+MSG:2019,0,3,"Error 'The disk is full' occurred while writing 'title_t00.mkv' at offset '4096'","Error '%1' occurred while writing '%2' at offset '%3'","The disk is full","title_t00.mkv","4096"
+MSG:5003,0,2,"Failed to save title 0 to file title_t00.mkv","Failed to save title %1 to file %2","0","title_t00.mkv"
+MSG:5037,0,2,"Copy complete. 0 titles saved, 1 failed.","Copy complete. %1 titles saved, %2 failed.","0","1"

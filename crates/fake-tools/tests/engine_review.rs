@@ -7,11 +7,13 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{first_kept_subtitle, hold_two_subs, remux_subtitle_tracks, subtitle_item_id, Client};
+use common::{first_kept_subtitle, hold_two_subs, remux_subtitle_tracks, subtitle_item_id, Client, WAIT};
+use lazymkv_core::ipc::Reply;
 use lazymkv_core::job::{Event, Held, State};
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::{answers_of, ItemKind, ReviewDoc};
-use lazymkv_engine::testkit::Harness;
+use lazymkv_engine::testkit::{ci_factor, Harness};
+use lazymkv_platform::Reach;
 use serde_json::{json, Value};
 
 const KEY: &str = "t00-00800";
@@ -197,4 +199,69 @@ fn a_second_review_changes_one_track_and_keeps_the_other_answer() {
     for each in &kept {
         assert!(!each.is_empty() && !each.contains(','), "one subtitle track kept: {kept:?}");
     }
+}
+
+/// T35-R28: at most 8 review workers run at a time. With the staging share stalled, eight `review` requests for a filed
+/// job each wait on a worker; a ninth review request, and a `discard_preview`, which runs as a review worker too, are
+/// refused with sentence 4. Once the share answers the eight are answered, and the ended workers no longer count.
+/// The gate is released when it is dropped too, so a failed assertion leaves no worker waiting.
+#[test]
+fn the_ninth_review_request_is_refused() {
+    let h = harness();
+    let id = common::filed_with_both_subtitles(&h);
+    let mut c = client(&h);
+    let staging = h.staging().to_str().unwrap().to_string();
+    let gate = h.shares().stall(&staging);
+    let waiting: Vec<u64> = (0..8).map(|_| c.send("review", json!({"job": id}))).collect();
+    assert!(gate.wait_for_caller(WAIT * ci_factor()), "no review reached the staging share");
+    let busy = "the engine is working on 8 review requests already; ask again in a moment";
+    assert_eq!(c.err("review", json!({"job": id})), busy);
+    assert_eq!(c.err("discard_preview", json!({"job": id})), busy);
+    gate.release();
+    let mut answered = Vec::new();
+    while answered.len() < waiting.len() {
+        match c.read() {
+            Reply::Ok { id: Some(n), .. } => answered.push(n),
+            Reply::Push(_) => {}
+            other => panic!("a review not answered with its document: {other:?}"),
+        }
+    }
+    answered.sort_unstable();
+    assert_eq!(answered, waiting);
+    // A worker answers before its thread has finished, and the owner counts threads not yet finished, so the next
+    // request may still be refused for a moment. It is sent again until it is taken, within a bounded wait.
+    let deadline = std::time::Instant::now() + WAIT * ci_factor();
+    let doc = loop {
+        match c.request("review", json!({"job": id})) {
+            Reply::Ok { result, .. } => break result,
+            Reply::Error { message, .. } if message == busy && std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            other => panic!("the review after the eight was not taken: {other:?}"),
+        }
+    };
+    let _: ReviewDoc = serde_json::from_value(doc).expect("the engine's document is a review document");
+}
+
+/// T35-R29: a discarded job whose data a pass found gone on every root is left out of the later passes of the engine
+/// run, so a staging share that is down later counts no job of it as skipped.
+#[test]
+fn a_discarded_job_whose_data_is_gone_is_left_out_of_later_passes() {
+    let h = harness();
+    let (id, _) = hold_two_subs(&h);
+    let staged = h.staging().join(&id);
+    fs::create_dir_all(staged.join("rip")).unwrap();
+    fs::write(staged.join("rip/title_t00.mkv"), b"rip").unwrap();
+    let mut c = client(&h);
+    assert_eq!(c.ok("discard", json!({"job": id})), Value::Null);
+    h.wait("the discard's pass", |h| h.engine_log().contains(&format!("cleanup: {id}: deleted its staging folder")));
+    h.run_cleanup();
+    assert!(!staged.exists());
+    let root = h.staging().to_str().unwrap().to_string();
+    h.shares().set_reach(&root, Reach::Unreachable("cable out".to_string()));
+    let library = h.library().to_str().unwrap().to_string();
+    h.shares().set_reach(&library, Reach::Unreachable("cable out".to_string()));
+    h.run_cleanup();
+    let log = h.engine_log();
+    assert!(!log.contains("job(s) skipped"), "{log}");
 }

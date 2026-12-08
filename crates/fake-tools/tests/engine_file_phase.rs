@@ -594,6 +594,7 @@ fn a_staging_share_that_stops_answering_during_step_10a_waits_as_awaiting_share(
     h.shares().set_reach(&h.staging().display().to_string(), Reach::Unreachable("cable out".into()));
     h.restart();
     h.wait("AwaitingShare", |h| h.state_of(&id) == "AwaitingShare");
+    h.settle();
     assert_eq!(h.record(&id).state, State::AwaitingShare { return_to: Box::new(State::Inspecting) });
     assert!(events(&h, &id).iter().any(|e| matches!(e, Event::DecisionFailed { failure } if failure.class == FailureClass::Output)));
     assert!(h.job_dir(&id).join(KEY).join("streamhash.txt").is_file(), "the job folder's copy lands first");
@@ -1368,6 +1369,7 @@ fn a_staging_share_that_stops_answering_during_the_extraction_waits_as_awaiting_
     h.shares().set_reach(&staging, Reach::Unreachable("cable out".into()));
     h.restart();
     h.wait("AwaitingShare", |h| h.state_of(&id) == "AwaitingShare");
+    h.settle();
     let record = h.record(&id);
     assert_eq!(record.state, State::AwaitingShare { return_to: Box::new(State::Inspecting) });
     let share = Failure { class: FailureClass::Output, output: Some(OutputCause::ShareUnreachable) };
@@ -1938,9 +1940,9 @@ fn an_unreadable_title_folder_at_the_remux_check_uses_the_planned_promise() {
     assert!(log.contains(&line), "{log}");
 }
 
-/// The final review of review round 1 (N1): when the staged sizes cannot be read and the plan's estimate does not fit
-/// the library, the job waits in AwaitingSpace saying what any shortage says, `waiting: space`, and the read error is
-/// only a job.log line.
+/// The final review of review round 1 (N1), as T35-R26 changes it: when the staged sizes cannot be read and the plan's
+/// estimate does not fit the library, the job waits in AwaitingSpace saying how much room the library root is missing
+/// (sentence 15), and the read error is only a job.log line.
 #[test]
 fn an_unreadable_title_folder_at_a_short_remux_check_waits_naming_only_the_shortage() {
     let h = harness(&[], json!({}));
@@ -1950,10 +1952,13 @@ fn an_unreadable_title_folder_at_a_short_remux_check_waits_naming_only_the_short
     h.wait("AwaitingSpace", |h| h.state_of(&id) == "AwaitingSpace");
     h.settle();
     let record = h.record(&id);
-    assert_eq!(record.message, None);
+    let message = record.message.unwrap_or_default();
+    assert!(message.starts_with(&format!("{} needs ", h.library().display())), "{message}");
+    assert!(message.ends_with(" GB needed, 0.0 GB free)"), "{message}");
+    assert!(!message.contains("staged files"), "{message}");
     let waiting = h.notifications().into_iter().last().unwrap();
     assert_eq!(waiting.event, NotifyEvent::Waiting { reason: WaitReason::Space });
-    assert_eq!(waiting.message, "waiting: space");
+    assert_eq!(waiting.message, format!("waiting: space: {message}"));
     let log = fs::read_to_string(h.job_dir(&id).join("job.log")).unwrap();
     let line = format!("check space: the staged files could not be read: {}: ", dir.display());
     assert!(log.contains(&line), "{log}");
@@ -2096,7 +2101,7 @@ fn an_absent_library_folder_still_reads_as_no_file() {
 }
 
 /// Ruling W22 (V7, design part 6.1): Decide asks `reach` of the library root before it reads the library, so a share
-/// that does not answer fails Decide naming it instead of reading as an empty folder.
+/// that does not answer makes the job wait for it (ShareLost, T35-R14) instead of reading as an empty folder.
 #[test]
 fn decide_asks_the_library_share_before_reading_it() {
     let h = harness(&[], json!({}));
@@ -2106,22 +2111,25 @@ fn decide_asks_the_library_share_before_reading_it() {
     let library = h.library().to_str().unwrap().to_string();
     h.shares().set_reach(&library, Reach::Unreachable("cable out".into()));
     h.restart();
-    h.wait("Failed", |h| h.state_of(&id) == "Failed");
+    h.wait("AwaitingShare", |h| h.state_of(&id) == "AwaitingShare");
+    h.settle();
     let record = h.record(&id);
-    assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Inspecting) });
+    assert_eq!(record.state, State::AwaitingShare { return_to: Box::new(State::Inspecting) });
+    assert!(events(&h, &id).contains(&Event::ShareLost));
     let why = format!(
-        "the library share holding {library} does not answer (cable out); the library was not read, and a retry once \
-         the share answers decides again"
+        "the library share holding {library} does not answer (cable out); the library was not read, and the job \
+         decides again once the share answers"
     );
     assert_eq!(record.message.as_deref(), Some(why.as_str()));
 }
 
 /// Review round 1 of pull request 3 (R28; Ruling W22): a library share that answers Decide's first `reach` and stops
-/// answering before its reads are done fails Decide naming the share, and nothing is written: no decide.json and no
-/// decision in the record, so a share that drops during the reads never reads as an empty library. If an earlier
-/// caller used up the count, the first reach's message appears instead and the test fails.
+/// answering before its reads are done makes the job wait for it in AwaitingShare (ShareLost, T35-R14) naming the
+/// share, and nothing is written: no decide.json and no decision in the record, so a share that drops during the reads
+/// never reads as an empty library. If an earlier caller used up the count, the first reach's message appears instead
+/// and the test fails.
 #[test]
-fn a_library_share_that_stops_answering_during_decide_fails_it_and_writes_nothing() {
+fn a_library_share_lost_during_decide_waits_in_awaiting_share_and_writes_nothing() {
     let h = harness(&[], json!({}));
     h.insert("tok0", "movie-direct");
     h.run_until("Inspecting");
@@ -2129,12 +2137,14 @@ fn a_library_share_that_stops_answering_during_decide_fails_it_and_writes_nothin
     let library = h.library().to_str().unwrap().to_string();
     h.shares().set_reach_after(&library, 1, Reach::Unreachable("cable out".into()));
     h.restart();
-    h.wait("Failed", |h| h.state_of(&id) == "Failed");
+    h.wait("AwaitingShare", |h| h.state_of(&id) == "AwaitingShare");
+    h.settle();
     let record = h.record(&id);
-    assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Inspecting) });
+    assert_eq!(record.state, State::AwaitingShare { return_to: Box::new(State::Inspecting) });
+    assert!(events(&h, &id).contains(&Event::ShareLost));
     let why = format!(
         "the library share holding {library} does not answer (cable out); what was read of the library was not used, \
-         and a retry once the share answers decides again"
+         and the job decides again once the share answers"
     );
     assert_eq!(record.message.as_deref(), Some(why.as_str()));
     assert!(!h.job_dir(&id).join(KEY).join("decide.json").exists());
@@ -2349,6 +2359,7 @@ fn a_remembered_file_for_another_stream_list_holds_the_job() {
     fs::create_dir_all(h.data().join("remembered")).unwrap();
     fs::write(remembered_path(&h), remembered.to_string()).unwrap();
     let id = run_to_or_failed(&h, "NeedsReview");
+    h.settle();
     let differ = [ReviewReason::RememberedStreamsDiffer];
     let held = |e: &Event| matches!(e, Event::DecisionDone { reasons, .. } if *reasons == differ);
     assert!(events(&h, &id).iter().any(held), "{:?}", events(&h, &id));
@@ -2913,6 +2924,7 @@ mod rerun {
         fs::write(&staged, b"a file where the folder goes").unwrap();
         h.fire_timers();
         h.wait("AwaitingShare", |h| h.state_of(&id) == "AwaitingShare");
+        h.settle();
         let record = h.record(&id);
         assert_eq!(record.state, State::AwaitingShare { return_to: Box::new(State::Inspecting) });
         let write = Failure { class: FailureClass::Output, output: Some(OutputCause::WriteError) };

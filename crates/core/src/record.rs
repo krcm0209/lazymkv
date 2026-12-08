@@ -61,7 +61,7 @@ pub enum TuningCopy {
 
 /// state.json (design part 7.3; S1). No deny_unknown_fields, so a minor version's added key reads.
 /// `titles` serialise in key order and `notes` by note (RP23). Field order is the file's key order. `tuning_copy` is
-/// skipped when None (T5-R14).
+/// skipped when None (T5-R14), and so is `rip_deleted_unix` (T35-R24).
 /// Def: T6. Use: T7, T21, T22, T25.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct JobRecord {
@@ -104,6 +104,11 @@ pub struct JobRecord {
     /// Def: T5-19. Use: T5-19, T5-22.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tuning_copy: Option<TuningCopy>,
+    /// The second the job's rip was given up to make room for another job (design part 9.5; T35-R24). Absent when the
+    /// rip was never deleted early, so a record written before the key existed reads and writes byte-identical.
+    /// Def: T35-4. Use: T35-13.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rip_deleted_unix: Option<u64>,
 }
 
 /// `titles` sorted by key (RP23), so that every writer's output is in the sorted form.
@@ -263,6 +268,7 @@ mod tests {
             collisions: vec![],
             notes: vec![],
             tuning_copy: None,
+            rip_deleted_unix: None,
         }
     }
 
@@ -494,5 +500,22 @@ mod tests {
             assert_eq!(serde_json::from_str::<JobRecord>(&text).unwrap(), record);
         }
         assert!(serde_json::from_str::<TuningCopy>(r#""Pending""#).is_err());
+    }
+
+    /// T35-R24 (design part 9.5): a record whose rip was never deleted early, every record written before this key
+    /// existed included, reads and writes the same bytes. Set, the key is written after `tuning_copy` and reads back.
+    #[test]
+    fn a_record_without_rip_deleted_unix_reads_and_writes_as_before() {
+        let text = serde_json::to_string_pretty(&job()).unwrap();
+        assert!(!text.contains("rip_deleted_unix"), "{text}");
+        let read: JobRecord = serde_json::from_str(&text).unwrap();
+        assert_eq!(read.rip_deleted_unix, None);
+        assert_eq!(serde_json::to_string_pretty(&read).unwrap(), text);
+        let mut record = job();
+        record.tuning_copy = Some(TuningCopy::Done);
+        record.rip_deleted_unix = Some(1_800_000_000);
+        let text = serde_json::to_string(&record).unwrap();
+        assert!(text.ends_with(r#""tuning_copy":"done","rip_deleted_unix":1800000000}"#), "{text}");
+        assert_eq!(serde_json::from_str::<JobRecord>(&text).unwrap(), record);
     }
 }

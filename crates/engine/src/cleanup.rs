@@ -4,13 +4,15 @@
 //! pending (C2). A discarded job's staging folder and its own partial files in its library roots' `.lazymkv-partial`
 //! folders go at any pass, whatever its age (phase 3 design, part 6.8), but a non-empty `replaced` folder, which holds
 //! a library file a "replace" moved aside, is kept until the job's own retention has passed (part 6.7, Z27; Ruling
-//! T32-E11). Under `tuning_root` it deletes only the dataset folder `dataset/<job id>` of a discarded job whose copy
+//! T32-E11). A filed job's rip that was marked as gone early to make room for another job, but is still there after a
+//! crash or a failed deletion, loses all but its `replaced` folder at each pass until it is gone (design part 9.5,
+//! T35-R23). Under `tuning_root` it deletes only the dataset folder `dataset/<job id>` of a discarded job whose copy
 //! the discard dropped, at any pass (ruling T33-R11); `recordings` and every other folder there stay, and so does the
 //! dataset of every other job. It never touches anything under `jobs/` but the three TMDb copies, never touches a
 //! library file, and never follows a link out of a staging folder, a dataset folder or a partial folder.
 
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, TryLockError};
@@ -24,6 +26,7 @@ use lazymkv_platform::{Reach, ShareConnector};
 
 use crate::file_phase::{PARTIAL_FOLDER, REPLACED_FOLDER};
 use crate::refile::retention_ended;
+use crate::room::not_deleted_early;
 use crate::tuning::DATASET;
 
 /// The seconds of one day of `retention_days`. Use: T33-12 (`refile::retention_ended`).
@@ -73,6 +76,14 @@ pub(crate) fn retention_due(job: &CleanupJob, now_unix: u64) -> bool {
     retention_ended(&job.record, job.retention_days, now_unix).is_some()
 }
 
+/// Whether `job`'s rip was marked as gone early to make room for another job (design part 9.5, T35-R23): its record is
+/// Filed with `rip_deleted_unix` set, and its dataset copy is not pending. What its staging folder still holds but
+/// `replaced` is deleted at each pass until it is gone. Def: T35-13. Use: T35-13.
+pub(crate) fn gone_early(job: &CleanupJob) -> bool {
+    let record = &job.record;
+    record.state == State::Filed && record.rip_deleted_unix.is_some() && record.tuning_copy != Some(TuningCopy::Pending)
+}
+
 /// Whether `job`'s staging data and partial files are due for deletion (phase 3 design, part 6.8): its record is
 /// Discarded, at any pass and whatever its age or its dataset copy. Def: P3-T10. Use: P3-T15, P3-T16.
 pub(crate) fn discard_due(job: &CleanupJob) -> bool {
@@ -105,15 +116,20 @@ pub(crate) fn dropped_dataset_root(job: &CleanupJob) -> Option<&str> {
 /// one is left to the refetch, Ruling T4-R7); and when `retention_due` or `discard_due` holds, the job's staging folder
 /// is deleted once its share answers, without following any link inside it (a root that is absent or blank, `/`
 /// included, is none: `pass_roots`); for a Discarded job within `replaced_kept_for`, everything but a `replaced` folder
-/// `keeps_replaced` keeps (`delete_staging_but_replaced`; Ruling T32-E11). When `discard_due` holds, the job's partial
+/// `keeps_replaced` keeps (`delete_staging_but_replaced`; Ruling T32-E11). Otherwise, when `gone_early` holds and the
+/// staging share answers, a folder that holds more than `replaced` loses all but `replaced` (`delete_rip_but_replaced`;
+/// T35-R23), with the line `deleted its staging folder but its replaced folder` or sentence 19. When `discard_due`
+/// holds, the job's partial
 /// files in each of its library roots are deleted once that root's share answers (`delete_partial_files`; phase 3
 /// design, part 6.8), and, when `dropped_dataset_root` gives a tuning root, its folder `<root>/dataset/<id>` is
 /// deleted once that root's share answers, as the staging folder is (`delete_dataset_folder`; ruling T33-R11). The
 /// share of each root is asked once per pass and its answer kept for the pass's other jobs. Every deletion and failure
 /// gives `log` one engine.log line, and each root not reached gives one line at the pass's end with the count of jobs
 /// it skipped, naming it a staging, a library or a tuning root (P3-T10, T33-R11). It returns the ids of the jobs whose
-/// TMDb copies it deleted, in the pass's order, each once, for the refresh's mirror (design part 7.5). Def: T4-11; the
-/// ids: T5-20; the discard: P3-T10; the dataset: T33-R11. Use: T4-11, T5-20, P3-T15, P3-T16, T33-R11.
+/// TMDb copies it deleted, in the pass's order, each once, for the refresh's mirror (design part 7.5), and the ids of
+/// the discarded jobs it found cleaned (`PassDone::cleaned`; T35-R29) and the jobs marked as gone early whose rip is
+/// gone (`PassDone::rip_gone`; T35-E32). Def: T4-11; the ids: T5-20; the discard:
+/// P3-T10; the dataset: T33-R11; the cleaned jobs: T35-15. Use: T4-11, T5-20, P3-T15, P3-T16, T33-R11, T35-15.
 pub(crate) fn run_pass(
     jobs: Vec<CleanupJob>,
     data: &Path,
@@ -122,9 +138,9 @@ pub(crate) fn run_pass(
     now_unix: u64,
     stop: &AtomicBool,
     log: &dyn Fn(String),
-) -> Vec<String> {
+) -> PassDone {
     let mut roots = Vec::new();
-    let mut deleted = Vec::new();
+    let mut done = PassDone::default();
     for job in jobs {
         if stop.load(Ordering::SeqCst) {
             break;
@@ -144,34 +160,64 @@ pub(crate) fn run_pass(
                 Err(TryLockError::WouldBlock) => continue,
             };
             if delete_stale_copies(&data.join("jobs").join(id), id, today, log) {
-                deleted.push(id.to_string());
+                done.refreshed.push(id.to_string());
             }
         }
         let discarded = discard_due(&job);
-        if !discarded && !retention_due(&job, now_unix) {
+        let retention = retention_due(&job, now_unix);
+        if !discarded && !retention {
+            // T35-R23: a rip marked as gone early that a crash or a failed deletion left loses all but `replaced`.
+            if let Some(root) = pass_roots(&job).0.filter(|_| gone_early(&job)) {
+                if reached(&mut roots, root, STAGING_ROOT, shares) {
+                    // T35-E32: a rip found holding no more than `replaced`, or deleted to that, is gone.
+                    let mut gone = true;
+                    if holds_more_than_replaced(root, id) {
+                        let line = match delete_rip_but_replaced(root, id) {
+                            Ok(()) => {
+                                format!("cleanup: {id}: deleted its staging folder but its {REPLACED_FOLDER} folder")
+                            }
+                            Err(error) => {
+                                gone = false;
+                                not_deleted_early(id, &error.to_string())
+                            }
+                        };
+                        log(line);
+                    }
+                    // A file or a link where the folder should be is not a rip that is gone.
+                    let folder = Path::new(root).join(id);
+                    gone &= fs::symlink_metadata(&folder).map_or(true, |metadata| metadata.is_dir());
+                    if gone {
+                        done.rip_gone.push(id.to_string());
+                    }
+                }
+            }
             continue;
         }
         let (staging_root, library_roots) = pass_roots(&job);
+        // T35-R29: whether every root of the job answered and nothing of the job is left on it.
+        let mut gone = true;
         if let Some(root) = staging_root {
-            if reached(&mut roots, root, STAGING_ROOT, shares) {
-                match replaced_kept_for(&job, now_unix).filter(|_| discarded) {
+            gone &= reached(&mut roots, root, STAGING_ROOT, shares)
+                && match replaced_kept_for(&job, now_unix).filter(|_| discarded) {
                     Some(seconds) => delete_staging_but_replaced(root, id, seconds, log),
                     None => delete_staging_folder(root, id, log),
-                }
-            }
+                };
         }
         if !discarded {
+            // T35-E32: a rip marked as gone early that the retention branch deleted whole is gone.
+            if gone && staging_root.is_some() && gone_early(&job) {
+                done.rip_gone.push(id.to_string());
+            }
             continue;
         }
         for root in library_roots {
-            if reached(&mut roots, root, LIBRARY_ROOT, shares) {
-                delete_partial_files(root, id, log);
-            }
+            gone &= reached(&mut roots, root, LIBRARY_ROOT, shares) && delete_partial_files(root, id, log);
         }
         if let Some(root) = dropped_dataset_root(&job) {
-            if reached(&mut roots, root, TUNING_ROOT, shares) {
-                delete_dataset_folder(root, id, log);
-            }
+            gone &= reached(&mut roots, root, TUNING_ROOT, shares) && delete_dataset_folder(root, id, log);
+        }
+        if gone {
+            done.cleaned.push(id.to_string());
         }
     }
     for RootReach { root, kind, failure, skipped } in roots {
@@ -179,7 +225,33 @@ pub(crate) fn run_pass(
             log(format!("cleanup: the {kind} {root} was not reached: {why}; {skipped} job(s) skipped"));
         }
     }
-    deleted
+    done
+}
+
+/// What a pass gives the owner at its end (`run_pass`). Def: T35-15 (`refreshed`: T5-20). Use: T35-15.
+#[derive(Debug, Default)]
+pub(crate) struct PassDone {
+    /// The ids of the jobs whose TMDb copies the pass deleted, in its order, each once, for the refresh's mirror
+    /// (design part 7.5).
+    pub(crate) refreshed: Vec<String>,
+    /// The ids of the Discarded jobs whose every root answered this pass with nothing of the job left on it (T35-R29):
+    /// no staging folder, not even a kept `replaced` folder, no partial file and no dropped copy's dataset, and no
+    /// deletion of them that failed. The owner hands such a job to its later passes `without_roots`.
+    pub(crate) cleaned: Vec<String>,
+    /// The ids of the jobs marked as gone early (`gone_early`) whose staging root answered this pass and whose staging
+    /// folder, at the end of the pass's work on it, holds no more than `replaced` (T35-E32): found so, or deleted to
+    /// that. A root not reached, a deletion that failed, a job the pass skipped, and a file or a link where the
+    /// folder should be name nothing. The owner ends the hold of such a job's early deletion.
+    pub(crate) rip_gone: Vec<String>,
+}
+
+/// `job` as the owner hands it to a pass once an earlier pass of the engine run named it in `PassDone::cleaned`
+/// (T35-R29): with no staging, library or tuning root, so the pass asks no share for it, deletes nothing of it on a
+/// share and counts it in no line of a root not reached. Its TMDb copies past six months are still deleted (S40). A
+/// restart forgets which jobs were cleaned, so the first pass after it checks each once more. Def: T35-15.
+/// Use: T35-15.
+pub(crate) fn without_roots(job: CleanupJob) -> CleanupJob {
+    CleanupJob { staging_root: None, library_roots: Vec::new(), tuning_root: None, ..job }
 }
 
 /// The name a pass's line gives a staging root it did not reach.
@@ -282,24 +354,53 @@ pub(crate) fn keeps_replaced(folder: &Path) -> bool {
 /// inside the folder but `REPLACED_FOLDER` is deleted by its own type, never through a link (a folder with
 /// `remove_dir_all`, anything else with `remove_file`, a Windows folder link with `remove_dir`), then one line says
 /// so and one line that the `replaced` folder is kept and in how many days it is due; each failure gives its own
-/// line. Otherwise the whole folder goes as `delete_staging_folder` deletes it. Def: P3-T11 fix round 1. Use: P3-T16.
-fn delete_staging_but_replaced(root: &str, id: &str, kept: u64, log: &dyn Fn(String)) {
+/// line. Otherwise the whole folder goes as `delete_staging_folder` deletes it. True only when that deletion left
+/// nothing of the folder (T35-R29): a kept `replaced` folder is data of the job left. Def: P3-T11 fix round 1.
+/// Changed: T35-15. Use: P3-T16.
+fn delete_staging_but_replaced(root: &str, id: &str, kept: u64, log: &dyn Fn(String)) -> bool {
     let folder = Path::new(root).join(id);
     match fs::symlink_metadata(&folder) {
         Ok(metadata) if metadata.is_dir() && keeps_replaced(&folder) => {}
         _ => return delete_staging_folder(root, id, log),
     }
-    let entries = match fs::read_dir(&folder) {
-        Ok(entries) => entries,
-        Err(error) => return log(format!("cleanup: {id}: the staging folder could not be read: {error}")),
-    };
-    let mut whole = true;
-    for entry in entries {
+    match delete_rip_but_replaced(root, id) {
+        Ok(()) => log(format!("cleanup: {id}: deleted its staging folder but its {REPLACED_FOLDER} folder")),
+        Err(error) => log(format!("cleanup: {id}: {error}")),
+    }
+    let days = kept.div_ceil(DAY_SECONDS);
+    log(format!(
+        "cleanup: {id}: kept its {REPLACED_FOLDER} folder, which holds a replaced library file; it is due for deletion \
+         in {days} day(s)"
+    ));
+    false
+}
+
+/// The one deletion of a job's rip that keeps its `replaced` folder (ruling T35-E12): a discard's
+/// (`delete_staging_but_replaced`), an early deletion's (`room::with_room`, design part 9.5) and a pass's for a rip
+/// marked as gone early (`run_pass`, T35-R23). The caller has asked the share holding `root` and checked that `id` is
+/// shaped like a job ID. `<root>/<id>` read without following a link: not there is nothing to delete and Ok; a file or
+/// a link there is `<folder> is not a folder`, and nothing is deleted. In a real folder each entry directly inside but
+/// `REPLACED_FOLDER`, whatever that holds, is deleted by its own type, never through a link (a folder with
+/// `remove_dir_all`, anything else with `remove_file`, a Windows folder link with `remove_dir`). Every entry is tried;
+/// the first failure is the Err, `the staging folder could not be read: <error>` or `<name> in its staging folder could
+/// not be deleted: <error>`. It writes no log line. Def: T35-13 (from P3-T11's `delete_staging_but_replaced`).
+/// Use: T35-13.
+pub(crate) fn delete_rip_but_replaced(root: &str, id: &str) -> io::Result<()> {
+    let folder = Path::new(root).join(id);
+    match fs::symlink_metadata(&folder) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => return Err(io::Error::other(format!("{} is not a folder", folder.display()))),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    let unread =
+        |error: io::Error| io::Error::new(error.kind(), format!("the staging folder could not be read: {error}"));
+    let mut first = None;
+    for entry in fs::read_dir(&folder).map_err(unread)? {
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) => {
-                whole = false;
-                log(format!("cleanup: {id}: the staging folder could not be read: {error}"));
+                first.get_or_insert(unread(error));
                 continue;
             }
         };
@@ -315,48 +416,65 @@ fn delete_staging_but_replaced(root: &str, id: &str, kept: u64, log: &dyn Fn(Str
             Err(error) => Err(error),
         };
         if let Err(error) = removed {
-            whole = false;
             let shown = name.to_string_lossy();
-            log(format!("cleanup: {id}: {shown} in its staging folder could not be deleted: {error}"));
+            let named = format!("{shown} in its staging folder could not be deleted: {error}");
+            first.get_or_insert(io::Error::new(error.kind(), named));
         }
     }
-    if whole {
-        log(format!("cleanup: {id}: deleted its staging folder but its {REPLACED_FOLDER} folder"));
+    first.map_or(Ok(()), Err)
+}
+
+/// Whether `<root>/<id>` is a real folder holding anything but `REPLACED_FOLDER`, read without following a link: what
+/// a pass deletes of a rip marked as gone early (T35-R23). A folder that cannot be listed counts as holding more, so
+/// the deletion says why. Def: T35-13. Use: T35-13.
+fn holds_more_than_replaced(root: &str, id: &str) -> bool {
+    let folder = Path::new(root).join(id);
+    match fs::symlink_metadata(&folder) {
+        Ok(metadata) if metadata.is_dir() => {}
+        _ => return false,
     }
-    let days = kept.div_ceil(DAY_SECONDS);
-    log(format!(
-        "cleanup: {id}: kept its {REPLACED_FOLDER} folder, which holds a replaced library file; it is due for deletion \
-         in {days} day(s)"
-    ));
+    match fs::read_dir(&folder) {
+        Ok(mut entries) => entries.any(|entry| entry.map_or(true, |entry| entry.file_name() != REPLACED_FOLDER)),
+        Err(_) => true,
+    }
 }
 
 /// Deletes `<root>/<id>`, the share holding `root` having answered this pass. `fs::remove_dir_all` removes a symbolic
-/// link or a junction inside the folder without following it.
-fn delete_staging_folder(root: &str, id: &str, log: &dyn Fn(String)) {
+/// link or a junction inside the folder without following it. True when the folder is gone, or was not there.
+fn delete_staging_folder(root: &str, id: &str, log: &dyn Fn(String)) -> bool {
     let folder = Path::new(root).join(id);
     if matches!(fs::symlink_metadata(&folder), Err(error) if error.kind() == ErrorKind::NotFound) {
-        return;
+        return true;
     }
     match fs::remove_dir_all(&folder) {
         Ok(()) => log(format!("cleanup: {id}: deleted its staging folder")),
-        Err(error) => log(format!("cleanup: {id}: the staging folder could not be deleted: {error}")),
+        Err(error) => {
+            log(format!("cleanup: {id}: the staging folder could not be deleted: {error}"));
+            return false;
+        }
     }
+    true
 }
 
 /// Deletes `<root>/dataset/<id>`, the dataset copy of a discarded job whose copy the discard dropped, the share holding
 /// `root` having answered this pass (ruling T33-R11). It is deleted as `delete_staging_folder` deletes a staging
 /// folder: `fs::remove_dir_all` removes the folder, or a link or a junction in its place or inside it, without
 /// following any. Nothing else under `root` is read or deleted. The caller has checked that `id` is shaped like a job
-/// ID and that `root` is set. Def: T33-R11. Use: T33-R11.
-fn delete_dataset_folder(root: &str, id: &str, log: &dyn Fn(String)) {
+/// ID and that `root` is set. True when the folder is gone, or was not there (T35-R29). Def: T33-R11.
+/// Use: T33-R11.
+fn delete_dataset_folder(root: &str, id: &str, log: &dyn Fn(String)) -> bool {
     let folder = Path::new(root).join(DATASET).join(id);
     if matches!(fs::symlink_metadata(&folder), Err(error) if error.kind() == ErrorKind::NotFound) {
-        return;
+        return true;
     }
     match fs::remove_dir_all(&folder) {
         Ok(()) => log(format!("cleanup: {id}: deleted its dataset copy, which was dropped by the discard")),
-        Err(error) => log(format!("cleanup: {id}: its dataset copy could not be deleted: {error}")),
+        Err(error) => {
+            log(format!("cleanup: {id}: its dataset copy could not be deleted: {error}"));
+            return false;
+        }
     }
+    true
 }
 
 /// Deletes the partial files of job `id` in `<root>/.lazymkv-partial/`, the share holding `root` having answered this
@@ -365,25 +483,35 @@ fn delete_dataset_folder(root: &str, id: &str, log: &dyn Fn(String)) {
 /// a regular file, by its own type, never by a link's target. A partial folder that is itself a link, or no folder, is
 /// left alone; a link, a folder or a deeper entry in it is never deleted or followed; another job's file is left, since
 /// its name starts with its own id and a dash. Each deletion and failure gives `log` one line. The caller has checked
-/// that `id` is shaped like a job ID and that `root` is set. Def: P3-T10. Changed: T33-R9. Use: P3-T15, P3-T16.
-fn delete_partial_files(root: &str, id: &str, log: &dyn Fn(String)) {
+/// that `id` is shaped like a job ID and that `root` is set. True when no file of the job is left there (T35-R29):
+/// false when the folder or an entry could not be read or a file of the job could not be deleted; a partial folder
+/// that is no folder holds no file of the job. Def: P3-T10. Changed: T33-R9, T35-15. Use: P3-T15, P3-T16.
+fn delete_partial_files(root: &str, id: &str, log: &dyn Fn(String)) -> bool {
     let folder = Path::new(root).join(PARTIAL_FOLDER);
+    let unread = |error: io::Error| {
+        log(format!("cleanup: {id}: {} could not be read: {error}", folder.display()));
+        false
+    };
     match fs::symlink_metadata(&folder) {
         Ok(metadata) if metadata.is_dir() => {}
-        Ok(_) => return log(format!("cleanup: {id}: {} was left alone: it is not a folder", folder.display())),
-        Err(error) if error.kind() == ErrorKind::NotFound => return,
-        Err(error) => return log(format!("cleanup: {id}: {} could not be read: {error}", folder.display())),
+        Ok(_) => {
+            log(format!("cleanup: {id}: {} was left alone: it is not a folder", folder.display()));
+            return true;
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => return true,
+        Err(error) => return unread(error),
     }
     let entries = match fs::read_dir(&folder) {
         Ok(entries) => entries,
-        Err(error) => return log(format!("cleanup: {id}: {} could not be read: {error}", folder.display())),
+        Err(error) => return unread(error),
     };
     let prefix = format!("{id}-");
+    let mut gone = true;
     for entry in entries {
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) => {
-                log(format!("cleanup: {id}: {} could not be read: {error}", folder.display()));
+                gone = unread(error);
                 continue;
             }
         };
@@ -400,14 +528,19 @@ fn delete_partial_files(root: &str, id: &str, log: &dyn Fn(String)) {
             Ok(_) => continue,
             Err(error) => {
                 log(format!("cleanup: {id}: the partial file {name} could not be read: {error}"));
+                gone = false;
                 continue;
             }
         }
         match fs::remove_file(folder.join(name)) {
             Ok(()) => log(format!("cleanup: {id}: deleted the partial file {name}")),
-            Err(error) => log(format!("cleanup: {id}: the partial file {name} could not be deleted: {error}")),
+            Err(error) => {
+                log(format!("cleanup: {id}: the partial file {name} could not be deleted: {error}"));
+                gone = false;
+            }
         }
     }
+    gone
 }
 
 /// The end of the name of each file of a job in the partial folder: a partial file (`file_phase::partial_path`), a
@@ -448,6 +581,7 @@ mod tests {
             profile: JOB_PROFILE_FILE.to_string(), plan: None, titles: vec![], filed_unix, collisions: vec![],
             notes: vec![],
             tuning_copy: None,
+            rip_deleted_unix: None,
         };
         CleanupJob {
             id, record, staging_root: None, library_roots: vec![], tuning_root: None, retention_days: 7,
@@ -840,6 +974,111 @@ mod tests {
 
     fn held() -> State {
         State::NeedsReview { held: Held::DispositionGate }
+    }
+
+    /// T35-R23: a filed job whose rip was marked for early deletion but is still there (a crash or a failed deletion
+    /// left it) loses everything but its `replaced` folder at the next pass, whatever its age, and at every pass until
+    /// only that folder is left; nothing is said once nothing is left to delete. A job not marked, a job marked but no
+    /// longer Filed and a marked job whose share does not answer keep everything. Its retention's end still deletes the
+    /// whole folder.
+    #[test]
+    fn a_marked_rip_still_there_is_deleted_at_the_next_pass_and_replaced_is_kept() {
+        let folders = Scratch::new("cleanup-marked");
+        let marked_job = |n: u64, state: State| {
+            let mut job = job(n, state, Some(NOW - DAY));
+            job.record.rip_deleted_unix = Some(NOW - 60);
+            job
+        };
+        let (one, two, three) = (id(1), id(2), id(3));
+        let moved = replaced_and_other(&folders, &one);
+        folders.write(&format!("staging/{two}/rip/t00-00800/title_t00.mkv"), "b");
+        folders.write(&format!("staging/{three}/rip/t00-00800/title_t00.mkv"), "b");
+        let jobs = || vec![marked_job(1, State::Filed), job(2, State::Filed, Some(NOW - DAY)), marked_job(3, held())];
+        let lines = pass(&folders, jobs(), &FakeShares::new(), TODAY, NOW);
+        let left: Vec<String> = fs::read_dir(folders.0.join("staging").join(&one))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(left, [REPLACED_FOLDER]);
+        assert_eq!(fs::read(&moved).unwrap(), b"owner's film");
+        assert!(folders.0.join("staging").join(&two).join("rip").is_dir());
+        assert!(folders.0.join("staging").join(&three).join("rip").is_dir());
+        assert_eq!(lines, [format!("cleanup: {one}: deleted its staging folder but its {REPLACED_FOLDER} folder")]);
+        // Something put back is deleted at the next pass; a pass that finds only `replaced` says nothing.
+        folders.write(&format!("staging/{one}/rip/t00-00800/title_t00.mkv"), "b");
+        let lines = pass(&folders, jobs(), &FakeShares::new(), TODAY, NOW + 1);
+        assert_eq!(lines, [format!("cleanup: {one}: deleted its staging folder but its {REPLACED_FOLDER} folder")]);
+        assert!(pass(&folders, jobs(), &FakeShares::new(), TODAY, NOW + 2).is_empty());
+        assert_eq!(fs::read(&moved).unwrap(), b"owner's film");
+        // A share that does not answer: nothing is deleted.
+        folders.write(&format!("staging/{one}/rip/t00-00800/title_t00.mkv"), "b");
+        let shares = FakeShares::new();
+        shares.set_reach(&staging(&folders), Reach::Unreachable(UNANSWERED.to_string()));
+        pass(&folders, jobs(), &shares, TODAY, NOW + 3);
+        assert!(folders.0.join("staging").join(&one).join("rip").is_dir());
+        // Once the retention has ended, the whole folder goes, `replaced` with it, as for any filed job.
+        let lines = pass(&folders, jobs(), &FakeShares::new(), TODAY, NOW + 30 * DAY);
+        assert!(!folders.0.join("staging").join(&one).exists());
+        assert!(lines.contains(&format!("cleanup: {one}: deleted its staging folder")), "{lines:?}");
+    }
+
+    /// T35-E12: the one deletion of a rip but its `replaced` folder deletes nothing and says why when the job's staging
+    /// folder is a file or a link; a folder that is not there is nothing to delete.
+    #[test]
+    fn the_rip_deletion_follows_no_link_and_needs_a_folder() {
+        let folders = Scratch::new("cleanup-rip-deletion");
+        let root = staging(&folders);
+        let file = folders.write_path(&format!("staging/{}", id(1)), "not a folder");
+        // The text names the path as the code joins it, so the separator is the system's own.
+        let shown = Path::new(&root).join(id(1));
+        let refused = delete_rip_but_replaced(&root, &id(1)).unwrap_err();
+        assert_eq!(refused.to_string(), format!("{} is not a folder", shown.display()));
+        assert_eq!(fs::read(&file).unwrap(), b"not a folder");
+        assert!(delete_rip_but_replaced(&root, &id(2)).is_ok());
+        #[cfg(unix)]
+        {
+            let outside = folders.write_path("outside/keep.mkv", "keep");
+            std::os::unix::fs::symlink(outside.parent().unwrap(), folders.0.join("staging").join(id(3))).unwrap();
+            assert!(delete_rip_but_replaced(&root, &id(3)).is_err());
+            assert_eq!(fs::read(&outside).unwrap(), b"keep");
+        }
+    }
+
+    /// Fix round 1 of Task 13 (I2): the rip deletion removes a link, never what it points to. A job's staging folder
+    /// that is itself a link to a folder outside the staging root is refused and left, the link included; a link
+    /// nested in the rip's folder is removed; a link named `replaced` is kept as `replaced` is. In each case the
+    /// outside folder and its file are whole. Unix only: a link to a folder needs no rights there, while on Windows a
+    /// symbolic link needs a privilege the test cannot count on (the junction case is in
+    /// `the_cleanup_never_follows_a_link_out_of_a_staging_folder`).
+    #[cfg(unix)]
+    #[test]
+    fn the_rip_deletion_removes_links_and_never_walks_them() {
+        use std::os::unix::fs::symlink;
+        let folders = Scratch::new("cleanup-rip-links");
+        let root = staging(&folders);
+        let outside_file = folders.write_path("outside/keep/film.mkv", "keep");
+        let outside = outside_file.parent().unwrap().to_path_buf();
+        let whole = || {
+            assert_eq!(fs::read(&outside_file).unwrap(), b"keep");
+            assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
+        };
+        fs::create_dir_all(folders.0.join("staging")).unwrap();
+        let top = folders.0.join("staging").join(id(1));
+        symlink(&outside, &top).unwrap();
+        let refused = delete_rip_but_replaced(&root, &id(1)).unwrap_err();
+        assert_eq!(refused.to_string(), format!("{} is not a folder", top.display()));
+        assert!(fs::symlink_metadata(&top).unwrap().file_type().is_symlink());
+        whole();
+        folders.write(&format!("staging/{}/rip/t00-00800/title_t00.mkv", id(2)), "rip");
+        let nested = folders.0.join("staging").join(id(2)).join("rip").join("t00-00800").join("link");
+        symlink(&outside, &nested).unwrap();
+        let replaced = folders.0.join("staging").join(id(2)).join(REPLACED_FOLDER);
+        symlink(&outside, &replaced).unwrap();
+        delete_rip_but_replaced(&root, &id(2)).unwrap();
+        assert!(fs::symlink_metadata(&nested).is_err(), "the nested link is removed");
+        assert!(!folders.0.join("staging").join(id(2)).join("rip").exists());
+        assert!(fs::symlink_metadata(&replaced).unwrap().file_type().is_symlink(), "a link named replaced is kept");
+        whole();
     }
 
     /// C2 (owner item 22's interim ended; R5-code-51, R5-code-52): only a pending dataset copy holds the staging data, and
@@ -1338,6 +1577,192 @@ mod tests {
         let jobs = vec![job(1, held(), None), job(2, held(), None), job(3, failed(), None)];
         let stop = AtomicBool::new(false);
         let deleted = run_pass(jobs, &folders.0.join("data"), &FakeShares::new(), TODAY, NOW, &stop, &|_| {});
-        assert_eq!(deleted, [first, third], "each job once, in the pass's order");
+        assert_eq!(deleted.refreshed, [first, third], "each job once, in the pass's order");
+    }
+
+    /// `run_pass` over `<scratch>/data`, each job's staging root the scratch `staging` folder and its library root the
+    /// scratch `library` folder, unless the job was handed `without_roots`; the lines `log` got and the pass's end.
+    fn pass_end(folders: &Scratch, jobs: Vec<CleanupJob>, shares: &FakeShares) -> (Vec<String>, PassDone) {
+        fs::create_dir_all(folders.0.join("staging")).unwrap();
+        let (staging_root, library_root) = (staging(folders), library(folders));
+        let rooted = |job: CleanupJob| CleanupJob {
+            staging_root: Some(staging_root.clone()),
+            library_roots: vec![library_root.clone()],
+            ..job
+        };
+        let jobs = jobs.into_iter().map(rooted).collect();
+        let lines = RefCell::new(Vec::new());
+        let stop = AtomicBool::new(false);
+        let data = folders.0.join("data");
+        let end = run_pass(jobs, &data, shares, TODAY, NOW, &stop, &|line| lines.borrow_mut().push(line));
+        (lines.into_inner(), end)
+    }
+
+    /// T35-E32: a pass names a marked job whose folder already holds no more than `replaced` (a folder not there, an
+    /// empty one, one with only `replaced`) and one whose rip it deleted. It names none that is not marked, that is no
+    /// longer Filed, whose root was not reached, whose staging folder is a file, or whose deletion failed. A marked
+    /// job past its retention is named once the whole folder is gone.
+    #[test]
+    fn a_pass_names_the_marked_jobs_whose_rip_is_gone() {
+        let folders = Scratch::new("cleanup-rip-gone");
+        let marked = |n: u64, state: State| {
+            let mut job = job(n, state, Some(NOW - DAY));
+            job.record.rip_deleted_unix = Some(NOW - 60);
+            job
+        };
+        let (a, b, c, d, e, f) = (id(1), id(2), id(3), id(4), id(5), id(6));
+        folders.write(&format!("staging/{a}/rip/t00-00800/title_t00.mkv"), "rip");
+        fs::create_dir_all(folders.0.join("staging").join(&b).join(REPLACED_FOLDER)).unwrap();
+        folders.write(&format!("staging/{d}/rip/t00-00800/title_t00.mkv"), "rip");
+        folders.write(&format!("staging/{e}/rip/t00-00800/title_t00.mkv"), "rip");
+        folders.write(&format!("staging/{f}"), "not a folder");
+        let jobs = vec![
+            marked(1, State::Filed),
+            marked(2, State::Filed),
+            marked(3, State::Filed),
+            job(4, State::Filed, Some(NOW - DAY)),
+            marked(5, held()),
+            marked(6, State::Filed),
+        ];
+        let (_, end) = pass_end(&folders, jobs, &FakeShares::new());
+        assert_eq!(end.rip_gone, [a.clone(), b.clone(), c.clone()]);
+        assert!(!folders.0.join("staging").join(&a).join("rip").exists());
+        assert!(folders.0.join("staging").join(&d).join("rip").is_dir());
+        assert!(folders.0.join("staging").join(&e).join("rip").is_dir());
+        // A root that did not answer names nothing.
+        let shares = FakeShares::new();
+        shares.set_reach(&staging(&folders), Reach::Unreachable(UNANSWERED.to_string()));
+        let (_, end) = pass_end(&folders, vec![marked(1, State::Filed)], &shares);
+        assert!(end.rip_gone.is_empty(), "{:?}", end.rip_gone);
+        // A job past its retention is named once the whole folder is gone.
+        let mut old = marked(4, State::Filed);
+        old.record.filed_unix = Some(NOW - 30 * DAY);
+        let (_, end) = pass_end(&folders, vec![old], &FakeShares::new());
+        assert_eq!(end.rip_gone, [d.clone()]);
+        assert!(!folders.0.join("staging").join(&d).exists());
+    }
+
+    /// T35-E32: a deletion that failed names nothing. The failure is forced by a job folder that cannot be changed,
+    /// which only a unix system gives (a Windows folder has no such mode), so the test is unix only; and it skips
+    /// itself, leaving nothing behind, for a user that can write there anyway (root), where the failure cannot be
+    /// shown.
+    #[cfg(unix)]
+    #[test]
+    fn a_pass_names_no_marked_job_whose_deletion_failed() {
+        use std::os::unix::fs::PermissionsExt;
+        let folders = Scratch::new("cleanup-rip-not-gone");
+        let a = id(1);
+        folders.write(&format!("staging/{a}/rip/t00-00800/title_t00.mkv"), "rip");
+        let folder = folders.0.join("staging").join(&a);
+        /// Gives the folder its normal mode back when it goes out of scope, a panic included.
+        struct Restore<'a>(&'a Path);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(self.0, fs::Permissions::from_mode(0o755));
+            }
+        }
+        let _restore = Restore(&folder);
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+        if fs::write(folder.join("probe"), "p").is_ok() {
+            fs::remove_file(folder.join("probe")).unwrap();
+            eprintln!("skipped: this user can write into a read-only folder");
+            return;
+        }
+        let mut job = job(1, State::Filed, Some(NOW - DAY));
+        job.record.rip_deleted_unix = Some(NOW - 60);
+        let (lines, end) = pass_end(&folders, vec![job], &FakeShares::new());
+        assert!(end.rip_gone.is_empty(), "{:?}", end.rip_gone);
+        assert!(lines.iter().any(|line| line.contains("could not be deleted early")), "{lines:?}");
+        assert!(folder.join("rip").is_dir(), "the rip's folder cannot be unlinked from a read-only folder");
+    }
+
+    /// T35-R29: a pass that finds a discarded job's data gone on every root it has names the job as cleaned, and a
+    /// later pass handed it `without_roots`, as the owner hands it, asks no share for it and counts it in no skipped
+    /// root's line, while its TMDb copies past six months still go (S40).
+    #[test]
+    fn a_discarded_job_whose_data_is_gone_is_left_out_of_later_passes() {
+        let folders = Scratch::new("cleanup-discard-cleaned");
+        let id = id(1);
+        folders.write(&format!("staging/{id}/rip/t00/b.mkv"), "b");
+        folders.write(&format!("library/.lazymkv-partial/{id}-t00.mkv.partial"), "p");
+        let (staging_root, library_root) = (staging(&folders), library(&folders));
+        let shares = FakeShares::new();
+        let (lines, end) = pass_end(&folders, vec![discarded(1)], &shares);
+        assert!(!folders.0.join("staging").join(&id).exists(), "{lines:?}");
+        assert_eq!(end.cleaned, [id.clone()]);
+        // A later pass, with the staging root down, leaves the job out of every root and says nothing of it.
+        shares.set_reach(&staging_root, Reach::Unreachable(UNANSWERED.into()));
+        shares.set_reach(&library_root, Reach::Unreachable(UNANSWERED.into()));
+        let tmdb = folders.write_path(&format!("data/jobs/{id}/tmdb.json"), copy("2019-01-01"));
+        let later = without_roots(CleanupJob { staging_root: Some(staging_root.clone()), ..discarded(1) });
+        let lines = RefCell::new(Vec::new());
+        let stop = AtomicBool::new(false);
+        let data = folders.0.join("data");
+        let end = run_pass(vec![later], &data, &shares, TODAY, NOW, &stop, &|line| lines.borrow_mut().push(line));
+        assert_eq!(lines.into_inner(), [format!("cleanup: {id}: deleted tmdb.json (fetched_at 2019-01-01)")]);
+        assert!(!tmdb.exists());
+        assert_eq!(end.refreshed, [id.clone()]);
+        assert_eq!((shares.reaches(&staging_root), shares.reaches(&library_root)), (1, 1), "no share asked again");
+    }
+
+    /// T35-R29: a discarded job stays in the passes while a root it has was not reached, while a deletion failed, and
+    /// while its `replaced` folder is kept; once every root answers and nothing of it is left, it is named as cleaned.
+    #[test]
+    fn a_discarded_job_is_kept_in_the_passes_while_a_root_was_not_reached() {
+        let folders = Scratch::new("cleanup-discard-not-cleaned");
+        let id = id(1);
+        let partial = folders.write_path(&format!("library/.lazymkv-partial/{id}-t00.mkv.partial"), "p");
+        folders.write(&format!("staging/{id}/rip/t00/b.mkv"), "b");
+        let library_root = library(&folders);
+        let shares = FakeShares::new();
+        shares.set_reach(&library_root, Reach::Unreachable(UNANSWERED.into()));
+        let (lines, end) = pass_end(&folders, vec![discarded(1)], &shares);
+        assert!(!folders.0.join("staging").join(&id).exists(), "the staging share answered: {lines:?}");
+        assert_eq!(fs::read(&partial).unwrap(), b"p");
+        assert!(end.cleaned.is_empty(), "the library root was not reached: {:?}", end.cleaned);
+        // The library answers, and nothing of the job is left anywhere.
+        shares.set_reach(&library_root, Reach::Reachable);
+        let (_, end) = pass_end(&folders, vec![discarded(1)], &shares);
+        assert!(!partial.exists());
+        assert_eq!(end.cleaned, [id.clone()]);
+        // A dropped copy's dataset under a tuning root that does not answer keeps the job in the passes.
+        let tuning_root = tuning(&folders);
+        shares.set_reach(&tuning_root, Reach::Unreachable(UNANSWERED.into()));
+        let (_, end) = pass_end(&folders, with_tuning(&folders, vec![dropped(1)]), &shares);
+        assert!(end.cleaned.is_empty(), "the tuning root was not reached: {:?}", end.cleaned);
+        shares.set_reach(&tuning_root, Reach::Reachable);
+        let (_, end) = pass_end(&folders, with_tuning(&folders, vec![dropped(1)]), &shares);
+        assert_eq!(end.cleaned, [id.clone()]);
+        // A kept `replaced` folder is data of the job left on the staging share.
+        replaced_and_other(&folders, &id);
+        let (_, end) = pass_end(&folders, vec![discarded(1)], &shares);
+        assert!(folders.0.join("staging").join(&id).join(REPLACED_FOLDER).is_dir());
+        assert!(end.cleaned.is_empty(), "the replaced folder is kept: {:?}", end.cleaned);
+        // A job that is not discarded is never named, and neither is a discarded job skipped for its book.
+        fs::remove_dir_all(folders.0.join("staging").join(&id)).unwrap();
+        let (_, end) = pass_end(&folders, vec![job(1, State::Filed, Some(NOW - 8 * DAY))], &shares);
+        assert!(end.cleaned.is_empty());
+        let held_book = discarded(1);
+        let book = Arc::clone(&held_book.lookups);
+        let round = book.lock().unwrap();
+        let (_, end) = pass_end(&folders, vec![held_book], &shares);
+        drop(round);
+        assert!(end.cleaned.is_empty(), "a job skipped for its book was not looked at");
+    }
+
+    /// T35-R29: a deletion that fails keeps the discarded job in the passes. The partial folder cannot be read.
+    #[cfg(unix)]
+    #[test]
+    fn a_discarded_job_whose_partial_folder_cannot_be_read_is_kept_in_the_passes() {
+        use std::os::unix::fs::PermissionsExt;
+        let folders = Scratch::new("cleanup-discard-unreadable");
+        let id = id(1);
+        folders.write(&format!("library/.lazymkv-partial/{id}-t00.mkv.partial"), "p");
+        let partials = folders.0.join("library/.lazymkv-partial");
+        fs::set_permissions(&partials, fs::Permissions::from_mode(0o000)).unwrap();
+        let (lines, end) = pass_end(&folders, vec![discarded(1)], &FakeShares::new());
+        fs::set_permissions(&partials, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(lines.iter().any(|line| line.contains("could not be read")), "{lines:?}");
+        assert!(end.cleaned.is_empty(), "{lines:?}");
     }
 }

@@ -726,7 +726,7 @@ mod tests {
             format: JOB_FORMAT.to_string(), id: "abc-1".to_string(), fingerprint: "ABC".to_string(), disc_id: None,
             drive: "tok0".to_string(), created_unix: 7, updated_unix, state, message: None, rip_again: false,
             profile: "job.mmcp.xml".to_string(), plan: None, titles: Vec::new(), filed_unix: None,
-            collisions: Vec::new(), notes: Vec::new(), tuning_copy: None,
+            collisions: Vec::new(), notes: Vec::new(), tuning_copy: None, rip_deleted_unix: None,
         }
     }
 

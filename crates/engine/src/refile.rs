@@ -28,6 +28,8 @@ pub(crate) enum RipState {
     Unanswered(String),
     /// `folder` is the first title folder that is not there or holds no ripped file, as shown.
     Gone { folder: String, kept_until_unix: Option<u64> },
+    /// The record says the rip was deleted early to make room for another job, at `on_unix` (T35-R24).
+    DeletedEarly { on_unix: u64 },
 }
 
 impl RipState {
@@ -37,6 +39,7 @@ impl RipState {
             RipState::Kept => RipCheck::Kept,
             RipState::Unanswered(why) => RipCheck::Unanswered(why),
             RipState::Gone { kept_until_unix, .. } => RipCheck::Gone { kept_until_unix: *kept_until_unix },
+            RipState::DeletedEarly { on_unix } => RipCheck::DeletedEarly { on_unix: *on_unix },
         }
     }
 }
@@ -50,12 +53,19 @@ pub(crate) fn retention_ended(record: &JobRecord, retention_days: u32, now_unix:
     due.then_some(ended)
 }
 
-/// Runs on a worker thread: `reach` of the staging root, then one `.mkv` in `<staging>/<id>/rip/<key>/` per title.
-/// An unset staging root is `Unanswered("staging_root is unset")`, a root that does not answer is `Unanswered` with
-/// its reason, and the first title folder that is not there (read without following a link) or that does not hold
-/// exactly one ripped file (`mkv_files`) is `Gone`, with `retention_ended`'s value. A title folder that cannot be read
-/// or listed for any other reason is `Unanswered` with the error's text, `<folder>: <error>`. Def: T33-12.
+/// Runs on a worker thread. A record whose `rip_deleted_unix` is set is `DeletedEarly` with that second, before any
+/// share is asked (T35-R24). Otherwise: `reach` of the staging root, then one `.mkv` in `<staging>/<id>/rip/<key>/`
+/// per title. An unset staging root is `Unanswered("staging_root is unset")`, a root that does not answer is
+/// `Unanswered` with its reason, and the first title folder that is not there (read without following a link) or that
+/// does not hold exactly one ripped file (`mkv_files`) is `Gone`, with `retention_ended`'s value. A title folder that
+/// cannot be read or listed for any other reason is `Unanswered` with the error's text, `<folder>: <error>`. A folder
+/// that reads as not found is `Gone` only when `reach` of the staging root still answers, because Windows reports a
+/// dropped share as "not found" (T35-R15); otherwise it is `Unanswered` with the share's reason.
+/// Def: T33-12. Changed: T35-4, T35-10.
 pub(crate) fn rip_state(job: &JobContext, shares: &dyn ShareConnector, now_unix: u64) -> RipState {
+    if let Some(on_unix) = job.record.rip_deleted_unix {
+        return RipState::DeletedEarly { on_unix };
+    }
     let Some(root) = configured_root(job.settings.staging_root.as_deref()) else {
         return RipState::Unanswered("staging_root is unset".to_string());
     };
@@ -65,7 +75,12 @@ pub(crate) fn rip_state(job: &JobContext, shares: &dyn ShareConnector, now_unix:
     for title in &job.record.titles {
         let dir = Path::new(root).join(&job.record.id).join("rip").join(&title.key);
         let listed = match fs::symlink_metadata(&dir) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if let Reach::Unreachable(why) = shares.reach(root) {
+                    return RipState::Unanswered(why);
+                }
+                None
+            }
             Err(error) => return RipState::Unanswered(format!("{}: {error}", dir.display())),
             Ok(_) => Some(mkv_files(&dir)),
         };
@@ -132,7 +147,7 @@ mod tests {
             format: JOB_FORMAT.to_string(), id: ID.to_string(), fingerprint: "0".repeat(31) + "A", disc_id: None,
             drive: "tok0".to_string(), created_unix: 1, updated_unix: 1, state, message: None, rip_again: false,
             profile: JOB_PROFILE_FILE.to_string(), plan: None, titles: keys.iter().map(|key| title(key)).collect(),
-            filed_unix, collisions: vec![], notes: vec![], tuning_copy: None,
+            filed_unix, collisions: vec![], notes: vec![], tuning_copy: None, rip_deleted_unix: None,
         }
     }
 
@@ -151,7 +166,7 @@ mod tests {
         let settings = Settings { staging_root, ..Settings::default() };
         JobContext {
             record, job_dir: "/nowhere".into(), settings, drive_root: None,
-            lookups: Arc::new(Mutex::new(LookupBook::default())),
+            lookups: Arc::new(Mutex::new(LookupBook::default())), generation: 0,
         }
     }
 
@@ -218,6 +233,40 @@ mod tests {
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
         let RipState::Unanswered(why) = state else { panic!("{state:?}") };
         assert!(why.starts_with(&format!("{}: ", folder.display())), "{why}");
+    }
+
+    /// T35-R15: Windows reports a dropped share as "not found", so a title folder that reads as missing after the
+    /// share stopped answering is `Unanswered` with the share's reason, never `Gone`.
+    #[test]
+    fn a_rip_folder_that_reads_as_missing_on_a_lost_share_is_unanswered() {
+        let s = Scratch::new("refile-lost-share");
+        fs::create_dir_all(s.0.join("staging")).unwrap();
+        let root = s.0.join("staging").display().to_string();
+        let shares = FakeShares::new();
+        shares.set_reach_after(&root, 1, Reach::Unreachable("cable out".to_string()));
+        let job = context(record(State::Filed, Some(NOW), &["t00"]), Some(root.clone()));
+        assert_eq!(rip_state(&job, &shares, NOW), RipState::Unanswered("cable out".to_string()));
+        assert_eq!(shares.reaches(&root), 2);
+    }
+
+    /// T35-R24: a record that says its rip was deleted early is answered from the record alone. No share is asked, and
+    /// the check deletes nothing: the title folders a failed deletion left are still there.
+    #[test]
+    fn a_record_marked_as_deleted_early_is_deleted_early_and_no_share_is_asked() {
+        let s = Scratch::new("refile-deleted-early");
+        s.write(&format!("staging/{ID}/rip/t00/a.mkv"), "a");
+        let root = s.0.join("staging").display().to_string();
+        let shares = FakeShares::new();
+        let mut early = record(State::Filed, Some(NOW - DAY), &["t00"]);
+        early.rip_deleted_unix = Some(NOW - 60);
+        let job = context(early, Some(root.clone()));
+        let state = rip_state(&job, &shares, NOW);
+        assert_eq!(state, RipState::DeletedEarly { on_unix: NOW - 60 });
+        assert_eq!(state.check(), RipCheck::DeletedEarly { on_unix: NOW - 60 });
+        // Past its retention too, the record's day is the one given.
+        assert_eq!(rip_state(&job, &shares, NOW + 30 * DAY), RipState::DeletedEarly { on_unix: NOW - 60 });
+        assert_eq!(shares.reaches(&root), 0);
+        assert!(s.0.join("staging").join(ID).join("rip").join("t00").join("a.mkv").is_file());
     }
 
     #[test]

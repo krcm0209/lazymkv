@@ -20,6 +20,7 @@ use lazymkv_dev::evidence::Ctx;
 use lazymkv_dev::pyjson::{dumps, Style};
 use lazymkv_engine::testkit::{ci_factor, Harness};
 use lazymkv_platform::Reach;
+use lazymkv_tools::Limits;
 use serde_json::json;
 
 /// The disc of the base scenario, as Task 22's Harness::insert names it.
@@ -208,6 +209,22 @@ fn a_restart_after_a_late_answer_decides_with_the_refreshed_identity() {
     assert_eq!(Path::new(&record.titles[0].filed.as_ref().unwrap().path), final_path(&h).as_path());
 }
 
+/// The harness's limits with a `no_line` of 600 s, set and then started by a restart before any disc goes in, so a
+/// remux stand-in that hangs without a progress line on purpose is never ended by T35-R10's rule while a test holds a
+/// job in Remuxing. The limits are the harness's own and hold across every later restart.
+fn hang_without_the_stall_rule(h: &Harness) {
+    h.set_limits(Limits {
+        header: Duration::from_secs(10),
+        scan: Duration::from_secs(10),
+        exit_wait: Duration::from_secs(10),
+        after_kill: Duration::from_millis(50),
+        stall: Duration::from_secs(10),
+        no_line: Duration::from_secs(600),
+        read_error_rate: 20,
+    });
+    h.restart();
+}
+
 #[test]
 fn a_rebuilt_remux_promise_counts_against_another_jobs_rip_check() {
     // One volume for staging and the library. A's rip check needs 4301 + 4301 (S54) and passes; A's Remux step,
@@ -216,6 +233,8 @@ fn a_rebuilt_remux_promise_counts_against_another_jobs_rip_check() {
     // estimate, so with 8618 free it waits with either, whatever the timing; with no promise from A it would need 8602
     // and pass.
     let h = harness(&["movie-direct", "movie-direct-remux-hang"], settings());
+    // A's remux hangs without a progress line and must outlast the restart and B's check.
+    hang_without_the_stall_rule(&h);
     let (staging, movies) = (h.staging().to_str().unwrap().to_string(), h.library().to_str().unwrap().to_string());
     h.shares().same_volume(&staging, &movies);
     h.shares().set_free(&staging, 8618);
@@ -237,6 +256,8 @@ fn a_rebuilt_remux_promise_counts_against_another_jobs_rip_check() {
 #[test]
 fn a_resumed_remux_step_refines_the_rebuilt_promise_before_another_jobs_rip_check() {
     let h = harness(&["movie-direct", "movie-direct-remux-hang"], settings());
+    // A's remux hangs without a progress line and must outlast the restart and B's check.
+    hang_without_the_stall_rule(&h);
     let (staging, movies) = (root(h.staging()), root(h.library()));
     h.shares().same_volume(&staging, &movies);
     h.shares().set_free(&staging, 8619);
@@ -261,9 +282,9 @@ fn a_resumed_remux_step_refines_the_rebuilt_promise_before_another_jobs_rip_chec
 
 /// engine.md:590 (V7): a restart into Remuxing runs DeletePartialFile and Remux, and each asks `reach` of the title's
 /// library root before it touches the share, so with the share not answering nothing there is deleted or written and
-/// Remux fails naming the share and the way out.
+/// the job waits in AwaitingShare (ShareLost, T35-R14), naming the share and the way out.
 #[test]
-fn a_restart_into_remuxing_with_the_library_share_unreachable_fails_remux_without_writing() {
+fn a_restart_into_remuxing_with_the_library_share_lost_waits_without_writing() {
     let h = harness(&["movie-direct"], settings());
     h.insert("tok0", DISC);
     h.run_until("Remuxing");
@@ -274,12 +295,13 @@ fn a_restart_into_remuxing_with_the_library_share_unreachable_fails_remux_withou
     fs::write(&partial, b"sentinel").unwrap();
     h.shares().set_reach(&library, Reach::Unreachable("cable out".into()));
     h.restart();
-    h.wait("Failed", |h| h.state_of(&id) == "Failed");
+    h.wait("AwaitingShare", |h| h.state_of(&id) == "AwaitingShare");
+    h.settle();
     let record = state_json(&h.job_dir(&id));
-    assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Remuxing) });
+    assert_eq!(record.state, State::AwaitingShare { return_to: Box::new(State::Remuxing) });
     let why = format!(
-        "t00-00800: the library share holding {library} does not answer (cable out); the remux was not started, and a \
-         retry once the share answers runs it"
+        "t00-00800: the library share holding {library} does not answer (cable out); the remux was not started, and it \
+         runs once the share answers"
     );
     assert_eq!(record.message.as_deref(), Some(why.as_str()));
     assert_eq!(fs::read(&partial).unwrap(), b"sentinel");
@@ -406,10 +428,45 @@ fn a_restart_in_ripping_with_the_staging_share_gone_waits_in_awaiting_share() {
     assert_eq!(job_lookup(&[(id.clone(), state, false)]), JobLookup::Resume(id));
 }
 
+/// The base scenario's job waiting in AwaitingShare, its staging root not answering, before the engine is started
+/// again; returns the harness and the job.
+fn waiting_for_the_share_then_restarted() -> (Harness, String) {
+    let h = harness(&["movie-direct"], settings());
+    h.shares().set_reach(&root(h.staging()), Reach::Unreachable("gone".into()));
+    h.insert("tok0", DISC);
+    h.wait("AwaitingShare", |h| h.job_ids().iter().any(|id| h.state_of(id) == "AwaitingShare"));
+    h.settle();
+    let id = only_job(&h);
+    assert_eq!(h.timers().pending(), vec![lazymkv_engine::SHARE_CHECK_MINUTES]);
+    h.restart();
+    h.settle();
+    (h, id)
+}
+
+/// Review Focus 3, T35-R18: a restart loses every timer, so it arms the timed check of a job that waits.
+#[test]
+fn a_restart_arms_the_check_of_a_waiting_job() {
+    let (h, id) = waiting_for_the_share_then_restarted();
+    assert_eq!(h.state_of(&id), "AwaitingShare");
+    assert_eq!(h.timers().pending(), vec![lazymkv_engine::SHARE_CHECK_MINUTES]);
+}
+
+/// Review Focus 3, T35-R18: after a restart while the job waits for the share, the share comes back and the job's
+/// timed check returns it, with no request, and it is filed.
+#[test]
+fn a_restart_while_waiting_for_the_share_returns_by_itself() {
+    let (h, id) = waiting_for_the_share_then_restarted();
+    h.shares().set_reach(&root(h.staging()), Reach::Reachable);
+    h.timers().fire_lasting(lazymkv_engine::SHARE_CHECK_MINUTES);
+    h.wait("Filed", |h| h.state_of(&id) == "Filed");
+    h.settle();
+    assert!(transitions(&h.job_dir(&id)).iter().any(|t| t.event == Some(Event::ShareBack)));
+}
+
 /// Review round 1, V7 (design part 6.1; RR1-9): File asks `reach` of the library root before it touches any path, so a
-/// library share that does not answer at a restart in Verified fails File naming the share, the title and the way out,
-/// renames nothing and records no collision. The retry that files it is `engine_ipc.rs`'s
-/// `file_with_the_library_share_unreachable_fails_naming_the_share_and_a_retry_files_it`.
+/// library share that does not answer at a restart in Verified makes the job wait in AwaitingShare (ShareLost,
+/// T35-R14) naming the share, the title and the way out, renames nothing and records no collision. The retry that
+/// files it is `engine_ipc.rs`'s `file_with_the_library_share_lost_waits_naming_the_share_and_a_retry_files_it`.
 #[test]
 fn file_asks_the_library_share_before_touching_the_partial() {
     let h = harness(&["movie-direct"], settings());
@@ -419,12 +476,14 @@ fn file_asks_the_library_share_before_touching_the_partial() {
     let partial = fs::read_dir(h.library().join(".lazymkv-partial")).unwrap().next().unwrap().unwrap().path();
     h.shares().set_reach(&root(h.library()), Reach::Unreachable("cable out".into()));
     h.restart();
-    let record = wait_for_file_end(&h, &id);
-    assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Verified) });
+    h.wait("File's end", |h| matches!(h.state_of(&id).as_str(), "AwaitingShare" | "Failed" | "Filed"));
+    h.settle();
+    let record = state_json(&h.job_dir(&id));
+    assert_eq!(record.state, State::AwaitingShare { return_to: Box::new(State::Verified) });
     assert!(partial.is_file());
     assert!(!final_path(&h).exists());
     let message = record.message.unwrap_or_default();
-    for part in ["cable out", "t00-00800", "a retry once the share answers"] {
+    for part in ["cable out", "t00-00800", "the job files it once the share answers"] {
         assert!(message.contains(part), "{part}: {message}");
     }
     assert!(!message.contains("is gone"), "{message}");
@@ -1292,6 +1351,7 @@ fn a_restart_after_the_replace_takes_the_rename_as_done() {
     h.restart();
     let record = wait_for_file_end(&h, &id);
     assert_eq!(record.state, State::Filed, "{:?}", record.message);
+    h.settle();
     let lines = transitions(&h.job_dir(&id));
     let n = lines.len();
     assert_eq!(lines[n - 2].event, Some(Event::EngineRestart { disc_present: false }));
@@ -1451,6 +1511,8 @@ fn a_restart_while_tmdb_is_asked_loses_the_request_and_the_job_stays_held() {
 #[test]
 fn a_restart_in_the_second_titles_remux_files_both_editions() {
     let h = harness(&["movie-direct", "movie-direct-rivals"], settings());
+    // The second remux hangs without a progress line and must last until the restart.
+    hang_without_the_stall_rule(&h);
     let id = common::held(&h, DISC);
     common::rivals_mkvmerge(&h, Some("t01-00801"));
     let mut c = Client::open(&h);
@@ -1492,4 +1554,135 @@ fn a_restart_in_the_second_titles_remux_files_both_editions() {
     assert_eq!(read("Extended Cut").unwrap(), b"lazymkv-remux t01-00801");
     let left: Vec<_> = fs::read_dir(&partials).unwrap().map(|e| e.unwrap().path()).collect();
     assert!(left.is_empty(), "{left:?}");
+}
+
+/// Review Focus 3, T35-R12: the mark of a struggling drive lives in the owner thread's memory only. A restart while a
+/// rip is marked starts with no job marked: the snapshot shows the job unmarked, and its record never holds the mark.
+#[test]
+fn a_restart_starts_with_no_job_struggling() {
+    let h = harness(&[DISC, "movie-direct-hang"], settings());
+    let limits = |stall| Limits {
+        header: Duration::from_secs(10),
+        scan: Duration::from_secs(10),
+        exit_wait: Duration::from_secs(10),
+        after_kill: Duration::from_millis(50),
+        stall,
+        no_line: Duration::from_secs(10),
+        read_error_rate: 20,
+    };
+    // The hanging rip makes no progress, so a 100 ms stall marks it at once.
+    h.set_limits(limits(Duration::from_millis(100)));
+    h.restart();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    h.insert("tok0", DISC);
+    h.deliver();
+    let id = loop {
+        let envelope = c.push();
+        if envelope.kind == "job_update" && envelope.payload["struggling"] == json!(true) {
+            break envelope.payload["id"].as_str().unwrap().to_string();
+        }
+    };
+    drop(c);
+    // The rip that runs again after the restart is not marked within this test.
+    h.set_limits(limits(Duration::from_secs(10)));
+    h.restart();
+    let mut c = Client::open(&h);
+    let snapshot = c.snapshot();
+    let jobs = snapshot["jobs"].as_array().unwrap();
+    let job = jobs.iter().find(|job| job["id"] == json!(id)).unwrap_or_else(|| panic!("{snapshot}"));
+    assert_eq!(job["struggling"], json!(false), "{job}");
+    let saved = fs::read(h.job_dir(&id).join("state.json")).unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    assert!(saved.get("struggling").is_none(), "{saved}");
+}
+
+/// Review Focus 3, T35-R23: a crash after the owner marked a filed job's rip for early deletion and before the rip was
+/// deleted leaves the day in the record and the rip on staging, as this test writes them. After the restart the next
+/// cleanup pass deletes the rip, keeps the `replaced` folder with its file, and refuses a fix-after from the record.
+#[test]
+fn a_restart_after_the_mark_lets_the_next_pass_delete_the_rip() {
+    let h = harness(&[DISC], settings());
+    h.insert("tok0", DISC);
+    h.run_until("Filed");
+    let id = only_job(&h);
+    let folder = h.staging().join(&id);
+    assert!(folder.join("rip").join(KEY).is_dir());
+    let moved = folder.join("replaced").join("Film - 1080p.mkv");
+    fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    fs::write(&moved, b"owner's film").unwrap();
+    let path = h.job_dir(&id).join("state.json");
+    let mut record = state_json(&h.job_dir(&id));
+    record.rip_deleted_unix = Some(1_792_800_000);
+    fs::write(&path, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
+    h.restart();
+    assert!(folder.join("rip").is_dir(), "the rip went before the pass");
+    h.run_cleanup();
+    let left: Vec<String> =
+        fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    assert_eq!(left, ["replaced"]);
+    assert_eq!(fs::read(&moved).unwrap(), b"owner's film");
+    let line = format!("cleanup: {id}: deleted its staging folder but its replaced folder");
+    assert_eq!(h.engine_log().matches(&line).count(), 1, "{}", h.engine_log());
+    h.run_cleanup();
+    assert_eq!(h.engine_log().matches(&line).count(), 1, "a pass with only replaced left wrote again");
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let refused = c.err("review_action", json!({"job": id, "action": "refinalise"}));
+    assert!(refused.starts_with(&format!("job {id}'s rip was deleted on 2026-10-24 ")), "{refused}");
+}
+
+/// Review Focus 3, design parts 9.4 and 9.5 (T35-R18, T35-R25): a restart while a job waits for space arms its
+/// ten-minute check again, and that check asks for room again. Filed job A's rip is on another staging root, which the
+/// fake shares take as another volume, so job W, short of room, finds nothing to delete and waits. That root is then
+/// put on the staging volume and the engine started again: with no cleanup pass scheduled, the restart itself deletes
+/// nothing, and W's timed check takes A's rip and W is filed, with no request after its disc went in.
+#[test]
+fn a_restart_while_a_job_waits_for_space_asks_for_room_again() {
+    let h = harness(&[DISC], settings());
+    h.insert("tok0", DISC);
+    h.run_until("Filed");
+    let a = only_job(&h);
+    // A's staging folder and its own staging root move to a second root.
+    let second = h.staging().with_file_name("staging-2");
+    fs::create_dir_all(&second).unwrap();
+    fs::rename(h.staging().join(&a), second.join(&a)).unwrap();
+    let path = h.job_dir(&a).join("settings.json");
+    let mut own: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    own["staging_root"] = json!(root(&second));
+    fs::write(&path, serde_json::to_vec_pretty(&own).unwrap()).unwrap();
+    fs::remove_file(final_path(&h)).unwrap();
+    let staging = root(h.staging());
+    h.shares().set_free(&staging, 1);
+    h.restart();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("rip_again", json!({"job": a}));
+    h.remove("tok0");
+    h.insert("tok0", DISC);
+    h.deliver();
+    let w = a.replace("-1", "-2");
+    c.until_state(Some(&w), "AwaitingSpace");
+    h.settle();
+    assert!(second.join(&a).join("rip").join(KEY).is_dir(), "a rip on another volume went");
+    assert_eq!(h.timers().pending(), vec![lazymkv_engine::SPACE_CHECK_MINUTES]);
+    drop(c);
+    h.shares().same_volume(&staging, &root(&second));
+    h.restart();
+    h.settle();
+    assert_eq!(h.state_of(&w), "AwaitingSpace");
+    let kept = second.join(&a).join("rip").join(KEY).is_dir();
+    assert!(kept, "with no cleanup pass scheduled, the restart itself deleted A's rip");
+    assert_eq!(h.timers().pending(), vec![lazymkv_engine::SPACE_CHECK_MINUTES]);
+    h.shares().set_free_after(&staging, 1, u64::MAX);
+    h.timers().fire_lasting(lazymkv_engine::SPACE_CHECK_MINUTES);
+    h.wait("W filed", |h| matches!(h.state_of(&w).as_str(), "Filed" | "Failed"));
+    h.settle();
+    assert_eq!(h.state_of(&w), "Filed", "{:?}", h.record(&w).message);
+    assert!(transitions(&h.job_dir(&w)).iter().any(|t| t.event == Some(Event::SpaceFreed)));
+    assert!(!second.join(&a).join("rip").exists(), "A's rip was not taken");
+    assert!(h.record(&a).rip_deleted_unix.is_some());
+    let line = format!("cleanup: {a}: its rip is deleted early to make room for job {w}");
+    let log = fs::read_to_string(h.job_dir(&w).join("job.log")).unwrap();
+    assert!(log.contains(&line), "{log}");
 }

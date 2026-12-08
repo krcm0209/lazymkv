@@ -44,8 +44,8 @@ use lazymkv_platform::fakes::{
     ScriptedDrives,
 };
 use lazymkv_platform::{
-    native_guard, rename_no_replace, rename_replacing, DriveEvent, DriveWatcher, GuardedChild, Platform, ProcessGuard,
-    Spawn,
+    native_guard, rename_no_replace, rename_replacing, Bounded, DriveEvent, DriveWatcher, GuardedChild, Platform,
+    ProcessGuard, ShareConnector, Spawn,
 };
 use lazymkv_tools::{exe_name, list_files, CancelToken, Limits};
 use serde_json::{json, Value};
@@ -70,6 +70,8 @@ use crate::native::{run_with, NativeOptions};
 #[cfg(windows)]
 use crate::owner::panic_text;
 use crate::owner::{action_tag, start_until, EngineHandle, StopAfter, TestHooks, NO_EVENT_ACTIONS};
+use crate::room::{Ask, RoomEnd};
+use crate::space::volume_of;
 use crate::store::{PersistFault, PersistFaults};
 use crate::tuning::CopyFn;
 use crate::{
@@ -498,6 +500,11 @@ pub struct Harness {
     /// the recorded transport (`use_offline_services`, `use_webhook_sink`); a native harness passes its own
     /// (`new_native`, `new_native_with_webhook_sink`).
     services: Mutex<ServicesMode>,
+    /// The `EngineConfig.limits_override` the next `start` passes (`set_limits`, T35-E5).
+    limits: Mutex<Limits>,
+    /// The limit of the `Bounded` the next `start` wraps the fake shares in; None passes them bare
+    /// (`set_share_limit`, T35-R16).
+    share_limit: Mutex<Option<Duration>>,
     /// The `EngineConfig.cleanup_minutes` the next `start` passes; None until `schedule_cleanup` (design part 5.9).
     cleanup_minutes: Mutex<Option<u32>>,
     /// The `TestHooks::cleanup_period` the next `start` passes (design part 5.9).
@@ -659,7 +666,7 @@ impl Harness {
             ejector: Arc::clone(&self.ejector) as _,
             processes: Arc::clone(&self.processes),
             awake: Arc::clone(&self.awake) as _,
-            shares: Arc::clone(&self.shares) as _,
+            shares: self.engine_shares(),
             secrets: Arc::clone(&self.secrets) as _,
             ipc: ipc as _,
             host: Arc::clone(&self.host) as _,
@@ -685,12 +692,7 @@ impl Harness {
         let config = EngineConfig {
             data: self.data.clone(),
             resources: None,
-            limits_override: Some(Limits {
-                header: Duration::from_secs(10),
-                scan: Duration::from_secs(10),
-                exit_wait: Duration::from_secs(10),
-                after_kill: Duration::from_millis(50),
-            }),
+            limits_override: Some(*lock(&self.limits)),
             path_var: Some(OsString::new()),
             ctl: self.ctl.clone(),
             console: Some(Box::new(self.console_buffer())),
@@ -1168,6 +1170,55 @@ impl Harness {
         }
     }
 
+    /// One ask for room straight to the owner thread, as a short job's thread asks (design part 9.5): `for_job` asks on
+    /// the volume of the harness's staging root. With `abandoned`, the ask was given up before the owner saw it, as an
+    /// asker does at a stop or after its limit. The ask's free room is the highest there is, so no `NoGain` hold
+    /// refuses it. Gives the job the owner granted, None for no grant; panics when no answer comes within 10 s times
+    /// `ci_factor()`. Def: T35-13 fix round 1. Use: T35-13. Changed: T35-E32.
+    pub fn ask_room(&self, for_job: &str, abandoned: bool) -> Option<String> {
+        self.ask_room_reading(for_job, abandoned, u64::MAX)
+    }
+
+    /// `ask_room` for an asker whose short check read `free` bytes free (ruling T35-E32). Def: T35-E32.
+    /// Use: T35-E32.
+    pub fn ask_room_reading(&self, for_job: &str, abandoned: bool, free: u64) -> Option<String> {
+        let volume = self.staging_volume();
+        self.ask_room_on(for_job, abandoned, free, &volume)
+    }
+
+    /// `ask_room_reading` on the volume of the staging root `root`, which the fake shares may count as a volume of its
+    /// own (ruling T35-E32). Def: T35-E32. Use: T35-E32.
+    pub fn ask_room_at(&self, for_job: &str, root: &str) -> Option<String> {
+        let volume = volume_of(self.shares.as_ref(), root);
+        self.ask_room_on(for_job, false, u64::MAX, &volume)
+    }
+
+    fn ask_room_on(&self, for_job: &str, abandoned: bool, free: u64, volume: &str) -> Option<String> {
+        self.deliver();
+        let ask = Ask::new();
+        if abandoned {
+            assert!(ask.abandon());
+        }
+        let answer = lock(&self.engine).as_ref().expect("an engine runs").ask_room(for_job, volume, free, ask);
+        let cap = WAIT_CAP * ci_factor();
+        answer.recv_timeout(cap).expect("the owner answers an ask for room").map(|grant| grant.job)
+    }
+
+    /// Tells the owner, as an asker does, how the early deletion of `job`'s rip on the harness's staging volume ended
+    /// (ruling T35-E32): with `no_gain` Some(free) a deletion that freed nothing and left `free` bytes, otherwise a
+    /// deletion that succeeded. Def: T35-E32. Use: T35-E32.
+    pub fn room_done(&self, job: &str, no_gain: Option<u64>) {
+        self.deliver();
+        let end = no_gain.map_or(RoomEnd::Deleted, |free| RoomEnd::NoGain { free });
+        let volume = self.staging_volume();
+        lock(&self.engine).as_ref().expect("an engine runs").room_done(&volume, job, end);
+    }
+
+    /// The volume of the harness's staging root.
+    fn staging_volume(&self) -> String {
+        volume_of(self.shares.as_ref(), &self.staging.display().to_string())
+    }
+
     /// The tuning root, `<root>/tuning` (spec 7, design part 7.5). Def: T5-19. Use: T5-19, T5-20, T5-22.
     pub fn tuning(&self) -> &Path {
         self.deliver();
@@ -1243,6 +1294,29 @@ impl Harness {
     /// Def: T33-10.
     pub fn file_replace_with(&self, replace: impl Fn(&Path, &Path) -> Option<io::Result<()>> + Send + Sync + 'static) {
         *lock(&self.replace_fault) = Some(Arc::new(replace));
+    }
+
+    /// The limits the next `start` passes as `EngineConfig.limits_override`, so a test calls it and then `restart()`
+    /// before it inserts a disc. A limit a healthy run must stay under (`no_line`, `exit_wait`, `header`, `scan`) is
+    /// never set below 2 s times `ci_factor()` (T35-E5). Def: T35-E5. Use: T35-E5.
+    pub fn set_limits(&self, limits: Limits) {
+        *lock(&self.limits) = limits;
+    }
+
+    /// Makes the next `start` wrap the fake shares in `Bounded::new(.., limit)`, as the native engine wraps its
+    /// connector with `SHARE_CALL_LIMIT`, so a test calls it and then `restart()` before it inserts a disc. A test
+    /// gives a short limit, never the real 30 s. `shares` still gives the fake (T35-R16). Def: T35-6. Use: T35-6.
+    pub fn set_share_limit(&self, limit: Duration) {
+        *lock(&self.share_limit) = Some(limit);
+    }
+
+    /// The share connector `start` gives the engine: the fake shares, in a `Bounded` when `set_share_limit` gave one.
+    fn engine_shares(&self) -> Arc<dyn ShareConnector> {
+        let shares: Arc<dyn ShareConnector> = Arc::clone(&self.shares) as _;
+        match *lock(&self.share_limit) {
+            Some(limit) => Arc::new(Bounded::new(shares, limit)),
+            None => shares,
+        }
     }
 
     /// From the next `start`, `cleanup_minutes: Some(1)` with its period replaced by `period` (design part 5.9).
@@ -1665,6 +1739,16 @@ impl Folders {
             faults: Arc::default(),
             engine: Mutex::default(),
             services: Mutex::new(ServicesMode::Recorded),
+            limits: Mutex::new(Limits {
+                header: Duration::from_secs(10),
+                scan: Duration::from_secs(10),
+                exit_wait: Duration::from_secs(10),
+                after_kill: Duration::from_millis(50),
+                stall: Duration::from_secs(10),
+                no_line: Duration::from_secs(10),
+                read_error_rate: 20,
+            }),
+            share_limit: Mutex::default(),
             cleanup_minutes: Mutex::default(),
             cleanup_period: Mutex::default(),
             cleanup_done: Mutex::default(),

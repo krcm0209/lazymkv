@@ -41,6 +41,11 @@ pub mod drives;
 mod process;
 pub use process::StdProcessGuard;
 
+/// The bound on every share call: `Bounded` around the share connector, and `within` for the two listings a step's
+/// verdict rests on (design part 9.3; T35-R16, T35-R17). Def: T35-6. Use: T35-6.
+mod bounded;
+pub use bounded::{did_not_answer, seconds_text, within, Bounded, SHARE_CALL_LIMIT};
+
 /// The process runner the engine uses on this system (spec 4.3, design part 4.2; Ruling W7): `win::JobProcessGuard`
 /// on Windows, `StdProcessGuard` elsewhere. Def: T3-5. Use: T3-5 (testkit), T3-23.
 pub fn native_guard() -> Arc<dyn ProcessGuard> {
@@ -227,6 +232,15 @@ pub trait ShareConnector: Send + Sync {
     fn access(&self, _root: &str) -> Option<&'static str> {
         None
     }
+    /// The bound of the two listings a step's verdict rests on (design part 9.3; T35-R17): `SHARE_CALL_LIMIT`, or
+    /// the limit `Bounded` was given. Def: whole-branch review B1. Use: the engine's bounded listings.
+    fn listing_limit(&self) -> Duration {
+        SHARE_CALL_LIMIT
+    }
+    /// Called on a bounded listing's own thread just before it lists `dir`. It does nothing here; a fake share may
+    /// hold the listing there, as a share that does not answer would. Def: whole-branch review B1. Use: the engine's
+    /// bounded listings.
+    fn before_listing(&self, _dir: &Path) {}
 }
 
 /// Holds the owner's secrets outside the settings files (spec 4.3, design part 4.2). Def: T8. Use: T26.
@@ -235,6 +249,8 @@ pub trait SecretStore: Send + Sync {
     fn get(&self, name: &str) -> Option<String>;
     /// Stores `value` under `name`. Err holds the reason in words.
     fn set(&self, name: &str, value: &str) -> Result<(), String>;
+    /// Removes the secret called `name`. Ok also when none is stored. Err holds the reason in words.
+    fn remove(&self, name: &str) -> Result<(), String>;
 }
 
 /// One accepted connection of the engine's pipe: a line reader and a writer (spec 4.3, design part 4.2).

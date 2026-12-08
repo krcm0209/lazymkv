@@ -12,7 +12,7 @@ use common::{file_with_both_subtitles, file_with_one_subtitle, Client, WAIT};
 use lazymkv_clients::{record_url, search_url, OFFLINE};
 use lazymkv_core::decision::Disposition;
 use lazymkv_core::ipc::{read_reply, Reply, CANCELLED, MAX_LINE_BYTES};
-use lazymkv_core::job::{Action, Event, Failure, FailureClass, Held, NotifyEvent, State};
+use lazymkv_core::job::{Action, Event, Failure, FailureClass, Held, NotifyEvent, State, WaitReason};
 use lazymkv_core::lookup::name::disc_name;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::plan::Mode;
@@ -167,6 +167,7 @@ fn seed(h: &Harness, n: u64, state: State) -> String {
         format: JOB_FORMAT.to_string(), id: id.clone(), fingerprint: fp, disc_id: None, drive: "tok9".to_string(),
         created_unix: n, updated_unix: n, state, message: None, rip_again: false, profile: "job.mmcp.xml".to_string(),
         plan: None, titles: vec![], filed_unix: None, collisions: vec![], notes: vec![], tuning_copy: None,
+        rip_deleted_unix: None,
     };
     let dir = h.data().join("jobs").join(&id);
     fs::create_dir_all(&dir).unwrap();
@@ -474,6 +475,86 @@ fn a_secret_the_store_refuses_is_named_and_its_share_not_listed() {
     assert_eq!(h.secrets().get(name), None);
 }
 
+/// Task 14, T35-R27: `secret_unset` removes a stored secret, and the snapshot shows it unset.
+#[test]
+fn secret_unset_removes_a_stored_secret_and_the_snapshot_shows_it_unset() {
+    let h = scripted(vec![]);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let url = "http://ha.local:8123/api/webhook/hook-sentinel-1c4b";
+    assert_eq!(c.ok("secret_set", json!({"name": "ha_webhook_url", "value": url})), Value::Null);
+    assert_eq!(c.ok("secret_unset", json!({"name": "ha_webhook_url"})), Value::Null);
+    assert_eq!(h.secrets().get("ha_webhook_url"), None);
+    let mut d = Client::open(&h);
+    let line = d.line().unwrap();
+    assert!(!line.contains("sentinel"), "{line}");
+    let secrets = serde_json::from_str::<Value>(&line).unwrap()["payload"]["secrets"].clone();
+    assert_eq!(secrets["ha_webhook_url"], json!({"set": false, "host": null}));
+    assert!(!h.engine_log().contains("sentinel"));
+}
+
+#[test]
+fn secret_unset_refuses_an_unknown_name() {
+    let h = scripted(vec![]);
+    h.secrets().set("tmdb_token", "token-sentinel-5d2e").unwrap();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    assert_eq!(c.err("secret_unset", json!({"name": "tmdb"})), "tmdb is not a secret name (design part 9.4)");
+    let folder = r"share:\\nas";
+    assert_eq!(c.err("secret_unset", json!({"name": folder})), format!("{folder} is not a secret name (design part 9.4)"));
+    assert_eq!(h.secrets().get("tmdb_token").as_deref(), Some("token-sentinel-5d2e"));
+}
+
+#[test]
+fn secret_unset_of_a_share_credential_takes_its_share_off_the_list() {
+    let h = scripted(vec![]);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let name = r"share:\\nas\media";
+    assert_eq!(c.ok("secret_set", json!({"name": name, "value": "user-sentinel-7c1e\npass-sentinel-4b9d"})), Value::Null);
+    let mut d = Client::open(&h);
+    let listed = serde_json::from_str::<Value>(&d.line().unwrap()).unwrap()["payload"]["secrets"].clone();
+    assert_eq!(listed[name], json!({"set": true, "host": null}));
+    assert_eq!(c.ok("secret_unset", json!({"name": name})), Value::Null);
+    assert_eq!(h.secrets().get(name), None);
+    let mut e = Client::open(&h);
+    let line = e.line().unwrap();
+    assert!(!line.contains("sentinel"), "{line}");
+    assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["payload"]["secrets"].get(name), None);
+    assert!(!h.engine_log().contains("sentinel"));
+}
+
+/// The store's reason follows the name, as `secret_set`'s does, and the secret stays set.
+#[test]
+fn a_secret_the_store_cannot_remove_is_an_error_and_stays_set() {
+    let h = scripted(vec![]);
+    let name = r"share:\\nas\media";
+    h.secrets().set(name, "user-sentinel-7c1e\npass-sentinel-4b9d").unwrap();
+    h.secrets().refuse_removes("Credential Manager could not remove the entry: test refusal");
+    let mut c = Client::open(&h);
+    c.snapshot();
+    assert_eq!(c.ok("secret_set", json!({"name": name, "value": "user-sentinel-7c1e\npass-sentinel-4b9d"})), Value::Null);
+    let message = c.err("secret_unset", json!({"name": name}));
+    let reason = "Credential Manager could not remove the entry: test refusal";
+    assert_eq!(message, format!("{name} could not be removed: {reason}"));
+    assert!(h.secrets().get(name).is_some());
+    let mut d = Client::open(&h);
+    let line = d.line().unwrap();
+    assert!(!line.contains("sentinel"), "{line}");
+    assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["payload"]["secrets"][name], json!({"set": true, "host": null}));
+    assert!(!h.engine_log().contains("sentinel"));
+}
+
+#[test]
+fn secret_unset_of_a_name_not_stored_is_ok() {
+    let h = scripted(vec![]);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    assert_eq!(c.ok("secret_unset", json!({"name": "webhook_url"})), Value::Null);
+    assert_eq!(c.ok("secret_unset", json!({"name": r"share:\\nas\media"})), Value::Null);
+    assert_eq!(h.secrets().get("webhook_url"), None);
+}
+
 // ---- Retry (design part 9.4, L3) ----
 
 #[test]
@@ -687,10 +768,11 @@ fn an_unreachable_staging_at_the_remux_check_waits_for_the_share_and_retry_files
     assert!(h.transitions(&id).iter().any(|t| t.event == Some(Event::ShareBack)));
 }
 
-/// Review round 1, V7 (RR1-9): File with the library share not answering fails naming the share, the title and the way
-/// out in the failed notification, and a retry once the share answers files the verified partial.
+/// Review round 1, V7 (RR1-9), T35-R14: File with the library share not answering waits for the share, naming the
+/// share, the title and the way out in the waiting notification, and a retry once the share answers files the
+/// verified partial.
 #[test]
-fn file_with_the_library_share_unreachable_fails_naming_the_share_and_a_retry_files_it() {
+fn file_with_the_library_share_lost_waits_naming_the_share_and_a_retry_files_it() {
     let h = stand_in(&["movie-direct"], settings());
     h.insert("tok0", DISC_A);
     h.run_until("Verified");
@@ -698,13 +780,13 @@ fn file_with_the_library_share_unreachable_fails_naming_the_share_and_a_retry_fi
     let library = h.library().to_str().unwrap().to_string();
     h.shares().set_reach(&library, Reach::Unreachable("cable out".to_string()));
     h.restart();
-    h.wait("File's failure", |h| matches!(h.state_of(&id).as_str(), "Failed" | "Filed"));
+    h.wait("File's end", |h| matches!(h.state_of(&id).as_str(), "AwaitingShare" | "Failed" | "Filed"));
     h.settle();
-    assert_eq!(h.record(&id).state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Verified) });
-    let failed = h.notifications().into_iter().last().unwrap();
-    assert_eq!(failed.event, NotifyEvent::Failed { class: FailureClass::Unknown });
-    for part in ["t00-00800", "cable out", "a retry once the share answers"] {
-        assert!(failed.message.contains(part), "{part}: {}", failed.message);
+    assert_eq!(h.record(&id).state, State::AwaitingShare { return_to: Box::new(State::Verified) });
+    let waiting = h.notifications().into_iter().last().unwrap();
+    assert_eq!(waiting.event, NotifyEvent::Waiting { reason: WaitReason::Share });
+    for part in ["t00-00800", "cable out", "the job files it once the share answers"] {
+        assert!(waiting.message.contains(part), "{part}: {}", waiting.message);
     }
     h.shares().set_reach(&library, Reach::Reachable);
     let mut c = Client::open(&h);
@@ -1496,7 +1578,8 @@ fn a_refused_makemkv_changed_is_kept_and_fed_again_after_makemkv_recorded_the_ch
     let recorded: Value =
         serde_json::from_slice(&fs::read(h.data().join("selftest/makemkv-check.json")).unwrap()).unwrap();
     assert_eq!(recorded["version"], json!("2.0.1"), "{recorded}");
-    assert_eq!(h.timers().pending(), vec![1]);
+    // T35-R18: the job's hourly timed check, armed when it began to wait, then the one-minute refeed timer.
+    assert_eq!(h.timers().pending(), vec![lazymkv_engine::TOOL_CHECK_MINUTES, 1]);
     h.allow_persists();
     h.fire_timers();
     c.until_state(Some(&id), "Fingerprinted");
@@ -2648,10 +2731,10 @@ fn a_tool_whose_version_run_did_not_complete_fails_its_check() {
     assert!(detail.starts_with("java could not run: ") && detail.ends_with("; no scan yet"), "{detail}");
 }
 
-/// Call 9: a tool below its minimum fails the self-test only; no job is held for it, so a disc inserted with the
-/// same two scenarios is ripped, remuxed and filed.
+/// T35-R20: a tool below its minimum holds a job as a missing one does. With the same two scenarios, mkvmerge 64.0
+/// holds the job before its scan in AwaitingTool, returning to Fingerprinted, with sentence 16 as its message.
 #[test]
-fn no_job_is_held_for_a_tool_below_its_minimum() {
+fn a_job_is_held_for_a_tool_below_its_minimum() {
     let h = stand_in(&["movie-direct", "movie-direct-old-tools"], settings());
     let mut c = Client::open(&h);
     c.snapshot();
@@ -2659,8 +2742,14 @@ fn no_job_is_held_for_a_tool_below_its_minimum() {
     assert_eq!((&check(&result, "mkvmerge")["ok"], &check(&result, "ffmpeg")["ok"]), (&json!(false), &json!(false)));
     h.insert("tok0", DISC_A);
     h.deliver();
-    // Filed: no stand-in of the job runs beside the self-test's version calls (the stand-ins' counter files).
-    c.until_state(None, "Filed");
+    let id = c.until_state(None, "AwaitingTool")["id"].as_str().unwrap().to_string();
+    h.settle();
+    let record = h.record(&id);
+    assert_eq!(record.state, State::AwaitingTool { return_to: Box::new(State::Fingerprinted) });
+    assert_eq!(record.message.as_deref(), Some("mkvmerge is version 64.0, below the minimum 65.0"));
+    assert!(!h.job_dir(&id).join("scan.txt").exists(), "a scan ran");
+    let scans = h.spawns().into_iter().filter(|spawn| spawn.args.iter().any(|arg| arg == "--messages=-stdout"));
+    assert_eq!(scans.count(), 0, "a scan ran");
 }
 
 #[test]
@@ -3226,6 +3315,8 @@ fn notifications_reach_the_sink_in_order() {
     h.insert("tok0", DISC_A);
     h.deliver();
     c.until_state(None, "Failed");
+    // The notifier runs on its own thread, so the test waits until the sink holds both.
+    h.wait("the two notifications", |h| h.notifications().len() >= 2);
     let events: Vec<&str> = h.notifications().iter().map(|n| n.event.as_str()).collect();
     assert_eq!(events, ["disc_done", "failed"]);
 }
@@ -3240,6 +3331,9 @@ fn a_media_read_error_failure_message_says_try_the_other_drive() {
     h.insert("tok0", DISC_A);
     h.deliver();
     c.until_state(None, "Failed");
+    // The notifier runs on its own thread, so the test waits until the sink holds the failed notification.
+    let failed_sent = |h: &Harness| h.notifications().iter().any(|n| matches!(n.event, NotifyEvent::Failed { .. }));
+    h.wait("the failed notification", failed_sent);
     let failed = h.notifications().pop().unwrap();
     assert_eq!(failed.event, NotifyEvent::Failed { class: FailureClass::MediaReadError });
     assert!(failed.message.ends_with("; try the other drive"), "{}", failed.message);

@@ -1,18 +1,15 @@
 //! The Windows `SecretStore` on Credential Manager (spec 4.3; design parts 4.2, 6.1; Ruling W13): one generic
-//! credential per secret, read with `CredReadW` and written with `CredWriteW`. The target's rule sits in `shares`,
-//! compiled and tested on every system.
+//! credential per secret, read with `CredReadW`, written with `CredWriteW` and removed with `CredDeleteW`. The
+//! target's rule sits in `shares`, compiled and tested on every system.
 
 use std::io;
 use std::ptr::null_mut;
 use std::slice;
 
-#[cfg(test)]
 use windows_sys::Win32::Foundation::ERROR_NOT_FOUND;
-#[cfg(test)]
-use windows_sys::Win32::Security::Credentials::CredDeleteW;
 use windows_sys::Win32::Security::Credentials::{
-    CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_MAX_CREDENTIAL_BLOB_SIZE, CRED_PERSIST_LOCAL_MACHINE,
-    CRED_TYPE_GENERIC,
+    CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_MAX_CREDENTIAL_BLOB_SIZE,
+    CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
 };
 
 use super::wide;
@@ -47,23 +44,6 @@ impl CredentialStore {
     /// (Global Constraints). Def: T3-13. Use: T3-13.
     pub(crate) fn with_prefix(prefix: &str) -> CredentialStore {
         CredentialStore { prefix: prefix.to_string() }
-    }
-
-    /// Removes the entry of `name`, Ok also when nothing is stored under it (`ERROR_NOT_FOUND`, 1168), so a test's
-    /// cleanup may run after the test removed it. Def: T3-13. Use: T3-13.
-    #[cfg(test)]
-    pub(crate) fn remove(&self, name: &str) -> Result<(), String> {
-        let target = wide(credential_target(&self.prefix, name));
-        // SAFETY: `target` is NUL-terminated and outlives the call, which takes no other pointer.
-        if unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) } != 0 {
-            return Ok(());
-        }
-        let error = io::Error::last_os_error();
-        if error.raw_os_error() == Some(ERROR_NOT_FOUND as i32) {
-            Ok(())
-        } else {
-            Err(format!("Credential Manager could not remove the entry: {error}"))
-        }
     }
 }
 
@@ -126,6 +106,23 @@ impl SecretStore for CredentialStore {
             return Err(format!("Credential Manager refused the entry: {}", io::Error::last_os_error()));
         }
         Ok(())
+    }
+
+    /// Removes the entry of `name`, Ok also when nothing is stored under it (`ERROR_NOT_FOUND`, 1168), so a test's
+    /// cleanup may run after the test removed it, and so may `secret unset` of a secret that was never set. Err never
+    /// holds a value: the call reads none.
+    fn remove(&self, name: &str) -> Result<(), String> {
+        let target = wide(credential_target(&self.prefix, name));
+        // SAFETY: `target` is NUL-terminated and outlives the call, which takes no other pointer.
+        if unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) } != 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(ERROR_NOT_FOUND as i32) {
+            Ok(())
+        } else {
+            Err(format!("Credential Manager could not remove the entry: {error}"))
+        }
     }
 }
 

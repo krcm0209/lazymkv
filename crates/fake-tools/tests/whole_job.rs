@@ -205,7 +205,9 @@ fn a_media_arrival_takes_a_synthetic_movie_disc_to_a_filed_placeholder() {
     expected.insert(format!("{KEY}/rip-summary.json"));
     expected.insert(format!("{KEY}/decide.json"));
     expected.insert(format!("{KEY}/streamhash.txt"));
+    // T35-R20: each judged tool's version run, once per engine run, in the first job that needs it.
     let mut runs: Vec<String> = vec!["drive-list.txt".into(), "scan.txt".into()];
+    runs.extend(["mkvmerge-version.txt", "ffprobe-version.txt", "ffmpeg-version.txt"].map(String::from));
     runs.extend(LATER_LISTINGS.iter().map(|name| name.to_string()));
     for name in ["rip.txt", "mkvmerge.json", "ffprobe-streams.json", "remux-mkvmerge.txt", "partial-mkvmerge.json"] {
         runs.push(format!("{KEY}/{name}"));

@@ -48,7 +48,7 @@ use lazymkv_tools::CancelToken;
 use serde_json::{json, Map, Value};
 
 use crate::arrival::{read_arrival, spawn_arrival, spawn_recording, Arrival};
-use crate::cleanup::{run_pass, CleanupJob};
+use crate::cleanup::{job_id_shaped, run_pass, without_roots, CleanupJob};
 use crate::discard::spawn_preview;
 use crate::file_phase::{refreshed_plan, waiting_message, RenameFn, SlotQueue, PARTIAL_FOLDER};
 use crate::identity::{spawn_fetch, spawn_search, take_record};
@@ -56,9 +56,9 @@ use crate::ipc_server::{
     already_answered, already_refiling, cancel_event, cancel_not_persisted, discard_not_persisted, discard_running,
     failure_event, history_page, main_tag, no_discard, no_job, no_retry, no_rip_again, no_running_step,
     not_a_review_action, not_a_secret, not_answered_yet, not_cancellable, not_filed, not_held, nothing_to_refile,
-    rip_deleted, rip_missing, rip_unchecked, secret_states, settings_refused, snapshot_jobs, spawn_reader, spawn_serve,
-    staging_unset, steps_running, Clients, ProgressGate, CLIENT_DRAIN, NO_CLIENT, SEARCH_NEEDS_A_NAME, STOPPING,
-    UI_QUIT_REFUSED,
+    reviews_busy, rip_deleted, rip_deleted_early, rip_missing, rip_unchecked, secret_states, settings_refused,
+    snapshot_jobs, spawn_reader, spawn_serve, staging_unset, steps_running, Clients, ProgressGate, CLIENT_DRAIN,
+    NO_CLIENT, SEARCH_NEEDS_A_NAME, STOPPING, UI_QUIT_REFUSED,
 };
 use crate::notify::{self, spawn_notifier, NotifySink, NOTIFY_DRAIN_S};
 use crate::relay::{
@@ -70,8 +70,11 @@ use crate::refile::{checked_rip, retention_ended, spawn_check, RipState};
 use crate::restart::{holds_slot, plan_restart, reads_drive, rebuild_book};
 use crate::review_build::spawn_review;
 use crate::review_store::{self, label_entries, LabelEntry, Reviewed};
-use crate::selftest::{first_selftest, not_checked, CheckEnv, MakeMkv, MakeMkvState, RecheckJob};
-use crate::space::{rebuild_promises, released_steps, Promises, PromisedStep};
+use crate::room::{deleted_early, Ask, EngineDesk, RoomDesk, RoomEnd, RoomGrant};
+use crate::selftest::{
+    first_selftest, not_checked, CheckEnv, JudgedTools, MakeMkv, MakeMkvState, RecheckJob, RoomLog,
+};
+use crate::space::{rebuild_promises, released_steps, volume_of, Promises, PromisedStep};
 use crate::staged;
 use crate::steps::{spawn_round, RealSteps};
 #[cfg(any(test, feature = "testkit"))]
@@ -81,7 +84,9 @@ use crate::timers::Timers;
 use crate::tuning::{
     copy_dataset, pending_line, refresh_recordings, CopyEnd, CopyFn, TuningJob, COPIED, RECORDINGS,
 };
-use crate::EngineConfig;
+use crate::{
+    EngineConfig, SHARE_CHECK_MINUTES, SPACE_CHECK_MINUTES, TOOL_CHECK_MINUTES, WAIT_CHECK_MOST_MINUTES,
+};
 
 /// How long the drive thread waits for each drive event before it looks at its stop flag again.
 const DRIVE_POLL: Duration = Duration::from_millis(50);
@@ -92,6 +97,11 @@ const REFEED_MINUTES: u32 = 1;
 /// The refusal of a webhook value that is not an http or https URL with a host (Ruling T4-R15), after `<name> could
 /// not be stored: `, as SHARE_VALUE_SHAPE is for a share. Def: T4-13. Use: T4-13.
 const WEBHOOK_VALUE_SHAPE: &str = "the value must be an http or https URL with a host";
+
+/// The most review workers that run at a time (T35-R28): `review`, `identity_search`, `discard_preview`, a
+/// `refinalise`'s check of the rip and an approval's fetch of its identity's record. Another such request is refused
+/// with sentence 4 while that many still run. Def: T35-15. Use: T35-15.
+pub(crate) const REVIEW_WORKERS_MOST: usize = 8;
 
 /// The actions whose step returns no event, so their result writes no `returned no event` line (design part 5.2, PF-6:
 /// `ExtractSubtitleEvidence` runs with `Decide` as one unit). Def: T22. Use: T22, T24.
@@ -143,6 +153,9 @@ pub struct JobContext {
     pub drive_root: Option<PathBuf>,
     /// The job's lookups (design part 8.2).
     pub lookups: Arc<Mutex<LookupBook>>,
+    /// The job's generation when the step was handed, which `Msg::Struggling` carries back so that a late mark of an
+    /// ended step is dropped (T35-E9). Def: T35-9. Use: T35-9.
+    pub generation: u64,
 }
 
 /// Runs every action the owner thread does not perform itself (design part 5.2, the sheet's owner/runner split): all
@@ -218,10 +231,16 @@ pub(crate) enum Msg {
     StepDone { job: String, generation: u64, result: StepResult },
     /// A running step's progress: the running action's serde tag, the title key and the fraction (S7).
     Progress { job: String, step: String, title: Option<String>, fraction: f64 },
+    /// The drive of the job's step handed at `generation` is struggling (design part 9.3; T35-R12, T35-E9).
+    /// Def: T35-9. Use: T35-9.
+    Struggling { job: String, generation: u64 },
     /// A StartTimer timer of the job ran out; a refeed timer sends `Refeed` instead (Ruling T3-20-a).
     Timer { job: String },
     /// A refeed timer of the job ran out: its kept event, if it still has one, is fed again (Rulings W23, T3-20-a).
     Refeed { job: String },
+    /// A waiting job's timed check is due (design part 9.4; T35-R18): its timer of `round`, which does nothing unless
+    /// it is the job's current round. Def: T35-11. Use: T35-11.
+    WaitCheck { job: String, round: u64 },
     /// A lookup round of the job ended (design part 8.3): `book.pending()`, or why the round could not run.
     RoundDone { job: String, pending: Result<(bool, bool), String> },
     /// The eject of an already-ripped disc returned.
@@ -291,6 +310,21 @@ pub(crate) enum Msg {
     /// An approval's fetch of its identity's record ended (ruling T34-R11): the record's two files or the refusal, for
     /// the `review_action` request `id` of `client`, which is answered only now. Def: phase 3 pull request 4, Task 11.
     IdentityFetched { client: u64, id: Option<u64>, job: String, fetched: Result<Vec<SavedFile>, String> },
+    /// A job short of room on `volume` asks for a filed job's rip (design part 9.5; T35-R22, T35-R23): `reply` gets the
+    /// job whose record now says its rip went early, or None. `ask` is the handshake the owner claims before it writes
+    /// a mark, so no mark is written for an asker that gave up. `free` is the free room of the short check that made
+    /// the job ask (ruling T35-E32). Def: T35-13. Use: T35-13. Changed: T35-E32.
+    RoomAsk { for_job: String, volume: String, free: u64, ask: Ask, reply: Sender<Option<RoomGrant>> },
+    /// How the early deletion of `job`'s rip, granted on `volume`, ended (ruling T35-E32): one report per deletion,
+    /// made with the reading of the asker's next check, sent before its next ask and answered by
+    /// nothing. Def: T35-E32. Use: T35-E32.
+    RoomDone { volume: String, job: String, end: RoomEnd },
+    /// A cleanup pass found the rip of each of `jobs`, marked as gone early, gone (`PassDone::rip_gone`; ruling
+    /// T35-E32). Def: T35-E32. Use: T35-E32.
+    RipsGone { jobs: Vec<String> },
+    /// A cleanup pass found every root of the discarded job reached and nothing of the job left on it (T35-R29), so
+    /// the later passes of this engine run ask no share for it. Def: T35-15. Use: T35-15.
+    DiscardCleaned { job: String },
 }
 
 /// How a self-test or a retry's re-check ended (design part 9.4, S81). Def: T26. Use: T26.
@@ -299,6 +333,9 @@ pub(crate) enum CheckOutcome {
     Selftest(SelfTest),
     /// A waiting job's re-check, with the event its cleared condition gives.
     Recheck { job: String, event: Option<Event> },
+    /// A waiting job's timed check, which answers no client (T35-R18), with the event its cleared condition gives, or
+    /// the text of the panic that ended it. Def: T35-11. Use: T35-11.
+    Timed { job: String, event: Result<Option<Event>, String> },
     /// The check's thread panicked, with the panic's text.
     Panicked(String),
 }
@@ -346,6 +383,17 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
     let promises = Arc::new(Mutex::new(Promises::default()));
     let java_in_use = Arc::new(Mutex::new(None));
     let makemkv = Arc::new(MakeMkv::new(MakeMkvState::open(&config.data)));
+    // T35-R20, T35-E11: one memory of judged tools, shared by the checks and the steps.
+    let judged = Arc::new(JudgedTools::default());
+    let (sender, inbox) = channel::<Msg>();
+    let drive_stop = Arc::new(AtomicBool::new(false));
+    // T35-R25: one desk where the steps and the checks ask the owner thread for room, which a stop closes.
+    let room: Arc<dyn RoomDesk> = Arc::new(EngineDesk::new(sender.clone(), Arc::clone(&drive_stop)));
+    let room_store = Arc::clone(&store);
+    let room_log: RoomLog = Arc::new(move |job: Option<&str>, line: String| match job {
+        Some(id) => room_store.job_log(id, &line),
+        None => room_store.log(&line),
+    });
     let env = CheckEnv {
         data: config.data.clone(),
         resources: config.resources.clone(),
@@ -359,23 +407,31 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         makemkv: Arc::clone(&makemkv),
         cancel: CancelToken::default(),
         shares: Arc::clone(&platform.shares),
+        judged: Arc::clone(&judged),
+        room: Arc::clone(&room),
+        room_log,
     };
     // PF-28: the MakeMKV check at start runs to its end before any step runs or any client is accepted (S79).
     let selftest = first_selftest(env.makemkv_check(&store.settings().0, false));
     let steps = steps.unwrap_or_else(|| {
         let (store, outbox, promises) = (Arc::clone(&store), outbox.clone(), Arc::clone(&promises));
         let (http, java_in_use, makemkv) = (Arc::clone(&http), Arc::clone(&java_in_use), Arc::clone(&makemkv));
-        let real = RealSteps::new(&config, &platform, http, store, outbox, promises, java_in_use, makemkv);
-        Arc::new(real.with_file_rename(file_rename).with_file_replace(file_replace))
+        let real =
+            RealSteps::new(&config, &platform, http, store, outbox, promises, java_in_use, makemkv, judged, room);
+        // T35-R12: a rip's struggling drive reaches the owner thread as `Msg::Struggling`.
+        let marks = sender.clone();
+        let struggling = move |job: &str, generation: u64| {
+            let _ = marks.send(Msg::Struggling { job: job.to_string(), generation });
+        };
+        let real = real.with_file_rename(file_rename).with_file_replace(file_replace);
+        Arc::new(real.with_struggling(Arc::new(struggling)))
     });
     let Platform { drives, ejector, awake, host, secrets, shares, ipc, .. } = platform;
     let notify_stop = notify.stop_flag();
     let (delivered, notifier_done) = channel::<()>();
     let notifications = spawn_notifier(Box::new(Delivered { sink: notify, _done: delivered }), Arc::clone(&store));
-    let (sender, inbox) = channel::<Msg>();
     let shown = Arc::new(Mutex::new(BTreeMap::new()));
     let busy = Arc::new(AtomicBool::new(false));
-    let drive_stop = Arc::new(AtomicBool::new(false));
     let clients = Arc::new(Clients::new());
     let parts = Parts {
         host,
@@ -513,6 +569,22 @@ impl EngineHandle {
     #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn cleanup_now(&self) {
         let _ = self.sender.send(Msg::Cleanup);
+    }
+
+    /// Sends `Msg::RoomAsk` for `for_job` on `volume` with `ask` and gives the channel of its answer (design part 9.5).
+    /// Def: T35-13 fix round 1. Use: T35-13.
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn ask_room(&self, for_job: &str, volume: &str, free: u64, ask: Ask) -> Receiver<Option<RoomGrant>> {
+        let (reply, answer) = channel();
+        let (for_job, volume) = (for_job.to_string(), volume.to_string());
+        let _ = self.sender.send(Msg::RoomAsk { for_job, volume, free, ask, reply });
+        answer
+    }
+
+    /// Sends `Msg::RoomDone` as an asker does (ruling T35-E32). Def: T35-E32. Use: T35-E32.
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn room_done(&self, volume: &str, job: &str, end: RoomEnd) {
+        let _ = self.sender.send(Msg::RoomDone { volume: volume.to_string(), job: job.to_string(), end });
     }
 
     /// Sends `Msg::TuningCopy` (design part 7.5). Def: T5-19. Use: T5-19.
@@ -858,6 +930,7 @@ fn new_record(id: &str, meta: &DiscMeta, drive: &str, now: u64) -> JobRecord {
         collisions: Vec::new(),
         notes: Vec::new(),
         tuning_copy: None,
+        rip_deleted_unix: None,
     }
 }
 
@@ -1118,6 +1191,230 @@ impl Worker {
     }
 }
 
+/// The jobs whose running step's drive is struggling (design part 9.3; T35-R12). Kept in the owner thread's memory
+/// only, never in a record, so a restart starts with no job marked. A mark is taken only from the job's running step,
+/// the worker of its current generation (T35-E9). Def: T35-9. Use: T35-9.
+#[derive(Default)]
+struct Struggling(BTreeSet<String>);
+
+impl Struggling {
+    /// Marks `job` for a mark sent by its step of `generation`, when `running`, the generation of the job's running
+    /// step, is that one; a late mark of an ended or cancelled step is dropped. True when the job was not marked.
+    fn mark(&mut self, job: &str, generation: u64, running: Option<u64>) -> bool {
+        running == Some(generation) && self.0.insert(job.to_string())
+    }
+
+    /// Clears `job`'s mark; true when it had one.
+    fn clear(&mut self, job: &str) -> bool {
+        self.0.remove(job)
+    }
+
+    /// Whether `job` is marked.
+    fn has(&self, job: &str) -> bool {
+        self.0.contains(job)
+    }
+
+    /// The marked jobs.
+    fn jobs(&self) -> &BTreeSet<String> {
+        &self.0
+    }
+}
+
+/// The discarded jobs whose data a cleanup pass found gone on every root (T35-R29): set by `Msg::DiscardCleaned` and
+/// never cleared, since a Discarded job stays so. Kept in the owner thread's memory only, so the first pass after a
+/// restart checks each discarded job once more. Def: T35-15. Use: T35-15.
+#[derive(Default)]
+struct Cleaned(BTreeSet<String>);
+
+impl Cleaned {
+    /// Notes that a pass found `job`'s data gone.
+    fn note(&mut self, job: String) {
+        self.0.insert(job);
+    }
+
+    /// Whether a pass found `job`'s data gone.
+    fn has(&self, job: &str) -> bool {
+        self.0.contains(job)
+    }
+}
+
+/// Why nothing more is granted on a volume (ruling T35-E32; the owner's rulings OR-1 and OR-3). Either fact holds the
+/// volume, and the two are independent: one asker's report never clears the other's fact. Def: T35-E32.
+/// Use: `Owner::room_for`.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct RoomHold {
+    /// The job whose early deletion was granted and is not known to have finished.
+    unfinished: Option<String>,
+    /// The free room read after a deletion that freed nothing: nothing is granted until an ask reads more.
+    floor: Option<u64>,
+}
+
+impl RoomHold {
+    /// Whether the volume is held for an ask that read `free`; a fact that ended is cleared. `unfinished_stands` says
+    /// whether the job of `unfinished` is still `Filed` with its mark. Def: T35-E32. Use: `Owner::room_held`.
+    fn held(&mut self, free: u64, unfinished_stands: &dyn Fn(&str) -> bool) -> bool {
+        if self.unfinished.as_deref().is_some_and(|job| !unfinished_stands(job)) {
+            self.unfinished = None;
+        }
+        if self.floor.is_some_and(|floor| free > floor) {
+            self.floor = None;
+        }
+        self.unfinished.is_some() || self.floor.is_some()
+    }
+
+    /// A report of how `job`'s deletion ended: `unfinished` is cleared when it is that job, never another; `NoGain`
+    /// raises the floor to its free room when that is higher than the floor there is (the larger floor is kept, so a
+    /// late report of a smaller reading lowers nothing). Def: T35-E32. Use: `Owner::room_done`.
+    fn done(&mut self, job: &str, end: RoomEnd) {
+        if self.unfinished.as_deref() == Some(job) {
+            self.unfinished = None;
+        }
+        if let RoomEnd::NoGain { free } = end {
+            self.floor = Some(self.floor.map_or(free, |floor| floor.max(free)));
+        }
+    }
+
+    /// A pass found the rips of `jobs` gone: `unfinished` is cleared when it is one of them; the floor stays.
+    fn rips_gone(&mut self, jobs: &[String]) {
+        if self.unfinished.as_ref().is_some_and(|job| jobs.contains(job)) {
+            self.unfinished = None;
+        }
+    }
+}
+
+/// `Owner::room_held` over the owner's holds and jobs (ruling T35-E32): the real predicate of the `unfinished` fact is
+/// that its job is still among `jobs`, `Filed`, with `rip_deleted_unix` set. A volume left with neither fact is
+/// removed. Def: T35-E32. Use: `Owner::room_held`.
+fn room_held_in(holds: &mut BTreeMap<String, RoomHold>, jobs: &BTreeMap<String, Job>, volume: &str, free: u64) -> bool {
+    let Some(hold) = holds.get_mut(volume) else {
+        return false;
+    };
+    let stands = |job: &str| {
+        jobs.get(job).is_some_and(|job| job.record.state == State::Filed && job.record.rip_deleted_unix.is_some())
+    };
+    let held = hold.held(free, &stands);
+    if !held {
+        holds.remove(volume);
+    }
+    held
+}
+
+/// The timed checks of the waiting jobs (design part 9.4; T35-R18, T35-R19, T35-E30). Kept in the owner thread's
+/// memory only, so a restart starts every count again and arms a timer for each loaded job that waits.
+/// Def: T35-11. Use: T35-11.
+#[derive(Default)]
+struct WaitChecks {
+    /// Each job's running timer's round, none when no timer of it may run a check, its count of returns, whether a
+    /// timed check's return is on its way, whether a step of it succeeded since its last timed wait, and the state
+    /// of that wait.
+    jobs: BTreeMap<String, WaitCheck>,
+    /// The round the next timer gets.
+    next: u64,
+}
+
+/// One job's entry in `WaitChecks`. The count of returns starts again only when a step of the job succeeded and the
+/// job then waits in another state than at its last timed wait (T35-E30, amends T35-R19).
+#[derive(Default)]
+struct WaitCheck {
+    round: Option<u64>,
+    /// How often a timed check returned the job since its count last started again.
+    returns: u32,
+    /// A timed check delivered an event that returns the job, which may wait in the disc-phase token's queue; the
+    /// return is counted when the job really leaves its waiting state (`left`).
+    returning: bool,
+    /// A step of the job succeeded since its last timed wait (`stepped`). Def: T35-E30.
+    stepped: bool,
+    /// The state of the job's last timed wait, the same `State` value with its `return_to`. Def: T35-E30.
+    last_wait: Option<State>,
+}
+
+impl WaitChecks {
+    /// A new round for `job`'s next timer, which replaces any other of its timers; returns it with the job's count of
+    /// returns.
+    fn arm(&mut self, job: &str) -> (u64, u32) {
+        self.next += 1;
+        let entry = self.jobs.entry(job.to_string()).or_default();
+        entry.round = Some(self.next);
+        (self.next, entry.returns)
+    }
+
+    /// Whether `round` is `job`'s current round; if it is, the round is used up, so its timer runs one check.
+    fn take(&mut self, job: &str, round: u64) -> bool {
+        match self.jobs.get_mut(job) {
+            Some(entry) if entry.round == Some(round) => {
+                entry.round = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `job` has a timer that may still run a check.
+    fn armed(&self, job: &str) -> bool {
+        self.jobs.get(job).is_some_and(|entry| entry.round.is_some())
+    }
+
+    /// A timed check delivered an event that returns `job`, at once or once it holds the disc-phase token.
+    fn returning(&mut self, job: &str) {
+        self.jobs.entry(job.to_string()).or_default().returning = true;
+    }
+
+    /// `job` is in no waiting state the engine checks: no timer of it runs a check any more, and when it has just
+    /// left a waiting state (`from_waiting`) on a timed check's return, that return is counted, once.
+    fn left(&mut self, job: &str, from_waiting: bool) {
+        if let Some(entry) = self.jobs.get_mut(job) {
+            entry.round = None;
+            if from_waiting && entry.returning {
+                entry.returns += 1;
+            }
+            entry.returning = false;
+        }
+    }
+
+    /// `job` has ended (Filed, NeedsReview, Failed or Discarded): its entry is removed, so its count starts again and
+    /// a timer of it that fires later runs no check (`take`), as for a job with no entry (T35-E34).
+    fn ended(&mut self, job: &str) {
+        self.jobs.remove(job);
+    }
+
+    /// A step of `job` succeeded: marked, so its count may start again at its next timed wait (`entered`, T35-E30).
+    fn stepped(&mut self, job: &str) {
+        if let Some(entry) = self.jobs.get_mut(job) {
+            entry.stepped = true;
+        }
+    }
+
+    /// `job` enters the timed wait `state`. Its count starts again when a step of it succeeded since its last timed
+    /// wait and `state` differs from that wait's state; a job back in the same wait keeps its count (T35-E30). In
+    /// every case the mark of a step is cleared and `state` is kept as the last timed wait.
+    fn entered(&mut self, job: &str, state: &State) {
+        let entry = self.jobs.entry(job.to_string()).or_default();
+        if entry.stepped && entry.last_wait.as_ref() != Some(state) {
+            entry.returns = 0;
+        }
+        entry.stepped = false;
+        entry.last_wait = Some(state.clone());
+    }
+}
+
+/// The period of a timed check in `state`, before it is doubled (T35-R18); none for a state the engine does not check
+/// by itself. Def: T35-11. Use: T35-11.
+fn wait_check_minutes(state: &State) -> Option<u32> {
+    match state {
+        State::AwaitingShare { .. } => Some(SHARE_CHECK_MINUTES),
+        State::AwaitingSpace { .. } => Some(SPACE_CHECK_MINUTES),
+        State::AwaitingTool { .. } | State::AwaitingMakeMkv { .. } => Some(TOOL_CHECK_MINUTES),
+        _ => None,
+    }
+}
+
+/// `minutes` doubled once for each of `returns`, never above `WAIT_CHECK_MOST_MINUTES` (T35-R19). Def: T35-11.
+/// Use: T35-11.
+fn doubled_minutes(minutes: u32, returns: u32) -> u32 {
+    let doubled = u64::from(minutes) << returns.min(16);
+    u32::try_from(doubled).unwrap_or(u32::MAX).min(WAIT_CHECK_MOST_MINUTES)
+}
+
 /// A running step the owner cancelled (design part 9.4, R-A7): the failure fed once the step has ended, in place of
 /// its own result, and the `cancel` requests answered then (S78).
 struct Cancelled {
@@ -1138,6 +1435,9 @@ enum CheckWork {
     Selftest,
     /// A `retry` of the waiting job.
     Recheck(String),
+    /// A timed check of the waiting job, the re-check `retry` runs with no client to answer (T35-R18). Def: T35-11.
+    /// Use: T35-11.
+    Timed(String),
 }
 
 /// A forced shutdown waiting for its steps to end (design part 3.8, S83): the `shutdown` request to answer and the
@@ -1216,6 +1516,11 @@ struct Owner {
     stopping: bool,
     /// At most one progress push a second per job (design part 9.2).
     gate: ProgressGate,
+    /// The jobs whose running step's drive is struggling (T35-R12): set by `Msg::Struggling`, cleared when that step
+    /// ends, is cancelled or is dropped. Def: T35-9. Use: T35-9.
+    struggling: Struggling,
+    /// The timed checks of the waiting jobs (T35-R18, T35-R19). Def: T35-11. Use: T35-11.
+    wait_checks: WaitChecks,
     /// The last self-test, which every snapshot shows (design part 9.2, S80).
     selftest: SelfTest,
     /// The share names a `secret_set` of this run stored, which the snapshot lists (Ruling S77).
@@ -1259,6 +1564,12 @@ struct Owner {
     cleanup_again: bool,
     /// Sent once at the end of each cleanup pass, for the testkit (`TestHooks::cleanup_done`).
     cleanup_done: Option<Sender<()>>,
+    /// The discarded jobs whose data a pass found gone on every root (T35-R29), handed to later passes
+    /// `without_roots`. Def: T35-15. Use: T35-15.
+    cleaned: Cleaned,
+    /// Why nothing more is granted on each volume (ruling T35-E32), in memory only: a restart forgets them, as it
+    /// forgets `cleaned`. Def: T35-E32. Use: `room_for`.
+    room_holds: BTreeMap<String, RoomHold>,
     /// The jobs with a dataset copy thread running (design part 7.5).
     copies: BTreeSet<String>,
     /// Sent the job's id at the end of each copy attempt, for the testkit (`TestHooks::copy_done`).
@@ -1379,6 +1690,8 @@ impl Owner {
             awake_held: false,
             stopping: false,
             gate: ProgressGate::new(),
+            struggling: Struggling::default(),
+            wait_checks: WaitChecks::default(),
             selftest,
             share_secrets: BTreeSet::new(),
             checks: VecDeque::new(),
@@ -1395,6 +1708,8 @@ impl Owner {
             cleanup_running: false,
             cleanup_again: false,
             cleanup_done,
+            cleaned: Cleaned::default(),
+            room_holds: BTreeMap::new(),
             copies: BTreeSet::new(),
             copy_done,
             copy_with,
@@ -1524,6 +1839,19 @@ impl Owner {
         for (id, actions) in resumed {
             self.perform(&id, &actions, None);
         }
+        // T35-R18: a restart loses every timer, so each loaded job that waits in one of the four states gets its timed
+        // check again, its count of returns started again.
+        let waiting: Vec<String> = self
+            .jobs
+            .values()
+            .filter(|job| wait_check_minutes(&job.record.state).is_some())
+            .map(|job| job.record.id.clone())
+            .collect();
+        for id in waiting {
+            if !self.stopping && !self.wait_checks.armed(&id) {
+                self.arm_wait_check(&id);
+            }
+        }
         self.grant_next();
         // Design part 7.5, call 10: a pending dataset copy is retried at engine start.
         self.start_copies();
@@ -1605,8 +1933,10 @@ impl Owner {
             Msg::Arrival(outcome) => self.on_arrival(outcome),
             Msg::StepDone { job, generation, result } => self.on_step_done(&job, generation, result),
             Msg::Progress { job, step, title, fraction } => self.on_progress(job, step, title, fraction),
+            Msg::Struggling { job, generation } => self.on_struggling(&job, generation),
             Msg::Timer { job } => self.on_timer(&job),
             Msg::Refeed { job } => self.on_refeed(&job),
+            Msg::WaitCheck { job, round } => self.on_wait_check(&job, round),
             Msg::RoundDone { job, pending } => self.on_round_done(&job, pending),
             Msg::Ejected { drive } => self.on_ejected(&drive),
             Msg::Connect(stream) => self.on_connect(stream),
@@ -1633,6 +1963,12 @@ impl Owner {
             Msg::RefileChecked { client, id, job, checked } => self.refile_checked(client, id, &job, checked),
             Msg::IdentitySearched { client, id, answer } => self.reply(client, id, answer),
             Msg::IdentityFetched { client, id, job, fetched } => self.identity_fetched(client, id, &job, fetched),
+            Msg::RoomAsk { for_job, volume, free, ask, reply } => {
+                let _ = reply.send(self.room_for(&for_job, &volume, free, &ask));
+            }
+            Msg::RoomDone { volume, job, end } => self.room_done(volume, &job, end),
+            Msg::RipsGone { jobs } => self.rips_gone(&jobs),
+            Msg::DiscardCleaned { job } => self.cleaned.note(job),
         }
     }
 
@@ -1653,11 +1989,14 @@ impl Owner {
                 self.retry_rounds.remove(&job);
             }
             Msg::Request { client, id, .. } => self.parts.clients.send(client, reply_error(id, STOPPING, &[])),
-            Msg::Checked { client, id, .. } => {
+            Msg::Checked { client, id, outcome } => {
                 self.checking = false;
                 self.check_cancel = None;
                 self.release_check_token();
-                self.parts.clients.send(client, reply_error(id, STOPPING, &[]));
+                // T35-R18: a timed check answers no client.
+                if !matches!(outcome, CheckOutcome::Timed { .. }) {
+                    self.parts.clients.send(client, reply_error(id, STOPPING, &[]));
+                }
             }
             Msg::CheckListed => self.release_check_token(),
             Msg::Connect(stream) => drop(stream),
@@ -1684,10 +2023,22 @@ impl Owner {
                 self.answering.remove(&job);
                 self.parts.clients.send(client, reply_error(id, STOPPING, &[]));
             }
+            // Nothing is deleted for room while a forced shutdown waits: the asking job waits for space.
+            Msg::RoomAsk { reply, .. } => {
+                let _ = reply.send(None);
+            }
+            // A pass that ran on during the forced shutdown found the job's data gone, as outside one.
+            Msg::DiscardCleaned { job } => self.cleaned.note(job),
+            // The reports of the rooms are dropped like the asks, not the holds: a stop or a forced shutdown grants
+            // nothing, and a restart forgets the holds (ruling T35-E32).
+            Msg::RoomDone { .. } | Msg::RipsGone { .. } => {}
+            // The forced shutdown cancelled every running rip and bumped its generation, so no mark is taken.
             Msg::Drive(_)
+            | Msg::Struggling { .. }
             | Msg::Arrival(_)
             | Msg::Timer { .. }
             | Msg::Refeed { .. }
+            | Msg::WaitCheck { .. }
             | Msg::Cleanup
             | Msg::TuningCopy
             | Msg::Refresh { .. }
@@ -1707,7 +2058,11 @@ impl Owner {
     /// its `tuning_root` its own settings' (ruling T33-R11). A job `left_out_of_cleanup` names is left out of the pass:
     /// a Discarded job whose dataset copy thread still runs, so its staging folder and its dataset copy are never
     /// deleted under a running copy, and `copy_ended` starts another pass for it (P3-T10); and a job whose re-filing is
-    /// checked or queued (`refiling`), so its rip is never deleted under it (ruling T33-R15).
+    /// checked or queued (`refiling`), so its rip is never deleted under it (ruling T33-R15). A Discarded job that an
+    /// earlier pass of this engine run found cleaned (`cleaned`) is handed `without_roots`, so no share is asked for it
+    /// and no root's line counts it as skipped; its TMDb copies still go (T35-R29). The pass sends `Msg::Refresh` for
+    /// each job whose TMDb copy it deleted, `Msg::DiscardCleaned` for each discarded job it found cleaned and one
+    /// `Msg::RipsGone` for the marked jobs whose rip it found gone (T35-E32), all before `Msg::CleanupDone`.
     fn start_cleanup(&mut self) {
         self.start_copies();
         for id in std::mem::take(&mut self.refresh_failed) {
@@ -1723,17 +2078,25 @@ impl Owner {
                 let id = &job.record.id;
                 !left_out_of_cleanup(&job.record.state, self.copies.contains(id), self.refiling(id))
             })
-            .map(|job| CleanupJob {
-                id: job.record.id.clone(),
-                record: job.record.clone(),
-                staging_root: job.settings.staging_root.clone(),
-                library_roots: [&job.settings.movies_root, &job.settings.tv_root]
-                    .into_iter()
-                    .filter_map(|root| configured_root(root.as_deref()).map(str::to_string))
-                    .collect(),
-                tuning_root: job.settings.tuning_root.clone(),
-                retention_days: job.settings.retention_days,
-                lookups: Arc::clone(&job.lookups),
+            .map(|job| {
+                let handed = CleanupJob {
+                    id: job.record.id.clone(),
+                    record: job.record.clone(),
+                    staging_root: job.settings.staging_root.clone(),
+                    library_roots: [&job.settings.movies_root, &job.settings.tv_root]
+                        .into_iter()
+                        .filter_map(|root| configured_root(root.as_deref()).map(str::to_string))
+                        .collect(),
+                    tuning_root: job.settings.tuning_root.clone(),
+                    retention_days: job.settings.retention_days,
+                    lookups: Arc::clone(&job.lookups),
+                };
+                let cleaned = job.record.state == State::Discarded && self.cleaned.has(&job.record.id);
+                if cleaned {
+                    without_roots(handed)
+                } else {
+                    handed
+                }
             })
             .collect();
         self.cleanup_running = true;
@@ -1744,10 +2107,18 @@ impl Owner {
         let sender = self.sender.clone();
         let stop = Arc::clone(&self.drive_stop);
         self.threads.push(thread::spawn(move || {
-            let deleted = run_pass(jobs, &data, shares.as_ref(), &today, now, &stop, &|line| store.log(&line));
+            let done = run_pass(jobs, &data, shares.as_ref(), &today, now, &stop, &|line| store.log(&line));
             // Design part 7.5: the owner reads every Refresh before the pass's end.
-            for job in deleted {
+            for job in done.refreshed {
                 let _ = sender.send(Msg::Refresh { job });
+            }
+            // T35-R29: so is every discarded job the pass found cleaned.
+            for job in done.cleaned {
+                let _ = sender.send(Msg::DiscardCleaned { job });
+            }
+            // T35-E32: so are the marked jobs whose rip the pass found gone.
+            if !done.rip_gone.is_empty() {
+                let _ = sender.send(Msg::RipsGone { jobs: done.rip_gone });
             }
             let _ = sender.send(Msg::CleanupDone);
         }));
@@ -1755,13 +2126,27 @@ impl Owner {
 
     /// `Msg::CleanupDone` (design part 5.9): no pass runs any more, and the testkit hears of it. When `cleanup_again`
     /// is set, another pass starts at once, except during a stop or a forced shutdown (phase 3 design, part 6.8;
-    /// P3-T10).
+    /// P3-T10). Outside those, every job in AwaitingSpace gets a timed check first, since the pass may have freed room
+    /// (design part 9.4; T35-R18).
     fn cleanup_ended(&mut self) {
         self.cleanup_running = false;
         if let Some(done) = &self.cleanup_done {
             let _ = done.send(());
         }
-        if self.cleanup_again && !self.stopping && self.quiet.is_none() {
+        if self.stopping || self.quiet.is_some() {
+            return;
+        }
+        // Design part 9.4: a pass may have freed room, so every job in AwaitingSpace is checked at once.
+        let short: Vec<String> = self
+            .jobs
+            .values()
+            .filter(|job| matches!(job.record.state, State::AwaitingSpace { .. }))
+            .map(|job| job.record.id.clone())
+            .collect();
+        for id in short {
+            self.queue_timed(&id);
+        }
+        if self.cleanup_again {
             self.cleanup_again = false;
             self.start_cleanup();
         }
@@ -2017,6 +2402,10 @@ impl Owner {
                 }
                 Ok(Msg::Ejected { .. }) => self.ejects = self.ejects.saturating_sub(1),
                 Ok(Msg::Log(line)) => self.store.log(&line),
+                // A stop grants no room: the asking step was cancelled.
+                Ok(Msg::RoomAsk { reply, .. }) => {
+                    let _ = reply.send(None);
+                }
                 Ok(_) => {}
                 Err(_) => break,
             }
@@ -2249,14 +2638,17 @@ impl Owner {
     }
 
     /// Feeds `event` to `id`'s reducer and says what came of it (`Fed`): a refused event writes the job.log line
-    /// `rejected <event> in <state>` and changes nothing.
+    /// `rejected <event> in <state>` and changes nothing. A persisted transition tends the job's timed checks
+    /// (`waited`).
     fn feed(&mut self, id: &str, event: Event, message: Option<String>) -> Fed {
         let Some(job) = self.jobs.get(id) else {
             return Fed::Rejected;
         };
-        match reduce(&job.record.state, &event) {
+        let old = job.record.state.clone();
+        match reduce(&old, &event) {
             Ok((new, actions)) => {
-                if self.commit(id, Some(event), new, actions, message, None) {
+                if self.commit(id, Some(event), new.clone(), actions, message, None) {
+                    self.waited(id, &old, &new);
                     Fed::Persisted
                 } else {
                     Fed::NotPersisted
@@ -2904,6 +3296,7 @@ impl Owner {
             settings: job.settings.clone(),
             drive_root,
             lookups: Arc::clone(&job.lookups),
+            generation: job.generation,
         })
     }
 
@@ -2916,6 +3309,9 @@ impl Owner {
         let Some(context) = self.context(job_id) else {
             return self.reply(client, id, Err(no_job(job_id)));
         };
+        if let Err(busy) = self.review_room() {
+            return self.reply(client, id, Err(busy));
+        }
         let sender = self.sender.clone();
         let answer = move |built: Result<review_doc::ReviewDoc, String>| {
             let answer = built.and_then(|doc| serde_json::to_value(doc).map_err(|error| error.to_string()));
@@ -2937,6 +3333,9 @@ impl Owner {
         if query.trim().is_empty() {
             return self.reply(client, id, Err(SEARCH_NEEDS_A_NAME.to_string()));
         }
+        if let Err(busy) = self.review_room() {
+            return self.reply(client, id, Err(busy));
+        }
         let sender = self.sender.clone();
         let answer = move |found: Result<Vec<review_doc::IdentityCandidate>, String>| {
             let answer = found.map(|results| json!({ "results": results }));
@@ -2955,12 +3354,26 @@ impl Owner {
         let Some(job) = self.jobs.get(job_id) else {
             return self.reply(client, id, Err(no_job(job_id)));
         };
+        let (staging_root, shares) = (job.settings.staging_root.clone(), Arc::clone(&self.parts.shares));
+        if let Err(busy) = self.review_room() {
+            return self.reply(client, id, Err(busy));
+        }
         let sender = self.sender.clone();
         let answer = move |answer: Value| {
             let _ = sender.send(Msg::DiscardPreviewed { client, id, answer });
         };
-        let (staging_root, shares) = (job.settings.staging_root.clone(), Arc::clone(&self.parts.shares));
         self.reviews.push(spawn_preview(job_id.to_string(), staging_root, shares, answer));
+    }
+
+    /// Room for one more review worker (T35-R28): the ended workers are dropped from `reviews` first, then
+    /// `REVIEW_WORKERS_MOST` that still run refuse the request with sentence 4. Called before a request that starts a
+    /// review worker keeps anything of it, after its own refusals. Def: T35-15. Use: T35-15.
+    fn review_room(&mut self) -> Result<(), String> {
+        self.reviews.retain(|thread| !thread.is_finished());
+        if self.reviews.len() >= REVIEW_WORKERS_MOST {
+            return Err(reviews_busy(REVIEW_WORKERS_MOST));
+        }
+        Ok(())
     }
 
     /// Takes the worker of (`id`, `generation`) off the list, clearing the ejecting mark of the drive it ejected.
@@ -2973,11 +3386,16 @@ impl Owner {
         Some(worker)
     }
 
-    /// A worker's result (design part 5.2), `step_done`; then, once no `makemkvcon` step is listed, the token
+    /// A worker's result (design part 5.2): the job's struggling mark is cleared first when the worker was its running
+    /// step (T35-R12), then `step_done`; then, once no `makemkvcon` step is listed, the token
     /// `KILLED_HOLDER` held for a pulled disc's killed step is freed and what waited is routed (design part 5.3). The
     /// release follows every result, a cancelled step's included, and comes after the job's own result is handled, so
     /// a queued reinsertion of the same disc never resumes the job before its step's failure is fed.
     fn on_step_done(&mut self, id: &str, generation: u64, result: StepResult) {
+        // T35-R12: the running step ended, so its mark goes; a stale step's went when its generation was bumped.
+        if self.jobs.get(id).is_some_and(|job| job.generation == generation) {
+            self.unmark(id);
+        }
         self.step_done(id, generation, result);
         if !self.stopping {
             self.release_killed_token();
@@ -3139,6 +3557,7 @@ impl Owner {
             if killed {
                 self.token.hold_for(KILLED_HOLDER);
             }
+            self.unmark(&id);
             self.feed(&id, Event::MediaRemoved, None);
             if self.stopping {
                 return;
@@ -3172,6 +3591,74 @@ impl Owner {
         self.refeed_armed.remove(id);
         if let Some((event, message)) = self.refeed.remove(id) {
             self.feed_again(id, event, message);
+        }
+    }
+
+    /// Tends `id`'s timed checks after its persisted transition from `old` into `new` (T35-R18, T35-R19). A job that
+    /// entered AwaitingShare, AwaitingSpace, AwaitingTool or AwaitingMakeMkv, moved from one to another, or stays in
+    /// one with no timer that may run a check, gets its timer (`arm_wait_check`). A job in no such state runs no check
+    /// of an earlier timer; when it has just left a waiting state on a timed check's event, delivered at once or from
+    /// the disc-phase token's queue, that return is counted, once (T35-R19). A transition that neither enters nor
+    /// leaves a waiting state marks that a step succeeded. On entering a waiting state other than `old`, before the
+    /// timer is armed, the count starts again only when a step succeeded since the last timed wait and `new` differs
+    /// from that wait's state; a job back in the same wait keeps its count (T35-E30). Nothing is done when a
+    /// transition fed meanwhile has moved the job on, since that one tended it, nor during a stop or a forced
+    /// shutdown. A job whose new state is none of the disc phase, the file phase and a waiting state has ended: its
+    /// entry is removed, so its next wait starts at one period (T35-E34). Def: T35-11. Use: T35-11.
+    fn waited(&mut self, id: &str, old: &State, new: &State) {
+        if self.stopping || self.quiet.is_some() {
+            return;
+        }
+        if self.jobs.get(id).map(|job| &job.record.state) != Some(new) {
+            return;
+        }
+        if wait_check_minutes(new).is_some() {
+            if old != new {
+                self.wait_checks.entered(id, new);
+            }
+            if old != new || !self.wait_checks.armed(id) {
+                self.arm_wait_check(id);
+            }
+            return;
+        }
+        if !new.is_disc_phase() && !new.is_file_phase() && !new.is_waiting() {
+            self.wait_checks.ended(id);
+            return;
+        }
+        self.wait_checks.left(id, old.is_waiting());
+        if !old.is_waiting() && !new.is_waiting() {
+            self.wait_checks.stepped(id);
+        }
+    }
+
+    /// Starts the timer of `id`'s next timed check when it waits in AwaitingShare, AwaitingSpace, AwaitingTool or
+    /// AwaitingMakeMkv: the state's minutes (`wait_check_minutes`), doubled once for each time a timed check returned
+    /// the job since its count last started again, and never above `WAIT_CHECK_MOST_MINUTES` (T35-R18, T35-R19). The
+    /// count starts again only when a step succeeded and the job then waits in another state than at its last timed
+    /// wait (T35-E30). The timer gets a new round, so any earlier timer of the job does nothing. Def: T35-11.
+    /// Use: T35-11.
+    fn arm_wait_check(&mut self, id: &str) {
+        let Some(minutes) = self.jobs.get(id).and_then(|job| wait_check_minutes(&job.record.state)) else {
+            return;
+        };
+        let (round, returns) = self.wait_checks.arm(id);
+        let (sender, job) = (self.sender.clone(), id.to_string());
+        self.parts.timers.start(
+            doubled_minutes(minutes, returns),
+            Box::new(move || {
+                let _ = sender.send(Msg::WaitCheck { job, round });
+            }),
+        );
+    }
+
+    /// `Msg::WaitCheck` (T35-R18): a timer of the job's current round queues the job's timed check while it still waits
+    /// in one of the four states; any other timer does nothing. Def: T35-11. Use: T35-11.
+    fn on_wait_check(&mut self, id: &str, round: u64) {
+        if !self.wait_checks.take(id, round) {
+            return;
+        }
+        if self.jobs.get(id).is_some_and(|job| wait_check_minutes(&job.record.state).is_some()) {
+            self.queue_timed(id);
         }
     }
 
@@ -3227,8 +3714,28 @@ impl Owner {
         let record = &job.record;
         let held = matches!(record.state, State::NeedsReview { .. }) && !record.collisions.is_empty();
         let collisions = held.then(|| record.collisions.clone());
-        let update = JobUpdate { summary: job_summary(record), plan: record.plan.clone(), collisions };
+        let summary = JobSummary { struggling: self.struggling.has(id), ..job_summary(record) };
+        let update = JobUpdate { summary, plan: record.plan.clone(), collisions };
         clients.broadcast(&push_line(&Push::JobUpdate(update), None));
+    }
+
+    /// `Msg::Struggling` (design part 9.3; T35-R12, T35-E9): the job is marked when the mark comes from its running
+    /// step, the worker of its current generation, and a `job_update` goes out when the mark is new. A mark of an
+    /// ended or cancelled step is dropped. Def: T35-9. Use: T35-9.
+    fn on_struggling(&mut self, id: &str, generation: u64) {
+        let running = self.jobs.get(id).map(|job| job.generation).filter(|current| {
+            self.workers.iter().any(|worker| worker.job == id && worker.generation == *current)
+        });
+        if self.struggling.mark(id, generation, running) {
+            self.publish(id);
+        }
+    }
+
+    /// Clears the job's struggling mark, with a `job_update` when it had one (T35-R12). Def: T35-9. Use: T35-9.
+    fn unmark(&mut self, id: &str) {
+        if self.struggling.clear(id) {
+            self.publish(id);
+        }
     }
 
     /// Performs only the Notify actions of `actions`: a transition during a forced shutdown (PF-29), or a delivery
@@ -3274,7 +3781,8 @@ impl Owner {
             problems.push(staging_unset());
         }
         let secrets = secret_states(self.parts.secrets.as_ref(), &self.share_secrets);
-        Snapshot { jobs: snapshot_jobs(&self.records()), settings, problems, secrets, selftest: self.selftest.clone() }
+        let jobs = snapshot_jobs(&self.records(), self.struggling.jobs());
+        Snapshot { jobs, settings, problems, secrets, selftest: self.selftest.clone() }
     }
 
     /// Sends `client` the `ok` of `answer`'s result, or its `error` with no problems.
@@ -3292,12 +3800,13 @@ impl Owner {
         let answer = match request {
             Request::SettingsSet { changes } => return self.settings_set(client, id, changes),
             Request::SecretSet { name, value } => self.secret_set(&name, &value),
+            Request::SecretUnset { name } => self.secret_unset(&name),
             Request::Retry { job } => return self.retry(client, id, &job),
             Request::Cancel { job } => return self.cancel(client, id, &job),
             Request::Discard { job } => self.discard(&job),
             Request::RipAgain { job } => self.rip_again(&job),
             Request::RunSelftest => return self.queue_check(client, id, CheckWork::Selftest),
-            Request::History { before } => history_page(&self.records(), before.as_deref())
+            Request::History { before } => history_page(&self.records(), self.struggling.jobs(), before.as_deref())
                 .map(|page| serde_json::to_value(page).unwrap_or(Value::Null)),
             Request::Shutdown { force } => return self.shutdown(client, id, force),
             Request::Command { words } => return self.command(client, id, words),
@@ -3586,6 +4095,17 @@ impl Owner {
         Ok(Value::Null)
     }
 
+    /// `secret_unset` (T35-R27): a name `is_secret_name` takes is removed through `SecretStore`, which is Ok when
+    /// nothing was stored; a share name leaves the names the snapshot lists. It handles the name only.
+    fn secret_unset(&mut self, name: &str) -> Result<Value, String> {
+        if !is_secret_name(name) {
+            return Err(not_a_secret(name));
+        }
+        self.parts.secrets.remove(name).map_err(|error| format!("{name} could not be removed: {error}"))?;
+        self.share_secrets.remove(name);
+        Ok(Value::Null)
+    }
+
     /// `retry` (design part 9.4, L3, S81). A failed job gets Retry: through the token's queue when its failed step is a
     /// disc-phase step, through the slot's queue otherwise. A waiting job's condition is checked again: a lookup round
     /// in AwaitingLookup, NetworkRetry in AwaitingNetwork, and a re-check (`CheckEnv::recheck`) for the others, whose
@@ -3683,8 +4203,8 @@ impl Owner {
     /// `cancel` (design part 9.4, R-A7, S78): refused for a job with no running step, naming its state, and for a
     /// CheckSpace or Eject. The running step is the worker of the job's current generation, or one an earlier `cancel`
     /// is stopping; a stale step left by a removal is not one. Otherwise the step's CancelToken is raised, the job's
-    /// generation bumped so the step's own result is stale, and the `ok` waits until the step has ended and its
-    /// failure is persisted (`on_step_done`).
+    /// generation bumped so the step's own result is stale, its struggling mark cleared (T35-R12), and the `ok` waits
+    /// until the step has ended and its failure is persisted (`on_step_done`).
     fn cancel(&mut self, client: u64, id: Option<u64>, job_id: &str) {
         let Some(job) = self.jobs.get_mut(job_id) else {
             return self.reply(client, id, Err(no_job(job_id)));
@@ -3710,6 +4230,7 @@ impl Owner {
                 job.generation += 1;
             }
         }
+        self.unmark(job_id);
     }
 
     /// `discard` (phase 3 design, part 6.8): refused, in this order, for a job the owner does not hold (`no_job`), for
@@ -3845,6 +4366,9 @@ impl Owner {
         identity: TmdbIdentity,
         pending: PendingApproval,
     ) {
+        if let Err(busy) = self.review_room() {
+            return self.reply(client, id, Err(busy));
+        }
         self.answering.insert(job_id.to_string(), pending);
         let sender = self.sender.clone();
         let job = job_id.to_string();
@@ -3912,8 +4436,10 @@ impl Owner {
     /// `refinalise` (phase 3 design, parts 7, 11; rulings T33-R1 to T33-R3, T33-R15), on the owner thread with no share
     /// read, refused in this order: a job the owner does not hold (`no_job`); a job that is not Filed (`not_filed`); a
     /// job whose rip is being checked for a re-filing or that is queued for the slot with ReFinalise
-    /// (`already_refiling`); a job whose retention has ended, the cleanup's own test (`retention_ended`,
-    /// `rip_deleted`); answers read as `approve` reads them (`read_answers`, a season answer refused); no answer and no
+    /// (`already_refiling`); a job whose rip was deleted early to make room for another job (`rip_deleted_early`,
+    /// sentence 3, naming the day of its record's `rip_deleted_unix` even once its retention has ended too: T35-R24,
+    /// ruling T35-E16); a job whose retention has ended, the cleanup's own test (`retention_ended`, `rip_deleted`);
+    /// answers read as `approve` reads them (`read_answers`, a season answer refused); no answer and no
     /// label (`kept_or_discarded`'s sentence 19 for a job that can only be kept or discarded, T34-R10, else
     /// `nothing_to_refile`); answers or labels that do not fit the filed job's document (`review_answers`, a TV
     /// identity refused with sentence 17); and a labels file that does not read. Then the re-filing is kept in
@@ -3937,6 +4463,9 @@ impl Owner {
             Ok(checked) => checked,
             Err(refusal) => return self.reply(client, id, Err(refusal)),
         };
+        if let Err(busy) = self.review_room() {
+            return self.reply(client, id, Err(busy));
+        }
         let identity = pending.answers.identity;
         self.refiles.insert(job_id.to_string(), pending);
         let sender = self.sender.clone();
@@ -3958,7 +4487,9 @@ impl Owner {
     }
 
     /// `refinalise`'s refusals on the owner thread, in its order, else the pending re-filing and the job's context for
-    /// its check. Def: T33-12.
+    /// its check: no such job, not Filed, already being filed again, then a rip deleted early to make room
+    /// (`rip_deleted_early`, sentence 3), which comes before a retention that has ended (`rip_deleted`) and names its
+    /// own day even when both hold (T35-R24, ruling T35-E16), then the answers. Def: T33-12. Changed: T35-4, T35-13.
     fn refile_answers(
         &self,
         job_id: &str,
@@ -3972,6 +4503,10 @@ impl Owner {
         }
         if self.refiling(job_id) {
             return Err(already_refiling(job_id));
+        }
+        // A rip deleted early says its own day, even once the retention has ended too (T35-R24).
+        if let Some(on_unix) = job.record.rip_deleted_unix {
+            return Err(rip_deleted_early(job_id, on_unix));
         }
         if let Some(until) = retention_ended(&job.record, job.settings.retention_days, now) {
             return Err(rip_deleted(job_id, until));
@@ -3994,11 +4529,12 @@ impl Owner {
     /// `Msg::RefileChecked` (rulings T33-R3, T33-R15): the pending re-filing is taken and the request answered. A job
     /// the owner no longer holds gets `no_job`, one that is no longer Filed `not_filed`; a record fetch that was
     /// refused gives its refusal (sentence 18, ruling T34-R11); a staging share that did not answer gives
-    /// `rip_unchecked`, a rip past its retention `rip_deleted` and a title folder with no ripped file `rip_missing`,
-    /// and nothing is written. With the rip kept, the answers, labels, reasons, time and fetched record are kept in
-    /// `refile_saves`, the job waits for the file-phase slot with ReFinalise (`wait_for_slot`) and the answer is `ok`.
-    /// Nothing is written yet: the grant saves them (`save_refile`, ruling T33-E19), in the same code path whether the
-    /// slot is free at once or granted later. Def: T33-12. Changed: phase 3 pull request 4, Task 11.
+    /// `rip_unchecked`, a rip past its retention `rip_deleted`, a rip deleted early to make room `rip_deleted_early`
+    /// (T35-R24) and a title folder with no ripped file `rip_missing`, and nothing is written. With the rip kept, the
+    /// answers, labels, reasons, time and fetched record are kept in `refile_saves`, the job waits for the file-phase
+    /// slot with ReFinalise (`wait_for_slot`) and the answer is `ok`. Nothing is written yet: the grant saves them
+    /// (`save_refile`, ruling T33-E19), in the same code path whether the slot is free at once or granted later.
+    /// Def: T33-12. Changed: phase 3 pull request 4, Task 11; T35-4.
     fn refile_checked(
         &mut self,
         client: u64,
@@ -4028,6 +4564,7 @@ impl Owner {
             RipState::Unanswered(why) => return Err(rip_unchecked(job_id, &why)),
             RipState::Gone { kept_until_unix: Some(until), .. } => return Err(rip_deleted(job_id, until)),
             RipState::Gone { folder, kept_until_unix: None } => return Err(rip_missing(job_id, &folder)),
+            RipState::DeletedEarly { on_unix } => return Err(rip_deleted_early(job_id, on_unix)),
             RipState::Kept => {}
         }
         pending.files = files;
@@ -4074,6 +4611,104 @@ impl Owner {
         self.refiles.contains_key(id) || matches!(self.slot_events.get(id), Some(Event::ReFinalise { .. }))
     }
 
+    /// `Msg::RoomAsk` (design part 9.5; T35-R22 to T35-R24), on the owner thread with no share read: the job whose rip
+    /// may go to make room for `for_job` on `volume`, its record marked first. A job may give its rip when it is not
+    /// `for_job`, its name is shaped like a job ID, it is `Filed` with a filing day, the staging root of its own
+    /// settings is set and on `volume` (`ShareConnector::volume`, which reads no share), its dataset copy is not
+    /// pending and does not run, it is not being filed again (`refiling`), its rip did not go early before, and its
+    /// retention has not ended (the cleanup's own test, `retention_ended`, at one `now`; ruling T35-E24: such a rip is
+    /// the cleanup pass's, and is most often gone already). The oldest filing goes first; of two filed in one second,
+    /// the lower job ID. Nothing is granted once the engine's stop flag is raised. The owner then claims `ask`
+    /// (`Ask::claim`) and grants nothing when the asker gave up. Its record gets `rip_deleted_unix` and `updated_unix`
+    /// now and is written (`Store::write_record`) before anything else; then it becomes the job's record and is
+    /// published, engine.log gets sentence 18, and the grant names the job and its staging root. A record that cannot
+    /// be written grants nothing: engine.log gets `<id>: state.json could not be written for the early deletion:
+    /// <error>`, the record stays as it was and the answer is None (T35-R23). Before it picks a job it looks at the
+    /// hold of `volume` (ruling T35-E32; the owner's rulings OR-1 and OR-3, the asker's `free` is the free room of its
+    /// short check). While the volume is held (`room_held`) the answer is None. After a grant the volume's
+    /// `unfinished` is the job, which stays until its asker reports on the deletion with the reading of its next
+    /// check (`room_done`), a pass finds the rip gone (`rips_gone`), or the job is gone or no longer `Filed` with its
+    /// mark (`room_held`); so no other asker is granted in between. An asker that gave up and a record that could not
+    /// be written set no hold. A hold on one volume says nothing of another. Def: T35-13. Use: T35-13.
+    /// Changed: T35-E32.
+    fn room_for(&mut self, for_job: &str, volume: &str, free: u64, ask: &Ask) -> Option<RoomGrant> {
+        if self.drive_stop.load(Ordering::SeqCst) {
+            return None;
+        }
+        if self.room_held(volume, free) {
+            return None;
+        }
+        let shares = self.parts.shares.as_ref();
+        let now = self.parts.host.now_unix();
+        let (id, staging_root) = self
+            .jobs
+            .values()
+            .filter(|job| {
+                let (record, id) = (&job.record, job.record.id.as_str());
+                id != for_job
+                    && job_id_shaped(id)
+                    && record.state == State::Filed
+                    && record.filed_unix.is_some()
+                    && record.rip_deleted_unix.is_none()
+                    && record.tuning_copy != Some(TuningCopy::Pending)
+                    && !self.copies.contains(id)
+                    && !self.refiling(id)
+                    && retention_ended(record, job.settings.retention_days, now).is_none()
+            })
+            .filter_map(|job| {
+                let root = configured_root(job.settings.staging_root.as_deref())?;
+                (volume_of(shares, root) == volume).then(|| (job.record.filed_unix, job.record.id.clone(), root))
+            })
+            .min()
+            .map(|(_, id, root)| (id, root.to_string()))?;
+        if !ask.claim() {
+            return None;
+        }
+        let mut record = self.jobs.get(&id)?.record.clone();
+        record.rip_deleted_unix = Some(now);
+        record.updated_unix = now;
+        if let Err(error) = self.store.write_record(&record) {
+            self.store.log(&format!("{id}: state.json could not be written for the early deletion: {error}"));
+            return None;
+        }
+        lock(&self.shown).insert(id.clone(), record.clone());
+        if let Some(job) = self.jobs.get_mut(&id) {
+            job.record = record;
+        }
+        self.publish(&id);
+        self.store.log(&deleted_early(&id, for_job));
+        self.room_holds.entry(volume.to_string()).or_default().unfinished = Some(id.clone());
+        Some(RoomGrant { job: id, staging_root })
+    }
+
+    /// Whether `volume` is held for an ask that read `free` (ruling T35-E32): its `unfinished` job is still `Filed`
+    /// with `rip_deleted_unix` set, or its `floor` is not below `free`. A fact that ended is cleared, and an entry with
+    /// neither is removed. An ask whose reading was taken before another asker's deletion can pass a floor set after
+    /// it: the window is the time between a check and its ask. Def: T35-E32. Use: `room_for`.
+    fn room_held(&mut self, volume: &str, free: u64) -> bool {
+        room_held_in(&mut self.room_holds, &self.jobs, volume, free)
+    }
+
+    /// `Msg::RoomDone` (ruling T35-E32): the one report of `job`'s deletion, made with the next check's reading.
+    /// `unfinished` is cleared when it is `job`, never another job; `NoGain { free }` raises the volume's floor to
+    /// `free` when that is higher than the floor there is. Def: T35-E32. Use: T35-E32.
+    fn room_done(&mut self, volume: String, job: &str, end: RoomEnd) {
+        let hold = self.room_holds.entry(volume.clone()).or_default();
+        hold.done(job, end);
+        if *hold == RoomHold::default() {
+            self.room_holds.remove(&volume);
+        }
+    }
+
+    /// `Msg::RipsGone` (ruling T35-E32): each volume's `unfinished` that is one of `jobs` ends, since a pass found that
+    /// job's rip gone; floors stay. A waiting job's check after the pass asks again. Def: T35-E32. Use: T35-E32.
+    fn rips_gone(&mut self, jobs: &[String]) {
+        for hold in self.room_holds.values_mut() {
+            hold.rips_gone(jobs);
+        }
+        self.room_holds.retain(|_, hold| *hold != RoomHold::default());
+    }
+
     /// Queues a self-test or a re-check; they run one at a time, each on its own thread (design part 4.4).
     fn queue_check(&mut self, client: u64, id: Option<u64>, work: CheckWork) {
         self.checks.push_back(PendingCheck { client, id, work });
@@ -4089,7 +4724,7 @@ impl Owner {
     /// Whether `work` runs the MakeMKV check's drive listing: a self-test, or the re-check of a job in AwaitingMakeMkv
     /// or in AwaitingTool returning to the disc phase or an extraction (Ruling S81).
     fn lists_drives(&self, work: &CheckWork) -> bool {
-        let CheckWork::Recheck(job) = work else {
+        let (CheckWork::Recheck(job) | CheckWork::Timed(job)) = work else {
             return true;
         };
         match self.jobs.get(job).map(|job| &job.record.state) {
@@ -4129,20 +4764,29 @@ impl Owner {
                 })
             }
             CheckWork::Recheck(job) => {
-                let Some(held) = self.jobs.get(&job) else {
+                let Some(input) = self.recheck_input(&job) else {
                     self.release_check_token();
                     self.reply(client, id, Err(no_job(&job)));
                     return self.start_check();
-                };
-                let input = RecheckJob {
-                    record: held.record.clone(),
-                    settings: held.settings.clone(),
-                    job_dir: self.store.job_dir(&job),
                 };
                 let promises = Arc::clone(&self.parts.promises);
                 Box::new(move || {
                     let event = env.recheck(&input, busy, &promises);
                     CheckOutcome::Recheck { job, event }
+                })
+            }
+            // T35-R18: the same re-check, for a job that still waits in one of the four states; it answers no client.
+            CheckWork::Timed(job) => {
+                let waits = self.jobs.get(&job).is_some_and(|held| wait_check_minutes(&held.record.state).is_some());
+                let Some(input) = self.recheck_input(&job).filter(|_| waits) else {
+                    self.release_check_token();
+                    return self.start_check();
+                };
+                let promises = Arc::clone(&self.parts.promises);
+                // A panic is caught here, with the job, so its next timer is still armed (`timed_checked`).
+                Box::new(move || {
+                    let checked = panic::catch_unwind(AssertUnwindSafe(|| env.recheck(&input, busy, &promises)));
+                    CheckOutcome::Timed { job, event: checked.map_err(|payload| panic_text(&*payload)) }
                 })
             }
         };
@@ -4156,10 +4800,29 @@ impl Owner {
         }));
     }
 
+    /// What a re-check of the job `job` reads: its record, its own settings and its folder. None when there is no such
+    /// job.
+    fn recheck_input(&self, job: &str) -> Option<RecheckJob> {
+        let held = self.jobs.get(job)?;
+        Some(RecheckJob {
+            record: held.record.clone(),
+            settings: held.settings.clone(),
+            job_dir: self.store.job_dir(job),
+        })
+    }
+
+    /// Queues a timed check of `id` (T35-R18) unless one is queued for it already.
+    fn queue_timed(&mut self, id: &str) {
+        let queued = self.checks.iter().any(|check| matches!(&check.work, CheckWork::Timed(job) if job == id));
+        if !queued {
+            self.queue_check(NO_CLIENT, None, CheckWork::Timed(id.to_string()));
+        }
+    }
+
     /// A check ended (design part 9.4, S78, S81). The disc-phase token it may still hold is freed first. A self-test
     /// becomes the last one, is pushed to every client as `selftest_result`, then answers its request with itself, and
     /// every AwaitingTool job whose re-check passes gets ToolFound. A re-check's event is delivered, then its `retry`
-    /// gets `ok`. The next check starts.
+    /// gets `ok`. A timed check answers no client (`timed_checked`). The next check starts.
     fn on_checked(&mut self, client: u64, id: Option<u64>, outcome: CheckOutcome) {
         self.checking = false;
         self.check_cancel = None;
@@ -4177,6 +4840,7 @@ impl Owner {
                 }
                 self.reply(client, id, Ok(Value::Null));
             }
+            CheckOutcome::Timed { job, event } => self.timed_checked(&job, event),
             CheckOutcome::Panicked(text) => {
                 self.store.log(&format!("a check panicked: {text}"));
                 self.reply(client, id, Err(format!("the check panicked: {text}")));
@@ -4184,6 +4848,39 @@ impl Owner {
         }
         if !self.stopping {
             self.start_check();
+        }
+    }
+
+    /// A timed check of `id` ended (T35-R18, T35-R19). A check that panicked writes the engine.log line `a check
+    /// panicked: <text>` and is taken as one that found nothing. While the job still waits in one of the four states,
+    /// the check's event is delivered, as a `retry`'s is, and marked as a return when it takes the job out of waiting;
+    /// the return is counted only when the job leaves (`waited`), so an event that waits in the disc-phase token's
+    /// queue, which later checks find again, is counted once. Then a job that still waits with no timer that may run a
+    /// check gets its next one (`arm_wait_check`), at the period its count gives: so while its return waits for the
+    /// token it keeps a timer. A job that left its waiting state meanwhile is left alone. Def: T35-11. Use: T35-11.
+    fn timed_checked(&mut self, id: &str, event: Result<Option<Event>, String>) {
+        let event = event.unwrap_or_else(|text| {
+            self.store.log(&format!("a check panicked: {text}"));
+            None
+        });
+        let Some(state) = self.jobs.get(id).map(|job| job.record.state.clone()) else {
+            return;
+        };
+        if wait_check_minutes(&state).is_none() {
+            return;
+        }
+        if let Some(event) = event {
+            if reduce(&state, &event).is_ok_and(|(new, _)| !new.is_waiting()) {
+                self.wait_checks.returning(id);
+            }
+            self.deliver(id, event);
+        }
+        if self.stopping || self.quiet.is_some() {
+            return;
+        }
+        let waits = self.jobs.get(id).is_some_and(|job| wait_check_minutes(&job.record.state).is_some());
+        if waits && !self.wait_checks.armed(id) {
+            self.arm_wait_check(id);
         }
     }
 
@@ -4196,7 +4893,9 @@ impl Owner {
     }
 
     /// After a self-test, each AwaitingTool job whose re-check passes gets ToolFound (Ruling S81, design part 9.4): its
-    /// tools found with its own settings, and the self-test's MakeMKV check for a disc-phase return.
+    /// tools found with its own settings (the tools its return state's steps use, ffmpeg included for Inspecting),
+    /// none of them remembered below its minimum (T35-R20; no tool runs on this thread), and the self-test's MakeMKV
+    /// check for a disc-phase return.
     fn deliver_tool_found(&mut self, selftest: &SelfTest) {
         let makemkv = selftest.checks.iter().find(|check| check.name == Tool::Makemkvcon.as_str()).cloned();
         let waiting: Vec<(String, State, Settings)> = self
@@ -4211,7 +4910,7 @@ impl Owner {
             .collect();
         for (id, return_to, settings) in waiting {
             let check = makemkv.clone().unwrap_or_else(|| not_checked(Tool::Makemkvcon.as_str()));
-            if let Some(event) = self.parts.env.tool_found(&settings, &return_to, || check) {
+            if let Some(event) = self.parts.env.tool_found(&settings, &return_to, None, || check) {
                 self.deliver(&id, event);
                 if self.stopping {
                     return;
@@ -4287,6 +4986,9 @@ impl Owner {
                     job.generation += 1;
                 }
             }
+        }
+        for (job, _) in &cancelled {
+            self.unmark(job);
         }
         self.drop_queued_refiles();
         self.quiet = Some(Quiet { client, id, cancelled });

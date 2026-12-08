@@ -623,6 +623,9 @@ Pull request 5 (failures):
   rip is not on the staging share, without a day. Option (b) of question 3, the cleanup reporting each deletion and the
   record gaining the day, belongs there.
 
+2026-12-08: pull request 5 built it (the record keeps the day, and the sheet and the refusal name it) in
+krcm0209/lazymkv#51; its notes are `docs/phase3/failures.md`.
+
 ## Tests
 
 The whole run on the Mac (T33-E5; T32-E2 and T32-E3 of pull request 2):

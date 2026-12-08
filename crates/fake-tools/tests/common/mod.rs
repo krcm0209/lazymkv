@@ -382,11 +382,16 @@ pub fn second_rip_holds_the_slot(h: &Harness, id: &str) -> (ProbeHold, String) {
 }
 
 /// The stand-in mkvmerge of the rivals, each title's remux writing `lazymkv-remux <key>`; with `hang`, the remux of
-/// that title writes its partial file and then hangs until it is killed.
+/// that title writes its partial file and then hangs until it is killed. A second call leaves a title's file alone
+/// when it already holds those bytes: a hanging remux may still have it open for its copy, and Windows refuses a
+/// write to a file another process has open.
 pub fn rivals_mkvmerge(h: &Harness, hang: Option<&str>) {
     let remux = |key: &str| {
         let file = format!("remux-{key}.mkv");
-        fs::write(h.tools().join(&file), format!("lazymkv-remux {key}")).unwrap();
+        let (path, bytes) = (h.tools().join(&file), format!("lazymkv-remux {key}"));
+        if fs::read(&path).ok().as_deref() != Some(bytes.as_bytes()) {
+            fs::write(&path, &bytes).unwrap();
+        }
         let create = json!([{"arg_after": "-o", "copy_from": file}]);
         if hang == Some(key) {
             json!({"args_contain": ["--gui-mode", "-o", key], "stdout": "remux-mkvmerge.txt",

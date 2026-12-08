@@ -1,5 +1,6 @@
 //! StartTimer's timers (design part 5.2): AwaitingNetwork's 10-minute retry and AwaitingLookup's hourly round. They
-//! live in memory only; a restart recreates them through `core::job::resume` (design part 5.10).
+//! live in memory only; a restart recreates them through `core::job::resume` (design part 5.10). They also serve
+//! the timed checks of the waiting states AwaitingShare, AwaitingSpace, AwaitingTool and AwaitingMakeMkv (T35-R18).
 
 use std::thread;
 use std::time::Duration;

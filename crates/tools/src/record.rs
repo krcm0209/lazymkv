@@ -103,17 +103,30 @@ pub struct Limits {
     /// The pause a driver takes after any kill before it returns, so that no `makemkvcon` call starts within this
     /// time of a kill (design part 5.3, S56). Task 13's drivers sleep it; `run_recorded` does not.
     pub after_kill: Duration,
+    /// How long a rip's progress may stand still before the staging share is asked and the drive is marked
+    /// struggling (`stall_timeout_s`; T35-R6, T35-E5).
+    pub stall: Duration,
+    /// How long a scan, a drive listing or an `mkvmerge` run without a progress line may print no line
+    /// (`stall_timeout_s`; T35-R9, T35-R10, T35-E5). The makemkvcon drivers and `mkvmerge`'s `--gui-mode` calls read
+    /// it.
+    pub no_line: Duration,
+    /// How many read errors a rip may report within 60 s before its drive is marked struggling (`read_error_rate`;
+    /// T35-R8).
+    pub read_error_rate: u32,
 }
 
 impl Limits {
-    /// The limits of design part 5.3: 120 s for a header call, the settings' scan and exit-wait minutes, and 10 s
-    /// after a kill. Def: T11. Use: T13, T14, T23.
+    /// The limits of design part 5.3: 120 s for a header call, the settings' scan and exit-wait minutes, 10 s
+    /// after a kill, and the settings' stall seconds and read error rate. Def: T11. Use: T13, T14, T23.
     pub fn from_settings(settings: &Settings) -> Limits {
         Limits {
             header: Duration::from_secs(120),
             scan: Duration::from_secs(u64::from(settings.scan_timeout_min) * 60),
             exit_wait: Duration::from_secs(u64::from(settings.exit_wait_min) * 60),
             after_kill: Duration::from_secs(10),
+            stall: Duration::from_secs(u64::from(settings.stall_timeout_s)),
+            no_line: Duration::from_secs(u64::from(settings.stall_timeout_s)),
+            read_error_rate: settings.read_error_rate,
         }
     }
 }
@@ -133,6 +146,61 @@ impl CancelToken {
     pub fn is_cancelled(&self) -> bool {
         self.0.load(Ordering::SeqCst)
     }
+}
+
+/// How often the watcher of `run_watched` asks its verdict (T35-R5 to T35-R10).
+pub(crate) const WATCH_EVERY: Duration = Duration::from_millis(20);
+
+/// The time since `started`, in whole milliseconds, as the watch clocks of the drivers keep it.
+pub(crate) fn ms_since(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Tells the watcher of `run_watched` to finish, however the run ends, a panic included.
+struct StopWatcher<'a> {
+    done: &'a AtomicBool,
+    watcher: Thread,
+}
+
+impl Drop for StopWatcher<'_> {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::SeqCst);
+        self.watcher.unpark();
+    }
+}
+
+/// Runs `body` with a copy of `ctx` whose cancel token is an inner one, which a watcher thread raises the first time
+/// `verdict` says so; `verdict` is asked every `WATCH_EVERY` until the inner token is raised or `body` has returned,
+/// and is given the flag that says `body` has returned. `verdict` copies `ctx.cancel` itself when it should, and keeps
+/// its own reason for the kill. The drivers of makemkvcon and mkvmerge watch their runs with it (T35-R5 to T35-R10).
+pub(crate) fn run_watched<R>(
+    ctx: &ToolCtx,
+    mut verdict: impl FnMut(&AtomicBool) -> bool + Send,
+    body: impl FnOnce(&ToolCtx) -> R,
+) -> R {
+    let inner = CancelToken::default();
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let (inner_ref, done_ref) = (&inner, &done);
+        let watcher = scope.spawn(move || {
+            while !done_ref.load(Ordering::SeqCst) {
+                if !inner_ref.is_cancelled() && verdict(done_ref) {
+                    inner_ref.cancel();
+                }
+                std::thread::park_timeout(WATCH_EVERY);
+            }
+        });
+        let _stop = StopWatcher { done: &done, watcher: watcher.thread().clone() };
+        let inner_ctx = ToolCtx {
+            guard: ctx.guard,
+            host: ctx.host,
+            limits: ctx.limits,
+            cancel: inner.clone(),
+            on_output: ctx.on_output,
+            on_progress: ctx.on_progress,
+        };
+        body(&inner_ctx)
+    })
 }
 
 /// What a driver needs to run a tool (design part 5.3): the process runner, the host, the limits, the cancel flag and
@@ -439,6 +507,9 @@ mod tests {
                 scan: Duration::from_secs(30 * 60),
                 exit_wait: Duration::from_secs(30 * 60),
                 after_kill: Duration::from_secs(10),
+                stall: Duration::from_secs(300),
+                no_line: Duration::from_secs(300),
+                read_error_rate: 20,
             }
         );
         let short = Settings { scan_timeout_min: 2, exit_wait_min: 3, ..Settings::default() };

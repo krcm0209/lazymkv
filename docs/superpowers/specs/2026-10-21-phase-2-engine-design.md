@@ -566,6 +566,7 @@ The job folder `%ProgramData%\lazymkv\jobs\<job id>\` is a recording in phase 0'
   drive-list.txt  scan.txt  rescan-<n>.txt   (each with its run files)    drive-list, rescan new
   state.json  transitions.jsonl  job.log                                  new in phase 2
   job.mmcp.xml  fallback.mmcp.xml                                         new in phase 2
+  <tool>-version.txt   (each with its run files)                         new in phase 3
   <title key>\                              a rip label
     rip.txt  rip-summary.json  mkvmerge.json  ffprobe-streams.json  probe-summary.json
     evidence-mkvmerge.txt  subs\index.json  subs\sub-<n>.packets.json
@@ -615,6 +616,7 @@ The job folder `%ProgramData%\lazymkv\jobs\<job id>\` is a recording in phase 0'
 | `job.log` | The engine's own lines about the job: each run started and ended, the share access used (part 6.1), a debug log not saved, a copy to `tuning_root` retried |
 | `job.mmcp.xml` | The job profile, written at job start with `core::profile::make_job_profile`: MakeMKV's own default profile from `appdata.tar` with a name unique to the job and every `defaultSelection` attribute replaced by `+sel:all,-sel:mvcvideo,=100:all`, which the scan and every rip of the job name until a `MSG:1009` (part 5.4) |
 | `fallback.mmcp.xml` | Written only after a `MSG:1009` on the scan: MakeMKV's own default profile from `appdata.tar` with every `defaultSelection` attribute replaced by `+sel:all,-sel:mvcvideo`, which the second scan and every rip of the job name (part 5.4, K6, L4) |
+| `<tool>-version.txt` | New in phase 3 (T35-E11): a tool's version run judged for the job, with its run files |
 | `<title key>\decide.json` | The document `lazymkv-dev decide` prints for the label [EVID-10], rendered by `dev`'s pure renderer from the `DecideInputs` value the engine built in memory from what it measured (R-B1, K5), with two extra keys, the audio content rule's version and lazymkv's version; the settings in force are in its plan section |
 | `<title key>\partial-mkvmerge.json` | `mkvmerge -J` of the partial final file (spec 6.4 step 14) |
 | `<title key>\attempt-<n>\` | The files of an earlier attempt at the title, such as the first rip before a re-rip after a failed verification, moved aside so that the files directly under `<title key>\` always describe the attempt the job kept |
@@ -877,6 +879,7 @@ The command set follows ENG-14, narrowed by P2 and R-A1, with P25's `approve`.
 | `settings get` | engine | Prints the settings part of the snapshot |
 | `settings set FILE` | engine | `settings_set`, with FILE's JSON object |
 | `secret set NAME` | engine | `secret_set`, with the value read from standard input, never from the arguments |
+| `secret unset NAME` | engine | `secret_unset`, new in phase 3; reads no standard input |
 | `selftest` | engine | `run_selftest` |
 | `retry JOB`, `cancel JOB`, `rip-again JOB` | engine | `retry`, `cancel`, `rip_again` |
 | `approve JOB` | engine | `review_action` with `approve` and no overrides, accepting the shown reasons unchanged (P25) |

@@ -293,6 +293,8 @@ pub enum RipCheck<'a> {
     Unanswered(&'a str),
     /// A title has no ripped file. `kept_until_unix` is the end of the job's retention when that end has passed.
     Gone { kept_until_unix: Option<u64> },
+    /// The rip was deleted early to make room for another job, at `on_unix` (design part 9.5; T35-R24).
+    DeletedEarly { on_unix: u64 },
 }
 
 /// What a label says a track is (phase 3 design, part 6.6). Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14.
@@ -1075,6 +1077,11 @@ fn cannot_refile(rip: RipCheck<'_>) -> Option<String> {
         RipCheck::Unanswered(why) => {
             Some(format!("The staging share does not answer ({why}), so the job cannot be filed again now."))
         }
+        RipCheck::DeletedEarly { on_unix } => Some(format!(
+            "This job's rip was deleted on {} to make room for another disc, so the job cannot be filed again. To \
+             change it, rip the disc again (rip-again).",
+            day_month(on_unix)
+        )),
     }
 }
 
@@ -1664,11 +1671,13 @@ fn standing(item: &Item) -> String {
 pub fn render(doc: &ReviewDoc) -> String {
     let when = day_month(doc.since_unix);
     let since = if doc.held == HeldAs::Filed { format!("Filed on {when}.") } else { format!("Held since {when}.") };
-    // A TV job's titles point, and every point of a job that can only be kept or discarded, wait for a later version;
-    // every other open point is settled on this sheet.
+    // A TV plan's titles and identity points, and every point of a job that can only be kept or discarded, wait for a
+    // later version; every other open point is settled on this sheet (T35-R2).
     let open = |later: bool| {
-        let waits =
-            |point: &Point| doc.only_discard.is_some() || (point.kind == PointKind::Titles && !point.answerable);
+        let waits = |point: &Point| {
+            doc.only_discard.is_some()
+                || (matches!(point.kind, PointKind::Titles | PointKind::Identity) && !point.answerable)
+        };
         doc.points.iter().filter(|point| !point.reasons.is_empty() && waits(point) == later).count()
     };
     let mut out = format!(
@@ -2020,6 +2029,7 @@ mod tests {
             collisions: vec![],
             notes: vec![],
             tuning_copy: None,
+            rip_deleted_unix: None,
         }
     }
 
@@ -2310,6 +2320,23 @@ mod tests {
         let silent = doc_with_rip(&filed, &disc, RipCheck::Unanswered("timed out"));
         assert_eq!(silent.cannot_refile.as_deref(), Some(SHARE_SILENT));
         assert_eq!(doc_with_rip(&filed, &disc, RipCheck::Kept).cannot_refile, None);
+    }
+
+    /// Sentence 1 of the failures plan (design part 9.5): a rip deleted early to make room says the day it went.
+    const RIP_WENT_EARLY: &str = "This job's rip was deleted on 22 Jan to make room for another disc, so the job \
+                                  cannot be filed again. To change it, rip the disc again (rip-again).";
+
+    #[test]
+    fn a_filed_job_whose_rip_went_early_says_the_day() {
+        let disc = film_disc();
+        let filed = filed_record(&disc);
+        let early = doc_with_rip(&filed, &disc, RipCheck::DeletedEarly { on_unix: 1_800_604_800 });
+        assert_eq!(early.cannot_refile.as_deref(), Some(RIP_WENT_EARLY));
+        let kept = render(&doc_with_rip(&filed, &disc, RipCheck::Kept));
+        let text = render(&early);
+        assert_eq!(text, format!("{kept}\n{RIP_WENT_EARLY}\n"), "{text}");
+        let held = record(&disc);
+        assert_eq!(doc_with_rip(&held, &disc, RipCheck::DeletedEarly { on_unix: 1_800_604_800 }).cannot_refile, None);
     }
 
     #[test]
@@ -3962,6 +3989,22 @@ Held since 15 Jan. Identified by TMDb (0.90). One point is open and cannot be an
         let mut mapped = tv_record(disc);
         decided(&mut mapped).path = record(disc).titles[0].decision.as_ref().unwrap().path.clone();
         mapped
+    }
+
+    /// T35-R2: the identity point of a mapped TV plan cannot be answered, so the head line says so.
+    #[test]
+    fn a_mapped_tv_plans_head_line_says_its_point_cannot_be_answered_yet() {
+        let disc = film_disc();
+        let mut held = mapped_tv_with_a_path(&disc);
+        held.plan.as_mut().unwrap().reviews = vec![ReviewReason::IdentityUnknown];
+        decided(&mut held).reviews = vec![ReviewReason::IdentityUnknown];
+        let doc = built(&held, &disc, false, &BTreeMap::new(), None);
+        assert_eq!(doc.only_discard, None);
+        let kinds: Vec<(PointKind, bool)> = doc.points.iter().map(|point| (point.kind, point.answerable)).collect();
+        assert_eq!(kinds, vec![(PointKind::Identity, false)]);
+        let text = render(&doc);
+        let head = text.lines().next().unwrap();
+        assert_eq!(head, "Held since 15 Jan. Identified by TMDb (0.90). One point is open and cannot be answered yet.");
     }
 
     #[test]

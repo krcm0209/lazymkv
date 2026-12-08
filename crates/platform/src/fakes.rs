@@ -203,6 +203,8 @@ struct SharesState {
     reach: BTreeMap<String, Reach>,
     volumes: BTreeMap<String, String>,
     stalls: BTreeMap<String, Gate>,
+    /// Each root whose bounded listings `stall_listings` holds, with its gate. Def: whole-branch review B1.
+    listing_stalls: BTreeMap<String, Gate>,
     access: BTreeMap<String, &'static str>,
     free_errors: BTreeMap<String, String>,
     /// The `reach` calls of each root, counted at entry, before a stall. Def: PR #14 review round 1 (R33).
@@ -214,6 +216,9 @@ struct SharesState {
     /// Per root, `set_reach_after`'s countdown: how many more `reach` calls answer as before, and the answer that
     /// takes over after them. Def: PR #14 review round 1 (R28). Use: PR #14 review round 1 (R28).
     reach_after: BTreeMap<String, (usize, Reach)>,
+    /// Per root, `set_free_after`'s countdown: how many more `free_bytes` calls answer as before, and the free bytes
+    /// that take over after them. Def: T35-5. Use: T35-5.
+    free_after: BTreeMap<String, (usize, u64)>,
 }
 
 /// One stall's state: whether it was released, and how many calls wait on it (engine.md:584).
@@ -274,6 +279,15 @@ impl FakeShares {
         StallGate { gate }
     }
 
+    /// Makes every bounded listing of a folder under `root` (`before_listing`) block until the returned gate is
+    /// released or dropped, while `reach` and `free_bytes` of `root` still answer (design part 9.3). A later
+    /// `stall_listings` of the same root puts a new gate in place. Def: whole-branch review B1. Use: the same.
+    pub fn stall_listings(&self, root: &str) -> StallGate {
+        let gate = Gate::default();
+        lock(&self.state).listing_stalls.insert(root.to_string(), Arc::clone(&gate));
+        StallGate { gate }
+    }
+
     /// Sets what `access(root)` reports (design part 7.1's job.log line); while `set_reach(root, Unreachable(..))`
     /// holds, `access(root)` is None, as after a failed reach of the real connector. Def: T3-17. Use: T3-17.
     pub fn set_access(&self, root: &str, access: &'static str) {
@@ -306,21 +320,34 @@ impl FakeShares {
         lock(&self.state).reach_after.insert(root.to_string(), (calls, reach));
     }
 
+    /// Lets the next `reads` calls of `free_bytes(root)` answer as before; every later one answers `bytes`, as if
+    /// `set_free(root, bytes)` had run just before it. A later `set_free_after` of the same root replaces the
+    /// countdown. Def: T35-5. Use: T35-5.
+    pub fn set_free_after(&self, root: &str, reads: usize, bytes: u64) {
+        lock(&self.state).free_after.insert(root.to_string(), (reads, bytes));
+    }
+
     /// Waits while `root`'s stall is closed, with no lock of the fake held, so other roots answer (engine.md:584).
     fn pass(&self, root: &str) {
-        let Some(gate) = lock(&self.state).stalls.get(root).cloned() else {
-            return;
-        };
-        let (state, opened) = &*gate;
-        let mut state = lock(state);
-        if state.open {
-            return;
-        }
-        state.waiting += 1;
-        opened.notify_all();
-        let mut state = opened.wait_while(state, |state| !state.open).unwrap_or_else(PoisonError::into_inner);
-        state.waiting -= 1;
+        let gate = lock(&self.state).stalls.get(root).cloned();
+        wait_open(gate);
     }
+}
+
+/// Waits while `gate` is closed, counted as one of its waiting calls; returns at once with no gate.
+fn wait_open(gate: Option<Gate>) {
+    let Some(gate) = gate else {
+        return;
+    };
+    let (state, opened) = &*gate;
+    let mut state = lock(state);
+    if state.open {
+        return;
+    }
+    state.waiting += 1;
+    opened.notify_all();
+    let mut state = opened.wait_while(state, |state| !state.open).unwrap_or_else(PoisonError::into_inner);
+    state.waiting -= 1;
 }
 
 /// A stall `FakeShares::stall` made (engine.md:584). Dropping it releases it. Def: T3-17. Use: T3-17.
@@ -380,7 +407,18 @@ impl ShareConnector for FakeShares {
     fn free_bytes(&self, root: &str) -> io::Result<u64> {
         *lock(&self.state).free_reads.entry(root.to_string()).or_default() += 1;
         self.pass(root);
-        let state = lock(&self.state);
+        let mut state = lock(&self.state);
+        // `set_free_after`'s countdown: answer as before while reads are left, then take the new free bytes for good.
+        match state.free_after.remove(root) {
+            Some((left, bytes)) if left > 0 => {
+                state.free_after.insert(root.to_string(), (left - 1, bytes));
+            }
+            Some((_, bytes)) => {
+                state.free.insert(root.to_string(), bytes);
+                state.free_errors.remove(root);
+            }
+            None => {}
+        }
         if let Some(Reach::Unreachable(message)) = state.reach.get(root) {
             return Err(io::Error::other(message.clone()));
         }
@@ -402,6 +440,13 @@ impl ShareConnector for FakeShares {
         }
         state.access.get(root).copied()
     }
+
+    fn before_listing(&self, dir: &Path) {
+        let gate = lock(&self.state).listing_stalls.iter().find(|(root, _)| dir.starts_with(root)).map(|(_, gate)| {
+            Arc::clone(gate)
+        });
+        wait_open(gate);
+    }
 }
 
 /// A secret store that keeps its secrets in memory (spec 4.3, design part 4.2). Def: T8. Use: T22 to T29.
@@ -409,12 +454,14 @@ pub struct MemorySecrets {
     secrets: Mutex<BTreeMap<String, String>>,
     /// What every `set` fails with after `refuse_sets`; None until then.
     refusal: Mutex<Option<String>>,
+    /// What every `remove` fails with after `refuse_removes`; None until then.
+    removal_refusal: Mutex<Option<String>>,
 }
 
 impl MemorySecrets {
     /// An empty store (design part 4.2). Def: T8. Use: T22 to T29.
     pub fn new() -> MemorySecrets {
-        MemorySecrets { secrets: Mutex::default(), refusal: Mutex::new(None) }
+        MemorySecrets { secrets: Mutex::default(), refusal: Mutex::new(None), removal_refusal: Mutex::new(None) }
     }
 
     /// The store with `name` already set to `value` (design part 4.2). Def: T8. Use: T22 to T29.
@@ -428,6 +475,12 @@ impl MemorySecrets {
     /// Use: PR #14 review round 1 (R24).
     pub fn refuse_sets(&self, reason: &str) {
         *lock(&self.refusal) = Some(reason.to_string());
+    }
+
+    /// Makes every later `remove` fail with Err(reason), removing nothing, as Credential Manager's `remove` can.
+    /// Def: phase 3 pull request 5, Task 14. Use: the same.
+    pub fn refuse_removes(&self, reason: &str) {
+        *lock(&self.removal_refusal) = Some(reason.to_string());
     }
 
     /// Removes `name`. A test double's removal, as the owner deleting a Credential Manager entry by hand; the engine
@@ -453,6 +506,14 @@ impl SecretStore for MemorySecrets {
             return Err(reason.clone());
         }
         lock(&self.secrets).insert(name.to_string(), value.to_string());
+        Ok(())
+    }
+
+    fn remove(&self, name: &str) -> Result<(), String> {
+        if let Some(reason) = lock(&self.removal_refusal).as_ref() {
+            return Err(reason.clone());
+        }
+        lock(&self.secrets).remove(name);
         Ok(())
     }
 }
@@ -806,6 +867,38 @@ mod tests {
     }
 
     #[test]
+    fn a_stalled_listing_blocks_until_released_while_the_root_answers() {
+        let shares = Arc::new(FakeShares::new());
+        let gate = shares.stall_listings("/s");
+        let (sent, got) = std::sync::mpsc::channel();
+        let caller = Arc::clone(&shares);
+        std::thread::spawn(move || {
+            caller.before_listing(Path::new("/s/job/rip"));
+            sent.send(()).unwrap();
+        });
+        assert!(gate.wait_for_caller(Duration::from_secs(5) * crate::testutil::ci_factor()));
+        assert!(got.recv_timeout(Duration::from_millis(100)).is_err(), "a listing went through a closed gate");
+        assert_eq!(shares.reach("/s"), Reach::Reachable);
+        shares.before_listing(Path::new("/other/rip"));
+        gate.release();
+        got.recv_timeout(Duration::from_secs(5) * crate::testutil::ci_factor()).unwrap();
+    }
+
+    #[test]
+    fn free_space_changes_after_the_reads_it_was_given() {
+        let shares = FakeShares::new();
+        shares.set_free("/s", 500);
+        shares.set_free_after("/s", 2, 7);
+        assert_eq!(shares.free_bytes("/s").unwrap(), 500);
+        assert_eq!(shares.free_bytes("/s").unwrap(), 500);
+        assert_eq!(shares.free_bytes("/s").unwrap(), 7);
+        assert_eq!(shares.free_bytes("/s").unwrap(), 7);
+        assert_eq!(shares.free_bytes("/other").unwrap(), u64::MAX);
+        shares.set_free_after("/s", 0, 9);
+        assert_eq!(shares.free_bytes("/s").unwrap(), 9);
+    }
+
+    #[test]
     fn a_free_space_error_leaves_reach_and_set_free_clears_it() {
         let shares = FakeShares::new();
         shares.set_free_error("/s", "access is denied");
@@ -1035,6 +1128,26 @@ mod tests {
         fn spawn(&self, _: &Spawn) -> io::Result<Box<dyn GuardedChild>> {
             Err(io::Error::new(io::ErrorKind::Unsupported, "no processes in this test"))
         }
+    }
+
+    #[test]
+    fn a_removed_secret_reads_as_unset_and_removing_it_again_is_ok() {
+        let secrets = MemorySecrets::new().with("tmdb_token", "token-sentinel-5d2e");
+        assert_eq!(secrets.get("tmdb_token").as_deref(), Some("token-sentinel-5d2e"));
+        assert_eq!(secrets.remove("tmdb_token"), Ok(()));
+        assert_eq!(secrets.get("tmdb_token"), None);
+        assert_eq!(secrets.remove("tmdb_token"), Ok(()));
+        assert_eq!(secrets.remove("webhook_url"), Ok(()));
+    }
+
+    #[test]
+    fn a_store_that_refuses_removes_keeps_the_secret_and_still_takes_sets() {
+        let secrets = MemorySecrets::new().with("tmdb_token", "token-sentinel-5d2e");
+        secrets.refuse_removes("Credential Manager refused the removal: test refusal");
+        let refused = secrets.remove("tmdb_token").unwrap_err();
+        assert_eq!(refused, "Credential Manager refused the removal: test refusal");
+        assert_eq!(secrets.get("tmdb_token").as_deref(), Some("token-sentinel-5d2e"));
+        assert_eq!(secrets.set("tmdb_token", "token-sentinel-9a1f"), Ok(()));
     }
 
     #[test]

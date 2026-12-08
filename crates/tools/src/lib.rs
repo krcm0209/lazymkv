@@ -22,12 +22,12 @@ mod snapshot;
 /// (GiB) (design part 5.3; notes A1, A2 and call 10; T6-R2). Def: T6-1. Use: T6-1.
 pub mod worker_limit;
 
-pub use ffmpeg::{layouts_args, run_ffmpeg, streamhash_args};
+pub use ffmpeg::{ceiling_passed, layouts_args, pass_ceiling, run_ffmpeg, streamhash_args};
 pub use ffprobe::{packets, packets_args, probe, probe_args, proxy_check_args};
 pub use lookup::{exe_name, find_tool, Found, ToolLocation};
 pub use makemkv::{
     drive_index, drive_list_args, list_drives, rip, rip_args, save_debug_log, scan, scan_args, DriveListing,
-    MakemkvFlags, RipOutcome, RipRun, ScanOutcome, StagingHealth,
+    MakemkvFlags, RipOutcome, RipRun, RipWatch, ScanOutcome, StagingHealth, Struggle,
 };
 pub use mkvmerge::{extract, extract_args, gui_progress, ident, ident_args, remux, remux_args};
 pub use ocr::{end_reason, ocr_args, run_worker, WorkerEnd, RTEN_NUM_THREADS};

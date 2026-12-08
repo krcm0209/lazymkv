@@ -98,6 +98,11 @@ pub enum Request {
         /// The secret's value.
         value: String,
     },
+    /// `secret_unset`: remove a stored secret (a name accepted by `is_secret_name`). It carries no value.
+    SecretUnset {
+        /// The secret's name.
+        name: String,
+    },
     /// `retry`: run a failed or waiting job again.
     Retry {
         /// The job's ID.
@@ -185,6 +190,12 @@ struct SecretPayload {
     value: String,
 }
 
+/// The payload of `secret_unset`.
+#[derive(serde::Deserialize)]
+struct SecretNamePayload {
+    name: String,
+}
+
 /// The payload of `history`.
 #[derive(serde::Deserialize)]
 struct HistoryPayload {
@@ -265,8 +276,8 @@ pub fn parse_request(line: &str) -> Result<(Option<u64>, Request), String> {
     let request = match kind.as_str() {
         "run_selftest" => Request::RunSelftest,
         "ui_quit" => Request::UiQuit,
-        "settings_set" | "secret_set" | "retry" | "cancel" | "discard" | "rip_again" | "history" | "shutdown"
-        | "command" | "review_action" | "review" | "discard_preview" | "identity_search" => {
+        "settings_set" | "secret_set" | "secret_unset" | "retry" | "cancel" | "discard" | "rip_again" | "history"
+        | "shutdown" | "command" | "review_action" | "review" | "discard_preview" | "identity_search" => {
             let payload = match payload {
                 Value::Null if kind != "settings_set" => Value::Object(Map::new()),
                 other => other,
@@ -292,6 +303,7 @@ fn decode_request(kind: &str, payload: Value) -> Result<Request, String> {
             let SecretPayload { name, value } = decode(kind, payload)?;
             Request::SecretSet { name, value }
         }
+        "secret_unset" => Request::SecretUnset { name: decode::<SecretNamePayload>(kind, payload)?.name },
         "retry" => Request::Retry { job: decode::<JobPayload>(kind, payload)?.job },
         "cancel" => Request::Cancel { job: decode::<JobPayload>(kind, payload)?.job },
         "discard" => Request::Discard { job: decode::<JobPayload>(kind, payload)?.job },
@@ -462,11 +474,15 @@ pub struct JobSummary {
     pub class: Option<FailureClass>,
     /// The state's message, Some only for a `Failed` job (Ruling T7-c).
     pub message: Option<String>,
+    /// Whether the drive of the job's running step is struggling (T35-R12). It is kept in the owner thread's memory,
+    /// never in the record, so `job_summary` gives false. Always written. Def: T35-4. Use: T35-9.
+    pub struggling: bool,
 }
 
 /// The summary of `record` (design part 9.3). `review_reasons` is `sorted_unique` over the plan's `reviews`, each
 /// title's `rip_reviews` and each title's `decision.reviews`; `class` and `message` are Some only when the state is
-/// `Failed` (Ruling T7-c); `title` is the plan's identity title (Ruling T7-d). Def: T7. Use: T26.
+/// `Failed` (Ruling T7-c); `title` is the plan's identity title (Ruling T7-d). `struggling` is false: the record
+/// does not hold the mark (T35-R12). Def: T7. Use: T26. Changed: T35-4.
 pub fn job_summary(record: &JobRecord) -> JobSummary {
     let mut reasons: Vec<ReviewReason> = record.plan.iter().flat_map(|plan| plan.reviews.iter().copied()).collect();
     for title in &record.titles {
@@ -489,6 +505,7 @@ pub fn job_summary(record: &JobRecord) -> JobSummary {
         notes: record.notes.clone(),
         class,
         message,
+        struggling: false,
     }
 }
 
@@ -632,6 +649,7 @@ mod tests {
             collisions: vec![],
             notes: vec![],
             tuning_copy: None,
+            rip_deleted_unix: None,
         }
     }
 
@@ -731,6 +749,8 @@ mod tests {
         let cases: Vec<(&str, Request)> = vec![
             (r#"{"v":1,"type":"secret_set","id":2,"payload":{"name":"tmdb_token","value":"t0k"}}"#,
                 Request::SecretSet { name: "tmdb_token".to_string(), value: "t0k".to_string() }),
+            (r#"{"v":1,"type":"secret_unset","id":2,"payload":{"name":"tmdb_token"}}"#,
+                Request::SecretUnset { name: "tmdb_token".to_string() }),
             (r#"{"v":1,"type":"retry","id":2,"payload":{"job":"a-1"}}"#, Request::Retry { job: job() }),
             (r#"{"v":1,"type":"cancel","id":2,"payload":{"job":"a-1"}}"#, Request::Cancel { job: job() }),
             (r#"{"v":1,"type":"discard","id":2,"payload":{"job":"a-1"}}"#, Request::Discard { job: job() }),
@@ -791,9 +811,37 @@ mod tests {
         assert_eq!(serde_json::to_string(&summary).unwrap(), concat!(
             r#"{"id":"abc-1","state":{"state":"Failed","class":"Unknown","from":{"state":"Scanned"}},"title":null,"#,
             r#""fingerprint":"ABC","drive":"tok0","created_unix":1800000000,"updated_unix":1800000060,"#,
-            r#""review_reasons":[],"notes":[],"class":"Unknown","message":"cancelled by the owner"}"#));
+            r#""review_reasons":[],"notes":[],"class":"Unknown","message":"cancelled by the owner","#,
+            r#""struggling":false}"#));
         let running = job_summary(&record(State::Ripping, Some("ripping t00-00800")));
         assert_eq!((running.class, running.message), (None, None));
+    }
+
+    /// T35-R12: the mark is kept in the owner thread's memory, never in the record, so a summary built from the
+    /// record alone is never struggling, whatever the record holds.
+    #[test]
+    fn the_summary_of_a_record_is_never_struggling() {
+        let failed = State::Failed { class: FailureClass::Unknown, from: Box::new(State::Ripping) };
+        let mut rec = record(State::Ripping, Some("ripping t00-00800"));
+        rec.titles = vec![title("t00-00800", vec![ReviewReason::ReadErrors])];
+        for record in [rec, record(failed, Some(CANCELLED)), record(State::Filed, None)] {
+            assert!(!job_summary(&record).struggling, "{record:?}");
+        }
+    }
+
+    /// T35-R12: `struggling` is always written, after `message`, and reads back.
+    #[test]
+    fn the_summary_writes_struggling_as_its_last_key() {
+        let mut summary = job_summary(&record(State::Ripping, None));
+        for struggling in [false, true] {
+            summary.struggling = struggling;
+            let value = serde_json::to_value(&summary).unwrap();
+            let keys: Vec<&str> = value.as_object().unwrap().keys().map(String::as_str).collect();
+            assert_eq!(keys.last(), Some(&"struggling"), "{value}");
+            let text = serde_json::to_string(&summary).unwrap();
+            assert!(text.ends_with(&format!(r#""message":null,"struggling":{struggling}}}"#)), "{text}");
+            assert_eq!(serde_json::from_str::<JobSummary>(&text).unwrap(), summary);
+        }
     }
 
     #[test]
@@ -813,7 +861,7 @@ mod tests {
         let value = serde_json::to_value(&update).unwrap();
         let keys: Vec<&str> = value.as_object().unwrap().keys().map(String::as_str).collect();
         assert_eq!(keys, ["id", "state", "title", "fingerprint", "drive", "created_unix", "updated_unix",
-            "review_reasons", "notes", "class", "message", "plan", "collisions"]);
+            "review_reasons", "notes", "class", "message", "struggling", "plan", "collisions"]);
         assert_eq!(serde_json::from_value::<JobUpdate>(value).unwrap(), update);
     }
 
