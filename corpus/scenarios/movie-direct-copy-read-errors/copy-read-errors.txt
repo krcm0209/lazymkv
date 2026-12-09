@@ -1,0 +1,26 @@
+MSG:1005,0,1,"MakeMKV v2.0.0 win(x64-release) started","%1 started","MakeMKV v2.0.0 win(x64-release)"
+PRGV:5000,5000,65536
+PRGV:10000,10000,65536
+PRGV:15000,15000,65536
+PRGV:20000,20000,65536
+PRGV:25000,25000,65536
+PRGV:30000,30000,65536
+PRGV:35000,35000,65536
+PRGV:40000,40000,65536
+PRGV:45000,45000,65536
+PRGV:50000,50000,65536
+PRGV:55000,55000,65536
+PRGV:60000,60000,65536
+MSG:2003,0,3,"Error 'Scsi error' occurred while reading '/BDMV/STREAM/00002.m2ts' at offset '12288'","Error '%1' occurred while reading '%2' at offset '%3'","Scsi error","/BDMV/STREAM/00002.m2ts","12288"
+MSG:2003,0,3,"Error 'Scsi error' occurred while reading '/BDMV/STREAM/00002.m2ts' at offset '12288'","Error '%1' occurred while reading '%2' at offset '%3'","Scsi error","/BDMV/STREAM/00002.m2ts","12288"
+MSG:2003,0,3,"Error 'Scsi error' occurred while reading '/BDMV/STREAM/00002.m2ts' at offset '12288'","Error '%1' occurred while reading '%2' at offset '%3'","Scsi error","/BDMV/STREAM/00002.m2ts","12288"
+MSG:2003,0,3,"Error 'Scsi error' occurred while reading '/BDMV/STREAM/00002.m2ts' at offset '12288'","Error '%1' occurred while reading '%2' at offset '%3'","Scsi error","/BDMV/STREAM/00002.m2ts","12288"
+MSG:2003,0,3,"Error 'Scsi error' occurred while reading '/BDMV/STREAM/00002.m2ts' at offset '12288'","Error '%1' occurred while reading '%2' at offset '%3'","Scsi error","/BDMV/STREAM/00002.m2ts","12288"
+MSG:2003,0,3,"Error 'Scsi error' occurred while reading '/BDMV/STREAM/00002.m2ts' at offset '12288'","Error '%1' occurred while reading '%2' at offset '%3'","Scsi error","/BDMV/STREAM/00002.m2ts","12288"
+MSG:2003,0,3,"Error 'Scsi error' occurred while reading '/BDMV/STREAM/00002.m2ts' at offset '12288'","Error '%1' occurred while reading '%2' at offset '%3'","Scsi error","/BDMV/STREAM/00002.m2ts","12288"
+MSG:2003,0,3,"Error 'Scsi error' occurred while reading '/BDMV/STREAM/00002.m2ts' at offset '12288'","Error '%1' occurred while reading '%2' at offset '%3'","Scsi error","/BDMV/STREAM/00002.m2ts","12288"
+MSG:2003,0,3,"Error 'Scsi error' occurred while reading '/BDMV/STREAM/00002.m2ts' at offset '12288'","Error '%1' occurred while reading '%2' at offset '%3'","Scsi error","/BDMV/STREAM/00002.m2ts","12288"
+MSG:2003,0,3,"Error 'Scsi error' occurred while reading '/BDMV/STREAM/00002.m2ts' at offset '12288'","Error '%1' occurred while reading '%2' at offset '%3'","Scsi error","/BDMV/STREAM/00002.m2ts","12288"
+MSG:2003,0,3,"Error 'Scsi error' occurred while reading '/BDMV/STREAM/00002.m2ts' at offset '12288'","Error '%1' occurred while reading '%2' at offset '%3'","Scsi error","/BDMV/STREAM/00002.m2ts","12288"
+MSG:2003,0,3,"Error 'Scsi error' occurred while reading '/BDMV/STREAM/00002.m2ts' at offset '12288'","Error '%1' occurred while reading '%2' at offset '%3'","Scsi error","/BDMV/STREAM/00002.m2ts","12288"
+MSG:5069,0,0,"Backup failed","Backup failed"

@@ -1,0 +1,3 @@
+MSG:1005,0,1,"MakeMKV v2.0.0 win(x64-release) started","%1 started","MakeMKV v2.0.0 win(x64-release)"
+MSG:3006,0,0,"Opening files on harddrive","Opening files on harddrive"
+MSG:3307,16777216,2,"File 00800.mpls was added as title #0","File %1 was added as title #%2","00800.mpls","0"

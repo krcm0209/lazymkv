@@ -13,7 +13,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use lazymkv_core::ipc::{read_reply, Envelope, Reply};
-use lazymkv_core::job::{Event, State};
+use lazymkv_core::job::{Event, Held, State};
 use lazymkv_core::record::{JobRecord, TitleRecord};
 use lazymkv_core::review_doc::{answers_of, ItemKind, ReviewDoc};
 use lazymkv_core::tracks::subtitle::SubtitleTrack;
@@ -184,6 +184,28 @@ pub fn held(h: &Harness, disc: &str) -> String {
     let id = format!("{}-1", h.fingerprint(disc).to_ascii_lowercase());
     h.wait("the job is held", |h| h.state_of(&id) == "NeedsReview");
     id
+}
+
+/// The test settings of a copy: `direct_candidates_max` 0, so no film is ripped directly and a plan with candidates is
+/// in copy mode (T34-R4).
+pub fn copy_only() -> Value {
+    json!({"keep_tuning_evidence": false, "drive_settle_s": 0, "drive_ready_timeout_s": 1, "direct_candidates_max": 0})
+}
+
+/// Inserts `disc` in tok0, waits until its job is held for review (`NeedsReview`) and asserts the hold is the one after
+/// the copy (`Held::AfterCopy`): the job's ID.
+pub fn held_after_copy(h: &Harness, disc: &str) -> String {
+    let id = held(h, disc);
+    let state = h.record(&id).state;
+    assert!(matches!(state, State::NeedsReview { held: Held::AfterCopy }), "held after the copy, not {state:?}");
+    id
+}
+
+/// Approves the job `id`, held after its copy, giving title `film` the role of the film and naming no other title
+/// (T36-R9: a title the answers do not name is not wanted).
+pub fn approve_titles(c: &mut Client, id: &str, film: u32) {
+    let overrides = json!({"titles": [{"title": film, "role": "feature"}]});
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": overrides}));
 }
 
 /// Inserts `movie-direct` (with `movie-direct-two-subs` among the harness's scenarios) after putting a file at its final
