@@ -154,15 +154,17 @@ fn a_held_job_stays_held_after_a_restart() {
     assert_eq!(fs::read(final_path(&h)).unwrap(), b"owner's");
 }
 
+/// T36-R26: a copy whose scan fails with no title to rip directly fails with its disc left in (Z28); at a restart that
+/// disc is noted as handled, so nothing starts for it.
 #[test]
-fn a_disc_left_in_after_a_copy_mode_failure_starts_nothing_at_a_restart() {
-    // T34-R4: no film below the threshold is ripped directly, so this plan is in copy mode and fails.
-    let mut copy_only = settings();
-    copy_only["direct_candidates_max"] = json!(0);
-    let h = harness(&["movie-direct", "movie-direct-copy-plan"], copy_only);
+fn a_disc_left_in_after_a_copy_that_cannot_be_scanned_starts_nothing_at_a_restart() {
+    let scenarios = ["movie-direct", "movie-direct-copy-plan", "movie-direct-copy", "movie-direct-copy-scan-crash"];
+    let h = harness(&scenarios, common::copy_only());
     h.insert("tok0", DISC);
     h.run_until("Failed");
     let id = only_job(&h);
+    let copying = State::Failed { class: FailureClass::Unknown, from: Box::new(State::Copying) };
+    assert_eq!(state_json(&h.job_dir(&id)).state, copying);
     let before = fs::read(h.job_dir(&id).join("transitions.jsonl")).unwrap();
     let ejects = h.ejector().calls().len();
     h.restart();

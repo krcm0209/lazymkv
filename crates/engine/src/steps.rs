@@ -486,6 +486,22 @@ fn hold_for_collision(record: &mut JobRecord, key: &str, path: String) {
     add_collision(record, path);
 }
 
+/// T36-R13 at the gate: each decision whose title's record keeps `copy_hash_errors` (the copy it was extracted from
+/// ended with hash errors, and VerifyFile kept the reason) gets that reason in its reviews, kept sorted and unique, and
+/// its disposition NeedsReview, as `same_path_reviews` does for a shared path. The decision is rendered from the
+/// title's own files, which do not show the copy's hash errors. Def: phase 3 pull request 6, Task 13.
+fn copy_hash_reviews(record: &JobRecord, decisions: &mut [FileDecision]) {
+    for decision in decisions {
+        let title = record.titles.iter().find(|title| title.key == decision.title_key);
+        if title.is_some_and(|title| title.rip_reviews.contains(&ReviewReason::CopyHashErrors)) {
+            let mut reviews = std::mem::take(&mut decision.reviews);
+            reviews.push(ReviewReason::CopyHashErrors);
+            decision.reviews = sorted_unique(reviews);
+            decision.disposition = Disposition::NeedsReview;
+        }
+    }
+}
+
 /// Whether `a` and `b` name one file, as both names of a rename stopped between its hard link and its remove do: both
 /// are files of equal size and modification time (design part 6.5).
 #[cfg(not(windows))]
@@ -2883,11 +2899,11 @@ impl Step<'_> {
     /// lookup-pending (R24.2); a plan that wants no title fails with `no title of this job is wanted`; a plan made
     /// again or refreshed posted to the record with no decision for a title it does not want (`post_plan`), persisted
     /// with Decide's own transition; each title not wanted left out (`leave_out_not_wanted`: its decide.json removed
-    /// and sentence 22 in job.log); each wanted title's `title_doc`; `same_path_reviews` over the titles' decisions,
-    /// written back into their documents; each `<key>/decide.json`; the decisions and the colliding paths [ENG-22]
-    /// recorded; then `decision_done`. A failure gives DecisionFailed { Unknown } with its sentence. A title whose step
-    /// 10 ran decides only when its staged text can be reached: an unreachable staging share waits for the share, as a
-    /// failed staged write does (T5-R56; Task 15's review round 1).
+    /// and sentence 22 in job.log); each wanted title's `title_doc`; `same_path_reviews` and `copy_hash_reviews` over
+    /// the titles' decisions, written back into their documents; each `<key>/decide.json`; the decisions and the
+    /// colliding paths [ENG-22] recorded; then `decision_done`. A failure gives DecisionFailed { Unknown } with its
+    /// sentence. A title whose step 10 ran decides only when its staged text can be reached: an unreachable staging
+    /// share waits for the share, as a failed staged write does (T5-R56; Task 15's review round 1).
     ///
     /// Before anything else it asks `reach` of the plan kind's library root, when that root is set, as File does
     /// (Ruling W22, review round 1's V7): a root that does not answer gives ShareLost (T35-R14) with `the library
@@ -2978,6 +2994,7 @@ impl Step<'_> {
             }
         }
         same_path_reviews(&mut decisions);
+        copy_hash_reviews(&self.job.record, &mut decisions);
         for (doc, decision) in docs.iter_mut().zip(&decisions) {
             if let DecisionEntry::Results(found) = &mut doc.decision {
                 found.decision = decision.clone();

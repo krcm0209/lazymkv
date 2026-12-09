@@ -76,6 +76,16 @@ fn layers(variant: &'static str) -> Vec<&'static str> {
     all
 }
 
+/// The stack of `movie-direct-copy-two-subs` (Task 13): movie-direct-two-subs under the copy plan, for its answers to
+/// the subtitle evidence, and the variant over the copy, with the two subtitle streams in both scans.
+const TWO_SUBS: [&str; 5] = [
+    "movie-direct",
+    "movie-direct-two-subs",
+    "movie-direct-copy-plan",
+    "movie-direct-copy",
+    "movie-direct-copy-two-subs",
+];
+
 fn normal_extracts() -> Vec<(&'static str, u32, Vec<&'static str>, &'static str)> {
     let names = vec!["00800.mpls", "00801.mpls"];
     vec![("t00-00800", 0, names.clone(), "title_t00.mkv"), ("t01-00801", 1, names, "title_t01.mkv")]
@@ -117,6 +127,12 @@ fn cases() -> Vec<Case> {
             layers: layers("movie-direct-copy-read-errors"),
             copy: (1, "MSG:5069", false),
             scan: (0, normal),
+            extract: normal_extracts(),
+        },
+        Case {
+            layers: TWO_SUBS.to_vec(),
+            copy: (0, "MSG:5070", true),
+            scan: (0, vec!["00800.mpls", "00801.mpls"]),
             extract: normal_extracts(),
         },
         Case {
@@ -234,4 +250,35 @@ fn a_disc_with_no_title_scans_to_a_count_of_zero() {
     assert_eq!(ran.code, 0);
     assert!(ran.holds("MSG:5011,") && ran.holds("TCOUNT:0"), "{:?}", ran.lines);
     assert!(ran.added().is_empty() && !ran.holds("TINFO:"), "{:?}", ran.lines);
+}
+
+/// `movie-direct-copy-two-subs`: the disc's scan and the copy's scan both list the film's two English subtitle streams
+/// (2 and 3) and none on the second title, and the film's extracted file is identified with both.
+#[test]
+fn the_two_subs_copy_lists_two_english_subtitle_streams_in_both_scans() {
+    let scratch = Scratch::new("copy-two-subs");
+    let program = stand_in(&scratch, &TWO_SUBS);
+    let flags = flags(&scratch);
+    let copy = scratch.0.join("staging/j-1/backup");
+    assert_eq!(run(&program, &backup_args(&flags, 0, &copy)).code, 0);
+    let subtitles = |ran: &Ran| {
+        let found = ran.lines.iter().filter(|line| line.starts_with("SINFO:") && line.ends_with(",6203,\"Subtitles\""));
+        found.map(|line| line.split(',').take(2).collect::<Vec<_>>().join(",")).collect::<Vec<String>>()
+    };
+    let english = |ran: &Ran| {
+        let found = ran.lines.iter().filter(|line| line.starts_with("SINFO:0,") && line.contains(",3,0,\"eng\""));
+        found.count()
+    };
+    for source in [Source::Disc(0), Source::Copy(&copy)] {
+        let ran = run(&program, &scan_args(&flags, source));
+        assert_eq!(ran.code, 0);
+        assert_eq!(subtitles(&ran), ["SINFO:0,2", "SINFO:0,3"], "{:?}", ran.lines);
+        assert_eq!(english(&ran), 3, "the audio and both subtitle streams are English: {:?}", ran.lines);
+    }
+    let mkvmerge = scratch.0.join("tools").join(format!("mkvmerge{EXE}"));
+    fs::copy(env!("CARGO_BIN_EXE_fake-tool"), &mkvmerge).unwrap();
+    let ran = run(&mkvmerge, &["-J".to_string(), "extract/t00-00800/title_t00.mkv".to_string()]);
+    let ident: serde_json::Value = serde_json::from_str(&ran.lines.join("\n")).unwrap();
+    let tracks = ident["tracks"].as_array().unwrap().iter().filter(|track| track["type"] == "subtitles").count();
+    assert_eq!(tracks, 2, "{ident}");
 }

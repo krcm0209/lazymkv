@@ -288,12 +288,11 @@ fn settings_set_clearing_the_last_problem_turns_present_discs_into_arrivals() {
     assert_eq!(h.job_ids().len(), 1);
 }
 
+/// T36-R26: the handled disc is one left in after a copy whose scan fails with no title to rip directly (Z28).
 #[test]
 fn settings_set_does_not_turn_a_handled_disc_into_an_arrival_again() {
-    // T34-R4: no film below the threshold is ripped directly, so this plan is in copy mode and fails.
-    let mut copy_only = settings();
-    copy_only["direct_candidates_max"] = json!(0);
-    let h = stand_in(&["movie-direct", "movie-direct-copy-plan"], copy_only);
+    let scenarios = ["movie-direct", "movie-direct-copy-plan", "movie-direct-copy", "movie-direct-copy-scan-crash"];
+    let h = stand_in(&scenarios, common::copy_only());
     let mut c = Client::open(&h);
     c.snapshot();
     h.insert("tok0", DISC_A);
@@ -885,19 +884,19 @@ fn a_retry_queues_behind_an_earlier_arrival() {
     assert_eq!(order[1], a);
 }
 
-/// Ruling at the final review (spec 10.3, design part 5.5, L1a): a copy plan fails with its disc left in; after a
+/// Core's refusal of a scan with no title (`plan`), the failure of a Plan on `movie-direct-no-title`.
+const NO_TITLE: &str = "the scan lists no title, so there is nothing to plan";
+
+/// Ruling at the final review (spec 10.3, design part 5.5, L1a): a plan that fails leaves its disc in; after a
 /// restart the failed job has that disc noted, so a Retry plans again at once instead of feeding a MediaRemoved that
-/// never happened and waiting for a pull and a reinsertion.
+/// never happened and waiting for a pull and a reinsertion. The plan fails as the scan lists no title (T36-R26).
 #[test]
-#[ignore = "moved by Task 13"]
 fn a_retry_after_a_restart_plans_again_with_the_disc_left_in() {
-    // T34-R4: no film below the threshold is ripped directly, so this plan is in copy mode and fails.
-    let mut copy_only = settings();
-    copy_only["direct_candidates_max"] = json!(0);
-    let h = stand_in(&["movie-direct", "movie-direct-copy-plan"], copy_only);
+    let h = stand_in(&["movie-direct", "movie-direct-no-title"], settings());
     h.insert("tok0", DISC_A);
     h.run_until("Failed");
     let id = h.job_ids().pop().unwrap();
+    assert_eq!(h.record(&id).message.as_deref(), Some(NO_TITLE));
     h.restart();
     h.settle();
     let before = h.transitions(&id).len();
@@ -914,19 +913,21 @@ fn a_retry_after_a_restart_plans_again_with_the_disc_left_in() {
 }
 
 /// S73, widened at the final review (design part 8.4): a failed job's lookup book is rebuilt from its folder at a
-/// restart, so the Retry's Plan reads the answers saved there instead of an empty book.
+/// restart, so the Retry's Plan reads the answers saved there instead of an empty book (R23.1: an empty book makes
+/// every lookup pending). The first Plan fails as the scan lists no title (T36-R26), so no plan is kept to compare
+/// with; while the engine is stopped the job folder's scan becomes the disc's with its title, so the Retry's Plan is
+/// made, and it has every answer: the film's TMDb record, not lookup-pending.
 #[test]
-#[ignore = "moved by Task 13"]
 fn a_retry_after_a_restart_plans_with_the_saved_answers() {
-    // T34-R4: no film below the threshold is ripped directly, so this plan is in copy mode and fails.
-    let mut copy_only = settings();
-    copy_only["direct_candidates_max"] = json!(0);
-    let h = stand_in(&["movie-direct", "movie-direct-copy-plan"], copy_only);
+    let h = stand_in(&["movie-direct", "movie-direct-no-title"], settings());
     h.insert("tok0", DISC_A);
     h.run_until("Failed");
     let id = h.job_ids().pop().unwrap();
-    let planned = h.record(&id).plan.unwrap();
-    assert!(!planned.identity.lookup_pending, "the first plan had every answer");
+    let failed = h.transitions(&id).pop().unwrap();
+    assert!(matches!(failed.event, Some(Event::PlanFailed { .. })), "{failed:?}");
+    assert!(h.record(&id).plan.is_none(), "a scan with no title is not planned");
+    let scan = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct/scan.txt");
+    fs::copy(scan, h.job_dir(&id).join("scan.txt")).unwrap();
     h.restart();
     h.settle();
     let before = h.transitions(&id).len();
@@ -934,8 +935,10 @@ fn a_retry_after_a_restart_plans_with_the_saved_answers() {
     c.snapshot();
     c.ok("retry", json!({"job": id}));
     h.wait("the retried plan", |h| h.transitions(&id).len() >= before + 2);
-    assert!(matches!(h.transitions(&id)[before + 1].event, Some(Event::PlanFailed { .. })));
-    assert_eq!(h.record(&id).plan.unwrap().identity, planned.identity);
+    assert!(matches!(h.transitions(&id)[before + 1].event, Some(Event::PlanDone { .. })));
+    let identity = h.record(&id).plan.unwrap().identity;
+    assert!(!identity.lookup_pending, "the retried plan had every answer: {identity:?}");
+    assert_eq!(identity.tmdb, Some(TmdbIdentity { kind: TmdbKind::Movie, id: 900001 }));
 }
 
 /// S73, widened at the final review (design part 8.4): a job that failed before Decide with a lookup-pending plan
