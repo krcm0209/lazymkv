@@ -28,7 +28,7 @@ use lazymkv_platform::{Reach, ShareConnector};
 use crate::file_phase::staged_text;
 use crate::owner::{panic_text, JobContext};
 use crate::refile::{retention_ended, rip_state, RipState};
-use crate::steps::{copy_dir, mkv_files};
+use crate::steps::{copy_dir, has_staged_file, mkv_files, staged_dir_of};
 use crate::tuning::DATASET;
 
 /// The start of the answer of a review whose worker panicked (phase 3 design, part 6.2). Def: P3-T9. Use: P3-T13,
@@ -141,9 +141,11 @@ fn read_evidence(job: &JobContext, scanned: &Disc, shares: &dyn ShareConnector, 
         }
         reached => {
             let root = reached.map(|(root, _)| root);
+            let plan = job.record.plan.as_ref();
             for title in &job.record.titles {
-                if let Some(root) = root {
-                    let dir = Path::new(root).join(&job.record.id).join("rip").join(&title.key);
+                if let Some(root) = root.filter(|_| has_staged_file(plan, &title.key)) {
+                    // The title's staging folder: `extract/<key>` for a title extracted from the copy (T36-R18).
+                    let dir = staged_dir_of(root, &job.record.id, plan, title);
                     if let Ok([file]) = mkv_files(&dir).as_deref() {
                         read.staged.insert(title.key.clone(), file.display().to_string());
                     }

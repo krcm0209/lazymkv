@@ -151,11 +151,12 @@ pub(crate) fn reads_drive(state: &State) -> bool {
     }
 }
 
-/// The promise a job in `state` holds across a restart: Ripping and Copying hold Rip (T36-R14), Remuxing holds Remux,
-/// every other state none (design parts 5.8, 5.10). Def: T25; T36-7 adds Copying. Use: T25.
+/// The promise a job in `state` holds across a restart: Ripping, Copying and Extracting hold Rip (T36-R14), Remuxing
+/// holds Remux, every other state none (design parts 5.8, 5.10). Def: T25; T36-7 adds Copying, T36-10 Extracting.
+/// Use: T25.
 pub(crate) fn held_promise(state: &State) -> Option<PromisedStep> {
     match state {
-        State::Ripping | State::Copying => Some(PromisedStep::Rip),
+        State::Ripping | State::Copying | State::Extracting => Some(PromisedStep::Rip),
         State::Remuxing => Some(PromisedStep::Remux),
         _ => None,
     }

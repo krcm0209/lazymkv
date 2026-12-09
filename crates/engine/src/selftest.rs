@@ -34,7 +34,8 @@ use serde_json::{json, Value};
 use crate::file_phase::PARTIAL_FOLDER;
 use crate::room::{with_room, RoomDesk};
 use crate::space::{
-    make_root, planned_remux_promise, rip_check, rip_promise, staged_bytes, staged_remux_check, volume_of, Promises,
+    extract_check, make_root, planned_remux_promise, rip_check, rip_promise, staged_bytes, staged_remux_check,
+    volume_of, Promises,
 };
 use crate::steps::version_of;
 
@@ -820,9 +821,10 @@ fn share_back(record: &JobRecord, settings: &Settings, shares: &dyn ShareConnect
     (answer && make_root(staging).is_ok()).then_some(Event::ShareBack)
 }
 
-/// AwaitingSpace's re-check (Ruling S81): the CheckSpace computation of the return, `rip_check` before a rip and
-/// `staged_remux_check` of the staged files' sizes before a remux (the plan's estimate when they cannot be read; review
-/// round 1, V3), giving SpaceFreed where it gives SpaceOk. The computation runs through `with_room`, so while it is
+/// AwaitingSpace's re-check (Ruling S81): the CheckSpace computation of the return, `rip_check` before a rip,
+/// `extract_check` before an extraction (staging alone, for the wanted titles, T36-R14) and `staged_remux_check` of the
+/// staged files' sizes before a remux (the plan's estimate when they cannot be read; review round 1, V3), giving
+/// SpaceFreed where it gives SpaceOk. The computation runs through `with_room`, so while it is
 /// short on the staging volume the rips of filed jobs go first, oldest filing first, and `log` writes sentences 18 and
 /// 19 (design parts 9.4, 9.5; T35-R25); `cancelled`, the check's cancel token, is read before each ask (ruling
 /// T35-E26). Its event is not fed, so a condition not cleared feeds nothing, ShareLost
@@ -849,10 +851,13 @@ fn space_freed(
         let (rip, remux) = (rip_promise(plan, disc_size), planned_remux_promise(plan));
         let mut check = || rip_check(rip, remux, staging, library, shares, promises, &record.id);
         with_room(room, &record.id, &staging_volume, &mut check, log, cancelled)
+    } else if *return_to == State::Extracting {
+        let mut check = || extract_check(plan, staging, shares, promises, &record.id);
+        with_room(room, &record.id, &staging_volume, &mut check, log, cancelled)
     } else {
         let library = library?;
         let mut check = || {
-            let staged = staged_bytes(staging, &record.id, plan);
+            let staged = staged_bytes(staging, &record.id, plan, &record.titles);
             staged_remux_check(staged, plan, staging, library, shares, promises, &record.id)
         };
         with_room(room, &record.id, &staging_volume, &mut check, log, cancelled)

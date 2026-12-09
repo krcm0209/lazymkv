@@ -20,17 +20,20 @@ use std::time::{Duration, UNIX_EPOCH};
 use lazymkv_clients::{run_round, HttpTransport, LookupBook, LookupState, PendingReason};
 use lazymkv_core::audio::rule::RULE_VERSION;
 use lazymkv_core::decision::{remember, same_path_reviews, Disposition, FileDecision, COPY_LABEL_MAX, KEEP_BOTH_COPY};
-use lazymkv_core::disc::{disc, equal_titles, match_in_copy, same_scan_title, Disc, Title};
+use lazymkv_core::disc::{disc, equal_titles, match_in_copy, same_scan_title, Disc, Title, TitleSource};
 use lazymkv_core::ipc::{job_summary, OutputStream, CANCELLED};
 use lazymkv_core::job::{
     classify_title_failure, decision_done, Action, Event, Failure, FailureClass, OutputCause, State, Tool,
 };
 use lazymkv_core::naming::NamedPath;
 use lazymkv_core::plan::movie::LibraryFacts;
-use lazymkv_core::plan::{fallen_back, offering, plan, Kind, Mode, Plan, PlanInputs, PlannedRole, PlannedTitle};
+use lazymkv_core::plan::{
+    fallen_back, offering, plan, Kind, Mode, Plan, PlanInputs, PlannedRole, PlannedTitle, MADE_AGAIN,
+};
 use lazymkv_core::profile::{
     make_job_profile, ProfileError, ALL_TRACKS_SELECTION, FALLBACK_PROFILE_FILE, FALLBACK_SELECTION, JOB_PROFILE_FILE,
 };
+use lazymkv_core::reconcile::RIP_LOG_NAMES;
 use lazymkv_core::record::{FiledFile, JobRecord, TitleRecord};
 use lazymkv_core::recording::files::{FfprobeStreams, MkvmergeIdent, Selection};
 use lazymkv_core::remembered::{Collision, Overrides, Remembered};
@@ -73,8 +76,8 @@ use crate::review_store;
 use crate::room::{with_room, RoomDesk};
 use crate::selftest::{below_its_minimum, tool_version, version_args, JudgedTools, MakeMkv, VersionRun};
 use crate::space::{
-    library_root, make_root, planned_check, refine_remux_promise, staged_bytes, staged_remux_check, unreachable,
-    volume_of, Promises, SpaceCheck,
+    extract_check, library_root, make_root, planned_check, refine_remux_promise, staged_bytes, staged_remux_check,
+    unreachable, volume_of, Promises, SpaceCheck,
 };
 use crate::staged::{
     clear_incomplete, copy_checked, evidence_file, staged_state, tuning_dir, unit_outputs_left, work_dir, Staged,
@@ -222,6 +225,92 @@ pub(crate) const COPY_SCAN: &str = "copy-scan.txt";
 /// T36-10.
 pub(crate) fn copy_dir(staging: &str, id: &str) -> PathBuf {
     Path::new(staging).join(id).join("backup")
+}
+
+/// Where the title `title` of the job `id` is staged (T36-R18): `<staging>/<id>/extract/<key>` when the plan is in
+/// copy mode and the title has a number in the copy's scan (`copy_index`), else `<staging>/<id>/rip/<key>`, so a job
+/// that fell back to direct mode rips under `rip` as any direct job. Every reader of a title's staged file uses it.
+/// Def: T36-10.
+pub(crate) fn staged_dir(staging: &str, id: &str, plan: &Plan, title: &TitleRecord) -> PathBuf {
+    let folder = match (plan.mode, title.copy_index) {
+        (Mode::Copy, Some(_)) => "extract",
+        _ => "rip",
+    };
+    Path::new(staging).join(id).join(folder).join(&title.key)
+}
+
+/// `staged_dir` for a record that may have no plan: with none, the title is under `rip`. Def: T36-10.
+pub(crate) fn staged_dir_of(staging: &str, id: &str, plan: Option<&Plan>, title: &TitleRecord) -> PathBuf {
+    match plan {
+        Some(plan) => staged_dir(staging, id, plan, title),
+        None => Path::new(staging).join(id).join("rip").join(&title.key),
+    }
+}
+
+/// The titles of `plan` that have a staged file (T36-R29): in copy mode the wanted titles only, since a title that is
+/// not wanted was never extracted; in direct mode every title, whose rip is kept (T34-R5). Def: T36-10.
+fn staged_titles(plan: &Plan) -> impl Iterator<Item = &PlannedTitle> {
+    let copy = plan.mode == Mode::Copy;
+    plan.titles.iter().filter(move |title| !copy || title.role != PlannedRole::NotWanted)
+}
+
+/// Whether the title `key` has a staged file (`staged_titles`): false only for a title `plan`, in copy mode, does not
+/// want; true with no plan. Def: T36-10. Use: `rip_state`, `read_evidence`.
+pub(crate) fn has_staged_file(plan: Option<&Plan>, key: &str) -> bool {
+    plan.is_none_or(|plan| plan.mode != Mode::Copy || staged_titles(plan).any(|title| title.key == key))
+}
+
+/// The failure an extraction feeds (T36-R5): ExtractFailed with `failure`, but never as MediaReadError, whose row
+/// resumes a job when a disc arrives: an extraction reads the copy, not the disc, so such a failure is Unknown.
+/// Def: T36-10.
+fn extract_failed(failure: Failure) -> Event {
+    let failure = match failure.class {
+        FailureClass::MediaReadError => UNKNOWN,
+        _ => failure,
+    };
+    Event::ExtractFailed { failure }
+}
+
+/// The failure VerifyFile feeds in `state` for a file it could not compare: ExtractFailed in Extracting (through
+/// `extract_failed`), which rejects TitleRipFailed, and TitleRipFailed in Ripping. Def: T36-10.
+fn unverified_event(state: &State) -> fn(Failure) -> Event {
+    match state {
+        State::Extracting => extract_failed,
+        _ => |failure| Event::TitleRipFailed { failure },
+    }
+}
+
+/// `reviews` with `copy_hash_errors` added, sorted and unique, when `hash_errors`, else unchanged: the reason CopyDisc
+/// gave a title whose copy had hash errors, which its verification keeps (T36-R13). Def: T36-10.
+fn with_hash_errors(mut reviews: Vec<ReviewReason>, hash_errors: bool) -> Vec<ReviewReason> {
+    if !hash_errors {
+        return reviews;
+    }
+    reviews.push(ReviewReason::CopyHashErrors);
+    sorted_unique(reviews)
+}
+
+/// The title ExtractTitle and VerifyFile in Extracting work on (T36-R29): the first title of `plan`, in plan order,
+/// that is wanted and not done (`is_done`), as its position in `titles` (found by its key), and whether it is the last,
+/// no other wanted title being left that is not done. None when every wanted title is done. A wanted title with no
+/// record is passed over. Def: T36-10.
+fn extraction_target(plan: &Plan, titles: &[TitleRecord]) -> Option<(usize, bool)> {
+    let wanted: Vec<usize> = plan
+        .wanted_titles()
+        .filter_map(|planned| titles.iter().position(|title| title.key == planned.key))
+        .collect();
+    let mut open = wanted.into_iter().filter(|at| !is_done(&titles[*at]));
+    let first = open.next()?;
+    Some((first, open.next().is_none()))
+}
+
+/// The extraction's output in a title's folder of the job folder, `<key>/extract.txt` (T36-R17), one of
+/// `RIP_LOG_NAMES`. Def: T36-10.
+const EXTRACT_OUTPUT: &str = "extract.txt";
+
+/// Sentence 13: a title the copy's scan does not list cannot be extracted. Def: T36-10 (sentence of T36-4).
+fn not_in_the_copy(n: u32) -> String {
+    format!("title {n} is not in the copy's scan, so it cannot be extracted")
 }
 
 /// What the copy run said, read from the job folder's `backup.txt` with the line reader as `Call::Backup` (T36-R11);
@@ -922,8 +1011,11 @@ impl StepRunner for RealSteps {
             (Action::CopyDisc, _) => step.copy_disc(),
             (Action::EmptyCopyDirectory, _) => step.empty_copy_directory(),
             (Action::CheckSpace, State::Decided { .. }) => step.remux_space(),
+            (Action::CheckSpace, State::Extracting) => step.extract_space(),
             (Action::RipTitle, _) => step.rip_title(),
+            (Action::ExtractTitle, _) => step.extract_title(),
             (Action::VerifyFile, State::Ripping) => step.verify_rip(),
+            (Action::VerifyFile, State::Extracting) => step.verify_extraction(),
             (Action::VerifyFile, State::Remuxing) => step.verify_partial(),
             (Action::Eject, _) => step.eject(),
             (Action::EmptyTitleDirectory, _) => step.empty_title_directory(),
@@ -1519,10 +1611,23 @@ impl Step<'_> {
         Ok(self.space_result(checked))
     }
 
-    /// The staging folder of the title `key`: `<staging>/<job id>/rip/<key>` (design part 5.6 step 6).
+    /// The staging folder of the title `key` (design part 5.6 step 6): `staged_dir` of the record's plan and the
+    /// title's record, so `<staging>/<job id>/extract/<key>` for a title extracted from the copy and
+    /// `<staging>/<job id>/rip/<key>` otherwise (T36-R18). A key with no record is under `rip`. Changed: T36-10.
     fn rip_dir(&self, key: &str) -> Option<PathBuf> {
         let staging = self.job.settings.staging_root.as_deref()?;
-        Some(Path::new(staging).join(self.id).join("rip").join(key))
+        let record = &self.job.record;
+        Some(match record.titles.iter().find(|title| title.key == key) {
+            Some(title) => staged_dir_of(staging, self.id, record.plan.as_ref(), title),
+            None => Path::new(staging).join(self.id).join("rip").join(key),
+        })
+    }
+
+    /// The title's MakeMKV log in the job folder, `<key>/rip.txt` or `<key>/extract.txt`, the first of
+    /// `RIP_LOG_NAMES` that can be read, with replacement; None when neither can. Def: T36-10.
+    fn title_log(&self, key: &str) -> Option<String> {
+        let key_dir = self.job.job_dir.join(key);
+        RIP_LOG_NAMES.iter().find_map(|name| read_lossy(&key_dir.join(name)))
     }
 
     /// The staging share's health as `classify_title_failure` reads it (design part 5.6 step 6): whether `reach` finds
@@ -1710,10 +1815,14 @@ impl Step<'_> {
 
     /// `<key>/rip-summary.json` (design part 7.1, R23.4, R23.7): written before the verification, from the run's
     /// exit file and the title record RipTitle edited. `started` is `rip_started_text`, after `bytes`; a record without
-    /// a start writes no `started` (R23.7, Ruling W16).
+    /// a start writes no `started` (R23.7, Ruling W16). The exit file is the rip's, or the extraction's for a title
+    /// extracted from the copy (T36-10).
     fn write_rip_summary(&self, title: &TitleRecord, rip_dir: &Path, files: &[PathBuf]) {
         let key_dir = self.job.job_dir.join(&title.key);
-        let exit = read_json(&key_dir.join("rip.txt.exit.json")).unwrap_or(Value::Null);
+        // The exit file of the run that wrote the title: the rip's or, for a title extracted from the copy, the
+        // extraction's (`RIP_LOG_NAMES`, T36-10).
+        let exit = RIP_LOG_NAMES.iter().find_map(|name| read_json(&key_dir.join(format!("{name}.exit.json"))));
+        let exit = exit.unwrap_or(Value::Null);
         let bytes: u64 = files.iter().filter_map(|file| fs::metadata(file).ok()).map(|meta| meta.len()).sum();
         let names: Vec<String> =
             files.iter().filter_map(|file| file.file_name()).map(|name| name.to_string_lossy().into_owned()).collect();
@@ -1766,15 +1875,35 @@ impl Step<'_> {
     ///   Unknown (RR1-7). A listing that does not answer within the share limit is Output with ShareUnreachable at
     ///   once, with sentence 17 and no `reach` asked (T35-E28).
     fn verify_rip(&self) -> Outcome {
-        let failed = |failure| Event::TitleRipFailed { failure };
         let record = &self.job.record;
         let Some(at) = current_title(record) else {
             return Ok(none("every planned title is verified"));
         };
-        let title = &record.titles[at];
-        let key = title.key.as_str();
         let last = record.titles[at + 1..].iter().all(is_done);
+        self.verify_staged(&record.titles[at], last)
+    }
+
+    /// VerifyFile in Extracting (spec 6.3 step 9, T36-R13, T36-R29): the rip's verification (`verify_staged`) of the
+    /// title ExtractTitle took (`extraction_target` of the plan made again, `extraction_plan`), in its extraction
+    /// folder and with its `extract.txt`. `last` is true when no other wanted title is left that is not done. A file it
+    /// cannot compare feeds ExtractFailed, never TitleRipFailed, which Extracting rejects. Def: T36-10.
+    fn verify_extraction(&self) -> Outcome {
+        let plan = self.extraction_plan()?;
+        let record = &self.job.record;
+        let Some((at, last)) = extraction_target(&plan, &record.titles) else {
+            return Ok(none("every wanted title is verified"));
+        };
+        self.verify_staged(&record.titles[at], last)
+    }
+
+    /// The verification of `title`'s staged file, VerifyFile's work in Ripping and in Extracting, `last` saying whether
+    /// it is the last title to verify. A title that had `copy_hash_errors` keeps it among its reasons (T36-R13). Its
+    /// failures are `unverified_event` of the job's state. Def: `verify_rip`'s body, made its own in T36-10.
+    fn verify_staged(&self, title: &TitleRecord, last: bool) -> Outcome {
+        let failed = unverified_event(&self.job.record.state);
+        let key = title.key.as_str();
         let second = title.verify_failures > 0;
+        let hash_errors = title.rip_reviews.contains(&ReviewReason::CopyHashErrors);
         let rip_dir = self.rip_dir(key).ok_or_else(|| none("staging_root is unset"))?;
         let files = match step_mkv_files(&self.steps.shares, &rip_dir) {
             Ok(files) => files,
@@ -1816,9 +1945,7 @@ impl Step<'_> {
         };
         let checked = typed.title(title.scan_title).and_then(|planned| {
             let selection = selected_streams(&scan, title.scan_title, Selection::All)?;
-            let rip_log = fs::read(self.job.job_dir.join(key).join("rip.txt"))
-                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-                .ok();
+            let rip_log = self.title_log(key);
             Ok(verify_rip(planned, &header, &selection, rip_log.as_deref(), typed.is_dvd))
         });
         let report = match checked {
@@ -1829,7 +1956,7 @@ impl Step<'_> {
             let message = report.mismatches.join("; ");
             return self.verify_failed(key, second, last, Some(report), message);
         }
-        let reviews = failure_reviews(&report, false);
+        let reviews = with_hash_errors(failure_reviews(&report, false), hash_errors);
         let read_errors = report.read_errors;
         if !self.post_title(key, move |title| {
             title.verified = true;
@@ -1846,7 +1973,7 @@ impl Step<'_> {
     /// Unknown with the message while they answer, never counted as a failed verification. Changed: T35-10.
     fn unverified(&self, key: &str, what: &str, roots: &[Option<&str>], message: String) -> StepResult {
         self.log(&format!("{key}: {what}: {message}"));
-        self.share_or_unknown(|failure| Event::TitleRipFailed { failure }, roots, message)
+        self.share_or_unknown(unverified_event(&self.job.record.state), roots, message)
     }
 
     /// A failed verification of the title `key` (design part 5.6 step 7, spec 6.2 step 7): the job.log line `<key>: the
@@ -1864,11 +1991,14 @@ impl Step<'_> {
     ) -> Outcome {
         self.check_cancel()?;
         self.log(&format!("{key}: the rip's verification failed: {message}"));
+        let had = |title: &TitleRecord| title.key == key && title.rip_reviews.contains(&ReviewReason::CopyHashErrors);
+        let hash_errors = self.job.record.titles.iter().any(had);
         let kept = second.then(|| {
             let reviews = match &report {
                 Some(report) => failure_reviews(report, true),
                 None => vec![ReviewReason::VerifyFailed],
             };
+            let reviews = with_hash_errors(reviews, hash_errors);
             (reviews, report.map(|report| report.read_errors).unwrap_or_default())
         });
         if !self.post_title(key, move |title| {
@@ -1894,16 +2024,250 @@ impl Step<'_> {
         }
     }
 
-    /// EmptyTitleDirectory (design part 5.2): the staging folder of the first title not done, emptied; no event.
+    /// EmptyTitleDirectory (design part 5.2): the staging folder of the first title not done, emptied; no event. In
+    /// Extracting it is the extraction folder of the title ExtractTitle takes next (`extraction_target` of the plan
+    /// made again, which this step does not post), and nothing else on staging is touched. Changed: T36-10.
     fn empty_title_directory(&self) -> Outcome {
         let record = &self.job.record;
-        let key = current_title(record).map(|at| record.titles[at].key.clone());
+        let key = if record.state == State::Extracting {
+            let plan = self.made_again().map(|(plan, _)| plan);
+            let at = plan.ok().and_then(|plan| extraction_target(&plan, &record.titles)).map(|(at, _)| at);
+            at.map(|at| record.titles[at].key.clone())
+        } else {
+            current_title(record).map(|at| record.titles[at].key.clone())
+        };
         if let Some(dir) = key.and_then(|key| self.rip_dir(&key)) {
             if let Err(error) = empty_dir(&dir) {
                 self.log(&format!("{}: {error}", dir.display()));
             }
         }
         Ok(StepResult { event: None, message: None })
+    }
+
+    /// The plan the steps of Extracting work from (T36-R28): the record's plan when its evidence carries `MADE_AGAIN`,
+    /// else the plan made again from the job folder with the owner's answers (`planned_again`), or the record's plan
+    /// when the answers do not change it. The flag says whether the plan was made again here, so it is to be posted.
+    /// Err is the reason the plan could not be made again. Def: T36-10.
+    fn made_again(&self) -> Result<(Plan, bool), String> {
+        let plan = self.job.record.plan.as_ref().ok_or_else(|| "the job has no plan".to_string())?;
+        if plan.evidence.sentences.iter().any(|sentence| sentence == MADE_AGAIN) {
+            return Ok((plan.clone(), false));
+        }
+        match planned_again(&Ctx::from_process(), &self.job.job_dir)? {
+            Some(again) => Ok((again, true)),
+            None => Ok((plan.clone(), false)),
+        }
+    }
+
+    /// `made_again`'s plan for a step of Extracting that feeds an event: a plan made again here is posted first
+    /// (`post_plan`), so the step's own transition writes it. A plan that cannot be made gives
+    /// ExtractFailed { Unknown } with its reason. Def: T36-10.
+    fn extraction_plan(&self) -> Result<Plan, StepResult> {
+        let (plan, again) = self.made_again().map_err(|error| unknown(extract_failed, error))?;
+        if again {
+            self.post_plan(&plan)?;
+        }
+        Ok(plan)
+    }
+
+    /// CheckSpace in Extracting (spec 7, T36-R14): from the plan made again (`extraction_plan`), staging alone is
+    /// reached, made when only its last folder is missing (`make_root`), and asked for the wanted titles' sizes plus 5
+    /// percent (`extract_check`), promised as Rip; the library is neither reached nor checked. It runs through
+    /// `with_room`, and its result through `space_result`, as the rip's check. An unset `staging_root` gives ShareLost
+    /// saying so. Def: T36-10.
+    fn extract_space(&self) -> Outcome {
+        let plan = self.extraction_plan()?;
+        let Some(staging) = self.job.settings.staging_root.as_deref() else {
+            return Ok(self.space_result(SpaceCheck::lost("staging_root is unset".to_string())));
+        };
+        self.check_cancel()?;
+        let shares = self.steps.shares.as_ref();
+        let ready = match shares.reach(staging) {
+            Reach::Unreachable(why) => Err(unreachable(staging, &why)),
+            Reach::Reachable => {
+                if let Some(access) = shares.access(staging) {
+                    self.log(&format!("share access for {staging}: {access}"));
+                }
+                make_root(staging)
+            }
+        };
+        let checked = match ready {
+            Err(sentence) => SpaceCheck::lost(sentence),
+            Ok(()) => self.with_room(staging, &mut || {
+                extract_check(&plan, staging, shares, &self.steps.promises, self.id)
+            }),
+        };
+        Ok(self.space_result(checked))
+    }
+
+    /// ExtractTitle (spec 6.3 step 9, T36-R17): the title of `extraction_target` of the plan made again
+    /// (`extraction_plan`), extracted from the copy with `mkv file:<copy> <copy_index> <folder>`:
+    /// - No makemkvcon, then no mkvmerge, gives ToolMissing for that tool before any file is touched.
+    /// - Its earlier `<key>/extract.txt` is moved aside, then its folder `staged_dir`, `<staging>/<id>/extract/<key>`,
+    ///   is emptied or made; one that cannot be is ExtractFailed classed by the share check. No other folder is
+    ///   touched: the copy is read, never changed, and the drive is not listed.
+    /// - The run is a rip's (`rip` with `Source::Copy`), recorded as `<key>/extract.txt`, with the job's `RipWatch`
+    ///   on staging and a `struggling` that does nothing (there is no drive), and MakeMKV's debug log kept by a rip's
+    ///   rule. The index guard expects the source file the copy's scan, `copy-scan.txt`, lists under `copy_index`
+    ///   (T36-E10), never the disc's scan's.
+    /// - A title saved gives TitleExtracted, with `rip_index` the number it was extracted by. A guard's mismatch scans
+    ///   the copy again into `copy-scan.txt`, matches every title again (`copy_matches`), posts each one's new
+    ///   `copy_index` and extracts once more; a second mismatch is ExtractFailed { Unknown } with sentence 18. A
+    ///   licence message is ExtractFailed with class Licence, and any other failure ExtractFailed with its class, but
+    ///   never MediaReadError (`extract_failed`, T36-R5).
+    ///
+    /// Def: T36-10.
+    fn extract_title(&self) -> Outcome {
+        let failed: fn(Failure) -> Event = extract_failed;
+        let plan = self.extraction_plan()?;
+        let record = &self.job.record;
+        let Some((at, _)) = extraction_target(&plan, &record.titles) else {
+            return Ok(none("every wanted title is extracted"));
+        };
+        let title = &record.titles[at];
+        let key = title.key.as_str();
+        let Some(makemkvcon) = self.tool(Tool::Makemkvcon) else {
+            return Ok(event(Event::ToolMissing { tool: Tool::Makemkvcon }));
+        };
+        self.usable(Tool::Mkvmerge)?;
+        let unset = || unknown(failed, "staging_root is unset");
+        let staging = self.job.settings.staging_root.as_deref().ok_or_else(unset)?;
+        let Some(mut index) = title.copy_index else {
+            return Ok(unknown(failed, not_in_the_copy(title.scan_title)));
+        };
+        let copy = copy_dir(staging, self.id);
+        let dir = staged_dir(staging, self.id, &plan, title);
+        let mut source = self.copy_source(index).map_err(|error| unknown(failed, error))?;
+        let key_dir = self.job.job_dir.join(key);
+        if key_dir.join(EXTRACT_OUTPUT).is_file() {
+            self.move_aside(&key_dir).map_err(|error| unknown(failed, error))?;
+        }
+        let flags = self.flags(&record.profile);
+        let health = || self.staging_health();
+        // An extraction reads the copy, not the drive, so no drive is marked as struggling.
+        let struggling = |_: Struggle| {};
+        let watch = RipWatch { staging: &health, struggling: &struggling };
+        let on_progress = |fraction: f64| (self.progress)(Some(key), fraction);
+        let out = key_dir.join(EXTRACT_OUTPUT);
+        let name = format!("{key}/{EXTRACT_OUTPUT}");
+        let mut guarded = false;
+        loop {
+            if let Err(error) = empty_dir(&dir) {
+                // The share is probed once, after the failure, on this worker thread.
+                let failure = staging_write_failure(self.staging_health());
+                return Ok(with(failed(failure), shown(&dir, error)));
+            }
+            let started_ms = self.steps.host.now_ms();
+            if !self.post_title(key, move |title| title.rip_started_ms = Some(started_ms)) {
+                return Err(cancelled());
+            }
+            self.started(&name, &makemkvcon, &rip_args(&flags, Source::Copy(&copy), index, &dir));
+            let extracted = self.ctx(&on_progress, |ctx| {
+                rip(ctx, &makemkvcon, &flags, Source::Copy(&copy), index, source.clone(), &dir, &out, &watch)
+            });
+            let extracted = match extracted {
+                Ok(extracted) => extracted,
+                Err(error) => {
+                    self.not_run(&name, &error);
+                    self.check_cancel()?;
+                    return Ok(unknown(failed, format!("the extraction could not run: {error}")));
+                }
+            };
+            self.ended(&name, &extracted.run);
+            self.keep_debug_log(&name, extracted.run.started_unix, &out);
+            self.check_cancel()?;
+            match extracted.outcome {
+                RipOutcome::Ripped { .. } => {
+                    let used = index;
+                    if !self.post_title(key, move |title| {
+                        title.attempts += 1;
+                        title.rip_index = Some(used);
+                    }) {
+                        return Err(cancelled());
+                    }
+                    return Ok(event(Event::TitleExtracted));
+                }
+                RipOutcome::Licence { message } => {
+                    let licence = Failure { class: FailureClass::Licence, output: None };
+                    return Ok(with(failed(licence), message));
+                }
+                RipOutcome::Failed { failure, message } => return Ok(with(failed(failure), message)),
+                RipOutcome::IndexMismatch if guarded => {
+                    // Sentence 18.
+                    let n = title.scan_title;
+                    let sentence =
+                        format!("the copy listed another title under index {index} twice: title {n} was not extracted");
+                    self.log(&format!("{key}: {sentence}"));
+                    return Ok(unknown(failed, sentence));
+                }
+                RipOutcome::IndexMismatch => {
+                    guarded = true;
+                    (index, source) = self.match_again(&makemkvcon, &flags, title)?;
+                }
+            }
+        }
+    }
+
+    /// The source file the copy's scan, `<job dir>/copy-scan.txt`, lists under `index`: the file the index guard of an
+    /// extraction by that number expects (T36-E10). Err names the file and why it cannot be read, or that the scan
+    /// lists no such title. Def: T36-10.
+    fn copy_source(&self, index: u32) -> Result<TitleSource, String> {
+        let path = self.job.job_dir.join(COPY_SCAN);
+        let text = read_lossy(&path).ok_or_else(|| format!("{}: the copy's scan cannot be read", path.display()))?;
+        let copied = disc(&parse(&text)).map_err(|error| shown(&path, error))?;
+        let title = copied.title(index).map_err(|error| shown(&path, error))?;
+        Ok(title.source())
+    }
+
+    /// After an extraction's index mismatch (T36-R17): the copy scanned again into `<job dir>/copy-scan.txt` with the
+    /// job's flags, every title of the record matched again against it (`copy_matches`), each one's new `copy_index`
+    /// posted, and the number and the guard's source file of `title` given. A scan that fails, or a title the new scan
+    /// does not match, is ExtractFailed with its reason (sentence 13 for the latter). Def: T36-10.
+    fn match_again(
+        &self,
+        program: &Path,
+        flags: &MakemkvFlags,
+        title: &TitleRecord,
+    ) -> Result<(u32, TitleSource), StepResult> {
+        let failed: fn(Failure) -> Event = extract_failed;
+        let unset = || unknown(failed, "staging_root is unset");
+        let staging = self.job.settings.staging_root.as_deref().ok_or_else(unset)?;
+        let copy = copy_dir(staging, self.id);
+        let scanned = self.scan_into(COPY_SCAN, program, flags, Source::Copy(&copy));
+        self.check_cancel()?;
+        let text = match scanned {
+            Ok(ScanOutcome::Done { text, .. }) => text,
+            Ok(ScanOutcome::ProfileRejected { text }) => {
+                return Err(unknown(failed, format!("MakeMKV rejected the profile on the copy's scan: {text}")));
+            }
+            Ok(ScanOutcome::Failed { failure, message }) => return Err(with(failed(failure), message)),
+            Err(error) => return Err(unknown(failed, format!("the copy's scan could not run: {error}"))),
+        };
+        let (scan, typed) = self.planned_scan().map_err(|error| unknown(failed, error))?;
+        let copy_scan = parse(&text);
+        let copied = disc(&copy_scan).map_err(|error| unknown(failed, format!("{COPY_SCAN}: {error}")))?;
+        let mut equal = equal_titles(&scan);
+        equal.extend(equal_titles(&copy_scan));
+        let matched = |number: u32| typed.titles.get(&number).and_then(|title| match_in_copy(title, &copied, &equal));
+        let indexes: Vec<(String, Option<u32>)> =
+            self.job.record.titles.iter().map(|known| (known.key.clone(), matched(known.scan_title))).collect();
+        let found = indexes.iter().find(|(key, _)| *key == title.key).and_then(|(_, index)| *index);
+        if !self.post_edit(move |record| {
+            for known in &mut record.titles {
+                if let Some((_, index)) = indexes.iter().find(|(key, _)| *key == known.key) {
+                    known.copy_index = *index;
+                }
+            }
+        }) {
+            return Err(cancelled());
+        }
+        let Some(index) = found else {
+            return Err(unknown(failed, not_in_the_copy(title.scan_title)));
+        };
+        let source = copied.title(index).map(Title::source).map_err(|error| unknown(failed, error))?;
+        let key = &title.key;
+        self.log(&format!("{key}: the index guard found the title moved; {COPY_SCAN} lists it as title {index}"));
+        Ok((index, source))
     }
 
     /// EmptyCopyDirectory (spec 6.3, T36-R11): before a resumed copy, the job's copy folder `<staging>/<id>/backup` is
@@ -2228,27 +2592,27 @@ impl Step<'_> {
     /// The staged file's verification report, the call VerifyFile in Ripping made (design part 5.6 step 7):
     /// `verify_rip` of the scan title against `<key>/mkvmerge.json` with `Selection::All` and the rip log, read from
     /// the job folder so that it survives a restart. Its pairs map each scan stream to the staged file's track ID
-    /// (S60).
+    /// (S60). The log is `<key>/rip.txt` or, for a title extracted from the copy, `<key>/extract.txt` (`title_log`).
     fn staged_report(&self, scan: &Scan, typed: &Disc, planned: &PlannedTitle) -> Result<VerifyReport, String> {
-        let key_dir = self.job.job_dir.join(&planned.key);
         let header = self.staged_ident(&planned.key)?;
         let title = typed.title(planned.title)?;
         let selection = selected_streams(scan, planned.title, Selection::All)?;
-        let rip_log = read_lossy(&key_dir.join("rip.txt"));
+        let rip_log = self.title_log(&planned.key);
         Ok(verify_rip(title, &header, &selection, rip_log.as_deref(), typed.is_dvd))
     }
 
     /// Probe (design part 5.7 step 9): `ffprobe` of each planned title's staged file, in plan order, recorded as
     /// `<key>/ffprobe-streams.json` and kept in memory for Decide. No ffprobe gives ToolMissing { Ffprobe }, so the
     /// file phase waits; a staged file that cannot be found or a probe that fails gives ProbeFailed classed by `reach`
-    /// of the staging root (`share_or_unknown`, T35-R14): Unknown with its sentence while it answers.
+    /// of the staging root (`share_or_unknown`, T35-R14): Unknown with its sentence while it answers. A plan in copy
+    /// mode probes its wanted titles only, the titles that were extracted (`staged_titles`, T36-R29).
     fn probe(&self) -> Outcome {
         let failed = |failure| Event::ProbeFailed { failure };
         let plan = self.job_plan(failed)?;
         let ffprobe = self.usable(Tool::Ffprobe)?;
         let staging = [self.job.settings.staging_root.as_deref()];
         let mut probed = Vec::new();
-        for planned in &plan.titles {
+        for planned in staged_titles(plan) {
             let key = planned.key.as_str();
             let raw = self.staged_file(key).map_err(|error| self.unlisted(failed, &staging, error))?;
             let out = self.job.job_dir.join(key).join("ffprobe-streams.json");
@@ -2276,13 +2640,14 @@ impl Step<'_> {
         Ok(event(Event::ProbeDone))
     }
 
-    /// ExtractSubtitleEvidence (design part 5.7 steps 10 and 10a, PF-6): steps 10 and 10a for each planned title, in
-    /// plan order, step 10's reading finished before step 10a's decode starts (design part 10.7); no ffmpeg or ffprobe
-    /// gives ToolMissing first (design part 5.7, R5-code-28). Step 10 runs where `needs_step10` holds: no mkvmerge
-    /// gives ToolMissing, then the worker check (`OCR_MISSING`), the evidence extraction (`step10::extract` over the
-    /// staged file and `<key>/mkvmerge.json`) and `read_streams`. Step 10a is `run_pass` with the job's own
-    /// `keep_tuning_evidence` (R5-code-33), or, for a title whose probe lists no audio stream (`has_audio`), no pass
-    /// and an empty streamhash.txt, its marker under either setting (T5-R66). On a re-run of the unit (a retry after a
+    /// ExtractSubtitleEvidence (design part 5.7 steps 10 and 10a, PF-6): steps 10 and 10a for each planned title (in
+    /// copy mode each wanted title, `staged_titles`, T36-R29), in plan order, step 10's reading finished before step
+    /// 10a's decode starts (design part 10.7); no ffmpeg or ffprobe gives ToolMissing first (design part 5.7,
+    /// R5-code-28). Step 10 runs where `needs_step10` holds: no mkvmerge gives ToolMissing, then the worker check
+    /// (`OCR_MISSING`), the evidence extraction (`step10::extract` over the staged file and `<key>/mkvmerge.json`)
+    /// and `read_streams`. Step 10a is `run_pass` with the job's own `keep_tuning_evidence` (R5-code-33), or, for a
+    /// title whose probe lists no audio stream (`has_audio`), no pass and an empty streamhash.txt, its marker under
+    /// either setting (T5-R66). On a re-run of the unit (a retry after a
     /// Decide whose refetch failed, a restart), a title whose staged tuning folder is complete (`staged_state`) skips
     /// both steps with the job.log line `<key>: steps 10 and 10a skipped: the staged tuning folder is complete`, and
     /// Decide reads what the first run left in the job folder and the staged folder (design part 5.10); an incomplete
@@ -2300,7 +2665,7 @@ impl Step<'_> {
         let ffmpeg = self.usable(Tool::Ffmpeg)?;
         let ffprobe = self.usable(Tool::Ffprobe)?;
         let staging = self.job.settings.staging_root.as_deref().ok_or_else(|| unknown(failed, "staging_root is unset"))?;
-        for planned in &plan.titles {
+        for planned in staged_titles(plan) {
             let key = planned.key.as_str();
             let raw = self.staged_file(key).map_err(|error| self.unlisted(failed, &[Some(staging)], error))?;
             let label_dir = self.job.job_dir.join(key);
@@ -2392,11 +2757,12 @@ impl Step<'_> {
     }
 
     /// Whether step 10 runs for the planned title (design part 5.7 step 10): `step10_runs` over the scan title narrowed
-    /// to `Selection::All`'s streams, less the streams the rip log's MSG:4047 lines removed.
+    /// to `Selection::All`'s streams, less the streams the rip log's MSG:4047 lines removed (the rip's or the
+    /// extraction's, `title_log`).
     fn needs_step10(&self, scan: &Scan, typed: &Disc, planned: &PlannedTitle) -> Result<bool, String> {
         let title = typed.title(planned.title)?;
         let selection = selected_streams(scan, planned.title, Selection::All)?;
-        let rip_log = read_lossy(&self.job.job_dir.join(&planned.key).join("rip.txt"));
+        let rip_log = self.title_log(&planned.key);
         Ok(step10_runs(&rip_title(title, &selection), &removed_scan_streams(rip_log.as_deref(), &selection)))
     }
 
@@ -2664,7 +3030,7 @@ impl Step<'_> {
         let shares = self.steps.shares.as_ref();
         let mut unread = None;
         let checked = self.with_room(staging, &mut || {
-            let staged = staged_bytes(staging, self.id, plan);
+            let staged = staged_bytes(staging, self.id, plan, &self.job.record.titles);
             unread = staged.as_ref().err().cloned();
             staged_remux_check(staged, plan, staging, library, shares, &self.steps.promises, self.id)
         });
@@ -2707,7 +3073,7 @@ impl Step<'_> {
         let settings = &self.job.settings;
         let library = library_root(plan, settings);
         if let (Some(staging), Some(library)) = (settings.staging_root.as_deref(), library) {
-            let staged = staged_bytes(staging, self.id, plan);
+            let staged = staged_bytes(staging, self.id, plan, &self.job.record.titles);
             let (shares, promises) = (self.steps.shares.as_ref(), &self.steps.promises);
             refine_remux_promise(staged, library, shares, promises, self.id);
         }
@@ -3825,6 +4191,104 @@ mod tests {
         let left = copy_start(true, true, refused);
         assert!(matches!(&left, CopyStart::LeaveAsIs(Some(e)) if e.kind() == io::ErrorKind::PermissionDenied));
         assert!(matches!(copy_start(true, true, || Ok(false)), CopyStart::LeaveAsIs(Some(_))));
+    }
+
+    /// movie-direct-copy-plan's plan with `direct_candidates_max` 0, a plan in copy mode (T34-R4), its first title
+    /// the film and its second not wanted.
+    fn copy_plan() -> Plan {
+        use lazymkv_core::lookup::LookupInputs;
+        use lazymkv_core::settings::Settings;
+        let scan = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct-copy-plan/scan.txt");
+        let typed = disc(&parse(&fs::read_to_string(scan).unwrap())).unwrap();
+        let settings = Settings { direct_candidates_max: 0, ..Settings::default() };
+        let mut planned = plan(&PlanInputs {
+            disc: &typed, fingerprint: Some("AAA"), disc_id: None, lookups: LookupInputs::default(), remembered: None,
+            overrides: None, earlier: None, sessions: &[], library: &LibraryFacts::default(), settings: &settings,
+        })
+        .unwrap();
+        assert_eq!((planned.mode, planned.titles.len()), (Mode::Copy, 2));
+        planned.titles[0].role = PlannedRole::Feature { edition: None, theatrical: true };
+        planned.titles[1].role = PlannedRole::NotWanted;
+        planned
+    }
+
+    /// The record of each title of `plan`, each with its number in the copy's scan.
+    fn records_of(plan: &Plan) -> Vec<TitleRecord> {
+        let indexed = |planned: &PlannedTitle| TitleRecord { copy_index: Some(planned.title), ..new_title(planned) };
+        plan.titles.iter().map(indexed).collect()
+    }
+
+    /// T36-R18: a title of a plan in copy mode with a number in the copy's scan is staged under `extract`; a title
+    /// with no such number, and every title of a plan in direct mode (a job that fell back included), under `rip`.
+    #[test]
+    fn a_title_of_a_copy_job_is_staged_under_extract_and_a_ripped_one_under_rip() {
+        let copy = copy_plan();
+        let records = records_of(&copy);
+        let key = records[0].key.clone();
+        let under = |kind: &str| Path::new("/s").join("a-1").join(kind).join(&key);
+        assert_eq!(staged_dir("/s", "a-1", &copy, &records[0]), under("extract"));
+        let unmatched = TitleRecord { copy_index: None, ..records[0].clone() };
+        assert_eq!(staged_dir("/s", "a-1", &copy, &unmatched), under("rip"));
+        let fell_back = fallen_back(&copy, 1).unwrap();
+        assert_eq!(fell_back.mode, Mode::Direct);
+        assert_eq!(staged_dir("/s", "a-1", &fell_back, &records[0]), under("rip"));
+        assert_eq!(staged_dir("/s", "a-1", &fell_back, &unmatched), under("rip"));
+    }
+
+    /// T36-R5: an extraction never fails as MediaReadError, so the row that resumes a job when a disc arrives is never
+    /// reached: such a failure is fed as Unknown, every other class as it is, and Extracting takes each.
+    #[test]
+    fn an_extraction_never_fails_as_a_read_error() {
+        use lazymkv_core::job::reduce;
+        let classes = [
+            FailureClass::DriveIncapable, FailureClass::MediaReadError, FailureClass::Licence,
+            FailureClass::NeedsMakeMkvUpdate, FailureClass::NeedsNetwork, FailureClass::Output,
+            FailureClass::LookupUnavailable, FailureClass::ToolMissing, FailureClass::Unknown,
+        ];
+        for class in classes {
+            let output = (class == FailureClass::Output).then_some(OutputCause::ShareUnreachable);
+            let fed = extract_failed(Failure { class, output });
+            let Event::ExtractFailed { failure } = fed else { panic!("{fed:?}") };
+            let expected = if class == FailureClass::MediaReadError { FailureClass::Unknown } else { class };
+            assert_eq!((failure.class, failure.output), (expected, output), "{class:?}");
+            let (state, _) = reduce(&State::Extracting, &fed).unwrap_or_else(|e| panic!("{class:?}: {e:?}"));
+            assert!(!matches!(state, State::Failed { class: FailureClass::MediaReadError, .. }), "{state:?}");
+        }
+    }
+
+    /// T36-R5: a file VerifyFile cannot compare in Extracting feeds ExtractFailed, which Extracting takes, never
+    /// TitleRipFailed, which it rejects; in Ripping it stays TitleRipFailed.
+    #[test]
+    fn a_file_that_cannot_be_verified_in_extracting_feeds_extract_failed() {
+        use lazymkv_core::job::reduce;
+        let failure = UNKNOWN;
+        let extracting = unverified_event(&State::Extracting)(failure);
+        assert_eq!(extracting, Event::ExtractFailed { failure });
+        let (state, _) = reduce(&State::Extracting, &extracting).unwrap();
+        assert_eq!(state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Extracting) });
+        assert!(reduce(&State::Extracting, &Event::TitleRipFailed { failure }).is_err());
+        assert_eq!(unverified_event(&State::Ripping)(failure), Event::TitleRipFailed { failure });
+    }
+
+    /// T36-R29: the title an extraction takes is the first wanted title of the plan that is not done, and it is the
+    /// last when no other wanted title is left, whatever unwanted titles follow it.
+    #[test]
+    fn the_last_wanted_title_ends_the_extraction_with_unwanted_titles_after_it() {
+        let mut plan = copy_plan();
+        let mut records = records_of(&plan);
+        assert_eq!(extraction_target(&plan, &records), Some((0, true)));
+        plan.titles[1].role = PlannedRole::Feature { edition: Some("Extended Cut".to_string()), theatrical: false };
+        assert_eq!(extraction_target(&plan, &records), Some((0, false)));
+        records[0].verified = true;
+        assert_eq!(extraction_target(&plan, &records), Some((1, true)));
+        records[0].verified = false;
+        plan.titles[0].role = PlannedRole::NotWanted;
+        assert_eq!(extraction_target(&plan, &records), Some((1, true)));
+        records[1].rip_reviews = vec![ReviewReason::CopyHashErrors, ReviewReason::VerifyFailed];
+        assert_eq!(extraction_target(&plan, &records), None, "a title kept after its second failure is done");
+        records.reverse();
+        plan.titles[0].role = PlannedRole::Feature { edition: None, theatrical: true };
+        assert_eq!(extraction_target(&plan, &records), Some((1, true)), "the record found by its key");
     }
 
     /// A synthetic disc under `s` as the harness builds one: an index, a playlist and a stream of `stream` zero bytes.

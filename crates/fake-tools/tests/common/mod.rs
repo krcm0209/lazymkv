@@ -20,6 +20,7 @@ use lazymkv_core::tracks::subtitle::SubtitleTrack;
 use lazymkv_core::tracks::SubtitleRole;
 use lazymkv_engine::testkit::{ci_factor, Harness};
 use lazymkv_platform::IpcConnector;
+use lazymkv_tools::Limits;
 use serde_json::{json, Value};
 
 /// The tests' own waits: 20 s, times `ci_factor` wherever a test waits for something to happen (Rulings R29.c2,
@@ -439,4 +440,44 @@ pub fn remuxes_of(h: &Harness, key: &str) -> usize {
         spawn.program.file_stem().is_some_and(|stem| stem == "mkvmerge") && remux
     });
     remuxes.filter(|spawn| spawn.args.iter().any(|arg| arg.contains(key))).count()
+}
+
+/// The stand-in makemkvcon's answers with `hang_after_line` added to the response whose needles hold `needle`, so
+/// that run prints that many lines and then hangs until it is killed.
+pub fn hanging(h: &Harness, needle: &str, lines: u64) -> String {
+    let path = h.tools().join("makemkvcon64.json");
+    let mut answers: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let responses = answers["responses"].as_array_mut().unwrap();
+    let holds = |response: &&mut Value| response["args_contain"].as_array().unwrap().contains(&json!(needle));
+    let found = responses.iter_mut().find(holds);
+    found.unwrap_or_else(|| panic!("no response for {needle}"))["hang_after_line"] = json!(lines);
+    answers.to_string()
+}
+
+/// The harness's limits, but long enough that a run a test holds on purpose is never ended by a watchdog before the
+/// test stops the engine; set and started by a restart before any disc goes in. Moved here from engine_disc_phase.rs
+/// by Task 10 of phase 3's pull request 6, which holds an extraction.
+pub fn hold_without_watchdogs(h: &Harness) {
+    h.set_limits(Limits {
+        header: Duration::from_secs(10),
+        scan: Duration::from_secs(600),
+        exit_wait: Duration::from_secs(600),
+        after_kill: Duration::from_millis(50),
+        stall: Duration::from_secs(600),
+        no_line: Duration::from_secs(600),
+        read_error_rate: 20,
+    });
+    h.restart();
+}
+
+/// Waits until the stand-in makemkvcon has taken its response `response` once: it counts a run only after it read its
+/// answers, so a run a test made hang does hang, and only then may the test put the answers back. The count file is
+/// read leniently, as the stand-in may be writing it.
+pub fn wait_taken(h: &Harness, response: &str) {
+    let path = h.tools().join("makemkvcon64.calls.json");
+    let taken = |_: &Harness| {
+        let counts = fs::read(&path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        counts.is_some_and(|counts| counts[response].as_u64() == Some(1))
+    };
+    h.wait(&format!("makemkvcon64 response {response}"), taken);
 }

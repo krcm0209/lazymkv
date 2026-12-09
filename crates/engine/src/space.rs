@@ -14,12 +14,12 @@ use std::sync::{Mutex, PoisonError};
 
 use lazymkv_core::job::{Event, State};
 use lazymkv_core::plan::{staging_bytes_needed, write_bytes_needed, Kind, Mode, Plan};
-use lazymkv_core::record::{JobRecord, Transition};
+use lazymkv_core::record::{JobRecord, TitleRecord, Transition};
 use lazymkv_core::settings::Settings;
 use lazymkv_platform::{Reach, ShareConnector};
 
 use crate::restart::held_promise;
-use crate::steps::mkv_files;
+use crate::steps::{mkv_files, staged_dir};
 
 /// Design part 5.8's two steps that promise space. Def: T23. Use: T23, T24, T25.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -193,14 +193,14 @@ fn root_ready(root: &str) -> Result<(), String> {
 }
 
 /// Design part 5.8's releases of `transition`, from it alone, so the owner locks the promises only when there is
-/// something to release (engine.md:584): Rip when it leaves Ripping or Copying (T36-R14), Remux when it leaves
-/// Remuxing, both when it enters a waiting state or Failed; each at most once, Rip first. Def: T3-17; T36-7 adds
-/// Copying. Use: T3-17.
+/// something to release (engine.md:584): Rip when it leaves Ripping, Copying or Extracting (T36-R14), Remux when it
+/// leaves Remuxing, both when it enters a waiting state or Failed; each at most once, Rip first. Def: T3-17; T36-7 adds
+/// Copying, T36-10 Extracting. Use: T3-17.
 pub(crate) fn released_steps(transition: &Transition) -> Vec<PromisedStep> {
     let stops = transition.new.is_waiting() || matches!(transition.new, State::Failed { .. });
     let leaves = |state: State| transition.old.as_ref() == Some(&state) && transition.new != state;
     let mut steps = Vec::new();
-    if stops || leaves(State::Ripping) || leaves(State::Copying) {
+    if stops || leaves(State::Ripping) || leaves(State::Copying) || leaves(State::Extracting) {
         steps.push(PromisedStep::Rip);
     }
     if stops || leaves(State::Remuxing) {
@@ -303,9 +303,30 @@ pub(crate) fn planned_check(
     }
 }
 
+/// CheckSpace's check in Extracting, past staging's reach (T36-R14): staging alone is checked, for `extract_promise`,
+/// the wanted titles' sizes plus 5 percent, and that is promised as Rip; the library is not read and nothing is
+/// promised on it, as before the copy. Def: T36-10. Use: `extract_space`.
+pub(crate) fn extract_check(
+    plan: &Plan,
+    staging: &str,
+    shares: &dyn ShareConnector,
+    promises: &Mutex<Promises>,
+    job: &str,
+) -> SpaceCheck {
+    staging_check_reached(extract_promise(plan), staging, shares, promises, job)
+}
+
+/// The extraction's Rip promise on staging (T36-R14): `write_bytes_needed` of the wanted planned titles' sizes, the
+/// files the extraction writes, a title that is not wanted not counted. Def: T36-10. Use: `extract_check`,
+/// `rebuild_promise`.
+pub(crate) fn extract_promise(plan: &Plan) -> u64 {
+    planned_remux_promise(plan)
+}
+
 /// Staging alone must hold `bytes` plus what other jobs were promised on its volume; then `job` is promised Rip there
 /// and the check gives SpaceOk. A `free_bytes` error gives ShareLost and a short volume SpaceShort with sentence 15. It
-/// reads `volume` and `free_bytes` before it locks `promises` (engine.md:584). Def: T36-7. Use: `planned_check`.
+/// reads `volume` and `free_bytes` before it locks `promises` (engine.md:584). Def: T36-7. Use: `planned_check`,
+/// `extract_check`.
 fn staging_check_reached(
     bytes: u64,
     staging: &str,
@@ -345,18 +366,23 @@ pub(crate) fn remux_promise(staged_bytes: u64) -> u64 {
     write_bytes_needed(staged_bytes)
 }
 
-/// The staged `.mkv` files' sizes summed: the files of each wanted planned title's staging folder
-/// `<staging>/<id>/rip/<title key>` (design part 5.6 step 6, S54; a title that is not wanted is not remuxed, so its
-/// size is not counted, T34-R5), listed with `mkv_files`. A folder that cannot be
+/// The staged `.mkv` files' sizes summed: the files of each wanted planned title's staging folder, `staged_dir` of
+/// the title's record in `titles`, so `<staging>/<id>/extract/<title key>` for a title extracted from the copy and
+/// `<staging>/<id>/rip/<title key>` otherwise, a title with no record included (design part 5.6 step 6, S54, T36-R18;
+/// a title that is not wanted is not remuxed, so its size is not counted, T34-R5, and in copy mode it was never
+/// extracted, T36-R29), listed with `mkv_files`. A folder that cannot be
 /// listed, a missing one included, or a file whose size cannot be read is an Err naming it (review round 1, V3;
 /// RR1-6(a)), never 0 bytes. It reads staging, so a caller computes it on its own thread before it locks the
 /// `Promises`, never on the owner thread (engine.md:585). Def: PR #6 review (V3). Use: `remux_space`, `space_freed`,
-/// `remux` (through `refine_remux_promise`, T3-17).
-pub(crate) fn staged_bytes(staging: &str, id: &str, plan: &Plan) -> Result<u64, String> {
-    let rip = Path::new(staging).join(id).join("rip");
+/// `remux` (through `refine_remux_promise`, T3-17). Changed: T36-10 (`titles`).
+pub(crate) fn staged_bytes(staging: &str, id: &str, plan: &Plan, titles: &[TitleRecord]) -> Result<u64, String> {
     let mut total: u64 = 0;
     for planned in plan.wanted_titles() {
-        for file in mkv_files(&rip.join(&planned.key))? {
+        let dir = match titles.iter().find(|title| title.key == planned.key) {
+            Some(title) => staged_dir(staging, id, plan, title),
+            None => Path::new(staging).join(id).join("rip").join(&planned.key),
+        };
+        for file in mkv_files(&dir)? {
             let size = fs::metadata(&file).map_err(|error| format!("{}: {error}", file.display()))?.len();
             total = total.saturating_add(size);
         }
@@ -400,10 +426,11 @@ pub(crate) fn staged_remux_check(
 /// The promises a job holds across a restart, a return from a wait or a Retry, which no check made in this engine run
 /// (design parts 5.8, 5.10, Rulings S75, R25.c2): `held_promise`'s step through Task 23's functions (`rebuild_promise`:
 /// Rip in Ripping, and in Remuxing the plan's estimate, which the Remux step replaces with the staged sizes,
-/// `refine_remux_promise`, Ruling T3-17-a), and from Ripping to Decided (Ripping, RipVerified, Ejected, Inspecting,
-/// Decided) the Remux promise `rip_check` made, `planned_remux_promise(plan)` on the volume of the plan kind's library
-/// root, or of staging when none is set, as `rip_check` places it; the remux check replaces it in Decided. Every other
-/// state holds none, as `release_promises` leaves it. A job between its copy and the hold after it (RipVerified and
+/// `refine_remux_promise`, Ruling T3-17-a; in Extracting the extraction's Rip promise), and from Ripping to Decided
+/// (Ripping, RipVerified, Ejected, Inspecting, Decided) the Remux promise `rip_check` made,
+/// `planned_remux_promise(plan)` on the volume of the plan kind's library root, or of staging when none is set, as
+/// `rip_check` places it; the remux check replaces it in Decided. Every other state holds none, as `release_promises`
+/// leaves it. A job between its copy and the hold after it (RipVerified and
 /// Ejected with `after_copy`) has chosen no title yet, so it holds no Remux promise (T36-R14), and a Copying job holds
 /// the copy's Rip promise (`held_promise`). Nothing is promised without a plan or a `staging_root`. It reads
 /// no share and no staged file, only the job folder's meta.json and `volume`, which answers from the root's text, so
@@ -434,7 +461,8 @@ pub(crate) fn rebuild_promises(
 }
 
 /// Ruling S75: `record`'s promise of `step` rebuilt from the job folder, through Task 23's functions. Rip is
-/// `rip_promise(plan, meta.json's total_bytes)` on `volume_of` the job's `staging_root`; Remux is the rip check's
+/// `rip_promise(plan, meta.json's total_bytes)` on `volume_of` the job's `staging_root`, and in Extracting
+/// `extract_promise(plan)`, the wanted titles' sizes, not the disc's (T36-R14); Remux is the rip check's
 /// estimate, `planned_remux_promise(plan)`, on `volume_of` the plan kind's library root (`movies_root` for a movie),
 /// read from no staged file, so the owner thread never lists staging (engine.md:585); the Remux step replaces it with
 /// `remux_promise` of the staged sizes (`refine_remux_promise`). Nothing is promised without a plan or those roots.
@@ -451,6 +479,9 @@ fn rebuild_promise(
         return;
     };
     match step {
+        PromisedStep::Rip if record.state == State::Extracting => {
+            promises.promise(&record.id, step, &volume_of(shares, staging), extract_promise(plan));
+        }
         PromisedStep::Rip => {
             let meta = fs::read(job_dir.join("meta.json")).ok();
             let meta = meta.and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
@@ -633,6 +664,81 @@ mod tests {
         }
     }
 
+    /// `copy_plan` with its second title not wanted, as the plan made again after the hold leaves it when the owner
+    /// names the first; and each title's record, with its number in the copy's scan.
+    fn copy_plan_answered() -> (Plan, Vec<TitleRecord>) {
+        let mut plan = copy_plan();
+        plan.titles[1].role = PlannedRole::NotWanted;
+        let record = |at: usize| TitleRecord {
+            key: plan.titles[at].key.clone(), scan_title: plan.titles[at].title, rip_index: None, attempts: 0,
+            verified: false, verify_failures: 0, read_errors: Vec::new(), rip_reviews: Vec::new(), decision: None,
+            filed: None, in_library: None, rip_started_ms: None, copy_index: Some(plan.titles[at].title),
+        };
+        let records = vec![record(0), record(1)];
+        (plan, records)
+    }
+
+    /// T36-R14: before the extraction staging alone is checked, for the wanted titles' sizes plus 5 percent, and that
+    /// is promised as Rip; a title not wanted is not counted, and the library is neither read nor promised anything.
+    #[test]
+    fn the_extraction_asks_staging_for_the_wanted_titles_only() {
+        let (plan, _) = copy_plan_answered();
+        let wanted = plan.titles[0].size.unwrap_or(0);
+        assert!(wanted > 0 && plan.titles[1].size.unwrap_or(0) > 0);
+        let needed = extract_promise(&plan);
+        assert_eq!(needed, write_bytes_needed(wanted));
+        let shares = FakeShares::new();
+        shares.set_free("/m", 0);
+        shares.set_free("/s", needed - 1);
+        let promises = Mutex::new(Promises::default());
+        let short = extract_check(&plan, "/s", &shares, &promises, "a-1");
+        assert_eq!(short.short.map(|short| (short.root, short.needed)), Some(("/s".to_string(), needed)));
+        shares.set_free("/s", needed);
+        assert_eq!(extract_check(&plan, "/s", &shares, &promises, "a-1"), SpaceCheck::ok());
+        assert_eq!(promises.lock().unwrap().promised(&volume_of(&shares, "/s"), "b-1"), needed);
+        assert_eq!(promises.lock().unwrap().promised(&volume_of(&shares, "/m"), "b-1"), 0);
+        assert_eq!(shares.free_reads("/m"), 0, "the library was read");
+        promises.lock().unwrap().release("a-1", PromisedStep::Rip);
+        assert_eq!(promises.lock().unwrap().promised(&volume_of(&shares, "/s"), "b-1"), 0);
+    }
+
+    /// T36-R14: a job in Extracting holds Rip across a restart, the wanted titles' sizes plus 5 percent on staging, not
+    /// the disc's size, and nothing on the library; leaving Extracting releases it.
+    #[test]
+    fn an_extracting_job_promises_its_wanted_titles_after_a_restart() {
+        let s = Scratch::new("extracting-promise");
+        s.write("meta.json", r#"{"total_bytes": 1000000}"#);
+        let settings =
+            Settings { staging_root: Some("/s".into()), movies_root: Some("/m".into()), ..Settings::default() };
+        let shares = FakeShares::new();
+        let (plan, _) = copy_plan_answered();
+        let mut promises = Promises::default();
+        rebuild_promises(&mut promises, &shares, &job_in(State::Extracting, plan.clone()), &settings, &s.0);
+        assert_eq!(promises.promised(&volume_of(&shares, "/s"), "b-1"), extract_promise(&plan));
+        assert_ne!(extract_promise(&plan), staging_bytes_needed(&plan, 1_000_000));
+        assert_eq!(promises.promised(&volume_of(&shares, "/m"), "b-1"), 0);
+        let left = Transition {
+            time_unix: 1, event: Some(Event::TitleVerified { last: true }), old: Some(State::Extracting),
+            new: State::Inspecting, actions: Vec::new(),
+        };
+        assert_eq!(released_steps(&left), vec![PromisedStep::Rip]);
+    }
+
+    /// T36-R18, T36-R29: the staged size of a job in copy mode is the wanted titles' extracted files, under `extract`;
+    /// a title not wanted, never extracted, is not counted and its missing folder is no error.
+    #[test]
+    fn the_staged_size_of_a_copy_job_counts_the_wanted_titles_only() {
+        let s = Scratch::new("staged-bytes-copy");
+        let (plan, records) = copy_plan_answered();
+        let key = plan.titles[0].key.clone();
+        s.write(&format!("a-1/extract/{key}/title_t01.mkv"), [0u8; 16]);
+        s.write(&format!("a-1/rip/{key}/title_t00.mkv"), [0u8; 1000]);
+        assert_eq!(staged_bytes(s.0.to_str().unwrap(), "a-1", &plan, &records), Ok(16));
+        let missing = staged_bytes(s.0.to_str().unwrap(), "b-1", &plan, &records).unwrap_err();
+        let folder = s.0.join("b-1").join("extract").join(&key);
+        assert!(missing.starts_with(&format!("{}: ", folder.display())), "{missing}");
+    }
+
     #[test]
     fn a_rip_check_on_a_volume_shared_with_the_library_counts_its_own_remux() {
         let shares = FakeShares::new();
@@ -741,8 +847,8 @@ mod tests {
         s.write("a-1/rip/t00-00800/notes.txt", [0u8; 100]);
         s.write("a-1/rip/t01-00801/title_t01.MKV", [0u8; 5]);
         s.write("a-1/rip/t02-00802/title_t02.mkv", [0u8; 1000]);
-        assert_eq!(staged_bytes(s.0.to_str().unwrap(), "a-1", &plan), Ok(21));
-        let missing = staged_bytes(s.0.to_str().unwrap(), "b-1", &plan).unwrap_err();
+        assert_eq!(staged_bytes(s.0.to_str().unwrap(), "a-1", &plan, &[]), Ok(21));
+        let missing = staged_bytes(s.0.to_str().unwrap(), "b-1", &plan, &[]).unwrap_err();
         let folder = s.0.join("b-1").join("rip").join("t00-00800");
         assert!(missing.starts_with(&format!("{}: ", folder.display())), "{missing}");
     }
@@ -769,7 +875,7 @@ mod tests {
         plan_again.titles.push(not_wanted);
         s.write("a-1/rip/t00-00800/title_t00.mkv", [0u8; 16]);
         s.write("a-1/rip/t01-00801/title_t01.mkv", [0u8; 5]);
-        assert_eq!(staged_bytes(s.0.to_str().unwrap(), "a-1", &plan_again), Ok(16));
+        assert_eq!(staged_bytes(s.0.to_str().unwrap(), "a-1", &plan_again, &[]), Ok(16));
     }
 
     /// Review round 1, V3 (RR1-6(b)): staged sizes that cannot be read give ShareLost only when staging does not
