@@ -3,6 +3,8 @@
 # The copy is $Staging\<Slug>\backup\, as backup-disc.ps1 made it. The evidence goes to
 # $Recordings\<Slug>\backup\ (C:\lazymkv\phase0\recordings\<Slug>\backup\), one recording per variant:
 #   rescan-<variant>.txt with .timing.jsonl, .stderr and .exit.json
+# With -Tag the name is rescan-<variant>-<tag>.txt, so that a run under another MakeMKV version keeps the earlier
+# version's recording of the same variant.
 # The variants:
 #   same   the flags of backup-disc.ps1's scan (Get-MkFlags): does the same run give the same result?
 #   bare   -r and the two output flags only: no --debug, --minlength, --cache or --profile
@@ -11,15 +13,17 @@
 #   plain  no flag at all: the output is for people, so it has no TCOUNT line and only the exit code tells
 #   mapped the flags of "same", with the copy named through a drive letter in place of its \\server\share path.
 #          The letter is mapped to the share for this run only (net use, not persistent) and removed after it.
-# A recording of the same variant is replaced. MakeMKV's exit code is recorded, never judged (spec 9.2).
+# A recording of the same variant and tag is replaced. MakeMKV's exit code is recorded, never judged (spec 9.2).
 # One line is printed per variant, and the last line is "RESULT done".
 param(
     [Parameter(Mandatory)][string]$Slug,
-    [string[]]$Variants = @('same', 'bare', 'long')
+    [string[]]$Variants = @('same', 'bare', 'long'),
+    [string]$Tag = ''
 )
 . C:\lazymkv\src\scripts\phase0\env.ps1
 
 Assert-Slug $Slug
+if ($Tag -and $Tag -notmatch '^[a-z0-9]+$') { throw "the tag '$Tag' may hold only small letters and digits" }
 if (-not (Test-Path -LiteralPath $CAP)) { throw "missing $CAP" }
 $rec = "$Recordings\$Slug\backup"
 $dest = "$Staging\$Slug\backup"
@@ -49,7 +53,7 @@ foreach ($variant in $Variants) {
     # Only one MakeMKV at a time (spec 10.4); the GUI counts too.
     $running = @(Get-Process -Name makemkvcon64, makemkvcon, makemkv -ErrorAction SilentlyContinue)
     if ($running.Count -gt 0) { throw "MakeMKV is still running ($($running[0].Name).exe, process id $($running[0].Id))" }
-    $out = "$rec\rescan-$variant.txt"
+    $out = if ($Tag) { "$rec\rescan-$variant-$Tag.txt" } else { "$rec\rescan-$variant.txt" }
     Remove-Item -LiteralPath $out, "$out.exit.json", "$out.stderr", "$out.timing.jsonl" -Force -ErrorAction SilentlyContinue
     $target = $root
     $letter = $null
