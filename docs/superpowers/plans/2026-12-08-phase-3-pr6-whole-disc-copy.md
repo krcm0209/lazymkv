@@ -130,6 +130,16 @@ Each is the planner's call where the design and the spec leave a choice. "If wro
   copied, so staging holds one copy and one extracted title at a time. If wrong: about 60 GB more is in use for two
   hours.
 
+**What the trial gave (2026-12-09, MakeMKV 2.1.0; the notes are `docs/phase3/whole-disc-copy.md`)**
+
+- **T36-R6** stands as written. A copy that worked printed `MSG:5070`, then `MSG:5081`, and exited with 0.
+- **T36-R12** is widened by T36-E9, with the owner's yes of 2026-12-09: see below it.
+- **T36-R17**: an extraction prints the title lines (F4), so the guard stays. The file the guard compares is the
+  copy's scan's, not the disc's scan's (T36-E10, below T36-R17).
+- **T36-R25**: no DVD was tried, so `CopyDisc` on a DVD runs no copy.
+- The copy's scan numbered two titles of one disc otherwise than the disc's scan did, so `copy_index` is needed.
+- A copy's scan has no `CINFO:32` line (the volume name). Nothing may need it from a copy's scan.
+
 **Core**
 
 - **T36-R5 (no new reducer row).** Design part 12 names the reducer's only new rows, and none is for copy mode.
@@ -166,6 +176,13 @@ Each is the planner's call where the design and the spec leave a choice. "If wro
   no match. A copy's scan "lists titles" when it ended with `MSG:5011` and a `TCOUNT` line and at least one offered
   title is matched. An offered title with no match stays on the sheet, marked, and cannot be given a role. If wrong:
   the rule is one function.
+- **T36-E9 (equal titles; the owner's yes of 2026-12-09).** A disc can hold two playlists that play the same
+  clips. MakeMKV keeps one and skips the other with `MSG:3309`, "Title X is equal to title Y and was skipped", and
+  the trial saw the disc's scan keep one and the copy's scan keep the other. So when no title of the copy's scan
+  has the same source file, a title is also matched by exactly one title of the copy's scan whose segment map
+  agrees, whose duration is within 2 s, and whose source file a `MSG:3309` line of either scan ties to the title's
+  own (one of the two was skipped as equal to the other). Two titles with the same source file stay no match. If
+  wrong: such a title stays unmatched.
 - **T36-R13 (`copy_hash_errors`).** `CopyDisc` puts the reason into every offered title's `rip_reviews`, and the
   extraction's verification keeps it, so the hold after the copy and the gate both show it. If wrong: one more
   field.
@@ -194,6 +211,10 @@ Each is the planner's call where the design and the spec leave a choice. "If wro
   the copy again, matches again and extracts once more, and a second mismatch fails the title. If it prints none,
   the extraction runs without the guard, verification alone stands, and the notes say so. If wrong: the guard's
   switch.
+- **T36-E10 (the guard's file).** F4: an extraction scans the copy itself and prints `MSG:3307`, "File X was added
+  as title #N", for each title, with the names and numbers of the copy's scan. So the source file the guard
+  expects under `copy_index` is the one the copy's scan lists there, read from the job folder's `copy-scan.txt`,
+  not the disc's scan's. For a title matched through T36-E9 the two differ. If wrong: one argument.
 - **T36-R18 (where a title's staged file is).** `<staging>\<job id>\extract\<key>\` when the title's record has a
   `copy_index` and the plan's mode is Copy, else `<staging>\<job id>\rip\<key>\`. One helper gives it to every
   reader. If wrong: one function.
@@ -448,8 +469,13 @@ Nothing is built or changed in `crates/`. The owner's part is three disc changes
   reading `Call::Backup`. Progress, read errors, write errors and classed messages are read in a copy as in a rip.
 - Produces, in `core::record`: `JobRecord.copy_read_failures: u32` and `TitleRecord.copy_index: Option<u32>`, each
   `#[serde(default)]` and not written when 0 or None.
-- Produces, in `core::disc`: `pub fn match_in_copy(title: &Title, copy: &Disc) -> Option<u32>`: the number of the one
-  title of `copy` for which `same_scan_title` holds; None when none or several do (T36-R12).
+- Produces, in `core::disc`: `pub fn equal_titles(scan: &Scan) -> Vec<(String, String)>`: for each `MSG:3309` line
+  of a parsed scan, its last two parameters, the skipped file and the kept file. `Disc` gains no field.
+- Produces, in `core::disc`: `pub fn match_in_copy(title: &Title, copy: &Disc, equal: &[(String, String)]) ->
+  Option<u32>`: the number of the one title of `copy` for which `same_scan_title` holds; None when several do. When
+  none does: the number of the one title of `copy` whose segment map agrees (`segment_maps_agree`), whose duration
+  is within `DURATION_MATCH_S`, and whose source file and the title's own are the two files of one pair of `equal`,
+  in either order; None when none or several are (T36-R12, T36-E9). Callers pass the pairs of both scans.
 
 - [ ] **Step 1: Write the failing tests.**
   - `a_copy_is_done_at_5070_without_5069`: lines ending with a 5070 line give `copy_complete()` true, hash errors
@@ -463,6 +489,13 @@ Nothing is built or changed in `crates/`. The owner's part is three disc changes
   - `a_record_without_copy_keys_reads_and_writes_back_unchanged`, and `copy_keys_are_written_only_when_set`.
   - `a_title_is_matched_by_exactly_one_copy_title`: one agreeing title under another number gives that number; none
     gives None; two agreeing titles give None; a title with the same number and another source file is not it.
+  - `the_equal_title_lines_of_a_scan_are_read`: a scan text with two `MSG:3309` lines gives the two pairs, skipped
+    file first; a scan with none gives an empty list.
+  - `a_title_is_matched_through_an_equal_title_line`: the title is `00801.mpls`, the copy lists `00040.mpls` with
+    the same segment map and duration; with the pair in either order it is matched, with no pair it is not, with
+    another segment map or a duration 3 s off it is not, and with two such titles in the copy it is not.
+  - `a_title_with_its_own_source_file_in_the_copy_is_not_matched_through_a_pair`: the copy lists both files; the
+    one with the same source file is the match.
 - [ ] **Step 2: Run** `CARGO test -p lazymkv-core --locked --offline robot::lines record disc`. Expected: FAIL to
   compile.
 - [ ] **Step 3: Implement.**
@@ -600,7 +633,8 @@ Nothing is built or changed in `crates/`. The owner's part is three disc changes
 **Files:**
 - Create under `corpus/scenarios/`, each layered on `movie-direct-copy-plan` (two titles, `00800` and `00801`):
   `movie-direct-copy`, `movie-direct-copy-hash`, `movie-direct-copy-scan-crash`, `movie-direct-copy-reordered`,
-  `movie-direct-copy-read-errors`, `movie-direct-copy-hang`, and `movie-direct-no-title` (on `movie-direct`)
+  `movie-direct-copy-read-errors`, `movie-direct-copy-hang`, `movie-direct-copy-twin`, and `movie-direct-no-title`
+  (on `movie-direct`)
 - Modify: `crates/fake-tools/tests/common/mod.rs`, `crates/fake-tools/src/scenario.rs` (only the unit test that
   says `backup` matches nothing)
 - Test: `crates/dev/tests/clone_values.rs` (unchanged, must pass), a new `crates/fake-tools/tests/copy_scenarios.rs`
@@ -609,13 +643,18 @@ Nothing is built or changed in `crates/`. The owner's part is three disc changes
 - Produces the scenarios. Every value is made up. No new scenario key is needed.
   - `movie-direct-copy`: a `backup` response whose output ends with `MSG:5070` and which creates
     `BDMV/index.bdmv` and one `BDMV/STREAM/<clip>.m2ts` per clip of the two titles; an `info` `file:` response
-    listing the same two titles under the same numbers, ending with 5011 and `TCOUNT:2`; one `mkv` `file:` response
-    per title that creates its `.mkv` in the `extract` folder, with the title lines F4 showed; `mkvmerge -J` answers
-    for the extracted files.
+    listing the same two titles under the same numbers, ending with 5011 and `TCOUNT:2`, and with no `CINFO:32`
+    line, as a real copy's scan has none; one `mkv` `file:` response per title that creates its `.mkv` in the
+    `extract` folder, with the title lines F4 showed; `mkvmerge -J` answers for the extracted files. F4's lines, in
+    order: one `MSG:3307`, "File <source file> was added as title #<n>", for each title of the copy's scan, with
+    the copy's scan's names and numbers; `MSG:5011`; `MSG:5015`; progress lines; `MSG:5005`; `MSG:5036`.
   - `-copy-hash`: the copy ends with `MSG:5079`.
   - `-copy-scan-crash`: the copy's scan prints EXP-03's shape (no 5011, no `TCOUNT`) and exits with a made-up
     non-zero code.
   - `-copy-reordered`: the copy's scan lists the two titles under each other's numbers.
+  - `-copy-twin` (T36-E9): the copy's scan lists title 0 under another playlist name, `00802.mpls`, with the same
+    segment map and duration, and holds the line `MSG:3309` saying that `00800.mpls` is equal to `00802.mpls` and
+    was skipped. Its `mkv` `file:` run for title 0 prints `MSG:3307` with `00802.mpls`.
   - `-copy-read-errors`: the copy prints `MSG:2003` lines and ends with `MSG:5069`.
   - `-copy-hang`: the copy stops printing after its tenth line.
   - `movie-direct-no-title`: the disc's scan ends with 5011 and `TCOUNT:0`.
@@ -657,7 +696,8 @@ Nothing is built or changed in `crates/`. The owner's part is three disc changes
   - `CopyDisc`, in this order: when `copy_is_complete` and `copy_dir` holds `BDMV`, skip the copy; else make
     `copy_dir`, run `copy` with the drive's index from the listing, the job's `RipWatch` and the debug log's rule of
     a rip, saving the output as `<job dir>/backup.txt`. Then scan the copy with the disc scan's flags, saving
-    `<job dir>/copy-scan.txt`. Then match: for a plan with no title, `offering` over every title of the disc's scan
+    `<job dir>/copy-scan.txt`. Then match, giving `match_in_copy` the `equal_titles` of the disc's scan and of the
+    copy's scan together (T36-E9): for a plan with no title, `offering` over every title of the disc's scan
     that `match_in_copy` finds; then `copy_index` for every title of the plan. The step posts, as one edit, the
     plan, a title record for every title the offer added, each `copy_index`, and `copy_hash_errors` in each offered
     title's `rip_reviews` when the copy had hash errors (T36-R13). It returns
@@ -678,6 +718,8 @@ Nothing is built or changed in `crates/`. The owner's part is three disc changes
     `copy_only()` runs Planned, Copying, RipVerified, Ejected and stops in `NeedsReview` once Task 9 feeds the hold;
     until then the test waits for `Ejected { after_copy: true }`. `backup.txt` and `copy-scan.txt` are in the job
     folder, both titles have a `copy_index`, and `disc_done` was sent.
+  - `a_title_the_copy_lists_under_its_equal_playlist_is_matched`: `movie-direct-copy-twin` with `copy_only()`: both
+    titles have a `copy_index`, and the job is held as any copy job.
   - `the_copy_is_scanned_before_the_disc_is_ejected`: in `transitions.jsonl` the `CopyDone` line comes before the
     line with `Eject`, and the stand-in's log shows `info file:` before the eject.
   - `a_finished_copy_is_not_emptied_at_a_restart`: the engine is stopped while the copy's scan hangs (a variant
@@ -819,7 +861,8 @@ Nothing is built or changed in `crates/`. The owner's part is three disc changes
     `Some(PromisedStep::Rip)`, and `rebuild_promise` gives a job in Extracting that same amount, not the disc's size.
   - Probe and the subtitle evidence step take the wanted titles only when the plan is in copy mode (T36-R29).
   - `ExtractTitle`: the first title of the plan, in order, that is not `NotWanted` and not verified. It runs `rip`
-    with `Source::Copy(copy_dir)`, the title's `copy_index`, the disc scan's source file for the guard, the folder
+    with `Source::Copy(copy_dir)`, the title's `copy_index`, for the guard the source file the copy's scan lists
+    under that number (read from `<job dir>/copy-scan.txt`, T36-E10), the folder
     `staged_dir`, the output `<job dir>/<key>/extract.txt`, the job's `RipWatch` with a `struggling` that does
     nothing, and the debug log's rule of a rip. `Ripped` posts `rip_index` and returns `TitleExtracted`.
     `IndexMismatch` (only when F4 kept the guard, T36-R17): scan the copy again to `copy-scan.txt`, match every
@@ -850,6 +893,8 @@ Nothing is built or changed in `crates/`. The owner's part is three disc changes
     `mkv file:` run, for the chosen title.
   - `the_extraction_takes_the_copy_scans_index_not_the_disc_scans`: `-copy-reordered`; the stand-in's log shows the
     `mkv file:` run with the other number, and the filed file is the chosen title's.
+  - `a_title_matched_through_its_equal_playlist_is_extracted_without_a_mismatch`: `-copy-twin`; one `mkv file:`
+    run, no second scan of the copy, and the job is `Filed`.
   - `two_titles_are_extracted_one_after_the_other`: the film and a named cut; two `mkv file:` runs, two files filed
     as editions.
   - `a_title_whose_extraction_does_not_verify_is_extracted_again`: the first `mkvmerge -J` answer disagrees; the

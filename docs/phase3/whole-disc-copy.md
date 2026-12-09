@@ -47,9 +47,10 @@ the copy's scan than in the disc's scan. Each scan says, in its own `MSG:3309` l
 title which it skipped. The two have the same segment map, the same duration and the same 51 streams, and the film
 extracted from the copy reconciles against the disc's title.
 
-T36-R1 sends "a scan that lists titles which do not match" to the owner. So the result goes to the owner once more,
+T36-R1 sends "a scan that lists titles which do not match" to the owner. So the result went to the owner once more,
 with one proposal (T36-E9 below): count two titles as matched when MakeMKV itself calls their source files equal.
-With that rule disc A passes too. Nothing is built before the owner's answer.
+With that rule disc A passes too. **The owner answered "Yes, build it" on 2026-12-09**, so the build goes on with
+that rule.
 
 ### The copy (facts F1, F2, F7), made by MakeMKV 2.0.0
 
@@ -286,12 +287,16 @@ No direct rip of the same title was made, so the trial compares an extracted fil
   defaults: record, copy, the copy's scan, extraction. Why: both first copies were made by 2.0.0, and the engine
   will copy with 2.1.0, so F1, F2 and F7 should be seen under 2.1.0 once. The disc was in the drive and the owner
   need do nothing. If wrong: two hours of the mini PC and 152 GB on staging until they are deleted.
-- **T36-E9, a proposal, not yet ruled on by the owner.** T36-R12 gains one case. A title of the disc's scan is
-  also matched by a title of the copy's scan when their segment maps agree, their durations are within 2 s, and
-  one scan's `MSG:3309` line says that the one source file is equal to the other and was skipped. Still exactly
-  one title of the copy's scan must fit. Why: MakeMKV itself calls the two titles equal, the trial found every
-  stream of the pair the same, and without the rule the film of disc A cannot be extracted from its copy. If
-  wrong: the rule is one function, and such a title stays unmatched and goes to the fallback.
+- **T36-E9, with the owner's yes of 2026-12-09.** T36-R12 gains one case. When no title of the copy's scan has
+  the same source file, a title of the disc's scan is also matched by a title of the copy's scan when their segment
+  maps agree, their durations are within 2 s, and one scan's `MSG:3309` line says that the one source file is equal
+  to the other and was skipped. Still exactly one title of the copy's scan must fit. Why: MakeMKV itself calls the
+  two titles equal, the trial found every stream of the pair the same, and without the rule the film of disc A
+  cannot be extracted from its copy. If wrong: the rule is one function, and such a title stays unmatched.
+- **T36-E10.** The index guard of an extraction expects, under the title's number in the copy's scan, the source
+  file the copy's scan lists there, not the one the disc's scan lists. Why: an extraction prints the copy's scan's
+  names (F4), and for a title matched through T36-E9 the two names differ, so the plan's wording would have
+  failed every such extraction as a mismatch. If wrong: one argument.
 
 ### What is on staging now
 
@@ -299,7 +304,8 @@ In the trial's folders: the two copies (91 GB and 87 GB) and the two extracted f
 copy of disc B and its extracted film (87 GB and 65 GB) are being added. All of it is deleted when the owner says
 so, after the folders are listed.
 
-### The question this leaves
+### What the build takes from the trial
 
-The owner decides whether the build goes on with T36-E9's rule. The other choices are the ones the design names
-for a scan that cannot be used: build copy mode as the direct fallback only, or leave copy mode unbuilt.
+The plan carries these under "What the trial gave": T36-R6 as written; T36-R12 widened by T36-E9; the index guard
+kept (T36-R17) with the copy's scan's file (T36-E10); no copy of a DVD (T36-R25); and no `CINFO:32` in a copy's
+scan.
