@@ -762,7 +762,9 @@ pub(crate) enum Waiting {
     Arrival(Arrival),
     /// A Retry of the failed job, whose failed step is a disc-phase step (design part 9.4, L3).
     Retry(String),
-    /// The return of the waiting job to a disc-phase state, with the event that returns it (design parts 3.7, 5.10).
+    /// An event that takes the job into a state that keeps the token (`needs_token`), with the event: the return of a
+    /// waiting job to a disc-phase state or to Extracting (design parts 3.7, 5.10; T36-R23), or an approval or Retry
+    /// into Extracting that the file-phase slot has granted (T36-R16).
     Return(String, Event),
 }
 
@@ -847,11 +849,25 @@ impl DiscToken {
     }
 }
 
-/// True while the job may still run a disc-phase step: a disc-phase state whose actions do not include WaitForDisc
-/// (design part 5.4, L2: the token is released on any wait, on WaitForDisc, and when the disc phase ends or fails).
-/// Def: T22. Use: T22, T25, T26.
+/// True while the job may still run a `makemkvcon`: a state that `needs_token` whose actions do not include
+/// WaitForDisc (design part 5.4, L2: the token is released on any wait, on WaitForDisc, and when the disc phase ends
+/// or fails; T36-R16: an extraction keeps it until it leaves Extracting or waits). Def: T22. Use: T22, T25, T26.
+/// Changed: phase 3 pull request 6, Task 11 (Extracting).
 pub(crate) fn keeps_token(state: &State, actions: &[Action]) -> bool {
-    state.is_disc_phase() && !actions.contains(&Action::WaitForDisc)
+    needs_token(state) && !actions.contains(&Action::WaitForDisc)
+}
+
+/// Whether `event` takes a job in `state` into a state that `needs_token`. Def: phase 3 pull request 6, Task 11.
+/// Use: `Owner::grant_next`.
+fn into_token_state(state: &State, event: &Event) -> bool {
+    reduce(state, event).is_ok_and(|(new, _)| needs_token(&new))
+}
+
+/// The states whose steps run `makemkvcon`, which spec 10.4 runs one at a time, so a job enters them only holding the
+/// disc phase's token: the disc-phase states and Extracting, whose extraction reads the copy with `makemkvcon`
+/// (T36-R16). Def: phase 3 pull request 6, Task 11. Use: `keeps_token`, `Owner::deliver`, `Owner::grant_next`.
+pub(crate) fn needs_token(state: &State) -> bool {
+    state.is_disc_phase() || *state == State::Extracting
 }
 
 /// Whether an event whose transition from `state` could not be persisted is kept and fed again at the refeed timer
@@ -861,8 +877,8 @@ pub(crate) fn keeps_token(state: &State, actions: &[Action]) -> bool {
 /// MakeMKV's state has already recorded, so neither a retry nor a restart sees it again; the HoldForReview of a job
 /// Ejected after its copy, which nothing but a restart feeds again (T36-R24). Not kept: a return a
 /// `retry` re-check gives (ShareBack, SpaceFreed, ToolFound), which the next retry checks afresh; a Retry or
-/// approval delivered with the slot, which `grant_next` undoes (V1 of pull request 2's round); a RipAgain, which
-/// would replace a kept LookupPending in `refeed`'s one entry per job.
+/// approval delivered with the slot, which `grant_next` (or `deliver`, for one that waited for the token) undoes (V1 of
+/// pull request 2's round); a RipAgain, which would replace a kept LookupPending in `refeed`'s one entry per job.
 fn kept_on_refusal(state: &State, event: &Event) -> bool {
     match (state, event) {
         (State::Planned { .. } | State::RipVerified { .. }, _) | (_, Event::FilePhaseSlot) => true,
@@ -1541,6 +1557,11 @@ struct Owner {
     check_cancel: Option<CancelToken>,
     /// The Retry or ReviewApproved a job waiting in the slot's queue is fed with its place (design part 5.7).
     slot_events: BTreeMap<String, Event>,
+    /// The jobs granted a place in the slot for an event into Extracting that is not yet delivered, as it waits for the
+    /// disc phase's token or is being delivered (T36-R16). Such a job keeps its place while it waits; `deliver` gives
+    /// the place back when the event is at last refused or its transition cannot be persisted. Def: phase 3 pull
+    /// request 6, Task 11.
+    placed: BTreeSet<String>,
     /// The jobs whose running lookup round a `retry` started (Ruling S81).
     retry_rounds: BTreeSet<String>,
     /// The (drive, arrival number) of each walk a `settings_set` started (design part 9.4, L1a).
@@ -1706,6 +1727,7 @@ impl Owner {
             checking: false,
             check_cancel: None,
             slot_events: BTreeMap::new(),
+            placed: BTreeSet::new(),
             retry_rounds: BTreeSet::new(),
             rescans: BTreeSet::new(),
             quiet: None,
@@ -2951,14 +2973,19 @@ impl Owner {
 
     /// The file-phase slot after a transition (design part 5.7): a job entering `Ejected { after_copy: false }` joins
     /// the queue with no lookup round run for this entry; a holder reaching Filed, NeedsReview, Failed or Discarded
-    /// frees its place, unless it waits in the queue for a Retry or an approval. Either way the slot is granted again.
+    /// frees its place, unless it waits in the queue for a Retry or an approval, or holds a place for one that waits for
+    /// the token (`placed`): a request that leaves it in NeedsReview or Failed, such as `rip_again`, does not stop that
+    /// event, which still takes it into Extracting. Either way the slot is granted again.
     fn file_slot(&mut self, id: &str, transition: &Transition) {
         let ejected = State::Ejected { after_copy: false };
         if transition.new == ejected && transition.old.as_ref() != Some(&ejected) {
             self.rounds_done.remove(id);
             self.slots.join(id);
             self.grant_next();
-        } else if !self.slot_events.contains_key(id) && self.slots.after(id, &transition.new) {
+        } else if !self.slot_events.contains_key(id)
+            && !self.placed.contains(id)
+            && self.slots.after(id, &transition.new)
+        {
             self.grant_next();
         }
     }
@@ -2966,7 +2993,9 @@ impl Owner {
     /// Grants the file-phase slot while a place is free (design part 5.7, R24.1): a head that waits with a Retry or an
     /// approval is granted its place and fed it (Task 26); a head whose persisted plan is lookup-pending gets one
     /// lookup round first (design part 8.3), and nothing is granted while that round runs; any other head is granted
-    /// its place and fed FilePhaseSlot. A head that is no longer an Ejected job, or whose waiting event its state no
+    /// its place and fed FilePhaseSlot. A head whose waiting event leads to Extracting is granted its place and handed
+    /// to `deliver`, which waits for the disc phase's token while the job keeps its place (`placed`, T36-R16). A head
+    /// that is no longer an Ejected job, or whose waiting event its state no
     /// longer takes, leaves the queue. A head that waits with ReFinalise has its answers saved first (`save_refile`,
     /// ruling T33-E19); when they cannot be saved, nothing is fed, it leaves the queue, stays Filed and job.log says
     /// `refinalise: <error>; the job stays as it is filed`. Nothing is granted during a forced shutdown (PF-29). A
@@ -2993,6 +3022,15 @@ impl Owner {
                         continue;
                     }
                     self.slots.grant(&head);
+                    // T36-R16: an event into Extracting waits for the token too, with the place granted.
+                    if state.as_ref().is_some_and(|state| into_token_state(state, &event)) {
+                        self.placed.insert(head.clone());
+                        self.deliver(&head, event);
+                        if self.stopping {
+                            return;
+                        }
+                        continue;
+                    }
                     let tag = event_tag(&event);
                     let delivered = self.feed(&head, event, None) == Fed::Persisted;
                     if self.stopping {
@@ -3848,7 +3886,10 @@ impl Owner {
                 .map(|page| serde_json::to_value(page).unwrap_or(Value::Null)),
             Request::Shutdown { force } => return self.shutdown(client, id, force),
             Request::Command { words } => return self.command(client, id, words),
-            Request::ReviewAction { job, .. } if self.answering.contains_key(&job) => Err(already_answered(&job)),
+            // T36-R16: an approval that waits for the token with its place in the slot is being answered too.
+            Request::ReviewAction { job, .. } if self.answering.contains_key(&job) || self.placed.contains(&job) => {
+                Err(already_answered(&job))
+            }
             Request::ReviewAction { job, action, overrides, labels } if action == "refinalise" => {
                 return self.refinalise(client, id, &job, overrides.as_ref(), labels.as_ref());
             }
@@ -4178,22 +4219,31 @@ impl Owner {
         }
     }
 
-    /// Delivers `event`, a Retry or a waiting state's return, to `id` (design part 5.4, way (d), L3). An event that
-    /// re-enters a disc-phase state needs the disc-phase token: while another job holds it, it waits in the token's
-    /// queue (once per job); with the token, a job whose disc is in no drive runs no disc-phase action
-    /// (`without_disc`). Any other event is fed at once.
+    /// Delivers `event`, a Retry, a waiting state's return, or an approval or Retry the slot granted, to `id` (design
+    /// part 5.4, way (d), L3). An event into a state that `needs_token`, a disc-phase state or Extracting (T36-R16),
+    /// needs the disc phase's token: while another job holds it, it waits in the token's queue (once per job); with
+    /// the token, a job whose disc is in no drive runs no disc-phase action (`without_disc`), and an event into
+    /// Extracting is fed, as an extraction reads the copy, not the disc. Any other event is fed at once. A job that
+    /// holds a place in the slot only for this event (`placed`) gives it back when the event is at last refused or its
+    /// transition cannot be persisted: it leaves the slot, job.log gets the line `grant_next` writes for such an event
+    /// (`<event> left the slot's queue: it is <state>`, or `<event> was not delivered: its transition could not be
+    /// persisted`), and the slot is granted again, so no place is held with nothing left to free it. Changed: phase 3
+    /// pull request 6, Task 11.
     fn deliver(&mut self, id: &str, event: Event) {
         let Some(job) = self.jobs.get(id) else {
+            self.placed.remove(id);
             return;
         };
+        let tag = event_tag(&event);
         let new = match reduce(&job.record.state, &event) {
             Ok((new, _)) => new,
             Err(rejected) => {
-                let line = format!("rejected {} in {}", event_tag(&event), rejected.state.as_str());
-                return self.store.job_log(id, &line);
+                let state = rejected.state.as_str();
+                self.store.job_log(id, &format!("rejected {tag} in {state}"));
+                return self.give_place_back(id, &format!("{tag} left the slot's queue: it is {state}"));
             }
         };
-        if !new.is_disc_phase() {
+        if !needs_token(&new) {
             self.feed(id, event, None);
             return;
         }
@@ -4207,10 +4257,26 @@ impl Owner {
             }
             return;
         }
-        if job.disc.is_none() {
+        if new.is_disc_phase() && job.disc.is_none() {
             return self.without_disc(id, event);
         }
-        self.feed(id, event, None);
+        if self.feed(id, event, None) != Fed::Persisted {
+            self.give_place_back(id, &format!("{tag} was not delivered: its transition could not be persisted"));
+        }
+        self.placed.remove(id);
+    }
+
+    /// The place `id` holds in the slot only for an event `deliver` could not deliver (`placed`, T36-R16): it leaves
+    /// the slot, job.log gets `line`, and the slot is granted again. Nothing is done for a job that holds no such
+    /// place, a waiting job's included, which keeps its place through the wait, nor during a stop. Def: phase 3 pull
+    /// request 6, Task 11.
+    fn give_place_back(&mut self, id: &str, line: &str) {
+        if !self.placed.remove(id) || self.stopping {
+            return;
+        }
+        self.slots.leave(id);
+        self.store.job_log(id, line);
+        self.grant_next();
     }
 
     /// A Retry or return delivered while the job's disc is in no drive (design part 5.4): its transition is persisted
@@ -4233,6 +4299,11 @@ impl Owner {
     /// Queues `id` for the file-phase slot with `event`, a Retry of a file-phase failure or an approval, fed when the
     /// slot is free for it (design part 5.7); the job then holds the slot.
     fn wait_for_slot(&mut self, id: &str, event: Event) {
+        // T36-R16: a job granted its place for an event that waits for the token already waits; a second Retry adds
+        // nothing (an approval is refused before it comes here, `already_answered`).
+        if self.placed.contains(id) {
+            return;
+        }
         self.slot_events.insert(id.to_string(), event);
         self.slots.join(id);
         self.grant_next();
@@ -4296,8 +4367,8 @@ impl Owner {
     }
 
     /// DeleteJobData (phase 3 design, part 6.8), on the owner thread with no share read: the discarded job leaves the
-    /// disc-phase token's queue (`DiscToken::forget`) and the pending slot events, so no queued Retry, return or
-    /// approval of it is delivered later; its space promises are released; and a cleanup pass, which deletes its
+    /// disc-phase token's queue (`DiscToken::forget`), the pending slot events and `placed`, so no queued Retry, return
+    /// or approval of it is delivered later; its space promises are released; and a cleanup pass, which deletes its
     /// staging folder and partial files, starts at once (`cleanup_for_discard`). Its place in the file-phase slot, held
     /// or queued, is freed by `file_slot`, which the transition's `commit` runs next: Discarded leaves the slot
     /// (`SlotQueue::after`) and the slot is granted again. A pending dataset copy was dropped in the transition's own
@@ -4305,6 +4376,7 @@ impl Owner {
     fn delete_job_data(&mut self, id: &str) {
         self.token.forget(id);
         self.slot_events.remove(id);
+        self.placed.remove(id);
         self.refile_saves.remove(id);
         self.rounds_done.remove(id);
         {

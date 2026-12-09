@@ -334,16 +334,24 @@ pub fn remux_subtitle_tracks(h: &Harness) -> Vec<String> {
 }
 
 /// A hold on the next spawn whose arguments hold `-show_streams`, the stand-in ffprobe of a job's Probe, so that job
-/// keeps the file-phase slot until `release` (`Harness::on_spawn`). The held spawn waits at most `WAIT` times
-/// `ci_factor`. Dropping the hold releases it, so a failing test never leaves the engine's stop waiting for the step.
+/// keeps the file-phase slot until `release` (`Harness::on_spawn`); `on` holds the next spawn of other needles. The
+/// held spawn waits at most `WAIT` times `ci_factor`. Dropping the hold releases it, so a failing test never leaves the
+/// engine's stop waiting for the step.
 pub struct ProbeHold(Arc<(Mutex<(bool, bool)>, Condvar)>);
 
 impl ProbeHold {
-    /// Arms the hold on `h`: (reached, released) start false.
+    /// Arms the hold on `h`'s next Probe: (reached, released) start false.
     pub fn new(h: &Harness) -> ProbeHold {
+        ProbeHold::on(h, &["-show_streams"])
+    }
+
+    /// Arms the hold on `h`'s next spawn whose arguments hold each of `needles` (`Harness::on_spawn`), so the step that
+    /// spawns it waits there before the run starts. Added by Task 11 of phase 3's pull request 6 to hold an extraction
+    /// or a copy and then let it go on.
+    pub fn on(h: &Harness, needles: &[&str]) -> ProbeHold {
         let shared = Arc::new((Mutex::new((false, false)), Condvar::new()));
         let hook = Arc::clone(&shared);
-        h.on_spawn(&["-show_streams"], move || {
+        h.on_spawn(needles, move || {
             let (lock, wake) = &*hook;
             let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
             state.0 = true;

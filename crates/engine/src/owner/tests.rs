@@ -114,6 +114,35 @@ fn a_second_drives_disc_queues_and_starts_at_the_first_jobs_ejected() {
     assert!(!keeps_token(&State::AwaitingSpace { return_to: Box::new(State::Planned { mode: Mode::Direct }) }, &[]));
 }
 
+/// T36-R16, T36-R23: an extraction runs `makemkvcon`, so a job in Extracting keeps the disc phase's token through its
+/// steps, and a disc that arrives meanwhile waits in the queue. The job gives the token up when it waits, and the
+/// arrival is taken then; it gives it up as well when it leaves Extracting for the file phase or fails.
+#[test]
+fn an_extracting_job_keeps_the_token_and_gives_it_up_when_it_waits() {
+    for state in [State::Extracting, State::Ripping, State::Copying] {
+        assert!(keeps_token(&state, &[]), "{state:?}");
+    }
+    let waiting = State::AwaitingShare { return_to: Box::new(State::Extracting) };
+    let failed = State::Failed { class: FailureClass::Unknown, from: Box::new(State::Extracting) };
+    for state in [waiting.clone(), failed, State::Inspecting, State::NeedsReview { held: Held::AfterCopy }] {
+        assert!(!keeps_token(&state, &[]), "{state:?}");
+    }
+    let mut token = DiscToken::default();
+    assert!(token.take("a-1"));
+    token.wait(Waiting::Arrival(arrival("tok0", "B")));
+    assert!(token.after("a-1", &State::Extracting, &[Action::CheckSpace]).is_none());
+    assert!(token.after("a-1", &State::Extracting, &[Action::ExtractTitle]).is_none());
+    assert!(token.after("a-1", &State::Extracting, &[Action::VerifyFile]).is_none());
+    assert_eq!(token.holder(), Some("a-1"));
+    let next = token.after("a-1", &waiting, &[]);
+    let Some(Waiting::Arrival(found)) = next else { panic!("the queued arrival was not taken at the wait") };
+    assert_eq!(found.drive, "tok0");
+    assert_eq!(token.holder(), None);
+    assert!(token.take("a-1"));
+    assert!(token.after("a-1", &State::Inspecting, &[Action::Probe]).is_none());
+    assert_eq!(token.holder(), None, "the token outlived the extraction");
+}
+
 /// Review round 1 of pull request 3 (R27; Rulings W23, T3-20-b): the events kept after a refused persist are those
 /// nothing else feeds again. An AwaitingLookup job's LookupPending, LookupAnswered or EngineRestart ends its hourly
 /// timer chain when lost, and an AwaitingMakeMkv job's MakeMkvChanged is lost for good; a re-check's return, a slot

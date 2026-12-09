@@ -3246,3 +3246,239 @@ fn staging_short_before_the_extraction_waits_for_space() {
     assert!(events(&h, &id).contains(&Event::SpaceFreed));
     assert_eq!(extractions(&h).len(), 1, "{:?}", extractions(&h));
 }
+
+// Phase 3 pull request 6, Task 11: an extraction runs `makemkvcon`, so it takes the disc phase's token after the
+// file-phase slot, and keeps its place in the slot while it waits for the token (T36-R16, T36-R23; spec 10.4).
+
+/// The second disc of these tests: a synthetic volume, as the harness builds any disc but its first scenario's, whose
+/// runs the stand-ins answer as they answer movie-direct's.
+const SECOND: &str = "disc-b";
+
+/// How many `makemkvcon` runs the engine has asked for, the one a hold keeps from starting included.
+fn makemkvcon_runs(h: &Harness) -> usize {
+    let makemkvcon = |spawn: &&Spawn| {
+        spawn.program.file_stem().is_some_and(|stem| stem.to_string_lossy().starts_with("makemkvcon"))
+    };
+    h.spawns().iter().filter(makemkvcon).count()
+}
+
+/// Takes the first disc out of tok0, whose job was held after its copy, puts `SECOND` in, and waits until the engine
+/// has noted it there and has nothing left to do: the second disc's job ID. Its scan does not wait for lookups it has
+/// no recording of.
+fn second_disc(h: &Harness) -> String {
+    h.scan_waits_for_lookups(false);
+    h.remove("tok0");
+    h.insert("tok0", SECOND);
+    let fingerprint = h.fingerprint(SECOND);
+    h.wait("the second disc noted", |h| h.drives_json()["drives"]["tok0"]["fingerprint"] == json!(fingerprint));
+    h.settle();
+    format!("{}-1", fingerprint.to_ascii_lowercase())
+}
+
+/// The position among the spawns of the first one whose arguments hold every one of `needles`.
+fn spawn_at(h: &Harness, needles: &[&str]) -> usize {
+    let holds = |spawn: &Spawn| needles.iter().all(|needle| spawn.args.iter().any(|arg| arg.contains(needle)));
+    h.spawns().iter().position(holds).unwrap_or_else(|| panic!("no spawn holds {needles:?}"))
+}
+
+/// Waits until the job `id` is held after its copy.
+fn wait_held_after_copy(h: &Harness, id: &str) {
+    let held = State::NeedsReview { held: Held::AfterCopy };
+    h.wait("held after the copy", |h| h.job_ids().iter().any(|job| job == id) && h.record(id).state == held);
+}
+
+/// The first job is held after its copy; the second disc goes in and its copy is held before it starts, so the second
+/// job holds the disc phase's token; then the first job is approved. Gives the client, the first job, the second job
+/// and the hold on the second disc's copy.
+fn approved_during_another_discs_copy(h: &Harness) -> (Client, String, String, common::ProbeHold) {
+    let a = common::held_after_copy(h, "movie-direct");
+    let copy = common::ProbeHold::on(h, &["backup"]);
+    let b = second_disc(h);
+    assert!(copy.wait_reached(), "the second disc's copy never started");
+    let mut c = copy_client(h);
+    common::approve_titles(&mut c, &a, 0);
+    h.settle();
+    (c, a, b, copy)
+}
+
+/// Review focus 2, spec 10.4: a disc put in while titles are extracted waits for the extraction. No job is made for it
+/// and no second `makemkvcon` starts while the extraction runs; once it ends the disc's job starts, and both jobs end.
+#[test]
+fn a_disc_put_in_during_an_extraction_waits_for_it() {
+    let h = copy_harness(None);
+    let a = common::held_after_copy(&h, "movie-direct");
+    let extraction = common::ProbeHold::on(&h, &["mkv", "file:", KEY]);
+    let mut c = copy_client(&h);
+    common::approve_titles(&mut c, &a, 0);
+    assert!(extraction.wait_reached(), "the extraction never started");
+    let runs = makemkvcon_runs(&h);
+    let b = second_disc(&h);
+    assert_eq!(h.job_ids(), vec![a.clone()], "a job was made for the second disc");
+    assert_eq!(makemkvcon_runs(&h), runs, "a second makemkvcon started during the extraction");
+    assert_eq!(h.state_of(&a), "Extracting");
+    extraction.release();
+    wait_filed(&h, &a);
+    wait_held_after_copy(&h, &b);
+    let extracted = spawn_at(&h, &["mkv", "file:", KEY]);
+    assert!(spawn_at(&h, &["backup"]) < extracted, "the first disc's copy");
+    let reads = h.spawns().into_iter().enumerate().filter(|(_, spawn)| spawn.args.iter().any(|arg| arg == "disc:0"));
+    let after: Vec<usize> = reads.map(|(at, _)| at).filter(|at| *at > extracted).collect();
+    assert!(!after.is_empty(), "the second disc was never read after the extraction");
+}
+
+/// T36-R16: titles are not extracted while another disc's `makemkvcon` runs. The held job approved during the second
+/// disc's copy takes its place in the slot and waits for the token; once the copy has ended and its disc is ejected,
+/// the extraction runs and the job is filed.
+#[test]
+fn an_approval_during_another_discs_rip_extracts_after_it() {
+    let h = copy_harness(None);
+    let (mut c, a, b, copy) = approved_during_another_discs_copy(&h);
+    assert_eq!(h.record(&a).state, State::NeedsReview { held: Held::AfterCopy });
+    assert!(!events(&h, &a).iter().any(|event| matches!(event, Event::ReviewApproved { .. })));
+    assert!(extractions(&h).is_empty(), "{:?}", extractions(&h));
+    // A second approval while the first waits for the token is refused, so the place has one event to free it.
+    let overrides = json!({"titles": [{"title": 1, "role": "feature"}]});
+    let refused = c.err("review_action", json!({"job": a, "action": "approve", "overrides": overrides}));
+    assert_eq!(refused, format!("job {a} is already being answered"));
+    copy.release();
+    wait_filed(&h, &a);
+    wait_held_after_copy(&h, &b);
+    let ejected = h.transitions(&b).into_iter().position(|line| line.new == State::Ejected { after_copy: true });
+    assert!(ejected.is_some(), "the second disc was not ejected");
+    let scans_copy = |spawn: &Spawn| {
+        spawn.args.iter().any(|arg| arg == "info") && spawn.args.iter().any(|arg| arg.starts_with("file:"))
+    };
+    let copy_scans: Vec<usize> =
+        h.spawns().iter().enumerate().filter(|(_, spawn)| scans_copy(spawn)).map(|(at, _)| at).collect();
+    assert_eq!(copy_scans.len(), 2, "{copy_scans:?}");
+    assert!(copy_scans[1] < spawn_at(&h, &["mkv", "file:", KEY]), "the extraction ran before the second copy's scan");
+    assert_eq!(extractions(&h).len(), 1, "{:?}", extractions(&h));
+}
+
+/// Phase 3 design, part 6.8, T36-R16: a job discarded while its approval waits for the token, with its place in the
+/// slot, leaves both: its approval is never delivered once the token is free, and the next job's file phase is
+/// granted the place.
+#[test]
+fn a_job_discarded_while_it_waits_for_the_token_leaves_both_queues() {
+    let h = copy_harness(None);
+    let (mut c, a, b, copy) = approved_during_another_discs_copy(&h);
+    assert_eq!(c.ok("discard", json!({"job": a})), Value::Null);
+    assert_eq!(h.state_of(&a), "Discarded");
+    copy.release();
+    wait_held_after_copy(&h, &b);
+    h.settle();
+    assert_eq!(h.state_of(&a), "Discarded");
+    assert!(!events(&h, &a).iter().any(|event| matches!(event, Event::ReviewApproved { .. })));
+    assert!(extractions(&h).is_empty(), "{:?}", extractions(&h));
+    common::approve_titles(&mut c, &b, 0);
+    h.wait("the next job's extraction", |h| extractions(h).iter().any(|args| args.iter().any(|arg| arg.contains(&b))));
+    assert!(events(&h, &b).iter().any(|event| matches!(event, Event::ReviewApproved { .. })));
+}
+
+/// Design part 7.3, T36-R16: an approval delivered once the token is free whose transition cannot be persisted leaves
+/// the job held, gives its place in the slot back with the job.log line of an undelivered grant, and gives the token
+/// back, so the next job's file phase is granted and extracts.
+#[test]
+fn an_approval_that_cannot_be_persisted_once_the_token_is_free_gives_its_place_back() {
+    let h = copy_harness(None);
+    let (mut c, a, b, copy) = approved_during_another_discs_copy(&h);
+    let refused = a.clone();
+    h.refuse_persists(move |record, transition| {
+        record.id == refused && matches!(transition.event, Some(Event::ReviewApproved { .. }))
+    });
+    copy.release();
+    wait_held_after_copy(&h, &b);
+    let line = "ReviewApproved was not delivered: its transition could not be persisted";
+    let job_log = |h: &Harness| fs::read_to_string(h.job_dir(&a).join("job.log")).unwrap_or_default();
+    h.wait("the undelivered approval's line", |h| job_log(h).contains(line));
+    h.settle();
+    h.allow_persists();
+    assert_eq!(h.record(&a).state, State::NeedsReview { held: Held::AfterCopy });
+    assert!(extractions(&h).is_empty(), "{:?}", extractions(&h));
+    common::approve_titles(&mut c, &b, 0);
+    h.wait("the next job's extraction", |h| extractions(h).iter().any(|args| args.iter().any(|arg| arg.contains(&b))));
+    assert_eq!(h.record(&a).state, State::NeedsReview { held: Held::AfterCopy });
+}
+
+/// T36-R23: a share lost during an extraction (staging does not answer its space check) makes the job wait to return
+/// to Extracting; its re-check asks staging alone, so a library that does not answer does not keep it waiting, and
+/// the job returns and extracts.
+#[test]
+fn a_share_lost_during_an_extraction_waits_and_returns() {
+    let h = copy_harness(None);
+    let a = common::held_after_copy(&h, "movie-direct");
+    let (staging, library) = (h.staging().to_str().unwrap().to_string(), h.library().to_str().unwrap().to_string());
+    h.shares().set_reach(&staging, Reach::Unreachable("cable out".into()));
+    let mut c = copy_client(&h);
+    common::approve_titles(&mut c, &a, 0);
+    h.wait("AwaitingShare", |h| h.state_of(&a) == "AwaitingShare");
+    h.settle();
+    assert_eq!(h.record(&a).state, State::AwaitingShare { return_to: Box::new(State::Extracting) });
+    assert!(extractions(&h).is_empty());
+    let extraction = common::ProbeHold::on(&h, &["mkv", "file:", KEY]);
+    h.shares().set_reach(&library, Reach::Unreachable("cable out".into()));
+    h.shares().set_reach(&staging, Reach::Reachable);
+    let asked = h.shares().reaches(&library);
+    assert_eq!(c.ok("retry", json!({"job": a})), Value::Null);
+    assert!(extraction.wait_reached(), "the job did not return to extract");
+    assert_eq!(h.shares().reaches(&library), asked, "the library was asked");
+    assert!(events(&h, &a).contains(&Event::ShareBack));
+    h.shares().set_reach(&library, Reach::Reachable);
+    extraction.release();
+    wait_filed(&h, &a);
+}
+
+/// T36-R16: a Retry of a failed extraction is granted its place in the slot and waits for the token while another
+/// disc's copy runs; a second `retry` meanwhile adds nothing. The extraction runs once the copy has ended, the job is
+/// filed and frees its place, so the next job's file phase is granted.
+#[test]
+fn a_retried_extraction_waits_for_the_token_with_its_place() {
+    let h = copy_harness(None);
+    fs::write(h.tools().join("makemkvcon64.json"), common::hanging(&h, KEY, 3)).unwrap();
+    common::hold_without_watchdogs(&h);
+    let a = common::held_after_copy(&h, "movie-direct");
+    let mut c = copy_client(&h);
+    common::approve_titles(&mut c, &a, 0);
+    common::wait_taken(&h, "4");
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct-copy/makemkvcon64.json");
+    fs::copy(base, h.tools().join("makemkvcon64.json")).unwrap();
+    c.ok("cancel", json!({"job": a}));
+    h.wait("Failed", |h| h.state_of(&a) == "Failed");
+    let copy = common::ProbeHold::on(&h, &["backup"]);
+    let b = second_disc(&h);
+    assert!(copy.wait_reached(), "the second disc's copy never started");
+    assert_eq!(c.ok("retry", json!({"job": a})), Value::Null);
+    assert_eq!(c.ok("retry", json!({"job": a})), Value::Null);
+    h.settle();
+    assert_eq!(h.state_of(&a), "Failed");
+    assert_eq!(extractions_of(&h, KEY).len(), 1, "{:?}", extractions(&h));
+    copy.release();
+    h.wait("the retry delivered", |h| events(h, &a).contains(&Event::Retry));
+    wait_filed(&h, &a);
+    assert_eq!(events(&h, &a).iter().filter(|event| **event == Event::Retry).count(), 1);
+    wait_held_after_copy(&h, &b);
+    common::approve_titles(&mut c, &b, 0);
+    h.wait("the next job's extraction", |h| extractions(h).iter().any(|args| args.iter().any(|arg| arg.contains(&b))));
+}
+
+/// T36-R16, fix round 1 of Task 11: a `rip_again` on a job whose approval waits for the token with its place in the
+/// slot only arms it, and the job keeps its place: it is extracted once the token is free, and the next job's approval
+/// is not granted while the first job's file phase runs, only once it is filed.
+#[test]
+fn a_rip_again_on_a_job_waiting_for_the_token_keeps_its_place() {
+    let h = copy_harness(None);
+    let (mut c, a, b, copy) = approved_during_another_discs_copy(&h);
+    assert_eq!(c.ok("rip_again", json!({"job": a})), Value::Null);
+    let probe = common::ProbeHold::new(&h);
+    copy.release();
+    assert!(probe.wait_reached(), "the first job never reached its Probe");
+    wait_held_after_copy(&h, &b);
+    common::approve_titles(&mut c, &b, 0);
+    h.settle();
+    assert_eq!(h.state_of(&a), "Inspecting");
+    assert!(!events(&h, &b).iter().any(|event| matches!(event, Event::ReviewApproved { .. })), "B was granted A's place");
+    probe.release();
+    wait_filed(&h, &a);
+    assert!(h.record(&a).rip_again);
+    h.wait("the next job's extraction", |h| extractions(h).iter().any(|args| args.iter().any(|arg| arg.contains(&b))));
+}

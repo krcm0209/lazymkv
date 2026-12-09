@@ -430,11 +430,12 @@ pub(crate) fn staged_remux_check(
 /// (Ripping, RipVerified, Ejected, Inspecting, Decided) the Remux promise `rip_check` made,
 /// `planned_remux_promise(plan)` on the volume of the plan kind's library root, or of staging when none is set, as
 /// `rip_check` places it; the remux check replaces it in Decided. Every other state holds none, as `release_promises`
-/// leaves it. A job between its copy and the hold after it (RipVerified and
-/// Ejected with `after_copy`) has chosen no title yet, so it holds no Remux promise (T36-R14), and a Copying job holds
-/// the copy's Rip promise (`held_promise`). Nothing is promised without a plan or a `staging_root`. It reads
-/// no share and no staged file, only the job folder's meta.json and `volume`, which answers from the root's text, so
-/// the owner thread may call it (engine.md:585). Def: T25, its Remux promise T3-17. Use: T25.
+/// leaves it. A job between its copy and the hold after it (RipVerified and Ejected with `after_copy`) has chosen no
+/// title yet, so it holds no Remux promise (T36-R14), and a Copying job holds the copy's Rip promise (`held_promise`).
+/// A job in copy mode is checked on the library only before its remux, so in Inspecting and Decided it holds no Remux
+/// promise either, as in the live run (Task 11). Nothing is promised without a plan or a `staging_root`. It reads no
+/// share and no staged file, only the job folder's meta.json and `volume`, which answers from the root's text, so the
+/// owner thread may call it (engine.md:585). Def: T25, its Remux promise T3-17. Use: T25.
 pub(crate) fn rebuild_promises(
     promises: &mut Promises,
     shares: &dyn ShareConnector,
@@ -456,6 +457,10 @@ pub(crate) fn rebuild_promises(
     let (true, Some(plan), Some(staging)) = (checked, &record.plan, settings.staging_root.as_deref()) else {
         return;
     };
+    // T36-R14: a job in copy mode made no rip check, so nothing is promised on the library before its remux check.
+    if plan.mode == Mode::Copy {
+        return;
+    }
     let volume = volume_of(shares, library_root(plan, settings).unwrap_or(staging));
     promises.promise(&record.id, PromisedStep::Remux, &volume, planned_remux_promise(plan));
 }
@@ -661,6 +666,30 @@ mod tests {
             rebuild_promises(&mut promises, &shares, &job_in(state, copy_plan()), &settings, &s.0);
             assert_eq!(promises.promised(&volume_of(&shares, "/m"), "b-1"), 0, "{name} on the library");
             assert_eq!(promises.promised(&volume_of(&shares, "/s"), "b-1"), 0, "{name} on staging");
+        }
+    }
+
+    /// T36-R14: a job in copy mode is checked on the library only before its remux, as a live run promises nothing
+    /// there before that check; so after a restart, or a return from a wait, Inspecting and Decided hold no promise on
+    /// the library either. A Direct job keeps the Remux promise its rip check made.
+    #[test]
+    fn a_copy_job_promises_nothing_on_the_library_before_its_remux_check() {
+        let s = Scratch::new("copy-before-remux");
+        s.write("meta.json", r#"{"total_bytes": 1000000}"#);
+        let settings =
+            Settings { staging_root: Some("/s".into()), movies_root: Some("/m".into()), ..Settings::default() };
+        let shares = FakeShares::new();
+        let (plan, _) = copy_plan_answered();
+        for state in [State::Inspecting, State::Decided { approved: None }] {
+            let name = state.as_str();
+            let mut promises = Promises::default();
+            rebuild_promises(&mut promises, &shares, &job_in(state.clone(), plan.clone()), &settings, &s.0);
+            assert_eq!(promises.promised(&volume_of(&shares, "/m"), "b-1"), 0, "{name} on the library");
+            assert_eq!(promises.promised(&volume_of(&shares, "/s"), "b-1"), 0, "{name} on staging");
+            let mut direct = Promises::default();
+            rebuild_promises(&mut direct, &shares, &job_in(state, movie_plan()), &settings, &s.0);
+            let estimate = planned_remux_promise(&movie_plan());
+            assert_eq!(direct.promised(&volume_of(&shares, "/m"), "b-1"), estimate, "{name}");
         }
     }
 
