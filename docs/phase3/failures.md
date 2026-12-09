@@ -1052,6 +1052,10 @@ Pull request 6 (whole-disc copy):
 - From pull request 4, still open: the five stand-in tests that set `direct_candidates_max` to 0 for copy mode's
   failure are to be brought to the copy mode it builds.
 
+2026-12-09: phase 3's pull request 6 built these (whole-disc copy with the copy's watchdogs, the resume rows for
+Copying and Extracting, the stand-ins' three runs, and the five tests moved to copy mode as built, T36-R26); its notes
+are `docs/phase3/whole-disc-copy.md`.
+
 Pull request 7 (acceptance):
 
 - The network cable pulled on the mini PC during an acceptance rip, and what `makemkvcon` prints then (design part
