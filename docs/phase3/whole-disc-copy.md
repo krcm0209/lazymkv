@@ -10,7 +10,7 @@ T36-E1 and up.
 The owner approved the plan on 2026-12-08 with the recommended answer to each of its two questions: the trial's two
 UHDs are two discs captured before, and a DVD is in the trial.
 
-So far only the trial has run. Nothing of copy mode is built.
+This note holds the trial. The build's part is added when the build ends.
 
 ## The trial
 
@@ -88,8 +88,8 @@ What this says for the build:
   disc's own file listing. The two files of disc B that are not in the copy are listed by the disc with one and the
   same size of about 1 GB each. The trial did not read them.
 
-Both copies were made by 2.0.0. A copy made by 2.1.0 is being run on disc B (T36-E8); its facts are added here when
-it ends.
+Both copies were made by 2.0.0. Disc B was then copied once more by 2.1.0 (T36-E8): see "Disc B once more, every
+step under MakeMKV 2.1.0".
 
 ### The scan of the copy under MakeMKV 2.0.0 (fact F3)
 
@@ -250,6 +250,33 @@ the copy's scan kept, and it reconciles against the equal playlist the disc's sc
 
 No direct rip of the same title was made, so the trial compares an extracted film with the scan, not with a rip.
 
+### Disc B once more, every step under MakeMKV 2.1.0
+
+Ruling T36-E8, slug `copy-trial-b2`. The scripts ran with their defaults: the disc's scan, the copy, the copy's scan,
+the extraction of title 17.
+
+| Step | Exit code | Time | Lines printed | Result |
+|---|---|---|---|---|
+| The disc's scan | 0 | 115.8 s | 3,918 | 24 titles |
+| The copy | 0 | 5,030 s | 138,957 | 894 files, 87,287,559,842 bytes, 16.5 MB/s |
+| The copy's scan | 0 | 56.4 s | 4,207 | `MSG:5011`, 24 titles |
+| The extraction of title 17 | 0 | 1,312 s | 29,405 | 64,653,298,863 bytes, 14 tracks, 47 MB/s |
+
+- **F1 under 2.1.0.** The copy's messages, in order: 1005, 1004, 1011, 5072, 5085, 5070, 5081. It ends with
+  `MSG:5070`, then `MSG:5081`, and exit 0, as under 2.0.0. The longest silence was 9.1 s.
+- **F2 and F7 under 2.1.0.** The copy's file list, with every size, equals the list of the copy that 2.0.0 made of
+  the same disc: 894 files, the same bytes. 2.0.0 took 5,046 s.
+- **F3 and F5.** The copy's scan equals the 2.1.0 scan of the copy that 2.0.0 made. The disc's scan equals the
+  earlier 2.1.0 scan of the disc. Both were compared line by line, without the progress lines and the lines that
+  name a path, a version or the drive. Against the disc's scan the copy's scan pairs 24 of 24 titles by source file,
+  with the same numbers and the same stream lists.
+- **F4.** The extraction scanned the copy first: `MSG:5011` came after 58.1 s. Its messages have the order the first
+  extractions had. The longest silence was 26.1 s.
+- **F6.** The extracted file was reconciled against the disc's title 17: every verdict is yes, and the output equals
+  the first extraction's. The file has the size of the film extracted from the copy that 2.0.0 made.
+
+So what the copies made by 2.0.0 showed holds for a copy made by 2.1.0, on this one disc.
+
 ### What was not run
 
 - **The DVD (F9).** It needs a third disc from the owner. T36-R25 keeps the form the plan gives it for "no DVD's
@@ -298,11 +325,16 @@ No direct rip of the same title was made, so the trial compares an extracted fil
   names (F4), and for a title matched through T36-E9 the two names differ, so the plan's wording would have
   failed every such extraction as a mismatch. If wrong: one argument.
 
+- **T36-E11.** In the private evidence clone the trial's extraction evidence is kept one folder down, in
+  `<slug>/backup/extract/`, with a note in each slug. Why: at `<slug>/extract/` the tuning report counted each
+  extracted film as a rip missing from the tuning dataset, and one golden of the clone failed. The films are not
+  tuning evidence. If wrong: one move back and a golden recorded again.
+
 ### What is on staging now
 
-In the trial's folders: the two copies (91 GB and 87 GB) and the two extracted films (68 GB and 65 GB). The second
-copy of disc B and its extracted film (87 GB and 65 GB) are being added. All of it is deleted when the owner says
-so, after the folders are listed.
+In the trial's folders: the two copies (91 GB and 87 GB), the two extracted films (68 GB and 65 GB), and the second
+copy of disc B with its extracted film (87 GB and 65 GB). That is about 463 GB. All of it is deleted when the owner
+says so, after the folders are listed.
 
 ### What the build takes from the trial
 
