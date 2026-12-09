@@ -858,7 +858,8 @@ pub(crate) fn keeps_token(state: &State, actions: &[Action]) -> bool {
 /// (Rulings W23, T3-20-b; review round 1 of pull request 3, R27): any event of Planned or RipVerified; a
 /// FilePhaseSlot; an Ejected job's LookupPending; an AwaitingLookup job's LookupPending, LookupAnswered or
 /// EngineRestart, whose loss ends the hourly timer chain; an AwaitingMakeMkv job's MakeMkvChanged, whose change
-/// MakeMKV's state has already recorded, so neither a retry nor a restart sees it again. Not kept: a return a
+/// MakeMKV's state has already recorded, so neither a retry nor a restart sees it again; the HoldForReview of a job
+/// Ejected after its copy, which nothing but a restart feeds again (T36-R24). Not kept: a return a
 /// `retry` re-check gives (ShareBack, SpaceFreed, ToolFound), which the next retry checks afresh; a Retry or
 /// approval delivered with the slot, which `grant_next` undoes (V1 of pull request 2's round); a RipAgain, which
 /// would replace a kept LookupPending in `refeed`'s one entry per job.
@@ -866,6 +867,7 @@ fn kept_on_refusal(state: &State, event: &Event) -> bool {
     match (state, event) {
         (State::Planned { .. } | State::RipVerified { .. }, _) | (_, Event::FilePhaseSlot) => true,
         (State::Ejected { after_copy: false }, Event::LookupPending) => true,
+        (State::Ejected { after_copy: true }, Event::HoldForReview { .. }) => true,
         (State::AwaitingLookup { .. }, Event::LookupPending | Event::LookupAnswered | Event::EngineRestart { .. }) => {
             true
         }
@@ -1469,13 +1471,15 @@ struct PendingRefile {
 
 /// An approval with an identity answer that waits while TMDb is asked for the film's record (ruling T34-R11): its
 /// answers and label entries, checked against the held job's document, the reasons the approval approves and the
-/// request's time. Nothing of it is written before the record is in hand (`identity_fetched`). Def: phase 3 pull
-/// request 4, Task 11.
+/// request's time. Nothing of it is written before the record is in hand (`identity_fetched`). `after_copy`: the job
+/// is held after its copy, so the answers name every title and the approval approves no reason (T36-R9, T36-R10).
+/// Def: phase 3 pull request 4, Task 11. Changed: phase 3 pull request 6, Task 9.
 struct PendingApproval {
     answers: Overrides,
     entries: Vec<LabelEntry>,
     reasons: Vec<ReviewReason>,
     time_unix: u64,
+    after_copy: bool,
 }
 
 /// What `feed` did with an event (review round 1, V1, RR1-16; Ruling W23). Def: T3-20. Use: T3-20.
@@ -1744,7 +1748,8 @@ impl Owner {
     ///    share that stalls never holds the restart up; engine.md:585), the token and the slot are rebuilt, the slot
     ///    seeded only with the planned holders whose state still holds a place and that `unpersisted` did not leave
     ///    with their persisted state (RR1-1, RR1-5), and the noted drives are recorded handled;
-    /// 5. the resume actions are performed, the slot is granted, then the arrivals are routed as fresh insertions.
+    /// 5. the resume actions are performed, each job left Ejected after its copy is fed the hold after the copy
+    ///    (`hold_after_copy`, T36-R24), the slot is granted, then the arrivals are routed as fresh insertions.
     fn restart(&mut self, present: Vec<(String, PathBuf)>) {
         let host = Arc::clone(&self.parts.host);
         let mut present = present;
@@ -1842,6 +1847,15 @@ impl Owner {
         }
         for (id, actions) in resumed {
             self.perform(&id, &actions, None);
+        }
+        // T36-R24: a job left Ejected after its copy is fed the hold its EngineRestart does not give.
+        for id in &plan.held_after_copy {
+            if self.stopping {
+                return;
+            }
+            if !self.kept.contains(id) {
+                self.hold_after_copy(id);
+            }
         }
         // T35-R18: a restart loses every timer, so each loaded job that waits in one of the four states gets its timed
         // check again, its count of returns started again.
@@ -2708,7 +2722,27 @@ impl Owner {
             return true;
         }
         self.file_slot(id, &transition);
+        // T36-R24: a transition into Ejected after the copy is followed by the hold, fed once it is persisted.
+        let copied = State::Ejected { after_copy: true };
+        if transition.new == copied && transition.old.as_ref() != Some(&copied) {
+            self.hold_after_copy(id);
+        }
         true
+    }
+
+    /// The hold after the copy (T36-R24; spec 6.3 step 7): HoldForReview fed to `id` when it is Ejected after its copy,
+    /// with the job summary's review reasons, or `title_ambiguous` when it has none, since a copy job always goes to
+    /// review. A hold whose transition cannot be persisted is kept and fed again (`kept_on_refusal`). Def: phase 3 pull
+    /// request 6, Task 9. Use: `commit`, `restart`.
+    fn hold_after_copy(&mut self, id: &str) {
+        let Some(job) = self.jobs.get(id).filter(|job| job.record.state == State::Ejected { after_copy: true }) else {
+            return;
+        };
+        let mut reasons = job_summary(&job.record).review_reasons;
+        if reasons.is_empty() {
+            reasons.push(ReviewReason::TitleAmbiguous);
+        }
+        self.feed(id, Event::HoldForReview { reasons }, None);
     }
 
     /// A transition persisted before any of its actions runs (design part 7.3, R22.3, R24.2): the edits the job's
@@ -4320,14 +4354,20 @@ impl Owner {
     }
 
     /// An approval's checks on the owner thread, in this order, before anything is asked or written: the action
-    /// (`not_a_review_action`); a job the owner does not hold (`no_job`); a job not held at the disposition gate
-    /// (`not_held`); the answers read strictly, a season answer refused (T32-R1), and the labels read (`read_answers`).
-    /// With no answers and no labels (each absent, null or empty) a job that can only be kept or discarded refuses the
-    /// approval (`kept_or_discarded`, T34-R10, sentence 19); otherwise it waits for the slot with `ReviewApproved`,
-    /// default overrides and the job's summary's review reasons, no file is written, as in phase 2, and the answer is
-    /// None. Answers or labels are checked against the job's review document (`review_answers`, which refuses a TV
-    /// identity with sentence 17), and a labels file that does not read is refused; then the approval is Some, to be
-    /// taken. Def: phase 3 pull request 4, Task 11 (from `review_action`, T26, P3-T8).
+    /// (`not_a_review_action`); a job the owner does not hold (`no_job`); a job not held at the disposition gate or
+    /// after its copy (`not_held`); the answers read strictly, a season answer refused (T32-R1), and the labels read
+    /// (`read_answers`). With no answers and no labels (each absent, null or empty) a job that can only be kept or
+    /// discarded refuses the approval (`kept_or_discarded`, T34-R10, sentence 19); otherwise it waits for the slot with
+    /// `ReviewApproved`, default overrides and the job's summary's review reasons, no file is written, as in phase 2,
+    /// and the answer is None. Answers or labels are checked against the job's review document (`review_answers`, which
+    /// refuses a TV identity with sentence 17), and a labels file that does not read is refused; then the approval is
+    /// Some, to be taken. A job held after its copy is held too (T36-R10): right after the hold, a label is refused
+    /// with sentence 15; then the answers are read as above and checked by `review_doc::check` against the job's
+    /// document, which refuses a job that can only be kept or discarded (T36-R20), no title answer (sentence 11), a
+    /// track answer (sentence 15), answers that want no title (sentence 12) and every refusal of a title answer; the
+    /// answers kept are `naming_every_title`'s, every title they do not name not wanted (T36-R9), and the approval is
+    /// Some, with no label entry. Def: phase 3 pull request 4, Task 11 (from `review_action`, T26, P3-T8). Changed:
+    /// phase 3 pull request 6, Task 9.
     fn approval(
         &mut self,
         job_id: &str,
@@ -4339,12 +4379,27 @@ impl Owner {
             return Err(not_a_review_action(action));
         }
         let job = self.jobs.get(job_id).ok_or_else(|| no_job(job_id))?;
-        if job.record.state != (State::NeedsReview { held: Held::DispositionGate }) {
-            return Err(not_held(job_id, &job.record.state));
+        let after_copy = match job.record.state {
+            State::NeedsReview { held: Held::DispositionGate } => false,
+            State::NeedsReview { held: Held::AfterCopy } => true,
+            _ => return Err(not_held(job_id, &job.record.state)),
+        };
+        // T36-R10: no title is extracted yet at a hold after the copy, so a label is refused before anything else.
+        if after_copy && !is_empty_value(labels) {
+            return Err(review_doc::tracks_after_copy(job_id));
         }
         let reasons = job_summary(&job.record).review_reasons;
         let (answers, labels) = read_answers(overrides, labels)?;
         let job_dir = self.store.job_dir(job_id);
+        if after_copy {
+            // `check` refuses a job that can only be kept or discarded first, as `kept_or_discarded` does (T36-R20),
+            // then no title answer (sentence 11), a track answer (15) and answers that want no title (12).
+            let doc = local_doc(&job.record, &job_dir)?;
+            review_doc::check(&doc, &answers)?;
+            let answers = review_doc::naming_every_title(&doc, answers);
+            let time_unix = self.parts.host.now_unix();
+            return Ok(Some(PendingApproval { answers, entries: Vec::new(), reasons, time_unix, after_copy }));
+        }
         if answers.is_empty() && labels.is_empty() {
             // A job that can only be kept or discarded refuses an approval with no answer too (T34-R10).
             kept_or_discarded(&self.store, &job.record, &job_dir)?;
@@ -4356,7 +4411,7 @@ impl Owner {
         let entries = review_answers(&job.record, &job_dir, &answers, &labels, time_unix)?;
         // A labels file that does not read is refused before TMDb is asked or anything is written.
         review_store::read_labels(&job_dir)?;
-        Ok(Some(PendingApproval { answers, entries, reasons, time_unix }))
+        Ok(Some(PendingApproval { answers, entries, reasons, time_unix, after_copy }))
     }
 
     /// An approval with an identity answer waits in `answering` while `spawn_fetch` fetches the film's record, dated
@@ -4410,8 +4465,10 @@ impl Owner {
     /// labels appended to `review-labels.json`, and the job waits for the slot with `ReviewApproved`, the merged
     /// answers and the approved reasons. A write that fails refuses the request.
     /// One window stays (the notes' known limits): when `review.json` cannot be written after the record's files were,
-    /// those files name a film the plan does not until an identity is answered again. Def: phase 3 pull request 4, Task
-    /// 11 (from `review_action`, T26, P3-T8).
+    /// those files name a film the plan does not until an identity is answered again. An approval after the copy needs
+    /// the job still held after its copy, reads no labels file, appends no label, and its ReviewApproved carries no
+    /// approved reason (T36-R10), so a decision that still has a reason is held at the gate. Def: phase 3 pull request
+    /// 4, Task 11 (from `review_action`, T26, P3-T8). Changed: phase 3 pull request 6, Task 9.
     fn take_approval(
         &mut self,
         job_id: &str,
@@ -4419,12 +4476,15 @@ impl Owner {
         files: Vec<SavedFile>,
     ) -> Result<Value, String> {
         let job = self.jobs.get(job_id).ok_or_else(|| no_job(job_id))?;
-        if job.record.state != (State::NeedsReview { held: Held::DispositionGate }) {
+        let held = if pending.after_copy { Held::AfterCopy } else { Held::DispositionGate };
+        if job.record.state != (State::NeedsReview { held }) {
             return Err(not_held(job_id, &job.record.state));
         }
         let job_dir = self.store.job_dir(job_id);
-        review_store::read_labels(&job_dir)?;
-        let PendingApproval { answers, entries, reasons, time_unix } = pending;
+        if !pending.after_copy {
+            review_store::read_labels(&job_dir)?;
+        }
+        let PendingApproval { answers, entries, reasons, time_unix, after_copy } = pending;
         if let (Some(identity), false) = (answers.identity, files.is_empty()) {
             take_record(&job_dir, identity, &files, &job.lookups, &self.parts.host.local_date())?;
         }
@@ -4433,7 +4493,9 @@ impl Owner {
         if !entries.is_empty() {
             review_store::append_labels(&job_dir, &entries)?;
         }
-        self.wait_for_slot(job_id, Event::ReviewApproved { overrides: file.overrides, approved_reasons: reasons });
+        // T36-R10: an approval after the copy approves no reason, so a decision that still has one is held at the gate.
+        let approved_reasons = if after_copy { Vec::new() } else { reasons };
+        self.wait_for_slot(job_id, Event::ReviewApproved { overrides: file.overrides, approved_reasons });
         Ok(Value::Null)
     }
 

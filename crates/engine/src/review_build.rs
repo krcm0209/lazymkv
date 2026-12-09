@@ -13,10 +13,11 @@ use std::thread::{self, JoinHandle};
 use std::time::UNIX_EPOCH;
 
 use lazymkv_core::disc::Disc;
-use lazymkv_core::job::State;
+use lazymkv_core::job::{Held, State};
 use lazymkv_core::lookup::tmdb::TmdbSearch;
 use lazymkv_core::lookup::stale::civil_date;
 use lazymkv_core::record::{JobRecord, TuningCopy};
+use lazymkv_core::recording::files::FilesEntry;
 use lazymkv_core::review_doc::{self, DocInputs, ReviewDoc, RipCheck};
 use lazymkv_core::settings::configured_root;
 use lazymkv_core::subtitle::text::READING;
@@ -27,7 +28,7 @@ use lazymkv_platform::{Reach, ShareConnector};
 use crate::file_phase::staged_text;
 use crate::owner::{panic_text, JobContext};
 use crate::refile::{retention_ended, rip_state, RipState};
-use crate::steps::mkv_files;
+use crate::steps::{copy_dir, mkv_files};
 use crate::tuning::DATASET;
 
 /// The start of the answer of a review whose worker panicked (phase 3 design, part 6.2). Def: P3-T9. Use: P3-T13,
@@ -119,10 +120,18 @@ fn subtitle_streams(record: &JobRecord) -> Vec<(String, u32)> {
 /// Filed job, last, whether it can be filed again (ruling T33-R13): past its retention at `now_unix`
 /// (`retention_ended`), the day it ended, as `refinalise` refuses it then, with no further read (ruling T33-E15);
 /// otherwise what `rip_state` finds of its rip. A rip deleted early is `rip_state`'s answer from the record, before the
-/// retention is looked at (T35-R24). A held job's stays `RipCheck::Kept`.
+/// retention is looked at (T35-R24). A held job's stays `RipCheck::Kept`. A job held after its copy gets only the
+/// saved search and each title's file to play in the copy (`clips_to_play`; none on a DVD), and no share is read: it
+/// has no staged file, no reading and no collision yet (T36-R19).
 fn read_evidence(job: &JobContext, scanned: &Disc, shares: &dyn ShareConnector, now_unix: u64) -> Read {
     let mut read = Read { search: job_search(&job.job_dir), ..Read::default() };
     let staging = configured_root(job.settings.staging_root.as_deref());
+    if job.record.state == (State::NeedsReview { held: Held::AfterCopy }) {
+        if let Some(root) = staging.filter(|_| !scanned.is_dvd) {
+            read.staged = clips_to_play(&job.record, scanned, &copy_dir(root, &job.record.id), &job.job_dir);
+        }
+        return read;
+    }
     let mut tuning = TuningShare::new(job, shares);
     match staging.map(|root| (root, shares.reach(root))) {
         Some((_, Reach::Unreachable(why))) => {
@@ -155,6 +164,36 @@ fn read_evidence(job: &JobContext, scanned: &Disc, shares: &dyn ShareConnector, 
         }
     }
     read
+}
+
+/// The file each title of a job held after its copy names to play (spec 6.3, T36-R19): of the stream files of the
+/// title's segments, as the disc's scan lists them, the largest by the job folder's `files.json` (the disc's listing,
+/// whose sizes the copy keeps, F7), as `<copy>\BDMV\STREAM\<clip>.m2ts`. Of two of the same size the first segment's
+/// is taken. A title none of whose clips `files.json` lists, a title the scan lacks, and every title when the file
+/// cannot be read, have none. Nothing on a share is read. Def: phase 3 pull request 6, Task 9.
+fn clips_to_play(record: &JobRecord, scanned: &Disc, copy: &Path, job_dir: &Path) -> BTreeMap<String, String> {
+    let listed: Vec<FilesEntry> = fs::read(job_dir.join("files.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let size_of = |clip: &str| listed.iter().find(|entry| entry.path == format!("BDMV/STREAM/{clip}")).map(|e| e.size);
+    let mut paths = BTreeMap::new();
+    for title in &record.titles {
+        let Ok(scanned_title) = scanned.title(title.scan_title) else { continue };
+        let mut largest: Option<(String, i64)> = None;
+        for segment in &scanned_title.segments {
+            let clip = format!("{segment:05}.m2ts");
+            let Some(size) = size_of(&clip) else { continue };
+            if largest.as_ref().is_none_or(|(_, most)| size > *most) {
+                largest = Some((clip, size));
+            }
+        }
+        if let Some((clip, _)) = largest {
+            let path = copy.join("BDMV").join("STREAM").join(clip);
+            paths.insert(title.key.clone(), path.display().to_string());
+        }
+    }
+    paths
 }
 
 /// The tuning root of a job's own settings, asked once (phase 3 design, part 6.2: a job's dataset copy holds the
@@ -263,4 +302,85 @@ fn collision_files(job: &JobContext, shares: &dyn ShareConnector) -> (BTreeMap<S
         files.insert(path.clone(), format!("{} bytes, {year:04}-{month:02}-{day:02}", meta.len()));
     }
     (files, nothing_at)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lazymkv_clients::LookupBook;
+    use lazymkv_core::profile::JOB_PROFILE_FILE;
+    use lazymkv_core::record::{TitleRecord, JOB_FORMAT};
+    use lazymkv_core::robot::parse;
+    use lazymkv_core::settings::Settings;
+    use lazymkv_core::testsupport::{scan_text, Scratch, ScratchExt};
+    use lazymkv_platform::fakes::FakeShares;
+    use std::sync::Mutex;
+
+    const ID: &str = "0000000000000000000000000000000a-1";
+    const STAGING: &str = "S:/made-up-staging";
+
+    fn title(key: &str, scan_title: u32) -> TitleRecord {
+        TitleRecord {
+            key: key.to_string(), scan_title, rip_index: None, attempts: 0, verified: false, verify_failures: 0,
+            read_errors: vec![], rip_reviews: vec![], decision: None, filed: None, in_library: None,
+            rip_started_ms: None, copy_index: Some(scan_title),
+        }
+    }
+
+    /// A job held after its copy, with titles 2 and 4, whose folder is `job_dir`.
+    fn context(job_dir: &Path) -> JobContext {
+        let record = JobRecord {
+            format: JOB_FORMAT.to_string(), id: ID.to_string(), fingerprint: "0".repeat(31) + "A", disc_id: None,
+            drive: "tok0".to_string(), created_unix: 1, updated_unix: 1,
+            state: State::NeedsReview { held: Held::AfterCopy }, message: None, rip_again: false,
+            profile: JOB_PROFILE_FILE.to_string(), plan: None,
+            titles: vec![title("t02-00802", 2), title("t04-00804", 4)], filed_unix: None, collisions: vec![],
+            notes: vec![], tuning_copy: None, rip_deleted_unix: None, copy_read_failures: 0,
+        };
+        let settings = Settings { staging_root: Some(STAGING.to_string()), ..Settings::default() };
+        JobContext {
+            record, job_dir: job_dir.to_path_buf(), settings, drive_root: None,
+            lookups: Arc::new(Mutex::new(LookupBook::default())), generation: 0,
+        }
+    }
+
+    /// A scan of title 2 (three clips) and title 4 (one clip): a Blu-ray's, or with `dvd` a DVD's, whose titles name no
+    /// playlist.
+    fn scanned(dvd: bool) -> Disc {
+        let (kind, first, second) =
+            if dvd { ("DVD disc", "", "") } else { ("Blu-ray disc", "00802.mpls", "00804.mpls") };
+        let source = |name: &'static str| if dvd { (2, "Made Up") } else { (16, name) };
+        let text = scan_text(
+            &[(1, kind)],
+            &[
+                (2, &[(9, "1:40:00"), source(first), (26, "5,7,9")], &[]),
+                (4, &[(9, "0:20:00"), source(second), (26, "11")], &[]),
+            ],
+        );
+        let typed = lazymkv_core::disc::disc(&parse(&text)).unwrap();
+        assert_eq!(typed.is_dvd, dvd);
+        typed
+    }
+
+    /// Spec 6.3, T36-R19: at a hold after the copy the path to play of each title is the largest stream file of its
+    /// segments in the copy, sized from the job folder's `files.json`, with no share read (the staging share does not
+    /// answer here). Title 4's one clip is not in `files.json`, so it has no path, and a DVD title has none.
+    #[test]
+    fn the_path_to_play_is_the_largest_clip_of_the_titles_segments() {
+        let s = Scratch::new("copy-hold-clips");
+        let files = r#"[{"path": "BDMV/STREAM/00005.m2ts", "size": 100},
+            {"path": "BDMV/STREAM/00007.m2ts", "size": 300}, {"path": "BDMV/STREAM/00009.m2ts", "size": 200},
+            {"path": "BDMV/PLAYLIST/00011.m2ts", "size": 900}]"#;
+        s.write("files.json", files);
+        let job = context(&s.0);
+        let shares = FakeShares::new();
+        shares.set_reach(STAGING, Reach::Unreachable("made-up cable out".to_string()));
+        let read = read_evidence(&job, &scanned(false), &shares, 1);
+        let largest = copy_dir(STAGING, ID).join("BDMV").join("STREAM").join("00007.m2ts");
+        let expected = BTreeMap::from([("t02-00802".to_string(), largest.display().to_string())]);
+        assert_eq!(read.staged, expected);
+        assert!(read.unread.is_empty() && read.lines.is_empty(), "nothing is read at a hold after the copy");
+        let dvd = read_evidence(&job, &scanned(true), &shares, 1);
+        assert!(dvd.staged.is_empty(), "{:?}", dvd.staged);
+    }
 }

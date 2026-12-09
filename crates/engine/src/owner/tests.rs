@@ -133,6 +133,7 @@ fn the_events_kept_after_a_refused_persist_are_those_nothing_else_feeds_again() 
         (lookup.clone(), Event::LookupAnswered),
         (lookup.clone(), Event::EngineRestart { disc_present: false }),
         (makemkv, Event::MakeMkvChanged),
+        (State::Ejected { after_copy: true }, Event::HoldForReview { reasons: vec![ReviewReason::TitleAmbiguous] }),
     ];
     for (state, event) in &kept {
         assert!(kept_on_refusal(state, event), "{state:?} {event:?} is not kept");
@@ -998,4 +999,82 @@ fn the_fallback_note_says_why_is_in_the_log() {
         "the whole-disc copy could not be used, so the job switched to direct mode for its most likely titles \
          (spec 6.3); job.log says why"
     );
+}
+
+/// A copy job's disc phase, from RunScan to Ejected after the copy (T36-R24).
+fn copy_phase() -> Vec<(&'static str, StepScript)> {
+    vec![
+        ("RunScan", ok(Event::ScanDone)),
+        ("Plan", ok(Event::PlanDone { mode: Mode::Copy })),
+        ("CheckSpace", ok(Event::SpaceOk)),
+        ("CopyDisc", ok(Event::CopyDone { scan_listed_titles: true, hash_errors: false })),
+        ("Eject", ok(Event::Ejected)),
+    ]
+}
+
+/// The hold after the copy: the job's transition HoldForReview from Ejected after the copy.
+fn the_hold(h: &Harness, id: &str) -> Transition {
+    let lines = h.transitions(id);
+    let found = lines.iter().find(|line| matches!(line.event, Some(Event::HoldForReview { .. })));
+    found.cloned().unwrap_or_else(|| panic!("no HoldForReview line: {lines:?}"))
+}
+
+/// T36-R24: the owner feeds HoldForReview once a copy job's transition into `Ejected { after_copy: true }` is
+/// persisted. Its reasons are the job summary's; this record has none, so it is title_ambiguous (a copy job always goes
+/// to review).
+#[test]
+fn a_job_ejected_after_its_copy_is_fed_the_hold() {
+    let h = Harness::new_scripted(copy_phase(), json!({}));
+    h.insert("tok0", "disc-a");
+    let a = id_of(&h, "disc-a");
+    h.wait("held after the copy", |h| reached(h, &a, "NeedsReview"));
+    h.settle();
+    assert_eq!(h.record(&a).state, State::NeedsReview { held: Held::AfterCopy });
+    let hold = the_hold(&h, &a);
+    assert_eq!(hold.old, Some(State::Ejected { after_copy: true }));
+    assert_eq!(hold.event, Some(Event::HoldForReview { reasons: vec![ReviewReason::TitleAmbiguous] }));
+    let told = NotifyEvent::NeedsReview { reasons: vec![ReviewReason::TitleAmbiguous] };
+    assert!(h.notifications().iter().any(|sent| sent.event == told), "{:?}", h.notifications());
+    assert_eq!(h.steps().calls(), ["RunScan", "Plan", "CheckSpace", "CopyDisc", "Eject"]);
+}
+
+/// T36-R24, ruling W23: a hold whose transition could not be persisted is kept, the job stays Ejected after its copy,
+/// and the hold is fed again at the refeed timer.
+#[test]
+fn a_hold_that_could_not_be_persisted_is_fed_again() {
+    let h = Harness::new_scripted(copy_phase(), json!({}));
+    h.refuse_persists(|_, transition| matches!(transition.event, Some(Event::HoldForReview { .. })));
+    h.insert("tok0", "disc-a");
+    let a = id_of(&h, "disc-a");
+    let kept = format!("{a}: keeps its persisted state Ejected; HoldForReview is fed again in 1 minute");
+    h.wait("the hold kept", |h| h.engine_log().contains(&kept));
+    assert_eq!(h.record(&a).state, State::Ejected { after_copy: true });
+    h.allow_persists();
+    h.fire_timers();
+    h.wait("held after the copy", |h| reached(h, &a, "NeedsReview"));
+    h.settle();
+    assert_eq!(h.record(&a).state, State::NeedsReview { held: Held::AfterCopy });
+    assert_eq!(the_hold(&h, &a).old, Some(State::Ejected { after_copy: true }));
+}
+
+/// T36-R24: a job the engine left in `Ejected { after_copy: true }` (its hold was not persisted before the stop) is fed
+/// the hold at the restart, after its EngineRestart.
+#[test]
+fn a_restart_holds_a_job_left_ejected_after_its_copy() {
+    let h = Harness::new_scripted(copy_phase(), json!({}));
+    h.refuse_persists(|_, transition| matches!(transition.event, Some(Event::HoldForReview { .. })));
+    h.insert("tok0", "disc-a");
+    let a = id_of(&h, "disc-a");
+    let kept = format!("{a}: keeps its persisted state Ejected; HoldForReview is fed again in 1 minute");
+    h.wait("the hold kept", |h| h.engine_log().contains(&kept));
+    h.allow_persists();
+    h.restart();
+    h.wait("held after the copy", |h| reached(h, &a, "NeedsReview"));
+    h.settle();
+    assert_eq!(h.record(&a).state, State::NeedsReview { held: Held::AfterCopy });
+    let lines = h.transitions(&a);
+    let restarted = lines.iter().position(|line| matches!(line.event, Some(Event::EngineRestart { .. })));
+    let held = lines.iter().position(|line| matches!(line.event, Some(Event::HoldForReview { .. })));
+    assert!(restarted.is_some() && held > restarted, "{lines:?}");
+    assert_eq!(the_hold(&h, &a).event, Some(Event::HoldForReview { reasons: vec![ReviewReason::TitleAmbiguous] }));
 }

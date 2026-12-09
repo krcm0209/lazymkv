@@ -7,6 +7,7 @@ use super::identity::Identified;
 use super::one_line::one_line;
 use super::{
     Session, CUT_NAME, DISCARD_THE_JOB, FILE_IT_AGAIN, FILE_IT_NOW, NOT_A_CHOICE, NO_CHANGE_FILED, NO_PLAIN_LINE,
+    NO_TITLE_ANSWERED,
 };
 
 /// What the owner typed at an item's question.
@@ -30,7 +31,9 @@ enum Verdict {
 impl Session<'_> {
     /// The sheet, a question per open item in the sheet's order, then `FILE_IT_NOW` (`FILE_IT_AGAIN` for a filed job,
     /// which is asked only when an answer changes an item, and offers no discard; ruling T33-R13). A filed job that
-    /// cannot be filed again is shown and not asked.
+    /// cannot be filed again is shown and not asked. A job held after its copy is asked its identity and its titles
+    /// only, which are its sheet's points, and no last question: with no title answered it gets `NO_TITLE_ANSWERED`
+    /// (sentence 20) and nothing is sent, else its answers are sent (T36-R10).
     pub(super) fn guided(mut self) -> i32 {
         self.print_sheet();
         if self.filed() && self.doc.cannot_refile.is_some() {
@@ -83,13 +86,24 @@ impl Session<'_> {
             let _ = writeln!(self.out, "{NO_CHANGE_FILED}");
             return 0;
         }
+        // At a hold after the copy nothing is extracted until a title is answered (sentence 20, T36-R10).
+        let title_answered = |item: &Item| item.kind == ItemKind::Title && words.iter().any(|(id, _)| *id == item.id);
+        if self.after_copy() && !self.questions().iter().any(|(_, item)| title_answered(item)) {
+            let _ = writeln!(self.out, "{NO_TITLE_ANSWERED}");
+            return 0;
+        }
         self.print_answers(&words, identity.as_deref());
-        let mut unanswered = self.unanswered_points(&words);
-        unanswered.extend(self.unanswered_collisions(&words).iter().map(|path| format!("the file at {path}")));
+        let mut unanswered = Vec::new();
+        if !self.after_copy() {
+            unanswered = self.unanswered_points(&words);
+            unanswered.extend(self.unanswered_collisions(&words).iter().map(|path| format!("the file at {path}")));
+        }
         for what in &unanswered {
             let _ = writeln!(self.out, "Not answered: {what}. Filing now would hold the job again.");
         }
-        match self.ask_file_it() {
+        // A job held after its copy is not asked "File it now?": its answered titles are sent (T36-R10).
+        let verdict = if self.after_copy() { Verdict::File } else { self.ask_file_it() };
+        match verdict {
             Verdict::File => {}
             Verdict::NotYet | Verdict::Ended => return self.nothing_changed(),
             Verdict::Discard => return self.discard(),

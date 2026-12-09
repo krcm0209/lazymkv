@@ -403,8 +403,9 @@ fn not_in_copy(title: u32) -> String {
     format!("title {title} is not in the copy's scan, so it cannot be extracted")
 }
 
-/// The refusal of a track or collision answer at a hold after the copy (sentence 15).
-fn tracks_after_copy(job: &str) -> String {
+/// The refusal of a track or collision answer at a hold after the copy (sentence 15), and of a label there, which the
+/// engine refuses before anything else (T36-R10). Def: phase 3 pull request 6, Task 4. Use: Task 9.
+pub fn tracks_after_copy(job: &str) -> String {
     format!("job {job} is held after its copy: its tracks are answered once its titles are extracted")
 }
 

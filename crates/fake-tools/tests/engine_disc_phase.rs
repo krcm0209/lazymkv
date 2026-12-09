@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use common::copy_only;
 use lazymkv_clients::record_url;
-use lazymkv_core::job::{Action, Event, Failure, FailureClass, NotifyEvent, OutputCause, State, Tool, WaitReason};
+use lazymkv_core::job::{Action, Event, Failure, FailureClass, Held, NotifyEvent, OutputCause, State, Tool, WaitReason};
 use lazymkv_core::record::Transition;
 use lazymkv_tools::Limits;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
@@ -191,13 +191,12 @@ fn movie_id(h: &Harness) -> String {
     format!("{}-1", h.fingerprint("movie-direct").to_ascii_lowercase())
 }
 
-/// Waits until the copy job `id` has ended its disc phase, and asserts that it ended after its copy. Until Task 9
-/// feeds the hold after the copy (T36-R24), the job stops in `Ejected { after_copy: true }`; Task 9 waits for
-/// `NeedsReview { held: AfterCopy }` here instead.
+/// Waits until the copy job `id` has ended its disc phase, and asserts that it ended held after its copy
+/// (`NeedsReview { held: AfterCopy }`, the hold the engine feeds once the job is Ejected after its copy, T36-R24).
 fn wait_copied(h: &Harness, id: &str) {
-    h.wait("Ejected after the copy", |h| h.state_of(id) == "Ejected");
+    h.wait("held after the copy", |h| h.state_of(id) == "NeedsReview");
     h.settle();
-    assert_eq!(h.record(id).state, State::Ejected { after_copy: true });
+    assert_eq!(h.record(id).state, State::NeedsReview { held: Held::AfterCopy });
 }
 
 /// Inserts movie-direct and waits until its copy job has ended its disc phase (`wait_copied`): the job's ID.
@@ -290,7 +289,7 @@ fn a_copy_plan_copies_the_disc_and_is_held_after_the_copy() {
     let id = copied(&h);
     let states: Vec<String> = h.transitions(&id).iter().map(|line| line.new.as_str().to_string()).collect();
     let mut at = 0;
-    for state in ["Planned", "Copying", "RipVerified", "Ejected"] {
+    for state in ["Planned", "Copying", "RipVerified", "Ejected", "NeedsReview"] {
         let found = states[at..].iter().position(|seen| seen == state);
         at += found.unwrap_or_else(|| panic!("no {state} after {:?} in {states:?}", &states[..at])) + 1;
     }

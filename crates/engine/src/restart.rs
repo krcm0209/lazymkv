@@ -42,6 +42,8 @@ pub(crate) struct RestartPlan {
     pub slot_holders: Vec<String>,
     /// Ejected { after_copy: false } jobs, oldest first.
     pub slot_queue: Vec<String>,
+    /// Ejected { after_copy: true } jobs, oldest first, each fed the hold after its copy (T36-R24).
+    pub held_after_copy: Vec<String>,
 }
 
 /// The restart of design part 5.10 over the loaded jobs, the discs in the drives and drives.json. The jobs go oldest
@@ -53,7 +55,8 @@ pub(crate) struct RestartPlan {
 /// is that of a disc-phase job fed false: that job waits for its disc, so the disc is an arrival whatever the record
 /// says, and is routed to it as MediaArrived once the token is free (Ruling R25.c1, design part 5.10). Every other
 /// drive is an arrival (L1). The slot follows Ruling S72: a job in Inspecting, Decided, Remuxing or Verified, or waiting to return
-/// to one of them, holds it; an `Ejected { after_copy: false }` job queues for it.
+/// to one of them, holds it; an `Ejected { after_copy: false }` job queues for it. An `Ejected { after_copy: true }`
+/// job is listed in `held_after_copy`, so the restart feeds it the hold after its copy too (T36-R24).
 ///
 /// `present`: each drive with a disc, and its fingerprint (None when the walk failed). Def: T25. Use: T25.
 pub(crate) fn plan_restart(
@@ -103,7 +106,9 @@ pub(crate) fn plan_restart(
     let slot_holders = fed.iter().filter(|job| holds_slot(&job.state)).map(|job| job.id.clone()).collect();
     let ejected = State::Ejected { after_copy: false };
     let slot_queue = fed.iter().filter(|job| job.state == ejected).map(|job| job.id.clone()).collect();
-    RestartPlan { token, feeds, arrivals, noted, slot_holders, slot_queue }
+    let copied = State::Ejected { after_copy: true };
+    let held_after_copy = fed.iter().filter(|job| job.state == copied).map(|job| job.id.clone()).collect();
+    RestartPlan { token, feeds, arrivals, noted, slot_holders, slot_queue, held_after_copy }
 }
 
 /// Whether a job in `state` is fed EngineRestart: every state but Filed, Discarded, held and failed (design part 5.10).
@@ -452,6 +457,23 @@ mod tests {
         let plan = plan_restart(&jobs, &present(&[]), &drives(&[]));
         assert_eq!(plan.slot_holders, vec!["aaa-1".to_string(), "eee-1".to_string()]);
         assert_eq!(plan.slot_queue, vec!["ccc-1".to_string(), "bbb-1".to_string()]);
+    }
+
+    /// T36-R24: a job left in `Ejected { after_copy: true }` is fed EngineRestart, which gives it nothing to do, and is
+    /// listed to be fed the hold after its copy. It does not queue for the slot, and a held job is not listed again.
+    #[test]
+    fn a_restart_lists_a_job_left_ejected_after_its_copy() {
+        let jobs = [
+            record("bbb-1", "BBB", 20, State::Ejected { after_copy: true }),
+            record("aaa-1", "AAA", 10, State::Ejected { after_copy: true }),
+            record("ccc-1", "CCC", 30, State::Ejected { after_copy: false }),
+            record("ddd-1", "DDD", 40, State::NeedsReview { held: Held::AfterCopy }),
+        ];
+        let plan = plan_restart(&jobs, &present(&[]), &drives(&[]));
+        assert_eq!(plan.held_after_copy, vec!["aaa-1".to_string(), "bbb-1".to_string()]);
+        assert_eq!(plan.slot_queue, vec!["ccc-1".to_string()]);
+        let fed: Vec<&str> = plan.feeds.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(fed, ["aaa-1", "bbb-1", "ccc-1"]);
     }
 
     /// Review round 1 (V2): a disc-phase state, or a wait returning to one, takes the drive its disc is noted in; a

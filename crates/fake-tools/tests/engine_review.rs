@@ -9,9 +9,12 @@ use std::path::{Path, PathBuf};
 
 use common::{first_kept_subtitle, hold_two_subs, remux_subtitle_tracks, subtitle_item_id, Client, WAIT};
 use lazymkv_core::ipc::Reply;
-use lazymkv_core::job::{Event, Held, State};
+use lazymkv_core::job::{Action, Event, Held, NotifyEvent, State};
+use lazymkv_core::remembered::{
+    overrides_from_value, Overrides, SubtitleOverride, SubtitleTrackOverride, TitleOverrideEntry, TitleRole,
+};
 use lazymkv_core::review::ReviewReason;
-use lazymkv_core::review_doc::{answers_of, ItemKind, ReviewDoc};
+use lazymkv_core::review_doc::{answers_of, HeldAs, ItemKind, LabelKind, ReviewDoc, ReviewLabel};
 use lazymkv_engine::testkit::{ci_factor, Harness};
 use lazymkv_platform::Reach;
 use serde_json::{json, Value};
@@ -264,4 +267,124 @@ fn a_discarded_job_whose_data_is_gone_is_left_out_of_later_passes() {
     h.run_cleanup();
     let log = h.engine_log();
     assert!(!log.contains("job(s) skipped"), "{log}");
+}
+
+/// movie-direct planned in copy mode and copied (T36-E16's stack), with no title ripped directly.
+fn copy_harness() -> Harness {
+    let scenarios = ["movie-direct", "movie-direct-copy-plan", "movie-direct-copy"];
+    Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &scenarios, common::copy_only())
+}
+
+/// Sentence 11: an approval after the copy that gives no title a role.
+fn no_title(id: &str) -> String {
+    format!("job {id} is held after its copy: say which titles to extract (review {id})")
+}
+
+/// Sentence 15: a track answer or a label at a hold after the copy.
+fn tracks_later(id: &str) -> String {
+    format!("job {id} is held after its copy: its tracks are answered once its titles are extracted")
+}
+
+/// `<staging>\<job id>\backup\BDMV\STREAM\<clip>`, the file of the copy a title of a copy hold names to play.
+fn in_the_copy(h: &Harness, id: &str, clip: &str) -> String {
+    h.staging().join(id).join("backup").join("BDMV").join("STREAM").join(clip).display().to_string()
+}
+
+/// T36-R19, T36-R24: a job held after its copy is reviewed from the scans alone. The document is a copy hold's, with
+/// both offered titles, each with its segment map, and the largest clip of its segments in the copy to play, as the
+/// job folder's `files.json` sizes them. The disc lists only clip 1, so title 1 has no file until `files.json` lists
+/// clip 2. The owner was told the job needs review.
+#[test]
+fn a_copy_hold_is_reviewed_with_scan_data_and_a_file_to_play() {
+    let h = copy_harness();
+    let id = common::held_after_copy(&h, "movie-direct");
+    let mut c = client(&h);
+    let doc = document(&mut c, &id);
+    assert_eq!(doc.held, HeldAs::AfterCopy);
+    let titles: Vec<(&str, u32, Option<&str>)> =
+        doc.titles.iter().map(|title| (title.key.as_str(), title.scan_title, title.segments.as_deref())).collect();
+    assert_eq!(titles, [("t00-00800", 0, Some("1")), ("t01-00801", 1, Some("2"))]);
+    assert_eq!(doc.titles[0].staged_path, Some(in_the_copy(&h, &id, "00001.m2ts")));
+    assert_eq!(doc.titles[1].staged_path, None, "the disc's files.json does not list clip 2");
+    let told = h.notifications().iter().any(|sent| matches!(sent.event, NotifyEvent::NeedsReview { .. }));
+    assert!(told, "{:?}", h.notifications());
+    let listing = h.job_dir(&id).join("files.json");
+    let mut files: Value = serde_json::from_slice(&fs::read(&listing).unwrap()).unwrap();
+    files.as_array_mut().unwrap().push(json!({"path": "BDMV/STREAM/00002.m2ts", "size": 2048}));
+    fs::write(&listing, files.to_string()).unwrap();
+    let doc = document(&mut c, &id);
+    assert_eq!(doc.titles[1].staged_path, Some(in_the_copy(&h, &id, "00002.m2ts")));
+}
+
+/// Review focus 5, T36-R10: an approval after the copy with no answer is refused with sentence 11, answers that want
+/// no title with sentence 12, and a track answer or a label with sentence 15, the label before anything else. Nothing
+/// is written and the job is still held after its copy.
+#[test]
+fn an_approval_after_the_copy_without_a_wanted_title_is_refused() {
+    let h = copy_harness();
+    let id = common::held_after_copy(&h, "movie-direct");
+    let mut c = client(&h);
+    assert_eq!(c.err("review_action", json!({"job": id, "action": "approve"})), no_title(&id));
+    let neither = json!({"titles": [{"title": 0, "role": "ignored"}, {"title": 1, "role": "ignored"}]});
+    let refused = c.err("review_action", json!({"job": id, "action": "approve", "overrides": neither}));
+    let nothing = "the answers leave no title to extract: give at least one title a role, or discard the job";
+    assert_eq!(refused, nothing);
+    let track = Overrides {
+        subtitles: vec![SubtitleTrackOverride { title: 0, stream: 3, action: SubtitleOverride::Drop }],
+        ..Overrides::default()
+    };
+    let track = serde_json::to_value(&track).unwrap();
+    let refused = c.err("review_action", json!({"job": id, "action": "approve", "overrides": track}));
+    assert_eq!(refused, tracks_later(&id));
+    let film = json!({"titles": [{"title": 0, "role": "feature"}]});
+    let label = ReviewLabel { title: 0, stream: 3, kind: LabelKind::Subtitle, label: "sdh".to_string() };
+    let labels = serde_json::to_value([label]).unwrap();
+    let approval = json!({"job": id, "action": "approve", "overrides": film, "labels": labels});
+    assert_eq!(c.err("review_action", approval), tracks_later(&id));
+    h.settle();
+    for file in ["review.json", "review-labels.json"] {
+        assert!(!h.job_dir(&id).join(file).exists(), "{file} was written");
+    }
+    assert_eq!(h.record(&id).state, State::NeedsReview { held: Held::AfterCopy });
+    assert!(!events(&h, &id).iter().any(|event| matches!(event, Event::ReviewApproved { .. })));
+}
+
+/// T36-R9, T36-R10: an approval after the copy that names one title saves both, the other as not wanted, and starts
+/// the extraction: ReviewApproved with those answers and no approved reason gives Extracting with CheckSpace. The
+/// extraction is Task 10's, so the test ends there.
+#[test]
+fn an_approval_after_the_copy_saves_every_title_and_starts_the_extraction() {
+    let h = copy_harness();
+    let id = common::held_after_copy(&h, "movie-direct");
+    let mut c = client(&h);
+    common::approve_titles(&mut c, &id, 0);
+    let approved = |h: &Harness| events(h, &id).iter().any(|event| matches!(event, Event::ReviewApproved { .. }));
+    h.wait("the approval delivered", approved);
+    let both = vec![
+        TitleOverrideEntry { title: 0, role: TitleRole::Feature },
+        TitleOverrideEntry { title: 1, role: TitleRole::Ignored },
+    ];
+    let saved: Value = serde_json::from_slice(&fs::read(h.job_dir(&id).join("review.json")).unwrap()).unwrap();
+    let saved = overrides_from_value(&saved["overrides"]).unwrap();
+    assert_eq!(saved.titles, both);
+    let lines = h.transitions(&id);
+    let line = lines.iter().find(|line| matches!(line.event, Some(Event::ReviewApproved { .. }))).unwrap();
+    let Some(Event::ReviewApproved { overrides, approved_reasons }) = &line.event else { unreachable!() };
+    assert_eq!((&overrides.titles, approved_reasons.is_empty()), (&both, true), "{line:?}");
+    assert_eq!(line.old, Some(State::NeedsReview { held: Held::AfterCopy }));
+    assert_eq!((&line.new, &line.actions), (&State::Extracting, &vec![Action::CheckSpace]));
+}
+
+/// Spec 6.3, T36-R20: a job held after its copy can be discarded; its whole folder on staging, the copy with it, is
+/// deleted.
+#[test]
+fn a_job_held_after_its_copy_can_be_discarded() {
+    let h = copy_harness();
+    let id = common::held_after_copy(&h, "movie-direct");
+    let staged = h.staging().join(&id);
+    assert!(staged.join("backup").join("BDMV").join("index.bdmv").is_file());
+    let mut c = client(&h);
+    assert_eq!(c.ok("discard", json!({"job": id})), Value::Null);
+    h.wait("the staging folder deleted", |_| !staged.exists());
+    assert_eq!(h.state_of(&id), "Discarded");
 }
