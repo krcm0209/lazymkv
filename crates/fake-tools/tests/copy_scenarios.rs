@@ -1,8 +1,10 @@
 //! The stand-in scenarios of a whole-disc copy (phase 3 design part 14.1; plan Task 6): each answers the copy, the
 //! scan of the copy and an extraction of a title, with the folders and lines the trial showed (T36-R2 to T36-R6,
-//! T36-R17, T36-E9, T36-E10). The stand-in `makemkvcon` is run with the arguments the drivers build.
+//! T36-R17, T36-E9, T36-E10). The stand-in `makemkvcon` is run with the arguments the drivers build. Every run of the
+//! freshly copied stand-in goes through `retry_busy` (Rulings R29.c3, R29.c4).
 
 use lazymkv_core::testsupport::Scratch;
+use lazymkv_engine::testkit::retry_busy;
 use lazymkv_tools::{backup_args, rip_args, scan_args, MakemkvFlags, Source};
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -51,7 +53,7 @@ impl Ran {
 }
 
 fn run(program: &Path, args: &[String]) -> Ran {
-    let output = Command::new(program).args(args).output().unwrap();
+    let output = retry_busy(|| Command::new(program).args(args).output()).unwrap();
     let text = String::from_utf8(output.stdout).unwrap();
     Ran { code: output.status.code().unwrap(), lines: text.lines().map(String::from).collect() }
 }
@@ -252,11 +254,8 @@ fn the_hanging_copy_stops_printing_after_its_tenth_line() {
     let scratch = Scratch::new("copy-hang");
     let program = stand_in(&scratch, &layers("movie-direct-copy-hang"));
     let copy = scratch.0.join("staging/j-1/backup");
-    let mut child = Command::new(&program)
-        .args(backup_args(&flags(&scratch), 0, &copy))
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let args = backup_args(&flags(&scratch), 0, &copy);
+    let mut child = retry_busy(|| Command::new(&program).args(&args).stdout(Stdio::piped()).spawn()).unwrap();
     let mut reader = BufReader::new(child.stdout.take().unwrap());
     let mut lines = Vec::new();
     for _ in 0..10 {
