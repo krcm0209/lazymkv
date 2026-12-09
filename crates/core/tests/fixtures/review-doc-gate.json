@@ -1,0 +1,181 @@
+{
+  "format": "lazymkv review document v2",
+  "job": "job-1",
+  "held": "gate",
+  "since_unix": 1800000900,
+  "identity": {
+    "step": "tmdb_one",
+    "confidence": 0.9,
+    "title": "F",
+    "year": 2000,
+    "tmdb": {
+      "kind": "movie",
+      "id": 1
+    },
+    "candidates": [],
+    "searched": false
+  },
+  "reasons": [
+    "subtitle_ambiguous"
+  ],
+  "notes": [],
+  "points": [
+    {
+      "kind": "subtitles",
+      "reasons": [
+        "subtitle_ambiguous"
+      ],
+      "title_key": "t00-00801",
+      "sentence": "Subtitles: two full English tracks that do not match each other. lazymkv cannot tell which one carries the film's dialogue.",
+      "answerable": true,
+      "items": [
+        "t00-00801 sub 9",
+        "t00-00801 sub 33"
+      ]
+    }
+  ],
+  "titles": [
+    {
+      "key": "t00-00801",
+      "scan_title": 2,
+      "seconds": 7122,
+      "chapters": 24,
+      "bytes": 40000000000,
+      "staged_path": "S:/staging/job-1/title_t00.mkv",
+      "final_path": "M:/Movies/F (2000)/F (2000) - 2160p.mkv",
+      "role": "feature",
+      "items": [
+        {
+          "id": "t00-00801 title",
+          "kind": "title",
+          "title": 2,
+          "stream": null,
+          "path": "S:/staging/job-1/title_t00.mkv",
+          "describe": "1:58:42   24 chapters   40.0 GB",
+          "stands": "feature",
+          "order_if_kept": null,
+          "answers": [
+            "feature",
+            "cut",
+            "not_wanted"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "t00-00801 audio 1",
+          "kind": "audio",
+          "title": 2,
+          "stream": 1,
+          "path": null,
+          "describe": "English  TrueHD Atmos 7.1",
+          "stands": "default",
+          "order_if_kept": 0,
+          "answers": [
+            "keep",
+            "default",
+            "commentary",
+            "drop"
+          ],
+          "evidence": [
+            {
+              "kind": "verdict",
+              "text": "kept, and played by default"
+            }
+          ]
+        },
+        {
+          "id": "t00-00801 audio 8",
+          "kind": "audio",
+          "title": 2,
+          "stream": 8,
+          "path": null,
+          "describe": "English  Dolby Digital 2.0",
+          "stands": "keep",
+          "order_if_kept": 1,
+          "answers": [
+            "keep",
+            "default",
+            "commentary",
+            "drop"
+          ],
+          "evidence": [
+            {
+              "kind": "verdict",
+              "text": "kept"
+            },
+            {
+              "kind": "note",
+              "text": "track 8 may be a commentary"
+            }
+          ]
+        },
+        {
+          "id": "t00-00801 sub 9",
+          "kind": "subtitle",
+          "title": 2,
+          "stream": 9,
+          "path": null,
+          "describe": "English  1,224 lines",
+          "stands": "regular",
+          "order_if_kept": null,
+          "answers": [
+            "regular",
+            "sdh",
+            "forced",
+            "commentary",
+            "drop"
+          ],
+          "evidence": [
+            {
+              "kind": "verdict",
+              "text": "kept as regular English, from the timing of its lines"
+            },
+            {
+              "kind": "events",
+              "text": "1,224 lines in the title"
+            },
+            {
+              "kind": "lines",
+              "text": "Where are you going?"
+            },
+            {
+              "kind": "lines",
+              "text": "Wait."
+            }
+          ]
+        },
+        {
+          "id": "t00-00801 sub 33",
+          "kind": "subtitle",
+          "title": 2,
+          "stream": 33,
+          "path": null,
+          "describe": "English  1,410 lines",
+          "stands": "regular",
+          "order_if_kept": null,
+          "answers": [
+            "regular",
+            "sdh",
+            "forced",
+            "commentary",
+            "drop"
+          ],
+          "evidence": [
+            {
+              "kind": "verdict",
+              "text": "kept as regular English, from the timing of its lines"
+            },
+            {
+              "kind": "events",
+              "text": "1,410 lines in the title"
+            },
+            {
+              "kind": "unread",
+              "text": "the time cap was reached"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

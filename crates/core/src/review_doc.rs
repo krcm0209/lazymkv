@@ -53,7 +53,7 @@ pub const REVIEW_FILE: &str = "review.json";
 pub const REVIEW_FORMAT: &str = "lazymkv review v1";
 
 /// How the job stands for review: held at the disposition gate, held after a disc copy, or filed (phase 3 design, part
-/// 6.2). Pull request 2 builds documents for `Gate` and `Filed` only. Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14.
+/// 6.2). Pull request 6 builds `AfterCopy` (T36-R19). Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HeldAs {
@@ -113,7 +113,7 @@ pub struct ReviewDoc {
     pub notes: Vec<Noted>,
     /// The points, in spec 8.8's order of reasons, then by title key.
     pub points: Vec<Point>,
-    /// Every ripped title, by key.
+    /// Every ripped title, by key; at a hold after the copy, every title the plan offers.
     pub titles: Vec<DocTitle>,
     /// Why a filed job cannot be filed again, as a sentence (T33-R13); None when it can, and always None for a held
     /// job. A document without the key reads as one that can be filed again.
@@ -215,12 +215,21 @@ pub struct DocTitle {
     pub seconds: Option<u32>,
     pub chapters: Option<u32>,
     pub bytes: Option<u64>,
-    /// The staged file's path to watch, as the engine shows it.
+    /// The scan's segment map of a title at a hold after the copy (T36-R19); None on every other document, and for a
+    /// title whose map is empty. Not written when None, so a gate's document is saved as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segments: Option<String>,
+    /// The staged file's path to watch, as the engine shows it; at a hold after the copy, the file of the copy to play.
     pub staged_path: Option<String>,
+    /// At a hold after the copy, a title whose record has no `copy_index`: the copy's scan does not list it, so it
+    /// cannot be given a role (T36-R12, sentence 17). Not written when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missing_from_copy: bool,
     /// The decision's final path as it stands.
     pub final_path: Option<String>,
     /// The role as it stands, in the answers' own words: `not_wanted`, `episode`, `cut <name>` for a feature with an
-    /// edition name that is not the theatrical cut (the decision's name, else the plan's), else `feature`.
+    /// edition name that is not the theatrical cut (the decision's name, else the plan's), else `feature`. Empty at a
+    /// hold after the copy, where nothing stands until the owner answers (T36-R28).
     pub role: String,
     /// The title's items: a film's title item first, then its audio items by stream, its subtitle items by stream,
     /// then its collision item. A title that is not wanted has only its title item.
@@ -374,6 +383,30 @@ const NOTHING_OPEN: &str = "nothing is open here, and each track can still be ch
 const IDENTITY_NOT_OPEN: &str = "nothing is open here, and the film can still be changed.";
 /// A titles point that no reason raised.
 const TITLES_NOT_OPEN: &str = "nothing is open here, and each title can still be changed.";
+/// The titles point of a hold after the copy (sentence 16), after the point's reasons.
+const COPIED_WHOLE: &str = "The disc was copied whole. Say which title is the film. Nothing is extracted until you do. \
+     Each title names a file of the copy to play.";
+/// A title of a hold after the copy that the copy's scan does not list, on the sheet (sentence 17).
+const NOT_IN_COPY: &str = "not in the copy's scan";
+
+/// The refusal of answers at a hold after the copy that give no title answer (sentence 11).
+fn no_title_after_copy(job: &str) -> String {
+    format!("job {job} is held after its copy: say which titles to extract (review {job})")
+}
+
+/// The refusal of answers at a hold after the copy that leave no title wanted (sentence 12).
+const NOTHING_TO_EXTRACT: &str =
+    "the answers leave no title to extract: give at least one title a role, or discard the job";
+
+/// The refusal of a role for a title the copy's scan does not list (sentence 13).
+fn not_in_copy(title: u32) -> String {
+    format!("title {title} is not in the copy's scan, so it cannot be extracted")
+}
+
+/// The refusal of a track or collision answer at a hold after the copy (sentence 15).
+fn tracks_after_copy(job: &str) -> String {
+    format!("job {job} is held after its copy: its tracks are answered once its titles are extracted")
+}
 
 /// The sentence of `reason`.
 fn sentence(reason: ReviewReason) -> &'static str {
@@ -866,13 +899,14 @@ fn title_reasons(title: &TitleRecord) -> Vec<ReviewReason> {
 }
 
 /// The refusal `build` gives for `record` when it has nothing to review (phase 3 design, part 6.2): `job <id> is
-/// <state>: there is nothing to review` for a state other than held at the disposition gate or Filed, else `job <id>
+/// <state>: there is nothing to review` for a state other than held (at the disposition gate or after the copy) or
+/// Filed, else `job <id>
 /// has no plan: there is nothing to review` for a job with no plan; None when there is something to review. A reader
 /// whose scan cannot be read gives this refusal before the scan's error (such a job may have no scan). Def: the final
 /// review (E-I4). Use: P3-T9, P3-T13.
 pub fn nothing_to_review(record: &JobRecord) -> Option<String> {
     match &record.state {
-        State::NeedsReview { held: Held::DispositionGate } | State::Filed => {}
+        State::NeedsReview { held: Held::DispositionGate | Held::AfterCopy } | State::Filed => {}
         other => return Some(format!("job {} is {}: there is nothing to review", record.id, other.as_str())),
     }
     record.plan.is_none().then(|| format!("job {} has no plan: there is nothing to review", record.id))
@@ -891,18 +925,23 @@ pub fn nothing_to_review(record: &JobRecord) -> Option<String> {
 /// the path gives no collision item or point. A TV job with tv_unmapped or a wanted title with no path gets
 /// `only_discard`, and none of its points can be answered (T34-R10). Err is `nothing_to_review`'s refusal first, and
 /// Err for a title or stream the scan lacks. A title whose final path is in `nothing_at` (and holds no file) has its
-/// collision point without an item and says nothing is there (phase 3 design, part 6.7). Def: P3-T4. Use: P3-T5,
-/// P3-T8, P3-T9, P3-T14.
+/// collision point without an item and says nothing is there (phase 3 design, part 6.7). A job held after its copy
+/// gets `after_copy`'s document. Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14.
 pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
     let record = inputs.record;
     if let Some(refusal) = nothing_to_review(record) {
         return Err(refusal);
     }
-    let (held, since_unix) = match &record.state {
-        State::Filed => (HeldAs::Filed, record.filed_unix.unwrap_or(record.updated_unix)),
-        _ => (HeldAs::Gate, record.updated_unix),
-    };
     let Some(plan) = record.plan.as_ref() else { unreachable!("nothing_to_review refuses a job with no plan") };
+    let held = match &record.state {
+        State::Filed => HeldAs::Filed,
+        State::NeedsReview { held: Held::AfterCopy } => return after_copy(inputs, plan),
+        _ => HeldAs::Gate,
+    };
+    let since_unix = match held {
+        HeldAs::Filed => record.filed_unix.unwrap_or(record.updated_unix),
+        _ => record.updated_unix,
+    };
     let filed = held == HeldAs::Filed;
     let every = inputs.all || filed;
     let tv = plan.kind == Kind::Tv;
@@ -987,7 +1026,9 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
             seconds: scanned.seconds,
             chapters: (scanned.chapters > 0).then_some(scanned.chapters),
             bytes: scanned.size,
+            segments: None,
             staged_path: inputs.staged.get(&title.key).cloned(),
+            missing_from_copy: false,
             final_path: title.decision.as_ref().and_then(|decision| decision.path.as_ref()).map(|path| path.path.clone()),
             role,
             items,
@@ -1041,20 +1082,116 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
         job: record.id.clone(),
         held,
         since_unix,
-        identity: DocIdentity {
-            step: plan.identity.step.as_str().to_string(),
-            confidence: plan.identity.confidence,
-            title: plan.identity.title.clone(),
-            year: plan.identity.year,
-            tmdb: plan.identity.tmdb,
-            candidates: candidates(plan, inputs.search),
-            searched: inputs.search.is_some(),
-        },
+        identity: doc_identity(plan, inputs.search),
         reasons: job_summary(record).review_reasons,
         notes: record.notes.clone(),
         points,
         titles,
         cannot_refile: (held == HeldAs::Filed).then(|| cannot_refile(inputs.rip)).flatten(),
+        only_discard,
+        tv,
+    })
+}
+
+/// The identity as the sheet shows it, with the list of `search` (T34-R12).
+fn doc_identity(plan: &Plan, search: Option<&TmdbSearch>) -> DocIdentity {
+    DocIdentity {
+        step: plan.identity.step.as_str().to_string(),
+        confidence: plan.identity.confidence,
+        title: plan.identity.title.clone(),
+        year: plan.identity.year,
+        tmdb: plan.identity.tmdb,
+        candidates: candidates(plan, search),
+        searched: search.is_some(),
+    }
+}
+
+/// The document of a job held after its copy (T36-R19): every title of the record (the titles the plan offers,
+/// T36-R8) with its scan's length, chapters, size and segment map, `inputs.staged`'s file of the copy to play, and a
+/// title item that stands as nothing, since the plan's roles are not answers (T36-R28). A title whose record has no
+/// `copy_index` is `missing_from_copy`, and its item carries sentence 17 as a note. The points: the identity point when
+/// the plan has an identity reason (or with `all`), and always the titles point, whose reasons are the job's titles
+/// reasons and copy_hash_errors when a title carries it (T36-R13), and whose sentence ends with sentence 16. No track,
+/// collision or rip point: nothing is extracted yet. A TV plan's job can only be kept or discarded (T36-R20).
+fn after_copy(inputs: &DocInputs<'_>, plan: &Plan) -> Result<ReviewDoc, String> {
+    let record = inputs.record;
+    let tv = plan.kind == Kind::Tv;
+    let only_discard = tv.then(|| ONLY_DISCARD.to_string());
+    let mut ordered: Vec<&TitleRecord> = record.titles.iter().collect();
+    ordered.sort_by(|a, b| a.key.cmp(&b.key));
+    let mut job_reasons = plan.reviews.clone();
+    let mut titles = Vec::new();
+    for title in ordered {
+        job_reasons.extend(title_reasons(title));
+        let scanned = inputs.disc.title(title.scan_title)?;
+        let staged = inputs.staged.get(&title.key);
+        let missing = title.copy_index.is_none();
+        let mut items = Vec::new();
+        if !tv {
+            let mut item = title_item(&title.key, scanned, staged, "");
+            if missing {
+                item.evidence.push(evidence("note", NOT_IN_COPY));
+            }
+            items.push(item);
+        }
+        titles.push(DocTitle {
+            key: title.key.clone(),
+            scan_title: title.scan_title,
+            seconds: scanned.seconds,
+            chapters: (scanned.chapters > 0).then_some(scanned.chapters),
+            bytes: scanned.size,
+            segments: Some(scanned.segment_map.clone()).filter(|map| !map.is_empty()),
+            staged_path: staged.cloned(),
+            missing_from_copy: missing,
+            final_path: None,
+            role: String::new(),
+            items,
+        });
+    }
+    let job_reasons = sorted_unique(job_reasons);
+    let mut points = Vec::new();
+    let identity: Vec<ReviewReason> =
+        job_reasons.iter().copied().filter(|reason| kind_of(*reason) == PointKind::Identity).collect();
+    if !identity.is_empty() || inputs.all {
+        points.push(Point {
+            kind: PointKind::Identity,
+            sentence: point_sentence(PointKind::Identity, &identity, &[]),
+            reasons: identity,
+            title_key: None,
+            answerable: only_discard.is_none(),
+            items: vec![IDENTITY_ID.to_string()],
+        });
+    }
+    let titles_raised: Vec<ReviewReason> = job_reasons
+        .iter()
+        .copied()
+        .filter(|reason| kind_of(*reason) == PointKind::Titles || *reason == ReviewReason::CopyHashErrors)
+        .collect();
+    let ids: Vec<String> = plan
+        .titles
+        .iter()
+        .filter(|planned| !tv && titles.iter().any(|shown| shown.key == planned.key))
+        .map(|planned| format!("{} title", planned.key))
+        .collect();
+    points.push(Point {
+        kind: PointKind::Titles,
+        sentence: point_sentence(PointKind::Titles, &titles_raised, &[COPIED_WHOLE.to_string()]),
+        reasons: titles_raised,
+        title_key: None,
+        answerable: !ids.is_empty() && only_discard.is_none(),
+        items: ids,
+    });
+    Ok(ReviewDoc {
+        format: DOC_FORMAT.to_string(),
+        job: record.id.clone(),
+        held: HeldAs::AfterCopy,
+        since_unix: record.updated_unix,
+        identity: doc_identity(plan, inputs.search),
+        reasons: job_summary(record).review_reasons,
+        notes: record.notes.clone(),
+        points,
+        titles,
+        cannot_refile: None,
         only_discard,
         tv,
     })
@@ -1177,7 +1314,8 @@ fn standing_role(item: &Item) -> Result<TitleRole, String> {
 /// `drop` drops it with none; `keep_both` and `replace` answer the collision of the item's path. A title item takes
 /// `feature`, `not_wanted` (the role `ignored`) or `cut <name>` (the name sanitised by `naming::cut_name`; a name that
 /// has none is refused with `title <n>'s cut needs a name of 1 to 32 characters`); once one title is given a word that
-/// differs from its role, every other title of the sheet is added with its role as it stands (T34-R8). The ID
+/// differs from its role, every other title of the sheet is added with its role as it stands (T34-R8), but not at a
+/// hold after the copy, where nothing stands (`naming_every_title` names them there). The ID
 /// `IDENTITY_ID` takes `movie <id>` or a number of `DocIdentity.candidates` counted from 1, which must be a film
 /// (T34-R11). A word equal to the item's `stands` gives nothing; a later pair for the same item replaces an earlier
 /// one. Err `no item "<id>" on this sheet` or `"<word>" is not an answer for <id> (<the item's words>)`. Def: P3-T4.
@@ -1249,8 +1387,9 @@ pub fn answers_of(doc: &ReviewDoc, words: &[(String, String)]) -> Result<Answers
             }
         }
     }
-    // Once one title has a role every title needs one: the others keep how they stand.
-    if !named.is_empty() {
+    // Once one title has a role every title needs one: the others keep how they stand. Nothing stands at a hold after
+    // the copy, where `naming_every_title` names the others not wanted (T36-R9).
+    if !named.is_empty() && doc.held != HeldAs::AfterCopy {
         for item in items_of(doc).filter(|item| item.kind == ItemKind::Title && !named.contains(&item.title)) {
             overrides.titles.push(TitleOverrideEntry { title: item.title, role: standing_role(item)? });
         }
@@ -1282,7 +1421,9 @@ enum Filed {
 /// its sentence, an `episodes` role (12), a title the sheet lacks (13), a title named twice, a title of the sheet with
 /// no role once one has (14), no title left to file (15), a cut without a usable name (16), and two titles that would
 /// be one file (16): two given `feature`, two cuts of one sanitised name without regard to case, or a cut named as the
-/// theatrical cut beside a title given `feature`.
+/// theatrical cut beside a title given `feature`. At a hold after the copy a title needs no role (T36-R9); in place of
+/// 14 and 15 come a role for a title the copy does not hold (pull request 6's sentence 13) and answers that want no
+/// title (its sentence 12), and a title the sheet lacks is one it does not offer.
 fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), String> {
     if entries.is_empty() {
         return Ok(());
@@ -1292,8 +1433,12 @@ fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), S
     }
     let title_items = items_of(doc).filter(|item| item.kind == ItemKind::Title);
     let shown: Vec<(u32, &str)> = title_items.map(|item| (item.title, title_key_of(item))).collect();
+    let after_copy = doc.held == HeldAs::AfterCopy;
     for entry in entries {
         if !shown.iter().any(|(number, _)| *number == entry.title) {
+            if after_copy {
+                return Err(format!("the answers name title {}, which this sheet does not offer", entry.title));
+            }
             return Err(format!(
                 "the answers name title {}, which this job did not rip: to file it, rip the disc again (rip-again)",
                 entry.title
@@ -1307,7 +1452,16 @@ fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), S
             return Err(named_twice(&format!("{key} title")));
         }
     }
-    if let Some((number, key)) = shown.iter().find(|(number, _)| !named.contains(number)) {
+    if after_copy {
+        // A title the answers do not name is not wanted (T36-R9), and a title the copy does not hold takes no role.
+        let missing = |title: u32| doc.titles.iter().any(|shown| shown.scan_title == title && shown.missing_from_copy);
+        if let Some(entry) = entries.iter().find(|entry| entry.role != TitleRole::Ignored && missing(entry.title)) {
+            return Err(not_in_copy(entry.title));
+        }
+        if entries.iter().all(|entry| entry.role == TitleRole::Ignored) {
+            return Err(NOTHING_TO_EXTRACT.to_string());
+        }
+    } else if let Some((number, key)) = shown.iter().find(|(number, _)| !named.contains(number)) {
         return Err(format!(
             "the answers do not say what title {number} ({key}) is: once one title has a role, every title needs one"
         ));
@@ -1357,8 +1511,10 @@ fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), S
 /// this sheet yet (ruling T32-R1); the title answers are refused as `check_titles` says. Two entries for one item (the
 /// same track, or two paths of the same collision) are refused with `the answers name <item id> twice`, since the
 /// first would otherwise win silently (P3-T8), and two `default` answers for one title's audio with `the answers make
-/// both <first id> and <second id> the default; a title has one default track` (final review, K-I1). Def: P3-T4. Use:
-/// P3-T5, P3-T8, P3-T9, P3-T14, phase 3 pull request 4 Tasks 7 and 11.
+/// both <first id> and <second id> the default; a title has one default track` (final review, K-I1). At a hold after
+/// the copy (T36-R10) a track or collision answer is refused (pull request 6's sentence 15), then answers with no
+/// title answer (its sentence 11), before `check_titles`. Labels are not `check`'s. Def: P3-T4. Use: P3-T5, P3-T8,
+/// P3-T9, P3-T14, phase 3 pull request 4 Tasks 7 and 11, phase 3 pull request 6 Task 9.
 pub fn check(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
     if doc.only_discard.is_some() {
         return Err(format!(
@@ -1374,6 +1530,15 @@ pub fn check(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
     }
     if overrides.season.is_some() {
         return Err("which season this is cannot be answered on this sheet yet".to_string());
+    }
+    if doc.held == HeldAs::AfterCopy {
+        let tracks = !overrides.audio.is_empty() || !overrides.subtitles.is_empty() || !overrides.collision.is_empty();
+        if tracks {
+            return Err(tracks_after_copy(&doc.job));
+        }
+        if overrides.titles.is_empty() {
+            return Err(no_title_after_copy(&doc.job));
+        }
     }
     check_titles(doc, &overrides.titles)?;
     let mut named: BTreeSet<String> = BTreeSet::new();
@@ -1414,6 +1579,22 @@ pub fn check(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
         once(&item.id)?;
     }
     Ok(())
+}
+
+/// The answers that are saved at a hold after the copy (T36-R9): `overrides` with a not-wanted entry added for every
+/// title of `doc` they do not name, sorted by title number; on any other document, `overrides` unchanged. Def: phase
+/// 3 pull request 6, Task 4. Use: Task 9.
+pub fn naming_every_title(doc: &ReviewDoc, mut overrides: Overrides) -> Overrides {
+    if doc.held != HeldAs::AfterCopy {
+        return overrides;
+    }
+    for title in &doc.titles {
+        if !overrides.titles.iter().any(|entry| entry.title == title.scan_title) {
+            overrides.titles.push(TitleOverrideEntry { title: title.scan_title, role: TitleRole::Ignored });
+        }
+    }
+    overrides.titles.sort_by_key(|entry| entry.title);
+    overrides
 }
 
 /// The three moments of a title, as fractions of its length, at which a subtitle track's lines are taken (ruling
@@ -1667,7 +1848,8 @@ fn standing(item: &Item) -> String {
 /// its sentence, its rows and what stands, the path each title files as, and last `only_discard`. Every point is shown
 /// in the document's order, numbered from 1. An identity point's rows are the identity's list (sentence 3), a titles
 /// point's are its titles, each with its path to watch (sentence 1), and every other point's are its tracks or its
-/// collision. Def: P3-T5. Use: P3-T9, P3-T13, P3-T14.
+/// collision. At a hold after the copy a title's row has its segment map and its file of the copy to play, and the
+/// titles point is open whatever its reasons. Def: P3-T5. Use: P3-T9, P3-T13, P3-T14.
 pub fn render(doc: &ReviewDoc) -> String {
     let when = day_month(doc.since_unix);
     let since = if doc.held == HeldAs::Filed { format!("Filed on {when}.") } else { format!("Held since {when}.") };
@@ -1678,7 +1860,11 @@ pub fn render(doc: &ReviewDoc) -> String {
             doc.only_discard.is_some()
                 || (matches!(point.kind, PointKind::Titles | PointKind::Identity) && !point.answerable)
         };
-        doc.points.iter().filter(|point| !point.reasons.is_empty() && waits(point) == later).count()
+        // A hold after the copy's titles point is open whatever its reasons: nothing is extracted until it is answered.
+        let is_open = |point: &Point| {
+            !point.reasons.is_empty() || (doc.held == HeldAs::AfterCopy && point.kind == PointKind::Titles)
+        };
+        doc.points.iter().filter(|point| is_open(point) && waits(point) == later).count()
     };
     let mut out = format!(
         "{since} Identified by {} ({:.2}). {}\n",
@@ -1708,7 +1894,7 @@ pub fn render(doc: &ReviewDoc) -> String {
         if point.kind == PointKind::Identity {
             identity_rows(&mut out, &indent, &doc.identity);
         } else if point.kind == PointKind::Titles {
-            title_rows(&mut out, &indent, &items);
+            title_rows(&mut out, &indent, &items, doc);
         } else if !items.is_empty() {
             out.push('\n');
             let names: Vec<String> = items
@@ -1779,12 +1965,32 @@ fn identity_rows(out: &mut String, indent: &str, identity: &DocIdentity) {
 }
 
 /// A titles point's rows (sentence 1): each title's key, facts and role, and its path to watch; then the roles as
-/// they stand. A point with no title item has none.
-fn title_rows(out: &mut String, indent: &str, items: &[&Item]) {
+/// they stand. A point with no title item has none. At a hold after the copy, where nothing stands, a title's row
+/// gives its segment map and sentence 17 where it applies in place of its role, then its file of the copy to play.
+fn title_rows(out: &mut String, indent: &str, items: &[&Item], doc: &ReviewDoc) {
     if items.is_empty() {
         return;
     }
     out.push('\n');
+    if doc.held == HeldAs::AfterCopy {
+        for item in items {
+            let key = title_key_of(item);
+            let mut row = format!("{indent}title {key}   {}", item.describe);
+            let shown = doc.titles.iter().find(|title| title.key == key);
+            if let Some(map) = shown.and_then(|title| title.segments.as_ref()) {
+                row.push_str(&format!("   segments {map}"));
+            }
+            if shown.is_some_and(|title| title.missing_from_copy) {
+                row.push_str(&format!("   {NOT_IN_COPY}"));
+            }
+            out.push_str(&row);
+            out.push('\n');
+            if let Some(path) = &item.path {
+                out.push_str(&format!("{indent}To play: {path}\n"));
+            }
+        }
+        return;
+    }
     for item in items {
         let (key, role) = (title_key_of(item), role_words(&item.stands));
         out.push_str(&format!("{indent}title {key}   {}   {role}\n", item.describe));
@@ -4115,5 +4321,346 @@ Held since 15 Jan. Identified by TMDb (0.90). One point is open and cannot be an
             "Titles t00-00801, t01-00805 and t02-00806 would be filed as one file. Say which is the film, name the \
              other as a cut, or mark it not wanted."
         );
+    }
+
+    // ---- The hold after the copy (phase 3 pull request 6, Task 4; rulings T36-R8 to T36-R10, T36-R13, T36-R19) ----
+
+    /// The pretty JSON of a gate's document as pull request 5 wrote it (`a_gate_document_has_no_new_key`).
+    const GATE_GOLDEN: &str = include_str!("../tests/fixtures/review-doc-gate.json");
+
+    #[test]
+    fn a_gate_document_has_no_new_key() {
+        let disc = film_disc();
+        let doc = sheet(&record(&disc), &disc, false);
+        let text = serde_json::to_string_pretty(&doc).unwrap();
+        assert_eq!(text, GATE_GOLDEN.replace("\r\n", "\n").trim_end(), "\n{text}");
+        assert!(!text.contains("segments") && !text.contains("missing_from_copy"), "{text}");
+    }
+
+    /// Sentence 16, exact.
+    const SENTENCE_16: &str = "The disc was copied whole. Say which title is the film. Nothing is extracted until you \
+         do. Each title names a file of the copy to play.";
+    /// The keys of a copy hold's three titles, scan titles 2, 5 and 7.
+    const COPY_KEYS: [&str; 3] = ["t00-00801", "t01-00805", "t02-00807"];
+    const THIRD: u32 = 7;
+    const THIRD_ID: &str = "t02-00807 title";
+
+    /// `rival_disc` with a third scan title, 7 (playlist 00807): video and English TrueHD Atmos 7.1 at 1; 0:45:00, 12
+    /// chapters, 9 GB, segments 5,6.
+    fn copy_disc() -> Disc {
+        let other: &[(u32, &[(u32, &str)])] = &[(0, UHD_VIDEO), (1, ENG_TRUEHD_ATMOS), (8, ENG_AC3_2CH), (9, ENG_PGS)];
+        let short: &[(u32, &[(u32, &str)])] = &[(0, UHD_VIDEO), (1, ENG_TRUEHD_ATMOS)];
+        let attrs: &[(u32, &str)] =
+            &[(8, "24"), (9, "1:58:42"), (11, "40000000000"), (16, "00801.mpls"), (26, "1,2,3")];
+        let attrs_5: &[(u32, &str)] = &[(8, "20"), (9, "1:40:00"), (11, "30000000000"), (16, "00805.mpls"), (26, "4")];
+        let attrs_7: &[(u32, &str)] = &[(8, "12"), (9, "0:45:00"), (11, "9000000000"), (16, "00807.mpls"), (26, "5,6")];
+        let titles = [(SCAN_TITLE, attrs, other), (5, attrs_5, other), (THIRD, attrs_7, short)];
+        disc(&parse(&scan_text(&[(1, "Blu-ray disc")], &titles))).unwrap()
+    }
+
+    /// A job held after its copy (T36-R7, T36-R28): a copy plan whose three candidates all carry the film's role, with
+    /// title_ambiguous; three title records with no rip and no decision, each with its index in the copy's scan.
+    fn copy_hold(disc: &Disc) -> JobRecord {
+        let mut held = record(disc);
+        held.state = State::NeedsReview { held: Held::AfterCopy };
+        let plan = held.plan.as_mut().unwrap();
+        plan.mode = Mode::Copy;
+        plan.reviews = vec![ReviewReason::TitleAmbiguous];
+        plan.evidence.candidates = vec![SCAN_TITLE, SECOND, THIRD];
+        let first = plan.titles[0].clone();
+        plan.titles = [SCAN_TITLE, SECOND, THIRD]
+            .into_iter()
+            .zip(COPY_KEYS)
+            .map(|(number, key)| {
+                let scanned = disc.title(number).unwrap();
+                PlannedTitle {
+                    key: key.to_string(),
+                    title: number,
+                    seconds: scanned.seconds,
+                    size: scanned.size,
+                    source_file: scanned.source_file.clone(),
+                    ..first.clone()
+                }
+            })
+            .collect();
+        let first = held.titles[0].clone();
+        held.titles = [SCAN_TITLE, SECOND, THIRD]
+            .into_iter()
+            .zip(COPY_KEYS)
+            .enumerate()
+            .map(|(at, (number, key))| TitleRecord {
+                key: key.to_string(),
+                scan_title: number,
+                rip_index: None,
+                attempts: 0,
+                verified: false,
+                decision: None,
+                copy_index: Some(at as u32),
+                ..first.clone()
+            })
+            .collect();
+        held
+    }
+
+    /// The document of `record` with a path to play in the copy for each title but the last.
+    fn copy_doc(record: &JobRecord, disc: &Disc) -> ReviewDoc {
+        let staged: BTreeMap<String, String> = [("t00-00801", "00003"), ("t01-00805", "00004")]
+            .into_iter()
+            .map(|(key, clip)| (key.to_string(), format!("S:/staging/job-1/backup/BDMV/STREAM/{clip}.m2ts")))
+            .collect();
+        let none = BTreeMap::new();
+        build(&DocInputs {
+            record,
+            disc,
+            staged: &staged,
+            lines: &BTreeMap::new(),
+            unread: &BTreeMap::new(),
+            collisions: &none,
+            nothing_at: &BTreeSet::new(),
+            all: false,
+            rip: RipCheck::Kept,
+            search: None,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_copy_hold_offers_every_candidate_with_scan_data_only() {
+        let disc = copy_disc();
+        let held = copy_hold(&disc);
+        assert_eq!(nothing_to_review(&held), None);
+        let doc = copy_doc(&held, &disc);
+        assert_eq!((doc.format.as_str(), doc.held), (DOC_FORMAT, HeldAs::AfterCopy));
+        assert_eq!(doc.points.len(), 1, "{:?}", doc.points);
+        let point = &doc.points[0];
+        assert_eq!((point.kind, point.title_key.as_deref(), point.answerable), (PointKind::Titles, None, true));
+        assert_eq!(point.reasons, vec![ReviewReason::TitleAmbiguous]);
+        assert!(point.sentence.ends_with(SENTENCE_16), "{}", point.sentence);
+        assert_eq!(point.items, vec![FIRST_ID, SECOND_ID, THIRD_ID]);
+        let facts: Vec<(&str, u32, Option<u32>, Option<u32>, Option<u64>, Option<&str>)> = doc
+            .titles
+            .iter()
+            .map(|title| {
+                let segments = title.segments.as_deref();
+                (title.key.as_str(), title.scan_title, title.seconds, title.chapters, title.bytes, segments)
+            })
+            .collect();
+        assert_eq!(
+            facts,
+            vec![
+                ("t00-00801", 2, Some(7122), Some(24), Some(40_000_000_000), Some("1,2,3")),
+                ("t01-00805", 5, Some(6000), Some(20), Some(30_000_000_000), Some("4")),
+                ("t02-00807", 7, Some(2700), Some(12), Some(9_000_000_000), Some("5,6")),
+            ]
+        );
+        let paths: Vec<Option<&str>> = doc.titles.iter().map(|title| title.staged_path.as_deref()).collect();
+        let clip = |n: &str| format!("S:/staging/job-1/backup/BDMV/STREAM/{n}.m2ts");
+        assert_eq!(paths, vec![Some(clip("00003").as_str()), Some(clip("00004").as_str()), None]);
+        for title in &doc.titles {
+            // One title item each, standing as nothing yet: the plan's roles are not answers (T36-R28).
+            assert_eq!(title.items.len(), 1, "{:?}", title.items);
+            let only = &title.items[0];
+            assert_eq!((only.kind, only.stands.as_str(), title.role.as_str()), (ItemKind::Title, "", ""));
+            assert_eq!(only.path, title.staged_path);
+            assert!(!title.missing_from_copy && title.final_path.is_none());
+        }
+        assert_eq!(
+            question(item(&doc, FIRST_ID)),
+            "title t00-00801 is:  f the film   c a named cut   n not wanted     [Enter = leave unanswered]"
+        );
+        assert_eq!(answer_line(item(&doc, FIRST_ID), "feature"), "title t00-00801: the film");
+        let text = serde_json::to_string(&doc).unwrap();
+        assert!(text.contains(r#""held":"after_copy""#) && text.contains(r#""segments":"1,2,3""#), "{text}");
+        assert!(!text.contains("missing_from_copy"), "{text}");
+        assert_eq!(serde_json::from_str::<ReviewDoc>(&text).unwrap(), doc);
+        // Every other hold of a copy job still has nothing to review.
+        let mut copying = held.clone();
+        copying.state = State::Ejected { after_copy: true };
+        assert!(nothing_to_review(&copying).is_some());
+    }
+
+    #[test]
+    fn a_copy_hold_with_no_identity_asks_for_the_film_too() {
+        let disc = copy_disc();
+        let mut held = copy_hold(&disc);
+        let found = unknown(&disc).plan.unwrap().identity;
+        let plan = held.plan.as_mut().unwrap();
+        (plan.identity, plan.identity_confidence) = (found, 0.0);
+        plan.reviews = vec![ReviewReason::IdentityUnknown];
+        let doc = copy_doc(&held, &disc);
+        let kinds: Vec<(PointKind, bool)> = doc.points.iter().map(|point| (point.kind, point.answerable)).collect();
+        assert_eq!(kinds, vec![(PointKind::Identity, true), (PointKind::Titles, true)]);
+        assert_eq!(doc.points[0].items, vec![IDENTITY_ID]);
+        // With no reason of its own the titles point is still there, with sentence 16 alone.
+        assert_eq!(doc.points[1].reasons, vec![]);
+        assert_eq!(doc.points[1].sentence, format!("Titles: t{}", &SENTENCE_16[1..]));
+        let answers = answers_of(&doc, &words(&[(IDENTITY_ID, "movie 900001"), (SECOND_ID, "feature")])).unwrap();
+        assert_eq!(answers.overrides.identity, Some(TmdbIdentity { kind: TmdbKind::Movie, id: 900001 }));
+        assert_eq!(check(&doc, &answers.overrides), Ok(()));
+        let text = render(&doc);
+        let head = "Held since 15 Jan. Identified by no database (0.00). 2 points need your answer.\n";
+        assert!(text.starts_with(head), "{text}");
+        // Without a plan's identity reason there is no identity point.
+        assert!(copy_doc(&copy_hold(&disc), &disc).points.iter().all(|point| point.kind != PointKind::Identity));
+    }
+
+    #[test]
+    fn a_title_the_copy_does_not_hold_is_marked_and_takes_no_role() {
+        let disc = copy_disc();
+        let mut held = copy_hold(&disc);
+        held.titles[2].copy_index = None;
+        let doc = copy_doc(&held, &disc);
+        let marked: Vec<bool> = doc.titles.iter().map(|title| title.missing_from_copy).collect();
+        assert_eq!(marked, vec![false, false, true]);
+        let third = item(&doc, THIRD_ID);
+        let note = Evidence { kind: "note".to_string(), text: "not in the copy's scan".to_string() };
+        assert_eq!(third.evidence, vec![note]);
+        assert!(serde_json::to_string(&doc).unwrap().contains(r#""missing_from_copy":true"#));
+        let text = render(&doc);
+        let row = "   title t02-00807   0:45:00   12 chapters   9.0 GB   segments 5,6   not in the copy's scan\n";
+        assert!(text.contains(row), "{text}");
+        let refused = Err("title 7 is not in the copy's scan, so it cannot be extracted".to_string());
+        for role in [TitleRole::Feature, cut("Made Up Cut")] {
+            assert_eq!(check(&doc, &roles(vec![entry(SCAN_TITLE, TitleRole::Ignored), entry(THIRD, role)])), refused);
+        }
+        // Not wanted is an answer it takes.
+        let one = roles(vec![entry(SCAN_TITLE, TitleRole::Feature), entry(THIRD, TitleRole::Ignored)]);
+        assert_eq!(check(&doc, &one), Ok(()));
+    }
+
+    #[test]
+    fn an_approval_after_the_copy_without_a_wanted_title_is_refused() {
+        let disc = copy_disc();
+        let doc = copy_doc(&copy_hold(&disc), &disc);
+        let no_title = "job job-1 is held after its copy: say which titles to extract (review job-1)";
+        assert_eq!(check(&doc, &Overrides::default()), Err(no_title.to_string()));
+        let nothing = "the answers leave no title to extract: give at least one title a role, or discard the job";
+        let all_not = roles(vec![
+            entry(SCAN_TITLE, TitleRole::Ignored),
+            entry(SECOND, TitleRole::Ignored),
+            entry(THIRD, TitleRole::Ignored),
+        ]);
+        assert_eq!(check(&doc, &all_not), Err(nothing.to_string()));
+        // Titles left unnamed are not wanted (T36-R9), so one not wanted leaves nothing either.
+        assert_eq!(check(&doc, &roles(vec![entry(SECOND, TitleRole::Ignored)])), Err(nothing.to_string()));
+        let tracks = "job job-1 is held after its copy: its tracks are answered once its titles are extracted";
+        let audio = vec![AudioTrackOverride { title: SCAN_TITLE, stream: 1, action: AudioOverride::Drop }];
+        let with_audio = Overrides { audio, ..roles(vec![entry(SCAN_TITLE, TitleRole::Feature)]) };
+        assert_eq!(check(&doc, &with_audio), Err(tracks.to_string()));
+        // A track answer is refused before a missing title answer.
+        let audio_only = Overrides { titles: vec![], ..with_audio.clone() };
+        assert_eq!(check(&doc, &audio_only), Err(tracks.to_string()));
+        let subtitles = vec![SubtitleTrackOverride { title: SECOND, stream: 9, action: SubtitleOverride::Drop }];
+        assert_eq!(check(&doc, &Overrides { subtitles, ..Overrides::default() }), Err(tracks.to_string()));
+        let collision = vec![CollisionAnswer { path: FINAL.to_string(), action: Collision::KeepBoth }];
+        assert_eq!(check(&doc, &Overrides { collision, ..Overrides::default() }), Err(tracks.to_string()));
+        // One title named is enough: the others need no role on this sheet.
+        assert_eq!(check(&doc, &roles(vec![entry(SECOND, TitleRole::Feature)])), Ok(()));
+        // The checks of T34-R8 stay.
+        let films = roles(vec![entry(SCAN_TITLE, TitleRole::Feature), entry(SECOND, TitleRole::Feature)]);
+        let one_file = "titles 2 and 5 are given the same role and name, so both would be one file";
+        assert_eq!(check(&doc, &films), Err(one_file.to_string()));
+        let nameless = roles(vec![entry(SECOND, cut("///"))]);
+        assert_eq!(check(&doc, &nameless), Err("title 5's cut needs a name of 1 to 32 characters".to_string()));
+        let episodes = roles(vec![entry(SECOND, TitleRole::Episodes { season: 1, episodes: vec![1] })]);
+        let given = "title 5 is given episodes, and lazymkv cannot file episodes yet";
+        assert_eq!(check(&doc, &episodes), Err(given.to_string()));
+        // A title the copy hold does not offer.
+        let elsewhere = roles(vec![entry(4, TitleRole::Feature)]);
+        let lacking = "the answers name title 4, which this sheet does not offer";
+        assert_eq!(check(&doc, &elsewhere), Err(lacking.to_string()));
+    }
+
+    #[test]
+    fn titles_the_answers_do_not_name_are_not_wanted() {
+        let disc = copy_disc();
+        let doc = copy_doc(&copy_hold(&disc), &disc);
+        // Naming one title gives that title alone; nothing stands for the others.
+        let answers = answers_of(&doc, &words(&[(SECOND_ID, "feature")])).unwrap();
+        assert_eq!(answers.overrides.titles, vec![entry(SECOND, TitleRole::Feature)]);
+        let named = naming_every_title(&doc, answers.overrides.clone());
+        assert_eq!(
+            named.titles,
+            vec![
+                entry(SCAN_TITLE, TitleRole::Ignored),
+                entry(SECOND, TitleRole::Feature),
+                entry(THIRD, TitleRole::Ignored)
+            ]
+        );
+        assert_eq!(Overrides { titles: vec![], ..named.clone() }, Overrides { titles: vec![], ..answers.overrides });
+        assert_eq!(check(&doc, &named), Ok(()));
+        // A cut keeps its name, and a title named not wanted stays so.
+        let given = roles(vec![entry(THIRD, cut("Made Up Cut")), entry(SCAN_TITLE, TitleRole::Ignored)]);
+        let named = naming_every_title(&doc, given);
+        assert_eq!(
+            named.titles,
+            vec![
+                entry(SCAN_TITLE, TitleRole::Ignored),
+                entry(SECOND, TitleRole::Ignored),
+                entry(THIRD, cut("Made Up Cut"))
+            ]
+        );
+        // On a gate's document the answers are unchanged.
+        let gate = rival_sheet(&rival_disc());
+        let one = roles(vec![entry(SECOND, TitleRole::Feature)]);
+        assert_eq!(naming_every_title(&gate, one.clone()), one);
+        assert_eq!(naming_every_title(&gate, Overrides::default()), Overrides::default());
+    }
+
+    #[test]
+    fn a_copy_hold_shows_hash_errors() {
+        let disc = copy_disc();
+        let mut held = copy_hold(&disc);
+        for title in &mut held.titles {
+            title.rip_reviews = vec![ReviewReason::CopyHashErrors];
+        }
+        let doc = copy_doc(&held, &disc);
+        // No rip point: the hash errors are said on the titles point.
+        assert_eq!(doc.points.len(), 1, "{:?}", doc.points);
+        let point = &doc.points[0];
+        assert_eq!(point.kind, PointKind::Titles);
+        assert_eq!(point.reasons, vec![ReviewReason::TitleAmbiguous, ReviewReason::CopyHashErrors]);
+        assert!(point.sentence.contains(&capitalised(COPY_HASH_ERRORS)), "{}", point.sentence);
+        assert!(point.sentence.ends_with(SENTENCE_16), "{}", point.sentence);
+        assert!(doc.reasons.contains(&ReviewReason::CopyHashErrors));
+        let text = render(&doc);
+        let said = "   The copy of the disc finished, but parts of it failed their checks, so some";
+        assert!(text.contains(said), "{text}");
+    }
+
+    #[test]
+    fn the_sheet_of_a_copy_hold_lists_each_title_with_its_segments_and_file_to_play() {
+        let disc = copy_disc();
+        let mut held = copy_hold(&disc);
+        held.titles[2].copy_index = None;
+        let text = render(&copy_doc(&held, &disc));
+        let expected = "\
+Held since 15 Jan. Identified by TMDb (0.90). One point needs your answer.
+
+1. Titles: lazymkv cannot tell which title on the disc is the film.
+   Several titles look alike, or the likeliest one runs far from the film's length.
+   The disc was copied whole.
+   Say which title is the film.
+   Nothing is extracted until you do.
+   Each title names a file of the copy to play.
+
+   title t00-00801   1:58:42   24 chapters   40.0 GB   segments 1,2,3
+   To play: S:/staging/job-1/backup/BDMV/STREAM/00003.m2ts
+   title t01-00805   1:40:00   20 chapters   30.0 GB   segments 4
+   To play: S:/staging/job-1/backup/BDMV/STREAM/00004.m2ts
+   title t02-00807   0:45:00   12 chapters   9.0 GB   segments 5,6   not in the copy's scan
+";
+        assert_eq!(text, expected, "\n{text}");
+    }
+
+    #[test]
+    fn a_tv_plan_held_after_its_copy_can_only_be_kept_or_discarded() {
+        let disc = copy_disc();
+        let mut held = copy_hold(&disc);
+        held.plan.as_mut().unwrap().kind = Kind::Tv;
+        let doc = copy_doc(&held, &disc);
+        assert_eq!(doc.only_discard.as_deref(), Some(ONLY_DISCARD));
+        assert!(doc.points.iter().all(|point| !point.answerable), "{:?}", doc.points);
+        assert!(check(&doc, &roles(vec![entry(SECOND, TitleRole::Feature)])).is_err());
     }
 }
