@@ -496,6 +496,47 @@ pub fn same_scan_title(a: &Title, b: &Title) -> bool {
     same_source(&a.source(), &b.source()) && segment_maps_agree(&a.segment_map, &b.segment_map) && durations_match
 }
 
+/// The `MSG:3309` lines of a parsed scan, "Title X is equal to title Y and was skipped": each one's last two
+/// parameters, the skipped file and the kept file, in the scan's order (T36-E9). A line with fewer than two
+/// parameters is left out.
+pub fn equal_titles(scan: &Scan) -> Vec<(String, String)> {
+    scan.messages
+        .iter()
+        .filter(|message| message.code == 3309)
+        .filter_map(|message| match message.params.as_slice() {
+            [.., skipped, kept] => Some((skipped.clone(), kept.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The number of the one title of `copy` that is `title` (T36-R12, T36-E9), or None when none is or several are. A
+/// title of `copy` is it when `same_scan_title` holds. When no title of `copy` has that, it is the one whose segment
+/// map agrees, whose duration is within `DURATION_MATCH_S`, and whose source file and `title`'s own are the two
+/// files of one pair of `equal`, in either order. Callers pass the pairs of both scans.
+pub fn match_in_copy(title: &Title, copy: &Disc, equal: &[(String, String)]) -> Option<u32> {
+    let same: Vec<u32> = copy.titles.values().filter(|other| same_scan_title(title, other)).map(|t| t.number).collect();
+    match same.as_slice() {
+        [one] => return Some(*one),
+        [] => {}
+        _ => return None,
+    }
+    let own = title.source_file.as_deref()?;
+    let tied = |other: &Title| {
+        let Some(file) = other.source_file.as_deref() else {
+            return false;
+        };
+        let near = matches!((title.seconds, other.seconds), (Some(x), Some(y)) if x.abs_diff(y) <= DURATION_MATCH_S);
+        near && segment_maps_agree(&title.segment_map, &other.segment_map)
+            && equal.iter().any(|(a, b)| (a == own && b == file) || (b == own && a == file))
+    };
+    let through: Vec<u32> = copy.titles.values().filter(|other| tied(other)).map(|t| t.number).collect();
+    match through.as_slice() {
+        [one] => Some(*one),
+        _ => None,
+    }
+}
+
 /// The `<di:name>` text of `BDMV/META/DL/bdmt_*.xml` (the first `<di:name>` element's text, entities `&amp;`, `&lt;`, `&gt;`,
 /// `&quot;`, `&apos;` decoded, surrounding whitespace trimmed, a leading byte-order mark ignored); None when the text has
 /// none, when that element is empty or holds only whitespace, or when it is not closed. A start tag with attributes
@@ -1285,6 +1326,85 @@ mod tests {
         assert!(same_scan_title(&at_disc_time, &feature(0, "00800.mpls", "6", "1:59:08")));
         assert!(!same_scan_title(&at_disc_time, &feature(0, "00800.mpls", "6", "1:59:13")));
         assert!(!same_scan_title(&at_disc_time, &feature(0, "00800.mpls", "6", "1:59:07")));
+    }
+
+    /// A made-up scan's MSG:3309 line: the skipped file, then the kept file.
+    fn equal_line(skipped: &str, kept: &str) -> String {
+        format!(
+            "MSG:3309,0,2,\"Title {skipped} is equal to title {kept} and was skipped\",\"Title %1 is equal to title %2 \
+             and was skipped\",\"{skipped}\",\"{kept}\"\n"
+        )
+    }
+
+    /// A `Disc` of these titles: (number, source file, segment map, duration).
+    fn copy_of(titles: &[(u32, &str, &str, &str)]) -> Disc {
+        let titles: Vec<(u32, Vec<(u32, &str)>)> = titles
+            .iter()
+            .map(|(number, source, map, duration)| (*number, vec![(9, *duration), (16, *source), (26, *map)]))
+            .collect();
+        let borrowed: Vec<(u32, &[(u32, &str)], &[(u32, &[(u32, &str)])])> =
+            titles.iter().map(|(number, attrs)| (*number, attrs.as_slice(), &[][..])).collect();
+        disc(&parse(&scan_text(&[(1, "Blu-ray disc")], &borrowed))).unwrap()
+    }
+
+    #[test]
+    fn a_title_is_matched_by_exactly_one_copy_title() {
+        let title = feature(3, "00800.mpls", "6", "1:59:10");
+        let one = copy_of(&[(0, "00800.mpls", "6", "1:59:10"), (1, "00055.mpls", "7", "0:05:40")]);
+        assert_eq!(match_in_copy(&title, &one, &[]), Some(0));
+        let none = copy_of(&[(0, "00055.mpls", "7", "0:05:40")]);
+        assert_eq!(match_in_copy(&title, &none, &[]), None);
+        let two = copy_of(&[(0, "00800.mpls", "6", "1:59:10"), (5, "00800.mpls", "6", "1:59:11")]);
+        assert_eq!(match_in_copy(&title, &two, &[]), None);
+        let other_file = copy_of(&[(3, "00801.mpls", "6", "1:59:10")]);
+        assert_eq!(match_in_copy(&title, &other_file, &[]), None);
+    }
+
+    #[test]
+    fn the_equal_title_lines_of_a_scan_are_read() {
+        let text = format!(
+            "{}{}{}",
+            scan_text_with_messages("2.1.0", false, &[(1, "Blu-ray disc")], &[]),
+            equal_line("00801.mpls", "00040.mpls"),
+            equal_line("00055.mpls", "00056.mpls"),
+        );
+        let scan = parse(&text);
+        assert_eq!(
+            equal_titles(&scan),
+            [
+                ("00801.mpls".to_string(), "00040.mpls".to_string()),
+                ("00055.mpls".to_string(), "00056.mpls".to_string())
+            ]
+        );
+        let none = parse(&scan_text_with_messages("2.1.0", false, &[(1, "Blu-ray disc")], &[]));
+        assert_eq!(equal_titles(&none), Vec::<(String, String)>::new());
+    }
+
+    #[test]
+    fn a_title_is_matched_through_an_equal_title_line() {
+        let title = feature(2, "00801.mpls", "8,9", "1:30:00");
+        let copy = copy_of(&[(0, "00040.mpls", "8,9", "1:30:01"), (1, "00055.mpls", "7", "0:05:40")]);
+        let pair = ("00801.mpls".to_string(), "00040.mpls".to_string());
+        let reversed = ("00040.mpls".to_string(), "00801.mpls".to_string());
+        assert_eq!(match_in_copy(&title, &copy, &[pair.clone()]), Some(0));
+        assert_eq!(match_in_copy(&title, &copy, &[reversed]), Some(0));
+        assert_eq!(match_in_copy(&title, &copy, &[]), None);
+        let unrelated = ("00801.mpls".to_string(), "00055.mpls".to_string());
+        assert_eq!(match_in_copy(&title, &copy, &[unrelated]), None);
+        let other_map = copy_of(&[(0, "00040.mpls", "8,10", "1:30:00")]);
+        assert_eq!(match_in_copy(&title, &other_map, &[pair.clone()]), None);
+        let late = copy_of(&[(0, "00040.mpls", "8,9", "1:30:03")]);
+        assert_eq!(match_in_copy(&title, &late, &[pair.clone()]), None);
+        let two = copy_of(&[(0, "00040.mpls", "8,9", "1:30:00"), (4, "00040.mpls", "8,9", "1:30:01")]);
+        assert_eq!(match_in_copy(&title, &two, &[pair]), None);
+    }
+
+    #[test]
+    fn a_title_with_its_own_source_file_in_the_copy_is_not_matched_through_a_pair() {
+        let title = feature(2, "00801.mpls", "8,9", "1:30:00");
+        let copy = copy_of(&[(0, "00040.mpls", "8,9", "1:30:00"), (7, "00801.mpls", "8,9", "1:30:00")]);
+        let pair = ("00801.mpls".to_string(), "00040.mpls".to_string());
+        assert_eq!(match_in_copy(&title, &copy, &[pair]), Some(7));
     }
 
     #[test]

@@ -766,6 +766,7 @@ mod tests {
             rip_again: false, profile: "job.mmcp.xml".to_string(), plan: Some(plan.clone()),
             titles: Vec::<TitleRecord>::new(), filed_unix: None, collisions: vec![], notes: vec![], tuning_copy: None,
             rip_deleted_unix: None,
+            copy_read_failures: 0,
         };
         let shares = FakeShares::new();
         for staged in [false, true] {

@@ -139,6 +139,7 @@ mod tests {
             key: key.to_string(), scan_title: 0, rip_index: Some(0), attempts: 1, verified: true, verify_failures: 0,
             read_errors: vec![], rip_reviews: vec![], decision: None, filed: None, in_library: None,
             rip_started_ms: None,
+            copy_index: None,
         }
     }
 
@@ -148,6 +149,7 @@ mod tests {
             drive: "tok0".to_string(), created_unix: 1, updated_unix: 1, state, message: None, rip_again: false,
             profile: JOB_PROFILE_FILE.to_string(), plan: None, titles: keys.iter().map(|key| title(key)).collect(),
             filed_unix, collisions: vec![], notes: vec![], tuning_copy: None, rip_deleted_unix: None,
+            copy_read_failures: 0,
         }
     }
 

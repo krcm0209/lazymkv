@@ -1279,6 +1279,7 @@ impl Step<'_> {
                 filed: None,
                 in_library: None,
                 rip_started_ms: None,
+                copy_index: None,
             })
             .collect();
         if !self.post_edit(move |record| {
@@ -3369,7 +3370,7 @@ mod tests {
         let mut title = TitleRecord {
             key: "t00-00800".to_string(), scan_title: 0, rip_index: None, attempts: 1, verified: false,
             verify_failures: 0, read_errors: Vec::new(), rip_reviews: Vec::new(), decision: None, filed: None,
-            in_library: None, rip_started_ms: Some(1_700_000_000_123),
+            in_library: None, rip_started_ms: Some(1_700_000_000_123), copy_index: None,
         };
         assert_eq!(rip_started_text(&title, &host).as_deref(), Some("2023-11-14 22:13:20.123"));
         title.rip_started_ms = None;

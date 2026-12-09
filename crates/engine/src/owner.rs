@@ -931,6 +931,7 @@ fn new_record(id: &str, meta: &DiscMeta, drive: &str, now: u64) -> JobRecord {
         notes: Vec::new(),
         tuning_copy: None,
         rip_deleted_unix: None,
+        copy_read_failures: 0,
     }
 }
 

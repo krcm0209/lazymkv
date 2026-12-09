@@ -579,7 +579,7 @@ impl Ending {
         match call {
             Call::DriveList => Ending::DriveList,
             Call::Scan => Ending::Scan { seen_5011: false },
-            Call::Rip { .. } => Ending::Rip,
+            Call::Rip { .. } | Call::Backup => Ending::Rip,
         }
     }
 

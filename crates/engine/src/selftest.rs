@@ -963,6 +963,7 @@ mod tests {
             notes: vec![],
             tuning_copy: None,
             rip_deleted_unix: None,
+            copy_read_failures: 0,
         }
     }
 

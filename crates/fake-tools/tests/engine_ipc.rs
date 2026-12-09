@@ -168,6 +168,7 @@ fn seed(h: &Harness, n: u64, state: State) -> String {
         created_unix: n, updated_unix: n, state, message: None, rip_again: false, profile: "job.mmcp.xml".to_string(),
         plan: None, titles: vec![], filed_unix: None, collisions: vec![], notes: vec![], tuning_copy: None,
         rip_deleted_unix: None,
+        copy_read_failures: 0,
     };
     let dir = h.data().join("jobs").join(&id);
     fs::create_dir_all(&dir).unwrap();

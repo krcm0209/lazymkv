@@ -952,6 +952,7 @@ fn held_job(id: &str, state: State, rip_deleted_unix: Option<u64>) -> Job {
         notes: vec![],
         tuning_copy: None,
         rip_deleted_unix,
+        copy_read_failures: 0,
     };
     Job {
         record,

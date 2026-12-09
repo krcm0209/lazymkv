@@ -2024,12 +2024,14 @@ mod tests {
                 filed: None,
                 in_library: None,
                 rip_started_ms: None,
+                copy_index: None,
             }],
             filed_unix: None,
             collisions: vec![],
             notes: vec![],
             tuning_copy: None,
             rip_deleted_unix: None,
+            copy_read_failures: 0,
         }
     }
 

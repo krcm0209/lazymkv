@@ -109,6 +109,15 @@ pub struct JobRecord {
     /// Def: T35-4. Use: T35-13.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rip_deleted_unix: Option<u64>,
+    /// How many of the job's whole-disc copies failed on a read error (phase 3 PR 6, T36-R11). The second one falls
+    /// back to direct mode. Absent when 0, so a record written before the key existed reads and writes
+    /// byte-identical.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub copy_read_failures: u32,
+}
+
+fn is_zero(count: &u32) -> bool {
+    *count == 0
 }
 
 /// `titles` sorted by key (RP23), so that every writer's output is in the sorted form.
@@ -165,6 +174,10 @@ pub struct TitleRecord {
     /// part 7.4). Def: T3-9. Use: T3-9.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rip_started_ms: Option<u64>,
+    /// The title's number in the copy's scan, which can differ from `scan_title` (phase 3 PR 6, T36-R11). Absent
+    /// when the title has none, so an older record reads and writes byte-identical.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_index: Option<u32>,
 }
 
 /// A filed file's exact path, size and modification time (design part 7.3). Def: T6. Use: T24.
@@ -269,6 +282,7 @@ mod tests {
             notes: vec![],
             tuning_copy: None,
             rip_deleted_unix: None,
+            copy_read_failures: 0,
         }
     }
 
@@ -286,6 +300,7 @@ mod tests {
             filed: None,
             in_library: None,
             rip_started_ms: None,
+            copy_index: None,
         }
     }
 
@@ -500,6 +515,31 @@ mod tests {
             assert_eq!(serde_json::from_str::<JobRecord>(&text).unwrap(), record);
         }
         assert!(serde_json::from_str::<TuningCopy>(r#""Pending""#).is_err());
+    }
+
+    /// T36-R11: a record written before the copy keys existed reads and writes the same bytes.
+    #[test]
+    fn a_record_without_copy_keys_reads_and_writes_back_unchanged() {
+        let mut record = job();
+        record.titles = vec![title("t00-00800")];
+        let text = serde_json::to_string_pretty(&record).unwrap();
+        assert!(!text.contains("copy_read_failures") && !text.contains("copy_index"), "{text}");
+        let read: JobRecord = serde_json::from_str(&text).unwrap();
+        assert_eq!(read.copy_read_failures, 0);
+        assert_eq!(read.titles[0].copy_index, None);
+        assert_eq!(serde_json::to_string_pretty(&read).unwrap(), text);
+    }
+
+    #[test]
+    fn copy_keys_are_written_only_when_set() {
+        let mut record = job();
+        record.titles = vec![title("t00-00800")];
+        record.copy_read_failures = 1;
+        record.titles[0].copy_index = Some(4);
+        let text = serde_json::to_string(&record).unwrap();
+        assert!(text.contains(r#""copy_read_failures":1"#), "{text}");
+        assert!(text.contains(r#""copy_index":4"#), "{text}");
+        assert_eq!(serde_json::from_str::<JobRecord>(&text).unwrap(), record);
     }
 
     /// T35-R24 (design part 9.5): a record whose rip was never deleted early, every record written before this key

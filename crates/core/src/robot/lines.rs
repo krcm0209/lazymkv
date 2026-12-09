@@ -14,6 +14,8 @@ pub enum Call {
     Scan,
     /// A rip of one planned title: its index in the scan and how the index guard recognises it again.
     Rip { index: u32, source: TitleSource },
+    /// The whole-disc copy, `backup` (phase 3 PR 6, T36-R6). Only this call sets the `copy_*` fields of the summary.
+    Backup,
 }
 
 /// What one line tells the driver at once (design part 5.3). Def: T5. Use: T13.
@@ -59,8 +61,21 @@ pub struct RunSummary {
     pub title_failed: bool,
     /// `MSG:5011` was followed by a `TCOUNT` line.
     pub scan_complete: bool,
+    /// A `MSG:5070` or `MSG:5079` appeared in a copy (T36-R6). Set only while reading `Call::Backup`.
+    pub copy_done: bool,
+    /// A `MSG:5069` appeared in a copy. Set only while reading `Call::Backup`.
+    pub copy_failed: bool,
+    /// A `MSG:5079` appeared in a copy: it is done, with hash errors. Set only while reading `Call::Backup`.
+    pub copy_hash_errors: bool,
     /// Every `DRV` line's fields, in order.
     pub drives: Vec<Drive>,
+}
+
+impl RunSummary {
+    /// A copy ended well: it printed `MSG:5070` or `MSG:5079` and no `MSG:5069` (T36-R6).
+    pub fn copy_complete(&self) -> bool {
+        self.copy_done && !self.copy_failed
+    }
 }
 
 /// Spec 9.4's licence and key messages: today the rows of `MESSAGE_CLASSES`, each of class `Licence`, which
@@ -205,6 +220,14 @@ impl LineReader {
             }
             5003 | 5004 | 5037 => self.summary.title_failed = true,
             5011 => self.seen_5011 = true,
+            5069 | 5070 | 5079 if self.call == Call::Backup => match message.code {
+                5069 => self.summary.copy_failed = true,
+                5070 => self.summary.copy_done = true,
+                _ => {
+                    self.summary.copy_done = true;
+                    self.summary.copy_hash_errors = true;
+                }
+            },
             3307 | 3308 => self.note_file_title(&message),
             3028 => self.note_dvd_title(&message),
             5014 | 5015 => events.extend(self.fix_verdict()),
@@ -325,6 +348,66 @@ mod tests {
         assert!(!read(Call::Scan, &without).1.scan_complete);
         let reversed = ["TCOUNT:1".to_string(), msg(5011, "Operation successfully completed", &[])];
         assert!(!read(Call::Scan, &reversed).1.scan_complete);
+    }
+
+    fn done_5070() -> String {
+        msg(5070, "Backup done", &[])
+    }
+
+    #[test]
+    fn a_copy_is_done_at_5070_without_5069() {
+        let (_, summary) = read(Call::Backup, &[msg(1005, "x", &[]), done_5070()]);
+        assert!(summary.copy_done);
+        assert!(!summary.copy_failed);
+        assert!(!summary.copy_hash_errors);
+        assert!(summary.copy_complete());
+        assert!(!read(Call::Backup, &[msg(1005, "x", &[])]).1.copy_complete());
+    }
+
+    #[test]
+    fn a_5079_is_a_done_copy_with_hash_errors() {
+        let (_, summary) = read(Call::Backup, &[msg(5079, "Backup done with hash errors", &[])]);
+        assert!(summary.copy_done);
+        assert!(summary.copy_hash_errors);
+        assert!(!summary.copy_failed);
+        assert!(summary.copy_complete());
+    }
+
+    #[test]
+    fn a_5069_fails_the_copy_whatever_else_it_printed() {
+        let failed = msg(5069, "Backup failed", &[]);
+        let (_, after) = read(Call::Backup, &[done_5070(), failed.clone()]);
+        assert!(after.copy_done && after.copy_failed);
+        assert!(!after.copy_complete());
+        let (_, alone) = read(Call::Backup, &[failed]);
+        assert!(alone.copy_failed);
+        assert!(!alone.copy_complete());
+    }
+
+    #[test]
+    fn a_scan_never_sets_the_copy_fields() {
+        let (_, summary) = read(Call::Scan, &[done_5070(), msg(5079, "h", &[]), msg(5069, "f", &[])]);
+        assert!(!summary.copy_done && !summary.copy_failed && !summary.copy_hash_errors);
+        assert!(!summary.copy_complete());
+        let (_, rip) = read(rip_file(0), &[done_5070()]);
+        assert!(!rip.copy_done);
+    }
+
+    #[test]
+    fn a_copy_reads_progress_and_read_errors_as_a_rip_does() {
+        let lines = ["PRGV:10,20,100".to_string(), "PRGV:10,20,100".to_string(), msg(2003, "Error", &["a", "b", "c"])];
+        let (copy_events, copy) = read(Call::Backup, &lines);
+        let (rip_events, rip) = read(rip_file(0), &lines);
+        assert_eq!(copy_events, rip_events);
+        assert_eq!(
+            copy_events,
+            [
+                LineEvent::Progress { fraction: 0.2, moved: true },
+                LineEvent::Progress { fraction: 0.2, moved: false },
+                LineEvent::ReadError,
+            ]
+        );
+        assert!(copy.read_errors && rip.read_errors);
     }
 
     #[test]
