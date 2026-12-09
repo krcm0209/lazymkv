@@ -16,7 +16,7 @@ use crate::lookup::{DescriptionKind, Kind};
 use crate::menu::AudioRole;
 use crate::naming::{cut_name, edition_label, is_hiding_mark, EDITION_MAX_CHARS};
 use crate::plan::movie::is_theatrical;
-use crate::plan::{Plan, PlannedRole, PlannedTitle};
+use crate::plan::{Mode, Plan, PlannedRole, PlannedTitle};
 use crate::record::{JobRecord, TitleRecord};
 use crate::remembered::{
     AudioOverride, AudioTrackOverride, Collision, CollisionAnswer, Overrides, SubtitleOverride, SubtitleTrackOverride,
@@ -225,6 +225,11 @@ pub struct DocTitle {
     /// cannot be given a role (T36-R12, sentence 17). Not written when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub missing_from_copy: bool,
+    /// On a sheet after the extraction (not the hold after the copy) of a job whose plan is in copy mode, a title whose
+    /// record has no `rip_index`: it was never extracted from the copy, so it has no staged file and cannot be given a
+    /// role (T36-R21, T36-E21, sentences 14 and 23). Not written when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_extracted: bool,
     /// The decision's final path as it stands.
     pub final_path: Option<String>,
     /// The role as it stands, in the answers' own words: `not_wanted`, `episode`, `cut <name>` for a feature with an
@@ -401,6 +406,17 @@ const NOTHING_TO_EXTRACT: &str =
 /// The refusal of a role for a title the copy's scan does not list (sentence 13).
 fn not_in_copy(title: u32) -> String {
     format!("title {title} is not in the copy's scan, so it cannot be extracted")
+}
+
+/// The refusal of a role for a title of a filed copy job that was never extracted (sentence 14, T36-R21).
+fn not_extracted(title: u32) -> String {
+    format!("title {title} was not extracted from the copy: this version cannot extract it after the job is filed")
+}
+
+/// The refusal of a role for a title of a copy job that was never extracted, at a hold after its extraction (sentence
+/// 23, T36-E21).
+fn not_extracted_at_hold(title: u32) -> String {
+    format!("title {title} was not extracted from the copy: this version cannot extract it once the titles are chosen")
 }
 
 /// The refusal of a track or collision answer at a hold after the copy (sentence 15), and of a label there, which the
@@ -1030,6 +1046,7 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
             segments: None,
             staged_path: inputs.staged.get(&title.key).cloned(),
             missing_from_copy: false,
+            not_extracted: plan.mode == Mode::Copy && title.rip_index.is_none(),
             final_path: title.decision.as_ref().and_then(|decision| decision.path.as_ref()).map(|path| path.path.clone()),
             role,
             items,
@@ -1144,6 +1161,7 @@ fn after_copy(inputs: &DocInputs<'_>, plan: &Plan) -> Result<ReviewDoc, String> 
             segments: Some(scanned.segment_map.clone()).filter(|map| !map.is_empty()),
             staged_path: staged.cloned(),
             missing_from_copy: missing,
+            not_extracted: false,
             final_path: None,
             role: String::new(),
             items,
@@ -1424,7 +1442,9 @@ enum Filed {
 /// be one file (16): two given `feature`, two cuts of one sanitised name without regard to case, or a cut named as the
 /// theatrical cut beside a title given `feature`. At a hold after the copy a title needs no role (T36-R9); in place of
 /// 14 and 15 come a role for a title the copy does not hold (pull request 6's sentence 13) and answers that want no
-/// title (its sentence 12), and a title the sheet lacks is one it does not offer.
+/// title (its sentence 12), and a title the sheet lacks is one it does not offer. On a copy job's sheet after the
+/// extraction a role other than not wanted for a title never extracted is refused, with sentence 14 when filed and
+/// sentence 23 at a hold (T36-R21, T36-E21), after the title is known to the sheet and named once.
 fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), String> {
     if entries.is_empty() {
         return Ok(());
@@ -1452,6 +1472,15 @@ fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), S
             let key = shown.iter().find(|(number, _)| *number == entry.title).map_or("", |(_, key)| *key);
             return Err(named_twice(&format!("{key} title")));
         }
+    }
+    // A title of a copy job that was never extracted takes no role (T36-R21, T36-E21): sentence 14 on a filed job,
+    // sentence 23 at a hold after the extraction.
+    let never = |title: u32| doc.titles.iter().any(|shown| shown.scan_title == title && shown.not_extracted);
+    if let Some(entry) = entries.iter().find(|entry| entry.role != TitleRole::Ignored && never(entry.title)) {
+        return Err(match doc.held {
+            HeldAs::Filed => not_extracted(entry.title),
+            _ => not_extracted_at_hold(entry.title),
+        });
     }
     if after_copy {
         // A title the answers do not name is not wanted (T36-R9), and a title the copy does not hold takes no role.
@@ -4423,6 +4452,147 @@ Held since 15 Jan. Identified by TMDb (0.90). One point is open and cannot be an
             search: None,
         })
         .unwrap()
+    }
+
+    /// Sentence 14, exact, for scan title `title`.
+    fn sentence_14(title: u32) -> String {
+        format!("title {title} was not extracted from the copy: this version cannot extract it after the job is filed")
+    }
+
+    /// Sentence 23, exact, for scan title `title`.
+    fn sentence_23(title: u32) -> String {
+        format!(
+            "title {title} was not extracted from the copy: this version cannot extract it once the titles are chosen"
+        )
+    }
+
+    /// A job of `mode` in `state` after the copy was extracted (T36-R21, T36-E21): the first title is the film, the
+    /// other two are not wanted. The titles at the positions of `extracted` have a `rip_index`, as extraction posts.
+    fn after_extraction(disc: &Disc, mode: Mode, state: State, extracted: &[usize]) -> JobRecord {
+        let mut job = copy_hold(disc);
+        job.state = state;
+        job.filed_unix = Some(1_000);
+        for at in extracted {
+            job.titles[*at].rip_index = Some(*at as u32);
+        }
+        let plan = job.plan.as_mut().unwrap();
+        plan.mode = mode;
+        plan.titles[1].role = PlannedRole::NotWanted;
+        plan.titles[2].role = PlannedRole::NotWanted;
+        job
+    }
+
+    /// A job filed from a copy that extracted only the first title.
+    fn filed_copy(disc: &Disc, mode: Mode) -> JobRecord {
+        after_extraction(disc, mode, State::Filed, &[0])
+    }
+
+    /// A copy job held again at the disposition gate after its extraction of the first title.
+    fn gate_copy(disc: &Disc) -> JobRecord {
+        after_extraction(disc, Mode::Copy, State::NeedsReview { held: Held::DispositionGate }, &[0])
+    }
+
+    #[test]
+    fn a_filed_copy_jobs_sheet_lists_a_title_never_extracted_as_not_wanted_with_no_path() {
+        let disc = copy_disc();
+        let doc = sheet(&filed_copy(&disc, Mode::Copy), &disc, false);
+        assert_eq!(doc.held, HeldAs::Filed);
+        let never: Vec<bool> = doc.titles.iter().map(|title| title.not_extracted).collect();
+        assert_eq!(never, vec![false, true, true]);
+        for key in &COPY_KEYS[1..] {
+            let title = doc.titles.iter().find(|title| title.key == *key).unwrap();
+            assert_eq!((title.role.as_str(), title.staged_path.as_deref()), ("not_wanted", None));
+            let item = &title.items[0];
+            assert_eq!((item.stands.as_str(), item.path.as_deref()), ("not_wanted", None));
+        }
+        assert!(serde_json::to_string(&doc).unwrap().contains(r#""not_extracted":true"#));
+    }
+
+    #[test]
+    fn a_direct_jobs_sheet_never_carries_the_not_extracted_marker() {
+        let disc = copy_disc();
+        let doc = sheet(&filed_copy(&disc, Mode::Direct), &disc, false);
+        assert!(doc.titles.iter().all(|title| !title.not_extracted), "{:?}", doc.titles);
+        assert!(!serde_json::to_string(&doc).unwrap().contains("not_extracted"));
+    }
+
+    #[test]
+    fn a_document_saved_without_the_marker_still_reads() {
+        let disc = copy_disc();
+        let doc = sheet(&filed_copy(&disc, Mode::Copy), &disc, false);
+        let mut text: serde_json::Value = serde_json::to_value(&doc).unwrap();
+        for title in text["titles"].as_array_mut().unwrap() {
+            title.as_object_mut().unwrap().remove("not_extracted");
+        }
+        let read: ReviewDoc = serde_json::from_value(text).unwrap();
+        assert!(read.titles.iter().all(|title| !title.not_extracted));
+    }
+
+    #[test]
+    fn a_title_that_was_never_extracted_cannot_be_given_a_role_after_filing() {
+        let disc = copy_disc();
+        let doc = sheet(&filed_copy(&disc, Mode::Copy), &disc, false);
+        let given = |entries: Vec<TitleOverrideEntry>| check(&doc, &roles(entries));
+        let feature = || entry(SCAN_TITLE, TitleRole::Feature);
+        let no_role = |title| entry(title, TitleRole::Ignored);
+        // A feature, or a cut, for a title that was never extracted: sentence 14, for the title named.
+        let refused = given(vec![feature(), entry(SECOND, TitleRole::Feature)]);
+        assert_eq!(refused, Err(sentence_14(SECOND)));
+        let refused = given(vec![feature(), no_role(SECOND), entry(THIRD, cut("Extended Cut"))]);
+        assert_eq!(refused, Err(sentence_14(THIRD)));
+        // Not wanted is what it stands as, so it is taken; so is a role for the title that was extracted.
+        assert_eq!(given(vec![feature(), no_role(SECOND), no_role(THIRD)]), Ok(()));
+        let cut_it = given(vec![entry(SCAN_TITLE, cut("Extended Cut")), no_role(SECOND), no_role(THIRD)]);
+        assert_eq!(cut_it, Ok(()));
+    }
+
+    /// T36-E21: at a hold after the extraction the refusal is sentence 23, whose words do not say the job is filed.
+    #[test]
+    fn a_title_that_was_never_extracted_cannot_be_given_a_role_at_a_hold_after_the_extraction() {
+        let disc = copy_disc();
+        let doc = sheet(&gate_copy(&disc), &disc, false);
+        assert_eq!(doc.held, HeldAs::Gate);
+        let never: Vec<bool> = doc.titles.iter().map(|title| title.not_extracted).collect();
+        assert_eq!(never, vec![false, true, true]);
+        let given = |entries: Vec<TitleOverrideEntry>| check(&doc, &roles(entries));
+        let film = entry(SCAN_TITLE, TitleRole::Feature);
+        let none = |title| entry(title, TitleRole::Ignored);
+        let refused = given(vec![film.clone(), entry(SECOND, cut("Extended Cut")), none(THIRD)]);
+        assert_eq!(refused, Err(sentence_23(SECOND)));
+        assert_eq!(given(vec![film.clone(), none(SECOND), entry(THIRD, TitleRole::Feature)]), Err(sentence_23(THIRD)));
+        assert_eq!(given(vec![film, none(SECOND), none(THIRD)]), Ok(()));
+    }
+
+    /// T36-E21: the marker is a fact of the record. A title that was extracted and then answered as not wanted has a
+    /// `rip_index` and its file, so it is not marked and can be given a role again, on a filed job and at a hold.
+    #[test]
+    fn a_title_that_was_extracted_and_then_not_wanted_can_be_given_a_role_again() {
+        let disc = copy_disc();
+        let both = |state| after_extraction(&disc, Mode::Copy, state, &[0, 1]);
+        for state in [State::Filed, State::NeedsReview { held: Held::DispositionGate }] {
+            let doc = sheet(&both(state), &disc, false);
+            let never: Vec<bool> = doc.titles.iter().map(|title| title.not_extracted).collect();
+            assert_eq!(never, vec![false, false, true]);
+            let wanted = [entry(SCAN_TITLE, TitleRole::Feature), entry(SECOND, cut("Extended Cut"))];
+            let mut answers = wanted.to_vec();
+            answers.push(entry(THIRD, TitleRole::Ignored));
+            assert_eq!(check(&doc, &roles(answers)), Ok(()));
+            let mut third = wanted.to_vec();
+            third.push(entry(THIRD, TitleRole::Feature));
+            assert!(check(&doc, &roles(third)).is_err());
+        }
+    }
+
+    #[test]
+    fn a_direct_job_can_give_a_title_it_did_not_want_a_role_after_filing() {
+        let disc = copy_disc();
+        let doc = sheet(&filed_copy(&disc, Mode::Direct), &disc, false);
+        let given = vec![
+            entry(SCAN_TITLE, TitleRole::Feature),
+            entry(SECOND, cut("Extended Cut")),
+            entry(THIRD, TitleRole::Ignored),
+        ];
+        assert_eq!(check(&doc, &roles(given)), Ok(()));
     }
 
     #[test]

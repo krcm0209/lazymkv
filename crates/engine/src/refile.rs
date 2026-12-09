@@ -55,8 +55,8 @@ pub(crate) fn retention_ended(record: &JobRecord, retention_days: u32, now_unix:
 /// Runs on a worker thread. A record whose `rip_deleted_unix` is set is `DeletedEarly` with that second, before any
 /// share is asked (T35-R24). Otherwise: `reach` of the staging root, then one `.mkv` in the title's staging folder,
 /// `staged_dir` (`<staging>/<id>/extract/<key>/` for a title extracted from the copy, `<staging>/<id>/rip/<key>/`
-/// otherwise, T36-R18), per title that has one (`has_staged_file`: in copy mode a title not wanted was never
-/// extracted, T36-R29). An unset staging root is `Unanswered("staging_root is unset")`, a root that does not answer is
+/// otherwise, T36-R18), per title that has one (`has_staged_file`: in copy mode a title not wanted and never
+/// extracted has none, T36-R29, T36-E21). An unset staging root is `Unanswered("staging_root is unset")`, a root that does not answer is
 /// `Unanswered` with its reason, and the first title folder that is not there (read without following a link) or that
 /// does not hold exactly one ripped file (`mkv_files`) is `Gone`, with `retention_ended`'s value. A title folder that
 /// cannot be read or listed for any other reason is `Unanswered` with the error's text, `<folder>: <error>`. A folder
@@ -74,7 +74,7 @@ pub(crate) fn rip_state(job: &JobContext, shares: &dyn ShareConnector, now_unix:
         return RipState::Unanswered(why);
     }
     let plan = job.record.plan.as_ref();
-    for title in job.record.titles.iter().filter(|title| has_staged_file(plan, &title.key)) {
+    for title in job.record.titles.iter().filter(|title| has_staged_file(plan, title)) {
         let dir = staged_dir_of(root, &job.record.id, plan, title);
         let listed = match fs::symlink_metadata(&dir) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {

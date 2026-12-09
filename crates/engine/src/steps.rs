@@ -254,10 +254,16 @@ fn staged_titles(plan: &Plan) -> impl Iterator<Item = &PlannedTitle> {
     plan.titles.iter().filter(move |title| !copy || title.role != PlannedRole::NotWanted)
 }
 
-/// Whether the title `key` has a staged file (`staged_titles`): false only for a title `plan`, in copy mode, does not
-/// want; true with no plan. Def: T36-10. Use: `rip_state`, `read_evidence`.
-pub(crate) fn has_staged_file(plan: Option<&Plan>, key: &str) -> bool {
-    plan.is_none_or(|plan| plan.mode != Mode::Copy || staged_titles(plan).any(|title| title.key == key))
+/// Whether `title` has a staged file: false only for a title `plan`, in copy mode, does not want and that was never
+/// extracted (its record has no `rip_index`, which the extraction posts, T36-E21); true with no plan. A title that was
+/// extracted and then answered as not wanted keeps its file under `extract/`, as a Direct job's unwanted title keeps its
+/// rip. Def: T36-10. Changed: Task 12 (T36-E21). Use: `rip_state`, `read_evidence`.
+pub(crate) fn has_staged_file(plan: Option<&Plan>, title: &TitleRecord) -> bool {
+    plan.is_none_or(|plan| {
+        plan.mode != Mode::Copy
+            || title.rip_index.is_some()
+            || staged_titles(plan).any(|planned| planned.key == title.key)
+    })
 }
 
 /// The failure an extraction feeds (T36-R5): ExtractFailed with `failure`, but never as MediaReadError, whose row

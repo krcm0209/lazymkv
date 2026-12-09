@@ -1023,6 +1023,23 @@ mod tests {
         assert!(lines.contains(&format!("cleanup: {one}: deleted its staging folder")), "{lines:?}");
     }
 
+    /// Phase 3 pull request 6, Task 12: the deletion of a copied job's rip (a discard's, an early deletion's) takes the
+    /// whole copy and every extraction with it, and keeps only `replaced`.
+    #[test]
+    fn the_rip_deletion_of_a_copied_job_takes_the_copy_and_the_extractions() {
+        let folders = Scratch::new("cleanup-copy-deletion");
+        let root = staging(&folders);
+        let job = folders.0.join("staging").join(id(1));
+        folders.write(&format!("staging/{}/backup/BDMV/STREAM/00001.m2ts", id(1)), "a");
+        folders.write(&format!("staging/{}/extract/t00-00800/title_t00.mkv", id(1)), "b");
+        folders.write(&format!("staging/{}/rip/t01-00801/title_t01.mkv", id(1)), "c");
+        folders.write(&format!("staging/{}/{REPLACED_FOLDER}/old.mkv", id(1)), "d");
+        delete_rip_but_replaced(&root, &id(1)).unwrap();
+        let left: Vec<_> = fs::read_dir(&job).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(left, vec![std::ffi::OsString::from(REPLACED_FOLDER)]);
+        assert!(job.join(REPLACED_FOLDER).join("old.mkv").is_file());
+    }
+
     /// T35-E12: the one deletion of a rip but its `replaced` folder deletes nothing and says why when the job's staging
     /// folder is a file or a link; a folder that is not there is nothing to delete.
     #[test]

@@ -89,6 +89,7 @@ fn doc_of(points: Vec<Point>, items: Vec<Item>) -> ReviewDoc {
             segments: None,
             staged_path: Some("S:/made-up/title.mkv".to_string()),
             missing_from_copy: false,
+            not_extracted: false,
             final_path: Some(FINAL.to_string()),
             role: "feature".to_string(),
             items,

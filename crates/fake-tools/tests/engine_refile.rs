@@ -494,3 +494,233 @@ fn a_refiling_whose_answers_cannot_be_saved_at_its_grant_stays_filed() {
     assert_eq!(refiling_end(&h, &id, 1), "Filed", "{:?}", h.record(&id).message);
     assert_eq!(fs::read(&target).unwrap(), NEW);
 }
+
+// Phase 3 pull request 6, Task 12: a job that was copied whole and filed is changed with a fix-after (T36-R18, T36-R21).
+
+/// The key of the copy plan's second title, which no test of this part extracts.
+const CUT_KEY: &str = "t01-00801";
+
+/// movie-direct planned in copy mode and copied (T36-E16's stack), with `copy_only`'s settings.
+fn copy_harness() -> Harness {
+    let stack = ["movie-direct", "movie-direct-copy-plan", "movie-direct-copy"];
+    Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &stack, common::copy_only())
+}
+
+/// A copy job approved with title 0 as the film and filed: its id. Title 1 is never extracted.
+fn filed_copy(h: &Harness) -> String {
+    let id = common::held_after_copy(h, "movie-direct");
+    let mut c = client(h);
+    common::approve_titles(&mut c, &id, 0);
+    filed(h, &id);
+    id
+}
+
+/// The extractions makemkvcon ran from the copy: each spawn whose arguments hold `mkv` and a `file:` source.
+fn extraction_count(h: &Harness) -> usize {
+    let extracts = |spawn: &lazymkv_platform::Spawn| {
+        spawn.args.iter().any(|arg| arg == "mkv") && spawn.args.iter().any(|arg| arg.starts_with("file:"))
+    };
+    h.spawns().iter().filter(|spawn| extracts(spawn)).count()
+}
+
+/// The file each remux (the mkvmerge run whose arguments hold `--track-order`) reads: its last argument, in order.
+fn remux_inputs(h: &Harness) -> Vec<String> {
+    let remuxes = h.spawns().into_iter().filter(|spawn| {
+        let mkvmerge = spawn.program.file_stem().is_some_and(|stem| stem == "mkvmerge");
+        mkvmerge && spawn.args.iter().any(|arg| arg == "--track-order")
+    });
+    remuxes.map(|spawn| spawn.args.last().cloned().unwrap_or_default()).collect()
+}
+
+/// `<staging>/<id>/extract/<key>`, a title's extraction folder (T36-R18).
+fn extract_dir(h: &Harness, id: &str, key: &str) -> PathBuf {
+    h.staging().join(id).join("extract").join(key)
+}
+
+/// Every file under `dir`, sorted, as paths under it.
+fn files_below(dir: &Path) -> BTreeSet<PathBuf> {
+    let mut found = BTreeSet::new();
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                found.insert(path);
+            }
+        }
+    }
+    found
+}
+
+/// T36-R21, sentence 14: title 1 of the filed copy job was never extracted, so a role for it is refused and nothing is
+/// written: no ReFinalise, no change to review.json, the staging folder or the library. Not wanted,
+/// which is what it stands as, is taken by the check, and the sheet lists the title so with no path.
+#[test]
+fn a_title_that_was_never_extracted_cannot_be_given_a_role_after_filing() {
+    let h = copy_harness();
+    let id = filed_copy(&h);
+    let mut c = client(&h);
+    let doc = document(&mut c, &id);
+    assert_eq!(doc.held, HeldAs::Filed);
+    let never = doc.titles.iter().find(|title| title.key == CUT_KEY).expect("the sheet lists the title");
+    assert!(never.not_extracted && never.role == "not_wanted" && never.staged_path.is_none(), "{never:?}");
+    assert!(never.items.iter().all(|item| item.path.is_none() && item.stands == "not_wanted"), "{never:?}");
+    let film = doc.titles.iter().find(|title| title.key == KEY).unwrap();
+    assert!(!film.not_extracted && film.role == "feature", "{film:?}");
+    let (lines, review) = (h.transitions(&id).len(), fs::read(h.job_dir(&id).join("review.json")).unwrap());
+    let (staged, library) = (files_below(&h.staging().join(&id)), files_below(h.library()));
+    let target = h.library().join(FINAL);
+    let refused = "title 1 was not extracted from the copy: this version cannot extract it after the job is filed";
+    let wanted = json!({"title": 0, "role": "feature"});
+    let cut = json!({"title": 1, "role": "cut", "edition": "Extended Cut"});
+    for role in [json!({"title": 1, "role": "feature"}), cut] {
+        let overrides = json!({"titles": [wanted.clone(), role]});
+        let answer = json!({"job": id, "action": "refinalise", "overrides": overrides});
+        assert_eq!(c.err("review_action", answer), refused);
+    }
+    assert_eq!(h.state_of(&id), "Filed");
+    assert_eq!(h.transitions(&id).len(), lines, "no ReFinalise was fed");
+    assert_eq!(fs::read(h.job_dir(&id).join("review.json")).unwrap(), review);
+    assert_eq!((files_below(&h.staging().join(&id)), files_below(h.library())), (staged, library));
+    assert_eq!(fs::read(&target).unwrap(), OLD);
+    assert!(!extract_dir(&h, &id, CUT_KEY).exists());
+}
+
+/// T36-R18: a track answer on the filed copy job files it again from the title's file under `extract/<key>/`: the
+/// remux reads that file and replaces the library file, no extraction runs again, and no `rip` folder is made.
+#[test]
+fn a_filed_copy_jobs_track_answer_is_refiled_from_the_extracted_file() {
+    let h = copy_harness();
+    let id = filed_copy(&h);
+    let target = h.library().join(FINAL);
+    assert_eq!(fs::read(&target).unwrap(), OLD);
+    let extracted = extract_dir(&h, &id, KEY).join("title_t00.mkv");
+    assert!(extracted.is_file());
+    let mut c = client(&h);
+    let doc = document(&mut c, &id);
+    let item = format!("{KEY} audio 1");
+    let answers = answers_of(&doc, &[(item, "keep".to_string())]).unwrap();
+    assert_eq!(answers.overrides.audio.len(), 1, "{:?}", answers.overrides);
+    let overrides = serde_json::to_value(&answers.overrides).unwrap();
+    let (extractions, remuxes) = (extraction_count(&h), remux_inputs(&h).len());
+    assert!(extractions > 0, "the first filing extracted the title");
+    assert_eq!(remuxes, 1);
+    remux_anew(&h);
+    c.ok("review_action", json!({"job": id, "action": "refinalise", "overrides": overrides}));
+    assert_eq!(refiling_end(&h, &id, 1), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(fs::read(&target).unwrap(), NEW);
+    assert_eq!(folder_files(&h), BTreeSet::from([target.clone()]));
+    let inputs = remux_inputs(&h);
+    assert_eq!(inputs.len(), 2, "{inputs:?}");
+    assert_eq!(inputs[1], inputs[0], "the re-filing reads the same file as the first filing");
+    assert_eq!(PathBuf::from(&inputs[1]), extracted);
+    assert_eq!(extraction_count(&h), extractions, "no extraction ran again");
+    assert!(extracted.is_file());
+    assert!(!h.staging().join(&id).join("rip").exists(), "a rip folder was made");
+    assert!(!extract_dir(&h, &id, CUT_KEY).exists());
+    let kept = h.record(&id).titles.iter().find(|title| title.key == KEY).unwrap().decision.clone().unwrap();
+    assert_eq!(kept.audio.kept.len(), 1);
+}
+
+/// T36-R18, the cleanup pass: a filed copy job keeps its copy and its extraction while its retention runs, and after
+/// `retention_days` the pass deletes the job's whole folder on staging, the copy with the rest. The clock is the
+/// host's, moved past the retention; nothing waits.
+#[test]
+fn a_filed_copy_jobs_retention_deletes_the_copy_with_the_rest() {
+    let h = copy_harness();
+    let id = filed_copy(&h);
+    let job = h.staging().join(&id);
+    let copy = job.join("backup");
+    assert!(copy.is_dir() && extract_dir(&h, &id, KEY).is_dir());
+    let (filed_at, retention) = (h.record(&id).filed_unix.unwrap(), 7 * 86_400);
+    // One day short of the retention: the pass leaves everything.
+    h.host().set_now_ms((filed_at + retention - 86_400) * 1000);
+    h.run_cleanup();
+    assert!(copy.is_dir() && extract_dir(&h, &id, KEY).is_dir(), "the pass deleted a job inside its retention");
+    // One day past it: the whole folder goes.
+    h.host().set_now_ms((filed_at + retention + 86_400) * 1000);
+    h.run_cleanup();
+    let deleted = format!("cleanup: {id}: deleted its staging folder");
+    assert!(h.engine_log().contains(&deleted), "{}", h.engine_log());
+    assert!(!job.exists(), "{:?}", files_below(&job));
+    assert!(h.library().join(FINAL).is_file(), "the filed file stays");
+}
+
+/// T36-R18, discard: a copy job held after its copy and discarded has its folder deleted by the pass, the copy with it.
+#[test]
+fn a_discarded_copy_jobs_folder_is_deleted_with_the_copy() {
+    let h = copy_harness();
+    let id = common::held_after_copy(&h, "movie-direct");
+    let job = h.staging().join(&id);
+    assert!(job.join("backup").is_dir());
+    let mut c = client(&h);
+    assert_eq!(c.ok("discard", json!({"job": id})), Value::Null);
+    assert_eq!(h.record(&id).state, State::Discarded);
+    let deleted = format!("cleanup: {id}: deleted its staging folder");
+    h.wait(&deleted, |h| h.engine_log().contains(&deleted));
+    h.wait("the pass's end", |h| !h.busy());
+    assert!(!job.exists(), "{:?}", files_below(&job));
+}
+
+/// T36-E21: a title that was extracted and then answered as not wanted keeps its file under `extract/<key>/`, so a
+/// later answer that gives it a role again is taken and the job is filed again from that file.
+#[test]
+fn a_title_extracted_then_not_wanted_is_refiled_from_its_extracted_file_when_given_a_role_again() {
+    let h = copy_harness();
+    let id = common::held_after_copy(&h, "movie-direct");
+    let mut c = client(&h);
+    let cut = json!({"title": 1, "role": "cut", "edition": "Extended Cut"});
+    let both = json!({"titles": [{"title": 0, "role": "feature"}, cut]});
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": both.clone()}));
+    filed(&h, &id);
+    let second = extract_dir(&h, &id, CUT_KEY).join("title_t01.mkv");
+    assert!(second.is_file() && extract_dir(&h, &id, KEY).join("title_t00.mkv").is_file());
+    let extractions = extraction_count(&h);
+    assert_eq!(extractions, 2);
+    // The second title is answered as not wanted: both titles have a file, so the sheet marks neither.
+    let doc = document(&mut c, &id);
+    assert!(doc.titles.iter().all(|title| !title.not_extracted), "{:?}", doc.titles);
+    let off = json!({"titles": [{"title": 0, "role": "feature"}, {"title": 1, "role": "ignored"}]});
+    c.ok("review_action", json!({"job": id, "action": "refinalise", "overrides": off}));
+    assert_eq!(refiling_end(&h, &id, 1), "Filed", "{:?}", h.record(&id).message);
+    let inputs = remux_inputs(&h).len();
+    // Given a role again, it is filed from the file it kept.
+    let doc = document(&mut c, &id);
+    let film = doc.titles.iter().find(|title| title.key == CUT_KEY).unwrap();
+    assert!(!film.not_extracted && film.role == "not_wanted", "{film:?}");
+    c.ok("review_action", json!({"job": id, "action": "refinalise", "overrides": both}));
+    assert_eq!(refiling_end(&h, &id, 2), "Filed", "{:?}", h.record(&id).message);
+    let reads = remux_inputs(&h);
+    assert!(reads.len() > inputs, "{reads:?}");
+    assert_eq!(PathBuf::from(reads.last().unwrap()), second, "{reads:?}");
+    assert_eq!(extraction_count(&h), extractions, "no extraction ran again");
+    assert!(h.record(&id).titles.iter().all(|title| title.filed.is_some()), "{:?}", h.record(&id).titles);
+    assert!(!h.staging().join(&id).join("rip").exists());
+}
+
+/// T36-E21: the check of a re-filing asks for the file of a title that has been extracted, whatever the plan wants of
+/// it now. A title answered as not wanted whose file is then gone, given a role again, is refused naming its folder
+/// (sentence 13's words), not left to fail late in the file phase.
+#[test]
+fn a_title_extracted_then_not_wanted_whose_file_is_gone_cannot_be_given_a_role_again() {
+    let h = copy_harness();
+    let id = common::held_after_copy(&h, "movie-direct");
+    let mut c = client(&h);
+    let cut = json!({"title": 1, "role": "cut", "edition": "Extended Cut"});
+    let both = json!({"titles": [{"title": 0, "role": "feature"}, cut]});
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": both.clone()}));
+    filed(&h, &id);
+    let off = json!({"titles": [{"title": 0, "role": "feature"}, {"title": 1, "role": "ignored"}]});
+    c.ok("review_action", json!({"job": id, "action": "refinalise", "overrides": off}));
+    assert_eq!(refiling_end(&h, &id, 1), "Filed", "{:?}", h.record(&id).message);
+    let folder = extract_dir(&h, &id, CUT_KEY);
+    fs::remove_file(folder.join("title_t01.mkv")).unwrap();
+    let lines = h.transitions(&id).len();
+    let refused = c.err("review_action", json!({"job": id, "action": "refinalise", "overrides": both}));
+    assert!(refused.contains(&folder.display().to_string()), "{refused}");
+    assert!(refused.contains("rip-again"), "{refused}");
+    assert_eq!(h.state_of(&id), "Filed");
+    assert_eq!(h.transitions(&id).len(), lines, "no ReFinalise was fed");
+}

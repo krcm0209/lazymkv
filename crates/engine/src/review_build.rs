@@ -143,7 +143,7 @@ fn read_evidence(job: &JobContext, scanned: &Disc, shares: &dyn ShareConnector, 
             let root = reached.map(|(root, _)| root);
             let plan = job.record.plan.as_ref();
             for title in &job.record.titles {
-                if let Some(root) = root.filter(|_| has_staged_file(plan, &title.key)) {
+                if let Some(root) = root.filter(|_| has_staged_file(plan, title)) {
                     // The title's staging folder: `extract/<key>` for a title extracted from the copy (T36-R18).
                     let dir = staged_dir_of(root, &job.record.id, plan, title);
                     if let Ok([file]) = mkv_files(&dir).as_deref() {
