@@ -3102,6 +3102,41 @@ fn a_restart_right_after_the_approval_extracts_only_the_chosen_title() {
     assert!(!extract_dir(&h, &id, CUT_KEY).exists());
 }
 
+/// T36-E23: the engine stops once ReviewApproved is persisted, and the saved answers are then removed. After the
+/// restart the plan cannot be made again, so nothing is extracted and nothing is emptied: the job fails from
+/// Extracting with ExtractFailed { Unknown } and sentence 24. The record's plan, with a role for every candidate, is
+/// never extracted whole.
+#[test]
+fn answers_that_cannot_be_read_after_the_approval_extract_nothing() {
+    let h = copy_harness(None);
+    let id = common::held_after_copy(&h, "movie-direct");
+    let mut c = copy_client(&h);
+    h.stop_at_event(|event| matches!(event, Event::ReviewApproved { .. }));
+    let overrides = json!({"titles": [{"title": 0, "role": "feature"}]});
+    c.send("review_action", json!({"job": id, "action": "approve", "overrides": overrides}));
+    h.stopped_at_event("ReviewApproved");
+    drop(c);
+    let answers = h.job_dir(&id).join("review.json");
+    assert!(answers.is_file(), "the approval saved its answers");
+    fs::remove_file(&answers).unwrap();
+    let copy = h.staging().join(&id).join("backup");
+    let copied = files_under(&copy);
+    assert!(!copied.is_empty());
+    h.restart();
+    h.wait("Failed", |h| h.state_of(&id) == "Failed");
+    h.settle();
+    let record = h.record(&id);
+    assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Extracting) });
+    let unknown = Failure { class: FailureClass::Unknown, output: None };
+    assert_eq!(h.transitions(&id).pop().unwrap().event, Some(Event::ExtractFailed { failure: unknown }));
+    let sentence = "the answers of the hold after the copy cannot be read: no title is extracted";
+    assert_eq!(record.message.as_deref(), Some(sentence));
+    assert!(extractions(&h).is_empty(), "{:?}", extractions(&h));
+    assert!(!extract_dir(&h, &id, KEY).exists());
+    assert!(!extract_dir(&h, &id, CUT_KEY).exists());
+    assert_eq!(files_under(&copy), copied, "the copy was changed");
+}
+
 /// Review focus 3, T36-E10: the copy's scan lists the chosen title under another number than the disc's scan does; the
 /// extraction asks for the copy's number, and the file filed is the chosen title's.
 #[test]
@@ -3140,6 +3175,171 @@ fn a_title_matched_through_its_equal_playlist_is_extracted_without_a_mismatch() 
     });
     assert_eq!(copy_scans.count(), 1, "the copy was scanned again");
     assert!(!events(&h, &id).iter().any(|e| matches!(e, Event::ExtractFailed { .. })));
+}
+
+/// The copy's scans the job asked of makemkvcon: each spawn whose arguments hold `info` and a `file:` source.
+fn copy_scans(h: &Harness) -> usize {
+    let scans = |spawn: &Spawn| {
+        spawn.args.iter().any(|arg| arg == "info") && spawn.args.iter().any(|arg| arg.starts_with("file:"))
+    };
+    h.spawns().into_iter().filter(scans).count()
+}
+
+/// The copy's index an extraction asked for: its argument before the output folder.
+fn asked_index(args: &[String]) -> &str {
+    &args[args.len() - 2]
+}
+
+/// Changes the stand-in `makemkvcon`'s responses with `change`, before the job's runs reach them.
+fn change_responses(h: &Harness, change: impl FnOnce(&mut Vec<Value>)) {
+    let path = h.tools().join("makemkvcon64.json");
+    let mut answers = json_of(&path);
+    change(answers["responses"].as_array_mut().unwrap());
+    fs::write(&path, answers.to_string()).unwrap();
+}
+
+/// The `movie-direct-copy-moved` response of the film's extraction that answers its run `n` (1 or 2).
+fn film_extraction(responses: &mut [Value], n: usize) -> &mut Value {
+    let film = |response: &&mut Value| response["args_contain"].to_string().contains("t00-00800");
+    responses.iter_mut().filter(film).nth(n - 1).unwrap()
+}
+
+/// T36-R17, T36-E25: the film's first extraction names another title under the copy's index 0, so the index guard
+/// ends it. The copy is scanned again into a numbered file, which then replaces `copy-scan.txt`; the film is matched
+/// again under its new number 1, extracted under it, verified and filed. The title already extracted keeps its file
+/// and nothing of another title is filed.
+#[test]
+fn an_extraction_whose_title_moved_scans_the_copy_again_and_extracts_it_under_its_new_number() {
+    let h = copy_harness(Some("movie-direct-copy-moved"));
+    let id = common::held_after_copy(&h, "movie-direct");
+    assert_eq!(common::title(&h.record(&id), KEY).copy_index, Some(0));
+    let mut c = copy_client(&h);
+    common::approve_titles(&mut c, &id, 0);
+    wait_filed(&h, &id);
+    let ran = extractions(&h);
+    assert_eq!(ran.len(), 2, "{ran:?}");
+    assert!(ran.iter().all(|args| args.last().unwrap().ends_with(KEY)), "{ran:?}");
+    assert_eq!((asked_index(&ran[0]), asked_index(&ran[1])), ("0", "1"), "{ran:?}");
+    assert_eq!(copy_scans(&h), 2, "the copy was scanned again once");
+    let moved = fs::read_to_string(h.tools().join("copy-scan-moved.txt")).unwrap();
+    assert_eq!(fs::read_to_string(h.job_dir(&id).join("copy-scan.txt")).unwrap(), moved);
+    assert!(job_log(&h, &id).contains("the index guard found the title moved"), "{}", job_log(&h, &id));
+    assert_eq!(files_under(&extract_dir(&h, &id, KEY)), set(&["title_t01.mkv"]));
+    let record = h.record(&id);
+    let film = common::title(&record, KEY);
+    assert_eq!((film.copy_index, film.rip_index), (Some(1), Some(1)));
+    assert!(film.filed.is_some());
+    let cut = common::title(&record, CUT_KEY);
+    assert_eq!(cut.copy_index, Some(0), "a title not yet extracted takes its new number");
+    assert!(cut.filed.is_none() && cut.rip_index.is_none());
+    assert!(!extract_dir(&h, &id, CUT_KEY).exists());
+    let failed = events(&h, &id).into_iter().filter(|e| matches!(e, Event::ExtractFailed { .. })).count();
+    assert_eq!(failed, 0);
+    assert!(final_path(&h).is_file());
+}
+
+/// T36-R17 and sentence 18: the copy's second scan lists the film under index 0 again, and its second extraction
+/// names another title under 0 again. The title fails with sentence 18 exactly; nothing of another title is filed.
+#[test]
+fn an_extraction_whose_title_moves_twice_fails_with_sentence_18() {
+    let h = copy_harness(Some("movie-direct-copy-moved"));
+    change_responses(&h, |responses| {
+        let scan = |response: &&mut Value| response["stdout"] == "copy-scan-moved.txt";
+        responses.iter_mut().find(scan).unwrap()["stdout"] = json!("copy-scan.txt");
+        film_extraction(responses, 2).as_object_mut().unwrap().remove("creates");
+    });
+    let id = common::held_after_copy(&h, "movie-direct");
+    let mut c = copy_client(&h);
+    common::approve_titles(&mut c, &id, 0);
+    h.wait("Failed", |h| ["Filed", "Failed"].contains(&h.state_of(&id).as_str()));
+    h.settle();
+    let record = h.record(&id);
+    assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Extracting) });
+    let unknown = Failure { class: FailureClass::Unknown, output: None };
+    assert_eq!(h.transitions(&id).pop().unwrap().event, Some(Event::ExtractFailed { failure: unknown }));
+    let sentence = "the copy listed another title under index 0 twice: title 0 was not extracted";
+    assert_eq!(record.message.as_deref(), Some(sentence));
+    assert!(job_log(&h, &id).contains(&format!("{KEY}: {sentence}")), "{}", job_log(&h, &id));
+    let ran = extractions(&h);
+    assert_eq!(ran.len(), 2, "{ran:?}");
+    assert!(ran.iter().all(|args| args.last().unwrap().ends_with(KEY) && asked_index(args) == "0"), "{ran:?}");
+    assert_eq!(copy_scans(&h), 2);
+    assert!(files_under(&extract_dir(&h, &id, KEY)).is_empty());
+    assert!(!extract_dir(&h, &id, CUT_KEY).exists());
+    assert!(record.titles.iter().all(|title| title.filed.is_none() && title.rip_index.is_none()));
+    assert!(!final_path(&h).exists());
+}
+
+/// T36-E25: the copy's second scan, after the film's first extraction found it moved, crashes before its end. The
+/// extraction fails as ExtractFailed { Unknown } with the scan's sentence; `copy-scan.txt` is left as it was, and the
+/// crashed scan stays in its own numbered file. A Retry then extracts again: the copy is scanned once more, the film
+/// is found under its new number, extracted and filed.
+#[test]
+fn a_second_scan_of_the_copy_that_crashes_keeps_copy_scan_txt_and_a_retry_files() {
+    let h = copy_harness(Some("movie-direct-copy-moved"));
+    change_responses(&h, |responses| {
+        let at = responses.iter().position(|response| response["stdout"] == "copy-scan-moved.txt").unwrap();
+        let crash = json!({"args_contain": ["info", "file:"], "stdout": "copy-scan-moved.txt",
+            "stop_after_line": 3, "exit_code": 17});
+        responses.insert(at, crash);
+    });
+    let id = common::held_after_copy(&h, "movie-direct");
+    let scanned = h.job_dir(&id).join("copy-scan.txt");
+    let first = fs::read_to_string(&scanned).unwrap();
+    let mut c = copy_client(&h);
+    common::approve_titles(&mut c, &id, 0);
+    h.wait("Failed", |h| ["Filed", "Failed"].contains(&h.state_of(&id).as_str()));
+    h.settle();
+    let record = h.record(&id);
+    assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Extracting) });
+    let unknown = Failure { class: FailureClass::Unknown, output: None };
+    assert_eq!(h.transitions(&id).pop().unwrap().event, Some(Event::ExtractFailed { failure: unknown }));
+    let message = record.message.clone().unwrap_or_default();
+    assert_eq!(message, "the scan ended without MSG:5011 and a TCOUNT line (exit code 17)");
+    assert_eq!(fs::read_to_string(&scanned).unwrap(), first, "copy-scan.txt was changed by the failed scan");
+    let crashed = fs::read_to_string(h.job_dir(&id).join("copy-rescan-2.txt")).unwrap();
+    assert_eq!(crashed.lines().count(), 3, "{crashed}");
+    assert_eq!(common::title(&record, KEY).copy_index, Some(0));
+    c.ok("retry", json!({"job": id}));
+    wait_filed(&h, &id);
+    let ran = extractions_of(&h, KEY);
+    let asked: Vec<&str> = ran.iter().map(|args| asked_index(args)).collect();
+    assert_eq!(asked, ["0", "0", "1"], "{ran:?}");
+    assert_eq!(copy_scans(&h), 3);
+    let moved = fs::read_to_string(h.tools().join("copy-scan-moved.txt")).unwrap();
+    assert_eq!(fs::read_to_string(&scanned).unwrap(), moved);
+    assert_eq!(fs::read_to_string(h.job_dir(&id).join("copy-rescan-3.txt")).unwrap(), moved);
+    assert_eq!(files_under(&extract_dir(&h, &id, KEY)), set(&["title_t01.mkv"]));
+    assert!(common::title(&h.record(&id), KEY).filed.is_some());
+}
+
+/// T36-R5, T36-R17: a licence message in an extraction feeds ExtractFailed with class Licence, so the job waits for
+/// MakeMKV to return to Extracting. Nothing is filed.
+#[test]
+fn a_licence_message_in_an_extraction_waits_for_makemkv() {
+    let h = copy_harness(None);
+    let base = fs::read_to_string(h.tools().join("extract-00.txt")).unwrap();
+    let licence = "MSG:5050,0,0,\"Synthetic licence message\",\"Synthetic licence message\"\n";
+    let at = base.find("MSG:5011,").unwrap();
+    fs::write(h.tools().join("extract-licence.txt"), format!("{}{licence}{}", &base[..at], &base[at..])).unwrap();
+    change_responses(&h, |responses| {
+        let film = |response: &&mut Value| response["args_contain"].to_string().contains("t00-00800");
+        let film = responses.iter_mut().find(film).unwrap();
+        film["stdout"] = json!("extract-licence.txt");
+        film.as_object_mut().unwrap().remove("creates");
+    });
+    let id = common::held_after_copy(&h, "movie-direct");
+    let mut c = copy_client(&h);
+    common::approve_titles(&mut c, &id, 0);
+    h.wait("AwaitingMakeMkv", |h| ["AwaitingMakeMkv", "Failed", "Filed"].contains(&h.state_of(&id).as_str()));
+    h.settle();
+    let record = h.record(&id);
+    assert_eq!(record.state, State::AwaitingMakeMkv { return_to: Box::new(State::Extracting) });
+    let licence = Failure { class: FailureClass::Licence, output: None };
+    assert_eq!(h.transitions(&id).pop().unwrap().event, Some(Event::ExtractFailed { failure: licence }));
+    assert_eq!(record.message.as_deref(), Some("Synthetic licence message"));
+    assert_eq!(extractions_of(&h, KEY).len(), 1);
+    assert!(record.titles.iter().all(|title| title.filed.is_none()));
 }
 
 /// Two wanted titles, the film and a named cut, are extracted one after the other, each verified, and filed as two
@@ -3476,7 +3676,8 @@ fn a_rip_again_on_a_job_waiting_for_the_token_keeps_its_place() {
     common::approve_titles(&mut c, &b, 0);
     h.settle();
     assert_eq!(h.state_of(&a), "Inspecting");
-    assert!(!events(&h, &b).iter().any(|event| matches!(event, Event::ReviewApproved { .. })), "B was granted A's place");
+    let approved = |event: &Event| matches!(event, Event::ReviewApproved { .. });
+    assert!(!events(&h, &b).iter().any(approved), "B was granted A's place");
     probe.release();
     wait_filed(&h, &a);
     assert!(h.record(&a).rip_again);

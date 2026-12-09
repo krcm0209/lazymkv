@@ -495,7 +495,8 @@ fn a_refiling_whose_answers_cannot_be_saved_at_its_grant_stays_filed() {
     assert_eq!(fs::read(&target).unwrap(), NEW);
 }
 
-// Phase 3 pull request 6, Task 12: a job that was copied whole and filed is changed with a fix-after (T36-R18, T36-R21).
+// Phase 3 pull request 6, Task 12: a job that was copied whole and filed is changed with a fix-after (T36-R18,
+// T36-R21).
 
 /// The key of the copy plan's second title, which no test of this part extracts.
 const CUT_KEY: &str = "t01-00801";

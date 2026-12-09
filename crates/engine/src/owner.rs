@@ -2973,9 +2973,9 @@ impl Owner {
 
     /// The file-phase slot after a transition (design part 5.7): a job entering `Ejected { after_copy: false }` joins
     /// the queue with no lookup round run for this entry; a holder reaching Filed, NeedsReview, Failed or Discarded
-    /// frees its place, unless it waits in the queue for a Retry or an approval, or holds a place for one that waits for
-    /// the token (`placed`): a request that leaves it in NeedsReview or Failed, such as `rip_again`, does not stop that
-    /// event, which still takes it into Extracting. Either way the slot is granted again.
+    /// frees its place, unless it waits in the queue for a Retry or an approval, or holds a place for one that waits
+    /// for the token (`placed`): a request that leaves it in NeedsReview or Failed, such as `rip_again`, does not stop
+    /// that event, which still takes it into Extracting. Either way the slot is granted again.
     fn file_slot(&mut self, id: &str, transition: &Transition) {
         let ejected = State::Ejected { after_copy: false };
         if transition.new == ejected && transition.old.as_ref() != Some(&ejected) {

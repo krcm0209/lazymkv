@@ -952,6 +952,77 @@ fn a_copy_that_exits_with_no_final_message_fails_with_its_exit_code() {
     assert_eq!(copy_failure(&ran.outcome), (UNKNOWN, "the copy ended without MSG:5070 (exit code 3)".to_string()));
 }
 
+/// T36-E24 and spec 10.2: a copy that ends by itself with `MSG:5069` is classed with the staging share asked first,
+/// as a rip is. A share that does not answer is `Output` with `ShareUnreachable`, even after a read error.
+#[test]
+fn a_copy_that_ends_with_5069_on_a_lost_share_waits_for_the_share() {
+    let scratch = Scratch::new("copy-5069-lost");
+    let env = Env::new();
+    let text = format!("{VERSION}{BACKING_UP}{PROGRESS}{READ_ERROR}{COPY_FAILED}");
+    let (ran, _, _) = copy_watched(&scratch, &env, &copy_scenario(1), &text, &|| LOST, &Marks::default());
+    let failure = Failure { class: FailureClass::Output, output: Some(OutputCause::ShareUnreachable) };
+    let message = "the copy failed (MSG:5069): Synthetic backup failure".to_string();
+    assert_eq!(copy_failure(&ran.outcome), (failure, message));
+}
+
+/// T36-E24: a copy with no final message is classed by the staging share too, and a share that is full is
+/// `Output` with `OutOfSpace`.
+#[test]
+fn a_copy_with_no_final_message_on_a_full_share_waits_for_space() {
+    let scratch = Scratch::new("copy-no-final-full");
+    let env = Env::new();
+    let text = format!("{VERSION}{BACKING_UP}{PROGRESS}");
+    let full = || StagingHealth { share_healthy: true, out_of_space: true };
+    let (ran, _, _) = copy_watched(&scratch, &env, &copy_scenario(3), &text, &full, &Marks::default());
+    let failure = Failure { class: FailureClass::Output, output: Some(OutputCause::OutOfSpace) };
+    let message = "the copy ended without MSG:5070 (exit code 3)".to_string();
+    assert_eq!(copy_failure(&ran.outcome), (failure, message));
+}
+
+/// T36-E24: a copy that printed a write error (`MSG:2019`) and then `MSG:5069` is `Output` with `WriteError` on a
+/// healthy share, ahead of its read error.
+#[test]
+fn a_copy_that_ends_with_5069_after_a_write_error_is_a_write_error() {
+    let scratch = Scratch::new("copy-5069-write");
+    let env = Env::new();
+    let text = format!("{VERSION}{BACKING_UP}{PROGRESS}{READ_ERROR}{WRITE_ERROR}{COPY_FAILED}");
+    let (ran, _, _) = copy_watched(&scratch, &env, &copy_scenario(1), &text, &|| HEALTHY, &Marks::default());
+    let failure = Failure { class: FailureClass::Output, output: Some(OutputCause::WriteError) };
+    let message = "the copy failed (MSG:5069): Synthetic backup failure".to_string();
+    assert_eq!(copy_failure(&ran.outcome), (failure, message));
+}
+
+/// T36-E24: a copy with no final message after a write error is a write error as well.
+#[test]
+fn a_copy_with_no_final_message_after_a_write_error_is_a_write_error() {
+    let scratch = Scratch::new("copy-no-final-write");
+    let env = Env::new();
+    let text = format!("{VERSION}{BACKING_UP}{PROGRESS}{WRITE_ERROR}");
+    let (ran, _, _) = copy_watched(&scratch, &env, &copy_scenario(3), &text, &|| HEALTHY, &Marks::default());
+    let failure = Failure { class: FailureClass::Output, output: Some(OutputCause::WriteError) };
+    let message = "the copy ended without MSG:5070 (exit code 3)".to_string();
+    assert_eq!(copy_failure(&ran.outcome), (failure, message));
+}
+
+/// T36-E24: a copy that printed `MSG:5070` and then did not exit is a finished copy, as `copy_is_complete` reads
+/// the same output. It is killed at the exit wait and is `Copied`.
+#[test]
+fn a_copy_that_hangs_after_its_done_line_is_copied() {
+    let scratch = Scratch::new("copy-hang-done");
+    let mut env = Env::new();
+    env.limits.exit_wait = Duration::from_millis(300);
+    env.limits.stall = Duration::from_secs(10);
+    env.watchdog();
+    let scenario = r#"{"responses":[{"args_contain":["backup","disc:0"],"stdout":"copy.txt","hang_after_line":5}]}"#;
+    let text = format!("{VERSION}{BACKING_UP}{PROGRESS}{COPY_DONE}{COPY_DONE_AFTER}");
+    let (ran, _, _) = copy_watched(&scratch, &env, scenario, &text, &|| HEALTHY, &Marks::default());
+    assert_eq!(ran.outcome, CopyOutcome::Copied { hash_errors: false });
+    assert!(ran.summary.copy_complete());
+    assert_ne!(ran.run.exit_code, Some(0), "the stand-in was killed");
+    assert!(ran.run.timed_out);
+    assert!(!ran.run.cancelled);
+}
+
 /// Spec 10.4 and T35-R7: a copy that prints no line for `exit_wait` before its final message is killed as a rip is,
 /// and a healthy share classes it as `MediaReadError`.
 #[test]

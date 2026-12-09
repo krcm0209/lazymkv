@@ -341,11 +341,13 @@ pub struct CopyRun {
 /// Runs and records the whole-disc copy of drive `drive` into the empty folder `dir`, recorded into `out` (spec 6.3,
 /// design part 10 of phase 3). It runs as a rip does: no limit of its own, the exit wait after its final message
 /// (`MSG:5069`, `MSG:5070` or `MSG:5079`), and the rip's watchdogs through `watch` (spec 10.4; T35-R6 to T35-R8).
-/// The verdict, in this order: a kill is classed as a rip's is, with `COPY_SHARE_LOST` for a lost share; a licence
-/// message gives `Licence`; another message the table names gives its class; a complete copy gives `Copied`; a
-/// `MSG:5069` fails with sentence 2, and with no final message with sentence 1. Those two are `MediaReadError` when
-/// the copy read a read error and `Unknown` otherwise. `Err` comes only from a run that could not be started or
-/// recorded, never from S55's refusal, which is `Failed`. Def: T36-5. Use: T36-7.
+/// The verdict, in this order: a complete copy killed by the exit wait gives `Copied` (T36-E24); any other kill is
+/// classed as a rip's is, with `COPY_SHARE_LOST` for a lost share; a licence message gives `Licence`; another message
+/// the table names gives its class; a complete copy gives `Copied`; a `MSG:5069` fails with sentence 2, and with no
+/// final message with sentence 1. Those two are classed as a failed rip is, with the staging share asked first
+/// (spec 10.2, T36-E24): a lost share, no space, a write error, then `MediaReadError` when the copy read a read error,
+/// else `Unknown`. `Err` comes only from a run that could not be started or recorded, never from S55's refusal, which
+/// is `Failed`. Def: T36-5. Use: T36-7.
 pub fn copy(
     ctx: &ToolCtx,
     program: &Path,
@@ -388,6 +390,11 @@ fn copy_outcome(
             return failed(failure, COPY_SHARE_LOST.to_string());
         }
         Kill::Silence => return did_not_exit(RIP_SILENT.to_string()),
+        // A copy that printed its done line and then did not exit is finished, as `copy_is_complete` reads the
+        // same output (T36-E24).
+        Kill::ExitWait if summary.copy_complete() => {
+            return CopyOutcome::Copied { hash_errors: summary.copy_hash_errors };
+        }
         Kill::ExitWait => return did_not_exit(format!("{EXIT_WAIT_PASSED}{DID_NOT_EXIT}")),
         // A copy has no limit, no no-line rule and no index guard.
         Kill::None | Kill::Limit | Kill::NoLine | Kill::LineKill => {}
@@ -401,8 +408,10 @@ fn copy_outcome(
     if summary.copy_complete() {
         return CopyOutcome::Copied { hash_errors: summary.copy_hash_errors };
     }
-    let class = if summary.read_errors { FailureClass::MediaReadError } else { FailureClass::Unknown };
-    let failure = Failure { class, output: None };
+    // Spec 10.2: the staging share is asked first, as for a rip that ends so (T36-E24).
+    let health = staging();
+    let failure =
+        classify_title_failure(health.share_healthy, health.out_of_space, summary.write_error, summary.read_errors);
     if summary.copy_failed {
         let text = copy_failed_text(&run.stdout).unwrap_or_default();
         return failed(failure, format!("the copy failed (MSG:5069): {text}"));

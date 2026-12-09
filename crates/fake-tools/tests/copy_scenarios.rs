@@ -213,6 +213,39 @@ fn the_extracted_files_are_identified() {
     drop(program);
 }
 
+/// `-copy-moved` (T36-R17, the index guard of an extraction): the copy's first scan lists the film as title 0, but
+/// the film's first extraction names another file under 0 and creates nothing; the copy's second scan lists the film
+/// as title 1, and the film's second extraction names it under 1 and creates the copy's `title_t01.mkv`.
+#[test]
+fn the_moved_copy_lists_the_film_elsewhere_at_its_second_scan_and_extraction() {
+    let scratch = Scratch::new("copy-moved");
+    let program = stand_in(&scratch, &layers("movie-direct-copy-moved"));
+    let flags = flags(&scratch);
+    let copy = scratch.0.join("staging/j-1/backup");
+    let ran = run(&program, &backup_args(&flags, 0, &copy));
+    assert_eq!(ran.code, 0);
+    assert!(ran.holds("MSG:5070,") && copy.join("BDMV/index.bdmv").is_file(), "{:?}", ran.lines);
+    let moved = ["00801.mpls", "00800.mpls"];
+    let ran = run(&program, &scan_args(&flags, Source::Copy(&copy)));
+    assert_eq!(ran.added(), ["00800.mpls", "00801.mpls"], "the first scan of the copy");
+    let film = scratch.0.join("staging/j-1/extract/t00-00800");
+    let ran = run(&program, &rip_args(&flags, Source::Copy(&copy), 0, &film));
+    assert_eq!(ran.added(), moved, "the first extraction names another file under 0");
+    assert!(!film.exists() || fs::read_dir(&film).unwrap().count() == 0, "the first extraction creates nothing");
+    let ran = run(&program, &scan_args(&flags, Source::Copy(&copy)));
+    assert_eq!(ran.added(), moved, "the second scan of the copy");
+    assert!(ran.holds("MSG:5011,") && ran.holds("TCOUNT:2"), "{:?}", ran.lines);
+    let ran = run(&program, &rip_args(&flags, Source::Copy(&copy), 1, &film));
+    assert_eq!((ran.code, ran.added()), (0, moved.map(String::from).to_vec()));
+    assert!(ran.holds("MSG:5036,"), "{:?}", ran.lines);
+    assert!(film.join("title_t01.mkv").is_file());
+    assert_eq!(fs::read_dir(&film).unwrap().count(), 1);
+    let cut = scratch.0.join("staging/j-1/extract/t01-00801");
+    let ran = run(&program, &rip_args(&flags, Source::Copy(&copy), 0, &cut));
+    assert_eq!(ran.added(), moved);
+    assert!(cut.join("title_t00.mkv").is_file());
+}
+
 /// `-copy-hang`: the copy stops printing after its tenth line and sleeps until it is killed.
 #[test]
 fn the_hanging_copy_stops_printing_after_its_tenth_line() {

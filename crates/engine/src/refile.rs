@@ -56,12 +56,13 @@ pub(crate) fn retention_ended(record: &JobRecord, retention_days: u32, now_unix:
 /// share is asked (T35-R24). Otherwise: `reach` of the staging root, then one `.mkv` in the title's staging folder,
 /// `staged_dir` (`<staging>/<id>/extract/<key>/` for a title extracted from the copy, `<staging>/<id>/rip/<key>/`
 /// otherwise, T36-R18), per title that has one (`has_staged_file`: in copy mode a title not wanted and never
-/// extracted has none, T36-R29, T36-E21). An unset staging root is `Unanswered("staging_root is unset")`, a root that does not answer is
-/// `Unanswered` with its reason, and the first title folder that is not there (read without following a link) or that
-/// does not hold exactly one ripped file (`mkv_files`) is `Gone`, with `retention_ended`'s value. A title folder that
-/// cannot be read or listed for any other reason is `Unanswered` with the error's text, `<folder>: <error>`. A folder
-/// that reads as not found is `Gone` only when `reach` of the staging root still answers, because Windows reports a
-/// dropped share as "not found" (T35-R15); otherwise it is `Unanswered` with the share's reason.
+/// extracted has none, T36-R29, T36-E21). An unset staging root is `Unanswered("staging_root is unset")`, a root
+/// that does not answer is `Unanswered` with its reason, and the first title folder that is not there (read without
+/// following a link) or that does not hold exactly one ripped file (`mkv_files`) is `Gone`, with `retention_ended`'s
+/// value. A title folder that cannot be read or listed for any other reason is `Unanswered` with the error's text,
+/// `<folder>: <error>`. A folder that reads as not found is `Gone` only when `reach` of the staging root still
+/// answers, because Windows reports a dropped share as "not found" (T35-R15); otherwise it is `Unanswered` with the
+/// share's reason.
 /// Def: T33-12. Changed: T35-4, T35-10, T36-10.
 pub(crate) fn rip_state(job: &JobContext, shares: &dyn ShareConnector, now_unix: u64) -> RipState {
     if let Some(on_unix) = job.record.rip_deleted_unix {

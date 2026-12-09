@@ -221,6 +221,49 @@ pub(crate) const COPY_OUTPUT: &str = "backup.txt";
 /// T36-10.
 pub(crate) const COPY_SCAN: &str = "copy-scan.txt";
 
+/// The stem of a second scan of the copy, after an extraction's index mismatch: `copy-rescan-<n>.txt` in the job
+/// folder, n from 2 (T36-E25). Def: the final fix wave.
+const COPY_RESCAN: &str = "copy-rescan";
+
+/// Replaces the job folder's `copy-scan.txt` with the scan `name` of the same folder, read as a scan already
+/// (T36-E25): copied beside it, then renamed over it, so `copy-scan.txt` is never left partly written. Err names
+/// the file and the error. Def: the final fix wave.
+fn replace_copy_scan(job_dir: &Path, name: &str) -> Result<(), String> {
+    let target = job_dir.join(COPY_SCAN);
+    let staged = job_dir.join(format!("{COPY_SCAN}.new"));
+    fs::copy(job_dir.join(name), &staged).map_err(|error| shown(&staged, error))?;
+    fs::rename(&staged, &target).map_err(|error| shown(&target, error))
+}
+
+/// T36-R12 and T36-E9 in one place: the copy's number of the title `number` of the disc's scan `typed`, matched in
+/// the copy's scan `copied` by `match_in_copy` with the `MSG:3309` pairs of both scans (`scan` and `copy_scan`). None
+/// when the disc's scan has no such title, or the copy's scan matches it not once. Def: the final fix wave. Use:
+/// CopyDisc, `match_again`.
+fn copy_matches<'a>(
+    scan: &Scan,
+    typed: &'a Disc,
+    copy_scan: &Scan,
+    copied: &'a Disc,
+) -> impl Fn(u32) -> Option<u32> + 'a {
+    let mut equal = equal_titles(scan);
+    equal.extend(equal_titles(copy_scan));
+    move |number| typed.titles.get(&number).and_then(|title| match_in_copy(title, copied, &equal))
+}
+
+/// Posts a second match's `indexes`, each a title key and its new number in the copy's scan, to `titles` (T36-E25).
+/// Only a title not yet extracted (no `rip_index`) takes its new number, and the title `extracting`, whose folder was
+/// emptied for the run that found it moved, even when an earlier extraction of it did not verify. Any other title
+/// that was extracted keeps its `copy_index`, so its file is still found under `extract` (`staged_dir`). A title
+/// `indexes` does not name is left alone. Def: the final fix wave.
+fn rematch(titles: &mut [TitleRecord], indexes: &[(String, Option<u32>)], extracting: &str) {
+    let open = |title: &&mut TitleRecord| title.rip_index.is_none() || title.key == extracting;
+    for title in titles.iter_mut().filter(open) {
+        if let Some((_, index)) = indexes.iter().find(|(key, _)| *key == title.key) {
+            title.copy_index = *index;
+        }
+    }
+}
+
 /// The folder of the job `id`'s whole-disc copy: `<staging>/<id>/backup` (spec 6.3). Def: T36-7. Use: T36-7, T36-8,
 /// T36-10.
 pub(crate) fn copy_dir(staging: &str, id: &str) -> PathBuf {
@@ -256,8 +299,8 @@ fn staged_titles(plan: &Plan) -> impl Iterator<Item = &PlannedTitle> {
 
 /// Whether `title` has a staged file: false only for a title `plan`, in copy mode, does not want and that was never
 /// extracted (its record has no `rip_index`, which the extraction posts, T36-E21); true with no plan. A title that was
-/// extracted and then answered as not wanted keeps its file under `extract/`, as a Direct job's unwanted title keeps its
-/// rip. Def: T36-10. Changed: Task 12 (T36-E21). Use: `rip_state`, `read_evidence`.
+/// extracted and then answered as not wanted keeps its file under `extract/`, as a Direct job's unwanted title keeps
+/// its rip. Def: T36-10. Changed: Task 12 (T36-E21). Use: `rip_state`, `read_evidence`.
 pub(crate) fn has_staged_file(plan: Option<&Plan>, title: &TitleRecord) -> bool {
     plan.is_none_or(|plan| {
         plan.mode != Mode::Copy
@@ -351,9 +394,16 @@ enum CopyStart {
 
 /// What CopyDisc does with the copy folder: a copy that is not `complete` is copied again; for a complete one the
 /// share is asked first (`share_healthy`, read before `bdmv` runs), and only then `bdmv`, whether its `BDMV` is a
-/// folder, is looked at. A complete copy is copied again only when the share answered and `BDMV` is not found; any
-/// other answer keeps the copy or leaves it as it is. Def: Task 7 fix round 2. Use: the same.
-fn copy_start(complete: bool, share_healthy: bool, bdmv: impl FnOnce() -> io::Result<bool>) -> CopyStart {
+/// folder, is looked at. A `BDMV` not found is believed only when the share still answers right after
+/// (`answers_again`, asked only then): a dropped share reads as not found on Windows (T36-E26, T35-R15). So a
+/// complete copy is copied again only when the share answered both times and `BDMV` is not found; any other answer
+/// keeps the copy or leaves it as it is. Def: Task 7 fix round 2. Use: the same. Changed: the final fix wave.
+fn copy_start(
+    complete: bool,
+    share_healthy: bool,
+    bdmv: impl FnOnce() -> io::Result<bool>,
+    answers_again: impl FnOnce() -> bool,
+) -> CopyStart {
     if !complete {
         return CopyStart::Copy;
     }
@@ -363,10 +413,15 @@ fn copy_start(complete: bool, share_healthy: bool, bdmv: impl FnOnce() -> io::Re
     match bdmv() {
         Ok(true) => CopyStart::Keep,
         Ok(false) => CopyStart::LeaveAsIs(Some(io::Error::other("it is not a folder"))),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => CopyStart::Copy,
+        Err(error) if error.kind() == io::ErrorKind::NotFound && answers_again() => CopyStart::Copy,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => CopyStart::LeaveAsIs(None),
         Err(error) => CopyStart::LeaveAsIs(Some(error)),
     }
 }
+
+/// Sentence 24, the failure of a step of Extracting when the saved answers of the hold after the copy cannot be read,
+/// so the plan cannot be made again (T36-E23). Def: the final fix wave.
+const ANSWERS_UNREAD: &str = "the answers of the hold after the copy cannot be read: no title is extracted";
 
 /// Sentence 4, the failure of a copy that cannot be used when the plan has nothing to rip directly (Z28, T36-R15).
 /// Def: T36-8.
@@ -2067,9 +2122,10 @@ impl Step<'_> {
     }
 
     /// The plan the steps of Extracting work from (T36-R28): the record's plan when its evidence carries `MADE_AGAIN`,
-    /// else the plan made again from the job folder with the owner's answers (`planned_again`), or the record's plan
-    /// when the answers do not change it. The flag says whether the plan was made again here, so it is to be posted.
-    /// Err is the reason the plan could not be made again. Def: T36-10.
+    /// else the plan made again from the job folder with the owner's answers (`planned_again`). The flag says whether
+    /// the plan was made again here, so it is to be posted. Err is the reason the plan could not be made again: when
+    /// `planned_again` gives none, the saved answers cannot be read, and that is sentence 24 (T36-E23), never the
+    /// record's plan, where every candidate still has a role (T36-R28). Def: T36-10. Changed: the final fix wave.
     fn made_again(&self) -> Result<(Plan, bool), String> {
         let plan = self.job.record.plan.as_ref().ok_or_else(|| "the job has no plan".to_string())?;
         if plan.evidence.sentences.iter().any(|sentence| sentence == MADE_AGAIN) {
@@ -2077,7 +2133,7 @@ impl Step<'_> {
         }
         match planned_again(&Ctx::from_process(), &self.job.job_dir)? {
             Some(again) => Ok((again, true)),
-            None => Ok((plan.clone(), false)),
+            None => Err(ANSWERS_UNREAD.to_string()),
         }
     }
 
@@ -2133,10 +2189,11 @@ impl Step<'_> {
     ///   rule. The index guard expects the source file the copy's scan, `copy-scan.txt`, lists under `copy_index`
     ///   (T36-E10), never the disc's scan's.
     /// - A title saved gives TitleExtracted, with `rip_index` the number it was extracted by. A guard's mismatch scans
-    ///   the copy again into `copy-scan.txt`, matches every title again (`copy_matches`), posts each one's new
-    ///   `copy_index` and extracts once more; a second mismatch is ExtractFailed { Unknown } with sentence 18. A
-    ///   licence message is ExtractFailed with class Licence, and any other failure ExtractFailed with its class, but
-    ///   never MediaReadError (`extract_failed`, T36-R5).
+    ///   the copy again (`match_again`: a numbered file that then replaces `copy-scan.txt`), matches every title again
+    ///   (`copy_matches`), posts the new `copy_index` of each title not yet extracted (`rematch`) and extracts once
+    ///   more; a second mismatch is ExtractFailed { Unknown } with sentence 18. A licence message is ExtractFailed
+    ///   with class Licence, and any other failure ExtractFailed with its class, but never MediaReadError
+    ///   (`extract_failed`, T36-R5).
     ///
     /// Def: T36-10.
     fn extract_title(&self) -> Outcome {
@@ -2241,10 +2298,13 @@ impl Step<'_> {
         Ok(title.source())
     }
 
-    /// After an extraction's index mismatch (T36-R17): the copy scanned again into `<job dir>/copy-scan.txt` with the
-    /// job's flags, every title of the record matched again against it (`copy_matches`), each one's new `copy_index`
-    /// posted, and the number and the guard's source file of `title` given. A scan that fails, or a title the new scan
-    /// does not match, is ExtractFailed with its reason (sentence 13 for the latter). Def: T36-10.
+    /// After an extraction's index mismatch (T36-R17, T36-E25): the copy scanned again with the job's flags into a
+    /// numbered file, `<job dir>/copy-rescan-<n>.txt` (n from 2), which replaces `copy-scan.txt` only once its output
+    /// has been read as a scan; every title of the record matched again against it (`copy_matches`); the new
+    /// `copy_index` posted for each title not yet extracted (`rematch`); and the number and the guard's source file of
+    /// `title` given. A scan that fails, or a title the new scan does not match, is ExtractFailed with its reason
+    /// (sentence 13 for the latter); a failed scan leaves `copy-scan.txt` as it was, so a Retry extracts from it
+    /// again. Def: T36-10. Changed: the final fix wave.
     fn match_again(
         &self,
         program: &Path,
@@ -2255,7 +2315,9 @@ impl Step<'_> {
         let unset = || unknown(failed, "staging_root is unset");
         let staging = self.job.settings.staging_root.as_deref().ok_or_else(unset)?;
         let copy = copy_dir(staging, self.id);
-        let scanned = self.scan_into(COPY_SCAN, program, flags, Source::Copy(&copy));
+        let job_dir = &self.job.job_dir;
+        let name = format!("{COPY_RESCAN}-{}.txt", highest_numbered(job_dir, COPY_RESCAN).max(1) + 1);
+        let scanned = self.scan_into(&name, program, flags, Source::Copy(&copy));
         self.check_cancel()?;
         let text = match scanned {
             Ok(ScanOutcome::Done { text, .. }) => text,
@@ -2267,20 +2329,14 @@ impl Step<'_> {
         };
         let (scan, typed) = self.planned_scan().map_err(|error| unknown(failed, error))?;
         let copy_scan = parse(&text);
-        let copied = disc(&copy_scan).map_err(|error| unknown(failed, format!("{COPY_SCAN}: {error}")))?;
-        let mut equal = equal_titles(&scan);
-        equal.extend(equal_titles(&copy_scan));
-        let matched = |number: u32| typed.titles.get(&number).and_then(|title| match_in_copy(title, &copied, &equal));
+        let copied = disc(&copy_scan).map_err(|error| unknown(failed, format!("{name}: {error}")))?;
+        replace_copy_scan(job_dir, &name).map_err(|error| unknown(failed, error))?;
+        let matched = copy_matches(&scan, &typed, &copy_scan, &copied);
         let indexes: Vec<(String, Option<u32>)> =
             self.job.record.titles.iter().map(|known| (known.key.clone(), matched(known.scan_title))).collect();
         let found = indexes.iter().find(|(key, _)| *key == title.key).and_then(|(_, index)| *index);
-        if !self.post_edit(move |record| {
-            for known in &mut record.titles {
-                if let Some((_, index)) = indexes.iter().find(|(key, _)| *key == known.key) {
-                    known.copy_index = *index;
-                }
-            }
-        }) {
+        let extracting = title.key.clone();
+        if !self.post_edit(move |record| rematch(&mut record.titles, &indexes, &extracting)) {
             return Err(cancelled());
         }
         let Some(index) = found else {
@@ -2316,6 +2372,8 @@ impl Step<'_> {
     ///    read from `backup.txt`. A share that does not answer, or a `BDMV` that cannot be looked at or is not a
     ///    folder, leaves the copy as it is, `backup.txt` included, and the step gives CopyFailed classed by
     ///    `staging_write_failure`, so the job waits for the share and the copy is looked at again.
+    ///    A `BDMV` not found is believed only when the share answers again right after (T36-E26); else the copy is
+    ///    left as it is, classed by that second answer.
     /// 3. Otherwise, an incomplete copy or a `BDMV` not found on a share that answered, the disc is copied whole
     ///    (`copy_whole`) into `<staging>/<id>/backup`. A copy that fails on a read error is counted, and the second
     ///    one falls back (`read_failure`).
@@ -2351,11 +2409,23 @@ impl Step<'_> {
         // The share is asked before BDMV is looked at: reaching it may connect, and only a BDMV not found on a share
         // that answered costs a complete copy its folder.
         let complete = copy_is_complete(job_dir);
-        let health = complete.then(|| self.staging_health());
+        let mut health = complete.then(|| self.staging_health());
         let bdmv = dir.join("BDMV");
-        let start = copy_start(complete, health.is_some_and(|health| health.share_healthy), || {
-            fs::metadata(&bdmv).map(|meta| meta.is_dir())
-        });
+        // The share is asked again after a BDMV not found (T36-E26); its answer then classes a copy left as it is.
+        let again = std::cell::Cell::new(None);
+        let start = copy_start(
+            complete,
+            health.is_some_and(|health| health.share_healthy),
+            || fs::metadata(&bdmv).map(|meta| meta.is_dir()),
+            || {
+                let asked = self.staging_health();
+                again.set(Some(asked));
+                asked.share_healthy
+            },
+        );
+        if let Some(asked) = again.get() {
+            health = Some(asked);
+        }
         let hash_errors = match (start, health) {
             (CopyStart::Keep, _) => {
                 self.log(&format!("the copy in {} is complete and is not copied again", dir.display()));
@@ -2390,9 +2460,7 @@ impl Step<'_> {
             Ok(copied) => copied,
             Err(error) => return self.scan_unusable(plan, UNKNOWN, format!("{COPY_SCAN}: {error}"), hash_errors),
         };
-        let mut equal = equal_titles(&scan);
-        equal.extend(equal_titles(&copy_scan));
-        let matched = |number: u32| typed.titles.get(&number).and_then(|title| match_in_copy(title, &copied, &equal));
+        let matched = copy_matches(&scan, &typed, &copy_scan, &copied);
         let numbers: Vec<u32> = typed.titles.keys().copied().filter(|number| matched(*number).is_some()).collect();
         let offered = offering(plan, &typed, &numbers, typed.is_dvd);
         let indexes: Vec<(String, Option<u32>)> =
@@ -4206,14 +4274,31 @@ mod tests {
         let refused = || Err(io::Error::from(io::ErrorKind::PermissionDenied));
         let missing = || Err(io::Error::from(io::ErrorKind::NotFound));
         let never = || -> io::Result<bool> { panic!("BDMV must not be looked at") };
-        assert!(matches!(copy_start(false, false, never), CopyStart::Copy));
-        assert!(matches!(copy_start(false, true, never), CopyStart::Copy));
-        assert!(matches!(copy_start(true, false, never), CopyStart::LeaveAsIs(None)));
-        assert!(matches!(copy_start(true, true, || Ok(true)), CopyStart::Keep));
-        assert!(matches!(copy_start(true, true, missing), CopyStart::Copy));
-        let left = copy_start(true, true, refused);
+        let answers = || true;
+        let unasked = || -> bool { panic!("the share must not be asked again") };
+        assert!(matches!(copy_start(false, false, never, unasked), CopyStart::Copy));
+        assert!(matches!(copy_start(false, true, never, unasked), CopyStart::Copy));
+        assert!(matches!(copy_start(true, false, never, unasked), CopyStart::LeaveAsIs(None)));
+        assert!(matches!(copy_start(true, true, || Ok(true), unasked), CopyStart::Keep));
+        assert!(matches!(copy_start(true, true, missing, answers), CopyStart::Copy));
+        let left = copy_start(true, true, refused, unasked);
         assert!(matches!(&left, CopyStart::LeaveAsIs(Some(e)) if e.kind() == io::ErrorKind::PermissionDenied));
-        assert!(matches!(copy_start(true, true, || Ok(false)), CopyStart::LeaveAsIs(Some(_))));
+        assert!(matches!(copy_start(true, true, || Ok(false), unasked), CopyStart::LeaveAsIs(Some(_))));
+    }
+
+    /// T36-E26 and T35-R15: a `BDMV` of a complete copy that reads as not found is believed only when the staging
+    /// share still answers right after. A share that dropped between the first check and the look (Windows reads its
+    /// errors 53 and 67 as not found) leaves the copy as it is, `backup.txt` included.
+    #[test]
+    fn a_bdmv_not_found_on_a_share_that_then_drops_leaves_the_copy_as_it_is() {
+        let missing = || Err(io::Error::from(io::ErrorKind::NotFound));
+        let asked = std::cell::Cell::new(0);
+        let dropped = || {
+            asked.set(asked.get() + 1);
+            false
+        };
+        assert!(matches!(copy_start(true, true, missing, dropped), CopyStart::LeaveAsIs(None)));
+        assert_eq!(asked.get(), 1, "the share is asked again after the not found");
     }
 
     /// movie-direct-copy-plan's plan with `direct_candidates_max` 0, a plan in copy mode (T34-R4), its first title
@@ -4256,6 +4341,33 @@ mod tests {
         assert_eq!(fell_back.mode, Mode::Direct);
         assert_eq!(staged_dir("/s", "a-1", &fell_back, &records[0]), under("rip"));
         assert_eq!(staged_dir("/s", "a-1", &fell_back, &unmatched), under("rip"));
+    }
+
+    /// T36-E25: at the copy's second match only a title not yet extracted takes its new number; a title already
+    /// extracted (it has a `rip_index`) keeps its `copy_index`, even when the new scan matches it under another number
+    /// or not at all, so its file is still found under `extract`. A title the second match does not name is left alone.
+    #[test]
+    fn a_title_already_extracted_keeps_its_copy_index_through_the_second_match() {
+        let copy = copy_plan();
+        let mut records = records_of(&copy);
+        let (film, cut) = (records[0].key.clone(), records[1].key.clone());
+        records[0].rip_index = Some(0);
+        let mut extra = records[1].clone();
+        extra.key = "t09-00809".to_string();
+        records.push(extra);
+        let before = records.clone();
+        rematch(&mut records, &[(film.clone(), None), (cut.clone(), Some(0))], &cut);
+        assert_eq!(records[0], before[0], "the extracted title keeps its copy_index");
+        assert_eq!(records[1].copy_index, Some(0), "a title not yet extracted takes its new number");
+        assert_eq!(records[2], before[2], "a title the match does not name is left alone");
+        rematch(&mut records, &[(film.clone(), Some(1)), (cut.clone(), None)], &cut);
+        assert_eq!(records[0].copy_index, before[0].copy_index);
+        assert_eq!(records[1].copy_index, None);
+        let under = |kind: &str| Path::new("/s").join("a-1").join(kind).join(&records[0].key);
+        assert_eq!(staged_dir("/s", "a-1", &copy, &records[0]), under("extract"));
+        // The title being extracted again, after an extraction that did not verify, takes its new number.
+        rematch(&mut records, &[(film.clone(), Some(1))], &film);
+        assert_eq!(records[0].copy_index, Some(1));
     }
 
     /// T36-R5: an extraction never fails as MediaReadError, so the row that resumes a job when a disc arrives is never
