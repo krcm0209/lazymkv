@@ -1,11 +1,11 @@
 # Phase 3, pull request 6: whole-disc copy
 
-These are the notes of pull request 6 of phase 3, branch `phase-3-whole-disc-copy`. It was cut at `d8385a2` (main
-`d627a87` and the plan). The design is `docs/superpowers/specs/2026-11-24-phase-3-design.md` ("the design"), part 10,
-and the plan is `docs/superpowers/plans/2026-12-08-phase-3-pr6-whole-disc-copy.md` ("the plan"). These notes are
-written for the owner and for whoever builds copy mode. "Ruling" below means a decision with its reason and its cost
-if it is wrong. The plan's own rulings are named T36-R1 to T36-R29, and the rulings made while the work ran are named
-T36-E1 and up.
+These are the notes of pull request 6 of phase 3, the draft pull request krcm0209/lazymkv#56, branch
+`phase-3-whole-disc-copy`. It was cut at `d8385a2` (main `d627a87` and the plan). The design is
+`docs/superpowers/specs/2026-11-24-phase-3-design.md` ("the design"), part 10, and the plan is
+`docs/superpowers/plans/2026-12-08-phase-3-pr6-whole-disc-copy.md` ("the plan"). These notes are written for the owner
+and for whoever builds copy mode. "Ruling" below means a decision with its reason and its cost if it is wrong. The
+plan's own rulings are named T36-R1 to T36-R29, and the rulings made while the work ran are named T36-E1 and up.
 
 The owner approved the plan on 2026-12-08 with the recommended answer to each of its two questions: the trial's two
 UHDs are two discs captured before, and a DVD is in the trial.
@@ -15,8 +15,8 @@ owner, the rulings, the whole-branch review, the new sentences, what is for the 
 pull request 7 takes from this one, and the tests. The trial's part follows under "The trial", as it was written while
 the trial ran; its rulings T36-E1 and T36-E4 to T36-E11 are there.
 
-The build ran on 2026-12-09 on the owner's "Yes, build it" (T36-E9). Its head is `01b4a0c`. The branch was not pushed
-when these notes were written, so no pull request number is given here.
+The build ran on 2026-12-09 on the owner's "Yes, build it" (T36-E9). The head of its code is `01b4a0c`. The owner
+said "Yes, push it" the same day, and the branch was pushed with these notes as the draft pull request.
 
 ## What this pull request delivers
 
@@ -208,9 +208,11 @@ The IDs, keys and paths below are made up. `S:\staging` stands for the staging r
 - 2026-12-09, "Yes, update it": MakeMKV 2.1.0 on the mini PC and the trial going on with the extraction.
 - 2026-12-09, "Yes, build it", to "Build copy mode, counting two playlists MakeMKV calls equal as one match?": T36-E9
   is ruled, and Tasks 2 to 13 ran.
+- 2026-12-09, "Yes, push it", to "Push the branch and open a draft pull request?": the push and the draft pull
+  request.
 
-The owner has ruled on T36-E9 and on no other execution ruling. The word to push and the word to mark the pull request
-ready are still to come.
+The owner has ruled on T36-E9 and on no other execution ruling. The word to mark the pull request ready is still to
+come.
 
 ## Rulings
 
@@ -567,7 +569,8 @@ and `movie-direct-no-title` under `corpus/scenarios/`. Every value in them is ma
 `engine_disc_phase.rs`, `engine_file_phase.rs`, `engine_review.rs`, `engine_restart.rs`, `engine_refile.rs` and
 `makemkv_driver.rs`, and to the unit tests of the crates touched.
 
-CI on the three systems has not run yet: the branch is not pushed.
+CI on the three systems runs on the pull request for the first time; the Windows-only paths were not compiled before
+it. Its results are on the pull request, not in these notes.
 
 ## The trial
 
