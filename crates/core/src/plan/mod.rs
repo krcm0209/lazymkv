@@ -264,7 +264,8 @@ pub struct PlanInputs<'a> {
 /// the title confidence at 0.60 with title_ambiguous (8.8 "Limits of D1"; a provisional rule: the spec leaves this case
 /// to the owner, and the final review's ruling amends the brief's settled point 12; the mode rule rips such titles
 /// directly, T34-R3). The mode is design part 8.1's (`mode`), and a film ripped directly below the threshold lists its
-/// whole candidate set, each feature followed by the titles still in the running in its group (T34-R2). With
+/// whole candidate set, each feature followed by the titles still in the running in its group (T34-R2), as does a film
+/// in copy mode (T36-R7). With
 /// `inputs.earlier` the plan is made again after the rip from this work and the earlier plan (`made_again`, T34-R6).
 /// Err when the disc has no title at all, and for a plan made again whose title roles leave a ripped title out.
 /// Assigned titles replace the planned ones whole (the owner's Assign titles when it names
@@ -513,8 +514,9 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
     let planned_mode = mode(planned_kind, title_confidence, candidate_count, settings);
     sentences.push(mode_sentence(planned_kind, title_confidence, candidate_count, settings));
     // T34-R2: a film ripped directly below the threshold lists its whole candidate set, so every candidate has a key
-    // and a rip. Assigned titles are never widened, and a plan in copy mode keeps its own titles.
-    if let (None, Planned::Movie(found), Mode::Direct) = (&assigned, &planned, planned_mode) {
+    // and a rip. T36-R7: so does a film in copy mode, whose hold after the copy offers these titles and whose fallback
+    // takes the first of them. Assigned titles are never widened.
+    if let (None, Planned::Movie(found)) = (&assigned, &planned) {
         if title_confidence < settings.auto_threshold && candidate_count > found.features.len() {
             titles = planned_titles(disc, movie_entries(found, inputs.library, true));
         }
@@ -601,6 +603,43 @@ fn made_again(fresh: Plan, earlier: &Plan, answers: Option<&Overrides>) -> Resul
         session: earlier.session.clone(),
         evidence,
     })
+}
+
+/// Ruling T36-R15, the fallback of a plan in copy mode: the plan with mode Direct and its first `max` titles (the
+/// setting `direct_candidates_max`), each with its key, and nothing else changed. None when `max` is 0 or the plan
+/// has no title: there is nothing to fall back to. Def: phase 3 pull request 6. Use: the engine's copy step.
+pub fn fallen_back(plan: &Plan, max: u32) -> Option<Plan> {
+    if max == 0 || plan.titles.is_empty() {
+        return None;
+    }
+    let count = usize::try_from(max).unwrap_or(usize::MAX).min(plan.titles.len());
+    Some(Plan { mode: Mode::Direct, titles: plan.titles[..count].to_vec(), ..plan.clone() })
+}
+
+/// Ruling T36-R8, what the hold after the copy offers: the plan's titles. A plan with none gets one title per number
+/// of `numbers`, in that order: not wanted until the owner gives it a role, keyed `title_key(position, .., dvd)`, with
+/// the scan's length, size and source file. A number `disc` does not list is left out, and the next title takes its
+/// position. Def: phase 3 pull request 6. Use: the engine's copy step.
+pub fn offering(plan: &Plan, disc: &Disc, numbers: &[u32], dvd: bool) -> Plan {
+    if !plan.titles.is_empty() {
+        return plan.clone();
+    }
+    let mut titles: Vec<PlannedTitle> = Vec::with_capacity(numbers.len());
+    for number in numbers {
+        if let Some(title) = disc.titles.get(number) {
+            titles.push(PlannedTitle {
+                key: title_key(titles.len(), title, dvd),
+                title: *number,
+                role: PlannedRole::NotWanted,
+                seconds: title.seconds,
+                size: title.size,
+                source_file: title.source_file.clone(),
+                suggested: false,
+                remembered: false,
+            });
+        }
+    }
+    Plan { titles, ..plan.clone() }
 }
 
 /// A ripped title under the owner's title roles (T34-R6): `NotWanted` when they ignore it, else the role the usual
@@ -3405,11 +3444,11 @@ mod tests {
             Some("title confidence 0.60, 2 candidate titles (limit 0): whole-disc copy mode (6.3)")
         );
 
-        // A plan in copy mode lists its titles as today: the pick alone, without the titles still in the running.
+        // A plan in copy mode lists its whole candidate set (T36-R7): the pick, then the title still in the running.
         let disc = three_in_one_group();
         let plan = run(&inputs(&disc, LookupInputs::default(), &none, &library));
         assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Copy));
-        assert_eq!(plan.titles.iter().map(|planned| planned.title).collect::<Vec<_>>(), vec![1]);
+        assert_eq!(plan.titles.iter().map(|planned| planned.title).collect::<Vec<_>>(), vec![1, 2]);
 
         // One feature held by rule 4: one candidate, Direct by default and Copy with 0.
         let disc = one_feature("30000000000");
@@ -3753,6 +3792,158 @@ mod tests {
         assert_eq!(staging_bytes_needed(&plan, 56_900_000_000), 58_038_000_000);
         assert_eq!(staging_bytes_needed(&plan, 101), 104);
         assert_eq!(staging_bytes_needed(&plan, 0), 0);
+    }
+
+    /// One rival group of three 100-minute titles on segment map 1, without Java, each with chapters and its own audio
+    /// (English, Spanish, French): rule 3.4 picks none of them, so the first is the feature and the other two are still
+    /// in the running (three candidates).
+    fn three_rivals_without_a_pick() -> Disc {
+        const FRA: &[&[(u32, &str)]] = &[FRA_AC3];
+        made_disc(
+            false,
+            "THREE_RIVALS",
+            &[
+                made(1, "1:40:00", "16", "00001.mpls", "1", "30000000000", "", ENG),
+                made(2, "1:40:00", "16", "00002.mpls", "1", "31000000000", "", SPA),
+                made(3, "1:40:00", "16", "00003.mpls", "1", "32000000000", "", FRA),
+            ],
+        )
+    }
+
+    /// Five rival groups of 130 minutes whose segments share nothing: five features, a film in copy mode by default.
+    fn five_cuts() -> Disc {
+        let playlists: Vec<String> = (1..=5).map(|number| format!("{number:05}.mpls")).collect();
+        let segments: Vec<String> = (1..=5).map(|number| number.to_string()).collect();
+        let titles: Vec<Made<'_>> = (0..5)
+            .map(|index| {
+                made(index as u32 + 1, "2:10:00", "20", &playlists[index], &segments[index], "40000000000", "", ENG)
+            })
+            .collect();
+        made_disc(false, "FIVE_CUTS", &titles)
+    }
+
+    #[test]
+    fn a_copy_plan_lists_its_whole_candidate_set() {
+        let disc = three_rivals_without_a_pick();
+        let library = LibraryFacts::default();
+        let two = Settings { direct_candidates_max: 2, ..Settings::default() };
+        let four = Settings { direct_candidates_max: 4, ..Settings::default() };
+        let copy = run(&inputs(&disc, LookupInputs::default(), &two, &library));
+        let direct = run(&inputs(&disc, LookupInputs::default(), &four, &library));
+        assert_eq!((copy.title_confidence, copy.mode), (0.60, Mode::Copy));
+        assert_eq!((direct.title_confidence, direct.mode), (0.60, Mode::Direct));
+        let expected = vec![
+            planned("t00-00001", 1, feature(None), 6000, 30_000_000_000, Some("00001.mpls")),
+            planned("t01-00002", 2, feature(None), 6000, 31_000_000_000, Some("00002.mpls")),
+            planned("t02-00003", 3, feature(None), 6000, 32_000_000_000, Some("00003.mpls")),
+        ];
+        assert_eq!(copy.titles, expected);
+        assert_eq!(direct.titles, expected);
+        assert_eq!(
+            copy.evidence.sentences.last().map(String::as_str),
+            Some("title confidence 0.60, 3 candidate titles (limit 2): whole-disc copy mode (6.3)")
+        );
+    }
+
+    #[test]
+    fn a_copy_plan_whose_candidates_are_all_picks_lists_each_once() {
+        let library = LibraryFacts::default();
+        let disc = five_cuts();
+        let plan = run(&inputs(&disc, LookupInputs::default(), &Settings::default(), &library));
+        assert_eq!(plan.mode, Mode::Copy);
+        assert_eq!(plan.titles.iter().map(|title| title.title).collect::<Vec<_>>(), vec![1, 2, 3, 4, 5]);
+        let keys: Vec<&str> = plan.titles.iter().map(|title| title.key.as_str()).collect();
+        assert_eq!(keys, vec!["t00-00001", "t01-00002", "t02-00003", "t03-00004", "t04-00005"]);
+
+        let none = Settings { direct_candidates_max: 0, ..Settings::default() };
+        let disc = two_rival_cuts();
+        let plan = run(&inputs(&disc, LookupInputs::default(), &none, &library));
+        assert_eq!(plan.mode, Mode::Copy);
+        assert_eq!(plan.titles.iter().map(|title| title.title).collect::<Vec<_>>(), vec![1, 2]);
+    }
+
+    #[test]
+    fn the_fallback_keeps_the_first_titles_and_their_keys() {
+        let disc = five_cuts();
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let copy = run(&inputs(&disc, LookupInputs::default(), &settings, &library));
+        assert_eq!((copy.mode, copy.titles.len()), (Mode::Copy, 5));
+        let fallen = fallen_back(&copy, 2).expect("the plan has titles");
+        assert_eq!(fallen.mode, Mode::Direct);
+        assert_eq!(fallen.titles, copy.titles[..2].to_vec());
+        let keys: Vec<&str> = fallen.titles.iter().map(|title| title.key.as_str()).collect();
+        assert_eq!(keys, vec!["t00-00001", "t01-00002"]);
+        assert_eq!((&fallen.identity, &fallen.reviews), (&copy.identity, &copy.reviews));
+        // Nothing else changes.
+        assert_eq!(fallen, Plan { mode: Mode::Direct, titles: copy.titles[..2].to_vec(), ..copy.clone() });
+        // A limit above the plan's titles keeps them all.
+        assert_eq!(fallen_back(&copy, 9).map(|plan| plan.titles), Some(copy.titles.clone()));
+    }
+
+    #[test]
+    fn there_is_nothing_to_fall_back_to_without_titles_or_with_a_limit_of_0() {
+        let disc = five_cuts();
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let copy = run(&inputs(&disc, LookupInputs::default(), &settings, &library));
+        assert_eq!(fallen_back(&copy, 0), None);
+        let empty = Plan { titles: Vec::new(), ..copy };
+        assert_eq!(fallen_back(&empty, 2), None);
+        assert_eq!(fallen_back(&empty, 0), None);
+    }
+
+    /// Three 100-second titles numbered 0, 3 and 7: none passes the candidate filter, so the plan has no title.
+    fn short_titles() -> Disc {
+        made_disc(
+            false,
+            "SHORT_TITLES",
+            &[
+                made(0, "0:01:40", "0", "00010.mpls", "1", "100000000", "", ENG),
+                made(3, "0:01:40", "0", "00013.mpls", "2", "110000000", "", ENG),
+                made(7, "0:01:40", "0", "00017.mpls", "3", "120000000", "", ENG),
+            ],
+        )
+    }
+
+    #[test]
+    fn a_plan_with_no_title_offers_every_given_title_as_not_wanted() {
+        let disc = short_titles();
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let empty = run(&inputs(&disc, LookupInputs::default(), &settings, &library));
+        assert_eq!((empty.mode, empty.titles.len()), (Mode::Copy, 0));
+        let offered = offering(&empty, &disc, &[3, 0, 7], false);
+        assert_eq!(
+            offered.titles,
+            vec![
+                planned("t00-00013", 3, PlannedRole::NotWanted, 100, 110_000_000, Some("00013.mpls")),
+                planned("t01-00010", 0, PlannedRole::NotWanted, 100, 100_000_000, Some("00010.mpls")),
+                planned("t02-00017", 7, PlannedRole::NotWanted, 100, 120_000_000, Some("00017.mpls")),
+            ]
+        );
+        // Only the titles are added.
+        assert_eq!(offered, Plan { titles: offered.titles.clone(), ..empty.clone() });
+
+        // A plan with titles comes back as it is.
+        let disc = five_cuts();
+        let copy = run(&inputs(&disc, LookupInputs::default(), &settings, &library));
+        assert_eq!(offering(&copy, &disc, &[3, 0, 7], false), copy);
+    }
+
+    #[test]
+    fn a_plan_made_again_from_an_offered_plan_keeps_every_key() {
+        let disc = short_titles();
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let empty = run(&inputs(&disc, LookupInputs::default(), &settings, &library));
+        let offered = offering(&empty, &disc, &[3, 0, 7], false);
+        let answers = title_roles(&[(0, TitleRole::Ignored), (3, TitleRole::Feature), (7, TitleRole::Ignored)]);
+        let again = made_again(&disc, &offered, &answers).unwrap();
+        let keys: Vec<&str> = again.titles.iter().map(|title| title.key.as_str()).collect();
+        assert_eq!(keys, vec!["t00-00013", "t01-00010", "t02-00017"]);
+        assert_eq!(ripped_facts(&again), ripped_facts(&offered));
+        let roles: Vec<PlannedRole> = again.titles.iter().map(|title| title.role.clone()).collect();
+        let the_feature = PlannedRole::Feature { edition: None, theatrical: true };
+        assert_eq!(roles, vec![the_feature, PlannedRole::NotWanted, PlannedRole::NotWanted]);
+        assert_eq!((again.mode, again.title_confidence), (Mode::Copy, 1.00));
+        assert_eq!(again.wanted_titles().map(|title| title.title).collect::<Vec<_>>(), vec![3]);
     }
 
     #[test]
