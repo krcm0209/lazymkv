@@ -889,6 +889,7 @@ fn a_retry_queues_behind_an_earlier_arrival() {
 /// restart the failed job has that disc noted, so a Retry plans again at once instead of feeding a MediaRemoved that
 /// never happened and waiting for a pull and a reinsertion.
 #[test]
+#[ignore = "moved by Task 13"]
 fn a_retry_after_a_restart_plans_again_with_the_disc_left_in() {
     // T34-R4: no film below the threshold is ripped directly, so this plan is in copy mode and fails.
     let mut copy_only = settings();
@@ -915,6 +916,7 @@ fn a_retry_after_a_restart_plans_again_with_the_disc_left_in() {
 /// S73, widened at the final review (design part 8.4): a failed job's lookup book is rebuilt from its folder at a
 /// restart, so the Retry's Plan reads the answers saved there instead of an empty book.
 #[test]
+#[ignore = "moved by Task 13"]
 fn a_retry_after_a_restart_plans_with_the_saved_answers() {
     // T34-R4: no film below the threshold is ripped directly, so this plan is in copy mode and fails.
     let mut copy_only = settings();

@@ -13,7 +13,7 @@ use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 use lazymkv_core::job::{Event, State};
-use lazymkv_core::plan::{staging_bytes_needed, write_bytes_needed, Kind, Plan};
+use lazymkv_core::plan::{staging_bytes_needed, write_bytes_needed, Kind, Mode, Plan};
 use lazymkv_core::record::{JobRecord, Transition};
 use lazymkv_core::settings::Settings;
 use lazymkv_platform::{Reach, ShareConnector};
@@ -24,7 +24,7 @@ use crate::steps::mkv_files;
 /// Design part 5.8's two steps that promise space. Def: T23. Use: T23, T24, T25.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum PromisedStep {
-    /// A Direct rip's staged titles, on staging.
+    /// A Direct rip's staged titles, on staging, or a whole-disc copy (T36-R14).
     Rip,
     /// A remux's final files, on the library.
     Remux,
@@ -193,13 +193,14 @@ fn root_ready(root: &str) -> Result<(), String> {
 }
 
 /// Design part 5.8's releases of `transition`, from it alone, so the owner locks the promises only when there is
-/// something to release (engine.md:584): Rip when it leaves Ripping, Remux when it leaves Remuxing, both when it enters
-/// a waiting state or Failed; each at most once, Rip first. Def: T3-17. Use: T3-17.
+/// something to release (engine.md:584): Rip when it leaves Ripping or Copying (T36-R14), Remux when it leaves
+/// Remuxing, both when it enters a waiting state or Failed; each at most once, Rip first. Def: T3-17; T36-7 adds
+/// Copying. Use: T3-17.
 pub(crate) fn released_steps(transition: &Transition) -> Vec<PromisedStep> {
     let stops = transition.new.is_waiting() || matches!(transition.new, State::Failed { .. });
     let leaves = |state: State| transition.old.as_ref() == Some(&state) && transition.new != state;
     let mut steps = Vec::new();
-    if stops || leaves(State::Ripping) {
+    if stops || leaves(State::Ripping) || leaves(State::Copying) {
         steps.push(PromisedStep::Rip);
     }
     if stops || leaves(State::Remuxing) {
@@ -279,6 +280,53 @@ pub(crate) fn rip_check_reached(
     SpaceCheck::ok()
 }
 
+/// CheckSpace's check in Planned, past the roots' reach (design part 5.8, T36-R14). A Direct plan runs
+/// `rip_check_reached` of its rip and remux promises against staging and `library`. A plan in copy mode chooses no
+/// title before the copy, so only staging is checked, for `staging_bytes_needed(plan, disc_size)`, the disc's size
+/// plus 2 percent, and that is promised as Rip, the job's staged data; `library` is not read and nothing is promised
+/// on it. Def: T36-7. Use: `check_space`.
+pub(crate) fn planned_check(
+    plan: &Plan,
+    disc_size: u64,
+    staging: &str,
+    library: Option<&str>,
+    shares: &dyn ShareConnector,
+    promises: &Mutex<Promises>,
+    job: &str,
+) -> SpaceCheck {
+    let rip_bytes = rip_promise(plan, disc_size);
+    match plan.mode {
+        Mode::Direct => {
+            rip_check_reached(rip_bytes, planned_remux_promise(plan), staging, library, shares, promises, job)
+        }
+        Mode::Copy => staging_check_reached(rip_bytes, staging, shares, promises, job),
+    }
+}
+
+/// Staging alone must hold `bytes` plus what other jobs were promised on its volume; then `job` is promised Rip there
+/// and the check gives SpaceOk. A `free_bytes` error gives ShareLost and a short volume SpaceShort with sentence 15. It
+/// reads `volume` and `free_bytes` before it locks `promises` (engine.md:584). Def: T36-7. Use: `planned_check`.
+fn staging_check_reached(
+    bytes: u64,
+    staging: &str,
+    shares: &dyn ShareConnector,
+    promises: &Mutex<Promises>,
+    job: &str,
+) -> SpaceCheck {
+    let volume = volume_of(shares, staging);
+    let free = shares.free_bytes(staging);
+    let mut promises = promises.lock().unwrap_or_else(PoisonError::into_inner);
+    let needs = bytes.saturating_add(promises.promised(&volume, job));
+    match free {
+        Err(error) => SpaceCheck::lost(free_space_unread(staging, &error)),
+        Ok(free) if free < needs => SpaceCheck::short(staging, &volume, needs, free),
+        Ok(_) => {
+            promises.promise(job, PromisedStep::Rip, &volume, bytes);
+            SpaceCheck::ok()
+        }
+    }
+}
+
 /// The Rip promise on staging: `staging_bytes_needed(plan, disc_size)` (plan/mod.rs; design part 5.8). Def: T23.
 /// Use: T23, T25.
 pub(crate) fn rip_promise(plan: &Plan, disc_size: u64) -> u64 {
@@ -355,7 +403,9 @@ pub(crate) fn staged_remux_check(
 /// `refine_remux_promise`, Ruling T3-17-a), and from Ripping to Decided (Ripping, RipVerified, Ejected, Inspecting,
 /// Decided) the Remux promise `rip_check` made, `planned_remux_promise(plan)` on the volume of the plan kind's library
 /// root, or of staging when none is set, as `rip_check` places it; the remux check replaces it in Decided. Every other
-/// state holds none, as `release_promises` leaves it. Nothing is promised without a plan or a `staging_root`. It reads
+/// state holds none, as `release_promises` leaves it. A job between its copy and the hold after it (RipVerified and
+/// Ejected with `after_copy`) has chosen no title yet, so it holds no Remux promise (T36-R14), and a Copying job holds
+/// the copy's Rip promise (`held_promise`). Nothing is promised without a plan or a `staging_root`. It reads
 /// no share and no staged file, only the job folder's meta.json and `volume`, which answers from the root's text, so
 /// the owner thread may call it (engine.md:585). Def: T25, its Remux promise T3-17. Use: T25.
 pub(crate) fn rebuild_promises(
@@ -370,7 +420,11 @@ pub(crate) fn rebuild_promises(
     }
     let checked = matches!(
         record.state,
-        State::Ripping | State::RipVerified { .. } | State::Ejected { .. } | State::Inspecting | State::Decided { .. }
+        State::Ripping
+            | State::RipVerified { after_copy: false }
+            | State::Ejected { after_copy: false }
+            | State::Inspecting
+            | State::Decided { .. }
     );
     let (true, Some(plan), Some(staging)) = (checked, &record.plan, settings.staging_root.as_deref()) else {
         return;
@@ -503,6 +557,80 @@ mod tests {
             overrides: None, earlier: None, sessions: &[], library: &LibraryFacts::default(), settings: &settings,
         })
         .unwrap()
+    }
+
+    /// movie-direct-copy-plan's plan with `direct_candidates_max` 0: a plan in copy mode (T34-R4).
+    fn copy_plan() -> Plan {
+        let scan = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct-copy-plan/scan.txt");
+        let typed = disc(&parse(&fs::read_to_string(scan).unwrap())).unwrap();
+        let settings = Settings {
+            staging_root: Some("/s".into()),
+            movies_root: Some("/m".into()),
+            direct_candidates_max: 0,
+            ..Settings::default()
+        };
+        let planned = make_plan(&PlanInputs {
+            disc: &typed, fingerprint: Some("AAA"), disc_id: None, lookups: LookupInputs::default(), remembered: None,
+            overrides: None, earlier: None, sessions: &[], library: &LibraryFacts::default(), settings: &settings,
+        })
+        .unwrap();
+        assert_eq!(planned.mode, Mode::Copy);
+        planned
+    }
+
+    /// A job `a-1` in `state` with `plan`.
+    fn job_in(state: State, plan: Plan) -> JobRecord {
+        JobRecord {
+            format: JOB_FORMAT.to_string(), id: "a-1".to_string(), fingerprint: "AAA".to_string(), disc_id: None,
+            drive: "tok0".to_string(), created_unix: 1, updated_unix: 1, state, message: None, rip_again: false,
+            profile: "job.mmcp.xml".to_string(), plan: Some(plan), titles: Vec::<TitleRecord>::new(), filed_unix: None,
+            collisions: vec![], notes: vec![], tuning_copy: None, rip_deleted_unix: None, copy_read_failures: 0,
+        }
+    }
+
+    /// T36-R14: before the copy only staging is checked, for the disc's size plus 2 percent, and promised as Rip; a
+    /// library with no room does not stop the copy, and nothing is promised on it. A Direct plan with the same library
+    /// waits for it.
+    #[test]
+    fn the_copy_asks_staging_for_the_disc_and_not_the_library() {
+        let plan = copy_plan();
+        let disc_size = 1_000_000;
+        let needed = staging_bytes_needed(&plan, disc_size);
+        assert_eq!(needed, 1_020_000);
+        let shares = FakeShares::new();
+        shares.set_free("/m", 0);
+        shares.set_free("/s", needed - 1);
+        let promises = Mutex::new(Promises::default());
+        let short = planned_check(&plan, disc_size, "/s", Some("/m"), &shares, &promises, "a-1");
+        assert_eq!(short.event, Event::SpaceShort);
+        assert_eq!(short.short.map(|short| (short.root, short.needed)), Some(("/s".to_string(), needed)));
+        assert_eq!(promises.lock().unwrap().promised(&volume_of(&shares, "/s"), "b-1"), 0);
+        shares.set_free("/s", needed);
+        assert_eq!(planned_check(&plan, disc_size, "/s", Some("/m"), &shares, &promises, "a-1"), SpaceCheck::ok());
+        assert_eq!(promises.lock().unwrap().promised(&volume_of(&shares, "/s"), "b-1"), needed);
+        assert_eq!(promises.lock().unwrap().promised(&volume_of(&shares, "/m"), "b-1"), 0);
+        promises.lock().unwrap().release("a-1", PromisedStep::Rip);
+        assert_eq!(promises.lock().unwrap().promised(&volume_of(&shares, "/s"), "b-1"), 0);
+        let direct = planned_check(&movie_plan(), disc_size, "/s", Some("/m"), &shares, &promises, "b-1");
+        assert_eq!(direct.short.map(|short| short.root), Some("/m".to_string()));
+    }
+
+    /// T36-R14: no title is chosen before the hold after the copy, so a job between the copy and the hold promises no
+    /// remux on the library, and its copy's promise on staging ended with Copying.
+    #[test]
+    fn a_job_ejected_after_its_copy_promises_nothing_on_the_library() {
+        let s = Scratch::new("ejected-after-copy");
+        s.write("meta.json", r#"{"total_bytes": 1000000}"#);
+        let settings =
+            Settings { staging_root: Some("/s".into()), movies_root: Some("/m".into()), ..Settings::default() };
+        let shares = FakeShares::new();
+        for state in [State::RipVerified { after_copy: true }, State::Ejected { after_copy: true }] {
+            let name = state.as_str();
+            let mut promises = Promises::default();
+            rebuild_promises(&mut promises, &shares, &job_in(state, copy_plan()), &settings, &s.0);
+            assert_eq!(promises.promised(&volume_of(&shares, "/m"), "b-1"), 0, "{name} on the library");
+            assert_eq!(promises.promised(&volume_of(&shares, "/s"), "b-1"), 0, "{name} on staging");
+        }
     }
 
     #[test]

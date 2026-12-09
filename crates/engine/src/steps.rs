@@ -20,14 +20,14 @@ use std::time::{Duration, UNIX_EPOCH};
 use lazymkv_clients::{run_round, HttpTransport, LookupBook, LookupState, PendingReason};
 use lazymkv_core::audio::rule::RULE_VERSION;
 use lazymkv_core::decision::{remember, same_path_reviews, Disposition, FileDecision, COPY_LABEL_MAX, KEEP_BOTH_COPY};
-use lazymkv_core::disc::{disc, same_scan_title, Disc, Title};
+use lazymkv_core::disc::{disc, equal_titles, match_in_copy, same_scan_title, Disc, Title};
 use lazymkv_core::ipc::{job_summary, OutputStream, CANCELLED};
 use lazymkv_core::job::{
     classify_title_failure, decision_done, Action, Event, Failure, FailureClass, OutputCause, State, Tool,
 };
 use lazymkv_core::naming::NamedPath;
 use lazymkv_core::plan::movie::LibraryFacts;
-use lazymkv_core::plan::{plan, Kind, Mode, Plan, PlanInputs, PlannedRole, PlannedTitle};
+use lazymkv_core::plan::{offering, plan, Kind, Mode, Plan, PlanInputs, PlannedRole, PlannedTitle};
 use lazymkv_core::profile::{
     make_job_profile, ProfileError, ALL_TRACKS_SELECTION, FALLBACK_PROFILE_FILE, FALLBACK_SELECTION, JOB_PROFILE_FILE,
 };
@@ -35,7 +35,7 @@ use lazymkv_core::record::{FiledFile, JobRecord, TitleRecord};
 use lazymkv_core::recording::files::{FfprobeStreams, MkvmergeIdent, Selection};
 use lazymkv_core::remembered::{Collision, Overrides, Remembered};
 use lazymkv_core::review::{sorted_unique, Note, Noted, ReviewReason};
-use lazymkv_core::robot::lines::RunSummary;
+use lazymkv_core::robot::lines::{Call, LineReader, RunSummary};
 use lazymkv_core::robot::{parse, Scan};
 use lazymkv_core::settings::{configured_root, path_inside, same_path, version_triple};
 use lazymkv_core::subtitle::text::READING;
@@ -54,9 +54,9 @@ use lazymkv_platform::{
 };
 use lazymkv_tools::makemkv::{Kill, EXIT_WAIT_PASSED, LISTING_PAST_LIMIT, LISTING_SILENT, SCAN_PAST_LIMIT, SCAN_SILENT};
 use lazymkv_tools::{
-    drive_list_args, find_tool, ident, ident_args, list_drives, pass_ceiling, probe, probe_args, remux, remux_args, rip,
-    rip_args, save_debug_log, scan, scan_args, snapshot, with_suffix, CancelToken, Limits, MakemkvFlags, RipOutcome,
-    RipWatch, RunResult, ScanOutcome, Source, StagingHealth, Struggle, ToolCtx,
+    backup_args, copy, drive_list_args, find_tool, ident, ident_args, list_drives, pass_ceiling, probe, probe_args,
+    remux, remux_args, rip, rip_args, save_debug_log, scan, scan_args, snapshot, with_suffix, CancelToken, CopyOutcome,
+    Limits, MakemkvFlags, RipOutcome, RipWatch, RunResult, ScanOutcome, Source, StagingHealth, Struggle, ToolCtx,
 };
 use serde_json::{json, Value};
 
@@ -73,8 +73,8 @@ use crate::review_store;
 use crate::room::{with_room, RoomDesk};
 use crate::selftest::{below_its_minimum, tool_version, version_args, JudgedTools, MakeMkv, VersionRun};
 use crate::space::{
-    library_root, make_root, planned_remux_promise, refine_remux_promise, rip_check_reached, rip_promise, staged_bytes,
-    staged_remux_check, unreachable, volume_of, Promises, SpaceCheck,
+    library_root, make_root, planned_check, refine_remux_promise, staged_bytes, staged_remux_check, unreachable,
+    volume_of, Promises, SpaceCheck,
 };
 use crate::staged::{
     clear_incomplete, copy_checked, evidence_file, staged_state, tuning_dir, unit_outputs_left, work_dir, Staged,
@@ -88,10 +88,6 @@ use crate::EngineConfig;
 
 /// Ruling R23.6: a failed rip's staging is out of space below 1 MiB free, because design part 5.6 gives no number.
 const OUT_OF_SPACE: u64 = 1_048_576;
-
-/// The message of a Copy plan, which this version does not rip: the job fails with the disc left in (design part 5.5,
-/// P1; T34-R4).
-const COPY_PLAN: &str = "the plan needs whole-disc copy mode, which this version does not have yet";
 
 /// Decide's failure for a plan that wants no title (T34-R8 refuses such answers, so only a hand-made review.json
 /// reaches it). Def: phase 3 pull request 4, Task 7.
@@ -193,6 +189,88 @@ fn none(message: impl Into<String>) -> StepResult {
 /// The result of a step whose CancelToken was raised: no event, and nothing posted (R22.11).
 fn cancelled() -> StepResult {
     none(CANCELLED)
+}
+
+/// The record of the planned title `planned` before anything was done to it. Def: T23; a function since T36-7. Use:
+/// `Step::plan`, `Step::copy_disc`.
+fn new_title(planned: &PlannedTitle) -> TitleRecord {
+    TitleRecord {
+        key: planned.key.clone(),
+        scan_title: planned.title,
+        rip_index: None,
+        attempts: 0,
+        verified: false,
+        verify_failures: 0,
+        read_errors: Vec::new(),
+        rip_reviews: Vec::new(),
+        decision: None,
+        filed: None,
+        in_library: None,
+        rip_started_ms: None,
+        copy_index: None,
+    }
+}
+
+/// The copy's output in the job folder, `backup.txt` (T36-R11). Def: T36-7. Use: T36-7, T36-8.
+pub(crate) const COPY_OUTPUT: &str = "backup.txt";
+
+/// The copy's scan in the job folder, `copy-scan.txt`, which the extraction reads (T36-E10). Def: T36-7. Use: T36-7,
+/// T36-10.
+pub(crate) const COPY_SCAN: &str = "copy-scan.txt";
+
+/// The folder of the job `id`'s whole-disc copy: `<staging>/<id>/backup` (spec 6.3). Def: T36-7. Use: T36-7, T36-8,
+/// T36-10.
+pub(crate) fn copy_dir(staging: &str, id: &str) -> PathBuf {
+    Path::new(staging).join(id).join("backup")
+}
+
+/// What the copy run said, read from the job folder's `backup.txt` with the line reader as `Call::Backup` (T36-R11);
+/// None when the file cannot be read.
+fn copy_summary(job_dir: &Path) -> Option<RunSummary> {
+    let text = read_lossy(&job_dir.join(COPY_OUTPUT))?;
+    let mut reader = LineReader::new(Call::Backup);
+    for line in text.lines() {
+        reader.feed(line);
+    }
+    Some(reader.finish())
+}
+
+/// Whether the job's copy is complete (T36-R11): its `backup.txt` gives `copy_complete`, so it printed `MSG:5070` or
+/// `MSG:5079` and no `MSG:5069`. False when the file is missing. Read from the job folder, not kept in the record, so
+/// a restart after the copy and before the end of its step keeps the copy. Def: T36-7. Use: T36-7, T36-8.
+pub(crate) fn copy_is_complete(job_dir: &Path) -> bool {
+    copy_summary(job_dir).is_some_and(|summary| summary.copy_complete())
+}
+
+/// What CopyDisc does with the job's copy folder (T36-R11; fix round 2 of Task 7).
+#[derive(Debug)]
+enum CopyStart {
+    /// The copy is complete and its `BDMV` is a folder: kept, not copied again.
+    Keep,
+    /// The disc is copied whole, the folder emptied first.
+    Copy,
+    /// The copy is complete, but the staging share did not answer (None) or its `BDMV` could not be looked at or is
+    /// not a folder (the error): the folder and `backup.txt` are left as they are.
+    LeaveAsIs(Option<io::Error>),
+}
+
+/// What CopyDisc does with the copy folder: a copy that is not `complete` is copied again; for a complete one the
+/// share is asked first (`share_healthy`, read before `bdmv` runs), and only then `bdmv`, whether its `BDMV` is a
+/// folder, is looked at. A complete copy is copied again only when the share answered and `BDMV` is not found; any
+/// other answer keeps the copy or leaves it as it is. Def: Task 7 fix round 2. Use: the same.
+fn copy_start(complete: bool, share_healthy: bool, bdmv: impl FnOnce() -> io::Result<bool>) -> CopyStart {
+    if !complete {
+        return CopyStart::Copy;
+    }
+    if !share_healthy {
+        return CopyStart::LeaveAsIs(None);
+    }
+    match bdmv() {
+        Ok(true) => CopyStart::Keep,
+        Ok(false) => CopyStart::LeaveAsIs(Some(io::Error::other("it is not a folder"))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => CopyStart::Copy,
+        Err(error) => CopyStart::LeaveAsIs(Some(error)),
+    }
 }
 
 /// Whether a title is done with the disc phase: verified, or kept after its second failed verification (design part
@@ -633,7 +711,8 @@ pub(crate) fn spawn_round(
 
 /// The real StepRunner (design part 5.2): Fingerprint, RunScan, Plan, CheckSpace in Planned, RipTitle, VerifyFile in
 /// Ripping, Eject and EmptyTitleDirectory for the disc phase (Task 23); Probe, ExtractSubtitleEvidence, Decide,
-/// CheckSpace in Decided, Remux, VerifyFile in Remuxing, File and DeletePartialFile for the file phase (Task 24).
+/// CheckSpace in Decided, Remux, VerifyFile in Remuxing, File and DeletePartialFile for the file phase (Task 24);
+/// CopyDisc and EmptyCopyDirectory for a plan in copy mode (phase 3 pull request 6, T36-7).
 /// Def: T23. Use: T23 to T29.
 pub(crate) struct RealSteps {
     /// The resources folder the tool lookup reads second (design part 3.6).
@@ -783,6 +862,8 @@ impl StepRunner for RealSteps {
             (Action::RunScan, _) => step.run_scan(),
             (Action::Plan, _) => step.plan(),
             (Action::CheckSpace, State::Planned { .. }) => step.check_space(),
+            (Action::CopyDisc, _) => step.copy_disc(),
+            (Action::EmptyCopyDirectory, _) => step.empty_copy_directory(),
             (Action::CheckSpace, State::Decided { .. }) => step.remux_space(),
             (Action::RipTitle, _) => step.rip_title(),
             (Action::VerifyFile, State::Ripping) => step.verify_rip(),
@@ -1055,13 +1136,14 @@ impl Step<'_> {
         }
     }
 
-    /// A scan into `<job_dir>/<name>` (design part 5.4 step 4), recorded with its job.log lines.
-    fn scan_into(&self, name: &str, program: &Path, flags: &MakemkvFlags, index: u32) -> io::Result<ScanOutcome> {
+    /// A scan of `source`, the drive's `disc:` index or a copy's folder, into `<job_dir>/<name>` (design part 5.4 step
+    /// 4; T36-R12 for a copy), recorded with its job.log lines. Def: T23; T36-7 takes `source`.
+    fn scan_into(&self, name: &str, program: &Path, flags: &MakemkvFlags, source: Source) -> io::Result<ScanOutcome> {
         let out = self.job.job_dir.join(name);
         let _ = fs::remove_file(with_suffix(&out, ".exit.json"));
-        self.started(name, program, &scan_args(flags, Source::Disc(index)));
+        self.started(name, program, &scan_args(flags, source));
         let started_unix = self.steps.host.now_unix();
-        let scanned = self.ctx(&no_progress, |ctx| scan(ctx, program, flags, Source::Disc(index), &out));
+        let scanned = self.ctx(&no_progress, |ctx| scan(ctx, program, flags, source, &out));
         match &scanned {
             Ok(_) => self.ended_from_file(name, &out),
             Err(error) => self.not_run(name, error),
@@ -1142,7 +1224,7 @@ impl Step<'_> {
         loop {
             let (index, summary) = self.listing(&makemkvcon, failed)?;
             self.check_version(&makemkvcon, &summary)?;
-            let scanned = self.scan_into("scan.txt", &makemkvcon, &self.flags(&profile), index);
+            let scanned = self.scan_into("scan.txt", &makemkvcon, &self.flags(&profile), Source::Disc(index));
             self.check_cancel()?;
             match scanned {
                 Err(error) => return Ok(unknown(failed, format!("the scan could not run: {error}"))),
@@ -1208,7 +1290,8 @@ impl Step<'_> {
     /// sentences, read with `for_plan`, so a season still owed never fails it, Ruling RR1-R2a); then
     /// `core::plan::plan` over the scan, the book as it stands (R23.1: a book a
     /// running round holds counts as empty, so every lookup is pending) and the remembered decision, persisted with
-    /// one TitleRecord per planned title. A Copy plan gives PlanFailed { Unknown } (P1, design part 5.5). The data
+    /// one TitleRecord per planned title, and PlanDone with the plan's mode, so a plan in copy mode goes on to its copy
+    /// (design part 10 of phase 3; T36-7 replaces P1's PlanFailed). The data
     /// folder's remembered decision is copied to `<job>/remembered.json`; when there is none, when it is refused, or
     /// when the copy cannot be written (`<path>: <error>` in job.log), a copy an earlier Plan of the job left there is
     /// removed, so the job folder never holds a remembered file the plan did not use, unless that copy can be neither
@@ -1263,35 +1346,14 @@ impl Step<'_> {
         })
         .map_err(|error| unknown(failed, error))?;
         let mode = planned.mode;
-        let titles: Vec<TitleRecord> = planned
-            .titles
-            .iter()
-            .map(|title| TitleRecord {
-                key: title.key.clone(),
-                scan_title: title.title,
-                rip_index: None,
-                attempts: 0,
-                verified: false,
-                verify_failures: 0,
-                read_errors: Vec::new(),
-                rip_reviews: Vec::new(),
-                decision: None,
-                filed: None,
-                in_library: None,
-                rip_started_ms: None,
-                copy_index: None,
-            })
-            .collect();
+        let titles: Vec<TitleRecord> = planned.titles.iter().map(new_title).collect();
         if !self.post_edit(move |record| {
             record.plan = Some(planned);
             record.titles = titles;
         }) {
             return Err(cancelled());
         }
-        Ok(match mode {
-            Mode::Direct => event(Event::PlanDone { mode: Mode::Direct }),
-            Mode::Copy => unknown(failed, COPY_PLAN),
-        })
+        Ok(event(Event::PlanDone { mode }))
     }
 
     /// The job's stale TMDb copies fetched again before Plan or Decide reads them (design parts 8.4, 5.10; Ruling
@@ -1361,7 +1423,9 @@ impl Step<'_> {
     /// names only accesses this check used (design parts 6.1, 7.1; review round 1 of pull request 3, R11). Every share
     /// read runs here, on the step's thread, before `rip_check_reached` locks the promises (engine.md:584). The check
     /// runs through `with_room`, so while it is short on the staging volume the rips of filed jobs go first (design
-    /// part 9.5, T35-R25); a root that does not answer is ShareLost before any room is asked for.
+    /// part 9.5, T35-R25); a root that does not answer is ShareLost before any room is asked for. A plan in copy mode
+    /// chooses no title before the copy, so its check reaches staging alone and asks it for the disc's size plus 2
+    /// percent, promised as Rip; the library is neither reached nor checked (`planned_check`, T36-R14).
     fn check_space(&self) -> Outcome {
         let record = &self.job.record;
         let Some(plan) = &record.plan else {
@@ -1371,11 +1435,13 @@ impl Step<'_> {
         let Some(staging) = settings.staging_root.as_deref() else {
             return Ok(self.space_result(SpaceCheck::lost("staging_root is unset".to_string())));
         };
-        let library = library_root(plan, settings);
+        let library = match plan.mode {
+            Mode::Direct => library_root(plan, settings),
+            Mode::Copy => None,
+        };
         let meta = read_json(&self.job.job_dir.join("meta.json"));
         let disc_size = meta.and_then(|meta| meta["total_bytes"].as_u64()).unwrap_or(0);
         self.check_cancel()?;
-        let (rip_bytes, remux_bytes) = (rip_promise(plan, disc_size), planned_remux_promise(plan));
         let shares = self.steps.shares.as_ref();
         let reached = |root: &str| match shares.reach(root) {
             Reach::Unreachable(why) => Err(unreachable(root, &why)),
@@ -1390,7 +1456,7 @@ impl Step<'_> {
         let checked = match ready {
             Err(sentence) => SpaceCheck::lost(sentence),
             Ok(()) => self.with_room(staging, &mut || {
-                rip_check_reached(rip_bytes, remux_bytes, staging, library, shares, &self.steps.promises, self.id)
+                planned_check(plan, disc_size, staging, library, shares, &self.steps.promises, self.id)
             }),
         };
         Ok(self.space_result(checked))
@@ -1549,7 +1615,7 @@ impl Step<'_> {
         let failed = |failure| Event::TitleRipFailed { failure };
         let (drive, _) = self.listing(program, failed)?;
         let name = format!("rescan-{}.txt", highest_numbered(&self.job.job_dir, "rescan").max(1) + 1);
-        let scanned = self.scan_into(&name, program, flags, drive);
+        let scanned = self.scan_into(&name, program, flags, Source::Disc(drive));
         self.check_cancel()?;
         let text = match scanned {
             Ok(ScanOutcome::Done { text, .. }) => text,
@@ -1781,6 +1847,189 @@ impl Step<'_> {
             }
         }
         Ok(StepResult { event: None, message: None })
+    }
+
+    /// EmptyCopyDirectory (spec 6.3, T36-R11): before a resumed copy, the job's copy folder `<staging>/<id>/backup` is
+    /// deleted unless the copy is complete (`copy_is_complete`), so a copy cut short is never taken for a whole one and
+    /// a whole one is kept. No event: an error only writes `<folder>: <error>` to job.log, and CopyDisc empties the
+    /// folder again before it copies. Def: T36-7.
+    fn empty_copy_directory(&self) -> Outcome {
+        let staging = self.job.settings.staging_root.as_deref();
+        if let (Some(staging), false) = (staging, copy_is_complete(&self.job.job_dir)) {
+            let dir = copy_dir(staging, self.id);
+            match fs::remove_dir_all(&dir) {
+                Ok(()) => self.log(&format!("the copy in {} was not complete and is deleted", dir.display())),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => self.log(&shown(&dir, error)),
+            }
+        }
+        Ok(StepResult { event: None, message: None })
+    }
+
+    /// CopyDisc (spec 6.3, design part 10 of phase 3), in this order:
+    /// 1. For a complete copy (`copy_is_complete`) the staging share is asked first, then its `BDMV` looked at
+    ///    (`copy_start`). A copy whose `BDMV` is a folder is kept and not copied again (T36-R11); its hash errors are
+    ///    read from `backup.txt`. A share that does not answer, or a `BDMV` that cannot be looked at or is not a
+    ///    folder, leaves the copy as it is, `backup.txt` included, and the step gives CopyFailed classed by
+    ///    `staging_write_failure`, so the job waits for the share and the copy is looked at again.
+    /// 2. Otherwise, an incomplete copy or a `BDMV` not found on a share that answered, the disc is copied whole
+    ///    (`copy_whole`) into `<staging>/<id>/backup`.
+    /// 3. The copy is scanned with the disc scan's flags into `<job dir>/copy-scan.txt` (T36-E10), while the disc is
+    ///    still in.
+    /// 4. Each title of the disc's scan is matched in the copy's scan by `match_in_copy`, with the `MSG:3309` pairs of
+    ///    both scans (T36-R12, T36-E9). A plan with no title offers every title of the disc's scan the copy matches
+    ///    (`offering`, T36-R8). An offered title with no match writes job.log sentence 9.
+    /// 5. One edit posts the plan, a record for each title the offer added, each offered title's `copy_index`, and,
+    ///    after hash errors, `copy_hash_errors` in each offered title's `rip_reviews` (T36-R13). The step gives
+    ///    CopyDone { scan_listed_titles: true, hash_errors } when at least one offered title is matched.
+    ///
+    /// The fallback is not built yet (T36-R15): a copy or a scan that fails, and a scan that matches no offered title,
+    /// give CopyFailed { second: false } with their sentence. A licence message gives LicenceMessage. Def: T36-7.
+    fn copy_disc(&self) -> Outcome {
+        let failed = |failure| Event::CopyFailed { failure, second: false };
+        let record = &self.job.record;
+        let job_dir = &self.job.job_dir;
+        let Some(makemkvcon) = self.tool(Tool::Makemkvcon) else {
+            return Ok(event(Event::ToolMissing { tool: Tool::Makemkvcon }));
+        };
+        let plan = self.job_plan(failed)?;
+        let staging = self.job.settings.staging_root.as_deref();
+        let dir = copy_dir(staging.ok_or_else(|| unknown(failed, "staging_root is unset"))?, self.id);
+        let flags = self.flags(&record.profile);
+        // The share is asked before BDMV is looked at: reaching it may connect, and only a BDMV not found on a share
+        // that answered costs a complete copy its folder.
+        let complete = copy_is_complete(job_dir);
+        let health = complete.then(|| self.staging_health());
+        let bdmv = dir.join("BDMV");
+        let start = copy_start(complete, health.is_some_and(|health| health.share_healthy), || {
+            fs::metadata(&bdmv).map(|meta| meta.is_dir())
+        });
+        let hash_errors = match (start, health) {
+            (CopyStart::Keep, _) => {
+                self.log(&format!("the copy in {} is complete and is not copied again", dir.display()));
+                copy_summary(job_dir).is_some_and(|summary| summary.copy_hash_errors)
+            }
+            (CopyStart::LeaveAsIs(error), health) => {
+                let seen = format!("the complete copy in {} cannot be seen", dir.display());
+                let message = error.map_or(seen.clone(), |error| format!("{seen}: {}", shown(&bdmv, error)));
+                let health = health.unwrap_or(StagingHealth { share_healthy: false, out_of_space: false });
+                return Ok(with(failed(staging_write_failure(health)), message));
+            }
+            (CopyStart::Copy, _) => self.copy_whole(&makemkvcon, &flags, &dir)?,
+        };
+        let scanned = self.scan_into(COPY_SCAN, &makemkvcon, &flags, Source::Copy(&dir));
+        self.check_cancel()?;
+        let text = match scanned {
+            Ok(ScanOutcome::Done { text, .. }) => text,
+            Ok(ScanOutcome::ProfileRejected { text }) => {
+                return Ok(unknown(failed, format!("MakeMKV rejected the profile on the copy's scan: {text}")));
+            }
+            Ok(ScanOutcome::Failed { failure, message }) => return Ok(with(failed(failure), message)),
+            Err(error) => return Ok(unknown(failed, format!("the copy's scan could not run: {error}"))),
+        };
+        let (scan, typed) = self.planned_scan().map_err(|error| unknown(failed, error))?;
+        let copy_scan = parse(&text);
+        let copied = disc(&copy_scan).map_err(|error| unknown(failed, format!("{COPY_SCAN}: {error}")))?;
+        let mut equal = equal_titles(&scan);
+        equal.extend(equal_titles(&copy_scan));
+        let matched = |number: u32| typed.titles.get(&number).and_then(|title| match_in_copy(title, &copied, &equal));
+        let numbers: Vec<u32> = typed.titles.keys().copied().filter(|number| matched(*number).is_some()).collect();
+        let offered = offering(plan, &typed, &numbers, typed.is_dvd);
+        let indexes: Vec<(String, Option<u32>)> =
+            offered.titles.iter().map(|title| (title.key.clone(), matched(title.title))).collect();
+        for (title, (_, index)) in offered.titles.iter().zip(&indexes) {
+            if index.is_none() {
+                // Sentence 9.
+                self.log(&format!("the copy's scan does not list title {}", title.title));
+            }
+        }
+        if indexes.iter().all(|(_, index)| index.is_none()) {
+            let count = offered.titles.len();
+            return Ok(unknown(failed, format!("the copy's scan matches none of the {count} offered titles")));
+        }
+        let added: Vec<TitleRecord> = offered
+            .titles
+            .iter()
+            .filter(|title| !record.titles.iter().any(|known| known.key == title.key))
+            .map(new_title)
+            .collect();
+        if !self.post_edit(move |record| {
+            record.titles.extend(added);
+            for title in &mut record.titles {
+                let Some((_, index)) = indexes.iter().find(|(key, _)| *key == title.key) else {
+                    continue;
+                };
+                title.copy_index = *index;
+                if hash_errors {
+                    let mut reviews = std::mem::take(&mut title.rip_reviews);
+                    reviews.push(ReviewReason::CopyHashErrors);
+                    title.rip_reviews = sorted_unique(reviews);
+                }
+            }
+            record.plan = Some(offered);
+        }) {
+            return Err(cancelled());
+        }
+        Ok(event(Event::CopyDone { scan_listed_titles: true, hash_errors }))
+    }
+
+    /// The whole-disc copy of CopyDisc (spec 6.3): `backup.txt` removed, then the copy folder `dir` emptied or made,
+    /// the drives listed, then `copy` of the drive's index into `dir`, recorded as `<job dir>/backup.txt` and read as
+    /// a rip is: with the job's `RipWatch` on staging, MakeMKV's debug log kept by the rip's rule, and a struggling
+    /// drive written to job.log as `the copy: the drive is struggling: <why>` and told to the owner thread, once per
+    /// kind (T35-R12). Ok with whether the copy had hash errors (`MSG:5079`); Err with the step's result otherwise: a
+    /// folder that cannot be emptied or made is classed by the share check (`staging_write_failure`), a licence
+    /// message gives LicenceMessage, and a failed copy CopyFailed { second: false } with its class and sentence.
+    /// Def: T36-7.
+    fn copy_whole(&self, program: &Path, flags: &MakemkvFlags, dir: &Path) -> Result<bool, StepResult> {
+        let failed = |failure| Event::CopyFailed { failure, second: false };
+        let out = self.job.job_dir.join(COPY_OUTPUT);
+        // The folder is begun to be emptied only after the marker of a complete copy is gone (T36-R11), so a folder
+        // left partly emptied is never taken for a complete copy. CopyDisc comes here for a complete copy only when
+        // the staging share answered and its BDMV was not found (`copy_start`).
+        match fs::remove_file(&out) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(unknown(failed, shown(&out, error))),
+            _ => {}
+        }
+        if let Err(error) = empty_dir(dir) {
+            let failure = staging_write_failure(self.staging_health());
+            return Err(with(failed(failure), shown(dir, error)));
+        }
+        let (drive, _) = self.listing(program, failed)?;
+        let health = || self.staging_health();
+        let (stalled, erring) = (AtomicBool::new(false), AtomicBool::new(false));
+        let rate = self.limits.read_error_rate;
+        let struggling = |struggle: Struggle| {
+            let (told, why) = match struggle {
+                Struggle::NoProgress => (&stalled, "no progress for stall_timeout_s".to_string()),
+                Struggle::ReadErrors => (&erring, format!("more than {rate} read errors in a minute")),
+            };
+            if !told.swap(true, Ordering::SeqCst) {
+                self.log(&format!("the copy: the drive is struggling: {why}"));
+                if let Some(tell) = &self.steps.struggling {
+                    tell(self.id, self.job.generation);
+                }
+            }
+        };
+        let watch = RipWatch { staging: &health, struggling: &struggling };
+        let on_progress = |fraction: f64| (self.progress)(None, fraction);
+        self.started(COPY_OUTPUT, program, &backup_args(flags, drive, dir));
+        let copied = match self.ctx(&on_progress, |ctx| copy(ctx, program, flags, drive, dir, &out, &watch)) {
+            Ok(copied) => copied,
+            Err(error) => {
+                self.not_run(COPY_OUTPUT, &error);
+                self.check_cancel()?;
+                return Err(unknown(failed, format!("the copy could not run: {error}")));
+            }
+        };
+        self.ended(COPY_OUTPUT, &copied.run);
+        self.keep_debug_log(COPY_OUTPUT, copied.run.started_unix, &out);
+        self.check_cancel()?;
+        match copied.outcome {
+            CopyOutcome::Copied { hash_errors } => Ok(hash_errors),
+            CopyOutcome::Licence { message } => Err(with(Event::LicenceMessage, message)),
+            CopyOutcome::Failed { failure, message } => Err(with(failed(failure), message)),
+        }
     }
 
     /// The job's plan, or `failed(Unknown)` with `the job has no plan`.
@@ -3375,6 +3624,47 @@ mod tests {
         assert_eq!(rip_started_text(&title, &host).as_deref(), Some("2023-11-14 22:13:20.123"));
         title.rip_started_ms = None;
         assert_eq!(rip_started_text(&title, &host), None);
+    }
+
+    /// T36-R11: whether the copy is complete is read from the job folder's `backup.txt` with the line reader: a copy
+    /// that printed `MSG:5070` is, one that printed `MSG:5069`, one cut before its final message and a missing file are
+    /// not. The copy's folder is `<staging>/<job id>/backup`.
+    #[test]
+    fn a_complete_copy_is_read_from_backup_txt() {
+        let scenarios = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios");
+        let done = fs::read_to_string(scenarios.join("movie-direct-copy/copy.txt")).unwrap();
+        let failed = fs::read_to_string(scenarios.join("movie-direct-copy-read-errors/copy-read-errors.txt")).unwrap();
+        assert!(done.contains("MSG:5070,") && failed.contains("MSG:5069,"));
+        let before_the_end = done.lines().take_while(|line| !line.starts_with("MSG:5070,"));
+        let cut: String = before_the_end.map(|line| format!("{line}\n")).collect();
+        assert!(cut.lines().count() > 1);
+        let s = Scratch::new("copy-complete");
+        assert!(!copy_is_complete(&s.0), "no backup.txt");
+        s.write("backup.txt", &done);
+        assert!(copy_is_complete(&s.0), "MSG:5070");
+        s.write("backup.txt", &failed);
+        assert!(!copy_is_complete(&s.0), "MSG:5069");
+        s.write("backup.txt", &cut);
+        assert!(!copy_is_complete(&s.0), "cut before its final message");
+        assert_eq!(copy_dir("/s", "abc-1"), Path::new("/s").join("abc-1").join("backup"));
+    }
+
+    /// Fix round 2 of Task 7 (T36-R11): a complete copy is copied again only when the staging share answered, asked
+    /// first, and its `BDMV` is truly not there; `BDMV` that cannot be looked at, or that is not a folder, leaves the
+    /// copy as it is. An incomplete copy is copied again without asking either.
+    #[test]
+    fn a_complete_copy_is_copied_again_only_when_the_share_answers_and_bdmv_is_not_there() {
+        let refused = || Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        let missing = || Err(io::Error::from(io::ErrorKind::NotFound));
+        let never = || -> io::Result<bool> { panic!("BDMV must not be looked at") };
+        assert!(matches!(copy_start(false, false, never), CopyStart::Copy));
+        assert!(matches!(copy_start(false, true, never), CopyStart::Copy));
+        assert!(matches!(copy_start(true, false, never), CopyStart::LeaveAsIs(None)));
+        assert!(matches!(copy_start(true, true, || Ok(true)), CopyStart::Keep));
+        assert!(matches!(copy_start(true, true, missing), CopyStart::Copy));
+        let left = copy_start(true, true, refused);
+        assert!(matches!(&left, CopyStart::LeaveAsIs(Some(e)) if e.kind() == io::ErrorKind::PermissionDenied));
+        assert!(matches!(copy_start(true, true, || Ok(false)), CopyStart::LeaveAsIs(Some(_))));
     }
 
     /// A synthetic disc under `s` as the harness builds one: an index, a playlist and a stream of `stream` zero bytes.

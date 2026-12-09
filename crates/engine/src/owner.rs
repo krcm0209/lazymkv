@@ -104,8 +104,10 @@ const WEBHOOK_VALUE_SHAPE: &str = "the value must be an http or https URL with a
 pub(crate) const REVIEW_WORKERS_MOST: usize = 8;
 
 /// The actions whose step returns no event, so their result writes no `returned no event` line (design part 5.2, PF-6:
-/// `ExtractSubtitleEvidence` runs with `Decide` as one unit). Def: T22. Use: T22, T24.
-pub(crate) const NO_EVENT_ACTIONS: [&str; 3] = ["EmptyTitleDirectory", "DeletePartialFile", "ExtractSubtitleEvidence"];
+/// `ExtractSubtitleEvidence` runs with `Decide` as one unit; `EmptyCopyDirectory` runs before `CopyDisc`). Def: T22;
+/// T36-7 adds `EmptyCopyDirectory`. Use: T22, T24.
+pub(crate) const NO_EVENT_ACTIONS: [&str; 4] =
+    ["EmptyTitleDirectory", "DeletePartialFile", "ExtractSubtitleEvidence", "EmptyCopyDirectory"];
 
 /// The disc-phase token's holder while a MakeMKV check's listing runs (Ruling R26.c1, design part 3.7): it is never a
 /// job ID, which is a lower-case fingerprint, a dash and a number (K3). Def: T26. Use: T26.
@@ -1185,10 +1187,10 @@ struct Worker {
 }
 
 impl Worker {
-    /// Whether the worker runs a `makemkvcon`: a RunScan or RipTitle, whose drive listing is part of it (design parts
-    /// 3.7, 5.3, S80).
+    /// Whether the worker runs a `makemkvcon`: a RunScan, RipTitle, CopyDisc or ExtractTitle, whose drive listing is
+    /// part of it (design parts 3.7, 5.3, S80; spec 10.4). Def: T22; T36-7 adds CopyDisc and ExtractTitle.
     fn runs_makemkv(&self) -> bool {
-        self.tags.iter().any(|tag| tag == "RunScan" || tag == "RipTitle")
+        self.tags.iter().any(|tag| matches!(tag.as_str(), "RunScan" | "RipTitle" | "CopyDisc" | "ExtractTitle"))
     }
 }
 

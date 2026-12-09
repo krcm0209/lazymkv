@@ -1,17 +1,23 @@
 //! The disc phase on stand-ins, from arrival to eject (design parts 5.4 to 5.6, 5.8).
 
+mod common;
+
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use common::copy_only;
 use lazymkv_clients::record_url;
-use lazymkv_core::job::{Event, Failure, FailureClass, NotifyEvent, OutputCause, State, Tool, WaitReason};
+use lazymkv_core::job::{Action, Event, Failure, FailureClass, NotifyEvent, OutputCause, State, Tool, WaitReason};
+use lazymkv_core::record::Transition;
+use lazymkv_tools::Limits;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::lookup::IdentityStep;
 use lazymkv_core::plan::Mode;
 use lazymkv_core::review::{Note, ReviewReason};
 use lazymkv_engine::testkit::{ci_factor, Harness};
+use lazymkv_engine::SHARE_CHECK_MINUTES;
 use lazymkv_platform::{Host, Reach};
 use serde_json::{json, Value};
 
@@ -172,21 +178,282 @@ fn a_1009_on_both_scans_fails_scan_failed_unknown_quoting_makemkv() {
     assert!(!h.job_dir(&id).join(KEY).exists());
 }
 
-#[test]
-fn a_copy_plan_fails_plan_failed_naming_whole_disc_copy_mode_and_keeps_the_disc_in() {
-    // T34-R4: no film below the threshold is ripped directly, so this plan is in copy mode and fails.
-    let h = harness(&["movie-direct-copy-plan"], json!({"direct_candidates_max": 0}));
-    let id = run_to(&h, "Failed");
+/// The copy scenarios stacked on movie-direct (T36-E16): the copy plan, the copy, then `variant` when given, with
+/// `copy_only`'s settings, so the plan is in copy mode (T34-R4).
+fn copy_harness(variant: Option<&str>) -> Harness {
+    let mut scenarios = vec!["movie-direct-copy-plan", "movie-direct-copy"];
+    scenarios.extend(variant);
+    harness(&scenarios, copy_only())
+}
+
+/// The job ID of the disc movie-direct, before it is inserted.
+fn movie_id(h: &Harness) -> String {
+    format!("{}-1", h.fingerprint("movie-direct").to_ascii_lowercase())
+}
+
+/// Waits until the copy job `id` has ended its disc phase, and asserts that it ended after its copy. Until Task 9
+/// feeds the hold after the copy (T36-R24), the job stops in `Ejected { after_copy: true }`; Task 9 waits for
+/// `NeedsReview { held: AfterCopy }` here instead.
+fn wait_copied(h: &Harness, id: &str) {
+    h.wait("Ejected after the copy", |h| h.state_of(id) == "Ejected");
     h.settle();
+    assert_eq!(h.record(id).state, State::Ejected { after_copy: true });
+}
+
+/// Inserts movie-direct and waits until its copy job has ended its disc phase (`wait_copied`): the job's ID.
+fn copied(h: &Harness) -> String {
+    h.insert("tok0", "movie-direct");
+    let id = movie_id(h);
+    wait_copied(h, &id);
+    id
+}
+
+/// The stand-in makemkvcon's answers with `hang_after_line` added to the response whose needles hold `needle`, so
+/// that run prints that many lines and then hangs until it is killed.
+fn hanging(h: &Harness, needle: &str, lines: u64) -> String {
+    let path = h.tools().join("makemkvcon64.json");
+    let mut answers: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let responses = answers["responses"].as_array_mut().unwrap();
+    let holds = |response: &&mut Value| response["args_contain"].as_array().unwrap().contains(&json!(needle));
+    let found = responses.iter_mut().find(holds);
+    found.unwrap_or_else(|| panic!("no response for {needle}"))["hang_after_line"] = json!(lines);
+    answers.to_string()
+}
+
+/// The harness's limits, but long enough that a run a test holds on purpose is never ended by a watchdog before the
+/// test stops the engine; set and started by a restart before any disc goes in.
+fn hold_without_watchdogs(h: &Harness) {
+    h.set_limits(Limits {
+        header: Duration::from_secs(10),
+        scan: Duration::from_secs(600),
+        exit_wait: Duration::from_secs(600),
+        after_kill: Duration::from_millis(50),
+        stall: Duration::from_secs(600),
+        no_line: Duration::from_secs(600),
+        read_error_rate: 20,
+    });
+    h.restart();
+}
+
+/// Waits until the stand-in makemkvcon has taken its response `response` once: it counts a run only after it read its
+/// answers, so a run a test made hang does hang, and only then may the test put the answers back. The count file is
+/// read leniently, as the stand-in may be writing it.
+fn wait_taken(h: &Harness, response: &str) {
+    let path = h.tools().join("makemkvcon64.calls.json");
+    let taken = |_: &Harness| {
+        let counts = fs::read(&path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        counts.is_some_and(|counts| counts[response].as_u64() == Some(1))
+    };
+    h.wait(&format!("makemkvcon64 response {response}"), taken);
+}
+
+/// Waits until the copy's scan (response 3 of movie-direct-copy) hangs, as `hanging` made it (`wait_taken`).
+fn wait_scan_hangs(h: &Harness) {
+    wait_taken(h, "3");
+}
+
+/// The files under `dir`, each with its length and modification time, sorted.
+fn files_under(dir: &Path) -> Vec<(String, u64, std::time::SystemTime)> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files_under(&path));
+        } else {
+            let meta = fs::metadata(&path).unwrap();
+            found.push((path.display().to_string(), meta.len(), meta.modified().unwrap()));
+        }
+    }
+    found.sort();
+    found
+}
+
+/// T34-R4, T36-R5: a plan in copy mode is planned as such, so the job goes on to its copy.
+#[test]
+fn a_copy_plan_is_planned_as_a_copy() {
+    let h = copy_harness(None);
+    h.insert("tok0", "movie-direct");
+    let id = movie_id(&h);
+    h.wait("Copying", |h| h.transitions(&id).iter().any(|line| line.new == State::Copying));
+    let lines = h.transitions(&id);
+    let planned = lines.iter().find(|line| line.event == Some(Event::PlanDone { mode: Mode::Copy }));
+    assert_eq!(planned.map(|line| line.new.clone()), Some(State::Planned { mode: Mode::Copy }), "{lines:?}");
+    assert_eq!(h.record(&id).plan.unwrap().mode, Mode::Copy);
+}
+
+/// Design part 10, T36-R11: a plan in copy mode copies the disc whole into `<staging>\<job id>\backup\`, scans the copy
+/// and is held after the copy. `backup.txt` and `copy-scan.txt` are in the job folder, both offered titles have their
+/// index in the copy's scan, and the disc phase's end was told.
+#[test]
+fn a_copy_plan_copies_the_disc_and_is_held_after_the_copy() {
+    let h = copy_harness(None);
+    let id = copied(&h);
+    let states: Vec<String> = h.transitions(&id).iter().map(|line| line.new.as_str().to_string()).collect();
+    let mut at = 0;
+    for state in ["Planned", "Copying", "RipVerified", "Ejected"] {
+        let found = states[at..].iter().position(|seen| seen == state);
+        at += found.unwrap_or_else(|| panic!("no {state} after {:?} in {states:?}", &states[..at])) + 1;
+    }
+    let dir = h.job_dir(&id);
+    for file in ["backup.txt", "copy-scan.txt"] {
+        assert!(dir.join(file).is_file(), "{file}");
+    }
+    assert!(h.staging().join(&id).join("backup").join("BDMV").join("index.bdmv").is_file());
     let record = h.record(&id);
     assert_eq!(record.plan.as_ref().unwrap().mode, Mode::Copy);
-    assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Scanned) });
-    assert!(record.message.unwrap().contains("whole-disc copy mode"));
-    let failed = h.notifications().into_iter().last().unwrap();
-    assert_eq!(failed.event, NotifyEvent::Failed { class: FailureClass::Unknown });
-    assert!(failed.message.contains("whole-disc copy mode"));
-    assert!(h.ejector().calls().is_empty());
-    assert!(!h.staging().join(&id).exists());
+    let indexes: Vec<(&str, Option<u32>)> =
+        record.titles.iter().map(|title| (title.key.as_str(), title.copy_index)).collect();
+    assert_eq!(indexes, [("t00-00800", Some(0)), ("t01-00801", Some(1))]);
+    assert!(h.notifications().iter().any(|sent| sent.event == NotifyEvent::DiscDone));
+    assert_eq!(h.ejector().calls(), ["tok0"]);
+}
+
+/// T36-E9: the copy's scan lists title 0 under the playlist it found equal to the disc's (`MSG:3309`), and the title is
+/// matched through it.
+#[test]
+fn a_title_the_copy_lists_under_its_equal_playlist_is_matched() {
+    let h = copy_harness(Some("movie-direct-copy-twin"));
+    let id = copied(&h);
+    let record = h.record(&id);
+    let indexes: Vec<(&str, Option<u32>)> =
+        record.titles.iter().map(|title| (title.key.as_str(), title.copy_index)).collect();
+    assert_eq!(indexes, [("t00-00800", Some(0)), ("t01-00801", Some(1))]);
+}
+
+/// Design part 10: the copy is scanned while the disc is still in: the scan of `file:` runs before any Eject is in
+/// the job's transitions, and the eject comes with CopyDone.
+#[test]
+fn the_copy_is_scanned_before_the_disc_is_ejected() {
+    let h = copy_harness(None);
+    let id = movie_id(&h);
+    let lines = h.job_dir(&id).join("transitions.jsonl");
+    let ejected_before = Arc::new(Mutex::new(None));
+    let seen = Arc::clone(&ejected_before);
+    h.on_spawn(&["info", "file:"], move || {
+        let text = fs::read_to_string(&lines).unwrap();
+        let eject = text.lines().any(|line| {
+            let line: Transition = serde_json::from_str(line).unwrap();
+            line.actions.contains(&Action::Eject) || line.event == Some(Event::Ejected)
+        });
+        *seen.lock().unwrap() = Some(eject);
+    });
+    let id = copied(&h);
+    assert_eq!(*ejected_before.lock().unwrap(), Some(false), "the copy's scan ran, and before any eject");
+    let lines = h.transitions(&id);
+    let done = lines.iter().position(|line| matches!(line.event, Some(Event::CopyDone { .. }))).unwrap();
+    let ejected = lines.iter().position(|line| line.event == Some(Event::Ejected)).unwrap();
+    assert!(done < ejected, "{lines:?}");
+    assert_eq!(lines[done].actions, [Action::Eject]);
+    assert!(lines[..done].iter().all(|line| !line.actions.contains(&Action::Eject)), "{lines:?}");
+}
+
+/// Review focus 1 (T36-R11): an engine stopped while the copy's scan runs keeps the complete copy at the restart: it
+/// is scanned again, not copied again, and the copy's files are the first run's.
+#[test]
+fn a_finished_copy_is_not_emptied_at_a_restart() {
+    let h = copy_harness(None);
+    hold_without_watchdogs(&h);
+    let answers = fs::read_to_string(h.tools().join("makemkvcon64.json")).unwrap();
+    fs::write(h.tools().join("makemkvcon64.json"), hanging(&h, "file:", 3)).unwrap();
+    h.insert("tok0", "movie-direct");
+    let id = movie_id(&h);
+    wait_scan_hangs(&h);
+    let copy = h.staging().join(&id).join("backup");
+    let files = files_under(&copy);
+    assert!(files.iter().any(|(path, _, _)| path.ends_with("index.bdmv")), "{files:?}");
+    fs::write(h.tools().join("makemkvcon64.json"), answers).unwrap();
+    h.restart();
+    wait_copied(&h, &id);
+    assert_eq!(runs(&h, "makemkvcon64", "2"), 1, "one backup run");
+    assert_eq!(files_under(&copy), files);
+    let resumed = h.transitions(&id).into_iter().find(|line| matches!(line.event, Some(Event::EngineRestart { .. })));
+    assert_eq!(resumed.unwrap().actions, [Action::EmptyCopyDirectory, Action::CopyDisc]);
+    assert!(h.record(&id).titles.iter().all(|title| title.copy_index.is_some()));
+}
+
+/// Review focus 1, fix round 1 of Task 7: a complete copy whose folder cannot be seen because the staging share does
+/// not answer at the restart is neither deleted nor copied again, and its `backup.txt` is kept: the job waits for the
+/// share, and once the share answers and shows the copy again, the copy is scanned, not copied.
+#[test]
+fn a_complete_copy_on_a_staging_share_that_does_not_answer_is_kept() {
+    let h = copy_harness(None);
+    hold_without_watchdogs(&h);
+    let answers = fs::read_to_string(h.tools().join("makemkvcon64.json")).unwrap();
+    fs::write(h.tools().join("makemkvcon64.json"), hanging(&h, "file:", 3)).unwrap();
+    h.insert("tok0", "movie-direct");
+    let id = movie_id(&h);
+    wait_scan_hangs(&h);
+    let copy = h.staging().join(&id).join("backup");
+    let files = files_under(&copy);
+    let output = fs::read(h.job_dir(&id).join("backup.txt")).unwrap();
+    fs::write(h.tools().join("makemkvcon64.json"), answers).unwrap();
+    // The share does not answer, so its folder shows nothing of the copy.
+    let aside = h.staging().join("copy-while-the-share-is-down");
+    let staging = root(h.staging());
+    h.shares().set_reach(&staging, Reach::Unreachable("cable out".to_string()));
+    fs::rename(&copy, &aside).unwrap();
+    h.restart();
+    h.wait("AwaitingShare", |h| h.state_of(&id) == "AwaitingShare");
+    h.settle();
+    assert_eq!(h.record(&id).state, State::AwaitingShare { return_to: Box::new(State::Copying) });
+    assert_eq!(fs::read(h.job_dir(&id).join("backup.txt")).unwrap(), output);
+    assert_eq!(runs(&h, "makemkvcon64", "2"), 1, "no second backup run");
+    fs::rename(&aside, &copy).unwrap();
+    h.shares().set_reach(&staging, Reach::Reachable);
+    h.timers().fire_lasting(SHARE_CHECK_MINUTES);
+    wait_copied(&h, &id);
+    assert_eq!(runs(&h, "makemkvcon64", "2"), 1, "one backup run");
+    assert_eq!(files_under(&copy), files);
+}
+
+/// Review focus 1, fix round 2 of Task 7: at the restart the staging share refuses the copy's folder until `reach`
+/// connects, as on Windows when the session's access is refused and lazymkv's stored credential connects. The share
+/// is asked before the copy's `BDMV` is looked at, so the complete copy is seen, kept and not copied again.
+#[test]
+fn a_complete_copy_refused_until_the_share_is_reached_is_kept() {
+    let h = copy_harness(None);
+    hold_without_watchdogs(&h);
+    let answers = fs::read_to_string(h.tools().join("makemkvcon64.json")).unwrap();
+    fs::write(h.tools().join("makemkvcon64.json"), hanging(&h, "file:", 3)).unwrap();
+    h.insert("tok0", "movie-direct");
+    let id = movie_id(&h);
+    wait_scan_hangs(&h);
+    let copy = h.staging().join(&id).join("backup");
+    let files = files_under(&copy);
+    fs::write(h.tools().join("makemkvcon64.json"), answers).unwrap();
+    // Until `reach` connects, the folder shows nothing of the copy.
+    let aside = h.staging().join("copy-until-reached");
+    fs::rename(&copy, &aside).unwrap();
+    let gate = h.shares().stall(&root(h.staging()));
+    h.restart();
+    assert!(gate.wait_for_caller(Duration::from_secs(10)), "the share is reached");
+    fs::rename(&aside, &copy).unwrap();
+    gate.release();
+    wait_copied(&h, &id);
+    assert_eq!(runs(&h, "makemkvcon64", "2"), 1, "one backup run");
+    assert_eq!(files_under(&copy), files);
+}
+
+/// Spec 6.3, T36-R11: an engine stopped during the copy finds the copy cut short at the restart: its folder is emptied
+/// and the disc is copied again.
+#[test]
+fn a_copy_cut_short_is_emptied_and_copied_again_at_a_restart() {
+    let h = copy_harness(Some("movie-direct-copy-hang"));
+    hold_without_watchdogs(&h);
+    h.insert("tok0", "movie-direct");
+    let id = movie_id(&h);
+    wait_taken(&h, "2");
+    let copy = h.staging().join(&id).join("backup");
+    fs::write(copy.join("left-by-the-cut-copy.bin"), b"partial").unwrap();
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct-copy/makemkvcon64.json");
+    fs::copy(base, h.tools().join("makemkvcon64.json")).unwrap();
+    h.restart();
+    wait_copied(&h, &id);
+    assert_eq!(runs(&h, "makemkvcon64", "2"), 2, "two backup runs");
+    assert!(!copy.join("left-by-the-cut-copy.bin").exists());
+    assert!(copy.join("BDMV").join("index.bdmv").is_file());
+    let resumed = h.transitions(&id).into_iter().find(|line| matches!(line.event, Some(Event::EngineRestart { .. })));
+    assert_eq!(resumed.unwrap().actions, [Action::EmptyCopyDirectory, Action::CopyDisc]);
 }
 
 #[test]

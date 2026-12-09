@@ -146,11 +146,11 @@ pub(crate) fn reads_drive(state: &State) -> bool {
     }
 }
 
-/// The promise a job in `state` holds across a restart: Ripping holds Rip, Remuxing holds Remux, every other
-/// state none (design parts 5.8, 5.10). Def: T25. Use: T25.
+/// The promise a job in `state` holds across a restart: Ripping and Copying hold Rip (T36-R14), Remuxing holds Remux,
+/// every other state none (design parts 5.8, 5.10). Def: T25; T36-7 adds Copying. Use: T25.
 pub(crate) fn held_promise(state: &State) -> Option<PromisedStep> {
     match state {
-        State::Ripping => Some(PromisedStep::Rip),
+        State::Ripping | State::Copying => Some(PromisedStep::Rip),
         State::Remuxing => Some(PromisedStep::Remux),
         _ => None,
     }
@@ -539,6 +539,58 @@ mod tests {
             assert_eq!(promises.promised(&staging, "bbb-1"), on_staging, "{name} on staging");
             assert_eq!(promises.promised(&library, "bbb-1"), on_library, "{name} on the library");
         }
+    }
+
+    /// T36-R14: a Copying job holds the copy's promise, the disc's size plus 2 percent on staging, as Rip across a
+    /// restart, and nothing on the library; a transition that leaves Copying releases it.
+    #[test]
+    fn a_copying_job_holds_its_promise_across_a_restart() {
+        use crate::space::{rebuild_promises, released_steps, volume_of, Promises};
+        use lazymkv_core::disc::disc;
+        use lazymkv_core::job::{Event, Failure};
+        use lazymkv_core::lookup::LookupInputs;
+        use lazymkv_core::plan::movie::LibraryFacts;
+        use lazymkv_core::plan::{plan as make_plan, staging_bytes_needed, PlanInputs};
+        use lazymkv_core::record::Transition;
+        use lazymkv_core::robot::parse;
+        use lazymkv_core::settings::Settings;
+        use lazymkv_platform::fakes::FakeShares;
+
+        assert_eq!(held_promise(&State::Copying), Some(PromisedStep::Rip));
+        let scan =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct-copy-plan/scan.txt");
+        let typed = disc(&parse(&fs::read_to_string(scan).unwrap())).unwrap();
+        let settings = Settings {
+            staging_root: Some("/s".into()),
+            movies_root: Some("/m".into()),
+            direct_candidates_max: 0,
+            ..Settings::default()
+        };
+        let planned = make_plan(&PlanInputs {
+            disc: &typed, fingerprint: Some("AAA"), disc_id: None, lookups: LookupInputs::default(), remembered: None,
+            overrides: None, earlier: None, sessions: &[], library: &LibraryFacts::default(), settings: &settings,
+        })
+        .unwrap();
+        assert_eq!(planned.mode, Mode::Copy);
+        let job_dir = Scratch::new("copying-promise");
+        job_dir.write("meta.json", r#"{"total_bytes": 1000000}"#);
+        let mut job = record("aaa-1", "AAA", 10, State::Copying);
+        job.plan = Some(planned.clone());
+        let shares = FakeShares::new();
+        let mut promises = Promises::default();
+        rebuild_promises(&mut promises, &shares, &job, &settings, &job_dir.0);
+        let needed = staging_bytes_needed(&planned, 1_000_000);
+        assert_eq!(promises.promised(&volume_of(&shares, "/s"), "bbb-1"), needed);
+        assert_eq!(promises.promised(&volume_of(&shares, "/m"), "bbb-1"), 0);
+        let left = |new: State, event: Event| Transition {
+            time_unix: 1, event: Some(event), old: Some(State::Copying), new, actions: vec![],
+        };
+        let done = Event::CopyDone { scan_listed_titles: true, hash_errors: false };
+        assert!(released_steps(&left(State::RipVerified { after_copy: true }, done)).contains(&PromisedStep::Rip));
+        let unknown = Failure { class: FailureClass::Unknown, output: None };
+        let failed = State::Failed { class: FailureClass::Unknown, from: back(State::Copying) };
+        let failed = left(failed, Event::CopyFailed { failure: unknown, second: false });
+        assert!(released_steps(&failed).contains(&PromisedStep::Rip));
     }
 
     #[test]
