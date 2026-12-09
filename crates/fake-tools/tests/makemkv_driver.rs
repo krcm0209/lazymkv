@@ -8,10 +8,12 @@ use lazymkv_platform::fakes::FakeHost;
 use lazymkv_engine::testkit::BusyRetry;
 use lazymkv_platform::StdProcessGuard;
 use lazymkv_core::ipc::CANCELLED;
-use lazymkv_tools::makemkv::{Kill, EXIT_WAIT_PASSED, LISTING_SILENT, RIP_SHARE_LOST, RIP_SILENT, SCAN_SILENT};
+use lazymkv_tools::makemkv::{
+    Kill, COPY_SHARE_LOST, EXIT_WAIT_PASSED, LISTING_SILENT, RIP_SHARE_LOST, RIP_SILENT, SCAN_SILENT,
+};
 use lazymkv_tools::{
-    list_drives, rip, scan, CancelToken, Limits, MakemkvFlags, RipOutcome, RipRun, RipWatch, ScanOutcome,
-    StagingHealth, Struggle, ToolCtx,
+    copy, list_drives, rip, scan, CancelToken, CopyOutcome, CopyRun, Limits, MakemkvFlags, RipOutcome, RipRun,
+    RipWatch, ScanOutcome, Source, StagingHealth, Struggle, ToolCtx,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -127,7 +129,7 @@ fn scan_once(scratch: &Scratch, env: &Env, stdout: &[u8], exit_code: i32) -> (Sc
     let program = stand_in(scratch, &scenario, &[("scan.txt", stdout)]);
     let out = scratch.0.join("job/scan.txt");
     fs::create_dir_all(out.parent().unwrap()).unwrap();
-    let outcome = env.run(|ctx| scan(ctx, &program, &flags(scratch), 0, &out)).unwrap();
+    let outcome = env.run(|ctx| scan(ctx, &program, &flags(scratch), Source::Disc(0), &out)).unwrap();
     (outcome, out)
 }
 
@@ -159,7 +161,8 @@ fn rip_watched(
     let source = TitleSource::File { name: "00800.mpls".to_string() };
     let struggling = |struggle: Struggle| marks.0.lock().unwrap().push(struggle);
     let watch = RipWatch { staging, struggling: &struggling };
-    let ran = env.run(|ctx| rip(ctx, &program, &flags(scratch), 0, 0, source, &dir, &out, &watch)).unwrap();
+    let ran =
+        env.run(|ctx| rip(ctx, &program, &flags(scratch), Source::Disc(0), 0, source, &dir, &out, &watch)).unwrap();
     (ran, dir, out)
 }
 
@@ -315,7 +318,7 @@ fn a_scan_past_its_limit_is_killed_and_fails_as_unknown() {
     let out = scratch.0.join("job/scan.txt");
     fs::create_dir_all(out.parent().unwrap()).unwrap();
     let started = Instant::now();
-    let outcome = env.run(|ctx| scan(ctx, &program, &flags(&scratch), 0, &out)).unwrap();
+    let outcome = env.run(|ctx| scan(ctx, &program, &flags(&scratch), Source::Disc(0), &out)).unwrap();
     assert!(started.elapsed() < Duration::from_secs(20));
     let (failure, message) = scan_failure(&outcome);
     assert_eq!(failure, UNKNOWN);
@@ -342,7 +345,7 @@ fn a_scan_that_hangs_after_its_final_message_is_killed_by_the_exit_wait() {
     let out = scratch.0.join("job/scan.txt");
     fs::create_dir_all(out.parent().unwrap()).unwrap();
     let started = Instant::now();
-    let outcome = env.run(|ctx| scan(ctx, &program, &flags(&scratch), 0, &out)).unwrap();
+    let outcome = env.run(|ctx| scan(ctx, &program, &flags(&scratch), Source::Disc(0), &out)).unwrap();
     assert!(started.elapsed() >= Duration::from_secs(5), "{:?}", started.elapsed());
     assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
     assert_eq!(
@@ -502,7 +505,7 @@ fn a_rip_whose_title_folder_cannot_be_listed_is_classed_with_the_staging_share()
     let rip_with = |staging: StagingHealth| {
         let source = TitleSource::File { name: "00800.mpls".to_string() };
         let watch = RipWatch { staging: &move || staging, struggling: &|_| {} };
-        env.run(|ctx| rip(ctx, &program, &flags(&scratch), 0, 0, source, &dir, &out, &watch))
+        env.run(|ctx| rip(ctx, &program, &flags(&scratch), Source::Disc(0), 0, source, &dir, &out, &watch))
             .expect("a folder that cannot be listed fails the title, it is not an error of the run")
     };
 
@@ -759,7 +762,7 @@ fn a_silent_scan_is_killed_after_the_stall_limit() {
         &[("scan.txt", format!("{VERSION}{ADDED_0}").as_bytes())]);
     let out = scratch.0.join("job/scan.txt");
     fs::create_dir_all(out.parent().unwrap()).unwrap();
-    let outcome = env.run(|ctx| scan(ctx, &program, &flags(&scratch), 0, &out)).unwrap();
+    let outcome = env.run(|ctx| scan(ctx, &program, &flags(&scratch), Source::Disc(0), &out)).unwrap();
     assert_eq!(scan_failure(&outcome), (UNKNOWN, SCAN_SILENT.to_string()));
     assert_eq!(SCAN_SILENT, "the scan printed no line for stall_timeout_s and was killed");
 }
@@ -839,4 +842,227 @@ fn a_share_check_that_fails_after_progress_moved_meanwhile_does_not_end_the_rip(
     assert_eq!(ran.outcome, RipOutcome::Ripped { file: dir.join("title_t00.mkv") });
     assert!(!ran.run.timed_out);
     assert!(asked.load(Ordering::SeqCst) >= 1);
+}
+
+// ---- The whole-disc copy, and a scan and a rip from a copy (phase 3 PR 6: T36-R6, T36-R17) ----
+
+/// The copy's lines, made up in the shape the trial saw (F1): the start of the copy, then its final messages.
+const BACKING_UP: &str = concat!(
+    "MSG:5072,0,1,\"Backing up disc into folder synthetic\",\"Backing up disc into folder %1\",",
+    "\"synthetic\"\n"
+);
+const COPY_DONE: &str = "MSG:5070,128,0,\"Backup done\",\"Backup done\"\n";
+const COPY_HASH: &str =
+    "MSG:5079,128,0,\"Backup done, synthetic hash failures\",\"Backup done, synthetic hash failures\"\n";
+const COPY_FAILED: &str = "MSG:5069,0,0,\"Synthetic backup failure\",\"Synthetic backup failure\"\n";
+const COPY_DONE_AFTER: &str = "MSG:5081,0,0,\"Backup done.\",\"Backup done.\"\n";
+
+/// A copy of drive 0 that prints `copy.txt` and exits with `exit_code`.
+fn copy_scenario(exit_code: i32) -> String {
+    format!(r#"{{"responses":[{{"args_contain":["backup","disc:0"],"stdout":"copy.txt","exit_code":{exit_code}}}]}}"#)
+}
+
+/// Runs one copy of drive 0 under `scenario`, with `copy.txt` holding `stdout`; `staging` answers the watch's share
+/// check and `marks` keeps what it marked. Returns the run, the copy folder and the recorded `backup.txt`.
+fn copy_watched(
+    scratch: &Scratch,
+    env: &Env,
+    scenario: &str,
+    stdout: &str,
+    staging: &(dyn Fn() -> StagingHealth + Sync),
+    marks: &Marks,
+) -> (CopyRun, PathBuf, PathBuf) {
+    let program = stand_in(scratch, scenario, &[("copy.txt", stdout.as_bytes())]);
+    let dir = scratch.0.join("staging/j-1/backup");
+    let out = scratch.0.join("job/backup.txt");
+    fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(out.parent().unwrap()).unwrap();
+    let struggling = |struggle: Struggle| marks.0.lock().unwrap().push(struggle);
+    let watch = RipWatch { staging, struggling: &struggling };
+    let ran = env.run(|ctx| copy(ctx, &program, &flags(scratch), 0, &dir, &out, &watch)).unwrap();
+    (ran, dir, out)
+}
+
+fn copy_failure(outcome: &CopyOutcome) -> (Failure, String) {
+    match outcome {
+        CopyOutcome::Failed { failure, message } => (*failure, message.clone()),
+        other => panic!("expected Failed, got {other:?}"),
+    }
+}
+
+/// T36-R6 and F1: a copy that prints `MSG:5070`, then `MSG:5081`, and exits with 0 is copied, without hash errors.
+#[test]
+fn a_copy_that_ends_with_5070_is_copied() {
+    let scratch = Scratch::new("copy-5070");
+    let env = Env::new();
+    let text = format!("{VERSION}{BACKING_UP}{PROGRESS}{MOVED}{COPY_DONE}{COPY_DONE_AFTER}");
+    let (ran, _, out) = copy_watched(&scratch, &env, &copy_scenario(0), &text, &|| HEALTHY, &Marks::default());
+    assert_eq!(ran.outcome, CopyOutcome::Copied { hash_errors: false });
+    assert!(ran.summary.copy_complete());
+    assert_eq!(ran.run.exit_code, Some(0));
+    assert!(!ran.run.timed_out);
+    assert_eq!(fs::read(&out).unwrap(), text.as_bytes());
+    assert_eq!(*env.progress.lock().unwrap(), vec![0.5, 1.0]);
+}
+
+/// T36-R6: `MSG:5079` is a copy that is done, with hash failures.
+#[test]
+fn a_copy_that_ends_with_5079_is_copied_with_hash_errors() {
+    let scratch = Scratch::new("copy-5079");
+    let env = Env::new();
+    let text = format!("{VERSION}{BACKING_UP}{PROGRESS}{COPY_HASH}");
+    let (ran, _, _) = copy_watched(&scratch, &env, &copy_scenario(0), &text, &|| HEALTHY, &Marks::default());
+    assert_eq!(ran.outcome, CopyOutcome::Copied { hash_errors: true });
+}
+
+/// T36-R6 and sentence 2: `MSG:5069` fails the copy with its text, as `MediaReadError` when the copy read a read
+/// error, whatever else it printed.
+#[test]
+fn a_copy_that_ends_with_5069_after_read_errors_is_a_read_error() {
+    let scratch = Scratch::new("copy-5069-read");
+    let env = Env::new();
+    let text = format!("{VERSION}{BACKING_UP}{PROGRESS}{READ_ERROR}{COPY_FAILED}");
+    let (ran, _, _) = copy_watched(&scratch, &env, &copy_scenario(1), &text, &|| HEALTHY, &Marks::default());
+    assert_eq!(
+        copy_failure(&ran.outcome),
+        (MEDIA_READ_ERROR, "the copy failed (MSG:5069): Synthetic backup failure".to_string())
+    );
+    assert_eq!(ran.run.exit_code, Some(1));
+}
+
+/// Sentence 2: a `MSG:5069` without a read error is `Unknown`, even after a `MSG:5070`.
+#[test]
+fn a_copy_that_ends_with_5069_without_read_errors_is_unknown() {
+    let scratch = Scratch::new("copy-5069");
+    let env = Env::new();
+    let text = format!("{VERSION}{BACKING_UP}{PROGRESS}{COPY_DONE}{COPY_FAILED}");
+    let (ran, _, _) = copy_watched(&scratch, &env, &copy_scenario(0), &text, &|| HEALTHY, &Marks::default());
+    let message = "the copy failed (MSG:5069): Synthetic backup failure".to_string();
+    assert_eq!(copy_failure(&ran.outcome), (UNKNOWN, message));
+    assert!(!ran.summary.copy_complete());
+}
+
+/// Sentence 1: a copy that exits with no final message fails, naming its exit code.
+#[test]
+fn a_copy_that_exits_with_no_final_message_fails_with_its_exit_code() {
+    let scratch = Scratch::new("copy-no-final");
+    let env = Env::new();
+    let text = format!("{VERSION}{BACKING_UP}{PROGRESS}");
+    let (ran, _, _) = copy_watched(&scratch, &env, &copy_scenario(3), &text, &|| HEALTHY, &Marks::default());
+    assert_eq!(copy_failure(&ran.outcome), (UNKNOWN, "the copy ended without MSG:5070 (exit code 3)".to_string()));
+}
+
+/// Spec 10.4 and T35-R7: a copy that prints no line for `exit_wait` before its final message is killed as a rip is,
+/// and a healthy share classes it as `MediaReadError`.
+#[test]
+fn a_silent_copy_is_killed_and_fails_as_a_read_error() {
+    let scratch = Scratch::new("copy-silent");
+    let mut env = Env::new();
+    env.limits.exit_wait = Duration::from_millis(300);
+    env.limits.stall = Duration::from_secs(10);
+    env.watchdog();
+    let scenario = r#"{"responses":[{"args_contain":["backup","disc:0"],"stdout":"copy.txt","hang_after_line":3}]}"#;
+    let text = format!("{VERSION}{BACKING_UP}{PROGRESS}{COPY_DONE}");
+    let (ran, _, _) = copy_watched(&scratch, &env, scenario, &text, &|| HEALTHY, &Marks::default());
+    assert_eq!(copy_failure(&ran.outcome), (MEDIA_READ_ERROR, RIP_SILENT.to_string()));
+    assert_ne!(ran.run.exit_code, Some(0), "the stand-in was killed");
+    assert!(ran.run.timed_out);
+    assert!(!ran.run.cancelled);
+}
+
+/// Spec 10.4, T35-R6 and sentence 3: a copy without progress is ended when the staging share stops answering, and
+/// fails as `Output` with `ShareUnreachable`. The share answers the first check, which marks the drive.
+#[test]
+fn a_copy_ends_when_staging_stops_answering() {
+    let scratch = Scratch::new("copy-share-lost");
+    let mut env = Env::new();
+    env.limits.stall = Duration::from_millis(100);
+    env.watchdog();
+    let scenario = r#"{"responses":[{"args_contain":["backup","disc:0"],"stdout":"copy.txt",
+        "pauses":[{"after_line":3,"ms":500},{"after_line":4,"ms":500}]}]}"#;
+    let text = format!("{VERSION}{BACKING_UP}{PROGRESS}{PROGRESS}{PROGRESS}{MOVED}{COPY_DONE}");
+    let marks = Marks::default();
+    let asked = AtomicUsize::new(0);
+    let staging = || if asked.fetch_add(1, Ordering::SeqCst) == 0 { HEALTHY } else { LOST };
+    let (ran, _, _) = copy_watched(&scratch, &env, scenario, &text, &staging, &marks);
+    assert_eq!(
+        copy_failure(&ran.outcome),
+        (
+            Failure { class: FailureClass::Output, output: Some(OutputCause::ShareUnreachable) },
+            COPY_SHARE_LOST.to_string()
+        )
+    );
+    assert_eq!(
+        COPY_SHARE_LOST,
+        "makemkvcon made no progress for stall_timeout_s and the staging share does not answer; the copy was ended"
+    );
+    assert_eq!(marks.taken(), vec![Struggle::NoProgress]);
+    assert_ne!(ran.run.exit_code, Some(0), "the stand-in was killed");
+}
+
+/// The copy folder as the stand-in's needle: `file:<folder>`, escaped for JSON.
+fn file_needle(copy: &std::path::Path) -> String {
+    let needle = format!("file:{}", copy.display());
+    format!("\"{}\"", needle.replace('\\', "\\\\"))
+}
+
+/// T36-R17 and F3: `scan` with `Source::Copy` passes `file:<folder>` and reads the copy's scan as a disc's: one that
+/// ends with `MSG:5011` and `TCOUNT` is done, and one that ends without them fails with the scan's own sentence.
+#[test]
+fn a_copy_is_scanned_through_file() {
+    let scratch = Scratch::new("copy-scan");
+    let env = Env::new();
+    let copy = scratch.0.join("staging/j-1/backup");
+    fs::create_dir_all(&copy).unwrap();
+    let scenario = format!(
+        r#"{{"responses":[{{"args_contain":["info",{}],"stdout":"scan.txt","exit_code":3}}]}}"#,
+        file_needle(&copy)
+    );
+    let text = format!("{VERSION}{ADDED_0}{TITLE}{COMPLETE}");
+    let program = stand_in(&scratch, &scenario, &[("scan.txt", text.as_bytes())]);
+    let out = scratch.0.join("job/copy-scan.txt");
+    fs::create_dir_all(out.parent().unwrap()).unwrap();
+    let outcome = env.run(|ctx| scan(ctx, &program, &flags(&scratch), Source::Copy(&copy), &out)).unwrap();
+    match outcome {
+        ScanOutcome::Done { text: read, summary } => {
+            assert_eq!(read, text);
+            assert!(summary.scan_complete);
+        }
+        other => panic!("expected Done, got {other:?}"),
+    }
+    scratch.write("tools/scan.txt", format!("{VERSION}{ADDED_0}{PROGRESS}"));
+    let outcome = env.run(|ctx| scan(ctx, &program, &flags(&scratch), Source::Copy(&copy), &out)).unwrap();
+    assert_eq!(
+        scan_failure(&outcome),
+        (UNKNOWN, "the scan ended without MSG:5011 and a TCOUNT line (exit code 3)".to_string())
+    );
+}
+
+/// T36-R17 and F4: `rip` with `Source::Copy` passes `mkv file:<folder> <index> <dir>`, reads the run as a rip, and
+/// gives `Ripped`.
+#[test]
+fn a_title_is_extracted_through_file() {
+    let scratch = Scratch::new("copy-extract");
+    let env = Env::new();
+    let copy = scratch.0.join("staging/j-1/backup");
+    fs::create_dir_all(&copy).unwrap();
+    let scenario = format!(
+        r#"{{"responses":[{{"args_contain":[{},"t00-00800"],"stdout":"rip.txt",
+            "creates":[{{"dir_arg_from_end":1,"name":"title_t00.mkv","copy_from":"placeholder.mkv"}}]}}]}}"#,
+        file_needle(&copy)
+    );
+    let text = format!("{VERSION}{ADDED_0}{SAVING}{PROGRESS}{SAVED}");
+    let program = stand_in(&scratch, &scenario, &[("rip.txt", text.as_bytes()), ("placeholder.mkv", b"placeholder")]);
+    let dir = scratch.0.join("staging/j-1/extract/t00-00800");
+    let out = scratch.0.join("job/t00-00800/extract.txt");
+    fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(out.parent().unwrap()).unwrap();
+    let source = TitleSource::File { name: "00800.mpls".to_string() };
+    let watch = RipWatch { staging: &|| HEALTHY, struggling: &|_| {} };
+    let ran = env
+        .run(|ctx| rip(ctx, &program, &flags(&scratch), Source::Copy(&copy), 0, source, &dir, &out, &watch))
+        .unwrap();
+    assert_eq!(ran.outcome, RipOutcome::Ripped { file: dir.join("title_t00.mkv") });
+    assert_eq!(ran.summary.index_guard, Some(true));
+    assert_eq!(fs::read(&out).unwrap(), text.as_bytes());
 }

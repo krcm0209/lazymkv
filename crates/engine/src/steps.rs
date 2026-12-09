@@ -56,7 +56,7 @@ use lazymkv_tools::makemkv::{Kill, EXIT_WAIT_PASSED, LISTING_PAST_LIMIT, LISTING
 use lazymkv_tools::{
     drive_list_args, find_tool, ident, ident_args, list_drives, pass_ceiling, probe, probe_args, remux, remux_args, rip,
     rip_args, save_debug_log, scan, scan_args, snapshot, with_suffix, CancelToken, Limits, MakemkvFlags, RipOutcome,
-    RipWatch, RunResult, ScanOutcome, StagingHealth, Struggle, ToolCtx,
+    RipWatch, RunResult, ScanOutcome, Source, StagingHealth, Struggle, ToolCtx,
 };
 use serde_json::{json, Value};
 
@@ -1059,9 +1059,9 @@ impl Step<'_> {
     fn scan_into(&self, name: &str, program: &Path, flags: &MakemkvFlags, index: u32) -> io::Result<ScanOutcome> {
         let out = self.job.job_dir.join(name);
         let _ = fs::remove_file(with_suffix(&out, ".exit.json"));
-        self.started(name, program, &scan_args(flags, index));
+        self.started(name, program, &scan_args(flags, Source::Disc(index)));
         let started_unix = self.steps.host.now_unix();
-        let scanned = self.ctx(&no_progress, |ctx| scan(ctx, program, flags, index, &out));
+        let scanned = self.ctx(&no_progress, |ctx| scan(ctx, program, flags, Source::Disc(index), &out));
         match &scanned {
             Ok(_) => self.ended_from_file(name, &out),
             Err(error) => self.not_run(name, error),
@@ -1504,9 +1504,9 @@ impl Step<'_> {
             if !self.post_title(key, move |title| title.rip_started_ms = Some(started_ms)) {
                 return Err(cancelled());
             }
-            self.started(&name, &makemkvcon, &rip_args(&flags, drive, index, &rip_dir));
+            self.started(&name, &makemkvcon, &rip_args(&flags, Source::Disc(drive), index, &rip_dir));
             let ripped = self.ctx(&on_progress, |ctx| {
-                rip(ctx, &makemkvcon, &flags, drive, index, planned.source(), &rip_dir, &out, &watch)
+                rip(ctx, &makemkvcon, &flags, Source::Disc(drive), index, planned.source(), &rip_dir, &out, &watch)
             });
             let ripped = match ripped {
                 Ok(ripped) => ripped,
