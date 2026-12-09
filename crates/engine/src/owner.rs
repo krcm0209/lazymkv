@@ -893,9 +893,10 @@ fn note_detail(note: Note) -> String {
         Note::LabelRuleUnavailable => {
             "no Java runtime was found, so label rule 8.3.2 does not apply (spec 10.2)".to_string()
         }
-        Note::DirectModeFallback => {
-            "the whole-disc copy failed twice, so the job switched to direct mode (spec 6.3)".to_string()
-        }
+        // Sentence 10: a copy's scan that fails or matches nothing, a second read failure and a DVD all fall back.
+        Note::DirectModeFallback => "the whole-disc copy could not be used, so the job switched to direct mode for its \
+                                     most likely titles (spec 6.3); job.log says why"
+            .to_string(),
         Note::TuningEvidencePending => {
             "tuning_root was unreachable or short of space, so the tuning evidence is copied once it answers (spec 7)"
                 .to_string()

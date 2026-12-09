@@ -222,7 +222,8 @@ pub(crate) fn main_tag(tags: &[String]) -> String {
 /// The failure `cancel` feeds for the step `tag` running in `state`, class Unknown (design part 9.4's table, R-A7):
 /// Fingerprint, RunScan, Plan, RipTitle, VerifyFile in Ripping (as TitleRipFailed), Probe, Decide with its subtitle
 /// evidence, Remux, VerifyFile in Remuxing and File each give their step's failure; any other action the failure of
-/// the step its state runs. Def: T26. Use: T26.
+/// the step its state runs. CopyDisc, EmptyCopyDirectory and any step in Copying give CopyFailed, never as a second
+/// read failure, so a cancelled copy fails with the disc left in (T36-R22). Def: T26. Use: T26.
 pub(crate) fn cancel_event(tag: &str, state: &State) -> Event {
     let failure = Failure { class: FailureClass::Unknown, output: None };
     match (tag, state) {
@@ -230,6 +231,7 @@ pub(crate) fn cancel_event(tag: &str, state: &State) -> Event {
         ("RunScan", _) | (_, State::Fingerprinted) => Event::ScanFailed { failure },
         ("Plan", _) | (_, State::Scanned) => Event::PlanFailed { failure },
         ("RipTitle" | "EmptyTitleDirectory" | "VerifyFile", State::Ripping) => Event::TitleRipFailed { failure },
+        ("CopyDisc" | "EmptyCopyDirectory", _) | (_, State::Copying) => Event::CopyFailed { failure, second: false },
         ("Probe", _) => Event::ProbeFailed { failure },
         ("ExtractSubtitleEvidence" | "Decide", _) | (_, State::Inspecting | State::Decided { .. }) => {
             Event::DecisionFailed { failure }
@@ -1014,5 +1016,18 @@ mod tests {
         assert_eq!(failure_event("", &State::Ejected { after_copy: false }), None);
         let failed = State::Failed { class: FailureClass::Unknown, from: Box::new(State::Inspecting) };
         assert_eq!(failure_event("", &failed), None);
+    }
+
+    /// T36-R22: a cancel in Copying, of CopyDisc, of EmptyCopyDirectory or of any other step there, fails the copy as
+    /// Unknown and never as a second read failure, so the reducer takes it and the disc is left in. Task 10 adds the
+    /// rows of Extracting.
+    #[test]
+    fn cancel_event_covers_copying_and_extracting() {
+        let unknown = Failure { class: FailureClass::Unknown, output: None };
+        let copy_failed = Event::CopyFailed { failure: unknown, second: false };
+        for tag in ["CopyDisc", "EmptyCopyDirectory", "CheckSpace", ""] {
+            assert_eq!(cancel_event(tag, &State::Copying), copy_failed, "{tag}");
+            assert_eq!(failure_event(tag, &State::Copying), Some(copy_failed.clone()), "{tag}");
+        }
     }
 }

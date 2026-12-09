@@ -27,7 +27,7 @@ use lazymkv_core::job::{
 };
 use lazymkv_core::naming::NamedPath;
 use lazymkv_core::plan::movie::LibraryFacts;
-use lazymkv_core::plan::{offering, plan, Kind, Mode, Plan, PlanInputs, PlannedRole, PlannedTitle};
+use lazymkv_core::plan::{fallen_back, offering, plan, Kind, Mode, Plan, PlanInputs, PlannedRole, PlannedTitle};
 use lazymkv_core::profile::{
     make_job_profile, ProfileError, ALL_TRACKS_SELECTION, FALLBACK_PROFILE_FILE, FALLBACK_SELECTION, JOB_PROFILE_FILE,
 };
@@ -271,6 +271,63 @@ fn copy_start(complete: bool, share_healthy: bool, bdmv: impl FnOnce() -> io::Re
         Err(error) if error.kind() == io::ErrorKind::NotFound => CopyStart::Copy,
         Err(error) => CopyStart::LeaveAsIs(Some(error)),
     }
+}
+
+/// Sentence 4, the failure of a copy that cannot be used when the plan has nothing to rip directly (Z28, T36-R15).
+/// Def: T36-8.
+const NO_TITLE_TO_RIP: &str = "the copy of the disc could not be scanned, and the plan has no title to rip directly: \
+                               the copy is kept and the disc is left in";
+
+/// Sentence 22 (T36-E17), the failure of a DVD in copy mode when the plan has nothing to rip directly: classed and
+/// handled as sentence 4's failure, but no copy was made. Def: T36-8.
+const DVD_NO_TITLE_TO_RIP: &str =
+    "a DVD is not copied whole, and the plan has no title to rip directly: the disc is left in";
+
+/// Why CopyDisc falls back to direct mode (T36-R15, T36-R25); each gives its job.log sentence. Def: T36-8.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FallBack {
+    /// The copy's scan failed: sentence 5.
+    ScanFailed,
+    /// The copy's scan matches none of the `offered` titles: sentence 6.
+    NoneMatched { offered: usize },
+    /// The copy failed a second time on a read error: sentence 7.
+    SecondReadError,
+    /// A DVD is not copied whole: sentence 8.
+    Dvd,
+}
+
+impl FallBack {
+    /// The job.log sentence of this fallback to `count` titles.
+    fn line(self, count: usize) -> String {
+        match self {
+            FallBack::ScanFailed => {
+                format!("the copy's scan ended without MSG:5011 and a TCOUNT line: direct mode for {count} titles")
+            }
+            FallBack::NoneMatched { offered } => {
+                format!("the copy's scan matches none of the {offered} offered titles: direct mode for {count} titles")
+            }
+            FallBack::SecondReadError => {
+                format!("the copy failed a second time on a read error: direct mode for {count} titles")
+            }
+            FallBack::Dvd => format!("a DVD is not copied whole: direct mode for {count} titles"),
+        }
+    }
+}
+
+/// The fallback of T36-R15 for `why`: the plan cut to its first `max` titles in direct mode (`fallen_back`) and its
+/// job.log sentence; None when there is nothing to fall back to (the plan has no title, or `max` is 0). Def: T36-8.
+fn direct_fallback(plan: &Plan, max: u32, why: FallBack) -> Option<(Plan, String)> {
+    let fallen = fallen_back(plan, max)?;
+    let line = why.line(fallen.titles.len());
+    Some((fallen, line))
+}
+
+/// Whether the copy's scan that failed with `failure` takes the fallback (T36-R15): one that ended as Unknown (a crash,
+/// a kill, no `MSG:5011` and `TCOUNT` line) or as a read error. A failure of another class, a licence or network
+/// message for one, is the copy step's own failure, so the job waits or fails by its class and keeps the copy.
+/// Def: T36-8.
+fn scan_falls_back(failure: Failure) -> bool {
+    matches!(failure.class, FailureClass::Unknown | FailureClass::MediaReadError)
 }
 
 /// Whether a title is done with the disc phase: verified, or kept after its second failed verification (design part
@@ -1867,24 +1924,29 @@ impl Step<'_> {
     }
 
     /// CopyDisc (spec 6.3, design part 10 of phase 3), in this order:
-    /// 1. For a complete copy (`copy_is_complete`) the staging share is asked first, then its `BDMV` looked at
+    /// 1. A DVD is not copied (T36-R25): the step takes the fallback at once with job.log sentence 8 (`copy_unusable`).
+    /// 2. For a complete copy (`copy_is_complete`) the staging share is asked first, then its `BDMV` looked at
     ///    (`copy_start`). A copy whose `BDMV` is a folder is kept and not copied again (T36-R11); its hash errors are
     ///    read from `backup.txt`. A share that does not answer, or a `BDMV` that cannot be looked at or is not a
     ///    folder, leaves the copy as it is, `backup.txt` included, and the step gives CopyFailed classed by
     ///    `staging_write_failure`, so the job waits for the share and the copy is looked at again.
-    /// 2. Otherwise, an incomplete copy or a `BDMV` not found on a share that answered, the disc is copied whole
-    ///    (`copy_whole`) into `<staging>/<id>/backup`.
-    /// 3. The copy is scanned with the disc scan's flags into `<job dir>/copy-scan.txt` (T36-E10), while the disc is
-    ///    still in.
-    /// 4. Each title of the disc's scan is matched in the copy's scan by `match_in_copy`, with the `MSG:3309` pairs of
+    /// 3. Otherwise, an incomplete copy or a `BDMV` not found on a share that answered, the disc is copied whole
+    ///    (`copy_whole`) into `<staging>/<id>/backup`. A copy that fails on a read error is counted, and the second
+    ///    one falls back (`read_failure`).
+    /// 4. The copy is scanned with the disc scan's flags into `<job dir>/copy-scan.txt` (T36-E10), while the disc is
+    ///    still in. A scan that fails is `scan_unusable`'s: with the staging share lost the job waits for it, a failure
+    ///    of a class that waits is the step's own, and any other takes the fallback with sentence 5.
+    /// 5. Each title of the disc's scan is matched in the copy's scan by `match_in_copy`, with the `MSG:3309` pairs of
     ///    both scans (T36-R12, T36-E9). A plan with no title offers every title of the disc's scan the copy matches
-    ///    (`offering`, T36-R8). An offered title with no match writes job.log sentence 9.
-    /// 5. One edit posts the plan, a record for each title the offer added, each offered title's `copy_index`, and,
+    ///    (`offering`, T36-R8). An offered title with no match writes job.log sentence 9; when none is matched the step
+    ///    takes the fallback with sentence 6.
+    /// 6. One edit posts the plan, a record for each title the offer added, each offered title's `copy_index`, and,
     ///    after hash errors, `copy_hash_errors` in each offered title's `rip_reviews` (T36-R13). The step gives
     ///    CopyDone { scan_listed_titles: true, hash_errors } when at least one offered title is matched.
     ///
-    /// The fallback is not built yet (T36-R15): a copy or a scan that fails, and a scan that matches no offered title,
-    /// give CopyFailed { second: false } with their sentence. A licence message gives LicenceMessage. Def: T36-7.
+    /// A complete copy is never deleted here: the fallback after its scan keeps it (spec 6.3 step 6a). A licence
+    /// message gives LicenceMessage. Every other failure gives CopyFailed { second: false } with its sentence.
+    /// Def: T36-7; the failures, the fallback and the DVD since T36-8.
     fn copy_disc(&self) -> Outcome {
         let failed = |failure| Event::CopyFailed { failure, second: false };
         let record = &self.job.record;
@@ -1893,6 +1955,10 @@ impl Step<'_> {
             return Ok(event(Event::ToolMissing { tool: Tool::Makemkvcon }));
         };
         let plan = self.job_plan(failed)?;
+        let (scan, typed) = self.planned_scan().map_err(|error| unknown(failed, error))?;
+        if typed.is_dvd {
+            return self.copy_unusable(plan, FallBack::Dvd, false);
+        }
         let staging = self.job.settings.staging_root.as_deref();
         let dir = copy_dir(staging.ok_or_else(|| unknown(failed, "staging_root is unset"))?, self.id);
         let flags = self.flags(&record.profile);
@@ -1915,21 +1981,29 @@ impl Step<'_> {
                 let health = health.unwrap_or(StagingHealth { share_healthy: false, out_of_space: false });
                 return Ok(with(failed(staging_write_failure(health)), message));
             }
-            (CopyStart::Copy, _) => self.copy_whole(&makemkvcon, &flags, &dir)?,
+            (CopyStart::Copy, _) => self.copy_whole(plan, &makemkvcon, &flags, &dir)?,
         };
         let scanned = self.scan_into(COPY_SCAN, &makemkvcon, &flags, Source::Copy(&dir));
         self.check_cancel()?;
         let text = match scanned {
             Ok(ScanOutcome::Done { text, .. }) => text,
             Ok(ScanOutcome::ProfileRejected { text }) => {
-                return Ok(unknown(failed, format!("MakeMKV rejected the profile on the copy's scan: {text}")));
+                let message = format!("MakeMKV rejected the profile on the copy's scan: {text}");
+                return self.scan_unusable(plan, UNKNOWN, message, hash_errors);
             }
-            Ok(ScanOutcome::Failed { failure, message }) => return Ok(with(failed(failure), message)),
-            Err(error) => return Ok(unknown(failed, format!("the copy's scan could not run: {error}"))),
+            Ok(ScanOutcome::Failed { failure, message }) => {
+                return self.scan_unusable(plan, failure, message, hash_errors);
+            }
+            Err(error) => {
+                let message = format!("the copy's scan could not run: {error}");
+                return self.scan_unusable(plan, UNKNOWN, message, hash_errors);
+            }
         };
-        let (scan, typed) = self.planned_scan().map_err(|error| unknown(failed, error))?;
         let copy_scan = parse(&text);
-        let copied = disc(&copy_scan).map_err(|error| unknown(failed, format!("{COPY_SCAN}: {error}")))?;
+        let copied = match disc(&copy_scan) {
+            Ok(copied) => copied,
+            Err(error) => return self.scan_unusable(plan, UNKNOWN, format!("{COPY_SCAN}: {error}"), hash_errors),
+        };
         let mut equal = equal_titles(&scan);
         equal.extend(equal_titles(&copy_scan));
         let matched = |number: u32| typed.titles.get(&number).and_then(|title| match_in_copy(title, &copied, &equal));
@@ -1944,8 +2018,8 @@ impl Step<'_> {
             }
         }
         if indexes.iter().all(|(_, index)| index.is_none()) {
-            let count = offered.titles.len();
-            return Ok(unknown(failed, format!("the copy's scan matches none of the {count} offered titles")));
+            let why = FallBack::NoneMatched { offered: offered.titles.len() };
+            return self.copy_unusable(plan, why, hash_errors);
         }
         let added: Vec<TitleRecord> = offered
             .titles
@@ -1973,15 +2047,98 @@ impl Step<'_> {
         Ok(event(Event::CopyDone { scan_listed_titles: true, hash_errors }))
     }
 
+    /// The end of CopyDisc when the copy's scan failed with `failure` and `message` (T36-R15). With the staging share
+    /// lost (`lost_root`) the step gives CopyFailed of Output with ShareUnreachable and `<message>; <sentence 13>`, so
+    /// the job waits for the share and scans the kept copy again. A failure that does not take the fallback
+    /// (`scan_falls_back`) is the step's own, with `message`. Otherwise `message` goes to job.log as `the copy's scan:
+    /// <message>` and the copy cannot be used (`copy_unusable`, sentence 5). The copy is complete and kept in every
+    /// case. Def: T36-8.
+    fn scan_unusable(&self, plan: &Plan, failure: Failure, message: String, hash_errors: bool) -> Outcome {
+        let failed = |failure| Event::CopyFailed { failure, second: false };
+        if let Some(lost) = self.lost_root(&[self.job.settings.staging_root.as_deref()]) {
+            return Ok(with(failed(SHARE_LOST), format!("{message}; {lost}")));
+        }
+        if !scan_falls_back(failure) {
+            return Ok(with(failed(failure), message));
+        }
+        self.log(&format!("the copy's scan: {message}"));
+        self.copy_unusable(plan, FallBack::ScanFailed, hash_errors)
+    }
+
+    /// The end of CopyDisc when the copy cannot be used, for `why` (T36-R15, T36-R25): with a fallback
+    /// (`direct_fallback`), the fallen-back plan is posted (`post_fallback`) and the step gives CopyDone {
+    /// scan_listed_titles: false, hash_errors }, which the reducer answers with Planned { Direct }; with none,
+    /// CopyFailed { Unknown, second: false } with sentence 4 (Z28), or for a DVD sentence 22 (T36-E17). Nothing on
+    /// staging is deleted: a copy there is complete. Def: T36-8.
+    fn copy_unusable(&self, plan: &Plan, why: FallBack, hash_errors: bool) -> Outcome {
+        let failed = |failure| Event::CopyFailed { failure, second: false };
+        match direct_fallback(plan, self.job.settings.direct_candidates_max, why) {
+            Some((fallen, line)) => {
+                self.post_fallback(fallen, &line)?;
+                Ok(event(Event::CopyDone { scan_listed_titles: false, hash_errors }))
+            }
+            None if why == FallBack::Dvd => Ok(unknown(failed, DVD_NO_TITLE_TO_RIP)),
+            None => Ok(unknown(failed, NO_TITLE_TO_RIP)),
+        }
+    }
+
+    /// Posts the fallback `fallen` (T36-R15): the plan in direct mode, and the title records cut with it, none with an
+    /// index in the copy's scan; then writes `line`, the fallback's sentence, to job.log. Err is the cancelled result,
+    /// with nothing posted or written. Def: T36-8.
+    fn post_fallback(&self, fallen: Plan, line: &str) -> Result<(), StepResult> {
+        let keys: Vec<String> = fallen.titles.iter().map(|title| title.key.clone()).collect();
+        if !self.post_edit(move |record| {
+            record.titles.retain(|title| keys.contains(&title.key));
+            for title in &mut record.titles {
+                title.copy_index = None;
+            }
+            record.plan = Some(fallen);
+        }) {
+            return Err(cancelled());
+        }
+        self.log(line);
+        Ok(())
+    }
+
+    /// A copy that failed on a read error, with `failure` and the driver's `message` (T36-R15): the record's
+    /// `copy_read_failures` goes up by one. The first such failure, or any with nothing to fall back to, gives
+    /// CopyFailed { second: false }, so the job fails as MediaReadError with the disc left in and copies again when it
+    /// is inserted again. A later one with a fallback deletes the failed copy's folder `dir` (a copy whose `backup.txt`
+    /// says complete is never deleted, T36-R11), posts the fallback with sentence 7 and gives CopyFailed { second:
+    /// true }, which the reducer answers with Planned { Direct }. Def: T36-8.
+    fn read_failure(&self, plan: &Plan, failure: Failure, message: String, dir: &Path) -> StepResult {
+        let before = self.job.record.copy_read_failures;
+        if !self.post_edit(|record| record.copy_read_failures = record.copy_read_failures.saturating_add(1)) {
+            return cancelled();
+        }
+        let max = self.job.settings.direct_candidates_max;
+        let fallback = if before == 0 { None } else { direct_fallback(plan, max, FallBack::SecondReadError) };
+        let Some((fallen, line)) = fallback else {
+            return with(Event::CopyFailed { failure, second: false }, message);
+        };
+        if !copy_is_complete(&self.job.job_dir) {
+            match fs::remove_dir_all(dir) {
+                Ok(()) => self.log(&format!("the copy in {} failed and is deleted", dir.display())),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => self.log(&shown(dir, error)),
+            }
+        }
+        if let Err(result) = self.post_fallback(fallen, &line) {
+            return result;
+        }
+        with(Event::CopyFailed { failure, second: true }, message)
+    }
+
     /// The whole-disc copy of CopyDisc (spec 6.3): `backup.txt` removed, then the copy folder `dir` emptied or made,
     /// the drives listed, then `copy` of the drive's index into `dir`, recorded as `<job dir>/backup.txt` and read as
     /// a rip is: with the job's `RipWatch` on staging, MakeMKV's debug log kept by the rip's rule, and a struggling
     /// drive written to job.log as `the copy: the drive is struggling: <why>` and told to the owner thread, once per
     /// kind (T35-R12). Ok with whether the copy had hash errors (`MSG:5079`); Err with the step's result otherwise: a
     /// folder that cannot be emptied or made is classed by the share check (`staging_write_failure`), a licence
-    /// message gives LicenceMessage, and a failed copy CopyFailed { second: false } with its class and sentence.
-    /// Def: T36-7.
-    fn copy_whole(&self, program: &Path, flags: &MakemkvFlags, dir: &Path) -> Result<bool, StepResult> {
+    /// message gives LicenceMessage, a copy that failed on a read error is `read_failure`'s, and any other failed copy
+    /// gives CopyFailed { second: false } with its class and sentence (a lost staging share's sends the job to
+    /// AwaitingShare). Def: T36-7; `read_failure` since T36-8.
+    fn copy_whole(&self, plan: &Plan, program: &Path, flags: &MakemkvFlags, dir: &Path) -> Result<bool, StepResult> {
         let failed = |failure| Event::CopyFailed { failure, second: false };
         let out = self.job.job_dir.join(COPY_OUTPUT);
         // The folder is begun to be emptied only after the marker of a complete copy is gone (T36-R11), so a folder
@@ -2028,6 +2185,9 @@ impl Step<'_> {
         match copied.outcome {
             CopyOutcome::Copied { hash_errors } => Ok(hash_errors),
             CopyOutcome::Licence { message } => Err(with(Event::LicenceMessage, message)),
+            CopyOutcome::Failed { failure, message } if failure.class == FailureClass::MediaReadError => {
+                Err(self.read_failure(plan, failure, message, dir))
+            }
             CopyOutcome::Failed { failure, message } => Err(with(failed(failure), message)),
         }
     }

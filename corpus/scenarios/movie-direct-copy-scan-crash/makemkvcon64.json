@@ -4,4 +4,5 @@
  {"args_contain":["backup","--decrypt","disc:0"],"stdout":"copy.txt","creates":[{"dir_arg_from_end":1,"name":"BDMV/index.bdmv","copy_from":"placeholder.mkv"},{"dir_arg_from_end":1,"name":"BDMV/STREAM/00001.m2ts","copy_from":"placeholder.mkv"},{"dir_arg_from_end":1,"name":"BDMV/STREAM/00002.m2ts","copy_from":"placeholder.mkv"}]},
  {"args_contain":["info","file:"],"stdout":"copy-scan-crash.txt","exit_code":17},
  {"args_contain":["mkv","file:","t00-00800"],"stdout":"extract-00.txt","creates":[{"dir_arg_from_end":1,"name":"title_t00.mkv","copy_from":"placeholder.mkv"}]},
- {"args_contain":["mkv","file:","t01-00801"],"stdout":"extract-01.txt","creates":[{"dir_arg_from_end":1,"name":"title_t01.mkv","copy_from":"placeholder.mkv"}]}]}
+ {"args_contain":["mkv","file:","t01-00801"],"stdout":"extract-01.txt","creates":[{"dir_arg_from_end":1,"name":"title_t01.mkv","copy_from":"placeholder.mkv"}]},
+ {"args_contain":["mkv","disc:0","t00-00800"],"stdout":"rip.txt","creates":[{"dir_arg_from_end":1,"name":"title_t00.mkv","copy_from":"placeholder.mkv"}]}]}

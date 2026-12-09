@@ -456,6 +456,297 @@ fn a_copy_cut_short_is_emptied_and_copied_again_at_a_restart() {
     assert_eq!(resumed.unwrap().actions, [Action::EmptyCopyDirectory, Action::CopyDisc]);
 }
 
+/// Sentence 10, the detail of the note `direct_mode_fallback`.
+const FALLBACK_NOTE: &str = "the whole-disc copy could not be used, so the job switched to direct mode for its most \
+                             likely titles (spec 6.3); job.log says why";
+
+/// Sentence 4, the failure of a copy that cannot be used when the plan has no title to rip directly (Z28).
+const NO_TITLE_TO_RIP: &str = "the copy of the disc could not be scanned, and the plan has no title to rip directly: \
+                               the copy is kept and the disc is left in";
+
+/// The copy scenarios with `variant` laid on, as `copy_harness`, but with `direct_candidates_max` at `max`: the copy
+/// plan's two candidates are more than one, so it stays in copy mode, and its fallback rips the first title.
+fn fallback_harness(variant: &str, max: u32) -> Harness {
+    let mut settings = copy_only();
+    settings["direct_candidates_max"] = json!(max);
+    harness(&["movie-direct-copy-plan", "movie-direct-copy", variant], settings)
+}
+
+fn job_log_of(h: &Harness, id: &str) -> String {
+    fs::read_to_string(h.job_dir(id).join("job.log")).unwrap()
+}
+
+/// Waits until the job `id` has reached Ejected after a direct rip, not after a copy.
+fn wait_ripped_directly(h: &Harness, id: &str) {
+    let ejected = State::Ejected { after_copy: false };
+    h.wait("Ejected after a direct rip", |h| h.transitions(id).iter().any(|line| line.new == ejected));
+    h.settle();
+}
+
+/// Asserts that the record of `id` holds the fallback of T36-R15: a Direct plan of the copy plan's first title, its
+/// one title record with no index in the copy's scan, and the note with sentence 10.
+fn assert_fell_back(h: &Harness, id: &str) {
+    let record = h.record(id);
+    let plan = record.plan.as_ref().unwrap();
+    let keys: Vec<&str> = plan.titles.iter().map(|title| title.key.as_str()).collect();
+    assert_eq!((plan.mode, keys), (Mode::Direct, vec![KEY]));
+    let titles: Vec<(&str, Option<u32>)> =
+        record.titles.iter().map(|title| (title.key.as_str(), title.copy_index)).collect();
+    assert_eq!(titles, [(KEY, None)]);
+    let note = record.notes.iter().find(|noted| noted.note == Note::DirectModeFallback);
+    assert_eq!(note.map(|noted| noted.detail.as_str()), Some(FALLBACK_NOTE), "{:?}", record.notes);
+}
+
+/// Z20, T36-R15, spec 6.3 step 6a: a copy whose scan fails takes the fallback: the plan is cut to its first
+/// `direct_candidates_max` titles in direct mode, the note says so, job.log gives sentence 5, the complete copy is
+/// kept, and the title is ripped from the disc as a Direct job's is.
+#[test]
+fn a_copy_whose_scan_fails_rips_the_most_likely_titles_directly() {
+    let h = fallback_harness("movie-direct-copy-scan-crash", 1);
+    h.insert("tok0", "movie-direct");
+    let id = movie_id(&h);
+    wait_ripped_directly(&h, &id);
+    let lines = h.transitions(&id);
+    assert!(lines.iter().any(|line| line.event == Some(Event::PlanDone { mode: Mode::Copy })), "{lines:?}");
+    let fell = lines.iter().find(|line| line.new == State::Planned { mode: Mode::Direct }).unwrap();
+    assert_eq!(fell.event, Some(Event::CopyDone { scan_listed_titles: false, hash_errors: false }));
+    assert_fell_back(&h, &id);
+    let log = job_log_of(&h, &id);
+    let fell_back = "the copy's scan ended without MSG:5011 and a TCOUNT line: direct mode for 1 titles";
+    assert!(log.contains(fell_back), "{log}");
+    assert!(h.staging().join(&id).join("backup").join("BDMV").join("index.bdmv").is_file(), "the copy stays");
+    assert!(h.staging().join(&id).join("rip").join(KEY).join("title_t00.mkv").is_file());
+    let spawns = h.spawns();
+    let holds = |args: &[String], word: &str| args.iter().any(|arg| arg == word);
+    let rips = spawns.iter().filter(|spawn| holds(&spawn.args, "mkv") && holds(&spawn.args, "disc:0"));
+    assert_eq!(rips.count(), 1, "{spawns:?}");
+    assert_eq!((runs(&h, "makemkvcon64", "4"), runs(&h, "makemkvcon64", "5")), (0, 0), "nothing extracted");
+}
+
+/// Z28, T36-R15: a copy whose scan fails with nothing to fall back to (`direct_candidates_max` 0) fails as Unknown from
+/// Copying with sentence 4, leaves the disc in and keeps the complete copy. A retry empties nothing and scans the copy
+/// again without copying the disc again.
+#[test]
+fn a_plan_with_no_candidate_fails_with_its_copy_kept() {
+    let h = copy_harness(Some("movie-direct-copy-scan-crash"));
+    h.insert("tok0", "movie-direct");
+    let id = movie_id(&h);
+    h.wait("Failed", |h| h.state_of(&id) == "Failed");
+    h.settle();
+    let record = h.record(&id);
+    assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Copying) });
+    assert_eq!(record.message.as_deref(), Some(NO_TITLE_TO_RIP));
+    assert!(h.ejector().calls().is_empty(), "the disc is left in");
+    let copy = h.staging().join(&id).join("backup");
+    let files = files_under(&copy);
+    assert!(copy.join("BDMV").join("index.bdmv").is_file(), "the copy is kept");
+    let mut c = common::Client::open(&h);
+    c.snapshot();
+    c.ok("retry", json!({"job": id}));
+    let failed = |h: &Harness| h.transitions(&id).iter().filter(|line| line.new.as_str() == "Failed").count();
+    h.wait("the retry's failure", |h| failed(h) == 2);
+    h.settle();
+    let retried = h.transitions(&id).into_iter().find(|line| line.event == Some(Event::Retry));
+    assert_eq!(retried.unwrap().actions, [Action::EmptyCopyDirectory, Action::CopyDisc]);
+    let log = job_log_of(&h, &id);
+    assert_eq!(log.matches("run backup.txt:").count(), 1, "{log}");
+    assert_eq!(log.matches("run copy-scan.txt:").count(), 2, "{log}");
+    assert_eq!(files_under(&copy), files);
+    assert!(h.ejector().calls().is_empty(), "the disc is left in");
+}
+
+/// T36-R15, spec 6.3: a copy that fails on read errors fails as MediaReadError with the disc left in, and counts the
+/// failure. The disc inserted again copies again; the second read failure deletes the partial copy and takes the
+/// fallback with sentence 7, and the job goes on as a Direct job.
+#[test]
+fn a_copy_that_fails_on_read_errors_fails_and_a_second_time_falls_back() {
+    let h = fallback_harness("movie-direct-copy-read-errors", 1);
+    h.insert("tok0", "movie-direct");
+    let id = movie_id(&h);
+    h.wait("Failed", |h| h.state_of(&id) == "Failed");
+    h.settle();
+    let record = h.record(&id);
+    assert_eq!(record.state, State::Failed { class: FailureClass::MediaReadError, from: Box::new(State::Copying) });
+    assert_eq!(record.copy_read_failures, 1);
+    assert!(h.ejector().calls().is_empty(), "the disc is left in");
+    let first = h.transitions(&id).pop().unwrap();
+    assert!(matches!(first.event, Some(Event::CopyFailed { second: false, .. })), "{first:?}");
+    h.remove("tok0");
+    h.insert("tok0", "movie-direct");
+    wait_ripped_directly(&h, &id);
+    let lines = h.transitions(&id);
+    let fell = lines.iter().find(|line| line.new == State::Planned { mode: Mode::Direct }).unwrap();
+    let read_error = Failure { class: FailureClass::MediaReadError, output: None };
+    assert_eq!(fell.event, Some(Event::CopyFailed { failure: read_error, second: true }));
+    assert_fell_back(&h, &id);
+    assert_eq!(h.record(&id).copy_read_failures, 2);
+    assert_eq!(runs(&h, "makemkvcon64", "2"), 2, "two backup runs");
+    assert!(!h.staging().join(&id).join("backup").exists(), "the partial copy is deleted");
+    let log = job_log_of(&h, &id);
+    assert!(log.contains("the copy failed a second time on a read error: direct mode for 1 titles"), "{log}");
+    assert!(h.staging().join(&id).join("rip").join(KEY).join("title_t00.mkv").is_file());
+}
+
+/// Review focus 4: the staging share stops answering in the middle of the copy. The copy is ended with sentence 3 and
+/// the job waits in AwaitingShare; once the share answers, the copy cut short is emptied, the disc is copied again
+/// from the start, and the job goes on to its hold.
+#[test]
+fn a_share_lost_during_the_copy_waits_and_copies_again() {
+    let h = copy_harness(Some("movie-direct-copy-hang"));
+    h.set_limits(Limits {
+        header: Duration::from_secs(10),
+        scan: Duration::from_secs(600),
+        exit_wait: Duration::from_secs(600),
+        after_kill: Duration::from_millis(50),
+        stall: Duration::from_millis(100),
+        no_line: Duration::from_secs(600),
+        read_error_rate: 20,
+    });
+    h.restart();
+    h.insert("tok0", "movie-direct");
+    let id = movie_id(&h);
+    wait_taken(&h, "2");
+    let copy = h.staging().join(&id).join("backup");
+    fs::write(copy.join("left-by-the-cut-copy.bin"), b"partial").unwrap();
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct-copy/makemkvcon64.json");
+    fs::copy(base, h.tools().join("makemkvcon64.json")).unwrap();
+    let staging = root(h.staging());
+    h.shares().set_reach(&staging, Reach::Unreachable("cable out".to_string()));
+    h.wait("AwaitingShare", |h| h.state_of(&id) == "AwaitingShare");
+    h.settle();
+    let record = h.record(&id);
+    assert_eq!(record.state, State::AwaitingShare { return_to: Box::new(State::Copying) });
+    let lost = "makemkvcon made no progress for stall_timeout_s and the staging share does not answer; the copy was \
+                ended";
+    assert_eq!(record.message.as_deref(), Some(lost));
+    assert_eq!(record.copy_read_failures, 0);
+    h.shares().set_reach(&staging, Reach::Reachable);
+    h.timers().fire_lasting(SHARE_CHECK_MINUTES);
+    wait_copied(&h, &id);
+    assert_eq!(runs(&h, "makemkvcon64", "2"), 2, "two backup runs");
+    assert!(!copy.join("left-by-the-cut-copy.bin").exists());
+    assert!(copy.join("BDMV").join("index.bdmv").is_file());
+    let log = job_log_of(&h, &id);
+    assert!(log.contains(&format!("the copy in {} was not complete and is deleted", copy.display())), "{log}");
+}
+
+/// Design part 9.2, T36-R15: a copy that prints no line for `exit_wait_min` is killed and, with the staging share
+/// healthy, fails as a read error from Copying with the disc left in, the first such failure counted.
+#[test]
+fn a_silent_copy_is_killed_and_fails_as_a_read_error() {
+    let h = copy_harness(Some("movie-direct-copy-hang"));
+    h.set_limits(Limits {
+        header: Duration::from_secs(10),
+        scan: Duration::from_secs(10),
+        exit_wait: Duration::from_secs(2) * ci_factor(),
+        after_kill: Duration::from_millis(50),
+        stall: Duration::from_millis(100),
+        no_line: Duration::from_secs(10),
+        read_error_rate: 20,
+    });
+    h.restart();
+    h.insert("tok0", "movie-direct");
+    let id = movie_id(&h);
+    h.wait("Failed", |h| h.state_of(&id) == "Failed");
+    h.settle();
+    let record = h.record(&id);
+    assert_eq!(record.state, State::Failed { class: FailureClass::MediaReadError, from: Box::new(State::Copying) });
+    let silent = "makemkvcon printed no line for exit_wait_min and was killed: process did not exit";
+    assert_eq!(record.message.as_deref(), Some(silent));
+    assert_eq!(record.copy_read_failures, 1);
+    assert!(h.ejector().calls().is_empty(), "the disc is left in");
+}
+
+/// T36-R22: a cancelled copy fails as Unknown from Copying with the disc left in; a retry empties the copy cut short
+/// and copies the disc again.
+#[test]
+fn a_cancelled_copy_fails_with_the_disc_left_in_and_copies_again_on_retry() {
+    let h = copy_harness(Some("movie-direct-copy-hang"));
+    hold_without_watchdogs(&h);
+    let mut c = common::Client::open(&h);
+    c.snapshot();
+    h.insert("tok0", "movie-direct");
+    let id = movie_id(&h);
+    wait_taken(&h, "2");
+    let copy = h.staging().join(&id).join("backup");
+    fs::write(copy.join("left-by-the-cut-copy.bin"), b"partial").unwrap();
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct-copy/makemkvcon64.json");
+    fs::copy(base, h.tools().join("makemkvcon64.json")).unwrap();
+    c.ok("cancel", json!({"job": id}));
+    h.wait("Failed", |h| h.state_of(&id) == "Failed");
+    h.settle();
+    let record = h.record(&id);
+    assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Copying) });
+    let unknown = Failure { class: FailureClass::Unknown, output: None };
+    let last = h.transitions(&id).pop().unwrap();
+    assert_eq!(last.event, Some(Event::CopyFailed { failure: unknown, second: false }));
+    assert_eq!(record.copy_read_failures, 0);
+    assert!(h.ejector().calls().is_empty(), "the disc is left in");
+    c.ok("retry", json!({"job": id}));
+    wait_copied(&h, &id);
+    let retried = h.transitions(&id).into_iter().find(|line| line.event == Some(Event::Retry));
+    assert_eq!(retried.unwrap().actions, [Action::EmptyCopyDirectory, Action::CopyDisc]);
+    assert_eq!(runs(&h, "makemkvcon64", "2"), 2, "two backup runs");
+    assert!(!copy.join("left-by-the-cut-copy.bin").exists());
+    assert!(copy.join("BDMV").join("index.bdmv").is_file());
+}
+
+/// T36-R25 in the form the trial gave (no DVD was tried): a DVD in copy mode is not copied. It takes the fallback at
+/// once with sentence 8, runs no backup and no scan of a copy, and goes on to rip its first title from the disc.
+#[test]
+fn a_dvd_in_copy_mode_is_not_copied_and_rips_its_most_likely_titles_directly() {
+    let h = fallback_harness("movie-direct-copy-dvd", 1);
+    h.insert("tok0", "movie-direct");
+    let id = movie_id(&h);
+    h.wait("Ripping", |h| h.transitions(&id).iter().any(|line| line.new == State::Ripping));
+    h.settle();
+    let lines = h.transitions(&id);
+    let fell = lines.iter().find(|line| line.new == State::Planned { mode: Mode::Direct }).unwrap();
+    assert_eq!(fell.event, Some(Event::CopyDone { scan_listed_titles: false, hash_errors: false }));
+    let record = h.record(&id);
+    let keys: Vec<&str> = record.plan.as_ref().unwrap().titles.iter().map(|title| title.key.as_str()).collect();
+    assert_eq!(keys, ["t00-title01"]);
+    assert!(record.notes.iter().any(|noted| noted.note == Note::DirectModeFallback), "{:?}", record.notes);
+    let log = job_log_of(&h, &id);
+    assert!(log.contains("a DVD is not copied whole: direct mode for 1 titles"), "{log}");
+    assert_eq!((runs(&h, "makemkvcon64", "2"), runs(&h, "makemkvcon64", "3")), (0, 0), "no copy and no copy scan");
+    assert!(!h.staging().join(&id).join("backup").exists());
+}
+
+/// T36-R25 with nothing to fall back to (`direct_candidates_max` 0): a DVD in copy mode fails as Unknown from Copying
+/// with sentence 22 (T36-E17), copies nothing, makes no copy folder and leaves the disc in.
+#[test]
+fn a_dvd_in_copy_mode_with_nothing_to_rip_directly_fails_with_the_disc_left_in() {
+    let h = copy_harness(Some("movie-direct-copy-dvd"));
+    h.insert("tok0", "movie-direct");
+    let id = movie_id(&h);
+    h.wait("Failed", |h| h.state_of(&id) == "Failed");
+    h.settle();
+    let record = h.record(&id);
+    assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Copying) });
+    let dvd = "a DVD is not copied whole, and the plan has no title to rip directly: the disc is left in";
+    assert_eq!(record.message.as_deref(), Some(dvd));
+    assert_eq!(runs(&h, "makemkvcon64", "2"), 0, "no copy");
+    assert!(!h.staging().join(&id).join("backup").exists(), "no copy folder");
+    assert!(h.ejector().calls().is_empty(), "the disc is left in");
+}
+
+/// T36-R13: a copy that ended with hash errors (`MSG:5079`) is complete and kept, and each offered title's
+/// `rip_reviews` holds `copy_hash_errors`.
+#[test]
+fn a_copy_with_hash_errors_is_kept_and_says_so() {
+    let h = copy_harness(Some("movie-direct-copy-hash"));
+    let id = copied(&h);
+    let done = h.transitions(&id).into_iter().find(|line| matches!(line.event, Some(Event::CopyDone { .. })));
+    assert_eq!(done.unwrap().event, Some(Event::CopyDone { scan_listed_titles: true, hash_errors: true }));
+    let record = h.record(&id);
+    assert_eq!(record.titles.len(), 2);
+    for title in &record.titles {
+        assert!(title.rip_reviews.contains(&ReviewReason::CopyHashErrors), "{}: {:?}", title.key, title.rip_reviews);
+    }
+    assert!(h.staging().join(&id).join("backup").join("BDMV").join("index.bdmv").is_file());
+}
+
 #[test]
 fn a_first_verify_failure_moves_the_attempt_aside_and_rips_again() {
     let h = harness(&["movie-direct-rerip"], json!({}));

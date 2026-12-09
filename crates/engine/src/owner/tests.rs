@@ -988,3 +988,14 @@ fn the_owners_unfinished_hold_stands_only_for_a_filed_marked_job() {
     let mut holds = BTreeMap::new();
     assert!(!room_held_in(&mut holds, &jobs, "/w", 0));
 }
+
+/// Sentence 10 (Z20): the fallback's note says why for every way a copy job falls back to direct mode, a copy's scan
+/// that fails as well as a second read failure, and sends the owner to job.log for the reason.
+#[test]
+fn the_fallback_note_says_why_is_in_the_log() {
+    assert_eq!(
+        note_detail(Note::DirectModeFallback),
+        "the whole-disc copy could not be used, so the job switched to direct mode for its most likely titles \
+         (spec 6.3); job.log says why"
+    );
+}
