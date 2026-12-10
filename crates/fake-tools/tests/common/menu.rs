@@ -23,13 +23,14 @@ pub const DRIVER_NAME: &str = "bin/menu_drive";
 /// A script that goes down and enters, waits for playlist 800, takes the picture `a1` and writes a state line.
 pub const MENU_SCRIPT: &[u8] = b"key DOWN\nkey ENTER\nuntil PLAYLIST 800 30000\nshot a1\nstate\n";
 
-/// The made-up menu of a disc: nothing pressed is playlist 1; `DOWN ENTER` is playlist 800 with audio 2 and
-/// subtitle 3 shown. `result` is `last-line` or `exit-code`.
+/// The made-up menu of a disc: nothing pressed is playlist 1; `ENTER` is playlist 800 with audio 1 and no
+/// subtitle; `DOWN ENTER` is playlist 800 with audio 2 and subtitle 3 shown. `result` is `last-line` or `exit-code`.
 pub fn menu_json(result: &str, fault: Option<&str>) -> String {
     json!({
         "result": result,
         "effects": {
             "": {"playlist": 1, "audio": 1, "pg": 4095, "pg_on": 0},
+            "ENTER": {"playlist": 800, "audio": 1, "pg": 4095, "pg_on": 0},
             "DOWN ENTER": {"playlist": 800, "audio": 2, "pg": 3, "pg_on": 1},
         },
         "clock": 4.25,

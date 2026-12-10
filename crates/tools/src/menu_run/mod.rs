@@ -2,13 +2,14 @@
 //! the disc tree a session plays (`tree.rs`: the files a job keeps, and an empty sparse stand-in for every clip),
 //! the runtime file and the check of its files (`runtime.rs`), the launch through the platform's process guard
 //! (`launch.rs`), a session's pictures (`ppm.rs`), the log lines an agent is shown (`shown.rs`), one session
-//! played through a launcher (`session.rs`) and the agent's one command, `lazymkv-menu` (`command.rs`); the replayer
-//! comes in a later task. No error text holds a label, a reading, a log line or a name from a disc; only the agent's
+//! played through a launcher (`session.rs`), the agent's one command, `lazymkv-menu` (`command.rs`) and the replayer
+//! (`replay.rs`). No error text holds a label, a reading, a log line or a name from a disc; only the agent's
 //! command prints the shown log lines, to the agent that asked.
 
 pub mod command;
 pub mod launch;
 pub mod ppm;
+pub mod replay;
 pub mod runtime;
 pub mod session;
 pub mod shown;

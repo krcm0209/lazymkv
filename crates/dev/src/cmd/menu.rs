@@ -1,7 +1,8 @@
 //! `lazymkv-dev menu show <map> | check <map> --scan <scan> [--evidence DIR] | off <map> | publish <map> --to ROOT |
-//! keep ROOT --out DIR | build INPUTS --out DIR | tree JOB --out DIR` (`keep` runs a rip job's copy of the Java menu's
-//! files on any folder, see `run_keep`; `build` makes a map folder from stored answers and sessions, see `run_build`;
-//! `tree` makes a playable disc tree from a job's kept files, see `menu_run.rs`):
+//! keep ROOT --out DIR | build INPUTS --out DIR | tree JOB --out DIR | replay MAP --runtime FILE --disc NAME --job NAME
+//! [--runs N] [--only ID] [--apply]` (`keep` runs a rip job's copy of the Java menu's files on any folder, see
+//! `run_keep`; `build` makes a map folder from stored answers and sessions, see `run_build`; `tree` makes a playable
+//! disc tree from a job's kept files and `replay` plays a map's scripts again, see `menu_run.rs`):
 //! menu maps at the command line (menu maps design 5.4 and parts 8 and 9; the format and rulings M3-1 to M3-8 are
 //! docs/menu-maps/format.md). `show` prints a map, labels as they are; `check` ties it to a scanned disc and prints
 //! ids, playlists and numbers only, never a label; `off` lists the choices that need an off-decision, each with its
@@ -13,7 +14,7 @@
 //! beside it with `read_off` and the recording's playlists with `read_playlists`, and its decision drops a commentary
 //! or audio description the map confirms (design 5.4a).
 
-use super::menu_run::{run_tree, TREE_HELP, TREE_USAGE};
+use super::menu_run::{run_replay, run_tree, REPLAY_HELP, REPLAY_USAGE, TREE_HELP, TREE_USAGE};
 use crate::evidence::{os_error_text, read_file_text, resolve_recording, Ctx, Recording, Refused};
 use crate::{usage_error, Args};
 use lazymkv_core::disc::{disc, Disc};
@@ -36,7 +37,7 @@ use std::path::{Path, PathBuf};
 /// The command's name as typed.
 pub(super) const NAME: &str = "menu";
 /// argparse's usage lines, under the command's name.
-pub(super) const USAGE: &str = "menu [-h] {show,check,off,publish,keep,build,tree} ...";
+pub(super) const USAGE: &str = "menu [-h] {show,check,off,publish,keep,build,tree,replay} ...";
 const SHOW_USAGE: &str = "menu show [-h] map";
 const CHECK_USAGE: &str = "menu check [-h] map --scan SCAN [--evidence DIR]";
 const OFF_USAGE: &str = "menu off [-h] map";
@@ -62,9 +63,10 @@ Menu maps (menu maps design 5.4): what a disc's menu calls each choice, and the 
   keep ROOT --out DIR        copy the files a disc's Java menu needs from a folder or drive into DIR/menu-files
   build INPUTS --out DIR     make a map folder from stored answers and session folders
   tree JOB --out DIR         make a playable disc tree from a job's kept files, with a stand-in for every clip
+  replay MAP --runtime FILE --disc NAME --job NAME   play a map's scripts again and compare their effects
 
 positional arguments:
-  {show,check,off,publish,keep,build,tree}
+  {show,check,off,publish,keep,build,tree,replay}
 
 optional arguments:
   -h, --help  show this help message and exit
@@ -828,6 +830,7 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write)
         "keep" if help => (KEEP_USAGE, KEEP_HELP),
         "build" if help => (BUILD_USAGE, BUILD_HELP),
         "tree" if help => (TREE_USAGE, TREE_HELP),
+        "replay" if help => (REPLAY_USAGE, REPLAY_HELP),
         "show" => return run_show(ctx, rest, out, err),
         "check" => return run_check(ctx, rest, out, err),
         "off" => return run_off(ctx, rest, out, err),
@@ -835,10 +838,11 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write)
         "keep" => return run_keep(ctx, rest, out, err),
         "build" => return run_build(ctx, rest, out, err),
         "tree" => return run_tree(ctx, rest, out, err),
+        "replay" => return run_replay(ctx, rest, out, err),
         other => {
             let message = format!(
                 "argument command: invalid choice: {} \
-                 (choose from 'show', 'check', 'off', 'publish', 'keep', 'build', 'tree')",
+                 (choose from 'show', 'check', 'off', 'publish', 'keep', 'build', 'tree', 'replay')",
                 py_repr_str(other)
             );
             return usage_error(err, NAME, USAGE, &message);
@@ -1542,9 +1546,9 @@ mod tests {
         assert_eq!((code, out.as_str()), (2, ""));
         assert_eq!(
             err,
-            "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree} ...\n\
+            "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree,replay} ...\n\
              lazymkv-dev menu: error: argument command: invalid choice: 'frob' \
-             (choose from 'show', 'check', 'off', 'publish', 'keep', 'build', 'tree')\n"
+             (choose from 'show', 'check', 'off', 'publish', 'keep', 'build', 'tree', 'replay')\n"
         );
         let (code, _, err) = menu_run(&tmp, &[]);
         assert_eq!(code, 2);
@@ -1601,8 +1605,8 @@ mod tests {
     fn help_before_or_after_a_verb_prints_that_usage_and_exits_0() {
         let tmp = Scratch::new("menu-help");
         for (args, usage) in [
-            (&["-h"][..], "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree} ...\n"),
-            (&["--help"][..], "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree} ...\n"),
+            (&["-h"][..], "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree,replay} ...\n"),
+            (&["--help"][..], "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree,replay} ...\n"),
             (&["off", "-h"][..], "usage: lazymkv-dev menu off [-h] map\n"),
             (&["off", "x", "--help"][..], "usage: lazymkv-dev menu off [-h] map\n"),
             (&["publish", "-h"][..], "usage: lazymkv-dev menu publish [-h] map --to ROOT\n"),
@@ -2109,7 +2113,8 @@ mod tests {
         let (code, out, err) = menu_run(&tmp, &["-h"]);
         assert_eq!((code, err.as_str()), (0, ""));
         assert!(out.contains("build INPUTS --out DIR"), "{out}");
-        assert!(out.starts_with("usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree} ...\n"), "{out}");
+        let all = "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree,replay} ...\n";
+        assert!(out.starts_with(all), "{out}");
         for args in [&["build", "-h"][..], &["build", "inputs.json", "--out", "out", "--help"][..]] {
             let (code, out, err) = menu_run(&tmp, args);
             assert_eq!((code, err.as_str()), (0, ""), "{args:?}");
@@ -2191,5 +2196,41 @@ mod tests {
             assert_eq!((code, err.as_str()), (0, ""), "{args:?}");
             assert!(out.starts_with(usage), "{args:?}: {out}");
         }
+    }
+
+    // ---- menu replay (agent mode step 4, pull request 2): the faults that start no process.
+
+    #[test]
+    fn menu_replay_missing_and_bad_arguments_are_usage_errors_and_help_prints_its_usage() {
+        let tmp = Scratch::new("menu-replay-usage");
+        let usage = "usage: lazymkv-dev menu replay [-h] MAP --runtime FILE --disc NAME --job NAME [--runs N] \
+                     [--only ID] [--apply]\n";
+        let (code, out, err) = menu_run(&tmp, &["replay", "map", "--disc", "d01", "--job", "job"]);
+        assert_eq!((code, out.as_str()), (2, ""));
+        let missing = "lazymkv-dev menu replay: error: the following arguments are required: --runtime\n";
+        assert_eq!(err, format!("{usage}{missing}"));
+        let (code, _, err) = menu_run(&tmp, &["replay"]);
+        assert_eq!(code, 2);
+        assert!(err.ends_with("required: MAP, --runtime, --disc, --job\n"), "{err}");
+        for runs in ["0", "10", "x"] {
+            let args = ["replay", "map", "--runtime", "r", "--disc", "d01", "--job", "job", "--runs", runs];
+            let (code, out, err) = menu_run(&tmp, &args);
+            assert_eq!((code, out.as_str()), (2, ""), "{runs}");
+            assert!(err.ends_with("error: argument --runs: expected a number from 1 to 9\n"), "{err}");
+        }
+        for args in [&["replay", "-h"][..], &["replay", "map", "--apply", "--help"][..]] {
+            let (code, out, err) = menu_run(&tmp, args);
+            assert_eq!((code, err.as_str()), (0, ""), "{args:?}");
+            assert!(out.starts_with(usage), "{args:?}: {out}");
+        }
+    }
+
+    #[test]
+    fn menu_replay_with_a_runtime_that_does_not_read_fails_with_one_last_line_and_exit_1() {
+        let tmp = Scratch::new("menu-replay-nothing");
+        let args = ["replay", "map", "--runtime", "no-such-runtime.json", "--disc", "d01", "--job", "job"];
+        let (code, out, err) = menu_run(&tmp, &args);
+        assert_eq!((code, err.as_str()), (1, ""));
+        assert!(out.starts_with("REPLAY failed") && out.ends_with('\n') && out.lines().count() == 1, "{out}");
     }
 }
