@@ -67,17 +67,29 @@ fn has_java_menu(files: &[DiscFile]) -> bool {
 
 /// True when a menu file's path is one the copy would refuse (KF-12): a part (split at `/`) that is empty, is `.` or
 /// `..`, holds one of `\ : * ? " < > |` or a control character, or ends in a space or a dot; or a whole path longer
-/// than `MENU_FILE_PATH_MAX` bytes.
+/// than `MENU_FILE_PATH_MAX` bytes. Also (KF-E2) a part that, cut at its first dot and compared ignoring ASCII case,
+/// is a Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM0` to `COM9`, `LPT0` to `LPT9`), because on Windows such
+/// a name opens a device, not a file.
 fn menu_file_name_refused(path: &str) -> bool {
     path.len() > MENU_FILE_PATH_MAX
         || path.split('/').any(|part| {
-            part.is_empty()
+            is_windows_device_name(part.split('.').next().unwrap_or(""))
+                || part.is_empty()
                 || part == "."
                 || part == ".."
                 || part.ends_with(' ')
                 || part.ends_with('.')
                 || part.chars().any(|c| c.is_control() || "\\:*?\"<>|".contains(c))
         })
+}
+
+/// True for `CON`, `PRN`, `AUX`, `NUL`, `COM0` to `COM9` and `LPT0` to `LPT9`, ignoring ASCII case (KF-E2).
+fn is_windows_device_name(stem: &str) -> bool {
+    let upper = stem.to_ascii_uppercase();
+    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((upper.starts_with("COM") || upper.starts_with("LPT"))
+            && upper.len() == 4
+            && upper.as_bytes()[3].is_ascii_digit())
 }
 
 /// What a rip job does about a disc's menu files (KF-4, KF-5, KF-12).
@@ -267,6 +279,40 @@ mod tests {
         assert!(matches!(menu_files_plan(&files, 11, 2), MenuFilesPlan::Keep { .. }));
         let huge = [file("BDMV/BDJO/00000.bdjo", u64::MAX), file("BDMV/JAR/00000.jar", u64::MAX)];
         assert_eq!(menu_files_plan(&huge, 10, 9), MenuFilesPlan::OverCap { files: 2, bytes: u64::MAX });
+    }
+
+    #[test]
+    fn a_windows_device_name_in_a_menu_folder_refuses_the_whole_plan() {
+        let plan = |path: &str| menu_files_plan(&[file("BDMV/BDJO/00000.bdjo", 1), file(path, 1)], 100, 10);
+        for bad in ["BDMV/JAR/con", "BDMV/JAR/NUL.jar", "BDMV/JAR/aux.tar.gz", "BDMV/JAR/com1/a.png", "CERTIFICATE/lpt9.crt"] {
+            assert_eq!(plan(bad), MenuFilesPlan::Refused { path: bad.to_string() }, "{bad}");
+        }
+        for good in [
+            "BDMV/JAR/console.jar",
+            "BDMV/JAR/com10.jar",
+            "BDMV/JAR/nul_.jar",
+            "BDMV/JAR/a.con",
+            "BDMV/JAR/com.jar",
+            "BDMV/JAR/00000.jar",
+        ] {
+            assert!(matches!(plan(good), MenuFilesPlan::Keep { .. }), "{good}");
+        }
+    }
+
+    #[test]
+    fn a_path_of_150_bytes_is_kept_and_one_of_151_is_refused() {
+        let exact = format!("BDMV/JAR/{}.jar", "a".repeat(150 - "BDMV/JAR/.jar".len()));
+        assert_eq!(exact.len(), MENU_FILE_PATH_MAX);
+        let over = format!("BDMV/JAR/{}.jar", "a".repeat(151 - "BDMV/JAR/.jar".len()));
+        let plan = |path: &str| menu_files_plan(&[file("BDMV/BDJO/00000.bdjo", 1), file(path, 1)], 100, 10);
+        assert!(matches!(plan(&exact), MenuFilesPlan::Keep { .. }));
+        assert_eq!(plan(&over), MenuFilesPlan::Refused { path: over.clone() });
+    }
+
+    #[test]
+    fn a_strange_name_outside_the_menu_folders_refuses_nothing() {
+        let files = [file("BDMV/BDJO/00000.bdjo", 1), file("BDMV/STREAM/a:b.m2ts", 1), file("X/con", 1)];
+        assert_eq!(menu_files_plan(&files, 100, 10), MenuFilesPlan::Keep { files: vec![files[0].clone()], bytes: 1 });
     }
 
     #[test]
