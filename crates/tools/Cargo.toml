@@ -9,3 +9,8 @@ lazymkv-core = { path = "../core" }
 lazymkv-platform = { path = "../platform" }
 serde.workspace = true
 serde_json.workspace = true
+png.workspace = true
+
+[dev-dependencies]
+# The made-up menu session logs of the menu map builder's tests (PF-1).
+lazymkv-core = { path = "../core", features = ["testsupport"] }

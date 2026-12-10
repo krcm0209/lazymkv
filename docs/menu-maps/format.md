@@ -1,10 +1,11 @@
 # Menu map format v1
 
 A menu map is one JSON file per disc that lists the choices of the disc's menu: what the menu calls each choice, and
-which playlist and streams choosing it selects. It is made outside lazymkv, by the map writer (`menumap`, Python) and
-its replay, and lazymkv reads it with `core::menu` (`read`, `validate`). This document is the format both sides keep
-to. The design behind it is the menu maps design of 2026-11-17, `docs/superpowers/specs/2026-11-17-menu-maps-design.md`,
-sections 3, 5.1, 5.3, 5.4 and 5.4a; since 2026-11-24 also the engine menu maps design,
+which playlist and streams choosing it selects. It is made by the map writer (the spike's `menumap` or lazymkv's
+builder, `core::menu::write`) and its replay, and lazymkv reads it with `core::menu` (`read`, `validate`). This
+document is the format both sides keep to. The design behind it is the menu maps design of 2026-11-17,
+`docs/superpowers/specs/2026-11-17-menu-maps-design.md`, sections 3, 5.1, 5.3, 5.4 and 5.4a; since 2026-11-24 also
+the engine menu maps design,
 `docs/superpowers/specs/2026-11-24-engine-menu-maps-design.md`, parts 8, 9, 12 and 13, as its pull request 1 builds
 them. Every example here is made up.
 
@@ -82,9 +83,11 @@ may give another map.
 - `script` (relative path): the key presses of the choice.
 - `applies` (word): see the word lists.
 - `effect` (effect or null).
-- `differs_from_play` (true, false or null): whether the effect differs from plain Play's (by `effects_equal`). The
-  writer leaves it null when either effect is null; lazymkv checks it only when both effects are objects, so it does
-  not check that convention.
+- `differs_from_play` (true, false or null): whether the effect differs from plain Play's (by `effects_equal`).
+  Both writers write a new choice with `true`, also when the session gave no effect (the effect is then null), and
+  recompute it only when the choice's effect and play's are both objects; so a choice whose effect is known while
+  play's is not stays `true`, and a null effect never makes it null. lazymkv checks it only when both effects are
+  objects, so it does not check that convention.
 - `check` (check).
 
 An effect (object):
@@ -332,11 +335,13 @@ line too (a scan's refusal quoted and escaped as Python's `repr` writes it when 
 line); a scan file that cannot be read prints the system's error text, which names its path. A usage error (a
 missing, extra or unknown argument) prints a usage line first, then one line `lazymkv-dev menu: error: <message>`,
 `lazymkv-dev menu show: error: <message>`, `lazymkv-dev menu check: error: <message>`, `lazymkv-dev menu off: error:
-<message>`, `lazymkv-dev menu publish: error: <message>` or `lazymkv-dev menu keep: error: <message>`, as argparse words
-it. The usage lines are `menu [-h] {show,check,off,publish,keep} ...`, `menu show [-h] map`, `menu check [-h] map --scan
-SCAN [--evidence DIR]`, `menu off [-h] map`, `menu publish [-h] map --to ROOT` and `menu keep [-h] ROOT --out DIR`, each
-after `usage: lazymkv-dev `. The verb `keep` does not read a map: it copies the files a disc's Java menu needs into a
-folder, as a rip job does when agent mode is on, and `docs/menu-agent/step-3-keep-menu-files.md` describes it.
+<message>`, `lazymkv-dev menu publish: error: <message>`, `lazymkv-dev menu keep: error: <message>` or `lazymkv-dev
+menu build: error: <message>`, as argparse words it. The usage lines are `menu [-h] {show,check,off,publish,keep,build}
+...`, `menu show [-h] map`, `menu check [-h] map --scan SCAN [--evidence DIR]`, `menu off [-h] map`, `menu publish [-h]
+map --to ROOT`, `menu keep [-h] ROOT --out DIR` and `menu build [-h] INPUTS --out DIR`, each after `usage: lazymkv-dev
+`. The verb `keep` does not read a map: it copies the files a disc's Java menu needs into a folder, as a rip job does
+when agent mode is on, and `docs/menu-agent/step-3-keep-menu-files.md` describes it. The verb `build` makes a map from
+stored answers and sessions, and `docs/menu-agent/step-4-map-builder.md` describes it.
 
 ## How decide shows a map
 

@@ -418,6 +418,34 @@ impl ScratchExt for Scratch {
     }
 }
 
+/// A made-up menu session log (agent mode map builder, task 5) whose final `STATE(script)` line gives `playlist`,
+/// `audio`, `pg`, `pg_on` and `tell_time` (seconds), in the line format `core::menu::log` reads; no register line, so
+/// the state alone decides the effect. Audio 255 and pg 4095 are none.
+pub fn menu_log_text(playlist: &str, audio: i64, pg: i64, pg_on: bool, tell_time: f64) -> String {
+    format!(
+        "[    1.000] KEY ENTER -> 0\n[   20.000] STATE(script) title=1 playlist={playlist} playitem=0 chapter=1 \
+         audio={audio} pg={pg} pg_on={} ig=0 secaudio=0/0 menu=0 popup=0 still=0 uo=0x0 kit=0x0 \
+         tell_time={tell_time:.3}s cur_title=1 eot=0 read_errors=0 broken_units=0\n",
+        u8::from(pg_on)
+    )
+}
+
+#[cfg(test)]
+mod menu_log_tests {
+    use super::menu_log_text;
+    use crate::menu::log::{effect_of, parse};
+    use crate::menu::Effect;
+
+    #[test]
+    fn a_made_up_menu_log_gives_its_effect() {
+        let log = parse(menu_log_text("00800", 2, 4095, false, 4.25).as_bytes());
+        let want = Effect { playlist: "00800".into(), audio: Some(2), subtitle: None, subtitle_shown: false };
+        assert_eq!(effect_of(&log), Ok(want));
+        let still = parse(menu_log_text("00800", 2, 3, true, 0.5).as_bytes());
+        assert_eq!(effect_of(&still), Err("media clock not running"));
+    }
+}
+
 #[cfg(test)]
 mod generator_tests {
     //! The Task 4 generators against values Python 3.9.6 printed for the same calls of test_audio_similarity.py's

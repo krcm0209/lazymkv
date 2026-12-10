@@ -41,9 +41,14 @@ fn id_fits(text: &str) -> bool {
 /// What is wrong with a relative path held as a string, on the string alone (never `std::path`, which differs on
 /// Windows): a leading `/` or `\`, a drive letter, or a `..` part split on both separators.
 fn path_problem(value: &Value) -> Option<&'static str> {
-    let Value::String(text) = value else {
-        return Some("is not a string");
-    };
+    match value {
+        Value::String(text) => text_path_problem(text),
+        _ => Some("is not a string"),
+    }
+}
+
+/// `path_problem` for a path already held as text (the replays refuse a script path the validator would refuse, MB-12).
+pub fn text_path_problem(text: &str) -> Option<&'static str> {
     let bytes = text.as_bytes();
     if text.is_empty() {
         Some("is empty")
@@ -368,7 +373,7 @@ pub fn validate(map: &Value) -> Vec<String> {
 
 /// The writer's `effects_equal` over two raw effect objects, with Python's `==` (`py_eq`): the same playlist, audio and
 /// `subtitle_shown`, and the same subtitle when `subtitle_shown` is truthy (`py_truthy`). A missing key is null.
-fn py_effects_equal(a: &Map<String, Value>, b: &Map<String, Value>) -> bool {
+pub(super) fn py_effects_equal(a: &Map<String, Value>, b: &Map<String, Value>) -> bool {
     let same = |key: &str| py_eq(a.get(key).unwrap_or(&NULL), b.get(key).unwrap_or(&NULL));
     if !same("playlist") || !same("audio") || !same("subtitle_shown") {
         return false;

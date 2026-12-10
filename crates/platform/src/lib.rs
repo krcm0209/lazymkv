@@ -38,6 +38,9 @@ pub mod eject;
 /// Windows calls. Def: T3-16. Use: T3-16.
 pub mod drives;
 
+mod plain;
+pub use plain::{read_plain, PLAIN_MORE_THAN_ONE_LINK, PLAIN_NOT_A_PLAIN_FILE, PLAIN_TOO_LARGE};
+
 mod process;
 pub use process::StdProcessGuard;
 

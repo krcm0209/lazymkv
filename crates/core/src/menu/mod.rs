@@ -9,17 +9,24 @@
 //! identity matches), and only when `decide --menu` gives a map (design 5.4a); nothing else here changes a verdict,
 //! plan or decision. No I/O: `read` takes the file's text.
 
+pub mod answer;
+pub mod log;
+pub mod merge;
 mod mpls;
 mod role;
 mod scan;
+pub mod settle;
 mod tie;
+pub mod text;
 mod validate;
+pub mod write;
 
+pub use log::{SessionLog, AUDIO_NONE, CLOCK_RUNNING, SUBTITLE_NONE};
 pub use mpls::*;
 pub use role::*;
 pub use scan::*;
 pub use tie::*;
-pub use validate::validate;
+pub use validate::{text_path_problem, validate};
 
 /// The format name a v1 map's `format` holds (design 5.1).
 pub const FORMAT: &str = "lazymkv menu map v1";
