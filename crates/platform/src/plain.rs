@@ -1,5 +1,5 @@
 //! The read of a file that something else may have written into (a disc's own program can put files in a session
-//! folder): `read_plain` refuses a link, a folder, a file with a second link and a file over a size limit (MB-4).
+//! folder): `read_plain` refuses a link, a folder, a file with a second link and a file over a size limit (MB-10).
 //! The refusals are fixed words; none carries the content of the path.
 
 use std::fs;
@@ -8,7 +8,7 @@ use std::path::Path;
 
 /// The bytes of a plain file that has exactly one link, is not reached through a link or a reparse point as its last
 /// part, and is at most `max` bytes. Anything else is an error; nothing is followed. A link in an earlier part of the
-/// path is the caller's concern. Def: MB-4. Use: the menu map builder's reads of a session folder.
+/// path is the caller's concern. Def: MB-10. Use: the menu map builder's reads of a session folder.
 pub fn read_plain(path: &Path, max: u64) -> io::Result<Vec<u8>> {
     let file = open_plain(path, max)?;
     let mut bytes = Vec::new();
@@ -20,12 +20,19 @@ pub fn read_plain(path: &Path, max: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// The text of `read_plain`'s refusal of anything but a plain file (an `InvalidInput` error). Def: MB-10.
+pub const PLAIN_NOT_A_PLAIN_FILE: &str = "not a plain file";
+/// The text of `read_plain`'s refusal of a file with more than one link (an `InvalidInput` error). Def: MB-10.
+pub const PLAIN_MORE_THAN_ONE_LINK: &str = "more than one link";
+/// The text of `read_plain`'s refusal of a file over its limit (an `InvalidInput` error). Def: MB-10.
+pub const PLAIN_TOO_LARGE: &str = "over the size limit";
+
 fn refuse(text: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, text)
 }
 
 fn too_large() -> io::Error {
-    refuse("over the size limit")
+    refuse(PLAIN_TOO_LARGE)
 }
 
 /// The file opened, after its own handle has been checked: a plain file, one link, at most `max` bytes. Unix: the
@@ -46,15 +53,15 @@ fn open_plain(path: &Path, max: u64) -> io::Result<fs::File> {
     const O_NONBLOCK: i32 = 0;
     let before = fs::symlink_metadata(path)?;
     if !before.file_type().is_file() {
-        return Err(refuse("not a plain file"));
+        return Err(refuse(PLAIN_NOT_A_PLAIN_FILE));
     }
     let file = fs::OpenOptions::new().read(true).custom_flags(O_NONBLOCK).open(path)?;
     let opened = file.metadata()?;
     if !opened.file_type().is_file() || (opened.dev(), opened.ino()) != (before.dev(), before.ino()) {
-        return Err(refuse("not a plain file"));
+        return Err(refuse(PLAIN_NOT_A_PLAIN_FILE));
     }
     if opened.nlink() != 1 {
-        return Err(refuse("more than one link"));
+        return Err(refuse(PLAIN_MORE_THAN_ONE_LINK));
     }
     if opened.len() > max {
         return Err(too_large());
@@ -63,17 +70,24 @@ fn open_plain(path: &Path, max: u64) -> io::Result<fs::File> {
 }
 
 /// The file opened, after its own handle has been checked: the open passes `FILE_FLAG_OPEN_REPARSE_POINT`, so a
-/// link or a junction is opened itself, and the handle's attributes then show it.
+/// link or a junction is opened itself, and the handle's attributes then show it. A handle that is not a disk file
+/// (`GetFileType`: a named pipe, a console or another device reached by its name) is refused as not a plain file, the
+/// counterpart of the Unix side's FIFO guard (FR-12).
 #[cfg(windows)]
 fn open_plain(path: &Path, max: u64) -> io::Result<fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+        GetFileInformationByHandle, GetFileType, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_TYPE_DISK,
     };
     // winbase.h's FILE_FLAG_OPEN_REPARSE_POINT.
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     let file = fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
+    // SAFETY: the handle belongs to `file`, which is open for the whole call; the call only reads it.
+    if unsafe { GetFileType(file.as_raw_handle() as _) } != FILE_TYPE_DISK {
+        return Err(refuse(PLAIN_NOT_A_PLAIN_FILE));
+    }
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: the handle belongs to `file`, which is open for the whole call, and `info` is a writable record of the
     // type the call fills in.
@@ -81,10 +95,10 @@ fn open_plain(path: &Path, max: u64) -> io::Result<fs::File> {
         return Err(io::Error::last_os_error());
     }
     if info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY) != 0 {
-        return Err(refuse("not a plain file"));
+        return Err(refuse(PLAIN_NOT_A_PLAIN_FILE));
     }
     if info.nNumberOfLinks != 1 {
-        return Err(refuse("more than one link"));
+        return Err(refuse(PLAIN_MORE_THAN_ONE_LINK));
     }
     if ((u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow)) > max {
         return Err(too_large());
