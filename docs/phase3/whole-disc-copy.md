@@ -216,8 +216,9 @@ The IDs, keys and paths below are made up. `S:\staging` stands for the staging r
   deleted.
 - 2026-12-10, "DVD is in": the trial's DVD step.
 - 2026-12-10, "Leave as built", to "Should copy mode be built for DVDs too?": T36-R25 stays as built.
+- 2026-12-10, "Yes, delete it", to "Delete the DVD's trial folder on staging for good?": the folder is deleted.
 
-The owner has ruled on T36-E9 and on no other execution ruling. The last three answers are told under "After the
+The owner has ruled on T36-E9 and on no other execution ruling. The last four answers are told under "After the
 merge".
 
 ## Rulings
@@ -982,8 +983,9 @@ copy's scan and its extractions; and first a trial of an extraction from the ima
   the mini PC and 5 GB on staging.
 
 The recordings are in the private evidence clone under `copy-trial-dvd`. On staging the folder `copy-trial-dvd`
-holds the image (4.6 GB) and the empty folder of the refused copy. It is deleted when the owner says so, after it is
-listed.
+held the image (4.6 GB) and the empty folder of the refused copy. It was listed, the owner answered "Yes, delete it"
+on 2026-12-10, and it was deleted in the desktop session by a one-off script that takes only that folder with
+exactly those two entries. Nothing of the trial is left on staging.
 
 ### What is still owed
 
