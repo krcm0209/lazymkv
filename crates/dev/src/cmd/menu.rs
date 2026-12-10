@@ -146,7 +146,7 @@ exit status: 0 when the files are kept, were already kept, or the disc has no Ja
 another reason (over the cap, a failed copy); 2 for an argument error or a ROOT that cannot be listed.
 ";
 
-/// What `build -h` prints after the usage line (MB-17).
+/// What `build -h` prints after the usage line (MB-13).
 const BUILD_HELP: &str = "
 Makes the map folder DIR from the answers of an explorer, a checker and a reader and the session folders they name,
 which are already stored: it starts no agent and runs no session. INPUTS is a JSON file of the form `lazymkv menu
@@ -704,7 +704,7 @@ fn run_keep(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mut dyn Write
     code
 }
 
-/// `menu build INPUTS --out DIR` (MB-17): reads the inputs, runs `build_all` and prints the stage lines and the last
+/// `menu build INPUTS --out DIR` (MB-13): reads the inputs, runs `build_all` and prints the stage lines and the last
 /// line `BUILD ok level=L choices=N[ reason=WORDS]` or `BUILD failed at STAGE: REASON` on `out`; exit 0 or 1; 2 for a
 /// usage error, an inputs file that cannot be used or a DIR that exists. Nothing from the inputs is printed.
 fn run_build(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {

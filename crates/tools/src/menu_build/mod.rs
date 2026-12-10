@@ -1,7 +1,8 @@
 //! This module builds a menu map from an agent's answers (agent mode step 4): the map folder made new, the explorer
 //! merge (`explore.rs`), the blind check (`confirm.rs`), the pictures of labels (`picture.rs`), and what the stages
 //! share: the map's load and its save with the files staged for it (all or nothing, MB-14), and the reads of a session
-//! folder (MB-10). `build.rs` runs the stages over an inputs file's names (`build_all`, MB-13). The decisions on values are `lazymkv_core::menu::merge`'s and `lazymkv_core::menu::settle`'s. No
+//! folder (MB-10). `build.rs` runs the stages over an inputs file's names (`build_all`, MB-13). The decisions on
+//! values are `lazymkv_core::menu::merge`'s and `lazymkv_core::menu::settle`'s. No
 //! error text holds a label, a reading, a log line or a path under the sessions folder.
 
 mod build;

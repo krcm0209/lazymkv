@@ -173,14 +173,16 @@ covers the three questions only.
 - **MB-10 (untrusted reads).** Every file taken from a session or a role folder is read only when it is a plain file
   with one link, not reached through a link or a reparse point, and within its limit; anything else counts as
   unreadable. If wrong: none known.
-- **MB-11 (how two readings agree).** Text is normalised (NFKD, marks dropped, lower-cased as Rust does it plus `ß` to
-  `ss` and a final sigma to sigma, every run of white space one space, trimmed); both must be non-empty and equal.
+- **MB-11 (how two readings agree).** Text is normalised (NFKD, characters of a combining class other than 0 dropped,
+  lower-cased as Rust does it plus `ß` to `ss` and final sigma to sigma, every run of white space one space, trimmed);
+  both must be non-empty and equal.
   Python folds case by a longer table. If wrong: two readings that differ only by one of the rarer folds count as
   different, which is a miss and never a wrong role.
 - **MB-12 (replays come in as folders).** `apply_replays` is given each entry's stored replay sessions and their exit
   codes; running them is pull request 2's. If wrong: none known.
-- **MB-13 (a developer verb).** `lazymkv-dev menu build INPUTS --out DIR` runs every stage the inputs allow. If wrong:
-  one more verb and one more small form to keep.
+- **MB-13 (a developer verb).** `lazymkv-dev menu build INPUTS --out DIR` runs every stage the inputs allow. The
+  inputs file names folders and files; it is the only place that knows a layout. If wrong: one more verb and one more
+  small form to keep.
 - **MB-14 (a whole map or none).** The map folder is made new by `create_map`; every later stage checks the whole map
   before it writes, writes the map file through a temporary file and a rename, and stages scripts and pictures so that
   a refused merge leaves the folder as it was. If wrong: none known.
@@ -225,8 +227,8 @@ The explorer's answer names sessions; every effect comes from the named session'
   recomputed.
 - **E6 (the answer's lists).** The answer's `not_mapped` and `quirks` are added, each once. A blocker that is not blank
   is added as the quirk `explorer blocker: ...`.
-- **E7 (the save).** The map, the scripts and the label pictures are saved together, all or nothing. A merge that
-  fails leaves the folder as it was.
+- **E7 (the save).** The whole map is validated before anything is written. The map, the scripts and the label
+  pictures are then saved together, all or nothing. A merge that fails leaves the folder as it was.
 
 ### The blind check (C1 to C7)
 
@@ -240,8 +242,9 @@ with its note.
   with at least one lit pixel. (Play has none.)
 - **C4 (one highlight, printed text).** The checker saw exactly one highlighted item, and its label printed as text,
   not as an icon.
-- **C5 (the label).** The checker's reading agrees with the map's label; or the reader's third reading agrees with the
-  label; or the checker's reading and the third reading agree with each other (then the label becomes that reading,
+- **C5 (the label).** The checker's reading agrees with the map's label; or the reader's third reading, which must be
+  printed text, agrees with the label; or the checker's reading and the third reading agree with each other (then the
+  label becomes that reading,
   unless another choice of the section would have it, which is a clash). The one word `on` under a heading that reads
   as the label is the split: the label stays.
 - **C6 (the heading).** When the role comes from the section's heading, the checker's or the reader's reading of the
@@ -279,6 +282,7 @@ does not agree with the label (or a heading that does not agree, when the role c
 - **An empty list of runs counts as no runs.** An id with such a list is left out of the replays.
 - **`made` is any object.** The inputs form does not check its keys, because the trial's real maps carry more than
   three.
+- **Duplicate keys in the inputs file are not refused.** The last one wins, as the JSON reader has it.
 - **No lock** (MB-9).
 - **The level on the last line is read back from the file.** If the saved map cannot be read back (it cannot happen
   after a save that passed `validate`), the verb says so and exits 1.

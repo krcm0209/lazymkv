@@ -32,7 +32,7 @@ pub const INPUTS_MAX_BYTES: u64 = 1_048_576;
 /// The longest session or folder name an inputs file may give, in bytes.
 const NAME_MAX_BYTES: usize = 200;
 
-/// The explorer's part of the inputs: its sessions' folder (below `sessions`) and its answer file. Def: MB-17.
+/// The explorer's part of the inputs: its sessions' folder (below `sessions`) and its answer file. Def: MB-13.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExplorerInput {
     /// The folder below `sessions` that holds the explorer's sessions (`eNNN`).
@@ -41,7 +41,7 @@ pub struct ExplorerInput {
     pub answer: PathBuf,
 }
 
-/// The checker's part of the inputs. Def: MB-17.
+/// The checker's part of the inputs. Def: MB-13.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckerInput {
     /// The checker's answer file (an absolute path); without it only Play can be checked.
@@ -50,7 +50,7 @@ pub struct CheckerInput {
     pub sessions: BTreeMap<String, String>,
 }
 
-/// The inputs file below, read whole; its keys, strictly (MB-17).
+/// The inputs file below, read whole; its keys, strictly (MB-13; `made` is the caller's, MB-7).
 #[derive(Clone, Debug, PartialEq)]
 pub struct BuildInputs {
     /// The disc's slug for the new map.
@@ -221,7 +221,7 @@ fn read_replays(value: &Value) -> Result<BTreeMap<String, Vec<ReplayRun>>, Build
 /// Reads the inputs file at `path`: at most `INPUTS_MAX_BYTES`, strict JSON, the form `lazymkv menu build inputs v1`,
 /// unknown keys refused at every level. `checker`, `reader`, `guard` and `replays` may be null or missing; the
 /// build then ends after the last stage it has inputs for. Every problem is one fixed sentence that quotes nothing
-/// from the file. Def: MB-17.
+/// from the file. Def: MB-13.
 pub fn read_inputs(path: &Path) -> Result<BuildInputs, BuildError> {
     let bytes = read_plain(path, INPUTS_MAX_BYTES).map_err(|e| match e.kind() {
         io::ErrorKind::InvalidInput if e.to_string() == "over the size limit" => bad_file("is over the size limit"),
@@ -288,7 +288,7 @@ fn at(stage: &'static str) -> impl Fn(BuildError) -> BuildError {
 }
 
 /// The answer file `path` read as a plain file of at most `ANSWER_MAX_BYTES` and parsed by `parse`; a problem is a
-/// fixed sentence naming only the role (an answer's own words can quote the file). Def: MB-17.
+/// fixed sentence naming only the role (an answer's own words can quote the file). Def: MB-13.
 fn read_answer<T>(
     path: &Path,
     role: &str,
@@ -311,7 +311,7 @@ fn is_shot(name: &str) -> bool {
 /// real folder inside `sessions` (not a link) whose log `session_log` reads; the shot is the check's `label_shot`, or
 /// the log's default shot for Play or when there is none; the name fits the shot pattern; and the full-size
 /// `<shot>.png` there reads as a picture. Def: PF-6.
-pub(crate) fn frame_readable(sessions: &Path, id: &str, checked: &Checked) -> bool {
+fn frame_readable(sessions: &Path, id: &str, checked: &Checked) -> bool {
     let dir = sessions.join(&checked.session);
     let is_folder = fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir());
     let Some(real) = inside(sessions, &dir).filter(|_| is_folder) else {
@@ -363,7 +363,7 @@ fn take_away(out: &Path, parents: &[PathBuf]) {
 ///    without runs is left out (`replay replayed=N failed=N`).
 ///
 /// A failure after the explore leaves the folder as the last finished stage left it, and the error's text is
-/// `STAGE: REASON`. Nothing is printed. Def: PF-6, PF-10, MB-17.
+/// `STAGE: REASON`. Nothing is printed. Def: PF-6, PF-10, MB-13.
 pub fn build_all(inputs: &BuildInputs, out: &Path) -> Result<BuildOutcome, BuildError> {
     let explorer = read_answer(&inputs.explorer.answer, "explorer", parse_explorer).map_err(at("explore"))?;
     let parents = missing_parents(out);
