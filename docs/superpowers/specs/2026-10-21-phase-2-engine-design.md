@@ -655,7 +655,7 @@ Three kinds of file keep the shape they have. Settings files, `%ProgramData%\laz
 `tuning_root` holds two trees, as phase 0 kept `$Recordings` apart from `$TuningData` [EVID-2]:
 
 ```
-<tuning_root>\recordings\<job id>\             a copy of the job folder; no subtitle text
+<tuning_root>\recordings\<job id>\             a copy of the job folder, without menu-files\; no subtitle text
 <tuning_root>\dataset\<job id>\<title key>\    the bulky evidence and the subtitle text
     audio-proxy.mka  audio-proxy.json
     audio-levels-20ms-<main>[-<cand>...]\      a copy of the level folder

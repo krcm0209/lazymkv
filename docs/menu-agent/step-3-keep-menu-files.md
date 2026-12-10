@@ -1,0 +1,420 @@
+# Agent mode, step 3: the job keeps the menu's files
+
+These are the notes of step 3 of agent mode, branch `claude/agent-mode-keep-menu-files`. The plan is
+`docs/superpowers/plans/2026-12-10-menu-agent-mode-keep-menu-files.md` ("the plan"), committed as `3d3dee6`. The design
+is `docs/superpowers/specs/2026-12-04-menu-agent-mode-design.md` ("the design"), part 12 "Step 3", with AD-2 and AD-17;
+it carries over part 10 of `docs/superpowers/specs/2026-11-24-menu-crawler-design.md` (CM-8). These notes are written
+for the owner and for whoever builds step 4. "Ruling" below means a decision with its reason and its cost if it is
+wrong. The plan's own rulings are named KF-1 to KF-17. The rulings made before and while the build ran are named PF-1
+to PF-7 (made in the pre-flight scan of the plan, PF-7 after the first reviews) and KF-E1 to KF-E6.
+
+The owner approved the plan on 2026-12-10 with the recommended answer to each of its three questions (see "The owner's
+answers"). The code of the build was written by sub-agents, task by task, each task reviewed by a second agent. The
+head of the code at the time of writing is `0537d4a`. Nothing is pushed.
+
+## What this pull request delivers
+
+When agent mode is on, a job copies the files a Blu-ray Java menu needs into `<job>\menu-files\` while the disc is in
+the drive. The mode is on when the new settings key `menu_agent_command` is not empty. The copy has caps (512 MiB, 4,096
+files, 120 seconds) and it is whole or not at all. With the mode off, a job behaves as it does on `main`. A later step,
+not built here, lets a user's own agent program read these files and make the disc's menu map.
+
+The pull request holds:
+
+- **The rule** in `lazymkv-core`: which files are menu files, and whether a listing may be kept.
+- **The copy** in `lazymkv-tools`: `keep_menu_files`, into a temporary folder that is renamed only when every file is
+  whole.
+- **The setting** `menu_agent_command` and **the note** `menu_files_not_kept`.
+- **The engine's two call sites**, which run the copy inside the Fingerprint work on both paths a job in `Detected`
+  has: a new job's recording thread, and the Fingerprint step of a restart, a return or a Retry.
+- **The tuning share's copy** of a job folder, which leaves the menu files out.
+- **A developer command**, `lazymkv-dev menu keep ROOT --out DIR`, which runs the same copy on any folder or drive.
+- **The design document** `docs/superpowers/specs/2026-12-04-menu-agent-mode-design.md`, which this pull request also
+  brings to the main branch, because the branch is `main` with the design's commit merged in (KF-16). The plans and
+  results of agent mode's steps 1 and 2 stay on their local branches.
+
+No new crate. `Cargo.lock` does not change. `tools::snapshot`, `SNAPSHOT_ENTRIES`, the reducer in `core/src/job.rs` and
+`crates/capture` do not change.
+
+## How it looks to the owner
+
+### The setting
+
+`menu_agent_command` is a list: the program, then its arguments. Empty is off, and it is the default. Until the mode's
+later steps ship, a set command only makes a job keep the files. Nothing starts the command. Every serialised settings
+block now carries `"menu_agent_command":[]`, and a settings file whose first item is blank has the one problem in
+sentence 16.
+
+### The folder
+
+`<job>\menu-files\` is made while the job is `Detected`, after the disc's recording is written and before the job moves
+on. It holds the disc's own relative paths: every file under `BDMV\JAR`, `BDMV\BDJO`, `BDMV\CLIPINF`, `BDMV\AUXDATA`
+and `CERTIFICATE`, at any depth, compared without regard to case. So there are paths such as `menu-files\BDMV\JAR\...`
+and `menu-files\CERTIFICATE\...`. Nothing under `AACS` or `BDMV\STREAM` is copied, and `BDMV\BACKUP` is not kept. The
+files are made new, so no attribute of the disc's file is carried over.
+
+The folder exists only whole. It is made as `menu-files.lazymkv-new\`, and one rename gives it its name when every file
+has been copied, compared with the listed size and flushed. A job that already has `menu-files\` is not copied to
+again. A leftover `menu-files.lazymkv-new\` is removed first.
+
+The job holds the drive's token for the copy's seconds. The copy plans from the job's own `files.json`, not from a new
+walk of the disc.
+
+### What a job writes to `job.log`
+
+With the mode off, nothing. With the mode on, one line a pass (sentences 1 to 6):
+
+- `menu files: kept 185 files, 13.0 MiB`
+- `menu files: already kept`
+- `menu files: none kept, the disc has no Java menu`
+- `menu files: the copy was stopped` (the job was cancelled or the disc was removed)
+- the note's sentence, when the disc's menu files are over a cap
+- the note's sentence, when they could not be kept
+
+### The note
+
+`menu_files_not_kept` is put on the job in two cases, and its detail is the sentence that says which:
+
+1. `the disc's menu files are 600.0 MiB in 5 files, over the cap of 512 MiB or 4096 files, so none was kept and agent
+   mode has nothing to read for this job`
+2. `the disc's menu files could not be kept (<reason>), so agent mode has nothing to read for this job`
+
+A copy that ran out of time (120 seconds) gives the second sentence with the reason `the copy took longer than 120 s`.
+There is no note when files were kept, when the disc has no Java menu, or when the copy was stopped by a cancel or a
+removed disc. A later pass that keeps the files, or finds none to keep, takes the note away (KF-13, KF-E6). A job holds
+at most one such note.
+
+### What a failure does to the job
+
+Nothing but the line and the note. A failure of the copy never fails, holds or fails over the job: the temporary folder
+is removed, one line goes to `job.log`, one note is put on the job, and the job goes on to the next step as it does
+today. A panic in the copy is caught and counts as a failure.
+
+### The developer command
+
+`lazymkv-dev menu keep ROOT --out DIR` lists `ROOT` (a folder or a drive), runs the same copy into `DIR` (which must
+exist) with the two caps and no stop, and prints one line (sentences 17 to 21). Exit 0 when the files are kept, were
+already kept, or the disc has no Java menu. Exit 1 for any other outcome. Exit 2 for a usage error or a `ROOT` that
+cannot be listed, as the other verbs of `lazymkv-dev menu` do. `lazymkv-dev menu -h` and `docs/menu-maps/format.md` name
+five verbs now.
+
+## The owner's answers
+
+On 2026-12-10 the owner said "Approve it" to the plan, which means its three recommended answers:
+
+1. **Which setting switches the keeping on?** The mode's own key, added now as `menu_agent_command` (KF-1).
+2. **Where does cargo run?** On the Mac, after one download: toolchain 1.100.1 and the lock's crates. The download was
+   done (`rustup toolchain install 1.100.1 --no-self-update`, then `cargo fetch --locked`).
+3. **One real disc before the pull request?** Yes. It waits for the stop after the whole-branch review, and for the
+   owner to put a disc in the drive. The measurement has not been run yet, so this document has no number for the copy's
+   seconds on a real drive.
+
+Not covered by that yes: a push, a pull request, and anything on the mini PC before the real disc.
+
+## Rulings
+
+Each ruling has what was decided, why, and what it costs if it is wrong. None of the planner's rulings (KF-1 to KF-17)
+and none of the execution rulings (PF-1 to PF-7, KF-E1 to KF-E6, E2) has been ruled on by the owner in words. The
+owner's yes to the plan covers the three questions only.
+
+### The planner's rulings (KF-1 to KF-17)
+
+- **KF-1 (the switch).** The mode's own key, `menu_agent_command`, a list; empty is off. AD-2 says the mode has no
+  second switch. If wrong: the key's name and type are fixed before step 5 is planned. An on/off key of its own costs
+  more: it is a second switch against AD-2, and it can never be removed, because every job keeps a copy of its settings
+  and an unknown key is refused.
+- **KF-2 (the place).** `<job>\menu-files\`, holding the disc's own relative paths. If wrong: step 4 puts `nav\`, this
+  folder and the stand-ins together into one tree (CM-8).
+- **KF-3 (which files).** Everything under `BDMV/JAR/`, `BDMV/BDJO/`, `BDMV/CLIPINF/`, `BDMV/AUXDATA/` and
+  `CERTIFICATE/`, at any depth, compared without regard to case. `BDMV/BACKUP` is not kept. If wrong: a disc whose menu
+  reads a backup copy or a file elsewhere gets no working menu. The proof covers 13 discs.
+- **KF-4 (a Java menu).** A disc has one when its listing holds a `BDMV/BDJO/*.bdjo` file. Nothing reads `index.bdmv`.
+  If wrong: a disc with such a file and a menu that never uses it keeps a few megabytes nobody reads.
+- **KF-5 (the caps are constants).** 512 MiB and 4,096 files, checked on the listing before a byte is copied; 120
+  seconds for the copy. 512 MiB is four times the largest real need measured and a quarter of the padded disc. If
+  wrong: a real menu over a cap gets no map until the constant is raised; a setting would be one more pinned key.
+- **KF-6 (no space check).** The data folder's free space is not read. A copy that runs out of space ends as any failed
+  copy. If wrong: with under 512 MiB free the copy can take the volume to nothing for a moment before it fails.
+- **KF-7 (the files stay).** Step 3 never deletes kept files; they stay in the job folder as everything there does. If
+  wrong: with the mode on, about 8 MiB a disc collects on the data volume (the 13 average 7.6), at most 512 MiB a
+  disc. When they may go is step 5's to say (proposal: once the job's map is written).
+- **KF-8 (the mirror leaves them out).** The tuning share's copy of the job folder skips `menu-files` and
+  `menu-files.lazymkv-new`. If wrong: that copy is no longer the whole job folder; a job folder restored from it has no
+  menu files.
+- **KF-9 (kept is kept).** A job folder that has `menu-files\` is not copied to again; a leftover
+  `menu-files.lazymkv-new\` is removed first. The Fingerprint step compares the fingerprint before, so the folder is
+  this disc's as far as lazymkv can tell. If wrong: none known; the folder is whole by how it is made. The plan's step
+  order in the copy was amended twice: by KF-E3 (the leftover goes before the kept folder is looked at) and by KF-E5 (a
+  leftover that cannot be removed does not hide a kept folder).
+- **KF-10 (inside Fingerprint).** No new state, action or event; the copy runs after the recording and before
+  `FingerprintDone`, on both paths. If wrong: the job holds the drive's token for the copy's seconds, and two call
+  sites must stay alike.
+- **KF-11 (the listing is the job's).** The copy plans from `<job>\files.json`, not from a new walk of the disc. A file
+  whose copied bytes differ from the listed size fails the copy. If wrong: none known. PF-4 adds that a file longer
+  than listed is not read to its end.
+- **KF-12 (names).** A menu file path is refused when a part of it is empty, `.` or `..`, holds one of
+  `\ : * ? " < > |` or a control character, ends in a space or a dot, or when the whole path is over 150 bytes (the 13
+  discs' longest is 65; with 150 a kept file's full path stays under Windows' 260 in the default data folder). One
+  refused path means nothing is kept. If wrong: a disc with such a name in a menu folder gets no map. Amended by KF-E2:
+  a part that is a Windows device name is refused too.
+- **KF-13 (one note).** `menu_files_not_kept`, with the sentence as its detail, for "over the cap" and "could not be
+  kept". No note when files were kept, when the disc has no Java menu, or when the copy was stopped by a cancel or a
+  removed disc. A later pass that keeps the files takes the note away. If wrong: a user with the mode on and a disc
+  without a Java menu sees the reason only in `job.log`. Amended by KF-E6: a disc without a Java menu takes a stale
+  note away. The plan's table of sentences and notes is amended by KF-E6 in that one row.
+- **KF-14 (cancel).** The new job's recording thread gets the worker's cancel token, and only the menu copy reads it.
+  If wrong: a cancel during the recording itself still waits for it, as today.
+- **KF-15 (a developer command).** `lazymkv-dev menu keep ROOT --out DIR` runs the same function on any folder or
+  drive. If wrong: one more verb; it is what the kept-set check and the real disc use.
+- **KF-16 (the design comes along).** The branch is `main` with the design document's commit merged in, so the pull
+  request that builds step 3 also brings the approved design to `main`. If wrong: the design becomes public with this
+  pull request; the step 1 and step 2 plans and results stay on their local branches.
+- **KF-17 (the notes file).** `docs/menu-agent/step-3-keep-menu-files.md`, in the form phase 3's notes have. If wrong:
+  a new docs folder. Where the plan wrote it in the tasks was amended by PF-7: the file is written whole at the end,
+  not half in Task 7.
+
+### The execution rulings
+
+Made in the order below. PF-1 to PF-6 came from the pre-flight scan of the plan, before any code. PF-7 was made after
+the first reviews, with the rulings around it.
+
+- **PF-1 (one size formatter).** `crates/tools/src/menu_files.rs` also exports `pub fn size_text(bytes: u64) -> String`
+  ("13.0 MiB", MiB with one decimal), used by the engine and the developer command. Why: one formatter instead of two
+  copies. If wrong: one more public function in tools.
+- **PF-2 (the restart test that must run everywhere).** The test that a restart keeps the files "a first pass could
+  not" makes its first pass fail by the cap (the jar 600 MiB by `set_len`), shrinks the jar before the restart, and so
+  runs on all three systems; the unreadable-file test stays `cfg(unix)`. Why: the restart writes a new `files.json`,
+  and the fingerprint reads only the clips' sizes. If wrong: the restart path's "note taken away" is tested for the cap
+  only.
+- **PF-3 (K4 is read as "for a reason this plan does not name").** The plan's early stop K4 forbids changing a test for
+  any reason but the new key or note; the plan itself mandates the new verb in the developer command's usage line and
+  invalid-choice line, so two existing tests change for it. If wrong: none, it is the plan's own step.
+- **PF-4 (a file longer than listed is not read to its end).** The copy stops reading as soon as it has read more than
+  the listed size and fails with `<path> is longer than the <m> bytes the disc listed`; a shorter file keeps the plan's
+  sentence with both numbers. Why: a padded or swapped file must not be copied past its listed size. If wrong: a
+  second sentence for one failure.
+- **PF-5 (the settings test is about the key).** If a bare settings file has problems of its own, the test asserts that
+  the key adds none and a blank program adds exactly one, keyed `menu_agent_command`. If wrong: none. A bare file has
+  none, so the plan's test was used as written.
+- **PF-6 (`lazymkv-tools` is a plain dependency of `lazymkv-dev`).** It was optional (feature `ocr-trial`); the feature
+  keeps only `dep:lazymkv-ocr`. `Cargo.lock` must not change by it, and it did not. If wrong: every dev build compiles
+  tools.
+- **KF-E2 (amends KF-12: Windows device names).** A menu file path is also refused when a part of it, cut at its first
+  dot and without regard to case, is `CON`, `PRN`, `AUX`, `NUL`, `COM0` to `COM9` or `LPT0` to `LPT9`. Why: on Windows
+  such a name opens a device, not a file, for the read and for the copy. Found by the review of Task 2; Task 1 was
+  reopened for it. If wrong: a disc with such a name in a menu folder gets no map.
+- **KF-E3 (amends KF-9: the order of the copy's first steps).** `keep_menu_files` removes a leftover temporary folder
+  first and only then answers `AlreadyKept`; the engine's own removal went. Why: the plan's order answered
+  `AlreadyKept` before it looked at a leftover, so a restart test and KF-9 could not both hold; one place for every
+  caller. If wrong: none known.
+- **KF-E5 (amends KF-E3).** When `menu-files` is a whole folder, a leftover that cannot be removed does not change the
+  answer: `AlreadyKept`; the leftover stays for the next pass. Why: the note would otherwise say something false. If
+  wrong: a leftover that never goes away is never reported. KF-E5 and KF-E6 were made together, after the review of
+  Task 5.
+- **KF-E6 (amends KF-13 and the plan's table).** `NoJavaMenu` takes the note away; the line is unchanged. Why: with no
+  Java menu nothing is missing, and a note from an earlier pass would be stale. If wrong: none known.
+- **PF-7 (the notes file is written whole at the end).** Task 7 is the command only; this file is written from the plan
+  and the ledger after the build. Why: the rulings changed during the build. If wrong: the notes get one review instead
+  of two.
+- **KF-E4 (a disc pulled during the copy stands as a known limit).** The note is true: nothing was kept. A second try
+  at `Fingerprinted` would be a new action, which KF-10 rules out. If wrong: a job whose disc was pulled in those
+  seconds gets no map although the disc came back. See "Known limits".
+- **KF-E1 (no clippy run).** Neither toolchain on the Mac has clippy or rustfmt, CI's workflows run neither, and the
+  owner's yes for a download names only the toolchain and the lock's crates. The plan's Task 9 step 1 line "clippy ...
+  as CI runs it" was the planner's error: CI does not run it. If wrong: none for CI; lint-level remarks are left to the
+  reviewers' reading. (This amends the plan's Task 9, step 1.)
+
+The engine implementer made decisions of its own. One matters here:
+
+- **E2 (a posted note change checks the pass's cancel token again when the owner applies it).** The engine checks the
+  token before it posts a note change, but that is a check and not a lock: the owner can cancel after the check and
+  before the post, and a stale pass's `StepDone` can be handled while another pass of the same job runs. So the posted
+  edit carries a clone of the pass's token and does nothing when the token is cancelled at the moment it is applied. A
+  token is never lowered and every pass has its own, so a stale edit changes nothing wherever it ends up, and the later
+  pass in `Detected` sets or removes the note afresh. The reviewer checked it against every place the owner cancels a
+  token and judged it correct and sufficient. If wrong: none found; a cancelled pass's edits are dropped by design
+  already (R22.11).
+
+## The new sentences
+
+Each is copied from the code at `0537d4a`; `{...}` names the value the code puts there. Sizes are MiB with one decimal
+(`size_text`).
+
+The lines of `job.log` (`crates/engine/src/menu_keep.rs`):
+
+1. `menu files: kept {n} files, {size}`
+2. `menu files: already kept`
+3. `menu files: none kept, the disc has no Java menu`
+4. `menu files: the copy was stopped`
+5. also the note's detail: `the disc's menu files are {size} in {n} files, over the cap of 512 MiB or 4096 files, so
+   none was kept and agent mode has nothing to read for this job`
+6. also the note's detail: `the disc's menu files could not be kept ({reason}), so agent mode has nothing to read for
+   this job`
+
+The reasons that sentence 6 can carry (`crates/tools/src/menu_files.rs` and `menu_keep.rs`):
+
+7. `a file name the job does not copy: {path}`
+8. `{path} is {n} bytes, the disc listed {m}`
+9. `{path} is longer than the {m} bytes the disc listed`
+10. `{path}: {the system's error}`
+11. `menu-files is not a folder`
+12. `menu-files.lazymkv-new: {the system's error}` (the leftover could not be removed, or the temporary folder could not
+    be made), and `menu-files: {the system's error}` (the last rename, or looking at the folder)
+13. `files.json: {error}`, and `files.json: {path} has the negative size {n}`
+14. `it panicked: {text}`
+15. `the copy took longer than 120 s`
+
+The setting (`crates/core/src/settings.rs`):
+
+16. `menu_agent_command is set but its first item, the program, is empty` (a settings problem keyed
+    `menu_agent_command`)
+
+The developer command (`crates/dev/src/cmd/menu.rs`):
+
+17. `kept {n} files, {size}, in {s} s`
+18. `already kept`
+19. `none kept: the disc has no Java menu`
+20. `none kept: over the cap ({size} in {n} files)`
+21. `none kept: {reason}`, with the reasons of sentences 7 to 15 that the copy can give; `none kept: the copy was
+    stopped` is in the code but cannot come, since the command's stop never stops
+
+The usage line is `usage: lazymkv-dev menu keep [-h] ROOT --out DIR`. A usage error prints it, then
+`lazymkv-dev menu keep: error: <message>`, such as `the following arguments are required: ROOT, --out`.
+
+## What was measured
+
+**The 13 mapped discs** need 43 to 309 menu files and 4.3 to 13.0 MiB each (296 `JAR`, 120 `BDJO`, 1,456 `CLIPINF`,
+11 `AUXDATA` and 102 `CERTIFICATE` files in all). The deepest path has 5 parts, the longest 65 characters, and no name
+leaves ASCII. The crawler design measured 0.5 to 130 MB over the 31 captured Java discs, one disc with 2.1 GB of
+padding in its Java folder. Phase 3's whole-disc copy met a disc that lists two Java files of about 1 GB.
+
+**The kept set is enough to run the menu (the proof).** For each of the 13 discs a tree was built from only what a job
+would hold (the files `is_nav_file` keeps today, the five folders, and empty stand-ins of the clips' sizes from the
+listing), and the Mac's map was replayed on it in the spike's sandbox, one run an entry. The trees leave out what the
+Mac's working copies have beyond that: `BDMV\BACKUP` (2,666 files in all) and the `BDMV\META` files that are not
+`DL\*.xml`. There are 13 discs and 317 entries (13 plain Plays and 304 choices). The first disc, disc-08, gave the
+map's effect on 7 of 7 entries; its tree held 86 menu files, 23 navigation files and 60 stand-ins, and left out 84
+files under `BDMV\BACKUP` and 2 under `BDMV\META`. At the time of writing 5 discs (65 entries) had finished and every
+entry agreed with its map; the other 8 were still running. An entry that differs or has no effect would be the plan's
+stop K1.
+
+**The built tool keeps those files (Task 8).** `lazymkv-dev menu keep` ran on the Mac's 13 working copies at `0537d4a`:
+13 of 13 print `kept`, with 43 to 309 files, 4.3 to 13.0 MiB, and 0.1 to 1.1 seconds each, from a solid-state disk,
+which says nothing about a disc drive. For each disc the kept paths and their SHA-256 are equal to the menu files the
+proof's own rule picks from the working copy: 13 of 13 equal, with 0 missing, 0 extra and 0 differing, and no macOS
+metadata file kept. So the proof's replays hold for what the Rust code keeps.
+
+## Known limits
+
+- **The caps are constants** (KF-5): 512 MiB, 4,096 files, 120 seconds.
+- **No free-space check** (KF-6).
+- **Kept files are never deleted by this step** (KF-7).
+- **The tuning share's copy leaves them out** (KF-8).
+- **A disc pulled during the copy** (KF-E4). If the read error is handled before the removal, the job reaches
+  `Fingerprinted` with the note naming the system's error. A re-insert resumes at `Fingerprinted`, so the copy is not
+  tried again and the note stays. The job is never failed or held by it. KF-13's "a removed disc gives no note" holds
+  only when the removal is handled first. Before the owner has handled the removal, the copy stops at its next check
+  with `menu files: the copy was stopped` and no note.
+- **A read the system blocks on is not cut short by the 120 seconds.** The time is checked before each file and after
+  every chunk of 1 MiB, not inside a read.
+- **The copy's seconds on a real drive are not measured yet.** The 0.1 to 1.1 seconds above are from a solid-state
+  disk. Question 3's real disc is for that.
+- **Nothing has run on Windows or Linux yet.** The three-system CI runs after a push. No linter ran (KF-E1).
+- **Two passes of one job can meet on the temporary folder** after a very quick re-insert. The likely result is a "could
+  not be kept" note. The recording has the same exposure today (from the review of Task 5).
+- **The device-name rule does not catch a name with a space before its dot or a superscript digit**, such as `con .jar`
+  or `COM` followed by a superscript one. Windows may treat both as devices (from the re-review of Task 1).
+- **One test skips when run as root.** The unreadable-file whole-job test cannot make its failure there (the engine
+  implementer's decision E8). CI runners are not root.
+
+## Task by task
+
+Commits are by short hash. The plan commit `3d3dee6` is the base. Every commit is signed and none was amended.
+
+- **Task 0, start.** The ledger, cargo (toolchain 1.100.1), the baseline (see "Tests"). No commit.
+- **Task 1, the rule.** In `lazymkv-core`'s `snapshot.rs`: the three constants, `is_menu_file`, `MenuFilesPlan` and
+  `menu_files_plan` (KF-3, KF-4, KF-5, KF-12). Reopened for KF-E2, which also pinned the 150 and 151 bytes boundary and
+  a strange name outside the menu folders. Commits `077cfac`, `26016c2`.
+- **Task 2, the copy.** In `lazymkv-tools`: `keep_menu_files`, `MenuFilesKept`, `Stop`, the two folder names,
+  `size_text` (PF-1) and PF-4's early stop. The review found a job folder recreated by the copy and a read-only test
+  that could not fail; both fixed. Commits `0538fa6`, `da99814`.
+- **Task 3, the setting.** `menu_agent_command` with its default, its one problem, the eight characterisation files
+  (one line each) and one row in spec 14's table. Commit `984936f`.
+- **Task 4, the note.** `Note::MenuFilesNotKept`, the last variant and the last of `Note::ALL` (now 17). Commit
+  `f19d93b`.
+- **Task 5, the engine.** `menu_keep.rs` (the report, `keep_for_job`, `hand_over`, `apply_note`), the two call sites,
+  18 unit tests and 7 whole-job tests. Then KF-E3 (moved the leftover's removal into the copy), KF-E5 and KF-E6.
+  Commits `74086b4`, `eba73c1`, `6d2ae76`, `1d5c49c`, `0537d4a`.
+- **Task 6, the mirror.** `refresh_skips` in `tuning.rs` also skips `menu-files` and `menu-files.lazymkv-new`; one
+  test. Commit `1d59afc`.
+- **Task 7, the command.** `lazymkv-dev menu keep`, with usage, help and six tests; `lazymkv-tools` as a plain
+  dependency (PF-6). Commit `9c92729`.
+- **Task 8, the kept-set check.** Private, on the Mac's 13 working copies (see "What was measured"). No commit.
+- **Task 9, the whole-branch review.** See "The whole-branch review". These notes are the commit `docs: the notes of
+  agent mode step 3`, which also fixes the two lines named under "The documents changed".
+- **Task 10, one real disc.** Waits for the owner's yes and a disc in the drive. Not run.
+
+`6d2ae76` only wraps a doc comment of `eba73c1` within 120 columns, because a commit may not be amended. Squash at merge
+if one commit is wanted.
+
+### The documents changed
+
+- `docs/menu-maps/format.md`: the usage lines of `lazymkv-dev menu` now name the fifth verb `keep`, and one sentence
+  says what it is and points here.
+- `docs/superpowers/specs/2026-10-21-phase-2-engine-design.md`, part 7.5: the tree's caption for the tuning share's
+  recordings folder now says that the copy is of the job folder "without menu-files". (The sentence below it already
+  said so.)
+- `docs/superpowers/specs/2026-10-04-lazymkv-design.md`, spec 14's table: one row for the new key (Task 3).
+
+## Deferred minor findings
+
+The reviewers called these minor and the build left them. Findings that a later commit dealt with (KF-E2, KF-E5, KF-E6,
+the 150 and 151 boundary, the strange name outside the menu folders, the two documents above) are left out.
+
+Task 1:
+- No test that `Refused` names the first bad file and wins over `OverCap`.
+- No test of an upper-case `.BDJO` name alone.
+- `has_java_menu` repeats the upper-case prefix idiom, and menu files are cloned before the refusal and cap checks.
+- `con .jar` and `COM` with a superscript digit are not refused (see "Known limits").
+
+Task 2:
+- `a_file_far_longer_than_listed_is_not_read_to_its_end` has a check that cannot fail; the `Endless` test is the proof.
+- A read that returns `Interrupted` fails the copy instead of being tried again.
+- A leftover temporary folder that is a directory link is not removable on Windows.
+- An empty `menu-files` made by someone else between step 1 and the rename is replaced.
+- Folders and the rename are not flushed; names that differ only in case fail with a plain reason; no test pins "a
+  link named menu-files is not a folder"; the private enum `Interrupted` reads like the I/O error kind.
+- The read-only test's guard does not restore modes under the job folder's copies.
+
+Task 3:
+- The new test does not pin the problem's message text.
+- A needless `.to_string()` on the message literal.
+
+Task 4:
+- The doc comment above `Note::ALL` does not mention agent mode.
+
+Task 5:
+- Two passes of one job can race on the temporary folder after a quick re-insert (see "Known limits").
+- No test of a missing `files.json`, of a caught panic, or of `OutOfTime` through `keep_for_job`.
+- On NTFS `set_len(600 MiB)` sets real space aside (about 1.2 GiB for two tests at once).
+- `MenuKeeping`'s fields are `pub` in a `pub(crate)` struct. They stay: the module's other struct, `Arrival`, has `pub`
+  fields.
+- With a failed removal and a `menu-files` that is not a folder, the reason names the leftover.
+
+Task 6:
+- `refresh_skips`' comment does not say the skip holds at any depth.
+
+Task 7:
+- No test of the `Failed` line's text.
+- `dir.unwrap_or_default()` after a guard.
+- The module doc comment's line break.
+- The seconds are measured around `keep_menu_files` only, not the listing.
+
+## The whole-branch review
+
+(To be written after the whole-branch review.)
+
+## Tests
+
+(To be written after the whole-branch review.) The baseline, before the build, at the plan's commit `3d3dee6`: 4308
+passed, 0 failed, 5 ignored, in 64 test binaries.
