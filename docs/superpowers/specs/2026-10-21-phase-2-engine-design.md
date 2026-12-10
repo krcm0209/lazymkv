@@ -566,7 +566,7 @@ The job folder `%ProgramData%\lazymkv\jobs\<job id>\` is a recording in phase 0'
   drive-list.txt  scan.txt  rescan-<n>.txt   (each with its run files)    drive-list, rescan new
   state.json  transitions.jsonl  job.log                                  new in phase 2
   job.mmcp.xml  fallback.mmcp.xml                                         new in phase 2
-  menu-files\                                                            only with agent mode on
+  menu-files\                                                             only with agent mode on
   <tool>-version.txt   (each with its run files)                         new in phase 3
   <title key>\                              a rip label
     rip.txt  rip-summary.json  mkvmerge.json  ffprobe-streams.json  probe-summary.json
