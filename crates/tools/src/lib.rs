@@ -7,8 +7,8 @@ pub mod ffmpeg;
 /// 5.3, 5.7, 5.11). Def: T14, T5-13. Use: T24, T5-14, T5-17.
 pub mod ffprobe;
 mod lookup;
-/// The makemkvcon drivers: the drive listing, the scan and the rip (design parts 5.3, 5.4, 5.6). Def: T13. Use: T23,
-/// T26.
+/// The makemkvcon drivers: the drive listing, the scan, the rip and the whole-disc copy (design parts 5.3, 5.4, 5.6;
+/// spec 6.3). Def: T13, T36-5. Use: T23, T26.
 pub mod makemkv;
 /// The mkvmerge drivers: the identification, the remux and step 10's subtitle extraction (design parts 5.3, 5.7,
 /// 5.11). Def: T14, T5-13. Use: T23, T24, T5-14.
@@ -26,8 +26,9 @@ pub use ffmpeg::{ceiling_passed, layouts_args, pass_ceiling, run_ffmpeg, streamh
 pub use ffprobe::{packets, packets_args, probe, probe_args, proxy_check_args};
 pub use lookup::{exe_name, find_tool, Found, ToolLocation};
 pub use makemkv::{
-    drive_index, drive_list_args, list_drives, rip, rip_args, save_debug_log, scan, scan_args, DriveListing,
-    MakemkvFlags, RipOutcome, RipRun, RipWatch, ScanOutcome, StagingHealth, Struggle,
+    backup_args, copy, drive_index, drive_list_args, list_drives, rip, rip_args, save_debug_log, scan, scan_args,
+    CopyOutcome, CopyRun, DriveListing, MakemkvFlags, RipOutcome, RipRun, RipWatch, ScanOutcome, Source, StagingHealth,
+    Struggle,
 };
 pub use mkvmerge::{extract, extract_args, gui_progress, ident, ident_args, remux, remux_args};
 pub use ocr::{end_reason, ocr_args, run_worker, WorkerEnd, RTEN_NUM_THREADS};

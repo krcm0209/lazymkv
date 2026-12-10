@@ -835,6 +835,8 @@ A job summary holds `id`, `state` (the `core::job::State` as it serialises), `ti
 | `Remux` | `RemuxFailed`, class `Unknown` |
 | `VerifyFile` in `Remuxing` | `FileVerifyFailed`, class `Unknown` |
 | `File` | `FileFailed`, class `Unknown` |
+| any step of `Copying` (phase 3, T36-R22) | `CopyFailed`, class `Unknown`, not a second read failure |
+| any step of `Extracting` (phase 3, T36-R22) | `ExtractFailed`, class `Unknown` |
 
 The same dropping rule covers the kill on a removed disc, where the engine feeds `MediaRemoved` instead (part 5.6).
 

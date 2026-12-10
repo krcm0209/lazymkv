@@ -2984,3 +2984,702 @@ mod rerun {
         assert_eq!(job_log(&h, &id).matches(SKIPPED).count(), 1);
     }
 }
+
+// Phase 3 pull request 6, Task 10: the extraction of the chosen titles from the whole-disc copy, their verification,
+// and the file phase that finds each title's file under `extract\` (T36-R17, T36-R18, T36-R28, T36-R29).
+
+/// The second title of the copy plan's disc.
+const CUT_KEY: &str = "t01-00801";
+
+/// movie-direct planned in copy mode and copied (T36-E16's stack), then `variant` when given, with `copy_only`'s
+/// settings.
+fn copy_harness(variant: Option<&str>) -> Harness {
+    let mut variants = vec!["movie-direct-copy-plan", "movie-direct-copy"];
+    variants.extend(variant);
+    harness(&variants, common::copy_only())
+}
+
+/// A client that has read its snapshot.
+fn copy_client(h: &Harness) -> Client {
+    let mut c = Client::open(h);
+    c.snapshot();
+    c
+}
+
+/// Waits until the job `id` is Filed or Failed, and asserts Filed, naming the record's message otherwise.
+fn wait_filed(h: &Harness, id: &str) {
+    h.wait("Filed or Failed", |h| ["Filed", "Failed"].contains(&h.state_of(id).as_str()));
+    assert_eq!(h.state_of(id), "Filed", "{:?}", h.record(id).message);
+}
+
+/// The extractions the job asked of makemkvcon: each spawn whose arguments hold `mkv` and a `file:` source, as its
+/// arguments joined by spaces.
+fn extractions(h: &Harness) -> Vec<Vec<String>> {
+    let extracts = |spawn: &Spawn| {
+        spawn.args.iter().any(|arg| arg == "mkv") && spawn.args.iter().any(|arg| arg.starts_with("file:"))
+    };
+    h.spawns().into_iter().filter(extracts).map(|spawn| spawn.args).collect()
+}
+
+/// The extractions of the title `key`: those whose output folder, the last argument, ends with `key`.
+fn extractions_of(h: &Harness, key: &str) -> Vec<Vec<String>> {
+    extractions(h).into_iter().filter(|args| args.last().is_some_and(|dir| dir.ends_with(key))).collect()
+}
+
+/// `<staging>/<id>/extract/<key>`, a title's extraction folder (T36-R18).
+fn extract_dir(h: &Harness, id: &str, key: &str) -> PathBuf {
+    h.staging().join(id).join("extract").join(key)
+}
+
+/// Every spawn whose arguments name `key` anywhere.
+fn spawns_naming(h: &Harness, key: &str) -> Vec<Spawn> {
+    h.spawns().into_iter().filter(|spawn| spawn.args.iter().any(|arg| arg.contains(key))).collect()
+}
+
+/// T36-R17, T36-R18, T36-R29: the chosen title is extracted from the copy into `extract\<key>\`, verified and filed;
+/// no `rip\` folder is made, the extraction's log is `<key>/extract.txt` in the job folder, and the title not chosen
+/// is never extracted, identified or probed.
+#[test]
+fn the_chosen_title_is_extracted_verified_and_filed() {
+    let h = copy_harness(None);
+    let id = common::held_after_copy(&h, "movie-direct");
+    let mut c = copy_client(&h);
+    common::approve_titles(&mut c, &id, 0);
+    wait_filed(&h, &id);
+    assert_eq!(files_under(&extract_dir(&h, &id, KEY)), set(&["title_t00.mkv"]));
+    assert!(!h.staging().join(&id).join("rip").exists(), "a rip folder was made");
+    assert!(h.job_dir(&id).join(KEY).join("extract.txt").is_file());
+    assert!(!h.job_dir(&id).join(KEY).join("rip.txt").exists());
+    assert_eq!(extractions(&h).len(), 1, "{:?}", extractions(&h));
+    assert_eq!(extractions_of(&h, KEY).len(), 1);
+    assert!(!extract_dir(&h, &id, CUT_KEY).exists());
+    assert!(spawns_naming(&h, CUT_KEY).is_empty(), "{:?}", spawns_naming(&h, CUT_KEY));
+    assert!(spawns_naming(&h, "title_t01").is_empty(), "{:?}", spawns_naming(&h, "title_t01"));
+    let record = h.record(&id);
+    assert!(common::title(&record, KEY).verified);
+    assert!(common::title(&record, KEY).filed.is_some());
+    assert!(!common::title(&record, CUT_KEY).verified);
+    assert!(final_path(&h).is_file());
+}
+
+/// T36-R13: a title whose copy had hash errors keeps `copy_hash_errors` among its reasons once its extraction is
+/// verified, so the owner still hears of it.
+#[test]
+fn a_title_extracted_from_a_copy_with_hash_errors_keeps_the_reason_once_verified() {
+    let h = copy_harness(Some("movie-direct-copy-hash"));
+    let id = common::held_after_copy(&h, "movie-direct");
+    assert!(common::title(&h.record(&id), KEY).rip_reviews.contains(&ReviewReason::CopyHashErrors));
+    let mut c = copy_client(&h);
+    common::approve_titles(&mut c, &id, 0);
+    h.wait("the title verified", |h| common::title(&h.record(&id), KEY).verified);
+    let record = h.record(&id);
+    let title = common::title(&record, KEY);
+    assert!(title.rip_reviews.contains(&ReviewReason::CopyHashErrors), "{:?}", title.rip_reviews);
+    assert_eq!(extractions_of(&h, KEY).len(), 1);
+}
+
+/// T36-R28: the engine stops once ReviewApproved is persisted, before the space check runs, so the record still holds
+/// the plan made before the copy, with a role for each candidate. After the restart the extraction makes the plan
+/// again with the owner's answers and extracts only the chosen title.
+#[test]
+fn a_restart_right_after_the_approval_extracts_only_the_chosen_title() {
+    let h = copy_harness(None);
+    let id = common::held_after_copy(&h, "movie-direct");
+    let mut c = copy_client(&h);
+    h.stop_at_event(|event| matches!(event, Event::ReviewApproved { .. }));
+    let overrides = json!({"titles": [{"title": 0, "role": "feature"}]});
+    c.send("review_action", json!({"job": id, "action": "approve", "overrides": overrides}));
+    h.stopped_at_event("ReviewApproved");
+    drop(c);
+    let last = h.transitions(&id).pop().unwrap();
+    assert!(matches!(last.event, Some(Event::ReviewApproved { .. })), "{last:?}");
+    assert_eq!((&last.new, &last.actions), (&State::Extracting, &vec![Action::CheckSpace]));
+    assert!(extractions(&h).is_empty());
+    h.restart();
+    wait_filed(&h, &id);
+    assert_eq!(extractions(&h).len(), 1, "{:?}", extractions(&h));
+    assert_eq!(extractions_of(&h, KEY).len(), 1);
+    assert!(!extract_dir(&h, &id, CUT_KEY).exists());
+}
+
+/// T36-E23: the engine stops once ReviewApproved is persisted, and the saved answers are then removed. After the
+/// restart the plan cannot be made again, so nothing is extracted and nothing is emptied: the job fails from
+/// Extracting with ExtractFailed { Unknown } and sentence 24. The record's plan, with a role for every candidate, is
+/// never extracted whole.
+#[test]
+fn answers_that_cannot_be_read_after_the_approval_extract_nothing() {
+    let h = copy_harness(None);
+    let id = common::held_after_copy(&h, "movie-direct");
+    let mut c = copy_client(&h);
+    h.stop_at_event(|event| matches!(event, Event::ReviewApproved { .. }));
+    let overrides = json!({"titles": [{"title": 0, "role": "feature"}]});
+    c.send("review_action", json!({"job": id, "action": "approve", "overrides": overrides}));
+    h.stopped_at_event("ReviewApproved");
+    drop(c);
+    let answers = h.job_dir(&id).join("review.json");
+    assert!(answers.is_file(), "the approval saved its answers");
+    fs::remove_file(&answers).unwrap();
+    let copy = h.staging().join(&id).join("backup");
+    let copied = files_under(&copy);
+    assert!(!copied.is_empty());
+    h.restart();
+    h.wait("Failed", |h| h.state_of(&id) == "Failed");
+    h.settle();
+    let record = h.record(&id);
+    assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Extracting) });
+    let unknown = Failure { class: FailureClass::Unknown, output: None };
+    assert_eq!(h.transitions(&id).pop().unwrap().event, Some(Event::ExtractFailed { failure: unknown }));
+    let sentence = "the answers of the hold after the copy cannot be read: no title is extracted";
+    assert_eq!(record.message.as_deref(), Some(sentence));
+    assert!(extractions(&h).is_empty(), "{:?}", extractions(&h));
+    assert!(!extract_dir(&h, &id, KEY).exists());
+    assert!(!extract_dir(&h, &id, CUT_KEY).exists());
+    assert_eq!(files_under(&copy), copied, "the copy was changed");
+}
+
+/// Review focus 3, T36-E10: the copy's scan lists the chosen title under another number than the disc's scan does; the
+/// extraction asks for the copy's number, and the file filed is the chosen title's.
+#[test]
+fn the_extraction_takes_the_copy_scans_index_not_the_disc_scans() {
+    let h = copy_harness(Some("movie-direct-copy-reordered"));
+    let id = common::held_after_copy(&h, "movie-direct");
+    assert_eq!(common::title(&h.record(&id), KEY).copy_index, Some(1));
+    let mut c = copy_client(&h);
+    common::approve_titles(&mut c, &id, 0);
+    wait_filed(&h, &id);
+    let ran = extractions(&h);
+    assert_eq!(ran.len(), 1, "{ran:?}");
+    let args = &ran[0];
+    assert!(args.last().unwrap().ends_with(KEY), "{args:?}");
+    assert_eq!(args[args.len() - 2], "1", "{args:?}");
+    // The copy's title #1 is written as title_t01.mkv: the copy scan's name for the chosen title.
+    assert_eq!(files_under(&extract_dir(&h, &id, KEY)), set(&["title_t01.mkv"]));
+    let record = h.record(&id);
+    assert_eq!(common::title(&record, KEY).rip_index, Some(1));
+    assert!(common::title(&record, KEY).filed.is_some());
+    assert!(common::title(&record, CUT_KEY).filed.is_none());
+}
+
+/// T36-E9, T36-E10: a title matched through its equal playlist is extracted with the copy scan's file as the index
+/// guard's: one extraction, no second scan of the copy, and the job files.
+#[test]
+fn a_title_matched_through_its_equal_playlist_is_extracted_without_a_mismatch() {
+    let h = copy_harness(Some("movie-direct-copy-twin"));
+    let id = common::held_after_copy(&h, "movie-direct");
+    let mut c = copy_client(&h);
+    common::approve_titles(&mut c, &id, 0);
+    wait_filed(&h, &id);
+    assert_eq!(extractions(&h).len(), 1, "{:?}", extractions(&h));
+    let copy_scans = h.spawns().into_iter().filter(|spawn| {
+        spawn.args.iter().any(|arg| arg == "info") && spawn.args.iter().any(|arg| arg.starts_with("file:"))
+    });
+    assert_eq!(copy_scans.count(), 1, "the copy was scanned again");
+    assert!(!events(&h, &id).iter().any(|e| matches!(e, Event::ExtractFailed { .. })));
+}
+
+/// The copy's scans the job asked of makemkvcon: each spawn whose arguments hold `info` and a `file:` source.
+fn copy_scans(h: &Harness) -> usize {
+    let scans = |spawn: &Spawn| {
+        spawn.args.iter().any(|arg| arg == "info") && spawn.args.iter().any(|arg| arg.starts_with("file:"))
+    };
+    h.spawns().into_iter().filter(scans).count()
+}
+
+/// The copy's index an extraction asked for: its argument before the output folder.
+fn asked_index(args: &[String]) -> &str {
+    &args[args.len() - 2]
+}
+
+/// Changes the stand-in `makemkvcon`'s responses with `change`, before the job's runs reach them.
+fn change_responses(h: &Harness, change: impl FnOnce(&mut Vec<Value>)) {
+    let path = h.tools().join("makemkvcon64.json");
+    let mut answers = json_of(&path);
+    change(answers["responses"].as_array_mut().unwrap());
+    fs::write(&path, answers.to_string()).unwrap();
+}
+
+/// The `movie-direct-copy-moved` response of the film's extraction that answers its run `n` (1 or 2).
+fn film_extraction(responses: &mut [Value], n: usize) -> &mut Value {
+    let film = |response: &&mut Value| response["args_contain"].to_string().contains("t00-00800");
+    responses.iter_mut().filter(film).nth(n - 1).unwrap()
+}
+
+/// T36-R17, T36-E25: the film's first extraction names another title under the copy's index 0, so the index guard
+/// ends it. The copy is scanned again into a numbered file, which then replaces `copy-scan.txt`; the film is matched
+/// again under its new number 1, extracted under it, verified and filed. The title already extracted keeps its file
+/// and nothing of another title is filed.
+#[test]
+fn an_extraction_whose_title_moved_scans_the_copy_again_and_extracts_it_under_its_new_number() {
+    let h = copy_harness(Some("movie-direct-copy-moved"));
+    let id = common::held_after_copy(&h, "movie-direct");
+    assert_eq!(common::title(&h.record(&id), KEY).copy_index, Some(0));
+    let mut c = copy_client(&h);
+    common::approve_titles(&mut c, &id, 0);
+    wait_filed(&h, &id);
+    let ran = extractions(&h);
+    assert_eq!(ran.len(), 2, "{ran:?}");
+    assert!(ran.iter().all(|args| args.last().unwrap().ends_with(KEY)), "{ran:?}");
+    assert_eq!((asked_index(&ran[0]), asked_index(&ran[1])), ("0", "1"), "{ran:?}");
+    assert_eq!(copy_scans(&h), 2, "the copy was scanned again once");
+    let moved = fs::read_to_string(h.tools().join("copy-scan-moved.txt")).unwrap();
+    assert_eq!(fs::read_to_string(h.job_dir(&id).join("copy-scan.txt")).unwrap(), moved);
+    assert!(job_log(&h, &id).contains("the index guard found the title moved"), "{}", job_log(&h, &id));
+    assert_eq!(files_under(&extract_dir(&h, &id, KEY)), set(&["title_t01.mkv"]));
+    let record = h.record(&id);
+    let film = common::title(&record, KEY);
+    assert_eq!((film.copy_index, film.rip_index), (Some(1), Some(1)));
+    assert!(film.filed.is_some());
+    let cut = common::title(&record, CUT_KEY);
+    assert_eq!(cut.copy_index, Some(0), "a title not yet extracted takes its new number");
+    assert!(cut.filed.is_none() && cut.rip_index.is_none());
+    assert!(!extract_dir(&h, &id, CUT_KEY).exists());
+    let failed = events(&h, &id).into_iter().filter(|e| matches!(e, Event::ExtractFailed { .. })).count();
+    assert_eq!(failed, 0);
+    assert!(final_path(&h).is_file());
+}
+
+/// T36-R17 and sentence 18: the copy's second scan lists the film under index 0 again, and its second extraction
+/// names another title under 0 again. The title fails with sentence 18 exactly; nothing of another title is filed.
+#[test]
+fn an_extraction_whose_title_moves_twice_fails_with_sentence_18() {
+    let h = copy_harness(Some("movie-direct-copy-moved"));
+    change_responses(&h, |responses| {
+        let scan = |response: &&mut Value| response["stdout"] == "copy-scan-moved.txt";
+        responses.iter_mut().find(scan).unwrap()["stdout"] = json!("copy-scan.txt");
+        film_extraction(responses, 2).as_object_mut().unwrap().remove("creates");
+    });
+    let id = common::held_after_copy(&h, "movie-direct");
+    let mut c = copy_client(&h);
+    common::approve_titles(&mut c, &id, 0);
+    h.wait("Failed", |h| ["Filed", "Failed"].contains(&h.state_of(&id).as_str()));
+    h.settle();
+    let record = h.record(&id);
+    assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Extracting) });
+    let unknown = Failure { class: FailureClass::Unknown, output: None };
+    assert_eq!(h.transitions(&id).pop().unwrap().event, Some(Event::ExtractFailed { failure: unknown }));
+    let sentence = "the copy listed another title under index 0 twice: title 0 was not extracted";
+    assert_eq!(record.message.as_deref(), Some(sentence));
+    assert!(job_log(&h, &id).contains(&format!("{KEY}: {sentence}")), "{}", job_log(&h, &id));
+    let ran = extractions(&h);
+    assert_eq!(ran.len(), 2, "{ran:?}");
+    assert!(ran.iter().all(|args| args.last().unwrap().ends_with(KEY) && asked_index(args) == "0"), "{ran:?}");
+    assert_eq!(copy_scans(&h), 2);
+    assert!(files_under(&extract_dir(&h, &id, KEY)).is_empty());
+    assert!(!extract_dir(&h, &id, CUT_KEY).exists());
+    assert!(record.titles.iter().all(|title| title.filed.is_none() && title.rip_index.is_none()));
+    assert!(!final_path(&h).exists());
+}
+
+/// T36-E25: the copy's second scan, after the film's first extraction found it moved, crashes before its end. The
+/// extraction fails as ExtractFailed { Unknown } with the scan's sentence; `copy-scan.txt` is left as it was, and the
+/// crashed scan stays in its own numbered file. A Retry then extracts again: the copy is scanned once more, the film
+/// is found under its new number, extracted and filed.
+#[test]
+fn a_second_scan_of_the_copy_that_crashes_keeps_copy_scan_txt_and_a_retry_files() {
+    let h = copy_harness(Some("movie-direct-copy-moved"));
+    change_responses(&h, |responses| {
+        let at = responses.iter().position(|response| response["stdout"] == "copy-scan-moved.txt").unwrap();
+        let crash = json!({"args_contain": ["info", "file:"], "stdout": "copy-scan-moved.txt",
+            "stop_after_line": 3, "exit_code": 17});
+        responses.insert(at, crash);
+    });
+    let id = common::held_after_copy(&h, "movie-direct");
+    let scanned = h.job_dir(&id).join("copy-scan.txt");
+    let first = fs::read_to_string(&scanned).unwrap();
+    let mut c = copy_client(&h);
+    common::approve_titles(&mut c, &id, 0);
+    h.wait("Failed", |h| ["Filed", "Failed"].contains(&h.state_of(&id).as_str()));
+    h.settle();
+    let record = h.record(&id);
+    assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Extracting) });
+    let unknown = Failure { class: FailureClass::Unknown, output: None };
+    assert_eq!(h.transitions(&id).pop().unwrap().event, Some(Event::ExtractFailed { failure: unknown }));
+    let message = record.message.clone().unwrap_or_default();
+    assert_eq!(message, "the scan ended without MSG:5011 and a TCOUNT line (exit code 17)");
+    assert_eq!(fs::read_to_string(&scanned).unwrap(), first, "copy-scan.txt was changed by the failed scan");
+    let crashed = fs::read_to_string(h.job_dir(&id).join("copy-rescan-2.txt")).unwrap();
+    assert_eq!(crashed.lines().count(), 3, "{crashed}");
+    assert_eq!(common::title(&record, KEY).copy_index, Some(0));
+    c.ok("retry", json!({"job": id}));
+    wait_filed(&h, &id);
+    let ran = extractions_of(&h, KEY);
+    let asked: Vec<&str> = ran.iter().map(|args| asked_index(args)).collect();
+    assert_eq!(asked, ["0", "0", "1"], "{ran:?}");
+    assert_eq!(copy_scans(&h), 3);
+    let moved = fs::read_to_string(h.tools().join("copy-scan-moved.txt")).unwrap();
+    assert_eq!(fs::read_to_string(&scanned).unwrap(), moved);
+    assert_eq!(fs::read_to_string(h.job_dir(&id).join("copy-rescan-3.txt")).unwrap(), moved);
+    assert_eq!(files_under(&extract_dir(&h, &id, KEY)), set(&["title_t01.mkv"]));
+    assert!(common::title(&h.record(&id), KEY).filed.is_some());
+}
+
+/// T36-R5, T36-R17: a licence message in an extraction feeds ExtractFailed with class Licence, so the job waits for
+/// MakeMKV to return to Extracting. Nothing is filed.
+#[test]
+fn a_licence_message_in_an_extraction_waits_for_makemkv() {
+    let h = copy_harness(None);
+    let base = fs::read_to_string(h.tools().join("extract-00.txt")).unwrap();
+    let licence = "MSG:5050,0,0,\"Synthetic licence message\",\"Synthetic licence message\"\n";
+    let at = base.find("MSG:5011,").unwrap();
+    fs::write(h.tools().join("extract-licence.txt"), format!("{}{licence}{}", &base[..at], &base[at..])).unwrap();
+    change_responses(&h, |responses| {
+        let film = |response: &&mut Value| response["args_contain"].to_string().contains("t00-00800");
+        let film = responses.iter_mut().find(film).unwrap();
+        film["stdout"] = json!("extract-licence.txt");
+        film.as_object_mut().unwrap().remove("creates");
+    });
+    let id = common::held_after_copy(&h, "movie-direct");
+    let mut c = copy_client(&h);
+    common::approve_titles(&mut c, &id, 0);
+    h.wait("AwaitingMakeMkv", |h| ["AwaitingMakeMkv", "Failed", "Filed"].contains(&h.state_of(&id).as_str()));
+    h.settle();
+    let record = h.record(&id);
+    assert_eq!(record.state, State::AwaitingMakeMkv { return_to: Box::new(State::Extracting) });
+    let licence = Failure { class: FailureClass::Licence, output: None };
+    assert_eq!(h.transitions(&id).pop().unwrap().event, Some(Event::ExtractFailed { failure: licence }));
+    assert_eq!(record.message.as_deref(), Some("Synthetic licence message"));
+    assert_eq!(extractions_of(&h, KEY).len(), 1);
+    assert!(record.titles.iter().all(|title| title.filed.is_none()));
+}
+
+/// Two wanted titles, the film and a named cut, are extracted one after the other, each verified, and filed as two
+/// editions.
+#[test]
+fn two_titles_are_extracted_one_after_the_other() {
+    let h = copy_harness(None);
+    let id = common::held_after_copy(&h, "movie-direct");
+    let mut c = copy_client(&h);
+    let titles = json!([{"title": 0, "role": "feature"}, {"title": 1, "role": "cut", "edition": "Extended Cut"}]);
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": {"titles": titles}}));
+    wait_filed(&h, &id);
+    let ran = extractions(&h);
+    assert_eq!(ran.len(), 2, "{ran:?}");
+    assert!(ran[0].last().unwrap().ends_with(KEY), "{ran:?}");
+    assert!(ran[1].last().unwrap().ends_with(CUT_KEY), "{ran:?}");
+    assert_eq!(files_under(&extract_dir(&h, &id, CUT_KEY)), set(&["title_t01.mkv"]));
+    let record = h.record(&id);
+    let film = common::title(&record, KEY).filed.clone().expect("the film is filed").path;
+    let cut = common::title(&record, CUT_KEY).filed.clone().expect("the cut is filed").path;
+    assert_ne!(film, cut);
+    assert!(cut.contains("Extended Cut"), "{cut}");
+    assert!(Path::new(&film).is_file() && Path::new(&cut).is_file());
+}
+
+/// Spec 6.2 step 7 for an extraction: a first `mkvmerge -J` answer that does not agree with the disc's scan fails the
+/// verification once; the title's folder is emptied and the title extracted again, and the job files.
+#[test]
+fn a_title_whose_extraction_does_not_verify_is_extracted_again() {
+    let h = copy_harness(None);
+    let mut short = json_of(&h.tools().join("ident-raw.json"));
+    short["container"]["properties"]["duration"] = json!(60_000_000_000u64);
+    fs::write(h.tools().join("ident-short.json"), short.to_string()).unwrap();
+    let path = h.tools().join("mkvmerge.json");
+    let mut answers = json_of(&path);
+    let first = json!({"args_contain": ["-J", "title_t00.mkv"], "stdout": "ident-short.json"});
+    answers["responses"].as_array_mut().unwrap().insert(0, first);
+    fs::write(&path, answers.to_string()).unwrap();
+    let id = common::held_after_copy(&h, "movie-direct");
+    let left = extract_dir(&h, &id, KEY).join("left-by-the-first.bin");
+    let marker = left.clone();
+    h.on_spawn(&["-J", "title_t00.mkv"], move || fs::write(&marker, b"first").unwrap());
+    let mut c = copy_client(&h);
+    common::approve_titles(&mut c, &id, 0);
+    wait_filed(&h, &id);
+    let failed = events(&h, &id).into_iter().filter(|e| matches!(e, Event::TitleVerifyFailed { second: false, .. }));
+    assert_eq!(failed.count(), 1);
+    assert_eq!(extractions_of(&h, KEY).len(), 2);
+    assert!(!left.exists(), "the folder was not emptied");
+    assert_eq!(files_under(&extract_dir(&h, &id, KEY)), set(&["title_t00.mkv"]));
+    assert!(h.job_dir(&id).join(KEY).join("attempt-1").join("extract.txt").is_file());
+    assert_eq!(common::title(&h.record(&id), KEY).verify_failures, 1);
+}
+
+/// T36-R22: a cancelled extraction fails as Unknown from Extracting with ExtractFailed; a retry empties the title's
+/// folder and extracts it again, and the job files.
+#[test]
+fn a_cancelled_extraction_fails_and_extracts_again_on_retry() {
+    let h = copy_harness(None);
+    fs::write(h.tools().join("makemkvcon64.json"), common::hanging(&h, KEY, 3)).unwrap();
+    common::hold_without_watchdogs(&h);
+    let id = common::held_after_copy(&h, "movie-direct");
+    let mut c = copy_client(&h);
+    common::approve_titles(&mut c, &id, 0);
+    common::wait_taken(&h, "4");
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct-copy/makemkvcon64.json");
+    fs::copy(base, h.tools().join("makemkvcon64.json")).unwrap();
+    fs::write(extract_dir(&h, &id, KEY).join("left-by-the-cut.bin"), b"partial").unwrap();
+    c.ok("cancel", json!({"job": id}));
+    h.wait("Failed", |h| h.state_of(&id) == "Failed");
+    h.settle();
+    let record = h.record(&id);
+    assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Extracting) });
+    let unknown = Failure { class: FailureClass::Unknown, output: None };
+    assert_eq!(h.transitions(&id).pop().unwrap().event, Some(Event::ExtractFailed { failure: unknown }));
+    c.ok("retry", json!({"job": id}));
+    wait_filed(&h, &id);
+    let retried = h.transitions(&id).into_iter().find(|line| line.event == Some(Event::Retry));
+    assert_eq!(retried.unwrap().actions, [Action::EmptyTitleDirectory, Action::ExtractTitle]);
+    assert_eq!(extractions_of(&h, KEY).len(), 2);
+    assert_eq!(files_under(&extract_dir(&h, &id, KEY)), set(&["title_t00.mkv"]));
+}
+
+/// T36-R14, spec 7: with staging too short for the wanted titles before the extraction, the job waits in AwaitingSpace
+/// to return to Extracting; once room is there its timed check returns it by itself, and it extracts and files.
+#[test]
+fn staging_short_before_the_extraction_waits_for_space() {
+    let h = copy_harness(None);
+    let id = common::held_after_copy(&h, "movie-direct");
+    let staging = h.staging().to_str().unwrap().to_string();
+    h.shares().set_free(&staging, 1);
+    let mut c = copy_client(&h);
+    common::approve_titles(&mut c, &id, 0);
+    h.wait("AwaitingSpace", |h| h.state_of(&id) == "AwaitingSpace");
+    h.settle();
+    let record = h.record(&id);
+    assert_eq!(record.state, State::AwaitingSpace { return_to: Box::new(State::Extracting) });
+    let message = record.message.unwrap_or_default();
+    assert!(message.starts_with(&format!("{staging} needs ")), "{message}");
+    assert!(extractions(&h).is_empty());
+    h.shares().set_free(&staging, u64::MAX);
+    h.timers().fire_lasting(lazymkv_engine::SPACE_CHECK_MINUTES);
+    wait_filed(&h, &id);
+    assert!(events(&h, &id).contains(&Event::SpaceFreed));
+    assert_eq!(extractions(&h).len(), 1, "{:?}", extractions(&h));
+}
+
+// Phase 3 pull request 6, Task 11: an extraction runs `makemkvcon`, so it takes the disc phase's token after the
+// file-phase slot, and keeps its place in the slot while it waits for the token (T36-R16, T36-R23; spec 10.4).
+
+/// The second disc of these tests: a synthetic volume, as the harness builds any disc but its first scenario's, whose
+/// runs the stand-ins answer as they answer movie-direct's.
+const SECOND: &str = "disc-b";
+
+/// How many `makemkvcon` runs the engine has asked for, the one a hold keeps from starting included.
+fn makemkvcon_runs(h: &Harness) -> usize {
+    let makemkvcon = |spawn: &&Spawn| {
+        spawn.program.file_stem().is_some_and(|stem| stem.to_string_lossy().starts_with("makemkvcon"))
+    };
+    h.spawns().iter().filter(makemkvcon).count()
+}
+
+/// Takes the first disc out of tok0, whose job was held after its copy, puts `SECOND` in, and waits until the engine
+/// has noted it there and has nothing left to do: the second disc's job ID. Its scan does not wait for lookups it has
+/// no recording of.
+fn second_disc(h: &Harness) -> String {
+    h.scan_waits_for_lookups(false);
+    h.remove("tok0");
+    h.insert("tok0", SECOND);
+    let fingerprint = h.fingerprint(SECOND);
+    h.wait("the second disc noted", |h| h.drives_json()["drives"]["tok0"]["fingerprint"] == json!(fingerprint));
+    h.settle();
+    format!("{}-1", fingerprint.to_ascii_lowercase())
+}
+
+/// The position among the spawns of the first one whose arguments hold every one of `needles`.
+fn spawn_at(h: &Harness, needles: &[&str]) -> usize {
+    let holds = |spawn: &Spawn| needles.iter().all(|needle| spawn.args.iter().any(|arg| arg.contains(needle)));
+    h.spawns().iter().position(holds).unwrap_or_else(|| panic!("no spawn holds {needles:?}"))
+}
+
+/// Waits until the job `id` is held after its copy.
+fn wait_held_after_copy(h: &Harness, id: &str) {
+    let held = State::NeedsReview { held: Held::AfterCopy };
+    h.wait("held after the copy", |h| h.job_ids().iter().any(|job| job == id) && h.record(id).state == held);
+}
+
+/// The first job is held after its copy; the second disc goes in and its copy is held before it starts, so the second
+/// job holds the disc phase's token; then the first job is approved. Gives the client, the first job, the second job
+/// and the hold on the second disc's copy.
+fn approved_during_another_discs_copy(h: &Harness) -> (Client, String, String, common::ProbeHold) {
+    let a = common::held_after_copy(h, "movie-direct");
+    let copy = common::ProbeHold::on(h, &["backup"]);
+    let b = second_disc(h);
+    assert!(copy.wait_reached(), "the second disc's copy never started");
+    let mut c = copy_client(h);
+    common::approve_titles(&mut c, &a, 0);
+    h.settle();
+    (c, a, b, copy)
+}
+
+/// Review focus 2, spec 10.4: a disc put in while titles are extracted waits for the extraction. No job is made for it
+/// and no second `makemkvcon` starts while the extraction runs; once it ends the disc's job starts, and both jobs end.
+#[test]
+fn a_disc_put_in_during_an_extraction_waits_for_it() {
+    let h = copy_harness(None);
+    let a = common::held_after_copy(&h, "movie-direct");
+    let extraction = common::ProbeHold::on(&h, &["mkv", "file:", KEY]);
+    let mut c = copy_client(&h);
+    common::approve_titles(&mut c, &a, 0);
+    assert!(extraction.wait_reached(), "the extraction never started");
+    let runs = makemkvcon_runs(&h);
+    let b = second_disc(&h);
+    assert_eq!(h.job_ids(), vec![a.clone()], "a job was made for the second disc");
+    assert_eq!(makemkvcon_runs(&h), runs, "a second makemkvcon started during the extraction");
+    assert_eq!(h.state_of(&a), "Extracting");
+    extraction.release();
+    wait_filed(&h, &a);
+    wait_held_after_copy(&h, &b);
+    let extracted = spawn_at(&h, &["mkv", "file:", KEY]);
+    assert!(spawn_at(&h, &["backup"]) < extracted, "the first disc's copy");
+    let reads = h.spawns().into_iter().enumerate().filter(|(_, spawn)| spawn.args.iter().any(|arg| arg == "disc:0"));
+    let after: Vec<usize> = reads.map(|(at, _)| at).filter(|at| *at > extracted).collect();
+    assert!(!after.is_empty(), "the second disc was never read after the extraction");
+}
+
+/// T36-R16: titles are not extracted while another disc's `makemkvcon` runs. The held job approved during the second
+/// disc's copy takes its place in the slot and waits for the token; once the copy has ended and its disc is ejected,
+/// the extraction runs and the job is filed.
+#[test]
+fn an_approval_during_another_discs_rip_extracts_after_it() {
+    let h = copy_harness(None);
+    let (mut c, a, b, copy) = approved_during_another_discs_copy(&h);
+    assert_eq!(h.record(&a).state, State::NeedsReview { held: Held::AfterCopy });
+    assert!(!events(&h, &a).iter().any(|event| matches!(event, Event::ReviewApproved { .. })));
+    assert!(extractions(&h).is_empty(), "{:?}", extractions(&h));
+    // A second approval while the first waits for the token is refused, so the place has one event to free it.
+    let overrides = json!({"titles": [{"title": 1, "role": "feature"}]});
+    let refused = c.err("review_action", json!({"job": a, "action": "approve", "overrides": overrides}));
+    assert_eq!(refused, format!("job {a} is already being answered"));
+    copy.release();
+    wait_filed(&h, &a);
+    wait_held_after_copy(&h, &b);
+    let ejected = h.transitions(&b).into_iter().position(|line| line.new == State::Ejected { after_copy: true });
+    assert!(ejected.is_some(), "the second disc was not ejected");
+    let scans_copy = |spawn: &Spawn| {
+        spawn.args.iter().any(|arg| arg == "info") && spawn.args.iter().any(|arg| arg.starts_with("file:"))
+    };
+    let copy_scans: Vec<usize> =
+        h.spawns().iter().enumerate().filter(|(_, spawn)| scans_copy(spawn)).map(|(at, _)| at).collect();
+    assert_eq!(copy_scans.len(), 2, "{copy_scans:?}");
+    assert!(copy_scans[1] < spawn_at(&h, &["mkv", "file:", KEY]), "the extraction ran before the second copy's scan");
+    assert_eq!(extractions(&h).len(), 1, "{:?}", extractions(&h));
+}
+
+/// Phase 3 design, part 6.8, T36-R16: a job discarded while its approval waits for the token, with its place in the
+/// slot, leaves both: its approval is never delivered once the token is free, and the next job's file phase is
+/// granted the place.
+#[test]
+fn a_job_discarded_while_it_waits_for_the_token_leaves_both_queues() {
+    let h = copy_harness(None);
+    let (mut c, a, b, copy) = approved_during_another_discs_copy(&h);
+    assert_eq!(c.ok("discard", json!({"job": a})), Value::Null);
+    assert_eq!(h.state_of(&a), "Discarded");
+    copy.release();
+    wait_held_after_copy(&h, &b);
+    h.settle();
+    assert_eq!(h.state_of(&a), "Discarded");
+    assert!(!events(&h, &a).iter().any(|event| matches!(event, Event::ReviewApproved { .. })));
+    assert!(extractions(&h).is_empty(), "{:?}", extractions(&h));
+    common::approve_titles(&mut c, &b, 0);
+    h.wait("the next job's extraction", |h| extractions(h).iter().any(|args| args.iter().any(|arg| arg.contains(&b))));
+    assert!(events(&h, &b).iter().any(|event| matches!(event, Event::ReviewApproved { .. })));
+}
+
+/// Design part 7.3, T36-R16: an approval delivered once the token is free whose transition cannot be persisted leaves
+/// the job held, gives its place in the slot back with the job.log line of an undelivered grant, and gives the token
+/// back, so the next job's file phase is granted and extracts.
+#[test]
+fn an_approval_that_cannot_be_persisted_once_the_token_is_free_gives_its_place_back() {
+    let h = copy_harness(None);
+    let (mut c, a, b, copy) = approved_during_another_discs_copy(&h);
+    let refused = a.clone();
+    h.refuse_persists(move |record, transition| {
+        record.id == refused && matches!(transition.event, Some(Event::ReviewApproved { .. }))
+    });
+    copy.release();
+    wait_held_after_copy(&h, &b);
+    let line = "ReviewApproved was not delivered: its transition could not be persisted";
+    let job_log = |h: &Harness| fs::read_to_string(h.job_dir(&a).join("job.log")).unwrap_or_default();
+    h.wait("the undelivered approval's line", |h| job_log(h).contains(line));
+    h.settle();
+    h.allow_persists();
+    assert_eq!(h.record(&a).state, State::NeedsReview { held: Held::AfterCopy });
+    assert!(extractions(&h).is_empty(), "{:?}", extractions(&h));
+    common::approve_titles(&mut c, &b, 0);
+    h.wait("the next job's extraction", |h| extractions(h).iter().any(|args| args.iter().any(|arg| arg.contains(&b))));
+    assert_eq!(h.record(&a).state, State::NeedsReview { held: Held::AfterCopy });
+}
+
+/// T36-R23: a share lost during an extraction (staging does not answer its space check) makes the job wait to return
+/// to Extracting; its re-check asks staging alone, so a library that does not answer does not keep it waiting, and
+/// the job returns and extracts.
+#[test]
+fn a_share_lost_during_an_extraction_waits_and_returns() {
+    let h = copy_harness(None);
+    let a = common::held_after_copy(&h, "movie-direct");
+    let (staging, library) = (h.staging().to_str().unwrap().to_string(), h.library().to_str().unwrap().to_string());
+    h.shares().set_reach(&staging, Reach::Unreachable("cable out".into()));
+    let mut c = copy_client(&h);
+    common::approve_titles(&mut c, &a, 0);
+    h.wait("AwaitingShare", |h| h.state_of(&a) == "AwaitingShare");
+    h.settle();
+    assert_eq!(h.record(&a).state, State::AwaitingShare { return_to: Box::new(State::Extracting) });
+    assert!(extractions(&h).is_empty());
+    let extraction = common::ProbeHold::on(&h, &["mkv", "file:", KEY]);
+    h.shares().set_reach(&library, Reach::Unreachable("cable out".into()));
+    h.shares().set_reach(&staging, Reach::Reachable);
+    let asked = h.shares().reaches(&library);
+    assert_eq!(c.ok("retry", json!({"job": a})), Value::Null);
+    assert!(extraction.wait_reached(), "the job did not return to extract");
+    assert_eq!(h.shares().reaches(&library), asked, "the library was asked");
+    assert!(events(&h, &a).contains(&Event::ShareBack));
+    h.shares().set_reach(&library, Reach::Reachable);
+    extraction.release();
+    wait_filed(&h, &a);
+}
+
+/// T36-R16: a Retry of a failed extraction is granted its place in the slot and waits for the token while another
+/// disc's copy runs; a second `retry` meanwhile adds nothing. The extraction runs once the copy has ended, the job is
+/// filed and frees its place, so the next job's file phase is granted.
+#[test]
+fn a_retried_extraction_waits_for_the_token_with_its_place() {
+    let h = copy_harness(None);
+    fs::write(h.tools().join("makemkvcon64.json"), common::hanging(&h, KEY, 3)).unwrap();
+    common::hold_without_watchdogs(&h);
+    let a = common::held_after_copy(&h, "movie-direct");
+    let mut c = copy_client(&h);
+    common::approve_titles(&mut c, &a, 0);
+    common::wait_taken(&h, "4");
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct-copy/makemkvcon64.json");
+    fs::copy(base, h.tools().join("makemkvcon64.json")).unwrap();
+    c.ok("cancel", json!({"job": a}));
+    h.wait("Failed", |h| h.state_of(&a) == "Failed");
+    let copy = common::ProbeHold::on(&h, &["backup"]);
+    let b = second_disc(&h);
+    assert!(copy.wait_reached(), "the second disc's copy never started");
+    assert_eq!(c.ok("retry", json!({"job": a})), Value::Null);
+    assert_eq!(c.ok("retry", json!({"job": a})), Value::Null);
+    h.settle();
+    assert_eq!(h.state_of(&a), "Failed");
+    assert_eq!(extractions_of(&h, KEY).len(), 1, "{:?}", extractions(&h));
+    copy.release();
+    h.wait("the retry delivered", |h| events(h, &a).contains(&Event::Retry));
+    wait_filed(&h, &a);
+    assert_eq!(events(&h, &a).iter().filter(|event| **event == Event::Retry).count(), 1);
+    wait_held_after_copy(&h, &b);
+    common::approve_titles(&mut c, &b, 0);
+    h.wait("the next job's extraction", |h| extractions(h).iter().any(|args| args.iter().any(|arg| arg.contains(&b))));
+}
+
+/// T36-R16, fix round 1 of Task 11: a `rip_again` on a job whose approval waits for the token with its place in the
+/// slot only arms it, and the job keeps its place: it is extracted once the token is free, and the next job's approval
+/// is not granted while the first job's file phase runs, only once it is filed.
+#[test]
+fn a_rip_again_on_a_job_waiting_for_the_token_keeps_its_place() {
+    let h = copy_harness(None);
+    let (mut c, a, b, copy) = approved_during_another_discs_copy(&h);
+    assert_eq!(c.ok("rip_again", json!({"job": a})), Value::Null);
+    let probe = common::ProbeHold::new(&h);
+    copy.release();
+    assert!(probe.wait_reached(), "the first job never reached its Probe");
+    wait_held_after_copy(&h, &b);
+    common::approve_titles(&mut c, &b, 0);
+    h.settle();
+    assert_eq!(h.state_of(&a), "Inspecting");
+    let approved = |event: &Event| matches!(event, Event::ReviewApproved { .. });
+    assert!(!events(&h, &b).iter().any(approved), "B was granted A's place");
+    probe.release();
+    wait_filed(&h, &a);
+    assert!(h.record(&a).rip_again);
+    h.wait("the next job's extraction", |h| extractions(h).iter().any(|args| args.iter().any(|arg| arg.contains(&b))));
+}

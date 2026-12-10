@@ -889,13 +889,26 @@ impl Harness {
     /// persisted so far) until the owner stopped after persisting that transition and before running any of its
     /// actions, and joins the engine's threads. It has no shortcut for an event seen before it was armed, so a test arms
     /// it before the event can happen. A transition that keeps its state, as a TitleVerifyFailed in Ripping does, can be
-    /// stopped at only this way (review round 1, V12). Def: PR #6 review (V12). Use: engine_restart.rs.
+    /// stopped at only this way (review round 1, V12). Def: PR #6 review (V12); split into `stop_at_event` and
+    /// `stopped_at_event` in phase 3 pull request 6, Task 10. Use: engine_restart.rs.
     pub fn run_until_event(&self, what: &str, stop: impl Fn(&Event) -> bool + Send + Sync + 'static) {
-        {
-            let mut hook = lock(&self.hook);
-            hook.0 = Some(StopAt::Event(Box::new(stop)));
-            hook.1.clear();
-        }
+        self.stop_at_event(stop);
+        self.stopped_at_event(what);
+    }
+
+    /// `run_until_event`'s first half: arms the stop hook for the first persisted transition whose event `stop`
+    /// accepts and returns at once, so a test can then send the request that causes the event and wait with
+    /// `stopped_at_event`. Def: phase 3 pull request 6, Task 10.
+    pub fn stop_at_event(&self, stop: impl Fn(&Event) -> bool + Send + Sync + 'static) {
+        let mut hook = lock(&self.hook);
+        hook.0 = Some(StopAt::Event(Box::new(stop)));
+        hook.1.clear();
+    }
+
+    /// `run_until_event`'s second half: hands the queued drive events to the engine, waits as `run_until` does until
+    /// the hook `stop_at_event` armed has stopped the owner (panicking naming `what` past the cap), and joins the
+    /// engine's threads. Def: phase 3 pull request 6, Task 10.
+    pub fn stopped_at_event(&self, what: &str) {
         self.deliver();
         self.wait_for_stop(&format!("run_until_event({what})"), &format!("with {what}"));
         self.stop();

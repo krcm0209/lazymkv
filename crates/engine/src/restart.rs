@@ -30,7 +30,8 @@ pub(crate) const READ_BACK_LINE: &str =
 /// EngineRestart each job is fed, the discs that are arrivals and the slot. Def: T25. Use: T25, T26.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct RestartPlan {
-    /// The oldest disc-phase job with its disc in a drive (part 5.4 way (c)).
+    /// The oldest job in Extracting, else the oldest disc-phase job with its disc in a drive (part 5.4 way (c);
+    /// T36-R16).
     pub token: Option<String>,
     /// (job id, disc_present), oldest job first.
     pub feeds: Vec<(String, bool)>,
@@ -42,18 +43,24 @@ pub(crate) struct RestartPlan {
     pub slot_holders: Vec<String>,
     /// Ejected { after_copy: false } jobs, oldest first.
     pub slot_queue: Vec<String>,
+    /// Ejected { after_copy: true } jobs, oldest first, each fed the hold after its copy (T36-R24).
+    pub held_after_copy: Vec<String>,
 }
 
 /// The restart of design part 5.10 over the loaded jobs, the discs in the drives and drives.json. The jobs go oldest
 /// first, by (`created_unix`, `id`), and Filed, Discarded, NeedsReview and Failed jobs are not fed. The token goes to
-/// the first disc-phase job whose fingerprint a present disc carries, which is fed `disc_present` true; every other
-/// disc-phase job is fed false and waits for its disc. Every other fed job is fed true exactly when a present disc
+/// the first job in Extracting, whose extraction runs `makemkvcon` (T36-R16), and when there is none to the first
+/// disc-phase job whose fingerprint a present disc carries, which is fed `disc_present` true; every other disc-phase
+/// job is fed false and waits for its disc, so with an extraction resumed every disc-phase job waits, and its disc is
+/// an arrival that waits for the token as any arrival does. Every other fed job is fed true exactly when a present disc
 /// carries its fingerprint. In drive-id order, the token job's drive (the first holding its fingerprint) is noted
 /// (S71), and so is a drive whose drives.json record has the same fingerprint with `handled` true (L1a), unless its disc
 /// is that of a disc-phase job fed false: that job waits for its disc, so the disc is an arrival whatever the record
 /// says, and is routed to it as MediaArrived once the token is free (Ruling R25.c1, design part 5.10). Every other
-/// drive is an arrival (L1). The slot follows Ruling S72: a job in Inspecting, Decided, Remuxing or Verified, or waiting to return
-/// to one of them, holds it; an `Ejected { after_copy: false }` job queues for it.
+/// drive is an arrival (L1). The slot follows Ruling S72: a job in Extracting, Inspecting, Decided, Remuxing or
+/// Verified, or waiting to return to one of them, holds it (T36-R16: an extraction is entered through the slot); an
+/// `Ejected { after_copy: false }` job queues for it. An `Ejected { after_copy: true }` job is listed in
+/// `held_after_copy`, so the restart feeds it the hold after its copy too (T36-R24).
 ///
 /// `present`: each drive with a disc, and its fingerprint (None when the walk failed). Def: T25. Use: T25.
 pub(crate) fn plan_restart(
@@ -68,8 +75,11 @@ pub(crate) fn plan_restart(
     let drive_of = |fingerprint: &str| {
         present.iter().find(|(_, found)| found.as_deref() == Some(fingerprint)).map(|(drive, _)| drive.clone())
     };
-    let token = fed.iter().find(|job| job.state.is_disc_phase() && drive_of(&job.fingerprint).is_some());
-    let token_drive = token.and_then(|job| drive_of(&job.fingerprint));
+    // T36-R16: an extraction runs `makemkvcon`, and it resumes first; every disc-phase job then waits for its disc.
+    let extracting = fed.iter().find(|job| job.state == State::Extracting);
+    let reading = || fed.iter().find(|job| job.state.is_disc_phase() && drive_of(&job.fingerprint).is_some());
+    let token = extracting.or_else(reading);
+    let token_drive = token.filter(|job| job.state.is_disc_phase()).and_then(|job| drive_of(&job.fingerprint));
     let token = token.map(|job| job.id.clone());
     let feeds = fed
         .iter()
@@ -103,7 +113,9 @@ pub(crate) fn plan_restart(
     let slot_holders = fed.iter().filter(|job| holds_slot(&job.state)).map(|job| job.id.clone()).collect();
     let ejected = State::Ejected { after_copy: false };
     let slot_queue = fed.iter().filter(|job| job.state == ejected).map(|job| job.id.clone()).collect();
-    RestartPlan { token, feeds, arrivals, noted, slot_holders, slot_queue }
+    let copied = State::Ejected { after_copy: true };
+    let held_after_copy = fed.iter().filter(|job| job.state == copied).map(|job| job.id.clone()).collect();
+    RestartPlan { token, feeds, arrivals, noted, slot_holders, slot_queue, held_after_copy }
 }
 
 /// Whether a job in `state` is fed EngineRestart: every state but Filed, Discarded, held and failed (design part 5.10).
@@ -111,13 +123,17 @@ fn is_fed(state: &State) -> bool {
     !matches!(state, State::Filed | State::Discarded | State::NeedsReview { .. } | State::Failed { .. })
 }
 
-/// Ruling S72: Inspecting, Decided, Remuxing and Verified hold the file-phase slot, and so does a waiting state that
-/// returns to one of them (design part 5.7: the slot is held through any wait entered after the grant). The restart
-/// sequence also seeds the slot by it, so a job failed at the restart holds no place (review round 1, V1, RR1-5).
-/// Def: T25. Use: T25, owner.rs.
+/// Ruling S72: Extracting, Inspecting, Decided, Remuxing and Verified hold the file-phase slot, and so does a waiting
+/// state that returns to one of them (design part 5.7: the slot is held through any wait entered after the grant;
+/// T36-R16, T36-R23: an extraction is entered through the slot and keeps it while it waits). The restart sequence also
+/// seeds the slot by it, so a job failed at the restart holds no place (review round 1, V1, RR1-5). Def: T25. Use:
+/// T25, owner.rs. Changed: phase 3 pull request 6, Task 11 (Extracting).
 pub(crate) fn holds_slot(state: &State) -> bool {
     let granted = |state: &State| {
-        matches!(state, State::Inspecting | State::Decided { .. } | State::Remuxing | State::Verified)
+        matches!(
+            state,
+            State::Extracting | State::Inspecting | State::Decided { .. } | State::Remuxing | State::Verified
+        )
     };
     match state {
         State::AwaitingShare { return_to }
@@ -146,11 +162,12 @@ pub(crate) fn reads_drive(state: &State) -> bool {
     }
 }
 
-/// The promise a job in `state` holds across a restart: Ripping holds Rip, Remuxing holds Remux, every other
-/// state none (design parts 5.8, 5.10). Def: T25. Use: T25.
+/// The promise a job in `state` holds across a restart: Ripping, Copying and Extracting hold Rip (T36-R14), Remuxing
+/// holds Remux, every other state none (design parts 5.8, 5.10). Def: T25; T36-7 adds Copying, T36-10 Extracting.
+/// Use: T25.
 pub(crate) fn held_promise(state: &State) -> Option<PromisedStep> {
     match state {
-        State::Ripping => Some(PromisedStep::Rip),
+        State::Ripping | State::Copying | State::Extracting => Some(PromisedStep::Rip),
         State::Remuxing => Some(PromisedStep::Remux),
         _ => None,
     }
@@ -347,7 +364,7 @@ mod tests {
             format: JOB_FORMAT.to_string(), id: id.to_string(), fingerprint: fingerprint.to_string(), disc_id: None,
             drive: "tok0".to_string(), created_unix: created, updated_unix: created, state, message: None,
             rip_again: false, profile: JOB_PROFILE_FILE.to_string(), plan: None, titles: vec![], filed_unix: None,
-            collisions: vec![], notes: vec![], tuning_copy: None, rip_deleted_unix: None,
+            collisions: vec![], notes: vec![], tuning_copy: None, rip_deleted_unix: None, copy_read_failures: 0,
         }
     }
 
@@ -454,6 +471,63 @@ mod tests {
         assert_eq!(plan.slot_queue, vec!["ccc-1".to_string(), "bbb-1".to_string()]);
     }
 
+    /// T36-R16, T36-R23: a job in Extracting entered it through the slot and keeps its place across a restart, and so
+    /// does a job waiting to return to it; a job held after its copy, or failed in Extracting, holds none.
+    #[test]
+    fn an_extracting_job_holds_the_slot_across_a_restart() {
+        assert!(holds_slot(&State::Extracting));
+        assert!(holds_slot(&State::AwaitingShare { return_to: back(State::Extracting) }));
+        assert!(holds_slot(&State::AwaitingSpace { return_to: back(State::Extracting) }));
+        assert!(holds_slot(&State::AwaitingTool { return_to: back(State::Extracting) }));
+        assert!(!holds_slot(&State::NeedsReview { held: Held::AfterCopy }));
+        assert!(!holds_slot(&State::Failed { class: FailureClass::Unknown, from: back(State::Extracting) }));
+        assert!(!holds_slot(&State::Copying));
+        let jobs = [
+            record("aaa-1", "AAA", 10, State::Extracting),
+            record("bbb-1", "BBB", 20, State::AwaitingSpace { return_to: back(State::Extracting) }),
+            record("ccc-1", "CCC", 30, State::Ejected { after_copy: false }),
+        ];
+        let plan = plan_restart(&jobs, &present(&[]), &drives(&[]));
+        assert_eq!(plan.slot_holders, vec!["aaa-1".to_string(), "bbb-1".to_string()]);
+        assert_eq!(plan.slot_queue, vec!["ccc-1".to_string()]);
+    }
+
+    /// T36-R16: the token goes to the oldest job in Extracting before any disc-phase job, even an older one whose disc
+    /// is in. That job is fed `disc_present` false and waits for its disc, which is an arrival, routed to it once the
+    /// extraction gives the token up, as any disc that waits for the token is.
+    #[test]
+    fn a_restart_gives_the_token_to_the_extraction_first() {
+        let jobs = [
+            record("aaa-1", "AAA", 10, State::Copying),
+            record("ccc-1", "CCC", 30, State::Extracting),
+            record("bbb-1", "BBB", 20, State::Extracting),
+        ];
+        let discs = present(&[("tok0", Some("AAA")), ("tok1", Some("BBB"))]);
+        let plan = plan_restart(&jobs, &discs, &drives(&[("tok0", Some("AAA"), true), ("tok1", Some("BBB"), true)]));
+        assert_eq!(plan.token.as_deref(), Some("bbb-1"));
+        let feeds = [("aaa-1".to_string(), false), ("bbb-1".to_string(), true), ("ccc-1".to_string(), false)];
+        assert_eq!(plan.feeds, feeds);
+        assert_eq!(plan.arrivals, vec!["tok0".to_string()]);
+        assert_eq!(plan.noted, vec!["tok1".to_string()]);
+    }
+
+    /// T36-R24: a job left in `Ejected { after_copy: true }` is fed EngineRestart, which gives it nothing to do, and is
+    /// listed to be fed the hold after its copy. It does not queue for the slot, and a held job is not listed again.
+    #[test]
+    fn a_restart_lists_a_job_left_ejected_after_its_copy() {
+        let jobs = [
+            record("bbb-1", "BBB", 20, State::Ejected { after_copy: true }),
+            record("aaa-1", "AAA", 10, State::Ejected { after_copy: true }),
+            record("ccc-1", "CCC", 30, State::Ejected { after_copy: false }),
+            record("ddd-1", "DDD", 40, State::NeedsReview { held: Held::AfterCopy }),
+        ];
+        let plan = plan_restart(&jobs, &present(&[]), &drives(&[]));
+        assert_eq!(plan.held_after_copy, vec!["aaa-1".to_string(), "bbb-1".to_string()]);
+        assert_eq!(plan.slot_queue, vec!["ccc-1".to_string()]);
+        let fed: Vec<&str> = plan.feeds.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(fed, ["aaa-1", "bbb-1", "ccc-1"]);
+    }
+
     /// Review round 1 (V2): a disc-phase state, or a wait returning to one, takes the drive its disc is noted in; a
     /// file-phase state, or a wait returning to one, keeps the drive it ripped in.
     #[test]
@@ -539,6 +613,58 @@ mod tests {
             assert_eq!(promises.promised(&staging, "bbb-1"), on_staging, "{name} on staging");
             assert_eq!(promises.promised(&library, "bbb-1"), on_library, "{name} on the library");
         }
+    }
+
+    /// T36-R14: a Copying job holds the copy's promise, the disc's size plus 2 percent on staging, as Rip across a
+    /// restart, and nothing on the library; a transition that leaves Copying releases it.
+    #[test]
+    fn a_copying_job_holds_its_promise_across_a_restart() {
+        use crate::space::{rebuild_promises, released_steps, volume_of, Promises};
+        use lazymkv_core::disc::disc;
+        use lazymkv_core::job::{Event, Failure};
+        use lazymkv_core::lookup::LookupInputs;
+        use lazymkv_core::plan::movie::LibraryFacts;
+        use lazymkv_core::plan::{plan as make_plan, staging_bytes_needed, PlanInputs};
+        use lazymkv_core::record::Transition;
+        use lazymkv_core::robot::parse;
+        use lazymkv_core::settings::Settings;
+        use lazymkv_platform::fakes::FakeShares;
+
+        assert_eq!(held_promise(&State::Copying), Some(PromisedStep::Rip));
+        let scan =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct-copy-plan/scan.txt");
+        let typed = disc(&parse(&fs::read_to_string(scan).unwrap())).unwrap();
+        let settings = Settings {
+            staging_root: Some("/s".into()),
+            movies_root: Some("/m".into()),
+            direct_candidates_max: 0,
+            ..Settings::default()
+        };
+        let planned = make_plan(&PlanInputs {
+            disc: &typed, fingerprint: Some("AAA"), disc_id: None, lookups: LookupInputs::default(), remembered: None,
+            overrides: None, earlier: None, sessions: &[], library: &LibraryFacts::default(), settings: &settings,
+        })
+        .unwrap();
+        assert_eq!(planned.mode, Mode::Copy);
+        let job_dir = Scratch::new("copying-promise");
+        job_dir.write("meta.json", r#"{"total_bytes": 1000000}"#);
+        let mut job = record("aaa-1", "AAA", 10, State::Copying);
+        job.plan = Some(planned.clone());
+        let shares = FakeShares::new();
+        let mut promises = Promises::default();
+        rebuild_promises(&mut promises, &shares, &job, &settings, &job_dir.0);
+        let needed = staging_bytes_needed(&planned, 1_000_000);
+        assert_eq!(promises.promised(&volume_of(&shares, "/s"), "bbb-1"), needed);
+        assert_eq!(promises.promised(&volume_of(&shares, "/m"), "bbb-1"), 0);
+        let left = |new: State, event: Event| Transition {
+            time_unix: 1, event: Some(event), old: Some(State::Copying), new, actions: vec![],
+        };
+        let done = Event::CopyDone { scan_listed_titles: true, hash_errors: false };
+        assert!(released_steps(&left(State::RipVerified { after_copy: true }, done)).contains(&PromisedStep::Rip));
+        let unknown = Failure { class: FailureClass::Unknown, output: None };
+        let failed = State::Failed { class: FailureClass::Unknown, from: back(State::Copying) };
+        let failed = left(failed, Event::CopyFailed { failure: unknown, second: false });
+        assert!(released_steps(&failed).contains(&PromisedStep::Rip));
     }
 
     #[test]

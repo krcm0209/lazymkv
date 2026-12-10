@@ -36,6 +36,10 @@ const ACCEPTED: &str = "Accepted. The job is queued to file; watch it with: lazy
 fn discarded(job: &str) -> String {
     format!("Discarded. Job {job}'s rip will be deleted (now, or when the staging share answers).")
 }
+/// Sentence 19: the line after the engine's `ok` to the answers of a job held after its copy (T36-R10).
+const EXTRACTED: &str = "Accepted. The titles are extracted from the copy now.";
+/// Sentence 20: said at a job held after its copy when no title is given a role; nothing is sent (T36-R10).
+const NO_TITLE_ANSWERED: &str = "Not answered: which title is the film. Nothing is extracted until it is answered.";
 /// The line after the engine's `ok` to the answers of a filed job (ruling T33-R13): the job is queued to file again.
 const REFILED: &str = "Accepted. The job is queued to file again; watch it with: lazymkvctl watch";
 /// The question after the last item's of a filed job; Enter is "not yet", and there is no discard (ruling T33-R13).
@@ -178,6 +182,12 @@ impl Session<'_> {
         self.doc.held == HeldAs::Filed
     }
 
+    /// Whether the job is held after its copy (T36-R19): only its identity and its titles are asked, and its answers
+    /// start the extraction.
+    fn after_copy(&self) -> bool {
+        self.doc.held == HeldAs::AfterCopy
+    }
+
     /// The sheet, then a blank line. Standard output only: the sheet holds the owner's subtitle lines.
     fn print_sheet(&mut self) {
         let _ = writeln!(self.out, "{}", review_doc::render(&self.doc));
@@ -297,9 +307,15 @@ impl Session<'_> {
     /// for a held job and `REFILED` for a filed job. With something left `unanswered` the engine holds the job again,
     /// so each gets `Accepted. The job will be held again until <what> is answered.` in place of the accepted line:
     /// `the file at <path>` for a collision (ruling T32-E26), `TITLES_UNANSWERED` or `IDENTITY_UNANSWERED` (ruling
-    /// T34-E30).
+    /// T34-E30). A job held after its copy gets `EXTRACTED` (sentence 19), and nothing is said to be left unanswered:
+    /// the engine refuses answers that give no title a role, and holds the extracted job again for what it still needs.
     fn send(&mut self, answers: &Answers, unanswered: &[String]) -> i32 {
-        let (action, accepted) = if self.filed() { ("refinalise", REFILED) } else { ("approve", ACCEPTED) };
+        let (action, accepted) = match self.doc.held {
+            HeldAs::Filed => ("refinalise", REFILED),
+            HeldAs::AfterCopy => ("approve", EXTRACTED),
+            HeldAs::Gate => ("approve", ACCEPTED),
+        };
+        let unanswered = if self.after_copy() { &[] } else { unanswered };
         match self.peer.ask("review_action", approval(&self.job, answers, action)) {
             Ok(_) if unanswered.is_empty() => {
                 let _ = writeln!(self.out, "{accepted}");

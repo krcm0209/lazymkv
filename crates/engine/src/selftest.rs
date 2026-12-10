@@ -19,7 +19,7 @@ use std::time::SystemTime;
 use lazymkv_clients::{authentication_url, user_agent, webhook_target, HttpTransport, TransportError, WebhookTarget};
 use lazymkv_core::ipc::{OutputStream, SelfTest, SelfTestCheck, WEBHOOK_SECRETS};
 use lazymkv_core::job::{Event, State, Tool};
-use lazymkv_core::plan::Kind;
+use lazymkv_core::plan::{Kind, Mode};
 use lazymkv_core::record::JobRecord;
 use lazymkv_core::settings::{version_triple, Settings};
 use lazymkv_core::toolver::{self, Standing};
@@ -34,7 +34,8 @@ use serde_json::{json, Value};
 use crate::file_phase::PARTIAL_FOLDER;
 use crate::room::{with_room, RoomDesk};
 use crate::space::{
-    make_root, planned_remux_promise, rip_check, rip_promise, staged_bytes, staged_remux_check, volume_of, Promises,
+    extract_check, make_root, planned_check, planned_remux_promise, rip_check, rip_promise, staged_bytes,
+    staged_remux_check, unreachable, volume_of, Promises, SpaceCheck,
 };
 use crate::steps::version_of;
 
@@ -806,13 +807,18 @@ fn library_root<'a>(record: &JobRecord, settings: &'a Settings) -> Option<&'a st
 /// through ShareBack (engine.md:589). `make_root` runs only once every root answered. A Planned return's CheckSpace
 /// reads staging and the plan kind's library root, so it waits on both (review round 1, V15: a library that does not
 /// answer no longer sends the job back to a CheckSpace that feeds ShareLost again); any other disc-phase return, a
-/// rip, uses staging alone (the final review's Minor 5); a file-phase return uses staging and the plan kind's library
-/// root.
+/// rip or a copy, uses staging alone (the final review's Minor 5), and so do an extraction and the CheckSpace before a
+/// copy, which read staging alone (T36-R14, T36-R23); any other file-phase return uses staging and the plan kind's
+/// library root. Changed: phase 3 pull request 6, Task 11 (Extracting, Planned in copy mode).
 fn share_back(record: &JobRecord, settings: &Settings, shares: &dyn ShareConnector) -> Option<Event> {
     let staging = settings.staging_root.as_deref()?;
     let staging_only = matches!(
         &record.state,
-        State::AwaitingShare { return_to } if return_to.is_disc_phase() && !matches!(**return_to, State::Planned { .. })
+        State::AwaitingShare { return_to } if match &**return_to {
+            State::Planned { mode } => *mode == Mode::Copy,
+            State::Extracting => true,
+            other => other.is_disc_phase(),
+        }
     );
     let library = if staging_only { None } else { library_root(record, settings) };
     let mut roots = std::iter::once(staging).chain(library);
@@ -820,9 +826,12 @@ fn share_back(record: &JobRecord, settings: &Settings, shares: &dyn ShareConnect
     (answer && make_root(staging).is_ok()).then_some(Event::ShareBack)
 }
 
-/// AwaitingSpace's re-check (Ruling S81): the CheckSpace computation of the return, `rip_check` before a rip and
-/// `staged_remux_check` of the staged files' sizes before a remux (the plan's estimate when they cannot be read; review
-/// round 1, V3), giving SpaceFreed where it gives SpaceOk. The computation runs through `with_room`, so while it is
+/// AwaitingSpace's re-check (Ruling S81): the CheckSpace computation of the return, `rip_check` before a rip,
+/// `planned_check` before a copy, a return to Planned in copy mode or to Copying (staging alone, for the disc's size
+/// plus 2 percent, T36-R14, as the CheckSpace before the copy checks it), `extract_check` before an extraction
+/// (staging alone, for the wanted titles, T36-R14) and `staged_remux_check` of the
+/// staged files' sizes before a remux (the plan's estimate when they cannot be read; review round 1, V3), giving
+/// SpaceFreed where it gives SpaceOk. The computation runs through `with_room`, so while it is
 /// short on the staging volume the rips of filed jobs go first, oldest filing first, and `log` writes sentences 18 and
 /// 19 (design parts 9.4, 9.5; T35-R25); `cancelled`, the check's cancel token, is read before each ask (ruling
 /// T35-E26). Its event is not fed, so a condition not cleared feeds nothing, ShareLost
@@ -846,13 +855,26 @@ fn space_freed(
         let meta = fs::read(job.job_dir.join("meta.json")).ok();
         let meta = meta.and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
         let disc_size = meta.and_then(|meta| meta["total_bytes"].as_u64()).unwrap_or(0);
-        let (rip, remux) = (rip_promise(plan, disc_size), planned_remux_promise(plan));
-        let mut check = || rip_check(rip, remux, staging, library, shares, promises, &record.id);
+        let copying = matches!(return_to, State::Planned { mode: Mode::Copy } | State::Copying);
+        let mut check = || {
+            if copying {
+                // Task 7's check: staging reached, then the disc's size plus 2 percent there; the library is not read.
+                if let Reach::Unreachable(why) = shares.reach(staging) {
+                    return SpaceCheck::lost(unreachable(staging, &why));
+                }
+                return planned_check(plan, disc_size, staging, None, shares, promises, &record.id);
+            }
+            let (rip, remux) = (rip_promise(plan, disc_size), planned_remux_promise(plan));
+            rip_check(rip, remux, staging, library, shares, promises, &record.id)
+        };
+        with_room(room, &record.id, &staging_volume, &mut check, log, cancelled)
+    } else if *return_to == State::Extracting {
+        let mut check = || extract_check(plan, staging, shares, promises, &record.id);
         with_room(room, &record.id, &staging_volume, &mut check, log, cancelled)
     } else {
         let library = library?;
         let mut check = || {
-            let staged = staged_bytes(staging, &record.id, plan);
+            let staged = staged_bytes(staging, &record.id, plan, &record.titles);
             staged_remux_check(staged, plan, staging, library, shares, promises, &record.id)
         };
         with_room(room, &record.id, &staging_volume, &mut check, log, cancelled)
@@ -963,6 +985,7 @@ mod tests {
             notes: vec![],
             tuning_copy: None,
             rip_deleted_unix: None,
+            copy_read_failures: 0,
         }
     }
 
@@ -1175,6 +1198,91 @@ mod tests {
         shares.set_reach("/movies", Reach::Reachable);
         assert_eq!(share_back(&waiting_for_share(State::Remuxing), &settings, &shares), Some(Event::ShareBack));
         assert_eq!(share_back(&planned(), &settings, &shares), Some(Event::ShareBack));
+    }
+
+    /// T36-R14, T36-R23: a copy, the CheckSpace before it and an extraction read staging alone, so a job waiting for
+    /// the share to return to Copying, to Extracting or to Planned in copy mode is checked on staging alone, and a
+    /// library that does not answer keeps none of them waiting. A Direct plan's return still waits for the library.
+    #[test]
+    fn a_share_recheck_of_a_copy_or_an_extraction_reaches_staging_alone() {
+        use lazymkv_core::job::State;
+        use lazymkv_core::plan::Mode;
+        let s = Scratch::new("recheck-copy");
+        let settings = Settings {
+            staging_root: Some(s.0.to_str().unwrap().to_string()),
+            movies_root: Some("/movies".to_string()),
+            ..Settings::default()
+        };
+        let shares = FakeShares::new();
+        shares.set_reach("/movies", Reach::Unreachable("cable out".to_string()));
+        for state in [State::Copying, State::Extracting, State::Planned { mode: Mode::Copy }] {
+            let name = state.as_str();
+            assert_eq!(share_back(&waiting_for_share(state), &settings, &shares), Some(Event::ShareBack), "{name}");
+        }
+        assert_eq!(shares.reaches("/movies"), 0, "the library was asked");
+        assert_eq!(share_back(&waiting_for_share(State::Planned { mode: Mode::Direct }), &settings, &shares), None);
+    }
+
+    /// A job `abc-1` in AwaitingSpace returning to `return_to`, with movie-direct-copy-plan's plan made with
+    /// `direct_candidates_max` 0 (copy mode), in `job_dir` with a meta.json of 1,000,000 bytes.
+    fn waiting_for_space_in_copy_mode(return_to: State, job_dir: &Path, settings: &Settings) -> RecheckJob {
+        use lazymkv_core::disc::disc;
+        use lazymkv_core::lookup::LookupInputs;
+        use lazymkv_core::plan::movie::LibraryFacts;
+        use lazymkv_core::plan::{plan as make_plan, Mode, PlanInputs};
+        use lazymkv_core::robot::parse;
+        let scan = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct-copy-plan/scan.txt");
+        let typed = disc(&parse(&fs::read_to_string(scan).unwrap())).unwrap();
+        let planning = Settings { direct_candidates_max: 0, ..settings.clone() };
+        let plan = make_plan(&PlanInputs {
+            disc: &typed, fingerprint: Some("ABC"), disc_id: None, lookups: LookupInputs::default(), remembered: None,
+            overrides: None, earlier: None, sessions: &[], library: &LibraryFacts::default(), settings: &planning,
+        })
+        .unwrap();
+        assert_eq!(plan.mode, Mode::Copy);
+        fs::write(job_dir.join("meta.json"), r#"{"total_bytes": 1000000}"#).unwrap();
+        let mut record = waiting_for_share(return_to.clone());
+        record.state = State::AwaitingSpace { return_to: Box::new(return_to) };
+        record.plan = Some(plan);
+        RecheckJob { record, settings: settings.clone(), job_dir: job_dir.to_path_buf() }
+    }
+
+    /// T36-R14, T36-R23: a job waiting for space to return to Planned in copy mode, or to Copying, is checked as the
+    /// CheckSpace before the copy checks it (Task 7): staging alone, for the disc's size plus 2 percent, promised as
+    /// Rip. A library with no room keeps it waiting no longer, and nothing is promised on the library.
+    #[test]
+    fn a_space_recheck_before_a_copy_runs_the_copys_check() {
+        use crate::room::NoRoom;
+        use crate::space::{Promises, PromisedStep};
+        use lazymkv_core::job::State;
+        use lazymkv_core::plan::{staging_bytes_needed, Mode};
+        let s = Scratch::new("recheck-copy-space");
+        let settings = Settings {
+            staging_root: Some("/s".to_string()),
+            movies_root: Some("/m".to_string()),
+            ..Settings::default()
+        };
+        let shares = FakeShares::new();
+        shares.set_free("/m", 0);
+        for return_to in [State::Planned { mode: Mode::Copy }, State::Copying] {
+            let name = return_to.as_str();
+            let job = waiting_for_space_in_copy_mode(return_to.clone(), &s.0, &settings);
+            let needed = staging_bytes_needed(job.record.plan.as_ref().unwrap(), 1_000_000);
+            shares.set_free("/s", needed - 1);
+            let promises = Mutex::new(Promises::default());
+            let freed = |promises: &Mutex<Promises>| {
+                space_freed(&job, &return_to, &shares, promises, &NoRoom, &|_, _| {}, &|| false)
+            };
+            assert_eq!(freed(&promises), None, "{name}: staging is short");
+            shares.set_free("/s", needed);
+            assert_eq!(freed(&promises), Some(Event::SpaceFreed), "{name}");
+            let promised = promises.lock().unwrap();
+            assert_eq!(promised.promised(&volume_of(&shares, "/s"), "other-1"), needed, "{name}");
+            assert_eq!(promised.promised(&volume_of(&shares, "/m"), "other-1"), 0, "{name}");
+            drop(promised);
+            promises.lock().unwrap().release("abc-1", PromisedStep::Rip);
+        }
+        assert_eq!(shares.free_reads("/m"), 0, "the library was read");
     }
 
     /// Ruling W21 (S81 amended): AwaitingShare's re-check also reads free space, and an error there keeps the job

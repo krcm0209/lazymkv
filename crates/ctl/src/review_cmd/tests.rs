@@ -86,7 +86,10 @@ fn doc_of(points: Vec<Point>, items: Vec<Item>) -> ReviewDoc {
             seconds: Some(6000),
             chapters: Some(12),
             bytes: Some(1_000),
+            segments: None,
             staged_path: Some("S:/made-up/title.mkv".to_string()),
+            missing_from_copy: false,
+            not_extracted: false,
             final_path: Some(FINAL.to_string()),
             role: "feature".to_string(),
             items,
@@ -1809,4 +1812,60 @@ fn a_tv_plans_identity_is_not_asked_with_all() {
     assert!(!out.contains("Which film is this?"), "{out}");
     assert_eq!(kinds(&requests), ["review", "review_action"]);
     assert_eq!(requests[1]["payload"], json!({"job": JOB, "action": "approve"}));
+}
+
+/// Sentence 19: the line after the engine's `ok` to an approval after the copy.
+const EXTRACTED: &str = "Accepted. The titles are extracted from the copy now.";
+/// Sentence 20: said at a copy hold when no title is given a role; nothing is sent.
+const NO_TITLE_ANSWERED: &str = "Not answered: which title is the film. Nothing is extracted until it is answered.";
+
+/// A job held after its copy (T36-R19): two titles, neither standing as anything, each naming a clip of the copy to
+/// play, and only the titles point to answer.
+fn copy_hold_doc() -> ReviewDoc {
+    let mut doc = titles_doc(["", ""]);
+    doc.held = HeldAs::AfterCopy;
+    doc.points[0].sentence = "Titles: the disc was copied whole. Say which title is the film. Nothing is extracted \
+                              until you do. Each title names a file of the copy to play."
+        .to_string();
+    for (title, clip) in doc.titles.iter_mut().zip(["00005", "00007"]) {
+        title.role = String::new();
+        title.final_path = None;
+        title.segments = Some(clip.trim_start_matches('0').to_string());
+        title.staged_path = Some(format!("S:/made-up/backup/BDMV/STREAM/{clip}.m2ts"));
+    }
+    doc
+}
+
+/// T36-R10, sentence 19: the guided run of a copy hold asks each title and nothing else, does not ask "File it now?",
+/// sends the one title answered, and says the titles are extracted now. The one-line form says the same.
+#[test]
+fn a_copy_hold_asks_its_titles_and_says_they_are_extracted() {
+    use lazymkv_core::remembered::TitleRole;
+    let doc = copy_hold_doc();
+    let (code, out, err, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "f\n\n", true);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(kinds(&requests), ["review", "review_action"]);
+    assert_eq!(roles_in(&requests[1]), vec![(2, TitleRole::Feature)]);
+    for each in doc.titles.iter().flat_map(|title| &title.items) {
+        assert_eq!(out.matches(&review_doc::question(each)).count(), 1, "{out}");
+    }
+    assert!(!out.contains(FILE_IT_NOW_LINE) && !out.contains(ACCEPTED), "{out}");
+    assert!(out.ends_with(&format!("{EXTRACTED}\n")), "{out}");
+    let one = format!("{KEY} title=feature");
+    let (code, out, err, requests) =
+        review(&["review", JOB, "--answer", &one, "--yes"], &doc, vec![Say::Ok(Value::Null)], "", false);
+    assert_eq!((code, err.as_str(), out.as_str()), (0, "", format!("{EXTRACTED}\n").as_str()));
+    assert_eq!(roles_in(&requests[1]), vec![(2, TitleRole::Feature)]);
+}
+
+/// Sentence 20: a copy hold whose titles are all left unanswered says what is not answered, in place of a gate's
+/// "Filing now would hold the job again", and sends nothing.
+#[test]
+fn a_copy_hold_with_its_titles_unanswered_sends_nothing() {
+    let doc = copy_hold_doc();
+    let (code, out, err, requests) = review(&["review", JOB], &doc, vec![], "\n\n", true);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(requests, vec![review_request()]);
+    assert!(out.contains(&format!("{NO_TITLE_ANSWERED}\n")), "{out}");
+    assert!(!out.contains("Filing now would hold the job again") && !out.contains(FILE_IT_NOW_LINE), "{out}");
 }

@@ -1,6 +1,7 @@
-//! The makemkvcon drivers (design parts 5.3, 5.4, 5.6): the drive listing, the scan and the rip. Each one checks that
-//! no other MakeMKV process runs, records its run with `run_recorded`, reads each line with `LineReader`, kills the
-//! run past its limits, and pauses `limits.after_kill` after any kill before it returns (S55 to S59).
+//! The makemkvcon drivers (design parts 5.3, 5.4, 5.6): the drive listing, the scan, the rip and the whole-disc copy.
+//! A scan and a rip read a disc or a copy (phase 3 PR 6). Each one checks that no other MakeMKV process runs, records
+//! its run with `run_recorded`, reads each line with `LineReader`, kills the run past its limits, and pauses
+//! `limits.after_kill` after any kill before it returns (S55 to S59).
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -44,6 +45,25 @@ pub fn drive_list_args(debug: bool) -> Vec<String> {
     args
 }
 
+/// What a scan or a rip reads: a drive, written `disc:<n>`, or a copy of a disc, written `file:<folder>` (T36-R17;
+/// the trial's F3 and F4). Def: T36-5. Use: T36-7, T36-10.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source<'a> {
+    /// The drive's `disc:` index.
+    Disc(u32),
+    /// The folder a whole-disc copy was written to.
+    Copy(&'a Path),
+}
+
+impl fmt::Display for Source<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Source::Disc(drive) => write!(f, "disc:{drive}"),
+            Source::Copy(folder) => write!(f, "file:{}", folder.display()),
+        }
+    }
+}
+
 /// The flags every scan and rip starts with: `-r`, the messages and progress to standard output, `--debug` when on,
 /// then the length, cache and profile flags (design part 5.4 step 4).
 fn job_flag_args(flags: &MakemkvFlags) -> Vec<String> {
@@ -58,20 +78,36 @@ fn job_flag_args(flags: &MakemkvFlags) -> Vec<String> {
 }
 
 /// `["-r","--messages=-stdout","--progress=-same",("--debug",)"--minlength=<m>","--cache=<c>","--profile=<p>","info",
-/// "disc:<drive>"]` (design part 5.4 step 4). Def: T13. Use: T13, T23.
-pub fn scan_args(flags: &MakemkvFlags, drive: u32) -> Vec<String> {
+/// "<source>"]` (design part 5.4 step 4; T36-R17 for a copy). Def: T13; T36-5 adds `source`. Use: T13, T23.
+pub fn scan_args(flags: &MakemkvFlags, source: Source<'_>) -> Vec<String> {
     let mut args = job_flag_args(flags);
     args.push("info".to_string());
-    args.push(format!("disc:{drive}"));
+    args.push(source.to_string());
     args
 }
 
-/// The scan's flags, then `"mkv","disc:<drive>","<title>","<dir>"` (design part 5.6 step 6). Def: T13. Use: T13, T23.
-pub fn rip_args(flags: &MakemkvFlags, drive: u32, title: u32, dir: &Path) -> Vec<String> {
+/// The scan's flags, then `"mkv","<source>","<title>","<dir>"` (design part 5.6 step 6; T36-R17 for a copy). Def:
+/// T13; T36-5 adds `source`. Use: T13, T23.
+pub fn rip_args(flags: &MakemkvFlags, source: Source<'_>, title: u32, dir: &Path) -> Vec<String> {
     let mut args = job_flag_args(flags);
     args.push("mkv".to_string());
-    args.push(format!("disc:{drive}"));
+    args.push(source.to_string());
     args.push(title.to_string());
+    args.push(dir.display().to_string());
+    args
+}
+
+/// `["-r","--messages=-stdout","--progress=-same",("--debug",)"--cache=<c>","backup","--decrypt","disc:<drive>",
+/// "<dir>"]`: the whole-disc copy, with no `--minlength` and no `--profile`, as EXP-03 and the trial ran it (spec
+/// 6.3). Def: T36-5. Use: T36-7.
+pub fn backup_args(flags: &MakemkvFlags, drive: u32, dir: &Path) -> Vec<String> {
+    let mut args = ["-r", "--messages=-stdout", "--progress=-same"].map(String::from).to_vec();
+    if flags.debug {
+        args.push("--debug".to_string());
+    }
+    args.push(format!("--cache={}", flags.cache_mb));
+    args.extend(["backup", "--decrypt"].map(String::from));
+    args.push(Source::Disc(drive).to_string());
     args.push(dir.display().to_string());
     args
 }
@@ -140,11 +176,17 @@ pub enum ScanOutcome {
 /// parts 5.3, 5.4 step 4). A scan that prints no line for `limits.no_line` before its final message is killed and
 /// fails as `Unknown` with `SCAN_SILENT` (T35-R9, T35-E5). Every call writes `out` from the start (S58). A message the
 /// table of message classes names gives `Failed` with its class and text (T35-R4), `MSG:1009` gives
-/// `ProfileRejected`, and a scan without `MSG:5011` and a `TCOUNT` line fails whatever its exit code. Def: T13.
-/// Use: T23.
-pub fn scan(ctx: &ToolCtx, program: &Path, flags: &MakemkvFlags, drive: u32, out: &Path) -> io::Result<ScanOutcome> {
+/// `ProfileRejected`, and a scan without `MSG:5011` and a `TCOUNT` line fails whatever its exit code. A copy is
+/// scanned by the same rules (T36-R12). Def: T13; T36-5 adds `source`. Use: T23.
+pub fn scan(
+    ctx: &ToolCtx,
+    program: &Path,
+    flags: &MakemkvFlags,
+    source: Source<'_>,
+    out: &Path,
+) -> io::Result<ScanOutcome> {
     let failed = |failure, message: &str| ScanOutcome::Failed { failure, message: message.to_string() };
-    let args = scan_args(flags, drive);
+    let args = scan_args(flags, source);
     let ran = run_makemkv(ctx, program, &args, out, Some(ctx.limits.scan), Call::Scan, None);
     let (run, summary, kill) = match ran {
         Ok(ran) => ran,
@@ -226,46 +268,163 @@ pub struct RipRun {
     pub summary: RunSummary,
 }
 
-/// Runs and records one title's rip into `out`, with the index guard (design part 5.6 step 6). `title` is the title's
-/// index in the scan and `source` how the guard recognises it; `dir` is the title's empty rip folder. A mismatch kills
+/// Runs and records one title's rip into `out`, with the index guard (design part 5.6 step 6). `source` is the disc or
+/// the copy it reads (T36-R17), `title` the title's index in that source's scan and `planned` how the guard
+/// recognises it; `dir` is the title's empty rip folder. A mismatch kills
 /// the rip; a licence message does not (S59). `watch.staging` is read when the rip has failed and by the stall rule;
 /// `watch.struggling` is told of a stall on a healthy share and of too many read errors (T35-R6, T35-R8). A title
 /// folder that cannot be listed fails the title, classed like any failed title (review round 1, V6); `Err` comes only
 /// from a run that could not be started or recorded, never from S55's refusal, which is `Failed`. Def: T13; T35-7
-/// replaces `staging` with `watch`. Use: T23.
+/// replaces `staging` with `watch`; T36-5 adds `source` and names the guard's title source `planned`. Use: T23.
 #[allow(clippy::too_many_arguments)]
 pub fn rip(
     ctx: &ToolCtx,
     program: &Path,
     flags: &MakemkvFlags,
-    drive: u32,
+    source: Source<'_>,
     title: u32,
-    source: TitleSource,
+    planned: TitleSource,
     dir: &Path,
     out: &Path,
     watch: &RipWatch,
 ) -> io::Result<RipRun> {
-    let call = Call::Rip { index: title, source };
-    let args = rip_args(flags, drive, title, dir);
+    let call = Call::Rip { index: title, source: planned };
+    let args = rip_args(flags, source, title, dir);
     let (run, summary, kill) = match run_makemkv(ctx, program, &args, out, None, call, Some(watch)) {
         Ok(ran) => ran,
         Err(error) => {
             let message = busy_message(error)?;
-            let run = RunResult {
-                exit_code: None,
-                lines: 0,
-                elapsed_ms: 0,
-                started_unix: ctx.host.now_unix(),
-                timed_out: false,
-                cancelled: ctx.cancel.is_cancelled(),
-                stdout: Vec::new(),
-            };
             let outcome = RipOutcome::Failed { failure: UNKNOWN, message };
-            return Ok(RipRun { outcome, run, summary: RunSummary::default() });
+            return Ok(RipRun { outcome, run: unstarted(ctx), summary: RunSummary::default() });
         }
     };
     let outcome = rip_outcome(&run, &summary, kill, dir, watch.staging);
     Ok(RipRun { outcome, run, summary })
+}
+
+/// The run of a call S55's refusal stopped before it started: no exit code, no lines and no output.
+fn unstarted(ctx: &ToolCtx) -> RunResult {
+    RunResult {
+        exit_code: None,
+        lines: 0,
+        elapsed_ms: 0,
+        started_unix: ctx.host.now_unix(),
+        timed_out: false,
+        cancelled: ctx.cancel.is_cancelled(),
+        stdout: Vec::new(),
+    }
+}
+
+/// How a whole-disc copy ended (spec 6.3, T36-R6). Def: T36-5. Use: T36-7.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CopyOutcome {
+    /// The copy printed `MSG:5070` or `MSG:5079` and no `MSG:5069`. `hash_errors` is true after `MSG:5079`.
+    Copied { hash_errors: bool },
+    /// A licence or key message, with its text.
+    Licence { message: String },
+    /// The copy failed, with its class and a message for the job's log.
+    Failed { failure: Failure, message: String },
+}
+
+/// A copy's outcome, run and summary. When another MakeMKV process stopped the copy before it started (S55), `run`
+/// has no exit code, no lines and no output, and `summary` is empty. Def: T36-5. Use: T36-7.
+#[derive(Clone, Debug)]
+pub struct CopyRun {
+    /// How the copy ended.
+    pub outcome: CopyOutcome,
+    /// How the run ended.
+    pub run: RunResult,
+    /// What the copy said.
+    pub summary: RunSummary,
+}
+
+/// Runs and records the whole-disc copy of drive `drive` into the empty folder `dir`, recorded into `out` (spec 6.3,
+/// design part 10 of phase 3). It runs as a rip does: no limit of its own, the exit wait after its final message
+/// (`MSG:5069`, `MSG:5070` or `MSG:5079`), and the rip's watchdogs through `watch` (spec 10.4; T35-R6 to T35-R8).
+/// The verdict, in this order: a complete copy killed by the exit wait gives `Copied` (T36-E24); any other kill is
+/// classed as a rip's is, with `COPY_SHARE_LOST` for a lost share; a licence message gives `Licence`; another message
+/// the table names gives its class; a complete copy gives `Copied`; a `MSG:5069` fails with sentence 2, and with no
+/// final message with sentence 1. Those two are classed as a failed rip is, with the staging share asked first
+/// (spec 10.2, T36-E24): a lost share, no space, a write error, then `MediaReadError` when the copy read a read error,
+/// else `Unknown`. `Err` comes only from a run that could not be started or recorded, never from S55's refusal, which
+/// is `Failed`. Def: T36-5. Use: T36-7.
+pub fn copy(
+    ctx: &ToolCtx,
+    program: &Path,
+    flags: &MakemkvFlags,
+    drive: u32,
+    dir: &Path,
+    out: &Path,
+    watch: &RipWatch<'_>,
+) -> io::Result<CopyRun> {
+    let args = backup_args(flags, drive, dir);
+    let (run, summary, kill) = match run_makemkv(ctx, program, &args, out, None, Call::Backup, Some(watch)) {
+        Ok(ran) => ran,
+        Err(error) => {
+            let message = busy_message(error)?;
+            let outcome = CopyOutcome::Failed { failure: UNKNOWN, message };
+            return Ok(CopyRun { outcome, run: unstarted(ctx), summary: RunSummary::default() });
+        }
+    };
+    let outcome = copy_outcome(&run, &summary, kill, watch.staging);
+    Ok(CopyRun { outcome, run, summary })
+}
+
+/// The verdict of a copy that ran, in `copy`'s order.
+fn copy_outcome(
+    run: &RunResult,
+    summary: &RunSummary,
+    kill: Kill,
+    staging: &dyn Fn() -> StagingHealth,
+) -> CopyOutcome {
+    let failed = |failure, message: String| CopyOutcome::Failed { failure, message };
+    let did_not_exit = |message: String| {
+        let health = staging();
+        let failure = classify_title_failure(health.share_healthy, health.out_of_space, summary.write_error, true);
+        failed(failure, message)
+    };
+    match kill {
+        Kill::Cancel => return failed(UNKNOWN, CANCELLED.to_string()),
+        Kill::ShareLost => {
+            let failure = Failure { class: FailureClass::Output, output: Some(OutputCause::ShareUnreachable) };
+            return failed(failure, COPY_SHARE_LOST.to_string());
+        }
+        Kill::Silence => return did_not_exit(RIP_SILENT.to_string()),
+        // A copy that printed its done line and then did not exit is finished, as `copy_is_complete` reads the
+        // same output (T36-E24).
+        Kill::ExitWait if summary.copy_complete() => {
+            return CopyOutcome::Copied { hash_errors: summary.copy_hash_errors };
+        }
+        Kill::ExitWait => return did_not_exit(format!("{EXIT_WAIT_PASSED}{DID_NOT_EXIT}")),
+        // A copy has no limit, no no-line rule and no index guard.
+        Kill::None | Kill::Limit | Kill::NoLine | Kill::LineKill => {}
+    }
+    if let Some(licence) = &summary.licence {
+        return CopyOutcome::Licence { message: licence.text.clone() };
+    }
+    if let Some((class, message)) = &summary.classed {
+        return failed(Failure { class: *class, output: None }, message.text.clone());
+    }
+    if summary.copy_complete() {
+        return CopyOutcome::Copied { hash_errors: summary.copy_hash_errors };
+    }
+    // Spec 10.2: the staging share is asked first, as for a rip that ends so (T36-E24).
+    let health = staging();
+    let failure =
+        classify_title_failure(health.share_healthy, health.out_of_space, summary.write_error, summary.read_errors);
+    if summary.copy_failed {
+        let text = copy_failed_text(&run.stdout).unwrap_or_default();
+        return failed(failure, format!("the copy failed (MSG:5069): {text}"));
+    }
+    failed(failure, format!("the copy ended without MSG:5070 (exit code {})", exit_text(run, kill)))
+}
+
+/// The text of the first `MSG:5069` line in a copy's standard output.
+fn copy_failed_text(stdout: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(stdout);
+    let line = text.lines().find(|line| line.trim_start_matches('\u{feff}').starts_with("MSG:5069,"))?;
+    let line = line.trim_start_matches('\u{feff}').trim_end_matches('\r');
+    robot::parse(line).messages.into_iter().next().map(|message| message.text)
 }
 
 /// The verdict of a rip that ran, in design part 5.6 step 6's order: the kills, the index guard, a licence message,
@@ -484,6 +643,11 @@ pub const RIP_SILENT: &str = "makemkvcon printed no line for exit_wait_min and w
 pub const RIP_SHARE_LOST: &str =
     "makemkvcon made no progress for stall_timeout_s and the staging share does not answer; the rip was ended";
 
+/// The message of a copy ended because it made no progress for `limits.stall` and the staging share did not answer:
+/// `RIP_SHARE_LOST` with `copy` in place of `rip` (sentence 3 of phase 3 PR 6). Def: T36-5. Use: T36-5, T36-8.
+pub const COPY_SHARE_LOST: &str =
+    "makemkvcon made no progress for stall_timeout_s and the staging share does not answer; the copy was ended";
+
 /// The message of a scan killed for printing no line for `limits.no_line` before its final message (sentence 9,
 /// T35-R9). Def: T35-7. Use: T35-7, T35-9.
 pub const SCAN_SILENT: &str = "the scan printed no line for stall_timeout_s and was killed";
@@ -503,6 +667,9 @@ const MAKEMKV_PROCESSES: [&str; 3] = ["makemkvcon64", "makemkvcon", "makemkv"];
 /// The prefixes of a rip's final messages (S57).
 const RIP_ENDINGS: [&str; 4] = ["MSG:5004,", "MSG:5005,", "MSG:5036,", "MSG:5037,"];
 
+/// The prefixes of a copy's final messages: failed, done, done with hash failures (S57, T36-R6).
+const COPY_ENDINGS: [&str; 3] = ["MSG:5069,", "MSG:5070,", "MSG:5079,"];
+
 /// Which kill ended a run (S56, S57). `LineKill` only ever ends a rip. Public for the drive listings, whose callers
 /// tell the kills apart by it (review round 1 of pull request 3, R31). Def: T13, public PR #14 review round 1 (R31).
 /// Use: T13, T23, T26.
@@ -518,12 +685,12 @@ pub enum Kill {
     LineKill,
     /// The owner's cancel.
     Cancel,
-    /// A rip printed no line of standard output for `limits.exit_wait` before its final message (T35-R7).
+    /// A rip or a copy printed no line of standard output for `limits.exit_wait` before its final message (T35-R7).
     Silence,
     /// A scan or a drive listing printed no line of standard output for `limits.no_line` before its final message
     /// (T35-R9, T35-E5).
     NoLine,
-    /// A rip made no progress for `limits.stall` and its staging share did not answer (T35-R6).
+    /// A rip or a copy made no progress for `limits.stall` and its staging share did not answer (T35-R6).
     ShareLost,
 }
 
@@ -572,6 +739,8 @@ enum Ending {
     Scan { seen_5011: bool },
     /// The first of `RIP_ENDINGS`.
     Rip,
+    /// The first of `COPY_ENDINGS`.
+    Copy,
 }
 
 impl Ending {
@@ -580,6 +749,7 @@ impl Ending {
             Call::DriveList => Ending::DriveList,
             Call::Scan => Ending::Scan { seen_5011: false },
             Call::Rip { .. } => Ending::Rip,
+            Call::Backup => Ending::Copy,
         }
     }
 
@@ -594,6 +764,7 @@ impl Ending {
                 *seen_5011 && line.starts_with("TCOUNT:")
             }
             Ending::Rip => RIP_ENDINGS.iter().any(|prefix| line.starts_with(prefix)),
+            Ending::Copy => COPY_ENDINGS.iter().any(|prefix| line.starts_with(prefix)),
         }
     }
 }
@@ -620,7 +791,7 @@ impl ReadErrorRate {
     }
 }
 
-/// The run all three drivers share (design part 5.3): S55's check, then `run_recorded` with no limit of its own, a
+/// The run all four drivers share (design part 5.3): S55's check, then `run_recorded` with no limit of its own, a
 /// `LineReader` fed each line, `Progress` forwarded to `ctx.on_progress`, an `IndexMismatch` answered with a kill, and
 /// a watcher that copies `ctx.cancel`, kills once `limit` has passed since the call started while no final message has
 /// come, and kills once `limits.exit_wait` has passed since the final message (S57). A final message ends the limit,
@@ -632,10 +803,10 @@ impl ReadErrorRate {
 /// The watchdogs, before the final message only (T35-R5 to T35-R9). The watcher thread of `run_watched` decides them
 /// every `WATCH_EVERY`, by `Instant`s taken from `started`; the line callback restarts their counts. Every line of
 /// standard output restarts the silence count, a `MSG:2003` line included (Z14). With `watch` None, as a scan and a
-/// listing pass, `limits.no_line` without a line kills the run as `Kill::NoLine`. With `watch`, as a rip passes:
-/// `limits.exit_wait` without a line kills it as `Kill::Silence`; each time `limits.stall` passes since the start or
-/// the last moved `PRGV`, `watch.staging` is asked on the watcher thread, and a share that does not answer kills the
-/// run as `Kill::ShareLost`, unless progress moved while it was asked, while a healthy one gives
+/// listing pass, `limits.no_line` without a line kills the run as `Kill::NoLine`. With `watch`, as a rip and a copy
+/// pass: `limits.exit_wait` without a line kills it as `Kill::Silence`; each time `limits.stall` passes since the
+/// start or the last moved `PRGV`, `watch.staging` is asked on the watcher thread, and a share that does not answer
+/// kills the run as `Kill::ShareLost`, unless progress moved while it was asked, while a healthy one gives
 /// `watch.struggling(NoProgress)` and starts the count again. A cancel raised during that check wins once the share
 /// has answered. In the line callback, more than
 /// `limits.read_error_rate` read errors within 60 s give `watch.struggling(ReadErrors)`, once per run. These kills
@@ -792,11 +963,11 @@ mod tests {
     #[test]
     fn scan_args_match_the_design() {
         assert_eq!(
-            scan_args(&flags(false), 0),
+            scan_args(&flags(false), Source::Disc(0)),
             ["-r", "--messages=-stdout", "--progress=-same", "--minlength=120", "--cache=1024", "--profile=p", "info", "disc:0"]
         );
         assert_eq!(
-            scan_args(&flags(true), 2),
+            scan_args(&flags(true), Source::Disc(2)),
             ["-r", "--messages=-stdout", "--progress=-same", "--debug", "--minlength=120", "--cache=1024", "--profile=p", "info", "disc:2"]
         );
     }
@@ -804,9 +975,63 @@ mod tests {
     #[test]
     fn rip_args_end_with_the_title_index_and_folder() {
         assert_eq!(
-            rip_args(&flags(false), 1, 3, Path::new("dir")),
+            rip_args(&flags(false), Source::Disc(1), 3, Path::new("dir")),
             ["-r", "--messages=-stdout", "--progress=-same", "--minlength=120", "--cache=1024", "--profile=p", "mkv", "disc:1", "3", "dir"]
         );
+    }
+
+    /// T36-R17 and F3, F4: a copy is scanned and extracted through `file:<folder>` with the scan's flags, a disc
+    /// through `disc:<n>`.
+    #[test]
+    fn a_copy_folder_is_written_as_file_and_a_drive_as_disc() {
+        let copy = Path::new("staging").join("j-1").join("backup");
+        assert_eq!(Source::Disc(2).to_string(), "disc:2");
+        assert_eq!(Source::Copy(&copy).to_string(), format!("file:{}", copy.display()));
+        let file = format!("file:{}", copy.display());
+        assert_eq!(
+            scan_args(&flags(false), Source::Copy(&copy)),
+            [
+                "-r", "--messages=-stdout", "--progress=-same", "--minlength=120", "--cache=1024", "--profile=p",
+                "info", file.as_str(),
+            ]
+        );
+        assert_eq!(
+            rip_args(&flags(true), Source::Copy(&copy), 17, Path::new("dir")),
+            [
+                "-r", "--messages=-stdout", "--progress=-same", "--debug", "--minlength=120", "--cache=1024",
+                "--profile=p", "mkv", file.as_str(), "17", "dir",
+            ]
+        );
+    }
+
+    /// EXP-03 and the trial: the copy runs with `-r`, the messages, the progress, `--debug` when on and the cache, then
+    /// `backup --decrypt disc:<n> <folder>`. No `--minlength` and no `--profile`.
+    #[test]
+    fn the_copy_command_has_no_minlength_and_no_profile() {
+        assert_eq!(
+            backup_args(&flags(false), 0, Path::new("backup")),
+            ["-r", "--messages=-stdout", "--progress=-same", "--cache=1024", "backup", "--decrypt", "disc:0", "backup"]
+        );
+        assert_eq!(
+            backup_args(&flags(true), 2, Path::new("backup")),
+            [
+                "-r", "--messages=-stdout", "--progress=-same", "--debug", "--cache=1024", "backup", "--decrypt",
+                "disc:2", "backup",
+            ]
+        );
+    }
+
+    /// T36-R6: a copy's exit wait starts at its `MSG:5069`, `MSG:5070` or `MSG:5079`, and at no rip's final message.
+    #[test]
+    fn a_copy_ends_at_5069_5070_or_5079() {
+        for line in ["MSG:5069,0,0,\"x\",\"x\"", "MSG:5070,128,0,\"x\",\"x\"", "MSG:5079,0,0,\"x\",\"x\""] {
+            assert!(Ending::of(&Call::Backup).is_final(line), "{line}");
+        }
+        for line in ["MSG:5036,0,1,\"x\",\"x\",\"1\"", "MSG:5005,0,1,\"x\",\"x\",\"1\"", "MSG:5081,0,0,\"x\",\"x\"",
+            "MSG:5072,0,0,\"x\",\"x\"", "MSG:50700,0,0,\"x\",\"x\""]
+        {
+            assert!(!Ending::of(&Call::Backup).is_final(line), "{line}");
+        }
     }
 
     #[test]

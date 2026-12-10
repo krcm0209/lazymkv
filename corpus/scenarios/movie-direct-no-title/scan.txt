@@ -1,0 +1,10 @@
+MSG:1005,0,1,"MakeMKV v2.0.0 win(x64-release) started","%1 started","MakeMKV v2.0.0 win(x64-release)"
+MSG:5011,0,0,"Operation successfully completed","Operation successfully completed"
+TCOUNT:0
+CINFO:1,6209,"Blu-ray disc"
+CINFO:2,0,"Synthetic Movie"
+CINFO:28,0,"eng"
+CINFO:29,0,"English"
+CINFO:30,0,"Synthetic Movie"
+CINFO:32,0,"SYNTHETIC_MOVIE"
+CINFO:33,0,"0"

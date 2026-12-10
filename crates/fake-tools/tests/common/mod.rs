@@ -13,13 +13,14 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use lazymkv_core::ipc::{read_reply, Envelope, Reply};
-use lazymkv_core::job::{Event, State};
+use lazymkv_core::job::{Event, Held, State};
 use lazymkv_core::record::{JobRecord, TitleRecord};
 use lazymkv_core::review_doc::{answers_of, ItemKind, ReviewDoc};
 use lazymkv_core::tracks::subtitle::SubtitleTrack;
 use lazymkv_core::tracks::SubtitleRole;
 use lazymkv_engine::testkit::{ci_factor, Harness};
 use lazymkv_platform::IpcConnector;
+use lazymkv_tools::Limits;
 use serde_json::{json, Value};
 
 /// The tests' own waits: 20 s, times `ci_factor` wherever a test waits for something to happen (Rulings R29.c2,
@@ -186,6 +187,28 @@ pub fn held(h: &Harness, disc: &str) -> String {
     id
 }
 
+/// The test settings of a copy: `direct_candidates_max` 0, so no film is ripped directly and a plan with candidates is
+/// in copy mode (T34-R4).
+pub fn copy_only() -> Value {
+    json!({"keep_tuning_evidence": false, "drive_settle_s": 0, "drive_ready_timeout_s": 1, "direct_candidates_max": 0})
+}
+
+/// Inserts `disc` in tok0, waits until its job is held for review (`NeedsReview`) and asserts the hold is the one after
+/// the copy (`Held::AfterCopy`): the job's ID.
+pub fn held_after_copy(h: &Harness, disc: &str) -> String {
+    let id = held(h, disc);
+    let state = h.record(&id).state;
+    assert!(matches!(state, State::NeedsReview { held: Held::AfterCopy }), "held after the copy, not {state:?}");
+    id
+}
+
+/// Approves the job `id`, held after its copy, giving title `film` the role of the film and naming no other title
+/// (T36-R9: a title the answers do not name is not wanted).
+pub fn approve_titles(c: &mut Client, id: &str, film: u32) {
+    let overrides = json!({"titles": [{"title": film, "role": "feature"}]});
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": overrides}));
+}
+
 /// Inserts `movie-direct` (with `movie-direct-two-subs` among the harness's scenarios) after putting a file at its final
 /// path, and waits until the job is held at the disposition gate for that path_collision: the job's ID and the colliding
 /// file's path.
@@ -311,16 +334,24 @@ pub fn remux_subtitle_tracks(h: &Harness) -> Vec<String> {
 }
 
 /// A hold on the next spawn whose arguments hold `-show_streams`, the stand-in ffprobe of a job's Probe, so that job
-/// keeps the file-phase slot until `release` (`Harness::on_spawn`). The held spawn waits at most `WAIT` times
-/// `ci_factor`. Dropping the hold releases it, so a failing test never leaves the engine's stop waiting for the step.
+/// keeps the file-phase slot until `release` (`Harness::on_spawn`); `on` holds the next spawn of other needles. The
+/// held spawn waits at most `WAIT` times `ci_factor`. Dropping the hold releases it, so a failing test never leaves the
+/// engine's stop waiting for the step.
 pub struct ProbeHold(Arc<(Mutex<(bool, bool)>, Condvar)>);
 
 impl ProbeHold {
-    /// Arms the hold on `h`: (reached, released) start false.
+    /// Arms the hold on `h`'s next Probe: (reached, released) start false.
     pub fn new(h: &Harness) -> ProbeHold {
+        ProbeHold::on(h, &["-show_streams"])
+    }
+
+    /// Arms the hold on `h`'s next spawn whose arguments hold each of `needles` (`Harness::on_spawn`), so the step that
+    /// spawns it waits there before the run starts. Added by Task 11 of phase 3's pull request 6 to hold an extraction
+    /// or a copy and then let it go on.
+    pub fn on(h: &Harness, needles: &[&str]) -> ProbeHold {
         let shared = Arc::new((Mutex::new((false, false)), Condvar::new()));
         let hook = Arc::clone(&shared);
-        h.on_spawn(&["-show_streams"], move || {
+        h.on_spawn(needles, move || {
             let (lock, wake) = &*hook;
             let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
             state.0 = true;
@@ -417,4 +448,44 @@ pub fn remuxes_of(h: &Harness, key: &str) -> usize {
         spawn.program.file_stem().is_some_and(|stem| stem == "mkvmerge") && remux
     });
     remuxes.filter(|spawn| spawn.args.iter().any(|arg| arg.contains(key))).count()
+}
+
+/// The stand-in makemkvcon's answers with `hang_after_line` added to the response whose needles hold `needle`, so
+/// that run prints that many lines and then hangs until it is killed.
+pub fn hanging(h: &Harness, needle: &str, lines: u64) -> String {
+    let path = h.tools().join("makemkvcon64.json");
+    let mut answers: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let responses = answers["responses"].as_array_mut().unwrap();
+    let holds = |response: &&mut Value| response["args_contain"].as_array().unwrap().contains(&json!(needle));
+    let found = responses.iter_mut().find(holds);
+    found.unwrap_or_else(|| panic!("no response for {needle}"))["hang_after_line"] = json!(lines);
+    answers.to_string()
+}
+
+/// The harness's limits, but long enough that a run a test holds on purpose is never ended by a watchdog before the
+/// test stops the engine; set and started by a restart before any disc goes in. Moved here from engine_disc_phase.rs
+/// by Task 10 of phase 3's pull request 6, which holds an extraction.
+pub fn hold_without_watchdogs(h: &Harness) {
+    h.set_limits(Limits {
+        header: Duration::from_secs(10),
+        scan: Duration::from_secs(600),
+        exit_wait: Duration::from_secs(600),
+        after_kill: Duration::from_millis(50),
+        stall: Duration::from_secs(600),
+        no_line: Duration::from_secs(600),
+        read_error_rate: 20,
+    });
+    h.restart();
+}
+
+/// Waits until the stand-in makemkvcon has taken its response `response` once: it counts a run only after it read its
+/// answers, so a run a test made hang does hang, and only then may the test put the answers back. The count file is
+/// read leniently, as the stand-in may be writing it.
+pub fn wait_taken(h: &Harness, response: &str) {
+    let path = h.tools().join("makemkvcon64.calls.json");
+    let taken = |_: &Harness| {
+        let counts = fs::read(&path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        counts.is_some_and(|counts| counts[response].as_u64() == Some(1))
+    };
+    h.wait(&format!("makemkvcon64 response {response}"), taken);
 }

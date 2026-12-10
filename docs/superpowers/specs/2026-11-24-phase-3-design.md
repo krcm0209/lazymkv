@@ -435,6 +435,21 @@ Copy mode serves a film with more candidates than `direct_candidates_max`. None 
 
 Until this pull request lands, a plan in copy mode fails with the disc left in, as in phase 2.
 
+Settled by pull request 6 (2026-12-09, `docs/phase3/whole-disc-copy.md`): the trial ran on two UHDs. Under MakeMKV 2.0.0
+both copies worked and both copies' scans crashed; under MakeMKV 2.1.0 both copies scanned, and the film extracted from
+each copy reconciled against its disc's scan, so the trial passed and copy mode is built. A plan in copy mode lists its
+whole candidate set (T36-R7). The hold after the copy offers the plan's titles, or for a plan with none every title the
+copy's scan matches, each of the latter not wanted until it is given a role (T36-R8). A title the answers do not name is
+not wanted (T36-R9), and an approval there must give at least one title a role and carries no track answer or label
+(T36-R10). A title is also matched when MakeMKV's own `MSG:3309` line calls its playlist and the copy's equal, with an
+agreeing segment map and duration (T36-E9, with the owner's yes of 2026-12-09). The extraction's index guard expects the
+source file the copy's scan lists under the title's number in it (T36-E10). After a second read failure the partial copy
+is deleted before the fallback (T36-R15). An extraction holds the disc phase's turn as well as the file-phase slot
+(T36-R16). A title that was never extracted cannot be given a role later, and a kept copy is not extracted again after
+filing (T36-R21, T36-E21). A DVD is not copied, since no DVD was tried (T36-R25). The owner approved the plan on
+2026-12-08 with the recommended answer to each of its two questions; of the execution rulings (T36-E) only T36-E9 is
+ruled on by the owner.
+
 ## 11. IPC and lazymkvctl
 
 The protocol stays at `v` 1; an older client ignores the new fields and gets an error for no request it knows.

@@ -1224,6 +1224,7 @@ mod tests {
         let title = |key: &str, in_library: Option<FiledFile>| TitleRecord {
             key: key.to_string(), scan_title: 0, rip_index: None, attempts: 0, verified: false, verify_failures: 0,
             read_errors: vec![], rip_reviews: vec![], decision: None, filed: None, in_library, rip_started_ms: None,
+            copy_index: None,
         };
         let record = JobRecord {
             format: JOB_FORMAT.to_string(),
@@ -1248,6 +1249,7 @@ mod tests {
             notes: vec![],
             tuning_copy: None,
             rip_deleted_unix: None,
+            copy_read_failures: 0,
         };
         assert_eq!(own_files(&record), vec![entry("/lib/a.mkv"), entry("/lib/b.mkv")]);
     }

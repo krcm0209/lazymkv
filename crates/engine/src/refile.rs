@@ -5,7 +5,6 @@
 use std::fs;
 use std::io;
 use std::panic::{self, AssertUnwindSafe};
-use std::path::Path;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
@@ -17,7 +16,7 @@ use lazymkv_platform::{Reach, ShareConnector};
 
 use crate::cleanup::DAY_SECONDS;
 use crate::owner::{panic_text, JobContext};
-use crate::steps::mkv_files;
+use crate::steps::{has_staged_file, mkv_files, staged_dir_of};
 
 /// What the worker found of a filed job's rip (ruling T33-R3). Def: T33-12.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,14 +53,17 @@ pub(crate) fn retention_ended(record: &JobRecord, retention_days: u32, now_unix:
 }
 
 /// Runs on a worker thread. A record whose `rip_deleted_unix` is set is `DeletedEarly` with that second, before any
-/// share is asked (T35-R24). Otherwise: `reach` of the staging root, then one `.mkv` in `<staging>/<id>/rip/<key>/`
-/// per title. An unset staging root is `Unanswered("staging_root is unset")`, a root that does not answer is
-/// `Unanswered` with its reason, and the first title folder that is not there (read without following a link) or that
-/// does not hold exactly one ripped file (`mkv_files`) is `Gone`, with `retention_ended`'s value. A title folder that
-/// cannot be read or listed for any other reason is `Unanswered` with the error's text, `<folder>: <error>`. A folder
-/// that reads as not found is `Gone` only when `reach` of the staging root still answers, because Windows reports a
-/// dropped share as "not found" (T35-R15); otherwise it is `Unanswered` with the share's reason.
-/// Def: T33-12. Changed: T35-4, T35-10.
+/// share is asked (T35-R24). Otherwise: `reach` of the staging root, then one `.mkv` in the title's staging folder,
+/// `staged_dir` (`<staging>/<id>/extract/<key>/` for a title extracted from the copy, `<staging>/<id>/rip/<key>/`
+/// otherwise, T36-R18), per title that has one (`has_staged_file`: in copy mode a title not wanted and never
+/// extracted has none, T36-R29, T36-E21). An unset staging root is `Unanswered("staging_root is unset")`, a root
+/// that does not answer is `Unanswered` with its reason, and the first title folder that is not there (read without
+/// following a link) or that does not hold exactly one ripped file (`mkv_files`) is `Gone`, with `retention_ended`'s
+/// value. A title folder that cannot be read or listed for any other reason is `Unanswered` with the error's text,
+/// `<folder>: <error>`. A folder that reads as not found is `Gone` only when `reach` of the staging root still
+/// answers, because Windows reports a dropped share as "not found" (T35-R15); otherwise it is `Unanswered` with the
+/// share's reason.
+/// Def: T33-12. Changed: T35-4, T35-10, T36-10.
 pub(crate) fn rip_state(job: &JobContext, shares: &dyn ShareConnector, now_unix: u64) -> RipState {
     if let Some(on_unix) = job.record.rip_deleted_unix {
         return RipState::DeletedEarly { on_unix };
@@ -72,8 +74,9 @@ pub(crate) fn rip_state(job: &JobContext, shares: &dyn ShareConnector, now_unix:
     if let Reach::Unreachable(why) = shares.reach(root) {
         return RipState::Unanswered(why);
     }
-    for title in &job.record.titles {
-        let dir = Path::new(root).join(&job.record.id).join("rip").join(&title.key);
+    let plan = job.record.plan.as_ref();
+    for title in job.record.titles.iter().filter(|title| has_staged_file(plan, title)) {
+        let dir = staged_dir_of(root, &job.record.id, plan, title);
         let listed = match fs::symlink_metadata(&dir) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 if let Reach::Unreachable(why) = shares.reach(root) {
@@ -139,6 +142,7 @@ mod tests {
             key: key.to_string(), scan_title: 0, rip_index: Some(0), attempts: 1, verified: true, verify_failures: 0,
             read_errors: vec![], rip_reviews: vec![], decision: None, filed: None, in_library: None,
             rip_started_ms: None,
+            copy_index: None,
         }
     }
 
@@ -148,6 +152,7 @@ mod tests {
             drive: "tok0".to_string(), created_unix: 1, updated_unix: 1, state, message: None, rip_again: false,
             profile: JOB_PROFILE_FILE.to_string(), plan: None, titles: keys.iter().map(|key| title(key)).collect(),
             filed_unix, collisions: vec![], notes: vec![], tuning_copy: None, rip_deleted_unix: None,
+            copy_read_failures: 0,
         }
     }
 

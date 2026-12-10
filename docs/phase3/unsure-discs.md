@@ -801,6 +801,9 @@ Pull request 6 (whole-disc copy):
   disc left in (T34-R4, sentence 20). The five stand-in tests that set `direct_candidates_max` to 0 for that failure
   are to be brought to the copy mode it builds.
 
+2026-12-09: phase 3's pull request 6 built copy mode, so such a film is copied, held and extracted, and moved the five
+tests to copy mode as built (T36-R26); its notes are `docs/phase3/whole-disc-copy.md`.
+
 Pull request 7 (acceptance):
 
 - **The two-cuts disc** on the mini PC, and the owner's reading of its sheet (T34-R21; design part 14.2, item 2).

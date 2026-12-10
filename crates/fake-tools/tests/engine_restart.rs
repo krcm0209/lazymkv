@@ -154,15 +154,17 @@ fn a_held_job_stays_held_after_a_restart() {
     assert_eq!(fs::read(final_path(&h)).unwrap(), b"owner's");
 }
 
+/// T36-R26: a copy whose scan fails with no title to rip directly fails with its disc left in (Z28); at a restart that
+/// disc is noted as handled, so nothing starts for it.
 #[test]
-fn a_disc_left_in_after_a_copy_mode_failure_starts_nothing_at_a_restart() {
-    // T34-R4: no film below the threshold is ripped directly, so this plan is in copy mode and fails.
-    let mut copy_only = settings();
-    copy_only["direct_candidates_max"] = json!(0);
-    let h = harness(&["movie-direct", "movie-direct-copy-plan"], copy_only);
+fn a_disc_left_in_after_a_copy_that_cannot_be_scanned_starts_nothing_at_a_restart() {
+    let scenarios = ["movie-direct", "movie-direct-copy-plan", "movie-direct-copy", "movie-direct-copy-scan-crash"];
+    let h = harness(&scenarios, common::copy_only());
     h.insert("tok0", DISC);
     h.run_until("Failed");
     let id = only_job(&h);
+    let copying = State::Failed { class: FailureClass::Unknown, from: Box::new(State::Copying) };
+    assert_eq!(state_json(&h.job_dir(&id)).state, copying);
     let before = fs::read(h.job_dir(&id).join("transitions.jsonl")).unwrap();
     let ejects = h.ejector().calls().len();
     h.restart();
@@ -1685,4 +1687,57 @@ fn a_restart_while_a_job_waits_for_space_asks_for_room_again() {
     let line = format!("cleanup: {a}: its rip is deleted early to make room for job {w}");
     let log = fs::read_to_string(h.job_dir(&w).join("job.log")).unwrap();
     assert!(log.contains(&line), "{log}");
+}
+
+/// T36-R16, design part 9.6 (phase 3 pull request 6, Task 11): an engine stopped during an extraction resumes it at the
+/// restart with the disc phase's token. The title's own `extract\<key>\` folder is emptied and the title extracted
+/// again, the complete copy is kept, and the job files. A disc found in a drive at the restart is an arrival that
+/// waits for the extraction: no job is made for it and no `makemkvcon` reads it until the extraction has ended.
+#[test]
+fn a_restart_during_an_extraction_empties_the_title_and_extracts_it_again() {
+    let h = harness(&["movie-direct", "movie-direct-copy-plan", "movie-direct-copy"], common::copy_only());
+    fs::write(h.tools().join("makemkvcon64.json"), common::hanging(&h, KEY, 3)).unwrap();
+    common::hold_without_watchdogs(&h);
+    let id = common::held_after_copy(&h, DISC);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    common::approve_titles(&mut c, &id, 0);
+    common::wait_taken(&h, "4");
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct-copy/makemkvcon64.json");
+    fs::copy(base, h.tools().join("makemkvcon64.json")).unwrap();
+    let title = h.staging().join(&id).join("extract").join(KEY);
+    fs::write(title.join("left-by-the-stop.bin"), b"partial").unwrap();
+    let copied = h.staging().join(&id).join("backup").join("BDMV").join("STREAM").join("00001.m2ts");
+    let copy = fs::read(&copied).unwrap();
+    drop(c);
+    let again = common::ProbeHold::on(&h, &["mkv", "file:", KEY]);
+    // Queued now and handed over while no engine runs, so the disc is in tok0 when the new engine starts.
+    h.remove("tok0");
+    h.insert("tok0", "disc-b");
+    h.restart();
+    h.scan_waits_for_lookups(false);
+    assert!(again.wait_reached(), "the extraction was not resumed");
+    let reads = |h: &Harness| {
+        h.spawns().iter().filter(|spawn| spawn.program.to_string_lossy().contains("makemkvcon")).count()
+    };
+    let runs = reads(&h);
+    h.settle();
+    assert_eq!(job_ids(&h), vec![id.clone()], "a job was made for the disc in tok0");
+    assert_eq!(reads(&h), runs, "a makemkvcon started during the extraction");
+    again.release();
+    h.wait("Filed or Failed", |h| ["Filed", "Failed"].contains(&h.state_of(&id).as_str()));
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    let second = format!("{}-1", h.fingerprint("disc-b").to_ascii_lowercase());
+    h.wait("the second disc's job", |h| job_ids(h).contains(&second) && h.state_of(&second) == "NeedsReview");
+    let resumed = h.transitions(&id).into_iter().find(|line| matches!(line.event, Some(Event::EngineRestart { .. })));
+    let resumed = resumed.expect("the extraction was resumed");
+    assert_eq!(resumed.new, State::Extracting);
+    assert_eq!(resumed.actions, [Action::EmptyTitleDirectory, Action::ExtractTitle]);
+    assert!(!title.join("left-by-the-stop.bin").exists(), "the title's folder was not emptied");
+    assert!(title.join("title_t00.mkv").is_file());
+    let extractions = h.spawns().into_iter().filter(|spawn| {
+        spawn.args.iter().any(|arg| arg == "mkv") && spawn.args.last().is_some_and(|dir| dir.ends_with(KEY))
+    });
+    assert_eq!(extractions.count(), 2);
+    assert_eq!(fs::read(&copied).unwrap(), copy, "the copy was not kept");
 }

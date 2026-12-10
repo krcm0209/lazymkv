@@ -104,8 +104,10 @@ const WEBHOOK_VALUE_SHAPE: &str = "the value must be an http or https URL with a
 pub(crate) const REVIEW_WORKERS_MOST: usize = 8;
 
 /// The actions whose step returns no event, so their result writes no `returned no event` line (design part 5.2, PF-6:
-/// `ExtractSubtitleEvidence` runs with `Decide` as one unit). Def: T22. Use: T22, T24.
-pub(crate) const NO_EVENT_ACTIONS: [&str; 3] = ["EmptyTitleDirectory", "DeletePartialFile", "ExtractSubtitleEvidence"];
+/// `ExtractSubtitleEvidence` runs with `Decide` as one unit; `EmptyCopyDirectory` runs before `CopyDisc`). Def: T22;
+/// T36-7 adds `EmptyCopyDirectory`. Use: T22, T24.
+pub(crate) const NO_EVENT_ACTIONS: [&str; 4] =
+    ["EmptyTitleDirectory", "DeletePartialFile", "ExtractSubtitleEvidence", "EmptyCopyDirectory"];
 
 /// The disc-phase token's holder while a MakeMKV check's listing runs (Ruling R26.c1, design part 3.7): it is never a
 /// job ID, which is a lower-case fingerprint, a dash and a number (K3). Def: T26. Use: T26.
@@ -760,7 +762,9 @@ pub(crate) enum Waiting {
     Arrival(Arrival),
     /// A Retry of the failed job, whose failed step is a disc-phase step (design part 9.4, L3).
     Retry(String),
-    /// The return of the waiting job to a disc-phase state, with the event that returns it (design parts 3.7, 5.10).
+    /// An event that takes the job into a state that keeps the token (`needs_token`), with the event: the return of a
+    /// waiting job to a disc-phase state or to Extracting (design parts 3.7, 5.10; T36-R23), or an approval or Retry
+    /// into Extracting that the file-phase slot has granted (T36-R16).
     Return(String, Event),
 }
 
@@ -845,25 +849,41 @@ impl DiscToken {
     }
 }
 
-/// True while the job may still run a disc-phase step: a disc-phase state whose actions do not include WaitForDisc
-/// (design part 5.4, L2: the token is released on any wait, on WaitForDisc, and when the disc phase ends or fails).
-/// Def: T22. Use: T22, T25, T26.
+/// True while the job may still run a `makemkvcon`: a state that `needs_token` whose actions do not include
+/// WaitForDisc (design part 5.4, L2: the token is released on any wait, on WaitForDisc, and when the disc phase ends
+/// or fails; T36-R16: an extraction keeps it until it leaves Extracting or waits). Def: T22. Use: T22, T25, T26.
+/// Changed: phase 3 pull request 6, Task 11 (Extracting).
 pub(crate) fn keeps_token(state: &State, actions: &[Action]) -> bool {
-    state.is_disc_phase() && !actions.contains(&Action::WaitForDisc)
+    needs_token(state) && !actions.contains(&Action::WaitForDisc)
+}
+
+/// Whether `event` takes a job in `state` into a state that `needs_token`. Def: phase 3 pull request 6, Task 11.
+/// Use: `Owner::grant_next`.
+fn into_token_state(state: &State, event: &Event) -> bool {
+    reduce(state, event).is_ok_and(|(new, _)| needs_token(&new))
+}
+
+/// The states whose steps run `makemkvcon`, which spec 10.4 runs one at a time, so a job enters them only holding the
+/// disc phase's token: the disc-phase states and Extracting, whose extraction reads the copy with `makemkvcon`
+/// (T36-R16). Def: phase 3 pull request 6, Task 11. Use: `keeps_token`, `Owner::deliver`, `Owner::grant_next`.
+pub(crate) fn needs_token(state: &State) -> bool {
+    state.is_disc_phase() || *state == State::Extracting
 }
 
 /// Whether an event whose transition from `state` could not be persisted is kept and fed again at the refeed timer
 /// (Rulings W23, T3-20-b; review round 1 of pull request 3, R27): any event of Planned or RipVerified; a
 /// FilePhaseSlot; an Ejected job's LookupPending; an AwaitingLookup job's LookupPending, LookupAnswered or
 /// EngineRestart, whose loss ends the hourly timer chain; an AwaitingMakeMkv job's MakeMkvChanged, whose change
-/// MakeMKV's state has already recorded, so neither a retry nor a restart sees it again. Not kept: a return a
+/// MakeMKV's state has already recorded, so neither a retry nor a restart sees it again; the HoldForReview of a job
+/// Ejected after its copy, which nothing but a restart feeds again (T36-R24). Not kept: a return a
 /// `retry` re-check gives (ShareBack, SpaceFreed, ToolFound), which the next retry checks afresh; a Retry or
-/// approval delivered with the slot, which `grant_next` undoes (V1 of pull request 2's round); a RipAgain, which
-/// would replace a kept LookupPending in `refeed`'s one entry per job.
+/// approval delivered with the slot, which `grant_next` (or `deliver`, for one that waited for the token) undoes (V1 of
+/// pull request 2's round); a RipAgain, which would replace a kept LookupPending in `refeed`'s one entry per job.
 fn kept_on_refusal(state: &State, event: &Event) -> bool {
     match (state, event) {
         (State::Planned { .. } | State::RipVerified { .. }, _) | (_, Event::FilePhaseSlot) => true,
         (State::Ejected { after_copy: false }, Event::LookupPending) => true,
+        (State::Ejected { after_copy: true }, Event::HoldForReview { .. }) => true,
         (State::AwaitingLookup { .. }, Event::LookupPending | Event::LookupAnswered | Event::EngineRestart { .. }) => {
             true
         }
@@ -891,9 +911,10 @@ fn note_detail(note: Note) -> String {
         Note::LabelRuleUnavailable => {
             "no Java runtime was found, so label rule 8.3.2 does not apply (spec 10.2)".to_string()
         }
-        Note::DirectModeFallback => {
-            "the whole-disc copy failed twice, so the job switched to direct mode (spec 6.3)".to_string()
-        }
+        // Sentence 10: a copy's scan that fails or matches nothing, a second read failure and a DVD all fall back.
+        Note::DirectModeFallback => "the whole-disc copy could not be used, so the job switched to direct mode for its \
+                                     most likely titles (spec 6.3); job.log says why"
+            .to_string(),
         Note::TuningEvidencePending => {
             "tuning_root was unreachable or short of space, so the tuning evidence is copied once it answers (spec 7)"
                 .to_string()
@@ -931,6 +952,7 @@ fn new_record(id: &str, meta: &DiscMeta, drive: &str, now: u64) -> JobRecord {
         notes: Vec::new(),
         tuning_copy: None,
         rip_deleted_unix: None,
+        copy_read_failures: 0,
     }
 }
 
@@ -1184,10 +1206,10 @@ struct Worker {
 }
 
 impl Worker {
-    /// Whether the worker runs a `makemkvcon`: a RunScan or RipTitle, whose drive listing is part of it (design parts
-    /// 3.7, 5.3, S80).
+    /// Whether the worker runs a `makemkvcon`: a RunScan, RipTitle, CopyDisc or ExtractTitle, whose drive listing is
+    /// part of it (design parts 3.7, 5.3, S80; spec 10.4). Def: T22; T36-7 adds CopyDisc and ExtractTitle.
     fn runs_makemkv(&self) -> bool {
-        self.tags.iter().any(|tag| tag == "RunScan" || tag == "RipTitle")
+        self.tags.iter().any(|tag| matches!(tag.as_str(), "RunScan" | "RipTitle" | "CopyDisc" | "ExtractTitle"))
     }
 }
 
@@ -1465,13 +1487,15 @@ struct PendingRefile {
 
 /// An approval with an identity answer that waits while TMDb is asked for the film's record (ruling T34-R11): its
 /// answers and label entries, checked against the held job's document, the reasons the approval approves and the
-/// request's time. Nothing of it is written before the record is in hand (`identity_fetched`). Def: phase 3 pull
-/// request 4, Task 11.
+/// request's time. Nothing of it is written before the record is in hand (`identity_fetched`). `after_copy`: the job
+/// is held after its copy, so the answers name every title and the approval approves no reason (T36-R9, T36-R10).
+/// Def: phase 3 pull request 4, Task 11. Changed: phase 3 pull request 6, Task 9.
 struct PendingApproval {
     answers: Overrides,
     entries: Vec<LabelEntry>,
     reasons: Vec<ReviewReason>,
     time_unix: u64,
+    after_copy: bool,
 }
 
 /// What `feed` did with an event (review round 1, V1, RR1-16; Ruling W23). Def: T3-20. Use: T3-20.
@@ -1533,6 +1557,11 @@ struct Owner {
     check_cancel: Option<CancelToken>,
     /// The Retry or ReviewApproved a job waiting in the slot's queue is fed with its place (design part 5.7).
     slot_events: BTreeMap<String, Event>,
+    /// The jobs granted a place in the slot for an event into Extracting that is not yet delivered, as it waits for the
+    /// disc phase's token or is being delivered (T36-R16). Such a job keeps its place while it waits; `deliver` gives
+    /// the place back when the event is at last refused or its transition cannot be persisted. Def: phase 3 pull
+    /// request 6, Task 11.
+    placed: BTreeSet<String>,
     /// The jobs whose running lookup round a `retry` started (Ruling S81).
     retry_rounds: BTreeSet<String>,
     /// The (drive, arrival number) of each walk a `settings_set` started (design part 9.4, L1a).
@@ -1698,6 +1727,7 @@ impl Owner {
             checking: false,
             check_cancel: None,
             slot_events: BTreeMap::new(),
+            placed: BTreeSet::new(),
             retry_rounds: BTreeSet::new(),
             rescans: BTreeSet::new(),
             quiet: None,
@@ -1740,7 +1770,8 @@ impl Owner {
     ///    share that stalls never holds the restart up; engine.md:585), the token and the slot are rebuilt, the slot
     ///    seeded only with the planned holders whose state still holds a place and that `unpersisted` did not leave
     ///    with their persisted state (RR1-1, RR1-5), and the noted drives are recorded handled;
-    /// 5. the resume actions are performed, the slot is granted, then the arrivals are routed as fresh insertions.
+    /// 5. the resume actions are performed, each job left Ejected after its copy is fed the hold after the copy
+    ///    (`hold_after_copy`, T36-R24), the slot is granted, then the arrivals are routed as fresh insertions.
     fn restart(&mut self, present: Vec<(String, PathBuf)>) {
         let host = Arc::clone(&self.parts.host);
         let mut present = present;
@@ -1838,6 +1869,15 @@ impl Owner {
         }
         for (id, actions) in resumed {
             self.perform(&id, &actions, None);
+        }
+        // T36-R24: a job left Ejected after its copy is fed the hold its EngineRestart does not give.
+        for id in &plan.held_after_copy {
+            if self.stopping {
+                return;
+            }
+            if !self.kept.contains(id) {
+                self.hold_after_copy(id);
+            }
         }
         // T35-R18: a restart loses every timer, so each loaded job that waits in one of the four states gets its timed
         // check again, its count of returns started again.
@@ -2704,7 +2744,27 @@ impl Owner {
             return true;
         }
         self.file_slot(id, &transition);
+        // T36-R24: a transition into Ejected after the copy is followed by the hold, fed once it is persisted.
+        let copied = State::Ejected { after_copy: true };
+        if transition.new == copied && transition.old.as_ref() != Some(&copied) {
+            self.hold_after_copy(id);
+        }
         true
+    }
+
+    /// The hold after the copy (T36-R24; spec 6.3 step 7): HoldForReview fed to `id` when it is Ejected after its copy,
+    /// with the job summary's review reasons, or `title_ambiguous` when it has none, since a copy job always goes to
+    /// review. A hold whose transition cannot be persisted is kept and fed again (`kept_on_refusal`). Def: phase 3 pull
+    /// request 6, Task 9. Use: `commit`, `restart`.
+    fn hold_after_copy(&mut self, id: &str) {
+        let Some(job) = self.jobs.get(id).filter(|job| job.record.state == State::Ejected { after_copy: true }) else {
+            return;
+        };
+        let mut reasons = job_summary(&job.record).review_reasons;
+        if reasons.is_empty() {
+            reasons.push(ReviewReason::TitleAmbiguous);
+        }
+        self.feed(id, Event::HoldForReview { reasons }, None);
     }
 
     /// A transition persisted before any of its actions runs (design part 7.3, R22.3, R24.2): the edits the job's
@@ -2913,14 +2973,19 @@ impl Owner {
 
     /// The file-phase slot after a transition (design part 5.7): a job entering `Ejected { after_copy: false }` joins
     /// the queue with no lookup round run for this entry; a holder reaching Filed, NeedsReview, Failed or Discarded
-    /// frees its place, unless it waits in the queue for a Retry or an approval. Either way the slot is granted again.
+    /// frees its place, unless it waits in the queue for a Retry or an approval, or holds a place for one that waits
+    /// for the token (`placed`): a request that leaves it in NeedsReview or Failed, such as `rip_again`, does not stop
+    /// that event, which still takes it into Extracting. Either way the slot is granted again.
     fn file_slot(&mut self, id: &str, transition: &Transition) {
         let ejected = State::Ejected { after_copy: false };
         if transition.new == ejected && transition.old.as_ref() != Some(&ejected) {
             self.rounds_done.remove(id);
             self.slots.join(id);
             self.grant_next();
-        } else if !self.slot_events.contains_key(id) && self.slots.after(id, &transition.new) {
+        } else if !self.slot_events.contains_key(id)
+            && !self.placed.contains(id)
+            && self.slots.after(id, &transition.new)
+        {
             self.grant_next();
         }
     }
@@ -2928,7 +2993,9 @@ impl Owner {
     /// Grants the file-phase slot while a place is free (design part 5.7, R24.1): a head that waits with a Retry or an
     /// approval is granted its place and fed it (Task 26); a head whose persisted plan is lookup-pending gets one
     /// lookup round first (design part 8.3), and nothing is granted while that round runs; any other head is granted
-    /// its place and fed FilePhaseSlot. A head that is no longer an Ejected job, or whose waiting event its state no
+    /// its place and fed FilePhaseSlot. A head whose waiting event leads to Extracting is granted its place and handed
+    /// to `deliver`, which waits for the disc phase's token while the job keeps its place (`placed`, T36-R16). A head
+    /// that is no longer an Ejected job, or whose waiting event its state no
     /// longer takes, leaves the queue. A head that waits with ReFinalise has its answers saved first (`save_refile`,
     /// ruling T33-E19); when they cannot be saved, nothing is fed, it leaves the queue, stays Filed and job.log says
     /// `refinalise: <error>; the job stays as it is filed`. Nothing is granted during a forced shutdown (PF-29). A
@@ -2955,6 +3022,15 @@ impl Owner {
                         continue;
                     }
                     self.slots.grant(&head);
+                    // T36-R16: an event into Extracting waits for the token too, with the place granted.
+                    if state.as_ref().is_some_and(|state| into_token_state(state, &event)) {
+                        self.placed.insert(head.clone());
+                        self.deliver(&head, event);
+                        if self.stopping {
+                            return;
+                        }
+                        continue;
+                    }
                     let tag = event_tag(&event);
                     let delivered = self.feed(&head, event, None) == Fed::Persisted;
                     if self.stopping {
@@ -3810,7 +3886,10 @@ impl Owner {
                 .map(|page| serde_json::to_value(page).unwrap_or(Value::Null)),
             Request::Shutdown { force } => return self.shutdown(client, id, force),
             Request::Command { words } => return self.command(client, id, words),
-            Request::ReviewAction { job, .. } if self.answering.contains_key(&job) => Err(already_answered(&job)),
+            // T36-R16: an approval that waits for the token with its place in the slot is being answered too.
+            Request::ReviewAction { job, .. } if self.answering.contains_key(&job) || self.placed.contains(&job) => {
+                Err(already_answered(&job))
+            }
             Request::ReviewAction { job, action, overrides, labels } if action == "refinalise" => {
                 return self.refinalise(client, id, &job, overrides.as_ref(), labels.as_ref());
             }
@@ -4140,22 +4219,31 @@ impl Owner {
         }
     }
 
-    /// Delivers `event`, a Retry or a waiting state's return, to `id` (design part 5.4, way (d), L3). An event that
-    /// re-enters a disc-phase state needs the disc-phase token: while another job holds it, it waits in the token's
-    /// queue (once per job); with the token, a job whose disc is in no drive runs no disc-phase action
-    /// (`without_disc`). Any other event is fed at once.
+    /// Delivers `event`, a Retry, a waiting state's return, or an approval or Retry the slot granted, to `id` (design
+    /// part 5.4, way (d), L3). An event into a state that `needs_token`, a disc-phase state or Extracting (T36-R16),
+    /// needs the disc phase's token: while another job holds it, it waits in the token's queue (once per job); with
+    /// the token, a job whose disc is in no drive runs no disc-phase action (`without_disc`), and an event into
+    /// Extracting is fed, as an extraction reads the copy, not the disc. Any other event is fed at once. A job that
+    /// holds a place in the slot only for this event (`placed`) gives it back when the event is at last refused or its
+    /// transition cannot be persisted: it leaves the slot, job.log gets the line `grant_next` writes for such an event
+    /// (`<event> left the slot's queue: it is <state>`, or `<event> was not delivered: its transition could not be
+    /// persisted`), and the slot is granted again, so no place is held with nothing left to free it. Changed: phase 3
+    /// pull request 6, Task 11.
     fn deliver(&mut self, id: &str, event: Event) {
         let Some(job) = self.jobs.get(id) else {
+            self.placed.remove(id);
             return;
         };
+        let tag = event_tag(&event);
         let new = match reduce(&job.record.state, &event) {
             Ok((new, _)) => new,
             Err(rejected) => {
-                let line = format!("rejected {} in {}", event_tag(&event), rejected.state.as_str());
-                return self.store.job_log(id, &line);
+                let state = rejected.state.as_str();
+                self.store.job_log(id, &format!("rejected {tag} in {state}"));
+                return self.give_place_back(id, &format!("{tag} left the slot's queue: it is {state}"));
             }
         };
-        if !new.is_disc_phase() {
+        if !needs_token(&new) {
             self.feed(id, event, None);
             return;
         }
@@ -4169,10 +4257,26 @@ impl Owner {
             }
             return;
         }
-        if job.disc.is_none() {
+        if new.is_disc_phase() && job.disc.is_none() {
             return self.without_disc(id, event);
         }
-        self.feed(id, event, None);
+        if self.feed(id, event, None) != Fed::Persisted {
+            self.give_place_back(id, &format!("{tag} was not delivered: its transition could not be persisted"));
+        }
+        self.placed.remove(id);
+    }
+
+    /// The place `id` holds in the slot only for an event `deliver` could not deliver (`placed`, T36-R16): it leaves
+    /// the slot, job.log gets `line`, and the slot is granted again. Nothing is done for a job that holds no such
+    /// place, a waiting job's included, which keeps its place through the wait, nor during a stop. Def: phase 3 pull
+    /// request 6, Task 11.
+    fn give_place_back(&mut self, id: &str, line: &str) {
+        if !self.placed.remove(id) || self.stopping {
+            return;
+        }
+        self.slots.leave(id);
+        self.store.job_log(id, line);
+        self.grant_next();
     }
 
     /// A Retry or return delivered while the job's disc is in no drive (design part 5.4): its transition is persisted
@@ -4195,6 +4299,11 @@ impl Owner {
     /// Queues `id` for the file-phase slot with `event`, a Retry of a file-phase failure or an approval, fed when the
     /// slot is free for it (design part 5.7); the job then holds the slot.
     fn wait_for_slot(&mut self, id: &str, event: Event) {
+        // T36-R16: a job granted its place for an event that waits for the token already waits; a second Retry adds
+        // nothing (an approval is refused before it comes here, `already_answered`).
+        if self.placed.contains(id) {
+            return;
+        }
         self.slot_events.insert(id.to_string(), event);
         self.slots.join(id);
         self.grant_next();
@@ -4258,8 +4367,8 @@ impl Owner {
     }
 
     /// DeleteJobData (phase 3 design, part 6.8), on the owner thread with no share read: the discarded job leaves the
-    /// disc-phase token's queue (`DiscToken::forget`) and the pending slot events, so no queued Retry, return or
-    /// approval of it is delivered later; its space promises are released; and a cleanup pass, which deletes its
+    /// disc-phase token's queue (`DiscToken::forget`), the pending slot events and `placed`, so no queued Retry, return
+    /// or approval of it is delivered later; its space promises are released; and a cleanup pass, which deletes its
     /// staging folder and partial files, starts at once (`cleanup_for_discard`). Its place in the file-phase slot, held
     /// or queued, is freed by `file_slot`, which the transition's `commit` runs next: Discarded leaves the slot
     /// (`SlotQueue::after`) and the slot is granted again. A pending dataset copy was dropped in the transition's own
@@ -4267,6 +4376,7 @@ impl Owner {
     fn delete_job_data(&mut self, id: &str) {
         self.token.forget(id);
         self.slot_events.remove(id);
+        self.placed.remove(id);
         self.refile_saves.remove(id);
         self.rounds_done.remove(id);
         {
@@ -4316,14 +4426,20 @@ impl Owner {
     }
 
     /// An approval's checks on the owner thread, in this order, before anything is asked or written: the action
-    /// (`not_a_review_action`); a job the owner does not hold (`no_job`); a job not held at the disposition gate
-    /// (`not_held`); the answers read strictly, a season answer refused (T32-R1), and the labels read (`read_answers`).
-    /// With no answers and no labels (each absent, null or empty) a job that can only be kept or discarded refuses the
-    /// approval (`kept_or_discarded`, T34-R10, sentence 19); otherwise it waits for the slot with `ReviewApproved`,
-    /// default overrides and the job's summary's review reasons, no file is written, as in phase 2, and the answer is
-    /// None. Answers or labels are checked against the job's review document (`review_answers`, which refuses a TV
-    /// identity with sentence 17), and a labels file that does not read is refused; then the approval is Some, to be
-    /// taken. Def: phase 3 pull request 4, Task 11 (from `review_action`, T26, P3-T8).
+    /// (`not_a_review_action`); a job the owner does not hold (`no_job`); a job not held at the disposition gate or
+    /// after its copy (`not_held`); the answers read strictly, a season answer refused (T32-R1), and the labels read
+    /// (`read_answers`). With no answers and no labels (each absent, null or empty) a job that can only be kept or
+    /// discarded refuses the approval (`kept_or_discarded`, T34-R10, sentence 19); otherwise it waits for the slot with
+    /// `ReviewApproved`, default overrides and the job's summary's review reasons, no file is written, as in phase 2,
+    /// and the answer is None. Answers or labels are checked against the job's review document (`review_answers`, which
+    /// refuses a TV identity with sentence 17), and a labels file that does not read is refused; then the approval is
+    /// Some, to be taken. A job held after its copy is held too (T36-R10): right after the hold, a label is refused
+    /// with sentence 15; then the answers are read as above and checked by `review_doc::check` against the job's
+    /// document, which refuses a job that can only be kept or discarded (T36-R20), no title answer (sentence 11), a
+    /// track answer (sentence 15), answers that want no title (sentence 12) and every refusal of a title answer; the
+    /// answers kept are `naming_every_title`'s, every title they do not name not wanted (T36-R9), and the approval is
+    /// Some, with no label entry. Def: phase 3 pull request 4, Task 11 (from `review_action`, T26, P3-T8). Changed:
+    /// phase 3 pull request 6, Task 9.
     fn approval(
         &mut self,
         job_id: &str,
@@ -4335,12 +4451,27 @@ impl Owner {
             return Err(not_a_review_action(action));
         }
         let job = self.jobs.get(job_id).ok_or_else(|| no_job(job_id))?;
-        if job.record.state != (State::NeedsReview { held: Held::DispositionGate }) {
-            return Err(not_held(job_id, &job.record.state));
+        let after_copy = match job.record.state {
+            State::NeedsReview { held: Held::DispositionGate } => false,
+            State::NeedsReview { held: Held::AfterCopy } => true,
+            _ => return Err(not_held(job_id, &job.record.state)),
+        };
+        // T36-R10: no title is extracted yet at a hold after the copy, so a label is refused before anything else.
+        if after_copy && !is_empty_value(labels) {
+            return Err(review_doc::tracks_after_copy(job_id));
         }
         let reasons = job_summary(&job.record).review_reasons;
         let (answers, labels) = read_answers(overrides, labels)?;
         let job_dir = self.store.job_dir(job_id);
+        if after_copy {
+            // `check` refuses a job that can only be kept or discarded first, as `kept_or_discarded` does (T36-R20),
+            // then no title answer (sentence 11), a track answer (15) and answers that want no title (12).
+            let doc = local_doc(&job.record, &job_dir)?;
+            review_doc::check(&doc, &answers)?;
+            let answers = review_doc::naming_every_title(&doc, answers);
+            let time_unix = self.parts.host.now_unix();
+            return Ok(Some(PendingApproval { answers, entries: Vec::new(), reasons, time_unix, after_copy }));
+        }
         if answers.is_empty() && labels.is_empty() {
             // A job that can only be kept or discarded refuses an approval with no answer too (T34-R10).
             kept_or_discarded(&self.store, &job.record, &job_dir)?;
@@ -4352,7 +4483,7 @@ impl Owner {
         let entries = review_answers(&job.record, &job_dir, &answers, &labels, time_unix)?;
         // A labels file that does not read is refused before TMDb is asked or anything is written.
         review_store::read_labels(&job_dir)?;
-        Ok(Some(PendingApproval { answers, entries, reasons, time_unix }))
+        Ok(Some(PendingApproval { answers, entries, reasons, time_unix, after_copy }))
     }
 
     /// An approval with an identity answer waits in `answering` while `spawn_fetch` fetches the film's record, dated
@@ -4406,8 +4537,10 @@ impl Owner {
     /// labels appended to `review-labels.json`, and the job waits for the slot with `ReviewApproved`, the merged
     /// answers and the approved reasons. A write that fails refuses the request.
     /// One window stays (the notes' known limits): when `review.json` cannot be written after the record's files were,
-    /// those files name a film the plan does not until an identity is answered again. Def: phase 3 pull request 4, Task
-    /// 11 (from `review_action`, T26, P3-T8).
+    /// those files name a film the plan does not until an identity is answered again. An approval after the copy needs
+    /// the job still held after its copy, reads no labels file, appends no label, and its ReviewApproved carries no
+    /// approved reason (T36-R10), so a decision that still has a reason is held at the gate. Def: phase 3 pull request
+    /// 4, Task 11 (from `review_action`, T26, P3-T8). Changed: phase 3 pull request 6, Task 9.
     fn take_approval(
         &mut self,
         job_id: &str,
@@ -4415,12 +4548,15 @@ impl Owner {
         files: Vec<SavedFile>,
     ) -> Result<Value, String> {
         let job = self.jobs.get(job_id).ok_or_else(|| no_job(job_id))?;
-        if job.record.state != (State::NeedsReview { held: Held::DispositionGate }) {
+        let held = if pending.after_copy { Held::AfterCopy } else { Held::DispositionGate };
+        if job.record.state != (State::NeedsReview { held }) {
             return Err(not_held(job_id, &job.record.state));
         }
         let job_dir = self.store.job_dir(job_id);
-        review_store::read_labels(&job_dir)?;
-        let PendingApproval { answers, entries, reasons, time_unix } = pending;
+        if !pending.after_copy {
+            review_store::read_labels(&job_dir)?;
+        }
+        let PendingApproval { answers, entries, reasons, time_unix, after_copy } = pending;
         if let (Some(identity), false) = (answers.identity, files.is_empty()) {
             take_record(&job_dir, identity, &files, &job.lookups, &self.parts.host.local_date())?;
         }
@@ -4429,7 +4565,9 @@ impl Owner {
         if !entries.is_empty() {
             review_store::append_labels(&job_dir, &entries)?;
         }
-        self.wait_for_slot(job_id, Event::ReviewApproved { overrides: file.overrides, approved_reasons: reasons });
+        // T36-R10: an approval after the copy approves no reason, so a decision that still has one is held at the gate.
+        let approved_reasons = if after_copy { Vec::new() } else { reasons };
+        self.wait_for_slot(job_id, Event::ReviewApproved { overrides: file.overrides, approved_reasons });
         Ok(Value::Null)
     }
 

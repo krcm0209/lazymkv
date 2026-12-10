@@ -2204,6 +2204,12 @@ Z23).
 
 **The pull request that builds copy mode:** `cancel_event` has no Extracting or Copying row, so a step that panics there maps to FileFailed, which those states reject: a CheckSpace in Extracting falls back to ShareLost, and an ExtractTitle, CopyDisc or EmptyCopyDirectory feeds nothing and leaves its job with no step (review round 1, V11). Adding the rows changes R-A7's table, a ruling.
 
+2026-12-09: done by phase 3's pull request 6 (krcm0209/lazymkv#56); its notes are `docs/phase3/whole-disc-copy.md`. R-A7's table gains two
+rows (T36-R22): any step of Copying (`CopyDisc`, `EmptyCopyDirectory`, a CheckSpace there) gives `CopyFailed { failure,
+second: false }`, and any step of Extracting gives `ExtractFailed { failure }`, both of class `Unknown`. A cancelled
+copy fails with the disc left in, and `retry` empties the partial copy and copies again. The table itself is in the
+phase 2 engine design, part 9.4, which gains the two rows.
+
 **Never reached in phase 2** (design part 5.2): `DeleteJobData`, `CopyDisc`, `ExtractTitle`, `NetworkNeeded` and
 `VersionMessage`. A refused `NetworkRetry` in AwaitingNetwork would end its 10-minute chain the same way a refused
 `LookupPending` ended the hourly lookup chain, for the pull request that reaches `NetworkNeeded` (review round 1 of pull

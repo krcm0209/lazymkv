@@ -8,6 +8,10 @@
 #   extract.txt.makemkv-debug.txt   MakeMKV's debug log of that run; system-events.json   Windows events during it (D16)
 #   mkvmerge.json with .timing.jsonl, .stderr and .exit.json   mkvmerge -J of the extracted file
 #   extract-summary.json   timing, size, messages and the verdict
+# -CopyScan names another scan of the copy in that folder, without ".txt" (rescan-copy.ps1 makes them). The copy trial
+# of phase 3 needs it: MakeMKV 2.0.0 crashed scanning a whole copy, so backup-summary.json says the copy is not ok,
+# and the scan that worked was made later by another version. With -CopyScan the copy is used when its own part is
+# good (MSG:5070 and no failure code) and the scan named is a finished one (MSG:5011 and a TCOUNT above 0).
 # If either folder is not empty the run is refused, unless -Force is given, which deletes both first.
 # Success (spec 9.4): a success summary (MSG:5005 or 5036) for one title; none of 5003, 5004 or 5037; exactly one
 # non-empty .mkv in the staging folder; where both name one, the same source file for the title in this run
@@ -18,6 +22,7 @@
 param(
     [Parameter(Mandatory)][string]$Slug,
     [Parameter(Mandatory)][int]$Title,
+    [string]$CopyScan = 'scan-file',
     [switch]$Force
 )
 . C:\lazymkv\src\scripts\phase0\env.ps1
@@ -28,6 +33,7 @@ $summary = $null
 $rec = $null
 try {
     Assert-Slug $Slug
+    Assert-Slug $CopyScan
     if (-not (Test-Path -LiteralPath $CAP)) { throw "missing $CAP; build it with: scripts/box.sh cargo build --release -p lazymkv-capture" }
     if (-not (Test-Path -LiteralPath $AllTracksProfile)) { throw "missing job profile $AllTracksProfile" }
     if (-not $MKVMERGE) { throw 'mkvmerge.exe not found' }
@@ -39,14 +45,21 @@ try {
     $copyFile = "$backup\backup-summary.json"
     if (-not (Test-Path -LiteralPath $copyFile)) { throw "no $copyFile; make the copy with backup-disc.ps1 first" }
     $copy = Get-Content -LiteralPath $copyFile -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
-    if ($copy.ok -ne $true -or -not $copy.copy_root) { throw "the copy of $Slug did not succeed ($($copy.result)); only a copy whose backup-summary.json says ok is used" }
+    $copyWhole = ([string]$copy.copy_message).StartsWith('MSG:5070,') -and @($copy.fail_codes).Count -eq 0
+    $judgedGood = if ($CopyScan -eq 'scan-file') { $copy.ok -eq $true } else { $copyWhole }
+    if (-not $judgedGood -or -not $copy.copy_root) {
+        throw "the copy of $Slug did not succeed ($($copy.result)); only a copy whose backup-summary.json says ok is used"
+    }
     $root = [string]$copy.copy_root
 
     # The title must be in the copy's scan, made with the same flags; its source file is compared below.
-    $scanFile = "$backup\scan-file.txt"
+    $scanFile = "$backup\$CopyScan.txt"
     if (-not (Test-Path -LiteralPath $scanFile)) { throw "no $scanFile" }
     $scanText = [IO.File]::ReadAllText($scanFile)
-    if (-not [regex]::IsMatch($scanText, '(?m)^TINFO:' + $Title + ',')) { throw "scan-file.txt lists no title $Title" }
+    if ($CopyScan -ne 'scan-file' -and -not ([regex]::IsMatch($scanText, '(?m)^MSG:5011,') -and [regex]::IsMatch($scanText, '(?m)^TCOUNT:[1-9]'))) {
+        throw "$CopyScan.txt is not a finished scan (no MSG:5011, or no TCOUNT above 0)"
+    }
+    if (-not [regex]::IsMatch($scanText, '(?m)^TINFO:' + $Title + ',')) { throw "$CopyScan.txt lists no title $Title" }
     $found = [regex]::Match($scanText, '(?m)^TINFO:' + $Title + ',16,\d+,"(.*)"\r?$')
     $scanSource = $null
     if ($found.Success) { $scanSource = $found.Groups[1].Value }
@@ -77,7 +90,7 @@ try {
     $flags = Get-MkFlags
     $start = Get-Date
     $summary['started'] = $start.ToString('yyyy-MM-dd HH:mm:ss.fff')
-    "extract: $Slug title $Title (source file in scan-file.txt: $scanSource) from $root to $dest, started $($summary['started'])"
+    "extract: $Slug title $Title (source file in $CopyScan.txt: $scanSource) from $root to $dest, started $($summary['started'])"
     & $CAP record --out "$rec\extract.txt" -- $MK @flags mkv "file:$root" $Title $dest | Out-Null
     $summary['exit_code'] = $LASTEXITCODE
     $elapsed = ((Get-Date) - $start).TotalSeconds
@@ -124,7 +137,7 @@ try {
     if ($failCodes.Count -gt 0) { $problems += "failure messages $($failCodes -join ',')" }
     if ($mkvs.Count -ne 1) { $problems += "$($mkvs.Count) .mkv files in $dest" } elseif ($mkvs[0].Length -eq 0) { $problems += "$($mkvs[0].Name) is empty" }
     $ripSource = $summary['rip_source_file']
-    if ($scanSource -and $ripSource -and $ripSource -ne $scanSource) { $problems += "title $Title is $ripSource in this run but $scanSource in scan-file.txt" }
+    if ($scanSource -and $ripSource -and $ripSource -ne $scanSource) { $problems += "title $Title is $ripSource in this run but $scanSource in $CopyScan.txt" }
     if ($problems.Count -gt 0) { throw "the extraction failed: $($problems -join '; ')" }
     if ($summary['profile_errors'] -gt 0) { $note = " (MSG:1009 seen $($summary['profile_errors']) times: MakeMKV rejected the profile; see extract.txt)" }
 
