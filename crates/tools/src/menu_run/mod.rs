@@ -1,9 +1,17 @@
 //! This module is for playing a disc's menu inside a contained runtime (agent mode, design step 4, pull request 2):
 //! the disc tree a session plays (`tree.rs`: the files a job keeps, and an empty sparse stand-in for every clip),
-//! then the sessions through the contained runtime, the agent's command and the replayer, which later tasks add here.
-//! No error text holds a label, a reading, a log line or a name from a disc.
+//! the runtime file and the check of its files (`runtime.rs`), the launch through the platform's process guard
+//! (`launch.rs`), a session's pictures (`ppm.rs`) and the log lines an agent is shown (`shown.rs`); the sessions
+//! themselves, the agent's command and the replayer come in later tasks. No error text holds a label, a reading, a
+//! log line or a name from a disc.
 
+pub mod launch;
+pub mod ppm;
+pub mod runtime;
+pub mod shown;
 pub mod tree;
+
+use serde_json::{json, Value};
 
 /// The folder of a disc tree under a runs folder (ST-7).
 pub const DISCS_DIR: &str = "disc";
@@ -11,6 +19,89 @@ pub const DISCS_DIR: &str = "disc";
 pub const SESSIONS_DIR: &str = "run";
 /// The most characters a plain name (a session's or a disc's) may have (ST-7).
 pub const NAME_MAX: usize = 64;
+/// The seconds a session may run before the launcher ends it (the limits).
+pub const SESSION_SECONDS: u32 = 300;
+/// The seconds added to a session's time for the launcher's own start and end; past it the whole process tree is
+/// killed (the limits).
+pub const GRACE_SECONDS: u32 = 60;
+/// The most bytes of each of a session's two output streams that are kept: 8 MiB (the limits).
+pub const OUTPUT_MAX: usize = 8 * 1024 * 1024;
+/// The most pictures of a session that are converted (the limits).
+pub const PICTURES_MAX: usize = 500;
+
+/// The player settings a session runs under: the disc's region and the country and languages the player reports.
+/// They are always passed to the driver (ST-10).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Profile {
+    /// The region: `A`, `B` or `C`.
+    pub region: String,
+    /// The country: two ASCII letters.
+    pub country: String,
+    /// The menu language: three ASCII letters.
+    pub menu_lang: String,
+    /// The audio language: three ASCII letters.
+    pub audio_lang: String,
+    /// The subtitle language: three ASCII letters.
+    pub pg_lang: String,
+}
+
+/// The five keys of a profile.
+const PROFILE_KEYS: [&str; 5] = ["region", "country", "menu_lang", "audio_lang", "pg_lang"];
+
+/// The text of `value` when it is a string of exactly `len` ASCII letters.
+fn letters(value: &Value, len: usize) -> Option<String> {
+    let text = value.as_str()?;
+    (text.len() == len && text.bytes().all(|byte| byte.is_ascii_alphabetic())).then(|| text.to_string())
+}
+
+impl Profile {
+    /// The profile a JSON object holds: exactly the five keys, the region `A`, `B` or `C`, the country two ASCII
+    /// letters and each language three. Err is a fixed sentence (ST-10).
+    pub fn from_value(value: &Value) -> Result<Profile, String> {
+        let object = value.as_object().ok_or("the profile is not an object")?;
+        if object.len() != PROFILE_KEYS.len() || PROFILE_KEYS.iter().any(|key| !object.contains_key(*key)) {
+            return Err("the profile does not hold exactly its five keys".to_string());
+        }
+        let region = match object["region"].as_str() {
+            Some(text @ ("A" | "B" | "C")) => text.to_string(),
+            _ => return Err("the profile's region is not A, B or C".to_string()),
+        };
+        let country = letters(&object["country"], 2).ok_or("the profile's country is not two letters")?;
+        let language = |key: &str| letters(&object[key], 3).ok_or(format!("the profile's {key} is not three letters"));
+        Ok(Profile {
+            region,
+            country,
+            menu_lang: language("menu_lang")?,
+            audio_lang: language("audio_lang")?,
+            pg_lang: language("pg_lang")?,
+        })
+    }
+
+    /// The profile as a JSON object of its five keys (ST-10).
+    pub fn to_value(&self) -> Value {
+        json!({
+            "region": self.region,
+            "country": self.country,
+            "menu_lang": self.menu_lang,
+            "audio_lang": self.audio_lang,
+            "pg_lang": self.pg_lang,
+        })
+    }
+
+    /// The driver's options for this profile: `-region R -country C -menulang L -audiolang L -pglang L` (ST-10).
+    pub fn driver_options(&self) -> Vec<String> {
+        [
+            ("-region", &self.region),
+            ("-country", &self.country),
+            ("-menulang", &self.menu_lang),
+            ("-audiolang", &self.audio_lang),
+            ("-pglang", &self.pg_lang),
+        ]
+        .into_iter()
+        .flat_map(|(option, value)| [option.to_string(), value.clone()])
+        .collect()
+    }
+}
 
 /// True for a plain name (ST-7): 1 to `NAME_MAX` characters of `A-Z a-z 0-9 . _ -`, not `.` or `..`, and no dot at
 /// the end. Such a name is the same on every system and cannot climb out of a folder.
@@ -37,5 +128,33 @@ mod tests {
             assert!(!plain_name(name), "{name:?}");
         }
         assert!(!plain_name(&"a".repeat(NAME_MAX + 1)));
+    }
+
+    #[test]
+    fn a_profile_reads_checks_and_gives_the_driver_its_options() {
+        let value = json!({"region": "A", "country": "us", "menu_lang": "eng", "audio_lang": "fra", "pg_lang": "deu"});
+        let profile = Profile::from_value(&value).unwrap();
+        assert_eq!(profile.audio_lang, "fra");
+        assert_eq!(profile.to_value(), value);
+        assert_eq!(
+            profile.driver_options(),
+            ["-region", "A", "-country", "us", "-menulang", "eng", "-audiolang", "fra", "-pglang", "deu"]
+        );
+        let refused = |key: &str, to: Value| {
+            let mut changed = value.clone();
+            changed[key] = to;
+            Profile::from_value(&changed).is_err()
+        };
+        assert!(refused("region", json!("D")) && refused("region", json!("a")) && refused("region", json!(1)));
+        assert!(refused("country", json!("usa")) && refused("country", json!("u1")));
+        assert!(refused("menu_lang", json!("en")) && refused("audio_lang", json!("fr1")));
+        assert!(refused("pg_lang", json!(null)));
+        let mut extra = value.clone();
+        extra["more"] = json!(1);
+        assert!(Profile::from_value(&extra).is_err());
+        let mut missing = value.clone();
+        missing.as_object_mut().unwrap().remove("pg_lang");
+        assert!(Profile::from_value(&missing).is_err());
+        assert!(Profile::from_value(&json!([1])).is_err());
     }
 }
