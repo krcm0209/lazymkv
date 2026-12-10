@@ -20,6 +20,25 @@ pub fn read_plain(path: &Path, max: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Whether `path` is a plain file with exactly one link, not reached through a link or a reparse point as its last
+/// part, by the same open and checks as `read_plain` and without reading its content or limiting its size. `Ok(false)`
+/// for anything `read_plain` refuses by those checks; Err for a failed look or open, such as a missing file. Def:
+/// T5-4. Use: `lazymkv-menu`'s check of its own program file.
+pub fn is_plain_single(path: &Path) -> io::Result<bool> {
+    match open_plain(path, u64::MAX) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
+            let text = error.to_string();
+            if text == PLAIN_NOT_A_PLAIN_FILE || text == PLAIN_MORE_THAN_ONE_LINK {
+                Ok(false)
+            } else {
+                Err(error)
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// The text of `read_plain`'s refusal of anything but a plain file (an `InvalidInput` error). Def: MB-10.
 pub const PLAIN_NOT_A_PLAIN_FILE: &str = "not a plain file";
 /// The text of `read_plain`'s refusal of a file with more than one link (an `InvalidInput` error). Def: MB-10.
@@ -181,6 +200,23 @@ mod tests {
             let file = fs::OpenOptions::new().read(true).custom_flags(flag).open(&fifo).unwrap();
             assert!(!file.metadata().unwrap().file_type().is_file());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn is_plain_single_takes_only_a_plain_file_with_one_link() {
+        let scratch = Scratch::new("plain-single");
+        let dir = &scratch.0;
+        let file = dir.join("program");
+        fs::write(&file, b"x").unwrap();
+        assert!(is_plain_single(&file).unwrap());
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(!is_plain_single(&link).unwrap());
+        assert!(!is_plain_single(dir).unwrap());
+        fs::hard_link(&file, dir.join("second")).unwrap();
+        assert!(!is_plain_single(&file).unwrap());
+        assert!(is_plain_single(&dir.join("absent")).is_err());
     }
 
     #[test]

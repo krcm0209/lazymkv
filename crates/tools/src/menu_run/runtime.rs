@@ -85,8 +85,19 @@ fn name_of(value: &Value) -> Option<&str> {
 
 /// The runtime file at `path`. Err is a fixed sentence (ST-6).
 pub fn read_runtime(path: &Path) -> Result<Runtime, String> {
-    let bytes = read_plain(path, RUNTIME_MAX_BYTES).map_err(|error| read_words(&error).to_string())?;
-    let value: Value = serde_json::from_slice(&bytes).map_err(|_| "the runtime file is not JSON")?;
+    parse_runtime(&read_runtime_bytes(path)?)
+}
+
+/// The bytes of the runtime file at `path`, read as `read_runtime` reads them: a plain file with one link of at most
+/// 1 MiB. Err is a fixed sentence (ST-6, T5-3).
+pub fn read_runtime_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    read_plain(path, RUNTIME_MAX_BYTES).map_err(|error| read_words(&error).to_string())
+}
+
+/// The runtime the bytes of a runtime file hold, already read; the same rules as `read_runtime`. Err is a fixed
+/// sentence (ST-6, T5-3).
+pub fn parse_runtime(bytes: &[u8]) -> Result<Runtime, String> {
+    let value: Value = serde_json::from_slice(bytes).map_err(|_| "the runtime file is not JSON")?;
     let object = value.as_object().ok_or("the runtime file is not an object")?;
     if object.len() != KEYS.len() || KEYS.iter().any(|key| !object.contains_key(*key)) {
         return Err("the runtime file does not hold exactly its keys".to_string());

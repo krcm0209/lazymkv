@@ -17,12 +17,12 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use lazymkv_core::menu::log::{default_shot, parse};
-use lazymkv_platform::{read_plain, ProcessGuard, PLAIN_TOO_LARGE};
+use lazymkv_platform::{is_plain_single, read_plain, ProcessGuard, PLAIN_TOO_LARGE};
 use serde_json::{json, Map, Value};
 
 use super::launch::Cause;
 use super::ppm::half;
-use super::runtime::read_runtime;
+use super::runtime::{parse_runtime, read_runtime_bytes, sha256_hex};
 use super::session::{run_session, Pictures, SessionEnd, SessionRefused, SessionRequest};
 use super::shown::shown_lines;
 use super::{plain_name, Profile};
@@ -83,9 +83,9 @@ const FAULT_LEFT: &str = "process left";
 /// The fault of a session `run_session` refused (ST-16).
 const FAULT_NOT_STARTED: &str = "not started";
 /// The keys of a state file, and no others.
-const KEYS: [&str; 17] = [
+const KEYS: [&str; 18] = [
     "form", "role", "runtime", "disc", "job", "folder", "work", "profile", "maxsec", "cap", "entries", "used", "names",
-    "checks", "running", "closed", "fault",
+    "checks", "running", "closed", "fault", "runtime_sha",
 ];
 
 /// The role a state file binds the command to (ST-8).
@@ -166,6 +166,8 @@ struct State {
     running: Option<Value>,
     closed: bool,
     fault: Option<String>,
+    /// The SHA-256 of the runtime file's bytes at the bind (T5-3).
+    runtime_sha: String,
 }
 
 /// True for an id: `play` or `c` and three digits.
@@ -178,6 +180,17 @@ fn shot_name(name: &[u8]) -> bool {
     let letters = name.iter().take_while(|byte| byte.is_ascii_lowercase()).count();
     let digits = &name[letters..];
     (1..=2).contains(&letters) && (1..=3).contains(&digits.len()) && digits.iter().all(u8::is_ascii_digit)
+}
+
+/// True for 64 lower-case hex digits: a SHA-256 as `sha256_hex` writes it.
+fn is_hash(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The SHA-256 of the runtime file's bytes, read as `read_runtime` reads them; the bind pins it (T5-3).
+fn runtime_hash(binding: &Binding) -> Result<String, String> {
+    let bytes = read_runtime_bytes(&binding.runtime).map_err(|_| "the runtime file does not read".to_string())?;
+    Ok(sha256_hex(&bytes))
 }
 
 /// A number of the state file as a `u32`; a larger one is `u32::MAX`.
@@ -208,7 +221,7 @@ fn check_binding(binding: &Binding) -> Result<(), String> {
 
 impl State {
     /// A new state: nothing used, nothing run, open.
-    fn new(role: Role, binding: &Binding, cap: u32, entries: BTreeMap<String, Entry>) -> State {
+    fn new(role: Role, binding: &Binding, cap: u32, entries: BTreeMap<String, Entry>, runtime_sha: String) -> State {
         State {
             role,
             binding: binding.clone(),
@@ -220,6 +233,7 @@ impl State {
             running: None,
             closed: false,
             fault: None,
+            runtime_sha,
         }
     }
 
@@ -277,6 +291,7 @@ impl State {
             running: Some(object["running"].clone()).filter(|mark| !mark.is_null()),
             closed: object["closed"].as_bool()?,
             fault,
+            runtime_sha: object["runtime_sha"].as_str().filter(|sha| is_hash(sha))?.to_string(),
         })
     }
 
@@ -308,6 +323,7 @@ impl State {
             "running": self.running.clone().unwrap_or(Value::Null),
             "closed": self.closed,
             "fault": self.fault,
+            "runtime_sha": self.runtime_sha,
         })
     }
 
@@ -359,6 +375,18 @@ pub fn state_beside(program: &Path) -> Option<PathBuf> {
     program.parent().map(|folder| folder.join(STATE_FILE))
 }
 
+/// The state file of the running program at `program` (T5-4): the program's real path (a symbolic link it was
+/// started through is resolved), which must be a plain file with exactly one link (a hard link is never followed to
+/// a state), then `state_beside` of that real path, when that file exists. `None` is not bound. What remains: an
+/// agent that can start a program of its own is not held by this command at all.
+pub fn own_state(program: &Path) -> Option<PathBuf> {
+    let real = fs::canonicalize(program).ok()?;
+    if !is_plain_single(&real).ok()? {
+        return None;
+    }
+    state_beside(&real).filter(|state| state.exists())
+}
+
 /// The real path of `path`, or of its nearest existing parent joined with the rest when it does not exist yet; only
 /// for comparisons.
 fn real_or_nearest(path: &Path) -> Option<PathBuf> {
@@ -392,19 +420,22 @@ fn check_state_place(state: &Path, work: &Path) -> Result<(), String> {
 }
 
 /// Binds an explorer: writes a new state file at `state` for `cap` sessions (ST-8). The state must stand where
-/// `check_state_place` allows (T5-2). Err is a fixed sentence.
+/// `check_state_place` allows (T5-2); the runtime file is read and its hash pinned in the state (T5-3). Err is a
+/// fixed sentence.
 pub fn bind_explorer(state: &Path, binding: &Binding, cap: u32) -> Result<(), String> {
     check_binding(binding)?;
     check_state_place(state, &binding.work)?;
     if cap < 1 {
         return Err("the cap must be at least 1".to_string());
     }
-    write_new(state, &State::new(Role::Explorer, binding, cap, BTreeMap::new()))
+    let sha = runtime_hash(binding)?;
+    write_new(state, &State::new(Role::Explorer, binding, cap, BTreeMap::new(), sha))
 }
 
 /// Binds a checker: writes a new state file at `state` for the ids of `entries`, each run at most `runs_per_id`
 /// times (ST-8). Each id is `play` or `c` and three digits and given once, its script an absolute path and its label
-/// shot a shot name. The state must stand where `check_state_place` allows (T5-2). Err is a fixed sentence.
+/// shot a shot name. The state must stand where `check_state_place` allows (T5-2); the runtime file is read and its
+/// hash pinned in the state (T5-3). Err is a fixed sentence.
 pub fn bind_checker(state: &Path, binding: &Binding, runs_per_id: u32, entries: &[CheckEntry]) -> Result<(), String> {
     check_binding(binding)?;
     check_state_place(state, &binding.work)?;
@@ -425,7 +456,8 @@ pub fn bind_checker(state: &Path, binding: &Binding, runs_per_id: u32, entries: 
             return Err("an id is given twice".to_string());
         }
     }
-    write_new(state, &State::new(Role::Checker, binding, runs_per_id, stored))
+    let sha = runtime_hash(binding)?;
+    write_new(state, &State::new(Role::Checker, binding, runs_per_id, stored, sha))
 }
 
 /// The state file opened for reading and writing and locked: a plain file, not a link. The lock ends with the file.
@@ -672,10 +704,11 @@ struct Next<'a> {
     script: &'a [u8],
 }
 
-/// Counts and plays one session (ST-15, ST-16, T5-1). The runtime file is read first (one that does not read is the
-/// runtime's stop). Then an earlier command's mark is waited out; the name's number, `used`, the check's name and the
-/// mark `running = {"session": NAME, "until": START + maxsec + 120}` are saved; the session is played. `used` and the
-/// check's name are taken back, never the number, when `run_session` refuses or the session did not run; a session
+/// Counts and plays one session (ST-15, ST-16, T5-1, T5-3). The runtime file is read first, once: one that does not
+/// read, whose hash is not the state's `runtime_sha` or whose bytes do not parse is the runtime's stop. Then an
+/// earlier command's mark is waited out; the name's number, `used`, the check's name and the mark `running =
+/// {"session": NAME, "until": START + maxsec + 120}` are saved; the session is played. `used` and the check's name
+/// are taken back, never the number, when `run_session` refuses or the session did not run; a session
 /// that did not run sets `fault` to its cause's word and its exit, a refusal to `not started`, and a session that ran
 /// and left a process to `process left`. The mark is cleared after.
 fn counted(
@@ -685,7 +718,12 @@ fn counted(
     err: &mut dyn Write,
     next: &Next,
 ) -> Result<SessionEnd, Fail> {
-    let rt = read_runtime(&state.binding.runtime).map_err(|_| Fail::Runtime)?;
+    // T5-3: the runtime file is read once, its hash must be the bind's, and the same bytes are parsed.
+    let bytes = read_runtime_bytes(&state.binding.runtime).map_err(|_| Fail::Runtime)?;
+    if sha256_hex(&bytes) != state.runtime_sha {
+        return Err(Fail::Runtime);
+    }
+    let rt = parse_runtime(&bytes).map_err(|_| Fail::Runtime)?;
     wait_for_mark(state, err);
     state.names.insert(next.key.to_string(), next.number);
     state.used = state.used.saturating_add(1);
@@ -919,7 +957,9 @@ mod tests {
     use lazymkv_core::testsupport::Scratch;
     use lazymkv_platform::StdProcessGuard;
 
+    /// A binding whose runtime file `scratch/runtime.json` exists (it is only read and hashed here).
     fn binding(scratch: &Scratch) -> Binding {
+        fs::write(scratch.0.join("runtime.json"), b"{}").unwrap();
         Binding {
             runtime: scratch.0.join("runtime.json"),
             disc: "d01".to_string(),
@@ -1024,6 +1064,9 @@ mod tests {
             ("closed", json!("no")),
             ("fault", json!(7)),
             ("form", json!("lazymkv menu command state v2")),
+            ("runtime_sha", json!("abc")),
+            ("runtime_sha", json!(sha256_hex(b"{}").to_uppercase())),
+            ("runtime_sha", json!(null)),
         ] {
             with(key, value.clone());
             assert_eq!(menu(&state, &["status"]), not_bound, "{key} {value}");
@@ -1136,6 +1179,50 @@ mod tests {
         // A work folder that does not exist yet is compared through its nearest existing parent, and is no fault.
         let later = Binding { work: scratch.0.join("work-later").join("inner"), ..good.clone() };
         bind_explorer(&state, &later, 1).unwrap();
+    }
+
+    #[test]
+    fn a_bind_reads_the_runtime_file_and_pins_its_hash() {
+        let scratch = Scratch::new("command-pin");
+        let good = binding(&scratch);
+        let state = state_in(&scratch);
+        let absent = Binding { runtime: scratch.0.join("absent.json"), ..good.clone() };
+        let refused = Err("the runtime file does not read".to_string());
+        assert_eq!(bind_explorer(&state, &absent, 1), refused);
+        let entry = CheckEntry { id: "c001".into(), script: scratch.0.join("s"), label_shot: None };
+        assert_eq!(bind_checker(&state, &absent, 1, &[entry]), refused);
+        fs::create_dir_all(scratch.0.join("folder.json")).unwrap();
+        let folder = Binding { runtime: scratch.0.join("folder.json"), ..good.clone() };
+        assert_eq!(bind_explorer(&state, &folder, 1), refused);
+        assert!(!present(&state));
+        bind_explorer(&state, &good, 1).unwrap();
+        let value: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+        assert_eq!(value["runtime_sha"], json!(sha256_hex(b"{}")));
+    }
+
+    #[test]
+    fn own_state_takes_the_real_path_of_a_plain_program_with_one_link() {
+        let scratch = Scratch::new("command-own");
+        fs::create_dir_all(scratch.0.join("cmd")).unwrap();
+        let program = scratch.0.join("cmd").join("lazymkv-menu");
+        fs::write(&program, b"program").unwrap();
+        assert_eq!(own_state(&program), None, "no state beside it");
+        let state = scratch.0.join("cmd").join(STATE_FILE);
+        fs::write(&state, b"{}").unwrap();
+        let real = fs::canonicalize(scratch.0.join("cmd")).unwrap().join(STATE_FILE);
+        assert_eq!(own_state(&program), Some(real.clone()));
+        assert_eq!(own_state(&scratch.0.join("cmd").join("absent")), None);
+        #[cfg(unix)]
+        {
+            fs::create_dir_all(scratch.0.join("work")).unwrap();
+            let link = scratch.0.join("work").join("lazymkv-menu");
+            std::os::unix::fs::symlink(&program, &link).unwrap();
+            fs::write(scratch.0.join("work").join(STATE_FILE), b"{}").unwrap();
+            assert_eq!(own_state(&link), Some(real), "the link is resolved");
+            fs::hard_link(&program, scratch.0.join("work").join("hard")).unwrap();
+            assert_eq!(own_state(&program), None, "a second link binds nothing");
+            assert_eq!(own_state(&scratch.0.join("work").join("hard")), None);
+        }
     }
 
     #[test]

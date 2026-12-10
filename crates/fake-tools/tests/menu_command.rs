@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use common::menu::{profile, runtime_with, MenuRoot, MENU_SCRIPT};
+use common::menu::{launcher_name, profile, runtime_with, MenuRoot, MENU_SCRIPT};
 use lazymkv_platform::native_guard;
 use lazymkv_tools::menu_build::picture::read_png;
 use lazymkv_tools::menu_build::CheckEntry;
@@ -16,6 +16,7 @@ use lazymkv_tools::menu_run::command::{
     bind_checker, bind_explorer, close_state, main_with, read_state, Binding, EXIT_FAILED, EXIT_OK, EXIT_REFUSED,
     EXIT_RUNTIME, EXIT_STOP, SCRIPT_MAX, STATE_FORM,
 };
+use lazymkv_tools::menu_run::runtime::{read_runtime, sha256_hex};
 use serde_json::{json, Value};
 
 /// A role bound on a made-up runtime: the runtime, the state file and the work folder.
@@ -449,6 +450,70 @@ fn a_changed_runtime_stops_with_69_and_counts_nothing() {
     let stopped = (EXIT_RUNTIME, "STOP: the menu runtime changed\n".to_string(), String::new());
     assert_eq!(menu(&c.state, &["check", "c001"]), stopped);
     assert_eq!(c.used(), 0);
+}
+
+#[test]
+fn a_runtime_file_changed_or_removed_after_the_bind_stops_with_69() {
+    let stopped = (EXIT_RUNTIME, "STOP: the menu runtime changed\n".to_string(), String::new());
+    let untouched = |b: &Bound| {
+        let view = read_state(&b.state).unwrap();
+        assert_eq!((view.used, view.running), (0, false));
+        assert!(!b.m.root().join("run").exists());
+    };
+    // One byte more, still a valid runtime file.
+    let b = explorer("command-pin-byte", None, 3);
+    let mut bytes = fs::read(&b.m.runtime_file).unwrap();
+    bytes.push(b' ');
+    fs::write(&b.m.runtime_file, &bytes).unwrap();
+    assert!(read_runtime(&b.m.runtime_file).is_ok());
+    assert_eq!(menu(&b.state, &["play", "scripts/a.txt"]), stopped);
+    untouched(&b);
+    // A valid runtime file that names another launcher, whose hash is right.
+    let b = explorer("command-pin-other", None, 3);
+    let other = b.m.root().join("bin").join("other");
+    fs::copy(b.m.root().join(launcher_name()), &other).unwrap();
+    let mut value: Value = serde_json::from_slice(&fs::read(&b.m.runtime_file).unwrap()).unwrap();
+    value["launcher"] = json!("bin/other");
+    value["files"]["bin/other"] = json!(sha256_hex(&fs::read(&other).unwrap()));
+    fs::write(&b.m.runtime_file, serde_json::to_vec(&value).unwrap()).unwrap();
+    assert!(read_runtime(&b.m.runtime_file).is_ok());
+    assert_eq!(menu(&b.state, &["play", "scripts/a.txt"]), stopped);
+    untouched(&b);
+    // A runtime file removed.
+    let c = checker("command-pin-gone", None, 2, &[("c001", MENU_SCRIPT, Some("a1"))]);
+    fs::remove_file(&c.m.runtime_file).unwrap();
+    assert_eq!(menu(&c.state, &["check", "c001"]), stopped);
+    untouched(&c);
+    // Status needs no runtime file.
+    assert_eq!(menu(&c.state, &["status"]), (0, "sessions used 0 of 2\n".to_string(), String::new()));
+}
+
+#[test]
+fn a_state_whose_runtime_hash_is_not_64_hex_characters_is_not_bound() {
+    let b = explorer("command-pin-form", None, 3);
+    let not_bound = (EXIT_REFUSED, String::new(), "lazymkv-menu: not bound to a job\n".to_string());
+    let good = state_json(&b.state);
+    for bad in [json!("abc"), json!(good["runtime_sha"].as_str().unwrap().to_uppercase()), json!(null), json!(1)] {
+        let mut changed = good.clone();
+        changed["runtime_sha"] = bad.clone();
+        fs::write(&b.state, serde_json::to_vec(&changed).unwrap()).unwrap();
+        assert_eq!(menu(&b.state, &["status"]), not_bound, "{bad}");
+    }
+    let mut missing = good.clone();
+    missing.as_object_mut().unwrap().remove("runtime_sha");
+    fs::write(&b.state, serde_json::to_vec(&missing).unwrap()).unwrap();
+    assert_eq!(menu(&b.state, &["status"]), not_bound);
+}
+
+#[test]
+fn a_bind_with_a_runtime_file_that_does_not_read_is_refused() {
+    let m = runtime_with("command-pin-bind", "last-line", None);
+    let work = m.scratch.0.join("work");
+    fs::create_dir_all(&work).unwrap();
+    let state = m.state_file("explorer");
+    let absent = Binding { runtime: m.scratch.0.join("absent.json"), ..binding(&m, "explorer-1", &work) };
+    assert_eq!(bind_explorer(&state, &absent, 3), Err("the runtime file does not read".to_string()));
+    assert!(!state.exists());
 }
 
 #[test]
