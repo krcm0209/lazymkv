@@ -6,11 +6,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use lazymkv_core::menu::answer::ExplorerAnswer;
-use lazymkv_core::menu::log::SessionLog;
 use lazymkv_core::menu::merge::{self, Known, Seen};
 use lazymkv_core::menu::text::choice_key;
 use serde_json::{json, Value};
 
+use super::picture::{label_place, LabelPlace};
 use super::{
     effect_with_reason, fail, inside, load_map, read_script, save_with_staged, session_log, BuildError, Staging,
 };
@@ -28,46 +28,77 @@ pub struct ExploreReport {
     pub label_shots: BTreeMap<(String, String), String>,
 }
 
-/// What the files of one claimed session say.
+/// What the files of one claimed session say. Only what the later steps need is kept: never the parsed log, nor the
+/// script's bytes (FR-4).
 struct Claim {
     /// The session folder's real path, when it is inside the sessions folder.
     real: Option<PathBuf>,
     /// The session's name as the trial writes it in notes: the last part of its real path.
     name: String,
-    log: Result<SessionLog, String>,
+    /// Where the label picture is taken from; `None` when the session's log could not be read.
+    place: Option<LabelPlace>,
     effect: Option<Value>,
     /// Why there is no effect; empty when there is one.
     reason: String,
-    script: Option<Vec<u8>>,
+    /// The script could be read when the claim was looked at.
+    script_ok: bool,
+    /// The session's `script.txt`, as the answer names it.
+    script_path: PathBuf,
     /// The session's name as the answer gives it (`e` and three digits), for errors.
     given: String,
 }
 
 impl Claim {
-    fn look(sessions: &Path, folder: &str, session: &str) -> Claim {
-        let dir = sessions.join(folder).join(session);
-        let script = read_script(sessions, &dir.join("script.txt"));
-        let given = session.to_string();
-        let Some(real) = inside(sessions, &dir) else {
-            let (name, log, reason) = (given.clone(), Err(String::new()), String::new());
-            return Claim { real: None, name, log, effect: None, reason, script, given };
-        };
-        let log = session_log(&real);
-        let (effect, reason) = effect_with_reason(&log);
-        let name = real.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        Claim { real: Some(real), name, log, effect, reason, script, given }
+    /// The claims of `named` (a session and the claim's label shot each), in that order. A session's log is read and
+    /// parsed once per real session folder however many claims name it, and dropped before the next one is read, so
+    /// at no time is more than one parsed log held (FR-4). A script is read here only to learn that it reads, and read
+    /// again when it is copied.
+    fn look_all(sessions: &Path, folder: &str, named: &[(&str, Option<&str>)]) -> Vec<Claim> {
+        let mut claims: Vec<Claim> = named
+            .iter()
+            .map(|&(session, _)| {
+                let dir = sessions.join(folder).join(session);
+                let script_path = dir.join("script.txt");
+                let script_ok = read_script(sessions, &script_path).is_some();
+                let given = session.to_string();
+                let real = inside(sessions, &dir);
+                let name = match &real {
+                    Some(real) => real.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                    None => given.clone(),
+                };
+                Claim { real, name, place: None, effect: None, reason: String::new(), script_ok, script_path, given }
+            })
+            .collect();
+        for first in 0..claims.len() {
+            let Some(real) = claims[first].real.clone() else { continue };
+            if claims[..first].iter().any(|c| c.real.as_ref() == Some(&real)) {
+                continue;
+            }
+            let log = session_log(&real);
+            let (effect, reason) = effect_with_reason(&log);
+            for (claim, &(_, shot)) in claims.iter_mut().zip(named).skip(first) {
+                if claim.real.as_ref() == Some(&real) {
+                    claim.place = log.as_ref().ok().map(|log| label_place(log, shot, false));
+                    claim.effect = effect.clone();
+                    claim.reason = reason.clone();
+                }
+            }
+        }
+        claims
     }
 
     fn seen(&self) -> Seen {
-        Seen { inside: self.real.is_some(), has_effect: self.effect.is_some(), script_ok: self.script.is_some() }
+        Seen { inside: self.real.is_some(), has_effect: self.effect.is_some(), script_ok: self.script_ok }
     }
 
     fn folder(&self) -> Result<&Path, BuildError> {
         self.real.as_deref().ok_or_else(|| fail(format!("session {} is outside the sessions folder", self.given)))
     }
 
-    fn script(&self) -> Result<&[u8], BuildError> {
-        self.script.as_deref().ok_or_else(|| fail(format!("the script of session {} cannot be read", self.given)))
+    /// The script's bytes, read again (MB-10).
+    fn script(&self, sessions: &Path) -> Result<Vec<u8>, BuildError> {
+        read_script(sessions, &self.script_path)
+            .ok_or_else(|| fail(format!("the script of session {} cannot be read", self.given)))
     }
 }
 
@@ -91,8 +122,12 @@ pub fn merge_explorer(
 ) -> Result<ExploreReport, BuildError> {
     let mut map = load_map(map_dir)?;
     let start_script = read_script(sessions, &sessions.join(folder).join(&answer.start.session).join("script.txt"));
-    let play = answer.play.as_ref().map(|p| Claim::look(sessions, folder, &p.session));
-    let claims: Vec<Claim> = answer.choices.iter().map(|c| Claim::look(sessions, folder, &c.session)).collect();
+    // Play's claim first, then the choices' claims, so that one session named by several is read once.
+    let named: Vec<(&str, Option<&str>)> = (answer.play.iter().map(|p| (p.session.as_str(), None)))
+        .chain(answer.choices.iter().map(|c| (c.session.as_str(), Some(c.label_shot.as_str()))))
+        .collect();
+    let mut claims = Claim::look_all(sessions, folder, &named);
+    let play = answer.play.as_ref().map(|_| claims.remove(0));
     let seen: Vec<Seen> = claims.iter().map(Claim::seen).collect();
     let kept = merge::drop_refused(answer, start_script.is_some(), play.as_ref().map(Claim::seen).as_ref(), &seen);
 
@@ -109,7 +144,7 @@ pub fn merge_explorer(
                 merge::add_quirk(&mut map, &quirk);
             }
         } else {
-            let rel = staging.script(claim.script()?, "play")?;
+            let rel = staging.script(&claim.script(sessions)?, "play")?;
             merge::fill_play(&mut map, label, &rel, claim.effect.clone(), &claim.reason);
         }
     }
@@ -117,23 +152,22 @@ pub fn merge_explorer(
     for &index in &kept.choices {
         let (choice, claim) = (&answer.choices[index], &claims[index]);
         let session = claim.folder()?;
-        let log = claim.log.as_ref().ok();
-        let shot = Some(choice.label_shot.as_str());
+        let place = claim.place.as_ref();
         let key = choice_key(&choice.section, &choice.label);
         if let Some(&at) = keys.get(&key) {
             let id = id_at(&map, at)?;
             match merge::known_claim(&map["choices"][at], claim.effect.as_ref(), &claim.reason, &claim.name) {
                 Known::FillEffect => {
-                    let rel = staging.script(claim.script()?, &id)?;
+                    let rel = staging.script(&claim.script(sessions)?, &id)?;
                     let effect = claim.effect.clone().unwrap_or(Value::Null);
                     merge::fill_effect(&mut map["choices"][at], effect, &rel, &claim.name);
                     staging.forget(&format!("img/{id}.png"));
-                    let image = staging.image(session, log, &id, shot, false)?;
+                    let image = staging.image(session, place, &id, false)?;
                     map["choices"][at]["label_image"] = json!(image);
                 }
                 Known::Quirk(text) => merge::add_quirk(&mut map, &text),
                 Known::FillPicture => {
-                    if let Some(image) = staging.image(session, log, &id, shot, false)? {
+                    if let Some(image) = staging.image(session, place, &id, false)? {
                         map["choices"][at]["label_image"] = json!(image);
                     }
                 }
@@ -142,8 +176,8 @@ pub fn merge_explorer(
             continue;
         }
         let id = merge::next_id(&map);
-        let image = staging.image(session, log, &id, shot, false)?;
-        let rel = staging.script(claim.script()?, &id)?;
+        let image = staging.image(session, place, &id, false)?;
+        let rel = staging.script(&claim.script(sessions)?, &id)?;
         let entry = merge::new_choice(&id, choice, image.as_deref(), &rel, claim.effect.clone(), &claim.reason);
         let choices = map["choices"].as_array_mut().ok_or_else(|| fail("the map's choices are not a list"))?;
         choices.push(entry);
@@ -347,7 +381,7 @@ mod tests {
         let before = kit.snapshot();
         let answer = kit.explorer(&[claim("Audio", "Made-up track two", "e003")]);
         let error = merge_explorer(&kit.map_dir, &answer, &kit.sessions, "explorer-2").unwrap_err();
-        assert_eq!(error.0, "the merged map does not validate (1 problems)");
+        assert_eq!(error.0, "the merged map does not validate (1 problem)");
         assert_eq!(kit.snapshot(), before);
     }
 
@@ -365,7 +399,6 @@ mod tests {
         assert_eq!(c["label_image"], Value::Null);
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_session_whose_log_is_a_link_gives_no_effect() {
         let kit = Kit::new().session("e001", START).session("e002", START);
@@ -373,14 +406,15 @@ mod tests {
         fs::write(&real, play_log("00800", 2)).unwrap();
         let log = kit.dir(FOLDER, "e002").join("log.txt");
         fs::remove_file(&log).unwrap();
-        std::os::unix::fs::symlink(&real, &log).unwrap();
+        if !crate::testutil::link_file(&real, &log) {
+            return;
+        }
         kit.merge(&kit.explorer(&[claim("Audio", "Made-up", "e002")]));
         let c = &kit.map()["choices"][0];
         assert_eq!(c["effect"], Value::Null);
         assert_eq!(c["check"]["note"], "session log not trusted: not a plain file");
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_session_outside_the_folder_drops_the_claim() {
         let kit = Kit::new().session("e001", START).session("e003", play_log("00800", 3));
@@ -388,12 +422,64 @@ mod tests {
         fs::create_dir_all(&away).unwrap();
         fs::write(away.join("log.txt"), play_log("00800", 2)).unwrap();
         fs::write(away.join("script.txt"), "made-up\n").unwrap();
-        std::os::unix::fs::symlink(&away, kit.dir(FOLDER, "e002")).unwrap();
+        if !crate::testutil::link_dir(&away, &kit.dir(FOLDER, "e002")) {
+            return;
+        }
         let report = kit.merge(&kit.explorer(&[claim("Audio", "Away", "e002"), claim("Audio", "Here", "e003")]));
         let map = kit.map();
         assert_eq!((report.claims_dropped, report.choices_found), (1, 1));
         assert_eq!(map["choices"][0]["label"], "Here");
         assert_eq!(map["choices"][0]["id"], "c001");
+    }
+
+    /// How many session logs the explorer merge of `answer` reads.
+    fn log_reads(kit: &Kit, answer: &ExplorerAnswer) -> usize {
+        let before = crate::menu_build::LOG_READS.with(|n| n.get());
+        kit.merge(answer);
+        crate::menu_build::LOG_READS.with(|n| n.get()) - before
+    }
+
+    #[test]
+    fn a_session_named_by_several_claims_is_read_once() {
+        let kit = Kit::new()
+            .session("e001", START)
+            .session("e002", play_log("00800", 2))
+            .picture("e002", "a1", 60)
+            .picture("e002", "b2", 120)
+            .session("e003", play_log("00800", 3));
+        let mut answer = kit.explorer(&[
+            claim("Audio", "Made-up one", "e002"),
+            shot(claim("Audio", "Made-up two", "e002"), "b2"),
+            claim("Audio", "Made-up three", "e003"),
+            claim("Audio", "Made-up four", "e002"),
+        ]);
+        answer.play = Some(PlayClaim { label: "Play".into(), session: "e002".into() });
+        assert_eq!(log_reads(&kit, &answer), 2);
+        let map = kit.map();
+        let choices = map["choices"].as_array().unwrap();
+        let audio: Vec<Value> = choices.iter().map(|c| c["effect"]["audio"].clone()).collect();
+        assert_eq!(audio, [json!(2), json!(2), json!(3), json!(2)]);
+        assert_eq!(map["play"]["effect"]["audio"], 2);
+        // Each claim keeps its own shot: the second picture is the b2 frame, not the first claim's a1.
+        let dir = kit.dir(FOLDER, "e002");
+        let log = parse(&fs::read(dir.join("log.txt")).unwrap());
+        let want = kit.scratch.0.join("want-b2.png");
+        assert!(label_image(&dir, &log, &want, Some("b2"), false).unwrap());
+        assert_eq!(fs::read(kit.map_dir.join("img/c002.png")).unwrap(), fs::read(&want).unwrap());
+        assert_ne!(fs::read(kit.map_dir.join("img/c001.png")).unwrap(), fs::read(&want).unwrap());
+    }
+
+    #[test]
+    fn two_spellings_of_one_session_share_one_read() {
+        let kit = Kit::new().session("e001", START).session("e002", play_log("00800", 2));
+        if !crate::testutil::link_dir(&kit.dir(FOLDER, "e002"), &kit.dir(FOLDER, "e003")) {
+            return;
+        }
+        let answer = kit.explorer(&[claim("Audio", "Made-up one", "e002"), claim("Audio", "Made-up two", "e003")]);
+        assert_eq!(log_reads(&kit, &answer), 1);
+        let map = kit.map();
+        assert_eq!(map["choices"][1]["effect"]["audio"], 2);
+        assert_eq!(fs::read(kit.map_dir.join("scripts/c002.txt")).unwrap(), kit.script("e002"));
     }
 
     #[test]

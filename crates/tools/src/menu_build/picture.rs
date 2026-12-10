@@ -148,6 +148,30 @@ fn plain_name(name: &str) -> bool {
         && !name.contains("..")
 }
 
+/// The two values `label_image` takes from a session's log: the shot (the given one, or the log's default) and, unless
+/// the whole frame is wanted, the changed area before it. Kept instead of the parsed log, so that a stage holds one
+/// parsed log at a time (FR-4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LabelPlace {
+    /// The shot's name without its extension; `None` when no shot was given and the log has no default.
+    pub shot: Option<String>,
+    /// The last changed area before the shot; `None` with `whole` or when there is none.
+    pub area: Option<(i64, i64, i64, i64)>,
+}
+
+/// What `label_image` reads of `log` for `shot` and `whole`. Def: MB-4, FR-4.
+pub fn label_place(log: &SessionLog, shot: Option<&str>, whole: bool) -> LabelPlace {
+    let shot = match shot {
+        Some(name) => Some(name.to_string()),
+        None => default_shot(log),
+    };
+    let area = match (&shot, whole) {
+        (Some(name), false) => area_before(log, name),
+        _ => None,
+    };
+    LabelPlace { shot, area }
+}
+
 /// The label's picture, written to a new file at `out` (its folder is made when it is missing); `Ok(false)` when there
 /// is none, and nothing is written then. `shot` is a screenshot name without its extension; `None` takes the log's
 /// default. The picture is the full-size `<shot>.png` of `session` cut to the last changed area before the shot,
@@ -157,17 +181,18 @@ fn plain_name(name: &str) -> bool {
 /// few thin icons lights under half a percent of a frame. An existing file at `out` is an error, as `write_png_new`
 /// has it. Def: MB-4.
 pub fn label_image(session: &Path, log: &SessionLog, out: &Path, shot: Option<&str>, whole: bool) -> io::Result<bool> {
-    let shot = match shot {
-        Some(name) => name.to_string(),
-        None => match default_shot(log) {
-            Some(name) => name,
-            None => return Ok(false),
-        },
+    label_image_at(session, &label_place(log, shot, whole), out, whole)
+}
+
+/// `label_image` with what it reads of the log already taken out by `label_place`. Def: MB-4, FR-4.
+pub fn label_image_at(session: &Path, place: &LabelPlace, out: &Path, whole: bool) -> io::Result<bool> {
+    let Some(shot) = place.shot.as_deref() else {
+        return Ok(false);
     };
-    if !plain_name(&shot) {
+    if !plain_name(shot) {
         return Ok(false);
     }
-    let area = if whole { None } else { area_before(log, &shot) };
+    let area = if whole { None } else { place.area };
     let cut = area.and_then(|(x0, y0, x1, y1)| {
         let full = read_png(&session.join(format!("{shot}.png")))?;
         let (lo, hi) = (|v: i64| v.saturating_sub(PAD), |v: i64| v.saturating_add(PAD));
@@ -302,6 +327,72 @@ mod tests {
         fs::write(dir.join("bad.png"), with_text_chunk(&bytes, false)).unwrap();
         assert!(read_png(&dir.join("good.png")).is_some());
         assert!(read_png(&dir.join("bad.png")).is_none());
+    }
+
+    /// A chunk of `kind` holding `data`, with its length and a right checksum.
+    fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut out = (data.len() as u32).to_be_bytes().to_vec();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        let crc = png_crc(&out[4..]);
+        out.extend_from_slice(&crc.to_be_bytes());
+        out
+    }
+
+    #[test]
+    fn an_interlaced_png_is_none() {
+        // A 1 x 1 picture's scan line is the same with and without Adam7, so only the IHDR's interlace byte differs.
+        let dir = temp_dir("pic-interlaced");
+        write_png_new(&dir.join("plain.png"), &lit_in(1, 1, (0, 0, 0, 0))).unwrap();
+        let mut bytes = fs::read(dir.join("plain.png")).unwrap();
+        assert_eq!(&bytes[12..16], b"IHDR");
+        assert_eq!(bytes[28], 0, "not interlaced as written");
+        bytes[28] = 1;
+        let crc = png_crc(&bytes[12..29]);
+        bytes[29..33].copy_from_slice(&crc.to_be_bytes());
+        fs::write(dir.join("interlaced.png"), &bytes).unwrap();
+        assert!(read_png(&dir.join("plain.png")).is_some());
+        assert!(read_png(&dir.join("interlaced.png")).is_none());
+    }
+
+    #[test]
+    fn a_palette_png_is_none() {
+        let dir = temp_dir("pic-palette");
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, 2, 1);
+            encoder.set_color(png::ColorType::Indexed);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.set_palette(vec![200u8, 150, 100, 10, 20, 30]);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&[0, 1]).unwrap();
+            writer.finish().unwrap();
+        }
+        fs::write(dir.join("palette.png"), bytes).unwrap();
+        assert!(read_png(&dir.join("palette.png")).is_none());
+    }
+
+    #[test]
+    fn a_bad_checksum_of_the_end_chunk_is_none() {
+        let dir = temp_dir("pic-iend-crc");
+        write_png_new(&dir.join("whole.png"), &lit_in(6, 6, (1, 1, 3, 3))).unwrap();
+        let mut bytes = fs::read(dir.join("whole.png")).unwrap();
+        let at = bytes.len() - 1;
+        bytes[at] ^= 1;
+        fs::write(dir.join("bad.png"), &bytes).unwrap();
+        assert!(read_png(&dir.join("bad.png")).is_none());
+    }
+
+    #[test]
+    fn an_unknown_critical_chunk_after_the_image_data_is_none() {
+        let dir = temp_dir("pic-critical");
+        write_png_new(&dir.join("whole.png"), &lit_in(6, 6, (1, 1, 3, 3))).unwrap();
+        let bytes = fs::read(dir.join("whole.png")).unwrap();
+        let (body, end) = bytes.split_at(bytes.len() - 12);
+        fs::write(dir.join("critical.png"), [body, &chunk(b"QUUX", b"made-up"), end].concat()).unwrap();
+        fs::write(dir.join("ancillary.png"), [body, &chunk(b"quUX", b"made-up"), end].concat()).unwrap();
+        assert!(read_png(&dir.join("ancillary.png")).is_some(), "an unknown ancillary chunk is passed over");
+        assert!(read_png(&dir.join("critical.png")).is_none());
     }
 
     #[test]

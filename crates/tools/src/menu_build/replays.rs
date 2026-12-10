@@ -6,18 +6,21 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use lazymkv_core::menu::merge::{drop_no_effect_reasons, effects_equal_values, shown, NOT_TRUSTED};
 use lazymkv_core::menu::settle::{self, PLAY};
 use lazymkv_core::menu::write::add_note;
 use lazymkv_core::menu::{text_path_problem, REPLAYS_NEEDED};
+use lazymkv_platform::read_plain;
 use serde_json::Value;
 
-use super::{effect_with_reason, fail, inside, load_map, save_with_staged, session_log, BuildError, Staging};
+use super::{
+    effect_with_reason, fail, inside, load_map, save_with_staged, session_log, BuildError, Staging, SCRIPT_MAX_BYTES,
+};
 
 /// One replay of an entry: its stored session folder (relative to the sessions folder) and the exit code the run
-/// ended with. Def: MB-9.
+/// ended with. Def: MB-12.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReplayRun {
     /// The session's folder, relative to the sessions folder.
@@ -27,7 +30,7 @@ pub struct ReplayRun {
 }
 
 /// What the replays did, each given id once, in the order the entries were processed (Play first, then the choices
-/// in map order). Def: MB-9.
+/// in map order). Def: MB-12.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReplayReport {
     /// The ids now at level `replayed` after agreeing runs (the trial's `replayed`).
@@ -65,6 +68,10 @@ impl Outcome {
 }
 
 /// Whether the script path of an entry is a file inside `map_dir` (by its real path), else the trial's reason.
+///
+/// Deliberately, as the trial does: a script that is not a string (null, or a number in a map edited by hand) gives
+/// `no script`, and a script that is a dangling link gives `script path not allowed`, not `script file missing`,
+/// since a link that leads nowhere may lead out of the map folder.
 fn script_problem(map_dir: &Path, script: Option<&str>) -> Option<&'static str> {
     let Some(script) = script else {
         return Some("no script");
@@ -88,19 +95,32 @@ fn script_problem(map_dir: &Path, script: Option<&str>) -> Option<&'static str> 
     }
 }
 
+/// The reason of a run whose session did not run the map's script (FR-9).
+const ANOTHER_SCRIPT: &str = "another script";
+
 /// The outcome of replaying `entry`, from the stored sessions of `runs` (`replay_choice`, without running anything).
+/// A run whose log gives an effect counts only when its session's `script.txt` (read as a plain file of at most
+/// `SCRIPT_MAX_BYTES`) is the map's script byte for byte, as condition 1 of the blind check has it; otherwise it fails
+/// as `another script` (FR-9). A run without an effect fails with its own reason as before.
 fn outcome(map_dir: &Path, sessions: &Path, entry: &Value, runs: &[ReplayRun]) -> Outcome {
     let script = entry.get("script").and_then(Value::as_str);
     if let Some(problem) = script_problem(map_dir, script) {
         return Outcome::failed_once(problem);
     }
+    let map_script = script.and_then(|s| read_plain(&map_dir.join(s), SCRIPT_MAX_BYTES).ok());
     let results = runs
         .iter()
         .map(|run| {
             // Every session was checked to be inside the sessions folder before anything was read.
             let folder = inside(sessions, &sessions.join(&run.session)).ok_or_else(|| "no session folder".to_string())?;
             match effect_with_reason(&session_log(&folder)) {
-                (Some(effect), _) => Ok(effect),
+                (Some(effect), _) => {
+                    let ran = read_plain(&folder.join("script.txt"), SCRIPT_MAX_BYTES).ok();
+                    if ran.is_none() || ran != map_script {
+                        return Err(ANOTHER_SCRIPT.to_string());
+                    }
+                    Ok(effect)
+                }
                 (None, _) if run.exit != 0 => Err(format!("exit {}", run.exit)),
                 (None, reason) => Err(reason.strip_prefix(NOT_TRUSTED).map(str::to_string).unwrap_or(reason)),
             }
@@ -199,13 +219,15 @@ fn recompute_differs(map: &mut Value) {
 /// Applies the replays of `runs` (by id: `play` and the ids of the map's choices) to the map in `map_dir` and saves
 /// it once, all or nothing (MB-14). `sessions` holds the stored replay sessions. Each given entry, in map order with
 /// Play first, is judged as the trial's `_apply` judges it: a run fails when its log gives no effect (its reason is
-/// `exit N` when the exit code is not 0, else the log's own reason, bare), runs that differ are noted `replays
+/// `exit N` when the exit code is not 0, else the log's own reason, bare) or when its session did not run the map's
+/// script byte for byte (`another script`, FR-9), runs that differ are noted `replays
 /// differ`, equal runs that differ from the map's effect are noted `replays give <effect>`, an entry without an
 /// effect takes the runs' effect, fewer than `REPLAYS_NEEDED` runs change no level, and only a `checked` entry is
 /// promoted to `replayed`. An entry without a script, with a script path the map format refuses or that leads out of
 /// the map folder, or whose script file is missing, is one failed run whatever runs were given. Refused before
-/// anything is written: an id the map does not have to replay (Play without a script included) and a run whose
-/// session is outside `sessions`; the error names ids only. Def: MB-9, MB-10, MB-14.
+/// anything is written: an id the map does not have to replay (Play without a script included), a run whose
+/// session is outside `sessions`, and a session (by its real path) named by two runs, of one id or of two, since a
+/// level may only be earned by separate sessions (FR-2); the error names ids only. Def: MB-9, MB-10, MB-12, MB-14.
 pub fn apply_replays(
     map_dir: &Path,
     sessions: &Path,
@@ -218,9 +240,17 @@ pub fn apply_replays(
     if !unknown.is_empty() {
         return Err(fail(format!("nothing to replay with id {}", unknown.join(", "))));
     }
+    // Each run must be a separate session: one session named twice, by one id or by two, is refused (FR-2).
+    let mut named: BTreeMap<PathBuf, &str> = BTreeMap::new();
     for (id, given) in runs {
-        if given.iter().any(|run| inside(sessions, &sessions.join(&run.session)).is_none()) {
-            return Err(fail(format!("a replay session of {id} is outside the sessions folder")));
+        for run in given {
+            let Some(real) = inside(sessions, &sessions.join(&run.session)) else {
+                return Err(fail(format!("a replay session of {id} is outside the sessions folder")));
+            };
+            if let Some(first) = named.insert(real, id) {
+                let ids = if first == id { id.clone() } else { format!("{first} and {id}") };
+                return Err(fail(format!("a replay session is named more than once (by {ids})")));
+            }
         }
     }
     let play_effect_of = |map: &Value| settle::entry_by_id(map, PLAY).and_then(|p| p.get("effect")).cloned();
@@ -261,6 +291,9 @@ mod tests {
     use super::*;
     use crate::menu_build::create_map;
 
+    /// The script of every entry of the kit's map.
+    const MAP_SCRIPT: &str = "ENTER\n";
+
     fn effect(audio: i64) -> Value {
         json!({"playlist": "00800", "audio": audio, "subtitle": null, "subtitle_shown": false})
     }
@@ -298,7 +331,7 @@ mod tests {
         let mut map = load_map(&map_dir).unwrap();
         map["play"] = json!({"label": "PLAY", "script": "scripts/play.txt", "effect": effect(1),
                              "check": check(play_level)});
-        fs::write(map_dir.join("scripts/play.txt"), "ENTER\n").unwrap();
+        fs::write(map_dir.join("scripts/play.txt"), MAP_SCRIPT).unwrap();
         for (index, (audio, level)) in choices.iter().enumerate() {
             let id = format!("c{:03}", index + 1);
             map["choices"].as_array_mut().unwrap().push(json!({
@@ -307,7 +340,7 @@ mod tests {
                 "script": format!("scripts/{id}.txt"), "applies": "at-play",
                 "effect": effect(*audio), "differs_from_play": *audio != 1, "check": check(level),
             }));
-            fs::write(map_dir.join(format!("scripts/{id}.txt")), "ENTER\n").unwrap();
+            fs::write(map_dir.join(format!("scripts/{id}.txt")), MAP_SCRIPT).unwrap();
         }
         let kit = Kit { scratch, map_dir, sessions };
         kit.save(&map);
@@ -324,11 +357,13 @@ mod tests {
             load_map(&self.map_dir).unwrap()
         }
 
-        /// A stored session `name` with a log of text `text`; returns the run that ended with `exit`.
+        /// A stored session `name` with a log of text `text` that ran the map's script (every script of the kit's map
+        /// is the same); returns the run that ended with `exit`.
         fn session(&self, name: &str, text: &str, exit: i32) -> ReplayRun {
             let dir = self.sessions.join(name);
             fs::create_dir_all(&dir).unwrap();
             fs::write(dir.join("log.txt"), text).unwrap();
+            fs::write(dir.join("script.txt"), MAP_SCRIPT).unwrap();
             ReplayRun { session: name.to_string(), exit }
         }
 
@@ -590,6 +625,65 @@ mod tests {
     }
 
     #[test]
+    fn three_runs_naming_one_session_do_not_promote() {
+        let kit = kit("checked", &[(2, "checked")]);
+        let one = kit.session("c001-a", &log(2), 0);
+        let before = kit.snapshot();
+        let given = BTreeMap::from([("c001".to_string(), vec![one.clone(), one.clone(), one])]);
+        let error = apply_replays(&kit.map_dir, &kit.sessions, &given).unwrap_err();
+        assert_eq!(error.0, "a replay session is named more than once (by c001)");
+        assert_eq!(kit.snapshot(), before);
+        assert_eq!(kit.entry("c001")["check"]["level"], "checked");
+    }
+
+    #[test]
+    fn one_session_by_two_spellings_is_named_twice() {
+        let kit = kit("checked", &[(2, "checked")]);
+        let mut runs = kit.runs("c001", &[2, 2]);
+        runs.push(ReplayRun { session: "c001-1/../c001-0".into(), exit: 0 });
+        let given = BTreeMap::from([("c001".to_string(), runs)]);
+        let error = apply_replays(&kit.map_dir, &kit.sessions, &given).unwrap_err();
+        assert_eq!(error.0, "a replay session is named more than once (by c001)");
+    }
+
+    #[test]
+    fn two_ids_sharing_a_replay_session_are_refused() {
+        let kit = kit("checked", &[(2, "checked"), (2, "checked")]);
+        let runs = kit.runs("c001", &[2, 2, 2]);
+        let mut other = kit.runs("c002", &[2, 2]);
+        other.push(runs[1].clone());
+        let before = kit.snapshot();
+        let given = BTreeMap::from([("c001".to_string(), runs), ("c002".to_string(), other)]);
+        let error = apply_replays(&kit.map_dir, &kit.sessions, &given).unwrap_err();
+        assert_eq!(error.0, "a replay session is named more than once (by c001 and c002)");
+        assert_eq!(kit.snapshot(), before);
+    }
+
+    #[test]
+    fn a_run_with_another_script_fails_the_id() {
+        let kit = kit("checked", &[(2, "checked")]);
+        let runs = kit.runs("c001", &[2, 2, 2]);
+        fs::write(kit.sessions.join("c001-2/script.txt"), "DOWN\nENTER\n").unwrap();
+        let report = kit.replay(&[("c001", runs)]);
+        assert_eq!(report, ReplayReport { failed: ids(&["c001"]), ..Default::default() });
+        let check = &kit.entry("c001")["check"];
+        assert_eq!(check["level"], "checked");
+        assert_eq!(check["note"], "another script");
+    }
+
+    #[test]
+    fn a_run_without_its_script_fails_the_id() {
+        let kit = kit("checked", &[(2, "replayed")]);
+        let runs = kit.runs("c001", &[2, 2, 2]);
+        fs::remove_file(kit.sessions.join("c001-0/script.txt")).unwrap();
+        let report = kit.replay(&[("c001", runs)]);
+        assert_eq!(report.failed, ["c001"]);
+        let check = &kit.entry("c001")["check"];
+        assert_eq!(check["level"], "checked");
+        assert_eq!(check["note"], "another script");
+    }
+
+    #[test]
     fn a_missing_script_file_is_one_failed_run() {
         let kit = kit("checked", &[(2, "checked"), (3, "checked")]);
         fs::remove_file(kit.map_dir.join("scripts/c001.txt")).unwrap();
@@ -606,16 +700,19 @@ mod tests {
         assert_eq!(kit.entry("c001")["check"]["note"], "script file missing");
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_script_that_leads_out_of_the_map_folder_is_not_allowed() {
+        use crate::testutil::link_file;
         let kit = kit("checked", &[(2, "checked"), (3, "checked")]);
         fs::create_dir_all(kit.scratch.0.join("away")).unwrap();
-        fs::write(kit.scratch.0.join("away/c001.txt"), "ENTER\n").unwrap();
-        fs::remove_file(kit.map_dir.join("scripts/c001.txt")).unwrap();
-        std::os::unix::fs::symlink(kit.scratch.0.join("away/c001.txt"), kit.map_dir.join("scripts/c001.txt")).unwrap();
-        fs::remove_file(kit.map_dir.join("scripts/c002.txt")).unwrap();
-        std::os::unix::fs::symlink(kit.scratch.0.join("nowhere"), kit.map_dir.join("scripts/c002.txt")).unwrap();
+        fs::write(kit.scratch.0.join("away/c001.txt"), MAP_SCRIPT).unwrap();
+        let scripts = kit.map_dir.join("scripts");
+        fs::remove_file(scripts.join("c001.txt")).unwrap();
+        if !link_file(&kit.scratch.0.join("away").join("c001.txt"), &scripts.join("c001.txt")) {
+            return;
+        }
+        fs::remove_file(scripts.join("c002.txt")).unwrap();
+        assert!(link_file(&kit.scratch.0.join("nowhere"), &scripts.join("c002.txt")));
         kit.replay(&[("c001", kit.runs("c001", &[2, 2, 2])), ("c002", kit.runs("c002", &[3, 3, 3]))]);
         assert_eq!(kit.entry("c001")["check"]["note"], "script path not allowed");
         assert_eq!(kit.entry("c002")["check"]["note"], "script path not allowed");
@@ -685,9 +782,10 @@ mod tests {
     #[test]
     fn a_failed_save_leaves_the_folder_as_it_was() {
         let kit = kit("checked", &[(2, "checked")]);
-        fs::create_dir(kit.map_dir.join(format!("{FILE_NAME}.tmp"))).unwrap();
-        let before = kit.snapshot();
         let given = BTreeMap::from([("c001".to_string(), kit.runs("c001", &[2, 2, 2]))]);
+        let before = kit.snapshot();
+        // The save fails before the map's own rename, after its text was written to the temporary file.
+        crate::menu_build::FAIL_SAVE_AFTER.with(|at| at.set(Some(0)));
         let error = apply_replays(&kit.map_dir, &kit.sessions, &given).unwrap_err();
         assert!(error.0.starts_with("the map could not be saved"), "{}", error.0);
         assert_eq!(kit.snapshot(), before);

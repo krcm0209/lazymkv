@@ -19,11 +19,12 @@ use lazymkv_core::menu::log::{effect_of, parse, SessionLog};
 use lazymkv_core::menu::merge::{effect_value, NOT_TRUSTED};
 use lazymkv_core::menu::write::{new_map, to_text};
 use lazymkv_core::menu::{validate, FILE_NAME, MAP_MAX_BYTES};
-use lazymkv_platform::read_plain;
+use lazymkv_platform::{read_plain, PLAIN_MORE_THAN_ONE_LINK, PLAIN_NOT_A_PLAIN_FILE, PLAIN_TOO_LARGE};
 use serde_json::Value;
 
 pub use build::{
-    build_all, read_inputs, BuildInputs, BuildOutcome, CheckerInput, ExplorerInput, INPUTS_FORM, INPUTS_MAX_BYTES,
+    build_all, read_inputs, BuildFailure, BuildInputs, BuildOutcome, CheckerInput, ExplorerInput, INPUTS_FORM,
+    INPUTS_MAX_BYTES,
 };
 pub use confirm::{check_entries, confirm, disputed, needs_guard, CheckEntry, Checked, Checks, ConfirmReport};
 pub use explore::{merge_explorer, ExploreReport};
@@ -51,6 +52,15 @@ pub(crate) fn fail(text: impl Into<String>) -> BuildError {
     BuildError(text.into())
 }
 
+/// `1 problem` or `N problems`.
+pub(crate) fn problem_count(count: usize) -> String {
+    if count == 1 {
+        "1 problem".to_string()
+    } else {
+        format!("{count} problems")
+    }
+}
+
 /// Makes `map_dir` (it must not exist; its parent folders are made when missing, and taken away again when the call
 /// fails) holding only the map file of an empty map that passes `validate`: no choices, Play not explored, the start
 /// not scripted, `disc.format` null and `made` as given (MB-7). Nothing is made when the map would not validate.
@@ -65,7 +75,7 @@ pub fn create_map(
     let map = new_map(slug, disc_id_sha1, listing_sig, None, made);
     let problems = validate(&map);
     if !problems.is_empty() {
-        return Err(fail(format!("the new map does not validate ({} problems)", problems.len())));
+        return Err(fail(format!("the new map does not validate ({})", problem_count(problems.len()))));
     }
     let parent = map_dir.parent().filter(|p| !p.as_os_str().is_empty());
     // The parent folders this call makes, innermost first, so a failure takes them away again.
@@ -118,7 +128,7 @@ pub fn load_map(map_dir: &Path) -> Result<Value, BuildError> {
     let map: Value = serde_json::from_str(text).map_err(|_| fail("the map file is not JSON"))?;
     let problems = validate(&map);
     if !problems.is_empty() {
-        return Err(fail(format!("the map does not validate ({} problems)", problems.len())));
+        return Err(fail(format!("the map does not validate ({})", problem_count(problems.len()))));
     }
     Ok(map)
 }
@@ -148,18 +158,24 @@ pub(crate) fn inside(base: &Path, path: &Path) -> Option<PathBuf> {
     (real != base && real.starts_with(&base)).then_some(real)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times `session_log` ran on this thread (a test counts the reads of one stage with it).
+    pub(crate) static LOG_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 const NO_FOLDER: &str = "no session folder";
 const UNREADABLE: &str = "session log unreadable";
 
 /// The reason the trial gives for a log that `read_plain` refused: `session log not trusted: ` and `not a plain
-/// file`, `more than one link` or `too large`; a refused open (no right to it) counts as not a plain file, as the
-/// trial's open does; any other failure is `session log unreadable`.
+/// file`, `more than one link` or `too large` (known by `read_plain`'s own refusal texts); a refused open (no right to
+/// it) counts as not a plain file, as the trial's open does; any other failure is `session log unreadable`.
 fn log_refusal(error: &io::Error) -> String {
     let words = match error.kind() {
         io::ErrorKind::InvalidInput => match error.get_ref().map(ToString::to_string).as_deref() {
-            Some("not a plain file") => "not a plain file",
-            Some("more than one link") => "more than one link",
-            Some("over the size limit") => "too large",
+            Some(PLAIN_NOT_A_PLAIN_FILE) => "not a plain file",
+            Some(PLAIN_MORE_THAN_ONE_LINK) => "more than one link",
+            Some(PLAIN_TOO_LARGE) => "too large",
             _ => return UNREADABLE.to_string(),
         },
         io::ErrorKind::PermissionDenied => "not a plain file",
@@ -173,6 +189,8 @@ fn log_refusal(error: &io::Error) -> String {
 /// `session log not trusted: <why>` (see `log_refusal`). A folder without a `log.txt` has an empty log. The log is
 /// read only through `read_plain` with `LOG_MAX_BYTES` (MB-10).
 pub(crate) fn session_log(folder: &Path) -> Result<SessionLog, String> {
+    #[cfg(test)]
+    LOG_READS.with(|n| n.set(n.get() + 1));
     match fs::symlink_metadata(folder) {
         Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
             return Err(NO_FOLDER.to_string())
@@ -263,22 +281,22 @@ impl Staging {
         Ok(rel)
     }
 
-    /// Stages the label picture `img/<id>.png` cut from the session folder `session` at `shot` (`whole`: the whole
-    /// half-size frame) and returns that relative path; `None` when there is no log or no picture.
+    /// Stages the label picture `img/<id>.png` cut from the session folder `session` at `place` (read from its log by
+    /// `picture::label_place`; `whole`: the whole half-size frame) and returns that relative path; `None` when there is
+    /// no log (`place` is `None`) or no picture.
     pub(crate) fn image(
         &mut self,
         session: &Path,
-        log: Option<&SessionLog>,
+        place: Option<&picture::LabelPlace>,
         id: &str,
-        shot: Option<&str>,
         whole: bool,
     ) -> Result<Option<String>, BuildError> {
-        let Some(log) = log else {
+        let Some(place) = place else {
             return Ok(None);
         };
         let rel = format!("img/{id}.png");
         let staged = self.path(&rel);
-        match picture::label_image(session, log, &staged, shot, whole) {
+        match picture::label_image_at(session, place, &staged, whole) {
             Ok(true) => Ok(Some(rel)),
             Ok(false) => {
                 self.moves.pop();
@@ -312,9 +330,31 @@ struct Done {
     placed: Vec<PathBuf>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A test's failure put into the next save on this thread: the save fails when it has moved this many staged files
+    /// into place (before the next move, or before the map's own rename).
+    pub(crate) static FAIL_SAVE_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// The injected failure of `FAIL_SAVE_AFTER`, when it is due; never outside the tests.
+fn injected_failure(_placed: usize) -> io::Result<()> {
+    #[cfg(test)]
+    if FAIL_SAVE_AFTER.with(|at| at.get() == Some(_placed)) {
+        FAIL_SAVE_AFTER.with(|at| at.set(None));
+        return Err(io::Error::other("a failure put in by a test"));
+    }
+    Ok(())
+}
+
+/// The temporary map file of a save: inside the save's own staging folder, so its name is never shared (FR-11).
+fn temporary_map(staging: &Staging) -> PathBuf {
+    staging.dir.join(format!("{FILE_NAME}.tmp"))
+}
+
 fn save_steps(map_dir: &Path, map: &Value, staging: &Staging, finals: &[PathBuf], done: &mut Done) -> io::Result<()> {
-    let tmp = map_dir.join(format!("{FILE_NAME}.tmp"));
-    let mut file = fs::File::create(&tmp)?;
+    let tmp = temporary_map(staging);
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
     done.wrote_tmp = true;
     file.write_all(to_text(map).as_bytes())?;
     drop(file);
@@ -331,21 +371,24 @@ fn save_steps(map_dir: &Path, map: &Value, staging: &Staging, finals: &[PathBuf]
         }
     }
     for (staged, target) in &staging.moves {
+        injected_failure(done.placed.len())?;
         fs::rename(staged, target)?;
         done.placed.push(target.clone());
     }
+    injected_failure(done.placed.len())?;
     fs::rename(&tmp, map_dir.join(FILE_NAME))
 }
 
-/// Validates `map` and saves it with the staged files, all or nothing: the map's text goes to a temporary file first;
-/// every file about to be replaced is moved into the staging folder as a backup; the staged files are moved in; the
-/// temporary file is renamed over the map. On any failure the backups are put back and the files and folders that
+/// Validates `map` and saves it with the staged files, all or nothing: the map's text goes to a temporary file in the
+/// staging folder first (on the same volume, its name never shared with another save; FR-11); every file about to be
+/// replaced is moved into the staging folder as a backup; the staged files are moved in; the temporary file is
+/// renamed over the map. On any failure the backups are put back and the files and folders that
 /// were new are removed, so the folder is as it was; when that too fails the error says so and the staging folder is
 /// kept. A map that does not validate writes nothing (the error gives the count of problems). Def: MB-14.
 pub(crate) fn save_with_staged(map_dir: &Path, map: &Value, staging: &mut Staging) -> Result<(), BuildError> {
     let problems = validate(map);
     if !problems.is_empty() {
-        return Err(fail(format!("the merged map does not validate ({} problems)", problems.len())));
+        return Err(fail(format!("the merged map does not validate ({})", problem_count(problems.len()))));
     }
     let mut finals: Vec<PathBuf> = Vec::new();
     for (_, target) in &staging.moves {
@@ -357,6 +400,7 @@ pub(crate) fn save_with_staged(map_dir: &Path, map: &Value, staging: &mut Stagin
     let Err(error) = save_steps(map_dir, map, staging, &finals, &mut done) else {
         return Ok(());
     };
+    let tmp = temporary_map(staging);
     let mut undo = |result: io::Result<()>| {
         if result.is_err_and(|e| e.kind() != io::ErrorKind::NotFound) {
             staging.keep = true;
@@ -373,7 +417,7 @@ pub(crate) fn save_with_staged(map_dir: &Path, map: &Value, staging: &mut Stagin
         undo(fs::remove_dir(folder));
     }
     if done.wrote_tmp {
-        undo(fs::remove_file(map_dir.join(format!("{FILE_NAME}.tmp"))));
+        undo(fs::remove_file(&tmp));
     }
     let mut text = format!("the map could not be saved ({:?})", error.kind());
     if staging.keep {
@@ -469,29 +513,30 @@ mod tests {
         Layout { scratch, base, away }
     }
 
-    #[cfg(unix)]
-    fn link(target: &std::path::Path, at: &std::path::Path) {
-        std::os::unix::fs::symlink(target, at).unwrap();
-    }
+    use crate::testutil::link_dir as link;
 
-    /// `sessions/f/<name>` made a link through 41 links in `sessions/f` to the folder outside, each target relative.
-    #[cfg(unix)]
-    fn chain(l: &Layout, name: &str) {
+    /// `sessions/f/<name>` made a link through 41 links in `sessions/f` to the folder outside, each target relative;
+    /// `false` when links cannot be made here.
+    fn chain(l: &Layout, name: &str) -> bool {
         use std::path::Path;
         let f = l.base.join("f");
-        link(Path::new("../../away"), &f.join("l41"));
-        for n in 1..41 {
-            link(Path::new(&format!("l{}", n + 1)), &f.join(format!("l{n}")));
+        if !link(&Path::new("..").join("..").join("away"), &f.join("l41")) {
+            return false;
         }
-        link(Path::new("l1"), &f.join(name));
+        for n in 1..41 {
+            assert!(link(Path::new(&format!("l{}", n + 1)), &f.join(format!("l{n}"))));
+        }
+        assert!(link(Path::new("l1"), &f.join(name)));
         assert!(l.away.join("script.txt").is_file());
+        true
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_chain_of_forty_one_links_out_of_the_sessions_folder_is_outside() {
         let l = layout("menu-inside-chain");
-        chain(&l, "e002");
+        if !chain(&l, "e002") {
+            return;
+        }
         assert_eq!(inside(&l.base, &l.base.join("f/e002/script.txt")), None);
         assert_eq!(inside(&l.base, &l.base.join("f/e002")), None);
         assert_eq!(read_script(&l.base, &l.base.join("f/e002/script.txt")), None);
@@ -509,13 +554,14 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_merge_does_not_copy_a_script_reached_through_a_link_chain() {
         use lazymkv_core::menu::answer::{ChoiceClaim, ExplorerAnswer, StartClaim};
         use lazymkv_core::menu::{Applies, Kind, Surface};
         let l = layout("menu-merge-chain");
-        chain(&l, "e002");
+        if !chain(&l, "e002") {
+            return;
+        }
         let map_dir = l.scratch.0.join("map");
         create_map(&map_dir, "made-up-1", None, None, json!({})).unwrap();
         let answer = ExplorerAnswer {
@@ -541,41 +587,62 @@ mod tests {
         assert!(!files.iter().any(|bytes| bytes == AWAY_BYTES), "the outside script was copied");
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_link_to_another_session_inside_is_inside() {
         let l = layout("menu-inside-sibling");
-        link(&l.base.join("f/e001"), &l.base.join("f/e003"));
+        if !link(&l.base.join("f").join("e001"), &l.base.join("f").join("e003")) {
+            return;
+        }
         let real = inside(&l.base, &l.base.join("f/e003")).unwrap();
         assert_eq!(real.file_name().unwrap(), "e001");
         assert_eq!(read_script(&l.base, &l.base.join("f/e003/script.txt")).unwrap(), b"ENTER\n");
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_link_to_a_folder_outside_is_outside() {
         let l = layout("menu-inside-away");
-        link(&l.away, &l.base.join("f/e002"));
+        if !link(&l.away, &l.base.join("f").join("e002")) {
+            return;
+        }
         assert_eq!(inside(&l.base, &l.base.join("f/e002")), None);
         assert_eq!(read_script(&l.base, &l.base.join("f/e002/script.txt")), None);
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_dangling_link_is_outside() {
         let l = layout("menu-inside-dangling");
-        link(&l.base.join("f/nowhere"), &l.base.join("f/e004"));
+        if !link(&l.base.join("f").join("nowhere"), &l.base.join("f").join("e004")) {
+            return;
+        }
         assert_eq!(inside(&l.base, &l.base.join("f/e004")), None);
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_link_loop_is_outside() {
         let l = layout("menu-inside-loop");
-        link(&l.base.join("f/e006"), &l.base.join("f/e005"));
-        link(&l.base.join("f/e005"), &l.base.join("f/e006"));
+        let f = l.base.join("f");
+        if !link(&f.join("e006"), &f.join("e005")) {
+            return;
+        }
+        assert!(link(&f.join("e005"), &f.join("e006")));
         assert_eq!(inside(&l.base, &l.base.join("f/e005")), None);
         assert_eq!(inside(&l.base, &l.base.join("f/e005/script.txt")), None);
+    }
+
+    /// A junction needs no right to make on Windows, so this runs on every Windows runner (FR-10).
+    #[cfg(windows)]
+    #[test]
+    fn a_session_folder_that_is_a_junction_to_a_folder_outside_is_outside() {
+        let l = layout("menu-inside-junction");
+        let at = l.base.join("f").join("e002");
+        let made = std::process::Command::new("cmd").arg("/C").arg("mklink").arg("/J").arg(&at).arg(&l.away).output();
+        if !made.as_ref().is_ok_and(|out| out.status.success()) || !at.exists() {
+            crate::testutil::skip("a junction could not be made");
+            return;
+        }
+        assert_eq!(inside(&l.base, &at), None);
+        assert_eq!(inside(&l.base, &at.join("script.txt")), None);
+        assert_eq!(read_script(&l.base, &at.join("script.txt")), None);
     }
 
     #[test]

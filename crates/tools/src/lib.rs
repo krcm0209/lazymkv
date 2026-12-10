@@ -45,8 +45,35 @@ pub use worker_limit::{run_worker_limited, WORKER_MEMORY_LIMIT};
 
 #[cfg(test)]
 pub(crate) mod testutil {
-    use std::path::PathBuf;
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A test whose input cannot be made here: writes "skipped: <reason>" straight to standard error (not through
+    /// `eprintln!`, which the test harness captures); the test then returns and passes.
+    pub fn skip(reason: &str) {
+        let _ = std::io::stderr().write_all(format!("skipped: {reason}\n").as_bytes());
+    }
+
+    /// Makes a link at `at` to `target`, a folder or nothing (FR-10): a symbolic link on Unix, a directory link on
+    /// Windows. `false`, after one skip line, when the system refuses it (a Windows account without the right).
+    pub fn link_dir(target: &Path, at: &Path) -> bool {
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(target, at);
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_dir(target, at);
+        made.map_err(|e| skip(&format!("a link could not be made ({:?})", e.kind()))).is_ok()
+    }
+
+    /// Makes a link at `at` to `target`, a file or nothing (FR-10): a symbolic link on Unix, a file link on Windows.
+    /// `false`, after one skip line, when the system refuses it.
+    pub fn link_file(target: &Path, at: &Path) -> bool {
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(target, at);
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(target, at);
+        made.map_err(|e| skip(&format!("a link could not be made ({:?})", e.kind()))).is_ok()
+    }
 
     /// A fresh, empty folder under the system temporary folder, named by `tag`, the process id and a count.
     pub fn temp_dir(tag: &str) -> PathBuf {

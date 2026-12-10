@@ -14,8 +14,10 @@ use lazymkv_core::menu::answer::{
 };
 use lazymkv_core::menu::log::default_shot;
 use lazymkv_core::menu::settle::{guard_roles, relevant, GuardLines, PLAY};
-use lazymkv_platform::read_plain;
-use serde_json::{Map, Value};
+use lazymkv_core::menu::validate;
+use lazymkv_core::menu::write::new_map;
+use lazymkv_platform::{read_plain, PLAIN_TOO_LARGE};
+use serde_json::{json, Map, Value};
 
 use super::picture::read_png;
 use super::{
@@ -223,9 +225,10 @@ fn read_replays(value: &Value) -> Result<BTreeMap<String, Vec<ReplayRun>>, Build
 /// build then ends after the last stage it has inputs for. Every problem is one fixed sentence that quotes nothing
 /// from the file. Def: MB-13.
 pub fn read_inputs(path: &Path) -> Result<BuildInputs, BuildError> {
-    let bytes = read_plain(path, INPUTS_MAX_BYTES).map_err(|e| match e.kind() {
-        io::ErrorKind::InvalidInput if e.to_string() == "over the size limit" => bad_file("is over the size limit"),
-        _ => bad_file("cannot be read"),
+    let bytes = read_plain(path, INPUTS_MAX_BYTES).map_err(|e| {
+        let too_large = e.kind() == io::ErrorKind::InvalidInput
+            && e.get_ref().map(ToString::to_string).as_deref() == Some(PLAIN_TOO_LARGE);
+        bad_file(if too_large { "is over the size limit" } else { "cannot be read" })
     })?;
     let text_of_file = std::str::from_utf8(&bytes).map_err(|_| bad_file("is not JSON"))?;
     let value: Value = serde_json::from_str(text_of_file).map_err(|_| bad_file("is not JSON"))?;
@@ -256,10 +259,20 @@ pub fn read_inputs(path: &Path) -> Result<BuildInputs, BuildError> {
     };
     let guard = part(top, "guard").map(read_guard).transpose()?.unwrap_or_default();
     let replays = part(top, "replays").map(read_replays).transpose()?;
+    let disc_id_sha1 = text_or_null(top, "disc_id_sha1", "disc_id_sha1")?;
+    let listing_sig = text_or_null(top, "listing_sig", "listing_sig")?;
+    // The new map's own validation, so that a value it refuses is the inputs file's fault (exit 2), not a build's.
+    if !validate(&new_map(&slug, None, None, None, json!({}))).is_empty() {
+        return Err(bad("`slug` is not a slug the map format takes"));
+    }
+    let whole = new_map(&slug, disc_id_sha1.as_deref(), listing_sig.as_deref(), None, made.clone());
+    if !validate(&whole).is_empty() {
+        return Err(bad("`disc_id_sha1`, `listing_sig` or `made` is not what the map format takes"));
+    }
     Ok(BuildInputs {
         slug,
-        disc_id_sha1: text_or_null(top, "disc_id_sha1", "disc_id_sha1")?,
-        listing_sig: text_or_null(top, "listing_sig", "listing_sig")?,
+        disc_id_sha1,
+        listing_sig,
         made,
         sessions,
         explorer,
@@ -282,9 +295,35 @@ pub struct BuildOutcome {
     pub lines: Vec<String>,
 }
 
-/// The same error, said to have come from `stage`: its text becomes `STAGE: REASON`.
-fn at(stage: &'static str) -> impl Fn(BuildError) -> BuildError {
-    move |error| fail(format!("{stage}: {}", error.0))
+/// Why a build stopped: the stage that failed, the reason, and the lines of the stages that finished before it, so a
+/// caller can print what was done and then the failure (FR-1). The reason is a fixed sentence that names ids, counts
+/// and fixed words only; it quotes nothing from an answer or a session. Def: PF-10, FR-1.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuildFailure {
+    /// The stage that failed: `explore`, `select`, `check`, `guard`, `confirm` or `replay`.
+    pub stage: &'static str,
+    /// Why it failed, in fixed words.
+    pub reason: String,
+    /// The lines of the stages that finished before the failure, in order.
+    pub lines: Vec<String>,
+}
+
+impl std::fmt::Display for BuildFailure {
+    /// `STAGE: REASON`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.stage, self.reason)
+    }
+}
+
+/// The error of a stage as a failure of the build at `stage`, with the lines printed so far.
+fn at(stage: &'static str, lines: &[String]) -> impl FnOnce(BuildError) -> BuildFailure {
+    let lines = lines.to_vec();
+    move |error| BuildFailure { stage, reason: error.0, lines }
+}
+
+/// The real path of a session `name` below `sessions`, when it is inside (see `inside`).
+fn real_session(sessions: &Path, name: &str) -> Option<PathBuf> {
+    inside(sessions, &sessions.join(name))
 }
 
 /// The answer file `path` read as a plain file of at most `ANSWER_MAX_BYTES` and parsed by `parse`; a problem is a
@@ -362,26 +401,39 @@ fn take_away(out: &Path, parents: &[PathBuf]) {
 /// 7. replay: without `replays` the build ends. Only the ids confirm checked are replayed, each with its runs; an id
 ///    without runs is left out (`replay replayed=N failed=N`).
 ///
-/// A failure after the explore leaves the folder as the last finished stage left it, and the error's text is
-/// `STAGE: REASON`. Nothing is printed. Def: PF-6, PF-10, MB-13.
-pub fn build_all(inputs: &BuildInputs, out: &Path) -> Result<BuildOutcome, BuildError> {
-    let explorer = read_answer(&inputs.explorer.answer, "explorer", parse_explorer).map_err(at("explore"))?;
+/// Refused before the stage that would use it, since a level may only be earned by separate sessions (FR-2): at
+/// `check`, a check session inside the explorer's own folder (`sessions/<explorer.folder>`); at `replay`, a replay
+/// session inside it, and a session that is both a check session and a replay session. Refused at `explore` before
+/// any folder is made: a `sessions` folder or an explorer's folder that is not a folder (FR-3).
+///
+/// A failure leaves the folder as the last finished stage left it (a failure at the explore leaves none) and returns
+/// the stage, the reason and the lines of the stages before it (`BuildFailure`). Nothing is printed. Def: PF-6,
+/// PF-10, MB-13, FR-1.
+pub fn build_all(inputs: &BuildInputs, out: &Path) -> Result<BuildOutcome, BuildFailure> {
+    let explorer = read_answer(&inputs.explorer.answer, "explorer", parse_explorer).map_err(at("explore", &[]))?;
+    let sessions = &inputs.sessions;
+    if !fs::metadata(sessions).is_ok_and(|m| m.is_dir()) {
+        return Err(at("explore", &[])(fail("the sessions folder is missing")));
+    }
+    let Some(explorer_folder) = real_session(sessions, &inputs.explorer.folder).filter(|real| real.is_dir()) else {
+        return Err(at("explore", &[])(fail("the explorer's sessions folder is missing")));
+    };
     let parents = missing_parents(out);
     create_map(out, &inputs.slug, inputs.disc_id_sha1.as_deref(), inputs.listing_sig.as_deref(), inputs.made.clone())
-        .map_err(at("explore"))?;
-    let explored = match merge_explorer(out, &explorer, &inputs.sessions, &inputs.explorer.folder) {
+        .map_err(at("explore", &[]))?;
+    let explored = match merge_explorer(out, &explorer, sessions, &inputs.explorer.folder) {
         Ok(report) => report,
         Err(error) => {
             take_away(out, &parents);
-            return Err(at("explore")(error));
+            return Err(at("explore", &[])(error));
         }
     };
     let mut lines = vec![format!("explore choices={} dropped={}", explored.choices_found, explored.claims_dropped)];
-    let ended = |stage, reason, lines| -> Result<BuildOutcome, BuildError> {
+    let ended = |stage, reason, lines| -> Result<BuildOutcome, BuildFailure> {
         Ok(BuildOutcome { stage, reason, lines })
     };
 
-    let selection = relevant(&load_map(out).map_err(at("select"))?);
+    let selection = relevant(&load_map(out).map_err(at("select", &lines))?);
     lines.push(format!("select ids={} streams={}", selection.ids.len(), selection.numbers.len()));
     let ids = &selection.ids;
     if !ids.iter().any(|id| id != PLAY) {
@@ -396,13 +448,13 @@ pub fn build_all(inputs: &BuildInputs, out: &Path) -> Result<BuildOutcome, Build
 
     let rows: BTreeMap<String, CheckRow> = match &checker.answer {
         Some(path) => read_answer(path, "checker", parse_checker)
-            .map_err(at("check"))?
+            .map_err(at("check", &lines))?
             .into_iter()
             .map(|row| (row.id.clone(), row))
             .collect(),
         None => BTreeMap::new(),
     };
-    let entries = check_entries(out, &explored.label_shots, ids).map_err(at("check"))?;
+    let entries = check_entries(out, &explored.label_shots, ids).map_err(at("check", &lines))?;
     let mut checks = Checks::new();
     let mut not_checked: Vec<String> = Vec::new();
     for id in ids.iter().filter(|id| id.as_str() != PLAY) {
@@ -421,15 +473,25 @@ pub fn build_all(inputs: &BuildInputs, out: &Path) -> Result<BuildOutcome, Build
         }
         None => not_checked.push(PLAY.to_string()),
     }
+    // The real paths of the check sessions: none may be the explorer's own (FR-2).
+    let mut check_folders: Vec<PathBuf> = Vec::new();
+    for (id, checked) in &checks {
+        let Some(real) = real_session(sessions, &checked.session) else { continue };
+        if real.starts_with(&explorer_folder) {
+            let reason = format!("the check session of {id} is inside the explorer's folder");
+            return Err(at("check", &lines)(fail(reason)));
+        }
+        check_folders.push(real);
+    }
 
     let in_dispute: Vec<String> = disputed(out, &checks)
-        .map_err(at("check"))?
+        .map_err(at("check", &lines))?
         .into_iter()
-        .filter(|id| frame_readable(&inputs.sessions, id, &checks[id]))
+        .filter(|id| frame_readable(sessions, id, &checks[id]))
         .collect();
     let mut thirds: BTreeMap<String, ReadingRow> = BTreeMap::new();
     if let (Some(path), false) = (&inputs.reader, in_dispute.is_empty()) {
-        for reading in read_answer(path, "reader", parse_reader).map_err(at("check"))? {
+        for reading in read_answer(path, "reader", parse_reader).map_err(at("check", &lines))? {
             if in_dispute.contains(&reading.id) {
                 thirds.insert(reading.id.clone(), reading);
             }
@@ -437,15 +499,15 @@ pub fn build_all(inputs: &BuildInputs, out: &Path) -> Result<BuildOutcome, Build
     }
 
     let mut guard = BTreeMap::new();
-    for id in needs_guard(out, &checks, &thirds).map_err(at("guard"))? {
+    for id in needs_guard(out, &checks, &thirds).map_err(at("guard", &lines))? {
         let roles = match inputs.guard.get(&id) {
-            Some(found) if frame_readable(&inputs.sessions, &id, &checks[&id]) => guard_roles(found),
+            Some(found) if frame_readable(sessions, &id, &checks[&id]) => guard_roles(found),
             _ => Vec::new(),
         };
         guard.insert(id, roles);
     }
 
-    let report = confirm(out, &inputs.sessions, &checks, &thirds, &guard).map_err(at("confirm"))?;
+    let report = confirm(out, sessions, &checks, &thirds, &guard).map_err(at("confirm", &lines))?;
     let mut kept: Vec<&str> = not_checked.iter().map(String::as_str).collect();
     kept.extend(report.kept.keys().map(String::as_str).filter(|id| !not_checked.iter().any(|n| n == id)));
     lines.push(format!(
@@ -464,10 +526,24 @@ pub fn build_all(inputs: &BuildInputs, out: &Path) -> Result<BuildOutcome, Build
         .iter()
         .filter_map(|id| given.get(id).filter(|runs| !runs.is_empty()).map(|runs| (id.clone(), runs.clone())))
         .collect();
+    // No replay session may be the explorer's own or a check session (FR-2).
+    for (id, given) in &runs {
+        for run in given {
+            let Some(real) = real_session(sessions, &run.session) else { continue };
+            let reason = if real.starts_with(&explorer_folder) {
+                format!("a replay session of {id} is inside the explorer's folder")
+            } else if check_folders.contains(&real) {
+                format!("a replay session of {id} is also a check session")
+            } else {
+                continue;
+            };
+            return Err(at("replay", &lines)(fail(reason)));
+        }
+    }
     let (replayed, failed) = if runs.is_empty() {
         (0, 0)
     } else {
-        let done = apply_replays(out, &inputs.sessions, &runs).map_err(at("replay"))?;
+        let done = apply_replays(out, sessions, &runs).map_err(at("replay", &lines))?;
         (done.replayed.len(), done.failed.len())
     };
     lines.push(format!("replay replayed={replayed} failed={failed}"));
@@ -768,7 +844,8 @@ mod tests {
         disputed.write_checker("made-up other");
         put(&disputed.scratch.0, "answers/reader.json", "not json");
         let error = build_all(&disputed.inputs(), &disputed.out()).unwrap_err();
-        assert_eq!(error.0, "check: the reader's answer is not of its form");
+        assert_eq!(error.to_string(), "check: the reader's answer is not of its form");
+        assert_eq!(error.lines, ["explore choices=2 dropped=0", "select ids=2 streams=1"]);
     }
 
     #[test]
@@ -801,7 +878,9 @@ mod tests {
         let mut inputs = world.inputs();
         inputs.checker.as_mut().unwrap().sessions.insert("c001".into(), "../outside/v-c001-1".into());
         let error = build_all(&inputs, &world.out()).unwrap_err();
-        assert_eq!(error.0, "confirm: the check session of c001 is outside the sessions folder");
+        assert_eq!(error.stage, "confirm");
+        assert_eq!(error.reason, "the check session of c001 is outside the sessions folder");
+        assert_eq!(error.lines, ["explore choices=2 dropped=0", "select ids=2 streams=1"]);
         let map = world.map();
         assert_eq!((map["choices"].as_array().unwrap().len(), level(&map, "c001")), (2, "read".to_string()));
         assert_eq!(level(&map, "play"), "read");
@@ -815,7 +894,8 @@ mod tests {
         let runs = vec![ReplayRun { session: "../outside".into(), exit: 0 }];
         inputs.replays.as_mut().unwrap().insert("c001".into(), runs);
         let error = build_all(&inputs, &world.out()).unwrap_err();
-        assert_eq!(error.0, "replay: a replay session of c001 is outside the sessions folder");
+        assert_eq!(error.to_string(), "replay: a replay session of c001 is outside the sessions folder");
+        assert_eq!(error.lines.len(), 3, "the lines of explore, select and confirm");
         assert_eq!(level(&world.map(), "c001"), "checked");
     }
 
@@ -824,12 +904,102 @@ mod tests {
         let world = World::new("build-all-bad-explorer");
         put(&world.scratch.0, "answers/explorer.json", format!("{{\"form\": \"{LABEL}\"}}"));
         let error = build_all(&world.inputs(), &world.out()).unwrap_err();
-        assert_eq!(error.0, "explore: the explorer's answer is not of its form");
+        assert_eq!(error.to_string(), "explore: the explorer's answer is not of its form");
+        assert!(error.lines.is_empty());
         assert!(!world.out().exists());
         fs::remove_file(world.scratch.0.join("answers/explorer.json")).unwrap();
         let error = build_all(&world.inputs(), &world.out()).unwrap_err();
-        assert_eq!(error.0, "explore: the explorer's answer cannot be read");
+        assert_eq!(error.to_string(), "explore: the explorer's answer cannot be read");
         assert!(!world.out().exists());
+    }
+
+    #[test]
+    fn a_missing_sessions_folder_or_explorers_folder_fails_at_explore_and_makes_no_folder() {
+        let world = World::new("build-all-no-sessions");
+        let mut inputs = world.inputs();
+        inputs.sessions = world.scratch.0.join("sessions-misspelt");
+        let error = build_all(&inputs, &world.out()).unwrap_err();
+        assert_eq!(error.to_string(), "explore: the sessions folder is missing");
+        assert!(error.lines.is_empty() && !world.out().exists());
+        let mut inputs = world.inputs();
+        inputs.explorer.folder = "explorer-9".into();
+        let error = build_all(&inputs, &world.out()).unwrap_err();
+        assert_eq!(error.to_string(), "explore: the explorer's sessions folder is missing");
+        assert!(!world.out().exists());
+        put(&world.sessions(), "a-file", "made-up");
+        inputs.explorer.folder = "a-file".into();
+        let error = build_all(&inputs, &world.out()).unwrap_err();
+        assert_eq!(error.to_string(), "explore: the explorer's sessions folder is missing");
+        assert!(!world.out().exists());
+    }
+
+    #[test]
+    fn the_explorers_own_session_as_a_check_session_is_refused_at_the_check() {
+        // e003 ran c001's script and gives its effect with a lit frame: alone it would pass conditions 1 to 3.
+        let world = World::new("build-all-check-in-explorer");
+        put_png(&world.sessions(), "explorer-1/e003/a1.png", 30);
+        let mut inputs = world.inputs();
+        inputs.checker.as_mut().unwrap().sessions.insert("c001".into(), "explorer-1/e003".into());
+        let error = build_all(&inputs, &world.out()).unwrap_err();
+        assert_eq!(error.to_string(), "check: the check session of c001 is inside the explorer's folder");
+        assert_eq!(error.lines.len(), 2);
+        assert_eq!(level(&world.map(), "c001"), "read");
+    }
+
+    #[test]
+    fn a_replay_session_inside_the_explorers_folder_or_that_is_a_check_session_is_refused_at_the_replay() {
+        let world = World::new("build-all-replay-in-explorer");
+        let mut inputs = world.inputs();
+        let runs = inputs.replays.as_mut().unwrap().get_mut("c001").unwrap();
+        runs[2] = ReplayRun { session: "explorer-1/e003".into(), exit: 0 };
+        let error = build_all(&inputs, &world.out()).unwrap_err();
+        assert_eq!(error.to_string(), "replay: a replay session of c001 is inside the explorer's folder");
+        assert_eq!(level(&world.map(), "c001"), "checked");
+
+        let world = World::new("build-all-replay-is-check");
+        let mut inputs = world.inputs();
+        let runs = inputs.replays.as_mut().unwrap().get_mut("c001").unwrap();
+        runs[0] = ReplayRun { session: "checker-1/v-c001-1".into(), exit: 0 };
+        let error = build_all(&inputs, &world.out()).unwrap_err();
+        assert_eq!(error.to_string(), "replay: a replay session of c001 is also a check session");
+        assert_eq!(error.lines.len(), 3);
+        assert_eq!(level(&world.map(), "c001"), "checked");
+    }
+
+    #[test]
+    fn a_play_session_without_an_effect_ends_the_build_at_the_selection() {
+        let world = World::new("build-all-play-no-effect");
+        put(&world.sessions(), "explorer-1/e002/log.txt", "");
+        let outcome = build_all(&world.inputs(), &world.out()).unwrap();
+        assert_eq!((outcome.stage, outcome.reason), ("select", Some("play has no effect")));
+        assert_eq!(outcome.lines, ["explore choices=2 dropped=0", "select ids=1 streams=1"]);
+        assert_eq!(level(&world.map(), "c001"), "read");
+    }
+
+    #[test]
+    fn a_bad_checker_answer_fails_at_the_check_and_leaves_the_map_as_explored() {
+        let world = World::new("build-all-bad-checker");
+        put(&world.scratch.0, "answers/checker.json", format!("{{\"form\": \"{LABEL}\"}}"));
+        let error = build_all(&world.inputs(), &world.out()).unwrap_err();
+        assert_eq!(error.to_string(), "check: the checker's answer is not of its form");
+        assert!(!error.reason.contains(LABEL));
+        assert_eq!(error.lines, ["explore choices=2 dropped=0", "select ids=2 streams=1"]);
+        let map = world.map();
+        assert_eq!((level(&map, "play"), level(&map, "c001")), ("read".into(), "read".into()));
+        assert!(world.out().join("scripts/c001.txt").is_file());
+    }
+
+    #[test]
+    fn a_disputed_id_whose_frame_cannot_be_read_gets_no_third_reading() {
+        let world = World::new("build-all-third-no-frame");
+        world.write_checker("made-up other");
+        world.write_reader("made-up commentary");
+        fs::remove_file(world.sessions().join("checker-1/v-c001-1/a1.png")).unwrap();
+        let outcome = build_all(&world.inputs(), &world.out()).unwrap();
+        assert_eq!(outcome.lines[2], "confirm checked=1 kept=1 relabelled=0 split=0");
+        let map = world.map();
+        assert_eq!(level(&map, "c001"), "read");
+        assert_eq!(map["choices"][0]["check"]["label_reread"], "not read");
     }
 
     #[test]
@@ -837,7 +1007,7 @@ mod tests {
         let world = World::new("build-all-out-exists");
         put(&world.out(), "keep.txt", "made-up");
         let error = build_all(&world.inputs(), &world.out()).unwrap_err();
-        assert_eq!(error.0, "explore: the map folder already exists");
+        assert_eq!(error.to_string(), "explore: the map folder already exists");
         assert_eq!(fs::read_to_string(world.out().join("keep.txt")).unwrap(), "made-up");
     }
 
@@ -882,12 +1052,13 @@ mod tests {
         assert!(frame_readable(&sessions, "play", &play), "Play takes the default shot");
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_session_folder_that_is_a_link_has_no_readable_frame() {
         let world = World::new("build-frame-link");
         let sessions = world.sessions();
-        std::os::unix::fs::symlink(sessions.join("checker-1/v-c001-1"), sessions.join("linked")).unwrap();
+        if !crate::testutil::link_dir(&sessions.join("checker-1/v-c001-1"), &sessions.join("linked")) {
+            return;
+        }
         assert!(!frame_readable(&sessions, "c001", &checked("linked", Some("a1"))));
     }
 
@@ -980,6 +1151,44 @@ mod tests {
         check(&|v| v["replays"]["play"] = json!(secret), "a value of `replays` is not a list");
         check(&|v| v["replays"]["play"][0]["exit"] = json!(secret), "a run's exit is not a whole number");
         check(&|v| v["replays"]["play"][0][secret] = json!(1), &format!("`replays run` {no_key}"));
+        // The reader's limits on names, exits and paths.
+        let long = "a".repeat(201);
+        check(&|v| v["explorer"]["folder"] = json!(long), &format!("`explorer.folder` {no_folder}"));
+        let checker_name = format!("`checker.sessions value` {no_folder}");
+        for name in [".", "./a", "a/..", ""] {
+            check(&|v| v["checker"]["sessions"]["c001"] = json!(name), &checker_name);
+        }
+        let absolute = if cfg!(windows) { "C:\\made-up\\replay" } else { "/made-up/replay" };
+        check(&|v| v["replays"]["play"][0]["session"] = json!(absolute), &format!("`replays session` {no_folder}"));
+        let no_exit = "a run's exit is not a whole number";
+        for exit in [json!(2_147_483_648_i64), json!(-2_147_483_649_i64), json!(1.5), json!(u64::MAX)] {
+            check(&|v| v["replays"]["play"][0]["exit"] = exit.clone(), no_exit);
+        }
+        // The new map's own validation (exit 2 through the verb, not a failed build).
+        check(&|v| v["slug"] = json!("Not A Slug"), "`slug` is not a slug the map format takes");
+        check(&|v| v["slug"] = json!(""), "`slug` is not a slug the map format takes");
+    }
+
+    #[test]
+    fn a_name_of_exactly_200_bytes_and_an_exit_at_the_edge_of_i32_are_read() {
+        let scratch = Scratch::new("build-inputs-edges");
+        let mut value = inputs_json(&scratch.0);
+        value["explorer"]["folder"] = json!("a".repeat(200));
+        value["replays"]["play"][0]["exit"] = json!(i32::MIN);
+        let inputs = read_json_inputs(&scratch, &value).unwrap();
+        assert_eq!(inputs.explorer.folder.len(), 200);
+        assert_eq!(inputs.replays.unwrap()["play"][0].exit, i32::MIN);
+    }
+
+    #[test]
+    fn a_deeply_nested_inputs_file_is_not_json_and_does_not_panic() {
+        let scratch = Scratch::new("build-inputs-deep");
+        let path = scratch.0.join("inputs.json");
+        fs::write(&path, format!("{}{}", "[".repeat(100_000), "]".repeat(100_000))).unwrap();
+        assert_eq!(read_inputs(&path).unwrap_err().0, "the inputs file is not JSON");
+        let deep = format!("{{\"form\": {}1{}}}", "{\"a\": ".repeat(100_000), "}".repeat(100_000));
+        fs::write(&path, deep).unwrap();
+        assert_eq!(read_inputs(&path).unwrap_err().0, "the inputs file is not JSON");
     }
 
     #[test]

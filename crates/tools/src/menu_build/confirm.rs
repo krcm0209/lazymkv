@@ -14,6 +14,7 @@ use lazymkv_core::menu::AudioRole;
 use lazymkv_platform::read_plain;
 use serde_json::Value;
 
+use super::picture::label_place;
 use super::{
     effect_with_reason, fail, inside, load_map, save_with_staged, session_log, BuildError, Staging, SCRIPT_MAX_BYTES,
 };
@@ -159,9 +160,11 @@ fn session_checks(
     if id == PLAY {
         return Ok(Ok(None));
     }
+    let place = log.as_ref().ok().map(|log| label_place(log, checked.label_shot.as_deref(), true));
+    drop(log);
     let rel = format!("img/{id}.png");
     staging.forget(&rel);
-    match staging.image(folder, log.as_ref().ok(), id, checked.label_shot.as_deref(), true)? {
+    match staging.image(folder, place.as_ref(), id, true)? {
         Some(image) => Ok(Ok(Some(image))),
         None => Ok(Err(settle::no_picture())),
     }
@@ -175,7 +178,8 @@ fn session_checks(
 /// then `settle::settle`'s conditions 4 to 6 and condition 7 (`settle::guard_failure`). The first failure keeps the
 /// entry at `read` with its note (`settle::keep`); otherwise it is checked (`settle::pass`). Refused before anything
 /// is written: an id the map does not have, an id of `thirds` or `guard` that `checks` does not hold, a choice's
-/// check without a row, a check session outside `sessions`. Def: AT-3, AT-6 to AT-8, MB-9, MB-10, MB-14.
+/// check without a row, a check session outside `sessions`, and two ids naming one check session (by its real path;
+/// FR-2). Def: AT-3, AT-6 to AT-8, MB-9, MB-10, MB-14.
 pub fn confirm(
     map_dir: &Path,
     sessions: &Path,
@@ -185,10 +189,14 @@ pub fn confirm(
 ) -> Result<ConfirmReport, BuildError> {
     let mut map = load_map(map_dir)?;
     let rows = shape(&map, checks, thirds.keys(), guard.keys())?;
-    let mut folders = BTreeMap::new();
+    let mut folders: BTreeMap<&str, PathBuf> = BTreeMap::new();
     for (id, checked) in checks {
         let real = inside(sessions, &sessions.join(&checked.session))
             .ok_or_else(|| fail(format!("the check session of {id} is outside the sessions folder")))?;
+        // A level may only be earned by separate sessions (FR-2).
+        if let Some((first, _)) = folders.iter().find(|(_, folder)| **folder == real) {
+            return Err(fail(format!("{first} and {id} name one check session")));
+        }
         folders.insert(id.as_str(), real);
     }
     let plans: BTreeMap<String, Result<Settled, Failure>> = settle::settle(&map, &rows, thirds).into_iter().collect();
@@ -832,6 +840,22 @@ mod tests {
     }
 
     #[test]
+    fn two_ids_sharing_a_check_session_write_nothing() {
+        let kit = explored_with(&[("Audio", "Made-up language", 2), ("Audio", "Made-up language two", 2)])
+            .check_session("c001", SAME_SCRIPT, play_log("00800", 2));
+        let mut checks = kit.checks(&[
+            ("c001", row(One, Text, "Audio", "Made-up language")),
+            ("c002", row(One, Text, "Audio", "Made-up language two")),
+        ]);
+        let shared = format!("{FOLDER}/./{}", kit.made["c001"].trim_start_matches(&format!("{FOLDER}/")));
+        checks.get_mut("c002").unwrap().session = shared;
+        let before = kit.snapshot();
+        let error = confirm(&kit.map_dir, &kit.sessions, &checks, &BTreeMap::new(), &guard(&[])).unwrap_err();
+        assert_eq!(error.0, "c001 and c002 name one check session");
+        assert_eq!(kit.snapshot(), before);
+    }
+
+    #[test]
     fn a_failed_confirm_leaves_the_folder_as_it_was() {
         let kit = explored_with(&[("Audio", "Made-up language", 2), ("Audio", "Made-up commentary", 3)])
             .check_session("c001", SAME_SCRIPT, play_log("00800", 2))
@@ -841,11 +865,18 @@ mod tests {
             ("c002", row(One, Text, "Audio", "Made-up commentary")),
         ]);
         let read = thirds(&[("c001", third(Text, "", "Made-up longuage"))]);
-        fs::create_dir(kit.map_dir.join(format!("{FILE_NAME}.tmp"))).unwrap();
         let before = kit.snapshot();
+        // Both choices pass, so both old pictures are moved aside as backups; the save then fails after the first new
+        // picture is in place, and the undo must put both old pictures back and take the new one away (FR-11).
+        crate::menu_build::FAIL_SAVE_AFTER.with(|at| at.set(Some(1)));
         let error = confirm(&kit.map_dir, &kit.sessions, &checks, &read, &guard(&[("c002", COMMENTARY)])).unwrap_err();
         assert!(error.0.starts_with("the map could not be saved"), "{}", error.0);
         assert_eq!(kit.snapshot(), before);
+        assert_eq!(fs::read(kit.map_dir.join("img/c001.png")).unwrap(), blank_bytes(&kit));
+        // The same confirm without the failure replaces the picture, so the failure above came after a backup.
+        let report = confirm(&kit.map_dir, &kit.sessions, &checks, &read, &guard(&[("c002", COMMENTARY)])).unwrap();
+        assert_eq!(report.checked, ["c001", "c002"]);
+        assert_ne!(fs::read(kit.map_dir.join("img/c001.png")).unwrap(), blank_bytes(&kit));
     }
 
     #[test]
