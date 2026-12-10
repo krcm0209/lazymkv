@@ -163,12 +163,16 @@ pub enum Note {
     /// description; names no stream when dropping the confirmed tracks would change the reference. It goes with the
     /// review reason audio_reference_unclear.
     MenuReferenceConflict,
+    /// Agent mode (KF-13): agent mode is on and the disc's menu files were not kept, because they are over the cap or
+    /// could not be copied. The detail is the sentence that says which. It names no stream and the job goes on as it
+    /// does today.
+    MenuFilesNotKept,
 }
 
 impl Note {
     /// Every note, in the order of the enum. Spec 8.6, 8.7, 8.9, 7, 8.3 rule 1 (OR5, OR16), design part 10.8, engine
     /// menu maps design part 12.
-    pub const ALL: [Note; 16] = [
+    pub const ALL: [Note; 17] = [
         Note::PossibleCommentary,
         Note::PossibleAudioDescription,
         Note::LosslessOriginalAvailable,
@@ -185,6 +189,7 @@ impl Note {
         Note::UnlistedLabelCut,
         Note::MenuDropped,
         Note::MenuReferenceConflict,
+        Note::MenuFilesNotKept,
     ];
 
     /// The snake_case spelling, the same string serde writes. Spec 8.6, 8.7, 8.9, 7.
@@ -206,6 +211,7 @@ impl Note {
             Note::UnlistedLabelCut => "unlisted_label_cut",
             Note::MenuDropped => "menu_dropped",
             Note::MenuReferenceConflict => "menu_reference_conflict",
+            Note::MenuFilesNotKept => "menu_files_not_kept",
         }
     }
 }
@@ -315,6 +321,7 @@ mod tests {
         note_unlisted_label_cut_round_trips: Note::UnlistedLabelCut => "unlisted_label_cut",
         note_menu_dropped_round_trips: Note::MenuDropped => "menu_dropped",
         note_menu_reference_conflict_round_trips: Note::MenuReferenceConflict => "menu_reference_conflict",
+        note_menu_files_not_kept_round_trips: Note::MenuFilesNotKept => "menu_files_not_kept",
     });
 
     #[test]
@@ -356,7 +363,7 @@ mod tests {
     }
 
     #[test]
-    fn note_all_holds_sixteen_notes_with_subtitle_text_unread_after_subtitle_text_disagrees() {
+    fn note_all_holds_seventeen_notes_with_subtitle_text_unread_after_subtitle_text_disagrees() {
         let spellings: Vec<&str> = Note::ALL.iter().map(|note| note.as_str()).collect();
         assert_eq!(
             spellings,
@@ -377,6 +384,7 @@ mod tests {
                 "unlisted_label_cut",
                 "menu_dropped",
                 "menu_reference_conflict",
+                "menu_files_not_kept",
             ]
         );
         assert!(Note::ALL.windows(2).all(|pair| pair[0] < pair[1]), "ALL is in the enum's order");
