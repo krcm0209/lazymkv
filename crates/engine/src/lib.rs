@@ -10,6 +10,9 @@ mod file_phase;
 /// 3 pull request 4, Task 10.
 mod identity;
 mod ipc_server;
+/// The job's side of keeping a Java menu's files while it is `Detected`, shared by the new job's recording and the
+/// Fingerprint step (plan: agent mode step 3, KF-9 to KF-14).
+mod menu_keep;
 /// The engine on Windows (design parts 3.1 to 3.8). Def: T3-23. Use: T3-23.
 #[cfg(windows)]
 pub mod native;
