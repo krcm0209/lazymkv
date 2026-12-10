@@ -6,6 +6,7 @@
 //! (`replay.rs`). No error text holds a label, a reading, a log line or a name from a disc; only the agent's
 //! command prints the shown log lines, to the agent that asked.
 
+pub mod briefs;
 pub mod command;
 pub mod launch;
 pub mod ppm;
