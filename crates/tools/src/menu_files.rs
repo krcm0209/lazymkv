@@ -83,7 +83,8 @@ pub fn keep_menu_files(
     let (planned, bytes) = match menu_files_plan(files, max_bytes, max_files) {
         MenuFilesPlan::NoJavaMenu => return MenuFilesKept::NoJavaMenu,
         MenuFilesPlan::OverCap { files, bytes } => return MenuFilesKept::OverCap { files, bytes },
-        MenuFilesPlan::Refused { path } => return failed(format!("a file name the job does not copy: {path}")),
+        // KF-E8: the debug form (quotes, control characters escaped) so a disc's name cannot forge a log line.
+        MenuFilesPlan::Refused { path } => return failed(format!("a file name the job does not copy: {path:?}")),
         MenuFilesPlan::Keep { files, bytes } => (files, bytes),
     };
     // `create_dir`, not `create_dir_all`: a job folder that is gone is never made again by the copy.
@@ -529,7 +530,7 @@ mod tests {
         files.push(DiscFile { path: "BDMV/JAR/../x.jar".to_string(), size: 1 });
         assert_eq!(
             run(&root, &files, &job),
-            MenuFilesKept::Failed { reason: "a file name the job does not copy: BDMV/JAR/../x.jar".to_string() }
+            MenuFilesKept::Failed { reason: r#"a file name the job does not copy: "BDMV/JAR/../x.jar""#.to_string() }
         );
         assert!(neither_folder(&job));
     }
@@ -590,6 +591,17 @@ mod tests {
         let cancel = || Some(Stop::Cancelled);
         assert!(matches!(retry(&mut operation, &cancel), Err(Interrupted::Stopped(Stop::Cancelled))));
         assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn a_refused_name_with_a_control_character_is_written_escaped() {
+        let (root, job) = (disc("cd"), temp_dir("cj"));
+        let mut files = listing(&root);
+        files.push(DiscFile { path: "BDMV/JAR/a\nb.jar".to_string(), size: 1 });
+        let MenuFilesKept::Failed { reason } = run(&root, &files, &job) else { panic!("must fail") };
+        assert_eq!(reason, r#"a file name the job does not copy: "BDMV/JAR/a\nb.jar""#);
+        assert!(!reason.contains('\n'));
+        assert!(neither_folder(&job));
     }
 
     #[test]
