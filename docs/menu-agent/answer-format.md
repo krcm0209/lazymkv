@@ -95,7 +95,7 @@ A file is refused, with one sentence `<where>: <why>`, when:
 - a key differs (`answer: keys differ (unknown: extra; missing: none)`; the key names are listed sorted, and the list
   of unknown names is cut so the sentence stays under 300 characters; an unknown name that holds a character that is
   not printable, such as a direction mark, a tab or U+2028, is written escaped and quoted as Python's `repr` writes
-  it, for example `'a‮b'`);
+  it, for example `'a\u202eb'`);
 - a value has the wrong type, an unknown word, a bad name, too many characters or items, or a control character.
 
 The `<where>` names the place in the answer, such as `answer`, `start.session`, `choices[0].label` or `checks[2].id`.

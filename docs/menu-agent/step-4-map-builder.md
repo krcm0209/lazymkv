@@ -7,9 +7,8 @@ for whoever builds the second pull request of step 4. "Ruling" below means a dec
 it is wrong. The plan's own rulings are named MB-1 to MB-17. Rulings made while the build ran are named in their own
 place below.
 
-This is the first half of the notes: what the pull request delivers, how it looks, the owner's answers, the planner's
-rulings and the rules as built. The parts that can only be written when the build is over are marked, each with one
-line, and are filled in at the end.
+The notes say what the pull request delivers, how it looks, the owner's answers, every ruling, the rules as built, the
+known limits, and at the end what the build found and how it was checked.
 
 ## What this pull request delivers
 
@@ -204,7 +203,97 @@ covers the three questions only.
 
 ### The execution rulings
 
-(to be written at the end of the build)
+Made on the owner's behalf while the plan was run. None has been ruled on by the owner. PF rulings were made before
+or between tasks, MB-E rulings while a task was built, FR rulings on the findings of the whole-branch review.
+
+- **PF-1 (a test dependency).** `lazymkv-tools` takes `lazymkv-core`'s `testsupport` feature as a development
+  dependency by path, as `lazymkv-dev` does. `Cargo.lock` does not change by it. If wrong: none known.
+- **PF-2 (test folders).** The platform crate's new tests make their folders the way that crate's other tests do. If
+  wrong: none.
+- **PF-3 (one staging).** The staging (scripts and pictures held back until the map is saved) is written once, in
+  `menu_build/mod.rs`, and used by every stage. If wrong: none.
+- **PF-4 (answers as bytes).** The three answer parsers take bytes and check the size on the bytes' length. A file
+  that cannot be read is the caller's error, not a refusal from core. If wrong: one sentence where the trial's Python
+  has two; no map depends on it.
+- **PF-5 (which picture a check entry shows).** A check entry's label shot is the shot of the first claim that E0
+  kept for that choice, not of the first claim in the raw answer, as the trial's runner had it. If wrong: the plan's
+  interface between two tasks changed by one field and one parameter.
+- **PF-6 (the wiring is the runner's).** An id counts as checked by a session only when it is a check entry, has a
+  session and (but for Play) has a row in the checker's answer; else it is kept as `not checked`. A third reading
+  counts only for a disputed id whose check session's label frame can be read. Guard lines count only for ids that
+  need the guard. Replays are applied only to the ids the confirm reported as checked. If wrong: none; it is what
+  the trial ran.
+- **PF-7 (guard roles).** The roles the guard finds are the union of the role words found line by line, never across
+  joined lines, in the plain reading when that holds any role, else in the inverted one. If wrong: none.
+- **PF-8 (one more file).** The pure rules of the blind check are in a new `crates/core/src/menu/settle.rs`, not in
+  `merge.rs`. If wrong: one more file than the plan lists.
+- **PF-9 (what fails a replay run).** A run fails only when its log gives no effect or cannot be trusted (and, since
+  FR-9, when its session did not run the map's script). A run whose log gives an effect counts by that effect
+  whatever its exit code. An entry without a usable script is one failed run whatever runs were given. The trial's
+  `replay.json` is not written. If wrong: a session that ended badly after reaching the film counts as a good
+  replay, as it did in the trial.
+- **PF-10 (what a failure leaves).** A failure at `explore` leaves no folder. A failure at a later stage leaves the
+  folder as the last finished stage left it: a whole, valid map at a lower level. If wrong: a caller must delete a
+  half-built folder before a second try.
+- **MB-E1 (no `libc`).** The Unix open takes the non-blocking flag by its number on macOS and Linux, and no flag on
+  other Unix systems. That keeps `Cargo.lock` at its one new line. If wrong: two fixed numbers in the code, and
+  another Unix system has no guard against an open that waits. The product's system is Windows, which has its own
+  guard.
+- **MB-E2 (the system resolves links).** Whether a path lies inside a folder is decided by the system's own resolver
+  on both sides, with one strict fall-back for a last part that does not exist yet. A first, hand-written resolver
+  let a path through after 40 links and was removed. If wrong: a dangling link or a missing role folder reads as
+  outside, where the trial's Python kept the claim with a note; both err to keeping a stream.
+- **MB-E3 (two role-word finders).** The builder finds role words by Python's word edges, as the trial did. The
+  engine's own finder is not touched, because nothing that exists may change. If wrong: on a label with an unusual
+  character next to a role word the two can disagree; then a role choice is not selected, or a confirmed choice
+  carries no role for the engine. Both keep the stream.
+- **FR-1 (the build stays one call).** A failed build now returns its stage and the lines of the stages that
+  finished. Splitting `build_all` into one call per stage, with the state between them, is left to pull request 2,
+  which knows what its runner needs between the stages. If wrong: pull request 2 begins by moving about 80 lines,
+  guarded by the wiring tests and the proof.
+- **FR-2 (separate sessions).** A level is earned only by separate sessions. A replay session named twice, two ids
+  naming one check session, a check or replay session inside the explorer's folder, and a session that is both a
+  check and a replay are refused. If wrong: a runner with an unusual layout is refused. The 22 stored runs pass.
+- **FR-3 (a missing folder is a failure).** A sessions folder or explorer's folder that does not exist fails the build
+  at `explore` and makes no folder. Before, every claim was dropped and the build ended `BUILD ok`. If wrong: none
+  known.
+- **FR-4 (one log at a time).** The explorer merge reads a session's log once however many claims name it, and holds
+  one parsed log at a time. Before, an answer of 400 claims could hold 400 parsed logs. If wrong: none known; the
+  proof is unchanged by it.
+- **FR-5 (a line that does not read).** A line of a log that has the shape of the last state, of a register or of a
+  wait for a playlist, but whose numbers do not read, takes the effect away. Before, the line was passed over, so
+  an earlier state could count as the last one. The trial's Python would read such a line. If wrong: a log with such
+  a line gives no effect where the Python gave one, and the choice stays unconfirmed. No stored log has one.
+- **FR-6 (one spelling of a string).** The notes' strings are spelled by the code the repository already had for
+  Python 3.9's `repr`, not by a second copy. That is the trial's own Python, so the cost MB-17 names is smaller. If
+  wrong: none known; the proof is unchanged by it.
+- **FR-7 (key names are escaped).** A refusal that lists an answer's unknown key names writes a name with a
+  character that is not printable in its escaped form. If wrong: none known.
+- **FR-8 (no table for case folding).** `choice_key` keeps Rust's case folding. The 122 code points on which Python
+  folds further are described under the known limits. If wrong: two claims the Python would have merged stay two
+  choices, each needing its own evidence.
+- **FR-9 (a replay ran the map's script).** A replay run counts only if its session's `script.txt` is the map's
+  script byte for byte. If wrong: a runner that leaves no `script.txt` in a replay's folder earns nothing. All 282
+  stored replay runs have it.
+- **FR-10 (the link tests run on Windows).** The tests of the folder rule make their links on Windows too, and one
+  uses a junction. They cannot be run on the Mac. If wrong: a failing Windows job at the first push, fixed then.
+- **FR-11 (the temporary map file).** The map's temporary file is written inside the save's own staging folder. A
+  backup by hard link, and refusing a map folder that holds a left-over staging folder, were not built: hard links
+  are not sure everywhere a map folder may live, and later stages already keep the choice. If wrong: after a kill a
+  map can name a file that is gone; nothing is confirmed from it.
+- **FR-12 (only disk files on Windows).** The Windows file read refuses a handle that is not a disk file. If wrong: a
+  compile error in the Windows job at the first push.
+- **FR-13 (four things left as they are).** No retry around a rename on Windows, no smaller cap for label pictures,
+  `--out` inside the sessions folder is not refused, and a byte-order mark is not accepted. Each is the developer's
+  own input or something pull request 2's trial on Windows meets first. If wrong: a stage that fails for no good
+  reason under a virus scanner, or a very large map folder.
+- **FR-14 (the link swap stays).** A part of a checked path swapped for a link between the check and the open is
+  still followed. It is held by two conditions, written under the known limits, that pull request 2 must keep. If
+  wrong: a file of at most 1 MiB with one link, or a readable picture, from outside the sessions folder is copied
+  into the user's own map folder, by a program that could already write above a session folder.
+- **FR-15 (after the last review).** The review of the fix wave left five small findings and one remark. Two
+  sentences of the documents and the remark were corrected with these notes. The other three are listed under the
+  deferred findings. If wrong: none known.
 
 ## The rules as built
 
@@ -315,7 +404,13 @@ does not agree with the label (or a heading that does not agree, when the role c
   (FR-14).
 - **Every reparse point is refused on Windows.** A sessions folder inside a cloud-synced folder therefore reads as
   unreadable. The Windows half of the file reads has been read against its API but was first compiled by CI.
-- **The named-pipe guard is on macOS and Linux only** (MB-E1).
+- **The guard against an open that blocks is on macOS and Linux only.** A named pipe put in a file's place cannot make
+  the open wait there; other Unix systems have no such guard (MB-E1). Windows refuses a handle that is not a disk
+  file (FR-12).
+- **A session inside another session's folder is not refused.** The separate-session rules compare whole folders, and
+  only the explorer's folder is tested for sessions below it. A replay session that is a folder inside another
+  replay session or inside a check session passes. The names come from the inputs, which pull request 2's runner
+  writes, so the runner must give every session a folder of its own.
 - **The builder's role-word finder is not the engine's.** For commentary and audio description the engine finds a
   role only where the builder also does, so a disagreement can only leave a confirmed choice without a role for the
   engine, which keeps the stream (MB-E3).
@@ -337,16 +432,92 @@ does not agree with the label (or a heading that does not agree, when the role c
 
 ### What the private proof showed
 
-(to be written at the end of the build)
+The proof ran `lazymkv-dev menu build` on the stored answers and sessions of the trial's runs and compared each map
+folder it made with the one the trial's Python made: the map file and every script by bytes, every label picture by
+pixels, and the lists of files. The stored runs are the owner's private data, so only counts are given here. It was
+run on the Mac, first on the code before the whole-branch review and again on the final code, with the same result.
+
+- **The second run: 18 of 18 map folders equal**, at the first try. They hold 296 choices, 332 scripts and 296
+  pictures. 63 entries are at `replayed` and 251 at `read`.
+- **The 4 earlier tries (MB-16): 4 of 4 equal**, with 98 choices, 106 scripts and 98 pictures, 31 entries at
+  `replayed`.
+- In the 18 runs the blind check took 63 entries, relabelled 4, split 10 labels, and used 22 third readings in the 8
+  runs that had a reader. The guard was needed for 40 entries and found the role word for 39. Nine entries were kept
+  back: 8 as `label clash` and 1 as `role word not found`. Two claims were dropped, in 2 runs. One run ends at
+  `select` with `no role choice`. The builds printed 88 lines and nothing on the error stream.
+- The 22 runs hold 282 stored replay runs. None failed, none differed, each has the map's script, and no session is
+  named twice (FR-2, FR-9).
+- All 296 choices of the 18 runs have an effect; 247 differ from Play and 49 do not, as stored.
+- No difference was found, so the plan's stop S1 was not reached.
+
+What no stored run holds, so that only the tests with made-up data cover it:
+
+- a failed replay, and a choice without an effect;
+- these reasons for keeping an entry back: `another script`, `no effect`, `another effect`, `no label picture`,
+  `not one highlight`, `no printed text`, `label read differently`, `third reading differs`, `heading read
+  differently`;
+- every refusal of hostile input: a link, a file with more than one link, a file over its limit, a path that leads
+  out of a folder, a broken picture, an answer that is not of its form;
+- everything on Windows. Only the Mac's target is installed where the build ran, so the Windows code was read
+  against its API but is first compiled, and its tests first run, by CI after a push.
 
 ### The deferred minor findings
 
-(to be written at the end of the build)
+Small findings of the task reviews and of the last review that were left as they are. None changes what a map says.
+
+- **Tests that could be stronger.** No test fails if the map's temporary file goes back to a fixed name in the map
+  folder. One dev test that cannot make its link on Windows skips without a visible line. The tests of a named pipe
+  swapped in and of a picture without its end cannot be made to fail on purpose. Four tests assert less than their
+  names say: the hidden-subtitle case of the log reader, the nested arrangement of the writer, the second half of the
+  heading test, and the refused merge, which is refused one step earlier than its name says. A few one-line refusals
+  of the answer parser have no test of their own (a duplicate key, a tab in a name). No test covers the sentence for
+  a saved map that cannot be read back, which cannot happen after a save that passed `validate`.
+- **Code said twice.** The three stages' tests each have their own small kit. `is_space`, `truthy` and the step that
+  drops marks exist in more than one file of core. `missing_parents` repeats a few lines of `create_map`. The relabel
+  note is written by `serde_json` where the map's own writer would give the same text.
+- **Small differences from the trial's Python that decide nothing.** `seconds_to_menu` with an exponent is spelled
+  differently. The report of dropped claims is one number, not three. Play sorts after the choices in the list of
+  kept entries. An effect whose audio number is beyond a signed 64-bit integer is passed over.
+- **Platform corners.** The number of the non-blocking flag on Linux is wrong for three processor families lazymkv
+  does not build for. A picture with extra packed data after its last row is accepted. A log whose open fails for a
+  rare reason, such as too many open files, is reported as an unreadable log. `create_map` looks whether its parent
+  folders exist before it makes them; it only ever removes empty folders it made itself.
+- **Wording.** One doc comment in the dev crate breaks in the middle of a sentence. Two lines of code examples in
+  `docs/menu-maps/format.md` that are older than this branch are over 120 columns.
 
 ### The whole-branch review
 
-(to be written at the end of the build)
+When the eight tasks were built and each had passed its own review, three reviewers read the whole branch, one each
+for the rules in core, the file work, and the verb with the documents. They looked for what no task review could
+see: hostile input, the places where two tasks meet, and what a reasonable user would expect.
+
+- **Nothing Critical.** No way was found to confirm a stream wrongly, to read or write outside the folders, to leave
+  a half-written map, or to print a label.
+- **Six Important findings** (two of them raised by two reviewers each), all taken up in one fix wave: the explorer
+  merge held every parsed log (FR-4); a session
+  named for several replay runs, or the explorer's own session named as a check session, could earn a level (FR-2,
+  FR-9); a missing sessions folder ended `BUILD ok` (FR-3); a failed build lost its stage and its lines (FR-1); the
+  tests of the folder rule ran on Unix only (FR-10); and the known limits left out ten things these notes now say.
+- **The small findings** were fixed in the same wave, or ruled on (FR-5 to FR-8, FR-11 to FR-14), or are listed above.
+- **One more review** read the fix wave alone: every item was done and nothing Critical or Important was new. Of its
+  five small findings two were corrected with these notes and three are listed above (FR-15).
+- The reviewers judged the link swap of FR-14 not usable by a disc's program in this design, under the two conditions
+  the known limits give. They read the Windows half of the file reads against the API's own source and expect it to
+  compile; it has not been compiled.
+- After the fix wave the proof was run again on the final code: 22 of 22 equal.
 
 ### The tests' counts
 
-(to be written at the end of the build)
+On the Mac, the whole workspace but for the text-recognition crate and the tests that need the real `mkvmerge`, the
+same run as before this branch:
+
+- before the branch (main `49c8d31`): 4373 passed, 0 failed, 5 ignored;
+- on the final code: 4620 passed, 0 failed, 5 ignored. That is 247 more tests.
+- By crate on the final code: `lazymkv-core` 2233, `lazymkv-dev` 493, `lazymkv-tools` 231, `lazymkv-platform` 107.
+- The 49 shared menu cases are still 49, and nothing that existed before the branch changed what it does.
+- `Cargo.lock` differs from main by one line: `png` among the dependencies of `lazymkv-tools`.
+- The repository's own check for private names passes, and a private scan of every added line found no disc's name,
+  no label of a real menu other than generic menu words inside made-up test data, and no host, share or user name.
+
+Not run here: clippy and rustfmt (neither is installed on the Mac, and CI runs neither), and every test on Windows
+and Linux, which CI runs after a push.
