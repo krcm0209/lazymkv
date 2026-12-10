@@ -50,8 +50,9 @@ pub fn size_text(bytes: u64) -> String {
 /// unless `menu-files` is a folder: then the answer is still `AlreadyKept` and the leftover stays for the next call
 /// (KF-E5). Every file is made new in
 /// `<job_dir>/menu-files.lazymkv-new`, read no further than one byte past its listed size, compared with that size and
-/// flushed; the folder is then renamed once. `should_stop` is asked before each file and after each 1 MiB. Never
-/// panics on an I/O error and never returns one: every failure is `Failed` with the temporary folder removed.
+/// flushed; the folder is then renamed (KF-E7: on Windows the rename is tried again every 100 ms while the system
+/// holds the folder, at most 50 tries; elsewhere once). `should_stop` is asked before each file and after each 1 MiB.
+/// Never panics on an I/O error and never returns one: every failure is `Failed` with the temporary folder removed.
 pub fn keep_menu_files(
     root: &Path,
     files: &[DiscFile],
@@ -90,8 +91,9 @@ pub fn keep_menu_files(
         return failed(format!("{MENU_FILES_NEW}: {error}"));
     }
     // Every file handle is closed inside `copy_one`, so the rename below is safe on Windows.
+    // KF-E7: where the system holds a folder that has just-written files (Windows), the rename is tried again.
     let outcome = copy_all(root, &planned, &temp, should_stop).and_then(|()| {
-        fs::rename(&temp, &kept).map_err(|error| Interrupted::Failed(format!("{MENU_FILES_DIR}: {error}")))
+        rename_retrying(&mut || fs::rename(&temp, &kept), &rename_is_held, RENAME_PAUSE, should_stop)
     });
     match outcome {
         Ok(()) => MenuFilesKept::Kept { files: planned.len(), bytes },
@@ -103,6 +105,42 @@ pub fn keep_menu_files(
             }
         }
     }
+}
+
+/// KF-E7: the final rename is tried at most this many times in all (with `RENAME_PAUSE` between, about 5 s).
+const RENAME_TRIES: u32 = 50;
+/// KF-E7: the pause between two tries of the final rename.
+const RENAME_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Run `operation` (the final rename); while it fails with an error `is_held` calls held, wait `pause` and try
+/// again, at most `RENAME_TRIES` tries in all, asking `should_stop` before each further try (KF-E7).
+fn rename_retrying(
+    operation: &mut dyn FnMut() -> io::Result<()>,
+    is_held: &dyn Fn(&io::Error) -> bool,
+    pause: std::time::Duration,
+    should_stop: &dyn Fn() -> Option<Stop>,
+) -> Result<(), Interrupted> {
+    let mut tries = 1;
+    loop {
+        let error = match operation() {
+            Ok(()) => return Ok(()),
+            Err(error) => error,
+        };
+        if tries >= RENAME_TRIES || !is_held(&error) {
+            return Err(Interrupted::Failed(format!("{MENU_FILES_DIR}: {error}")));
+        }
+        if let Some(stop) = should_stop() {
+            return Err(Interrupted::Stopped(stop));
+        }
+        std::thread::sleep(pause);
+        tries += 1;
+    }
+}
+
+/// KF-E7: on Windows a folder cannot be renamed while a file under it is open (a virus scanner opens just-written
+/// files), which shows as os error 5, 32 or 33. On other systems nothing is held, so the rename is tried once.
+fn rename_is_held(error: &io::Error) -> bool {
+    cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33))
 }
 
 fn failed(reason: String) -> MenuFilesKept {
@@ -494,6 +532,64 @@ mod tests {
             MenuFilesKept::Failed { reason: "a file name the job does not copy: BDMV/JAR/../x.jar".to_string() }
         );
         assert!(neither_folder(&job));
+    }
+
+    fn held() -> io::Error {
+        io::Error::from_raw_os_error(5)
+    }
+
+    fn retry(
+        operation: &mut dyn FnMut() -> io::Result<()>,
+        should_stop: &dyn Fn() -> Option<Stop>,
+    ) -> Result<(), Interrupted> {
+        rename_retrying(operation, &|error| error.raw_os_error() == Some(5), std::time::Duration::ZERO, should_stop)
+    }
+
+    #[test]
+    fn a_rename_held_twice_then_free_is_done_at_the_third_try() {
+        let calls = Cell::new(0);
+        let mut operation = || {
+            calls.set(calls.get() + 1);
+            if calls.get() <= 2 { Err(held()) } else { Ok(()) }
+        };
+        assert!(retry(&mut operation, &never).is_ok());
+        assert_eq!(calls.get(), 3);
+    }
+
+    #[test]
+    fn a_rename_held_for_ever_fails_after_fifty_tries() {
+        let calls = Cell::new(0);
+        let mut operation = || {
+            calls.set(calls.get() + 1);
+            Err(held())
+        };
+        let Err(Interrupted::Failed(reason)) = retry(&mut operation, &never) else { panic!("must fail") };
+        assert!(reason.starts_with("menu-files: "), "{reason}");
+        assert_eq!(calls.get(), 50);
+    }
+
+    #[test]
+    fn a_rename_error_that_is_not_held_fails_at_the_first_try() {
+        let calls = Cell::new(0);
+        let mut operation = || {
+            calls.set(calls.get() + 1);
+            Err(io::Error::from_raw_os_error(2))
+        };
+        let Err(Interrupted::Failed(reason)) = retry(&mut operation, &never) else { panic!("must fail") };
+        assert!(reason.starts_with("menu-files: "), "{reason}");
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn a_stop_asked_after_the_first_failed_rename_ends_it_as_stopped() {
+        let calls = Cell::new(0);
+        let mut operation = || {
+            calls.set(calls.get() + 1);
+            Err(held())
+        };
+        let cancel = || Some(Stop::Cancelled);
+        assert!(matches!(retry(&mut operation, &cancel), Err(Interrupted::Stopped(Stop::Cancelled))));
+        assert_eq!(calls.get(), 1);
     }
 
     #[test]
