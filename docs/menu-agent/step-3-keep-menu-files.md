@@ -10,8 +10,8 @@ to PF-7 (made in the pre-flight scan of the plan, PF-7 after the first reviews) 
 from the whole-branch review).
 
 The owner approved the plan on 2026-12-10 with the recommended answer to each of its three questions (see "The owner's
-answers"). The code of the build was written and reviewed task by task. The head of the code at the time of writing
-is `0537d4a` (the whole-branch review's fixes came after it). Nothing is pushed.
+answers"). The code of the build was written and reviewed task by task. The head of the code is `82f32d7`: `0537d4a`
+when the tasks ended, then the three fixes of the whole-branch review. Nothing is pushed.
 
 ## What this pull request delivers
 
@@ -60,8 +60,10 @@ the system holds the folder, at most 50 tries (KF-E7); on other systems it is tr
 `menu-files\` is not copied to again. A leftover `menu-files.lazymkv-new\` is removed first.
 
 The recording (a new job) or the Fingerprint step (a restart) is the job's running step, and it ends after the copy, so
-the job's next step waits for the copy's seconds. The copy plans from the job's own `files.json`, not from a new walk
-of the disc.
+the job's next step waits for the copy's seconds. A job in `Detected` also holds the disc phase's token (the phase 2
+engine design's part 5.4), and the engine has one such token, so a disc in another drive waits for the copy too: at
+most 120 seconds, and up to 5 more for the rename's tries. The copy plans from the job's own `files.json`, not from a
+new walk of the disc.
 
 ### What a job writes to `job.log`
 
@@ -119,8 +121,7 @@ Not covered by that yes: a push, a pull request, and anything on the mini PC bef
 
 Each ruling has what was decided, why, and what it costs if it is wrong. None of the planner's rulings (KF-1 to KF-17)
 and none of the execution rulings (PF-1 to PF-7, KF-E1 to KF-E9, engine decision 2) has been ruled on by the owner
-in words. The
-owner's yes to the plan covers the three questions only.
+in words. The owner's yes to the plan covers the three questions only.
 
 ### The planner's rulings (KF-1 to KF-17)
 
@@ -153,8 +154,8 @@ owner's yes to the plan covers the three questions only.
   order in the copy was amended twice: by KF-E3 (the leftover goes before the kept folder is looked at) and by KF-E5 (a
   leftover that cannot be removed does not hide a kept folder).
 - **KF-10 (inside Fingerprint).** No new state, action or event; the copy runs after the recording and before
-  `FingerprintDone`, on both paths. If wrong: the job's next step waits for the copy's seconds, and two call sites
-  must stay alike.
+  `FingerprintDone`, on both paths. If wrong: the job holds the disc phase's token for the copy's seconds, so its own
+  next step and a disc in another drive wait that long, and two call sites must stay alike.
 - **KF-11 (the listing is the job's).** The copy plans from `<job>\files.json`, not from a new walk of the disc. A file
   whose copied bytes differ from the listed size fails the copy. If wrong: none known. PF-4 adds that a file longer
   than listed is not read to its end.
@@ -236,12 +237,13 @@ the first reviews, with the rulings around it.
   the job by 5 s before the same note; a holder that stays longer than 5 s still gives the note; the real refusal is
   first met on Windows by CI and by the real-disc run, here only the loop is tested with a stand-in. Made by the
   whole-branch review.
-- **KF-E8 (a refused file name is written escaped).** A refused file name is written in quotes with its control
-  characters escaped. Why: the rule refuses exactly the names that could break a log line. If wrong: none known. Made
-  by the whole-branch review.
-- **KF-E9 (the over-cap tests leave nothing large behind).** The tools over-cap test uses a small cap; the developer
-  command's over-cap test removes its 600 MiB file. Why: 600 MiB left behind each run is real space on NTFS. If wrong:
-  none. Made by the whole-branch review.
+- **KF-E8 (a refused file name is written escaped).** A refused file name is written in Rust's debug form: in quotes,
+  with control characters, `\` and `"` escaped. Why: the rule refuses exactly the names that could break a log line.
+  If wrong: none known. The plan shows the sentence without the quotes. Made by the whole-branch review.
+- **KF-E9 (the over-cap tests leave nothing large behind).** The tools over-cap test uses a small cap and no large
+  file. The developer command's over-cap test and the engine's whole-job tests keep their 600 MiB file, because their
+  folders are removed when the test ends, also when it fails. Why: 600 MiB left behind each run is real space on NTFS.
+  If wrong: none. Made by the whole-branch review.
 
 The engine task made decisions of its own. One matters here:
 
@@ -256,7 +258,7 @@ The engine task made decisions of its own. One matters here:
 
 ## The new sentences
 
-Each is copied from the code at `0537d4a`; `{...}` names the value the code puts there. Sizes are MiB with one decimal
+Each is copied from the code at `82f32d7`; `{...}` names the value the code puts there. Sizes are MiB with one decimal
 (`size_text`).
 
 The lines of `job.log` (`crates/engine/src/menu_keep.rs`):
@@ -272,7 +274,8 @@ The lines of `job.log` (`crates/engine/src/menu_keep.rs`):
 
 The reasons that sentence 6 can carry (`crates/tools/src/menu_files.rs` and `menu_keep.rs`):
 
-7. `a file name the job does not copy: "{path}"` (the path in quotes, control characters escaped, KF-E8)
+7. `a file name the job does not copy: "{path}"` (the path in quotes, with control characters, `\` and `"` escaped,
+   KF-E8)
 8. `{path} is {n} bytes, the disc listed {m}`
 9. `{path} is longer than the {m} bytes the disc listed`
 10. `{path}: {the system's error}`
@@ -316,8 +319,8 @@ disc's Java in), one run an entry. The trees leave out what the Mac's working co
 (2,666 files in all) and the `BDMV\META` files that are not `DL\*.xml`. There are 13 discs and 317 entries (13 plain
 Plays and 304 choices). The first disc, disc-08, gave the map's effect on 7 of 7 entries; its tree held 86 menu files,
 23 navigation files and 60 stand-ins, and left out 84 files under `BDMV\BACKUP` and 2 under `BDMV\META`. At the time of
-writing 5 discs (65 entries) had finished and every entry agreed with its map; the other 8 were still running. An entry
-that differs or has no effect would be the plan's stop K1.
+writing 8 discs (128 entries) had finished and every entry agreed with its map; the other 5 discs (189 entries) were
+still running. An entry that differs or has no effect would be the plan's stop K1.
 
 **The built tool keeps those files (Task 8).** `lazymkv-dev menu keep` ran on the Mac's 13 working copies at `0537d4a`:
 13 of 13 print `kept`, with 43 to 309 files, 4.3 to 13.0 MiB, and 0.1 to 1.1 seconds each, from a solid-state disk,
@@ -353,6 +356,9 @@ metadata file kept. So the proof's replays hold for what the Rust code keeps.
   not be kept" note. The recording has the same exposure today (from the review of Task 5).
 - **The device-name rule does not catch a name with a space before its dot or a superscript digit**, such as `con .jar`
   or `COM` followed by a superscript one. Windows may treat both as devices (from the re-review of Task 1).
+- **A blank program is a settings problem like any other.** A settings file whose `menu_agent_command` has an empty
+  first item has the problem in sentence 16, and while the settings have a problem no job starts (the engine's log says
+  so, as for every settings problem). `settings set` refuses to write such a value.
 - **One test skips when run as root.** The unreadable-file whole-job test cannot make its failure there (engine
   decision 8). CI runners are not root.
 
@@ -379,9 +385,10 @@ Commits are by short hash. The plan commit `3d3dee6` is the base. Every commit i
 - **Task 7, the command.** `lazymkv-dev menu keep`, with usage, help and six tests; `lazymkv-tools` as a plain
   dependency (PF-6). Commit `9c92729`.
 - **Task 8, the kept-set check.** Private, on the Mac's 13 working copies (see "What was measured"). No commit.
-- **Task 9, the whole-branch review.** See "The whole-branch review". These notes are the commit `docs: the notes of
-  agent mode step 3`, which also brings two lines up to date: the usage lines in `docs/menu-maps/format.md` and the tree
-  caption of part 7.5 of the phase 2 engine design (both under "The documents changed").
+- **Task 9, the whole-branch review.** See "The whole-branch review". Its three fixes are the commits `abfcfb0`
+  (KF-E7), `917a606` (KF-E8) and `82f32d7` (KF-E9). These notes are the commit `098f857`, which also brings two lines up
+  to date: the usage lines in `docs/menu-maps/format.md` and the tree caption of part 7.5 of the phase 2 engine design
+  (both under "The documents changed"). The notes' corrections after the review are `3c563cc` and the commit after it.
 - **Task 10, one real disc.** Waits for the owner's yes and a disc in the drive. Not run.
 
 `6d2ae76` only wraps a doc comment of `eba73c1` within 120 columns, because a commit may not be amended. Squash at merge
@@ -448,12 +455,63 @@ Whole-branch review:
 - At 512 MiB plus one byte the cap's sentence reads "512.0 MiB ... over the cap of 512 MiB".
 - The rename's retry (KF-E7) is not also applied to removing the temporary folder after a failure; a leftover is
   removed by the next pass.
+- On Windows a rename that is refused because `menu-files` appeared in the meantime (a second pass of the same job)
+  also counts as held, so it waits the 5 s before the same "could not be kept" answer.
+- The test of "held" itself (the three Windows error codes and the check for Windows) has no test of its own; the
+  loop's tests pass their own stand-in for it.
 
 ## The whole-branch review
 
-(To be written after the whole-branch review.)
+After the seven code tasks the branch was read once more as one piece, `3d3dee6` to `098f857` (14 commits): once for
+the code and its tests, once for the documents against the code. Then one round of fixes, and one review of those.
+
+**The code: nothing critical.** What the review checked and found right:
+
+- **Mode off is today.** With `menu_agent_command` empty nothing is read, no file is made, no line is logged and no
+  note change is posted. The only difference from `main` is the new key in serialised settings.
+- **The two call sites agree.** Both copy only after a recording that was written and whose fingerprint matched, both
+  use the job's own settings and the pass's cancel token, and both hand the result over through one function.
+- **A stale pass changes nothing.** Every place where the engine starts a new pass of a job cancels the old pass's
+  token, so engine decision 2 holds.
+- **The pieces fit.** The engine and the developer command plan from the same kind of listing. Nothing in the engine
+  deletes a job folder, so the copy cannot make part of one again. No test sleeps.
+
+**One important finding, fixed.** The folder's rename was tried once. On Windows a scanner that holds a just-written
+file makes that rename fail, and the job would get a "could not be kept" note for a good copy. Fixed by KF-E7
+(`abfcfb0`).
+
+**Minor findings.** Fixed: a refused file name reached the log unescaped (KF-E8, `917a606`); one test left a 600 MiB
+file behind each run (KF-E9, `82f32d7`). Left, and listed under "Deferred minor findings": the missing test of a new
+job's cancel wiring, the cap's sentence at its boundary, and the cleanup after a failed rename. The review also went
+through the tasks' deferred findings: none has to be fixed before a push, the rest may wait or are not worth doing.
+
+**The documents.** Every quoted sentence, constant, commit and ruling in these notes agreed with the code, the plan and
+the build's working record. Corrected in `3c563cc`: the description of the developer command's usage errors, the list
+of changed documents, three known limits that were missing, and wording.
+
+**The review of the fixes.** The three code fixes do what their rulings say, and the review found no new critical or
+important problem in the code. It found one mistake the round of fixes had made in these notes: the sentence that a
+job holds the disc phase's token during the copy had been taken out on a wrong reading of the code. It is back, in
+"The folder" and at KF-10, in the commit after `3c563cc`. That commit also wrote this section and "Tests", and had no
+review of its own. Two more minor points from this review are in the deferred list (the 5 s wait when `menu-files`
+appeared in the meantime, and the untested check for "held").
+
+**What the review set aside**, as outside the plan: a read the system blocks on (a known limit), a disc pulled during
+the copy (KF-E4), paths near Windows' length limit (about 236 characters at most in the default data folder), and how
+the step behaves on Windows, which only CI and the real disc can show.
 
 ## Tests
 
-(To be written after the whole-branch review.) The baseline, before the build, at the plan's commit `3d3dee6`: 4308
-passed, 0 failed, 5 ignored, in 64 test binaries.
+All runs are on the Mac, with CI's command for it: `cargo test --workspace --exclude lazymkv-ocr --locked --offline
+--no-fail-fast -- --skip real_mkvmerge`. Nothing has run on Windows or Linux; CI runs there after a push.
+
+| When | Commit | Test binaries | Passed | Failed | Ignored |
+|---|---|---|---|---|---|
+| Before the build (the baseline) | `3d3dee6` | 64 | 4308 | 0 | 5 |
+| After the seven tasks | `0537d4a` | 65 | 4367 | 0 | 5 |
+| After the whole-branch review's fixes | `3c563cc` | 65 | 4373 | 0 | 5 |
+
+So the build adds 65 tests and one test binary (`engine_menu_files`, the 7 whole-job tests). No run gave a warning.
+The main groups of new tests: the rule in `lazymkv-core`'s `snapshot.rs`; 23 tests of the copy in `menu_files.rs`; 18
+unit tests in `menu_keep.rs`; the 7 whole-job tests; 6 tests of the developer command. `Cargo.lock`, `crates/capture`,
+`core/src/job.rs` and `tools/src/snapshot.rs` are unchanged against `3d3dee6`.
