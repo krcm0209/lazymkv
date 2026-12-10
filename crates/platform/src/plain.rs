@@ -30,15 +30,25 @@ fn too_large() -> io::Error {
 
 /// The file opened, after its own handle has been checked: a plain file, one link, at most `max` bytes. Unix: the
 /// path is looked at without following a link, refused unless it is a regular file, opened, and the opened file must
-/// be the one looked at (a swap between the two is caught by its device and inode numbers).
+/// be the one looked at (a swap between the two is caught by its device and inode numbers). The open passes
+/// `O_NONBLOCK`, so a path swapped for a FIFO in between is opened at once (and then refused as not a regular file)
+/// instead of blocking until a writer comes.
 #[cfg(unix)]
 fn open_plain(path: &Path, max: u64) -> io::Result<fs::File> {
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    // The ABI value of O_NONBLOCK, since this crate has no libc edge. Any other Unix gets 0: its open can still block
+    // on a swapped-in FIFO there.
+    #[cfg(target_os = "macos")]
+    const O_NONBLOCK: i32 = 0x0004;
+    #[cfg(target_os = "linux")]
+    const O_NONBLOCK: i32 = 0o4000;
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    const O_NONBLOCK: i32 = 0;
     let before = fs::symlink_metadata(path)?;
     if !before.file_type().is_file() {
         return Err(refuse("not a plain file"));
     }
-    let file = fs::File::open(path)?;
+    let file = fs::OpenOptions::new().read(true).custom_flags(O_NONBLOCK).open(path)?;
     let opened = file.metadata()?;
     if !opened.file_type().is_file() || (opened.dev(), opened.ino()) != (before.dev(), before.ino()) {
         return Err(refuse("not a plain file"));
@@ -130,6 +140,33 @@ mod tests {
         fs::write(&file, b"12345").unwrap();
         assert_eq!(read_plain(&file, 5).unwrap(), b"12345");
         assert!(read_plain(&file, 4).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_is_refused_at_once() {
+        let scratch = Scratch::new("plain-fifo");
+        let fifo = scratch.0.join("pipe");
+        match std::process::Command::new("mkfifo").arg(&fifo).status() {
+            Ok(status) if status.success() => {}
+            _ => {
+                crate::testutil::skip("mkfifo could not make a FIFO");
+                return;
+            }
+        }
+        // a FIFO is refused at the first look; the open's own flag is what the swap case relies on
+        assert!(read_plain(&fifo, 10).is_err());
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+            assert!(fs::symlink_metadata(&fifo).unwrap().file_type().is_fifo());
+            #[cfg(target_os = "macos")]
+            let flag = 0x0004;
+            #[cfg(target_os = "linux")]
+            let flag = 0o4000;
+            let file = fs::OpenOptions::new().read(true).custom_flags(flag).open(&fifo).unwrap();
+            assert!(!file.metadata().unwrap().file_type().is_file());
+        }
     }
 
     #[test]

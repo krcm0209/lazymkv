@@ -19,7 +19,8 @@ const PAD: i64 = 40;
 const LIT: u8 = 32;
 /// A picture with a smaller share of lit pixels is taken as black.
 const MIN_LIT: f64 = 0.005;
-/// The decoder's own allocation limit: a 4096 x 4096 picture of four bytes a pixel and its filter bytes, twice over.
+/// The decoder's own allocation limit (the caller allocates the output buffer, which the dimension check bounds): a
+/// 4096 x 4096 picture of four bytes a pixel and its filter bytes, twice over.
 const DECODER_LIMIT: usize = 2 * (PICTURE_MAX_SIDE as usize) * (PICTURE_MAX_SIDE as usize * 4 + 1);
 
 /// A picture of 8-bit red, green and blue, three bytes a pixel, row after row. Def: MB-4.
@@ -35,11 +36,17 @@ pub struct Picture {
 
 /// The picture of an 8-bit RGB or RGBA, non-interlaced PNG file of at most 4096 x 4096 pixels (alpha dropped), read
 /// as a plain file with one link of at most 64 MiB. `None` for anything else, including a file that cannot be read or
-/// a damaged one. Def: MB-4.
+/// a damaged one. The whole file is read to its end: a bad checksum in any chunk (an ancillary one too), a missing end
+/// chunk or a broken tail makes it `None`. The spike's reader also refuses image data that inflates to more than the
+/// picture needs; the decoder gives no way to see that, so such a file is accepted here. Def: MB-4.
 pub fn read_png(path: &Path) -> Option<Picture> {
     let bytes = read_plain(path, PICTURE_MAX_BYTES).ok()?;
     let limits = png::Limits { bytes: DECODER_LIMIT };
-    let mut reader = png::Decoder::new_with_limits(Cursor::new(bytes), limits).read_info().ok()?;
+    let mut options = png::DecodeOptions::default();
+    options.set_skip_ancillary_crc_failures(false);
+    let mut decoder = png::Decoder::new_with_options(Cursor::new(bytes), options);
+    decoder.set_limits(limits);
+    let mut reader = decoder.read_info().ok()?;
     let info = reader.info();
     let (width, height) = (info.width, info.height);
     let channels = match (info.color_type, info.bit_depth) {
@@ -54,6 +61,7 @@ pub fn read_png(path: &Path) -> Option<Picture> {
     let mut data = vec![0u8; reader.output_buffer_size()?];
     let frame = reader.next_frame(&mut data).ok()?;
     let want = width as usize * height as usize * channels;
+    reader.finish().ok()?;
     if (frame.width, frame.height) != (width, height) || frame.buffer_size() != want || data.len() < want {
         return None;
     }
@@ -70,8 +78,7 @@ pub fn read_png(path: &Path) -> Option<Picture> {
 /// error and is left as it was; a write that fails after the file was made removes it again. Def: MB-4.
 pub fn write_png_new(path: &Path, picture: &Picture) -> io::Result<()> {
     let wrong = || io::Error::new(io::ErrorKind::InvalidInput, "the pixels do not make the picture");
-    let want = picture.width as usize * picture.height as usize * 3;
-    if picture.width < 1 || picture.height < 1 || picture.rgb.len() != want {
+    if picture.width < 1 || picture.height < 1 || Some(picture.rgb.len()) != pixel_bytes(picture) {
         return Err(wrong());
     }
     let mut bytes = Vec::new();
@@ -92,9 +99,17 @@ pub fn write_png_new(path: &Path, picture: &Picture) -> io::Result<()> {
     Ok(())
 }
 
+/// `width * height * 3` of `picture`, `None` when it does not fit.
+fn pixel_bytes(picture: &Picture) -> Option<usize> {
+    (picture.width as usize).checked_mul(picture.height as usize)?.checked_mul(3)
+}
+
 /// The part of `picture` inside `x0,y0` to `x1,y1`, both ends inclusive, clamped to the frame; `None` when nothing is
-/// left.
+/// left, or when `picture` is not consistent (its bytes are not `width * height * 3`).
 fn crop(picture: &Picture, (x0, y0, x1, y1): (i64, i64, i64, i64)) -> Option<Picture> {
+    if Some(picture.rgb.len()) != pixel_bytes(picture) {
+        return None;
+    }
     let (x0, y0) = (x0.max(0), y0.max(0));
     let (x1, y1) = (x1.min(i64::from(picture.width) - 1), y1.min(i64::from(picture.height) - 1));
     if x0 > x1 || y0 > y1 {
@@ -155,7 +170,8 @@ pub fn label_image(session: &Path, log: &SessionLog, out: &Path, shot: Option<&s
     let area = if whole { None } else { area_before(log, &shot) };
     let cut = area.and_then(|(x0, y0, x1, y1)| {
         let full = read_png(&session.join(format!("{shot}.png")))?;
-        crop(&full, (x0 - PAD, y0 - PAD, x1 + PAD, y1 + PAD))
+        let (lo, hi) = (|v: i64| v.saturating_sub(PAD), |v: i64| v.saturating_add(PAD));
+        crop(&full, (lo(x0), lo(y0), hi(x1), hi(y1)))
     });
     let cut = cut.filter(|picture| !is_black(picture, false));
     let picture = match cut {
@@ -227,6 +243,72 @@ mod tests {
         assert_eq!((cut.width, cut.height), (100, 90)); // columns 60 to 159, rows 10 to 99: the area's ends count
         let at = |x: usize, y: usize| cut.rgb[(y * 100 + x) * 3];
         assert_eq!((at(40, 40), at(39, 40), at(40, 39)), (200, 0, 0)); // the lit corner sits at 100-60, 50-10
+    }
+
+    #[test]
+    fn an_area_near_the_largest_number_is_clamped_and_does_not_panic() {
+        let (session, out) = (temp_dir("pic-huge"), temp_dir("pic-huge-out").join("label.png"));
+        write_png_new(&session.join("a1.png"), &lit_in(200, 120, (0, 0, 199, 9))).unwrap();
+        let log = parse(
+            b"[ 1.000] PIC line 2 key DOWN -> shot a0: CHANGED hash=1 changed_area=0,0-9223372036854775807,9 (1x1)\n\
+              [ 2.000] SHOT a1.png 200x120 nonblack=1\n",
+        );
+        assert!(label_image(&session, &log, &out, Some("a1"), false).unwrap());
+        let cut = read_png(&out).unwrap();
+        assert_eq!((cut.width, cut.height), (200, 50)); // columns 0 to 199, rows 0 to 49
+    }
+
+    #[test]
+    fn a_png_without_its_end_chunk_is_none() {
+        let dir = temp_dir("pic-noiend");
+        write_png_new(&dir.join("whole.png"), &lit_in(6, 6, (1, 1, 3, 3))).unwrap();
+        let bytes = fs::read(dir.join("whole.png")).unwrap();
+        fs::write(dir.join("short.png"), &bytes[..bytes.len() - 12]).unwrap(); // IEND is 12 bytes
+        assert!(read_png(&dir.join("short.png")).is_none());
+    }
+
+    /// The PNG `whole` with a tEXt chunk put before its IEND; `crc_ok` false spoils the chunk's checksum.
+    fn with_text_chunk(whole: &[u8], crc_ok: bool) -> Vec<u8> {
+        let (body, end) = whole.split_at(whole.len() - 12);
+        let mut chunk = Vec::new();
+        chunk.extend_from_slice(&7u32.to_be_bytes());
+        chunk.extend_from_slice(b"tEXtk\0value");
+        let mut crc = png_crc(&chunk[4..]);
+        if !crc_ok {
+            crc ^= 1;
+        }
+        chunk.extend_from_slice(&crc.to_be_bytes());
+        [body, &chunk, end].concat()
+    }
+
+    /// The PNG checksum (CRC-32) of `data`.
+    fn png_crc(data: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for &byte in data {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            }
+        }
+        !crc
+    }
+
+    #[test]
+    fn a_text_chunk_with_a_wrong_checksum_is_none_and_a_good_one_reads() {
+        let dir = temp_dir("pic-text");
+        write_png_new(&dir.join("whole.png"), &lit_in(6, 6, (1, 1, 3, 3))).unwrap();
+        let bytes = fs::read(dir.join("whole.png")).unwrap();
+        fs::write(dir.join("good.png"), with_text_chunk(&bytes, true)).unwrap();
+        fs::write(dir.join("bad.png"), with_text_chunk(&bytes, false)).unwrap();
+        assert!(read_png(&dir.join("good.png")).is_some());
+        assert!(read_png(&dir.join("bad.png")).is_none());
+    }
+
+    #[test]
+    fn an_inconsistent_picture_is_not_cut_and_not_written() {
+        let broken = Picture { width: 4, height: 4, rgb: vec![0; 5] };
+        assert!(crop(&broken, (0, 0, 3, 3)).is_none());
+        assert!(write_png_new(&temp_dir("pic-broken").join("x.png"), &broken).is_err());
     }
 
     #[test]
