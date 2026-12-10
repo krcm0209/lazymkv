@@ -41,9 +41,14 @@ fn id_fits(text: &str) -> bool {
 /// What is wrong with a relative path held as a string, on the string alone (never `std::path`, which differs on
 /// Windows): a leading `/` or `\`, a drive letter, or a `..` part split on both separators.
 fn path_problem(value: &Value) -> Option<&'static str> {
-    let Value::String(text) = value else {
-        return Some("is not a string");
-    };
+    match value {
+        Value::String(text) => text_path_problem(text),
+        _ => Some("is not a string"),
+    }
+}
+
+/// `path_problem` for a path already held as text (the replays refuse a script path the validator would refuse, MB-9).
+pub fn text_path_problem(text: &str) -> Option<&'static str> {
     let bytes = text.as_bytes();
     if text.is_empty() {
         Some("is empty")

@@ -26,7 +26,7 @@ pub use mpls::*;
 pub use role::*;
 pub use scan::*;
 pub use tie::*;
-pub use validate::validate;
+pub use validate::{text_path_problem, validate};
 
 /// The format name a v1 map's `format` holds (design 5.1).
 pub const FORMAT: &str = "lazymkv menu map v1";

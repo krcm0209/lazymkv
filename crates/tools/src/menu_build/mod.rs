@@ -7,6 +7,7 @@
 mod confirm;
 mod explore;
 pub mod picture;
+mod replays;
 
 use std::fs;
 use std::io::{self, Write};
@@ -21,6 +22,7 @@ use serde_json::Value;
 
 pub use confirm::{check_entries, confirm, disputed, needs_guard, CheckEntry, Checked, Checks, ConfirmReport};
 pub use explore::{merge_explorer, ExploreReport};
+pub use replays::{apply_replays, ReplayReport, ReplayRun};
 
 /// The most bytes a session's `script.txt` may hold to be copied into a map (the trial's limit).
 pub const SCRIPT_MAX_BYTES: u64 = 1_048_576;
