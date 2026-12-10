@@ -18,7 +18,7 @@ regex = "1"
 fancy-regex = "0.20"
 unicode-normalization = "0.1"
 # The Windows API declarations, used by lazymkv-platform only and pinned exactly (design parts 4.3, 4.5, 4.7; P33).
-windows-sys = "=0.61.2"
+windows-sys = "=0.101.0"
 # The blocking HTTP (Hypertext Transfer Protocol) client of the lookups and the notifier: rustls on the ring provider
 # with webpki-roots compiled in, default features off except TLS (Transport Layer Security); used by lazymkv-clients
 # and by lazymkv-ocr-models' build script (design parts 4.7, 8.1 and 10.11; P33, A1; T5-R36).
