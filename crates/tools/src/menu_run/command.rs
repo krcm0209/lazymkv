@@ -1,12 +1,14 @@
 //! The agent's one command (agent mode step 4, pull request 2, Task 5; ST-8): `lazymkv-menu play SCRIPT` (the
-//! explorer), `lazymkv-menu check ID` (the checker) and `lazymkv-menu status`. The command is bound to one role's
-//! sessions by a state file named in `LAZYMKV_MENU_STATE`; it counts the sessions, refuses everything outside its
-//! bounds and prints the driver's shown log lines and where the pictures are. The agent that runs it is not trusted,
-//! and neither is the state file's content (the agent's user can write it): every number is read with bounds, and no
-//! content makes it panic. Every verb holds the standard library's exclusive lock on the state file from its first
-//! read to its last write, the session included, so a role's sessions run one at a time. A refusal is a fixed
-//! sentence that never quotes a file's content or a script's line; the only text of a log that is printed is what
-//! `shown_lines` gives, on standard output (the printing rule).
+//! explorer), `lazymkv-menu check ID` (the checker) and `lazymkv-menu status`. A role is bound by where the program
+//! stands (T5-2): a copy of the program is put beside the role's state file `lazymkv-menu.state.json`, in a folder
+//! outside the work folder, and the agent runs that copy. No environment variable and no argument names a state, so
+//! an agent cannot point the command at a state, or through it at a runtime, of its own. The command counts the
+//! sessions, refuses everything outside its bounds and prints the driver's shown log lines and where the pictures are.
+//! The agent that runs it is not trusted, and neither is the state file's content (the agent's user can write it):
+//! every number is read with bounds, and no content makes it panic. Every verb holds the standard library's exclusive
+//! lock on the state file from its first read to its last write, the session included, so a role's sessions run one
+//! at a time. A refusal is a fixed sentence that never quotes a file's content or a script's line; the only text of a
+//! log that is printed is what `shown_lines` gives, on standard output (the printing rule).
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -29,8 +31,8 @@ use crate::menu_build::{CheckEntry, SCRIPT_MAX_BYTES};
 
 /// The program's name (ST-8): a user allows their agent exactly this one command.
 pub const COMMAND: &str = "lazymkv-menu";
-/// The environment variable that names the state file (ST-8).
-pub const STATE_ENV: &str = "LAZYMKV_MENU_STATE";
+/// The name of a role's state file, which stands beside the role's copy of the program (T5-2).
+pub const STATE_FILE: &str = "lazymkv-menu.state.json";
 /// The `form` a state file must carry (ST-8).
 pub const STATE_FORM: &str = "lazymkv menu command state v1";
 /// The exit of a session whose result code is 0, and of `status` (ST-9).
@@ -70,8 +72,10 @@ const MARK_GRACE: u64 = 120;
 const NAME_LAST: u64 = 999;
 /// The key of `names` under which an explorer's numbers are kept.
 const EXPLORER_KEY: &str = "e";
-/// The id of Play: its picture is always the session's default shot.
+/// The id of Play.
 const PLAY_ID: &str = "play";
+/// The fault of a check whose stored script cannot be read: an owner-side cause.
+const FAULT_SCRIPT: &str = "script unreadable";
 /// The folder of the agent's pictures in the work folder.
 const SHOTS_DIR: &str = "shots";
 /// The fault of a session that ran and left a process behind (T5-1).
@@ -349,9 +353,49 @@ fn state_bytes(state: &State) -> Vec<u8> {
     bytes
 }
 
-/// Binds an explorer: writes a new state file at `state` for `cap` sessions (ST-8). Err is a fixed sentence.
+/// The state file of the program at `program`: `STATE_FILE` in the program's folder, not canonicalized; `None` when
+/// the path has no parent (T5-2).
+pub fn state_beside(program: &Path) -> Option<PathBuf> {
+    program.parent().map(|folder| folder.join(STATE_FILE))
+}
+
+/// The real path of `path`, or of its nearest existing parent joined with the rest when it does not exist yet; only
+/// for comparisons.
+fn real_or_nearest(path: &Path) -> Option<PathBuf> {
+    let mut rest = Vec::new();
+    let mut at = path;
+    loop {
+        if let Ok(real) = fs::canonicalize(at) {
+            return Some(rest.iter().rev().fold(real, |path: PathBuf, part| path.join(part)));
+        }
+        rest.push(at.file_name()?.to_os_string());
+        at = at.parent()?;
+    }
+}
+
+/// T5-2: the state file is named `STATE_FILE`, its folder exists as a real folder, and that folder is neither the work
+/// folder nor inside it (real paths compared). Err is a fixed sentence.
+fn check_state_place(state: &Path, work: &Path) -> Result<(), String> {
+    if state.file_name().and_then(|name| name.to_str()) != Some(STATE_FILE) {
+        return Err(format!("the state file must be named {STATE_FILE}"));
+    }
+    let folder = state.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    if !real_folder(folder) {
+        return Err("the state file's folder must exist".to_string());
+    }
+    let real = fs::canonicalize(folder).map_err(|_| "the state file's folder must exist".to_string())?;
+    let real_work = real_or_nearest(work).ok_or("the state file must not be inside the work folder")?;
+    if real.starts_with(&real_work) {
+        return Err("the state file must not be inside the work folder".to_string());
+    }
+    Ok(())
+}
+
+/// Binds an explorer: writes a new state file at `state` for `cap` sessions (ST-8). The state must stand where
+/// `check_state_place` allows (T5-2). Err is a fixed sentence.
 pub fn bind_explorer(state: &Path, binding: &Binding, cap: u32) -> Result<(), String> {
     check_binding(binding)?;
+    check_state_place(state, &binding.work)?;
     if cap < 1 {
         return Err("the cap must be at least 1".to_string());
     }
@@ -360,9 +404,10 @@ pub fn bind_explorer(state: &Path, binding: &Binding, cap: u32) -> Result<(), St
 
 /// Binds a checker: writes a new state file at `state` for the ids of `entries`, each run at most `runs_per_id`
 /// times (ST-8). Each id is `play` or `c` and three digits and given once, its script an absolute path and its label
-/// shot a shot name. Err is a fixed sentence.
+/// shot a shot name. The state must stand where `check_state_place` allows (T5-2). Err is a fixed sentence.
 pub fn bind_checker(state: &Path, binding: &Binding, runs_per_id: u32, entries: &[CheckEntry]) -> Result<(), String> {
     check_binding(binding)?;
+    check_state_place(state, &binding.work)?;
     if runs_per_id < 1 {
         return Err("the runs for one id must be at least 1".to_string());
     }
@@ -404,11 +449,13 @@ fn load(file: &mut File) -> Option<State> {
     State::from_value(&serde_json::from_slice(&bytes).ok()?)
 }
 
-/// Rewrites the locked file with `state`: truncated, written and flushed through the same handle.
+/// Rewrites the locked file with `state` through the same handle: the new bytes from the start, then the length cut
+/// to theirs, then a flush, so that a failed write does not leave an empty state.
 fn save(file: &mut File, state: &State) -> io::Result<()> {
-    file.set_len(0)?;
+    let bytes = state_bytes(state);
     file.seek(SeekFrom::Start(0))?;
-    file.write_all(&state_bytes(state))?;
+    file.write_all(&bytes)?;
+    file.set_len(bytes.len() as u64)?;
     file.flush()
 }
 
@@ -458,9 +505,9 @@ fn refused(reason: impl Into<String>) -> Fail {
     Fail::Refused(reason.into())
 }
 
-/// The command (ST-8, ST-9): `args` are the words after the program's name, `state` the state file named in
-/// `STATE_ENV` (`None` when it is unset or empty). Writes the verb's lines to `out` and its refusals to `err`, and
-/// gives the exit code. A session gets no cancel.
+/// The command (ST-8, ST-9): `args` are the words after the program's name, `state` the role's state file (the
+/// program finds it with `state_beside`, T5-2; `None` is not bound). The state's name is not checked here. Writes
+/// the verb's lines to `out` and its refusals to `err`, and gives the exit code. A session gets no cancel.
 pub fn main_with(
     args: &[String],
     state: Option<&Path>,
@@ -597,11 +644,16 @@ fn check(
     if [format!("{picture}.png"), format!("{picture}_half.png")].iter().any(|file| present(&shots.join(file))) {
         return Err(refused(format!("shots/{picture}.png already exists")));
     }
-    let bytes = read_plain(&entry.script, SCRIPT_MAX_BYTES).map_err(|_| refused(NOT_STARTED))?;
+    let Ok(bytes) = read_plain(&entry.script, SCRIPT_MAX_BYTES) else {
+        // An owner-side cause: nothing is counted, and the fault tells step 5's runner.
+        state.fault = Some(FAULT_SCRIPT.to_string());
+        let _ = save(file, state);
+        return Err(refused(NOT_STARTED));
+    };
     let next = Next { key: id, number, name: &name, check: Some(id), script: &bytes };
     let end = counted(file, state, guard, err, &next)?;
-    let shot = if id == PLAY_ID { None } else { entry.label_shot.as_deref() };
-    let shown = if write_frame(&end, shot, &shots, &picture) { format!("shots/{picture}.png") } else { "none".into() };
+    let written = write_frame(&end, entry.label_shot.as_deref(), &shots, &picture);
+    let shown = if written { format!("shots/{picture}.png") } else { "none".to_string() };
     let _ = writeln!(out, "== check {id} run {number} exit {} picture {shown}", end.exit);
     Ok(if end.exit == 0 { EXIT_OK } else { EXIT_FAILED })
 }
@@ -749,7 +801,9 @@ fn real_folder(path: &Path) -> bool {
 
 /// The bytes of the script `given`, a path taken from the work folder (an absolute one replaces it): its real path
 /// must lie inside the work folder's real path (real paths are only compared), and it is read through `read_plain`,
-/// so it must be a plain file with one link and at most `SCRIPT_MAX` bytes.
+/// so it must be a plain file with one link and at most `SCRIPT_MAX` bytes. After the read the real path is taken
+/// again and must be the one checked before: this narrows, and does not close, the window in which a parent folder
+/// swapped for a link could be read through.
 fn read_script(work: &Path, given: &str) -> Result<Vec<u8>, Fail> {
     let outside = || refused("the script must be a file inside the work folder");
     let path = work.join(given);
@@ -758,13 +812,19 @@ fn read_script(work: &Path, given: &str) -> Result<Vec<u8>, Fail> {
     if real == real_work || !real.starts_with(&real_work) {
         return Err(outside());
     }
-    read_plain(&path, SCRIPT_MAX as u64).map_err(|error| {
+    let bytes = read_plain(&path, SCRIPT_MAX as u64).map_err(|error| {
         if error.kind() == io::ErrorKind::InvalidInput && error.to_string() == PLAIN_TOO_LARGE {
             refused("the script is larger than 64 KiB")
         } else {
             refused("the script is not a plain file with one link")
         }
-    })
+    })?;
+    let again = fs::canonicalize(&path).map_err(|_| outside())?;
+    let work_again = fs::canonicalize(work).map_err(|_| outside())?;
+    if again != real || work_again != real_work || !again.starts_with(&work_again) {
+        return Err(outside());
+    }
+    Ok(bytes)
 }
 
 /// Refuses a script the driver would read otherwise than this code does: a byte that is not printable ASCII, a tab,
@@ -877,6 +937,12 @@ mod tests {
         }
     }
 
+    /// `cmd/STATE_FILE` in the scratch folder, beside the work folder; `cmd` is made.
+    fn state_in(scratch: &Scratch) -> PathBuf {
+        fs::create_dir_all(scratch.0.join("cmd")).unwrap();
+        scratch.0.join("cmd").join(STATE_FILE)
+    }
+
     /// Runs the command with no runtime behind it: only what ends before a session can be tested here.
     fn menu(state: &Path, args: &[&str]) -> (i32, String, String) {
         let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
@@ -933,7 +999,7 @@ mod tests {
     #[test]
     fn a_state_with_wild_content_is_not_bound_or_bounded_and_never_panics() {
         let scratch = Scratch::new("command-wild");
-        let state = scratch.0.join("state.json");
+        let state = state_in(&scratch);
         bind_explorer(&state, &binding(&scratch), 2).unwrap();
         let good: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
         let with = |key: &str, value: Value| {
@@ -1005,7 +1071,7 @@ mod tests {
     #[test]
     fn a_binding_is_checked_before_anything_is_written() {
         let scratch = Scratch::new("command-bind");
-        let state = scratch.0.join("state.json");
+        let state = state_in(&scratch);
         let good = binding(&scratch);
         let mut cases = Vec::new();
         for change in 0..6 {
@@ -1046,9 +1112,36 @@ mod tests {
     }
 
     #[test]
+    fn a_state_is_bound_only_by_its_name_in_a_folder_outside_the_work_folder() {
+        let scratch = Scratch::new("command-place");
+        let good = binding(&scratch);
+        let named = "the state file must be named lazymkv-menu.state.json";
+        assert_eq!(bind_explorer(&scratch.0.join("state.json"), &good, 1), Err(named.to_string()));
+        let missing = scratch.0.join("absent").join(STATE_FILE);
+        assert_eq!(bind_explorer(&missing, &good, 1), Err("the state file's folder must exist".to_string()));
+        let inside = "the state file must not be inside the work folder".to_string();
+        fs::create_dir_all(scratch.0.join("work/deeper")).unwrap();
+        assert_eq!(bind_explorer(&scratch.0.join("work").join(STATE_FILE), &good, 1), Err(inside.clone()));
+        assert_eq!(bind_explorer(&scratch.0.join("work/deeper").join(STATE_FILE), &good, 1), Err(inside.clone()));
+        // Real paths are compared: a work folder that is a link to the state's folder holds the state.
+        let state = state_in(&scratch);
+        if crate::testutil::link_dir(&scratch.0.join("cmd"), &scratch.0.join("work-link")) {
+            let linked = Binding { work: scratch.0.join("work-link"), ..good.clone() };
+            assert_eq!(bind_explorer(&state, &linked, 1), Err(inside.clone()));
+        }
+        let entry = CheckEntry { id: "c001".into(), script: scratch.0.join("s"), label_shot: None };
+        assert_eq!(bind_checker(&scratch.0.join("state.json"), &good, 1, &[entry.clone()]), Err(named.to_string()));
+        assert_eq!(bind_checker(&scratch.0.join("work").join(STATE_FILE), &good, 1, &[entry]), Err(inside));
+        assert!(!present(&scratch.0.join("work").join(STATE_FILE)));
+        // A work folder that does not exist yet is compared through its nearest existing parent, and is no fault.
+        let later = Binding { work: scratch.0.join("work-later").join("inner"), ..good.clone() };
+        bind_explorer(&state, &later, 1).unwrap();
+    }
+
+    #[test]
     fn close_state_closes_once_and_keeps_the_rest() {
         let scratch = Scratch::new("command-close");
-        let state = scratch.0.join("state.json");
+        let state = state_in(&scratch);
         bind_explorer(&state, &binding(&scratch), 3).unwrap();
         close_state(&state).unwrap();
         let closed = fs::read(&state).unwrap();
@@ -1056,6 +1149,8 @@ mod tests {
         assert_eq!(fs::read(&state).unwrap(), closed);
         assert!(read_state(&state).unwrap().closed);
         assert!(close_state(&scratch.0.join("absent.json")).is_err());
+        assert_eq!(state_beside(Path::new("/a/b/lazymkv-menu")), Some(PathBuf::from("/a/b").join(STATE_FILE)));
+        assert_eq!(state_beside(Path::new("/")), None);
         assert!(read_state(&scratch.0.join("absent.json")).is_err());
     }
 }

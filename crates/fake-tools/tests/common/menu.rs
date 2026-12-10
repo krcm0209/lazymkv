@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use lazymkv_core::testsupport::Scratch;
+use lazymkv_tools::menu_run::command::STATE_FILE;
 use lazymkv_tools::menu_run::runtime::{read_runtime, sha256_hex, Runtime, RUNTIME_FORM};
 use lazymkv_tools::menu_run::Profile;
 use serde_json::json;
@@ -107,6 +108,14 @@ impl MenuRoot {
     /// The folder of the session `job/folder/session` under the root.
     pub fn session_dir(&self, session: &str) -> PathBuf {
         session.split('/').fold(self.root().join("run"), |path, part| path.join(part))
+    }
+
+    /// The path of a role's state file (T5-2): `STATE_FILE` in the scratch folder's `cmd-ROLE/`, which is made, a
+    /// folder of its own beside a work folder `scratch/work`.
+    pub fn state_file(&self, role: &str) -> PathBuf {
+        let folder = self.scratch.0.join(format!("cmd-{role}"));
+        fs::create_dir_all(&folder).unwrap();
+        folder.join(STATE_FILE)
     }
 }
 

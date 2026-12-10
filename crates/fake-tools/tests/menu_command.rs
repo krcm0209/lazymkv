@@ -62,7 +62,7 @@ fn explorer(tag: &str, fault: Option<&str>, cap: u32) -> Bound {
     let m = runtime_with(tag, "last-line", fault);
     let work = m.scratch.0.join("work");
     fs::create_dir_all(&work).unwrap();
-    let state = m.scratch.0.join("explorer.json");
+    let state = m.state_file("explorer");
     bind_explorer(&state, &binding(&m, "explorer-1", &work), cap).unwrap();
     let bound = Bound { m, state, work };
     bound.write("scripts/a.txt", MENU_SCRIPT);
@@ -83,7 +83,7 @@ fn checker(tag: &str, fault: Option<&str>, cap: u32, entries: &[(&str, &[u8], Op
         fs::write(&path, script).unwrap();
         stored.push(CheckEntry { id: id.to_string(), script: path, label_shot: shot.map(String::from) });
     }
-    let state = m.scratch.0.join("checker.json");
+    let state = m.state_file("checker");
     bind_checker(&state, &binding(&m, "checker-1", &work), cap, &stored).unwrap();
     Bound { m, state, work }
 }
@@ -290,14 +290,37 @@ fn check_runs_the_stored_script_and_gives_the_label_shots_frame() {
 
 #[test]
 fn a_check_without_a_shot_takes_the_last_shot_before_the_last_enter() {
-    let c = checker("command-default", None, 2, &[("c001", TWO_SHOTS, None), ("play", TWO_SHOTS, Some("a1"))]);
+    let entries: [(&str, &[u8], Option<&str>); 3] =
+        [("c001", TWO_SHOTS, None), ("play", TWO_SHOTS, None), ("c002", TWO_SHOTS, Some("a1"))];
+    let c = checker("command-default", None, 2, &entries);
     assert_eq!(menu(&c.state, &["check", "c001"]).1, "== check c001 run 1 exit 0 picture shots/c001-1.png\n");
     // b2 was taken after one key: its red is 40.
     let picture = read_png(&c.work.join("shots/c001-1.png")).unwrap();
     assert_eq!(&picture.rgb[..3], [40, 0, 0]);
-    // Play always takes the default shot.
+    // Play without a shot takes the default shot too; an entry with a shot takes its own.
     assert_eq!(menu(&c.state, &["check", "play"]).1, "== check play run 1 exit 0 picture shots/play-1.png\n");
     assert_eq!(&read_png(&c.work.join("shots/play-1.png")).unwrap().rgb[..3], [40, 0, 0]);
+    assert_eq!(menu(&c.state, &["check", "c002"]).1, "== check c002 run 1 exit 0 picture shots/c002-1.png\n");
+    assert_eq!(&read_png(&c.work.join("shots/c002-1.png")).unwrap().rgb[..3], [80, 0, 0]);
+}
+
+#[test]
+fn a_play_entry_with_a_label_shot_takes_that_shots_frame() {
+    let c = checker("command-play-shot", None, 2, &[("play", TWO_SHOTS, Some("a1"))]);
+    assert_eq!(menu(&c.state, &["check", "play"]).1, "== check play run 1 exit 0 picture shots/play-1.png\n");
+    // a1 was taken after two keys: its red is 80, not the default shot b2's 40.
+    assert_eq!(&read_png(&c.work.join("shots/play-1.png")).unwrap().rgb[..3], [80, 0, 0]);
+}
+
+#[test]
+fn an_unreadable_stored_script_counts_nothing_and_leaves_a_fault() {
+    let c = checker("command-no-script", None, 2, &[("c001", MENU_SCRIPT, Some("a1"))]);
+    fs::remove_file(c.m.scratch.0.join("map/scripts/c001.txt")).unwrap();
+    assert_eq!(menu(&c.state, &["check", "c001"]), refusal("the session could not be started"));
+    let view = read_state(&c.state).unwrap();
+    assert_eq!((view.used, view.checks.len(), view.running), (0, 0, false));
+    assert_eq!(view.fault, Some("script unreadable".to_string()));
+    assert!(!c.m.root().join("run").exists());
 }
 
 #[test]
@@ -475,15 +498,18 @@ fn a_mark_left_by_a_killed_command_makes_the_next_one_wait() {
     let b = explorer("command-mark", None, 3);
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
     let mut marked = state_json(&b.state);
-    marked["running"] = json!({"session": "e001", "until": now + 2});
+    marked["running"] = json!({"session": "e001", "until": now + 60});
     marked["used"] = json!(1);
     marked["names"] = json!({"e": 1});
     fs::write(&b.state, serde_json::to_vec(&marked).unwrap()).unwrap();
     assert!(read_state(&b.state).unwrap().running);
-    // Status never waits.
+    // Status answers under a mark a minute ahead, with no waiting line, far before the mark's time.
     let started = Instant::now();
-    assert_eq!(menu(&b.state, &["status"]).1, "sessions used 1 of 3\n");
-    assert!(started.elapsed() < Duration::from_secs(1));
+    assert_eq!(menu(&b.state, &["status"]), (0, "sessions used 1 of 3\n".to_string(), String::new()));
+    assert!(started.elapsed() < Duration::from_secs(20));
+    assert!(read_state(&b.state).unwrap().running, "status leaves the mark");
+    marked["running"] = json!({"session": "e001", "until": now + 2});
+    fs::write(&b.state, serde_json::to_vec(&marked).unwrap()).unwrap();
     let started = Instant::now();
     let (code, out, err) = menu(&b.state, &["play", "scripts/a.txt"]);
     assert!(started.elapsed() >= Duration::from_millis(900), "{:?}", started.elapsed());
