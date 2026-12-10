@@ -17,7 +17,7 @@ use lazymkv_core::recording::files::FilesEntry;
 use lazymkv_core::review::{Note, Noted};
 use lazymkv_core::settings::Settings;
 use lazymkv_core::snapshot::{MENU_FILES_MAX_BYTES, MENU_FILES_MAX_FILES};
-use lazymkv_tools::{keep_menu_files, size_text, CancelToken, MenuFilesKept, Stop, MENU_FILES_NEW};
+use lazymkv_tools::{keep_menu_files, size_text, CancelToken, MenuFilesKept, Stop};
 
 use crate::owner::{panic_text, RecordEdit};
 
@@ -85,8 +85,8 @@ pub(crate) fn report(kept: &MenuFilesKept) -> KeepReport {
 /// Otherwise the copy plans from `<job_dir>/files.json` (KF-11; unreadable, not a list, or a negative size is `Failed`
 /// with the reason `files.json: <error>`), runs inside `catch_unwind` (a panic is `Failed` with the reason `it
 /// panicked: <text>`), and is stopped as `Cancelled` once `cancel` is raised (KF-14) or as `OutOfTime` once
-/// `MENU_FILES_SECONDS` have passed since the call (KF-5). A folder already kept is left as it is and a leftover
-/// `menu-files.lazymkv-new` beside it is removed (KF-9).
+/// `MENU_FILES_SECONDS` have passed since the call (KF-5). A folder already kept is left as it is, and
+/// `keep_menu_files` removes a leftover `menu-files.lazymkv-new` beside it (KF-9, KF-E3).
 pub(crate) fn keep_for_job(root: &Path, job_dir: &Path, settings: &Settings, cancel: &CancelToken) -> KeepReport {
     if settings.menu_agent_command.is_empty() {
         return KeepReport { log: None, note: NoteChange::Leave };
@@ -112,9 +112,6 @@ pub(crate) fn keep_for_job(root: &Path, job_dir: &Path, settings: &Settings, can
             })
         }
     };
-    if kept == MenuFilesKept::AlreadyKept {
-        remove_leftover(job_dir);
-    }
     report(&kept)
 }
 
@@ -129,17 +126,6 @@ fn listing(job_dir: &Path) -> Result<Vec<DiscFile>, String> {
             Err(_) => Err(format!("files.json: {} has the negative size {}", entry.path, entry.size)),
         })
         .collect()
-}
-
-/// A `menu-files.lazymkv-new` beside a kept folder removed (KF-9). `keep_menu_files` answers `AlreadyKept` before it
-/// looks for the leftover, so the job does it; an error is ignored, as the folder is never read.
-fn remove_leftover(job_dir: &Path) {
-    let leftover = job_dir.join(MENU_FILES_NEW);
-    let _ = match fs::symlink_metadata(&leftover) {
-        Ok(meta) if meta.is_dir() => fs::remove_dir_all(&leftover),
-        Ok(_) => fs::remove_file(&leftover),
-        Err(_) => Ok(()),
-    };
 }
 
 /// Writes the report's line with `log`, then posts its note change with `post` (KF-13, KF-14): nothing is posted for

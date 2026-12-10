@@ -44,7 +44,9 @@ pub fn size_text(bytes: u64) -> String {
 }
 
 /// Copy the menu files of the disc at `root` (listed in `files`) into `<job_dir>/menu-files`, whole or not at all
-/// (KF-6 to KF-9). Every file is made new in `<job_dir>/menu-files.lazymkv-new`, read no further than one byte past
+/// (KF-6 to KF-9). First a leftover `<job_dir>/menu-files.lazymkv-new` of any kind is removed; only then is
+/// `<job_dir>/menu-files` looked at: a folder is `AlreadyKept`, anything else `Failed`, and absent goes on (KF-9,
+/// KF-E3: so a leftover goes even beside a kept folder). Every file is made new in `<job_dir>/menu-files.lazymkv-new`, read no further than one byte past
 /// its listed size, compared with that size and flushed; the folder is then renamed once. `should_stop` is asked
 /// before each file and after each 1 MiB. Never panics on an I/O error and never returns one: every failure is
 /// `Failed` with the temporary folder removed.
@@ -56,13 +58,7 @@ pub fn keep_menu_files(
     max_files: usize,
     should_stop: &dyn Fn() -> Option<Stop>,
 ) -> MenuFilesKept {
-    let kept = job_dir.join(MENU_FILES_DIR);
-    match fs::symlink_metadata(&kept) {
-        Ok(meta) if meta.is_dir() => return MenuFilesKept::AlreadyKept,
-        Ok(_) => return failed("menu-files is not a folder".to_string()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return failed(format!("{MENU_FILES_DIR}: {error}")),
-    }
+    // KF-E3: the leftover goes before the kept folder is looked at, so it goes beside a kept folder too.
     let temp = job_dir.join(MENU_FILES_NEW);
     match fs::symlink_metadata(&temp) {
         Ok(meta) => {
@@ -73,6 +69,13 @@ pub fn keep_menu_files(
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return failed(format!("{MENU_FILES_NEW}: {error}")),
+    }
+    let kept = job_dir.join(MENU_FILES_DIR);
+    match fs::symlink_metadata(&kept) {
+        Ok(meta) if meta.is_dir() => return MenuFilesKept::AlreadyKept,
+        Ok(_) => return failed("menu-files is not a folder".to_string()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return failed(format!("{MENU_FILES_DIR}: {error}")),
     }
     let (planned, bytes) = match menu_files_plan(files, max_bytes, max_files) {
         MenuFilesPlan::NoJavaMenu => return MenuFilesKept::NoJavaMenu,
@@ -298,6 +301,16 @@ mod tests {
     fn a_folder_already_kept_is_left_as_it_is() {
         let (root, job) = (disc("ad"), temp_dir("aj"));
         write(&job, "menu-files/marker", b"m");
+        assert_eq!(run(&root, &listing(&root), &job), MenuFilesKept::AlreadyKept);
+        assert_eq!(all_files(&job.join(MENU_FILES_DIR)), vec!["marker".to_string()]);
+        assert!(!job.join(MENU_FILES_NEW).exists());
+    }
+
+    #[test]
+    fn a_leftover_beside_a_kept_folder_is_removed_and_the_kept_folder_is_left() {
+        let (root, job) = (disc("lkd"), temp_dir("lkj"));
+        write(&job, "menu-files/marker", b"m");
+        write(&job, "menu-files.lazymkv-new/stale", b"s");
         assert_eq!(run(&root, &listing(&root), &job), MenuFilesKept::AlreadyKept);
         assert_eq!(all_files(&job.join(MENU_FILES_DIR)), vec!["marker".to_string()]);
         assert!(!job.join(MENU_FILES_NEW).exists());
