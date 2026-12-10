@@ -7,6 +7,7 @@ pub mod ffmpeg;
 /// 5.3, 5.7, 5.11). Def: T14, T5-13. Use: T24, T5-14, T5-17.
 pub mod ffprobe;
 mod lookup;
+mod menu_files;
 /// The makemkvcon drivers: the drive listing, the scan, the rip and the whole-disc copy (design parts 5.3, 5.4, 5.6;
 /// spec 6.3). Def: T13, T36-5. Use: T23, T26.
 pub mod makemkv;
@@ -30,6 +31,7 @@ pub use makemkv::{
     CopyOutcome, CopyRun, DriveListing, MakemkvFlags, RipOutcome, RipRun, RipWatch, ScanOutcome, Source, StagingHealth,
     Struggle,
 };
+pub use menu_files::{keep_menu_files, size_text, MenuFilesKept, Stop, MENU_FILES_DIR, MENU_FILES_NEW};
 pub use mkvmerge::{extract, extract_args, gui_progress, ident, ident_args, remux, remux_args};
 pub use ocr::{end_reason, ocr_args, run_worker, WorkerEnd, RTEN_NUM_THREADS};
 pub use record::{

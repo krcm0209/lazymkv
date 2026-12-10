@@ -15,7 +15,7 @@ path = "src/main.rs"
 [features]
 # lazymkv-dev ocr-trial (design part 10.9): the OCR worker's crate and its driver. Off by default and on only for the
 # trial's builds, so no other dev build links rten (notes A2; K1).
-ocr-trial = ["dep:lazymkv-ocr", "dep:lazymkv-tools"]
+ocr-trial = ["dep:lazymkv-ocr"]
 
 [dependencies]
 lazymkv-core = { path = "../core" }
@@ -25,7 +25,8 @@ lazymkv-clients = { path = "../clients" }
 lazymkv-platform = { path = "../platform" }
 # Behind the ocr-trial feature only (notes A2).
 lazymkv-ocr = { path = "../ocr", optional = true }
-lazymkv-tools = { path = "../tools", optional = true }
+# `list_files` and `keep_menu_files` for `menu keep`, and the OCR trial's worker driver.
+lazymkv-tools = { path = "../tools" }
 serde.workspace = true
 serde_json.workspace = true
 

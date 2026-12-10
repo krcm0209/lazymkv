@@ -1,4 +1,5 @@
-//! `lazymkv-dev menu show <map> | check <map> --scan <scan> [--evidence DIR] | off <map> | publish <map> --to ROOT`:
+//! `lazymkv-dev menu show <map> | check <map> --scan <scan> [--evidence DIR] | off <map> | publish <map> --to ROOT |
+//! keep ROOT --out DIR` (`keep` runs a rip job's copy of the Java menu's files on any folder; see `run_keep`):
 //! menu maps at the command line (menu maps design 5.4 and parts 8 and 9; the format and rulings M3-1 to M3-8 are
 //! docs/menu-maps/format.md). `show` prints a map, labels as they are; `check` ties it to a scanned disc and prints
 //! ids, playlists and numbers only, never a label; `off` lists the choices that need an off-decision, each with its
@@ -23,6 +24,8 @@ use lazymkv_core::recording::{
     decode_text, py_float_repr, py_repr_str, read_json, read_text, text_mode, Encoding, Errors, Tree,
 };
 use lazymkv_core::robot::parse;
+use lazymkv_core::snapshot::{MENU_FILES_MAX_BYTES, MENU_FILES_MAX_FILES};
+use lazymkv_tools::MenuFilesKept;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -30,11 +33,12 @@ use std::path::{Path, PathBuf};
 /// The command's name as typed.
 const NAME: &str = "menu";
 /// argparse's usage lines, under the command's name.
-const USAGE: &str = "menu [-h] {show,check,off,publish} ...";
+const USAGE: &str = "menu [-h] {show,check,off,publish,keep} ...";
 const SHOW_USAGE: &str = "menu show [-h] map";
 const CHECK_USAGE: &str = "menu check [-h] map --scan SCAN [--evidence DIR]";
 const OFF_USAGE: &str = "menu off [-h] map";
 const PUBLISH_USAGE: &str = "menu publish [-h] map --to ROOT";
+const KEEP_USAGE: &str = "menu keep [-h] ROOT --out DIR";
 /// A recording folder's files this command reads.
 const SCAN_FILE: &str = "scan.txt";
 const META_FILE: &str = "meta.json";
@@ -51,9 +55,10 @@ Menu maps (menu maps design 5.4): what a disc's menu calls each choice, and the 
   check <map> --scan SCAN    check a map against a scanned disc; prints ids, playlists and numbers, never a label
   off <map>                  list the choices that need an off-decision, each with its state
   publish <map> --to ROOT    check a map and copy it, with its off-decisions, into ROOT under the disc's ID
+  keep ROOT --out DIR        copy the files a disc's Java menu needs from a folder or drive into DIR/menu-files
 
 positional arguments:
-  {show,check,off,publish}
+  {show,check,off,publish,keep}
 
 optional arguments:
   -h, --help  show this help message and exit
@@ -118,6 +123,24 @@ optional arguments:
 exit status: 0 when the map is published; 2 for an argument error, when a check fails (every problem is printed on its
 own line, and nothing is written), or when a write fails after the checks (which may leave ROOT/ID or the new map in
 place).
+";
+/// What `keep -h` prints after the usage line (KF-17).
+const KEEP_HELP: &str = "
+Runs the copy a rip job makes of a disc's Java menu files on any folder or drive, so that the kept set can be checked
+and timed by hand: the files a Java menu needs (those under BDMV/JAR, BDMV/BDJO, BDMV/CLIPINF, BDMV/AUXDATA and
+CERTIFICATE) are copied, whole or not at all, into DIR/menu-files. The disc's streams and its AACS folder are never
+copied. Prints one line: `kept N files, SIZE, in S s`, `already kept`,
+`none kept: the disc has no Java menu`, `none kept: over the cap (SIZE in N files)` or `none kept: REASON`.
+
+positional arguments:
+  ROOT        the folder or drive holding the disc's files
+
+optional arguments:
+  -h, --help  show this help message and exit
+  --out DIR   the folder to copy into, which must exist; the files go to DIR/menu-files
+
+exit status: 0 when the files are kept, were already kept, or the disc has no Java menu; 1 when none were kept for
+another reason (over the cap, a failed copy); 2 for an argument error or a ROOT that cannot be listed.
 ";
 
 /// A refusal with exit code 2.
@@ -595,6 +618,66 @@ fn run_publish(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mut dyn Wr
     }
 }
 
+/// `menu keep ROOT --out DIR` (KF-17): lists ROOT, runs `keep_menu_files` into DIR with the two caps and no stop, and
+/// prints its one line; exit 0 when the files are kept, were already kept or the disc has no Java menu, 1 for any
+/// other outcome, 2 for a usage error or a ROOT that cannot be listed.
+fn run_keep(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    let mut parsed = Args::new(rest, &["--out"]);
+    let dir = match parsed.flag("--out") {
+        Ok(dir) => dir,
+        Err(message) => return usage_error(err, "menu keep", KEEP_USAGE, &message),
+    };
+    let words = match parsed.positionals() {
+        Ok(words) => words,
+        Err(message) => return usage_error(err, NAME, USAGE, &message),
+    };
+    let mut missing = Vec::new();
+    if words.is_empty() {
+        missing.push("ROOT");
+    }
+    if dir.is_none() {
+        missing.push("--out");
+    }
+    if !missing.is_empty() {
+        let message = format!("the following arguments are required: {}", missing.join(", "));
+        return usage_error(err, "menu keep", KEEP_USAGE, &message);
+    }
+    if words.len() > 1 {
+        return usage_error(err, NAME, USAGE, &format!("unrecognized arguments: {}", words[1..].join(" ")));
+    }
+    let root = ctx.abs(&words[0]);
+    let job_dir = ctx.abs(&dir.unwrap_or_default());
+    let listing = match lazymkv_tools::list_files(&root) {
+        Ok(listing) => listing,
+        Err(error) => return refuse(err, &refused(os_error_text(&error, &words[0]))),
+    };
+    let never_stops = || None;
+    let started = std::time::Instant::now();
+    let kept = lazymkv_tools::keep_menu_files(
+        &root,
+        &listing,
+        &job_dir,
+        MENU_FILES_MAX_BYTES,
+        MENU_FILES_MAX_FILES,
+        &never_stops,
+    );
+    let seconds = started.elapsed().as_secs_f64();
+    let (line, code) = match kept {
+        MenuFilesKept::Kept { files, bytes } => {
+            (format!("kept {files} files, {}, in {seconds:.1} s", lazymkv_tools::size_text(bytes)), 0)
+        }
+        MenuFilesKept::AlreadyKept => ("already kept".to_string(), 0),
+        MenuFilesKept::NoJavaMenu => ("none kept: the disc has no Java menu".to_string(), 0),
+        MenuFilesKept::OverCap { files, bytes } => {
+            (format!("none kept: over the cap ({} in {files} files)", lazymkv_tools::size_text(bytes)), 1)
+        }
+        MenuFilesKept::Failed { reason } => (format!("none kept: {reason}"), 1),
+        MenuFilesKept::Stopped(_) => ("none kept: the copy was stopped".to_string(), 1),
+    };
+    let _ = writeln!(out, "{line}");
+    code
+}
+
 /// `menu check <map> --scan <scan> [--evidence DIR]`: the check's lines on `out`; exit 0 when nothing failed, else 1.
 fn run_check(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let mut parsed = Args::new(rest, &["--scan", "--evidence"]);
@@ -635,7 +718,7 @@ fn run_check(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mut dyn Writ
 }
 
 /// `lazymkv-dev menu`: `show <map>`, `check <map> --scan <scan> [--evidence DIR]`, `off <map>` and
-/// `publish <map> --to ROOT`. `-h` before or after a verb
+/// `publish <map> --to ROOT` and `keep ROOT --out DIR`. `-h` before or after a verb
 /// prints that usage and exits 0; an unknown verb is argparse's invalid-choice line, exit 2.
 pub fn run(ctx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let Some(command) = args.first() else {
@@ -649,13 +732,17 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write)
         "check" if help => (CHECK_USAGE, CHECK_HELP),
         "off" if help => (OFF_USAGE, OFF_HELP),
         "publish" if help => (PUBLISH_USAGE, PUBLISH_HELP),
+        "keep" if help => (KEEP_USAGE, KEEP_HELP),
         "show" => return run_show(ctx, rest, out, err),
         "check" => return run_check(ctx, rest, out, err),
         "off" => return run_off(ctx, rest, out, err),
         "publish" => return run_publish(ctx, rest, out, err),
+        "keep" => return run_keep(ctx, rest, out, err),
         other => {
-            let message =
-                format!("argument command: invalid choice: {} (choose from 'show', 'check', 'off', 'publish')", py_repr_str(other));
+            let message = format!(
+                "argument command: invalid choice: {} (choose from 'show', 'check', 'off', 'publish', 'keep')",
+                py_repr_str(other)
+            );
             return usage_error(err, NAME, USAGE, &message);
         }
     };
@@ -1357,8 +1444,8 @@ mod tests {
         assert_eq!((code, out.as_str()), (2, ""));
         assert_eq!(
             err,
-            "usage: lazymkv-dev menu [-h] {show,check,off,publish} ...\n\
-             lazymkv-dev menu: error: argument command: invalid choice: 'frob' (choose from 'show', 'check', 'off', 'publish')\n"
+            "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep} ...\n\
+             lazymkv-dev menu: error: argument command: invalid choice: 'frob' (choose from 'show', 'check', 'off', 'publish', 'keep')\n"
         );
         let (code, _, err) = menu_run(&tmp, &[]);
         assert_eq!(code, 2);
@@ -1415,12 +1502,14 @@ mod tests {
     fn help_before_or_after_a_verb_prints_that_usage_and_exits_0() {
         let tmp = Scratch::new("menu-help");
         for (args, usage) in [
-            (&["-h"][..], "usage: lazymkv-dev menu [-h] {show,check,off,publish} ...\n"),
-            (&["--help"][..], "usage: lazymkv-dev menu [-h] {show,check,off,publish} ...\n"),
+            (&["-h"][..], "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep} ...\n"),
+            (&["--help"][..], "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep} ...\n"),
             (&["off", "-h"][..], "usage: lazymkv-dev menu off [-h] map\n"),
             (&["off", "x", "--help"][..], "usage: lazymkv-dev menu off [-h] map\n"),
             (&["publish", "-h"][..], "usage: lazymkv-dev menu publish [-h] map --to ROOT\n"),
             (&["publish", "x", "--to", "y", "-h"][..], "usage: lazymkv-dev menu publish [-h] map --to ROOT\n"),
+            (&["keep", "-h"][..], "usage: lazymkv-dev menu keep [-h] ROOT --out DIR\n"),
+            (&["keep", "x", "--out", "y", "-h"][..], "usage: lazymkv-dev menu keep [-h] ROOT --out DIR\n"),
             (&["show", "-h"][..], "usage: lazymkv-dev menu show [-h] map\n"),
             (&["show", "x", "--help"][..], "usage: lazymkv-dev menu show [-h] map\n"),
             (&["check", "-h"][..], "usage: lazymkv-dev menu check [-h] map --scan SCAN [--evidence DIR]\n"),
@@ -1429,6 +1518,118 @@ mod tests {
             let (code, out, err) = menu_run(&tmp, args);
             assert_eq!((code, err.as_str()), (0, ""), "{args:?}");
             assert!(out.starts_with(usage), "{args:?}: {out}");
+        }
+    }
+
+    /// Writes a made-up Java disc under `root` in `tmp`: five files a menu needs and two it does not.
+    fn java_disc(tmp: &Scratch, root: &str) {
+        for name in [
+            "BDMV/BDJO/00000.bdjo",
+            "BDMV/JAR/00000.jar",
+            "BDMV/JAR/00000/a.png",
+            "BDMV/CLIPINF/00001.clpi",
+            "CERTIFICATE/id.bdmv",
+            "BDMV/STREAM/00001.m2ts",
+            "BDMV/index.bdmv",
+        ] {
+            tmp.write(&format!("{root}/{name}"), name);
+        }
+    }
+
+    #[test]
+    fn menu_keep_copies_a_made_up_java_menu_and_prints_one_line() {
+        let tmp = Scratch::new("menu-keep");
+        java_disc(&tmp, "disc");
+        fs::create_dir(tmp.0.join("job")).unwrap();
+        let (code, out, err) = menu_run(&tmp, &["keep", "disc", "--out", "job"]);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert!(out.starts_with("kept 5 files, ") && out.ends_with(" s\n"), "{out}");
+        assert_eq!(out.lines().count(), 1, "{out}");
+        let kept = tmp.0.join("job/menu-files");
+        for name in [
+            "BDMV/BDJO/00000.bdjo",
+            "BDMV/JAR/00000.jar",
+            "BDMV/JAR/00000/a.png",
+            "BDMV/CLIPINF/00001.clpi",
+            "CERTIFICATE/id.bdmv",
+        ] {
+            assert_eq!(fs::read_to_string(kept.join(name)).unwrap(), name);
+        }
+        assert!(!kept.join("BDMV/STREAM").exists() && !kept.join("BDMV/index.bdmv").exists());
+        // A second run finds the folder and leaves it alone.
+        let (code, out, err) = menu_run(&tmp, &["keep", "disc", "--out", "job"]);
+        assert_eq!((code, out.as_str(), err.as_str()), (0, "already kept\n", ""));
+    }
+
+    #[test]
+    fn menu_keep_of_a_disc_without_a_java_menu_exits_0_and_says_so() {
+        let tmp = Scratch::new("menu-keep-no-java");
+        tmp.write("disc/BDMV/index.bdmv", "x");
+        tmp.write("disc/BDMV/STREAM/00001.m2ts", "x");
+        fs::create_dir(tmp.0.join("job")).unwrap();
+        let (code, out, err) = menu_run(&tmp, &["keep", "disc", "--out", "job"]);
+        assert_eq!((code, out.as_str(), err.as_str()), (0, "none kept: the disc has no Java menu\n", ""));
+        assert!(!tmp.0.join("job/menu-files").exists());
+    }
+
+    #[test]
+    fn menu_keep_of_a_menu_over_the_cap_exits_1_and_keeps_nothing() {
+        let tmp = Scratch::new("menu-keep-over");
+        java_disc(&tmp, "disc");
+        let jar = fs::OpenOptions::new().write(true).open(tmp.0.join("disc/BDMV/JAR/00000.jar")).unwrap();
+        jar.set_len(600 * 1024 * 1024).unwrap();
+        drop(jar);
+        fs::create_dir(tmp.0.join("job")).unwrap();
+        let (code, out, err) = menu_run(&tmp, &["keep", "disc", "--out", "job"]);
+        assert_eq!((code, err.as_str()), (1, ""));
+        assert!(out.starts_with("none kept: over the cap (600.") && out.ends_with(" MiB in 5 files)\n"), "{out}");
+        assert!(!tmp.0.join("job/menu-files").exists());
+    }
+
+    #[test]
+    fn menu_keep_into_a_missing_folder_exits_1_with_the_reason() {
+        let tmp = Scratch::new("menu-keep-no-out");
+        java_disc(&tmp, "disc");
+        let (code, out, err) = menu_run(&tmp, &["keep", "disc", "--out", "job"]);
+        assert_eq!((code, err.as_str()), (1, ""));
+        assert!(out.starts_with("none kept: ") && out.ends_with("\n") && out.lines().count() == 1, "{out}");
+        assert!(!out.contains("over the cap") && !out.contains("no Java menu"), "{out}");
+        assert!(!tmp.0.join("job").exists());
+    }
+
+    #[test]
+    fn menu_keep_of_a_root_that_cannot_be_listed_exits_2_on_stderr() {
+        let tmp = Scratch::new("menu-keep-no-root");
+        fs::create_dir(tmp.0.join("job")).unwrap();
+        let (code, out, err) = menu_run(&tmp, &["keep", "nowhere", "--out", "job"]);
+        assert_eq!((code, out.as_str()), (2, ""));
+        assert_eq!(err, "lazymkv-dev menu: error: [Errno 2] No such file or directory: 'nowhere'\n");
+    }
+
+    #[test]
+    fn menu_keep_missing_and_extra_arguments_are_usage_errors_and_help_prints_its_usage() {
+        let tmp = Scratch::new("menu-keep-usage");
+        let usage = "usage: lazymkv-dev menu keep [-h] ROOT --out DIR\n";
+        let (code, _, err) = menu_run(&tmp, &["keep", "disc"]);
+        assert_eq!(code, 2);
+        assert_eq!(err, format!("{usage}lazymkv-dev menu keep: error: the following arguments are required: --out\n"));
+        let (code, _, err) = menu_run(&tmp, &["keep"]);
+        assert_eq!(code, 2);
+        assert_eq!(
+            err,
+            format!("{usage}lazymkv-dev menu keep: error: the following arguments are required: ROOT, --out\n")
+        );
+        let (code, _, err) = menu_run(&tmp, &["keep", "disc", "--out"]);
+        assert_eq!(code, 2);
+        assert_eq!(err, format!("{usage}lazymkv-dev menu keep: error: argument --out: expected one argument\n"));
+        let (code, _, err) = menu_run(&tmp, &["keep", "disc", "other", "--out", "job"]);
+        assert_eq!(code, 2);
+        assert!(err.ends_with("lazymkv-dev menu: error: unrecognized arguments: other\n"), "{err}");
+        for args in [&["keep", "-h"][..], &["keep", "disc", "--out", "job", "--help"][..]] {
+            let (code, out, err) = menu_run(&tmp, args);
+            assert_eq!((code, err.as_str()), (0, ""), "{args:?}");
+            assert!(out.starts_with(usage), "{args:?}: {out}");
+            assert!(out.contains("menu-files"), "{args:?}: {out}");
         }
     }
 }

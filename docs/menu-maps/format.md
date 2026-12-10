@@ -332,9 +332,11 @@ line too (a scan's refusal quoted and escaped as Python's `repr` writes it when 
 line); a scan file that cannot be read prints the system's error text, which names its path. A usage error (a
 missing, extra or unknown argument) prints a usage line first, then one line `lazymkv-dev menu: error: <message>`,
 `lazymkv-dev menu show: error: <message>`, `lazymkv-dev menu check: error: <message>`, `lazymkv-dev menu off: error:
-<message>` or `lazymkv-dev menu publish: error: <message>`, as argparse words it. The usage lines are `menu [-h]
-{show,check,off,publish} ...`, `menu show [-h] map`, `menu check [-h] map --scan SCAN [--evidence DIR]`, `menu off
-[-h] map` and `menu publish [-h] map --to ROOT`, each after `usage: lazymkv-dev `.
+<message>`, `lazymkv-dev menu publish: error: <message>` or `lazymkv-dev menu keep: error: <message>`, as argparse words
+it. The usage lines are `menu [-h] {show,check,off,publish,keep} ...`, `menu show [-h] map`, `menu check [-h] map --scan
+SCAN [--evidence DIR]`, `menu off [-h] map`, `menu publish [-h] map --to ROOT` and `menu keep [-h] ROOT --out DIR`, each
+after `usage: lazymkv-dev `. The verb `keep` does not read a map: it copies the files a disc's Java menu needs into a
+folder, as a rip job does when agent mode is on, and `docs/menu-agent/step-3-keep-menu-files.md` describes it.
 
 ## How decide shows a map
 

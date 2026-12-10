@@ -217,6 +217,7 @@
    "read_error_rate": 20,
    "exit_wait_min": 30,
    "makemkv_min_version": "2.0.0",
+   "menu_agent_command": [],
    "tool_paths": {
     "makemkvcon": null,
     "mkvmerge": null,

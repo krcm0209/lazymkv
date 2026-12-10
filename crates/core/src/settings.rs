@@ -131,6 +131,10 @@ pub struct Settings {
     pub exit_wait_min: u32,
     /// "2.0.0": the lowest supported MakeMKV (9.1); `version_triple` reads it.
     pub makemkv_min_version: String,
+    /// Empty (off): the agent mode's own and only switch (KF-1, design AD-2). A list: the program, then its
+    /// arguments. An empty list means the mode is off. Nothing starts the command yet: until the mode's later
+    /// steps ship, a set command only makes a job keep the disc's menu files.
+    pub menu_agent_command: Vec<String>,
     /// Auto: overrides for the external programs (spec 14 "tool paths").
     pub tool_paths: ToolPaths,
 }
@@ -167,6 +171,7 @@ impl Default for Settings {
             read_error_rate: 20,
             exit_wait_min: 30,
             makemkv_min_version: "2.0.0".to_string(),
+            menu_agent_command: Vec::new(),
             tool_paths: ToolPaths::default(),
         }
     }
@@ -260,7 +265,8 @@ impl Settings {
     /// absent or blank (no path component, so it is inside nothing) while keep_tuning_evidence is on; a set tuning_root
     /// inside staging_root or a library root, whatever keep_tuning_evidence says (one problem per root);
     /// file_phase_concurrency 0; scan_timeout_min, stall_timeout_s or exit_wait_min 0 (T35-R13); makemkv_min_version
-    /// not `N.N.N` (`version_triple`). Empty when valid.
+    /// not `N.N.N` (`version_triple`); menu_agent_command set with a blank first item, the program (KF-1). Empty when
+    /// valid.
     /// `Settings::default().validate()` is exactly one problem, keyed `tuning_root` (spec 14's defaults turn
     /// keep_tuning_evidence on and leave tuning_root unset); `lazymkv-dev plan` prints the problems and plans with
     /// them. Spec 7, 14, Open point 21.
@@ -378,6 +384,12 @@ impl Settings {
                 ),
             ));
         }
+        if self.menu_agent_command.first().is_some_and(|program| program.trim().is_empty()) {
+            problems.push(problem(
+                "menu_agent_command",
+                "menu_agent_command is set but its first item, the program, is empty".to_string(),
+            ));
+        }
         problems
     }
 }
@@ -464,6 +476,7 @@ mod tests {
         assert_eq!(settings.read_error_rate, 20);
         assert_eq!(settings.exit_wait_min, 30);
         assert_eq!(settings.makemkv_min_version, "2.0.0");
+        assert!(settings.menu_agent_command.is_empty());
         assert_eq!(
             settings.tool_paths,
             ToolPaths { makemkvcon: None, mkvmerge: None, ffprobe: None, ffmpeg: None, java: None }
@@ -484,10 +497,27 @@ mod tests {
                 r#""jellyfin10_compat":false,"retention_days":7,"keep_tuning_evidence":true,"tuning_root":null,"#,
                 r#""file_phase_concurrency":1,"drive_settle_s":10,"drive_ready_timeout_s":120,"scan_timeout_min":30,"#,
                 r#""stall_timeout_s":300,"read_error_rate":20,"exit_wait_min":30,"makemkv_min_version":"2.0.0","#,
+                r#""menu_agent_command":[],"#,
                 r#""tool_paths":{"makemkvcon":null,"mkvmerge":null,"ffprobe":null,"ffmpeg":null,"java":null}}"#,
             )
         );
         assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), Settings::default());
+    }
+
+    #[test]
+    fn menu_agent_command_reads_from_a_settings_file_and_its_program_may_not_be_empty() {
+        let (settings, problems) =
+            Settings::from_json(r#"{"keep_tuning_evidence":false,"menu_agent_command":["agent","--brief","{brief}"]}"#)
+                .unwrap();
+        assert_eq!(settings.menu_agent_command, ["agent", "--brief", "{brief}"]);
+        assert_eq!(problems, vec![]);
+        for blank in [r#"[""]"#, r#"["  ","x"]"#] {
+            let text = format!(r#"{{"keep_tuning_evidence":false,"menu_agent_command":{blank}}}"#);
+            let (_, problems) = Settings::from_json(&text).unwrap();
+            assert_eq!(problems.len(), 1);
+            assert_eq!(problems[0].key, "menu_agent_command");
+        }
+        assert!(Settings::from_json(r#"{"menu_agent_command":"agent"}"#).is_err());
     }
 
     #[test]

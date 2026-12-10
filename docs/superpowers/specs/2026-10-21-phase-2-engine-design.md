@@ -566,6 +566,7 @@ The job folder `%ProgramData%\lazymkv\jobs\<job id>\` is a recording in phase 0'
   drive-list.txt  scan.txt  rescan-<n>.txt   (each with its run files)    drive-list, rescan new
   state.json  transitions.jsonl  job.log                                  new in phase 2
   job.mmcp.xml  fallback.mmcp.xml                                         new in phase 2
+  menu-files\                                                             only with agent mode on
   <tool>-version.txt   (each with its run files)                         new in phase 3
   <title key>\                              a rip label
     rip.txt  rip-summary.json  mkvmerge.json  ffprobe-streams.json  probe-summary.json
@@ -597,6 +598,7 @@ The job folder `%ProgramData%\lazymkv\jobs\<job id>\` is a recording in phase 0'
 | `<title key>\audio-levels-20ms-<main>[-<cand>...]\` | spec 6.4 step 10a | Only while `keep_tuning_evidence` is on (part 7.1's last paragraph). The files phase 0's `audio-levels.ps1` writes: `manifest.txt`, `main-mix.txt`, `main-fc.txt`, `cand-<n>.txt`, `streams.json`, `streamhash.txt`, `ffprobe.txt`, `ffmpeg.txt`, `graph.txt`, `command.txt`, `proxy-check.json` and, written last, `audio-proxy.json` (part 7.5) |
 | `<title key>\subs-ocr\summary.json`, `subs-ocr\sub-<n>.frames.json` | spec 6.4 step 10 | The OCR's counts and timings, never text (part 10.12) |
 | `<title key>\remux-mkvmerge.txt` | spec 6.4 step 13 | mkvmerge's messages from the real remux, not phase 0's timing test |
+| `menu-files\` | while the job is `Detected`, after the recording | Only when agent mode is on (`menu_agent_command` is set) and the disc has a Java menu. The disc's `BDMV\JAR`, `BDMV\BDJO`, `BDMV\CLIPINF`, `BDMV\AUXDATA` and `CERTIFICATE` at the disc's own relative paths, under a cap of 512 MiB and 4,096 files; it exists only whole |
 
 `rip-summary.json` holds the keys the readers read, `ok`, `result`, `slug` (the job ID), `label` (the title key), `title`, `profile` and `bytes`, and whichever of phase 0's other keys the engine measures: `started`, `elapsed_s`, `saving_started_s`, `success_message`, `read_errors`, `exit_code`, `files`, `dest`, `cache_mb`, `rip_source_file` and `scan_source_file`. Its `title` is the planned title's index in the job's `scan.txt`, because that is how `decide` finds the scan title; when the index guard maps the title to another index for the rip, the extra key `rip_index`, new in phase 2, records the one used. `profile` names the job's profile file, `job.mmcp.xml`, which `selection_of` reads as `all`, rightly, since the job profile keeps every track (D6); after a `1009` it names `fallback.mmcp.xml`, which `selection_of` also reads as `all` (K6).
 
@@ -653,7 +655,7 @@ Three kinds of file keep the shape they have. Settings files, `%ProgramData%\laz
 `tuning_root` holds two trees, as phase 0 kept `$Recordings` apart from `$TuningData` [EVID-2]:
 
 ```
-<tuning_root>\recordings\<job id>\             a copy of the job folder; no subtitle text
+<tuning_root>\recordings\<job id>\             a copy of the job folder, without menu-files\; no subtitle text
 <tuning_root>\dataset\<job id>\<title key>\    the bulky evidence and the subtitle text
     audio-proxy.mka  audio-proxy.json
     audio-levels-20ms-<main>[-<cand>...]\      a copy of the level folder
@@ -661,6 +663,8 @@ Three kinds of file keep the shape they have. Settings files, `%ProgramData%\laz
     subs-ocr\s<n>\f-<pts>.png  subs-ocr\evidence.mks
     streamhash.txt                             setting off: in the staged folder only; empty, no audio (T5-R66)
 ```
+
+The copy of the job folder leaves `menu-files\` out: the share's copy is no longer the whole job folder, and a job folder restored from it has no menu files.
 
 The structure itself keeps subtitle text out of every recording, so the recordings tree could later be pulled into `lazymkv-evidence` without filtering, although no engine recording is committed in phase 2 (P22). Spec 7's list maps onto the trees as follows:
 
