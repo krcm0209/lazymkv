@@ -9,6 +9,7 @@
 //! identity matches), and only when `decide --menu` gives a map (design 5.4a); nothing else here changes a verdict,
 //! plan or decision. No I/O: `read` takes the file's text.
 
+pub mod answer;
 pub mod log;
 mod mpls;
 mod role;
