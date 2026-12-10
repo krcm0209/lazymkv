@@ -2038,8 +2038,8 @@ mod tests {
         tmp.write("answers/explorer.json", format!("{{\"form\": \"{LABEL}\"}}"));
         let bad = menu_run(&tmp, &["build", "inputs.json", "--out", "out-2"]);
         for (code, out, err) in [first, existing, bad] {
-            for secret in [LABEL, READING, THIRD, GUARD_LINE, SECTION, "Made-up stereo"] {
-                assert!(!out.contains(secret) && !err.contains(secret), "{code}: {secret} in {out}{err}");
+            for text in [LABEL, READING, THIRD, GUARD_LINE, SECTION, "Made-up stereo"] {
+                assert!(!out.contains(text) && !err.contains(text), "{code}: {text} in {out}{err}");
             }
         }
     }
