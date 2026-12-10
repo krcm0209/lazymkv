@@ -145,7 +145,7 @@ pub fn plain(s: &str) -> String {
 }
 
 /// What a blind check is about (AT-9): Play first, when it has a script and an effect; then, in map order, every
-/// audio choice whose audio number is one of `numbers`. Def: AT-9, MB-12.
+/// audio choice whose audio number is one of `numbers`. Def: AT-9.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selection {
     /// "play" (when Play has a script and an effect) and the ids of the audio choices of `numbers`, in map order.

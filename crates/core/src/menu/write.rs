@@ -84,8 +84,9 @@ fn arranged(map: &Value) -> Value {
 /// The file's text: known keys in the format's order, unknown keys after them in their own order, indent 1, no
 /// character escaped beyond what JSON demands, one trailing newline; byte for byte what the trial's writer writes
 /// (`json.dumps(..., ensure_ascii=False, indent=1)`), with one limit: a number is written as `serde_json` writes it, so
-/// a decimal whose Python `repr` has an exponent (`1e+16`, `1e-05`) is spelled differently. The map's own numbers
-/// (seconds, stream numbers, counts) never reach that range.
+/// a decimal whose Python `repr` has an exponent (`1e+16`, `1e-05`) is spelled differently, and an integer beyond the
+/// range of a 64-bit integer is held and written as a float. The map's own numbers (seconds, stream numbers, counts)
+/// never reach that range.
 pub fn to_text(map: &Value) -> String {
     let mut bytes = Vec::new();
     let mut ser = serde_json::Serializer::with_formatter(&mut bytes, PrettyFormatter::with_indent(b" "));

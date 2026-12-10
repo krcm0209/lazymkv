@@ -23,7 +23,6 @@ pub(super) const NO_WAITED_PLAYLIST: &str = "the awaited playlist did not start 
 
 #[derive(Clone, Debug, PartialEq)]
 struct State {
-    kind: String,
     t: f64,
     playlist: String,
     audio: i64,
@@ -33,6 +32,9 @@ struct State {
     tell_time: f64,
     broken_units: i64,
 }
+
+/// A `STATE(script)` line: `Err(())` when the line has the form but a number in it does not read (FR-5).
+type ScriptState = Result<State, ()>;
 
 #[derive(Clone, Debug, PartialEq)]
 struct Reg {
@@ -44,10 +46,19 @@ struct Reg {
 
 #[derive(Clone, Debug, PartialEq)]
 struct Wait {
-    t: f64,
+    /// `None` when the time does not read.
+    t: Option<f64>,
     what: String,
-    value: Option<i64>,
+    /// `Some(None)` when the line names a value that does not read.
+    value: Option<Option<i64>>,
     hit: bool,
+}
+
+impl Wait {
+    /// True when every number the line has reads.
+    fn readable(&self) -> bool {
+        self.t.is_some() && self.value != Some(None)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -62,9 +73,12 @@ struct Pic {
 /// Made by `parse`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SessionLog {
-    states: Vec<State>,
-    audio_reg: Option<Reg>,
-    subtitle_reg: Option<Reg>,
+    /// The `STATE(script)` lines; a state line of another kind is not kept (only the last script state is used).
+    states: Vec<ScriptState>,
+    /// The last audio register line; `Err(())` when its number does not read (FR-5).
+    audio_reg: Option<Result<Reg, ()>>,
+    /// The last subtitle register line; `Err(())` when its number does not read (FR-5).
+    subtitle_reg: Option<Result<Reg, ()>>,
     playlists: Vec<(f64, String)>,
     shots: Vec<(f64, String)>,
     pics: Vec<Pic>,
@@ -126,41 +140,53 @@ fn stream(word: &str) -> Option<Option<i64>> {
 
 /// One line of a known kind.
 enum Line {
-    State(State),
-    Audio(Reg),
-    Subtitle(Reg),
+    /// A `STATE(script)` line (a state line of another kind is `Other`).
+    State(ScriptState),
+    Audio(Result<Reg, ()>),
+    Subtitle(Result<Reg, ()>),
     Playlist(f64, String),
     Shot(f64, String),
     Pic(Pic),
     Key(f64, String),
     Wait(Wait),
+    /// A line of a known form that the builder does not use, or whose numbers do not read where that is harmless.
+    Other,
+}
+
+/// The numbers of a state line that has the form.
+fn read_state(m: &regex::Captures) -> Option<State> {
+    let pg_on = match &m[7] {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    };
+    Some(State {
+        t: seconds(&m[1])?,
+        playlist: m[4].to_string(),
+        audio: number(&m[5])?,
+        pg: number(&m[6])?,
+        pg_on,
+        tell_time: seconds(&m[8])?,
+        broken_units: number(&m[10])?,
+    })
 }
 
 /// The line as one of the known kinds, tried in the trial's order; `None` for any other line, or when a number in
-/// it does not read.
+/// it does not read. A `STATE(script)` line, a register line and a wait line whose numbers do not read are kept as
+/// unreadable (FR-5), since the last of each decides an effect.
 fn read_line(line: &str) -> Option<Line> {
     if let Some(m) = STATE.captures(line) {
-        let pg_on = match &m[7] {
-            "1" => Some(true),
-            "0" => Some(false),
-            _ => None,
-        };
-        return Some(Line::State(State {
-            kind: m[2].to_string(),
-            t: seconds(&m[1])?,
-            playlist: m[4].to_string(),
-            audio: number(&m[5])?,
-            pg: number(&m[6])?,
-            pg_on,
-            tell_time: seconds(&m[8])?,
-            broken_units: number(&m[10])?,
-        }));
+        if &m[2] != "script" {
+            return Some(Line::Other);
+        }
+        return Some(Line::State(read_state(&m).ok_or(())));
     }
     if let Some(m) = REG1.captures(line) {
-        return Some(Line::Audio(Reg { stream: stream(&m[2])?, shown: None }));
+        return Some(Line::Audio(stream(&m[2]).map(|stream| Reg { stream, shown: None }).ok_or(())));
     }
     if let Some(m) = REG2.captures(line) {
-        return Some(Line::Subtitle(Reg { stream: stream(&m[2])?, shown: Some(&m[3] == "on") }));
+        let reg = stream(&m[2]).map(|stream| Reg { stream, shown: Some(&m[3] == "on") });
+        return Some(Line::Subtitle(reg.ok_or(())));
     }
     if let Some(m) = PLAYLIST.captures(line) {
         return Some(Line::Playlist(seconds(&m[1])?, format!("{:05}", number(&m[2])?)));
@@ -182,17 +208,20 @@ fn read_line(line: &str) -> Option<Line> {
     }
     if let Some(m) = WAIT.captures(line) {
         let what = m[2].strip_prefix("BD_EVENT_").unwrap_or(&m[2]).to_string();
-        let value = match m.get(3) {
-            Some(v) => Some(number(v.as_str())?),
-            None => None,
-        };
-        return Some(Line::Wait(Wait { t: seconds(&m[1])?, what, value, hit: &m[4] == "HIT" }));
+        let value = m.get(3).map(|v| number(v.as_str()));
+        return Some(Line::Wait(Wait { t: seconds(&m[1]), what, value, hit: &m[4] == "HIT" }));
     }
     None
 }
 
-/// Reads a session's log text. Never fails: a line that is not one of the known kinds (or whose numbers do not read)
-/// is skipped, a line may end in a carriage return, and bytes that are not UTF-8 are read lossily.
+/// Reads a session's log text. Never fails: a line that is not one of the known kinds (or, for the other kinds, whose
+/// numbers do not read) is skipped, a line may end in a carriage return, and bytes that are not UTF-8 are read
+/// lossily. A number does not read when it holds a digit that is not ASCII or does not fit 64 bits.
+///
+/// FR-5: three kinds of line decide an effect by their last occurrence, and for them a line whose numbers do not read
+/// is kept as unreadable rather than skipped, so that an earlier line never takes its place: a `STATE(script)` line
+/// (the final state is then unknown, until a later readable one), a register line (that register's state is then
+/// unknown, until a later readable line of it), and a wait line (see `effect_of`).
 pub fn parse(bytes: &[u8]) -> SessionLog {
     let text = String::from_utf8_lossy(bytes);
     let mut log = SessionLog::default();
@@ -210,7 +239,7 @@ pub fn parse(bytes: &[u8]) -> SessionLog {
             Some(Line::Pic(pic)) => log.pics.push(pic),
             Some(Line::Key(t, key)) => log.keys.push((t, key)),
             Some(Line::Wait(w)) => log.waits.push(w),
-            None => {}
+            Some(Line::Other) | None => {}
         }
     }
     log
@@ -224,8 +253,14 @@ pub fn parse(bytes: &[u8]) -> SessionLog {
 /// (the last register lines of the log, when there are any, must give the state's audio, and its subtitle display
 /// and, when shown, stream). Audio 255 and subtitle 4095 are none. A log with no register lines is taken on the
 /// state alone.
+///
+/// FR-5: when the last `STATE(script)` line's numbers do not read there is no final state; when the last line of a
+/// register does not read, that register's state is unknown (`audio state unknown`, `subtitle state unknown`); a
+/// timed-out `until PLAYLIST` line whose numbers do not read, and that is not known to come after the final state, is
+/// taken as the awaited playlist not starting, while such a line that was a hit is passed over. Each of these can
+/// only take an effect away.
 pub fn effect_of(log: &SessionLog) -> Result<Effect, &'static str> {
-    let s = log.states.iter().rev().find(|s| s.kind == "script").ok_or("no final state")?;
+    let s = log.states.last().ok_or("no final state")?.as_ref().map_err(|()| "no final state")?;
     if s.playlist == "-0001" {
         return Err("playlist not started");
     }
@@ -235,11 +270,14 @@ pub fn effect_of(log: &SessionLog) -> Result<Effect, &'static str> {
     if s.tell_time < CLOCK_RUNNING {
         return Err("media clock not running");
     }
-    let waited = log.waits.iter().rev().find(|w| w.what == "PLAYLIST" && w.value.is_some() && w.t <= s.t);
+    let waited = log.waits.iter().rev().find(|w| {
+        w.what == "PLAYLIST" && w.value.is_some() && w.t.is_none_or(|t| t <= s.t) && (w.readable() || !w.hit)
+    });
     if let Some(w) = waited {
-        let awaited = format!("{:05}", w.value.unwrap_or_default());
+        let (Some(wt), Some(Some(value))) = (w.t, w.value) else { return Err(NO_WAITED_PLAYLIST) };
+        let awaited = format!("{value:05}");
         if !w.hit && awaited != s.playlist {
-            let key_at = log.keys.iter().map(|(t, _)| *t).filter(|t| *t <= w.t).fold(0.0, f64::max);
+            let key_at = log.keys.iter().map(|(t, _)| *t).filter(|t| *t <= wt).fold(0.0, f64::max);
             let current = log.playlists.iter().rev().find(|(t, _)| *t < key_at).map(|(_, p)| p);
             let another = log.playlists.iter().any(|(t, p)| key_at <= *t && *t <= s.t && Some(p) != current);
             if !another {
@@ -251,12 +289,15 @@ pub fn effect_of(log: &SessionLog) -> Result<Effect, &'static str> {
         return Err("audio state unknown");
     }
     let shown = s.pg_on.ok_or("subtitle state unknown")?;
-    if let Some(r) = &log.audio_reg {
+    let audio_reg = log.audio_reg.as_ref().map(|r| r.as_ref().map_err(|()| "audio state unknown")).transpose()?;
+    let subtitle_reg =
+        log.subtitle_reg.as_ref().map(|r| r.as_ref().map_err(|()| "subtitle state unknown")).transpose()?;
+    if let Some(r) = audio_reg {
         if r.stream.unwrap_or(AUDIO_NONE) != s.audio {
             return Err("registers disagree");
         }
     }
-    if let Some(r) = &log.subtitle_reg {
+    if let Some(r) = subtitle_reg {
         if r.shown != Some(shown) || (shown && r.stream.unwrap_or(SUBTITLE_NONE) != s.pg) {
             return Err("registers disagree");
         }
@@ -411,6 +452,79 @@ mod tests {
         let mut bytes = b"[ 1.000] LIB \xff\xfe junk\n".to_vec();
         bytes.extend_from_slice(made_up().as_bytes());
         assert!(effect_of(&parse(&bytes)).is_ok());
+    }
+
+    #[test]
+    fn bad_bytes_in_the_free_part_of_a_read_line_are_read_lossily() {
+        let mut bytes = b"[ 1.000] SHOT a1.ppm 1x1 nonblack=1 \xff\xfe\n".to_vec();
+        bytes.extend_from_slice(b"[ 2.000] PIC line 2 key DOWN \xff -> shot b0: CHANGED changed_area=1,2-3,4 \xfe\n");
+        bytes.extend_from_slice(b"[ 3.000] SHOT b1.ppm 1x1 nonblack=1\n[ 4.000] KEY ENTER -> \xc0\xaf\n");
+        let line = state("00800", 2, 3, 0, "4.250", 0);
+        let (head, tail) = line.split_once("cur_title=1").expect("the made-up state has the part");
+        bytes.extend_from_slice(head.as_bytes());
+        bytes.extend_from_slice(b"cur_title=\xff\xfe");
+        bytes.extend_from_slice(tail.as_bytes());
+        let parsed = parse(&bytes);
+        assert_eq!(default_shot(&parsed), Some("b1".to_string()));
+        assert_eq!(area_before(&parsed, "b1"), Some((1, 2, 3, 4)));
+        assert_eq!(parsed.pics[0].label, "line 2 key DOWN \u{fffd} -> shot b0");
+        assert_eq!(effect_of(&parsed).map(|e| e.playlist), Ok("00800".to_string()));
+    }
+
+    #[test]
+    fn a_script_state_whose_numbers_do_not_read_leaves_no_final_state() {
+        let good = state("00800", 2, 3, 0, "4.250", 0);
+        for bad in [
+            state("00900", 2, 3, 0, "4.250", 0).replace("audio=2", "audio=\u{663}"),
+            state("00900", 2, 3, 0, "4.250", 0).replace("audio=2", "audio=9999999999999999999"),
+            state("00900", 2, 3, 0, "4.250", 0).replace("broken_units=0", "broken_units=99999999999999999999"),
+        ] {
+            assert_eq!(reason(&format!("{good}{bad}")), "no final state", "{bad}");
+            let later = state("00700", 1, 4, 0, "5.000", 0);
+            let effect = effect_of(&parse(format!("{good}{bad}{later}").as_bytes())).map(|e| e.playlist);
+            assert_eq!(effect, Ok("00700".to_string()), "a later readable state is final again");
+        }
+    }
+
+    #[test]
+    fn an_unreadable_state_of_another_kind_changes_nothing() {
+        let good = state("00800", 2, 3, 0, "4.250", 0);
+        let other = state("00900", 2, 3, 0, "4.250", 0).replace("STATE(script)", "STATE(end)");
+        let other = other.replace("pg=3", "pg=\u{663}");
+        assert_eq!(effect_of(&parse(format!("{good}{other}").as_bytes())).map(|e| e.playlist), Ok("00800".into()));
+    }
+
+    #[test]
+    fn a_last_register_line_whose_number_does_not_read_makes_its_state_unknown() {
+        let good = state("00800", 2, 3, 1, "4.250", 0);
+        let psr1 = |n: &str| format!("[ 9.000] REG PSR1 audio stream {n} (raw 0x00000002) by=disc-java CHANGED\n");
+        let psr2 = |n: &str| format!("[ 9.100] REG PSR2 subtitle stream {n} display on (raw 0x3) by=disc-java same\n");
+        let fine = format!("{}{}{good}", psr1("2"), psr2("3"));
+        assert!(effect_of(&parse(fine.as_bytes())).is_ok());
+        let audio = format!("{}{}{}{good}", psr1("2"), psr2("3"), psr1("99999999999999999999"));
+        assert_eq!(reason(&audio), "audio state unknown");
+        let subtitle = format!("{}{}{}{good}", psr1("2"), psr2("3"), psr2("\u{663}"));
+        assert_eq!(reason(&subtitle), "subtitle state unknown");
+        let read_again = format!("{}{}{}{good}", psr1("\u{663}"), psr1("2"), psr2("3"));
+        assert!(effect_of(&parse(read_again.as_bytes())).is_ok(), "a later readable register line is the last again");
+    }
+
+    #[test]
+    fn a_timed_out_playlist_wait_whose_numbers_do_not_read_is_not_met() {
+        let hit = "[ 1.000] KEY ENTER -> 0\n[ 2.000] until PLAYLIST 1: HIT after 0.10s\n";
+        let good = state("00001", 2, 3, 0, "4.250", 0);
+        assert!(effect_of(&parse(format!("{hit}{good}").as_bytes())).is_ok());
+        for bad in [
+            "[ 3.000] until PLAYLIST 99999999999999999999: TIMEOUT after 8.00s\n",
+            "[ \u{663}.000] until PLAYLIST 800: TIMEOUT after 8.00s\n",
+        ] {
+            assert_eq!(reason(&format!("{hit}{bad}{good}")), "the awaited playlist did not start and no other did");
+        }
+        let later_hit = "[ 3.500] until PLAYLIST 1: HIT after 0.10s\n";
+        let bad = "[ 3.000] until PLAYLIST 99999999999999999999: TIMEOUT after 8.00s\n";
+        assert!(effect_of(&parse(format!("{hit}{bad}{later_hit}{good}").as_bytes())).is_ok());
+        let after_the_state = "[ 30.000] until PLAYLIST 99999999999999999999: TIMEOUT after 8.00s\n";
+        assert!(effect_of(&parse(format!("{hit}{good}{after_the_state}").as_bytes())).is_ok());
     }
 
     #[test]

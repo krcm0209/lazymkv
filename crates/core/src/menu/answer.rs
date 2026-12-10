@@ -119,9 +119,18 @@ fn fail<T>(place: &str, why: &str) -> Res<T> {
     Err(BadAnswer(format!("{place}: {why}")))
 }
 
-/// A key name made safe to print: control characters become spaces.
+/// A key name made safe to print (FR-7): as it is when every character in it is printable as Python's
+/// `str.isprintable` judges it (the plain space included); otherwise written escaped and quoted by
+/// `recording::py_repr_str`, so no control, direction or line separator character is printed.
 fn printable(name: &str) -> String {
-    name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+    // `py_repr_str` writes a character with a backslash only when it is not printable, or when it is the backslash
+    // itself; a quote is printable, though it may be escaped in a text that holds both quotes.
+    let escaped = |c: char| c != '\\' && crate::recording::py_repr_str(c.encode_utf8(&mut [0; 4])).starts_with("'\\");
+    if name.chars().any(escaped) {
+        crate::recording::py_repr_str(name)
+    } else {
+        name.to_string()
+    }
 }
 
 /// The object at `v` when its keys are exactly `keys`; the sentence lists unknown and missing keys, each sorted.
@@ -137,7 +146,11 @@ fn object<'a>(v: &'a Value, keys: &[&str], place: &str) -> Res<&'a Map<String, V
     unknown.sort_unstable();
     let mut missing: Vec<&str> = keys.iter().copied().filter(|k| !map.contains_key(*k)).collect();
     missing.sort_unstable();
-    let unknown = if unknown.is_empty() { "none".to_string() } else { printable(&unknown.join(", ")) };
+    let unknown = if unknown.is_empty() {
+        "none".to_string()
+    } else {
+        unknown.iter().map(|k| printable(k)).collect::<Vec<_>>().join(", ")
+    };
     let missing = if missing.is_empty() { "none".to_string() } else { missing.join(", ") };
     let head = format!("{place}: keys differ (unknown: ");
     let tail = format!("; missing: {missing})");
@@ -536,6 +549,19 @@ mod tests {
     }
 
     #[test]
+    fn a_key_name_that_is_not_printable_is_written_escaped() {
+        let mut v = explorer();
+        v["a\u{202e}b"] = json!(1);
+        v["c\u{2028}d"] = json!(1);
+        v["e\tf"] = json!(1);
+        v["plain é"] = json!(1);
+        assert_eq!(
+            refusal(parse_explorer(&bytes(&v))),
+            "answer: keys differ (unknown: 'a\\u202eb', 'c\\u2028d', 'e\\tf', plain é; missing: none)"
+        );
+    }
+
+    #[test]
     fn a_file_over_the_limit_is_refused_before_it_is_parsed() {
         let sentence = "the file is over the limit of 1048576 bytes";
         assert_eq!(refusal(parse_explorer(&vec![b' '; ANSWER_MAX_BYTES + 1])), sentence);
@@ -547,7 +573,9 @@ mod tests {
 
     #[test]
     fn nan_and_infinity_are_not_json() {
-        for text in ["NaN", "{\"form\": NaN}", "{\"a\": Infinity}", "{\"a\": -Infinity}"] {
+        let not_finite = ["NaN", "{\"form\": NaN}", "{\"a\": Infinity}", "{\"a\": -Infinity}"];
+        let out_of_range = ["{\"a\": 1e400}", r#"{"a": "\ud800"}"#, r#"{"a": "\udc00"}"#];
+        for text in not_finite.into_iter().chain(out_of_range) {
             assert_eq!(refusal(parse_explorer(text.as_bytes())), "the file is not JSON", "{text}");
         }
         let bad_utf8: &[u8] = b"{\"form\": \"\xff\"}";

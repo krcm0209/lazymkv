@@ -49,7 +49,11 @@ pub fn role_text(section: &str, label: &str) -> String {
     collapse(&text.replace('|', "/"))
 }
 
-/// True when the character is a word character in Python's sense: alphanumeric or `_`.
+/// True when the character is in Rust's alphanumeric set or is `_`. That set is wider than Python's word characters
+/// (it also takes for example a vowel sign or a circled letter), so it is not the builder's `settle::roles_in`. A
+/// word that counts only at word edges is therefore found here only where the builder also finds it: for commentary
+/// and audio description a disagreement can only leave a confirmed choice without a role here, and the engine keeps
+/// that stream (MB-E3).
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }

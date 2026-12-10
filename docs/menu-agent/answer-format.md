@@ -7,7 +7,7 @@ every type and every limit, and it refuses the whole file at the first fault. Ev
 
 ## What every answer shares
 
-- One JSON object, at most 1048576 bytes (`ANSWER_MAX_BYTES`), in UTF-8. A longer file is refused before it is read.
+- One JSON object, at most 1048576 bytes (`ANSWER_MAX_BYTES`), in UTF-8. A longer file is refused before it is parsed.
 - Its keys are exactly the form's keys, at every level. An unknown or a missing key refuses the file.
 - `form` is `lazymkv menu agent answer v1` (`ANSWER_FORM`). `role` is `explorer`, `checker` or `reader`, the role the
   caller asked for.
@@ -15,7 +15,8 @@ every type and every limit, and it refuses the whole file at the first fault. Ev
   character (the characters U+0000 to U+001F and U+007F to U+009F, a new line included).
 - A list holds at most 400 items (`ANSWER_MAX_ITEMS`).
 - Only the explorer's `play` and `start.seconds_to_menu` may be `null`. A number is any JSON number, not `true` or
-  `false`; it is kept as written, so `12` stays `12` and `14.299` stays `14.299`.
+  `false`; it is written back in JSON's plain form, so `12` stays `12` and `14.299` stays `14.299`, while `1e2`
+  becomes `100.0`.
 
 ## The name patterns
 
@@ -86,12 +87,15 @@ A reading is a check without `highlights`. An id that comes twice refuses the fi
 A file is refused, with one sentence `<where>: <why>`, when:
 
 - it is over the limit (`the file is over the limit of 1048576 bytes`);
-- it is not UTF-8, not JSON, holds `NaN` or `Infinity`, or nests so deep that the reader gives up (`the file is not
-  JSON`);
+- it is not UTF-8, not JSON, holds `NaN` or `Infinity`, a number outside the range of a double (such as `1e400`), an
+  escape of half a surrogate pair (such as `"\ud800"` alone), or nests so deep that the reader gives up (`the file is
+  not JSON`);
 - it is not an object, or its `form` or `role` is not the one asked for (`answer: not an object`, `answer.form: ...`,
   `answer.role: ...`);
 - a key differs (`answer: keys differ (unknown: extra; missing: none)`; the key names are listed sorted, and the list
-  of unknown names is cut so the sentence stays under 300 characters);
+  of unknown names is cut so the sentence stays under 300 characters; an unknown name that holds a character that is
+  not printable, such as a direction mark, a tab or U+2028, is written escaped and quoted as Python's `repr` writes
+  it, for example `'a‮b'`);
 - a value has the wrong type, an unknown word, a bad name, too many characters or items, or a control character.
 
 The `<where>` names the place in the answer, such as `answer`, `start.session`, `choices[0].label` or `checks[2].id`.

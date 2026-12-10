@@ -4,9 +4,6 @@
 //! does, and `json_string` as JSON does. The rules are the trial's own, so a map built here equals a map built by the
 //! trial. No I/O.
 
-use std::sync::LazyLock;
-
-use regex::Regex;
 use unicode_normalization::char::canonical_combining_class;
 use unicode_normalization::UnicodeNormalization;
 
@@ -22,8 +19,10 @@ fn is_space(c: char) -> bool {
 }
 
 /// Python's `str.casefold()` as far as the common letters go: lower case as Rust writes it, `ß` as `ss`, and the
-/// final sigma `ς` as `σ`. Python's full case folding table also folds a few rare letters (for example the long s
-/// `ſ` and the micro sign `µ` when no NFKD ran before); this does not.
+/// final sigma `ς` as `σ`. Python's full case folding table also folds 122 rarer code points (ligatures such as `ﬁ`,
+/// some Greek forms with a subscript iota, some Armenian ligatures, the long s `ſ`, the micro sign `µ` and the like);
+/// this does not (FR-8). Where the two differ, Python would make two texts equal that this keeps apart, never the
+/// other way round.
 fn fold_case(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.to_lowercase().chars() {
@@ -55,7 +54,10 @@ pub fn collapsed(s: &str) -> String {
 }
 
 /// A choice's identity while merging (the trial's `_key`): the section and the label, each collapsed and then folded
-/// with `str.casefold`'s rule (`fold_case`; no NFKD, no mark dropping).
+/// with `str.casefold`'s rule (`fold_case`; no NFKD, no mark dropping). On the 122 code points where `fold_case` is
+/// not Python's (ligatures, some Greek and Armenian forms and the like; FR-8) two claims the trial would have merged
+/// stay two choices. The difference only ever separates, never merges: each such choice then needs its own check,
+/// guard and replays, so nothing is confirmed on another choice's evidence.
 pub fn choice_key(section: &str, label: &str) -> (String, String) {
     (fold_case(&collapsed(section)), fold_case(&collapsed(label)))
 }
@@ -70,41 +72,12 @@ pub fn label_problem(s: &str) -> Option<&'static str> {
     s.chars().any(|c| c.is_control() || c == '\u{2028}' || c == '\u{2029}').then_some(CONTROL)
 }
 
-/// The characters Python's `str.isprintable()` refuses, except the plain space: the general categories Cc, Cf, Co, Cn,
-/// Zl, Zp and Zs. (Cs cannot occur in a Rust string.)
-static NOT_PRINTABLE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Zl}\p{Zp}\p{Zs}]$").expect("a fixed pattern"));
-
-fn printable(c: char) -> bool {
-    c == ' ' || !NOT_PRINTABLE.is_match(c.encode_utf8(&mut [0; 4]))
-}
-
 /// MB-17: Python 3's `repr` of a string: single quotes, unless the text holds `'` and no `"`; a backslash before a
 /// backslash and before the quote in use; `\n`, `\r`, `\t` by name; any other character Python calls not printable as
-/// `\xNN`, `\uNNNN` or `\UNNNNNNNN` in lower case hex. Which characters are not printable follows the `regex` crate's
-/// Unicode tables, so a character assigned in a newer Unicode than Python's may differ.
+/// `\xNN`, `\uNNNN` or `\UNNNNNNNN` in lower case hex. It is `crate::recording::py_repr_str`, whose table of
+/// characters that are not printable is Python 3.9's own (FR-6).
 pub fn py_repr(s: &str) -> String {
-    let quote = if s.contains('\'') && !s.contains('"') { '"' } else { '\'' };
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push(quote);
-    for c in s.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c == quote => {
-                out.push('\\');
-                out.push(c);
-            }
-            c if printable(c) => out.push(c),
-            c if (c as u32) < 0x100 => out.push_str(&format!("\\x{:02x}", c as u32)),
-            c if (c as u32) < 0x10000 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push_str(&format!("\\U{:08x}", c as u32)),
-        }
-    }
-    out.push(quote);
-    out
+    crate::recording::py_repr_str(s)
 }
 
 /// A JSON string of `s`: only what JSON demands is escaped (`"`, `\`, characters below U+0020), as the writer does.
