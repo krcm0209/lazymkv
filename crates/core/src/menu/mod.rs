@@ -15,7 +15,9 @@ mod mpls;
 mod role;
 mod scan;
 mod tie;
+pub mod text;
 mod validate;
+pub mod write;
 
 pub use log::{SessionLog, AUDIO_NONE, CLOCK_RUNNING, SUBTITLE_NONE};
 pub use mpls::*;

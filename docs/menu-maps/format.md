@@ -1,9 +1,9 @@
 # Menu map format v1
 
 A menu map is one JSON file per disc that lists the choices of the disc's menu: what the menu calls each choice, and
-which playlist and streams choosing it selects. It is made outside lazymkv, by the map writer (`menumap`, Python) and
-its replay, and lazymkv reads it with `core::menu` (`read`, `validate`). This document is the format both sides keep
-to. The design behind it is the menu maps design of 2026-11-17, `docs/superpowers/specs/2026-11-17-menu-maps-design.md`,
+which playlist and streams choosing it selects. It is made by the map writer (the spike's `menumap` or lazymkv's
+builder, `core::menu::write`) and its replay, and lazymkv reads it with `core::menu` (`read`, `validate`). This
+document is the format both sides keep to. The design behind it is the menu maps design of 2026-11-17, `docs/superpowers/specs/2026-11-17-menu-maps-design.md`,
 sections 3, 5.1, 5.3, 5.4 and 5.4a; since 2026-11-24 also the engine menu maps design,
 `docs/superpowers/specs/2026-11-24-engine-menu-maps-design.md`, parts 8, 9, 12 and 13, as its pull request 1 builds
 them. Every example here is made up.
@@ -83,8 +83,10 @@ may give another map.
 - `applies` (word): see the word lists.
 - `effect` (effect or null).
 - `differs_from_play` (true, false or null): whether the effect differs from plain Play's (by `effects_equal`). The
-  writer leaves it null when either effect is null; lazymkv checks it only when both effects are objects, so it does
-  not check that convention.
+  Both writers write a new choice with `true`, also when the session gave no effect (the effect is then null), and
+  recompute it only when the choice's effect and play's are both objects; so a choice whose effect is known while
+  play's is not stays `true`, and a null effect never makes it null. lazymkv checks it only when both effects are
+  objects, so it does not check that convention.
 - `check` (check).
 
 An effect (object):
