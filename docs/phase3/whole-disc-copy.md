@@ -14,7 +14,7 @@ The note has two parts. The build's part comes first: what this pull request del
 owner, the rulings, the whole-branch review, the new sentences, what is for the owner to check, the known limits, what
 pull request 7 takes from this one, and the tests. The trial's part follows under "The trial", as it was written while
 the trial ran; its rulings T36-E1 and T36-E4 to T36-E11 are there. A third part, "After the merge", was added on
-2026-12-10: CI, the trial's folders, and the DVD.
+2026-12-10: CI, the trial's folders, the DVD, and disc A's scan under MakeMKV 2.1.0.
 
 The build ran on 2026-12-09 on the owner's "Yes, build it" (T36-E9). The head of its code is `01b4a0c`. The owner
 said "Yes, push it" the same day, and the branch was pushed with these notes as the draft pull request.
@@ -217,8 +217,9 @@ The IDs, keys and paths below are made up. `S:\staging` stands for the staging r
 - 2026-12-10, "DVD is in": the trial's DVD step.
 - 2026-12-10, "Leave as built", to "Should copy mode be built for DVDs too?": T36-R25 stays as built.
 - 2026-12-10, "Yes, delete it", to "Delete the DVD's trial folder on staging for good?": the folder is deleted.
+- 2026-12-10, "disc A is in": disc A's scan under MakeMKV 2.1.0.
 
-The owner has ruled on T36-E9 and on no other execution ruling. The last four answers are told under "After the
+The owner has ruled on T36-E9 and on no other execution ruling. The last five answers are told under "After the
 merge".
 
 ## Rulings
@@ -467,9 +468,9 @@ The plan's Review Focus, each with its test: a restart between the copy and its 
    clips. The choice: accept this reading, or narrow the code to the words.
 7. **The sheet does not show that a title was never extracted.** The owner learns it only from the refusal (sentence
    23 or 14). Showing it needs new words.
-8. **Still owed from the trial:** a one-minute scan of disc A under MakeMKV 2.1.0, and the engine's scheduled task,
-   which was left not running (T36-E1). The DVD was run and the three trial folders were deleted after the merge (see
-   "After the merge").
+8. **Still owed from the trial:** only the engine's scheduled task, which was left not running (T36-E1). The DVD and
+   the scan of disc A under MakeMKV 2.1.0 were run and the trial's folders were deleted after the merge (see "After
+   the merge").
 9. **After the merge:** `crates/engine/src/steps.rs` is about 4500 lines; the copy and extraction steps, about 900,
    could move to their own module.
 10. **The execution rulings other than T36-E9 are not ruled on.** Those that change what the owner sees: T36-E17,
@@ -759,7 +760,8 @@ Disc A in detail:
 
 **What causes this is not known.** Disc A's scan was made by 2.0.0 and its copy's scan by 2.1.0, so the version or
 the copy may be the cause. On disc B neither changed anything. Disc A was not in the drive on the second day. A
-scan of disc A under 2.1.0, which takes a minute, would tell.
+scan of disc A under 2.1.0, which takes a minute, would tell. (It was run on 2026-12-10: the copy is the cause, not
+the version. See "After the merge".)
 
 What this says for the build:
 
@@ -853,7 +855,8 @@ So what the copies made by 2.0.0 showed holds for a copy made by 2.1.0, on this 
 
 - **The DVD (F9).** It needs a third disc from the owner. T36-R25 keeps the form the plan gives it for "no DVD's
   copy was seen to scan": copy mode makes no copy of a DVD. (It was run on 2026-12-10: see "After the merge".)
-- **A scan of disc A under 2.1.0.** See "The two scans compared".
+- **A scan of disc A under 2.1.0.** See "The two scans compared". (It was run on 2026-12-10: see "After the
+  merge".)
 - **A rip of a disc under 2.1.0.** The first job of the engine under 2.1.0 will be one.
 
 ### What happened besides
@@ -987,7 +990,23 @@ held the image (4.6 GB) and the empty folder of the refused copy. It was listed,
 on 2026-12-10, and it was deleted in the desktop session by a one-off script that takes only that folder with
 exactly those two entries. Nothing of the trial is left on staging.
 
+### Disc A's scan under MakeMKV 2.1.0
+
+Run on 2026-12-10 with disc A in the drive, by `record-disc.ps1` with `-ScanName scan-v210`, after pull request
+krcm0209/lazymkv#57 had added the parts above. Exit 0, 35.8 s, 4291 lines, `MSG:5011`, 13 titles.
+
+- **Against the disc's scan under 2.0.0.** Equal line for line, but for the version in the first line and the
+  progress lines. The same playlist is kept and the same one skipped (`MSG:3309`), the titles have the same numbers,
+  and each message code comes as often.
+- **Against the copy's scan under 2.1.0.** Every difference told under "The two scans compared" is still there. The
+  disc's scan keeps the higher-numbered of the two equal playlists and the copy's scan the lower one, and the two
+  titles after it have the numbers 1 and 2 on the disc and 2 and 1 in the copy.
+
+So the copy is the cause, not the version: one MakeMKV version scans this disc and its copy differently. The rule
+for equal titles (T36-E9) and the copy's own title numbers (`copy_index`) are therefore needed for a copy as such;
+the update to 2.1.0 did not remove the difference. The recording is in the private evidence clone under
+`copy-trial-a`.
+
 ### What is still owed
 
-A one-minute scan of disc A under MakeMKV 2.1.0, which needs the disc. The engine's scheduled task on the mini PC is
-still not running (T36-E1).
+The engine's scheduled task on the mini PC is still not running (T36-E1). Nothing else of the trial is owed.
