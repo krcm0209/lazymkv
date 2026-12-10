@@ -124,8 +124,8 @@ pub(crate) fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// Marks the open file sparse with `DeviceIoControl(FSCTL_SET_SPARSE)`, so that a length set past its end takes no
-/// space (ruling ST-4). A refusal (a volume that cannot hold a sparse file) is `io::Error::last_os_error()` read at
-/// once after the call. Def: ST-4. Use: ST-4 (`make_sparse_file`).
+/// space (ruling ST-18). A refusal (a volume that cannot hold a sparse file) is `io::Error::last_os_error()` read at
+/// once after the call. Def: ST-18. Use: ST-18 (`make_sparse_file`).
 pub(crate) fn mark_sparse(file: &std::fs::File) -> io::Result<()> {
     let handle = file.as_raw_handle() as HANDLE;
     let mut returned = 0u32;

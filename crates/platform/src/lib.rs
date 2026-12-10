@@ -434,11 +434,11 @@ pub fn rename_replacing(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-/// Makes the file `path` new, of length `len`, taking no space for its bytes where the system allows it (ruling ST-4).
+/// Makes the file `path` new, of length `len`, taking no space for its bytes where the system allows it (ruling ST-18).
 /// It never opens an existing file: one that is there is `ErrorKind::AlreadyExists`. On Windows the file is first
 /// marked sparse with `DeviceIoControl(FSCTL_SET_SPARSE)`, and a refused mark is the error; elsewhere a file whose
 /// length is set past its end is sparse already. Then the length is set. A failure after the file was made removes
-/// it, best effort, and returns that failure's error. Def: ST-4. Use: the disc tree's stand-ins for clips.
+/// it, best effort, and returns that failure's error. Def: ST-18. Use: the disc tree's stand-ins for clips.
 pub fn make_sparse_file(path: &Path, len: u64) -> io::Result<()> {
     let file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
     let made = mark_sparse(&file).and_then(|()| file.set_len(len));

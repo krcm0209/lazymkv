@@ -335,10 +335,11 @@ line too (a scan's refusal quoted and escaped as Python's `repr` writes it when 
 line); a scan file that cannot be read prints the system's error text, which names its path. A usage error (a
 missing, extra or unknown argument) prints a usage line first, then one line `lazymkv-dev menu: error: <message>`,
 `lazymkv-dev menu show: error: <message>`, `lazymkv-dev menu check: error: <message>`, `lazymkv-dev menu off: error:
-<message>`, `lazymkv-dev menu publish: error: <message>`, `lazymkv-dev menu keep: error: <message>` or `lazymkv-dev
-menu build: error: <message>`, as argparse words it. The usage lines are `menu [-h] {show,check,off,publish,keep,build}
-...`, `menu show [-h] map`, `menu check [-h] map --scan SCAN [--evidence DIR]`, `menu off [-h] map`, `menu publish [-h]
-map --to ROOT`, `menu keep [-h] ROOT --out DIR` and `menu build [-h] INPUTS --out DIR`, each after `usage: lazymkv-dev
+<message>`, `lazymkv-dev menu publish: error: <message>`, `lazymkv-dev menu keep: error: <message>`, `lazymkv-dev
+menu build: error: <message>` or `lazymkv-dev menu tree: error: <message>`, as argparse words it. The usage lines are
+`menu [-h] {show,check,off,publish,keep,build,tree} ...`, `menu show [-h] map`, `menu check [-h] map --scan SCAN
+[--evidence DIR]`, `menu off [-h] map`, `menu publish [-h] map --to ROOT`, `menu keep [-h] ROOT --out DIR`, `menu build
+[-h] INPUTS --out DIR` and `menu tree [-h] JOB --out DIR`, each after `usage: lazymkv-dev
 `. The verb `keep` does not read a map: it copies the files a disc's Java menu needs into a folder, as a rip job does
 when agent mode is on, and `docs/menu-agent/step-3-keep-menu-files.md` describes it. The verb `build` makes a map from
 stored answers and sessions, and `docs/menu-agent/step-4-map-builder.md` describes it.

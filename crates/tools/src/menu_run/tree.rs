@@ -1,7 +1,7 @@
-//! The disc tree a session plays (agent mode step 4, pull request 2; rulings ST-3 and ST-4): the files a job keeps
-//! (`nav/` and `menu-files/`) copied to their places, and for every video clip the listing names an empty sparse
-//! stand-in of its listed size, so a player finds a clip of the right length that takes no space. The tree is made
-//! whole in a part folder and put in place by one rename, or not at all. No error text holds a name from a disc.
+//! The disc tree a session plays (agent mode step 4, pull request 2, Task 1; ST-18 for the stand-ins): the files a
+//! job keeps (`nav/` and `menu-files/`) copied to their places, and for every video clip the listing names an empty
+//! sparse stand-in of its listed size, so a player finds a clip of the right length that takes no space. The tree is
+//! made whole in a part folder and put in place by one rename, or not at all. No error text holds a name from a disc.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -12,16 +12,16 @@ use lazymkv_core::recording::files::FilesEntry;
 use lazymkv_core::snapshot::menu_file_name_refused;
 use lazymkv_platform::{make_sparse_file, read_plain};
 
-/// The most bytes of `files.json` that are read (ST-3): 64 MiB.
+/// The most bytes of `files.json` that are read: 64 MiB.
 const LISTING_MAX_BYTES: u64 = 64 * 1024 * 1024;
-/// What is appended to the target's name to make the part folder's (ST-3, PF-4).
+/// What is appended to the target's name to make the part folder's (PF-4).
 const PART_SUFFIX: &str = ".lazymkv-new";
-/// The folders of a job whose files are copied (ST-3).
+/// The folders of a job whose files are copied.
 const KEPT_FOLDERS: [&str; 2] = ["nav", "menu-files"];
-/// A listing path under this folder, ASCII letters folded, is a clip (ST-3).
+/// A listing path under this folder, ASCII letters folded, is a clip.
 const CLIP_FOLDER: &str = "BDMV/STREAM/";
 
-/// What `make_tree` made: the files copied and their bytes, the stand-ins and their listed bytes (ST-3).
+/// What `make_tree` made: the files copied and their bytes, the stand-ins and their listed bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TreeReport {
     pub copied: usize,
@@ -40,7 +40,7 @@ fn absent(path: &Path) -> bool {
     fs::symlink_metadata(path).is_err()
 }
 
-/// `<job_dir>/files.json` as a listing of (path, size) pairs (ST-3). Err is a fixed sentence.
+/// `<job_dir>/files.json` as a listing of (path, size) pairs. Err is a fixed sentence.
 fn read_listing(job_dir: &Path) -> Result<Vec<(String, u64)>, String> {
     let bytes = read_plain(&job_dir.join("files.json"), LISTING_MAX_BYTES)
         .map_err(|error| format!("files.json: {}", error_words(&error)))?;
@@ -70,7 +70,7 @@ fn real_folder(path: &Path) -> bool {
 }
 
 /// Every plain file below `folder` as (relative path with `/`, where it is), sorted by path. A link or anything that
-/// is neither a plain file nor a folder is an error (ST-3).
+/// is neither a plain file nor a folder is an error.
 fn plain_files(folder: &Path, label: &str) -> Result<Vec<(String, PathBuf)>, String> {
     let mut found = Vec::new();
     collect(folder, "", label, &mut found)?;
@@ -96,7 +96,7 @@ fn collect(folder: &Path, prefix: &str, label: &str, found: &mut Vec<(String, Pa
     Ok(())
 }
 
-/// Copies `from` to the new file `to`, whole (ST-3). Returns the bytes copied.
+/// Copies `from` to the new file `to`, whole. Returns the bytes copied.
 fn copy_new(from: &Path, to: &Path) -> io::Result<u64> {
     if let Some(parent) = to.parent() {
         fs::create_dir_all(parent)?;
@@ -108,7 +108,7 @@ fn copy_new(from: &Path, to: &Path) -> io::Result<u64> {
     Ok(copied)
 }
 
-/// Makes the playable disc tree `out` from the job folder `job_dir` (ST-3, ST-4). It reads `files.json` (through
+/// Makes the playable disc tree `out` from the job folder `job_dir`. It reads `files.json` (through
 /// `read_plain`, at most 64 MiB), `nav/` and `menu-files/`, each a real folder; `out` and `out` with `.lazymkv-new`
 /// appended must not exist and `out`'s parent must. The tree is built in the second and put in place by one rename
 /// that never replaces; any failure removes what was built and leaves `out` absent. Every plain file below `nav/` and
@@ -171,7 +171,7 @@ pub fn make_tree(job_dir: &Path, out: &Path) -> Result<TreeReport, String> {
     placed
 }
 
-/// Copies the kept files into `part`, then makes the stand-ins (ST-3).
+/// Copies the kept files into `part`, then makes the stand-ins.
 fn build(part: &Path, copies: &[(String, PathBuf)], clips: &[&(String, u64)]) -> Result<TreeReport, String> {
     let mut report = TreeReport { copied: 0, copied_bytes: 0, stand_ins: 0, stand_in_bytes: 0 };
     for (relative, source) in copies {
@@ -197,9 +197,10 @@ fn made_stand_in(at: &Path, size: u64) -> io::Result<()> {
     make_sparse_file(at, size)
 }
 
-/// Puts the finished part folder at `out` without replacing anything (ST-3). Windows moves a folder with
-/// `rename_no_replace`; elsewhere that function links, which a folder refuses, so the folder is renamed, and `out`
-/// was found absent a moment ago (a folder is never renamed over a non-empty one).
+/// Puts the finished part folder at `out` without replacing anything. Windows moves a folder with
+/// `rename_no_replace`; elsewhere that function links, which a folder refuses, so the folder is renamed with
+/// `fs::rename` after `make_tree` found `out` absent (ruling T1-1). If something appears at `out` in between, an empty
+/// folder is replaced, and a non-empty folder or a file refuses the move (the part folder is then removed).
 fn put_in_place(part: &Path, out: &Path) -> Result<(), String> {
     #[cfg(windows)]
     let moved = lazymkv_platform::rename_no_replace(part, out);

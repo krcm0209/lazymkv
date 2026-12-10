@@ -5,14 +5,14 @@
 
 pub mod tree;
 
-/// The folder of a disc tree under a runs folder (ST-1).
+/// The folder of a disc tree under a runs folder (ST-7).
 pub const DISCS_DIR: &str = "disc";
-/// The folder of the sessions under a runs folder (ST-1).
+/// The folder of the sessions under a runs folder (ST-7).
 pub const SESSIONS_DIR: &str = "run";
-/// The most characters a plain name (a session's or a disc's) may have (ST-2).
+/// The most characters a plain name (a session's or a disc's) may have (ST-7).
 pub const NAME_MAX: usize = 64;
 
-/// True for a plain name (ST-2): 1 to `NAME_MAX` characters of `A-Z a-z 0-9 . _ -`, not `.` or `..`, and no dot at
+/// True for a plain name (ST-7): 1 to `NAME_MAX` characters of `A-Z a-z 0-9 . _ -`, not `.` or `..`, and no dot at
 /// the end. Such a name is the same on every system and cannot climb out of a folder.
 pub fn plain_name(name: &str) -> bool {
     !name.is_empty()

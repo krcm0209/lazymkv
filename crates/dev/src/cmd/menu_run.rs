@@ -1,4 +1,4 @@
-//! `lazymkv-dev menu tree JOB --out DIR` (agent mode step 4, pull request 2; ST-4): makes the playable disc tree of
+//! `lazymkv-dev menu tree JOB --out DIR` (agent mode step 4, pull request 2, Task 1): makes the playable disc tree of
 //! a job's kept files with `lazymkv_tools::menu_run::tree::make_tree`. It prints `tree copied=N stand_ins=K` and
 //! `TREE ok` (exit 0), or `TREE failed: REASON` (exit 1); an argument fault is a usage error (exit 2). The reason is
 //! one fixed sentence; nothing from the job's files is printed.
@@ -9,10 +9,10 @@ use crate::{usage_error, Args};
 use lazymkv_tools::menu_run::tree::make_tree;
 use std::io::Write;
 
-/// argparse's usage line of the verb, under the command's name (ST-4).
+/// argparse's usage line of the verb, under the command's name.
 pub(super) const TREE_USAGE: &str = "menu tree [-h] JOB --out DIR";
 
-/// What `tree -h` prints after the usage line (ST-4).
+/// What `tree -h` prints after the usage line.
 pub(super) const TREE_HELP: &str = "
 Makes the playable disc tree DIR from a rip job's folder JOB: the files under JOB/nav and JOB/menu-files are copied to
 the same paths in DIR, and every clip that JOB/files.json lists under BDMV/STREAM gets an empty sparse file of its
