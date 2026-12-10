@@ -15,11 +15,13 @@ use lazymkv_core::disc::{bdmt_candidates, bdmt_name};
 use lazymkv_core::job::{Event, Failure, FailureClass};
 use lazymkv_core::lookup::name::disc_name;
 use lazymkv_core::lookup::tmdb::TmdbIdentity;
+use lazymkv_core::settings::Settings;
 use lazymkv_core::snapshot::{disc_meta, unit_key_file, DiscMeta};
 use lazymkv_platform::Host;
-use lazymkv_tools::{list_files, snapshot};
+use lazymkv_tools::{list_files, snapshot, CancelToken};
 
-use crate::owner::{panic_text, Msg, StepResult, PANICKED};
+use crate::menu_keep::{hand_over, keep_for_job};
+use crate::owner::{panic_text, Msg, Outbox, StepResult, PANICKED};
 use crate::review_store;
 use crate::store::{remembered_file, Store};
 
@@ -88,16 +90,32 @@ pub(crate) fn read_arrival(drive: &str, root: &Path, number: u64, host: &dyn Hos
     Ok(Arrival { drive: drive.to_string(), root: root.to_path_buf(), number, meta, label })
 }
 
+/// What the new job's recording needs to keep the disc's menu files (plan: agent mode step 3, KF-10, KF-14): the job's
+/// own settings, the cancel token of the job's `Worker`, the store for job.log and the outbox for the note.
+pub(crate) struct MenuKeeping {
+    /// The settings the job started with; an empty `menu_agent_command` keeps nothing.
+    pub settings: Settings,
+    /// The token `start_recording` put on the job's `Worker`; only the menu copy reads it (KF-14).
+    pub cancel: CancelToken,
+    /// For the job.log line.
+    pub store: Arc<Store>,
+    /// For the note's change, persisted with the transition the recording's result feeds.
+    pub outbox: Outbox,
+}
+
 /// Writes the new job's recording with `tools::snapshot` (design part 5.4 steps 2 and 3: the `Fingerprint` that
 /// `new_job` returns "is already done") and sends its `Msg::StepDone`: FingerprintDone, or
 /// FingerprintFailed { Unknown } with the message `the disc's recording could not be written: <error>` when the
-/// snapshot fails or its fingerprint differs from the arrival's. Def: T22. Use: T22.
+/// snapshot fails or its fingerprint differs from the arrival's. After a recording that was written, and before the
+/// result is sent, the job keeps the disc's menu files as `menu_keep` says, which never changes the result (plan:
+/// agent mode step 3, KF-10). Def: T22. Use: T22.
 pub(crate) fn spawn_recording(
     job: String,
     generation: u64,
     arrival: Arrival,
     job_dir: PathBuf,
     captured_unix: u64,
+    menu: MenuKeeping,
     done: Sender<Msg>,
 ) {
     thread::spawn(move || {
@@ -116,6 +134,10 @@ pub(crate) fn spawn_recording(
                     then.as_deref().unwrap_or("none")
                 )),
             });
+        if written.is_ok() {
+            let report = keep_for_job(&arrival.root, &job_dir, &menu.settings, &menu.cancel);
+            hand_over(report, &menu.cancel, |line| menu.store.job_log(&job, line), |edit| menu.outbox.edit(&job, edit));
+        }
         let result = match written {
             Ok(()) => StepResult { event: Some(Event::FingerprintDone), message: None },
             Err(error) => StepResult {

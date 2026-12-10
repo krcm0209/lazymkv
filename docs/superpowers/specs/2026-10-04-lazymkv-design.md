@@ -692,6 +692,7 @@ Progress is updated at most once a second.
 | `read_error_rate` | 20 | read errors per minute that mark a drive as struggling |
 | `exit_wait_min` | 30 | wait for a stuck `makemkvcon` to exit, and the silence after which a rip or copy is killed (10.4; phase 3 design, Z14) |
 | `makemkv_min_version` | 2.0.0 | lowest supported MakeMKV |
+| `menu_agent_command` | empty (off) | the agent mode's only switch: a program and its arguments; empty means off; until the mode's later steps ship, a set command only makes a job keep the disc's menu files |
 | tool paths | auto | overrides for the programs in 4.4 |
 
 Fixed values, not settings: the 3% and 15% runtime checks, the 2-second duration match, the 10% and 150-event subtitle limits, the 256 kb/s guard, the space margins, the OCR time cap (2.03 s per event, at least 60 s per stream; P26).

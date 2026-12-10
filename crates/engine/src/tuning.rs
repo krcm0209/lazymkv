@@ -14,6 +14,7 @@ use std::time::UNIX_EPOCH;
 use lazymkv_core::audio::pass::LEVEL_PREFIX;
 use lazymkv_core::lookup::stale::TMDB_COPIES;
 use lazymkv_platform::{write_atomic, Reach, ShareConnector, TEMP_SUFFIX};
+use lazymkv_tools::{MENU_FILES_DIR, MENU_FILES_NEW};
 
 use crate::staged::{copy_checked, copy_checked_with, copy_into_job, evidence_file, tuning_dir, PARTIAL};
 use crate::step10a::PROXY_JSON;
@@ -302,10 +303,16 @@ fn at(path: &Path, error: &io::Error) -> io::Error {
     io::Error::new(error.kind(), located(path, error))
 }
 
-/// Whether the refresh leaves a file of this name alone: the owner's files, its own manifest, and the temporary files
-/// of `write_atomic` and the checked copy.
+/// Whether the refresh leaves an entry of this name alone: the owner's files, its own manifest, the temporary files
+/// of `write_atomic` and the checked copy, and the kept menu files with the folder they are made in (KF-8: they are
+/// the disc's own program files, up to 512 MiB a job, and the share's copy does not need them).
 fn refresh_skips(name: &str) -> bool {
-    OWNER_FILES.contains(&name) || name == REFRESH_MANIFEST || name.ends_with(TEMP_SUFFIX) || name.ends_with(PARTIAL)
+    OWNER_FILES.contains(&name)
+        || name == REFRESH_MANIFEST
+        || name == MENU_FILES_DIR
+        || name == MENU_FILES_NEW
+        || name.ends_with(TEMP_SUFFIX)
+        || name.ends_with(PARTIAL)
 }
 
 /// Every regular file under `dir` the refresh copies, relative to `root` with `/` separators; a link or a junction is
@@ -838,6 +845,22 @@ mod tests {
             fs::remove_file(target.join("state.json")).unwrap();
             assert_eq!(refresh_recordings(&job, &target).unwrap(), end(1, &[]));
             assert_eq!(fs::read(target.join("state.json")).unwrap(), b"a");
+        }
+
+        #[test]
+        fn the_refresh_leaves_the_kept_menu_files_and_their_new_folder_out_of_the_copy() {
+            let (_scratch, job, target) = folders(
+                "refresh-menu-files",
+                &[
+                    ("job.log", "c"),
+                    ("nav/BDMV/index.bdmv", "i"),
+                    ("menu-files/BDMV/JAR/00000.jar", "j"),
+                    ("menu-files.lazymkv-new/x", "x"),
+                ],
+            );
+            assert_eq!(refresh_recordings(&job, &target).unwrap(), end(2, &[]));
+            assert_eq!(files(&target), [".lazymkv-refresh.json", "job.log", "nav/BDMV/index.bdmv"]);
+            assert_eq!(listed(&target), ["job.log", "nav/BDMV/index.bdmv"]);
         }
 
         #[test]

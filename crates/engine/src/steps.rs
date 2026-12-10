@@ -70,6 +70,7 @@ use crate::file_phase::{
     replaced_dir, settle_earlier, settle_unless_filed_there, settle_unwanted, staged_text, Earlier, NotPlaced,
     OwedCheck, Placed, Refetched, RenameFn,
 };
+use crate::menu_keep::{hand_over, keep_for_job};
 use crate::owner::{action_tag, panic_text, JobContext, Outbox, StepResult, StepRunner};
 use crate::restart::READ_BACK_LINE;
 use crate::review_store;
@@ -1391,7 +1392,10 @@ impl Step<'_> {
     /// Fingerprint, for a job a restart left in Detected (design parts 5.2, 5.4 step 2): the recording written again
     /// with `snapshot_aside`, into a fresh folder that replaces the job folder's snapshot only when the fingerprint is
     /// the job's (engine.md:587), so a different disc leaves the job's recording as it was; the same fingerprint gives
-    /// FingerprintDone, anything else FingerprintFailed { Unknown } with `snapshot_aside`'s message.
+    /// FingerprintDone, anything else FingerprintFailed { Unknown } with `snapshot_aside`'s message. After a recording
+    /// put in place, and before FingerprintDone, the job keeps the disc's menu files as `menu_keep` says, with the
+    /// job's own settings and the step's cancel token, as the new job's recording does; it never changes the result
+    /// (plan: agent mode step 3, KF-9, KF-10).
     fn fingerprint(&self) -> Outcome {
         let failed = |failure| Event::FingerprintFailed { failure };
         let Some(root) = &self.job.drive_root else {
@@ -1400,7 +1404,13 @@ impl Step<'_> {
         let host = self.steps.host.as_ref();
         let label = host.volume_label(root).unwrap_or_default();
         match snapshot_aside(root, &label, &self.job.job_dir, host.now_unix(), &self.job.record.fingerprint) {
-            Ok(()) => Ok(event(Event::FingerprintDone)),
+            Ok(()) => {
+                let report = keep_for_job(root, &self.job.job_dir, &self.job.settings, &self.cancel);
+                hand_over(report, &self.cancel, |line| self.log(line), |edit| {
+                    self.post_edit(edit);
+                });
+                Ok(event(Event::FingerprintDone))
+            }
             Err(message) => Ok(unknown(failed, message)),
         }
     }

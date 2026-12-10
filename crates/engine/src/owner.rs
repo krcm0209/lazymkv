@@ -47,7 +47,7 @@ use lazymkv_platform::{
 use lazymkv_tools::CancelToken;
 use serde_json::{json, Map, Value};
 
-use crate::arrival::{read_arrival, spawn_arrival, spawn_recording, Arrival};
+use crate::arrival::{read_arrival, spawn_arrival, spawn_recording, Arrival, MenuKeeping};
 use crate::cleanup::{job_id_shaped, run_pass, without_roots, CleanupJob};
 use crate::discard::spawn_preview;
 use crate::file_phase::{refreshed_plan, waiting_message, RenameFn, SlotQueue, PARTIAL_FOLDER};
@@ -3290,19 +3290,26 @@ impl Owner {
         );
     }
 
-    /// A new job's recording (design part 5.4 step 3), counted as the job's running step.
+    /// A new job's recording (design part 5.4 step 3), counted as the job's running step. The recording thread gets the
+    /// job's settings, the worker's cancel token, the store and the outbox, so it keeps the menu files as the
+    /// Fingerprint step does (plan: agent mode step 3, KF-10, KF-14).
     fn start_recording(&mut self, id: &str, arrival: Arrival, job_dir: PathBuf) {
         let generation = self.jobs.get(id).map_or(0, |job| job.generation);
+        let cancel = CancelToken::default();
         self.workers.push(Worker {
             job: id.to_string(),
             generation,
             tags: vec![action_tag(&Action::Fingerprint)],
             eject_drive: None,
-            cancel: CancelToken::default(),
+            cancel: cancel.clone(),
             cancelled: None,
         });
         let now = self.parts.host.now_unix();
-        spawn_recording(id.to_string(), generation, arrival, job_dir, now, self.sender.clone());
+        // KF-10, KF-14: the job's own settings and the worker's token go to the recording thread by value.
+        let settings = self.jobs.get(id).map(|job| job.settings.clone()).unwrap_or_default();
+        let store = Arc::clone(&self.store);
+        let menu = MenuKeeping { settings, cancel, store, outbox: self.parts.outbox.clone() };
+        spawn_recording(id.to_string(), generation, arrival, job_dir, now, menu, self.sender.clone());
     }
 
     /// One worker runs `actions` one after another and returns the first result whose event is Some, which ends the
