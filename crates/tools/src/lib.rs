@@ -7,6 +7,8 @@ pub mod ffmpeg;
 /// 5.3, 5.7, 5.11). Def: T14, T5-13. Use: T24, T5-14, T5-17.
 pub mod ffprobe;
 mod lookup;
+/// Building a menu map from an agent's answers (agent mode step 4). Def: MB-4.
+pub mod menu_build;
 mod menu_files;
 /// The makemkvcon drivers: the drive listing, the scan, the rip and the whole-disc copy (design parts 5.3, 5.4, 5.6;
 /// spec 6.3). Def: T13, T36-5. Use: T23, T26.

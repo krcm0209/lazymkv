@@ -9,3 +9,4 @@ lazymkv-core = { path = "../core" }
 lazymkv-platform = { path = "../platform" }
 serde.workspace = true
 serde_json.workspace = true
+png.workspace = true
