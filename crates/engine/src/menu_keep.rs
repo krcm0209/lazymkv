@@ -45,9 +45,9 @@ pub(crate) enum NoteChange {
     Set(String),
 }
 
-/// The line and the note's change for a copy's outcome (KF-13): files kept, or kept before, take the note away; a disc
-/// without a Java menu and a cancelled copy leave it; a copy over a cap, one that failed and one out of time set it,
-/// and job.log gets the note's sentence.
+/// The line and the note's change for a copy's outcome (KF-13): files kept, or kept before, take the note away, and so
+/// does a disc without a Java menu, where nothing is missing (KF-E6); a cancelled copy leaves it; a copy over a cap,
+/// one that failed and one out of time set it, and job.log gets the note's sentence.
 pub(crate) fn report(kept: &MenuFilesKept) -> KeepReport {
     let line = |text: String, note: NoteChange| KeepReport { log: Some(text), note };
     let noted = |sentence: String| KeepReport { log: Some(sentence.clone()), note: NoteChange::Set(sentence) };
@@ -62,7 +62,7 @@ pub(crate) fn report(kept: &MenuFilesKept) -> KeepReport {
         }
         MenuFilesKept::AlreadyKept => line("menu files: already kept".to_string(), NoteChange::Remove),
         MenuFilesKept::NoJavaMenu => {
-            line("menu files: none kept, the disc has no Java menu".to_string(), NoteChange::Leave)
+            line("menu files: none kept, the disc has no Java menu".to_string(), NoteChange::Remove)
         }
         MenuFilesKept::OverCap { files, bytes } => noted(format!(
             "the disc's menu files are {} in {files} files, over the cap of {} MiB or {MENU_FILES_MAX_FILES} files, so \
@@ -250,9 +250,9 @@ mod tests {
     }
 
     #[test]
-    fn a_disc_without_a_java_menu_gives_its_line_and_leaves_the_note() {
+    fn a_disc_without_a_java_menu_gives_its_line_and_takes_the_note_away() {
         let line = "menu files: none kept, the disc has no Java menu";
-        let expected = KeepReport { log: Some(line.to_string()), note: NoteChange::Leave };
+        let expected = KeepReport { log: Some(line.to_string()), note: NoteChange::Remove };
         assert_eq!(report(&MenuFilesKept::NoJavaMenu), expected);
     }
 
