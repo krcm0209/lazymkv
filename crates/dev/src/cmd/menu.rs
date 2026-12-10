@@ -1,5 +1,6 @@
 //! `lazymkv-dev menu show <map> | check <map> --scan <scan> [--evidence DIR] | off <map> | publish <map> --to ROOT |
-//! keep ROOT --out DIR` (`keep` runs a rip job's copy of the Java menu's files on any folder; see `run_keep`):
+//! keep ROOT --out DIR | build INPUTS --out DIR` (`keep` runs a rip job's copy of the Java menu's files on any folder,
+//! see `run_keep`; `build` makes a map folder from stored answers and sessions, see `run_build`):
 //! menu maps at the command line (menu maps design 5.4 and parts 8 and 9; the format and rulings M3-1 to M3-8 are
 //! docs/menu-maps/format.md). `show` prints a map, labels as they are; `check` ties it to a scanned disc and prints
 //! ids, playlists and numbers only, never a label; `off` lists the choices that need an off-decision, each with its
@@ -33,12 +34,13 @@ use std::path::{Path, PathBuf};
 /// The command's name as typed.
 const NAME: &str = "menu";
 /// argparse's usage lines, under the command's name.
-const USAGE: &str = "menu [-h] {show,check,off,publish,keep} ...";
+const USAGE: &str = "menu [-h] {show,check,off,publish,keep,build} ...";
 const SHOW_USAGE: &str = "menu show [-h] map";
 const CHECK_USAGE: &str = "menu check [-h] map --scan SCAN [--evidence DIR]";
 const OFF_USAGE: &str = "menu off [-h] map";
 const PUBLISH_USAGE: &str = "menu publish [-h] map --to ROOT";
 const KEEP_USAGE: &str = "menu keep [-h] ROOT --out DIR";
+const BUILD_USAGE: &str = "menu build [-h] INPUTS --out DIR";
 /// A recording folder's files this command reads.
 const SCAN_FILE: &str = "scan.txt";
 const META_FILE: &str = "meta.json";
@@ -56,9 +58,10 @@ Menu maps (menu maps design 5.4): what a disc's menu calls each choice, and the 
   off <map>                  list the choices that need an off-decision, each with its state
   publish <map> --to ROOT    check a map and copy it, with its off-decisions, into ROOT under the disc's ID
   keep ROOT --out DIR        copy the files a disc's Java menu needs from a folder or drive into DIR/menu-files
+  build INPUTS --out DIR     make a map folder from stored answers and session folders
 
 positional arguments:
-  {show,check,off,publish,keep}
+  {show,check,off,publish,keep,build}
 
 optional arguments:
   -h, --help  show this help message and exit
@@ -141,6 +144,29 @@ optional arguments:
 
 exit status: 0 when the files are kept, were already kept, or the disc has no Java menu; 1 when none were kept for
 another reason (over the cap, a failed copy); 2 for an argument error or a ROOT that cannot be listed.
+";
+
+/// What `build -h` prints after the usage line (MB-17).
+const BUILD_HELP: &str = "
+Makes the map folder DIR from the answers of an explorer, a checker and a reader and the session folders they name,
+which are already stored: it starts no agent and runs no session. INPUTS is a JSON file of the form `lazymkv menu
+build inputs v1` (docs/menu-agent/step-4-map-builder.md shows one). The stages run in this order and each prints one
+line: `explore choices=N dropped=N`, `select ids=N streams=N`, then, when the inputs hold what the stage needs,
+`confirm checked=N kept=N relabelled=N split=N` and `replay replayed=N failed=N`. The last line is
+`BUILD ok level=read|checked|replayed choices=N`, with ` reason=no role choice` or ` reason=play has no effect` when
+there was nothing to confirm, or `BUILD failed at STAGE: REASON`. Nothing printed holds a label, a reading or a path
+from the inputs.
+
+positional arguments:
+  INPUTS      the inputs file (at most 1 MiB)
+
+optional arguments:
+  -h, --help  show this help message and exit
+  --out DIR   the map folder to make, which must not exist (its parent folders are made when missing)
+
+exit status: 0 when the build ends `BUILD ok`; 1 when it ends `BUILD failed at STAGE` (a failure at explore leaves
+no folder, a later one leaves the map as the last finished stage made it); 2 for an argument error, an inputs file that
+cannot be read or does not follow its form, or a DIR that exists.
 ";
 
 /// A refusal with exit code 2.
@@ -678,6 +704,65 @@ fn run_keep(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mut dyn Write
     code
 }
 
+/// `menu build INPUTS --out DIR` (MB-17): reads the inputs, runs `build_all` and prints the stage lines and the last
+/// line `BUILD ok level=L choices=N[ reason=WORDS]` or `BUILD failed at STAGE: REASON` on `out`; exit 0 or 1; 2 for a
+/// usage error, an inputs file that cannot be used or a DIR that exists. Nothing from the inputs is printed.
+fn run_build(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    let mut parsed = Args::new(rest, &["--out"]);
+    let dir = match parsed.flag("--out") {
+        Ok(dir) => dir,
+        Err(message) => return usage_error(err, "menu build", BUILD_USAGE, &message),
+    };
+    let words = match parsed.positionals() {
+        Ok(words) => words,
+        Err(message) => return usage_error(err, NAME, USAGE, &message),
+    };
+    let mut missing = Vec::new();
+    if words.is_empty() {
+        missing.push("INPUTS");
+    }
+    if dir.is_none() {
+        missing.push("--out");
+    }
+    if !missing.is_empty() {
+        let message = format!("the following arguments are required: {}", missing.join(", "));
+        return usage_error(err, "menu build", BUILD_USAGE, &message);
+    }
+    if words.len() > 1 {
+        return usage_error(err, NAME, USAGE, &format!("unrecognized arguments: {}", words[1..].join(" ")));
+    }
+    let map_dir = ctx.abs(&dir.unwrap_or_default());
+    if std::fs::symlink_metadata(&map_dir).is_ok() {
+        return refuse(err, &refused("the --out folder already exists".to_string()));
+    }
+    let inputs = match lazymkv_tools::menu_build::read_inputs(&ctx.abs(&words[0])) {
+        Ok(inputs) => inputs,
+        Err(error) => return refuse(err, &refused(error.0)),
+    };
+    let built = lazymkv_tools::menu_build::build_all(&inputs, &map_dir);
+    let outcome = match built {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            let _ = writeln!(out, "BUILD failed at {}", error.0);
+            return 1;
+        }
+    };
+    for line in &outcome.lines {
+        let _ = writeln!(out, "{line}");
+    }
+    let read_back = lazymkv_platform::read_plain(&map_dir.join(FILE_NAME), MAP_MAX_BYTES)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .and_then(|text| menu::read(&text).ok());
+    let Some(map) = read_back else {
+        let _ = writeln!(out, "BUILD failed at {}: the map cannot be read back", outcome.stage);
+        return 1;
+    };
+    let reason = outcome.reason.map(|words| format!(" reason={words}")).unwrap_or_default();
+    let _ = writeln!(out, "BUILD ok level={} choices={}{reason}", menu::map_level(&map).word(), map.choices.len());
+    0
+}
+
 /// `menu check <map> --scan <scan> [--evidence DIR]`: the check's lines on `out`; exit 0 when nothing failed, else 1.
 fn run_check(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let mut parsed = Args::new(rest, &["--scan", "--evidence"]);
@@ -733,14 +818,17 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write)
         "off" if help => (OFF_USAGE, OFF_HELP),
         "publish" if help => (PUBLISH_USAGE, PUBLISH_HELP),
         "keep" if help => (KEEP_USAGE, KEEP_HELP),
+        "build" if help => (BUILD_USAGE, BUILD_HELP),
         "show" => return run_show(ctx, rest, out, err),
         "check" => return run_check(ctx, rest, out, err),
         "off" => return run_off(ctx, rest, out, err),
         "publish" => return run_publish(ctx, rest, out, err),
         "keep" => return run_keep(ctx, rest, out, err),
+        "build" => return run_build(ctx, rest, out, err),
         other => {
             let message = format!(
-                "argument command: invalid choice: {} (choose from 'show', 'check', 'off', 'publish', 'keep')",
+                "argument command: invalid choice: {} \
+                 (choose from 'show', 'check', 'off', 'publish', 'keep', 'build')",
                 py_repr_str(other)
             );
             return usage_error(err, NAME, USAGE, &message);
@@ -1444,8 +1532,9 @@ mod tests {
         assert_eq!((code, out.as_str()), (2, ""));
         assert_eq!(
             err,
-            "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep} ...\n\
-             lazymkv-dev menu: error: argument command: invalid choice: 'frob' (choose from 'show', 'check', 'off', 'publish', 'keep')\n"
+            "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build} ...\n\
+             lazymkv-dev menu: error: argument command: invalid choice: 'frob' \
+             (choose from 'show', 'check', 'off', 'publish', 'keep', 'build')\n"
         );
         let (code, _, err) = menu_run(&tmp, &[]);
         assert_eq!(code, 2);
@@ -1502,8 +1591,8 @@ mod tests {
     fn help_before_or_after_a_verb_prints_that_usage_and_exits_0() {
         let tmp = Scratch::new("menu-help");
         for (args, usage) in [
-            (&["-h"][..], "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep} ...\n"),
-            (&["--help"][..], "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep} ...\n"),
+            (&["-h"][..], "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build} ...\n"),
+            (&["--help"][..], "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build} ...\n"),
             (&["off", "-h"][..], "usage: lazymkv-dev menu off [-h] map\n"),
             (&["off", "x", "--help"][..], "usage: lazymkv-dev menu off [-h] map\n"),
             (&["publish", "-h"][..], "usage: lazymkv-dev menu publish [-h] map --to ROOT\n"),
@@ -1631,5 +1720,319 @@ mod tests {
             assert!(out.starts_with(usage), "{args:?}: {out}");
             assert!(out.contains("menu-files"), "{args:?}: {out}");
         }
+    }
+
+    // ---- menu build (Task 8): the verb over made-up answers and session folders, written as plain files.
+
+    use lazymkv_core::testsupport::menu_log_text;
+    use lazymkv_tools::menu_build::picture::{write_png_new, Picture};
+    use serde_json::{json, Value};
+
+    const SECTION: &str = "Made-up audio menu";
+    const LABEL: &str = "Made-up commentary";
+    const READING: &str = "made-up  COMMENTARY";
+    const THIRD: &str = "made-up third reading";
+    const GUARD_LINE: &str = "Made-up guard commentary line";
+
+    fn made_up_script(name: &str) -> String {
+        format!("# made-up script {name}\nDOWN\nENTER\nwait 4000\nstate\nquit\n")
+    }
+
+    fn put_png(tmp: &Scratch, rel: &str, seed: u8) {
+        let path = tmp.0.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let rgb = (0..40 * 20).flat_map(|i| [seed, (i % 200) as u8 + 40, 90]).collect();
+        write_png_new(&path, &Picture { width: 40, height: 20, rgb }).unwrap();
+    }
+
+    /// A session folder `sessions/<rel>` with the script of `script_of` and a log giving audio `audio` on `00800`.
+    fn put_session(tmp: &Scratch, rel: &str, script_of: &str, audio: i64) {
+        tmp.write(&format!("sessions/{rel}/script.txt"), made_up_script(script_of));
+        tmp.write(&format!("sessions/{rel}/log.txt"), menu_log_text("00800", audio, 4095, false, 4.25));
+    }
+
+    fn explorer_answer(label_of_first: &str) -> Value {
+        let claim = |label: &str, session: &str| {
+            json!({"section": SECTION, "label": label, "kind": "audio", "surface": "main", "applies": "at-play",
+                   "session": session, "label_shot": "a1"})
+        };
+        json!({"form": "lazymkv menu agent answer v1", "role": "explorer",
+               "start": {"session": "e001", "passed": [], "seconds_to_menu": null},
+               "play": {"label": "PLAY", "session": "e002"},
+               "choices": [claim(label_of_first, "e003"), claim("Made-up stereo", "e004")],
+               "not_mapped": [], "quirks": [], "blocker": ""})
+    }
+
+    /// Every session folder and answer of one made-up disc: the explorer's claims, the checks of Play and c001, three
+    /// replays of each, and the answers of an explorer, a checker and a reader.
+    fn build_world(tmp: &Scratch) {
+        tmp.write("sessions/explorer-1/e001/script.txt", made_up_script("e001"));
+        put_session(tmp, "explorer-1/e002", "e002", 1);
+        put_session(tmp, "explorer-1/e003", "e003", 2);
+        put_session(tmp, "explorer-1/e004", "e004", 3);
+        put_png(tmp, "sessions/explorer-1/e003/a1_half.png", 30);
+        put_png(tmp, "sessions/explorer-1/e004/a1_half.png", 60);
+        put_session(tmp, "play/v-play-1", "e002", 1);
+        put_session(tmp, "checker-1/v-c001-1", "e003", 2);
+        put_png(tmp, "sessions/checker-1/v-c001-1/a1_half.png", 90);
+        put_png(tmp, "sessions/checker-1/v-c001-1/a1.png", 90);
+        for n in 1..=3 {
+            put_session(tmp, &format!("replay-play-{n}"), "e002", 1);
+            put_session(tmp, &format!("replay-c001-{n}"), "e003", 2);
+        }
+        tmp.write("answers/explorer.json", explorer_answer(LABEL).to_string());
+        let check =
+            json!({"id": "c001", "highlights": "one", "printed": "text", "heading": SECTION, "reading": READING});
+        let checker = json!({"form": "lazymkv menu agent answer v1", "role": "checker", "checks": [check]});
+        tmp.write("answers/checker.json", checker.to_string());
+        let reading = json!({"id": "c001", "printed": "text", "heading": SECTION, "reading": THIRD});
+        let reader = json!({"form": "lazymkv menu agent answer v1", "role": "reader", "readings": [reading]});
+        tmp.write("answers/reader.json", reader.to_string());
+    }
+
+    fn at(tmp: &Scratch, rel: &str) -> String {
+        tmp.0.join(rel).to_str().unwrap().to_string()
+    }
+
+    /// The inputs of the made-up disc; `checker` and `replays` choose how far the build goes.
+    fn build_inputs(tmp: &Scratch, checker: bool, replays: bool) -> Value {
+        let mut inputs = json!({
+            "form": "lazymkv menu build inputs v1", "slug": "made-up-1", "disc_id_sha1": null, "listing_sig": null,
+            "made": {"by": "agent-explorer", "checked_by": "agent-checker", "date": "2026-12-10"},
+            "sessions": at(tmp, "sessions"),
+            "explorer": {"folder": "explorer-1", "answer": at(tmp, "answers/explorer.json")},
+            "reader": {"answer": at(tmp, "answers/reader.json")},
+            "guard": {"c001": {"luma": [GUARD_LINE], "inverted": null}},
+        });
+        if checker {
+            inputs["checker"] = json!({"answer": at(tmp, "answers/checker.json"),
+                                       "sessions": {"play": "play/v-play-1", "c001": "checker-1/v-c001-1"}});
+        }
+        if replays {
+            let runs = |name: &str| {
+                (1..=3).map(|n| json!({"session": format!("replay-{name}-{n}"), "exit": 0})).collect::<Vec<_>>()
+            };
+            inputs["replays"] = json!({"play": runs("play"), "c001": runs("c001")});
+        }
+        inputs
+    }
+
+    /// Writes `inputs` as `inputs.json` and runs `menu build inputs.json --out out`.
+    fn build_run(tmp: &Scratch, inputs: &Value) -> (i32, String, String) {
+        tmp.write("inputs.json", inputs.to_string());
+        menu_run(tmp, &["build", "inputs.json", "--out", "out"])
+    }
+
+    #[test]
+    fn build_runs_every_stage_and_prints_counts() {
+        let tmp = Scratch::new("menu-build-all");
+        build_world(&tmp);
+        let (code, out, err) = build_run(&tmp, &build_inputs(&tmp, true, true));
+        assert_eq!((code, err.as_str()), (0, ""), "{out}");
+        // The second choice (stereo) is not selected, so it stays at `read` and holds the map's level down.
+        assert_eq!(
+            out,
+            printed(&[
+                "explore choices=2 dropped=0",
+                "select ids=2 streams=1",
+                "confirm checked=2 kept=0 relabelled=0 split=0",
+                "replay replayed=2 failed=0",
+                "BUILD ok level=read choices=2",
+            ])
+        );
+        let (code, shown, err) = menu_run(&tmp, &["show", "out"]);
+        assert_eq!((code, err.as_str()), (0, ""), "{shown}");
+        let (_, map) = read_map(&Ctx::for_test(&tmp.0), "out").unwrap();
+        assert_eq!(map.play.check.level, menu::Level::Replayed);
+        assert_eq!(map.choices[0].check.level, menu::Level::Replayed);
+        assert_eq!(map.choices[1].check.level, menu::Level::Read);
+    }
+
+    #[test]
+    fn build_of_a_map_whose_every_choice_is_replayed_ends_at_level_replayed() {
+        let tmp = Scratch::new("menu-build-replayed");
+        build_world(&tmp);
+        let mut answer = explorer_answer(LABEL);
+        answer["choices"].as_array_mut().unwrap().pop();
+        tmp.write("answers/explorer.json", answer.to_string());
+        let (code, out, err) = build_run(&tmp, &build_inputs(&tmp, true, true));
+        assert_eq!((code, err.as_str()), (0, ""), "{out}");
+        assert_eq!(
+            out,
+            printed(&[
+                "explore choices=1 dropped=0",
+                "select ids=2 streams=1",
+                "confirm checked=2 kept=0 relabelled=0 split=0",
+                "replay replayed=2 failed=0",
+                "BUILD ok level=replayed choices=1",
+            ])
+        );
+        let (code, shown, err) = menu_run(&tmp, &["show", "out"]);
+        assert_eq!((code, err.as_str()), (0, ""), "{shown}");
+        assert!(shown.contains(LABEL), "{shown}");
+    }
+
+    #[test]
+    fn build_without_a_checker_stops_after_select() {
+        let tmp = Scratch::new("menu-build-no-checker");
+        build_world(&tmp);
+        let (code, out, err) = build_run(&tmp, &build_inputs(&tmp, false, false));
+        assert_eq!((code, err.as_str()), (0, ""), "{out}");
+        assert_eq!(
+            out,
+            printed(&["explore choices=2 dropped=0", "select ids=2 streams=1", "BUILD ok level=read choices=2"])
+        );
+    }
+
+    #[test]
+    fn build_with_no_role_choice_says_so_and_ends_ok() {
+        let tmp = Scratch::new("menu-build-no-role");
+        build_world(&tmp);
+        tmp.write("answers/explorer.json", explorer_answer("Made-up stereo too").to_string());
+        let (code, out, err) = build_run(&tmp, &build_inputs(&tmp, true, true));
+        assert_eq!((code, err.as_str()), (0, ""), "{out}");
+        assert_eq!(
+            out,
+            printed(&[
+                "explore choices=2 dropped=0",
+                "select ids=1 streams=0",
+                "BUILD ok level=read choices=2 reason=no role choice",
+            ])
+        );
+    }
+
+    #[test]
+    fn a_bad_explorer_answer_fails_at_explore_with_exit_1_and_makes_no_folder() {
+        let tmp = Scratch::new("menu-build-bad-explorer");
+        build_world(&tmp);
+        tmp.write("answers/explorer.json", "{\"form\": \"made-up secret-key\"}");
+        let (code, out, err) = build_run(&tmp, &build_inputs(&tmp, true, true));
+        assert_eq!((code, err.as_str()), (1, ""), "{out}");
+        assert_eq!(out, printed(&["BUILD failed at explore: the explorer's answer is not of its form"]));
+        assert!(!tmp.0.join("out").exists());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_failure_after_explore_leaves_the_map_as_the_last_stage_made_it() {
+        let tmp = Scratch::new("menu-build-late-failure");
+        build_world(&tmp);
+        fs::create_dir(tmp.0.join("outside")).unwrap();
+        std::os::unix::fs::symlink(tmp.0.join("outside"), tmp.0.join("sessions/linked")).unwrap();
+        let mut inputs = build_inputs(&tmp, true, true);
+        inputs["checker"]["sessions"]["c001"] = json!("linked/v-c001-1");
+        let (code, out, err) = build_run(&tmp, &inputs);
+        assert_eq!((code, err.as_str()), (1, ""), "{out}");
+        assert_eq!(
+            out,
+            printed(&["BUILD failed at confirm: the check session of c001 is outside the sessions folder"])
+        );
+        let (code, shown, _) = menu_run(&tmp, &["show", "out"]);
+        assert_eq!(code, 0, "{shown}");
+    }
+
+    #[test]
+    fn an_existing_out_folder_is_a_usage_error() {
+        let tmp = Scratch::new("menu-build-out-exists");
+        build_world(&tmp);
+        fs::create_dir(tmp.0.join("out")).unwrap();
+        let (code, out, err) = build_run(&tmp, &build_inputs(&tmp, true, true));
+        assert_eq!((code, out.as_str()), (2, ""));
+        assert!(err.contains("already exists"), "{err}");
+        assert_eq!(fs::read_dir(tmp.0.join("out")).unwrap().count(), 0, "the folder is left as it was");
+    }
+
+    #[test]
+    fn an_unknown_key_in_the_inputs_is_refused() {
+        let tmp = Scratch::new("menu-build-unknown-key");
+        build_world(&tmp);
+        let mut inputs = build_inputs(&tmp, true, true);
+        inputs["explorer"]["made-up-secret-key"] = json!(1);
+        let (code, out, err) = build_run(&tmp, &inputs);
+        assert_eq!((code, out.as_str()), (2, ""));
+        let want = "lazymkv-dev menu: error: the inputs file: `explorer` has a key the form does not have\n";
+        assert!(err.ends_with(want), "{err}");
+        assert!(!err.contains("made-up-secret-key"), "{err}");
+        assert!(!tmp.0.join("out").exists());
+    }
+
+    #[test]
+    fn unreadable_inputs_are_a_usage_error() {
+        let tmp = Scratch::new("menu-build-no-inputs");
+        let (code, out, err) = menu_run(&tmp, &["build", "nowhere.json", "--out", "out"]);
+        assert_eq!((code, out.as_str()), (2, ""));
+        assert!(err.ends_with("lazymkv-dev menu: error: the inputs file cannot be read\n"), "{err}");
+    }
+
+    #[test]
+    fn no_line_of_output_holds_a_label_or_a_recognised_line() {
+        let tmp = Scratch::new("menu-build-no-quotes");
+        build_world(&tmp);
+        let first = build_run(&tmp, &build_inputs(&tmp, true, true));
+        let existing = menu_run(&tmp, &["build", "inputs.json", "--out", "out"]);
+        tmp.write("answers/explorer.json", format!("{{\"form\": \"{LABEL}\"}}"));
+        let bad = menu_run(&tmp, &["build", "inputs.json", "--out", "out-2"]);
+        for (code, out, err) in [first, existing, bad] {
+            for secret in [LABEL, READING, THIRD, GUARD_LINE, SECTION, "Made-up stereo"] {
+                assert!(!out.contains(secret) && !err.contains(secret), "{code}: {secret} in {out}{err}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_stream_with_one_choice_left_at_read_gets_no_role() {
+        let tmp = Scratch::new("menu-build-read-no-role");
+        build_world(&tmp);
+        let (code, out, err) = build_run(&tmp, &build_inputs(&tmp, false, false));
+        assert_eq!((code, err.as_str()), (0, ""), "{out}");
+        let (_, map) = read_map(&Ctx::for_test(&tmp.0), "out").unwrap();
+        assert_eq!(map.choices[0].check.level, menu::Level::Read);
+        let typed = disc(&parse(&menu_scan_text())).unwrap();
+        let items = [menu::MadeUpItem {
+            clip: "00001",
+            in_time: 0,
+            out_time: 900,
+            audio: vec![(0x1100, 0x83, "eng"), (0x1101, 0x81, "eng"), (0x1102, 0x81, "spa")],
+            subtitles: Vec::new(),
+        }];
+        let list = parse_playlist(&menu::made_up_playlist(&items)).unwrap();
+        let playlists = std::collections::BTreeMap::from([("00800".to_string(), Ok(list))]);
+        let report = menu::audio_roles(&map, &OffDecisions::default(), typed.title(0).unwrap(), &playlists);
+        let row = report.audio.iter().find(|row| row.choices == ["c001"]).expect("the stream c001 labels");
+        assert_eq!(row.role, Some(menu::AudioRole::Commentary), "{row:?}");
+        assert_eq!(row.confirms(), None, "{row:?}");
+    }
+
+    #[test]
+    fn the_help_lists_build() {
+        let tmp = Scratch::new("menu-build-help");
+        let (code, out, err) = menu_run(&tmp, &["-h"]);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert!(out.contains("build INPUTS --out DIR"), "{out}");
+        assert!(out.starts_with("usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build} ...\n"), "{out}");
+        for args in [&["build", "-h"][..], &["build", "inputs.json", "--out", "out", "--help"][..]] {
+            let (code, out, err) = menu_run(&tmp, args);
+            assert_eq!((code, err.as_str()), (0, ""), "{args:?}");
+            assert!(out.starts_with("usage: lazymkv-dev menu build [-h] INPUTS --out DIR\n"), "{args:?}: {out}");
+            assert!(out.contains("BUILD ok level="), "{args:?}: {out}");
+        }
+    }
+
+    #[test]
+    fn build_missing_and_extra_arguments_are_usage_errors() {
+        let tmp = Scratch::new("menu-build-usage");
+        let usage = "usage: lazymkv-dev menu build [-h] INPUTS --out DIR\n";
+        let (code, _, err) = menu_run(&tmp, &["build", "inputs.json"]);
+        assert_eq!(code, 2);
+        assert_eq!(err, format!("{usage}lazymkv-dev menu build: error: the following arguments are required: --out\n"));
+        let (code, _, err) = menu_run(&tmp, &["build"]);
+        assert_eq!(code, 2);
+        assert_eq!(
+            err,
+            format!("{usage}lazymkv-dev menu build: error: the following arguments are required: INPUTS, --out\n")
+        );
+        let (code, _, err) = menu_run(&tmp, &["build", "a", "b", "--out", "out"]);
+        assert_eq!(code, 2);
+        assert!(err.ends_with("lazymkv-dev menu: error: unrecognized arguments: b\n"), "{err}");
     }
 }
