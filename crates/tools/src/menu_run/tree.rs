@@ -24,9 +24,13 @@ const CLIP_FOLDER: &str = "BDMV/STREAM/";
 /// What `make_tree` made: the files copied and their bytes, the stand-ins and their listed bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TreeReport {
+    /// How many kept files were copied.
     pub copied: usize,
+    /// The bytes of the copied files.
     pub copied_bytes: u64,
+    /// How many stand-ins were made.
     pub stand_ins: usize,
+    /// The listed bytes of the stand-ins (their length, not the space they take).
     pub stand_in_bytes: u64,
 }
 
@@ -132,7 +136,8 @@ pub fn make_tree(job_dir: &Path, out: &Path) -> Result<TreeReport, String> {
     if !absent(&part) {
         return Err("the part folder exists".to_string());
     }
-    if !real_folder(parent) {
+    // The parent may be reached through a link; `out` and the part folder are never links.
+    if !fs::metadata(parent).map(|meta| meta.is_dir()).unwrap_or(false) {
         return Err("the target's parent folder does not exist".to_string());
     }
     let listing = read_listing(job_dir)?;
@@ -165,10 +170,12 @@ pub fn make_tree(job_dir: &Path, out: &Path) -> Result<TreeReport, String> {
     fs::create_dir(&part).map_err(|error| format!("the part folder cannot be made: {}", error_words(&error)))?;
     let built = build(&part, &copies, &clips);
     let placed = built.and_then(|report| put_in_place(&part, out).map(|()| report));
-    if placed.is_err() {
-        let _ = fs::remove_dir_all(&part);
+    match placed {
+        Err(reason) if fs::remove_dir_all(&part).is_err() => {
+            Err(format!("{reason}, and the part folder could not be removed"))
+        }
+        other => other,
     }
-    placed
 }
 
 /// Copies the kept files into `part`, then makes the stand-ins.
@@ -300,6 +307,19 @@ mod tests {
         assert!(make_tree(&job, &out).is_err());
         assert_eq!(fs::read(part_of(&scratch).join("old.txt")).unwrap(), b"theirs");
         assert!(!out.exists());
+    }
+
+    #[test]
+    fn a_tree_is_made_in_a_folder_reached_through_a_linked_parent() {
+        let scratch = Scratch::new("tree-linked-parent");
+        let job = job(&scratch);
+        scratch.write("real/keep.txt", "x");
+        if !crate::testutil::link_dir(&scratch.0.join("real"), &scratch.0.join("alias")) {
+            return;
+        }
+        let report = make_tree(&job, &scratch.0.join("alias").join("tree")).unwrap();
+        assert_eq!(report.copied, 3);
+        assert!(scratch.0.join("real/tree/BDMV/JAR/00000.jar").is_file());
     }
 
     #[test]
