@@ -43,7 +43,7 @@ pub const COMMANDS: &[(&str, Command, &str)] = &[
     ("ocr-compare", cmd::ocr_compare::run as Command, "<tess> <ocrs> [--rec DIR] [--tag CODE]"),
     ("golden", cmd::golden::run as Command, "write|check [--evidence DIR] [--text DIR]"),
     ("census", cmd::census::run as Command, "[--evidence DIR]"),
-    ("menu", cmd::menu::run as Command, "show <map> | check <map> --scan <slug|recording dir|scan file> [--evidence DIR] | off <map> | publish <map> --to ROOT | keep ROOT --out DIR | build INPUTS --out DIR"),
+    ("menu", cmd::menu::run as Command, "show <map> | check <map> --scan <slug|recording dir|scan file> [--evidence DIR] | off <map> | publish <map> --to ROOT | keep ROOT --out DIR | build INPUTS --out DIR | tree JOB --out DIR"),
     ("compare-job", cmd::compare_job::run as Command, "<job folder> --plan FILE [--decide KEY=FILE ...] [--plan-and-audio]"),
     ("sheet", cmd::sheet::run as Command, "<job folder> [--text DIR (one title's reading: a job with one title)] [--held] [--all]"),
     #[cfg(feature = "ocr-trial")]

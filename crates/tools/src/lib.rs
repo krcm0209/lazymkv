@@ -10,6 +10,8 @@ mod lookup;
 /// Building a menu map from an agent's answers (agent mode step 4). Def: MB-4.
 pub mod menu_build;
 mod menu_files;
+/// Sessions through a contained runtime and the disc tree they play (agent mode step 4, pull request 2). Def: ST-1.
+pub mod menu_run;
 /// The makemkvcon drivers: the drive listing, the scan, the rip and the whole-disc copy (design parts 5.3, 5.4, 5.6;
 /// spec 6.3). Def: T13, T36-5. Use: T23, T26.
 pub mod makemkv;

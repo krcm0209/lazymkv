@@ -1,6 +1,7 @@
 //! `lazymkv-dev menu show <map> | check <map> --scan <scan> [--evidence DIR] | off <map> | publish <map> --to ROOT |
-//! keep ROOT --out DIR | build INPUTS --out DIR` (`keep` runs a rip job's copy of the Java menu's files on any folder,
-//! see `run_keep`; `build` makes a map folder from stored answers and sessions, see `run_build`):
+//! keep ROOT --out DIR | build INPUTS --out DIR | tree JOB --out DIR` (`keep` runs a rip job's copy of the Java menu's
+//! files on any folder, see `run_keep`; `build` makes a map folder from stored answers and sessions, see `run_build`;
+//! `tree` makes a playable disc tree from a job's kept files, see `menu_run.rs`):
 //! menu maps at the command line (menu maps design 5.4 and parts 8 and 9; the format and rulings M3-1 to M3-8 are
 //! docs/menu-maps/format.md). `show` prints a map, labels as they are; `check` ties it to a scanned disc and prints
 //! ids, playlists and numbers only, never a label; `off` lists the choices that need an off-decision, each with its
@@ -12,6 +13,7 @@
 //! beside it with `read_off` and the recording's playlists with `read_playlists`, and its decision drops a commentary
 //! or audio description the map confirms (design 5.4a).
 
+use super::menu_run::{run_tree, TREE_HELP, TREE_USAGE};
 use crate::evidence::{os_error_text, read_file_text, resolve_recording, Ctx, Recording, Refused};
 use crate::{usage_error, Args};
 use lazymkv_core::disc::{disc, Disc};
@@ -32,9 +34,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// The command's name as typed.
-const NAME: &str = "menu";
+pub(super) const NAME: &str = "menu";
 /// argparse's usage lines, under the command's name.
-const USAGE: &str = "menu [-h] {show,check,off,publish,keep,build} ...";
+pub(super) const USAGE: &str = "menu [-h] {show,check,off,publish,keep,build,tree} ...";
 const SHOW_USAGE: &str = "menu show [-h] map";
 const CHECK_USAGE: &str = "menu check [-h] map --scan SCAN [--evidence DIR]";
 const OFF_USAGE: &str = "menu off [-h] map";
@@ -59,9 +61,10 @@ Menu maps (menu maps design 5.4): what a disc's menu calls each choice, and the 
   publish <map> --to ROOT    check a map and copy it, with its off-decisions, into ROOT under the disc's ID
   keep ROOT --out DIR        copy the files a disc's Java menu needs from a folder or drive into DIR/menu-files
   build INPUTS --out DIR     make a map folder from stored answers and session folders
+  tree JOB --out DIR         make a playable disc tree from a job's kept files, with a stand-in for every clip
 
 positional arguments:
-  {show,check,off,publish,keep,build}
+  {show,check,off,publish,keep,build,tree}
 
 optional arguments:
   -h, --help  show this help message and exit
@@ -824,16 +827,18 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write)
         "publish" if help => (PUBLISH_USAGE, PUBLISH_HELP),
         "keep" if help => (KEEP_USAGE, KEEP_HELP),
         "build" if help => (BUILD_USAGE, BUILD_HELP),
+        "tree" if help => (TREE_USAGE, TREE_HELP),
         "show" => return run_show(ctx, rest, out, err),
         "check" => return run_check(ctx, rest, out, err),
         "off" => return run_off(ctx, rest, out, err),
         "publish" => return run_publish(ctx, rest, out, err),
         "keep" => return run_keep(ctx, rest, out, err),
         "build" => return run_build(ctx, rest, out, err),
+        "tree" => return run_tree(ctx, rest, out, err),
         other => {
             let message = format!(
                 "argument command: invalid choice: {} \
-                 (choose from 'show', 'check', 'off', 'publish', 'keep', 'build')",
+                 (choose from 'show', 'check', 'off', 'publish', 'keep', 'build', 'tree')",
                 py_repr_str(other)
             );
             return usage_error(err, NAME, USAGE, &message);
@@ -1537,9 +1542,9 @@ mod tests {
         assert_eq!((code, out.as_str()), (2, ""));
         assert_eq!(
             err,
-            "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build} ...\n\
+            "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree} ...\n\
              lazymkv-dev menu: error: argument command: invalid choice: 'frob' \
-             (choose from 'show', 'check', 'off', 'publish', 'keep', 'build')\n"
+             (choose from 'show', 'check', 'off', 'publish', 'keep', 'build', 'tree')\n"
         );
         let (code, _, err) = menu_run(&tmp, &[]);
         assert_eq!(code, 2);
@@ -1596,8 +1601,8 @@ mod tests {
     fn help_before_or_after_a_verb_prints_that_usage_and_exits_0() {
         let tmp = Scratch::new("menu-help");
         for (args, usage) in [
-            (&["-h"][..], "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build} ...\n"),
-            (&["--help"][..], "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build} ...\n"),
+            (&["-h"][..], "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree} ...\n"),
+            (&["--help"][..], "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree} ...\n"),
             (&["off", "-h"][..], "usage: lazymkv-dev menu off [-h] map\n"),
             (&["off", "x", "--help"][..], "usage: lazymkv-dev menu off [-h] map\n"),
             (&["publish", "-h"][..], "usage: lazymkv-dev menu publish [-h] map --to ROOT\n"),
@@ -2104,7 +2109,7 @@ mod tests {
         let (code, out, err) = menu_run(&tmp, &["-h"]);
         assert_eq!((code, err.as_str()), (0, ""));
         assert!(out.contains("build INPUTS --out DIR"), "{out}");
-        assert!(out.starts_with("usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build} ...\n"), "{out}");
+        assert!(out.starts_with("usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree} ...\n"), "{out}");
         for args in [&["build", "-h"][..], &["build", "inputs.json", "--out", "out", "--help"][..]] {
             let (code, out, err) = menu_run(&tmp, args);
             assert_eq!((code, err.as_str()), (0, ""), "{args:?}");
@@ -2129,5 +2134,62 @@ mod tests {
         let (code, _, err) = menu_run(&tmp, &["build", "a", "b", "--out", "out"]);
         assert_eq!(code, 2);
         assert!(err.ends_with("lazymkv-dev menu: error: unrecognized arguments: b\n"), "{err}");
+    }
+
+    // ---- menu tree (agent mode step 4, pull request 2): the verb over a made-up job folder.
+
+    /// A made-up job folder `job` in `tmp`: three kept files and a listing that also names two clips.
+    fn tree_job(tmp: &Scratch) {
+        tmp.write("job/nav/BDMV/index.bdmv", "i");
+        tmp.write("job/nav/BDMV/PLAYLIST/00001.mpls", "p");
+        tmp.write("job/menu-files/BDMV/JAR/00000.jar", "j");
+        tmp.write(
+            "job/files.json",
+            r#"[{"path": "BDMV/index.bdmv", "size": 1}, {"path": "BDMV/PLAYLIST/00001.mpls", "size": 1},
+                {"path": "BDMV/JAR/00000.jar", "size": 1}, {"path": "BDMV/STREAM/00001.m2ts", "size": 3000000000},
+                {"path": "BDMV/STREAM/00002.m2ts", "size": 0}]"#,
+        );
+    }
+
+    #[test]
+    fn menu_tree_makes_the_tree_and_prints_its_counts() {
+        let tmp = Scratch::new("menu-tree");
+        tree_job(&tmp);
+        let (code, out, err) = menu_run(&tmp, &["tree", "job", "--out", "tree"]);
+        assert_eq!((code, out.as_str(), err.as_str()), (0, "tree copied=3 stand_ins=2\nTREE ok\n", ""));
+        assert_eq!(fs::metadata(tmp.0.join("tree/BDMV/STREAM/00001.m2ts")).unwrap().len(), 3_000_000_000);
+    }
+
+    #[test]
+    fn menu_tree_refuses_an_existing_target_with_exit_1() {
+        let tmp = Scratch::new("menu-tree-taken");
+        tree_job(&tmp);
+        fs::create_dir(tmp.0.join("tree")).unwrap();
+        let (code, out, err) = menu_run(&tmp, &["tree", "job", "--out", "tree"]);
+        assert_eq!((code, err.as_str()), (1, ""));
+        assert!(out.starts_with("TREE failed: ") && out.ends_with('\n') && out.lines().count() == 1, "{out}");
+    }
+
+    #[test]
+    fn menu_tree_missing_and_extra_arguments_are_usage_errors_and_help_prints_its_usage() {
+        let tmp = Scratch::new("menu-tree-usage");
+        let usage = "usage: lazymkv-dev menu tree [-h] JOB --out DIR\n";
+        let (code, _, err) = menu_run(&tmp, &["tree", "job"]);
+        assert_eq!(code, 2);
+        assert_eq!(err, format!("{usage}lazymkv-dev menu tree: error: the following arguments are required: --out\n"));
+        let (code, _, err) = menu_run(&tmp, &["tree"]);
+        assert_eq!(code, 2);
+        assert_eq!(
+            err,
+            format!("{usage}lazymkv-dev menu tree: error: the following arguments are required: JOB, --out\n")
+        );
+        let (code, _, err) = menu_run(&tmp, &["tree", "job", "other", "--out", "tree"]);
+        assert_eq!(code, 2);
+        assert!(err.ends_with("lazymkv-dev menu: error: unrecognized arguments: other\n"), "{err}");
+        for args in [&["tree", "-h"][..], &["tree", "job", "--out", "tree", "--help"][..]] {
+            let (code, out, err) = menu_run(&tmp, args);
+            assert_eq!((code, err.as_str()), (0, ""), "{args:?}");
+            assert!(out.starts_with(usage), "{args:?}: {out}");
+        }
     }
 }

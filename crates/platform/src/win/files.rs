@@ -2,10 +2,15 @@
 //! Windows.
 
 use std::io;
+use std::os::windows::io::AsRawHandle;
 use std::path::Path;
+use std::ptr::{null, null_mut};
 use std::time::Duration;
 
+use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH};
+use windows_sys::Win32::System::Ioctl::FSCTL_SET_SPARSE;
+use windows_sys::Win32::System::IO::DeviceIoControl;
 
 use super::wide;
 
@@ -113,6 +118,22 @@ pub(crate) fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     let (from, to) = (wide_path(from)?, wide_path(to)?);
     // SAFETY: both names are NUL-terminated and outlive the call, which only reads them.
     if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Marks the open file sparse with `DeviceIoControl(FSCTL_SET_SPARSE)`, so that a length set past its end takes no
+/// space (ruling ST-4). A refusal (a volume that cannot hold a sparse file) is `io::Error::last_os_error()` read at
+/// once after the call. Def: ST-4. Use: ST-4 (`make_sparse_file`).
+pub(crate) fn mark_sparse(file: &std::fs::File) -> io::Result<()> {
+    let handle = file.as_raw_handle() as HANDLE;
+    let mut returned = 0u32;
+    // SAFETY: the handle is open and owned by `file`, which outlives the call; the input and output buffers and the
+    // overlapped structure are null, so the call is synchronous and writes only to `returned`, a local that lives on.
+    let marked =
+        unsafe { DeviceIoControl(handle, FSCTL_SET_SPARSE, null(), 0, null_mut(), 0, &mut returned, null_mut()) };
+    if marked == 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(())

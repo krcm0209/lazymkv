@@ -434,6 +434,31 @@ pub fn rename_replacing(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// Makes the file `path` new, of length `len`, taking no space for its bytes where the system allows it (ruling ST-4).
+/// It never opens an existing file: one that is there is `ErrorKind::AlreadyExists`. On Windows the file is first
+/// marked sparse with `DeviceIoControl(FSCTL_SET_SPARSE)`, and a refused mark is the error; elsewhere a file whose
+/// length is set past its end is sparse already. Then the length is set. A failure after the file was made removes
+/// it, best effort, and returns that failure's error. Def: ST-4. Use: the disc tree's stand-ins for clips.
+pub fn make_sparse_file(path: &Path, len: u64) -> io::Result<()> {
+    let file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    let made = mark_sparse(&file).and_then(|()| file.set_len(len));
+    drop(file);
+    if made.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    made
+}
+
+#[cfg(windows)]
+fn mark_sparse(file: &std::fs::File) -> io::Result<()> {
+    win::mark_sparse(file)
+}
+
+#[cfg(not(windows))]
+fn mark_sparse(_file: &std::fs::File) -> io::Result<()> {
+    Ok(())
+}
+
 #[cfg(test)]
 #[allow(dead_code)] // ci_factor, skip and cue serve the Windows tests, so the other systems never call them
 mod testutil;
@@ -446,6 +471,28 @@ mod tests {
 
     use super::*;
     use lazymkv_core::testsupport::Scratch;
+
+    #[test]
+    fn make_sparse_file_sets_the_length_and_refuses_an_existing_file() {
+        let scratch = Scratch::new("sparse");
+        let dir = &scratch.0;
+        let path = dir.join("clip.m2ts");
+        make_sparse_file(&path, 3_000_000_000).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().len(), 3_000_000_000);
+        let empty = dir.join("empty.m2ts");
+        make_sparse_file(&empty, 0).unwrap();
+        assert_eq!(fs::metadata(&empty).unwrap().len(), 0);
+        let taken = dir.join("taken.m2ts");
+        fs::write(&taken, "old").unwrap();
+        let error = make_sparse_file(&taken, 10).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&taken).unwrap(), b"old");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert!(fs::metadata(&path).unwrap().blocks() * 512 < 1024 * 1024, "the stand-in holds blocks");
+        }
+    }
 
     #[test]
     fn write_atomic_replaces_the_file_whole() {
