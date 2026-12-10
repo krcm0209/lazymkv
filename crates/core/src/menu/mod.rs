@@ -11,6 +11,7 @@
 
 pub mod answer;
 pub mod log;
+pub mod merge;
 mod mpls;
 mod role;
 mod scan;

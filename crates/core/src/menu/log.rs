@@ -19,7 +19,7 @@ pub const SUBTITLE_NONE: i64 = 4095;
 /// A final state whose media clock (seconds) is below this has not played the film.
 pub const CLOCK_RUNNING: f64 = 1.0;
 
-const NO_WAITED_PLAYLIST: &str = "the awaited playlist did not start and no other did";
+pub(super) const NO_WAITED_PLAYLIST: &str = "the awaited playlist did not start and no other did";
 
 #[derive(Clone, Debug, PartialEq)]
 struct State {

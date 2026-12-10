@@ -368,7 +368,7 @@ pub fn validate(map: &Value) -> Vec<String> {
 
 /// The writer's `effects_equal` over two raw effect objects, with Python's `==` (`py_eq`): the same playlist, audio and
 /// `subtitle_shown`, and the same subtitle when `subtitle_shown` is truthy (`py_truthy`). A missing key is null.
-fn py_effects_equal(a: &Map<String, Value>, b: &Map<String, Value>) -> bool {
+pub(super) fn py_effects_equal(a: &Map<String, Value>, b: &Map<String, Value>) -> bool {
     let same = |key: &str| py_eq(a.get(key).unwrap_or(&NULL), b.get(key).unwrap_or(&NULL));
     if !same("playlist") || !same("audio") || !same("subtitle_shown") {
         return false;
