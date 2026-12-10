@@ -94,26 +94,29 @@ fn refusal_words(refused: SessionRefused) -> String {
     }
 }
 
-/// The scripted entries of `map`, in the trial's order (Play first when it has a script, then the choices that have
-/// an id and a script, in map order), each with the script's bytes as the map folder holds them (FR-9). An entry
-/// whose script the map format refuses, that leads out of the map folder or that cannot be read fails the whole call,
-/// before any session is made.
-fn scripted(map: &Value, map_dir: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
-    let mut entries = Vec::new();
-    for id in settle::ordered(map, |_| true) {
-        let Some(entry) = settle::entry_by_id(map, &id) else { continue };
-        let script = entry.get("script").and_then(Value::as_str);
-        if entry.get("script").is_none_or(Value::is_null) {
-            continue;
-        }
-        let unreadable = || "an entry's script is missing or not allowed".to_string();
-        if script_problem(map_dir, script).is_some() {
-            return Err(unreadable());
-        }
-        let bytes = read_plain(&map_dir.join(script.unwrap_or_default()), SCRIPT_MAX_BYTES).map_err(|_| unreadable())?;
-        entries.push((id, bytes));
+/// The ids of `map`'s entries that have a script, in the trial's order (Play first, then the choices in map order).
+fn scripted_ids(map: &Value) -> Vec<String> {
+    let has_script = |id: &String| {
+        settle::entry_by_id(map, id).is_some_and(|entry| entry.get("script").is_some_and(|script| !script.is_null()))
+    };
+    settle::ordered(map, |_| true).into_iter().filter(has_script).collect()
+}
+
+/// The script of entry `id`, as the map folder holds it (FR-9). An entry whose script the map format refuses, that
+/// leads out of the map folder or that cannot be read gives the fixed sentence.
+fn script_of(map: &Value, map_dir: &Path, id: &str) -> Result<Vec<u8>, String> {
+    let unreadable = || "an entry's script is missing or not allowed".to_string();
+    let script = settle::entry_by_id(map, id).and_then(|entry| entry.get("script")).and_then(Value::as_str);
+    if script_problem(map_dir, script).is_some() {
+        return Err(unreadable());
     }
-    Ok(entries)
+    read_plain(&map_dir.join(script.unwrap_or_default()), SCRIPT_MAX_BYTES).map_err(|_| unreadable())
+}
+
+/// Whether the session folder's `script.txt` is `script` byte for byte, read as the builder reads it (a plain file of
+/// at most `SCRIPT_MAX_BYTES`; FR-9). A missing, linked or changed file is not.
+fn script_kept(folder: &Path, script: &[u8]) -> bool {
+    read_plain(&folder.join("script.txt"), SCRIPT_MAX_BYTES).is_ok_and(|read| read == script)
 }
 
 /// Plays the map's scripted entries `plan.runs` times each, one session after the other (ST-7: the session
@@ -121,8 +124,10 @@ fn scripted(map: &Value, map_dir: &Path) -> Result<Vec<(String, Vec<u8>)>, Strin
 /// profile is the map's `made.profile` (ST-10) and each session is given the map's script byte for byte (FR-9) and
 /// keeps no picture (ST-11). A session that is refused is a run that did not run, with the refusal's words as its
 /// effect's error; a runtime whose files changed ends the replay. Err is a fixed sentence: the map does not read, it
-/// names no player profile, a name is not plain, the folder exists, an entry's script cannot be read, an id of
-/// `only` names no scripted entry, there is nothing to replay, or the runtime changed. Nothing is written to the map.
+/// names no player profile, a name is not plain, the folder exists, the script of a replayed entry cannot be read, an
+/// id of `only` names no scripted entry, there is nothing to replay, `cancel` says so before a run (`cancelled`), the
+/// runtime changed, or a session folder was replaced while its run went on. A run whose session folder no longer holds
+/// the map's script byte for byte gives no effect (`another script`, FR-9). Nothing is written to the map.
 pub fn replay_map(
     rt: &Runtime,
     guard: &dyn ProcessGuard,
@@ -141,20 +146,27 @@ pub fn replay_map(
     if fs::symlink_metadata(&sessions).is_ok() {
         return Err("the replay folder exists".to_string());
     }
-    let mut entries = scripted(&map, plan.map_dir)?;
+    let mut ids = scripted_ids(&map);
     if let Some(only) = plan.only {
-        if let Some(unknown) = only.iter().find(|id| !entries.iter().any(|(entry, _)| entry == *id)) {
+        if let Some(unknown) = only.iter().find(|id| !ids.contains(id)) {
             return Err(format!("nothing to replay with id {unknown}"));
         }
-        entries.retain(|(id, _)| only.iter().any(|named| named == id));
+        ids.retain(|id| only.contains(id));
     }
-    if entries.is_empty() {
+    if ids.is_empty() {
         return Err("the map has nothing to replay".to_string());
     }
+    let entries: Vec<(String, Vec<u8>)> = ids
+        .into_iter()
+        .map(|id| script_of(&map, plan.map_dir, &id).map(|script| (id, script)))
+        .collect::<Result<_, _>>()?;
     let mut done = Vec::new();
     for (id, script) in &entries {
         let mut runs = Vec::new();
         for k in 1..=plan.runs {
+            if cancel() {
+                return Err("cancelled".to_string());
+            }
             let name = format!("{id}-{k}");
             let session = format!("{}/{name}", plan.folder);
             let full = format!("{}/{session}", plan.job);
@@ -167,13 +179,20 @@ pub fn replay_map(
                 pictures: Pictures::Drop,
             };
             runs.push(match run_session(rt, guard, cancel, &req) {
+                Ok(end) if end.skipped.iter().any(|(name, _)| name == ".") => {
+                    return Err("a session folder was replaced".to_string());
+                }
                 Ok(end) => RunOutcome {
                     session,
                     exit: end.exit,
                     ran: end.ran,
                     left: end.left,
                     seconds: end.seconds,
-                    effect: effect_of(&parse(&end.log)).map_err(str::to_string),
+                    effect: if script_kept(&end.folder, script) {
+                        effect_of(&parse(&end.log)).map_err(str::to_string)
+                    } else {
+                        Err("another script".to_string())
+                    },
                 },
                 Err(SessionRefused::RuntimeChanged(_)) => return Err("the runtime's files changed".to_string()),
                 Err(refused) => RunOutcome {
@@ -224,4 +243,29 @@ pub fn replay_runs(entries: &[EntryRuns]) -> BTreeMap<String, Vec<ReplayRun>> {
             (entry.id.clone(), runs.collect())
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lazymkv_core::testsupport::Scratch;
+
+    #[test]
+    fn a_session_script_is_kept_only_when_it_is_the_maps_script_byte_for_byte() {
+        let scratch = Scratch::new("replay-script-kept");
+        let folder = scratch.0.join("session");
+        fs::create_dir(&folder).unwrap();
+        assert!(!script_kept(&folder, b"key ENTER\n"), "missing");
+        fs::write(folder.join("script.txt"), b"key ENTER\n").unwrap();
+        assert!(script_kept(&folder, b"key ENTER\n"));
+        fs::write(folder.join("script.txt"), b"key ENTER\r\n").unwrap();
+        assert!(!script_kept(&folder, b"key ENTER\n"), "changed");
+        fs::remove_file(folder.join("script.txt")).unwrap();
+        fs::write(scratch.0.join("other.txt"), b"key ENTER\n").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(scratch.0.join("other.txt"), folder.join("script.txt")).unwrap();
+            assert!(!script_kept(&folder, b"key ENTER\n"), "a link");
+        }
+    }
 }

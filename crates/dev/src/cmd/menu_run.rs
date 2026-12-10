@@ -5,13 +5,14 @@
 //!
 //! `lazymkv-dev menu replay MAP --runtime FILE --disc NAME --job NAME [--runs N] [--only ID]... [--apply]` (Task 6)
 //! plays a map's scripted entries again, `--runs` times each (1 to 9, 3 when not given), as the sessions
-//! `JOB/replay-N/ID-K` of the runtime (`replay-N` is the first free folder), and prints one line for each entry,
-//! `ID VERDICT runs=N seconds=S`, then `REPLAY ok|failed entries=N equal=K`. Without `--apply` the map is never
-//! written and the exit is 0 only when every entry is `equal`. With `--apply` the runs are given to `apply_replays`
-//! (never when a session left a process running, FR-14) and `replay replayed=N failed=N` comes before the last line;
-//! the exit is 0 when `apply_replays` succeeded. A failure before any entry ran, or a refused apply, prints one last
-//! line `REPLAY failed: REASON` and exits 1; an argument fault is a usage error (exit 2). No line holds a path, a
-//! label or a log line.
+//! `JOB/replay-N/ID-K` of the runtime (N is the folder's number, the first free one, and K the run), and prints one
+//! line for each entry, `ID VERDICT runs=N seconds=S`, then `REPLAY ok|failed entries=N equal=K`. Without `--apply`
+//! the map is never written and the exit is 0 (`REPLAY ok`) only when every entry is `equal`. With `--apply` the runs
+//! are given to `apply_replays` (never when a session left a process running, FR-14, or did not run) and `replay
+//! replayed=N failed=N` comes before the last line, which is `REPLAY ok` with exit 0 when `apply_replays` succeeded,
+//! whatever it promoted (T6-1). A failure before any entry ran, or a refused apply, prints one last line `REPLAY
+//! failed: REASON` and exits 1; an argument fault is a usage error (exit 2). No line holds a path, a label or a log
+//! line.
 
 use super::menu::{NAME, USAGE};
 use crate::evidence::Ctx;
@@ -93,7 +94,7 @@ pub(super) const REPLAY_USAGE: &str =
 
 /// What `replay -h` prints after the usage line.
 pub(super) const REPLAY_HELP: &str = "
-Plays every scripted entry of the menu map MAP again, N times each, as the sessions JOB/replay-K/ID-N of the runtime
+Plays every scripted entry of the menu map MAP again, K times each, as the sessions JOB/replay-N/ID-K of the runtime
 in FILE on the disc tree NAME, and prints `ID VERDICT runs=N seconds=S` for each entry: VERDICT is `equal` (every run
 gives the map's effect), `differs`, `no-effect`, `not-run` or `no-stored-effect`. The last line is `REPLAY ok entries=N
 equal=K` or `REPLAY failed entries=N equal=K`, or `REPLAY failed: REASON` when nothing could be played. No path,
@@ -106,13 +107,13 @@ optional arguments:
   -h, --help  show this help message and exit
   --runtime FILE  the runtime file
   --disc NAME     the disc tree below ROOT/disc
-  --job NAME      the job below ROOT/run; the sessions go to a new folder replay-K below it
-  --runs N        the runs of each entry, 1 to 9 (default 3)
+  --job NAME      the job below ROOT/run; the sessions go to a new folder replay-N below it
+  --runs N        the runs K of each entry, 1 to 9 (default 3)
   --only ID       replay this entry only; may be given more than once
   --apply         give the runs to the map builder, which promotes the entries whose runs all agree with the map
-                  (refused when a session left a process running); prints `replay replayed=N failed=N`
+                  (refused when a session left a process running or did not run); prints `replay replayed=N failed=N`
 
-exit status: without --apply 0 when every entry is equal, else 1; with --apply 0 when the runs were applied, else 1;
+exit status: without --apply 0 when every entry is equal, else 1; with --apply 0 when the runs were applied (last line REPLAY ok), else 1;
 2 for an argument error.
 ";
 
@@ -213,8 +214,12 @@ pub(super) fn run_replay(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &
     }
     let mut code = i32::from(equal != entries.len());
     if apply {
-        if entries.iter().flat_map(|entry| &entry.runs).any(|run| run.left >= 1) {
+        let runs = || entries.iter().flat_map(|entry| &entry.runs);
+        if runs().any(|run| run.left >= 1) {
             return failed(out, "a session left a process running");
+        }
+        if runs().any(|run| !run.ran) {
+            return failed(out, "a session did not run");
         }
         match apply_replays(&map_dir, &sessions, &replay_runs(&entries)) {
             Ok(report) => {
@@ -224,7 +229,8 @@ pub(super) fn run_replay(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &
             Err(error) => return failed(out, &error.0),
         }
     }
-    let word = if equal == entries.len() { "ok" } else { "failed" };
+    // T6-1: the word follows the exit code.
+    let word = if code == 0 { "ok" } else { "failed" };
     let _ = writeln!(out, "REPLAY {word} entries={} equal={equal}", entries.len());
     code
 }

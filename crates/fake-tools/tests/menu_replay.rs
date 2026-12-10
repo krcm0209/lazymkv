@@ -17,7 +17,7 @@ use lazymkv_tools::menu_run::replay::{replay_map, replay_runs, verdict, EntryRun
 use serde_json::{json, Value};
 
 /// The scripts of the made-up map: Play enters, a choice goes down first.
-const PLAY_SCRIPT: &[u8] = b"key ENTER\nuntil PLAYLIST 800 30000\nstate\n";
+const PLAY_SCRIPT: &[u8] = b"key ENTER\nuntil PLAYLIST 800 30000\nshot a1\nstate\n";
 const C001_SCRIPT: &[u8] = b"key DOWN\nkey ENTER\nuntil PLAYLIST 800 30000\nstate\n";
 
 fn check() -> Value {
@@ -111,6 +111,14 @@ fn every_replay_session_holds_the_maps_script_and_no_picture() {
             }
         }
         assert_eq!(fs::read(map_dir.join("scripts/c001.txt")).unwrap(), C001_SCRIPT);
+        // Play's script takes a picture; a replay keeps none (ST-11), neither as a .ppm nor as a .png.
+        let folder = m.session_dir("job/replay-1/play-1");
+        let left: Vec<String> = fs::read_dir(&folder)
+            .unwrap()
+            .map(|file| file.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains("a1"))
+            .collect();
+        assert!(left.is_empty(), "{form}: {left:?}");
     }
 }
 
@@ -274,4 +282,60 @@ fn a_replay_that_cannot_start_prints_one_failed_line_and_exits_1() {
     fs::write(m.root().join(DRIVER_NAME), b"changed").unwrap();
     let (code, out, _) = verb(&m, &map_dir, &[]);
     assert_eq!((code, out.as_str()), (1, "REPLAY failed: the runtime's files changed\n"));
+}
+
+#[test]
+fn a_cancel_before_a_run_ends_the_replay() {
+    let m = runtime("replay-cancel", "last-line");
+    let map_dir = made_map(&m, true);
+    let cancelled = replay_map(&m.rt, &*native_guard(), &|| true, &plan(&map_dir, 3));
+    assert_eq!(cancelled, Err("cancelled".to_string()));
+    assert!(!m.session_dir("job/replay-1/play-1").exists());
+}
+
+#[test]
+fn only_is_applied_before_the_scripts_are_read() {
+    let m = runtime("replay-only-script", "last-line");
+    let map_dir = made_map(&m, true);
+    fs::remove_file(map_dir.join("scripts/c001.txt")).unwrap();
+    let only = vec!["play".to_string()];
+    let kept = replay_map(&m.rt, &*native_guard(), &|| false, &ReplayPlan { only: Some(&only), ..plan(&map_dir, 1) });
+    assert_eq!(names(&kept.unwrap()), ["play"]);
+    let named = vec!["c001".to_string()];
+    let plan = ReplayPlan { only: Some(&named), folder: "replay-2", ..plan(&map_dir, 1) };
+    let refused = replay_map(&m.rt, &*native_guard(), &|| false, &plan);
+    assert_eq!(refused, Err("an entry's script is missing or not allowed".to_string()));
+    assert!(!m.session_dir("job/replay-2").exists());
+}
+
+#[test]
+fn with_apply_the_last_line_follows_the_exit_code() {
+    let m = runtime("replay-verb-differs", "last-line");
+    let map_dir = made_map(&m, true);
+    let menu = fs::read_to_string(m.root().join("disc/d01/fake-menu.json")).unwrap();
+    fs::write(m.root().join("disc/d01/fake-menu.json"), menu.replace("\"audio\":2", "\"audio\":3")).unwrap();
+    let before = fs::read(map_dir.join(FILE_NAME)).unwrap();
+    let (code, out, _) = verb(&m, &map_dir, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert_eq!(out.lines().last(), Some("REPLAY failed entries=2 equal=1"), "{out}");
+    assert_eq!(fs::read(map_dir.join(FILE_NAME)).unwrap(), before);
+    let (code, out, _) = verb(&m, &map_dir, &["--apply"]);
+    assert_eq!(code, 0, "{out}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(&lines[2..], ["replay replayed=1 failed=1", "REPLAY ok entries=2 equal=1"], "{out}");
+    let map = load_map(&map_dir).unwrap();
+    assert_eq!(map["play"]["check"]["level"], "replayed");
+    assert_eq!(map["choices"][0]["check"]["level"], "checked");
+}
+
+#[test]
+fn apply_is_refused_when_a_run_did_not_run() {
+    let m = runtime_with("replay-verb-busy", "last-line", Some("busy"));
+    let map_dir = made_map(&m, true);
+    let before = fs::read(map_dir.join(FILE_NAME)).unwrap();
+    let (code, out, err) = verb(&m, &map_dir, &["--apply"]);
+    assert_eq!((code, err.as_str()), (1, ""), "{out}");
+    assert_eq!(out.lines().last(), Some("REPLAY failed: a session did not run"), "{out}");
+    assert!(!out.contains("replay replayed"), "{out}");
+    assert_eq!(fs::read(map_dir.join(FILE_NAME)).unwrap(), before);
 }
