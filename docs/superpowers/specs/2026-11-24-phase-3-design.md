@@ -446,9 +446,10 @@ agreeing segment map and duration (T36-E9, with the owner's yes of 2026-12-09). 
 source file the copy's scan lists under the title's number in it (T36-E10). After a second read failure the partial copy
 is deleted before the fallback (T36-R15). An extraction holds the disc phase's turn as well as the file-phase slot
 (T36-R16). A title that was never extracted cannot be given a role later, and a kept copy is not extracted again after
-filing (T36-R21, T36-E21). A DVD is not copied, since no DVD was tried (T36-R25). The owner approved the plan on
-2026-12-08 with the recommended answer to each of its two questions; of the execution rulings (T36-E) only T36-E9 is
-ruled on by the owner.
+filing (T36-R21, T36-E21). A DVD is not copied (T36-R25): no DVD was tried before the build, and the DVD tried on
+2026-12-10 was copied by MakeMKV 2.1.0 only as one image file, which copy mode cannot use; the owner left it so. The
+owner approved the plan on 2026-12-08 with the recommended answer to each of its two questions; of the execution rulings
+(T36-E) only T36-E9 is ruled on by the owner.
 
 ## 11. IPC and lazymkvctl
 

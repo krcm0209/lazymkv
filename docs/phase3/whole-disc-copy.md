@@ -1,7 +1,7 @@
 # Phase 3, pull request 6: whole-disc copy
 
-These are the notes of pull request 6 of phase 3, the draft pull request krcm0209/lazymkv#56, branch
-`phase-3-whole-disc-copy`. It was cut at `d8385a2` (main `d627a87` and the plan). The design is
+These are the notes of pull request 6 of phase 3, krcm0209/lazymkv#56, branch `phase-3-whole-disc-copy`. The owner
+merged it on 2026-12-09 as main `f0c8c12`. It was cut at `d8385a2` (main `d627a87` and the plan). The design is
 `docs/superpowers/specs/2026-11-24-phase-3-design.md` ("the design"), part 10, and the plan is
 `docs/superpowers/plans/2026-12-08-phase-3-pr6-whole-disc-copy.md` ("the plan"). These notes are written for the owner
 and for whoever builds copy mode. "Ruling" below means a decision with its reason and its cost if it is wrong. The
@@ -13,7 +13,8 @@ UHDs are two discs captured before, and a DVD is in the trial.
 The note has two parts. The build's part comes first: what this pull request delivers, how copy mode looks to the
 owner, the rulings, the whole-branch review, the new sentences, what is for the owner to check, the known limits, what
 pull request 7 takes from this one, and the tests. The trial's part follows under "The trial", as it was written while
-the trial ran; its rulings T36-E1 and T36-E4 to T36-E11 are there.
+the trial ran; its rulings T36-E1 and T36-E4 to T36-E11 are there. A third part, "After the merge", was added on
+2026-12-10: CI, the trial's folders, and the DVD.
 
 The build ran on 2026-12-09 on the owner's "Yes, build it" (T36-E9). The head of its code is `01b4a0c`. The owner
 said "Yes, push it" the same day, and the branch was pushed with these notes as the draft pull request.
@@ -210,9 +211,14 @@ The IDs, keys and paths below are made up. `S:\staging` stands for the staging r
   is ruled, and Tasks 2 to 13 ran.
 - 2026-12-09, "Yes, push it", to "Push the branch and open a draft pull request?": the push and the draft pull
   request.
+- 2026-12-09: the owner marked the pull request ready and merged it.
+- 2026-12-09, "Yes, delete all", to "Delete the trial's three folders on staging for good?": the three folders are
+  deleted.
+- 2026-12-10, "DVD is in": the trial's DVD step.
+- 2026-12-10, "Leave as built", to "Should copy mode be built for DVDs too?": T36-R25 stays as built.
 
-The owner has ruled on T36-E9 and on no other execution ruling. The word to mark the pull request ready is still to
-come.
+The owner has ruled on T36-E9 and on no other execution ruling. The last three answers are told under "After the
+merge".
 
 ## Rulings
 
@@ -224,7 +230,7 @@ with the execution ruling that amended each. The execution rulings come from the
 - **T36-R1 (when the trial passes).** The gate of four points per disc. Applied twice: under 2.0.0 it did not pass;
   under 2.1.0 disc B passed and disc A passed only with T36-E9, which the owner accepted.
 - **T36-R2 (the trial's tools).** Phase 0's scripts, with the new script of T36-E4 and the changes of T36-E6 and T36-E7.
-- **T36-R3 (what the trial records).** F1 to F10; F9, the DVD, was not run.
+- **T36-R3 (what the trial records).** F1 to F10; F9, the DVD, was run after the merge (see "After the merge").
 - **T36-R4 (order and room).** Amended by T36-E5: no copy was deleted between the discs.
 - **T36-R5 (no new reducer row).** Kept: `crates/core/src/job.rs` is unchanged on the branch.
 - **T36-R6 (the copy's messages).** A copy is done with `MSG:5070` or `MSG:5079` and no `MSG:5069`. Amended by
@@ -254,7 +260,9 @@ with the execution ruling that amended each. The execution rulings come from the
 - **T36-R22 (`cancel`).** The two rows are built.
 - **T36-R23 (waits).** Built; T36-E20 adds a return to Copying in `space_freed`.
 - **T36-R24 (the hold is fed by the engine).** Built, with a refeed when the hold could not be persisted.
-- **T36-R25 (a DVD).** No DVD was tried, so a DVD is never copied. T36-E17 gives its failure its own sentence.
+- **T36-R25 (a DVD).** No DVD was tried before the build, so a DVD is never copied. The DVD tried after the merge was
+  copied only in a form copy mode cannot use, and the owner left this as built (see "After the merge"). T36-E17 gives
+  its failure its own sentence.
 - **T36-R26 (the five tests).** Moved; T36-E22 for one test's device and one scenario's layout.
 - **T36-R27 (known limit: `compare-job`).** Stands (see "Known limits").
 - **T36-R28 (the plan an extraction works from).** Amended by T36-E23: when the plan cannot be made again, nothing is
@@ -458,9 +466,9 @@ The plan's Review Focus, each with its test: a restart between the copy and its 
    clips. The choice: accept this reading, or narrow the code to the words.
 7. **The sheet does not show that a title was never extracted.** The owner learns it only from the refusal (sentence
    23 or 14). Showing it needs new words.
-8. **Still owed from the trial:** the DVD (step 9, which needs a disc); a one-minute scan of disc A under MakeMKV
-   2.1.0; the three trial folders on the staging share, about 463 GB, each deleted only with the owner's yes after
-   its listing; and the engine's scheduled task, which was left not running (T36-E1).
+8. **Still owed from the trial:** a one-minute scan of disc A under MakeMKV 2.1.0, and the engine's scheduled task,
+   which was left not running (T36-E1). The DVD was run and the three trial folders were deleted after the merge (see
+   "After the merge").
 9. **After the merge:** `crates/engine/src/steps.rs` is about 4500 lines; the copy and extraction steps, about 900,
    could move to their own module.
 10. **The execution rulings other than T36-E9 are not ruled on.** Those that change what the owner sees: T36-E17,
@@ -475,8 +483,9 @@ The plan's Review Focus, each with its test: a restart between the copy and its 
 - **A TV plan in copy mode** is copied and held, and can then only be kept or discarded until phase 4 (T36-R20). Its
   sheet's last line, `ONLY_DISCARD`, ends with "Its rip is kept.", where it is a copy. No whole job tests a TV plan in
   copy mode: it reaches copy mode only with no title, which needs a new family of scenarios.
-- **A DVD is never copied** (T36-R25): no DVD's copy was seen to scan. A DVD in copy mode still passes the copy's space
-  check for the disc's size first, so it can wait for staging room it does not need.
+- **A DVD is never copied** (T36-R25). MakeMKV 2.1.0 copies a DVD only as one image file, which copy mode as built
+  cannot use, and the owner left it so on 2026-12-10 (see "After the merge"). A DVD in copy mode still passes the
+  copy's space check for the disc's size first, so it can wait for staging room it does not need.
 - **An approval still waiting for its turn when the engine restarts is lost** and must be given again. The same holds
   for a gate's approval waiting for the slot, since phase 2.
 - **`lazymkv-dev compare-job` and `copy_hash_errors`.** Whether `compare-job` shows `copy_hash_errors` as a difference
@@ -523,8 +532,9 @@ The acceptance job of design part 14.2, item 5: one real film through copy mode 
 - the hold and its sheet as the owner sees them: the path to play, the guided run's lack of a last question (item 1);
 - the open points above, among them the `NOT_WANTED_LINE` words and whether `compare-job` shows `copy_hash_errors`.
 
-Not tied to a pull request: a second extraction from a kept copy (T36-R21); a DVD in copy mode, once a DVD's copy is
-seen to scan; a replay that gives a fallen-back plan (T36-R27).
+Not tied to a pull request: a second extraction from a kept copy (T36-R21); a DVD in copy mode, which needs its own
+form of copy and which the owner left as built on 2026-12-10 (see "After the merge"); a replay that gives a
+fallen-back plan (T36-R27).
 
 ## Tests
 
@@ -569,8 +579,9 @@ and `movie-direct-no-title` under `corpus/scenarios/`. Every value in them is ma
 `engine_disc_phase.rs`, `engine_file_phase.rs`, `engine_review.rs`, `engine_restart.rs`, `engine_refile.rs` and
 `makemkv_driver.rs`, and to the unit tests of the crates touched.
 
-CI on the three systems runs on the pull request for the first time; the Windows-only paths were not compiled before
-it. Its results are on the pull request, not in these notes.
+CI on the three systems ran on the pull request for the first time; the Windows-only paths were not compiled before
+it. Its first run failed on Linux in three tests of `copy_scenarios.rs`, and after one test-only fix every check
+passed (see "After the merge").
 
 ## The trial
 
@@ -840,7 +851,7 @@ So what the copies made by 2.0.0 showed holds for a copy made by 2.1.0, on this 
 ### What was not run
 
 - **The DVD (F9).** It needs a third disc from the owner. T36-R25 keeps the form the plan gives it for "no DVD's
-  copy was seen to scan": copy mode makes no copy of a DVD.
+  copy was seen to scan": copy mode makes no copy of a DVD. (It was run on 2026-12-10: see "After the merge".)
 - **A scan of disc A under 2.1.0.** See "The two scans compared".
 - **A rip of a disc under 2.1.0.** The first job of the engine under 2.1.0 will be one.
 
@@ -894,10 +905,87 @@ So what the copies made by 2.0.0 showed holds for a copy made by 2.1.0, on this 
 
 In the trial's folders: the two copies (91 GB and 87 GB), the two extracted films (68 GB and 65 GB), and the second
 copy of disc B with its extracted film (87 GB and 65 GB). That is about 463 GB. All of it is deleted when the owner
-says so, after the folders are listed.
+says so, after the folders are listed. (It was deleted on 2026-12-09: see "After the merge".)
 
 ### What the build takes from the trial
 
 The plan carries these under "What the trial gave": T36-R6 as written; T36-R12 widened by T36-E9; the index guard
 kept (T36-R17) with the copy's scan's file (T36-E10); no copy of a DVD (T36-R25); and no `CINFO:32` in a copy's
 scan.
+
+## After the merge
+
+The owner merged pull request krcm0209/lazymkv#56 on 2026-12-09 as main `f0c8c12`. This part was added on 2026-12-10,
+by a pull request of its own that changes documents only. It tells what happened between the push and that day.
+
+### CI
+
+The first run failed on Linux, in three tests of `crates/fake-tools/tests/copy_scenarios.rs` (Task 6's file). Each
+failed with "Text file busy" at the start of a freshly copied stand-in program. The file's two process starts were
+bare `Command`s. Every other direct run of a copied stand-in goes through `lazymkv_engine::testkit::retry_busy`
+(Rulings R29.c3 and R29.c4), and the Mac never shows this failure. The fix is commit `cfe656d` of the branch, a
+test-only change: both starts go through `retry_busy`. On that commit every check passed, among them the tests on
+Linux, macOS and Windows. The squash `f0c8c12` has the tree of `cfe656d`.
+
+### The trial's folders
+
+On 2026-12-09 the three trial folders on the staging share were listed: `copy-trial-a` (148.2 GiB), `copy-trial-b`
+and `copy-trial-b2` (141.5 GiB each), each holding `backup` and `extract`. The owner answered "Yes, delete all". The
+three folders were deleted in the desktop session by a one-off script. It takes only those three names, directly
+under the staging folder, and only a folder that holds exactly `backup` and `extract`. The share's other folders
+were not touched, and a listing after the deletion shows them.
+
+### The DVD (fact F9)
+
+Run on 2026-12-10 with one DVD of the owner's, under the slug `copy-trial-dvd`, with MakeMKV 2.1.0 and the trial's
+drive. `record-disc.ps1` and `backup-disc.ps1` ran as they are. Two one-off scripts ran the probes of ruling T36-E28
+below; they are not in the repository.
+
+| Run | Result |
+|---|---|
+| The disc's scan | Exit 0, 70.2 s, 785 lines, `MSG:5011`, 7 titles: one of 1:50:06, six of about 2 to 3 minutes. |
+| The copy into a folder created first | Refused: exit 0 after 6 s, codes 1005 1004 1011 5072 5068 5069 5080. |
+| The copy into a path that does not exist | Done: exit 0, 611 s, 22,678 lines, codes 1005 1004 1011 5072 5070 5081. |
+| `info file:` on what the copy left | Exit 10 after 6.8 s, 24 lines, no title. |
+| `info iso:` on what the copy left | Exit 0, 15.3 s, 763 lines, `MSG:5011`, 7 titles. |
+
+- **The refused copy.** `backup-disc.ps1` creates the destination folder empty before the call, as it did for the
+  three UHD copies. For the DVD MakeMKV printed `MSG:5068`, "Folder ... already contains a backup, please choose
+  another folder", then `MSG:5069`. Nothing was written.
+- **The copy that worked.** The same command, with a destination that does not exist before the call. It printed no
+  read error (`MSG:2003`), and the longest gap between two lines was 13.3 s. It left one file at that path, with no
+  folder and no extension: 4,557,701,120 bytes, 7.1 MiB/s. So for a DVD the destination is an image file, and
+  `MSG:5068` meant that the path exists.
+- **The two scans of that file.** Named as a folder copy (`file:`, as copy mode names a copy) the scan ended at once
+  with exit 10 and no message after its two start-up lines. Named as an image (`iso:`) it listed the disc's 7 titles.
+  `compare-scans` of the disc's scan and the image's scan: 7 titles on each side, 7 in common, none on one side only.
+  Every `TINFO`, `SINFO`, `CINFO` and `TCOUNT` line of the image's scan equals the disc's, the volume name among
+  them. The disc's scan alone has six `MSG:1003` lines, one `MSG:1011` and three `MSG:2003` lines (a scrambled sector
+  read without authentication); they did not stop it.
+- **Not run.** No title was extracted from the image; the plan's DVD step has no extraction. So whether
+  `mkv iso:` gives a file that reconciles with the disc's scan is not known.
+
+**What it means.** MakeMKV 2.1.0 copies a DVD whole only as one image file, into a path that does not exist, and
+scans the copy only when it is named as an image. Copy mode as built expects a folder with `BDMV` in it and names the
+copy `file:` for its scan and its extractions. It cannot use a DVD's copy. T36-R25 as built is therefore right for
+the copy mode that exists: a DVD takes the fallback at once (sentences 8 and 22).
+
+**The owner's answer.** Asked "Should copy mode be built for DVDs too?", the owner answered "Leave as built" on
+2026-12-10. A later build of copy mode for a DVD would need: a destination path that does not exist before the copy;
+one image file where the completeness check and the review's play path expect a folder with `BDMV`; `iso:` for the
+copy's scan and its extractions; and first a trial of an extraction from the image.
+
+- **Ruling T36-E28.** One probe more with the DVD in: the same copy command into a path that does not exist before
+  the call, and a scan of what it leaves, first as `file:` and then, when that gave no title, as `iso:`. Why:
+  `MSG:5068` on an empty folder does not tell whether MakeMKV cannot copy a DVD or only objects to a destination
+  that exists, and the three UHD copies went into folders created the same way. Cost if wrong: about 15 minutes of
+  the mini PC and 5 GB on staging.
+
+The recordings are in the private evidence clone under `copy-trial-dvd`. On staging the folder `copy-trial-dvd`
+holds the image (4.6 GB) and the empty folder of the refused copy. It is deleted when the owner says so, after it is
+listed.
+
+### What is still owed
+
+A one-minute scan of disc A under MakeMKV 2.1.0, which needs the disc. The engine's scheduled task on the mini PC is
+still not running (T36-E1).
