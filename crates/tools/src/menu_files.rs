@@ -46,10 +46,10 @@ pub fn size_text(bytes: u64) -> String {
 /// Copy the menu files of the disc at `root` (listed in `files`) into `<job_dir>/menu-files`, whole or not at all
 /// (KF-6 to KF-9). First a leftover `<job_dir>/menu-files.lazymkv-new` of any kind is removed; only then is
 /// `<job_dir>/menu-files` looked at: a folder is `AlreadyKept`, anything else `Failed`, and absent goes on (KF-9,
-/// KF-E3: so a leftover goes even beside a kept folder). Every file is made new in `<job_dir>/menu-files.lazymkv-new`, read no further than one byte past
-/// its listed size, compared with that size and flushed; the folder is then renamed once. `should_stop` is asked
-/// before each file and after each 1 MiB. Never panics on an I/O error and never returns one: every failure is
-/// `Failed` with the temporary folder removed.
+/// KF-E3: so a leftover goes even beside a kept folder). Every file is made new in
+/// `<job_dir>/menu-files.lazymkv-new`, read no further than one byte past its listed size, compared with that size and
+/// flushed; the folder is then renamed once. `should_stop` is asked before each file and after each 1 MiB. Never
+/// panics on an I/O error and never returns one: every failure is `Failed` with the temporary folder removed.
 pub fn keep_menu_files(
     root: &Path,
     files: &[DiscFile],
