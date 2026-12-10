@@ -60,14 +60,19 @@ pub fn keep_menu_files(
     match fs::symlink_metadata(&kept) {
         Ok(meta) if meta.is_dir() => return MenuFilesKept::AlreadyKept,
         Ok(_) => return failed("menu-files is not a folder".to_string()),
-        Err(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return failed(format!("{MENU_FILES_DIR}: {error}")),
     }
     let temp = job_dir.join(MENU_FILES_NEW);
-    if let Ok(meta) = fs::symlink_metadata(&temp) {
-        let removed = if meta.is_dir() { fs::remove_dir_all(&temp) } else { fs::remove_file(&temp) };
-        if let Err(error) = removed {
-            return failed(format!("{MENU_FILES_NEW}: {error}"));
+    match fs::symlink_metadata(&temp) {
+        Ok(meta) => {
+            let removed = if meta.is_dir() { fs::remove_dir_all(&temp) } else { fs::remove_file(&temp) };
+            if let Err(error) = removed {
+                return failed(format!("{MENU_FILES_NEW}: {error}"));
+            }
         }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return failed(format!("{MENU_FILES_NEW}: {error}")),
     }
     let (planned, bytes) = match menu_files_plan(files, max_bytes, max_files) {
         MenuFilesPlan::NoJavaMenu => return MenuFilesKept::NoJavaMenu,
@@ -75,6 +80,10 @@ pub fn keep_menu_files(
         MenuFilesPlan::Refused { path } => return failed(format!("a file name the job does not copy: {path}")),
         MenuFilesPlan::Keep { files, bytes } => (files, bytes),
     };
+    // `create_dir`, not `create_dir_all`: a job folder that is gone is never made again by the copy.
+    if let Err(error) = fs::create_dir(&temp) {
+        return failed(format!("{MENU_FILES_NEW}: {error}"));
+    }
     // Every file handle is closed inside `copy_one`, so the rename below is safe on Windows.
     let outcome = copy_all(root, &planned, &temp, should_stop).and_then(|()| {
         fs::rename(&temp, &kept).map_err(|error| Interrupted::Failed(format!("{MENU_FILES_DIR}: {error}")))
@@ -447,19 +456,69 @@ mod tests {
         assert_eq!(size_text(629_145_600), "600.0 MiB");
     }
 
+    #[test]
+    fn a_job_folder_that_is_gone_is_not_made_again() {
+        let (root, base) = (disc("md"), temp_dir("mj"));
+        let job = base.join("gone");
+        let MenuFilesKept::Failed { reason } = run(&root, &listing(&root), &job) else { panic!("must fail") };
+        assert!(reason.starts_with(MENU_FILES_NEW), "{reason}");
+        assert!(!job.exists());
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_read_only_disc_gives_copies_the_job_can_delete() {
         use std::os::unix::fs::PermissionsExt;
+        /// Gives every file and folder under `dir` its writable mode back, even when an assertion fails.
+        struct Restore(PathBuf);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                fn walk(dir: &Path) {
+                    let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o755));
+                    if let Ok(entries) = fs::read_dir(dir) {
+                        for entry in entries.flatten() {
+                            let path = entry.path();
+                            if path.is_dir() {
+                                walk(&path);
+                            } else {
+                                let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o644));
+                            }
+                        }
+                    }
+                }
+                walk(&self.0);
+            }
+        }
+        fn tree(dir: &Path, out: &mut Vec<PathBuf>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                out.push(path.clone());
+                if path.is_dir() {
+                    tree(&path, out);
+                }
+            }
+        }
         let (root, job) = (disc("pd"), temp_dir("pj"));
+        let _restore = Restore(root.clone());
         let files = listing(&root);
-        for file in &files {
-            fs::set_permissions(root.join(&file.path), fs::Permissions::from_mode(0o444)).unwrap();
+        let mut everything = Vec::new();
+        tree(&root, &mut everything);
+        for path in everything.iter().filter(|p| p.is_file()) {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o444)).unwrap();
         }
+        for path in everything.iter().filter(|p| p.is_dir()) {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o555)).unwrap();
+        }
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o555)).unwrap();
+
         assert!(matches!(run(&root, &files, &job), MenuFilesKept::Kept { files: 5, .. }));
-        fs::remove_dir_all(job.join(MENU_FILES_DIR)).unwrap();
-        for file in &files {
-            fs::set_permissions(root.join(&file.path), fs::Permissions::from_mode(0o644)).unwrap();
+
+        let mut copies = Vec::new();
+        tree(&job.join(MENU_FILES_DIR), &mut copies);
+        assert!(!copies.is_empty());
+        for path in &copies {
+            assert!(!fs::metadata(path).unwrap().permissions().readonly(), "{}", path.display());
         }
+        fs::remove_dir_all(job.join(MENU_FILES_DIR)).unwrap();
     }
 }
