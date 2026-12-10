@@ -12,9 +12,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use common::{
-    dropping_the_first_kept, file_with_both_subtitles, file_with_one_subtitle, filed_with_both_subtitles,
-    first_kept_subtitle, hold_two_subs, ident_follows_the_next_remux, refiling_end, remux_subtitle_tracks,
-    subtitle_item_id, Client, FINAL,
+    collision_item, dropping_the_first_kept, file_with_both_subtitles, file_with_one_subtitle,
+    filed_with_both_subtitles, first_kept_subtitle, hold_two_subs, ident_follows_the_next_remux, refiling_end,
+    remux_subtitle_tracks, subtitle_item_id, Client, FINAL,
 };
 use lazymkv_core::job::{Event, FailureClass, Held, State};
 use lazymkv_core::review::{Note, ReviewReason};
@@ -92,12 +92,6 @@ fn states_since_refinalise(h: &Harness, id: &str) -> Vec<State> {
 fn filed(h: &Harness, id: &str) {
     h.wait("Filed or Failed", |h| ["Filed", "Failed"].contains(&h.state_of(id).as_str()));
     assert_eq!(h.state_of(id), "Filed", "{:?}", h.record(id).message);
-}
-
-/// The collision item of `doc`.
-fn collision_item(doc: &ReviewDoc) -> lazymkv_core::review_doc::Item {
-    let mut items = doc.titles.iter().flat_map(|title| &title.items);
-    items.find(|item| item.kind == ItemKind::Collision).cloned().unwrap_or_else(|| panic!("{doc:?}"))
 }
 
 /// The `overrides` of an answer of `word` to the collision item of `doc`.

@@ -76,7 +76,7 @@ use crate::selftest::{
 };
 use crate::space::{rebuild_promises, released_steps, volume_of, Promises, PromisedStep};
 use crate::staged;
-use crate::steps::{spawn_round, RealSteps};
+use crate::steps::{spawn_round, staged_keys, RealSteps};
 #[cfg(any(test, feature = "testkit"))]
 use crate::store::PersistFaults;
 use crate::store::{console_mirror, MirrorDrain, Persisted, Store, CONSOLE_DRAIN, CONSOLE_QUEUE};
@@ -2287,7 +2287,9 @@ impl Owner {
     /// own settings name no `staging_root` or `tuning_root`, or a blank one (`configured_root`, as `Settings::validate`
     /// reads it), gets the job.log line `pending_line(retry, "<name> is unset")` and no thread. The thread, which
     /// `shut_down` joins, runs `copy_dataset` with the engine's stop flag and the testkit's `copy_with`, and sends
-    /// `Msg::TuningCopied`; it asks the shares, so the owner thread does not.
+    /// `Msg::TuningCopied`; it asks the shares, so the owner thread does not. The copy takes only the titles whose
+    /// record has a staged file (`staged_keys`, by `has_staged_file`, T36-E21), so a copy-mode title that is not wanted
+    /// and was never extracted keeps no copy pending (phase 3 pull request 7, Task 1b).
     fn start_copy(&mut self, id: &str, retry: bool) {
         if self.stopping || self.quiet.is_some() || self.copies.contains(id) {
             return;
@@ -2302,7 +2304,7 @@ impl Owner {
             (None, _) => return self.store.job_log(id, &pending_line(retry, "staging_root is unset")),
             (_, None) => return self.store.job_log(id, &pending_line(retry, "tuning_root is unset")),
         };
-        let keys = job.record.plan.iter().flat_map(|plan| plan.titles.iter().map(|title| title.key.clone())).collect();
+        let keys = staged_keys(&job.record);
         let job_dir = self.store.job_dir(id);
         let copy_job = TuningJob { id: id.to_string(), job_dir, staging_root, tuning_root, keys };
         self.copies.insert(id.to_string());
