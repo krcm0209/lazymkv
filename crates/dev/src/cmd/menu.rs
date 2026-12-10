@@ -154,8 +154,8 @@ build inputs v1` (docs/menu-agent/step-4-map-builder.md shows one). The stages r
 line: `explore choices=N dropped=N`, `select ids=N streams=N`, then, when the inputs hold what the stage needs,
 `confirm checked=N kept=N relabelled=N split=N` and `replay replayed=N failed=N`. The last line is
 `BUILD ok level=read|checked|replayed choices=N`, with ` reason=no role choice` or ` reason=play has no effect` when
-there was nothing to confirm, or `BUILD failed at STAGE: REASON`. Nothing printed holds a label, a reading or a path
-from the inputs.
+there was nothing to confirm, or, after the lines of the stages that finished, `BUILD failed at STAGE: REASON`.
+Nothing printed holds a label, a reading or a path from the inputs.
 
 positional arguments:
   INPUTS      the inputs file (at most 1 MiB)
@@ -164,9 +164,10 @@ optional arguments:
   -h, --help  show this help message and exit
   --out DIR   the map folder to make, which must not exist (its parent folders are made when missing)
 
-exit status: 0 when the build ends `BUILD ok`; 1 when it ends `BUILD failed at STAGE` (a failure at explore leaves
-no folder, a later one leaves the map as the last finished stage made it); 2 for an argument error, an inputs file that
-cannot be read or does not follow its form, or a DIR that exists.
+exit status: 0 when the build ends `BUILD ok`; 1 when it ends `BUILD failed at STAGE` (a failure at explore, a
+missing sessions folder or explorer's folder among them, leaves no folder; a later one leaves the map as the last
+finished stage made it); 2 for an argument error, an inputs file that cannot be read or does not follow its form (a
+slug the map format refuses included), or a DIR that exists.
 ";
 
 /// A refusal with exit code 2.
@@ -704,8 +705,9 @@ fn run_keep(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mut dyn Write
     code
 }
 
-/// `menu build INPUTS --out DIR` (MB-13): reads the inputs, runs `build_all` and prints the stage lines and the last
-/// line `BUILD ok level=L choices=N[ reason=WORDS]` or `BUILD failed at STAGE: REASON` on `out`; exit 0 or 1; 2 for a
+/// `menu build INPUTS --out DIR` (MB-13): reads the inputs, runs `build_all` and prints the lines of the stages that
+/// finished and the last line `BUILD ok level=L choices=N[ reason=WORDS]` or `BUILD failed at STAGE: REASON` (FR-1)
+/// on `out`; exit 0 or 1; 2 for a
 /// usage error, an inputs file that cannot be used or a DIR that exists. Nothing from the inputs is printed.
 fn run_build(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let mut parsed = Args::new(rest, &["--out"]);
@@ -742,8 +744,11 @@ fn run_build(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mut dyn Writ
     let built = lazymkv_tools::menu_build::build_all(&inputs, &map_dir);
     let outcome = match built {
         Ok(outcome) => outcome,
-        Err(error) => {
-            let _ = writeln!(out, "BUILD failed at {}", error.0);
+        Err(failure) => {
+            for line in &failure.lines {
+                let _ = writeln!(out, "{line}");
+            }
+            let _ = writeln!(out, "BUILD failed at {failure}");
             return 1;
         }
     };
@@ -1913,22 +1918,82 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
-    fn a_failure_after_explore_leaves_the_map_as_the_last_stage_made_it() {
+    fn a_failure_after_explore_prints_the_lines_before_it_and_leaves_the_map() {
         let tmp = Scratch::new("menu-build-late-failure");
         build_world(&tmp);
         fs::create_dir(tmp.0.join("outside")).unwrap();
-        std::os::unix::fs::symlink(tmp.0.join("outside"), tmp.0.join("sessions/linked")).unwrap();
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(tmp.0.join("outside"), tmp.0.join("sessions/linked"));
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_dir(tmp.0.join("outside"), tmp.0.join("sessions/linked"));
+        if let Err(error) = made {
+            eprintln!("skipped: a link could not be made ({:?})", error.kind());
+            return;
+        }
         let mut inputs = build_inputs(&tmp, true, true);
         inputs["checker"]["sessions"]["c001"] = json!("linked/v-c001-1");
         let (code, out, err) = build_run(&tmp, &inputs);
         assert_eq!((code, err.as_str()), (1, ""), "{out}");
         assert_eq!(
             out,
-            printed(&["BUILD failed at confirm: the check session of c001 is outside the sessions folder"])
+            printed(&[
+                "explore choices=2 dropped=0",
+                "select ids=2 streams=1",
+                "BUILD failed at confirm: the check session of c001 is outside the sessions folder",
+            ])
         );
         let (code, shown, _) = menu_run(&tmp, &["show", "out"]);
         assert_eq!(code, 0, "{shown}");
+    }
+
+    #[test]
+    fn a_missing_sessions_folder_fails_at_explore_with_exit_1_and_makes_no_folder() {
+        let tmp = Scratch::new("menu-build-no-sessions");
+        build_world(&tmp);
+        let mut inputs = build_inputs(&tmp, true, true);
+        inputs["explorer"]["folder"] = json!("explorer-9");
+        let (code, out, err) = build_run(&tmp, &inputs);
+        assert_eq!((code, err.as_str()), (1, ""), "{out}");
+        assert_eq!(out, printed(&["BUILD failed at explore: the explorer's sessions folder is missing"]));
+        assert!(!tmp.0.join("out").exists());
+        inputs["sessions"] = json!(at(&tmp, "sessions-misspelt"));
+        let (code, out, _) = build_run(&tmp, &inputs);
+        assert_eq!(code, 1, "{out}");
+        assert_eq!(out, printed(&["BUILD failed at explore: the sessions folder is missing"]));
+        assert!(!tmp.0.join("out").exists());
+    }
+
+    #[test]
+    fn a_bad_checker_answer_fails_at_check_with_exit_1_and_leaves_the_map_as_explored() {
+        let tmp = Scratch::new("menu-build-bad-checker");
+        build_world(&tmp);
+        tmp.write("answers/checker.json", format!("{{\"form\": \"{LABEL}\"}}"));
+        let (code, out, err) = build_run(&tmp, &build_inputs(&tmp, true, true));
+        assert_eq!((code, err.as_str()), (1, ""), "{out}");
+        assert_eq!(
+            out,
+            printed(&[
+                "explore choices=2 dropped=0",
+                "select ids=2 streams=1",
+                "BUILD failed at check: the checker's answer is not of its form",
+            ])
+        );
+        let (_, map) = read_map(&Ctx::for_test(&tmp.0), "out").unwrap();
+        assert_eq!(map.play.check.level, menu::Level::Read);
+        assert_eq!(map.choices[0].check.level, menu::Level::Read);
+    }
+
+    #[test]
+    fn a_slug_the_map_format_refuses_is_a_usage_error() {
+        let tmp = Scratch::new("menu-build-bad-slug");
+        build_world(&tmp);
+        let mut inputs = build_inputs(&tmp, true, true);
+        inputs["slug"] = json!("Made Up");
+        let (code, out, err) = build_run(&tmp, &inputs);
+        assert_eq!((code, out.as_str()), (2, ""));
+        let want = "lazymkv-dev menu: error: the inputs file: `slug` is not a slug the map format takes\n";
+        assert!(err.ends_with(want), "{err}");
+        assert!(!tmp.0.join("out").exists());
     }
 
     #[test]
@@ -2000,6 +2065,36 @@ mod tests {
         let report = menu::audio_roles(&map, &OffDecisions::default(), typed.title(0).unwrap(), &playlists);
         let row = report.audio.iter().find(|row| row.choices == ["c001"]).expect("the stream c001 labels");
         assert_eq!(row.role, Some(menu::AudioRole::Commentary), "{row:?}");
+        assert_eq!(row.confirms(), None, "{row:?}");
+    }
+
+    #[test]
+    fn a_stream_with_one_choice_replayed_and_another_left_at_read_gets_no_role() {
+        // Review Focus 5: c001 and c002 both name the same stream (audio 2); only c001 is checked and replayed.
+        let tmp = Scratch::new("menu-build-replayed-and-read");
+        build_world(&tmp);
+        put_session(&tmp, "explorer-1/e004", "e004", 2);
+        let mut answer = explorer_answer(LABEL);
+        answer["choices"][1]["label"] = json!("Made-up commentary two");
+        tmp.write("answers/explorer.json", answer.to_string());
+        let (code, out, err) = build_run(&tmp, &build_inputs(&tmp, true, true));
+        assert_eq!((code, err.as_str()), (0, ""), "{out}");
+        let (_, map) = read_map(&Ctx::for_test(&tmp.0), "out").unwrap();
+        assert_eq!(map.choices[0].check.level, menu::Level::Replayed);
+        assert_eq!(map.choices[1].check.level, menu::Level::Read);
+        let typed = disc(&parse(&menu_scan_text())).unwrap();
+        let items = [menu::MadeUpItem {
+            clip: "00001",
+            in_time: 0,
+            out_time: 900,
+            audio: vec![(0x1100, 0x83, "eng"), (0x1101, 0x81, "eng"), (0x1102, 0x81, "spa")],
+            subtitles: Vec::new(),
+        }];
+        let list = parse_playlist(&menu::made_up_playlist(&items)).unwrap();
+        let playlists = std::collections::BTreeMap::from([("00800".to_string(), Ok(list))]);
+        let report = menu::audio_roles(&map, &OffDecisions::default(), typed.title(0).unwrap(), &playlists);
+        let row = report.audio.iter().find(|row| row.choices.contains(&"c001".to_string())).expect("the stream");
+        assert_eq!(row.choices, ["c001", "c002"], "{row:?}");
         assert_eq!(row.confirms(), None, "{row:?}");
     }
 
