@@ -5,6 +5,7 @@
 use std::io::{self, Read};
 use std::panic::resume_unwind;
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use lazymkv_platform::{ProcessGuard, Spawn};
@@ -50,7 +51,9 @@ pub struct LastLine {
 }
 
 /// The last line of `stdout` that starts with `SBRUN rc=`, read; `None` when there is none, when its `rc` is not a
-/// number or when its `cause` is none of the seven words (ST-6).
+/// number or when its `cause` is none of the seven words (ST-6). This rests on one condition (T3-1): a last-line
+/// launcher does not pass the contained program's output to its own standard output, so no line a disc's program
+/// writes can be taken for the launcher's.
 pub fn last_line(stdout: &[u8]) -> Option<LastLine> {
     let line = stdout.split(|byte| *byte == b'\n').rev().find(|line| line.starts_with(LINE_START))?;
     let text = std::str::from_utf8(line).ok()?.trim_end_matches('\r');
@@ -106,37 +109,61 @@ pub struct Launched {
     pub stderr: Vec<u8>,
     /// The seconds from the start to the reaping.
     pub seconds: f64,
+    /// True when an output stream was still open `SETTLE` after the reaping: a process that inherited it (one the
+    /// launched program started) outlived the program. Its reader is left behind and what it had kept is returned.
+    pub streams_open: bool,
 }
 
-/// The last `cap` bytes `reader` gives, read to its end (so that the child never blocks on a full pipe).
-fn keep_last(mut reader: impl Read, cap: usize) -> Vec<u8> {
-    let mut kept: Vec<u8> = Vec::new();
+/// How long the two output streams may stay open after the process was reaped.
+const SETTLE: Duration = Duration::from_secs(2);
+/// How long the two output streams may stay open after the reaping once `cancel` says so.
+const CANCEL_SETTLE: Duration = Duration::from_millis(200);
+
+/// Reads `reader` into `kept`, holding about the last `cap` bytes (at most twice that at any time), until its end or
+/// its first error other than an interruption: after such an error the bytes read so far are what is kept.
+fn drain(mut reader: impl Read, cap: usize, kept: &Mutex<Vec<u8>>) {
     let mut chunk = vec![0u8; 64 * 1024];
     loop {
         match reader.read(&mut chunk) {
             Ok(0) => break,
             Ok(count) => {
+                let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
                 kept.extend_from_slice(&chunk[..count]);
                 // The front is dropped only now and then, so that a long stream costs no copy of the kept bytes for
                 // every chunk.
                 if kept.len() >= cap.saturating_mul(2).max(chunk.len()) {
-                    kept.drain(..kept.len() - cap);
+                    let excess = kept.len() - cap;
+                    kept.drain(..excess);
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(_) => break,
         }
     }
-    if kept.len() > cap {
-        kept.drain(..kept.len() - cap);
-    }
-    kept
+}
+
+/// The last `cap` bytes of `kept`.
+fn tail(kept: &Mutex<Vec<u8>>, cap: usize) -> Vec<u8> {
+    let kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+    kept[kept.len().saturating_sub(cap)..].to_vec()
+}
+
+/// The last `cap` bytes `reader` gives, read to its end (so that the child never blocks on a full pipe) or to its
+/// first error other than an interruption.
+#[cfg(test)]
+fn keep_last(reader: impl Read, cap: usize) -> Vec<u8> {
+    let kept = Mutex::new(Vec::new());
+    drain(reader, cap, &kept);
+    tail(&kept, cap)
 }
 
 /// Starts `spawn` through `guard` with no input, drains both streams on their own threads keeping the last
 /// `OUTPUT_MAX` bytes of each, ends the process tree when `cap` has passed or `cancel` says so (`killed` is then
-/// true), and does not return before the process has been reaped. Err is the guard's refusal to start, or a wait that
-/// failed (the process is then killed).
+/// true), and does not return before the process has been reaped. After the reaping the streams get `SETTLE` more to
+/// end, never past `cap` plus `SETTLE` from the start and only `CANCEL_SETTLE` once `cancel` says so; a stream still
+/// open then (a process that inherited it lives on) is left to its reader and `streams_open` is true, so a process
+/// left behind never holds the return. Err is the guard's refusal to start, or a wait that failed (the process is
+/// then killed).
 pub fn launch(
     guard: &dyn ProcessGuard,
     spawn: &Spawn,
@@ -146,13 +173,21 @@ pub fn launch(
     let started = Instant::now();
     let mut child = guard.spawn(spawn)?;
     let killer = child.killer();
-    let stdout = child.take_stdout();
-    let stderr = child.take_stderr();
+    // The readers are not scoped threads: one whose stream stays open is left behind and must not hold the return.
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    let readers = [child.take_stdout(), child.take_stderr()].map(|stream| {
+        let kept = Arc::new(Mutex::new(Vec::new()));
+        let (theirs, done) = (Arc::clone(&kept), done_tx.clone());
+        std::thread::spawn(move || {
+            drain(stream, OUTPUT_MAX, &theirs);
+            let _ = done.send(());
+        });
+        kept
+    });
+    drop(done_tx);
     let (tx, rx) = mpsc::channel();
     let mut killed = false;
-    let (waited, out, err) = std::thread::scope(|scope| {
-        let out = scope.spawn(move || keep_last(stdout, OUTPUT_MAX));
-        let err = scope.spawn(move || keep_last(stderr, OUTPUT_MAX));
+    let waited = std::thread::scope(|scope| {
         let waiter = scope.spawn(move || {
             let waited = child.wait();
             let _ = tx.send(());
@@ -176,11 +211,29 @@ pub fn launch(
             // A wait that failed leaves the process in an unknown state: it is ended so that the streams close.
             let _ = killer.kill();
         }
-        let out = out.join().unwrap_or_else(|payload| resume_unwind(payload));
-        let err = err.join().unwrap_or_else(|payload| resume_unwind(payload));
-        (waited, out, err)
+        waited
     });
-    Ok(Launched { exit: waited?, killed, stdout: out, stderr: err, seconds: started.elapsed().as_secs_f64() })
+    let seconds = started.elapsed().as_secs_f64();
+    let settled = Instant::now() + SETTLE;
+    let mut deadline = started.checked_add(cap.saturating_add(SETTLE)).map_or(settled, |end| end.min(settled));
+    let mut finished = 0;
+    while finished < readers.len() {
+        if cancel() {
+            deadline = deadline.min(Instant::now() + CANCEL_SETTLE);
+        }
+        let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) else {
+            break;
+        };
+        match done_rx.recv_timeout(left.min(POLL)) {
+            Ok(()) => finished += 1,
+            Err(RecvTimeoutError::Timeout) => {}
+            // Every reader has ended (one that panicked has dropped its sender too).
+            Err(RecvTimeoutError::Disconnected) => finished = readers.len(),
+        }
+    }
+    let streams_open = finished < readers.len();
+    let [stdout, stderr] = readers.map(|kept| tail(&kept, OUTPUT_MAX));
+    Ok(Launched { exit: waited?, killed, stdout, stderr, seconds, streams_open })
 }
 
 #[cfg(test)]

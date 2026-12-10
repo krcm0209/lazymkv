@@ -322,3 +322,37 @@ fn the_log_link_fault_makes_the_log_a_link_to_a_file_outside_the_session_folder(
     let mut lines = BufReader::new(fs::File::open(&outside).unwrap()).lines();
     assert!(lines.next().unwrap().unwrap().contains("menu_drive start: "));
 }
+
+#[test]
+fn the_orphan_fault_returns_at_once_while_a_sleeper_keeps_its_output_open() {
+    for result in ["last-line", "exit-code"] {
+        let run = Run::new(&menu(result, Some("orphan")), SCRIPT);
+        let out_file = run.root.join("stdout.txt");
+        let mut child = run
+            .command(&run.args(&[]))
+            .stdout(fs::File::create(&out_file).unwrap())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let started = Instant::now();
+        let status = child.wait().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(10), "{result}: the program returns at once");
+        assert_eq!(status.code(), Some(0), "{result}");
+        assert!(lazymkv_core::menu::log::effect_of(&run.log()).is_ok(), "{result}");
+        let printed = fs::read_to_string(&out_file).unwrap();
+        if result == "last-line" {
+            assert!(printed.contains("SBRUN rc=0 cause=exit "), "{printed}");
+        } else {
+            assert!(printed.contains("fake-menu-runtime: played "), "{printed}");
+        }
+        // The sleeper holds standard error open: no end of the stream comes within a second.
+        let mut stderr = child.stderr.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut rest = Vec::new();
+            let _ = stderr.read_to_end(&mut rest);
+            let _ = tx.send(());
+        });
+        assert!(rx.recv_timeout(Duration::from_secs(1)).is_err(), "{result}: the sleeper keeps the stream open");
+    }
+}

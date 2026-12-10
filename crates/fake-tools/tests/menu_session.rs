@@ -1,0 +1,452 @@
+//! One session through a launcher (agent mode step 4, pull request 2, Task 4): `run_session` checks the names, the
+//! folders and the runtime, makes the session folder, starts the stand-in launcher with the documented command line
+//! and reads back what the session left, in both result forms.
+
+mod common;
+
+use std::fs;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use common::menu::{profile, runtime, runtime_with, sha256_hex, MenuRoot, MENU_SCRIPT};
+use lazymkv_core::menu::log::{effect_of, parse};
+use lazymkv_platform::native_guard;
+use lazymkv_tools::menu_build::SCRIPT_MAX_BYTES;
+use lazymkv_tools::menu_run::launch::Cause;
+use lazymkv_tools::menu_run::session::{
+    run_session, run_session_with_grace, Pictures, SessionEnd, SessionRefused, SessionRequest,
+};
+use lazymkv_tools::menu_run::{Profile, OUTPUT_MAX};
+
+const FORMS: [&str; 2] = ["last-line", "exit-code"];
+const SESSION: &str = "job/explorer-1/e001";
+/// The tests' shortened grace.
+const GRACE: Duration = Duration::from_secs(1);
+
+fn request<'a>(disc: &'a str, session: &'a str, script: &'a [u8], profile: &'a Profile) -> SessionRequest<'a> {
+    SessionRequest { disc, session, script, profile, maxsec: 60, pictures: Pictures::Keep }
+}
+
+fn play(m: &MenuRoot, req: &SessionRequest) -> Result<SessionEnd, SessionRefused> {
+    run_session(&m.rt, &*native_guard(), &|| false, req)
+}
+
+/// One session of `MENU_SCRIPT` on `d01`, as `SESSION`.
+fn play_one(m: &MenuRoot) -> SessionEnd {
+    let profile = profile();
+    play(m, &request("d01", SESSION, MENU_SCRIPT, &profile)).unwrap()
+}
+
+fn files_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> =
+        fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_session_runs_and_its_log_gives_the_effect() {
+    for form in FORMS {
+        let m = runtime("session-runs", form);
+        let end = play_one(&m);
+        assert!(end.ran, "{form}");
+        assert_eq!((end.exit, end.cause, end.left), (0, Cause::Exit, 0), "{form}");
+        let effect = effect_of(&parse(&end.log)).unwrap();
+        assert_eq!(effect.playlist, "00800");
+        assert_eq!(end.pictures, ["a1"]);
+        assert!(end.skipped.is_empty(), "{form}: {:?}", end.skipped);
+        assert_eq!(end.folder, m.session_dir(SESSION));
+        assert!(end.folder.join("a1.png").is_file() && end.folder.join("a1_half.png").is_file());
+        assert!(!end.folder.join("a1.ppm").exists());
+        assert_eq!(fs::read(end.folder.join("script.txt")).unwrap(), MENU_SCRIPT);
+        assert!(end.seconds > 0.0);
+        // The stand-in writes its own stdout.txt as a last-line launcher does; with exit-code the tool keeps the
+        // launcher's output there.
+        let kept = fs::read_to_string(end.folder.join("stdout.txt")).unwrap();
+        assert!(kept.contains("fake-menu-runtime: played 5 script lines"), "{form}: {kept}");
+    }
+}
+
+#[test]
+fn with_pictures_dropped_no_picture_is_left() {
+    for form in FORMS {
+        let m = runtime("session-drop", form);
+        let profile = profile();
+        let req = SessionRequest { pictures: Pictures::Drop, ..request("d01", SESSION, MENU_SCRIPT, &profile) };
+        let end = play(&m, &req).unwrap();
+        assert!(end.ran);
+        assert!(end.pictures.is_empty());
+        assert!(end.skipped.is_empty(), "{:?}", end.skipped);
+        let pictures: Vec<String> =
+            files_in(&end.folder).into_iter().filter(|name| name.ends_with(".ppm") || name.ends_with(".png")).collect();
+        assert!(pictures.is_empty(), "{form}: {pictures:?}");
+        assert!(effect_of(&parse(&end.log)).is_ok());
+    }
+}
+
+#[test]
+fn the_launcher_gets_the_documented_command_line() {
+    for form in FORMS {
+        let m = runtime("session-args", form);
+        let profile = profile();
+        let req = SessionRequest { maxsec: 300, ..request("d01", SESSION, MENU_SCRIPT, &profile) };
+        let end = play(&m, &req).unwrap();
+        let root = m.root();
+        let text = |path: &Path| path.to_str().unwrap().to_string();
+        let disc = text(&root.join("disc").join("d01"));
+        let session = text(&root.join("run").join("job").join("explorer-1").join("e001"));
+        let driver = text(&root.join("bin").join("menu_drive"));
+        let script = text(&Path::new(&session).join("script.txt"));
+        let state = text(&Path::new(&session).join("state"));
+        let mut want: Vec<String> = Vec::new();
+        if form == "last-line" {
+            want.extend(["--time-cap", "360"].map(String::from));
+        }
+        want.push("--mitigations".to_string());
+        want.extend([disc.clone(), session.clone(), driver, disc, session.clone(), script]);
+        want.extend(["-maxsec", "300", "-persist"].map(String::from));
+        want.push(state);
+        let options = "-region A -country us -menulang eng -audiolang fra -pglang deu";
+        want.extend(options.split(' ').map(String::from));
+        let given = fs::read_to_string(end.folder.join("fake-args.txt")).unwrap();
+        assert_eq!(given.lines().map(String::from).collect::<Vec<_>>(), want, "{form}");
+    }
+}
+
+#[test]
+fn an_existing_session_folder_is_refused_and_untouched() {
+    let m = runtime("session-exists", "last-line");
+    let folder = m.session_dir(SESSION);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("note"), b"kept").unwrap();
+    let profile = profile();
+    assert_eq!(play(&m, &request("d01", SESSION, MENU_SCRIPT, &profile)), Err(SessionRefused::Exists));
+    assert_eq!(files_in(&folder), ["note"]);
+    assert_eq!(fs::read(folder.join("note")).unwrap(), b"kept");
+    // A plain file where the session folder would be is refused the same way.
+    fs::write(m.session_dir("job/explorer-1/e002"), b"x").unwrap();
+    let req = request("d01", "job/explorer-1/e002", MENU_SCRIPT, &profile);
+    assert_eq!(play(&m, &req), Err(SessionRefused::Exists));
+}
+
+#[test]
+fn a_name_with_a_separator_a_parent_step_a_space_or_65_characters_is_refused_before_anything_is_made() {
+    let m = runtime("session-names", "last-line");
+    let profile = profile();
+    let long = "a".repeat(65);
+    let long_session = format!("job/explorer-1/{long}");
+    let discs = ["d/01", "..", "d 01", "", "d01\\x", long.as_str()];
+    let sessions = [
+        "job",
+        "job/explorer-1/e001/x",
+        "job/../e001",
+        "job/e 001",
+        "job//e001",
+        "/job/e001",
+        "job/e001/",
+        "job\\explorer-1\\e001",
+        long_session.as_str(),
+    ];
+    let mut cases: Vec<SessionRequest> = Vec::new();
+    for disc in discs {
+        cases.push(request(disc, SESSION, MENU_SCRIPT, &profile));
+    }
+    for session in sessions {
+        cases.push(request("d01", session, MENU_SCRIPT, &profile));
+    }
+    for maxsec in [0, 3601] {
+        cases.push(SessionRequest { maxsec, ..request("d01", SESSION, MENU_SCRIPT, &profile) });
+    }
+    let big = vec![b'#'; SCRIPT_MAX_BYTES as usize + 1];
+    cases.push(request("d01", SESSION, &big, &profile));
+    for req in &cases {
+        assert!(matches!(play(&m, req), Err(SessionRefused::Name(_))), "{} {} {}", req.disc, req.session, req.maxsec);
+        assert!(!m.root().join("run").exists(), "{} {}", req.disc, req.session);
+    }
+    // The bounds themselves are taken: a session of two names, one second and the largest script.
+    let at_most = vec![b'#'; SCRIPT_MAX_BYTES as usize];
+    let req = SessionRequest { maxsec: 1, ..request("d01", "job/e001", &at_most, &profile) };
+    assert!(play(&m, &req).unwrap().ran);
+}
+
+#[test]
+fn a_session_inside_a_session_is_refused() {
+    let m = runtime("session-nested", "last-line");
+    let profile = profile();
+    assert!(play_one(&m).ran);
+    let inside = format!("{SESSION}/e002");
+    // Three names at most, so a session inside a session of three names is a name fault; one of two names inside
+    // a session of two is a folder fault.
+    assert!(matches!(play(&m, &request("d01", &inside, MENU_SCRIPT, &profile)), Err(SessionRefused::Name(_))));
+    let first = request("d01", "job/e001", MENU_SCRIPT, &profile);
+    assert!(play(&m, &first).unwrap().ran);
+    let nested = request("d01", "job/e001/e002", MENU_SCRIPT, &profile);
+    assert!(matches!(play(&m, &nested), Err(SessionRefused::Name(_))));
+    assert!(!m.session_dir("job/e001/e002").exists());
+    // A folder that holds only a script is a session too.
+    fs::create_dir_all(m.session_dir("job/other")).unwrap();
+    fs::write(m.session_dir("job/other/script.txt"), b"").unwrap();
+    let under = request("d01", "job/other/e003", MENU_SCRIPT, &profile);
+    assert!(matches!(play(&m, &under), Err(SessionRefused::Name(_))));
+}
+
+#[test]
+fn a_link_on_the_session_path_or_a_disc_that_is_no_folder_is_refused() {
+    let m = runtime("session-links", "last-line");
+    let profile = profile();
+    let elsewhere = m.scratch.0.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::create_dir_all(m.root().join("run")).unwrap();
+    if link_dir(&elsewhere, &m.root().join("run").join("job")) {
+        assert!(matches!(play(&m, &request("d01", SESSION, MENU_SCRIPT, &profile)), Err(SessionRefused::Name(_))));
+        assert!(files_in(&elsewhere).is_empty(), "nothing is made through the link");
+    } else {
+        eprintln!("skipped a part: this system cannot make a link here");
+    }
+    let missing = request("d02", "other/e001", MENU_SCRIPT, &profile);
+    assert!(matches!(play(&m, &missing), Err(SessionRefused::Name(_))));
+    fs::write(m.root().join("disc").join("d03"), b"x").unwrap();
+    let file = request("d03", "other/e001", MENU_SCRIPT, &profile);
+    assert!(matches!(play(&m, &file), Err(SessionRefused::Name(_))));
+    if link_dir(&m.root().join("disc").join("d01"), &m.root().join("disc").join("d04")) {
+        let linked = request("d04", "other/e009", MENU_SCRIPT, &profile);
+        assert!(matches!(play(&m, &linked), Err(SessionRefused::Name(_))));
+    }
+}
+
+/// Makes `link` a link to the folder `target`; false where the system does not allow it.
+fn link_dir(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(target, link);
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_dir(target, link);
+    made.is_ok()
+}
+
+#[test]
+fn a_changed_runtime_file_starts_nothing() {
+    let m = runtime("session-changed", "last-line");
+    fs::write(m.root().join("bin").join("menu_drive"), b"changed").unwrap();
+    assert_ne!(sha256_hex(b"changed"), sha256_hex(b""));
+    let profile = profile();
+    let refused = play(&m, &request("d01", SESSION, MENU_SCRIPT, &profile));
+    assert_eq!(refused, Err(SessionRefused::RuntimeChanged("bin/menu_drive".to_string())));
+    assert!(!m.root().join("run").exists());
+}
+
+#[test]
+fn the_test_hash_is_the_standard_sha_256() {
+    assert_eq!(sha256_hex(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    let two_blocks = b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+    assert_eq!(sha256_hex(two_blocks), "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+}
+
+#[test]
+fn a_refused_launch_did_not_run() {
+    for form in FORMS {
+        let m = runtime_with("session-refuse", form, Some("refuse"));
+        let end = play_one(&m);
+        assert!(!end.ran, "{form}");
+        assert_eq!(end.exit, 64, "{form}");
+        if form == "last-line" {
+            assert_eq!(end.cause, Cause::Refused);
+        } else {
+            assert_eq!(end.cause, Cause::Exit);
+            let kept = fs::read_to_string(end.folder.join("stdout.txt")).unwrap();
+            assert!(kept.contains("sbrun: refused"), "{kept}");
+        }
+        assert!(end.log.is_empty() && end.skipped.is_empty(), "{form}: {:?}", end.skipped);
+    }
+}
+
+#[test]
+fn a_busy_launcher_did_not_run() {
+    let m = runtime_with("session-busy", "last-line", Some("busy"));
+    let end = play_one(&m);
+    assert!(!end.ran);
+    assert_eq!((end.exit, end.cause), (70, Cause::Setup));
+}
+
+#[test]
+fn java_that_could_not_start_did_not_run() {
+    let m = runtime_with("session-jvm", "last-line", Some("jvm"));
+    let end = play_one(&m);
+    assert!(!end.ran);
+    assert_eq!((end.exit, end.cause), (66, Cause::Exit));
+    assert!(!end.log.is_empty(), "the log's first line is still read");
+}
+
+#[test]
+fn a_driver_that_fails_ran_and_its_log_is_kept() {
+    for form in FORMS {
+        let m = runtime_with("session-exit3", form, Some("exit3"));
+        let end = play_one(&m);
+        assert!(end.ran, "{form}");
+        assert_eq!((end.exit, end.cause), (3, Cause::Exit), "{form}");
+        assert!(effect_of(&parse(&end.log)).is_ok());
+    }
+}
+
+#[test]
+fn a_launcher_that_hangs_is_ended_and_the_session_ran() {
+    for form in FORMS {
+        let m = runtime_with("session-hang", form, Some("hang"));
+        let profile = profile();
+        let req = SessionRequest { maxsec: 1, ..request("d01", SESSION, MENU_SCRIPT, &profile) };
+        let started = Instant::now();
+        let end = run_session_with_grace(&m.rt, &*native_guard(), &|| false, &req, GRACE).unwrap();
+        let took = started.elapsed();
+        // The cap is maxsec + grace with exit-code and maxsec + 2 grace with last-line.
+        let cap = if form == "last-line" { Duration::from_secs(3) } else { Duration::from_secs(2) };
+        assert!(took >= cap, "{form}: {took:?}");
+        assert!(took < Duration::from_secs(30), "{form}: {took:?}");
+        assert!(end.ran, "{form}");
+        assert_eq!(end.cause, Cause::Killed, "{form}");
+        // A killed process has no exit code on Unix; a Job Object's kill gives one on Windows.
+        if form == "exit-code" {
+            assert_eq!(end.exit, -9);
+        } else if cfg!(unix) {
+            assert_eq!(end.exit, -1);
+        }
+        assert!(String::from_utf8_lossy(&end.log).contains("menu_drive start: "));
+    }
+}
+
+#[test]
+fn a_last_line_launcher_gets_the_time_cap_of_its_shortened_grace() {
+    let m = runtime("session-cap", "last-line");
+    let profile = profile();
+    let req = SessionRequest { maxsec: 5, ..request("d01", SESSION, MENU_SCRIPT, &profile) };
+    let grace = Duration::from_millis(1500);
+    let end = run_session_with_grace(&m.rt, &*native_guard(), &|| false, &req, grace).unwrap();
+    let given = fs::read_to_string(end.folder.join("fake-args.txt")).unwrap();
+    assert_eq!(given.lines().take(2).collect::<Vec<_>>(), ["--time-cap", "7"], "5 s and 1.5 s rounded up");
+}
+
+#[test]
+fn cancel_ends_a_session_at_once() {
+    for form in FORMS {
+        let m = runtime_with("session-cancel", form, Some("hang"));
+        let profile = profile();
+        let log = m.session_dir(SESSION).join("log.txt");
+        let cancel = || fs::read(&log).is_ok_and(|text| text.ends_with(b"\n"));
+        let started = Instant::now();
+        let end = run_session(&m.rt, &*native_guard(), &cancel, &request("d01", SESSION, MENU_SCRIPT, &profile));
+        let end = end.unwrap();
+        assert!(started.elapsed() < Duration::from_secs(30), "{form}: far below the cap of 120 s or more");
+        assert_eq!(end.cause, Cause::Killed, "{form}");
+        assert!(end.ran, "{form}");
+    }
+}
+
+#[test]
+fn output_past_the_limit_is_dropped_and_the_last_line_is_still_read() {
+    for form in FORMS {
+        let m = runtime_with("session-loud", form, Some("loud"));
+        let end = play_one(&m);
+        assert!(end.ran, "{form}");
+        assert_eq!((end.exit, end.cause, end.left), (0, Cause::Exit, 0), "{form}");
+        if form == "exit-code" {
+            let kept = fs::metadata(end.folder.join("stdout.txt")).unwrap().len();
+            assert!(kept > 0 && kept <= OUTPUT_MAX as u64, "{kept}");
+        }
+    }
+}
+
+#[test]
+fn a_missing_last_line_is_a_setup_fault() {
+    let m = runtime_with("session-no-line", "last-line", Some("no-line"));
+    let end = play_one(&m);
+    assert!(!end.ran);
+    assert_eq!((end.exit, end.cause), (0, Cause::Setup));
+}
+
+#[test]
+fn a_process_left_behind_is_reported() {
+    let m = runtime_with("session-left", "last-line", Some("left"));
+    let end = play_one(&m);
+    assert!(end.ran);
+    assert_eq!(end.left, 1);
+}
+
+#[test]
+fn a_process_that_keeps_the_output_open_does_not_hold_the_session() {
+    for form in FORMS {
+        let m = runtime_with("session-orphan", form, Some("orphan"));
+        let started = Instant::now();
+        let end = play_one(&m);
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(12), "{form}: {took:?}, far below the sleeper's 20 s");
+        assert!(end.ran, "{form}");
+        assert_eq!(effect_of(&parse(&end.log)).unwrap().playlist, "00800");
+        // On Windows the Job Object may end the sleeper with the launcher.
+        if cfg!(unix) {
+            assert!(end.left >= 1, "{form}");
+            assert_eq!((end.exit, end.cause), (0, Cause::Exit), "{form}: the last line was kept");
+        }
+    }
+}
+
+#[test]
+fn a_log_that_is_a_link_gives_an_empty_log_and_a_reason() {
+    let m = runtime_with("session-log-link", "last-line", Some("log-link"));
+    let end = play_one(&m);
+    if end.exit == 77 {
+        eprintln!("skipped: this system cannot make a symbolic link here");
+        return;
+    }
+    assert!(end.ran);
+    assert!(end.log.is_empty());
+    assert!(end.skipped.contains(&("log.txt".to_string(), "not a plain file")), "{:?}", end.skipped);
+}
+
+#[test]
+fn a_picture_with_a_false_header_is_skipped() {
+    let m = runtime_with("session-big-ppm", "last-line", Some("big-ppm"));
+    let end = play_one(&m);
+    assert!(end.ran);
+    assert!(end.pictures.is_empty());
+    assert_eq!(end.skipped, [("a1.ppm".to_string(), "not a picture")]);
+    assert!(end.folder.join("a1.ppm").is_file(), "a skipped picture is left as it was");
+}
+
+#[test]
+fn two_sessions_of_one_root_do_not_overlap() {
+    let m = runtime_with("session-lock", "last-line", Some("hang"));
+    m.add_disc("d02", None);
+    let profile = profile();
+    let (first, second) = ("job/explorer-1/e001", "job/explorer-1/e002");
+    let first_log = m.session_dir(first).join("log.txt");
+    let second_dir = m.session_dir(second);
+    let (release, overlap) = (AtomicBool::new(false), AtomicBool::new(false));
+    let guard = native_guard();
+    std::thread::scope(|scope| {
+        let hanging = scope.spawn(|| {
+            // While the first session runs, the second's folder must not appear.
+            let cancel = || {
+                if second_dir.exists() {
+                    overlap.store(true, Ordering::SeqCst);
+                }
+                release.load(Ordering::SeqCst)
+            };
+            run_session(&m.rt, &*guard, &cancel, &request("d01", first, MENU_SCRIPT, &profile)).unwrap()
+        });
+        let started = Instant::now();
+        while !fs::read(&first_log).is_ok_and(|text| text.ends_with(b"\n")) {
+            assert!(started.elapsed() < Duration::from_secs(20), "the first session did not start");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let waiting = scope.spawn(|| play(&m, &request("d02", second, MENU_SCRIPT, &profile)).unwrap());
+        std::thread::sleep(Duration::from_millis(1000));
+        assert!(!second_dir.exists(), "the second session waits for the first");
+        release.store(true, Ordering::SeqCst);
+        let ended = hanging.join().unwrap();
+        let after = waiting.join().unwrap();
+        assert_eq!(ended.cause, Cause::Killed);
+        assert!(after.ran);
+        assert_eq!(effect_of(&parse(&after.log)).unwrap().playlist, "00800");
+    });
+    assert!(!overlap.load(Ordering::SeqCst));
+}

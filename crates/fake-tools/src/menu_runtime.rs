@@ -4,13 +4,14 @@
 //! `DISC/fake-menu.json`, plays the script of the session folder line by line and writes `log.txt` in the driver's
 //! line form (the spelling that `lazymkv_core::menu::log` reads) and, in the launcher's form, a last line `SBRUN ...`.
 //! A made-up `fault` makes one thing go wrong. It uses the standard library and `serde_json` only, never
-//! canonicalizes a path and starts no thread.
+//! canonicalizes a path and starts no thread. Only the fault `orphan` starts a process: a copy of itself that sleeps
+//! about 20 s with the same output streams, then exits on its own.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -23,6 +24,10 @@ const EXIT_BAD_MENU: u8 = 65;
 const EXIT_NO_LINK: u8 = 77;
 /// The size of the filler of the `loud` fault.
 const LOUD_BYTES: usize = 9 * 1024 * 1024;
+/// The hidden mode of the `orphan` fault's copy: it only sleeps, holding the output streams it inherited.
+const SLEEPER: &str = "--fake-menu-runtime-sleeper";
+/// How long the `orphan` fault's copy sleeps before it exits on its own.
+const SLEEPER_SECONDS: u64 = 20;
 
 /// The made-up menu in `DISC/fake-menu.json`.
 #[derive(Debug, Deserialize)]
@@ -359,7 +364,7 @@ fn run(args: &[String]) -> Result<u8, String> {
     };
     let fault = menu.fault.as_deref();
     let known = [None, Some("refuse"), Some("busy"), Some("jvm"), Some("exit3"), Some("hang"), Some("no-line")];
-    let more = [Some("left"), Some("log-link"), Some("big-ppm"), Some("loud")];
+    let more = [Some("left"), Some("log-link"), Some("big-ppm"), Some("loud"), Some("orphan")];
     if !known.contains(&fault) && !more.contains(&fault) {
         return Err(format!("fault {fault:?}"));
     }
@@ -398,6 +403,14 @@ fn run(args: &[String]) -> Result<u8, String> {
     if form == Form::LastLine {
         fs::write(session.join("stdout.txt"), format!("{own}\n")).map_err(|e| format!("stdout.txt: {e}"))?;
     }
+    if fault == Some("orphan") {
+        // A copy of this program that outlives it and keeps both output streams open, as a process a disc's program
+        // started could.
+        let program = std::env::current_exe().map_err(|e| format!("own program: {e}"))?;
+        let mut sleeper = Command::new(program);
+        sleeper.arg(SLEEPER).stdin(Stdio::null()).stdout(Stdio::inherit()).stderr(Stdio::inherit());
+        sleeper.spawn().map_err(|e| format!("sleeper: {e}"))?;
+    }
     if fault == Some("loud") {
         write_filler().map_err(|e| format!("standard output: {e}"))?;
     }
@@ -423,6 +436,10 @@ fn run(args: &[String]) -> Result<u8, String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == [SLEEPER] {
+        std::thread::sleep(Duration::from_secs(SLEEPER_SECONDS));
+        return ExitCode::SUCCESS;
+    }
     match run(&args) {
         Ok(code) => ExitCode::from(code),
         Err(message) => {
