@@ -9,11 +9,12 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use common::menu::{profile, runtime, runtime_with, sha256_hex, MenuRoot, MENU_SCRIPT};
+use common::menu::{profile, runtime, runtime_with, MenuRoot, MENU_SCRIPT};
 use lazymkv_core::menu::log::{effect_of, parse};
 use lazymkv_platform::native_guard;
 use lazymkv_tools::menu_build::SCRIPT_MAX_BYTES;
 use lazymkv_tools::menu_run::launch::Cause;
+use lazymkv_tools::menu_run::runtime::sha256_hex;
 use lazymkv_tools::menu_run::session::{
     run_session, run_session_with_grace, Pictures, SessionEnd, SessionRefused, SessionRequest,
 };
@@ -233,14 +234,6 @@ fn a_changed_runtime_file_starts_nothing() {
     let refused = play(&m, &request("d01", SESSION, MENU_SCRIPT, &profile));
     assert_eq!(refused, Err(SessionRefused::RuntimeChanged("bin/menu_drive".to_string())));
     assert!(!m.root().join("run").exists());
-}
-
-#[test]
-fn the_test_hash_is_the_standard_sha_256() {
-    assert_eq!(sha256_hex(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
-    assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
-    let two_blocks = b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
-    assert_eq!(sha256_hex(two_blocks), "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
 }
 
 #[test]

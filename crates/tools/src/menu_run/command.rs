@@ -1,0 +1,1061 @@
+//! The agent's one command (agent mode step 4, pull request 2, Task 5; ST-8): `lazymkv-menu play SCRIPT` (the
+//! explorer), `lazymkv-menu check ID` (the checker) and `lazymkv-menu status`. The command is bound to one role's
+//! sessions by a state file named in `LAZYMKV_MENU_STATE`; it counts the sessions, refuses everything outside its
+//! bounds and prints the driver's shown log lines and where the pictures are. The agent that runs it is not trusted,
+//! and neither is the state file's content (the agent's user can write it): every number is read with bounds, and no
+//! content makes it panic. Every verb holds the standard library's exclusive lock on the state file from its first
+//! read to its last write, the session included, so a role's sessions run one at a time. A refusal is a fixed
+//! sentence that never quotes a file's content or a script's line; the only text of a log that is printed is what
+//! `shown_lines` gives, on standard output (the printing rule).
+
+use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use lazymkv_core::menu::log::{default_shot, parse};
+use lazymkv_platform::{read_plain, ProcessGuard, PLAIN_TOO_LARGE};
+use serde_json::{json, Map, Value};
+
+use super::launch::Cause;
+use super::ppm::half;
+use super::runtime::read_runtime;
+use super::session::{run_session, Pictures, SessionEnd, SessionRefused, SessionRequest};
+use super::shown::shown_lines;
+use super::{plain_name, Profile};
+use crate::menu_build::picture::{read_png, write_png_new};
+use crate::menu_build::{CheckEntry, SCRIPT_MAX_BYTES};
+
+/// The program's name (ST-8): a user allows their agent exactly this one command.
+pub const COMMAND: &str = "lazymkv-menu";
+/// The environment variable that names the state file (ST-8).
+pub const STATE_ENV: &str = "LAZYMKV_MENU_STATE";
+/// The `form` a state file must carry (ST-8).
+pub const STATE_FORM: &str = "lazymkv menu command state v1";
+/// The exit of a session whose result code is 0, and of `status` (ST-9).
+pub const EXIT_OK: i32 = 0;
+/// The exit of a session whose result code is not 0 (ST-9).
+pub const EXIT_FAILED: i32 = 1;
+/// The exit of a refusal, of a command without a state and of a call without a verb (ST-9).
+pub const EXIT_REFUSED: i32 = 64;
+/// The exit when the runtime's files changed (ST-9).
+pub const EXIT_RUNTIME: i32 = 69;
+/// The exit when the session stop is reached (ST-9).
+pub const EXIT_STOP: i32 = 75;
+/// The most bytes of a played script (the limits).
+pub const SCRIPT_MAX: usize = 65_536;
+/// The most bytes of a script line with its line end (the limits).
+pub const LINE_MAX: usize = 500;
+/// The most bytes of a word of a script line (the limits).
+pub const WORD_MAX: usize = 63;
+/// The line on standard output when the runtime's files changed (ST-9).
+pub const STOP_RUNTIME: &str = "STOP: the menu runtime changed";
+/// The line on standard error when the session stop is reached (ST-9).
+pub const STOP_SESSIONS: &str = "session stop reached";
+/// The line on standard error for a call without a verb (ST-9).
+pub const USAGE: &str = "usage: lazymkv-menu play SCRIPT | lazymkv-menu check ID | lazymkv-menu status";
+
+/// The line on standard error without a state that reads as the form (ST-8).
+const NOT_BOUND: &str = "lazymkv-menu: not bound to a job";
+/// The refusal of a session that did not start or did not run (ST-16).
+const NOT_STARTED: &str = "the session could not be started";
+/// The most bytes of a state file that are read.
+const STATE_MAX_BYTES: u64 = 1024 * 1024;
+/// The most seconds a session may be given (as `run_session` has it).
+const MAXSEC_MAX: u64 = 3600;
+/// The seconds a killed command's session may outlive its `maxsec` (ST-15).
+const MARK_GRACE: u64 = 120;
+/// The highest number of a session's name; past it is the session stop.
+const NAME_LAST: u64 = 999;
+/// The key of `names` under which an explorer's numbers are kept.
+const EXPLORER_KEY: &str = "e";
+/// The id of Play: its picture is always the session's default shot.
+const PLAY_ID: &str = "play";
+/// The folder of the agent's pictures in the work folder.
+const SHOTS_DIR: &str = "shots";
+/// The fault of a session that ran and left a process behind (T5-1).
+const FAULT_LEFT: &str = "process left";
+/// The fault of a session `run_session` refused (ST-16).
+const FAULT_NOT_STARTED: &str = "not started";
+/// The keys of a state file, and no others.
+const KEYS: [&str; 17] = [
+    "form", "role", "runtime", "disc", "job", "folder", "work", "profile", "maxsec", "cap", "entries", "used", "names",
+    "checks", "running", "closed", "fault",
+];
+
+/// The role a state file binds the command to (ST-8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// Plays scripts the agent writes in its work folder.
+    Explorer,
+    /// Runs the map's stored scripts by id and gets one picture back.
+    Checker,
+}
+
+impl Role {
+    /// The role's word in the state file and in the refusals.
+    fn word(self) -> &'static str {
+        match self {
+            Role::Explorer => "explorer",
+            Role::Checker => "checker",
+        }
+    }
+}
+
+/// What a role's sessions are played with (ST-8, ST-10): the runtime file, the disc tree's name, the job and the
+/// role's folder (the session is `JOB/FOLDER/NAME`), the agent's work folder, the player's profile and the driver's
+/// seconds (1 to 3,600).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Binding {
+    /// The runtime file, an absolute path.
+    pub runtime: PathBuf,
+    /// The disc tree's plain name.
+    pub disc: String,
+    /// The job's plain name.
+    pub job: String,
+    /// The role's plain folder name, such as `explorer-1`.
+    pub folder: String,
+    /// The agent's work folder, an absolute path.
+    pub work: PathBuf,
+    /// The player's profile, passed to every session (ST-10).
+    pub profile: Profile,
+    /// The driver's `-maxsec` of every session.
+    pub maxsec: u32,
+}
+
+/// What step 5's runner reads of a state file (ST-15, ST-16, T5-1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StateView {
+    /// The role.
+    pub role: Role,
+    /// The sessions counted, plays and checks alike.
+    pub used: u32,
+    /// The session names of each id's counted checks, in run order.
+    pub checks: BTreeMap<String, Vec<String>>,
+    /// True while a session's mark is set (a running session, or one of a killed command).
+    pub running: bool,
+    /// True once `close_state` ran.
+    pub closed: bool,
+    /// The last fault: `setup 70`-style, `not started` or `process left`.
+    pub fault: Option<String>,
+}
+
+/// One stored check: the map's script and the explorer's label shot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Entry {
+    script: PathBuf,
+    label_shot: Option<String>,
+}
+
+/// A state file as read, every number bounded.
+#[derive(Clone, Debug, PartialEq)]
+struct State {
+    role: Role,
+    binding: Binding,
+    cap: u32,
+    entries: BTreeMap<String, Entry>,
+    used: u32,
+    names: BTreeMap<String, u64>,
+    checks: BTreeMap<String, Vec<String>>,
+    /// The mark as the file holds it; `None` for `null`.
+    running: Option<Value>,
+    closed: bool,
+    fault: Option<String>,
+}
+
+/// True for an id: `play` or `c` and three digits.
+fn is_id(id: &str) -> bool {
+    id == PLAY_ID || (id.len() == 4 && id.starts_with('c') && id[1..].bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+/// True for a shot name: one or two lower-case letters and one to three digits.
+fn shot_name(name: &[u8]) -> bool {
+    let letters = name.iter().take_while(|byte| byte.is_ascii_lowercase()).count();
+    let digits = &name[letters..];
+    (1..=2).contains(&letters) && (1..=3).contains(&digits.len()) && digits.iter().all(u8::is_ascii_digit)
+}
+
+/// A number of the state file as a `u32`; a larger one is `u32::MAX`.
+fn bounded(value: &Value) -> Option<u32> {
+    value.as_u64().map(|number| u32::try_from(number).unwrap_or(u32::MAX))
+}
+
+/// The absolute path a string of the state file holds.
+fn absolute(value: &Value) -> Option<PathBuf> {
+    value.as_str().map(PathBuf::from).filter(|path| path.is_absolute())
+}
+
+/// Err when `binding` has a path that is not absolute, a name that is not plain, an invalid profile or a time outside
+/// 1 to 3,600 seconds.
+fn check_binding(binding: &Binding) -> Result<(), String> {
+    if !binding.runtime.is_absolute() || !binding.work.is_absolute() {
+        return Err("the runtime file and the work folder must be absolute paths".to_string());
+    }
+    if ![&binding.disc, &binding.job, &binding.folder].iter().all(|name| plain_name(name)) {
+        return Err("the disc, the job and the folder must be plain names".to_string());
+    }
+    Profile::from_value(&binding.profile.to_value())?;
+    if !(1..=MAXSEC_MAX).contains(&u64::from(binding.maxsec)) {
+        return Err("the session's time is not 1 to 3,600 seconds".to_string());
+    }
+    Ok(())
+}
+
+impl State {
+    /// A new state: nothing used, nothing run, open.
+    fn new(role: Role, binding: &Binding, cap: u32, entries: BTreeMap<String, Entry>) -> State {
+        State {
+            role,
+            binding: binding.clone(),
+            cap,
+            entries,
+            used: 0,
+            names: BTreeMap::new(),
+            checks: BTreeMap::new(),
+            running: None,
+            closed: false,
+            fault: None,
+        }
+    }
+
+    /// The state a JSON value holds; `None` for anything but exactly the form's keys with values of their kind.
+    fn from_value(value: &Value) -> Option<State> {
+        let object = value.as_object()?;
+        if object.len() != KEYS.len() || KEYS.iter().any(|key| !object.contains_key(*key)) {
+            return None;
+        }
+        if object["form"].as_str() != Some(STATE_FORM) {
+            return None;
+        }
+        let role = match object["role"].as_str()? {
+            "explorer" => Role::Explorer,
+            "checker" => Role::Checker,
+            _ => return None,
+        };
+        let name = |key: &str| object[key].as_str().filter(|name| plain_name(name)).map(String::from);
+        let maxsec = object["maxsec"].as_u64().filter(|seconds| (1..=MAXSEC_MAX).contains(seconds))?;
+        let binding = Binding {
+            runtime: absolute(&object["runtime"])?,
+            disc: name("disc")?,
+            job: name("job")?,
+            folder: name("folder")?,
+            work: absolute(&object["work"])?,
+            profile: Profile::from_value(&object["profile"]).ok()?,
+            maxsec: maxsec as u32,
+        };
+        let mut entries = BTreeMap::new();
+        for (id, entry) in object["entries"].as_object()? {
+            entries.insert(id.clone(), entry_of(id, entry)?);
+        }
+        let mut names = BTreeMap::new();
+        for (key, number) in object["names"].as_object()? {
+            names.insert(key.clone(), number.as_u64()?);
+        }
+        let mut checks = BTreeMap::new();
+        for (id, runs) in object["checks"].as_object()? {
+            let runs = runs.as_array()?.iter().map(|run| run.as_str().map(String::from)).collect::<Option<_>>()?;
+            checks.insert(id.clone(), runs);
+        }
+        let fault = match &object["fault"] {
+            Value::Null => None,
+            Value::String(text) => Some(text.clone()),
+            _ => return None,
+        };
+        Some(State {
+            role,
+            binding,
+            cap: bounded(&object["cap"])?,
+            entries,
+            used: bounded(&object["used"])?,
+            names,
+            checks,
+            running: Some(object["running"].clone()).filter(|mark| !mark.is_null()),
+            closed: object["closed"].as_bool()?,
+            fault,
+        })
+    }
+
+    /// The state as the JSON of its form.
+    fn to_value(&self) -> Value {
+        let entries: Map<String, Value> = self
+            .entries
+            .iter()
+            .map(|(id, entry)| {
+                let script = entry.script.to_string_lossy();
+                (id.clone(), json!({"script": script, "label_shot": entry.label_shot}))
+            })
+            .collect();
+        json!({
+            "form": STATE_FORM,
+            "role": self.role.word(),
+            "runtime": self.binding.runtime.to_string_lossy(),
+            "disc": self.binding.disc,
+            "job": self.binding.job,
+            "folder": self.binding.folder,
+            "work": self.binding.work.to_string_lossy(),
+            "profile": self.binding.profile.to_value(),
+            "maxsec": self.binding.maxsec,
+            "cap": self.cap,
+            "entries": entries,
+            "used": self.used,
+            "names": self.names,
+            "checks": self.checks,
+            "running": self.running.clone().unwrap_or(Value::Null),
+            "closed": self.closed,
+            "fault": self.fault,
+        })
+    }
+
+    /// The sessions a role may count in all: an explorer's cap, or a checker's cap times its ids.
+    fn total(&self) -> u64 {
+        match self.role {
+            Role::Explorer => u64::from(self.cap),
+            Role::Checker => u64::from(self.cap) * self.entries.len() as u64,
+        }
+    }
+}
+
+/// One stored check of the state file: an id, exactly `script` (an absolute path) and `label_shot` (`null` or a shot
+/// name).
+fn entry_of(id: &str, value: &Value) -> Option<Entry> {
+    let object = value.as_object()?;
+    if !is_id(id) || object.len() != 2 {
+        return None;
+    }
+    let label_shot = match object.get("label_shot")? {
+        Value::Null => None,
+        Value::String(shot) if shot_name(shot.as_bytes()) => Some(shot.clone()),
+        _ => return None,
+    };
+    Some(Entry { script: absolute(object.get("script")?)?, label_shot })
+}
+
+/// Writes `state` to a new file at `path`; an existing file, link or dangling link there is an error (ST-8).
+fn write_new(path: &Path, state: &State) -> Result<(), String> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|_| "the state file exists already or cannot be made".to_string())?;
+    let written = file.write_all(&state_bytes(state)).and_then(|()| file.flush());
+    written.map_err(|_| "the state file cannot be written".to_string())
+}
+
+/// The bytes of a state file.
+fn state_bytes(state: &State) -> Vec<u8> {
+    let mut bytes = serde_json::to_vec_pretty(&state.to_value()).unwrap_or_default();
+    bytes.push(b'\n');
+    bytes
+}
+
+/// Binds an explorer: writes a new state file at `state` for `cap` sessions (ST-8). Err is a fixed sentence.
+pub fn bind_explorer(state: &Path, binding: &Binding, cap: u32) -> Result<(), String> {
+    check_binding(binding)?;
+    if cap < 1 {
+        return Err("the cap must be at least 1".to_string());
+    }
+    write_new(state, &State::new(Role::Explorer, binding, cap, BTreeMap::new()))
+}
+
+/// Binds a checker: writes a new state file at `state` for the ids of `entries`, each run at most `runs_per_id`
+/// times (ST-8). Each id is `play` or `c` and three digits and given once, its script an absolute path and its label
+/// shot a shot name. Err is a fixed sentence.
+pub fn bind_checker(state: &Path, binding: &Binding, runs_per_id: u32, entries: &[CheckEntry]) -> Result<(), String> {
+    check_binding(binding)?;
+    if runs_per_id < 1 {
+        return Err("the runs for one id must be at least 1".to_string());
+    }
+    if entries.is_empty() {
+        return Err("a checker needs at least one id".to_string());
+    }
+    let mut stored = BTreeMap::new();
+    for entry in entries {
+        let shot_ok = entry.label_shot.as_deref().is_none_or(|shot| shot_name(shot.as_bytes()));
+        if !is_id(&entry.id) || !shot_ok || !entry.script.is_absolute() {
+            return Err("an entry has a bad id, label shot or script path".to_string());
+        }
+        let value = Entry { script: entry.script.clone(), label_shot: entry.label_shot.clone() };
+        if stored.insert(entry.id.clone(), value).is_some() {
+            return Err("an id is given twice".to_string());
+        }
+    }
+    write_new(state, &State::new(Role::Checker, binding, runs_per_id, stored))
+}
+
+/// The state file opened for reading and writing and locked: a plain file, not a link. The lock ends with the file.
+fn open_locked(path: &Path) -> Option<File> {
+    if !fs::symlink_metadata(path).ok()?.file_type().is_file() {
+        return None;
+    }
+    let file = OpenOptions::new().read(true).write(true).open(path).ok()?;
+    file.lock().ok()?;
+    Some(file)
+}
+
+/// The state the locked file holds, at most 1 MiB; `None` when it does not read as the form.
+fn load(file: &mut File) -> Option<State> {
+    file.seek(SeekFrom::Start(0)).ok()?;
+    let mut bytes = Vec::new();
+    (&*file).take(STATE_MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > STATE_MAX_BYTES {
+        return None;
+    }
+    State::from_value(&serde_json::from_slice(&bytes).ok()?)
+}
+
+/// Rewrites the locked file with `state`: truncated, written and flushed through the same handle.
+fn save(file: &mut File, state: &State) -> io::Result<()> {
+    file.set_len(0)?;
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(&state_bytes(state))?;
+    file.flush()
+}
+
+/// Marks the state file closed, under its lock (ST-8): every later verb is refused with `the state is closed`. A
+/// closed state stays as it is. Waits while a verb holds the lock. Err is a fixed sentence.
+pub fn close_state(state: &Path) -> Result<(), String> {
+    let mut file = open_locked(state).ok_or("the state file cannot be opened")?;
+    let mut read = load(&mut file).ok_or("the state file does not read as the form")?;
+    if !read.closed {
+        read.closed = true;
+        save(&mut file, &read).map_err(|_| "the state file cannot be written")?;
+    }
+    Ok(())
+}
+
+/// What step 5's runner reads of the state file, under its lock (ST-15, ST-16, T5-1). Waits while a verb holds the
+/// lock. Err is a fixed sentence.
+pub fn read_state(state: &Path) -> Result<StateView, String> {
+    let mut file = open_locked(state).ok_or("the state file cannot be opened")?;
+    let read = load(&mut file).ok_or("the state file does not read as the form")?;
+    Ok(StateView {
+        role: read.role,
+        used: read.used,
+        checks: read.checks,
+        running: read.running.is_some(),
+        closed: read.closed,
+        fault: read.fault,
+    })
+}
+
+/// How a verb ended other than with a session's exit (ST-9).
+#[derive(Debug, PartialEq, Eq)]
+enum Fail {
+    /// No verb: `USAGE`.
+    Usage,
+    /// No state, or one that does not read as the form.
+    NotBound,
+    /// `refused: REASON`, a fixed sentence.
+    Refused(String),
+    /// The session stop.
+    Stop,
+    /// The runtime's files changed.
+    Runtime,
+}
+
+fn refused(reason: impl Into<String>) -> Fail {
+    Fail::Refused(reason.into())
+}
+
+/// The command (ST-8, ST-9): `args` are the words after the program's name, `state` the state file named in
+/// `STATE_ENV` (`None` when it is unset or empty). Writes the verb's lines to `out` and its refusals to `err`, and
+/// gives the exit code. A session gets no cancel.
+pub fn main_with(
+    args: &[String],
+    state: Option<&Path>,
+    guard: &dyn ProcessGuard,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    let code = match command(args, state, guard, out, err) {
+        Ok(code) => code,
+        Err(Fail::Usage) => {
+            let _ = writeln!(err, "{USAGE}");
+            EXIT_REFUSED
+        }
+        Err(Fail::NotBound) => {
+            let _ = writeln!(err, "{NOT_BOUND}");
+            EXIT_REFUSED
+        }
+        Err(Fail::Refused(reason)) => {
+            let _ = writeln!(err, "refused: {reason}");
+            EXIT_REFUSED
+        }
+        Err(Fail::Stop) => {
+            let _ = writeln!(err, "{STOP_SESSIONS}");
+            EXIT_STOP
+        }
+        Err(Fail::Runtime) => {
+            let _ = writeln!(out, "{STOP_RUNTIME}");
+            EXIT_RUNTIME
+        }
+    };
+    let _ = out.flush();
+    let _ = err.flush();
+    code
+}
+
+/// The verb, with the state file locked until it ends.
+fn command(
+    args: &[String],
+    state: Option<&Path>,
+    guard: &dyn ProcessGuard,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<i32, Fail> {
+    let (verb, rest) = args.split_first().ok_or(Fail::Usage)?;
+    let mut file = open_locked(state.ok_or(Fail::NotBound)?).ok_or(Fail::NotBound)?;
+    let mut read = load(&mut file).ok_or(Fail::NotBound)?;
+    if read.closed {
+        return Err(refused("the state is closed"));
+    }
+    match verb.as_str() {
+        "status" => {
+            if !rest.is_empty() {
+                return Err(refused("status takes no argument"));
+            }
+            let _ = writeln!(out, "sessions used {} of {}", read.used, read.total());
+            Ok(EXIT_OK)
+        }
+        "play" => play(&mut file, &mut read, rest, guard, out, err),
+        "check" => check(&mut file, &mut read, rest, guard, out, err),
+        _ => Err(refused("the verbs are play, check and status")),
+    }
+}
+
+/// `play SCRIPT` (ST-9): one session of a script in the work folder, its shown lines, its pictures copied into
+/// `shots/eNNN/`, and `== session eNNN exit RC wall Ns pictures K`.
+fn play(
+    file: &mut File,
+    state: &mut State,
+    rest: &[String],
+    guard: &dyn ProcessGuard,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<i32, Fail> {
+    if state.role != Role::Explorer {
+        return Err(refused(format!("play is not a verb of the {}", state.role.word())));
+    }
+    let [script] = rest else {
+        return Err(refused("play takes one script and nothing else"));
+    };
+    let number = state.names.get(EXPLORER_KEY).copied().unwrap_or(0).saturating_add(1);
+    if state.used >= state.cap || number > NAME_LAST {
+        return Err(Fail::Stop);
+    }
+    let bytes = read_script(&state.binding.work, script)?;
+    check_script(&bytes)?;
+    let name = format!("e{number:03}");
+    let shots = state.binding.work.join(SHOTS_DIR);
+    if present(&shots.join(&name)) {
+        return Err(refused(format!("shots/{name} already exists")));
+    }
+    let next = Next { key: EXPLORER_KEY, number, name: &name, check: None, script: &bytes };
+    let end = counted(file, state, guard, err, &next)?;
+    for line in shown_lines(&end.log) {
+        let _ = writeln!(out, "{line}");
+    }
+    let copied = copy_pictures(&end, &shots, &name);
+    // The wall time in whole seconds, cut as the trial's command cut it.
+    let wall = end.seconds as u64;
+    let _ = writeln!(out, "== session {name} exit {} wall {wall}s pictures {copied}", end.exit);
+    Ok(if end.exit == 0 { EXIT_OK } else { EXIT_FAILED })
+}
+
+/// `check ID` (ST-9): one session of the id's stored script, the frame of its label shot written as
+/// `shots/ID-N.png` and `shots/ID-N_half.png`, and `== check ID run N exit RC picture shots/ID-N.png` (or `picture
+/// none`). `N` is the session name's number, which also names the picture.
+fn check(
+    file: &mut File,
+    state: &mut State,
+    rest: &[String],
+    guard: &dyn ProcessGuard,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<i32, Fail> {
+    if state.role != Role::Checker {
+        return Err(refused(format!("check is not a verb of the {}", state.role.word())));
+    }
+    let [id] = rest else {
+        return Err(refused("check takes one id and nothing else"));
+    };
+    let Some(entry) = state.entries.get(id).cloned() else {
+        return Err(refused("not an id of this check"));
+    };
+    // The id is a key of `entries`, so it is `play` or `c` and three digits.
+    let runs = state.checks.get(id).map_or(0, Vec::len);
+    if runs as u64 >= u64::from(state.cap) {
+        return Err(refused(format!("{id} has been run {runs} times already")));
+    }
+    let number = state.names.get(id).copied().unwrap_or(0).saturating_add(1);
+    if number > NAME_LAST {
+        return Err(Fail::Stop);
+    }
+    let (name, picture) = (format!("v-{id}-{number}"), format!("{id}-{number}"));
+    let shots = state.binding.work.join(SHOTS_DIR);
+    if [format!("{picture}.png"), format!("{picture}_half.png")].iter().any(|file| present(&shots.join(file))) {
+        return Err(refused(format!("shots/{picture}.png already exists")));
+    }
+    let bytes = read_plain(&entry.script, SCRIPT_MAX_BYTES).map_err(|_| refused(NOT_STARTED))?;
+    let next = Next { key: id, number, name: &name, check: Some(id), script: &bytes };
+    let end = counted(file, state, guard, err, &next)?;
+    let shot = if id == PLAY_ID { None } else { entry.label_shot.as_deref() };
+    let shown = if write_frame(&end, shot, &shots, &picture) { format!("shots/{picture}.png") } else { "none".into() };
+    let _ = writeln!(out, "== check {id} run {number} exit {} picture {shown}", end.exit);
+    Ok(if end.exit == 0 { EXIT_OK } else { EXIT_FAILED })
+}
+
+/// The session a verb is about to count and play.
+struct Next<'a> {
+    /// The key of `names` that gets `number`.
+    key: &'a str,
+    /// The session name's number.
+    number: u64,
+    /// The session's name.
+    name: &'a str,
+    /// The id of a check, whose `checks` get the name.
+    check: Option<&'a str>,
+    /// The script's bytes.
+    script: &'a [u8],
+}
+
+/// Counts and plays one session (ST-15, ST-16, T5-1). The runtime file is read first (one that does not read is the
+/// runtime's stop). Then an earlier command's mark is waited out; the name's number, `used`, the check's name and the
+/// mark `running = {"session": NAME, "until": START + maxsec + 120}` are saved; the session is played. `used` and the
+/// check's name are taken back, never the number, when `run_session` refuses or the session did not run; a session
+/// that did not run sets `fault` to its cause's word and its exit, a refusal to `not started`, and a session that ran
+/// and left a process to `process left`. The mark is cleared after.
+fn counted(
+    file: &mut File,
+    state: &mut State,
+    guard: &dyn ProcessGuard,
+    err: &mut dyn Write,
+    next: &Next,
+) -> Result<SessionEnd, Fail> {
+    let rt = read_runtime(&state.binding.runtime).map_err(|_| Fail::Runtime)?;
+    wait_for_mark(state, err);
+    state.names.insert(next.key.to_string(), next.number);
+    state.used = state.used.saturating_add(1);
+    if let Some(id) = next.check {
+        state.checks.entry(id.to_string()).or_default().push(next.name.to_string());
+    }
+    let until = now_seconds().floor() as u64 + u64::from(state.binding.maxsec) + MARK_GRACE;
+    state.running = Some(json!({"session": next.name, "until": until}));
+    if save(file, state).is_err() {
+        return Err(refused(NOT_STARTED));
+    }
+    let binding = &state.binding;
+    let session = format!("{}/{}/{}", binding.job, binding.folder, next.name);
+    let req = SessionRequest {
+        disc: &binding.disc,
+        session: &session,
+        script: next.script,
+        profile: &binding.profile,
+        maxsec: binding.maxsec,
+        pictures: Pictures::Keep,
+    };
+    let result = run_session(&rt, guard, &|| false, &req);
+    state.running = None;
+    let outcome = match result {
+        Ok(end) if end.ran => {
+            if end.left >= 1 {
+                state.fault = Some(FAULT_LEFT.to_string());
+            }
+            Ok(end)
+        }
+        Ok(end) => {
+            state.fault = Some(format!("{} {}", cause_word(end.cause), end.exit));
+            Err(refused(NOT_STARTED))
+        }
+        Err(SessionRefused::RuntimeChanged(_)) => Err(Fail::Runtime),
+        Err(SessionRefused::Exists) => Err(refused(format!("session {} already exists", next.name))),
+        Err(SessionRefused::Name(_) | SessionRefused::NotStarted(_)) => {
+            state.fault = Some(FAULT_NOT_STARTED.to_string());
+            Err(refused(NOT_STARTED))
+        }
+    };
+    if outcome.is_err() {
+        take_back(state, next);
+    }
+    // A failed save after the session leaves the count saved before it, which is the safe side.
+    let _ = save(file, state);
+    outcome
+}
+
+/// Takes back `used` and the check's name of a session that was not played or did not run (ST-16).
+fn take_back(state: &mut State, next: &Next) {
+    state.used = state.used.saturating_sub(1);
+    if let Some(id) = next.check {
+        if let Some(runs) = state.checks.get_mut(id) {
+            runs.pop();
+            if runs.is_empty() {
+                state.checks.remove(id);
+            }
+        }
+    }
+}
+
+/// The launcher's word for a cause, and `killed` for a process this code ended.
+fn cause_word(cause: Cause) -> &'static str {
+    match cause {
+        Cause::Exit => "exit",
+        Cause::Time => "time",
+        Cause::Write => "write",
+        Cause::Memory => "memory",
+        Cause::Setup => "setup",
+        Cause::Folders => "folders",
+        Cause::Refused => "refused",
+        Cause::Killed => "killed",
+    }
+}
+
+/// The Unix time in seconds; 0 before 1970.
+fn now_seconds() -> f64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |since| since.as_secs_f64())
+}
+
+/// ST-15: with a mark set, the command that set it is gone (it would hold the lock), and its session may still run.
+/// Prints `waiting N s for an earlier session to end` once and sleeps until the mark's `until`, never more than
+/// `maxsec + 120` seconds from now whatever the file says, then clears the mark. A mark without a readable `until`
+/// is waited out for the whole bound. Nothing is taken back for the dead command's session.
+fn wait_for_mark(state: &mut State, err: &mut dyn Write) {
+    let Some(mark) = state.running.take() else { return };
+    let left = mark_wait(&mark, state.binding.maxsec, now_seconds());
+    if left > 0.0 {
+        let _ = writeln!(err, "waiting {} s for an earlier session to end", left.ceil() as u64);
+        let _ = err.flush();
+        std::thread::sleep(Duration::from_secs_f64(left));
+    }
+}
+
+/// The seconds to wait for `mark` at the Unix time `now` (ST-15): until its `until`, at most `maxsec + 120`; the
+/// whole bound for a mark without a readable `until`; 0 or less when its time is over.
+fn mark_wait(mark: &Value, maxsec: u32, now: f64) -> f64 {
+    let bound = (u64::from(maxsec) + MARK_GRACE) as f64;
+    let until = mark.get("until").and_then(Value::as_f64).filter(|until| until.is_finite());
+    until.map_or(bound, |until| (until - now).min(bound))
+}
+
+/// True when anything at all, even a broken link, is at `path`.
+fn present(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+/// True when `path` is a folder and not a link to one.
+fn real_folder(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+}
+
+/// The bytes of the script `given`, a path taken from the work folder (an absolute one replaces it): its real path
+/// must lie inside the work folder's real path (real paths are only compared), and it is read through `read_plain`,
+/// so it must be a plain file with one link and at most `SCRIPT_MAX` bytes.
+fn read_script(work: &Path, given: &str) -> Result<Vec<u8>, Fail> {
+    let outside = || refused("the script must be a file inside the work folder");
+    let path = work.join(given);
+    let real_work = fs::canonicalize(work).map_err(|_| outside())?;
+    let real = fs::canonicalize(&path).map_err(|_| outside())?;
+    if real == real_work || !real.starts_with(&real_work) {
+        return Err(outside());
+    }
+    read_plain(&path, SCRIPT_MAX as u64).map_err(|error| {
+        if error.kind() == io::ErrorKind::InvalidInput && error.to_string() == PLAIN_TOO_LARGE {
+            refused("the script is larger than 64 KiB")
+        } else {
+            refused("the script is not a plain file with one link")
+        }
+    })
+}
+
+/// Refuses a script the driver would read otherwise than this code does: a byte that is not printable ASCII, a tab,
+/// a CR or an LF; a line longer than `LINE_MAX` bytes with its line end; a word (before a `#`) longer than `WORD_MAX`
+/// bytes; or a `shot` name or a `keyshot`'s third word that is not a shot name.
+fn check_script(bytes: &[u8]) -> Result<(), Fail> {
+    if !bytes.iter().all(|byte| matches!(byte, 0x20..=0x7e | b'\t' | b'\r' | b'\n')) {
+        return Err(refused("the script holds a character that is not printable ASCII"));
+    }
+    for (index, line) in bytes.split(|byte| *byte == b'\n').enumerate() {
+        let number = index + 1;
+        if line.len() + 1 > LINE_MAX {
+            return Err(refused(format!("line {number} of the script is longer than {LINE_MAX} bytes")));
+        }
+        let code = line.split(|byte| *byte == b'#').next().unwrap_or_default();
+        let words: Vec<&[u8]> = code.split(u8::is_ascii_whitespace).filter(|word| !word.is_empty()).collect();
+        if words.iter().any(|word| word.len() > WORD_MAX) {
+            return Err(refused(format!("line {number} of the script has a word longer than {WORD_MAX} bytes")));
+        }
+        let shot = match words.first().copied() {
+            Some(b"shot") => Some(words.get(1).copied().unwrap_or_default()),
+            Some(b"keyshot") if words.len() > 2 => Some(words[2]),
+            _ => None,
+        };
+        if shot.is_some_and(|name| !shot_name(name)) {
+            let reason = format!("line {number} of the script: a shot name must be a letter or two and a number");
+            return Err(refused(reason));
+        }
+    }
+    Ok(())
+}
+
+/// `work/shots`, made when missing; false when it is not a real folder.
+fn make_shots(shots: &Path) -> bool {
+    match fs::create_dir(shots) {
+        Ok(()) => true,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => real_folder(shots),
+        Err(_) => false,
+    }
+}
+
+/// Copies each picture the session converted, `SHOT.png` and `SHOT_half.png`, read with `read_png` and written new
+/// into `shots/NAME/` (made new). Gives the number of full-size pictures copied. Nothing is read from a session
+/// folder that is not a real folder now.
+fn copy_pictures(end: &SessionEnd, shots: &Path, name: &str) -> usize {
+    let folder = shots.join(name);
+    if !make_shots(shots) || fs::create_dir(&folder).is_err() || !real_folder(&end.folder) {
+        return 0;
+    }
+    let mut copied = 0;
+    for stem in &end.pictures {
+        for (file, full) in [(format!("{stem}.png"), true), (format!("{stem}_half.png"), false)] {
+            let Some(picture) = read_png(&end.folder.join(&file)) else { continue };
+            if write_png_new(&folder.join(&file), &picture).is_ok() && full {
+                copied += 1;
+            }
+        }
+    }
+    copied
+}
+
+/// Writes the check's picture: the full-size frame of `shot`, or with none of the log's default shot (the last shot
+/// before the last ENTER), as `shots/PICTURE.png`, and its half as `shots/PICTURE_half.png`, both new. False, with
+/// nothing left written, when there is no such frame or a file cannot be written.
+fn write_frame(end: &SessionEnd, shot: Option<&str>, shots: &Path, picture: &str) -> bool {
+    if !real_folder(&end.folder) {
+        return false;
+    }
+    let shot = match shot {
+        Some(shot) => Some(shot.to_string()),
+        None => default_shot(&parse(&end.log)),
+    };
+    let Some(shot) = shot.filter(|shot| shot_name(shot.as_bytes())) else { return false };
+    let Some(frame) = read_png(&end.folder.join(format!("{shot}.png"))) else { return false };
+    if !make_shots(shots) {
+        return false;
+    }
+    let full = shots.join(format!("{picture}.png"));
+    if write_png_new(&full, &frame).is_err() {
+        return false;
+    }
+    if write_png_new(&shots.join(format!("{picture}_half.png")), &half(&frame)).is_err() {
+        let _ = fs::remove_file(&full);
+        return false;
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lazymkv_core::testsupport::Scratch;
+    use lazymkv_platform::StdProcessGuard;
+
+    fn binding(scratch: &Scratch) -> Binding {
+        Binding {
+            runtime: scratch.0.join("runtime.json"),
+            disc: "d01".to_string(),
+            job: "job".to_string(),
+            folder: "explorer-1".to_string(),
+            work: scratch.0.join("work"),
+            profile: Profile {
+                region: "A".to_string(),
+                country: "us".to_string(),
+                menu_lang: "eng".to_string(),
+                audio_lang: "eng".to_string(),
+                pg_lang: "eng".to_string(),
+            },
+            maxsec: 300,
+        }
+    }
+
+    /// Runs the command with no runtime behind it: only what ends before a session can be tested here.
+    fn menu(state: &Path, args: &[&str]) -> (i32, String, String) {
+        let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = main_with(&args, Some(state), &StdProcessGuard, &mut out, &mut err);
+        (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+    }
+
+    fn script_refusal(bytes: &[u8]) -> Option<String> {
+        match check_script(bytes) {
+            Ok(()) => None,
+            Err(Fail::Refused(reason)) => Some(reason),
+            Err(other) => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_script_is_read_as_the_driver_reads_it() {
+        assert_eq!(script_refusal(b"key DOWN\r\n\tshot a1 # x\nkeyshot ENTER ab123\n"), None);
+        assert_eq!(script_refusal(b"key \x7f\n").unwrap(), "the script holds a character that is not printable ASCII");
+        let mut line = vec![b'#'; LINE_MAX - 1];
+        assert_eq!(script_refusal(&line), None, "499 bytes and the line end make 500");
+        line.push(b'#');
+        assert_eq!(script_refusal(&line).unwrap(), "line 1 of the script is longer than 500 bytes");
+        let word = format!("key DOWN\nkey {}\n", "A".repeat(WORD_MAX));
+        assert_eq!(script_refusal(word.as_bytes()), None);
+        let word = format!("key DOWN\nkey {}\n", "A".repeat(WORD_MAX + 1));
+        assert_eq!(script_refusal(word.as_bytes()).unwrap(), "line 2 of the script has a word longer than 63 bytes");
+        let comment = format!("key DOWN # {}\n", "A".repeat(WORD_MAX + 1));
+        assert_eq!(script_refusal(comment.as_bytes()), None, "a word after a # is not read");
+        for bad in ["shot\n", "shot A1\n", "shot abc1\n", "shot a1234\n", "shot a\n", "keyshot ENTER 1a\n"] {
+            let reason = script_refusal(bad.as_bytes()).unwrap();
+            assert_eq!(reason, "line 1 of the script: a shot name must be a letter or two and a number", "{bad:?}");
+        }
+        assert_eq!(script_refusal(b"keyshot ENTER\nshot zz999\n"), None);
+    }
+
+    #[test]
+    fn ids_and_shot_names_have_their_forms() {
+        for id in ["play", "c000", "c999"] {
+            assert!(is_id(id), "{id}");
+        }
+        for id in ["", "c00", "c0000", "d001", "c00a", "Play", "c\u{661}00"] {
+            assert!(!is_id(id), "{id}");
+        }
+        for shot in ["a1", "ab123", "z9"] {
+            assert!(shot_name(shot.as_bytes()), "{shot}");
+        }
+        for shot in ["", "a", "1", "abc1", "a1234", "A1", "a1b", "a-1"] {
+            assert!(!shot_name(shot.as_bytes()), "{shot}");
+        }
+    }
+
+    #[test]
+    fn a_state_with_wild_content_is_not_bound_or_bounded_and_never_panics() {
+        let scratch = Scratch::new("command-wild");
+        let state = scratch.0.join("state.json");
+        bind_explorer(&state, &binding(&scratch), 2).unwrap();
+        let good: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+        let with = |key: &str, value: Value| {
+            let mut changed = good.clone();
+            changed[key] = value;
+            fs::write(&state, serde_json::to_vec(&changed).unwrap()).unwrap();
+        };
+        let not_bound = (EXIT_REFUSED, String::new(), "lazymkv-menu: not bound to a job\n".to_string());
+        for (key, value) in [
+            ("maxsec", json!(0)),
+            ("maxsec", json!(3601)),
+            ("maxsec", json!(-1)),
+            ("used", json!(-1)),
+            ("used", json!(1.5)),
+            ("cap", json!("2")),
+            ("role", json!("reader")),
+            ("disc", json!("../d01")),
+            ("work", json!("relative")),
+            ("names", json!({"e": -3})),
+            ("checks", json!({"c001": [1]})),
+            ("entries", json!({"x01": {"script": "/s", "label_shot": null}})),
+            ("closed", json!("no")),
+            ("fault", json!(7)),
+            ("form", json!("lazymkv menu command state v2")),
+        ] {
+            with(key, value.clone());
+            assert_eq!(menu(&state, &["status"]), not_bound, "{key} {value}");
+        }
+        let mut extra = good.clone();
+        extra["more"] = json!(1);
+        fs::write(&state, serde_json::to_vec(&extra).unwrap()).unwrap();
+        assert_eq!(menu(&state, &["status"]), not_bound);
+        let deep = vec![b'['; 100_000];
+        let big = vec![b' '; STATE_MAX_BYTES as usize + 1];
+        for bytes in [b"".as_slice(), b"[]", b"{", deep.as_slice(), big.as_slice()] {
+            fs::write(&state, bytes).unwrap();
+            assert_eq!(menu(&state, &["status"]), not_bound);
+        }
+        // Numbers past their range are bounded: a used past the cap, or a huge one, is at the cap.
+        with("used", json!(u64::MAX));
+        assert_eq!(menu(&state, &["status"]).1, format!("sessions used {} of 2\n", u32::MAX));
+        assert_eq!(menu(&state, &["play", "a.txt"]), (EXIT_STOP, String::new(), "session stop reached\n".into()));
+        with("used", json!(0));
+        with("cap", json!(u64::MAX));
+        assert_eq!(menu(&state, &["status"]).1, format!("sessions used 0 of {}\n", u32::MAX));
+        // A name number at its last is the session stop.
+        with("names", json!({"e": 999}));
+        assert_eq!(menu(&state, &["play", "a.txt"]).0, EXIT_STOP);
+        with("names", json!({"e": u64::MAX}));
+        assert_eq!(menu(&state, &["play", "a.txt"]).0, EXIT_STOP);
+        // A mark of any shape does not stop status.
+        with("names", json!({}));
+        with("running", json!({"until": "soon"}));
+        assert_eq!(menu(&state, &["status"]).0, EXIT_OK);
+        assert!(read_state(&state).unwrap().running);
+    }
+
+    #[test]
+    fn a_mark_is_waited_out_to_its_time_and_never_past_maxsec_and_120_seconds() {
+        assert_eq!(mark_wait(&json!({"session": "e001", "until": 1010}), 300, 1000.0), 10.0);
+        assert!(mark_wait(&json!({"until": 990}), 300, 1000.0) <= 0.0);
+        assert_eq!(mark_wait(&json!({"until": 1e300}), 300, 1000.0), 420.0);
+        assert_eq!(mark_wait(&json!({"until": 5000}), 1, 1000.0), 121.0);
+        for odd in [json!({"until": "soon"}), json!({}), json!([1]), json!(true), json!({"until": null})] {
+            assert_eq!(mark_wait(&odd, 60, 1000.0), 180.0, "{odd}");
+        }
+    }
+
+    #[test]
+    fn a_binding_is_checked_before_anything_is_written() {
+        let scratch = Scratch::new("command-bind");
+        let state = scratch.0.join("state.json");
+        let good = binding(&scratch);
+        let mut cases = Vec::new();
+        for change in 0..6 {
+            let mut bad = good.clone();
+            match change {
+                0 => bad.runtime = PathBuf::from("runtime.json"),
+                1 => bad.work = PathBuf::from("work"),
+                2 => bad.disc = "d/01".to_string(),
+                3 => bad.maxsec = 0,
+                4 => bad.maxsec = 3601,
+                _ => bad.profile.region = "D".to_string(),
+            }
+            cases.push(bad);
+        }
+        for bad in &cases {
+            assert!(bind_explorer(&state, bad, 1).is_err(), "{bad:?}");
+        }
+        assert!(bind_explorer(&state, &good, 0).is_err());
+        let entry = |id: &str, shot: Option<&str>, script: &str| CheckEntry {
+            id: id.to_string(),
+            script: scratch.0.join(script),
+            label_shot: shot.map(String::from),
+        };
+        let checker = Binding { folder: "checker-1".to_string(), ..good.clone() };
+        assert!(bind_checker(&state, &checker, 2, &[]).is_err());
+        assert!(bind_checker(&state, &checker, 0, &[entry("c001", None, "s")]).is_err());
+        assert!(bind_checker(&state, &checker, 2, &[entry("x001", None, "s")]).is_err());
+        assert!(bind_checker(&state, &checker, 2, &[entry("c001", Some("A1"), "s")]).is_err());
+        let relative = CheckEntry { script: PathBuf::from("s"), ..entry("c001", None, "s") };
+        assert!(bind_checker(&state, &checker, 2, &[relative]).is_err());
+        assert!(bind_checker(&state, &checker, 2, &[entry("c001", None, "s"), entry("c001", None, "t")]).is_err());
+        assert!(!present(&state), "nothing was written");
+        bind_checker(&state, &checker, 2, &[entry("c001", Some("a1"), "s"), entry("play", None, "p")]).unwrap();
+        let view = read_state(&state).unwrap();
+        assert_eq!((view.role, view.used, view.running, view.closed), (Role::Checker, 0, false, false));
+        assert_eq!(view.fault, None);
+        assert_eq!(menu(&state, &["status"]).1, "sessions used 0 of 4\n");
+    }
+
+    #[test]
+    fn close_state_closes_once_and_keeps_the_rest() {
+        let scratch = Scratch::new("command-close");
+        let state = scratch.0.join("state.json");
+        bind_explorer(&state, &binding(&scratch), 3).unwrap();
+        close_state(&state).unwrap();
+        let closed = fs::read(&state).unwrap();
+        close_state(&state).unwrap();
+        assert_eq!(fs::read(&state).unwrap(), closed);
+        assert!(read_state(&state).unwrap().closed);
+        assert!(close_state(&scratch.0.join("absent.json")).is_err());
+        assert!(read_state(&scratch.0.join("absent.json")).is_err());
+    }
+}

@@ -1,10 +1,12 @@
 //! This module is for playing a disc's menu inside a contained runtime (agent mode, design step 4, pull request 2):
 //! the disc tree a session plays (`tree.rs`: the files a job keeps, and an empty sparse stand-in for every clip),
 //! the runtime file and the check of its files (`runtime.rs`), the launch through the platform's process guard
-//! (`launch.rs`), a session's pictures (`ppm.rs`), the log lines an agent is shown (`shown.rs`) and one session
-//! played through a launcher (`session.rs`); the agent's command and the replayer come in later tasks. No error text
-//! holds a label, a reading, a log line or a name from a disc.
+//! (`launch.rs`), a session's pictures (`ppm.rs`), the log lines an agent is shown (`shown.rs`), one session
+//! played through a launcher (`session.rs`) and the agent's one command, `lazymkv-menu` (`command.rs`); the replayer
+//! comes in a later task. No error text holds a label, a reading, a log line or a name from a disc; only the agent's
+//! command prints the shown log lines, to the agent that asked.
 
+pub mod command;
 pub mod launch;
 pub mod ppm;
 pub mod runtime;

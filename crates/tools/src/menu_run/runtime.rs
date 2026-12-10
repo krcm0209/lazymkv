@@ -64,7 +64,7 @@ fn relative_name(name: &str) -> bool {
 }
 
 /// True for 64 lower-case hex digits.
-fn sha256_hex(text: &str) -> bool {
+fn is_sha256_hex(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
@@ -108,7 +108,7 @@ pub fn read_runtime(path: &Path) -> Result<Runtime, String> {
     let mut files = BTreeMap::new();
     for (name, hash) in object["files"].as_object().ok_or("the runtime's files are not an object")? {
         match hash.as_str() {
-            Some(hash) if relative_name(name) && sha256_hex(hash) => files.insert(name.clone(), hash.to_string()),
+            Some(hash) if relative_name(name) && is_sha256_hex(hash) => files.insert(name.clone(), hash.to_string()),
             _ => return Err("the runtime's files hold a bad name or hash".to_string()),
         };
     }
@@ -127,6 +127,11 @@ pub fn read_runtime(path: &Path) -> Result<Runtime, String> {
     })
 }
 
+/// The SHA-256 of `bytes` in lower-case hex (ST-6, T4-4): the form of a runtime file's hashes.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// Checks every file of `rt` against its hash: Ok when all are plain, present and equal. Err is the relative name of
 /// the first file, in name order, that is missing, not plain or different (ST-6). Each file is hashed with SHA-256
 /// (the `sha2` crate, which the owner allowed in this crate, ST-3) and is read whole into memory, up to 256 MiB.
@@ -135,10 +140,7 @@ pub fn read_runtime(path: &Path) -> Result<Runtime, String> {
 pub fn check_files(rt: &Runtime) -> Result<(), String> {
     for (name, hash) in &rt.files {
         let read = || read_plain(&rt.path_of(Path::new(name)), FILE_MAX_BYTES).ok();
-        let same = relative_name(name).then(read).flatten().is_some_and(|bytes| {
-            let digest: String = Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect();
-            digest == *hash
-        });
+        let same = relative_name(name).then(read).flatten().is_some_and(|bytes| sha256_hex(&bytes) == *hash);
         if !same {
             return Err(name.clone());
         }
@@ -262,6 +264,12 @@ mod tests {
         let path = scratch.write_path("runtime.json", vec![b' '; RUNTIME_MAX_BYTES as usize + 1]);
         assert!(read_runtime(&path).is_err());
         assert!(read_runtime(&scratch.0.join("absent.json")).is_err());
+    }
+
+    #[test]
+    fn sha256_hex_gives_the_known_digests() {
+        assert_eq!(sha256_hex(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }
 
     #[test]
