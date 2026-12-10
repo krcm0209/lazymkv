@@ -7,18 +7,24 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use common::{
-    dropping_the_first_kept, file_with_one_subtitle, filed_with_both_subtitles, first_kept_subtitle, held,
-    hold_two_subs, refiling_end, subtitle_item_id, Client,
+    approve_titles, collision_item, dropping_the_first_kept, file_with_one_subtitle, filed_with_both_subtitles,
+    first_kept_subtitle, held, held_after_copy, hold_two_subs, ident_follows_the_next_remux, lose_at_spawn,
+    refiling_end, subtitle_item_id, Client,
 };
 use lazymkv_core::ipc::Reply;
+use lazymkv_core::job::{Event, Held, State};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::record::TuningCopy;
+use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::{answers_of, ReviewDoc};
 use lazymkv_dev::evidence::Ctx;
 use lazymkv_engine::testkit::Harness;
-use lazymkv_platform::Spawn;
+use lazymkv_engine::SHARE_CHECK_MINUTES;
+use lazymkv_platform::{Reach, Spawn};
+use lazymkv_tools::Limits;
 use serde_json::{json, Value};
 
 const KEY: &str = "t00-00800";
@@ -47,12 +53,18 @@ fn filed_with_copy(variants: &[&str], stop: &str) -> (Harness, String) {
 fn settled(h: Harness, stop: &str) -> (Harness, String) {
     h.insert("tok0", "movie-direct");
     let id = format!("{}-1", h.fingerprint("movie-direct").to_ascii_lowercase());
-    let stops = ["Filed", "NeedsReview", "Failed"];
-    h.wait("the job stops", |h| stops.contains(&h.state_of(&id).as_str()));
-    assert_eq!(h.state_of(&id), stop, "{:?}", h.record(&id).message);
-    h.wait("the copy's state", |h| h.record(&id).tuning_copy == Some(TuningCopy::Done));
-    h.restart();
+    let h = settled_as(h, &id, stop);
     (h, id)
+}
+
+/// `settled` for the job `id`, already under way: a second job of the disc (`-2`), or one whose answer was sent.
+fn settled_as(h: Harness, id: &str, stop: &str) -> Harness {
+    let stops = ["Filed", "NeedsReview", "Failed"];
+    h.wait("the job stops", |h| h.job_ids().iter().any(|job| job == id) && stops.contains(&h.state_of(id).as_str()));
+    assert_eq!(h.state_of(id), stop, "{:?}", h.record(id).message);
+    h.wait("the copy's state", |h| h.record(id).tuning_copy == Some(TuningCopy::Done));
+    h.restart();
+    h
 }
 
 /// A client that has read its snapshot.
@@ -308,4 +320,224 @@ fn a_job_given_an_identity_compares_with_no_difference() {
     let (plan, decided) = outputs(&h, &id, &[KEY]);
     assert!(hands_the_plan_on(&h, &id, only_words(&decided)));
     assert_eq!(compared(&h, &id, &plan, &decided, &[KEY]), no_difference());
+}
+
+// The shapes the acceptance meets first (phase 3 pull request 7's plan, Task 1): each job is filed with its tuning copy
+// landed and the engine restarted before its outputs are saved and compared.
+
+/// Waits until `id` is Filed or Failed, after an answer was sent; the test fails, with the job's message, unless it is
+/// Filed.
+fn wait_filed(h: &Harness, id: &str) {
+    h.wait("Filed or Failed", |h| ["Filed", "Failed"].contains(&h.state_of(id).as_str()));
+    assert_eq!(h.state_of(id), "Filed", "{:?}", h.record(id).message);
+}
+
+/// Item 1 on stand-ins: the disc with two English subtitle streams is filed with both and no answer, so nothing is
+/// remembered; `rip_again` is set on that job and the disc goes in again. The second job meets the first job's file and
+/// is held for its subtitles and that collision. It is answered as the owner answers, one subtitle stream `commentary`
+/// (an answer with a label) and the collision `replace`, built with `answers_of` from the engine's document and sent
+/// as `lazymkvctl review --answer` sends them, and it files. Gives the harness, settled, and the second job's ID.
+fn ripped_again_and_replaced() -> (Harness, String) {
+    let h = harness(&["movie-direct-two-subs"]);
+    let first = filed_with_both_subtitles(&h);
+    h.wait("the first copy's state", |h| h.record(&first).tuning_copy == Some(TuningCopy::Done));
+    let mut c = client(&h);
+    assert_eq!(c.ok("rip_again", json!({"job": first})), Value::Null);
+    h.remove("tok0");
+    h.insert("tok0", "movie-direct");
+    let second = format!("{}-2", h.fingerprint("movie-direct").to_ascii_lowercase());
+    h.wait("the second job is held", |h| h.job_ids().contains(&second) && h.state_of(&second) == "NeedsReview");
+    let reviews = h.record(&second).titles[0].decision.clone().unwrap().reviews;
+    let both = [ReviewReason::SubtitleAmbiguous, ReviewReason::PathCollision];
+    assert!(both.iter().all(|reason| reviews.contains(reason)), "{reviews:?}");
+    let doc: ReviewDoc = serde_json::from_value(c.ok("review", json!({"job": second}))).unwrap();
+    let subtitle = subtitle_item_id(&doc, first_kept_subtitle(&h, &second));
+    let words = [(subtitle, "commentary".to_string()), (collision_item(&doc).id, "replace".to_string())];
+    let answers = answers_of(&doc, &words).unwrap_or_else(|message| panic!("{message}"));
+    let counts = (answers.overrides.subtitles.len(), answers.overrides.collision.len(), answers.labels.len());
+    assert_eq!(counts, (1, 1, 1), "{answers:?}");
+    file_with_one_subtitle(&h, &second);
+    let overrides = serde_json::to_value(&answers.overrides).unwrap();
+    let labels = serde_json::to_value(&answers.labels).unwrap();
+    c.ok("review_action", json!({"job": second, "action": "approve", "overrides": overrides, "labels": labels}));
+    wait_filed(&h, &second);
+    drop(c);
+    (settled_as(h, &second, "Filed"), second)
+}
+
+/// Item 1: a second job of the same disc meets the first job's file, is given a subtitle answer and `replace`,
+/// and files. Asserts `compared(...) == no_difference()` and that the first job's file is in the replaced folder.
+#[test]
+fn a_job_ripped_again_that_replaced_the_earlier_file_compares_with_no_difference() {
+    let (h, id) = ripped_again_and_replaced();
+    let target = h.library().join(common::FINAL);
+    let name = target.file_name().unwrap();
+    let replaced = h.staging().join(&id).join("replaced");
+    let moved: Vec<_> = fs::read_dir(&replaced).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(moved, [name], "{}", replaced.display());
+    assert!(target.is_file());
+    let log = fs::read_to_string(h.job_dir(&id).join("job.log")).unwrap();
+    let line = format!("was moved to {} before filing (replace)", replaced.join(name).display());
+    assert!(log.lines().any(|one| one.starts_with(KEY) && one.ends_with(&line)), "{log}");
+    let (plan, decided) = outputs(&h, &id, &[KEY]);
+    assert_eq!(compared(&h, &id, &plan, &decided, &[KEY]), no_difference());
+}
+
+/// Item 1's second half: that job filed again after one track answer (`refinalise`), compared after the re-filing.
+#[test]
+fn that_job_filed_again_after_a_track_change_compares_with_no_difference() {
+    let (h, id) = ripped_again_and_replaced();
+    let mut c = client(&h);
+    let doc: ReviewDoc = serde_json::from_value(c.ok("review", json!({"job": id}))).unwrap();
+    let dropped = first_kept_subtitle(&h, &id);
+    // T37-R8's change: one answer that writes no label.
+    let overrides = dropping_the_first_kept(&h, &id, &doc);
+    let labels = h.job_dir(&id).join("review-labels.json");
+    let labels_before = fs::read(&labels).ok();
+    ident_follows_the_next_remux(&h, &id);
+    c.ok("review_action", json!({"job": id, "action": "refinalise", "overrides": overrides}));
+    assert_eq!(refiling_end(&h, &id, 1), "Filed", "{:?}", h.record(&id).message);
+    let decision = h.record(&id).titles[0].decision.clone().unwrap();
+    assert!(decision.subtitles.dropped.iter().any(|(stream, _)| *stream == dropped), "{decision:?}");
+    assert_eq!(fs::read(&labels).ok(), labels_before);
+    drop(c);
+    let h = settled_as(h, &id, "Filed");
+    let (plan, decided) = outputs(&h, &id, &[KEY]);
+    let words = only_words(&decided);
+    let at = words.iter().position(|word| word == "--overrides");
+    let at = at.unwrap_or_else(|| panic!("no --overrides in {words:?}"));
+    assert_eq!(words[at + 1], h.job_dir(&id).join("review.json").display().to_string());
+    let review = fs::read_to_string(h.job_dir(&id).join("review.json")).unwrap();
+    assert!(review.contains("\"refinalise\"") && review.contains("\"drop\""), "{review}");
+    assert_eq!(compared(&h, &id, &plan, &decided, &[KEY]), no_difference());
+}
+
+/// Item 4: the staging share is lost in the rip and comes back; `<KEY>/attempt-1/rip.txt` is a file; compared.
+#[test]
+fn a_job_whose_title_was_ripped_again_after_the_share_came_back_compares_with_no_difference() {
+    let h = harness(&["movie-direct-rip-stall"]);
+    // engine_failures.rs's limits with a short stall, so the rip whose share is lost is ended at once.
+    h.set_limits(Limits {
+        header: Duration::from_secs(10),
+        scan: Duration::from_secs(10),
+        exit_wait: Duration::from_secs(10),
+        after_kill: Duration::from_millis(50),
+        stall: Duration::from_millis(100),
+        no_line: Duration::from_secs(10),
+        read_error_rate: 20,
+    });
+    h.restart();
+    let staging = h.staging().to_str().unwrap().to_string();
+    let loss = lose_at_spawn(&h, &["mkv", "disc:0", KEY]);
+    h.insert("tok0", "movie-direct");
+    h.deliver();
+    loss.lose(&h, &staging);
+    let id = format!("{}-1", h.fingerprint("movie-direct").to_ascii_lowercase());
+    h.wait("AwaitingShare", |h| h.job_ids().contains(&id) && h.state_of(&id) == "AwaitingShare");
+    h.settle();
+    assert_eq!(h.record(&id).state, State::AwaitingShare { return_to: Box::new(State::Ripping) });
+    h.shares().set_reach(&staging, Reach::Reachable);
+    h.timers().fire_lasting(SHARE_CHECK_MINUTES);
+    let h = settled_as(h, &id, "Filed");
+    assert!(h.transitions(&id).iter().any(|line| line.event == Some(Event::ShareBack)));
+    assert!(h.job_dir(&id).join(KEY).join("attempt-1").join("rip.txt").is_file(), "the first rip was not moved aside");
+    let (plan, decided) = outputs(&h, &id, &[KEY]);
+    assert_eq!(compared(&h, &id, &plan, &decided, &[KEY]), no_difference());
+}
+
+/// The second title the copy plan offers; the answers name the film only, so it is not wanted.
+const CUT_KEY: &str = "t01-00801";
+
+/// movie-direct planned in copy mode and copied (engine_copy.rs's stack, then `variant` when given), with the
+/// stand-in lazymkvctl, keeping tuning evidence; `direct_candidates_max` 0, so no film is ripped directly (T34-R4).
+fn copy_harness(variant: Option<&str>) -> Harness {
+    let mut scenarios = vec!["movie-direct", "movie-direct-copy-plan", "movie-direct-copy"];
+    scenarios.extend(variant);
+    scenarios.push("command-relay");
+    let settings = json!({"keep_tuning_evidence": true, "drive_settle_s": 0, "drive_ready_timeout_s": 1,
+                          "direct_candidates_max": 0});
+    Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &scenarios, settings)
+}
+
+/// What `compare-job` prints of the title the answers did not name, which has no decide.json.
+fn cut_not_compared() -> String {
+    format!("not compared: title {CUT_KEY} has no decide.json")
+}
+
+/// Item 5: `direct_candidates_max` 0, copy, the hold after the copy, `approve_titles`, extraction, filed. Asserts
+/// the record's `copy_index` is set, the saved plan's `/plan/mode` is "copy", and no difference.
+#[test]
+fn a_copy_mode_job_compares_with_no_difference() {
+    let h = copy_harness(None);
+    let id = held_after_copy(&h, "movie-direct");
+    let mut c = client(&h);
+    approve_titles(&mut c, &id, 0);
+    wait_filed(&h, &id);
+    drop(c);
+    let h = settled_as(h, &id, "Filed");
+    let record = h.record(&id);
+    assert!(common::title(&record, KEY).copy_index.is_some(), "{:?}", common::title(&record, KEY));
+    assert!(!h.job_dir(&id).join(CUT_KEY).join("decide.json").exists());
+    let (plan, decided) = outputs(&h, &id, &[KEY]);
+    let saved: Value = serde_json::from_slice(&fs::read(&plan).unwrap()).unwrap();
+    assert_eq!(saved.pointer("/plan/mode"), Some(&json!("copy")));
+    let lines = format!("{}\ncompare-job: no difference\n", cut_not_compared());
+    assert_eq!(compared(&h, &id, &plan, &decided, &[KEY]), (0, lines, String::new()));
+}
+
+/// Review Focus 4: as `a_copy_mode_job_compares_with_no_difference`, on `movie-direct-copy-reordered`, whose copy scan
+/// lists the film under another number than the disc's scan. Also asserts the filed title's `copy_index` differs from
+/// its `scan_title`.
+#[test]
+fn a_copy_mode_job_whose_title_has_another_number_in_the_copy_compares_with_no_difference() {
+    let h = copy_harness(Some("movie-direct-copy-reordered"));
+    let id = held_after_copy(&h, "movie-direct");
+    let mut c = client(&h);
+    approve_titles(&mut c, &id, 0);
+    wait_filed(&h, &id);
+    drop(c);
+    let h = settled_as(h, &id, "Filed");
+    let record = h.record(&id);
+    let film = common::title(&record, KEY);
+    assert!(film.filed.is_some(), "{film:?}");
+    assert!(film.copy_index.is_some_and(|index| index != film.scan_title), "{film:?}");
+    assert!(!h.job_dir(&id).join(CUT_KEY).join("decide.json").exists());
+    let (plan, decided) = outputs(&h, &id, &[KEY]);
+    let saved: Value = serde_json::from_slice(&fs::read(&plan).unwrap()).unwrap();
+    assert_eq!(saved.pointer("/plan/mode"), Some(&json!("copy")));
+    let lines = format!("{}\ncompare-job: no difference\n", cut_not_compared());
+    assert_eq!(compared(&h, &id, &plan, &decided, &[KEY]), (0, lines, String::new()));
+}
+
+/// T37-R9: scenario `movie-direct-copy-hash`, approved at the gate and filed. Asserts exit 1 and that every
+/// difference line starts with `decide <key>: /decision/decision/reviews` or
+/// `decide <key>: /decision/decision/disposition`.
+#[test]
+fn a_copy_with_hash_errors_differs_only_in_its_decision_reviews_and_disposition() {
+    let h = copy_harness(Some("movie-direct-copy-hash"));
+    let id = held_after_copy(&h, "movie-direct");
+    let mut c = client(&h);
+    approve_titles(&mut c, &id, 0);
+    let gate = State::NeedsReview { held: Held::DispositionGate };
+    let ended = |h: &Harness| h.record(&id).state == gate || ["Filed", "Failed"].contains(&h.state_of(&id).as_str());
+    h.wait("held at the gate", ended);
+    h.settle();
+    assert_eq!(h.record(&id).state, gate, "{:?}", h.record(&id).message);
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    wait_filed(&h, &id);
+    drop(c);
+    let h = settled_as(h, &id, "Filed");
+    assert!(common::title(&h.record(&id), KEY).rip_reviews.contains(&ReviewReason::CopyHashErrors));
+    let (plan, decided) = outputs(&h, &id, &[KEY]);
+    let (code, out, err) = compared(&h, &id, &plan, &decided, &[KEY]);
+    assert_eq!((code, err.as_str()), (1, ""), "{out}");
+    let lines: Vec<&str> = out.lines().collect();
+    let (verdict, rest) = lines.split_last().unwrap();
+    let not_compared = cut_not_compared();
+    let differences: Vec<&str> = rest.iter().copied().filter(|line| *line != not_compared).collect();
+    assert_eq!(rest.len(), differences.len() + 1, "{out}");
+    assert_eq!(*verdict, format!("compare-job: {} difference(s)", differences.len()), "{out}");
+    let pointers = ["reviews", "disposition"].map(|name| format!("decide {KEY}: /decision/decision/{name}"));
+    assert!(differences.iter().all(|line| pointers.iter().any(|at| line.starts_with(at.as_str()))), "{out}");
+    assert!(pointers.iter().all(|at| differences.iter().any(|line| line.starts_with(at.as_str()))), "{out}");
 }
