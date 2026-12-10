@@ -34,7 +34,8 @@ pub const NO_EFFECT: [&str; 12] = [
     NO_WAITED_PLAYLIST,
 ];
 
-const NOT_TRUSTED: &str = "session log not trusted: ";
+/// The start of the note part of a session log that was not trusted (the trial's words).
+pub const NOT_TRUSTED: &str = "session log not trusted: ";
 
 const NULL: Value = Value::Null;
 

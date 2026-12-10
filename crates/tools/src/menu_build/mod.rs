@@ -9,10 +9,10 @@ pub mod picture;
 
 use std::fs;
 use std::io::{self, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use lazymkv_core::menu::log::{effect_of, parse, SessionLog};
-use lazymkv_core::menu::merge::effect_value;
+use lazymkv_core::menu::merge::{effect_value, NOT_TRUSTED};
 use lazymkv_core::menu::write::{new_map, to_text};
 use lazymkv_core::menu::{validate, FILE_NAME, MAP_MAX_BYTES};
 use lazymkv_platform::read_plain;
@@ -42,9 +42,10 @@ pub(crate) fn fail(text: impl Into<String>) -> BuildError {
     BuildError(text.into())
 }
 
-/// Makes `map_dir` (it must not exist; its parent folders are made when missing) holding only the map file of an
-/// empty map that passes `validate`: no choices, Play not explored, the start not scripted, `disc.format` null and
-/// `made` as given (MB-7). Nothing is made when the map would not validate. Def: MB-14.
+/// Makes `map_dir` (it must not exist; its parent folders are made when missing, and taken away again when the call
+/// fails) holding only the map file of an empty map that passes `validate`: no choices, Play not explored, the start
+/// not scripted, `disc.format` null and `made` as given (MB-7). Nothing is made when the map would not validate.
+/// Def: MB-14.
 pub fn create_map(
     map_dir: &Path,
     slug: &str,
@@ -57,12 +58,33 @@ pub fn create_map(
     if !problems.is_empty() {
         return Err(fail(format!("the new map does not validate ({} problems)", problems.len())));
     }
-    if let Some(parent) = map_dir.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent).map_err(|_| fail("the map folder could not be made"))?;
+    let parent = map_dir.parent().filter(|p| !p.as_os_str().is_empty());
+    // The parent folders this call makes, innermost first, so a failure takes them away again.
+    let made: Vec<&Path> = parent
+        .map(|p| {
+            let missing = |a: &&Path| !a.as_os_str().is_empty() && fs::symlink_metadata(a).is_err();
+            p.ancestors().take_while(missing).collect()
+        })
+        .unwrap_or_default();
+    let undo_parents = || {
+        for folder in &made {
+            if fs::remove_dir(folder).is_err() {
+                break;
+            }
+        }
+    };
+    if let Some(parent) = parent {
+        if fs::create_dir_all(parent).is_err() {
+            undo_parents();
+            return Err(fail("the map folder could not be made"));
+        }
     }
     match fs::create_dir(map_dir) {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(fail("the map folder already exists")),
-        Err(_) => return Err(fail("the map folder could not be made")),
+        Err(_) => {
+            undo_parents();
+            return Err(fail("the map folder could not be made"));
+        }
         Ok(()) => {}
     }
     let written = fs::OpenOptions::new()
@@ -72,6 +94,7 @@ pub fn create_map(
         .and_then(|mut file| file.write_all(to_text(&map).as_bytes()));
     if written.is_err() {
         let _ = fs::remove_dir_all(map_dir);
+        undo_parents();
         return Err(fail("the map file could not be written"));
     }
     Ok(())
@@ -91,58 +114,33 @@ pub fn load_map(map_dir: &Path) -> Result<Value, BuildError> {
     Ok(map)
 }
 
-/// The path with every link resolved, as Python's `os.path.realpath` gives it: made absolute, each part that is a
-/// link replaced by its target (at most 40 links), `.` dropped and `..` taking off the part before it; a part that
-/// does not exist is kept as written. Def: MB-10.
-pub(crate) fn real_path(path: &Path) -> PathBuf {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir().map(|dir| dir.join(path)).unwrap_or_else(|_| path.to_path_buf())
-    };
-    let push_all = |rest: &mut Vec<PathBuf>, path: &Path| {
-        rest.extend(path.components().rev().map(|c| PathBuf::from(c.as_os_str())));
-    };
-    let mut rest = Vec::new();
-    push_all(&mut rest, &absolute);
-    let (mut done, mut links) = (PathBuf::new(), 0);
-    while let Some(part) = rest.pop() {
-        match part.components().next() {
-            Some(Component::CurDir) | None => {}
-            Some(Component::ParentDir) => {
-                done.pop();
-            }
-            Some(Component::Prefix(_)) | Some(Component::RootDir) => done.push(&part),
-            Some(Component::Normal(_)) => {
-                let next = done.join(&part);
-                let link = fs::symlink_metadata(&next).is_ok_and(|m| m.file_type().is_symlink());
-                match fs::read_link(&next) {
-                    Ok(target) if link && links < 40 => {
-                        links += 1;
-                        if target.is_absolute() {
-                            done = PathBuf::new();
-                        }
-                        push_all(&mut rest, &target);
-                    }
-                    _ => done = next,
-                }
-            }
-        }
-    }
-    done
-}
-
 /// `path`'s real path when it lies inside `base`'s real path and is not that folder itself (the trial's `_inside`);
-/// `None` otherwise. Def: MB-10.
+/// `None` otherwise. Both are resolved by the system (`fs::canonicalize`), which follows every link to its end or
+/// refuses. A path that is simply missing (not a link) is its parent's real path with its own name, so a missing
+/// session folder or script is still judged inside and then fails as missing. Anything else that does not resolve (a
+/// link loop, too many links, a dangling link, a part without the right to look) is outside. Two answers differ from
+/// the trial's on purpose, and both fail safe: a dangling link, and a session whose role folder is missing, are
+/// outside here, where Python's `realpath` resolves them without looking; neither comes from a real run. Def: MB-10,
+/// MB-E2.
 pub(crate) fn inside(base: &Path, path: &Path) -> Option<PathBuf> {
-    let base = real_path(base);
-    let real = real_path(path);
+    let base = fs::canonicalize(base).ok()?;
+    let real = match fs::canonicalize(path) {
+        Ok(real) => real,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let missing = matches!(fs::symlink_metadata(path), Err(e) if e.kind() == io::ErrorKind::NotFound);
+            if !missing {
+                return None;
+            }
+            let parent = path.parent().filter(|p| !p.as_os_str().is_empty())?;
+            fs::canonicalize(parent).ok()?.join(path.file_name()?)
+        }
+        Err(_) => return None,
+    };
     (real != base && real.starts_with(&base)).then_some(real)
 }
 
 const NO_FOLDER: &str = "no session folder";
 const UNREADABLE: &str = "session log unreadable";
-const NOT_TRUSTED: &str = "session log not trusted: ";
 
 /// The reason the trial gives for a log that `read_plain` refused: `session log not trusted: ` and `not a plain
 /// file`, `more than one link` or `too large`; a refused open (no right to it) counts as not a plain file, as the
@@ -441,24 +439,169 @@ mod tests {
         assert_eq!(got.unwrap_err(), "session log unreadable");
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn a_path_is_inside_only_when_its_real_path_is_below_the_folder() {
-        let scratch = Scratch::new("menu-inside");
+    const AWAY_BYTES: &[u8] = b"# made-up script outside the sessions folder\nDOWN\n";
+
+    /// A scratch with `sessions/f/e001` (a session with a script) and `away` (a folder outside with a script).
+    struct Layout {
+        scratch: Scratch,
+        base: std::path::PathBuf,
+        away: std::path::PathBuf,
+    }
+
+    fn layout(tag: &str) -> Layout {
+        let scratch = Scratch::new(tag);
         let base = scratch.0.join("sessions");
         fs::create_dir_all(base.join("f/e001")).unwrap();
-        fs::create_dir_all(scratch.0.join("away")).unwrap();
-        std::os::unix::fs::symlink(scratch.0.join("away"), base.join("f/e002")).unwrap();
-        std::os::unix::fs::symlink(base.join("f/e001"), base.join("f/e003")).unwrap();
-        std::os::unix::fs::symlink(scratch.0.join("nowhere"), base.join("f/e004")).unwrap();
-        assert!(inside(&base, &base.join("f/e001")).is_some());
-        assert!(inside(&base, &base.join("f/e009")).is_some(), "a missing folder may be inside");
-        assert!(inside(&base, &base.join("f/e002")).is_none());
-        assert_eq!(inside(&base, &base.join("f/e003")).unwrap().file_name().unwrap(), "e001");
-        assert!(inside(&base, &base.join("f/e004")).is_none(), "a dangling link is followed as Python does");
-        assert!(inside(&base, &base.join("f/../..")).is_none());
-        assert!(inside(&base, &base).is_none());
-        assert!(inside(&base, &base.join("f/..")).is_none());
+        fs::write(base.join("f/e001/script.txt"), "ENTER\n").unwrap();
+        let away = scratch.0.join("away");
+        fs::create_dir_all(&away).unwrap();
+        fs::write(away.join("script.txt"), AWAY_BYTES).unwrap();
+        fs::write(away.join("log.txt"), menu_log_text("00800", 2, 4095, false, 4.25)).unwrap();
+        Layout { scratch, base, away }
+    }
+
+    #[cfg(unix)]
+    fn link(target: &std::path::Path, at: &std::path::Path) {
+        std::os::unix::fs::symlink(target, at).unwrap();
+    }
+
+    /// `sessions/f/<name>` made a link through 41 links in `sessions/f` to the folder outside, each target relative.
+    #[cfg(unix)]
+    fn chain(l: &Layout, name: &str) {
+        use std::path::Path;
+        let f = l.base.join("f");
+        link(Path::new("../../away"), &f.join("l41"));
+        for n in 1..41 {
+            link(Path::new(&format!("l{}", n + 1)), &f.join(format!("l{n}")));
+        }
+        link(Path::new("l1"), &f.join(name));
+        assert!(l.away.join("script.txt").is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_chain_of_forty_one_links_out_of_the_sessions_folder_is_outside() {
+        let l = layout("menu-inside-chain");
+        chain(&l, "e002");
+        assert_eq!(inside(&l.base, &l.base.join("f/e002/script.txt")), None);
+        assert_eq!(inside(&l.base, &l.base.join("f/e002")), None);
+        assert_eq!(read_script(&l.base, &l.base.join("f/e002/script.txt")), None);
+    }
+
+    /// Every file's bytes under `dir`.
+    fn all_bytes(dir: &std::path::Path, out: &mut Vec<Vec<u8>>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                all_bytes(&path, out);
+            } else {
+                out.push(fs::read(&path).unwrap());
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_merge_does_not_copy_a_script_reached_through_a_link_chain() {
+        use lazymkv_core::menu::answer::{ChoiceClaim, ExplorerAnswer, StartClaim};
+        use lazymkv_core::menu::{Applies, Kind, Surface};
+        let l = layout("menu-merge-chain");
+        chain(&l, "e002");
+        let map_dir = l.scratch.0.join("map");
+        create_map(&map_dir, "made-up-1", None, None, json!({})).unwrap();
+        let answer = ExplorerAnswer {
+            start: StartClaim { session: "e001".into(), passed: vec![], seconds_to_menu: None },
+            play: None,
+            choices: vec![ChoiceClaim {
+                section: "Audio".into(),
+                label: "Made-up".into(),
+                kind: Kind::Audio,
+                surface: Surface::Main,
+                applies: Applies::AtPlay,
+                session: "e002".into(),
+                label_shot: "a1".into(),
+            }],
+            not_mapped: vec![],
+            quirks: vec![],
+            blocker: String::new(),
+        };
+        let report = merge_explorer(&map_dir, &answer, &l.base, "f").unwrap();
+        assert_eq!((report.claims_dropped, report.choices_found), (1, 0));
+        let mut files = Vec::new();
+        all_bytes(&map_dir, &mut files);
+        assert!(!files.iter().any(|bytes| bytes == AWAY_BYTES), "the outside script was copied");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_another_session_inside_is_inside() {
+        let l = layout("menu-inside-sibling");
+        link(&l.base.join("f/e001"), &l.base.join("f/e003"));
+        let real = inside(&l.base, &l.base.join("f/e003")).unwrap();
+        assert_eq!(real.file_name().unwrap(), "e001");
+        assert_eq!(read_script(&l.base, &l.base.join("f/e003/script.txt")).unwrap(), b"ENTER\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_folder_outside_is_outside() {
+        let l = layout("menu-inside-away");
+        link(&l.away, &l.base.join("f/e002"));
+        assert_eq!(inside(&l.base, &l.base.join("f/e002")), None);
+        assert_eq!(read_script(&l.base, &l.base.join("f/e002/script.txt")), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_link_is_outside() {
+        let l = layout("menu-inside-dangling");
+        link(&l.base.join("f/nowhere"), &l.base.join("f/e004"));
+        assert_eq!(inside(&l.base, &l.base.join("f/e004")), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_loop_is_outside() {
+        let l = layout("menu-inside-loop");
+        link(&l.base.join("f/e006"), &l.base.join("f/e005"));
+        link(&l.base.join("f/e005"), &l.base.join("f/e006"));
+        assert_eq!(inside(&l.base, &l.base.join("f/e005")), None);
+        assert_eq!(inside(&l.base, &l.base.join("f/e005/script.txt")), None);
+    }
+
+    #[test]
+    fn a_missing_session_folder_is_inside_and_has_no_session_folder() {
+        let l = layout("menu-inside-missing");
+        let real = inside(&l.base, &l.base.join("f/e009")).unwrap();
+        assert_eq!(real.file_name().unwrap(), "e009");
+        assert_eq!(effect_with_reason(&session_log(&real)), (None, "no session folder".to_string()));
+        assert_eq!(read_script(&l.base, &l.base.join("f/e009/script.txt")), None);
+    }
+
+    #[test]
+    fn a_missing_script_is_inside_and_unreadable() {
+        let l = layout("menu-inside-no-script");
+        fs::remove_file(l.base.join("f/e001/script.txt")).unwrap();
+        assert!(inside(&l.base, &l.base.join("f/e001/script.txt")).is_some());
+        assert_eq!(read_script(&l.base, &l.base.join("f/e001/script.txt")), None);
+    }
+
+    #[test]
+    fn the_sessions_folder_itself_is_not_inside() {
+        let l = layout("menu-inside-self");
+        assert_eq!(inside(&l.base, &l.base), None);
+        assert_eq!(inside(&l.base, &l.base.join("f/..")), None);
+        assert_eq!(inside(&l.base, &l.base.join("f/../..")), None);
+    }
+
+    #[test]
+    fn a_path_that_leaves_and_comes_back_is_judged_by_where_it_ends() {
+        let l = layout("menu-inside-dots");
+        let back = l.base.join("f/../../sessions/f/e001");
+        assert_eq!(inside(&l.base, &back).unwrap().file_name().unwrap(), "e001");
+        assert_eq!(inside(&l.base, &l.base.join("f/../../away")), None);
+        assert!(inside(&l.base, &l.base.join("../sessions/f/e009")).is_some());
+        assert_eq!(read_script(&l.base, &back.join("script.txt")).unwrap(), b"ENTER\n");
     }
 
     #[test]
