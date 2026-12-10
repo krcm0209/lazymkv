@@ -7,7 +7,7 @@ it carries over part 10 of `docs/superpowers/specs/2026-11-24-menu-crawler-desig
 for the owner and for whoever builds step 4. "Ruling" below means a decision with its reason and its cost if it is
 wrong. The plan's own rulings are named KF-1 to KF-17. The rulings made before and while the build ran are named PF-1
 to PF-7 (made in the pre-flight scan of the plan, PF-7 after the first reviews) and KF-E1 to KF-E9 (KF-E7 to KF-E9 came
-from the whole-branch review).
+from the whole-branch review). T10-1 was made for the real disc.
 
 The owner approved the plan on 2026-12-10 with the recommended answer to each of its three questions (see "The owner's
 answers"). The code of the build was written and reviewed task by task. The head of the code is `82f32d7`: `0537d4a`
@@ -112,16 +112,19 @@ On 2026-12-10 the owner said "Approve it" to the plan, which means its three rec
 2. **Where does cargo run?** On the Mac, after one download: toolchain 1.100.1 and the lock's crates. The download was
    done (`rustup toolchain install 1.100.1 --no-self-update`, then `cargo fetch --locked`).
 3. **One real disc before the pull request?** Yes. It waits for the stop after the whole-branch review, and for the
-   owner to put a disc in the drive. The measurement has not been run yet, so this document has no number for the copy's
-   seconds on a real drive.
+   owner to put a disc in the drive.
 
 Not covered by that yes: a push, a pull request, and anything on the mini PC before the real disc.
+
+After the whole-branch review, on 2026-12-10, the owner put a disc in the drive and said "Yes, disc is in". That yes
+covers a build of this branch on the mini PC in a folder of its own, one output folder that is deleted afterwards, and
+reads of the disc. The result is under "What was measured".
 
 ## Rulings
 
 Each ruling has what was decided, why, and what it costs if it is wrong. None of the planner's rulings (KF-1 to KF-17)
-and none of the execution rulings (PF-1 to PF-7, KF-E1 to KF-E9, engine decision 2) has been ruled on by the owner
-in words. The owner's yes to the plan covers the three questions only.
+and none of the execution rulings (PF-1 to PF-7, KF-E1 to KF-E9, T10-1, engine decision 2) has been ruled on by the
+owner in words. The owner's yes to the plan covers the three questions only.
 
 ### The planner's rulings (KF-1 to KF-17)
 
@@ -244,6 +247,12 @@ the first reviews, with the rulings around it.
   file. The developer command's over-cap test and the engine's whole-job tests keep their 600 MiB file, because their
   folders are removed when the test ends, also when it fails. Why: 600 MiB left behind each run is real space on NTFS.
   If wrong: none. Made by the whole-branch review.
+- **T10-1 (the real disc's tool is built without a download on the mini PC).** The mini PC has toolchain 1.100.0, not
+  the pinned 1.100.1, and its cargo cache lacks the lock's three newer crates. The lock's crates were copied from the
+  Mac's cache (`cargo vendor --locked --offline`) and sent along inside the build folder, and the tool was built there
+  with `cargo +1.100.0 build -p lazymkv-dev --locked --offline`. Why: the owner's yes names a build in a folder of its
+  own, and a download there would have been a new question. If wrong: the measured tool was built by 1.100.0, a patch
+  release behind the pin; what was measured is disc reads.
 
 The engine task made decisions of its own. One matters here:
 
@@ -319,7 +328,7 @@ disc's Java in), one run an entry. The trees leave out what the Mac's working co
 (2,666 files in all) and the `BDMV\META` files that are not `DL\*.xml`. There are 13 discs and 317 entries (13 plain
 Plays and 304 choices). The first disc, disc-08, gave the map's effect on 7 of 7 entries; its tree held 86 menu files,
 23 navigation files and 60 stand-ins, and left out 84 files under `BDMV\BACKUP` and 2 under `BDMV\META`. At the time of
-writing 8 discs (128 entries) had finished and every entry agreed with its map; the other 5 discs (189 entries) were
+writing 9 discs (152 entries) had finished and every entry agreed with its map; the other 4 discs (165 entries) were
 still running. An entry that differs or has no effect would be the plan's stop K1.
 
 **The built tool keeps those files (Task 8).** `lazymkv-dev menu keep` ran on the Mac's 13 working copies at `0537d4a`:
@@ -327,6 +336,26 @@ still running. An entry that differs or has no effect would be the plan's stop K
 which says nothing about a disc drive. For each disc the kept paths and their SHA-256 are equal to the menu files the
 proof's own rule picks from the working copy: 13 of 13 equal, with 0 missing, 0 extra and 0 differing, and no macOS
 metadata file kept. So the proof's replays hold for what the Rust code keeps.
+
+**The copy from a real drive (Task 10).** On 2026-12-10 the tool was built from `044a35c` on the mini PC, the Windows
+machine the engine runs on (T10-1 says how), and `lazymkv-dev menu keep D:\ --out <a new folder>` was run on the
+acceptance disc in its drive. The disc is disc-09 of the 13, the one with the most menu files.
+
+| Run | The tool's line | The whole command |
+|---|---|---|
+| First read of the disc | `kept 309 files, 7.0 MiB, in 8.4 s` | 14.7 s |
+| Second read, straight after, into a second folder (the system's cache) | `kept 309 files, 7.0 MiB, in 1.7 s` | 1.7 s |
+| Again into the first folder | `already kept` | 0.1 s |
+
+The first read is the number: 8.4 seconds for the copy, about 27 ms a file. The other 6.3 seconds of the first command
+are the listing of the disc, which a job makes anyway for its recording. 8.4 seconds is under the plan's line of 30
+seconds for a finding, and 7 percent of the 120-second cap. Both folders held 309 files and 7,335,524 bytes, and no
+temporary folder was left. The 309 kept files are equal in path and SHA-256 to the menu files of the Mac's working copy
+of the same disc, so that disc's replays in the proof hold for what a job keeps from the real disc. This was also the
+first run of the copy on Windows: the rename gave the folder its name each time (whether a second try was needed is
+not shown). Before the run the mini PC had 52.8 GiB free, no pending restart, and no rip, transcode or build running;
+afterwards the build folder and the output folder were removed and 52.8 GiB were free again. One disc and one drive:
+the number says nothing about a scratched disc or another drive.
 
 ## Known limits
 
@@ -341,12 +370,14 @@ metadata file kept. So the proof's replays hold for what the Rust code keeps.
   with `menu files: the copy was stopped` and no note.
 - **A read the system blocks on is not cut short by the 120 seconds.** The time is checked before each file and after
   every chunk of 1 MiB, not inside a read.
-- **The copy's seconds on a real drive are not measured yet.** The 0.1 to 1.1 seconds above are from a solid-state
-  disk. Question 3's real disc is for that.
-- **Nothing has run on Windows or Linux yet.** The three-system CI runs after a push. No linter ran (KF-E1).
-- **The file cap of 4,096 cannot be reached from a disc drive within 120 seconds** (each small file costs a seek and
-  a flush), so a very large menu gets the "took longer than 120 s" note, not the cap's sentence. The 13 measured discs
-  need at most 309 files.
+- **The copy's seconds on a real drive are measured on one disc and one drive only**: 8.4 seconds for 309 files (Task
+  10).
+- **The tests have not run on Windows or Linux yet.** On Windows only the developer command has run, on the real
+  disc. The three-system CI runs after a push. No linter ran (KF-E1).
+- **The file cap of 4,096 sits close to the time cap on a disc drive.** At the measured 27 ms a file, 4,096 small
+  files would take about 111 of the 120 seconds, so a very large menu on a slower drive or disc gets the "took longer
+  than 120 s" note, not the cap's sentence. The 13 measured discs need at most 309 files. (The whole-branch review,
+  before the measurement, judged that the file cap could not be reached at all.)
 - **The mode is read from the job's own copy of the settings**, taken when the job was made. Switching
   `menu_agent_command` on later keeps nothing for a job that already exists, and a restarted job uses its own stored
   setting (the design's AD-17 names this cost).
@@ -389,7 +420,8 @@ Commits are by short hash. The plan commit `3d3dee6` is the base. Every commit i
   (KF-E7), `917a606` (KF-E8) and `82f32d7` (KF-E9). These notes are the commit `098f857`, which also brings two lines up
   to date: the usage lines in `docs/menu-maps/format.md` and the tree caption of part 7.5 of the phase 2 engine design
   (both under "The documents changed"). The notes' corrections after the review are `3c563cc` and the commit after it.
-- **Task 10, one real disc.** Waits for the owner's yes and a disc in the drive. Not run.
+- **Task 10, one real disc.** Run on 2026-12-10 on the mini PC with the owner's yes (see "What was measured" and
+  T10-1). The commit `docs: the menu files' copy on one real disc` adds the numbers here.
 
 `6d2ae76` only wraps a doc comment of `eba73c1` within 120 columns, because a commit may not be amended. Squash at merge
 if one commit is wanted.
@@ -503,7 +535,7 @@ the step behaves on Windows, which only CI and the real disc can show.
 ## Tests
 
 All runs are on the Mac, with CI's command for it: `cargo test --workspace --exclude lazymkv-ocr --locked --offline
---no-fail-fast -- --skip real_mkvmerge`. Nothing has run on Windows or Linux; CI runs there after a push.
+--no-fail-fast -- --skip real_mkvmerge`. No test has run on Windows or Linux; CI runs there after a push.
 
 | When | Commit | Test binaries | Passed | Failed | Ignored |
 |---|---|---|---|---|---|
