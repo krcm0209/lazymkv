@@ -1,9 +1,10 @@
 //! This module builds a menu map from an agent's answers (agent mode step 4): the map folder made new, the explorer
-//! merge (`explore.rs`), the pictures of labels (`picture.rs`), and what the stages share: the map's load and its save
-//! with the files staged for it (all or nothing, MB-14), and the reads of a session folder (MB-10). The decisions on
-//! values are `lazymkv_core::menu::merge`'s. No error text holds a label, a reading, a log line or a path under the
-//! sessions folder.
+//! merge (`explore.rs`), the blind check (`confirm.rs`), the pictures of labels (`picture.rs`), and what the stages
+//! share: the map's load and its save with the files staged for it (all or nothing, MB-14), and the reads of a session
+//! folder (MB-10). The decisions on values are `lazymkv_core::menu::merge`'s and `lazymkv_core::menu::settle`'s. No
+//! error text holds a label, a reading, a log line or a path under the sessions folder.
 
+mod confirm;
 mod explore;
 pub mod picture;
 
@@ -18,6 +19,7 @@ use lazymkv_core::menu::{validate, FILE_NAME, MAP_MAX_BYTES};
 use lazymkv_platform::read_plain;
 use serde_json::Value;
 
+pub use confirm::{check_entries, confirm, disputed, needs_guard, CheckEntry, Checked, Checks, ConfirmReport};
 pub use explore::{merge_explorer, ExploreReport};
 
 /// The most bytes a session's `script.txt` may hold to be copied into a map (the trial's limit).

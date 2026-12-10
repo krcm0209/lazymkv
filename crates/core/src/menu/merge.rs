@@ -1,7 +1,8 @@
 //! The decisions of the explorer merge on values (agent mode map builder, task 5): which claims of an explorer's
 //! answer are dropped before the merge (E0), and what each kept claim does to the map (E1 to E6), with every note and
 //! quirk in the trial's own words. The map is a `serde_json::Value` (MB-6); the files (sessions, scripts, pictures,
-//! the save) are `lazymkv_tools::menu_build`'s. No I/O.
+//! the save) are `lazymkv_tools::menu_build`'s. No I/O. The blind check's rules (task 6) are `settle.rs`'s; its
+//! selection and guard are reachable here too.
 
 use std::collections::HashMap;
 
@@ -13,6 +14,8 @@ use super::text::{choice_key, label_problem};
 use super::validate::py_effects_equal;
 use super::write::{add_note, drop_notes};
 use super::Effect;
+
+pub use super::settle::{guard_roles, relevant, GuardLines, Selection};
 
 /// The label a Play claim gets when its label is exactly empty (the trial's ruling R2-2; MB-4).
 pub const NO_TEXT: &str = "[no text]";

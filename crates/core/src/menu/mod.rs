@@ -15,6 +15,7 @@ pub mod merge;
 mod mpls;
 mod role;
 mod scan;
+pub mod settle;
 mod tie;
 pub mod text;
 mod validate;
