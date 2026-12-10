@@ -325,16 +325,22 @@ mod tests {
         assert_eq!(fs::read_dir(&job).unwrap().count(), 0);
     }
 
+    /// KF-7: the caps are the plan's 512 MiB and 4,096 files; the test below uses a small cap instead of a big file.
+    #[test]
+    fn the_caps_are_the_ones_the_plan_names() {
+        assert_eq!(CAP_BYTES, 512 * 1024 * 1024);
+        assert_eq!(CAP_FILES, 4096);
+    }
+
     #[test]
     fn over_the_cap_nothing_is_copied() {
         let (root, job) = (disc("od"), temp_dir("oj"));
-        let big = fs::OpenOptions::new().write(true).open(root.join(JAR)).unwrap();
-        big.set_len(600 * 1024 * 1024).unwrap();
-        drop(big);
         let files = listing(&root);
         let expected_bytes: u64 =
             files.iter().filter(|f| lazymkv_core::snapshot::is_menu_file(&f.path)).map(|f| f.size).sum();
-        assert_eq!(run(&root, &files, &job), MenuFilesKept::OverCap { files: 5, bytes: expected_bytes });
+        // A small cap one byte under the menu files' total, so the real files are over it.
+        let kept = keep_menu_files(&root, &files, &job, expected_bytes - 1, CAP_FILES, &never);
+        assert_eq!(kept, MenuFilesKept::OverCap { files: 5, bytes: expected_bytes });
         assert!(neither_folder(&job));
     }
 
