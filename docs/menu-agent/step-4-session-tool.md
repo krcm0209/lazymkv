@@ -1,0 +1,283 @@
+# Agent mode, step 4: the session tool
+
+These are the notes of step 4 of agent mode, second pull request, branch `claude/agent-mode-session-tool`. The plan is
+`docs/superpowers/plans/2026-12-10-menu-agent-mode-session-tool.md` ("the plan"). The design is
+`docs/superpowers/specs/2026-12-04-menu-agent-mode-design.md` ("the design"). The notes of the first pull request of
+step 4 are `docs/menu-agent/step-4-map-builder.md`. The notes are written for the owner and for whoever builds step 5.
+"Ruling" below means a decision with its reason and its cost if it is wrong. The plan's rulings are named ST-1 to ST-20.
+Rulings made while the build ran are named in their own place below. The command, the runtime file and the layout are
+described in `docs/menu-agent/menu-command.md`; these notes do not repeat them.
+
+These notes are in two halves. This is the first: what the pull request holds and does not hold, the owner's answers,
+every ruling, and the known limits. The second half (the proofs, what the review found and the tests' counts) is
+added at the end of the build, in the place marked "Proofs" below.
+
+## What this pull request holds
+
+A way to play a disc's menu one session at a time through a contained runtime, to give an agent program one command to
+do it with, and to check that a map's stored scripts still give their stored effects. No agent is started.
+
+- **The disc tree** (`lazymkv-tools::menu_run::tree`, `lazymkv-platform::make_sparse_file`): the files a job kept,
+  copied, and an empty sparse stand-in for every clip the job's listing names, so a tree takes no space for the video.
+- **The runtime file and the launch** (`runtime.rs`, `launch.rs`): one JSON file that tells lazymkv where the launcher
+  and the driver are, how the launcher reports and the SHA-256 of every file that must not change; a launcher started
+  through the platform's process guard with a time limit, a cancel, bounded output and the reading of the Windows
+  launcher's last line.
+- **One session** (`session.rs`, `ppm.rs`, `shown.rs`): the folders, the checks, the launch, the log read back, the
+  pictures converted to PNG in full and half size, and the log lines an agent may be shown.
+- **The agent's command** `lazymkv-menu` (`command.rs` and the program `src/bin/lazymkv-menu.rs`): `play`, `check` and
+  `status`, bound to one role by a state file beside the program.
+- **The replayer** (`replay.rs`): plays a map's scripted entries again and judges each entry against the effect the
+  map stores, in the form the map builder's `apply_replays` reads.
+- **The three briefs** (`briefs.rs` and `briefs/*.md`): what the explorer, the checker and the reader are told, with
+  every fact they state tied to the code by a test.
+- **Three developer verbs** of `lazymkv-dev menu`: `tree`, `replay` and `bind`.
+- **A stand-in runtime** for tests (`fake-menu-runtime` in the `fake-tools` crate): a small program that plays a
+  made-up menu so that the session code can be tested without a disc or a launcher.
+- **A CI step** that keeps the two Windows programs, `lazymkv-dev.exe` and `lazymkv-menu.exe`, as built by the Windows
+  test job (the artifact `menu-tools-windows`, kept 14 days; ST-12).
+- **Two documents**: `docs/menu-agent/menu-command.md` and these notes.
+
+One new line in `Cargo.lock`: `sha2` in the dependency list of `lazymkv-tools` (an edge to a package that is already in
+the workspace; ST-3). No new package.
+
+## What this pull request does not hold
+
+- **Starting the agent** (the design's part 8.2, item 5): the command line with its two placeholders, the Job Object
+  and the time caps for a role, the role's output file, the answer's check, the stages in their order, the wait after
+  a role, the split of `build_all` (FR-1) and the reader's working folder. Step 5's first pull request.
+- **Text recognition on a menu frame** for the guard (MB-8), as a mode of the `lazymkv-ocr` worker. Step 5's first pull
+  request.
+- **The engine's step and the setting** (parts 8.3 and 9). Step 5.
+- **The runtime in the release.** The driver is C against libbluray and the launcher is C; both exist only on a local
+  branch and were built by hand. Nothing in the repository builds them, pins their sources or carries their licences,
+  and the main design ships neither Java nor a disc library. This needs its own design before step 5's second pull
+  request. The runtime file (ST-6) is where its answer plugs in.
+
+## The owner's answers
+
+The owner said "Approve it" to the plan, which means the recommended answer of each of its four questions:
+
+1. **Does this pull request stop short of starting the agent?** Yes (ST-1).
+2. **One try of the new explorer brief with a real agent, on one disc, on the Mac?** Yes (ST-2).
+3. **May `lazymkv-tools` use the `sha2` crate?** Yes (ST-3).
+4. **How large is the run on the Windows machine?** The Windows step's size: the first disc three times an entry and
+   the other twelve once, 331 sessions (ST-4).
+
+That approval covered the build and the proof on the Mac. It did not cover a push, a pull request, a download of the
+two programs CI builds for Windows, or anything on the Windows machine; each of those is asked separately, at its stop.
+
+## Rulings
+
+None of the planner's rulings ST-5 to ST-20 has been ruled on by the owner in words. ST-1 to ST-4 are the owner's
+answers above.
+
+### The planner's rulings (ST-1 to ST-20)
+
+- **ST-1 (the scope).** Question 1's answer. With it, the split of `build_all` (FR-1) and the recognition of text on a
+  frame (MB-8) move to step 5's first pull request, which is the first to need them. If wrong: the builder's
+  `build_all` stays one call for now, and the briefs meet an agent only as far as question 2 goes. Everything in this
+  pull request would have been about twice the code in one review, and a proof with agents that costs tokens before the
+  session tool is proven on Windows.
+- **ST-2 (the agent's try).** Question 2's answer: one start of an agent program, the explorer only, on one disc, for
+  counts (sessions used, refusals met, choices found) and no pass mark. If wrong: a fault in the brief is found in
+  step 5 instead of here. Cost of the try: about 40 minutes and about 5 USD of the owner's tokens.
+- **ST-3 (`sha2`).** Question 3's answer. If wrong: one line in `Cargo.lock` (a new edge, no new package, no new
+  version). The other way was SHA-1 from the crate `lazymkv-core` already uses, a weaker pin for programs that run a
+  disc's code.
+- **ST-4 (the size of the Windows run).** Question 4's answer. If wrong: a disc of the twelve whose second or third
+  replay would differ is not seen until step 5. Three times every entry is 951 sessions and about 11 hours on a machine
+  that phase 3's acceptance also uses.
+- **ST-5 (where the code lives).** `lazymkv-tools::menu_run`; the program `lazymkv-menu` as a second target of the same
+  crate; the verbs in `lazymkv-dev`. No new package. If wrong: none known; step 5 adds the program to the release.
+- **ST-6 (a runtime file).** The code is told about a runtime by one JSON file: the root, the launcher and how it
+  reports, the driver and the hash of every file that must not change. Who writes it for a user is step 5's and the
+  release's question. If wrong: one small form that step 5 may have to change when the launcher is written in Rust.
+- **ST-7 (the layout).** A disc tree is `ROOT/disc/NAME`; a session is `ROOT/run/JOB/FOLDER/SESSION`; every name is 1
+  to 64 of `A-Z a-z 0-9 . _ -`. If wrong: a job's tree is copied under the runtime's root instead of being used where
+  the job keeps it, and the Windows launcher allows nothing else.
+- **ST-8 (the command's name and its binding).** The program is `lazymkv-menu`, so that a user can allow their agent
+  exactly one command (part 11). **Changed in the build by T5-2:** the plan said the program finds its state through
+  an environment variable, and the plan's text still says so; the code has no environment variable. The program is
+  bound by where it stands (T5-2 to T5-4 below). If wrong, as changed: a copy of the program for each role, and step 5
+  must make the role's folder.
+- **ST-9 (the texts stay the trial's).** The output lines, the exit codes 0, 1, 64, 69 and 75, the refusal words and the
+  picture names are the trial's, which two runs of 13 discs proved with agents. Changed: the command's name, and `STOP:
+  the menu runtime changed` in place of the sandbox's name. If wrong: none known.
+- **ST-10 (the player's profile is always passed).** Every session passes region, country and the three languages to
+  the driver; the role's state holds them and a replay takes them from the map's `made.profile`. The briefs name no
+  language and no region (part 8.8 makes the language the user's). If wrong: a wording the trial's briefs did not have,
+  which question 2's try reads once.
+- **ST-11 (replays keep no pictures).** A replay session's pictures are deleted without being converted. If wrong: a
+  replay that differs cannot be looked at, only its log.
+- **ST-12 (CI builds for Windows).** The Windows test job uploads the two programs it built. The branch is therefore
+  pushed, as a draft pull request, before the Windows machine's proof. If wrong: a fault found on the Windows machine is
+  fixed by further commits on an open draft, and the upload step stays in CI until step 5 ends. The other ways were a
+  Windows target added to the Mac's Rust (a download and a build path never tried, not the target the release uses) or
+  cargo on the Windows machine (in the folder phase 3's acceptance uses).
+- **ST-13 (no retry by stretching time).** The Windows step replayed a differing entry again alone, then with all waits
+  doubled and then quadrupled, and never needed it. The replayer does not stretch; the proofs replay a differing entry
+  once more alone and count it apart. If wrong: a slower machine than the two measured would miss entries.
+- **ST-14 (normal priority, no waiting for a busy machine).** A session runs at normal priority, as measured, and the
+  code does not wait for a rip to end. If wrong: step 5 has to decide both for a job; a lower priority may lose key
+  presses, which is why it is not tried here.
+- **ST-15 (a killed command).** `lazymkv-menu` marks a session in its state before it starts one. A command that finds
+  the mark of a session it cannot account for waits until that session's time is over. Nothing here catches a signal.
+  If wrong: after a command was killed, the next one waits up to six minutes.
+- **ST-16 (what counts as not run).** With a last line: the causes `refused`, `folders` and `setup`, and an exit of 66
+  (the driver could not prepare Java). Without one: no `log.txt` in the session folder. A session that did not run is
+  not counted against the agent and is written into the state as a fault. If wrong: none known.
+- **ST-17 (shown lines are plain ASCII).** A character of a log line outside printable ASCII is shown as an escape. The
+  trial escaped only what Python calls unprintable. If wrong: text in another script reaches the agent as escapes; an
+  agent reads labels from pictures, not from the log.
+- **ST-18 (the stand-ins need a sparse file).** On Windows a stand-in is marked sparse before it gets its length, and a
+  file system that refuses the mark refuses the tree. If wrong: no tree on a volume without sparse files (FAT, exFAT);
+  without the rule one disc's stand-ins would take the disc's size in real space.
+- **ST-19 (the tree's proof).** The tree made from a job-shaped folder must hold the working copy's bytes file for file
+  where both have the file, and the first disc's key map must replay on it. If wrong: the other twelve discs are
+  replayed on the working copies the trial made, not on new trees; step 3's own proof replayed kept sets of all of them.
+- **ST-20 (the documents).** `docs/menu-agent/menu-command.md` for the runtime file, the layout and the command; these
+  notes, in the form the map builder's notes have. If wrong: none known.
+
+### Rulings made during the build
+
+Made on the owner's behalf while the plan was run. None has been ruled on by the owner. PF rulings were made before the
+tasks, BL-1 for the starting counts, the rest while a task was built or reviewed (T followed by the task's number).
+
+- **PF-1 (the program's name is proven by a test of `lazymkv-tools`).** An integration test starts the built program
+  with no state beside it and expects exit 64 and the line `lazymkv-menu: not bound to a job`. Why: the plan's test
+  cannot be written as worded. If wrong: none; it costs one test file.
+- **PF-2 (a made-up map for the replayer's tests).** The test writes the map as JSON, in the shape of the map fixture,
+  as long as `load_map` accepts it and `apply_replays` promotes it. Why: running explore, check and confirm in a replay
+  test would test the builder again. If wrong: the fixture can drift from what the builder writes; `load_map`'s
+  validation is the guard.
+- **PF-3 (a helper may be made public).** A task may make an existing private helper of `lazymkv-core` or
+  `lazymkv-tools` `pub` or `pub(crate)` without changing what it does. Why: "nothing that exists changes its
+  behaviour" is about behaviour. If wrong: a slightly wider public surface.
+- **PF-4 (the tree's part folder).** The part folder's name is the target's name with `.lazymkv-new` appended, as step
+  3's `menu-files.lazymkv-new`; the tests use a target without a dot. If wrong: none.
+- **BL-1 (the starting counts stand).** The starting count, 4620 tests passed, was taken without a second run: its
+  doc-test phase had met a build started in the same target folder. The doc tests are run again by the first task's
+  workspace run. If wrong: a doc test that was already broken is met by that task and reported.
+- **T1-1 (moving the part folder).** The part folder is moved with `rename_no_replace` only on Windows and with
+  `fs::rename` elsewhere. Why: the platform's function is link-then-remove on Unix and cannot move a folder. If wrong:
+  on Unix an empty folder that appears at the target between the check and the move is replaced (a folder with
+  something in it, or a file, refuses).
+- **T1-2 (PF-3 used once).** `lazymkv_core::snapshot::menu_file_name_refused` is now `pub`, unchanged. If wrong: none.
+- **T1-3 (the usage lines in `docs/menu-maps/format.md`).** That document lists the `menu` verbs' error prefixes and
+  usage lines, so each task that adds a verb (`tree`, `replay`, `bind`) updates the paragraph. Why: the plan's file
+  lists missed it. If wrong: none.
+- **T1-4 (small findings ride along).** Five small code findings of the first review were fixed in the same round as
+  the label fix that round needed anyway. If wrong: a slightly larger re-review.
+- **T3-1 (what the last line rests on).** `last_line` rests on a condition that the code does not check: a launcher of
+  the `last-line` kind does not pass the contained program's output to its own standard output (the Windows launcher
+  writes it into the session folder unless asked to show it). It is stated in the doc comment and in
+  `menu-command.md`. Why: the line `SBRUN rc=` on standard output could be forged by a disc's program otherwise. If
+  wrong: a runtime file that asks the launcher to show the output lets a disc's program forge the line; the harm is one
+  session counted as run, and the effect still comes from the log.
+- **T3-2 (a process that holds the pipes).** After the launcher is reaped, the reading of its output streams is bounded,
+  and a stream that is still open counts as at least one process left (`SessionEnd.left`). Why: a process that held the
+  pipes made `launch` never return, past its time limit and its cancel. If wrong: a harmless background process that
+  holds the pipes counts as a process left, which refuses `replay --apply` for that replay.
+- **T4-1 (the grace in tests).** The grace is passed through `#[doc(hidden)] pub fn run_session_with_grace(.., grace)`,
+  and `run_session` calls it with 60 s. Why: a crate-private value cannot be reached from the tests, which live in
+  `fake-tools`. If wrong: one more public function in the tools crate.
+- **T4-2 (an earlier function may be fixed in place).** The code that first runs `launch` may fix a function of the
+  earlier task in place, with a test. Why: it is the first to start a process. If wrong: two reviews overlap on the
+  same lines.
+- **T4-3 (accepted as built).** A missing `log.txt` adds no skipped entry, and the folder faults of the session's
+  second rule are a `Name` refusal with a fixed word. If wrong: none known.
+- **T4-4 (one SHA-256 for the tests).** The tests' own SHA-256 helper is replaced by `pub fn sha256_hex` in
+  `runtime.rs`. Why: a hand-written hash in a public repository's tests invites doubt for no gain. If wrong: the
+  tests' expected hashes come from the code under test's hash function; `check_files`' own tests stay independent.
+- **T5-1 (a session that left a process).** A session that ran but left a process (`left` of 1 or more) still counts and
+  prints, and sets the state's `fault` to `process left` so that step 5's runner can stop the role. Why: the plan names
+  `left` only for the replayer. If wrong: the command keeps serving the agent after a process was left; an
+  overlapping session could give a wrong effect, which the builder's second reading and three equal replays must
+  catch.
+- **T5-2 (the program is bound by where it stands; a CHANGE from ST-8).** `lazymkv-menu` reads only
+  `lazymkv-menu.state.json` in the folder of its own executable; no environment variable and no argument can name
+  another state. Whoever binds a role copies the program beside the role's state file, in a folder outside the role's
+  work folder, and lets the agent run that copy. The bind refuses a state that is not named so, whose folder does not
+  exist or that is inside the work folder. Why: with the environment variable an agent that can write one file in its
+  work folder and set one variable on its one allowed command escapes the containment, since the state names a
+  runtime and so any program; design part 8.6 says the tool is bound to this job's sessions. If wrong: a copy of the
+  program (a few MiB) for each role, and step 5 must make the role's folder and allow the agent exactly that copy's full
+  path. The plan's text of ST-8 is not rewritten (PL-1); this ruling is the change.
+- **T5-3 (the state pins the runtime file).** The state records the runtime file's SHA-256 at the bind (`runtime_sha`);
+  a session whose runtime file reads with another hash ends with the runtime stop line (exit 69) and counts nothing.
+  Why: the state beside the program becomes the single root of trust; it pins the runtime file, which pins the
+  launcher, the driver and the files they need. If wrong: one more state key (18 in all), and a runtime file rewritten
+  with equal content but other bytes stops the role until it is bound again. **Not taken**, with the reason: an HMAC
+  over the binding, an owner or mode check, and counts kept in storage the agent cannot write. The command runs as the
+  agent's own user, so a key it can read and a file it can write are readable and writable by anything else running as
+  that user; none of the three is a boundary. What holds the agent is its harness (one allowed command, file tools only
+  in the work folder), which is step 5's to set up and prove. If wrong: an agent whose harness lets it write outside
+  its work folder can rebind itself.
+- **T5-4 (the program takes its real path).** The program takes the real path of its own file before it looks beside
+  it (this closes a symbolic link) and answers "not bound" when its own file has more than one link (this closes a hard
+  link), using the platform crate's link-count check. Why: `current_exe` gives the path the program was started by, so
+  a link placed in the work folder would have read the work folder's state. If wrong: a role's program must be a real
+  copy (a link to an installed program is not bound); step 5 states the precondition that the agent's allowed command is
+  the bound copy's exact absolute path.
+- **T6-1 (the replay's last word follows the exit).** With `--apply`, the last line's word follows the exit code
+  (`REPLAY ok` when the apply succeeded), and `cancel` is looked at before each run (a cancel ends the replay as an
+  error). Why: a line that says failed with exit 0 contradicts itself. If wrong: none known.
+- **T6-2 (`--apply` is refused for runs that did not run).** `--apply` is refused when any run did not run, as it is
+  when a process was left, and a session folder that was replaced during a replay ends the replay. Why: the map builder
+  reads only `log.txt`, so it could promote an entry that the verdict calls `not-run`. If wrong: one run that did not
+  run refuses the apply of the whole replay, and a replay has to be run again. No test covers a replaced session folder
+  (the stand-in cannot make one).
+- **T6-3 (the script is read back).** After each run the session's `script.txt` is read back and judged: a script that
+  was rewritten is an error of that run's effect. Why: without it a rewritten script is `equal` here and "another
+  script" in the builder (FR-9). If wrong: one more read of a file in an untrusted folder for each run.
+- **T7-1 (the briefs' facts are held by code).** The three lines the command prints (the session line, the check line
+  and the waiting line) and the checker's runs for each id (`CHECK_RUNS_DEFAULT`) are made by small public functions and
+  a constant of `command.rs`, which the command itself uses and the briefs' tests call; the half size of a picture is
+  derived from `ppm::half`. Why: a fact checked as typed text would not fail if the code changed it. If wrong: three
+  more public items in `command.rs`.
+- **PL-1 (the plan's text is not rewritten).** The approved plan's text of ST-8 stays as approved; T5-2 is recorded here
+  and in `menu-command.md` as a change from ST-8. If wrong: a reader of the plan alone sees the old binding.
+- **T8-1 (`menu bind` takes the command folder).** The verb's first argument after the role is the role's command
+  folder, not a state file: the verb makes the folder, prepares the work folder, copies the program in as a new file
+  (`--program FILE`, else `lazymkv-menu` beside `lazymkv-dev`) and writes the state last. Why: T5-2 to T5-4 need a real
+  copy beside the state, and the proofs and step 5 would each have to do that by hand otherwise. If wrong: the verb's
+  shape differs from the plan's `bind ... STATE`.
+
+## Known limits
+
+- **A session needs a launcher this pull request does not ship.** The runtime file names where the owner put one;
+  nothing here builds, pins or carries a launcher or a driver (see "What this pull request does not hold").
+- **On Windows the launcher starts nothing outside the logged-on desktop session.** Over SSH or as a service the
+  contained program dies at its start, so a lazymkv that runs as a service could not use the mode.
+- **A killed command leaves its session to end on its own time** (ST-15). The next command waits for it, up to six
+  minutes; nothing catches a signal.
+- **The state beside the program is the single root of trust, and it is a file of the agent's own user.** Nothing in the
+  command holds an agent that can write outside its work folder or that can start a program other than the bound copy:
+  a copy of `lazymkv-menu` with a state of its own beside it included. Step 5 must set the agent's harness so that it
+  cannot (allow exactly the bound copy by its full path, file tools only in the work folder, the command folder not
+  writable through the agent's tools), and should count a role's session folders rather than trust the state's
+  `used` alone (T5-2, T5-3).
+- **The launcher's limits are the Windows step's, with its open points unchanged.** Disk space set aside for a session
+  is not held (1 GiB set aside under a 100 MiB cap went unnoticed); the containment starts only in the logged-on desktop
+  session; the accepted Java versions were measured on Windows only for Java 8.
+- **A launcher of the `last-line` kind must not pass the program's output through** (T3-1). Nothing checks it.
+- **The tree is a copy under the runtime's root**, not the job's own files (ST-7), and it needs a file system with
+  sparse files on Windows (ST-18).
+- **No priority is set and nothing waits for a busy machine** (ST-14): a session runs at normal priority, and a rip that
+  loads the machine can slow a session.
+- **FR-14's two conditions are kept by this code and stay the runner's to keep.** The contained folder is the session
+  folder itself, never the role folder or the sessions folder, and `replay --apply` refuses when a process was left. A
+  build must still start only after every contained process of every session has ended.
+- **The Windows code of this pull request is first compiled and first run by CI.** That is the code behind
+  `cfg(windows)`, the sparse stand-ins among it; the Mac cannot build for Windows.
+- **Two cases have no test.** A session folder replaced during a replay, and a launcher that says "did not run" beside a
+  log that holds the stored effect: the stand-in runtime cannot make either.
+
+## Proofs
+
+Filled in by the later tasks of the build. Counts only: no disc is named, and no label, reading or log line is quoted.
+
+### The Mac
+
+### The Windows machine

@@ -1,8 +1,10 @@
 //! `lazymkv-dev menu show <map> | check <map> --scan <scan> [--evidence DIR] | off <map> | publish <map> --to ROOT |
 //! keep ROOT --out DIR | build INPUTS --out DIR | tree JOB --out DIR | replay MAP --runtime FILE --disc NAME --job NAME
-//! [--runs N] [--only ID] [--apply]` (`keep` runs a rip job's copy of the Java menu's files on any folder, see
-//! `run_keep`; `build` makes a map folder from stored answers and sessions, see `run_build`; `tree` makes a playable
-//! disc tree from a job's kept files and `replay` plays a map's scripts again, see `menu_run.rs`):
+//! [--runs N] [--only ID] [--apply] | bind explorer|checker DIR --runtime FILE --disc NAME --job NAME --work DIR
+//! [--program FILE] [--folder NAME] [--cap N] [--maxsec N] [--map DIR --ids ID,ID,...]` (`keep` runs a rip job's copy
+//! of the Java menu's files on any folder, see `run_keep`; `build` makes a map folder from stored answers and
+//! sessions, see `run_build`; `tree` makes a playable disc tree from a job's kept files, `replay` plays a map's
+//! scripts again and `bind` binds a role of the agent's command, see `menu_run.rs`):
 //! menu maps at the command line (menu maps design 5.4 and parts 8 and 9; the format and rulings M3-1 to M3-8 are
 //! docs/menu-maps/format.md). `show` prints a map, labels as they are; `check` ties it to a scanned disc and prints
 //! ids, playlists and numbers only, never a label; `off` lists the choices that need an off-decision, each with its
@@ -14,7 +16,9 @@
 //! beside it with `read_off` and the recording's playlists with `read_playlists`, and its decision drops a commentary
 //! or audio description the map confirms (design 5.4a).
 
-use super::menu_run::{run_replay, run_tree, REPLAY_HELP, REPLAY_USAGE, TREE_HELP, TREE_USAGE};
+use super::menu_run::{
+    run_bind, run_replay, run_tree, BIND_HELP, BIND_USAGE, REPLAY_HELP, REPLAY_USAGE, TREE_HELP, TREE_USAGE,
+};
 use crate::evidence::{os_error_text, read_file_text, resolve_recording, Ctx, Recording, Refused};
 use crate::{usage_error, Args};
 use lazymkv_core::disc::{disc, Disc};
@@ -37,7 +41,7 @@ use std::path::{Path, PathBuf};
 /// The command's name as typed.
 pub(super) const NAME: &str = "menu";
 /// argparse's usage lines, under the command's name.
-pub(super) const USAGE: &str = "menu [-h] {show,check,off,publish,keep,build,tree,replay} ...";
+pub(super) const USAGE: &str = "menu [-h] {show,check,off,publish,keep,build,tree,replay,bind} ...";
 const SHOW_USAGE: &str = "menu show [-h] map";
 const CHECK_USAGE: &str = "menu check [-h] map --scan SCAN [--evidence DIR]";
 const OFF_USAGE: &str = "menu off [-h] map";
@@ -64,9 +68,10 @@ Menu maps (menu maps design 5.4): what a disc's menu calls each choice, and the 
   build INPUTS --out DIR     make a map folder from stored answers and session folders
   tree JOB --out DIR         make a playable disc tree from a job's kept files, with a stand-in for every clip
   replay MAP --runtime FILE --disc NAME --job NAME   play a map's scripts again and compare their effects
+  bind ROLE DIR --runtime FILE --disc NAME --job NAME --work DIR   bind a role of the agent's command
 
 positional arguments:
-  {show,check,off,publish,keep,build,tree,replay}
+  {show,check,off,publish,keep,build,tree,replay,bind}
 
 optional arguments:
   -h, --help  show this help message and exit
@@ -831,6 +836,7 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write)
         "build" if help => (BUILD_USAGE, BUILD_HELP),
         "tree" if help => (TREE_USAGE, TREE_HELP),
         "replay" if help => (REPLAY_USAGE, REPLAY_HELP),
+        "bind" if help => (BIND_USAGE, BIND_HELP),
         "show" => return run_show(ctx, rest, out, err),
         "check" => return run_check(ctx, rest, out, err),
         "off" => return run_off(ctx, rest, out, err),
@@ -839,10 +845,11 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write)
         "build" => return run_build(ctx, rest, out, err),
         "tree" => return run_tree(ctx, rest, out, err),
         "replay" => return run_replay(ctx, rest, out, err),
+        "bind" => return run_bind(ctx, rest, out, err),
         other => {
             let message = format!(
                 "argument command: invalid choice: {} \
-                 (choose from 'show', 'check', 'off', 'publish', 'keep', 'build', 'tree', 'replay')",
+                 (choose from 'show', 'check', 'off', 'publish', 'keep', 'build', 'tree', 'replay', 'bind')",
                 py_repr_str(other)
             );
             return usage_error(err, NAME, USAGE, &message);
@@ -867,6 +874,9 @@ mod tests {
     use std::collections::BTreeSet;
     use lazymkv_core::robot::parse;
     use lazymkv_core::testsupport::{menu_scan_text, scan_text};
+    use lazymkv_platform::StdProcessGuard;
+    use lazymkv_tools::menu_run::briefs::{brief, BriefRole};
+    use lazymkv_tools::menu_run::command::{main_with, read_state, Role, StateView, CHECK_RUNS_DEFAULT, STATE_FILE};
 
     /// The made-up map's `disc.disc_id_sha1`.
     const FIXTURE_ID: &str = "0123456789ABCDEF0123456789ABCDEF01234567";
@@ -1546,9 +1556,9 @@ mod tests {
         assert_eq!((code, out.as_str()), (2, ""));
         assert_eq!(
             err,
-            "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree,replay} ...\n\
+            "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree,replay,bind} ...\n\
              lazymkv-dev menu: error: argument command: invalid choice: 'frob' \
-             (choose from 'show', 'check', 'off', 'publish', 'keep', 'build', 'tree', 'replay')\n"
+             (choose from 'show', 'check', 'off', 'publish', 'keep', 'build', 'tree', 'replay', 'bind')\n"
         );
         let (code, _, err) = menu_run(&tmp, &[]);
         assert_eq!(code, 2);
@@ -1605,8 +1615,8 @@ mod tests {
     fn help_before_or_after_a_verb_prints_that_usage_and_exits_0() {
         let tmp = Scratch::new("menu-help");
         for (args, usage) in [
-            (&["-h"][..], "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree,replay} ...\n"),
-            (&["--help"][..], "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree,replay} ...\n"),
+            (&["-h"][..], "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree,replay,bind} ...\n"),
+            (&["--help"][..], "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree,replay,bind} ...\n"),
             (&["off", "-h"][..], "usage: lazymkv-dev menu off [-h] map\n"),
             (&["off", "x", "--help"][..], "usage: lazymkv-dev menu off [-h] map\n"),
             (&["publish", "-h"][..], "usage: lazymkv-dev menu publish [-h] map --to ROOT\n"),
@@ -2113,7 +2123,7 @@ mod tests {
         let (code, out, err) = menu_run(&tmp, &["-h"]);
         assert_eq!((code, err.as_str()), (0, ""));
         assert!(out.contains("build INPUTS --out DIR"), "{out}");
-        let all = "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree,replay} ...\n";
+        let all = "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree,replay,bind} ...\n";
         assert!(out.starts_with(all), "{out}");
         for args in [&["build", "-h"][..], &["build", "inputs.json", "--out", "out", "--help"][..]] {
             let (code, out, err) = menu_run(&tmp, args);
@@ -2232,5 +2242,234 @@ mod tests {
         let (code, out, err) = menu_run(&tmp, &args);
         assert_eq!((code, err.as_str()), (1, ""));
         assert!(out.starts_with("REPLAY failed") && out.ends_with('\n') && out.lines().count() == 1, "{out}");
+    }
+
+    // ---- menu bind (agent mode step 4, pull request 2, Task 8): the verb over made-up files.
+
+    /// `world` with a made-up runtime file `runtime.json` and a made-up program `prog/lazymkv-menu`; the verb only
+    /// reads and hashes the first and copies the second.
+    fn bind_world(tag: &str) -> Scratch {
+        let tmp = world(tag, None);
+        tmp.write("runtime.json", "{}");
+        tmp.write("prog/lazymkv-menu", "made-up program bytes");
+        tmp
+    }
+
+    /// The arguments every bind of the tests share, after `bind ROLE DIR`.
+    const BIND_FLAGS: [&str; 10] = [
+        "--runtime",
+        "runtime.json",
+        "--disc",
+        "d01",
+        "--job",
+        "job",
+        "--work",
+        "work",
+        "--program",
+        "prog/lazymkv-menu",
+    ];
+
+    /// `menu bind ROLE DIR` with the shared flags and `more`.
+    fn bind_run(tmp: &Scratch, role: &str, dir: &str, more: &[&str]) -> (i32, String, String) {
+        let mut args = vec!["bind", role, dir];
+        args.extend(BIND_FLAGS);
+        args.extend(more);
+        menu_run(tmp, &args)
+    }
+
+    /// `menu bind explorer cmd` with the shared flags but the program's, which `program` gives (none for the default).
+    fn bind_run_program(tmp: &Scratch, program: Option<&str>) -> (i32, String, String) {
+        let mut args = vec!["bind", "explorer", "cmd"];
+        args.extend(&BIND_FLAGS[..8]);
+        args.extend(program.map(|program| ["--program", program]).into_iter().flatten());
+        menu_run(tmp, &args)
+    }
+
+    /// The made-up state of `cmd`, read as the command reads it.
+    fn bound_state(tmp: &Scratch) -> StateView {
+        read_state(&tmp.0.join("cmd").join(STATE_FILE)).unwrap()
+    }
+
+    /// `status` of the state in `cmd`, as the bound program prints it.
+    fn bound_status(tmp: &Scratch) -> String {
+        let state = tmp.0.join("cmd").join(STATE_FILE);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = main_with(&["status".to_string()], Some(&state), &StdProcessGuard, &mut out, &mut err);
+        assert_eq!((code, err.as_slice()), (0, &b""[..]));
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn bind_explorer_prepares_the_work_folder_and_writes_the_state() {
+        let tmp = bind_world("menu-bind-explorer");
+        let (code, out, err) = bind_run(&tmp, "explorer", "cmd", &[]);
+        assert_eq!((code, out.as_str(), err.as_str()), (0, "BIND ok\n", ""));
+        assert_eq!(fs::read_to_string(tmp.0.join("work/BRIEF.md")).unwrap(), brief(BriefRole::Explorer));
+        assert!(tmp.0.join("work/scripts").is_dir());
+        assert_eq!(fs::read(tmp.0.join("cmd/lazymkv-menu")).unwrap(), b"made-up program bytes");
+        let view = bound_state(&tmp);
+        assert_eq!((view.role, view.used, view.closed, view.running), (Role::Explorer, 0, false, false));
+        assert_eq!(bound_status(&tmp), "sessions used 0 of 150\n");
+    }
+
+    #[test]
+    fn bind_explorer_takes_a_cap_a_folder_and_a_time() {
+        let tmp = bind_world("menu-bind-explorer-flags");
+        let more = ["--cap", "7", "--folder", "explorer-9", "--maxsec", "120"];
+        let (code, out, _) = bind_run(&tmp, "explorer", "cmd", &more);
+        assert_eq!((code, out.as_str()), (0, "BIND ok\n"));
+        assert_eq!(bound_status(&tmp), "sessions used 0 of 7\n");
+        let bytes = fs::read(tmp.0.join("cmd").join(STATE_FILE)).unwrap();
+        let state: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!((state["folder"].as_str(), state["maxsec"].as_u64()), (Some("explorer-9"), Some(120)));
+        let profile = serde_json::json!({
+            "region": "A", "country": "us", "menu_lang": "eng", "audio_lang": "eng", "pg_lang": "eng"
+        });
+        assert_eq!(state["profile"], profile);
+    }
+
+    #[test]
+    fn bind_checker_takes_its_scripts_from_the_map_and_writes_ids_txt() {
+        let tmp = bind_world("menu-bind-checker");
+        let (code, out, err) = bind_run(&tmp, "checker", "cmd", &["--map", MAP_DIR, "--ids", "c001,c002"]);
+        assert_eq!((code, out.as_str(), err.as_str()), (0, "BIND ok\n", ""));
+        assert_eq!(fs::read_to_string(tmp.0.join("work/BRIEF.md")).unwrap(), brief(BriefRole::Checker));
+        assert_eq!(fs::read_to_string(tmp.0.join("work/ids.txt")).unwrap(), "c001\nc002\n");
+        assert!(!tmp.0.join("work/scripts").exists());
+        assert_eq!(bound_state(&tmp).role, Role::Checker);
+        assert_eq!(bound_status(&tmp), "sessions used 0 of 4\n", "two runs of each of two ids");
+        assert_eq!(CHECK_RUNS_DEFAULT, 2);
+    }
+
+    #[test]
+    fn bind_the_state_stands_beside_a_real_copy_of_the_program_and_reads_back() {
+        let tmp = bind_world("menu-bind-copy");
+        assert_eq!(bind_run(&tmp, "explorer", "cmd", &[]).0, 0);
+        let copy = tmp.0.join("cmd/lazymkv-menu");
+        assert_eq!(fs::read(&copy).unwrap(), fs::read(tmp.0.join("prog/lazymkv-menu")).unwrap());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            let meta = fs::metadata(&copy).unwrap();
+            assert_eq!(meta.permissions().mode() & 0o111, 0o111, "executable");
+            assert_eq!(meta.nlink(), 1, "a copy, not a link");
+        }
+        assert!(tmp.0.join("cmd").join(STATE_FILE).is_file());
+        assert_eq!(bound_state(&tmp).used, 0);
+    }
+
+    #[test]
+    fn bind_refuses_an_existing_state_an_existing_program_or_an_existing_brief_and_overwrites_nothing() {
+        for (tag, existing) in [
+            ("menu-bind-taken-state", "cmd/lazymkv-menu.state.json"),
+            ("menu-bind-taken-program", "cmd/lazymkv-menu"),
+            ("menu-bind-taken-brief", "work/BRIEF.md"),
+        ] {
+            let tmp = bind_world(tag);
+            tmp.write(existing, "mine");
+            let (code, out, err) = bind_run(&tmp, "explorer", "cmd", &[]);
+            assert_eq!((code, err.as_str()), (1, ""), "{existing}");
+            assert!(out.starts_with("BIND failed: ") && out.ends_with('\n') && out.lines().count() == 1, "{out}");
+            assert_eq!(fs::read_to_string(tmp.0.join(existing)).unwrap(), "mine", "{existing}");
+            let state = tmp.0.join("cmd").join(STATE_FILE);
+            assert_eq!(state.exists(), existing.ends_with(".state.json"), "no state is written: {existing}");
+        }
+        let tmp = bind_world("menu-bind-taken-brief-only");
+        tmp.write("work/BRIEF.md", "mine");
+        assert_eq!(bind_run(&tmp, "explorer", "cmd", &[]).0, 1);
+        assert!(!tmp.0.join("cmd/lazymkv-menu").exists(), "the program is copied after the work folder is prepared");
+        assert!(!tmp.0.join("work/scripts").exists());
+    }
+
+    #[test]
+    fn bind_refuses_a_command_folder_inside_the_work_folder_and_writes_nothing() {
+        let tmp = bind_world("menu-bind-inside");
+        let (code, out, err) = bind_run(&tmp, "explorer", "work/cmd", &[]);
+        assert_eq!((code, err.as_str()), (1, ""));
+        assert_eq!(out, "BIND failed: the command folder must not be inside the work folder\n");
+        assert!(!tmp.0.join("work").exists(), "nothing was made");
+    }
+
+    #[test]
+    fn bind_without_the_program_beside_the_developer_program_is_the_fixed_failure() {
+        let tmp = bind_world("menu-bind-no-program");
+        let (code, out, err) = bind_run_program(&tmp, None);
+        assert_eq!((code, err.as_str()), (1, ""));
+        assert_eq!(out, "BIND failed: the program lazymkv-menu was not found beside lazymkv-dev\n");
+        assert!(!tmp.0.join("work").exists() && !tmp.0.join("cmd").exists(), "nothing was made");
+        let (code, out, _) = bind_run_program(&tmp, Some("prog/absent"));
+        assert_eq!((code, out.as_str()), (1, "BIND failed: the program file cannot be read\n"));
+        assert!(!tmp.0.join("work").exists() && !tmp.0.join("cmd").exists(), "nothing was made");
+    }
+
+    #[test]
+    fn bind_refuses_a_bad_value_before_anything_is_written() {
+        let tmp = bind_world("menu-bind-bad-values");
+        let plain = "the disc, the job and the folder must be plain names";
+        for (more, reason) in [
+            (&["--disc", "d/01"][..], plain),
+            (&["--folder", "a b"][..], plain),
+            (&["--runtime", "absent.json"][..], "the runtime file does not read"),
+        ] {
+            let (code, out, err) = bind_run(&tmp, "explorer", "cmd", more);
+            assert_eq!((code, err.as_str()), (1, ""), "{more:?}");
+            assert_eq!(out, format!("BIND failed: {reason}\n"), "{more:?}");
+            assert!(!tmp.0.join("work").exists() && !tmp.0.join("cmd").exists(), "{more:?}");
+        }
+        let (code, out, _) = bind_run(&tmp, "checker", "cmd", &["--map", MAP_DIR, "--ids", "c900"]);
+        assert_eq!((code, out.as_str()), (1, "BIND failed: no id has a script in the map\n"));
+        let (code, out, _) = bind_run(&tmp, "checker", "cmd", &["--map", "maps/absent", "--ids", "c001"]);
+        assert_eq!((code, out.as_str()), (1, "BIND failed: the map cannot be read\n"));
+        assert!(!tmp.0.join("work").exists() && !tmp.0.join("cmd").exists());
+    }
+
+    #[test]
+    fn bind_checker_without_a_map_or_ids_is_a_usage_fault() {
+        let tmp = bind_world("menu-bind-checker-usage");
+        for more in [&[][..], &["--map", MAP_DIR][..], &["--ids", "c001"][..]] {
+            let (code, out, err) = bind_run(&tmp, "checker", "cmd", more);
+            assert_eq!((code, out.as_str()), (2, ""), "{more:?}");
+            assert!(err.starts_with("usage: lazymkv-dev menu bind [-h] "), "{err}");
+            assert!(err.contains("lazymkv-dev menu bind: error: the following arguments are required: "), "{err}");
+        }
+        assert!(!tmp.0.join("work").exists() && !tmp.0.join("cmd").exists());
+    }
+
+    #[test]
+    fn bind_missing_extra_and_bad_arguments_are_usage_faults_and_help_prints_its_usage() {
+        let tmp = bind_world("menu-bind-usage");
+        let usage = "usage: lazymkv-dev menu bind [-h] {explorer,checker} DIR --runtime FILE --disc NAME --job NAME \
+                     --work DIR [--program FILE] [--folder NAME] [--cap N] [--maxsec N] [--map DIR] \
+                     [--ids ID,ID,...]\n";
+        let (code, out, err) = menu_run(&tmp, &["bind"]);
+        assert_eq!((code, out.as_str()), (2, ""));
+        let missing = "the following arguments are required: ROLE, DIR, --runtime, --disc, --job, --work";
+        assert_eq!(err, format!("{usage}lazymkv-dev menu bind: error: {missing}\n"));
+        let (code, _, err) = bind_run(&tmp, "player", "cmd", &[]);
+        assert_eq!(code, 2);
+        let invalid = "error: argument ROLE: invalid choice: 'player' (choose from 'explorer', 'checker')\n";
+        assert!(err.ends_with(invalid), "{err}");
+        for (more, reason) in [
+            (&["--cap", "0"][..], "argument --cap: expected a number of 1 or more"),
+            (&["--cap", "x"][..], "argument --cap: expected a number of 1 or more"),
+            (&["--maxsec", "0"][..], "argument --maxsec: expected a number from 1 to 3600"),
+            (&["--maxsec", "3601"][..], "argument --maxsec: expected a number from 1 to 3600"),
+            (&["--map", MAP_DIR][..], "--map and --ids are for the checker only"),
+        ] {
+            let (code, out, err) = bind_run(&tmp, "explorer", "cmd", more);
+            assert_eq!((code, out.as_str()), (2, ""), "{more:?}");
+            assert!(err.ends_with(&format!("lazymkv-dev menu bind: error: {reason}\n")), "{more:?}: {err}");
+        }
+        let (code, _, err) = bind_run(&tmp, "explorer", "cmd", &["other"]);
+        assert_eq!(code, 2);
+        assert!(err.ends_with("lazymkv-dev menu: error: unrecognized arguments: other\n"), "{err}");
+        assert!(!tmp.0.join("work").exists() && !tmp.0.join("cmd").exists());
+        for args in [&["bind", "-h"][..], &["bind", "explorer", "cmd", "--help"][..]] {
+            let (code, out, err) = menu_run(&tmp, args);
+            assert_eq!((code, err.as_str()), (0, ""), "{args:?}");
+            assert!(out.starts_with(usage), "{args:?}: {out}");
+            assert!(out.contains("BIND ok"), "{out}");
+        }
+        assert!(menu_run(&tmp, &["-h"]).1.contains("  bind ROLE DIR "));
     }
 }

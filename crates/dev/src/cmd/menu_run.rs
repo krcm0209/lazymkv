@@ -13,19 +13,34 @@
 //! whatever it promoted (T6-1). A failure before any entry ran, or a refused apply, prints one last line `REPLAY
 //! failed: REASON` and exits 1; an argument fault is a usage error (exit 2). No line holds a path, a label or a log
 //! line.
+//!
+//! `lazymkv-dev menu bind explorer|checker DIR --runtime FILE --disc NAME --job NAME --work DIR [--program FILE]
+//! [--folder NAME] [--cap N] [--maxsec N] [--map DIR --ids ID,ID,...]` (Task 8, T8-1) binds a role of the agent's
+//! command: it checks every argument first (an argument fault is a usage error, exit 2; anything else prints `BIND
+//! failed: REASON`, a fixed sentence without a path, and exits 1), then makes the command folder DIR (its parent
+//! must exist) and refuses when DIR already holds the program or the state file, prepares the work folder with
+//! `prepare_work`, copies the program into DIR as a new file, and writes the state file last through `bind_explorer`
+//! or `bind_checker`, so that a half-made binding is not bound. The program is `--program FILE`, else the file named
+//! `lazymkv-menu` beside the running `lazymkv-dev`. It prints `BIND ok` and exits 0.
 
 use super::menu::{NAME, USAGE};
 use crate::evidence::Ctx;
 use crate::{usage_error, Args};
 use lazymkv_core::menu::REPLAYS_NEEDED;
+use lazymkv_core::recording::py_repr_str;
 use lazymkv_platform::native_guard;
-use lazymkv_tools::menu_build::{apply_replays, load_map};
+use lazymkv_tools::menu_build::{apply_replays, check_entries, load_map};
+use lazymkv_tools::menu_run::command::{
+    bind_checker, bind_explorer, check_bind, prepare_work, Binding, Role, CHECK_RUNS_DEFAULT, COMMAND,
+    EXPLORER_CAP_DEFAULT, STATE_FILE,
+};
 use lazymkv_tools::menu_run::replay::{replay_map, replay_runs, verdict, ReplayPlan, Verdict};
 use lazymkv_tools::menu_run::runtime::read_runtime;
 use lazymkv_tools::menu_run::tree::make_tree;
-use lazymkv_tools::menu_run::{plain_name, SESSIONS_DIR, SESSION_SECONDS};
+use lazymkv_tools::menu_run::{plain_name, Profile, SESSIONS_DIR, SESSION_SECONDS};
+use std::collections::BTreeMap;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// argparse's usage line of the verb, under the command's name.
 pub(super) const TREE_USAGE: &str = "menu tree [-h] JOB --out DIR";
@@ -233,4 +248,240 @@ pub(super) fn run_replay(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &
     let word = if code == 0 { "ok" } else { "failed" };
     let _ = writeln!(out, "REPLAY {word} entries={} equal={equal}", entries.len());
     code
+}
+
+/// argparse's usage line of the verb `bind`, under the command's name.
+pub(super) const BIND_USAGE: &str = "menu bind [-h] {explorer,checker} DIR --runtime FILE --disc NAME --job NAME \
+     --work DIR [--program FILE] [--folder NAME] [--cap N] [--maxsec N] [--map DIR] [--ids ID,ID,...]";
+
+/// What `bind -h` prints after the usage line.
+pub(super) const BIND_HELP: &str = "
+Binds a role of the agent's command `lazymkv-menu` (T8-1): makes the command folder DIR, prepares the work folder
+(BRIEF.md and, for the explorer, an empty folder scripts, for the checker ids.txt), copies the program into DIR as a new
+file and writes the role's state file lazymkv-menu.state.json beside it, last. DIR must lie outside the work folder and
+must not hold the program or the state file already. Prints `BIND ok`, or `BIND failed: REASON` (a fixed sentence, no
+path).
+
+positional arguments:
+  {explorer,checker}  the role
+  DIR                 the command folder: it is made when missing (its parent must exist)
+
+optional arguments:
+  -h, --help       show this help message and exit
+  --runtime FILE   the runtime file; its SHA-256 is pinned in the state
+  --disc NAME      the disc tree below ROOT/disc
+  --job NAME       the job below ROOT/run
+  --work DIR       the agent's work folder; made when missing; BRIEF.md, scripts and ids.txt must not exist in it
+  --program FILE   the program to copy (default: lazymkv-menu beside lazymkv-dev); its file name is kept
+  --folder NAME    the role's folder below the job (default explorer-1 or checker-1)
+  --cap N          the sessions of an explorer (default 150), or the runs of each id of a checker (default 2)
+  --maxsec N       the driver's seconds of each session, 1 to 3600 (default 300)
+  --map DIR        the checker's map folder (required for the checker; its scripts are the ids' scripts)
+  --ids ID,ID,...  the checker's ids (required for the checker); ids the map has no script for are left out
+
+exit status: 0 when the role is bound; 1 when it is refused (`BIND failed: REASON`); 2 for an argument error.
+";
+
+/// The profile of every bound role (T8-1): region A, country us, every language eng.
+fn bind_profile() -> Profile {
+    let language = || "eng".to_string();
+    Profile {
+        region: "A".to_string(),
+        country: "us".to_string(),
+        menu_lang: language(),
+        audio_lang: language(),
+        pg_lang: language(),
+    }
+}
+
+/// The program to copy (T8-1): `--program FILE`, else the file named `lazymkv-menu` (with the system's executable
+/// suffix) in the folder of the running `lazymkv-dev`. Err is a fixed sentence.
+fn bind_program(ctx: &Ctx, given: Option<&str>) -> Result<PathBuf, String> {
+    let program = match given {
+        Some(given) => ctx.abs(given),
+        None => {
+            let name = format!("{COMMAND}{}", std::env::consts::EXE_SUFFIX);
+            let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|folder| folder.join(name)));
+            match beside.filter(|path| path.is_file()) {
+                Some(path) => path,
+                None => return Err(format!("the program {COMMAND} was not found beside lazymkv-dev")),
+            }
+        }
+    };
+    let plain_file = std::fs::metadata(&program).is_ok_and(|meta| meta.is_file());
+    if program.file_name().is_none() || !plain_file {
+        return Err("the program file cannot be read".to_string());
+    }
+    Ok(program)
+}
+
+/// Copies `program` to the new file `to` (never over a file) and makes the copy executable. A partial copy is
+/// removed.
+fn copy_program_new(program: &Path, to: &Path) -> std::io::Result<()> {
+    let mut source = std::fs::File::open(program)?;
+    let mut target = std::fs::OpenOptions::new().write(true).create_new(true).open(to)?;
+    let copied = std::io::copy(&mut source, &mut target).and_then(|_| target.flush());
+    drop(target);
+    let made = copied.and_then(|()| make_executable(to));
+    if made.is_err() {
+        let _ = std::fs::remove_file(to);
+    }
+    made
+}
+
+/// Makes `path` executable for its owner, group and others where the system has that bit.
+#[cfg(unix)]
+fn make_executable(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(path)?.permissions().mode();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode | 0o111))
+}
+
+/// Windows has no such bit: a program's name ends in `.exe`.
+#[cfg(not(unix))]
+fn make_executable(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// `menu bind ROLE DIR ...`: see the module's comment. `rest` is what follows the word `bind`.
+pub(super) fn run_bind(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    const VERB: &str = "menu bind";
+    const FLAGS: [&str; 10] = [
+        "--runtime", "--disc", "--job", "--work", "--program", "--folder", "--cap", "--maxsec", "--map", "--ids",
+    ];
+    let mut parsed = Args::new(rest, &FLAGS);
+    let mut flags = Vec::new();
+    for name in FLAGS {
+        match parsed.flag(name) {
+            Ok(value) => flags.push(value),
+            Err(message) => return usage_error(err, VERB, BIND_USAGE, &message),
+        }
+    }
+    let words = match parsed.positionals() {
+        Ok(words) => words,
+        Err(message) => return usage_error(err, NAME, USAGE, &message),
+    };
+    let role = match words.first().map(String::as_str) {
+        None => None,
+        Some("explorer") => Some(Role::Explorer),
+        Some("checker") => Some(Role::Checker),
+        Some(other) => {
+            let choice = "(choose from 'explorer', 'checker')";
+            let message = format!("argument ROLE: invalid choice: {} {choice}", py_repr_str(other));
+            return usage_error(err, VERB, BIND_USAGE, &message);
+        }
+    };
+    let flag = |name: &str| FLAGS.iter().position(|flag| *flag == name).and_then(|at| flags[at].clone());
+    let mut missing = Vec::new();
+    if words.is_empty() {
+        missing.push("ROLE");
+    }
+    if words.len() < 2 {
+        missing.push("DIR");
+    }
+    for name in ["--runtime", "--disc", "--job", "--work"] {
+        if flag(name).is_none() {
+            missing.push(name);
+        }
+    }
+    if role == Some(Role::Checker) {
+        for name in ["--map", "--ids"] {
+            if flag(name).is_none() {
+                missing.push(name);
+            }
+        }
+    }
+    if !missing.is_empty() {
+        let message = format!("the following arguments are required: {}", missing.join(", "));
+        return usage_error(err, VERB, BIND_USAGE, &message);
+    }
+    if words.len() > 2 {
+        return usage_error(err, NAME, USAGE, &format!("unrecognized arguments: {}", words[2..].join(" ")));
+    }
+    let role = role.unwrap_or(Role::Explorer);
+    if role == Role::Explorer && (flag("--map").is_some() || flag("--ids").is_some()) {
+        return usage_error(err, VERB, BIND_USAGE, "--map and --ids are for the checker only");
+    }
+    let default_cap = if role == Role::Explorer { EXPLORER_CAP_DEFAULT } else { CHECK_RUNS_DEFAULT };
+    let cap = match flag("--cap").as_deref().map(str::parse::<u32>) {
+        None => default_cap,
+        Some(Ok(cap)) if cap >= 1 => cap,
+        Some(_) => return usage_error(err, VERB, BIND_USAGE, "argument --cap: expected a number of 1 or more"),
+    };
+    let maxsec = match flag("--maxsec").as_deref().map(str::parse::<u32>) {
+        None => SESSION_SECONDS,
+        Some(Ok(seconds)) if (1..=3600).contains(&seconds) => seconds,
+        Some(_) => return usage_error(err, VERB, BIND_USAGE, "argument --maxsec: expected a number from 1 to 3600"),
+    };
+    let ids: Vec<String> = flag("--ids").map(|ids| ids.split(',').map(String::from).collect()).unwrap_or_default();
+    if ids.iter().any(String::is_empty) {
+        return usage_error(err, VERB, BIND_USAGE, "argument --ids: expected ids separated by commas");
+    }
+    let failed = |out: &mut dyn Write, reason: &str| {
+        let _ = writeln!(out, "BIND failed: {reason}");
+        1
+    };
+    let text = |name: &str| flag(name).unwrap_or_default();
+    let folder = flag("--folder").unwrap_or_else(|| {
+        let word = if role == Role::Explorer { "explorer" } else { "checker" };
+        format!("{word}-1")
+    });
+    let binding = Binding {
+        runtime: ctx.abs(&text("--runtime")),
+        disc: text("--disc"),
+        job: text("--job"),
+        folder,
+        work: ctx.abs(&text("--work")),
+        profile: bind_profile(),
+        maxsec,
+    };
+    let dir = ctx.abs(&words[1]);
+    // Everything is checked before anything is made or written.
+    let program = match bind_program(ctx, flag("--program").as_deref()) {
+        Ok(program) => program,
+        Err(reason) => return failed(out, &reason),
+    };
+    let entries = match role {
+        Role::Explorer => Vec::new(),
+        Role::Checker => match check_entries(&ctx.abs(&text("--map")), &BTreeMap::new(), &ids) {
+            Ok(entries) if !entries.is_empty() => entries,
+            Ok(_) => return failed(out, "no id has a script in the map"),
+            Err(_) => return failed(out, "the map cannot be read"),
+        },
+    };
+    if let Err(reason) = check_bind(&dir, &binding, cap) {
+        return failed(out, &reason);
+    }
+    match std::fs::create_dir(&dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            if !std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
+                return failed(out, "the command folder cannot be made");
+            }
+        }
+        Err(_) => return failed(out, "the command folder cannot be made"),
+    }
+    let copy = dir.join(program.file_name().unwrap_or_default());
+    let state = dir.join(STATE_FILE);
+    if [&copy, &state].iter().any(|path| std::fs::symlink_metadata(path).is_ok()) {
+        return failed(out, "the command folder holds the program or the state file already");
+    }
+    let entry_ids: Vec<String> = entries.iter().map(|entry| entry.id.clone()).collect();
+    if prepare_work(role, &binding.work, &entry_ids).is_err() {
+        return failed(out, "the work folder cannot be prepared");
+    }
+    if copy_program_new(&program, &copy).is_err() {
+        return failed(out, "the program cannot be copied");
+    }
+    let bound = match role {
+        Role::Explorer => bind_explorer(&state, &binding, cap),
+        Role::Checker => bind_checker(&state, &binding, cap, &entries),
+    };
+    match bound {
+        Ok(()) => {
+            let _ = writeln!(out, "BIND ok");
+            0
+        }
+        Err(reason) => failed(out, &reason),
+    }
 }

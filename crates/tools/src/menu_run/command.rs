@@ -20,6 +20,7 @@ use lazymkv_core::menu::log::{default_shot, parse};
 use lazymkv_platform::{is_plain_single, read_plain, ProcessGuard, PLAIN_TOO_LARGE};
 use serde_json::{json, Map, Value};
 
+use super::briefs::{brief, BriefRole};
 use super::launch::Cause;
 use super::ppm::half;
 use super::runtime::{parse_runtime, read_runtime_bytes, sha256_hex};
@@ -58,6 +59,11 @@ pub const STOP_SESSIONS: &str = "session stop reached";
 /// The line on standard error for a call without a verb (ST-9).
 pub const USAGE: &str = "usage: lazymkv-menu play SCRIPT | lazymkv-menu check ID | lazymkv-menu status";
 
+/// The sessions an explorer is bound for when the bind gives no cap (ST-8, T8-1).
+pub const EXPLORER_CAP_DEFAULT: u32 = 150;
+/// The times each id may be run by a checker when the bind gives no number (ST-8, T8-1).
+pub const CHECK_RUNS_DEFAULT: u32 = 2;
+
 /// The line on standard error without a state that reads as the form (ST-8).
 const NOT_BOUND: &str = "lazymkv-menu: not bound to a job";
 /// The refusal of a session that did not start or did not run (ST-16).
@@ -76,6 +82,12 @@ const EXPLORER_KEY: &str = "e";
 const PLAY_ID: &str = "play";
 /// The fault of a check whose stored script cannot be read: an owner-side cause.
 const FAULT_SCRIPT: &str = "script unreadable";
+/// The brief a bound work folder holds (T8-1).
+const BRIEF_FILE: &str = "BRIEF.md";
+/// The explorer's folder of scripts in the work folder (T8-1).
+const SCRIPTS_DIR: &str = "scripts";
+/// The checker's list of ids in the work folder (T8-1).
+const IDS_FILE: &str = "ids.txt";
 /// The folder of the agent's pictures in the work folder.
 const SHOTS_DIR: &str = "shots";
 /// The fault of a session that ran and left a process behind (T5-1).
@@ -458,6 +470,47 @@ pub fn bind_checker(state: &Path, binding: &Binding, runs_per_id: u32, entries: 
     }
     let sha = runtime_hash(binding)?;
     write_new(state, &State::new(Role::Checker, binding, runs_per_id, stored, sha))
+}
+
+/// What a bind checks before it makes or writes anything (T8-1): the binding as `bind_explorer` and `bind_checker`
+/// check it, a `cap` of at least 1, a runtime file that reads, and a command folder `dir`, which need not exist
+/// yet, that is not inside the work folder (real paths compared). Err is a fixed sentence without a path.
+pub fn check_bind(dir: &Path, binding: &Binding, cap: u32) -> Result<(), String> {
+    check_binding(binding)?;
+    if cap < 1 {
+        return Err("the cap must be at least 1".to_string());
+    }
+    runtime_hash(binding)?;
+    let inside = "the command folder must not be inside the work folder".to_string();
+    let real = real_or_nearest(dir).ok_or(inside.clone())?;
+    let real_work = real_or_nearest(&binding.work).ok_or(inside.clone())?;
+    if real.starts_with(&real_work) {
+        return Err(inside);
+    }
+    Ok(())
+}
+
+/// Writes `contents` to a new file at `path`; an existing file or link there is an error.
+fn write_file_new(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    file.write_all(contents)?;
+    file.flush()
+}
+
+/// Makes `work` when it is missing and writes into it, each one new (T8-1): `BRIEF.md`, the role's brief; for the
+/// explorer the empty folder `scripts` (its brief says the folder is there already); for the checker `ids.txt`, one
+/// id a line, each line ended by LF. An existing file or folder of those names is an error and is not touched.
+pub fn prepare_work(role: Role, work: &Path, ids: &[String]) -> io::Result<()> {
+    fs::create_dir_all(work)?;
+    let (kind, lines) = match role {
+        Role::Explorer => (BriefRole::Explorer, None),
+        Role::Checker => (BriefRole::Checker, Some(ids.iter().map(|id| format!("{id}\n")).collect::<String>())),
+    };
+    write_file_new(&work.join(BRIEF_FILE), brief(kind).as_bytes())?;
+    match lines {
+        None => fs::create_dir(work.join(SCRIPTS_DIR)),
+        Some(lines) => write_file_new(&work.join(IDS_FILE), lines.as_bytes()),
+    }
 }
 
 /// The state file opened for reading and writing and locked: a plain file, not a link. The lock ends with the file.
@@ -954,6 +1007,7 @@ fn write_frame(end: &SessionEnd, shot: Option<&str>, shots: &Path, picture: &str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::menu_run::briefs::{brief, BriefRole};
     use lazymkv_core::testsupport::Scratch;
     use lazymkv_platform::StdProcessGuard;
 
@@ -1198,6 +1252,51 @@ mod tests {
         bind_explorer(&state, &good, 1).unwrap();
         let value: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
         assert_eq!(value["runtime_sha"], json!(sha256_hex(b"{}")));
+    }
+
+    #[test]
+    fn prepare_work_writes_the_brief_and_the_explorers_folder_or_the_checkers_ids_all_new() {
+        let scratch = Scratch::new("command-prepare");
+        let explorer = scratch.0.join("deep").join("work-e");
+        prepare_work(Role::Explorer, &explorer, &[]).unwrap();
+        assert_eq!(fs::read_to_string(explorer.join("BRIEF.md")).unwrap(), brief(BriefRole::Explorer));
+        assert!(real_folder(&explorer.join("scripts")));
+        assert_eq!(fs::read_dir(explorer.join("scripts")).unwrap().count(), 0);
+        assert!(!present(&explorer.join("ids.txt")));
+        let checker = scratch.0.join("work-c");
+        let ids = ["c001".to_string(), "c002".to_string()];
+        prepare_work(Role::Checker, &checker, &ids).unwrap();
+        assert_eq!(fs::read_to_string(checker.join("BRIEF.md")).unwrap(), brief(BriefRole::Checker));
+        assert_eq!(fs::read_to_string(checker.join("ids.txt")).unwrap(), "c001\nc002\n");
+        assert!(!present(&checker.join("scripts")));
+        // Everything is written new: a second call is refused and changes nothing.
+        for (role, work) in [(Role::Explorer, &explorer), (Role::Checker, &checker)] {
+            let error = prepare_work(role, work, &ids).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        }
+        assert_eq!(fs::read_to_string(checker.join("ids.txt")).unwrap(), "c001\nc002\n");
+        let kept = scratch.0.join("work-k");
+        fs::create_dir_all(&kept).unwrap();
+        fs::write(kept.join("ids.txt"), b"mine").unwrap();
+        assert!(prepare_work(Role::Checker, &kept, &ids).is_err());
+        assert_eq!(fs::read_to_string(kept.join("ids.txt")).unwrap(), "mine");
+    }
+
+    #[test]
+    fn check_bind_refuses_a_bad_binding_or_a_command_folder_in_the_work_folder_before_anything_is_written() {
+        let scratch = Scratch::new("command-check-bind");
+        let good = binding(&scratch);
+        let dir = scratch.0.join("cmd-later");
+        assert_eq!(check_bind(&dir, &good, 1), Ok(()), "a command folder that is not made yet is no fault");
+        assert!(check_bind(&dir, &good, 0).is_err());
+        let relative = Binding { work: PathBuf::from("work"), ..good.clone() };
+        assert!(check_bind(&dir, &relative, 1).is_err());
+        let absent = Binding { runtime: scratch.0.join("absent.json"), ..good.clone() };
+        assert_eq!(check_bind(&dir, &absent, 1), Err("the runtime file does not read".to_string()));
+        let inside = "the command folder must not be inside the work folder".to_string();
+        assert_eq!(check_bind(&good.work, &good, 1), Err(inside.clone()));
+        assert_eq!(check_bind(&good.work.join("deeper").join("cmd"), &good, 1), Err(inside));
+        assert!(!present(&good.work) && !present(&dir), "nothing was made");
     }
 
     #[test]

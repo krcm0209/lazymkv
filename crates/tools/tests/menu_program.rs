@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use lazymkv_core::testsupport::Scratch;
-use lazymkv_tools::menu_run::command::{bind_explorer, Binding, COMMAND, EXIT_REFUSED, STATE_FILE, USAGE};
+use lazymkv_tools::menu_run::command::{
+    bind_explorer, check_bind, prepare_work, Binding, Role, COMMAND, EXIT_REFUSED, EXPLORER_CAP_DEFAULT, STATE_FILE,
+    USAGE,
+};
 use lazymkv_tools::menu_run::Profile;
 use serde_json::{json, Value};
 
@@ -148,4 +151,50 @@ fn the_bound_copy_with_a_second_link_anywhere_is_not_bound() {
     let ran = status(&copy);
     assert_eq!(ran.status.code(), Some(EXIT_REFUSED));
     assert_eq!(String::from_utf8(ran.stderr).unwrap(), NOT_BOUND);
+}
+
+/// The bind verb's work as its library parts do it (T8-1): the work folder prepared, the built program copied as a new
+/// file beside the state, the state written last. The dev crate's tests cannot reach the built program and this
+/// crate's cannot reach the verb, so the verb's own tests copy a made-up file and this one runs a real copy.
+#[test]
+fn a_copy_bound_the_way_the_verb_binds_it_answers() {
+    let scratch = Scratch::new("program-verb-way");
+    let (cmd, work) = (scratch.0.join("cmd"), scratch.0.join("work"));
+    fs::create_dir_all(&cmd).unwrap();
+    let runtime = scratch.0.join("runtime.json");
+    fs::write(&runtime, b"{\"made\": \"up\"}").unwrap();
+    let binding = Binding {
+        runtime,
+        disc: "d01".to_string(),
+        job: "job".to_string(),
+        folder: "explorer-1".to_string(),
+        work: work.clone(),
+        profile: Profile {
+            region: "A".to_string(),
+            country: "us".to_string(),
+            menu_lang: "eng".to_string(),
+            audio_lang: "eng".to_string(),
+            pg_lang: "eng".to_string(),
+        },
+        maxsec: 300,
+    };
+    check_bind(&cmd, &binding, EXPLORER_CAP_DEFAULT).unwrap();
+    prepare_work(Role::Explorer, &work, &[]).unwrap();
+    let copy = cmd.join(Path::new(PROGRAM).file_name().unwrap());
+    let mut source = fs::File::open(PROGRAM).unwrap();
+    let mut target = fs::OpenOptions::new().write(true).create_new(true).open(&copy).unwrap();
+    std::io::copy(&mut source, &mut target).unwrap();
+    drop(target);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&copy).unwrap().permissions().mode();
+        fs::set_permissions(&copy, fs::Permissions::from_mode(mode | 0o111)).unwrap();
+    }
+    bind_explorer(&cmd.join(STATE_FILE), &binding, EXPLORER_CAP_DEFAULT).unwrap();
+    assert!(work.join("BRIEF.md").is_file() && work.join("scripts").is_dir());
+    let ran = status(&copy);
+    assert_eq!(String::from_utf8(ran.stderr).unwrap(), "");
+    assert_eq!(ran.status.code(), Some(0));
+    assert_eq!(String::from_utf8(ran.stdout).unwrap(), "sessions used 0 of 150\n");
 }
