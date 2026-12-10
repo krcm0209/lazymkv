@@ -10,6 +10,7 @@ lazymkv-platform = { path = "../platform" }
 serde.workspace = true
 serde_json.workspace = true
 png.workspace = true
+# The hash of the runtime's files (ST-3).
 sha2.workspace = true
 
 [dev-dependencies]

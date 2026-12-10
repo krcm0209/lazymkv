@@ -128,7 +128,10 @@ pub fn read_runtime(path: &Path) -> Result<Runtime, String> {
 }
 
 /// Checks every file of `rt` against its hash: Ok when all are plain, present and equal. Err is the relative name of
-/// the first file, in name order, that is missing, not plain or different (ST-6).
+/// the first file, in name order, that is missing, not plain or different (ST-6). Each file is hashed with SHA-256
+/// (the `sha2` crate, which the owner allowed in this crate, ST-3) and is read whole into memory, up to 256 MiB.
+/// `read_plain` refuses a link only as the last part of a path, so a link in a parent folder of a name is followed;
+/// the runtime's root is the owner's own folder.
 pub fn check_files(rt: &Runtime) -> Result<(), String> {
     for (name, hash) in &rt.files {
         let read = || read_plain(&rt.path_of(Path::new(name)), FILE_MAX_BYTES).ok();

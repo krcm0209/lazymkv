@@ -2,7 +2,8 @@
 //! text, so a line is shown only when it names one of the driver's own words, is cut short, and is written as plain
 //! ASCII (ST-17), so that no control character or look-alike letter reaches a terminal or a prompt.
 
-/// The longest a shown line is, in characters, before its escapes (ST-17).
+/// The longest a shown line is, in characters, before its escapes (ST-17). The cut counts characters before escaping,
+/// so a shown line can be up to about ten times as many bytes (a character outside the range is written as up to ten).
 pub const SHOWN_MAX: usize = 260;
 
 /// The log lines to show: those that hold one of the driver's words and not `EVENT END_OF_TITLE`, each cut to

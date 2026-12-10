@@ -61,9 +61,17 @@ fn header_field(bytes: &[u8]) -> Option<(u64, &[u8])> {
     Some((number, &after[digits..]))
 }
 
-/// Every second pixel of every second row, from the first: the size is `((w + 1) / 2, (h + 1) / 2)`.
+/// The reason for a folder, or a listing, that could not be read.
+const CANNOT_LIST: &str = "cannot list the folder";
+
+/// Every second pixel of every second row, from the first: the size is `((w + 1) / 2, (h + 1) / 2)`. A picture whose
+/// `rgb` is not `width * height * 3` bytes (one that `read_ppm` never gives) has no pixels to take, and the result is
+/// an empty picture of size 0 x 0.
 pub fn half(picture: &Picture) -> Picture {
     let (width, height) = (picture.width as usize, picture.height as usize);
+    if width.checked_mul(height).and_then(|pixels| pixels.checked_mul(3)) != Some(picture.rgb.len()) {
+        return Picture { width: 0, height: 0, rgb: Vec::new() };
+    }
     let (half_width, half_height) = (width.div_ceil(2), height.div_ceil(2));
     let mut rgb = Vec::with_capacity(half_width * half_height * 3);
     for row in (0..height).step_by(2) {
@@ -80,19 +88,28 @@ pub fn half(picture: &Picture) -> Picture {
 /// removes. At most `PICTURES_MAX` entries are taken, in name order; the rest are skipped as `too many pictures`.
 /// Returns the stems done (converted, or removed without `keep`) and, for every entry left as it was, its file name
 /// and a fixed reason: `not a plain file`, `more than one link`, `too large`, `not a picture`, `output exists`,
-/// `cannot write` or `too many pictures`. A folder that cannot be listed gives the one entry `.` with `cannot write`.
-/// It never fails and never follows a link out of the folder.
+/// `cannot write` or `too many pictures`. Every error of `read_plain` other than the size limit and the second link (a
+/// missing file, no permission, a failed open) is reported as `not a plain file`. A folder that cannot be listed gives
+/// the one entry `.` with `cannot list the folder`, and so does a listing in which any entry failed to read (once,
+/// however many failed). It never fails and never follows a link out of the folder.
 pub fn convert_pictures(folder: &Path, keep: bool) -> (Vec<String>, Vec<(String, &'static str)>) {
     let Ok(listing) = fs::read_dir(folder) else {
-        return (Vec::new(), vec![(".".to_string(), "cannot write")]);
+        return (Vec::new(), vec![(".".to_string(), CANNOT_LIST)]);
     };
-    let mut names: Vec<String> = listing
-        .flatten()
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| name.strip_suffix(".ppm").is_some_and(shot_name))
-        .collect();
+    let mut names = Vec::new();
+    let mut unreadable = false;
+    for entry in listing {
+        match entry {
+            Ok(entry) => names.extend(entry.file_name().into_string().ok()),
+            Err(_) => unreadable = true,
+        }
+    }
+    names.retain(|name| name.strip_suffix(".ppm").is_some_and(shot_name));
     names.sort();
     let (mut done, mut skipped) = (Vec::new(), Vec::new());
+    if unreadable {
+        skipped.push((".".to_string(), CANNOT_LIST));
+    }
     for (index, name) in names.into_iter().enumerate() {
         if index >= PICTURES_MAX {
             skipped.push((name, "too many pictures"));
@@ -252,9 +269,10 @@ mod tests {
         let (done, skipped) = convert_pictures(&scratch.0.join("s"), false);
         assert_eq!(done, ["a1", "b2"]);
         assert!(skipped.is_empty());
-        let mut left: Vec<String> =
-            fs::read_dir(scratch.0.join("s")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into()).collect();
-        left.sort();
+        let left: Vec<String> = fs::read_dir(scratch.0.join("s"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into())
+            .collect();
         assert!(left.is_empty(), "{left:?}");
     }
 
@@ -330,6 +348,42 @@ mod tests {
         let scratch = Scratch::new("ppm-nofolder");
         let (done, skipped) = convert_pictures(&scratch.0.join("absent"), true);
         assert!(done.is_empty());
-        assert_eq!(skipped, [(".".to_string(), "cannot write")]);
+        assert_eq!(skipped, [(".".to_string(), "cannot list the folder")]);
+        // A path that is a file is no folder either.
+        scratch.write("afile", "x");
+        let (done, skipped) = convert_pictures(&scratch.0.join("afile"), false);
+        assert!(done.is_empty());
+        assert_eq!(skipped, [(".".to_string(), "cannot list the folder")]);
+    }
+
+    #[test]
+    fn a_picture_whose_pixels_do_not_fit_its_size_halves_to_nothing() {
+        let short = Picture { width: 4, height: 4, rgb: vec![1; 10] };
+        let none = half(&short);
+        assert_eq!((none.width, none.height, none.rgb.len()), (0, 0, 0));
+        let long = Picture { width: 1, height: 1, rgb: vec![1; 4] };
+        assert_eq!(half(&long).width, 0);
+        let huge = Picture { width: u32::MAX, height: u32::MAX, rgb: vec![1; 3] };
+        assert_eq!(half(&huge).height, 0);
+    }
+
+    #[test]
+    fn an_output_that_is_a_link_is_never_written_through() {
+        let scratch = Scratch::new("ppm-outlinks");
+        scratch.write("outside/target", "unchanged");
+        scratch.write("s/g1.ppm", ppm(1, 1));
+        scratch.write("s/h1.ppm", ppm(1, 1));
+        let to_target = link_file(&scratch.0.join("outside/target"), &scratch.0.join("s/g1.png"));
+        let to_absent = link_file(&scratch.0.join("outside/absent"), &scratch.0.join("s/h1_half.png"));
+        if !to_target || !to_absent {
+            return;
+        }
+        let (done, skipped) = convert_pictures(&scratch.0.join("s"), true);
+        assert!(done.is_empty(), "{done:?}");
+        assert_eq!(skipped, [("g1.ppm".to_string(), "output exists"), ("h1.ppm".to_string(), "output exists")]);
+        assert_eq!(fs::read_to_string(scratch.0.join("outside/target")).unwrap(), "unchanged");
+        assert!(fs::symlink_metadata(scratch.0.join("outside/absent")).is_err(), "written through a link");
+        assert!(!scratch.0.join("s/g1_half.png").exists() && !scratch.0.join("s/h1.png").exists());
+        assert!(scratch.0.join("s/g1.ppm").exists() && scratch.0.join("s/h1.ppm").exists());
     }
 }
