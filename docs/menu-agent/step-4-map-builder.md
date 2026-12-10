@@ -16,7 +16,7 @@ line, and are filled in at the end.
 A way to make a disc's menu map from answers and sessions that are already stored, with no agent and no disc. Given
 the answer of an explorer, the answer of a checker, the answer of a reader, the lines text recognition read from the
 label pictures, and the folders of the sessions they name, the builder makes a map folder. The same rules the trial
-ran by hand now run as Rust code that can be tested.
+ran as scripts now run as Rust code that can be tested.
 
 It does not start an agent, run a session, run a disc's Java, or read a disc. It does not talk to the engine: the
 engine does not call it yet. That is the second pull request of step 4 (the session tool, the agent's command, the
@@ -77,6 +77,8 @@ is made up:
 - `made` is stored in the map as it is. It must be an object; its keys are the caller's (ruling MB-7).
 - An id is `play` or `c` and three digits; the ids of `guard` are never `play`. `inverted` may be `null` or left out.
 - A session name has no `..` and does not start at the root.
+- `slug`, `disc_id_sha1`, `listing_sig` and `made` are checked as the new map's own validation checks them, so a slug
+  the map format refuses is an inputs file that does not follow its form (exit 2), not a failed build.
 
 ### What it prints
 
@@ -98,7 +100,10 @@ BUILD ok level=replayed choices=2
   with a choice that nothing selected stays at `read`.
 - A build that ends because there is nothing to confirm is still `BUILD ok`, and the last line says why:
   `reason=no role choice` (no id but Play) or `reason=play has no effect`.
-- A stage that finds nothing to do prints no line: the check, the third readings and the guard never print one.
+- Only `explore`, `select`, `confirm` and `replay` print a line, each once it has finished; `replay` prints its line
+  even when no id had runs (`replay replayed=0 failed=0`). The check, the third readings and the guard never print
+  one: what they found shows in the `confirm` line.
+- A build that fails prints the lines of the stages that finished, then `BUILD failed at STAGE: REASON`.
 
 ### Exit codes
 
@@ -110,13 +115,14 @@ BUILD ok level=replayed choices=2
 
 ### What stays after a failure
 
-- A bad or unreadable explorer answer fails at `explore` before anything is made. A failure inside the explore takes
-  the folder away again, and the parent folders the build made.
+- A bad or unreadable explorer answer, a `sessions` folder that is missing and an explorer's folder that is missing
+  fail at `explore` before anything is made. A failure inside the explore takes the folder away again, and the parent
+  folders the build made.
 - A failure at a later stage leaves the folder as the last finished stage left it. That is always a whole, valid map
   at a lower level, because every stage saves all or nothing (MB-14).
 - A folder that existed before is never touched: the verb refuses it before it reads the inputs.
-- A failure prints only its own line. The stage lines that were printed before are not printed, because `build_all`
-  hands its lines back only when it succeeds (see "Known limits").
+- `build_all` hands back a failure's stage, its reason and the lines of the stages that finished (`BuildFailure`), so
+  the verb prints them before the failure's line.
 
 ### What is never printed
 
@@ -175,9 +181,8 @@ covers the three questions only.
   unreadable. If wrong: none known.
 - **MB-11 (how two readings agree).** Text is normalised (NFKD, characters of a combining class other than 0 dropped,
   lower-cased as Rust does it plus `ß` to `ss` and final sigma to sigma, every run of white space one space, trimmed);
-  both must be non-empty and equal.
-  Python folds case by a longer table. If wrong: two readings that differ only by one of the rarer folds count as
-  different, which is a miss and never a wrong role.
+  both must be non-empty and equal. Python folds case by a longer table. If wrong: two readings that differ only by
+  one of the rarer folds count as different, which is a miss and never a wrong role.
 - **MB-12 (replays come in as folders).** `apply_replays` is given each entry's stored replay sessions and their exit
   codes; running them is pull request 2's. If wrong: none known.
 - **MB-13 (a developer verb).** `lazymkv-dev menu build INPUTS --out DIR` runs every stage the inputs allow. The
@@ -189,7 +194,8 @@ covers the three questions only.
 - **MB-15 (the documents).** `docs/menu-agent/answer-format.md` for the three answer forms; these notes; and
   `docs/menu-maps/format.md` saying that lazymkv writes maps too. If wrong: none known.
 - **MB-16 (the tries count as extra).** The 4 stored tries at `762b5dd` are built as well. A difference there is
-  examined and reported, and is a failure of the proof only when the same rule decides one of the 18.
+  examined and reported, and is a failure of the proof only when the same rule decides one of the 18. If wrong: none
+  known.
 - **MB-17 (Python's spelling of a string).** A note that quotes a string spells it as Python 3's `repr` does: single
   quotes unless the text holds `'` and no `"`, a backslash before the quote in use and before a backslash, `\n`, `\r`,
   `\t`, and `\xNN`, `\uNNNN` or `\UNNNNNNNN` for a character Python does not call printable (the Unicode categories Cc,
@@ -244,13 +250,18 @@ with its note.
   not as an icon.
 - **C5 (the label).** The checker's reading agrees with the map's label; or the reader's third reading, which must be
   printed text, agrees with the label; or the checker's reading and the third reading agree with each other (then the
-  label becomes that reading,
-  unless another choice of the section would have it, which is a clash). The one word `on` under a heading that reads
-  as the label is the split: the label stays.
+  label becomes that reading, unless another choice of the section would have it, which is a clash). The split keeps
+  the label when the checker read the split word `on` under a heading that agrees with the label, and the third
+  reading holds all four: it saw printed text, it reads a split word, that word agrees with the checker's reading, and
+  the heading it was read under agrees with the label.
 - **C6 (the heading).** When the role comes from the section's heading, the checker's or the reader's reading of the
   heading agrees with it.
 - **C7 (the guard).** Every role word of the settled role text is among the roles text recognition found on the
   frame. With no lines, or no readable frame, none are found.
+
+A level is earned only by sessions apart from the explorer's. Two ids that name one check session are refused before
+anything is written, and the build refuses, at `check`, a check session inside the explorer's own folder. Sessions
+are compared by their real paths, so two spellings of one folder are one session.
 
 A third reading is asked for only for an id whose check is disputed: one highlight, printed text, and a reading that
 does not agree with the label (or a heading that does not agree, when the role comes from the heading).
@@ -260,6 +271,12 @@ does not agree with the label (or a heading that does not agree, when the role c
 - Each replay is a stored session folder and the exit code of its run. Running them is not done here.
 - A run fails when its log gives no effect. Its reason is `exit N` when the exit code is not 0, else the log's own
   reason.
+- A run counts only when its session ran the map's script: the session's `script.txt` must be the map's script for
+  that id, byte for byte. A run whose log gives an effect but whose session has no such file, or another script,
+  fails with the reason `another script`; a run without an effect keeps the reasons above.
+- Every run names its own session. A session named twice, within one id or by two ids, is refused before anything is
+  written. The build also refuses, at `replay`, a replay session inside the explorer's own folder and a session that
+  is a check session too. Sessions are compared by their real paths.
 - Runs that differ from each other are noted `replays differ`. Equal runs that differ from the map's effect are noted
   `replays give ...`. An entry without an effect takes the runs' effect.
 - Fewer than 3 runs change no level. Only a `checked` entry becomes `replayed`, after 3 equal runs that give the map's
@@ -272,8 +289,6 @@ does not agree with the label (or a heading that does not agree, when the role c
 
 ## Known limits
 
-- **Lines before a failure are not printed.** `build_all` returns its stage lines only when it succeeds, so a build
-  that fails prints only `BUILD failed at STAGE: REASON`. The map folder shows how far it got.
 - **The wiring reads like the runner's, not like its files.** The runner chose ids and sessions from its own run
   folder. Here the inputs file names them, so a wrong name gives a kept id, not an error, unless the name leaves the
   sessions folder (then it is a refusal at `confirm` or `replay`).
@@ -287,6 +302,36 @@ does not agree with the label (or a heading that does not agree, when the role c
 - **The level on the last line is read back from the file.** If the saved map cannot be read back (it cannot happen
   after a save that passed `validate`), the verb says so and exits 1.
 - **Only paths that are absolute work in the inputs** (a path that is relative to the working folder is refused).
+- **Exit codes are taken as given.** A replay that ended with a failing exit code after the film played still counts
+  (PF-9); the exit codes are the inputs file's.
+- **A dangling link reads as outside.** A dangling link or a missing role folder reads as outside the sessions
+  folder, and a check session that is a dangling link fails the whole confirm stage, not only that choice (MB-E2).
+- **A part of a checked path swapped for a link is still followed.** A part of an already checked path that is
+  swapped for a link between the check and the open is still followed. In this design the disc's program writes only
+  inside its own session folder and every read below a session folder is a guarded last part, so two conditions hold
+  the line and pull request 2 must keep them: the contained folder is the session folder itself, never the role
+  folder or the sessions folder; and a build starts only after every contained process of every session has ended.
+  How it would be closed if ever needed: resolve the path again after the open and compare it with the open file
+  (FR-14).
+- **Every reparse point is refused on Windows.** A sessions folder inside a cloud-synced folder therefore reads as
+  unreadable. The Windows half of the file reads has been read against its API but was first compiled by CI.
+- **The named-pipe guard is on macOS and Linux only** (MB-E1).
+- **The builder's role-word finder is not the engine's.** For commentary and audio description the engine finds a
+  role only where the builder also does, so a disagreement can only leave a confirmed choice without a role for the
+  engine, which keeps the stream (MB-E3).
+- **`choice_key` folds case as Rust does, not as Python's `casefold`.** On 122 code points (ligatures, some Greek and
+  Armenian forms and the like) two claims the Python would have merged stay two choices. It only ever separates, so
+  each such choice needs its own check, guard and replays and nothing is confirmed on another's evidence (FR-8).
+- **A kill in the middle of a save can leave debris.** It can leave a hidden `.merge-...` folder and a map that names
+  a file that is gone; later stages then keep the choice (they fail closed), and nothing cleans the folder up (FR-11).
+- **A virus scanner can fail a save on Windows.** A rename can fail while a scanner holds a freshly written file; the
+  save is undone and the stage fails (FR-13).
+- **Label pictures are copied at the frame's own size**, up to 4096 by 4096, so a session with very large frames
+  makes a large map folder (FR-13).
+- **A byte-order mark is refused.** An inputs file with a byte-order mark is refused as not JSON; `--out` inside the
+  sessions folder is not refused (FR-13).
+- **Memory.** Each stage holds one parsed session log at a time; a hostile 64 MiB log costs about 300 MiB while it is
+  held.
 
 ## What the build found, and how it was checked
 
