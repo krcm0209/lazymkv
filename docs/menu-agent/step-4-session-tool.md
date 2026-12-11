@@ -244,8 +244,8 @@ tasks, BL-1 for the starting counts, the rest while a task was built or reviewed
   a constant of `command.rs`, which the command itself uses and the briefs' tests call; the half size of a picture is
   derived from `ppm::half`. After the whole-branch review the answer's limits, the shown lines' bounds and the session
   and shot names are held the same way. The lines, codes, limits and refusals a brief states are held by tests; the
-  rest is typed. Why: a fact checked as typed text would not fail if the code changed it. If wrong: three more public
-  items in `command.rs`.
+  rest is typed. Why: a fact checked as typed text would not fail if the code changed it. If wrong: more public
+  items: three in `command.rs`, and `is_session` and `is_shot` of the core crate's `menu::answer`.
 - **PL-1 (the plan's text is not rewritten).** The approved plan's text of ST-8 stays as approved; T5-2 is recorded here
   and in `menu-command.md` as a change from ST-8. Why: the plan is what the owner approved. If wrong: a reader of the
   plan alone sees the old binding.
@@ -347,8 +347,9 @@ tasks, BL-1 for the starting counts, the rest while a task was built or reviewed
 - **No priority is set and nothing waits for a busy machine** (ST-14): a session runs at normal priority, and a rip that
   loads the machine can slow a session.
 - **FR-14's two conditions are kept by this code and stay the runner's to keep.** The contained folder is the session
-  folder itself, never the role folder or the sessions folder, and `replay --apply` refuses when a process was left. A
-  build must still start only after every contained process of every session has ended.
+  folder itself, never the role folder or the sessions folder, and a replay ends at the first run that left a process,
+  with or without `--apply` (FW-6). A build must still start only after every contained process of every session
+  has ended.
 - **The Windows code of this pull request is first compiled and first run by CI.** That is the code behind
   `cfg(windows)`, the sparse stand-ins among it; the Mac cannot build for Windows.
 - **One case has no test.** A launcher that says "did not run" beside a log that holds the stored effect: the stand-in

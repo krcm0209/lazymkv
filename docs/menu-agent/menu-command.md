@@ -63,7 +63,9 @@ One JSON file (ST-6), a plain file with one link and at most 1 MiB, read with ex
   plain or different stops the session before anything is made; the first such file in name order is named by its
   relative name. A link in a parent folder of a name is followed; the runtime's root is the owner's own folder.
 
-A plain name (`plain_name`) is 1 to 64 characters of `A-Z a-z 0-9 . _ -`, not `.` or `..`, and not ending in a dot.
+A plain name (`plain_name`) is 1 to 64 characters of `A-Z a-z 0-9 . _ -`, not `.` or `..`, not ending in a dot, and
+not a Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM0` to `COM9` or `LPT0` to `LPT9`, in any letter case), with
+or without an extension (`nul.txt` is refused too).
 Such a name is the same on every system and cannot climb out of a folder.
 
 The command line the launcher gets, in order (`launcher_args`): for `last-line` only, `--time-cap T` where `T` is the

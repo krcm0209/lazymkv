@@ -2252,6 +2252,11 @@ mod tests {
 
     // ---- menu bind (agent mode step 4, pull request 2, Task 8): the verb over made-up files.
 
+    /// The bound copy's file name in the command folder: `lazymkv-menu` with the system's suffix.
+    fn copy_name() -> String {
+        format!("lazymkv-menu{}", std::env::consts::EXE_SUFFIX)
+    }
+
     /// `world` with a made-up runtime file `runtime.json` and a made-up program `prog/lazymkv-menu`; the verb only
     /// reads and hashes the first and copies the second.
     fn bind_world(tag: &str) -> Scratch {
@@ -2312,7 +2317,7 @@ mod tests {
         assert_eq!((code, out.as_str(), err.as_str()), (0, "BIND ok\n", ""));
         assert_eq!(fs::read_to_string(tmp.0.join("work/BRIEF.md")).unwrap(), brief(BriefRole::Explorer));
         assert!(tmp.0.join("work/scripts").is_dir());
-        assert_eq!(fs::read(tmp.0.join("cmd/lazymkv-menu")).unwrap(), b"made-up program bytes");
+        assert_eq!(fs::read(tmp.0.join("cmd").join(copy_name())).unwrap(), b"made-up program bytes");
         let view = bound_state(&tmp);
         assert_eq!((view.role, view.used, view.closed, view.running), (Role::Explorer, 0, false, false));
         assert_eq!(bound_status(&tmp), "sessions used 0 of 150\n");
@@ -2366,7 +2371,7 @@ mod tests {
     fn bind_the_state_stands_beside_a_real_copy_of_the_program_and_reads_back() {
         let tmp = bind_world("menu-bind-copy");
         assert_eq!(bind_run(&tmp, "explorer", "cmd", &[]).0, 0);
-        let copy = tmp.0.join("cmd/lazymkv-menu");
+        let copy = tmp.0.join("cmd").join(copy_name());
         assert_eq!(fs::read(&copy).unwrap(), fs::read(tmp.0.join("prog/lazymkv-menu")).unwrap());
         #[cfg(unix)]
         {
@@ -2386,7 +2391,7 @@ mod tests {
         tmp.write("prog/made-up-build", "made-up program bytes");
         let (code, out, err) = bind_run_program(&tmp, Some("prog/made-up-build"));
         assert_eq!((code, out.as_str(), err.as_str()), (0, "BIND ok\n", ""));
-        let copy = tmp.0.join("cmd").join(format!("lazymkv-menu{}", std::env::consts::EXE_SUFFIX));
+        let copy = tmp.0.join("cmd").join(copy_name());
         assert_eq!(fs::read(&copy).unwrap(), b"made-up program bytes");
         assert!(!tmp.0.join("cmd/made-up-build").exists());
         assert!(tmp.0.join("cmd").join(STATE_FILE).is_file());
@@ -2404,23 +2409,24 @@ mod tests {
     #[test]
     fn bind_refuses_an_existing_state_an_existing_program_or_an_existing_brief_and_overwrites_nothing() {
         for (tag, existing) in [
-            ("menu-bind-taken-state", "cmd/lazymkv-menu.state.json"),
-            ("menu-bind-taken-program", "cmd/lazymkv-menu"),
-            ("menu-bind-taken-brief", "work/BRIEF.md"),
+            ("menu-bind-taken-state", "cmd/lazymkv-menu.state.json".to_string()),
+            ("menu-bind-taken-program", format!("cmd/{}", copy_name())),
+            ("menu-bind-taken-brief", "work/BRIEF.md".to_string()),
         ] {
             let tmp = bind_world(tag);
-            tmp.write(existing, "mine");
+            tmp.write(&existing, "mine");
             let (code, out, err) = bind_run(&tmp, "explorer", "cmd", &[]);
             assert_eq!((code, err.as_str()), (1, ""), "{existing}");
             assert!(out.starts_with("BIND failed: ") && out.ends_with('\n') && out.lines().count() == 1, "{out}");
-            assert_eq!(fs::read_to_string(tmp.0.join(existing)).unwrap(), "mine", "{existing}");
+            assert_eq!(fs::read_to_string(tmp.0.join(&existing)).unwrap(), "mine", "{existing}");
             let state = tmp.0.join("cmd").join(STATE_FILE);
             assert_eq!(state.exists(), existing.ends_with(".state.json"), "no state is written: {existing}");
         }
         let tmp = bind_world("menu-bind-taken-brief-only");
         tmp.write("work/BRIEF.md", "mine");
         assert_eq!(bind_run(&tmp, "explorer", "cmd", &[]).0, 1);
-        assert!(!tmp.0.join("cmd/lazymkv-menu").exists(), "the program is copied after the work folder is prepared");
+        let copy = tmp.0.join("cmd").join(copy_name());
+        assert!(!copy.exists(), "the program is copied after the work folder is prepared");
         assert!(!tmp.0.join("work/scripts").exists());
     }
 
@@ -2554,7 +2560,7 @@ mod tests {
             let mine = fs::read_to_string(tmp.0.join("work/mine.txt")).unwrap();
             assert_eq!(mine, "mine", "the owner's file is untouched");
             assert_eq!(tmp.0.join("cmd").exists(), folder_before, "{tag}: an old folder stays, a new one goes");
-            assert!(!tmp.0.join("cmd/lazymkv-menu").exists() && !tmp.0.join("cmd").join(STATE_FILE).exists());
+            assert!(!tmp.0.join("cmd").join(copy_name()).exists() && !tmp.0.join("cmd").join(STATE_FILE).exists());
             if folder_before {
                 assert_eq!(fs::read_to_string(tmp.0.join("cmd/keep.txt")).unwrap(), "kept");
             }
@@ -2568,13 +2574,13 @@ mod tests {
     fn bind_refuses_a_taken_name_before_anything_is_made_and_runs_when_it_is_gone() {
         // The command folder exists already and holds the program: nothing else is made, and it stays as it was.
         let tmp = bind_world("menu-bind-taken-early");
-        tmp.write("cmd/lazymkv-menu", "mine");
+        tmp.write(&format!("cmd/{}", copy_name()), "mine");
         let (code, out, _) = bind_run(&tmp, "explorer", "cmd", &[]);
         let reason = "the command folder holds the program or the state file already";
         assert_eq!((code, out), (1, format!("BIND failed: {reason}\n")));
         assert!(!tmp.0.join("work").exists(), "the work folder was not made");
-        assert_eq!(fs::read_to_string(tmp.0.join("cmd/lazymkv-menu")).unwrap(), "mine");
-        fs::remove_file(tmp.0.join("cmd/lazymkv-menu")).unwrap();
+        assert_eq!(fs::read_to_string(tmp.0.join("cmd").join(copy_name())).unwrap(), "mine");
+        fs::remove_file(tmp.0.join("cmd").join(copy_name())).unwrap();
         assert_eq!(bind_run(&tmp, "explorer", "cmd", &[]).1, "BIND ok\n");
         // The work folder holds `scripts` already: the command folder is not made and no brief is written.
         let tmp = bind_world("menu-bind-taken-scripts");
