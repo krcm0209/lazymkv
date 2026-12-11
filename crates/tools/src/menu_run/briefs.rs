@@ -665,4 +665,16 @@ mod tests {
         }
         assert!(not_plain('\u{202e}') && not_plain('\u{7}') && not_plain('\u{e000}') && !not_plain('\n'));
     }
+
+    #[test]
+    fn the_briefs_end_their_lines_with_lf_on_every_checkout() {
+        // The briefs are built into the program as they are checked out: a Windows checkout that converts line
+        // endings would put carriage returns into the brief an agent is given.
+        let attributes = include_str!("../../../../.gitattributes");
+        let rule = "crates/tools/src/menu_run/briefs/*.md text eol=lf";
+        assert!(attributes.lines().any(|line| line == rule), "{attributes}");
+        for (role, _) in ROLES {
+            assert!(!brief(role).contains('\r'), "{role:?}");
+        }
+    }
 }
