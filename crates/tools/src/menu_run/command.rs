@@ -64,6 +64,24 @@ pub const EXPLORER_CAP_DEFAULT: u32 = 150;
 /// The times each id may be run by a checker when the bind gives no number (ST-8, T8-1).
 pub const CHECK_RUNS_DEFAULT: u32 = 2;
 
+/// The last line of `play`, without its line end: `== session NAME exit RC wall Ns pictures K` (ST-9). T7-1: the
+/// briefs' tests call this.
+pub fn session_line(session: &str, exit: i32, wall: u64, pictures: usize) -> String {
+    format!("== session {session} exit {exit} wall {wall}s pictures {pictures}")
+}
+
+/// The line of `check`, without its line end: `== check ID run N exit RC picture shots/ID-N.png`, or `picture none`
+/// when `picture` is `None` (ST-9). T7-1: the briefs' tests call this.
+pub fn check_line(id: &str, run: u64, exit: i32, picture: Option<&str>) -> String {
+    format!("== check {id} run {run} exit {exit} picture {}", picture.unwrap_or("none"))
+}
+
+/// The line on standard error before a wait for an earlier command's session, without its line end (ST-9, ST-15).
+/// T7-1: the briefs' tests call this.
+pub fn waiting_line(seconds: u64) -> String {
+    format!("waiting {seconds} s for an earlier session to end")
+}
+
 /// The line on standard error without a state that reads as the form (ST-8).
 const NOT_BOUND: &str = "lazymkv-menu: not bound to a job";
 /// The refusal of a session that did not start or did not run (ST-16).
@@ -691,7 +709,7 @@ fn play(
     let copied = copy_pictures(&end, &shots, &name);
     // The wall time in whole seconds, cut as the trial's command cut it.
     let wall = end.seconds as u64;
-    let _ = writeln!(out, "== session {name} exit {} wall {wall}s pictures {copied}", end.exit);
+    let _ = writeln!(out, "{}", session_line(&name, end.exit, wall, copied));
     Ok(if end.exit == 0 { EXIT_OK } else { EXIT_FAILED })
 }
 
@@ -738,8 +756,8 @@ fn check(
     let next = Next { key: id, number, name: &name, check: Some(id), script: &bytes };
     let end = counted(file, state, guard, err, &next)?;
     let written = write_frame(&end, entry.label_shot.as_deref(), &shots, &picture);
-    let shown = if written { format!("shots/{picture}.png") } else { "none".to_string() };
-    let _ = writeln!(out, "== check {id} run {number} exit {} picture {shown}", end.exit);
+    let shown = written.then(|| format!("shots/{picture}.png"));
+    let _ = writeln!(out, "{}", check_line(id, number, end.exit, shown.as_deref()));
     Ok(if end.exit == 0 { EXIT_OK } else { EXIT_FAILED })
 }
 
@@ -866,7 +884,7 @@ fn wait_for_mark(state: &mut State, err: &mut dyn Write) {
     let Some(mark) = state.running.take() else { return };
     let left = mark_wait(&mark, state.binding.maxsec, now_seconds());
     if left > 0.0 {
-        let _ = writeln!(err, "waiting {} s for an earlier session to end", left.ceil() as u64);
+        let _ = writeln!(err, "{}", waiting_line(left.ceil() as u64));
         let _ = err.flush();
         std::thread::sleep(Duration::from_secs_f64(left));
     }

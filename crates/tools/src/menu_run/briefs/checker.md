@@ -61,11 +61,17 @@ Its exit codes:
 
 - 0: it ran.
 - 1: the player failed (there may be no picture; the run is counted).
-- 64: refused: nothing ran and nothing was counted; the one line it prints starts with `refused: ` and says why: an
-  id that is not in your list (`refused: not an id of this check`), or a run too many
-  (`refused: ID has been run 2 times already`). After `refused: the session could not be started`, run the same id
-  once more, and if the line comes again, leave that id out of your answer. After
-  `lazymkv-menu: not bound to a job`, run nothing more and write your answer with the ids you have checked.
+- 64: nothing ran and nothing was counted; it prints one line. A refusal's line starts with `refused: ` and says
+  why: an id that is not in your list (`refused: not an id of this check`), or a run too many
+  (`refused: ID has been run 2 times already`). These refusals are not about the id you gave:
+  - `refused: the session could not be started` or `refused: session NAME already exists`: run the same id once
+    more; if the line comes again, leave that id out of your answer.
+  - `refused: shots/ID-N.png already exists`: running the id again only meets the same line; leave that id out of
+    your answer.
+  - `refused: the state is closed`: run nothing more and write your answer with the ids you have checked.
+
+  One line of this code does not start with `refused: `: after `lazymkv-menu: not bound to a job`, run nothing more
+  and write your answer with the ids you have checked.
 - 69: it prints `STOP: the menu runtime changed`: run nothing more and write your answer at once with the ids you
   have checked, leaving out the others.
 - 75: it prints `session stop reached`: run nothing more and write your answer with the ids you have checked.
@@ -109,8 +115,9 @@ keys and no other; an answer that does not fit this form is thrown away whole.
 
 - `form`: `lazymkv menu agent answer v1`.
 - `role`: `checker`.
-- `checks`: a list, exactly one object for each id of `ids.txt` (after a STOP, only the ids you checked), in its
-  order, each with exactly these keys:
+- `checks`: a list, exactly one object for each id of `ids.txt`, in its order (after a STOP or a line that says to
+  run nothing more, only the ids you have checked; an id the command could not run, as the exit codes above say, is
+  left out), each with exactly these keys:
   - `id`: the id as written in `ids.txt`.
   - `highlights`: `one`, `none` or `several`.
   - `printed`: `text`, `icon` or `none`.

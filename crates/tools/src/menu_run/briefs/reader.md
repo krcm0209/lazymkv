@@ -22,7 +22,8 @@ This file is all you are told. Everything you need is in it.
 
 ## The pictures
 
-Your working folder holds `ids.txt`, one id a line (`c003`, `c017`, ...). Read it first. For each id it holds two
+Your working folder holds `ids.txt`, one id a line (`c003`, `c017`, ...; an id is `play` or `c` and three
+digits). Read it first. For each id it holds two
 pictures of the same frame: `shots/<id>.png` (1920x1080) and `shots/<id>_half.png` (960x540, enough for most
 reading), such as `shots/c003.png` and `shots/c003_half.png`. Read every id of the list, and no other.
 

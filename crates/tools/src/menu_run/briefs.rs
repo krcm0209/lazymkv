@@ -1,7 +1,8 @@
 //! The three briefs of agent mode (agent mode step 4, pull request 2, Task 7): the whole of what the explorer, the
 //! checker and the reader are told. Each is the trial's brief of its role, which two runs of 13 discs proved, with the
 //! command's name, its lines, codes and limits taken from this code (ST-9), and no language, region or agent program
-//! named (ST-10). They ship inside the program, so they are public text: every example in them is made up. The tests
+//! named (ST-10). The explorer's brief says that a shown log line is plain ASCII, any other character written as an
+//! escape (ST-17). They ship inside the program, so they are public text: every example in them is made up. The tests
 //! below hold every fact a brief states equal to the code.
 
 /// The explorer's brief: it plays the menu with `lazymkv-menu play SCRIPT` and writes `answer.json` (ST-9, ST-10).
@@ -47,9 +48,12 @@ mod tests {
     use crate::menu_build::CheckEntry;
     use crate::menu_run::command::{
         bind_checker, bind_explorer, main_with, Binding, COMMAND, EXIT_FAILED, EXIT_OK, EXIT_REFUSED, EXIT_RUNTIME,
-        EXIT_STOP, LINE_MAX, SCRIPT_MAX, STATE_FILE, STOP_RUNTIME, STOP_SESSIONS, WORD_MAX,
+        EXIT_STOP, LINE_MAX, SCRIPT_MAX, STATE_FILE, STOP_RUNTIME, STOP_SESSIONS, WORD_MAX, check_line, close_state,
+        session_line, waiting_line, CHECK_RUNS_DEFAULT, USAGE,
     };
-    use crate::menu_run::shown::SHOWN_MAX;
+    use crate::menu_build::picture::Picture;
+    use crate::menu_run::ppm::half;
+    use crate::menu_run::shown::{shown_lines, SHOWN_MAX};
     use crate::menu_run::{Profile, GRACE_SECONDS, PICTURES_MAX, SESSION_SECONDS};
 
     const ROLES: [(BriefRole, &str); 3] =
@@ -116,7 +120,8 @@ mod tests {
 
     /// The one json block of a brief.
     fn example(text: &str) -> String {
-        let json: Vec<String> = blocks(text).into_iter().filter(|(tag, _)| tag == "json").map(|(_, body)| body).collect();
+        let json: Vec<String> =
+            blocks(text).into_iter().filter(|(tag, _)| tag == "json").map(|(_, body)| body).collect();
         assert_eq!(json.len(), 1, "one json block");
         json[0].clone()
     }
@@ -157,34 +162,51 @@ mod tests {
         found
     }
 
-    /// True for a command line the command takes: `lazymkv-menu`, then a verb and words of `A-Z a-z 0-9 _ . / < > -`.
+    /// True for a command line the command takes: `lazymkv-menu play ARG`, `lazymkv-menu check ARG` (exactly one
+    /// word of `A-Z a-z 0-9 _ . / < > -`) or `lazymkv-menu status` (none).
     fn command_line(line: &str) -> bool {
-        let words: Vec<&str> = line.split(' ').collect();
-        let word_ok = |word: &&str| {
+        let word_ok = |word: &str| {
             !word.is_empty() && word.bytes().all(|b| b.is_ascii_alphanumeric() || b"_./<>-".contains(&b))
         };
-        words[0] == COMMAND
-            && (words.len() == 1 || ["play", "check", "status"].contains(&words[1]))
-            && words.iter().skip(2).all(word_ok)
+        match line.split(' ').collect::<Vec<_>>()[..] {
+            [command, "play" | "check", argument] => command == COMMAND && word_ok(argument),
+            [command, "status"] => command == COMMAND,
+            _ => false,
+        }
     }
 
-    /// The first slug-like word of `text`: lower-case letters (not after a letter, digit or `_`), `-`, two digits (not
-    /// before a letter, digit or `_`), as a disc's short name is written.
+    /// True for an inline mention of the command: a line it takes, its name alone, or its name and a verb alone.
+    fn command_mention(span: &str) -> bool {
+        command_line(span) || [COMMAND.to_string(), format!("{COMMAND} play"), format!("{COMMAND} check")].contains(
+            &span.to_string(),
+        )
+    }
+
+    /// The first match of the pattern `[a-z]+-[0-9]{2}` in `text` (its shortest form: one letter, `-`, two digits).
     fn slug(text: &str) -> Option<String> {
         let bytes = text.as_bytes();
-        let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-        for (at, _) in text.match_indices('-') {
-            let start = bytes[..at].iter().rev().take_while(|b| b.is_ascii_lowercase()).count();
-            if start == 0 || (at > start && word(bytes[at - start - 1])) {
-                continue;
-            }
-            let digits = bytes[at + 1..].iter().take_while(|b| b.is_ascii_digit()).count();
-            let after = bytes.get(at + 1 + digits).copied();
-            if digits == 2 && !after.is_some_and(word) {
-                return Some(text[at - start..at + 3].to_string());
-            }
+        text.match_indices('-')
+            .find(|(at, _)| {
+                *at > 0
+                    && bytes[at - 1].is_ascii_lowercase()
+                    && bytes.get(at + 1).is_some_and(u8::is_ascii_digit)
+                    && bytes.get(at + 2).is_some_and(u8::is_ascii_digit)
+            })
+            .map(|(at, _)| text[at - 1..at + 3].to_string())
+    }
+
+    /// The word a brief uses for how many times an id may be run.
+    fn times(count: u32) -> String {
+        match count {
+            1 => "once".to_string(),
+            2 => "twice".to_string(),
+            _ => format!("{count} times"),
         }
-        None
+    }
+
+    /// The word a brief uses for a small count.
+    fn number_word(count: u32) -> String {
+        ["no", "one", "two", "three", "four"].get(count as usize).map_or(count.to_string(), |word| word.to_string())
     }
 
     /// True for a character of the classes Cc (but LF), Cf or Co. A `str` holds no Cs.
@@ -339,25 +361,39 @@ mod tests {
             assert!(flat(text).contains("about 30 to 45 seconds and can take up to about six minutes"));
             assert!(flat(text).contains("Let the command finish"));
         }
+        // The driver's frame size is not a constant of this repository; the half picture is `ppm::half` of it.
+        let frame = Picture { width: 1920, height: 1080, rgb: vec![0; 1920 * 1080 * 3] };
+        let small = half(&frame);
         for text in [EXPLORER, CHECKER, READER] {
-            assert!(text.contains("1920x1080") && text.contains("960x540"));
+            assert!(flat(text).contains(&format!("({}x{})", frame.width, frame.height)));
+            assert!(flat(text).contains(&format!("({}x{}, enough for most reading)", small.width, small.height)));
         }
-        assert!(flat(CHECKER).contains("Each id may be run twice at most"));
+        // The checker's runs of one id are the bind's default (T7-1).
+        assert!(flat(CHECKER).contains(&format!("Each id may be run {} at most", times(CHECK_RUNS_DEFAULT))));
+        assert!(flat(CHECKER).contains(&format!("one of the id's {} runs", number_word(CHECK_RUNS_DEFAULT))));
     }
 
     #[test]
     fn the_output_lines_are_the_codes() {
-        assert!(EXPLORER.contains("\n== session e004 exit 0 wall 41s pictures 6\n"));
-        for part in ["== session e", " exit ", " wall ", " pictures ", "shots/e004/<shot>.png", "<shot>_half.png"] {
+        // T7-1: each example line is what the command's own line function gives for the example's values.
+        assert!(EXPLORER.contains(&format!("\n{}\n", session_line("e004", EXIT_OK, 41, 6))));
+        for part in ["shots/e004/<shot>.png", "shots/e004/<shot>_half.png"] {
             assert!(EXPLORER.contains(part), "{part}");
         }
-        assert!(CHECKER.contains("\n== check c003 run 1 exit 0 picture shots/c003-1.png\n"));
-        for part in ["== check ", " run ", " picture shots/", "`picture none`", "shots/c003-1_half.png"] {
-            assert!(CHECKER.contains(part), "{part}");
-        }
-        assert!(EXPLORER.contains("`waiting N s for an earlier session to end`"));
-        assert!(CHECKER.contains("`waiting N s for an earlier session to end`"));
-        assert!(flat(EXPLORER).contains("\\xNN"));
+        assert!(CHECKER.contains(&format!("\n{}\n", check_line("c003", 1, EXIT_OK, Some("shots/c003-1.png")))));
+        let none = check_line("c003", 1, EXIT_OK, None);
+        let tail = none.rsplit_once(" picture ").map(|(_, word)| format!("`picture {word}`")).unwrap();
+        assert!(CHECKER.contains(&tail), "{tail}");
+        assert!(CHECKER.contains("shots/c003-1_half.png"));
+        let waiting = format!("`{}`", waiting_line(987_654).replace("987654", "N"));
+        assert!(EXPLORER.contains(&waiting) && CHECKER.contains(&waiting), "{waiting}");
+        // ST-17: a shown line is cut before its escapes are written, and a character outside printable ASCII is
+        // written as an escape. The brief names the three forms and says a printed line can be longer.
+        let wide = format!("KEY {}", "\u{e9}".repeat(SHOWN_MAX));
+        assert!(shown_lines(wide.as_bytes())[0].len() > SHOWN_MAX);
+        assert_eq!(shown_lines("KEY \u{e9}\u{263a}\u{1f600}".as_bytes()), ["KEY \\xe9\\u263a\\U0001f600"]);
+        assert!(flat(EXPLORER).contains("`\\xNN`, `\\uNNNN` or `\\UNNNNNNNN`"));
+        assert!(flat(EXPLORER).contains("before the codes below are written, so a printed line can be longer"));
         // The lines the briefs quote, as the command prints them.
         let unbound = run(None, &["status"]);
         assert_eq!(unbound.0, EXIT_REFUSED);
@@ -375,6 +411,28 @@ mod tests {
         assert!(EXPLORER.contains(&format!("`{}`", outside.2.trim_end())), "{}", outside.2);
         assert!(EXPLORER.contains("`refused: `"));
         assert!(CHECKER.contains("`refused: `"));
+        // A picture folder of the next session's name in the way: the number does not advance, so the brief says
+        // playing again only meets the same line.
+        fs::create_dir_all(scratch.0.join("work/scripts")).unwrap();
+        fs::write(scratch.0.join("work/scripts/s01.txt"), b"quit\n").unwrap();
+        fs::create_dir_all(scratch.0.join("work/shots/e001")).unwrap();
+        for _ in 0..2 {
+            let taken = run(Some(&state), &["play", "scripts/s01.txt"]);
+            assert_eq!((taken.0, taken.2.as_str()), (EXIT_REFUSED, "refused: shots/e001 already exists\n"));
+        }
+        let advice = "`refused: shots/eNNN already exists`: playing again only meets the same line";
+        assert!(flat(EXPLORER).contains(advice));
+        // `session eNNN already exists` comes from a session's start and cannot be reached without a runtime.
+        assert!(EXPLORER.contains("`refused: session eNNN already exists`"));
+        close_state(&state).unwrap();
+        let closed = run(Some(&state), &["status"]);
+        assert_eq!(closed.0, EXIT_REFUSED);
+        for text in [EXPLORER, CHECKER] {
+            assert!(text.contains(&format!("`{}`", closed.2.trim_end())), "{}", closed.2);
+        }
+        assert!(EXPLORER.contains("`usage: `") && USAGE.starts_with("usage: "));
+        let usage = run(Some(&state), &[]);
+        assert_eq!((usage.0, usage.2), (EXIT_REFUSED, format!("{USAGE}\n")));
     }
 
     #[test]
@@ -385,10 +443,19 @@ mod tests {
             CheckEntry { id: "c003".into(), script: scratch.0.join("absent.txt"), label_shot: None },
             CheckEntry { id: "play".into(), script: scratch.0.join("absent.txt"), label_shot: None },
         ];
-        bind_checker(&state, &binding(&scratch, "checker-1"), 2, &entries).unwrap();
+        bind_checker(&state, &binding(&scratch, "checker-1"), CHECK_RUNS_DEFAULT, &entries).unwrap();
         let stranger = run(Some(&state), &["check", "c009"]);
         assert_eq!(stranger.0, EXIT_REFUSED);
         assert!(CHECKER.contains(&format!("`{}`", stranger.2.trim_end())), "{}", stranger.2);
+        // A picture of the next run's name in the way: the number does not advance, so it comes again.
+        fs::create_dir_all(scratch.0.join("work/shots")).unwrap();
+        fs::write(scratch.0.join("work/shots/c003-1.png"), b"").unwrap();
+        for _ in 0..2 {
+            let taken = run(Some(&state), &["check", "c003"]);
+            assert_eq!((taken.0, taken.2.as_str()), (EXIT_REFUSED, "refused: shots/c003-1.png already exists\n"));
+        }
+        assert!(CHECKER.contains("`refused: shots/ID-N.png already exists`"));
+        fs::remove_file(scratch.0.join("work/shots/c003-1.png")).unwrap();
         let unread = run(Some(&state), &["check", "c003"]);
         assert_eq!(unread.0, EXIT_REFUSED);
         for text in [EXPLORER, CHECKER] {
@@ -396,7 +463,8 @@ mod tests {
         }
         let mut value: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
         value["fault"] = Value::Null;
-        value["checks"] = json!({"c003": ["v-c003-1", "v-c003-2"]});
+        let runs: Vec<String> = (1..=CHECK_RUNS_DEFAULT).map(|run| format!("v-c003-{run}")).collect();
+        value["checks"] = json!({ "c003": runs });
         fs::write(&state, serde_json::to_vec(&value).unwrap()).unwrap();
         let third = run(Some(&state), &["check", "c003"]);
         assert_eq!(third.0, EXIT_REFUSED);
@@ -418,10 +486,26 @@ mod tests {
             }
             for span in spans(text) {
                 if span.split(' ').next() == Some(COMMAND) {
-                    assert!(command_line(&span), "{role:?}: {span:?}");
+                    assert!(command_mention(&span), "{role:?}: {span:?}");
                 }
             }
         }
+        for good in ["lazymkv-menu play scripts/s01.txt", "lazymkv-menu check c003", "lazymkv-menu status"] {
+            assert!(command_line(good), "{good}");
+        }
+        for bad in [
+            "lazymkv-menu",
+            "lazymkv-menu play",
+            "lazymkv-menu play a b",
+            "lazymkv-menu check",
+            "lazymkv-menu status x",
+            "lazymkv-menu show x",
+            "lazymkv-menu play a;b",
+            "menu status",
+        ] {
+            assert!(!command_line(bad), "{bad}");
+        }
+        assert!(command_mention("lazymkv-menu play") && !command_mention("lazymkv-menu status x"));
     }
 
     #[test]
@@ -461,8 +545,10 @@ mod tests {
             }
             assert_eq!(slug(text), None, "{role:?}");
         }
-        assert_eq!(slug("a disc-07 here").as_deref(), Some("disc-07"));
-        assert_eq!(slug("explorer-1 c003-1 x-123 Ab-12 _a-12 a-12b"), None);
+        assert_eq!(slug("a disc-07 here").as_deref(), Some("c-07"));
+        assert_eq!(slug("x-123").as_deref(), Some("x-12"));
+        assert_eq!(slug("a-12b").as_deref(), Some("a-12"));
+        assert_eq!(slug("explorer-1 c003-1 Ab-1 A-12 _-12"), None);
     }
 
     #[test]

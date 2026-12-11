@@ -48,7 +48,8 @@ no curly quote; tabs and line ends are allowed), each line at most 500 bytes wit
 whole script and nothing runs.
 
 `lazymkv-menu` names each session itself, `e001`, `e002`, ... in order. It prints the session's log lines (the
-important ones, each cut at 260 characters), then last:
+important ones, each cut at 260 characters before the codes below are written, so a printed line can be longer),
+then last:
 
 ```text
 == session e004 exit 0 wall 41s pictures 6
@@ -76,13 +77,20 @@ Its exit codes:
 
 - 0: the session ran and the driver ended normally. Read its log lines all the same.
 - 1: the session ran but the driver failed. It is counted all the same. Read the printed lines for why.
-- 64: refused. Nothing ran and nothing was counted; the one line it prints starts with `refused: ` and says why (a
-  script outside the working folder, which prints `refused: the script must be a file inside the work folder`; a
+- 64: nothing ran and nothing was counted; it prints one line. A refusal's line starts with `refused: ` and says why
+  (a script outside the working folder, which prints `refused: the script must be a file inside the work folder`; a
   shot name that is not neutral; something after the script's name; a script that is too long or not printable
-  ASCII; ...). Write a corrected script under a new name and play that. Two lines of this code are not about your
-  script: after `refused: the session could not be started`, play the same script once more, and if the line comes
-  again, stop, say so in `blocker` and write your answer; after `lazymkv-menu: not bound to a job`, run no other
-  session, say so in `blocker` and write your answer.
+  ASCII; ...): write a corrected script under a new name and play that. These refusals are not about your script:
+  - `refused: the session could not be started` or `refused: session eNNN already exists`: play the same script
+    once more (the next session gets a new number); if the line comes again, stop, say so in `blocker` and write
+    your answer.
+  - `refused: shots/eNNN already exists`: playing again only meets the same line; stop, say so in `blocker` and
+    write your answer.
+  - `refused: the state is closed`: run no other session and write your answer.
+
+  Two lines of this code do not start with `refused: `. After `lazymkv-menu: not bound to a job`, run no other
+  session, say so in `blocker` and write your answer. A line that starts with `usage: ` comes only when the command
+  is given no verb: run the command again as shown above.
 - 69: it prints `STOP: the menu runtime changed`. Stop all work at once, run no other session, say so in `blocker`
   and write your answer.
 - 75: it prints `session stop reached`. The number of sessions is limited and you have used them all. Run no other
