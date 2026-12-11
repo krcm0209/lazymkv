@@ -329,25 +329,24 @@ them, The off-decisions file):
   it would print `undecided`. It touches no other disc's folder and deletes no folder. A write that fails after the
   checks is one refusal line, `<path>: <the system's error>`, exit 2.
 
-A refusal prints `lazymkv-dev menu: error: <line>` on stderr, one line for each problem of the map, as
-`<path>: <problem>`. A scan that cannot be typed or lists no title, or a `meta.json` that cannot be read, is one such
-line too (a scan's refusal quoted and escaped as Python's `repr` writes it when the scan text it names would break the
-line); a scan file that cannot be read prints the system's error text, which names its path. A usage error (a
-missing, extra or unknown argument) prints a usage line first, then one line `lazymkv-dev menu: error: <message>`,
-`lazymkv-dev menu show: error: <message>`, `lazymkv-dev menu check: error: <message>`, `lazymkv-dev menu off: error:
-<message>`, `lazymkv-dev menu publish: error: <message>`, `lazymkv-dev menu keep: error: <message>`, `lazymkv-dev
-menu build: error: <message>`, `lazymkv-dev menu tree: error: <message>`, `lazymkv-dev menu replay: error:
-<message>` or `lazymkv-dev menu bind: error: <message>`, as argparse words it. The usage lines are
-`menu [-h] {show,check,off,publish,keep,build,tree,replay,bind} ...`, `menu show [-h] map`, `menu check [-h] map --scan SCAN
-[--evidence DIR]`, `menu off [-h] map`, `menu publish [-h] map --to ROOT`, `menu keep [-h] ROOT --out DIR`, `menu build
-[-h] INPUTS --out DIR`, `menu tree [-h] JOB --out DIR`, `menu replay [-h] MAP --runtime FILE --disc NAME --job NAME
-[--runs N] [--only ID] [--apply]` and `menu bind [-h] {explorer,checker} DIR --runtime FILE --disc NAME --job NAME
---work DIR [--program FILE] [--folder NAME] [--cap N] [--maxsec N] [--map DIR] [--ids ID,ID,...]`, each after `usage:
-lazymkv-dev `. The verb `keep` does not read a map: it copies the files a disc's Java menu needs into a folder, as a
-rip job does when agent mode is on, and `docs/menu-agent/step-3-keep-menu-files.md` describes it. The verb `build` makes a map from
-stored answers and sessions, and `docs/menu-agent/step-4-map-builder.md` describes it. The verbs `tree`, `replay` and
-`bind` put the agent's command and its sessions to work on stored material, and `docs/menu-agent/menu-command.md`
-describes them.
+A refusal prints `lazymkv-dev menu: error: <line>` on stderr, one line for each problem of the map, as `<path>:
+<problem>`. A scan that cannot be typed or lists no title, or a `meta.json` that cannot be read, is one such line too (a
+scan's refusal quoted and escaped as Python's `repr` writes it when the scan text it names would break the line); a scan
+file that cannot be read prints the system's error text, which names its path. A usage error (a missing, extra or
+unknown argument) prints a usage line first, then one line `lazymkv-dev menu: error: <message>`, `lazymkv-dev menu show:
+error: <message>`, `lazymkv-dev menu check: error: <message>`, `lazymkv-dev menu off: error: <message>`, `lazymkv-dev
+menu publish: error: <message>`, `lazymkv-dev menu keep: error: <message>`, `lazymkv-dev menu build: error: <message>`,
+`lazymkv-dev menu tree: error: <message>`, `lazymkv-dev menu replay: error: <message>` or `lazymkv-dev menu bind: error:
+<message>`, as argparse words it. The usage lines are `menu [-h] {show,check,off,publish,keep,build,tree,replay,bind}
+...`, `menu show [-h] map`, `menu check [-h] map --scan SCAN [--evidence DIR]`, `menu off [-h] map`, `menu publish [-h]
+map --to ROOT`, `menu keep [-h] ROOT --out DIR`, `menu build [-h] INPUTS --out DIR`, `menu tree [-h] JOB --out DIR`,
+`menu replay [-h] MAP --runtime FILE --disc NAME --job NAME [--runs N] [--only ID] [--apply]` and `menu bind [-h]
+{explorer,checker} DIR --runtime FILE --disc NAME --job NAME --work DIR [--program FILE] [--folder NAME] [--cap N]
+[--maxsec N] [--map DIR] [--ids ID,ID,...]`, each after `usage: lazymkv-dev `. The verb `keep` does not read a map: it
+copies the files a disc's Java menu needs into a folder, as a rip job does when agent mode is on, and
+`docs/menu-agent/step-3-keep-menu-files.md` describes it. The verb `build` makes a map from stored answers and sessions,
+and `docs/menu-agent/step-4-map-builder.md` describes it. The verbs `tree`, `replay` and `bind` put the agent's command
+and its sessions to work on stored material, and `docs/menu-agent/menu-command.md` describes them.
 
 ## How decide shows a map
 

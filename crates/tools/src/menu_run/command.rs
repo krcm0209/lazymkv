@@ -217,10 +217,9 @@ fn is_hash(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// The SHA-256 of the runtime file's bytes, read as `read_runtime` reads them; the bind pins it (T5-3).
-fn runtime_hash(binding: &Binding) -> Result<String, String> {
-    let bytes = read_runtime_bytes(&binding.runtime).map_err(|_| "the runtime file does not read".to_string())?;
-    Ok(sha256_hex(&bytes))
+/// The runtime file's bytes, read as `read_runtime` reads them; the bind pins their hash (T5-3).
+fn runtime_file_bytes(binding: &Binding) -> Result<Vec<u8>, String> {
+    read_runtime_bytes(&binding.runtime).map_err(|_| "the runtime file does not read".to_string())
 }
 
 /// A number of the state file as a `u32`; a larger one is `u32::MAX`.
@@ -389,7 +388,13 @@ fn write_new(path: &Path, state: &State) -> Result<(), String> {
         .open(path)
         .map_err(|_| "the state file exists already or cannot be made".to_string())?;
     let written = file.write_all(&state_bytes(state)).and_then(|()| file.flush());
-    written.map_err(|_| "the state file cannot be written".to_string())
+    if written.is_err() {
+        // The file was made by this call (`create_new`), so it is this call's to remove (T8-2).
+        drop(file);
+        let gone = fs::remove_file(path).is_ok();
+        return Err(format!("the state file cannot be written{}", if gone { "" } else { LEFTOVER }));
+    }
+    Ok(())
 }
 
 /// The bytes of a state file.
@@ -431,6 +436,41 @@ fn real_or_nearest(path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// The folder a state file stands in (the current folder for a bare name).
+fn state_folder(state: &Path) -> &Path {
+    state.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."))
+}
+
+/// True when the real path of `path` is the real path of `base` or lies inside it; true too when either cannot be
+/// resolved, which fails on the safe side. Only for comparisons.
+fn lies_in(path: &Path, base: &Path) -> bool {
+    match (real_or_nearest(path), real_or_nearest(base)) {
+        (Some(path), Some(base)) => path.starts_with(base),
+        _ => true,
+    }
+}
+
+/// T8-3: nothing the command trusts may stand in the agent's work folder, which the agent can write anywhere, and the
+/// work folder may not lie in the command folder `folder` either (real paths compared, equal paths count as inside):
+/// the runtime file, the runtime's root (when the runtime file parses) and each stored script. Err is a fixed sentence.
+fn check_trusted(folder: &Path, binding: &Binding, runtime_bytes: &[u8], scripts: &[&Path]) -> Result<(), String> {
+    if lies_in(&binding.work, folder) {
+        return Err("the work folder is inside the command folder".to_string());
+    }
+    if lies_in(&binding.runtime, &binding.work) {
+        return Err("the runtime file is inside the work folder".to_string());
+    }
+    if let Ok(rt) = parse_runtime(runtime_bytes) {
+        if lies_in(&rt.root, &binding.work) {
+            return Err("the runtime root is inside the work folder".to_string());
+        }
+    }
+    if scripts.iter().any(|script| lies_in(script, &binding.work)) {
+        return Err("the map is inside the work folder".to_string());
+    }
+    Ok(())
+}
+
 /// T5-2: the state file is named `STATE_FILE`, its folder exists as a real folder, and that folder is neither the work
 /// folder nor inside it (real paths compared). Err is a fixed sentence.
 fn check_state_place(state: &Path, work: &Path) -> Result<(), String> {
@@ -458,8 +498,9 @@ pub fn bind_explorer(state: &Path, binding: &Binding, cap: u32) -> Result<(), St
     if cap < 1 {
         return Err("the cap must be at least 1".to_string());
     }
-    let sha = runtime_hash(binding)?;
-    write_new(state, &State::new(Role::Explorer, binding, cap, BTreeMap::new(), sha))
+    let bytes = runtime_file_bytes(binding)?;
+    check_trusted(state_folder(state), binding, &bytes, &[])?;
+    write_new(state, &State::new(Role::Explorer, binding, cap, BTreeMap::new(), sha256_hex(&bytes)))
 }
 
 /// Binds a checker: writes a new state file at `state` for the ids of `entries`, each run at most `runs_per_id`
@@ -486,27 +527,39 @@ pub fn bind_checker(state: &Path, binding: &Binding, runs_per_id: u32, entries: 
             return Err("an id is given twice".to_string());
         }
     }
-    let sha = runtime_hash(binding)?;
-    write_new(state, &State::new(Role::Checker, binding, runs_per_id, stored, sha))
+    let bytes = runtime_file_bytes(binding)?;
+    let scripts: Vec<&Path> = entries.iter().map(|entry| entry.script.as_path()).collect();
+    check_trusted(state_folder(state), binding, &bytes, &scripts)?;
+    write_new(state, &State::new(Role::Checker, binding, runs_per_id, stored, sha256_hex(&bytes)))
 }
 
-/// What a bind checks before it makes or writes anything (T8-1): the binding as `bind_explorer` and `bind_checker`
-/// check it, a `cap` of at least 1, a runtime file that reads, and a command folder `dir`, which need not exist
-/// yet, that is not inside the work folder (real paths compared). Err is a fixed sentence without a path.
-pub fn check_bind(dir: &Path, binding: &Binding, cap: u32) -> Result<(), String> {
+/// What a bind checks before it makes or writes anything (T8-1, T8-3): the binding as `bind_explorer` and
+/// `bind_checker` check it, a `cap` of at least 1, a runtime file that reads, a command folder `dir`, which need not
+/// exist yet, that is not inside the work folder, and `check_trusted` (the work folder, the runtime file, the runtime's
+/// root and the checker's `map` folder are not where they must not be). Err is a fixed sentence without a path.
+pub fn check_bind(dir: &Path, binding: &Binding, cap: u32, map: Option<&Path>) -> Result<(), String> {
     check_binding(binding)?;
     if cap < 1 {
         return Err("the cap must be at least 1".to_string());
     }
-    runtime_hash(binding)?;
-    let inside = "the command folder must not be inside the work folder".to_string();
-    let real = real_or_nearest(dir).ok_or(inside.clone())?;
-    let real_work = real_or_nearest(&binding.work).ok_or(inside.clone())?;
-    if real.starts_with(&real_work) {
-        return Err(inside);
+    let bytes = runtime_file_bytes(binding)?;
+    if lies_in(dir, &binding.work) {
+        return Err("the command folder must not be inside the work folder".to_string());
     }
-    Ok(())
+    check_trusted(dir, binding, &bytes, map.as_slice())
 }
+
+/// True when something of the names `prepare_work` writes for `role` is in `work` already.
+pub fn work_taken(role: Role, work: &Path) -> bool {
+    let second = match role {
+        Role::Explorer => SCRIPTS_DIR,
+        Role::Checker => IDS_FILE,
+    };
+    [BRIEF_FILE, second].iter().any(|name| present(&work.join(name)))
+}
+
+/// The ending of a reason when a call could not remove what it had made (T8-2).
+pub const LEFTOVER: &str = "; a leftover could not be removed";
 
 /// Writes `contents` to a new file at `path`; an existing file or link there is an error.
 fn write_file_new(path: &Path, contents: &[u8]) -> io::Result<()> {
@@ -517,18 +570,29 @@ fn write_file_new(path: &Path, contents: &[u8]) -> io::Result<()> {
 
 /// Makes `work` when it is missing and writes into it, each one new (T8-1): `BRIEF.md`, the role's brief; for the
 /// explorer the empty folder `scripts` (its brief says the folder is there already); for the checker `ids.txt`, one
-/// id a line, each line ended by LF. An existing file or folder of those names is an error and is not touched.
+/// id a line, each line ended by LF. Something of those names there already is an error before anything is written
+/// (`work_taken`). A failure after `BRIEF.md` was written removes it again (T8-2); if that fails too, the error's text
+/// is `LEFTOVER`. `work` itself, even when this call made it, stays.
 pub fn prepare_work(role: Role, work: &Path, ids: &[String]) -> io::Result<()> {
     fs::create_dir_all(work)?;
+    if work_taken(role, work) {
+        return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+    }
     let (kind, lines) = match role {
         Role::Explorer => (BriefRole::Explorer, None),
-        Role::Checker => (BriefRole::Checker, Some(ids.iter().map(|id| format!("{id}\n")).collect::<String>())),
+        Role::Checker => (BriefRole::Checker, Some(ids.iter().map(|id| format!("{id}
+")).collect::<String>())),
     };
-    write_file_new(&work.join(BRIEF_FILE), brief(kind).as_bytes())?;
-    match lines {
+    let brief_file = work.join(BRIEF_FILE);
+    write_file_new(&brief_file, brief(kind).as_bytes())?;
+    let second = match lines {
         None => fs::create_dir(work.join(SCRIPTS_DIR)),
         Some(lines) => write_file_new(&work.join(IDS_FILE), lines.as_bytes()),
+    };
+    if let Err(error) = second {
+        return Err(if fs::remove_file(&brief_file).is_ok() { error } else { io::Error::other(LEFTOVER) });
     }
+    Ok(())
 }
 
 /// The state file opened for reading and writing and locked: a plain file, not a link. The lock ends with the file.
@@ -1305,16 +1369,80 @@ mod tests {
         let scratch = Scratch::new("command-check-bind");
         let good = binding(&scratch);
         let dir = scratch.0.join("cmd-later");
-        assert_eq!(check_bind(&dir, &good, 1), Ok(()), "a command folder that is not made yet is no fault");
-        assert!(check_bind(&dir, &good, 0).is_err());
+        assert_eq!(check_bind(&dir, &good, 1, None), Ok(()), "a command folder that is not made yet is no fault");
+        assert!(check_bind(&dir, &good, 0, None).is_err());
         let relative = Binding { work: PathBuf::from("work"), ..good.clone() };
-        assert!(check_bind(&dir, &relative, 1).is_err());
+        assert!(check_bind(&dir, &relative, 1, None).is_err());
         let absent = Binding { runtime: scratch.0.join("absent.json"), ..good.clone() };
-        assert_eq!(check_bind(&dir, &absent, 1), Err("the runtime file does not read".to_string()));
+        assert_eq!(check_bind(&dir, &absent, 1, None), Err("the runtime file does not read".to_string()));
         let inside = "the command folder must not be inside the work folder".to_string();
-        assert_eq!(check_bind(&good.work, &good, 1), Err(inside.clone()));
-        assert_eq!(check_bind(&good.work.join("deeper").join("cmd"), &good, 1), Err(inside));
+        assert_eq!(check_bind(&good.work, &good, 1, None), Err(inside.clone()));
+        assert_eq!(check_bind(&good.work.join("deeper").join("cmd"), &good, 1, None), Err(inside));
         assert!(!present(&good.work) && !present(&dir), "nothing was made");
+    }
+
+    /// A runtime file whose root is `root`, written to `at`: made up, with two files named by a made-up hash.
+    fn runtime_with_root(at: &Path, root: &Path) {
+        let hash = "0123456789abcdef".repeat(4);
+        let value = json!({
+            "form": "lazymkv menu runtime v1", "root": root.to_string_lossy(), "launcher": "bin/l",
+            "result": "exit-code", "launcher_options": [], "driver": "bin/d",
+            "files": {"bin/l": hash, "bin/d": hash},
+        });
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        fs::write(at, serde_json::to_vec(&value).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn nothing_the_command_trusts_may_stand_in_the_work_folder_and_the_place_check_holds_both_ways() {
+        let scratch = Scratch::new("command-trusted");
+        let good = binding(&scratch);
+        let state = state_in(&scratch);
+        let entry = |script: PathBuf| CheckEntry { id: "c001".into(), script, label_shot: None };
+        // The work folder inside the command folder.
+        let in_cmd = Binding { work: scratch.0.join("cmd").join("work"), ..good.clone() };
+        let refused = Err("the work folder is inside the command folder".to_string());
+        assert_eq!(bind_explorer(&state, &in_cmd, 1), refused);
+        assert_eq!(check_bind(&scratch.0.join("cmd"), &in_cmd, 1, None), refused);
+        // The runtime file inside the work folder.
+        fs::create_dir_all(scratch.0.join("work")).unwrap();
+        fs::write(scratch.0.join("work").join("runtime.json"), b"{}").unwrap();
+        let file_in = Binding { runtime: scratch.0.join("work").join("runtime.json"), ..good.clone() };
+        let refused = Err("the runtime file is inside the work folder".to_string());
+        assert_eq!(bind_explorer(&state, &file_in, 1), refused);
+        assert_eq!(check_bind(&scratch.0.join("cmd"), &file_in, 1, None), refused);
+        // The runtime's root inside the work folder, and equal to it.
+        let refused = Err("the runtime root is inside the work folder".to_string());
+        for root in [scratch.0.join("work").join("rt"), scratch.0.join("work")] {
+            runtime_with_root(&scratch.0.join("runtime.json"), &root);
+            assert_eq!(bind_explorer(&state, &good, 1), refused, "{root:?}");
+            assert_eq!(check_bind(&scratch.0.join("cmd"), &good, 1, None), refused);
+            assert_eq!(bind_checker(&state, &good, 1, &[entry(scratch.0.join("s"))]), refused);
+        }
+        // A root outside the work folder passes; the stored scripts are the map's.
+        runtime_with_root(&scratch.0.join("runtime.json"), &scratch.0.join("rt"));
+        let refused = Err("the map is inside the work folder".to_string());
+        let script = scratch.0.join("work").join("map").join("s.txt");
+        assert_eq!(bind_checker(&state, &good, 1, &[entry(script)]), refused);
+        let map = scratch.0.join("work").join("map");
+        assert_eq!(check_bind(&scratch.0.join("cmd"), &good, 1, Some(&map)), refused);
+        assert_eq!(check_bind(&scratch.0.join("cmd"), &good, 1, Some(&scratch.0.join("work"))), refused);
+        assert!(!present(&state), "nothing was written");
+        assert_eq!(check_bind(&scratch.0.join("cmd"), &good, 1, Some(&scratch.0.join("maps"))), Ok(()));
+        bind_checker(&state, &good, 1, &[entry(scratch.0.join("maps").join("s.txt"))]).unwrap();
+    }
+
+    #[test]
+    fn prepare_work_refuses_a_taken_name_before_it_writes_anything() {
+        let scratch = Scratch::new("command-work-taken");
+        let work = scratch.0.join("work");
+        fs::create_dir_all(work.join("scripts")).unwrap();
+        let error = prepare_work(Role::Explorer, &work, &[]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert!(work_taken(Role::Explorer, &work) && !work_taken(Role::Checker, &work));
+        assert!(!present(&work.join("BRIEF.md")), "the brief was not written");
+        prepare_work(Role::Checker, &work, &["c001".to_string()]).unwrap();
+        assert!(work_taken(Role::Checker, &work));
     }
 
     #[test]

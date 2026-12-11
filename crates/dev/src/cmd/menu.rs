@@ -1616,7 +1616,10 @@ mod tests {
         let tmp = Scratch::new("menu-help");
         for (args, usage) in [
             (&["-h"][..], "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree,replay,bind} ...\n"),
-            (&["--help"][..], "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree,replay,bind} ...\n"),
+            (
+                &["--help"][..],
+                "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree,replay,bind} ...\n",
+            ),
             (&["off", "-h"][..], "usage: lazymkv-dev menu off [-h] map\n"),
             (&["off", "x", "--help"][..], "usage: lazymkv-dev menu off [-h] map\n"),
             (&["publish", "-h"][..], "usage: lazymkv-dev menu publish [-h] map --to ROOT\n"),
@@ -2351,7 +2354,7 @@ mod tests {
         {
             use std::os::unix::fs::{MetadataExt, PermissionsExt};
             let meta = fs::metadata(&copy).unwrap();
-            assert_eq!(meta.permissions().mode() & 0o111, 0o111, "executable");
+            assert_eq!(meta.permissions().mode() & 0o777, 0o755, "rwxr-xr-x whatever the umask");
             assert_eq!(meta.nlink(), 1, "a copy, not a link");
         }
         assert!(tmp.0.join("cmd").join(STATE_FILE).is_file());
@@ -2471,5 +2474,118 @@ mod tests {
             assert!(out.contains("BIND ok"), "{out}");
         }
         assert!(menu_run(&tmp, &["-h"]).1.contains("  bind ROLE DIR "));
+    }
+
+    /// A runtime file `runtime.json` of `tmp` that parses, whose root is `root` (relative to `tmp`).
+    fn runtime_file_with_root(tmp: &Scratch, root: &str) {
+        let hash = "0123456789abcdef".repeat(4);
+        let value = serde_json::json!({
+            "form": "lazymkv menu runtime v1", "root": tmp.0.join(root).to_string_lossy(), "launcher": "bin/l",
+            "result": "exit-code", "launcher_options": [], "driver": "bin/d",
+            "files": {"bin/l": hash, "bin/d": hash},
+        });
+        tmp.write("runtime.json", serde_json::to_vec(&value).unwrap());
+    }
+
+    #[cfg(unix)]
+    fn set_mode(path: &std::path::Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bind_failing_removes_what_it_made_leaves_the_rest_and_the_same_bind_then_succeeds() {
+        // The program cannot be read: the copy fails after the command folder, BRIEF.md and scripts were made.
+        for (tag, folder_before) in [("menu-bind-undo-new", false), ("menu-bind-undo-old", true)] {
+            let tmp = bind_world(tag);
+            tmp.write("work/mine.txt", "mine");
+            if folder_before {
+                tmp.write("cmd/keep.txt", "kept");
+            }
+            set_mode(&tmp.0.join("prog/lazymkv-menu"), 0o000);
+            if fs::File::open(tmp.0.join("prog/lazymkv-menu")).is_ok() {
+                set_mode(&tmp.0.join("prog/lazymkv-menu"), 0o644);
+                continue; // a user that reads any file: the failure cannot be made here
+            }
+            let (code, out, err) = bind_run(&tmp, "explorer", "cmd", &[]);
+            assert_eq!((code, out.as_str(), err.as_str()), (1, "BIND failed: the program cannot be copied\n", ""));
+            assert!(!tmp.0.join("work/BRIEF.md").exists() && !tmp.0.join("work/scripts").exists());
+            let mine = fs::read_to_string(tmp.0.join("work/mine.txt")).unwrap();
+            assert_eq!(mine, "mine", "the owner's file is untouched");
+            assert_eq!(tmp.0.join("cmd").exists(), folder_before, "{tag}: an old folder stays, a new one goes");
+            assert!(!tmp.0.join("cmd/lazymkv-menu").exists() && !tmp.0.join("cmd").join(STATE_FILE).exists());
+            if folder_before {
+                assert_eq!(fs::read_to_string(tmp.0.join("cmd/keep.txt")).unwrap(), "kept");
+            }
+            set_mode(&tmp.0.join("prog/lazymkv-menu"), 0o644);
+            let (code, out, _) = bind_run(&tmp, "explorer", "cmd", &[]);
+            assert_eq!((code, out.as_str()), (0, "BIND ok\n"), "{tag}: the same bind runs again");
+        }
+    }
+
+    #[test]
+    fn bind_refuses_a_taken_name_before_anything_is_made_and_runs_when_it_is_gone() {
+        // The command folder exists already and holds the program: nothing else is made, and it stays as it was.
+        let tmp = bind_world("menu-bind-taken-early");
+        tmp.write("cmd/lazymkv-menu", "mine");
+        let (code, out, _) = bind_run(&tmp, "explorer", "cmd", &[]);
+        let reason = "the command folder holds the program or the state file already";
+        assert_eq!((code, out), (1, format!("BIND failed: {reason}\n")));
+        assert!(!tmp.0.join("work").exists(), "the work folder was not made");
+        assert_eq!(fs::read_to_string(tmp.0.join("cmd/lazymkv-menu")).unwrap(), "mine");
+        fs::remove_file(tmp.0.join("cmd/lazymkv-menu")).unwrap();
+        assert_eq!(bind_run(&tmp, "explorer", "cmd", &[]).1, "BIND ok\n");
+        // The work folder holds `scripts` already: the command folder is not made and no brief is written.
+        let tmp = bind_world("menu-bind-taken-scripts");
+        tmp.write("work/scripts/s01.txt", "mine");
+        let (code, out, _) = bind_run(&tmp, "explorer", "cmd", &[]);
+        let reason = "the work folder already holds a file this bind would write";
+        assert_eq!((code, out), (1, format!("BIND failed: {reason}\n")));
+        assert!(!tmp.0.join("cmd").exists() && !tmp.0.join("work/BRIEF.md").exists());
+        assert_eq!(fs::read_to_string(tmp.0.join("work/scripts/s01.txt")).unwrap(), "mine");
+        fs::remove_dir_all(tmp.0.join("work/scripts")).unwrap();
+        assert_eq!(bind_run(&tmp, "explorer", "cmd", &[]).1, "BIND ok\n");
+    }
+
+    #[test]
+    fn bind_refuses_what_the_command_trusts_standing_in_the_work_folder() {
+        let inside = |what: &str| format!("BIND failed: the {what} is inside the work folder\n");
+        // The runtime file in the work folder.
+        let tmp = bind_world("menu-bind-trust-file");
+        tmp.write("work/runtime.json", "{}");
+        let more = ["--runtime", "work/runtime.json"];
+        let (code, out, _) = bind_run(&tmp, "explorer", "cmd", &more);
+        assert_eq!((code, out), (1, inside("runtime file")));
+        assert!(!tmp.0.join("cmd").exists() && !tmp.0.join("work/BRIEF.md").exists());
+        // The runtime's root in the work folder, and equal to it.
+        for root in ["work/rt", "work"] {
+            let tmp = bind_world("menu-bind-trust-root");
+            runtime_file_with_root(&tmp, root);
+            let (code, out, _) = bind_run(&tmp, "explorer", "cmd", &[]);
+            assert_eq!((code, out), (1, inside("runtime root")), "{root}");
+            assert!(!tmp.0.join("cmd").exists() && !tmp.0.join("work").exists(), "{root}");
+        }
+        // The map in the work folder (the work folder is the map's parent here).
+        let tmp = bind_world("menu-bind-trust-map");
+        let (code, out, _) = bind_run(&tmp, "checker", "cmd", &["--map", MAP_DIR, "--ids", "c001", "--work", "maps"]);
+        assert_eq!((code, out), (1, inside("map")));
+        assert!(!tmp.0.join("cmd").exists() && !tmp.0.join("maps/BRIEF.md").exists());
+        // The work folder in the command folder.
+        let tmp = bind_world("menu-bind-trust-work");
+        let (code, out, _) = bind_run(&tmp, "explorer", "cmd", &["--work", "cmd/work"]);
+        assert_eq!((code, out.as_str()), (1, "BIND failed: the work folder is inside the command folder\n"));
+        assert!(!tmp.0.join("cmd").exists());
+    }
+
+    #[test]
+    fn bind_ids_that_are_not_plain_words_are_a_usage_fault_and_not_dropped() {
+        let tmp = bind_world("menu-bind-ids");
+        for ids in [" c002", "c001,", "c001,,c002", "c001, c002", "c0-1"] {
+            let (code, out, err) = bind_run(&tmp, "checker", "cmd", &["--map", MAP_DIR, "--ids", ids]);
+            assert_eq!((code, out.as_str()), (2, ""), "{ids:?}");
+            assert!(err.ends_with("menu bind: error: argument --ids: expected ids separated by commas\n"), "{err}");
+        }
+        assert!(!tmp.0.join("work").exists() && !tmp.0.join("cmd").exists());
     }
 }

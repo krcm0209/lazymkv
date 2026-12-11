@@ -178,7 +178,7 @@ fn a_copy_bound_the_way_the_verb_binds_it_answers() {
         },
         maxsec: 300,
     };
-    check_bind(&cmd, &binding, EXPLORER_CAP_DEFAULT).unwrap();
+    check_bind(&cmd, &binding, EXPLORER_CAP_DEFAULT, None).unwrap();
     prepare_work(Role::Explorer, &work, &[]).unwrap();
     let copy = cmd.join(Path::new(PROGRAM).file_name().unwrap());
     let mut source = fs::File::open(PROGRAM).unwrap();

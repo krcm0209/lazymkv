@@ -123,7 +123,8 @@ answers above.
   presses, which is why it is not tried here.
 - **ST-15 (a killed command).** `lazymkv-menu` marks a session in its state before it starts one. A command that finds
   the mark of a session it cannot account for waits until that session's time is over. Nothing here catches a signal.
-  If wrong: after a command was killed, the next one waits up to six minutes.
+  If wrong: after a command was killed, the next one waits up to the session's seconds plus 120 (7 minutes at the
+  default 300). The wait is only in `play` and `check`, after the runtime check.
 - **ST-16 (what counts as not run).** With a last line: the causes `refused`, `folders` and `setup`, and an exit of 66
   (the driver could not prepare Java). Without one: no `log.txt` in the session folder. A session that did not run is
   not counted against the agent and is written into the state as a fault. If wrong: none known.
@@ -155,7 +156,8 @@ tasks, BL-1 for the starting counts, the rest while a task was built or reviewed
   `lazymkv-tools` `pub` or `pub(crate)` without changing what it does. Why: "nothing that exists changes its
   behaviour" is about behaviour. If wrong: a slightly wider public surface.
 - **PF-4 (the tree's part folder).** The part folder's name is the target's name with `.lazymkv-new` appended, as step
-  3's `menu-files.lazymkv-new`; the tests use a target without a dot. If wrong: none.
+  3's `menu-files.lazymkv-new`; the tests use a target without a dot. Why: it is the rule step 3 already
+  follows, and a test had used a different one. If wrong: none.
 - **BL-1 (the starting counts stand).** The starting count, 4620 tests passed, was taken without a second run: its
   doc-test phase had met a build started in the same target folder. The doc tests are run again by the first task's
   workspace run. If wrong: a doc test that was already broken is met by that task and reported.
@@ -163,12 +165,14 @@ tasks, BL-1 for the starting counts, the rest while a task was built or reviewed
   `fs::rename` elsewhere. Why: the platform's function is link-then-remove on Unix and cannot move a folder. If wrong:
   on Unix an empty folder that appears at the target between the check and the move is replaced (a folder with
   something in it, or a file, refuses).
-- **T1-2 (PF-3 used once).** `lazymkv_core::snapshot::menu_file_name_refused` is now `pub`, unchanged. If wrong: none.
+- **T1-2 (PF-3 used once).** `lazymkv_core::snapshot::menu_file_name_refused` is now `pub`, unchanged. Why: PF-3 allows
+  it and the tree needs the same name rule as the snapshot. If wrong: none.
 - **T1-3 (the usage lines in `docs/menu-maps/format.md`).** That document lists the `menu` verbs' error prefixes and
   usage lines, so each task that adds a verb (`tree`, `replay`, `bind`) updates the paragraph. Why: the plan's file
   lists missed it. If wrong: none.
 - **T1-4 (small findings ride along).** Five small code findings of the first review were fixed in the same round as
-  the label fix that round needed anyway. If wrong: a slightly larger re-review.
+  the label fix that round needed anyway. Why: the same files were open for the label, so one round was cheaper than
+  two. If wrong: a slightly larger re-review.
 - **T3-1 (what the last line rests on).** `last_line` rests on a condition that the code does not check: a launcher of
   the `last-line` kind does not pass the contained program's output to its own standard output (the Windows launcher
   writes it into the session folder unless asked to show it). It is stated in the doc comment and in
@@ -186,7 +190,8 @@ tasks, BL-1 for the starting counts, the rest while a task was built or reviewed
   earlier task in place, with a test. Why: it is the first to start a process. If wrong: two reviews overlap on the
   same lines.
 - **T4-3 (accepted as built).** A missing `log.txt` adds no skipped entry, and the folder faults of the session's
-  second rule are a `Name` refusal with a fixed word. If wrong: none known.
+  second rule are a `Name` refusal with a fixed word. Why: both are as the reference the code follows, and a test for
+  each was in place. If wrong: none known.
 - **T4-4 (one SHA-256 for the tests).** The tests' own SHA-256 helper is replaced by `pub fn sha256_hex` in
   `runtime.rs`. Why: a hand-written hash in a public repository's tests invites doubt for no gain. If wrong: the
   tests' expected hashes come from the code under test's hash function; `check_files`' own tests stay independent.
@@ -237,12 +242,28 @@ tasks, BL-1 for the starting counts, the rest while a task was built or reviewed
   derived from `ppm::half`. Why: a fact checked as typed text would not fail if the code changed it. If wrong: three
   more public items in `command.rs`.
 - **PL-1 (the plan's text is not rewritten).** The approved plan's text of ST-8 stays as approved; T5-2 is recorded here
-  and in `menu-command.md` as a change from ST-8. If wrong: a reader of the plan alone sees the old binding.
+  and in `menu-command.md` as a change from ST-8. Why: the plan is what the owner approved. If wrong: a reader of the
+  plan alone sees the old binding.
 - **T8-1 (`menu bind` takes the command folder).** The verb's first argument after the role is the role's command
   folder, not a state file: the verb makes the folder, prepares the work folder, copies the program in as a new file
   (`--program FILE`, else `lazymkv-menu` beside `lazymkv-dev`) and writes the state last. Why: T5-2 to T5-4 need a real
   copy beside the state, and the proofs and step 5 would each have to do that by hand otherwise. If wrong: the verb's
   shape differs from the plan's `bind ... STATE`.
+- **T8-2 (a failed bind leaves nothing of its own).** The verb refuses everything it can know in advance before it
+  makes anything, and lists what it makes; a later failure removes that list, last made first, touching only what the
+  call made (a folder only if it is empty). `prepare_work` removes its own `BRIEF.md` when the second item fails. A
+  removal that fails adds `; a leftover could not be removed` to the reason. Why: a half-made bind left `BRIEF.md` or a
+  copy behind, so the same bind could not be run again and the caller had to clean up by hand. If wrong: a removal
+  that fails leaves a leftover that the caller must remove; the work folder itself stays when this call made it.
+- **T8-3 (nothing the command trusts stands in the work folder).** The bind refuses `the work folder is inside the
+  command folder`, `the runtime file is inside the work folder`, `the runtime root is inside the work folder` and, for
+  a checker, `the map is inside the work folder` (real paths, equal counts as inside), both in the verb before it
+  makes anything and in `bind_explorer` and `bind_checker`. Why: the agent writes anywhere in its work folder, so
+  nothing the command trusts may stand there. If wrong: four more refusals; a set-up that keeps a map under the work
+  folder must move it.
+- **T8-4 (the verb's checks are public items).** `check_bind`, `work_taken`, `EXPLORER_CAP_DEFAULT` and
+  `CHECK_RUNS_DEFAULT` are public items of `command.rs`. Why: the verb must refuse before it writes, and the defaults
+  were typed in two places. If wrong: none known.
 
 ## Known limits
 
@@ -250,8 +271,8 @@ tasks, BL-1 for the starting counts, the rest while a task was built or reviewed
   nothing here builds, pins or carries a launcher or a driver (see "What this pull request does not hold").
 - **On Windows the launcher starts nothing outside the logged-on desktop session.** Over SSH or as a service the
   contained program dies at its start, so a lazymkv that runs as a service could not use the mode.
-- **A killed command leaves its session to end on its own time** (ST-15). The next command waits for it, up to six
-  minutes; nothing catches a signal.
+- **A killed command leaves its session to end on its own time** (ST-15). The next `play` or `check` waits for it, up to
+  the session's seconds plus 120 (7 minutes at the default); nothing catches a signal.
 - **The state beside the program is the single root of trust, and it is a file of the agent's own user.** Nothing in the
   command holds an agent that can write outside its work folder or that can start a program other than the bound copy:
   a copy of `lazymkv-menu` with a state of its own beside it included. Step 5 must set the agent's harness so that it

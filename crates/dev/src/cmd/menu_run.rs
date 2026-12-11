@@ -16,11 +16,14 @@
 //!
 //! `lazymkv-dev menu bind explorer|checker DIR --runtime FILE --disc NAME --job NAME --work DIR [--program FILE]
 //! [--folder NAME] [--cap N] [--maxsec N] [--map DIR --ids ID,ID,...]` (Task 8, T8-1) binds a role of the agent's
-//! command: it checks every argument first (an argument fault is a usage error, exit 2; anything else prints `BIND
-//! failed: REASON`, a fixed sentence without a path, and exits 1), then makes the command folder DIR (its parent
-//! must exist) and refuses when DIR already holds the program or the state file, prepares the work folder with
-//! `prepare_work`, copies the program into DIR as a new file, and writes the state file last through `bind_explorer`
-//! or `bind_checker`, so that a half-made binding is not bound. The program is `--program FILE`, else the file named
+//! command: it refuses first, before anything is made or written, every bad argument (a usage error, exit 2) and
+//! every refusal it can know in advance (`BIND failed: REASON`, a fixed sentence without a path, exit 1): the program,
+//! the map, the places of T8-3, a command folder that holds the program or the state, a work folder that holds
+//! `BRIEF.md`, `scripts` or `ids.txt`. Then it makes the command folder DIR (its parent must exist), prepares the work
+//! folder with `prepare_work`, copies the program into DIR as a new file, and writes the state file last through
+//! `bind_explorer` or `bind_checker`, so that a half-made binding is not bound. A failure after the first thing was
+//! made removes what this call made, last made first (T8-2); a leftover that cannot be removed adds `; a leftover
+//! could not be removed` to the reason. The program is `--program FILE`, else the file named
 //! `lazymkv-menu` beside the running `lazymkv-dev`. It prints `BIND ok` and exits 0.
 
 use super::menu::{NAME, USAGE};
@@ -31,8 +34,8 @@ use lazymkv_core::recording::py_repr_str;
 use lazymkv_platform::native_guard;
 use lazymkv_tools::menu_build::{apply_replays, check_entries, load_map};
 use lazymkv_tools::menu_run::command::{
-    bind_checker, bind_explorer, check_bind, prepare_work, Binding, Role, CHECK_RUNS_DEFAULT, COMMAND,
-    EXPLORER_CAP_DEFAULT, STATE_FILE,
+    bind_checker, bind_explorer, check_bind, prepare_work, work_taken, Binding, Role, CHECK_RUNS_DEFAULT, COMMAND,
+    EXPLORER_CAP_DEFAULT, LEFTOVER, STATE_FILE,
 };
 use lazymkv_tools::menu_run::replay::{replay_map, replay_runs, verdict, ReplayPlan, Verdict};
 use lazymkv_tools::menu_run::runtime::read_runtime;
@@ -271,7 +274,8 @@ optional arguments:
   --runtime FILE   the runtime file; its SHA-256 is pinned in the state
   --disc NAME      the disc tree below ROOT/disc
   --job NAME       the job below ROOT/run
-  --work DIR       the agent's work folder; made when missing; BRIEF.md, scripts and ids.txt must not exist in it
+  --work DIR       the agent's work folder; made when missing; it gets BRIEF.md and, for the explorer, scripts or,
+                   for the checker, ids.txt, none of which may exist in it already
   --program FILE   the program to copy (default: lazymkv-menu beside lazymkv-dev); its file name is kept
   --folder NAME    the role's folder below the job (default explorer-1 or checker-1)
   --cap N          the sessions of an explorer (default 150), or the runs of each id of a checker (default 2)
@@ -316,25 +320,24 @@ fn bind_program(ctx: &Ctx, given: Option<&str>) -> Result<PathBuf, String> {
 }
 
 /// Copies `program` to the new file `to` (never over a file) and makes the copy executable. A partial copy is
-/// removed.
+/// removed (T8-2); when that fails too the error's text is `LEFTOVER`.
 fn copy_program_new(program: &Path, to: &Path) -> std::io::Result<()> {
     let mut source = std::fs::File::open(program)?;
     let mut target = std::fs::OpenOptions::new().write(true).create_new(true).open(to)?;
     let copied = std::io::copy(&mut source, &mut target).and_then(|_| target.flush());
     drop(target);
-    let made = copied.and_then(|()| make_executable(to));
-    if made.is_err() {
-        let _ = std::fs::remove_file(to);
+    match copied.and_then(|()| make_executable(to)) {
+        Err(error) if std::fs::remove_file(to).is_ok() => Err(error),
+        Err(_) => Err(std::io::Error::other(LEFTOVER)),
+        Ok(()) => Ok(()),
     }
-    made
 }
 
-/// Makes `path` executable for its owner, group and others where the system has that bit.
+/// Sets the mode of the copy to `rwxr-xr-x` where the system has modes, whatever the umask or the original had.
 #[cfg(unix)]
 fn make_executable(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let mode = std::fs::metadata(path)?.permissions().mode();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode | 0o111))
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
 }
 
 /// Windows has no such bit: a program's name ends in `.exe`.
@@ -414,7 +417,8 @@ pub(super) fn run_bind(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mu
         Some(_) => return usage_error(err, VERB, BIND_USAGE, "argument --maxsec: expected a number from 1 to 3600"),
     };
     let ids: Vec<String> = flag("--ids").map(|ids| ids.split(',').map(String::from).collect()).unwrap_or_default();
-    if ids.iter().any(String::is_empty) {
+    // An entry that is not a plain word of letters and digits (empty, or with a space) is a fault, not dropped.
+    if ids.iter().any(|id| id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_alphanumeric())) {
         return usage_error(err, VERB, BIND_USAGE, "argument --ids: expected ids separated by commas");
     }
     let failed = |out: &mut dyn Write, reason: &str| {
@@ -436,52 +440,144 @@ pub(super) fn run_bind(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mu
         maxsec,
     };
     let dir = ctx.abs(&words[1]);
-    // Everything is checked before anything is made or written.
+    // Everything that can be refused before anything is made or written is refused here (T8-2, T8-3).
     let program = match bind_program(ctx, flag("--program").as_deref()) {
         Ok(program) => program,
         Err(reason) => return failed(out, &reason),
     };
-    let entries = match role {
-        Role::Explorer => Vec::new(),
-        Role::Checker => match check_entries(&ctx.abs(&text("--map")), &BTreeMap::new(), &ids) {
+    let map = (role == Role::Checker).then(|| ctx.abs(&text("--map")));
+    let entries = match &map {
+        None => Vec::new(),
+        Some(map) => match check_entries(map, &BTreeMap::new(), &ids) {
             Ok(entries) if !entries.is_empty() => entries,
             Ok(_) => return failed(out, "no id has a script in the map"),
             Err(_) => return failed(out, "the map cannot be read"),
         },
     };
-    if let Err(reason) = check_bind(&dir, &binding, cap) {
+    if let Err(reason) = check_bind(&dir, &binding, cap, map.as_deref()) {
         return failed(out, &reason);
-    }
-    match std::fs::create_dir(&dir) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            if !std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
-                return failed(out, "the command folder cannot be made");
-            }
-        }
-        Err(_) => return failed(out, "the command folder cannot be made"),
     }
     let copy = dir.join(program.file_name().unwrap_or_default());
     let state = dir.join(STATE_FILE);
+    let dir_before = std::fs::symlink_metadata(&dir).ok();
+    if dir_before.as_ref().is_some_and(|meta| !meta.is_dir()) {
+        return failed(out, "the command folder cannot be made");
+    }
     if [&copy, &state].iter().any(|path| std::fs::symlink_metadata(path).is_ok()) {
         return failed(out, "the command folder holds the program or the state file already");
     }
-    let entry_ids: Vec<String> = entries.iter().map(|entry| entry.id.clone()).collect();
-    if prepare_work(role, &binding.work, &entry_ids).is_err() {
-        return failed(out, "the work folder cannot be prepared");
+    if work_taken(role, &binding.work) {
+        return failed(out, "the work folder already holds a file this bind would write");
     }
-    if copy_program_new(&program, &copy).is_err() {
-        return failed(out, "the program cannot be copied");
-    }
-    let bound = match role {
-        Role::Explorer => bind_explorer(&state, &binding, cap),
-        Role::Checker => bind_checker(&state, &binding, cap, &entries),
-    };
-    match bound {
+    // From here on, what this call makes is listed, and a failure removes it again, last made first (T8-2).
+    let mut made: Vec<Made> = Vec::new();
+    let result = (|| {
+        if dir_before.is_none() {
+            std::fs::create_dir(&dir).map_err(|_| "the command folder cannot be made".to_string())?;
+            made.push(Made::Folder(dir.clone()));
+        }
+        let entry_ids: Vec<String> = entries.iter().map(|entry| entry.id.clone()).collect();
+        match prepare_work(role, &binding.work, &entry_ids) {
+            Ok(()) => {
+                made.push(Made::File(binding.work.join("BRIEF.md")));
+                match role {
+                    Role::Explorer => made.push(Made::Folder(binding.work.join("scripts"))),
+                    Role::Checker => made.push(Made::File(binding.work.join("ids.txt"))),
+                }
+            }
+            Err(error) => return Err(failure(&error, "the work folder cannot be prepared")),
+        }
+        match copy_program_new(&program, &copy) {
+            Ok(()) => made.push(Made::File(copy.clone())),
+            Err(error) => return Err(failure(&error, "the program cannot be copied")),
+        }
+        match role {
+            Role::Explorer => bind_explorer(&state, &binding, cap),
+            Role::Checker => bind_checker(&state, &binding, cap, &entries),
+        }
+    })();
+    match result {
         Ok(()) => {
             let _ = writeln!(out, "BIND ok");
             0
         }
-        Err(reason) => failed(out, &reason),
+        Err(reason) => {
+            let leftover = if remove_made(&made) { "" } else { LEFTOVER };
+            // A reason that already ends in the leftover words (a step could not clean up after itself) is not doubled.
+            let said = if reason.ends_with(LEFTOVER) { String::new() } else { leftover.to_string() };
+            failed(out, &format!("{reason}{said}"))
+        }
+    }
+}
+
+/// What one call of `run_bind` made, to be removed again when the bind fails (T8-2).
+#[derive(Debug, PartialEq)]
+enum Made {
+    /// A folder this call made; removed only when empty.
+    Folder(PathBuf),
+    /// A file this call made with `create_new`.
+    File(PathBuf),
+}
+
+/// The reason a step's error gives: `LEFTOVER` words alone when the step could not clean up after itself, else `fixed`.
+fn failure(error: &std::io::Error, fixed: &str) -> String {
+    if error.to_string() == LEFTOVER {
+        format!("{fixed}{LEFTOVER}")
+    } else {
+        fixed.to_string()
+    }
+}
+
+/// Removes what a failed bind made, last made first: a file by `remove_file`, a folder by `remove_dir` (so only an
+/// empty one). Gives false when something could not be removed; the rest is still tried. Never touches anything not
+/// listed.
+fn remove_made(made: &[Made]) -> bool {
+    let mut all = true;
+    for item in made.iter().rev() {
+        let removed = match item {
+            Made::Folder(path) => std::fs::remove_dir(path),
+            Made::File(path) => std::fs::remove_file(path),
+        };
+        all &= removed.is_ok();
+    }
+    all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lazymkv_core::testsupport::{Scratch, ScratchExt};
+
+    #[test]
+    fn remove_made_removes_last_made_first_only_what_is_listed_and_a_folder_only_when_empty() {
+        let tmp = Scratch::new("menu-bind-remove-made");
+        tmp.write("cmd/program", "p");
+        tmp.write("work/BRIEF.md", "b");
+        tmp.write("work/mine.txt", "mine");
+        std::fs::create_dir(tmp.0.join("work/scripts")).unwrap();
+        let made = [
+            Made::Folder(tmp.0.join("cmd")),
+            Made::File(tmp.0.join("work/BRIEF.md")),
+            Made::Folder(tmp.0.join("work/scripts")),
+            Made::File(tmp.0.join("cmd/program")),
+        ];
+        assert!(remove_made(&made));
+        assert!(!tmp.0.join("cmd").exists() && !tmp.0.join("work/BRIEF.md").exists());
+        assert!(!tmp.0.join("work/scripts").exists());
+        assert_eq!(std::fs::read_to_string(tmp.0.join("work/mine.txt")).unwrap(), "mine");
+        // A folder that is not empty is not removed (never `remove_dir_all`), and the rest is still tried.
+        tmp.write("cmd/other.txt", "o");
+        tmp.write("work/BRIEF.md", "b");
+        assert!(!remove_made(&made[..2]));
+        assert!(tmp.0.join("cmd/other.txt").exists() && !tmp.0.join("work/BRIEF.md").exists());
+    }
+
+    #[test]
+    fn a_step_that_could_not_clean_up_gives_the_leftover_words_and_no_path() {
+        let leftover = std::io::Error::other(LEFTOVER);
+        let said = failure(&leftover, "the program cannot be copied");
+        assert_eq!(said, "the program cannot be copied; a leftover could not be removed");
+        let plain = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert_eq!(failure(&plain, "the program cannot be copied"), "the program cannot be copied");
     }
 }

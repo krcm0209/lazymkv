@@ -117,9 +117,9 @@ exFAT) refuses the tree. A tree is a copy under the runtime's root; it is not us
 - `state`: the driver's persistent storage for the session.
 - `SHOT.png` and `SHOT_half.png` for each picture the driver wrote as `SHOT.ppm` (a shot name is one or two lower-case
   letters and one to three digits): the full frame and its half size (a 1920x1080 frame gives 960x540). The `.ppm` is
-  removed. At most 500 pictures are converted; a picture that is not a plain file with one link, is larger than 4,096 by
-  4,096, is not a picture or has an output that exists already is left as it was. A
-  replay keeps no pictures at all: each `.ppm` is removed without being converted (ST-11).
+  removed. At most 500 pictures are converted; a picture that is not a plain file with one link, is larger than 4,096 on
+  a side, is not a picture or has an output that exists already is left as it was. A replay keeps no pictures at all:
+  each `.ppm` is removed without being converted (ST-11).
 - `stdout.txt`, with `exit-code` runtimes only: the launcher's kept standard output and then its standard error. With
   `last-line` runtimes the launcher writes the program's output into the folder itself.
 - Whatever else the contained program wrote. Everything in the folder is untrusted: lazymkv looks at it without
@@ -162,7 +162,9 @@ Without such a state, or with one that does not read as the form, the program is
 A role is bound by `lazymkv-dev menu bind` (below), which does these things in order:
 
 1. It makes the **command folder** `DIR`. `DIR` must be outside the agent's work folder, real paths compared, and must
-   not already hold a file named like the program or like the state.
+   not already hold a file named like the program or like the state. The work folder must not lie in `DIR`, and
+   nothing the command trusts may stand in the work folder, which the agent can write anywhere (T8-3): not the
+   runtime file, not the runtime's root, and for a checker not the map's folder (equal paths count as inside).
 2. It prepares the **work folder**: `BRIEF.md` (the role's brief), and for the explorer an empty folder `scripts`, for
    the checker the file `ids.txt` (one id on a line, each line ended by a line feed). Each is written new.
 3. It copies the program into `DIR` as a **real copy**, a new file with the program's file name, executable; never a
@@ -195,7 +197,7 @@ All lines end with a line feed. Only the driver's shown log lines (below) carry 
 | `refused: REASON` | stderr | a refusal; nothing is counted | 64 |
 | `lazymkv-menu: not bound to a job` | stderr | no state, or one that does not read as the form | 64 |
 | the usage line (below the table) | stderr | no verb | 64 |
-| `session stop reached` | stderr | the cap, or the session number 999, is reached | 75 |
+| `session stop reached` | stderr | explorer: cap used up or number past 999; checker: number past 999 | 75 |
 | `STOP: the menu runtime changed` | stdout | the runtime file or a file it names changed | 69 |
 
 The usage line is `usage: lazymkv-menu play SCRIPT | lazymkv-menu check ID | lazymkv-menu status`.
@@ -205,8 +207,9 @@ The exit codes are 0 (`EXIT_OK`), 1 (`EXIT_FAILED`, a session whose result code 
 agents (ST-9); the changes are the command's name and `STOP: the menu runtime changed` in place of the sandbox's name.
 
 `wall` is the session's seconds, cut to whole seconds. `pictures K` is the number of full-size pictures copied (below).
-`N` of a check line is the session's number, which also names the picture. `M` of `status` is an explorer's cap, or a
-checker's cap times its ids.
+`N` of a check line is the session's number, which also names the picture; `K` of `v-ID-K` is the same number, not a
+count of runs (a number is never given back, so after a take-back the two differ). `M` of `status` is an explorer's cap,
+or a checker's cap times its ids.
 
 **The shown lines (ST-17).** The driver's log holds a disc's own text, so `play` shows a log line only when it holds one
 of the driver's own words (for example `KEY `, `until `, `SHOT `, `EVENT PLAYLIST`, `EVENT ERROR`, `Exception`), never
@@ -227,9 +230,10 @@ is written as `\xNN`, `\uNNNN` or `\UNNNNNNNN`. `check` shows no log line at all
 - `line N of the script is longer than 500 bytes`
 - `line N of the script has a word longer than 63 bytes`
 - `line N of the script: a shot name must be a letter or two and a number`
-- `shots/eNNN already exists`, `session eNNN already exists`, `shots/ID-N.png already exists`
+- `shots/eNNN already exists`, `session eNNN already exists` (a check's: `session v-ID-N already exists`),
+  `shots/ID-N.png already exists`
 - `not an id of this check`
-- `ID has been run N times already`
+- `ID has been run N times already` (a checker at the id's cap: exit 64, not the stop)
 - `the session could not be started` (nothing is counted; see "not run" above)
 
 ### `play SCRIPT` (explorer)
@@ -245,7 +249,8 @@ the `== session` line.
 
 ### `check ID` (checker)
 
-`ID` must be one of the ids the state holds. The command plays the id's stored script (a map's script, read as a plain
+`ID` must be one of the ids the state holds. The verb binds no label shot, so a bound check's picture is always the
+log's default shot. The command plays the id's stored script (a map's script, read as a plain
 file) as the session `JOB/FOLDER/v-ID-N`. It writes the picture of the label's shot (the explorer's `label_shot` for
 the id, or when there is none the log's default shot: the last shot before the last `ENTER`) as `work/shots/ID-N.png`
 and its half size as `work/shots/ID-N_half.png`, both new; if there is no such frame, or a file cannot be written,
@@ -262,8 +267,10 @@ the start plus the session's seconds plus 120. The mark is cleared when the sess
 A command that was killed leaves its mark (and, if it was killed after the launcher started, perhaps a session that is
 still running). Nothing here catches a signal. The next command finds the mark when it takes the lock, prints `waiting N
 s for an earlier session to end` and sleeps until `T`, never more than the session's seconds plus 120 from now whatever
-the file says; a mark without a readable `until` is waited out for the whole bound. After a killed command the next
-one waits for up to six minutes. Nothing is taken back for the dead command's session.
+the file says; a mark without a readable `until` is waited out for the whole bound. The wait is only in `play` and
+`check`, after the runtime check; `status` never sleeps for a mark, though it waits for the lock like every verb. After
+a killed command the next one waits for up to the session's seconds plus 120 (7 minutes at the default 300). Nothing is
+taken back for the dead command's session.
 
 A session that **did not run**, or that `run_session` refused, is taken back: `used` and a check's session name are
 given back, but never the session's number (the next session gets a new number). The refusal printed is `the session
@@ -308,7 +315,8 @@ than as "not bound" or a refusal. This example is made up:
 - `profile` is the player's profile of every session (ST-10): `region` is `A`, `B` or `C`, `country` two letters and
   each language three. The verb binds region `A`, country `us` and the languages `eng`.
 - `cap` is an explorer's sessions in all, or a checker's runs of each id (150 and 2 when the bind gives none).
-- `entries` is empty for an explorer. For a checker it maps each id (`play` or `c` and three digits) to `{"script":
+- `entries` is empty for an explorer. For a checker it maps each id (the state stores them sorted by id; only
+  `ids.txt` keeps the order given) (`play` or `c` and three digits) to `{"script":
   ABSOLUTE PATH, "label_shot": SHOT NAME or null}`.
 - `used` is the sessions counted, plays and checks alike. `names` holds the last number given: the key `e` for an
   explorer, an id for a checker. `checks` maps an id to the names of its counted sessions, in run order.
@@ -325,7 +333,8 @@ it or that can start another program; see the precondition above.
 ## The three developer verbs
 
 All three are verbs of `lazymkv-dev menu`. Each prints ids, counts, numbers and fixed words only: no path, label or
-log line. A usage error prints a usage line and then `lazymkv-dev menu VERB: error: MESSAGE` on stderr and exits 2.
+log line. A usage error prints a usage line and then `lazymkv-dev menu VERB: error: MESSAGE` on stderr and exits 2; an
+unrecognized argument is reported as `lazymkv-dev menu: error: unrecognized arguments: ...` (no verb in the prefix).
 
 ### `menu tree JOB --out DIR`
 
@@ -365,13 +374,22 @@ lazymkv-dev menu bind explorer|checker DIR --runtime FILE --disc NAME --job NAME
     [--folder NAME] [--cap N] [--maxsec N] [--map DIR --ids ID,ID,...]
 ```
 
-Binds a role as described under "How a role is bound". `DIR` is the **command folder**, not a state file (T8-1). In
-order, it: checks its arguments (everything that can be refused is refused before anything is made or written);
-makes `DIR` when it is missing (only its last part; its parent must exist) and refuses when `DIR` already holds a file
-named like the program or the state file; prepares the work folder (`BRIEF.md`, `scripts` or `ids.txt`, each new);
-copies the program into `DIR` as a new file, never over one, keeping its file name and making it executable where the
-system has that bit; and writes `DIR/lazymkv-menu.state.json` last. The program is `--program FILE`, else the file
-named `lazymkv-menu` (with `.exe` on Windows) in the folder of the running `lazymkv-dev`.
+Binds a role as described under "How a role is bound". `DIR` is the **command folder**, not a state file (T8-1). It
+refuses first, before anything is made or written, everything it can know in advance: a bad argument (exit 2), the
+program, the map and its ids, the binding, the places of T8-3, a `DIR` that holds a file named like the program or the
+state file, and a work folder that already holds `BRIEF.md`, `scripts` or `ids.txt`. Then, in order, it makes `DIR`
+when it is missing (only its last part; its parent must exist); prepares the work folder (`BRIEF.md`, then `scripts` or
+`ids.txt`, each new; the work folder is made when missing); copies the program into `DIR` as a new file, never over
+one, keeping its file name, with the mode `rwxr-xr-x` where the system has modes; and writes
+`DIR/lazymkv-menu.state.json` last. The program is `--program FILE`, else the file named `lazymkv-menu` (with `.exe` on
+Windows) in the folder of the running `lazymkv-dev`.
+
+**When a step fails (T8-2).** What this call made is removed again, last made first: the copy, `scripts` or
+`ids.txt`, `BRIEF.md`, and `DIR` only if this call made it and it is then empty. Only what the call made is touched:
+a `DIR`, a work folder or a file that was there before stays as it was, and the work folder itself stays even when this
+call made it. If something cannot be removed, the reason ends `; a leftover could not be removed`. Since no leftover
+stays, the same bind can be run again once the cause is gone. A bind that is refused before the first thing is made
+makes nothing at all.
 
 - `--folder` is `explorer-1` or `checker-1` when not given. `--cap` is 150 sessions for the explorer and 2 runs of each
   id for the checker. `--maxsec` is 300. The profile is region `A`, country `us`, languages `eng`.
@@ -382,8 +400,10 @@ named `lazymkv-menu` (with `.exe` on Windows) in the folder of the running `lazy
 It prints `BIND ok` and exits 0, or `BIND failed: REASON` and exits 1. `REASON` is one fixed sentence without a path:
 `the program lazymkv-menu was not found beside lazymkv-dev`, `the program file cannot be read`, `the map cannot be
 read`, `no id has a script in the map`, `the disc, the job and the folder must be plain names`, `the cap must be at
-least 1`, `the runtime file does not read`, `the command folder must not be inside the work folder`, `the command folder
-cannot be made`, `the command folder holds the program or the state file already`, `the work folder cannot be prepared`,
+least 1`, `the runtime file does not read`, `the command folder must not be inside the work folder`, `the work folder is
+inside the command folder`, `the runtime file is inside the work folder`, `the runtime root is inside the work folder`,
+`the map is inside the work folder`, `the command folder cannot be made`, `the command folder holds the program or the
+state file already`, `the work folder already holds a file this bind would write`, `the work folder cannot be prepared`,
 `the program cannot be copied`, or a refusal of the state's own binding (`the state file ...`). A usage error (a missing
 argument, a role that is not `explorer` or `checker`, a `--cap` below 1, a `--maxsec` outside 1 to 3,600, an empty id in
-`--ids`) exits 2.
+`--ids`, or an id that is not letters and digits only, such as one with a space) exits 2.
