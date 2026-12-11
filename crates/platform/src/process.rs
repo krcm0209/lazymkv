@@ -11,7 +11,8 @@ use std::time::Duration;
 use crate::{GuardedChild, KillHandle, ProcessGuard, Spawn};
 
 /// Starts children with `std::process::Command`: standard input null, standard output and error piped, `Spawn::env`
-/// added to the inherited environment (Ruling T9-e, design part 4.2, S13). `below_normal` does nothing here, nor does
+/// added to the inherited environment (Ruling T9-e, design part 4.2, S13), or on Unix, for a spawn with
+/// `Spawn::bare_env`, to nothing but `PATH` set to `BARE_PATH` (FW-2). `below_normal` does nothing here, nor does
 /// `memory_limit`, since `std::process` has no such limit (design part 5.3; T6-R1). `Spawn::cwd`, when set, is the
 /// child's working folder (T5-R37).
 /// Def: T9. Use: T11, T13, T23.
@@ -20,6 +21,11 @@ pub struct StdProcessGuard;
 impl ProcessGuard for StdProcessGuard {
     fn spawn(&self, spawn: &Spawn) -> io::Result<Box<dyn GuardedChild>> {
         let mut command = Command::new(&spawn.program);
+        // FW-2: a bare spawn keeps nothing of this process's environment but the fixed `PATH`, before its own list.
+        #[cfg(unix)]
+        if spawn.bare_env {
+            command.env_clear().env("PATH", crate::BARE_PATH);
+        }
         command
             .args(&spawn.args)
             .envs(spawn.env.iter().map(|(name, value)| (name, value)))
@@ -109,6 +115,7 @@ pub(crate) mod tests {
             below_normal: false,
             cwd: None,
             memory_limit: None,
+            bare_env: false,
         }
     }
 
@@ -256,5 +263,28 @@ pub(crate) mod tests {
     #[test]
     fn a_spawn_without_cwd_runs_where_it_did() {
         check_runs_where_it_did(&StdProcessGuard);
+    }
+
+    /// The names a `print-env` child of `spawn` reports, sorted.
+    fn reported_names(spawn: &Spawn) -> Vec<String> {
+        let mut child = StdProcessGuard.spawn(spawn).unwrap();
+        let mut out = String::new();
+        child.take_stdout().read_to_string(&mut out).unwrap();
+        assert_eq!(child.wait().unwrap(), Some(0), "{out}");
+        let mut names: Vec<String> =
+            out.lines().filter_map(|line| line.strip_prefix("env ")).map(String::from).collect();
+        names.sort();
+        names
+    }
+
+    /// FW-2: a bare spawn gets only `PATH` and its own list on Unix; a spawn without it keeps the inherited variables.
+    #[cfg(unix)]
+    #[test]
+    fn a_bare_spawn_gets_only_path_and_its_own_variables() {
+        let bare = reported_names(&Spawn { bare_env: true, ..helper("print-env") });
+        assert_eq!(bare, ["LAZYMKV_TEST_HELPER", "PATH"]);
+        let inherited = reported_names(&helper("print-env"));
+        assert!(inherited.len() > 2, "{inherited:?}");
+        assert!(inherited.contains(&"PATH".to_string()) && inherited.contains(&"LAZYMKV_TEST_HELPER".to_string()));
     }
 }

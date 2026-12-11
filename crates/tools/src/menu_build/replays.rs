@@ -72,7 +72,7 @@ impl Outcome {
 /// Deliberately, as the trial does: a script that is not a string (null, or a number in a map edited by hand) gives
 /// `no script`, and a script that is a dangling link gives `script path not allowed`, not `script file missing`,
 /// since a link that leads nowhere may lead out of the map folder.
-fn script_problem(map_dir: &Path, script: Option<&str>) -> Option<&'static str> {
+pub(crate) fn script_problem(map_dir: &Path, script: Option<&str>) -> Option<&'static str> {
     let Some(script) = script else {
         return Some("no script");
     };

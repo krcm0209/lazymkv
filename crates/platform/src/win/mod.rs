@@ -33,7 +33,7 @@ pub use console::on_console_stop;
 pub use creds::CredentialStore;
 pub use drives::WinDrives;
 pub use eject::WinEjector;
-pub(crate) use files::{move_no_replace, move_replacing};
+pub(crate) use files::{mark_sparse, move_no_replace, move_replacing};
 pub use folder::{program_data, protect_data_folder};
 pub(crate) use folder::profile_folder;
 pub use host::WinHost;

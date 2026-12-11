@@ -728,6 +728,7 @@ mod tests {
             below_normal: false,
             cwd: None,
             memory_limit: None,
+            bare_env: false,
         };
         let error = JobProcessGuard.spawn(&spawn).err().expect("an absent program does not start");
         std::fs::remove_dir(dir).unwrap();
