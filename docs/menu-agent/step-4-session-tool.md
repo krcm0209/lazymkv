@@ -184,7 +184,7 @@ tasks, BL-1 for the starting counts, the rest while a task was built or reviewed
 - **T3-2 (a process that holds the pipes).** After the launcher is reaped, the reading of its output streams is bounded,
   and a stream that is still open counts as at least one process left (`SessionEnd.left`). Why: a process that held the
   pipes made `launch` never return, past its time limit and its cancel. If wrong: a harmless background process that
-  holds the pipes counts as a process left, which refuses `replay --apply` for that replay.
+  holds the pipes counts as a process left, which ends a replay (FW-6).
 - **T4-1 (the grace in tests).** The grace is passed through `#[doc(hidden)] pub fn run_session_with_grace(.., grace)`,
   and `run_session` calls it with 60 s. Why: a crate-private value cannot be reached from the tests, which live in
   `fake-tools`. If wrong: one more public function in the tools crate.
