@@ -54,6 +54,9 @@ One JSON file (ST-6), a plain file with one link and at most 1 MiB, read with ex
     the number of processes left behind and `seconds` is the launcher's own time. This is the Windows launcher.
   - `exit-code`: the launcher's own exit code is the result and it prints no line. This is the form of the
     launcher on a Mac.
+
+  What the Windows launcher is and does (this item and the folder rules under "The layout") rests on the measurements
+  of agent mode's Windows step, not on anything in this repository.
 - `launcher_options` is a list of strings given to the launcher before the program it contains.
 - `files` maps a relative name to the SHA-256 of that file in lower-case hex (64 digits). Before every session each
   file is read (a plain file with one link, at most 256 MiB, read whole) and hashed. A file that is missing, not
@@ -67,7 +70,9 @@ The command line the launcher gets, in order (`launcher_args`): for `last-line` 
 session's seconds plus the grace (60 s); then `launcher_options`; then the disc tree, the session folder, the driver,
 the disc tree, the session folder again, the session's `script.txt`, `-maxsec M`, `-persist` with the session's
 `state`, and the player's profile as `-region R -country C -menulang L -audiolang L -pglang L` (ST-10). The launcher
-runs with the runtime's root as its working folder, at normal priority (ST-14). It is ended by lazymkv after `M` plus
+runs with the runtime's root as its working folder, at normal priority (ST-14). On Unix it gets nothing of the
+caller's environment: its only variable is `PATH=/usr/bin:/bin` (FW-2). On Windows it gets the few variables the
+platform's process guard passes to every child (`CHILD_ENV_NAMES`). It is ended by lazymkv after `M` plus
 the grace (`exit-code`) or `M` plus twice the grace (`last-line`), or at once when the caller cancels. Each of its two
 output streams is kept in memory, the last 8 MiB. A session is given 300 seconds by default and 1 to 3,600 at most.
 
@@ -85,7 +90,8 @@ Everything a session touches is under the runtime's root:
 
 ```text
 ROOT/disc/NAME                    a disc tree: the files a rip job kept, and a stand-in for every video clip
-ROOT/run/session.lock             held (an exclusive file lock) while a launcher runs, so one root runs one at a time
+ROOT/run/session.lock             held (an exclusive file lock) while a launcher runs, so sessions of one root never
+                                  overlap while the launcher runs
 ROOT/run/JOB/FOLDER/SESSION       a session
 ```
 
@@ -93,14 +99,17 @@ ROOT/run/JOB/FOLDER/SESSION       a session
 replay's (`replay-N`). `SESSION` is `eNNN` (an explorer's, three digits from `e001`), `v-ID-K` (a checker's run `K` of
 the id `ID`) or `ID-K` (a replay's run `K` of an entry). A session is given as two or three plain names, `JOB/SESSION`
 or `JOB/FOLDER/SESSION`. The Windows launcher takes the disc and the session folder only under its root's `disc`, `run`
-or `test` folder, at most four folders below the root, with no space and in the folders' exact letter case; this layout
-meets that.
+or `test` folder, at most four folders below the root, with no space and in the folders' exact letter case (the
+Windows step's measurements); this layout meets that.
 
-Before a session is made, in this order: the names are checked; `ROOT/disc` and the disc tree must be real folders; no
-existing part of the session's path below `ROOT/run` may be a link or anything but a folder; no folder above the
-session may hold `log.txt` or `script.txt` (a session must not be inside a session); the session folder must not exist;
-the runtime's files are checked against their hashes; and `ROOT/run/session.lock` is taken. The session folder is
-then made, with `script.txt` as a byte-for-byte copy of the script, written new.
+Before a session is made, in this order: the names are checked; `ROOT/disc` and the disc tree must be real folders
+(else `the disc is not a folder of the runtime`); no existing part of the session's path below `ROOT/run` may be a link
+or anything but a folder; no folder above the session may hold `log.txt` or `script.txt` (a session must not be inside a
+session); the session folder must not exist; `ROOT/run/session.lock` is taken; the folder checks are made again; and the
+runtime's files are checked against their hashes, under the lock, just before the start (A-M3). The check and the start
+are still not one atomic step: a file changed between them is not seen. The session folder is then made, with
+`script.txt` as a byte-for-byte copy of the script, written new. A refusal at any of these steps makes no session
+folder and leaves the lock free.
 
 ### The disc tree
 
@@ -128,7 +137,9 @@ exFAT) refuses the tree. A tree is a copy under the runtime's root; it is not us
 The session's end, as the command and the replayer read it (`SessionEnd`): the result code (the last line's `rc`, or
 the launcher's exit; `-9` when lazymkv ended it in the `exit-code` form; `-1` when there is none), the cause, the
 processes left (`left`, at least 1 when an output stream outlived the launcher), the seconds, and whether the session
-**ran**.
+**ran**. When the session folder is no longer a real folder after the launch (a link or nothing stands there), nothing
+is read from it and the end says the folder was **replaced**; a folder that is still a real folder but cannot be listed
+is not that, and gives only reasons for what could not be read.
 
 ### What counts as not run (ST-16)
 
@@ -164,11 +175,12 @@ A role is bound by `lazymkv-dev menu bind` (below), which does these things in o
 1. It makes the **command folder** `DIR`. `DIR` must be outside the agent's work folder, real paths compared, and must
    not already hold a file named like the program or like the state. The work folder must not lie in `DIR`, and
    nothing the command trusts may stand in the work folder, which the agent can write anywhere (T8-3): not the
-   runtime file, not the runtime's root, and for a checker not the map's folder (equal paths count as inside).
+   runtime file, not the runtime's root, not the program, and for a checker not the map's folder (equal paths count
+   as inside). Nor may the work folder lie inside the runtime's root (FW-4).
 2. It prepares the **work folder**: `BRIEF.md` (the role's brief), and for the explorer an empty folder `scripts`, for
    the checker the file `ids.txt` (one id on a line, each line ended by a line feed). Each is written new.
-3. It copies the program into `DIR` as a **real copy**, a new file with the program's file name, executable; never a
-   link.
+3. It copies the program into `DIR` as a **real copy**, a new file always named `lazymkv-menu` (with `.exe` on
+   Windows) whatever the program's own file name, executable; never a link.
 4. It writes the **state** file `DIR/lazymkv-menu.state.json` last, so that a half-made binding is "not bound". The
    state pins the SHA-256 of the runtime file (`runtime_sha`, T5-3): a runtime file that has changed since the bind
    stops the role (exit 69).
@@ -213,8 +225,11 @@ or a checker's cap times its ids.
 
 **The shown lines (ST-17).** The driver's log holds a disc's own text, so `play` shows a log line only when it holds one
 of the driver's own words (for example `KEY `, `until `, `SHOT `, `EVENT PLAYLIST`, `EVENT ERROR`, `Exception`), never
-an `EVENT END_OF_TITLE` line. Each shown line is cut to 260 characters, and then every character outside printable ASCII
-is written as `\xNN`, `\uNNNN` or `\UNNNNNNNN`. `check` shows no log line at all.
+an `EVENT END_OF_TITLE` line. In a shown line every character outside printable ASCII is written as `\xNN`, `\uNNNN`
+or `\UNNNNNNNN` first, and then the line is cut to at most 260 bytes as printed (`SHOWN_MAX`), never inside an escape,
+so a cut line can end a few bytes short of 260. When more than 2,000 lines of one log would be shown
+(`SHOWN_LINES_MAX`), only the first 1,000 and the last 1,000 are, with the one line `... K lines not shown ...` between
+them, `K` the number left out (FW-3). `check` shows no log line at all.
 
 **The refusals.** Each is one fixed sentence after `refused: ` that never quotes a file or a script. They are:
 
@@ -227,6 +242,7 @@ is written as `\xNN`, `\uNNNN` or `\UNNNNNNNN`. `check` shows no log line at all
 - `the script is larger than 64 KiB`
 - `the script is not a plain file with one link`
 - `the script holds a character that is not printable ASCII`
+- `line N of the script has a carriage return that is not followed by a line feed`
 - `line N of the script is longer than 500 bytes`
 - `line N of the script has a word longer than 63 bytes`
 - `line N of the script: a shot name must be a letter or two and a number`
@@ -240,17 +256,19 @@ is written as `\xNN`, `\uNNNN` or `\UNNNNNNNN`. `check` shows no log line at all
 
 `SCRIPT` is a path taken from the work folder (an absolute path replaces it). Its real path must lie inside the work
 folder's real path and be read as a plain file with one link and at most 64 KiB (65,536 bytes), and checked again after
-the read. The script must be printable ASCII (a tab, a carriage return and a line feed too); each line at most 500
+the read. The script must be printable ASCII (a tab, a carriage return and a line feed too; a carriage return only
+just before a line feed, B-M3); each line at most 500
 bytes with its line end; each word before a `#` at most 63 bytes; a `shot` name or a `keyshot`'s third word is a shot
 name. The command counts the session `eNNN` (the next number, at most 999), plays it as the session
 `JOB/FOLDER/eNNN`, prints the shown lines, copies each picture the session converted into `work/shots/eNNN/` (the
 folder is made new; `SHOT.png` and `SHOT_half.png`, each re-encoded from a PNG that was read as a plain file) and prints
-the `== session` line.
+the `== session` line. When `work/shots` is not a real folder (a link, also one to nothing, or a file), or
+`shots/eNNN` cannot be made, no picture is copied and the line says `pictures 0`, with exit 0 when `RC` is 0.
 
 ### `check ID` (checker)
 
-`ID` must be one of the ids the state holds. The verb binds no label shot, so a bound check's picture is always the
-log's default shot. The command plays the id's stored script (a map's script, read as a plain
+`ID` must be one of the ids the state holds. `lazymkv-dev menu bind` stores no label shot, so a check bound by it
+always uses the log's default shot. The command plays the id's stored script (a map's script, read as a plain
 file) as the session `JOB/FOLDER/v-ID-N`. It writes the picture of the label's shot (the explorer's `label_shot` for
 the id, or when there is none the log's default shot: the last shot before the last `ENTER`) as `work/shots/ID-N.png`
 and its half size as `work/shots/ID-N_half.png`, both new; if there is no such frame, or a file cannot be written,
@@ -262,7 +280,9 @@ bound by the verb's default). Nothing is printed of the log.
 Every verb holds the standard library's exclusive lock on the state file from its first read to its last write, the
 session included, so one role's sessions run one at a time. Before a session the command saves, in the state, the new
 number, the new `used`, a check's session name and a **mark** `running = {"session": NAME, "until": T}`, where `T` is
-the start plus the session's seconds plus 120. The mark is cleared when the session ends.
+the start plus the session's seconds plus 120. The mark is cleared when the session ends. The mark's time is taken
+before the wait for the root's lock (B-M4), so a session that waited long for the lock and whose command was then
+killed can outlive its mark.
 
 A command that was killed leaves its mark (and, if it was killed after the launcher started, perhaps a session that is
 still running). Nothing here catches a signal. The next command finds the mark when it takes the lock, prints `waiting N
@@ -283,8 +303,8 @@ or that does not parse is the runtime stop (`STOP: the menu runtime changed`, ex
 ### The state file
 
 A JSON object of exactly these 18 keys, at most 1 MiB; a state with a missing, extra or ill-typed key is "not bound".
-The command trusts nothing in it: every number is read within bounds and no content makes the command fail otherwise
-than as "not bound" or a refusal. This example is made up:
+Every value is read within bounds, so no content makes the command panic; what the state names (runtime file, work
+folder, scripts) is trusted. This example is made up:
 
 ```json
 {
@@ -315,9 +335,8 @@ than as "not bound" or a refusal. This example is made up:
 - `profile` is the player's profile of every session (ST-10): `region` is `A`, `B` or `C`, `country` two letters and
   each language three. The verb binds region `A`, country `us` and the languages `eng`.
 - `cap` is an explorer's sessions in all, or a checker's runs of each id (150 and 2 when the bind gives none).
-- `entries` is empty for an explorer. For a checker it maps each id (the state stores them sorted by id; only
-  `ids.txt` keeps the order given) (`play` or `c` and three digits) to `{"script":
-  ABSOLUTE PATH, "label_shot": SHOT NAME or null}`.
+- `entries` is empty for an explorer. For a checker it maps each id (`play` or `c` and three digits; stored sorted,
+  while `ids.txt` keeps the given order) to `{"script": ABSOLUTE PATH, "label_shot": SHOT NAME or null}`.
 - `used` is the sessions counted, plays and checks alike. `names` holds the last number given: the key `e` for an
   explorer, an id for a checker. `checks` maps an id to the names of its counted sessions, in run order.
 - `running` is `null` or the mark. `closed` is set by `close_state` (the caller ends a role with it); a closed state
@@ -333,8 +352,9 @@ it or that can start another program; see the precondition above.
 ## The three developer verbs
 
 All three are verbs of `lazymkv-dev menu`. Each prints ids, counts, numbers and fixed words only: no path, label or
-log line. A usage error prints a usage line and then `lazymkv-dev menu VERB: error: MESSAGE` on stderr and exits 2; an
-unrecognized argument is reported as `lazymkv-dev menu: error: unrecognized arguments: ...` (no verb in the prefix).
+log line, except that a usage error echoes the caller's own arguments. A usage error prints a usage line and then
+`lazymkv-dev menu VERB: error: MESSAGE` on stderr and exits 2; an unrecognized argument is reported as
+`lazymkv-dev menu: error: unrecognized arguments: ...` (no verb in the prefix).
 
 ### `menu tree JOB --out DIR`
 
@@ -350,7 +370,7 @@ lazymkv-dev menu replay MAP --runtime FILE --disc NAME --job NAME [--runs N] [--
 ```
 
 Plays every scripted entry of the map folder `MAP` again, `N` times each (1 to 9, 3 when not given), as the sessions
-`JOB/replay-K/ID-R` of the runtime (`K` is the first free folder number, `R` the run). The player's profile is the map's
+`JOB/replay-N/ID-K` of the runtime (`N` is the first free folder number, `K` the run). The player's profile is the map's
 `made.profile`, each session gets the map's script byte for byte, and a replay keeps no pictures. A run is never played
 again to make it agree (ST-13). It prints one line for each entry, `ID VERDICT runs=N seconds=S`, where `VERDICT` is:
 
@@ -360,12 +380,18 @@ again to make it agree (ST-13). It prints one line for each entry, `ID VERDICT r
 - `not-run`: a run did not run, or there is none;
 - `no-stored-effect`: the map's entry has no stored effect to compare with.
 
-The last line is `REPLAY ok entries=N equal=K` or `REPLAY failed entries=N equal=K`, or `REPLAY failed: REASON` when
-nothing could be played. Without `--apply` the map is never written and the exit is 0 only when every entry is `equal`,
-else 1. With `--apply` the runs are given to the map builder's `apply_replays`, never when a session left a process
-running (FR-14: `REPLAY failed: a session left a process running`) or did not run (`REPLAY failed: a session did not
-run`); then `replay replayed=N failed=N` comes before the last line, which is `REPLAY ok` with exit 0 when the apply
-succeeded, whatever it promoted (T6-1: the word follows the exit code), and the exit is 1 when it was refused.
+A session that started and did not run is a `not-run` run of its entry, and the replay goes on.
+
+The last line is `REPLAY ok entries=N equal=K` or `REPLAY failed entries=N equal=K`, or `REPLAY failed: REASON`, alone
+and with exit 1, with or without `--apply`, when the replay ended early: nothing could be played (a map without a
+profile, an unknown id, a folder that exists), a session was refused and never started (the refusal's own fixed
+words, such as `the disc is not a folder of the runtime` or `the runtime's files changed`; FW-5), a session left a
+process running (`a session left a process running`, at the first such run; FW-6), or a session folder was replaced
+(`a session folder was replaced`). Without `--apply` the map is never written and the exit is 0 only when every entry
+is `equal`, else 1. With `--apply` the runs are given to the map builder's `apply_replays`, never when a session did not
+run (`REPLAY failed: a session did not run`); then `replay replayed=N failed=N` comes before the last line, which is
+`REPLAY ok` with exit 0 when the apply succeeded, whatever it promoted (T6-1: the word follows the exit code), and the
+exit is 1 when it was refused.
 
 ### `menu bind explorer|checker DIR ...`
 
@@ -376,11 +402,13 @@ lazymkv-dev menu bind explorer|checker DIR --runtime FILE --disc NAME --job NAME
 
 Binds a role as described under "How a role is bound". `DIR` is the **command folder**, not a state file (T8-1). It
 refuses first, before anything is made or written, everything it can know in advance: a bad argument (exit 2), the
-program, the map and its ids, the binding, the places of T8-3, a `DIR` that holds a file named like the program or the
-state file, and a work folder that already holds `BRIEF.md`, `scripts` or `ids.txt`. Then, in order, it makes `DIR`
-when it is missing (only its last part; its parent must exist); prepares the work folder (`BRIEF.md`, then `scripts` or
-`ids.txt`, each new; the work folder is made when missing); copies the program into `DIR` as a new file, never over
-one, keeping its file name, with the mode `rwxr-xr-x` where the system has modes; and writes
+program, the map and its ids, the binding, the places of T8-3 (and a program or a work folder in the wrong place,
+FW-4 and FW-8), a `DIR` that holds a file named like the program or the state file, a work folder that already holds
+`BRIEF.md`, `scripts` or `ids.txt`, and, when the runtime file parses, a role's folder `ROOT/run/JOB/FOLDER` that
+exists already or a disc that is not a folder of the runtime (FW-7). Then, in order, it makes `DIR` when it is missing
+(only its last part; its parent must exist); prepares the work folder (`BRIEF.md`, then `scripts` or `ids.txt`, each
+new; the work folder is made when missing); copies the program into `DIR` as a new file, never over one, always named
+`lazymkv-menu` (with `.exe` on Windows), with the mode `rwxr-xr-x` where the system has modes; and writes
 `DIR/lazymkv-menu.state.json` last. The program is `--program FILE`, else the file named `lazymkv-menu` (with `.exe` on
 Windows) in the folder of the running `lazymkv-dev`.
 
@@ -390,11 +418,13 @@ made, last made first: the copy, `scripts` or `ids.txt`, `BRIEF.md`, and `DIR` o
 empty. Only what the call made is touched: a `DIR`, a work folder or a file that was there before stays as it was, and
 the work folder itself stays even when this call made it. If something cannot be removed, the reason ends
 `; a leftover could not be removed`, and that leftover may block a retry until it is removed by hand. In every other
-failure nothing the call made stays, so the same bind can be run again once the cause is gone. A bind that is refused
+failure, apart from the work folder, nothing the call made stays, so the same bind can be run again once the cause is
+gone. A bind that is refused
 before the first thing is made makes nothing at all.
 
-- `--folder` is `explorer-1` or `checker-1` when not given. `--cap` is 150 sessions for the explorer and 2 runs of each
-  id for the checker. `--maxsec` is 300. The profile is region `A`, country `us`, languages `eng`.
+- `--folder` is `explorer-1` or `checker-1` when not given; it must not exist yet below `ROOT/run/JOB`. `--cap` is
+  150 sessions for the explorer and 2 runs of each id for the checker; session numbers end at 999 (`e999`,
+  `v-ID-999`) whatever the cap. `--maxsec` is 300. The profile is region `A`, country `us`, languages `eng`.
 - For the checker, `--map` and `--ids` are required and the entries are the map's stored scripts of the ids, in the
   order given, each id once; an id the map has no script for, and `play`, are left out, and `ids.txt` lists the ids that
   were kept. `--map` and `--ids` with the explorer are a usage error.
@@ -404,7 +434,9 @@ It prints `BIND ok` and exits 0, or `BIND failed: REASON` and exits 1. `REASON` 
 read`, `no id has a script in the map`, `the disc, the job and the folder must be plain names`, `the cap must be at
 least 1`, `the runtime file does not read`, `the command folder must not be inside the work folder`, `the work folder is
 inside the command folder`, `the runtime file is inside the work folder`, `the runtime root is inside the work folder`,
-`the map is inside the work folder`, `the command folder cannot be made`, `the command folder holds the program or the
+`the map is inside the work folder`, `the work folder is inside the runtime root`, `the program is inside the work
+folder`, `the role's folder exists already`, `the disc is not a folder of the runtime`, `the command folder cannot be
+made`, `the command folder holds the program or the
 state file already`, `the work folder already holds a file this bind would write`, `the work folder cannot be prepared`,
 `the program cannot be copied`, or a refusal of the state's own binding (`the state file ...`). A usage error (a missing
 argument, a role that is not `explorer` or `checker`, a `--cap` below 1, a `--maxsec` outside 1 to 3,600, an empty id in

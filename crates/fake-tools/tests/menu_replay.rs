@@ -251,17 +251,64 @@ fn the_verb_with_apply_promotes_the_entries_and_prints_the_counts_before_the_las
 }
 
 #[test]
-fn apply_is_refused_when_a_run_left_a_process() {
+fn a_run_that_left_a_process_ends_the_replay_and_the_verb_fails_with_or_without_apply() {
+    // FW-6: a session that left a process running ends the replay at once; no line of an entry is printed.
     let m = runtime_with("replay-verb-left", "last-line", Some("left"));
     let map_dir = made_map(&m, true);
-    let entries = replay(&m, &map_dir, 1).unwrap();
-    assert!(entries.iter().flat_map(|e| &e.runs).all(|run| run.left == 1));
+    assert_eq!(replay(&m, &map_dir, 3), Err("a session left a process running".to_string()));
+    assert!(m.session_dir("job/replay-1/play-1").is_dir() && !m.session_dir("job/replay-1/play-2").exists());
     let before = fs::read(map_dir.join(FILE_NAME)).unwrap();
-    let (code, out, err) = verb(&m, &map_dir, &["--apply"]);
-    assert_eq!((code, err.as_str()), (1, ""), "{out}");
-    assert_eq!(out.lines().last(), Some("REPLAY failed: a session left a process running"), "{out}");
-    assert!(!out.contains("replay replayed"), "{out}");
+    for more in [&[][..], &["--apply"][..]] {
+        let (code, out, err) = verb(&m, &map_dir, more);
+        assert_eq!((code, out.as_str(), err.as_str()), (1, "REPLAY failed: a session left a process running\n", ""));
+    }
     assert_eq!(fs::read(map_dir.join(FILE_NAME)).unwrap(), before);
+}
+
+#[test]
+fn a_disc_that_is_not_a_folder_of_the_runtime_ends_the_replay_with_its_words() {
+    // FW-5: a refused session ends the replay with the refusal's words.
+    let m = runtime("replay-wrong-disc", "last-line");
+    let map_dir = made_map(&m, true);
+    let wrong = ReplayPlan { disc: "d09", ..plan(&map_dir, 1) };
+    let refused = replay_map(&m.rt, &*native_guard(), &|| false, &wrong);
+    assert_eq!(refused, Err("the disc is not a folder of the runtime".to_string()));
+    let mut argv: Vec<String> = ["menu", "replay"].map(String::from).to_vec();
+    argv.push(map_dir.to_str().unwrap().to_string());
+    argv.extend(["--runtime", m.runtime_file.to_str().unwrap(), "--disc", "d09", "--job", "job"].map(String::from));
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = lazymkv_dev::dispatch(&Ctx::for_test(&m.scratch.0), &argv, &mut out, &mut err);
+    let (out, err) = (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap());
+    let failed = "REPLAY failed: the disc is not a folder of the runtime\n";
+    assert_eq!((code, out.as_str(), err.as_str()), (1, failed, ""));
+}
+
+#[test]
+fn a_session_folder_replaced_by_a_link_ends_the_replay() {
+    let m = runtime_with("replay-link-folder", "last-line", Some("link-folder"));
+    let map_dir = made_map(&m, true);
+    let ended = replay(&m, &map_dir, 3);
+    if m.session_dir("job/replay-1/play-1-moved").is_dir() && !m.session_dir("job/replay-1/play-1").exists() {
+        eprintln!("skipped: this system cannot make a link here");
+        return;
+    }
+    assert_eq!(ended, Err("a session folder was replaced".to_string()));
+    assert!(!m.session_dir("job/replay-1/play-2").exists(), "no run after it");
+}
+
+#[test]
+fn a_session_folder_swapped_for_a_new_real_folder_gives_another_script_and_the_replay_goes_on() {
+    // C-M8(b): a new real folder in the session's place cannot be told from the session's own; the run reads no
+    // script there, so its effect is "another script" and the entry is not equal.
+    let m = runtime_with("replay-swap-folder", "last-line", Some("swap-folder"));
+    let map_dir = made_map(&m, true);
+    let map = load_map(&map_dir).unwrap();
+    let entries = replay(&m, &map_dir, 2).unwrap();
+    assert_eq!(names(&entries), ["play", "c001"]);
+    for entry in &entries {
+        assert!(entry.runs.iter().all(|run| run.ran && run.effect == Err("another script".to_string())));
+        assert_ne!(verdict(&map, entry), Verdict::Equal);
+    }
 }
 
 #[test]

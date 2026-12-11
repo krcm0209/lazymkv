@@ -21,6 +21,9 @@ use super::session::{run_session, Pictures, SessionRefused, SessionRequest};
 use super::{plain_name, Profile, SESSIONS_DIR};
 use crate::menu_build::{load_map, script_problem, ReplayRun, SCRIPT_MAX_BYTES};
 
+/// The words a replay ends with when a session left a process running (FW-6, FR-14).
+pub const LEFT_RUNNING: &str = "a session left a process running";
+
 /// What to replay: the map folder, the disc tree's name, the job and the folder below `ROOT/run/JOB` that is to hold
 /// the sessions (it must not exist), the ids to replay (`None` for every scripted entry), the runs of each entry and
 /// the seconds each session is given (ST-7).
@@ -47,16 +50,16 @@ pub struct ReplayPlan<'a> {
 pub struct RunOutcome {
     /// The session's name below `ROOT/run/JOB`: `FOLDER/ID-K`, the name `apply_replays` is given.
     pub session: String,
-    /// The session's result code; -1 for a session that was refused.
+    /// The session's result code.
     pub exit: i32,
-    /// Whether the session counts as run (ST-16); false for a session that was refused.
+    /// Whether the session counts as run (ST-16).
     pub ran: bool,
-    /// The processes the session left behind (FR-14); 0 for a session that was refused.
+    /// The processes the session left behind (FR-14); always 0, since a run that left one ends the replay (FW-6).
     pub left: u32,
     /// The seconds the session took.
     pub seconds: f64,
-    /// The effect the session's log gives, or the reason it gives none (the log's own fixed words, or the words of the
-    /// refusal).
+    /// The effect the session's log gives, or the reason it gives none (the log's own fixed words, or `another
+    /// script`).
     pub effect: Result<Effect, String>,
 }
 
@@ -84,7 +87,7 @@ pub enum Verdict {
     NoStoredEffect,
 }
 
-/// The reason a session's refusal gives as the run's failure (fixed words).
+/// The words a session's refusal ends the replay with (fixed words, no path; FW-5).
 fn refusal_words(refused: SessionRefused) -> String {
     match refused {
         SessionRefused::Name(words) => words.to_string(),
@@ -122,12 +125,14 @@ fn script_kept(folder: &Path, script: &[u8]) -> bool {
 /// Plays the map's scripted entries `plan.runs` times each, one session after the other (ST-7: the session
 /// `JOB/FOLDER/ID-K`, K from 1), and gives each entry's runs in the order `apply_replays` would process them. The
 /// profile is the map's `made.profile` (ST-10) and each session is given the map's script byte for byte (FR-9) and
-/// keeps no picture (ST-11). A session that is refused is a run that did not run, with the refusal's words as its
-/// effect's error; a runtime whose files changed ends the replay. Err is a fixed sentence: the map does not read, it
-/// names no player profile, a name is not plain, the folder exists, the script of a replayed entry cannot be read, an
-/// id of `only` names no scripted entry, there is nothing to replay, `cancel` says so before a run (`cancelled`), the
-/// runtime changed, or a session folder was replaced while its run went on. A run whose session folder no longer holds
-/// the map's script byte for byte gives no effect (`another script`, FR-9). Nothing is written to the map.
+/// keeps no picture (ST-11). A session that started and did not run is a run that did not run (ST-16). Err is a fixed
+/// sentence: the map does not read, it names no player profile, a name is not plain, the folder exists, the script of
+/// a replayed entry cannot be read, an id of `only` names no scripted entry, there is nothing to replay, `cancel` says
+/// so before a run (`cancelled`), `run_session` refused a session (its own fixed words, such as `the disc is not a
+/// folder of the runtime` or `the runtime's files changed`; FW-5), a session folder was replaced while its run went on
+/// (C-M1), or a session left a process running (`LEFT_RUNNING`, FW-6). Each of these ends the replay at once. A run
+/// whose session folder no longer holds the map's script byte for byte gives no effect (`another script`, FR-9).
+/// Nothing is written to the map.
 pub fn replay_map(
     rt: &Runtime,
     guard: &dyn ProcessGuard,
@@ -178,30 +183,24 @@ pub fn replay_map(
                 maxsec: plan.maxsec,
                 pictures: Pictures::Drop,
             };
-            runs.push(match run_session(rt, guard, cancel, &req) {
-                Ok(end) if end.skipped.iter().any(|(name, _)| name == ".") => {
-                    return Err("a session folder was replaced".to_string());
-                }
-                Ok(end) => RunOutcome {
-                    session,
-                    exit: end.exit,
-                    ran: end.ran,
-                    left: end.left,
-                    seconds: end.seconds,
-                    effect: if script_kept(&end.folder, script) {
-                        effect_of(&parse(&end.log)).map_err(str::to_string)
-                    } else {
-                        Err("another script".to_string())
-                    },
-                },
-                Err(SessionRefused::RuntimeChanged(_)) => return Err("the runtime's files changed".to_string()),
-                Err(refused) => RunOutcome {
-                    session,
-                    exit: -1,
-                    ran: false,
-                    left: 0,
-                    seconds: 0.0,
-                    effect: Err(refusal_words(refused)),
+            let end = run_session(rt, guard, cancel, &req).map_err(refusal_words)?;
+            if end.replaced {
+                return Err("a session folder was replaced".to_string());
+            }
+            // FW-6: no later session may overlap a process the disc's program left in this root.
+            if end.left >= 1 {
+                return Err(LEFT_RUNNING.to_string());
+            }
+            runs.push(RunOutcome {
+                session,
+                exit: end.exit,
+                ran: end.ran,
+                left: end.left,
+                seconds: end.seconds,
+                effect: if script_kept(&end.folder, script) {
+                    effect_of(&parse(&end.log)).map_err(str::to_string)
+                } else {
+                    Err("another script".to_string())
                 },
             });
         }

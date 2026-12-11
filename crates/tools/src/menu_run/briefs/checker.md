@@ -45,24 +45,24 @@ lazymkv-menu check c003
 ```
 
 The picture is then in your working folder as `shots/c003-1.png` (1920x1080) and `shots/c003-1_half.png`
-(960x540, enough for most reading); the number after the id is the run. When no picture could be taken the line
-ends `picture none`. Nothing else is printed: no log, no name of what the item is.
+(960x540, enough for most reading). The number after the id names the picture; it is not a count of your runs
+(after a refusal it can skip a number), so count your own runs. When no picture could be taken the line ends
+`picture none`. Nothing else is printed: no log, no name of what the item is.
 
 One `lazymkv-menu check` takes about 30 to 45 seconds and can take up to about six minutes. Let the command finish:
 run it in the foreground, never in the background, and never cut it short. When another `lazymkv-menu` command of
 yours is still running, the new one waits, printing nothing, until the other has ended, and then runs.
 `lazymkv-menu` may first print `waiting N s for an earlier session to end`: that is normal after a call that was cut
-off; it waits N seconds and then runs, so that call takes N seconds longer. If a call is cut off all the same: a call
-cut off while it waited had counted nothing, and running the same command again waits only for the time that is
-left; a call cut off after its run started has used one of the id's two runs, and the next call may first wait for
-that run to end.
+off; it waits N seconds and then runs, so that call takes N seconds longer. If a call is cut off all the same, run
+the same command again; a call cut off while waiting used nothing, one cut off after its run started used one of the
+id's two runs and its picture is lost.
 
 Its exit codes:
 
 - 0: it ran.
 - 1: the player failed (there may be no picture; the run is counted).
-- 64: nothing ran and nothing was counted; it prints one line. A refusal's line starts with `refused: ` and says
-  why: an id that is not in your list (`refused: not an id of this check`), or a run too many
+- 64: nothing ran and nothing was counted (the waiting line above may come first). A refusal's line starts with
+  `refused: ` and says why: an id that is not in your list (`refused: not an id of this check`), or a run too many
   (`refused: ID has been run 2 times already`). These refusals are not about the id you gave:
   - `refused: the session could not be started` or `refused: session NAME already exists`: run the same id once
     more; if the line comes again, leave that id out of your answer.
@@ -70,8 +70,9 @@ Its exit codes:
     your answer.
   - `refused: the state is closed`: run nothing more and write your answer with the ids you have checked.
 
-  One line of this code does not start with `refused: `: after `lazymkv-menu: not bound to a job`, run nothing more
-  and write your answer with the ids you have checked.
+  Two lines of this code do not start with `refused: `. After `lazymkv-menu: not bound to a job`, run nothing more
+  and write your answer with the ids you have checked. A line that starts with `usage: ` comes only when the command
+  is given no verb.
 - 69: it prints `STOP: the menu runtime changed`: run nothing more and write your answer at once with the ids you
   have checked, leaving out the others.
 - 75: it prints `session stop reached`: run nothing more and write your answer with the ids you have checked.

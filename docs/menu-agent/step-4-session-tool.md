@@ -29,8 +29,8 @@ do it with, and to check that a map's stored scripts still give their stored eff
   `status`, bound to one role by a state file beside the program.
 - **The replayer** (`replay.rs`): plays a map's scripted entries again and judges each entry against the effect the
   map stores, in the form the map builder's `apply_replays` reads.
-- **The three briefs** (`briefs.rs` and `briefs/*.md`): what the explorer, the checker and the reader are told, with
-  every fact they state tied to the code by a test.
+- **The three briefs** (`briefs.rs` and `briefs/*.md`): what the explorer, the checker and the reader are told. The
+  lines, codes, limits and refusals a brief states are held to the code by tests; the rest is typed text.
 - **Three developer verbs** of `lazymkv-dev menu`: `tree`, `replay` and `bind`.
 - **A stand-in runtime** for tests (`fake-menu-runtime` in the `fake-tools` crate): a small program that plays a
   made-up menu so that the session code can be tested without a disc or a launcher.
@@ -77,8 +77,8 @@ answers above.
 - **ST-1 (the scope).** Question 1's answer. With it, the split of `build_all` (FR-1) and the recognition of text on a
   frame (MB-8) move to step 5's first pull request, which is the first to need them. If wrong: the builder's
   `build_all` stays one call for now, and the briefs meet an agent only as far as question 2 goes. Everything in this
-  pull request would have been about twice the code in one review, and a proof with agents that costs tokens before the
-  session tool is proven on Windows.
+  pull request. The other way: about twice the code in one review, and a proof with agents that costs tokens before
+  the session tool is proven on Windows.
 - **ST-2 (the agent's try).** Question 2's answer: one start of an agent program, the explorer only, on one disc, for
   counts (sessions used, refusals met, choices found) and no pass mark. If wrong: a fault in the brief is found in
   step 5 instead of here. Cost of the try: about 40 minutes and about 5 USD of the owner's tokens.
@@ -127,9 +127,11 @@ answers above.
   default 300). The wait is only in `play` and `check`, after the runtime check.
 - **ST-16 (what counts as not run).** With a last line: the causes `refused`, `folders` and `setup`, and an exit of 66
   (the driver could not prepare Java). Without one: no `log.txt` in the session folder. A session that did not run is
-  not counted against the agent and is written into the state as a fault. If wrong: none known.
+  not counted against the agent and is written into the state as a fault. If wrong: with an `exit-code` runtime "ran"
+  means only that `log.txt` exists, so an exit of 66 with a log is counted against the agent (with `last-line` it is
+  not), and the disc's own program can write `log.txt`.
 - **ST-17 (shown lines are plain ASCII).** A character of a log line outside printable ASCII is shown as an escape. The
-  trial escaped only what Python calls unprintable. If wrong: text in another script reaches the agent as escapes; an
+  trial escaped only what Python calls unprintable. If wrong: text in another alphabet reaches the agent as escapes; an
   agent reads labels from pictures, not from the log.
 - **ST-18 (the stand-ins need a sparse file).** On Windows a stand-in is marked sparse before it gets its length, and a
   file system that refuses the mark refuses the tree. If wrong: no tree on a volume without sparse files (FAT, exFAT);
@@ -228,19 +230,22 @@ tasks, BL-1 for the starting counts, the rest while a task was built or reviewed
 - **T6-1 (the replay's last word follows the exit).** With `--apply`, the last line's word follows the exit code
   (`REPLAY ok` when the apply succeeded), and `cancel` is looked at before each run (a cancel ends the replay as an
   error). Why: a line that says failed with exit 0 contradicts itself. If wrong: none known.
-- **T6-2 (`--apply` is refused for runs that did not run).** `--apply` is refused when any run did not run, as it is
-  when a process was left, and a session folder that was replaced during a replay ends the replay. Why: the map builder
-  reads only `log.txt`, so it could promote an entry that the verdict calls `not-run`. If wrong: one run that did not
-  run refuses the apply of the whole replay, and a replay has to be run again. No test covers a replaced session folder
-  (the stand-in cannot make one).
+- **T6-2 (`--apply` is refused for runs that did not run).** `--apply` is refused when any run did not run, and a
+  session folder that was replaced during a replay ends the replay (a process left now ends it too, FW-6). Why: the map
+  builder reads only `log.txt`, so it could promote an entry that the verdict calls `not-run`. If wrong: one run that
+  did not run refuses the apply of the whole replay, and a replay has to be run again. A folder replaced by a link is
+  tested with the stand-in's `link-folder` fault; a folder swapped for a new real folder cannot be told from the
+  session's own and gives "another script" (the `swap-folder` fault).
 - **T6-3 (the script is read back).** After each run the session's `script.txt` is read back and judged: a script that
   was rewritten is an error of that run's effect. Why: without it a rewritten script is `equal` here and "another
   script" in the builder (FR-9). If wrong: one more read of a file in an untrusted folder for each run.
 - **T7-1 (the briefs' facts are held by code).** The three lines the command prints (the session line, the check line
   and the waiting line) and the checker's runs for each id (`CHECK_RUNS_DEFAULT`) are made by small public functions and
   a constant of `command.rs`, which the command itself uses and the briefs' tests call; the half size of a picture is
-  derived from `ppm::half`. Why: a fact checked as typed text would not fail if the code changed it. If wrong: three
-  more public items in `command.rs`.
+  derived from `ppm::half`. After the whole-branch review the answer's limits, the shown lines' bounds and the session
+  and shot names are held the same way. The lines, codes, limits and refusals a brief states are held by tests; the
+  rest is typed. Why: a fact checked as typed text would not fail if the code changed it. If wrong: three more public
+  items in `command.rs`.
 - **PL-1 (the plan's text is not rewritten).** The approved plan's text of ST-8 stays as approved; T5-2 is recorded here
   and in `menu-command.md` as a change from ST-8. Why: the plan is what the owner approved. If wrong: a reader of the
   plan alone sees the old binding.
@@ -256,15 +261,68 @@ tasks, BL-1 for the starting counts, the rest while a task was built or reviewed
   copy behind, so the same bind could not be run again and the caller had to clean up by hand. If wrong: a removal
   that fails leaves a leftover that the caller must remove; the work folder itself stays when this call made it.
 - **T8-3 (nothing the command trusts stands in the work folder).** The bind refuses `the work folder is inside the
-  command folder`, `the runtime file is inside the work folder`, `the runtime root is inside the work folder` and, for
-  a checker, `the map is inside the work folder` (real paths, equal counts as inside), both in the verb before it
-  makes anything and in `bind_explorer` and `bind_checker`. Why: the agent writes anywhere in its work folder, so
-  nothing the command trusts may stand there. If wrong: four more refusals; a set-up that keeps a map under the work
-  folder must move it.
+  command folder`, `the runtime file is inside the work folder`, `the runtime root is inside the work folder`, `the
+  work folder is inside the runtime root` (FW-4) and, for a checker, `the map is inside the work folder` (real paths,
+  equal counts as inside), both in the verb before it makes anything and in `bind_explorer` and `bind_checker`. Why:
+  the agent writes anywhere in its work folder, so nothing the command trusts may stand there. If wrong: five more
+  refusals; a set-up that keeps a map under the work folder must move it.
 - **T8-4 (the verb's checks are public items).** This task made these items of `command.rs` public: `check_bind`,
   `check_scripts`, `work_taken`, `prepare_work`, `LEFTOVER`, `EXPLORER_CAP_DEFAULT`, `CHECK_RUNS_DEFAULT`,
   `session_line`, `check_line` and `waiting_line`. Why: the verb must refuse before it writes, the defaults were typed
   in two places, and the briefs' tests call the three line functions. If wrong: none known.
+- **T8-5 (the notes name the branch).** The first line of these notes keeps the branch's real name, as the merged map
+  builder's notes do. Why: a reader finds the work by it. If wrong: the branch prefix names an agent program in a
+  public file.
+- **P9-1 (the agent's command is proven with an agent-made map).** The Mac proof's `play` and `check` use the first
+  disc's map made by the map builder's proof, not the hand-made key map; the replays keep the key maps. Why: the key
+  map was made before agent mode, and all its shot names fall outside the command's rule, so `play` refuses its
+  scripts and `check` gives no picture; `lazymkv-menu` is for agent mode's own maps. If wrong: the plan's words "the
+  key map's Play script" are not followed, and a map made before agent mode gets no picture from `check`.
+- **FW-1 (the briefs' forbidden words stay as they are).** The list in `briefs.rs` that keeps an agent program's name
+  out of the briefs keeps that name. Why: the merged design already names the program, the list is what holds ST-10,
+  and it is neither credit nor private data. If wrong: one more public file names the program.
+- **FW-2 (the launcher gets nothing of the caller's environment on Unix).** On Unix the launcher starts with an empty
+  environment but for `PATH=/usr/bin:/bin`, through a field of the platform's `Spawn` (`bare_env`) that no other
+  caller sets; on Windows the guard's list of passed names stays. Why: T5-2 counts an agent that can set a variable on
+  its one command inside the threat, and a variable reaching the launcher (a Java option, a search path) is exactly
+  that. If wrong: a launcher that needs a variable of the caller's stops working; on Windows the listed names' values
+  still come from the caller.
+- **FW-3 (a bound on what `play` shows).** At most 2,000 log lines: the first 1,000 and the last 1,000 with the one
+  line `... K lines not shown ...` between them; a shown line is at most 260 bytes as printed, cut after its escapes
+  and never inside one. Why: a disc's program must not flood the agent or push the `== session` line out of view, and
+  the end of a log holds the result. If wrong: the middle of a flood is lost, and a line in another alphabet shows
+  about 43 characters.
+- **FW-4 (no work folder inside the runtime's root).** The bind refuses `the work folder is inside the runtime root`.
+  Why: the root holds the sessions and the trees the command trusts. If wrong: one more refusal.
+- **FW-5 (a refused session ends the replay).** A session that `run_session` refuses (it never started) ends the replay
+  at once with `REPLAY failed: REASON`, exit 1, with or without `--apply`; a session that started and did not run
+  stays a `not-run` run. Why: every later session would meet the same refusal, and its reason was never shown. If
+  wrong: one refusal ends a long replay that might have gone on.
+- **FW-6 (a left process ends the replay).** The first run that left a process ends the replay with `REPLAY failed: a
+  session left a process running`, exit 1, with or without `--apply`. Why: the next session would overlap a disc's
+  program still alive in the same root, and FR-14 held only on the apply path. If wrong: a process falsely counted as
+  left (an output stream held open by a harmless process) now ends a replay.
+- **FW-7 (two more early refusals of the bind).** When the runtime file parses, the bind refuses `the role's folder
+  exists already` and `the disc is not a folder of the runtime` before it makes anything. Why: both give a binding
+  that looks right and then refuses every session. If wrong: two more refusals.
+- **FW-8 (the bound copy's name and place).** The copy is always named `lazymkv-menu` (with the system's suffix),
+  whatever `--program`'s file name, and a program inside the work folder is refused. Why: the briefs and the harness
+  name one command, and the agent can write anything in its work folder. If wrong: none known.
+- **FW-9 (four limits left to step 5).** No code: the known limits below say that the briefs name the command bare,
+  that the briefs' numbers are the defaults', that the verb binds one fixed profile and that it stores no label shot.
+  Why: all four are settled where the agent is started, which this pull request stops short of. If wrong: a developer
+  who binds with other numbers hands the agent a brief whose numbers are not the bound ones.
+- **Parked at the whole-branch review.** Real, but nothing in this pull request builds on them; each stays a deferred
+  minor for step 5:
+  - A-M5: a failed wait for the launcher is reported as a failed start, and the session folder is removed.
+  - A-M6: a `last-line` session the tool had to kill counts as run even without a log (ST-16 stands).
+  - A-M9: no bound on the work of converting pictures (500 large pictures); the lock is free by then.
+  - A-M10: the stand-in has no `time` fault; the Windows proof covers a session ended at its time cap.
+  - B-M5: the state's 1 MiB limit is not held at the bind (out of reach at the defaults).
+  - B-M6: a picture copy that failed shows as `pictures 0`, like a session that took no picture.
+  - B-M7: `write_frame`'s clean-up goes through the path again (the `shots` race class).
+  - B-M9: no test of two commands at once, or of a kill between the saved mark and the session.
+  - D-M13: the ST-10 test forbids only two phrases; short words would match ordinary text.
 
 ## Known limits
 
@@ -293,8 +351,36 @@ tasks, BL-1 for the starting counts, the rest while a task was built or reviewed
   build must still start only after every contained process of every session has ended.
 - **The Windows code of this pull request is first compiled and first run by CI.** That is the code behind
   `cfg(windows)`, the sparse stand-ins among it; the Mac cannot build for Windows.
-- **Two cases have no test.** A session folder replaced during a replay, and a launcher that says "did not run" beside a
-  log that holds the stored effect: the stand-in runtime cannot make either.
+- **One case has no test.** A launcher that says "did not run" beside a log that holds the stored effect: the stand-in
+  runtime cannot make it. A session folder replaced by a link during a session or a replay is tested (the stand-in's
+  `link-folder` fault); one swapped for a new real folder cannot be told from the session's own folder, and its run
+  gives "another script" (the `swap-folder` fault).
+- **A variable set on `lazymkv-menu` itself is outside the binding** (T5-2). The launcher gets nothing of the caller's
+  environment on Unix (FW-2), but a variable set on the command when it is started (a loader variable, say) acts on
+  the command itself, before any code of it runs. The real boundary is the agent's harness, which step 5 sets up.
+- **The briefs name the command by its bare name** (FW-9 a), while the binding holds only the bound copy reached by
+  its own path. Step 5 must make that name mean the bound copy and nothing else, and must not let the agent set a
+  variable on it.
+- **The briefs' numbers are the defaults'** (FW-9 b). A bind with another `--maxsec`, or a checker's `--cap` other than
+  2, gives the agent a brief whose numbers are not the bound ones.
+- **The verb binds one fixed profile** (FW-9 c): region A, country us and language eng, with no flag. A disc of another
+  region cannot be explored through it, and "the language is the user's" (ST-10) is step 5's to carry.
+- **The verb stores no label shot** (FW-9 d), so a bound check's picture is the log's default shot. That is the wrong
+  frame when the explorer took a shot between selecting and Play; step 5 must pass the label shots.
+- **Some brief facts rest on the trial** and cannot be checked in this repository: the script language, the forms of
+  the log lines, the frame size and the seconds a session takes.
+- **`lazymkv-menu` is for agent mode's own scripts and maps** (P9-1). A map made before agent mode, whose shot names are
+  not one or two letters and one to three digits, has its scripts refused by `play`, and `check` gives it no picture
+  (`picture none`). The replayer is not affected.
+- **On Unix only the launcher is ended at the cap**, not what it started (A-M4): a process the launcher started can
+  outlive the session, and the root's lock is free once the launcher has ended.
+- **Windows CI may not run Review Focus 1's link cases.** A runner without the right to make links skips the log that is
+  a link (`a_log_that_is_a_link_gives_an_empty_log_and_a_reason`), the picture that is a link
+  (`a_picture_that_is_a_link_or_whose_output_exists_is_skipped_with_its_reason`), the session folder replaced by a link
+  and the link parts of the folder and script tests; each prints a skip line instead (A-M10).
+- **A sparse stand-in needs a file system with sparse files.** On a Unix file system without them (HFS+, exFAT, FAT)
+  `make_sparse_file` takes the full size or fails; nothing refuses it there. Only Windows refuses a volume that does
+  not take the mark (A-M7).
 
 ## Proofs
 

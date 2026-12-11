@@ -138,7 +138,15 @@ pub struct Spawn {
     /// `MemoryLimited` never raises a limit a spawn already carries (the review of pull request #21 (X10)).
     /// Def: T6-1. Use: T6-1.
     pub memory_limit: Option<u64>,
+    /// True: on Unix the child gets nothing of this process's environment but `PATH` set to `BARE_PATH`, and then
+    /// `env`. On Windows the field changes nothing: the guard's own rule (`security::CHILD_ENV_NAMES`) applies as it
+    /// does to every spawn. False, the default, keeps what every spawn got before. Only the menu session's launcher
+    /// sets it, so that no variable of the agent's reaches the launcher or what it contains (FW-2). Def: FW-2.
+    pub bare_env: bool,
 }
+
+/// The one variable a spawn with `Spawn::bare_env` gets on Unix: `PATH`, set to this (FW-2).
+pub const BARE_PATH: &str = "/usr/bin:/bin";
 
 /// A process runner that starts every spawn through another with `Spawn::memory_limit` held to one limit at most, and
 /// changes no other field: a spawn with no limit gets it, and a spawn that carries a lower one keeps it, since the
@@ -436,8 +444,10 @@ pub fn rename_replacing(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Makes the file `path` new, of length `len`, taking no space for its bytes where the system allows it (ruling ST-18).
 /// It never opens an existing file: one that is there is `ErrorKind::AlreadyExists`. On Windows the file is first
-/// marked sparse with `DeviceIoControl(FSCTL_SET_SPARSE)`, and a refused mark is the error; elsewhere a file whose
-/// length is set past its end is sparse already. Then the length is set. A failure after the file was made removes
+/// marked sparse with `DeviceIoControl(FSCTL_SET_SPARSE)`, and a refused mark is the error. Elsewhere nothing is
+/// marked: a file whose length is set past its end is sparse on a file system that has sparse files (APFS, ext4,
+/// XFS, Btrfs), while one without them (HFS+, exFAT, FAT) takes the full size or fails, and nothing here refuses it
+/// (A-M7). Then the length is set. A failure after the file was made removes
 /// it, best effort, and returns that failure's error. Def: ST-18. Use: the disc tree's stand-ins for clips.
 pub fn make_sparse_file(path: &Path, len: u64) -> io::Result<()> {
     let file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
@@ -603,7 +613,7 @@ mod tests {
     fn a_memory_limited_guard_sets_the_limit_and_changes_nothing_else() {
         let seen = Seen(Mutex::new(Vec::new()));
         let spawn = Spawn { program: "p".into(), args: vec!["a".into()], env: vec![("K".into(), "V".into())],
-            below_normal: true, cwd: Some("d".into()), memory_limit: None };
+            below_normal: true, cwd: Some("d".into()), memory_limit: None, bare_env: false };
         assert!(MemoryLimited::new(&seen, 4096).spawn(&spawn).is_err());
         let got = seen.0.lock().unwrap().remove(0);
         assert_eq!(got.memory_limit, Some(4096));
@@ -626,5 +636,6 @@ mod tests {
         assert!(spawn.args.is_empty());
         assert!(spawn.env.is_empty());
         assert!(!spawn.below_normal);
+        assert!(!spawn.bare_env);
     }
 }

@@ -34,6 +34,10 @@ const LOG_NAME: &str = "log.txt";
 const STDOUT_NAME: &str = "stdout.txt";
 /// The driver's persistent storage in the session folder.
 const STATE_NAME: &str = "state";
+/// The skipped entry's reason of a session folder that is no longer a real folder (`SessionEnd::replaced`).
+pub const FOLDER_REPLACED: &str = "session folder replaced";
+/// The refusal of a disc tree, or a `ROOT/disc`, that is not a real folder; `menu bind` refuses with it too (FW-7).
+pub const DISC_NOT_A_FOLDER: &str = "the disc is not a folder of the runtime";
 
 /// Whether a session's pictures are converted and kept, or removed unconverted (ST-11: a replay keeps none).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +90,9 @@ pub struct SessionEnd {
     pub pictures: Vec<String>,
     /// Every entry left as it was, with a fixed reason.
     pub skipped: Vec<(String, &'static str)>,
+    /// True when the session folder was no longer a real folder after the launch (a link or nothing stood there):
+    /// nothing was read back. A replay ends on it (C-M1); a folder that could not be listed is not this.
+    pub replaced: bool,
 }
 
 /// Why a session was not played. Nothing was made, except with `NotStarted`, after which the session folder is
@@ -115,13 +122,15 @@ pub fn run_session(
 
 /// Plays one session through the runtime's launcher, in this order: the names are checked; the folders (the disc
 /// tree must be a real folder, no existing part of the session's path below `ROOT/run` may be a link or lie in
-/// another session, and the session folder must not exist); the runtime's files are checked against their hashes;
-/// `ROOT/run/session.lock` is taken for the whole launch, so the sessions of one root never overlap; the session
+/// another session, and the session folder must not exist); `ROOT/run/session.lock` is taken for the whole launch,
+/// so the sessions of one root never overlap while the launcher runs (a process it left can outlive the lock; A-M4);
+/// the folders are looked at again and the runtime's files are checked against their hashes (A-M3); the session
 /// folder is made with `script.txt` as a byte copy (FR-9); the launcher runs at normal priority (ST-14) in the root,
-/// with `--time-cap` of `maxsec` plus `grace` (whole seconds, rounded up) for a last-line launcher, and is ended after
-/// `maxsec + grace` (`exit-code`) or `maxsec + 2 grace` (`last-line`), or at once when `cancel` says so. Then the
-/// end is read and the folder, if it is still a real folder, read back (ST-11 for the pictures, ST-16 for `ran`).
-/// The tests shorten `grace`; everything else calls `run_session`.
+/// on Unix with no variable but `PATH=/usr/bin:/bin` (FW-2; on Windows the guard's own rule), with `--time-cap` of
+/// `maxsec` plus `grace` (whole seconds, rounded up) for a last-line launcher, and is ended after `maxsec + grace`
+/// (`exit-code`) or `maxsec + 2 grace` (`last-line`), or at once when `cancel` says so. Then the end is read and the
+/// folder, if it is still a real folder, read back (ST-11 for the pictures, ST-16 for `ran`); one that is not is
+/// `replaced`. The tests shorten `grace`; everything else calls `run_session`.
 #[doc(hidden)]
 pub fn run_session_with_grace(
     rt: &Runtime,
@@ -136,14 +145,16 @@ pub fn run_session_with_grace(
     let disc_dir = rt.root.join(DISCS_DIR).join(req.disc);
     let folder = parts.iter().fold(rt.root.join(SESSIONS_DIR), |path, part| path.join(part));
     check_folders(rt, &disc_dir, &parts)?;
-    // 3. The runtime.
-    check_files(rt).map_err(SessionRefused::RuntimeChanged)?;
-    // 4. The lock, held until the launch has ended.
+    // 3. The lock, held until the launch has ended.
     let lock = take_lock(&rt.root.join(SESSIONS_DIR))?;
-    // 5. The folder; one that appeared meanwhile is found by the second look.
+    // 4. The folder, looked at again (one that appeared meanwhile is found), and the runtime, checked after the wait
+    // for the lock so that the check and the start are close together (A-M3). A refusal here drops the lock and has
+    // made no session folder.
     check_folders(rt, &disc_dir, &parts)?;
+    check_files(rt).map_err(SessionRefused::RuntimeChanged)?;
+    // 5. The session folder.
     make_session(&rt.root.join(SESSIONS_DIR), &parts, req.script)?;
-    // 6. The launch.
+    // 6. The launch, with nothing of this process's environment on Unix (FW-2).
     let spawn = Spawn {
         program: rt.path_of(&rt.launcher),
         args: launcher_args(rt, req, &disc_dir, &folder, grace),
@@ -151,6 +162,7 @@ pub fn run_session_with_grace(
         below_normal: false,
         cwd: Some(rt.root.clone()),
         memory_limit: None,
+        bare_env: true,
     };
     let maxsec = Duration::from_secs(u64::from(req.maxsec));
     let cap = match rt.result {
@@ -178,10 +190,12 @@ pub fn run_session_with_grace(
         log: Vec::new(),
         pictures: Vec::new(),
         skipped: Vec::new(),
+        replaced: false,
     };
     if !real_folder(&end.folder) {
         end.ran = rt.result == ResultForm::LastLine && ran_by_line(cause, exit);
-        end.skipped.push((".".to_string(), "session folder replaced"));
+        end.replaced = true;
+        end.skipped.push((".".to_string(), FOLDER_REPLACED));
         return Ok(end);
     }
     if rt.result == ResultForm::ExitCode {
@@ -238,7 +252,7 @@ fn present(path: &Path) -> bool {
 /// `script.txt` (a session inside a session), and the session folder does not exist (`Exists`).
 fn check_folders(rt: &Runtime, disc_dir: &Path, parts: &[&str]) -> Result<(), SessionRefused> {
     if !real_folder(&rt.root.join(DISCS_DIR)) || !real_folder(disc_dir) {
-        return Err(SessionRefused::Name("the disc is not a folder of the runtime"));
+        return Err(SessionRefused::Name(DISC_NOT_A_FOLDER));
     }
     let mut path = rt.root.join(SESSIONS_DIR);
     for depth in 0..=parts.len() {
@@ -272,9 +286,10 @@ fn not_started(what: &str, error: &io::Error) -> SessionRefused {
     SessionRefused::NotStarted(format!("{what}: {}", error.kind()))
 }
 
-/// Rule 4: `ROOT/run` (made when missing; the root itself must exist) and its lock file, locked with the standard
+/// Rule 3: `ROOT/run` (made when missing; the root itself must exist) and its lock file, locked with the standard
 /// library's file lock; waits while another session of the same root holds it. The lock ends when the file is
-/// dropped.
+/// dropped, so the sessions of one root never overlap while the launcher runs; on Unix a process the launcher started
+/// may live on after the lock is dropped (A-M4).
 fn take_lock(run: &Path) -> Result<File, SessionRefused> {
     match fs::create_dir(run) {
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {

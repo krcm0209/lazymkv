@@ -48,15 +48,16 @@ no curly quote; tabs and line ends are allowed), each line at most 500 bytes wit
 whole script and nothing runs.
 
 `lazymkv-menu` names each session itself, `e001`, `e002`, ... in order. It prints the session's log lines (the
-important ones, each cut at 260 characters before the codes below are written, so a printed line can be longer),
-then last:
+important ones), then last:
 
 ```text
 == session e004 exit 0 wall 41s pictures 6
 ```
 
-A log line is printed in printable ASCII only: any other character in it (an accented letter, say) is printed as
-`\xNN`, `\uNNNN` or `\UNNNNNNNN`, its number in hexadecimal. Read labels from the pictures, never from such codes.
+Each printed log line is at most 260 characters, in printable ASCII only: any other character in it (an accented
+letter, say) is printed as `\xNN`, `\uNNNN` or `\UNNNNNNNN`, its number in hexadecimal. Read labels from the
+pictures, never from such codes. When a session's log has more than 2,000 such lines, only the first 1,000 and the
+last 1,000 are printed, with the one line `... K lines not shown ...` between them.
 
 The pictures of that session are then in your working folder as `shots/e004/<shot>.png` (1920x1080) and
 `shots/e004/<shot>_half.png` (960x540, enough for most reading), one pair for each shot the session took (`pictures`
@@ -69,18 +70,18 @@ run it in the foreground, never in the background, and never cut it short. When 
 yours is still running, the new one waits, printing nothing, until the other has ended, and then runs.
 `lazymkv-menu` may first print `waiting N s for an earlier session to end`: that is normal after a call that was cut
 off; it waits N seconds and then runs your session, so that call takes N seconds longer. If a call is cut off all the
-same, nothing is lost by running the same command again: a call cut off while it waited had counted nothing, and the
-next call waits only for the time that is left; a session that had started is counted, and the next call may first
-wait for it to end.
+same, run the same command again; a call cut off while waiting used nothing, one cut off after its session started
+used a session and its log and pictures are lost.
 
 Its exit codes:
 
 - 0: the session ran and the driver ended normally. Read its log lines all the same.
 - 1: the session ran but the driver failed. It is counted all the same. Read the printed lines for why.
-- 64: nothing ran and nothing was counted; it prints one line. A refusal's line starts with `refused: ` and says why
-  (a script outside the working folder, which prints `refused: the script must be a file inside the work folder`; a
-  shot name that is not neutral; something after the script's name; a script that is too long or not printable
-  ASCII; ...): write a corrected script under a new name and play that. These refusals are not about your script:
+- 64: nothing ran and nothing was counted (the waiting line above may come first). A refusal's line starts with
+  `refused: ` and says why (a script outside the working folder, which prints
+  `refused: the script must be a file inside the work folder`; a shot name that is not neutral; something after the
+  script's name; a script that is too long or not printable ASCII; ...): correct the command line or write a
+  corrected script under a new name, and play that. These refusals are not about your script:
   - `refused: the session could not be started` or `refused: session eNNN already exists`: play the same script
     once more (the next session gets a new number); if the line comes again, stop, say so in `blocker` and write
     your answer.

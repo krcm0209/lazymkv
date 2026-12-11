@@ -16,7 +16,7 @@ use lazymkv_tools::menu_build::SCRIPT_MAX_BYTES;
 use lazymkv_tools::menu_run::launch::Cause;
 use lazymkv_tools::menu_run::runtime::sha256_hex;
 use lazymkv_tools::menu_run::session::{
-    run_session, run_session_with_grace, Pictures, SessionEnd, SessionRefused, SessionRequest,
+    run_session, run_session_with_grace, Pictures, SessionEnd, SessionRefused, SessionRequest, FOLDER_REPLACED,
 };
 use lazymkv_tools::menu_run::{Profile, OUTPUT_MAX};
 
@@ -228,12 +228,69 @@ fn link_dir(target: &Path, link: &Path) -> bool {
 #[test]
 fn a_changed_runtime_file_starts_nothing() {
     let m = runtime("session-changed", "last-line");
-    fs::write(m.root().join("bin").join("menu_drive"), b"changed").unwrap();
-    assert_ne!(sha256_hex(b"changed"), sha256_hex(b""));
+    let driver = m.root().join("bin").join("menu_drive");
+    let kept = fs::read(&driver).unwrap();
+    fs::write(&driver, b"changed").unwrap();
+    assert_ne!(sha256_hex(b"changed"), sha256_hex(&kept));
     let profile = profile();
     let refused = play(&m, &request("d01", SESSION, MENU_SCRIPT, &profile));
     assert_eq!(refused, Err(SessionRefused::RuntimeChanged("bin/menu_drive".to_string())));
-    assert!(!m.root().join("run").exists());
+    // A-M3: the files are checked under the root's lock, so `ROOT/run` (the lock's folder) is made, but no session
+    // folder or job folder.
+    assert!(!m.root().join("run").join("job").exists());
+    // The lock is not held after the refusal: with the driver put back, the next session runs.
+    fs::write(&driver, &kept).unwrap();
+    assert!(play(&m, &request("d01", SESSION, MENU_SCRIPT, &profile)).unwrap().ran);
+}
+
+#[test]
+fn the_launcher_gets_only_path_and_the_documented_variables() {
+    // A made-up variable of this test process: a launcher that inherited the environment would see it.
+    std::env::set_var("LAZYMKV_MADE_UP_SECRET_FOR_TEST", "x");
+    for form in FORMS {
+        let m = runtime_with("session-env", form, Some("env"));
+        let end = play_one(&m);
+        assert!(end.ran, "{form}");
+        let lines = fs::read_to_string(end.folder.join("fake-env.txt")).unwrap();
+        let names: Vec<&str> = lines.lines().filter(|line| !line.starts_with("PATH=")).collect();
+        assert!(!names.contains(&"LAZYMKV_MADE_UP_SECRET_FOR_TEST"), "{form}: {names:?}");
+        // Windows keeps the parent's own spelling of a passed name (`Path`, say).
+        assert!(names.iter().any(|name| name.eq_ignore_ascii_case("PATH")), "{form}: {names:?}");
+        #[cfg(unix)]
+        {
+            // FW-2: on Unix the launcher gets PATH, fixed, and nothing else of this process.
+            assert_eq!(names, ["PATH"], "{form}");
+            let path: Vec<&str> = lines.lines().filter(|line| line.starts_with("PATH=")).collect();
+            assert_eq!(path, ["PATH=/usr/bin:/bin"], "{form}");
+        }
+    }
+}
+
+#[test]
+fn a_session_folder_swapped_for_a_new_real_folder_reads_the_new_folder_and_is_not_seen_as_replaced() {
+    // C-M8(b): a disc's program that moves the session folder away and makes a new real folder in its place cannot
+    // be told from the session's own folder; the session reads the empty new folder.
+    let m = runtime_with("session-swap", "last-line", Some("swap-folder"));
+    let end = play_one(&m);
+    assert!(end.ran);
+    assert!(!end.replaced);
+    assert!(end.log.is_empty() && end.pictures.is_empty(), "{:?}", end.pictures);
+    assert!(m.session_dir(&format!("{SESSION}-moved")).join("a1.ppm").is_file(), "the old folder is kept, unread");
+}
+
+#[test]
+fn a_session_folder_replaced_by_a_link_is_read_as_nothing_and_said_to_be_replaced() {
+    let m = runtime_with("session-link-folder", "last-line", Some("link-folder"));
+    let end = play_one(&m);
+    if end.exit == 77 {
+        eprintln!("skipped: this system cannot make a link here");
+        return;
+    }
+    assert!(end.ran);
+    assert!(end.replaced, "{:?}", end.skipped);
+    assert!(end.log.is_empty() && end.pictures.is_empty());
+    assert!(end.skipped.iter().any(|(_, reason)| *reason == FOLDER_REPLACED), "{:?}", end.skipped);
+    assert!(m.session_dir(&format!("{SESSION}-moved")).join("a1.ppm").is_file(), "nothing read through the link");
 }
 
 #[test]
@@ -442,4 +499,23 @@ fn two_sessions_of_one_root_do_not_overlap() {
         assert_eq!(effect_of(&parse(&after.log)).unwrap().playlist, "00800");
     });
     assert!(!overlap.load(Ordering::SeqCst));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_session_folder_that_cannot_be_listed_is_not_said_to_be_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+    // C-M1: a folder that is still a real folder but that cannot be read gives reasons, not `replaced`.
+    let m = runtime_with("session-lock-folder", "last-line", Some("lock-folder"));
+    let end = play_one(&m);
+    let readable = fs::read_dir(&end.folder).is_ok();
+    fs::set_permissions(&end.folder, fs::Permissions::from_mode(0o755)).unwrap();
+    if readable {
+        eprintln!("skipped: this account can read a folder without permissions");
+        return;
+    }
+    assert!(end.ran);
+    assert!(!end.replaced, "{:?}", end.skipped);
+    assert!(end.log.is_empty() && end.pictures.is_empty());
+    assert!(!end.skipped.is_empty() && end.skipped.iter().all(|(_, reason)| *reason != FOLDER_REPLACED));
 }

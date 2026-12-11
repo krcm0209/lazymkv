@@ -8,19 +8,22 @@
 //! `JOB/replay-N/ID-K` of the runtime (N is the folder's number, the first free one, and K the run), and prints one
 //! line for each entry, `ID VERDICT runs=N seconds=S`, then `REPLAY ok|failed entries=N equal=K`. Without `--apply`
 //! the map is never written and the exit is 0 (`REPLAY ok`) only when every entry is `equal`. With `--apply` the runs
-//! are given to `apply_replays` (never when a session left a process running, FR-14, or did not run) and `replay
-//! replayed=N failed=N` comes before the last line, which is `REPLAY ok` with exit 0 when `apply_replays` succeeded,
-//! whatever it promoted (T6-1). A failure before any entry ran, or a refused apply, prints one last line `REPLAY
-//! failed: REASON` and exits 1; an argument fault is a usage error (exit 2). No line holds a path, a label or a log
-//! line.
+//! are given to `apply_replays` (never when a session did not run) and `replay replayed=N failed=N` comes before the
+//! last line, which is `REPLAY ok` with exit 0 when `apply_replays` succeeded, whatever it promoted (T6-1). A failure
+//! before any entry ran, a session refused before it started (FW-5), a replaced session folder, a session that left a
+//! process running (FW-6, FR-14: `a session left a process running`), each with or without `--apply`, and a refused
+//! apply print one last line `REPLAY failed: REASON` and exit 1; the first four print no entry line before it. An
+//! argument fault is a usage error (exit 2). No line holds a path, a label or a log line.
 //!
 //! `lazymkv-dev menu bind explorer|checker DIR --runtime FILE --disc NAME --job NAME --work DIR [--program FILE]
 //! [--folder NAME] [--cap N] [--maxsec N] [--map DIR --ids ID,ID,...]` (Task 8, T8-1) binds a role of the agent's
 //! command: it refuses first, before anything is made or written, every bad argument (a usage error, exit 2) and
-//! every refusal it can know in advance (`BIND failed: REASON`, a fixed sentence without a path, exit 1): the program,
-//! the map, the places of T8-3, a command folder that holds the program or the state, a work folder that holds
-//! `BRIEF.md`, `scripts` or `ids.txt`. Then it makes the command folder DIR (its parent must exist), prepares the work
-//! folder with `prepare_work`, copies the program into DIR as a new file, and writes the state file last through
+//! every refusal it can know in advance (`BIND failed: REASON`, a fixed sentence without a path, exit 1): the program
+//! (one inside the work folder too, FW-8), the map, the places of T8-3 and FW-4, a role's folder that exists already
+//! and a disc that is not a folder of the runtime (FW-7), a command folder that holds the program or the state, a work
+//! folder that holds `BRIEF.md`, `scripts` or `ids.txt`. Then it makes the command folder DIR (its parent must exist),
+//! prepares the work folder with `prepare_work`, copies the program into DIR as a new file always named `lazymkv-menu`
+//! (FW-8), and writes the state file last through
 //! `bind_explorer` or `bind_checker`, so that a half-made binding is not bound. A failure after the first thing was
 //! made removes what this call made, last made first (T8-2); a leftover that cannot be removed adds `; a leftover
 //! could not be removed` to the reason. The program is `--program FILE`, else the file named
@@ -34,8 +37,8 @@ use lazymkv_core::recording::py_repr_str;
 use lazymkv_platform::native_guard;
 use lazymkv_tools::menu_build::{apply_replays, check_entries, load_map};
 use lazymkv_tools::menu_run::command::{
-    bind_checker, bind_explorer, check_bind, check_scripts, prepare_work, work_taken, Binding, Role, CHECK_RUNS_DEFAULT,
-    COMMAND, EXPLORER_CAP_DEFAULT, LEFTOVER, STATE_FILE,
+    bind_checker, bind_explorer, check_bind, check_program, check_scripts, prepare_work, work_taken, Binding, Role,
+    CHECK_RUNS_DEFAULT, COMMAND, EXPLORER_CAP_DEFAULT, LEFTOVER, STATE_FILE,
 };
 use lazymkv_tools::menu_run::replay::{replay_map, replay_runs, verdict, ReplayPlan, Verdict};
 use lazymkv_tools::menu_run::runtime::read_runtime;
@@ -115,8 +118,12 @@ pub(super) const REPLAY_HELP: &str = "
 Plays every scripted entry of the menu map MAP again, K times each, as the sessions JOB/replay-N/ID-K of the runtime
 in FILE on the disc tree NAME, and prints `ID VERDICT runs=N seconds=S` for each entry: VERDICT is `equal` (every run
 gives the map's effect), `differs`, `no-effect`, `not-run` or `no-stored-effect`. The last line is `REPLAY ok entries=N
-equal=K` or `REPLAY failed entries=N equal=K`, or `REPLAY failed: REASON` when nothing could be played. No path,
-label or log line is printed. The map is only written with --apply.
+equal=K` or `REPLAY failed entries=N equal=K`. With or without --apply, the one line `REPLAY failed: REASON`, with no
+entry line before it, ends the replay at once when it cannot start, when a session is refused before it starts
+(REASON is the refusal's own fixed words, such as `the disc is not a folder of the runtime`), when a session folder is
+replaced, and when a session leaves a process running (`REPLAY failed: a session left a process running`). A session
+that started and did not run is a `not-run` entry. No path, label or log line is printed. The map is only written
+with --apply.
 
 positional arguments:
   MAP         the map folder (its menu-map.json is read)
@@ -129,7 +136,7 @@ optional arguments:
   --runs N        the runs K of each entry, 1 to 9 (default 3)
   --only ID       replay this entry only; may be given more than once
   --apply         give the runs to the map builder, which promotes the entries whose runs all agree with the map
-                  (refused when a session left a process running or did not run); prints `replay replayed=N failed=N`
+                  (refused when a session did not run); prints `replay replayed=N failed=N`
 
 exit status: without --apply 0 when every entry is equal, else 1; with --apply 0 when the runs were applied (last line REPLAY ok), else 1;
 2 for an argument error.
@@ -232,11 +239,9 @@ pub(super) fn run_replay(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &
     }
     let mut code = i32::from(equal != entries.len());
     if apply {
-        let runs = || entries.iter().flat_map(|entry| &entry.runs);
-        if runs().any(|run| run.left >= 1) {
-            return failed(out, "a session left a process running");
-        }
-        if runs().any(|run| !run.ran) {
+        // A run that left a process has ended the replay already (FW-6), so only a run that did not run is left to
+        // refuse here.
+        if entries.iter().flat_map(|entry| &entry.runs).any(|run| !run.ran) {
             return failed(out, "a session did not run");
         }
         match apply_replays(&map_dir, &sessions, &replay_runs(&entries)) {
@@ -261,9 +266,9 @@ pub(super) const BIND_USAGE: &str = "menu bind [-h] {explorer,checker} DIR --run
 pub(super) const BIND_HELP: &str = "
 Binds a role of the agent's command `lazymkv-menu` (T8-1): makes the command folder DIR, prepares the work folder
 (BRIEF.md and, for the explorer, an empty folder scripts, for the checker ids.txt), copies the program into DIR as a new
-file and writes the role's state file lazymkv-menu.state.json beside it, last. DIR must lie outside the work folder and
-must not hold the program or the state file already. Prints `BIND ok`, or `BIND failed: REASON` (a fixed sentence, no
-path).
+file named lazymkv-menu and writes the role's state file lazymkv-menu.state.json beside it, last. DIR must lie outside
+the work folder and must not hold the program or the state file already. Prints `BIND ok`, or `BIND failed: REASON` (a
+fixed sentence, no path).
 
 positional arguments:
   {explorer,checker}  the role
@@ -276,9 +281,12 @@ optional arguments:
   --job NAME       the job below ROOT/run
   --work DIR       the agent's work folder; made when missing; it gets BRIEF.md and, for the explorer, scripts or,
                    for the checker, ids.txt, none of which may exist in it already
-  --program FILE   the program to copy (default: lazymkv-menu beside lazymkv-dev); its file name is kept
-  --folder NAME    the role's folder below the job (default explorer-1 or checker-1)
-  --cap N          the sessions of an explorer (default 150), or the runs of each id of a checker (default 2)
+  --program FILE   the program to copy (default: lazymkv-menu beside lazymkv-dev); the copy is always named
+                   lazymkv-menu (lazymkv-menu.exe on Windows), and a program inside the work folder is refused
+  --folder NAME    the role's folder below the job (default explorer-1 or checker-1); it must not exist yet
+  --cap N          the sessions of an explorer (default 150), or the runs of each id of a checker (default 2);
+                   session numbers end at 999 (an explorer's e999, a checker's v-ID-999), so a larger cap is never
+                   reached
   --maxsec N       the driver's seconds of each session, 1 to 3600 (default 300)
   --map DIR        the checker's map folder (required for the checker; its scripts are the ids' scripts)
   --ids ID,ID,...  the checker's ids (required for the checker); ids the map has no script for are left out
@@ -461,7 +469,11 @@ pub(super) fn run_bind(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mu
     if let Err(reason) = check_scripts(&binding, &scripts) {
         return failed(out, &reason);
     }
-    let copy = dir.join(program.file_name().unwrap_or_default());
+    if let Err(reason) = check_program(&binding, &program) {
+        return failed(out, &reason);
+    }
+    // FW-8: the copy has the command's own name, whatever the given program's file is called.
+    let copy = dir.join(format!("{COMMAND}{}", std::env::consts::EXE_SUFFIX));
     let state = dir.join(STATE_FILE);
     let dir_before = std::fs::symlink_metadata(&dir).ok();
     if dir_before.as_ref().is_some_and(|meta| !meta.is_dir()) {

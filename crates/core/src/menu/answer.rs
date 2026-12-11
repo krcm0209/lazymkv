@@ -177,8 +177,8 @@ fn string<'a>(v: &'a Value, place: &str) -> Res<&'a str> {
     Ok(s)
 }
 
-/// `e` and three digits.
-fn is_session(s: &str) -> bool {
+/// `e` and three digits: an explorer's session name. Public so the briefs' tests hold their words to it (D-I4).
+pub fn is_session(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() == 4 && b[0] == b'e' && b[1..].iter().all(u8::is_ascii_digit)
 }
@@ -189,8 +189,9 @@ fn is_id(s: &str) -> bool {
     s == "play" || (b.len() == 4 && b[0] == b'c' && b[1..].iter().all(u8::is_ascii_digit))
 }
 
-/// One or two lower-case letters, then one to three digits.
-fn is_shot(s: &str) -> bool {
+/// One or two lower-case letters, then one to three digits: a shot name. Public so the briefs' tests hold their
+/// words to it (D-I4).
+pub fn is_shot(s: &str) -> bool {
     let b = s.as_bytes();
     let letters = b.iter().take_while(|c| c.is_ascii_lowercase()).count();
     let digits = b.len() - letters;

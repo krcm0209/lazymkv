@@ -16,6 +16,7 @@ pub mod session;
 pub mod shown;
 pub mod tree;
 
+use lazymkv_core::snapshot::menu_file_name_refused;
 use serde_json::{json, Value};
 
 /// The folder of a disc tree under a runs folder (ST-7).
@@ -108,8 +109,9 @@ impl Profile {
     }
 }
 
-/// True for a plain name (ST-7): 1 to `NAME_MAX` characters of `A-Z a-z 0-9 . _ -`, not `.` or `..`, and no dot at
-/// the end. Such a name is the same on every system and cannot climb out of a folder.
+/// True for a plain name (ST-7): 1 to `NAME_MAX` characters of `A-Z a-z 0-9 . _ -`, not `.` or `..`, no dot at the
+/// end, and not a Windows device name (`CON`, `NUL`, `COM1`, ... in any case, also before a dot, as the snapshot's
+/// name rule has it; A-M8). Such a name is the same on every system and cannot climb out of a folder.
 pub fn plain_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= NAME_MAX
@@ -117,6 +119,7 @@ pub fn plain_name(name: &str) -> bool {
         && name != ".."
         && !name.ends_with('.')
         && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        && !menu_file_name_refused(name)
 }
 
 #[cfg(test)]
@@ -133,6 +136,16 @@ mod tests {
             assert!(!plain_name(name), "{name:?}");
         }
         assert!(!plain_name(&"a".repeat(NAME_MAX + 1)));
+    }
+
+    #[test]
+    fn plain_name_refuses_the_windows_device_names() {
+        for name in ["CON", "con", "Nul", "aux", "PRN", "COM1", "com9", "LPT0", "nul.txt", "CON.d01"] {
+            assert!(!plain_name(name), "{name:?}");
+        }
+        for name in ["CONS", "con1", "COM10", "LPT", "a.con", "d01", "nul_"] {
+            assert!(plain_name(name), "{name:?}");
+        }
     }
 
     #[test]

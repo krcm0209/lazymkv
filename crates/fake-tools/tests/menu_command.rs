@@ -444,7 +444,8 @@ fn a_changed_runtime_stops_with_69_and_counts_nothing() {
     assert_eq!((code, out.as_str(), err.as_str()), (EXIT_RUNTIME, "STOP: the menu runtime changed\n", ""));
     let view = read_state(&b.state).unwrap();
     assert_eq!((view.used, view.running), (0, false));
-    assert!(!b.m.root().join("run").exists());
+    // A-M3: the files are checked under the root's lock, so the lock's folder `ROOT/run` is made, but no job folder.
+    assert!(!b.m.root().join("run").join("job").exists());
     let c = checker("command-changed-check", None, 2, &[("c001", MENU_SCRIPT, Some("a1"))]);
     fs::write(&c.m.runtime_file, b"{}").unwrap();
     let stopped = (EXIT_RUNTIME, "STOP: the menu runtime changed\n".to_string(), String::new());
@@ -603,6 +604,56 @@ fn the_state_file_is_written_new_and_never_over_another() {
     assert!(bind_checker(&b.state, &again, 2, &[entry]).is_err());
     assert_eq!(fs::read(&b.state).unwrap(), before);
     assert_eq!(state_json(&b.state)["folder"], json!("explorer-1"));
+}
+
+#[test]
+fn a_session_of_more_than_2000_shown_lines_prints_the_first_and_last_1000_and_one_fixed_line() {
+    // FW-3, through the command: each `key` of the script is one shown log line.
+    let b = explorer("command-many-lines", None, 3);
+    let keys = 2500;
+    b.write("scripts/many.txt", "key DOWN\n".repeat(keys).as_bytes());
+    let (code, out, err) = menu(&b.state, &["play", "scripts/many.txt"]);
+    assert_eq!((code, err.as_str()), (0, ""), "{}", out.lines().last().unwrap_or(""));
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(lines.last().unwrap().starts_with("== session e001 exit 0 "), "{:?}", lines.last());
+    let shown = &lines[..lines.len() - 1];
+    assert_eq!(shown.len(), 2001);
+    let fixed: Vec<usize> = (0..shown.len()).filter(|at| shown[*at].starts_with("... ")).collect();
+    assert_eq!(fixed, [1000]);
+    let count: usize = shown[1000].trim_start_matches("... ").trim_end_matches(" lines not shown ...").parse().unwrap();
+    assert!(count >= keys - 2000, "{}", shown[1000]);
+    assert!(shown.iter().all(|line| line.len() <= 260));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_shots_folder_that_is_a_link_gets_nothing_written_by_play_or_check() {
+    // B-M9, D-M4: `shots` as a link, to a folder or to nothing, is not followed; the session still counts.
+    for dangling in [false, true] {
+        let b = explorer(&format!("command-shots-link-{dangling}"), None, 3);
+        let elsewhere = b.m.scratch.0.join("elsewhere");
+        if !dangling {
+            fs::create_dir_all(&elsewhere).unwrap();
+        }
+        assert!(link_dir(&elsewhere, &b.work.join("shots")));
+        let (code, out, err) = menu(&b.state, &["play", "scripts/a.txt"]);
+        assert_eq!((code, err.as_str()), (0, ""), "{out}");
+        assert!(out.lines().last().unwrap().ends_with(" pictures 0"), "{out}");
+        assert_eq!(b.used(), 1);
+        if dangling {
+            assert!(!elsewhere.exists(), "nothing is made through a dangling link");
+        } else {
+            assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0, "nothing is written through the link");
+        }
+    }
+    let c = checker("command-shots-link-check", None, 2, &[("c001", MENU_SCRIPT, None)]);
+    let elsewhere = c.m.scratch.0.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    assert!(link_dir(&elsewhere, &c.work.join("shots")));
+    let (code, out, err) = menu(&c.state, &["check", "c001"]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(out, "== check c001 run 1 exit 0 picture none\n");
+    assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0, "nothing is written through the link");
 }
 
 #[test]

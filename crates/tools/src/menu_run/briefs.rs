@@ -3,7 +3,7 @@
 //! command's name, its lines, codes and limits taken from this code (ST-9), and no language, region or agent program
 //! named (ST-10). The explorer's brief says that a shown log line is plain ASCII, any other character written as an
 //! escape (ST-17). They ship inside the program, so they are public text: every example in them is made up. The tests
-//! below hold every fact a brief states equal to the code.
+//! below hold the lines, codes, limits and refusals a brief states equal to the code; the rest is typed text (D-I4).
 
 /// The explorer's brief: it plays the menu with `lazymkv-menu play SCRIPT` and writes `answer.json` (ST-9, ST-10).
 pub const EXPLORER: &str = include_str!("briefs/explorer.md");
@@ -52,8 +52,10 @@ mod tests {
         session_line, waiting_line, CHECK_RUNS_DEFAULT, USAGE,
     };
     use crate::menu_build::picture::Picture;
+    use crate::menu_run::command::shot_name;
     use crate::menu_run::ppm::half;
-    use crate::menu_run::shown::{shown_lines, SHOWN_MAX};
+    use crate::menu_run::shown::{not_shown_line, shown_lines, SHOWN_END_LINES, SHOWN_LINES_MAX, SHOWN_MAX};
+    use lazymkv_core::menu::answer::{is_session, is_shot, ANSWER_MAX_CHARS, ANSWER_MAX_ITEMS};
     use crate::menu_run::{Profile, GRACE_SECONDS, PICTURES_MAX, SESSION_SECONDS};
 
     const ROLES: [(BriefRole, &str); 3] =
@@ -202,6 +204,19 @@ mod tests {
             2 => "twice".to_string(),
             _ => format!("{count} times"),
         }
+    }
+
+    /// A number as a brief writes it, with a comma between each three digits.
+    fn thousands(count: usize) -> String {
+        let digits = count.to_string();
+        let mut text = String::new();
+        for (at, digit) in digits.chars().enumerate() {
+            if at > 0 && (digits.len() - at) % 3 == 0 {
+                text.push(',');
+            }
+            text.push(digit);
+        }
+        text
     }
 
     /// The word a brief uses for a small count.
@@ -353,8 +368,19 @@ mod tests {
         assert!(flat(EXPLORER).contains("at most 64 KiB"));
         assert!(flat(EXPLORER).contains(&format!("each line at most {LINE_MAX} bytes with its line end")));
         assert!(flat(EXPLORER).contains(&format!("each word at most {WORD_MAX} bytes")));
-        assert!(flat(EXPLORER).contains(&format!("each cut at {SHOWN_MAX} characters")));
+        // FW-3: a printed log line's length, and the bound on how many are printed, with the fixed line's form.
+        assert!(flat(EXPLORER).contains(&format!("Each printed log line is at most {SHOWN_MAX} characters")));
+        let (most, end) = (thousands(SHOWN_LINES_MAX), thousands(SHOWN_END_LINES));
+        let bound = format!("more than {most} such lines, only the first {end} and the last {end} are printed");
+        assert!(flat(EXPLORER).contains(&bound), "{bound}");
+        let fixed = format!("`{}`", not_shown_line(987_654).replace("987654", "K"));
+        assert!(EXPLORER.contains(&fixed), "{fixed}");
         assert!(flat(EXPLORER).contains(&format!("a session keeps at most {PICTURES_MAX}")));
+        // D-I4: the answer's limits are the parser's.
+        for text in [EXPLORER, CHECKER, READER] {
+            assert!(flat(text).contains(&format!("at most {ANSWER_MAX_CHARS} characters")));
+        }
+        assert!(flat(EXPLORER).contains(&format!("a list holds at most {ANSWER_MAX_ITEMS} items")));
         // A session is given SESSION_SECONDS, and GRACE_SECONDS more to start and end: about six minutes.
         assert_eq!((SESSION_SECONDS + GRACE_SECONDS) / 60, 6);
         for text in [EXPLORER, CHECKER] {
@@ -387,13 +413,14 @@ mod tests {
         assert!(CHECKER.contains("shots/c003-1_half.png"));
         let waiting = format!("`{}`", waiting_line(987_654).replace("987654", "N"));
         assert!(EXPLORER.contains(&waiting) && CHECKER.contains(&waiting), "{waiting}");
-        // ST-17: a shown line is cut before its escapes are written, and a character outside printable ASCII is
-        // written as an escape. The brief names the three forms and says a printed line can be longer.
+        // ST-17, FW-3: a character outside printable ASCII is written as an escape, and a printed line, escapes
+        // included, is at most SHOWN_MAX characters. The brief names the three forms.
         let wide = format!("KEY {}", "\u{e9}".repeat(SHOWN_MAX));
-        assert!(shown_lines(wide.as_bytes())[0].len() > SHOWN_MAX);
+        let printed = &shown_lines(wide.as_bytes())[0];
+        assert!(printed.len() <= SHOWN_MAX && printed.bytes().all(|byte| (0x20..=0x7e).contains(&byte)));
         assert_eq!(shown_lines("KEY \u{e9}\u{263a}\u{1f600}".as_bytes()), ["KEY \\xe9\\u263a\\U0001f600"]);
         assert!(flat(EXPLORER).contains("`\\xNN`, `\\uNNNN` or `\\UNNNNNNNN`"));
-        assert!(flat(EXPLORER).contains("before the codes below are written, so a printed line can be longer"));
+        assert!(flat(EXPLORER).contains(&format!("at most {SHOWN_MAX} characters, in printable ASCII only")));
         // The lines the briefs quote, as the command prints them.
         let unbound = run(None, &["status"]);
         assert_eq!(unbound.0, EXIT_REFUSED);
@@ -430,7 +457,13 @@ mod tests {
         for text in [EXPLORER, CHECKER] {
             assert!(text.contains(&format!("`{}`", closed.2.trim_end())), "{}", closed.2);
         }
-        assert!(EXPLORER.contains("`usage: `") && USAGE.starts_with("usage: "));
+        assert!(EXPLORER.contains("`usage: `") && CHECKER.contains("`usage: `") && USAGE.starts_with("usage: "));
+        // D-M9: exit 64 is not said to print one line, since the waiting line can come first.
+        for text in [EXPLORER, CHECKER] {
+            assert!(flat(text).contains("- 64: nothing ran and nothing was counted (the waiting line above may come"));
+            assert!(!flat(text).contains("it prints one line"));
+        }
+        assert!(flat(EXPLORER).contains("correct the command line or write a corrected script under a new name"));
         let usage = run(Some(&state), &[]);
         assert_eq!((usage.0, usage.2), (EXIT_REFUSED, format!("{USAGE}\n")));
     }
@@ -471,6 +504,46 @@ mod tests {
         let line = third.2.trim_end().replace("c003", "ID");
         assert!(CHECKER.contains(&format!("`{line}`")), "{line}");
         assert!(flat(CHECKER).contains("`play` or `c` and three digits"));
+    }
+
+    #[test]
+    fn the_number_after_a_checkers_id_names_the_picture_and_is_not_a_count_of_runs() {
+        assert!(flat(CHECKER).contains("The number after the id names the picture; it is not a count of your runs"));
+        assert!(flat(CHECKER).contains("(after a refusal it can skip a number), so count your own runs"));
+        let scratch = Scratch::new("briefs-checker-number");
+        let state = state_in(&scratch);
+        let entries = [CheckEntry { id: "c003".into(), script: scratch.0.join("absent.txt"), label_shot: None }];
+        bind_checker(&state, &binding(&scratch, "checker-1"), CHECK_RUNS_DEFAULT, &entries).unwrap();
+        // A run taken back after a refusal keeps its number: no run of the id is counted, and its next picture is 2.
+        let mut value: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+        value["names"] = json!({"c003": 1});
+        fs::write(&state, serde_json::to_vec(&value).unwrap()).unwrap();
+        assert!(value["checks"].as_object().unwrap().is_empty());
+        fs::create_dir_all(scratch.0.join("work/shots")).unwrap();
+        fs::write(scratch.0.join("work/shots/c003-2.png"), b"").unwrap();
+        let taken = run(Some(&state), &["check", "c003"]);
+        assert_eq!((taken.0, taken.2.as_str()), (EXIT_REFUSED, "refused: shots/c003-2.png already exists\n"));
+    }
+
+    #[test]
+    fn the_session_and_shot_names_the_briefs_state_are_the_codes() {
+        assert!(flat(EXPLORER).contains("A session is `e` and three digits"));
+        for name in ["e001", "e004", "e999"] {
+            assert!(is_session(name), "{name}");
+        }
+        for name in ["e01", "e0001", "f001", "E001", "e00a"] {
+            assert!(!is_session(name), "{name}");
+        }
+        let words = "one or two lower-case letters and one to three digits";
+        assert!(flat(EXPLORER).contains(&format!("A shot name is {words}")));
+        assert!(flat(EXPLORER).contains(&format!("must be {words}")));
+        // The play refusal and the answer's parser take the same names.
+        for name in ["a1", "b7", "m12", "h1", "x4", "ab123"] {
+            assert!(shot_name(name.as_bytes()) && is_shot(name), "{name}");
+        }
+        for name in ["a", "1", "abc1", "a1234", "A1", "a1b", "a-1"] {
+            assert!(!shot_name(name.as_bytes()) && !is_shot(name), "{name}");
+        }
     }
 
     #[test]

@@ -24,9 +24,9 @@ use super::briefs::{brief, BriefRole};
 use super::launch::Cause;
 use super::ppm::half;
 use super::runtime::{parse_runtime, read_runtime_bytes, sha256_hex};
-use super::session::{run_session, Pictures, SessionEnd, SessionRefused, SessionRequest};
+use super::session::{run_session, Pictures, SessionEnd, SessionRefused, SessionRequest, DISC_NOT_A_FOLDER};
 use super::shown::shown_lines;
-use super::{plain_name, Profile};
+use super::{plain_name, Profile, DISCS_DIR, SESSIONS_DIR};
 use crate::menu_build::picture::{read_png, write_png_new};
 use crate::menu_build::{CheckEntry, SCRIPT_MAX_BYTES};
 
@@ -205,8 +205,9 @@ fn is_id(id: &str) -> bool {
     id == PLAY_ID || (id.len() == 4 && id.starts_with('c') && id[1..].bytes().all(|byte| byte.is_ascii_digit()))
 }
 
-/// True for a shot name: one or two lower-case letters and one to three digits.
-fn shot_name(name: &[u8]) -> bool {
+/// True for a shot name: one or two lower-case letters and one to three digits. The briefs' tests hold the briefs'
+/// words for it to this function (D-I4).
+pub(crate) fn shot_name(name: &[u8]) -> bool {
     let letters = name.iter().take_while(|byte| byte.is_ascii_lowercase()).count();
     let digits = &name[letters..];
     (1..=2).contains(&letters) && (1..=3).contains(&digits.len()) && digits.iter().all(u8::is_ascii_digit)
@@ -452,7 +453,9 @@ fn lies_in(path: &Path, base: &Path) -> bool {
 
 /// T8-3: nothing the command trusts may stand in the agent's work folder, which the agent can write anywhere, and the
 /// work folder may not lie in the command folder `folder` either (real paths compared, equal paths count as inside):
-/// the runtime file, the runtime's root (when the runtime file parses) and each stored script. Err is a fixed sentence.
+/// the runtime file, the runtime's root (when the runtime file parses) and each stored script. FW-4: nor may the work
+/// folder lie in the runtime's root, which holds the sessions the command and the checker trust and the disc trees.
+/// Err is a fixed sentence.
 fn check_trusted(folder: &Path, binding: &Binding, runtime_bytes: &[u8], scripts: &[&Path]) -> Result<(), String> {
     if lies_in(&binding.work, folder) {
         return Err("the work folder is inside the command folder".to_string());
@@ -463,6 +466,9 @@ fn check_trusted(folder: &Path, binding: &Binding, runtime_bytes: &[u8], scripts
     if let Ok(rt) = parse_runtime(runtime_bytes) {
         if lies_in(&rt.root, &binding.work) {
             return Err("the runtime root is inside the work folder".to_string());
+        }
+        if lies_in(&binding.work, &rt.root) {
+            return Err("the work folder is inside the runtime root".to_string());
         }
     }
     if scripts.iter().any(|script| lies_in(script, &binding.work)) {
@@ -536,7 +542,10 @@ pub fn bind_checker(state: &Path, binding: &Binding, runs_per_id: u32, entries: 
 /// What a bind checks before it makes or writes anything (T8-1, T8-3): the binding as `bind_explorer` and
 /// `bind_checker` check it, a `cap` of at least 1, a runtime file that reads, a command folder `dir`, which need not
 /// exist yet, that is not inside the work folder, and `check_trusted` (the work folder, the runtime file, the runtime's
-/// root and the checker's `map` folder are not where they must not be). Err is a fixed sentence without a path.
+/// root and the checker's `map` folder are not where they must not be). When the runtime file parses, also FW-7: the
+/// role's folder `ROOT/run/JOB/FOLDER` must not exist yet (anything there, even a link, is refused as `the role's
+/// folder exists already`), and `ROOT/disc` and the disc tree must be real folders, refused with the words
+/// `run_session` has for it. Err is a fixed sentence without a path.
 pub fn check_bind(dir: &Path, binding: &Binding, cap: u32, map: Option<&Path>) -> Result<(), String> {
     check_binding(binding)?;
     if cap < 1 {
@@ -546,7 +555,27 @@ pub fn check_bind(dir: &Path, binding: &Binding, cap: u32, map: Option<&Path>) -
     if lies_in(dir, &binding.work) {
         return Err("the command folder must not be inside the work folder".to_string());
     }
-    check_trusted(dir, binding, &bytes, map.as_slice())
+    check_trusted(dir, binding, &bytes, map.as_slice())?;
+    if let Ok(rt) = parse_runtime(&bytes) {
+        let role_folder = rt.root.join(SESSIONS_DIR).join(&binding.job).join(&binding.folder);
+        if present(&role_folder) {
+            return Err("the role's folder exists already".to_string());
+        }
+        let discs = rt.root.join(DISCS_DIR);
+        if !real_folder(&discs) || !real_folder(&discs.join(&binding.disc)) {
+            return Err(DISC_NOT_A_FOLDER.to_string());
+        }
+    }
+    Ok(())
+}
+
+/// FW-8: the program a bind copies must not lie in the work folder (real paths compared), so the agent cannot have
+/// written it. Err is a fixed sentence.
+pub fn check_program(binding: &Binding, program: &Path) -> Result<(), String> {
+    if lies_in(program, &binding.work) {
+        return Err("the program is inside the work folder".to_string());
+    }
+    Ok(())
 }
 
 /// T8-3, the early form for a checker: the stored scripts' real paths are not inside the work folder. `bind_checker`
@@ -637,14 +666,28 @@ fn load(file: &mut File) -> Option<State> {
     State::from_value(&serde_json::from_slice(&bytes).ok()?)
 }
 
-/// Rewrites the locked file with `state` through the same handle: the new bytes from the start, then the length cut
-/// to theirs, then a flush, so that a failed write does not leave an empty state.
+/// Rewrites the locked file with `state` through the same handle: the new bytes from the start, padded with spaces to
+/// at least the file's old length, then the length cut to the new bytes', then a flush. A write that was cut off
+/// before the cut leaves the new state and white space, which still reads as the new state (B-M2), and a failed write
+/// does not leave an empty state.
 fn save(file: &mut File, state: &State) -> io::Result<()> {
-    let bytes = state_bytes(state);
+    let old = file.metadata()?.len();
+    let (bytes, len) = padded_state_bytes(state, old);
     file.seek(SeekFrom::Start(0))?;
     file.write_all(&bytes)?;
-    file.set_len(bytes.len() as u64)?;
+    file.set_len(len)?;
     file.flush()
+}
+
+/// The bytes `save` writes for `state` over a file of `old` bytes, and the length it then cuts the file to: the state's
+/// bytes with spaces after them up to `old` (none when the state is as long or longer), and the state's own length.
+fn padded_state_bytes(state: &State, old: u64) -> (Vec<u8>, u64) {
+    let mut bytes = state_bytes(state);
+    let len = bytes.len() as u64;
+    if old > len {
+        bytes.resize(old as usize, b' ');
+    }
+    (bytes, len)
 }
 
 /// Marks the state file closed, under its lock (ST-8): every later verb is refused with `the state is closed`. A
@@ -1022,14 +1065,23 @@ fn read_script(work: &Path, given: &str) -> Result<Vec<u8>, Fail> {
 }
 
 /// Refuses a script the driver would read otherwise than this code does: a byte that is not printable ASCII, a tab,
-/// a CR or an LF; a line longer than `LINE_MAX` bytes with its line end; a word (before a `#`) longer than `WORD_MAX`
-/// bytes; or a `shot` name or a `keyshot`'s third word that is not a shot name.
+/// a CR or an LF; a CR that is not followed by an LF (a reader that ends a line at a lone CR would see two lines where
+/// this code sees one; B-M3); a line longer than `LINE_MAX` bytes with its line end; a word (before a `#`) longer than
+/// `WORD_MAX` bytes; or a `shot` name or a `keyshot`'s third word that is not a shot name.
 fn check_script(bytes: &[u8]) -> Result<(), Fail> {
     if !bytes.iter().all(|byte| matches!(byte, 0x20..=0x7e | b'\t' | b'\r' | b'\n')) {
         return Err(refused("the script holds a character that is not printable ASCII"));
     }
-    for (index, line) in bytes.split(|byte| *byte == b'\n').enumerate() {
+    let lines: Vec<&[u8]> = bytes.split(|byte| *byte == b'\n').collect();
+    for (index, line) in lines.iter().enumerate() {
         let number = index + 1;
+        // A CR is allowed only as the last byte of a line that an LF ends.
+        let ended = index + 1 < lines.len();
+        let lone_cr = line.iter().enumerate().any(|(at, byte)| *byte == b'\r' && !(ended && at + 1 == line.len()));
+        if lone_cr {
+            let what = "a carriage return that is not followed by a line feed";
+            return Err(refused(format!("line {number} of the script has {what}")));
+        }
         if line.len() + 1 > LINE_MAX {
             return Err(refused(format!("line {number} of the script is longer than {LINE_MAX} bytes")));
         }
@@ -1449,8 +1501,119 @@ mod tests {
         assert_eq!(check_bind(&scratch.0.join("cmd"), &good, 1, Some(&map)), refused);
         assert_eq!(check_bind(&scratch.0.join("cmd"), &good, 1, Some(&scratch.0.join("work"))), refused);
         assert!(!present(&state), "nothing was written");
+        // FW-7: with a runtime that parses, the disc must be a folder of the runtime for the early check to pass.
+        fs::create_dir_all(scratch.0.join("rt").join("disc").join("d01")).unwrap();
         assert_eq!(check_bind(&scratch.0.join("cmd"), &good, 1, Some(&scratch.0.join("maps"))), Ok(()));
         bind_checker(&state, &good, 1, &[entry(scratch.0.join("maps").join("s.txt"))]).unwrap();
+    }
+
+    #[test]
+    fn the_work_folder_inside_the_runtime_root_is_refused_by_check_bind_and_both_binds() {
+        let scratch = Scratch::new("command-work-in-root");
+        let root = scratch.0.join("rt");
+        fs::create_dir_all(root.join("disc").join("d01")).unwrap();
+        let good = binding(&scratch);
+        runtime_with_root(&good.runtime, &root);
+        let state = state_in(&scratch);
+        let refused = Err("the work folder is inside the runtime root".to_string());
+        let entry = CheckEntry { id: "c001".into(), script: scratch.0.join("maps").join("s.txt"), label_shot: None };
+        // The work folder in the root's sessions, and in a disc tree. (A work folder equal to the root is refused
+        // first as the root inside the work folder.)
+        for work in [root.join("run").join("job"), root.join("disc").join("d01").join("work")] {
+            let inside = Binding { work: work.clone(), ..good.clone() };
+            assert_eq!(check_bind(&scratch.0.join("cmd"), &inside, 1, None), refused, "{work:?}");
+            assert_eq!(bind_explorer(&state, &inside, 1), refused, "{work:?}");
+            assert_eq!(bind_checker(&state, &inside, 1, &[entry.clone()]), refused, "{work:?}");
+            assert!(!present(&state), "nothing was written");
+        }
+        // Real paths are compared: a work folder reached through a link into the root is inside it.
+        if crate::testutil::link_dir(&root, &scratch.0.join("root-link")) {
+            let linked = Binding { work: scratch.0.join("root-link").join("run").join("job"), ..good.clone() };
+            assert_eq!(check_bind(&scratch.0.join("cmd"), &linked, 1, None), refused);
+        }
+        assert_eq!(check_bind(&scratch.0.join("cmd"), &good, 1, None), Ok(()));
+    }
+
+    #[test]
+    fn check_bind_refuses_a_role_folder_that_exists_and_a_disc_that_is_not_a_folder_of_the_runtime() {
+        let scratch = Scratch::new("command-bind-folders");
+        let root = scratch.0.join("rt");
+        let good = binding(&scratch);
+        runtime_with_root(&good.runtime, &root);
+        let dir = scratch.0.join("cmd");
+        let disc = "the disc is not a folder of the runtime".to_string();
+        // No `ROOT/disc` at all, then no tree of that name, then a file of that name.
+        assert_eq!(check_bind(&dir, &good, 1, None), Err(disc.clone()));
+        fs::create_dir_all(root.join("disc")).unwrap();
+        assert_eq!(check_bind(&dir, &good, 1, None), Err(disc.clone()));
+        fs::write(root.join("disc").join("d01"), b"x").unwrap();
+        assert_eq!(check_bind(&dir, &good, 1, None), Err(disc.clone()));
+        fs::remove_file(root.join("disc").join("d01")).unwrap();
+        fs::create_dir(root.join("disc").join("d01")).unwrap();
+        assert_eq!(check_bind(&dir, &good, 1, None), Ok(()));
+        // The role's folder `ROOT/run/job/explorer-1`, as a folder or as a file; another role's folder is no fault.
+        let exists = Err("the role's folder exists already".to_string());
+        fs::create_dir_all(root.join("run").join("job").join("explorer-2")).unwrap();
+        assert_eq!(check_bind(&dir, &good, 1, None), Ok(()));
+        fs::write(root.join("run").join("job").join("explorer-1"), b"x").unwrap();
+        assert_eq!(check_bind(&dir, &good, 1, None), exists);
+        fs::remove_file(root.join("run").join("job").join("explorer-1")).unwrap();
+        fs::create_dir(root.join("run").join("job").join("explorer-1")).unwrap();
+        assert_eq!(check_bind(&dir, &good, 1, None), exists);
+        assert!(!present(&dir) && !present(&good.work), "nothing was made");
+    }
+
+    #[test]
+    fn a_program_inside_the_work_folder_is_refused() {
+        let scratch = Scratch::new("command-bind-program");
+        let good = binding(&scratch);
+        let refused = Err("the program is inside the work folder".to_string());
+        assert_eq!(check_program(&good, &good.work.join("lazymkv-menu")), refused);
+        assert_eq!(check_program(&good, &good.work.join("deeper").join("anything")), refused);
+        assert_eq!(check_program(&good, &scratch.0.join("prog").join("lazymkv-menu")), Ok(()));
+        if crate::testutil::link_dir(&scratch.0.join("work"), &scratch.0.join("work-link")) {
+            fs::create_dir_all(&good.work).unwrap();
+            assert_eq!(check_program(&good, &scratch.0.join("work-link").join("lazymkv-menu")), refused);
+        }
+    }
+
+    #[test]
+    fn a_carriage_return_not_followed_by_a_line_feed_refuses_the_script() {
+        let reason = |line: usize| {
+            format!("line {line} of the script has a carriage return that is not followed by a line feed")
+        };
+        assert_eq!(script_refusal(b"key DOWN\r\nkey ENTER\r\n"), None, "CR LF line ends are allowed");
+        assert_eq!(script_refusal(b"key DOWN\rshot ../x\n").unwrap(), reason(1));
+        assert_eq!(script_refusal(b"key DOWN\nkey ENTER\r").unwrap(), reason(2), "a CR at the very end");
+        assert_eq!(script_refusal(b"key DOWN\n\r\rkey ENTER\n").unwrap(), reason(2));
+        assert_eq!(script_refusal(b"key DOWN # a\rnote\n").unwrap(), reason(1), "in a comment too");
+    }
+
+    #[test]
+    fn a_state_that_gets_shorter_is_padded_so_a_write_cut_off_before_the_cut_still_reads() {
+        let scratch = Scratch::new("command-save-pad");
+        let mut long = State::new(Role::Explorer, &binding(&scratch), 3, BTreeMap::new(), sha256_hex(b"{}"));
+        long.fault = Some("x".repeat(200));
+        long.running = Some(json!({"session": "e001", "until": 1_000_000}));
+        let mut short = long.clone();
+        short.fault = None;
+        short.running = None;
+        let old = state_bytes(&long).len() as u64;
+        let (written, len) = padded_state_bytes(&short, old);
+        assert_eq!(written.len() as u64, old, "padded to the old length");
+        assert_eq!(len, state_bytes(&short).len() as u64);
+        assert!(written[len as usize..].iter().all(|byte| *byte == b' '));
+        // "The write is done, the cut is not": what the file then holds reads as the new state.
+        assert_eq!(State::from_value(&serde_json::from_slice(&written).unwrap()), Some(short.clone()));
+        // A state as long or longer gets no padding.
+        assert_eq!(padded_state_bytes(&long, 10), (state_bytes(&long), old));
+        // Through `save` on a real file, the file ends as the new state's bytes exactly.
+        let path = scratch.0.join(STATE_FILE);
+        fs::write(&path, state_bytes(&long)).unwrap();
+        let mut file = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        save(&mut file, &short).unwrap();
+        drop(file);
+        assert_eq!(fs::read(&path).unwrap(), state_bytes(&short));
     }
 
     #[test]
@@ -1464,14 +1627,19 @@ mod tests {
         });
         assert_eq!(failed.unwrap_err().kind(), io::ErrorKind::StorageFull);
         assert!(!present(&path), "the partial file was removed");
-        // The removal itself fails (a folder stands where the file was): the error carries the leftover words.
+        // The removal itself fails: the error carries the leftover words. Where a removed open file leaves its name at
+        // once (Unix, and Windows with POSIX-style deletes) a folder stands where the file was; where the name stays
+        // until the file is closed (Windows without them) no folder can be made, and the removal after the close
+        // finds nothing. Either way the call's own removal fails.
         let gone = write_new_removing(&path, |_| {
             fs::remove_file(&path)?;
-            fs::create_dir(&path)?;
+            let _ = fs::create_dir(&path);
             Err(io::Error::from(io::ErrorKind::StorageFull))
         });
         assert_eq!(gone.unwrap_err().to_string(), LEFTOVER);
-        fs::remove_dir(&path).unwrap();
+        // A folder made there is removed by hand; nothing is left at the path.
+        let _ = fs::remove_dir(&path);
+        assert!(!present(&path));
         // A make that fails removes nothing: a file that is there stays as it was.
         fs::write(&path, b"mine").unwrap();
         let taken = write_new_removing(&path, |_| Ok(()));

@@ -351,6 +351,45 @@ fn write_session(
     Ok(())
 }
 
+/// The faults that change the session folder after it was written: `swap-folder` moves it to `SESSION-moved` and makes
+/// a new empty folder in its place; `link-folder` moves it so and puts a link to it in its place (77 where a link
+/// cannot be made); `lock-folder`, on Unix only, takes every permission off it. `Err` holds the exit code to end with.
+fn change_folder(launch: &Launch, fault: Option<&str>) -> Result<(), u8> {
+    let session = Path::new(&launch.session);
+    let mut moved = PathBuf::from(&launch.session).into_os_string();
+    moved.push("-moved");
+    let moved = PathBuf::from(moved);
+    match fault {
+        Some("swap-folder") => {
+            fs::rename(session, &moved).map_err(|_| EXIT_BAD_MENU)?;
+            fs::create_dir(session).map_err(|_| EXIT_BAD_MENU)
+        }
+        Some("link-folder") => {
+            fs::rename(session, &moved).map_err(|_| EXIT_BAD_MENU)?;
+            let target = std::path::absolute(&moved).map_err(|_| EXIT_BAD_MENU)?;
+            make_dir_link(&target, session).map_err(|_| EXIT_NO_LINK)
+        }
+        #[cfg(unix)]
+        Some("lock-folder") => {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(session, fs::Permissions::from_mode(0o000)).map_err(|_| EXIT_BAD_MENU)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Makes `link` a symbolic link to the folder `target`.
+#[cfg(unix)]
+fn make_dir_link(target: &Path, link: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+/// Makes `link` a symbolic link to the folder `target`.
+#[cfg(windows)]
+fn make_dir_link(target: &Path, link: &Path) -> io::Result<()> {
+    std::os::windows::fs::symlink_dir(target, link)
+}
+
 /// Runs the made-up session and returns the exit code.
 fn run(args: &[String]) -> Result<u8, String> {
     let launch = parse_launch(args).ok_or_else(|| "not in the launcher's form".to_string())?;
@@ -365,7 +404,8 @@ fn run(args: &[String]) -> Result<u8, String> {
     let fault = menu.fault.as_deref();
     let known = [None, Some("refuse"), Some("busy"), Some("jvm"), Some("exit3"), Some("hang"), Some("no-line")];
     let more = [Some("left"), Some("log-link"), Some("big-ppm"), Some("loud"), Some("orphan")];
-    if !known.contains(&fault) && !more.contains(&fault) {
+    let folder_faults = [Some("env"), Some("swap-folder"), Some("link-folder"), Some("lock-folder")];
+    if !known.contains(&fault) && !more.contains(&fault) && !folder_faults.contains(&fault) {
         return Err(format!("fault {fault:?}"));
     }
     if fault == Some("refuse") {
@@ -399,9 +439,19 @@ fn run(args: &[String]) -> Result<u8, String> {
             std::thread::sleep(Duration::from_millis(200));
         }
     }
+    if fault == Some("env") {
+        // The names only, never the values, which hold the account's own; PATH alone with its value.
+        let mut names: Vec<String> = std::env::vars_os().map(|(name, _)| name.to_string_lossy().into_owned()).collect();
+        // PATH's value too, so a test can see the launcher's own.
+        names.push(format!("PATH={}", std::env::var_os("PATH").unwrap_or_default().to_string_lossy()));
+        write_text(&session.join("fake-env.txt"), &names).map_err(|e| format!("fake-env.txt: {e}"))?;
+    }
     let own = format!("fake-menu-runtime: played {} script lines", script.lines().count());
     if form == Form::LastLine {
         fs::write(session.join("stdout.txt"), format!("{own}\n")).map_err(|e| format!("stdout.txt: {e}"))?;
+    }
+    if let Err(code) = change_folder(&launch, fault) {
+        return Ok(code);
     }
     if fault == Some("orphan") {
         // A copy of this program that outlives it and keeps both output streams open, as a process a disc's program

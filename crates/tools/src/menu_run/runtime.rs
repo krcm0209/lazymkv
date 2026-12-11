@@ -147,7 +147,8 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 /// the first file, in name order, that is missing, not plain or different (ST-6). Each file is hashed with SHA-256
 /// (the `sha2` crate, which the owner allowed in this crate, ST-3) and is read whole into memory, up to 256 MiB.
 /// `read_plain` refuses a link only as the last part of a path, so a link in a parent folder of a name is followed;
-/// the runtime's root is the owner's own folder.
+/// the runtime's root is the owner's own folder. The check and the launcher's start by path are not one atomic step:
+/// `run_session` checks after it has the root's lock, just before it makes the session folder and starts (A-M3).
 pub fn check_files(rt: &Runtime) -> Result<(), String> {
     for (name, hash) in &rt.files {
         let read = || read_plain(&rt.path_of(Path::new(name)), FILE_MAX_BYTES).ok();

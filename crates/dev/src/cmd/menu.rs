@@ -2380,6 +2380,28 @@ mod tests {
     }
 
     #[test]
+    fn bind_copies_a_program_of_another_name_as_lazymkv_menu() {
+        // FW-8: the copy is always named lazymkv-menu, so the state's name stands beside it.
+        let tmp = bind_world("menu-bind-other-name");
+        tmp.write("prog/made-up-build", "made-up program bytes");
+        let (code, out, err) = bind_run_program(&tmp, Some("prog/made-up-build"));
+        assert_eq!((code, out.as_str(), err.as_str()), (0, "BIND ok\n", ""));
+        let copy = tmp.0.join("cmd").join(format!("lazymkv-menu{}", std::env::consts::EXE_SUFFIX));
+        assert_eq!(fs::read(&copy).unwrap(), b"made-up program bytes");
+        assert!(!tmp.0.join("cmd/made-up-build").exists());
+        assert!(tmp.0.join("cmd").join(STATE_FILE).is_file());
+    }
+
+    #[test]
+    fn bind_refuses_a_program_inside_the_work_folder_and_makes_nothing() {
+        let tmp = bind_world("menu-bind-program-in-work");
+        tmp.write("work/lazymkv-menu", "made-up program bytes");
+        let (code, out, err) = bind_run_program(&tmp, Some("work/lazymkv-menu"));
+        assert_eq!((code, out.as_str(), err.as_str()), (1, "BIND failed: the program is inside the work folder\n", ""));
+        assert!(!tmp.0.join("cmd").exists() && !tmp.0.join("work/BRIEF.md").exists(), "nothing was made");
+    }
+
+    #[test]
     fn bind_refuses_an_existing_state_an_existing_program_or_an_existing_brief_and_overwrites_nothing() {
         for (tag, existing) in [
             ("menu-bind-taken-state", "cmd/lazymkv-menu.state.json"),
