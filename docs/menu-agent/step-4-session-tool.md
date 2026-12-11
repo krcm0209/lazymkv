@@ -8,9 +8,9 @@ step 4 are `docs/menu-agent/step-4-map-builder.md`. The notes are written for th
 Rulings made while the build ran are named in their own place below. The command, the runtime file and the layout are
 described in `docs/menu-agent/menu-command.md`; these notes do not repeat them.
 
-These notes are in two halves. This is the first: what the pull request holds and does not hold, the owner's answers,
-every ruling, and the known limits. The second half (the proofs, what the review found and the tests' counts) is
-added at the end of the build, in the place marked "Proofs" below.
+These notes are in two halves. The first is what the pull request holds and does not hold, the owner's answers, every
+ruling, and the known limits. The second, from "Proofs" on, is the proofs, what the review found and the tests'
+counts.
 
 ## What this pull request holds
 
@@ -312,6 +312,21 @@ tasks, BL-1 for the starting counts, the rest while a task was built or reviewed
   that the briefs' numbers are the defaults', that the verb binds one fixed profile and that it stores no label shot.
   Why: all four are settled where the agent is started, which this pull request stops short of. If wrong: a developer
   who binds with other numbers hands the agent a brief whose numbers are not the bound ones.
+- **FW-10 (a small correction after the one re-review).** The four older bind tests that spelled the bound copy without
+  the system's suffix, and three sentences the fix wave had made untrue, were corrected in one small commit after the
+  re-review of the wave. Why: the tests would have failed on Windows, and the CI artifact needs a green Windows job.
+  If wrong: that commit was read by the controller only, not by a reviewer; its Windows spelling is first run by CI.
+- **FW-11 (a swapped session folder is not detected).** A session folder that a disc's program swaps for a new real
+  folder cannot be told from the session's own; its run gives "another script", so its entry is never `equal` and
+  nothing is promoted, and the replay goes on. A folder replaced by a link, or gone, ends the replay. Why: the code
+  holds no identity of the folder across the launch, and the outcome is safe. If wrong: T6-2's words hold only for a
+  link or a missing folder.
+- **OR-1 (the review before the long proof).** The whole-branch review and its fix wave ran before the replay of all
+  13 discs and the agent's try, so both ran once, on the final code. Why: a fix after them would have made the long
+  run and the paid try run again. If wrong: the plan's order is not followed.
+- **P9-2 (the agent's try before the 13 discs).** The agent's try ran before the replay of all 13 discs. Why: both use
+  the one runtime root, whose sessions never overlap, and the short paid try was the likelier to show a fault that
+  changes code. If wrong: none known.
 - **Parked at the whole-branch review.** Real, but nothing in this pull request builds on them; each stays a deferred
   minor for step 5:
   - A-M5: a failed wait for the launcher is reported as a failed start, and the session folder is removed.
@@ -370,6 +385,9 @@ tasks, BL-1 for the starting counts, the rest while a task was built or reviewed
   frame when the explorer took a shot between selecting and Play; step 5 must pass the label shots.
 - **Some brief facts rest on the trial** and cannot be checked in this repository: the script language, the forms of
   the log lines, the frame size and the seconds a session takes.
+- **A shown line can hold the disc tree's path.** The driver's start line names the folder of the disc tree, and
+  `play` shows it, so the place of the runtime's root reaches the agent (seen in the Mac proof). The binding does not
+  rest on that place being unknown.
 - **`lazymkv-menu` is for agent mode's own scripts and maps** (P9-1). A map made before agent mode, whose shot names are
   not one or two letters and one to three digits, has its scripts refused by `play`, and `check` gives it no picture
   (`picture none`). The replayer is not affected.
@@ -385,8 +403,139 @@ tasks, BL-1 for the starting counts, the rest while a task was built or reviewed
 
 ## Proofs
 
-Filled in by the later tasks of the build. Counts only: no disc is named, and no label, reading or log line is quoted.
+Counts only: no disc is named, and no label, reading or log line is quoted. The discs, their maps and every recording
+are the owner's private data.
 
 ### The Mac
 
+Run on the Mac with the trial's runtime (its launcher, its driver and its sandbox profile, each pinned by its hash in a
+runtime file) on working copies of the 13 discs the trial used. The single session, the first disc's three runs and
+the command by hand were run before the whole-branch review and again on the final code, with the same results. The
+agent's try and the replay of all 13 discs were run once, on the final code (OR-1). The programs were built at the
+fix wave's commit; the one later commit changes tests and documents only.
+
+- **One session.** Play of the first disc, replayed once: `equal`, 30 seconds. The Mac's launcher works with the bare
+  environment of FW-2.
+- **The first disc, three runs an entry.** 7 of 7 entries `equal`, 21 sessions, 814 seconds: 39 seconds a session.
+- **All 13 discs, one run an entry.** 340 entries: 339 `equal` at the first try, and the one that differed was
+  `equal` when it was replayed once more alone (ST-13). None stayed different, so the plan's stop S5 was not reached.
+  341 sessions, 13,278 seconds: 39 seconds a session, 3.7 hours in all.
+- **340, not the plan's 317.** The plan's number is what the Windows step replayed: the 13 Play entries and the 304
+  choices the key maps hold at `replayed`. The replayer plays every scripted entry, so it also played the 23 choices
+  the key maps hold at `read`; all 23 gave their stored effect. On the Windows machine the run of ST-4 is therefore
+  354 sessions, not 331.
+- **The disc tree.** From the first disc's job folder (a snapshot, and the 86 files, 7.8 MiB, that `menu keep` kept),
+  `menu tree` made a tree of 169 files: 109 copied (the 86 kept files and the snapshot's 23 navigation files), each
+  equal byte for byte to the working copy's, and 60 stand-ins, each with its listed size. The stand-ins list 56.6 GB
+  and take no block on disk. The working copy has 255 files; the 86 the tree leaves out are the disc's backup folder
+  (84) and its metadata folder (2). The first disc's map replayed on the tree: 7 of 7 entries `equal`.
+- **The command by hand**, on the first disc with the map the map builder's proof made for it (P9-1). A bind made the
+  command folder (the program and the state) and the work folder (the brief and `scripts`). `status` said 0 of 150.
+  `play` of a script printed the shown lines and its `== session` line with exit 0, and left one picture in full size
+  (1920x1080) and half size (960x540). A script outside the work folder, by its full path and through `..`, and
+  `check` asked of an explorer were each refused with exit 64 and counted nothing. With a cap of 1 the second `play`
+  printed `session stop reached` with exit 75. A checker bound to two ids ran `check` on each (exit 0, 26 and 37
+  seconds, a picture in both sizes), refused a third id with exit 64, and `status` said 2 of 4. A second bind into the
+  same folders, and a bind with the command folder inside the work folder, each failed with exit 1 and made nothing.
+- **The explorer with a real agent** (question 2; one start, the first disc, no pass mark). The agent program, its
+  command line, its model and its permission profile were the trial's, but for the command's name. The bare name
+  `lazymkv-menu` meant the bound copy because the command folder stood first on the agent's search path and its
+  profile allowed no other command (the first known limit of FW-9 is settled this way here, and is still step 5's).
+  - The agent ended by itself after 29 minutes and 66 turns, with an answer. The trial's audit of its record found
+    nothing: only its three tools, only `lazymkv-menu` commands, no path outside its work folder. One call was refused
+    by the agent program's own permissions (a listing of its folder) before the command was ever run.
+  - It used 23 of its 150 sessions and wrote 21 scripts. All 23 sessions ended with exit 0. The command refused
+    nothing. A session took 38 seconds on average (the median is 28); the trial's five explorers on the same disc
+    took 33 on average (median 26) over 128 sessions.
+  - Tokens: 1,105 in, 60,226 out, 7.0 million read from the cache and 221,590 written to it. Cost: 2.89 USD.
+  - `menu build` with the explorer's answer alone: `explore choices=6 dropped=0`, `select ids=4 streams=2`,
+    `BUILD ok level=read choices=6`. The key map of that disc has 6 choices too, of the same kinds (3 audio, 3
+    subtitle). The choices were not compared one by one with the key map: this try has no pass mark.
+
+What the Mac proof does not show: a session that fails, a refusal by the runtime check, a wait after a killed command
+and every hostile input (only the tests with the stand-in runtime cover those), and everything on Windows.
+
 ### The Windows machine
+
+Not run yet. It waits for the owner's word; its counts are added here when it has run.
+
+## What the build found, and how it was checked
+
+### The whole-branch review
+
+When the eight tasks were built and each had passed its own review, four reviewers read the whole branch, one each
+for the session and the launch, the command and its state, the replayer with the verbs and CI, and the briefs with
+the documents. They looked for what no task review could see: hostile input from a disc's program or from the agent,
+the places where two tasks meet, and sentences the code does not bear out.
+
+- **Nothing Critical was found in the code.** One reviewer graded the agent program's name in a test's list of
+  forbidden words as Critical by the rule it had been given; the rule was too wide, and the list stays (FW-1).
+- **Eleven Important findings**, all taken up in one fix wave:
+  - on Unix the launcher got the caller's whole environment (FW-2);
+  - nothing bounded the number of log lines `play` shows (FW-3);
+  - the bind did not refuse a work folder inside the runtime's root (FW-4);
+  - a replay refused at every session never said why (FW-5);
+  - a run that left a process did not end a replay without `--apply` (FW-6);
+  - the bind took a role folder that exists and a disc that is not there (FW-7);
+  - the briefs name the command bare while the binding needs the bound copy, and state numbers a bind can change
+    (FW-8 for the copy's name, FW-9 for the rest);
+  - the checker's brief called the picture's number the run's number, which is false after a refusal;
+  - these notes said every fact of a brief is held by a test;
+  - two known limits were missing (the fixed profile, no label shot).
+- **The small findings** were fixed in the same wave, or are parked with a ruling (the list under "Parked at the
+  whole-branch review"), or are listed below.
+- **One more review** read the fix wave alone. Every item was done. It found one new fault of the wave itself: four
+  older tests of the bind still spelled the bound copy without the system's suffix and would have failed on Windows.
+  That and three sentences were corrected in one small commit (FW-10).
+- **One finding could not be fixed as ruled** (FW-11): a session folder swapped for a new real folder cannot be told
+  from the session's own.
+- After the fix wave the single session, the first disc's three runs and the command by hand were run again on the
+  final code, with the same results as before.
+
+### The deferred minor findings
+
+Small findings of the task reviews that were left as they are. The whole-branch reviewers read each and judged that
+all can wait. None changes what a session does or what the command refuses.
+
+- **Tests that could be stronger.** No test of the command with a missing or linked runtime file (the session tests
+  cover that path). The dev crate's test of a failed replay uses a runtime file that does not read, not a map that
+  differs. The process test of a bound copy repeats the verb's copy steps instead of calling them. No picture test
+  has an output that exists as a link to nothing, and none has an entry that fails to read. The test of two sessions
+  of one root can wait about three minutes when an earlier test left a process, and some tests' helper processes
+  outlive them by up to 20 seconds. Two lists in the briefs' tests (the highlight words and the printed words) and
+  the checker's "a third run" are typed copies.
+- **The stand-in runtime**, a test program only: a malformed count in a script is taken as 0, a shot name is not
+  checked, the script's path is compared as a path, and its link fault reports any failure to make a link as "cannot
+  make links".
+- **Code corners.**
+  - `save` writes the state in place and is not one atomic step; after B-M2 a write cut off partway still reads.
+  - `take_lock` waits without looking at the cancel.
+  - The root's lock is free while a process a session left may still run, and such a process's output is read for as
+    long as it lives, up to 16 MiB a stream.
+  - A process can be counted as left falsely after a slow kill (the cost FW-6 names).
+  - Folders made above a session stay, empty, when a later step refuses.
+  - The launcher's saved output can reach twice its limit in the `exit-code` form.
+  - A new session folder swapped for a link between its making and the first write is not caught there.
+  - The replay's guard for a replaced folder looks only at the session folder, not at the folder above it.
+  - The verb reads the map again after the runs.
+  - `command.rs` is about 1,700 lines and could be split.
+- **Wording.** A few doc comments say less than the code does (the picture reader's reasons, the runtime parser, the
+  one-link check). About 34 lines of `menu.rs` and five of `docs/menu-maps/format.md` that are older than this
+  branch are over 120 columns.
+
+### The tests' counts
+
+On the Mac, the whole workspace but for the text-recognition crate and the tests that need the real `mkvmerge`, the
+same run as before this branch:
+
+- before the branch (main `26691b3`): 4,620 passed, 0 failed, 5 ignored;
+- on the final code: 4,842 passed, 0 failed, 5 ignored. That is 222 more tests.
+- Where the 222 are: `lazymkv-tools` 83 (314 now), `lazymkv-dev` 24 (517 now), `lazymkv-platform` 3 (110 now), the
+  stand-in runtime's own 4, and 108 in five new files of process tests (the command 33, the session 26, the replayer
+  21, the stand-in 19, the built program 9). `lazymkv-core` is unchanged at 2,233.
+- `Cargo.lock` differs from main by one line: `sha2` among the dependencies of `lazymkv-tools` (ST-3).
+- A private scan of every changed file found no disc's name, no label of a real menu, and no host, share or user
+  name.
+
+Not run here: clippy and rustfmt (neither is installed on the Mac, and CI runs neither), and every test on Windows
+and Linux, which CI runs after a push. The code behind `cfg(windows)` has not been compiled.
