@@ -261,9 +261,10 @@ tasks, BL-1 for the starting counts, the rest while a task was built or reviewed
   makes anything and in `bind_explorer` and `bind_checker`. Why: the agent writes anywhere in its work folder, so
   nothing the command trusts may stand there. If wrong: four more refusals; a set-up that keeps a map under the work
   folder must move it.
-- **T8-4 (the verb's checks are public items).** `check_bind`, `work_taken`, `EXPLORER_CAP_DEFAULT` and
-  `CHECK_RUNS_DEFAULT` are public items of `command.rs`. Why: the verb must refuse before it writes, and the defaults
-  were typed in two places. If wrong: none known.
+- **T8-4 (the verb's checks are public items).** This task made these items of `command.rs` public: `check_bind`,
+  `check_scripts`, `work_taken`, `prepare_work`, `LEFTOVER`, `EXPLORER_CAP_DEFAULT`, `CHECK_RUNS_DEFAULT`,
+  `session_line`, `check_line` and `waiting_line`. Why: the verb must refuse before it writes, the defaults were typed
+  in two places, and the briefs' tests call the three line functions. If wrong: none known.
 
 ## Known limits
 

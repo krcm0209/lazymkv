@@ -549,6 +549,15 @@ pub fn check_bind(dir: &Path, binding: &Binding, cap: u32, map: Option<&Path>) -
     check_trusted(dir, binding, &bytes, map.as_slice())
 }
 
+/// T8-3, the early form for a checker: the stored scripts' real paths are not inside the work folder. `bind_checker`
+/// checks the same again as the real gate. Err is a fixed sentence.
+pub fn check_scripts(binding: &Binding, scripts: &[&Path]) -> Result<(), String> {
+    if scripts.iter().any(|script| lies_in(script, &binding.work)) {
+        return Err("the map is inside the work folder".to_string());
+    }
+    Ok(())
+}
+
 /// True when something of the names `prepare_work` writes for `role` is in `work` already.
 pub fn work_taken(role: Role, work: &Path) -> bool {
     let second = match role {
@@ -561,11 +570,24 @@ pub fn work_taken(role: Role, work: &Path) -> bool {
 /// The ending of a reason when a call could not remove what it had made (T8-2).
 pub const LEFTOVER: &str = "; a leftover could not be removed";
 
-/// Writes `contents` to a new file at `path`; an existing file or link there is an error.
+/// Writes `contents` to a new file at `path`; an existing file or link there is an error and nothing is removed. Once
+/// the file was made by this call, a failure of the write removes it again (T8-2); if that fails too, the error's
+/// text is `LEFTOVER`.
 fn write_file_new(path: &Path, contents: &[u8]) -> io::Result<()> {
+    write_new_removing(path, |file| file.write_all(contents).and_then(|()| file.flush()))
+}
+
+/// Makes the new file `path` and lets `write` fill it. A failure of `write` removes the file this call made, and gives
+/// the error of `write`, or the `LEFTOVER` error when the removal fails (T8-2). A failed make removes nothing.
+fn write_new_removing(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
     let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    file.write_all(contents)?;
-    file.flush()
+    match write(&mut file) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            drop(file);
+            Err(if fs::remove_file(path).is_ok() { error } else { io::Error::other(LEFTOVER) })
+        }
+    }
 }
 
 /// Makes `work` when it is missing and writes into it, each one new (T8-1): `BRIEF.md`, the role's brief; for the
@@ -580,8 +602,7 @@ pub fn prepare_work(role: Role, work: &Path, ids: &[String]) -> io::Result<()> {
     }
     let (kind, lines) = match role {
         Role::Explorer => (BriefRole::Explorer, None),
-        Role::Checker => (BriefRole::Checker, Some(ids.iter().map(|id| format!("{id}
-")).collect::<String>())),
+        Role::Checker => (BriefRole::Checker, Some(ids.iter().map(|id| format!("{id}\n")).collect::<String>())),
     };
     let brief_file = work.join(BRIEF_FILE);
     write_file_new(&brief_file, brief(kind).as_bytes())?;
@@ -1430,6 +1451,36 @@ mod tests {
         assert!(!present(&state), "nothing was written");
         assert_eq!(check_bind(&scratch.0.join("cmd"), &good, 1, Some(&scratch.0.join("maps"))), Ok(()));
         bind_checker(&state, &good, 1, &[entry(scratch.0.join("maps").join("s.txt"))]).unwrap();
+    }
+
+    #[test]
+    fn a_write_that_fails_after_the_file_was_made_removes_it_and_a_failed_make_removes_nothing() {
+        let scratch = Scratch::new("command-write-removing");
+        let path = scratch.0.join("part.txt");
+        // The write fails after the file exists (and wrote something): the file is gone, the error is the write's.
+        let failed = write_new_removing(&path, |file| {
+            file.write_all(b"half")?;
+            Err(io::Error::from(io::ErrorKind::StorageFull))
+        });
+        assert_eq!(failed.unwrap_err().kind(), io::ErrorKind::StorageFull);
+        assert!(!present(&path), "the partial file was removed");
+        // The removal itself fails (a folder stands where the file was): the error carries the leftover words.
+        let gone = write_new_removing(&path, |_| {
+            fs::remove_file(&path)?;
+            fs::create_dir(&path)?;
+            Err(io::Error::from(io::ErrorKind::StorageFull))
+        });
+        assert_eq!(gone.unwrap_err().to_string(), LEFTOVER);
+        fs::remove_dir(&path).unwrap();
+        // A make that fails removes nothing: a file that is there stays as it was.
+        fs::write(&path, b"mine").unwrap();
+        let taken = write_new_removing(&path, |_| Ok(()));
+        assert_eq!(taken.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&path).unwrap(), b"mine");
+        // The same writer, given a free name, makes the file.
+        fs::remove_file(&path).unwrap();
+        write_new_removing(&path, |file| file.write_all(b"whole")).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"whole");
     }
 
     #[test]

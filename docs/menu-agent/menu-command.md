@@ -384,12 +384,14 @@ one, keeping its file name, with the mode `rwxr-xr-x` where the system has modes
 `DIR/lazymkv-menu.state.json` last. The program is `--program FILE`, else the file named `lazymkv-menu` (with `.exe` on
 Windows) in the folder of the running `lazymkv-dev`.
 
-**When a step fails (T8-2).** What this call made is removed again, last made first: the copy, `scripts` or
-`ids.txt`, `BRIEF.md`, and `DIR` only if this call made it and it is then empty. Only what the call made is touched:
-a `DIR`, a work folder or a file that was there before stays as it was, and the work folder itself stays even when this
-call made it. If something cannot be removed, the reason ends `; a leftover could not be removed`. Since no leftover
-stays, the same bind can be run again once the cause is gone. A bind that is refused before the first thing is made
-makes nothing at all.
+**When a step fails (T8-2).** A step that makes a file removes it again itself when its own write fails, so a partly
+written `BRIEF.md`, `ids.txt`, program copy or state file does not stay. The verb then removes what the earlier steps
+made, last made first: the copy, `scripts` or `ids.txt`, `BRIEF.md`, and `DIR` only if this call made it and it is then
+empty. Only what the call made is touched: a `DIR`, a work folder or a file that was there before stays as it was, and
+the work folder itself stays even when this call made it. If something cannot be removed, the reason ends
+`; a leftover could not be removed`, and that leftover may block a retry until it is removed by hand. In every other
+failure nothing the call made stays, so the same bind can be run again once the cause is gone. A bind that is refused
+before the first thing is made makes nothing at all.
 
 - `--folder` is `explorer-1` or `checker-1` when not given. `--cap` is 150 sessions for the explorer and 2 runs of each
   id for the checker. `--maxsec` is 300. The profile is region `A`, country `us`, languages `eng`.

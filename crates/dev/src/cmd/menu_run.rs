@@ -34,8 +34,8 @@ use lazymkv_core::recording::py_repr_str;
 use lazymkv_platform::native_guard;
 use lazymkv_tools::menu_build::{apply_replays, check_entries, load_map};
 use lazymkv_tools::menu_run::command::{
-    bind_checker, bind_explorer, check_bind, prepare_work, work_taken, Binding, Role, CHECK_RUNS_DEFAULT, COMMAND,
-    EXPLORER_CAP_DEFAULT, LEFTOVER, STATE_FILE,
+    bind_checker, bind_explorer, check_bind, check_scripts, prepare_work, work_taken, Binding, Role, CHECK_RUNS_DEFAULT,
+    COMMAND, EXPLORER_CAP_DEFAULT, LEFTOVER, STATE_FILE,
 };
 use lazymkv_tools::menu_run::replay::{replay_map, replay_runs, verdict, ReplayPlan, Verdict};
 use lazymkv_tools::menu_run::runtime::read_runtime;
@@ -455,6 +455,10 @@ pub(super) fn run_bind(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mu
         },
     };
     if let Err(reason) = check_bind(&dir, &binding, cap, map.as_deref()) {
+        return failed(out, &reason);
+    }
+    let scripts: Vec<&Path> = entries.iter().map(|entry| entry.script.as_path()).collect();
+    if let Err(reason) = check_scripts(&binding, &scripts) {
         return failed(out, &reason);
     }
     let copy = dir.join(program.file_name().unwrap_or_default());

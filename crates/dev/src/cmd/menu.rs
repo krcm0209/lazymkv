@@ -1629,7 +1629,10 @@ mod tests {
             (&["show", "-h"][..], "usage: lazymkv-dev menu show [-h] map\n"),
             (&["show", "x", "--help"][..], "usage: lazymkv-dev menu show [-h] map\n"),
             (&["check", "-h"][..], "usage: lazymkv-dev menu check [-h] map --scan SCAN [--evidence DIR]\n"),
-            (&["check", "x", "--scan", "y", "-h"][..], "usage: lazymkv-dev menu check [-h] map --scan SCAN [--evidence DIR]\n"),
+            (
+                &["check", "x", "--scan", "y", "-h"][..],
+                "usage: lazymkv-dev menu check [-h] map --scan SCAN [--evidence DIR]\n",
+            ),
         ] {
             let (code, out, err) = menu_run(&tmp, args);
             assert_eq!((code, err.as_str()), (0, ""), "{args:?}");
@@ -2342,6 +2345,21 @@ mod tests {
         assert_eq!(bound_state(&tmp).role, Role::Checker);
         assert_eq!(bound_status(&tmp), "sessions used 0 of 4\n", "two runs of each of two ids");
         assert_eq!(CHECK_RUNS_DEFAULT, 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bind_refuses_a_map_script_that_is_a_link_into_the_work_folder_before_anything_is_made() {
+        let tmp = bind_world("menu-bind-script-link");
+        tmp.write("work/mine.txt", "mine");
+        fs::create_dir_all(tmp.0.join(MAP_DIR).join("scripts")).unwrap();
+        let link = tmp.0.join(MAP_DIR).join("scripts/c001.txt");
+        std::os::unix::fs::symlink(tmp.0.join("work/mine.txt"), link).unwrap();
+        let (code, out, _) = bind_run(&tmp, "checker", "cmd", &["--map", MAP_DIR, "--ids", "c001"]);
+        assert_eq!((code, out.as_str()), (1, "BIND failed: the map is inside the work folder\n"));
+        let made = ["cmd", "work/BRIEF.md", "work/ids.txt"].iter().any(|name| tmp.0.join(name).exists());
+        assert!(!made, "nothing was made");
+        assert_eq!(fs::read_to_string(tmp.0.join("work/mine.txt")).unwrap(), "mine");
     }
 
     #[test]
