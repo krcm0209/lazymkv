@@ -6,11 +6,14 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::channel;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use common::{dropping_the_first_kept, file_with_both_subtitles, filed_with_both_subtitles, Client, WAIT};
+use common::{
+    dropping_the_first_kept, file_with_both_subtitles, filed_with_both_subtitles, held_point, lose_at_spawn, Client,
+    WAIT,
+};
 use lazymkv_core::ipc::Reply;
 use lazymkv_core::job::{Event, Failure, FailureClass, Held, NotifyEvent, OutputCause, State, WaitReason};
 use lazymkv_core::plan::{staging_bytes_needed, Mode};
@@ -408,41 +411,6 @@ fn unanswered(root: &str) -> String {
 
 /// The class of a step's failure while a root it uses does not answer (T35-R14).
 const SHARE_LOST: Failure = Failure { class: FailureClass::Output, output: Some(OutputCause::ShareUnreachable) };
-
-/// The first spawn whose arguments hold every one of its needles, held until `lose` has made a root unreachable.
-struct LoseAtSpawn {
-    spawned: Receiver<()>,
-    lost: Sender<()>,
-}
-
-/// Holds the first spawn whose arguments hold every one of `needles` until `LoseAtSpawn::lose` lets it go.
-fn lose_at_spawn(h: &Harness, needles: &[&str]) -> LoseAtSpawn {
-    let (loss, hold) = held_point();
-    h.on_spawn(needles, hold);
-    loss
-}
-
-/// A `LoseAtSpawn` and the point it holds: the first call of the closure waits until `lose` lets it go; a later call
-/// waits for nothing, since `lose` has dropped both ends by then.
-fn held_point() -> (LoseAtSpawn, impl Fn() + Send + Sync + 'static) {
-    let (started, spawned) = channel::<()>();
-    let (lost, share_lost) = channel::<()>();
-    let (started, share_lost) = (Mutex::new(started), Mutex::new(share_lost));
-    let hold = move || {
-        let _ = started.lock().unwrap().send(());
-        let _ = share_lost.lock().unwrap().recv_timeout(WAIT * ci_factor());
-    };
-    (LoseAtSpawn { spawned, lost }, hold)
-}
-
-impl LoseAtSpawn {
-    /// Waits for the held spawn, makes `root` unreachable with the reason `gone`, then lets the spawn go ahead.
-    fn lose(self, h: &Harness, root: &str) {
-        self.spawned.recv_timeout(WAIT * ci_factor()).expect("the spawn never came");
-        h.shares().set_reach(root, Reach::Unreachable("gone".to_string()));
-        self.lost.send(()).unwrap();
-    }
-}
 
 /// The last event of the job `id`'s transitions. Call it after `h.settle()`.
 fn last_event(h: &Harness, id: &str) -> Option<Event> {
