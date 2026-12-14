@@ -36,8 +36,12 @@ const READ_ERROR: &str = "MSG:2003,0,3,\"Error 'Scsi error' occurred while readi
 const LICENCE: &str = "MSG:5050,0,0,\"Synthetic licence message\",\"Synthetic licence message\"\n";
 const REJECTED: &str = "MSG:1009,0,1,\"Profile parsing error: synthetic\",\"Profile parsing error: %1\",\"synthetic\"\n";
 const DRIVES: &str = "DRV:0,2,999,12,\"BD-RE SYNTHETIC DRIVE 1.00 SERIAL\",\"SYNTHETIC_MOVIE\",\"tok0\"\nDRV:1,256,999,0,\"\",\"\",\"\"\nMSG:5010,0,0,\"Failed to open disc\",\"Failed to open disc\"\n";
-const HEALTHY: StagingHealth = StagingHealth { share_healthy: true, out_of_space: false };
-const LOST: StagingHealth = StagingHealth { share_healthy: false, out_of_space: false };
+const HEALTHY: StagingHealth = StagingHealth { unanswered: None, out_of_space: false };
+
+/// A staging share that does not answer, with sentence 13 for the root `S`.
+fn lost() -> StagingHealth {
+    StagingHealth { unanswered: Some("S does not answer (gone)".to_string()), out_of_space: false }
+}
 const MOVED: &str = "PRGV:65536,65536,65536\n";
 const SAVE_FAILED: &str = concat!(
     "MSG:5003,0,2,\"Failed to save title 0 to file title_t00.mkv\",\"Failed to save title %1 to file %2\",",
@@ -174,7 +178,7 @@ fn rip_once(
     stdout: &str,
     staging: StagingHealth,
 ) -> (RipRun, PathBuf, PathBuf) {
-    rip_watched(scratch, env, scenario, stdout, &move || staging, &Marks::default())
+    rip_watched(scratch, env, scenario, stdout, &move || staging.clone(), &Marks::default())
 }
 
 const ONE_MKV: &str = r#"{"responses":[{"args_contain":["mkv","disc:0"],"stdout":"rip.txt",
@@ -477,10 +481,11 @@ fn a_rip_with_2003_and_a_healthy_share_fails_as_media_read_error() {
 fn a_rip_with_the_share_unreachable_fails_as_output_share_unreachable() {
     let scratch = Scratch::new("rip-share");
     let env = Env::new();
-    let lost = StagingHealth { share_healthy: false, out_of_space: false };
-    let (ran, _, _) = rip_once(&scratch, &env, ONE_MKV, &format!("{VERSION}{ADDED_0}{SAVING}{FAILED}"), lost);
-    let (failure, _) = rip_failure(&ran.outcome);
+    let (ran, _, _) = rip_once(&scratch, &env, ONE_MKV, &format!("{VERSION}{ADDED_0}{SAVING}{FAILED}"), lost());
+    let (failure, message) = rip_failure(&ran.outcome);
     assert_eq!(failure, Failure { class: FailureClass::Output, output: Some(OutputCause::ShareUnreachable) });
+    // OR-5: the message says the share does not answer.
+    assert_eq!(message, "MakeMKV reported the title failed (exit code 0); S does not answer (gone)");
 }
 
 /// Review round 1, V6 (design part 5.6 step 6, spec 10.2): a title folder that cannot be listed after a rip MakeMKV
@@ -504,17 +509,18 @@ fn a_rip_whose_title_folder_cannot_be_listed_is_classed_with_the_staging_share()
     assert_ne!(unlisted.kind(), std::io::ErrorKind::NotFound, "the guard: a file is not a missing folder");
     let rip_with = |staging: StagingHealth| {
         let source = TitleSource::File { name: "00800.mpls".to_string() };
-        let watch = RipWatch { staging: &move || staging, struggling: &|_| {} };
+        let watch = RipWatch { staging: &move || staging.clone(), struggling: &|_| {} };
         env.run(|ctx| rip(ctx, &program, &flags(&scratch), Source::Disc(0), 0, source, &dir, &out, &watch))
             .expect("a folder that cannot be listed fails the title, it is not an error of the run")
     };
 
-    let ran = rip_with(StagingHealth { share_healthy: false, out_of_space: false });
+    let ran = rip_with(lost());
     assert_eq!(ran.run.exit_code, Some(0));
     let (failure, message) = rip_failure(&ran.outcome);
     assert_eq!(failure, Failure { class: FailureClass::Output, output: Some(OutputCause::ShareUnreachable) });
     assert!(message.starts_with("MakeMKV reported the title failed (exit code 0); "), "{message}");
     assert!(message.contains(&dir.display().to_string()), "{message}");
+    assert!(message.ends_with("; S does not answer (gone)"), "{message}");
 
     scratch.write("tools/rip.txt", format!("{VERSION}{ADDED_0}{SAVING}{SAVED}"));
     let ran = rip_with(HEALTHY);
@@ -622,7 +628,7 @@ fn a_rip_without_progress_and_a_lost_share_is_ended_as_output() {
     env.limits.stall = Duration::from_millis(100);
     env.watchdog();
     let marks = Marks::default();
-    let (ran, _, _) = rip_watched(&scratch, &env, STALLED_RIP, &stalled_text(), &|| LOST, &marks);
+    let (ran, _, _) = rip_watched(&scratch, &env, STALLED_RIP, &stalled_text(), &lost, &marks);
     let (failure, message) = rip_failure(&ran.outcome);
     assert_eq!(failure, Failure { class: FailureClass::Output, output: Some(OutputCause::ShareUnreachable) });
     assert_eq!(message, RIP_SHARE_LOST);
@@ -646,7 +652,7 @@ fn a_share_lost_later_in_one_stall_still_ends_the_rip() {
     env.watchdog();
     let marks = Marks::default();
     let asked = AtomicUsize::new(0);
-    let staging = || if asked.fetch_add(1, Ordering::SeqCst) == 0 { HEALTHY } else { LOST };
+    let staging = || if asked.fetch_add(1, Ordering::SeqCst) == 0 { HEALTHY } else { lost() };
     let (ran, _, _) = rip_watched(&scratch, &env, STALLED_RIP, &stalled_text(), &staging, &marks);
     let (failure, message) = rip_failure(&ran.outcome);
     assert_eq!(failure, Failure { class: FailureClass::Output, output: Some(OutputCause::ShareUnreachable) });
@@ -674,7 +680,8 @@ fn a_silent_rip_is_killed_after_the_exit_wait_and_fails_as_media_read_error() {
     assert!(!ran.run.cancelled);
 }
 
-/// T35-R7: the silent rip's share check comes first, so a lost share gives `Output` with `ShareUnreachable`.
+/// T35-R7: the silent rip's share check comes first, so a lost share gives `Output` with `ShareUnreachable`, and the
+/// message says the share does not answer (OR-5).
 #[test]
 fn a_silent_rip_with_the_share_lost_fails_as_output() {
     let scratch = Scratch::new("rip-silent-lost");
@@ -682,10 +689,10 @@ fn a_silent_rip_with_the_share_lost_fails_as_output() {
     env.limits.exit_wait = Duration::from_millis(300);
     env.limits.stall = Duration::from_secs(10);
     env.watchdog();
-    let (ran, _, _) = rip_once(&scratch, &env, SILENT_RIP, &format!("{VERSION}{ADDED_0}{SAVING}{SAVED}"), LOST);
+    let (ran, _, _) = rip_once(&scratch, &env, SILENT_RIP, &format!("{VERSION}{ADDED_0}{SAVING}{SAVED}"), lost());
     let (failure, message) = rip_failure(&ran.outcome);
     assert_eq!(failure, Failure { class: FailureClass::Output, output: Some(OutputCause::ShareUnreachable) });
-    assert_eq!(message, RIP_SILENT);
+    assert_eq!(message, format!("{RIP_SILENT}; S does not answer (gone)"));
 }
 
 /// T35-R8: more than `read_error_rate` read errors within a minute mark the drive struggling; the rip still ends by
@@ -835,7 +842,7 @@ fn a_share_check_that_fails_after_progress_moved_meanwhile_does_not_end_the_rip(
         while !progress.lock().unwrap().contains(&1.0) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
-        LOST
+        lost()
     };
     let marks = Marks::default();
     let (ran, dir, _) = rip_watched(&scratch, &env, scenario, &text, &staging, &marks);
@@ -953,15 +960,16 @@ fn a_copy_that_exits_with_no_final_message_fails_with_its_exit_code() {
 }
 
 /// T36-E24 and spec 10.2: a copy that ends by itself with `MSG:5069` is classed with the staging share asked first,
-/// as a rip is. A share that does not answer is `Output` with `ShareUnreachable`, even after a read error.
+/// as a rip is. A share that does not answer is `Output` with `ShareUnreachable`, even after a read error, and the
+/// message says so (OR-5).
 #[test]
 fn a_copy_that_ends_with_5069_on_a_lost_share_waits_for_the_share() {
     let scratch = Scratch::new("copy-5069-lost");
     let env = Env::new();
     let text = format!("{VERSION}{BACKING_UP}{PROGRESS}{READ_ERROR}{COPY_FAILED}");
-    let (ran, _, _) = copy_watched(&scratch, &env, &copy_scenario(1), &text, &|| LOST, &Marks::default());
+    let (ran, _, _) = copy_watched(&scratch, &env, &copy_scenario(1), &text, &lost, &Marks::default());
     let failure = Failure { class: FailureClass::Output, output: Some(OutputCause::ShareUnreachable) };
-    let message = "the copy failed (MSG:5069): Synthetic backup failure".to_string();
+    let message = "the copy failed (MSG:5069): Synthetic backup failure; S does not answer (gone)".to_string();
     assert_eq!(copy_failure(&ran.outcome), (failure, message));
 }
 
@@ -972,7 +980,7 @@ fn a_copy_with_no_final_message_on_a_full_share_waits_for_space() {
     let scratch = Scratch::new("copy-no-final-full");
     let env = Env::new();
     let text = format!("{VERSION}{BACKING_UP}{PROGRESS}");
-    let full = || StagingHealth { share_healthy: true, out_of_space: true };
+    let full = || StagingHealth { unanswered: None, out_of_space: true };
     let (ran, _, _) = copy_watched(&scratch, &env, &copy_scenario(3), &text, &full, &Marks::default());
     let failure = Failure { class: FailureClass::Output, output: Some(OutputCause::OutOfSpace) };
     let message = "the copy ended without MSG:5070 (exit code 3)".to_string();
@@ -1054,7 +1062,7 @@ fn a_copy_ends_when_staging_stops_answering() {
     let text = format!("{VERSION}{BACKING_UP}{PROGRESS}{PROGRESS}{PROGRESS}{MOVED}{COPY_DONE}");
     let marks = Marks::default();
     let asked = AtomicUsize::new(0);
-    let staging = || if asked.fetch_add(1, Ordering::SeqCst) == 0 { HEALTHY } else { LOST };
+    let staging = || if asked.fetch_add(1, Ordering::SeqCst) == 0 { HEALTHY } else { lost() };
     let (ran, _, _) = copy_watched(&scratch, &env, scenario, &text, &staging, &marks);
     assert_eq!(
         copy_failure(&ran.outcome),

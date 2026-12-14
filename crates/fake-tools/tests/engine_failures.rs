@@ -570,6 +570,21 @@ fn an_ident_that_fails_in_ripping_with_staging_lost_waits_in_awaiting_share() {
     assert!(h.ejector().calls().is_empty(), "{:?}", h.ejector().calls());
 }
 
+/// OR-5 of 2026-12-14 (AC-4 of phase 3's acceptance): a title MakeMKV fails itself while the staging share stops
+/// answering waits in AwaitingShare to return to Ripping, and its message says the share does not answer: MakeMKV's
+/// verdict, `; ` and sentence 13. The rip's `exit_code` 1 is the write-error stand-in's.
+#[test]
+fn a_title_makemkv_failed_with_staging_lost_waits_saying_the_share_does_not_answer() {
+    let (h, mut c) = watched("movie-direct-write-error", limits(|_| {}));
+    let staging = root(h.staging());
+    let loss = lose_at_spawn(&h, &["mkv", "disc:0", KEY]);
+    insert(&h);
+    loss.lose(&h, &staging);
+    let message = format!("MakeMKV reported the title failed (exit code 1); {}", unanswered(&staging));
+    let failed = Event::TitleRipFailed { failure: SHARE_LOST };
+    waits_for_the_share(&h, &mut c, State::Ripping, failed, &message);
+}
+
 /// The base scenario run to `state` with the engine stopped there, `block` called with the harness and the job, the
 /// library root's `reach` answering `answered` more calls and then not (`gone`), or every call when None, and the
 /// engine started again. Returns the harness, the job and how many times the library root was asked after the

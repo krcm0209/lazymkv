@@ -163,6 +163,23 @@ fn a_film_forced_into_copy_mode_is_copied_held_extracted_and_filed() {
     h.wait("filed sent", |h| h.notifications().iter().any(|sent| sent.event == NotifyEvent::Filed));
 }
 
+/// OR-11 of 2026-12-14 (AC-9 of phase 3's acceptance): the title the owner's answer leaves out is never extracted,
+/// so Decide's job.log line for it says so, and not that its rip is kept.
+#[test]
+fn a_title_never_extracted_gets_its_own_not_wanted_line() {
+    let h = copy_harness(None);
+    let id = held_after_copy(&h, "movie-direct");
+    let mut c = client(&h);
+    approve_titles(&mut c, &id, 0);
+    wait_filed(&h, &id);
+    h.settle();
+    assert_eq!(common::title(&h.record(&id), CUT_KEY).attempts, 0, "the left-out title was extracted");
+    let log = fs::read_to_string(h.job_dir(&id).join("job.log")).unwrap();
+    let line = format!("{CUT_KEY}: not wanted; nothing is filed for it and it was never extracted from the copy");
+    assert_eq!(log.matches(&line).count(), 1, "{log}");
+    assert!(!log.contains("its rip is kept"), "{log}");
+}
+
 /// The copy scenarios with two English subtitle streams on the film: movie-direct-two-subs under the copy plan, for its
 /// answers to the subtitle evidence, and movie-direct-copy-two-subs over the copy, whose disc scan, copy scan and
 /// mkvmerge answers carry the two streams.
