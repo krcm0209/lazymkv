@@ -22,9 +22,7 @@ use lazymkv_core::audio::rule::RULE_VERSION;
 use lazymkv_core::decision::{remember, same_path_reviews, Disposition, FileDecision, COPY_LABEL_MAX, KEEP_BOTH_COPY};
 use lazymkv_core::disc::{disc, equal_titles, match_in_copy, same_scan_title, Disc, Title, TitleSource};
 use lazymkv_core::ipc::{job_summary, OutputStream, CANCELLED};
-use lazymkv_core::job::{
-    classify_title_failure, decision_done, Action, Event, Failure, FailureClass, OutputCause, State, Tool,
-};
+use lazymkv_core::job::{decision_done, Action, Event, Failure, FailureClass, OutputCause, State, Tool};
 use lazymkv_core::naming::NamedPath;
 use lazymkv_core::plan::movie::LibraryFacts;
 use lazymkv_core::plan::{
@@ -100,6 +98,11 @@ const NOTHING_WANTED: &str = "no title of this job is wanted";
 /// Sentence 22, after `<key>: ` in job.log, for a title the plan does not want (T34-R5). Def: phase 3 pull request 4,
 /// Task 7.
 const NOT_WANTED_LINE: &str = "not wanted; nothing is filed for it and its rip is kept";
+
+/// The line after `<key>: ` in job.log, in place of `NOT_WANTED_LINE`, for a title the plan does not want that was
+/// never extracted, so no rip of it exists (OR-11 of 2026-12-14, on AC-9 of phase 3's acceptance). Only a title of a
+/// whole-disc copy reaches Decide with none: a direct rip rips every title first. Def: OR-11.
+const NEVER_EXTRACTED_LINE: &str = "not wanted; nothing is filed for it and it was never extracted from the copy";
 
 /// The head of sentence 23, after `<key>: ` in job.log, for a title whose filed file File settles because the plan
 /// no longer wants it (T34-R15). Def: phase 3 pull request 4, Task 8.
@@ -669,15 +672,18 @@ fn list_mkv_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
 
 /// The class of a title staging folder that cannot be emptied or made before a rip (spec 7, 10.1, 10.2's last
 /// paragraph; review round 1, V5 and RR1-8): a write error on staging, classed by the share check as a failed rip is,
-/// so Output, which leads to AwaitingShare, or to AwaitingSpace when staging is out of space; never Unknown.
-fn staging_write_failure(health: StagingHealth) -> Failure {
-    classify_title_failure(health.share_healthy, health.out_of_space, true, false)
+/// so Output, which leads to AwaitingShare, or to AwaitingSpace when staging is out of space; never Unknown. With
+/// `message`, followed by `; <sentence 13>` while staging does not answer (`StagingHealth::classed`, OR-5).
+/// Changed: OR-5.
+fn staging_write_failure(health: StagingHealth, message: String) -> (Failure, String) {
+    health.classed(true, false, message)
 }
 
 /// A unit error as the step's result (T5-R56): `Failed` gives `DecisionFailed` classed by the share check
 /// (`share_checked` over `lost`, T35-R14), so `Unknown` while the staging share answers; `Staging` gives
-/// `DecisionFailed` with `staging_write_failure(health())`; the message is the error's sentence. `health` is read only
-/// for `Staging`, `lost` only for `Failed`. Def: T5-14. Use: T5-14, T5-15, T5-17. Changed: T35-10.
+/// `DecisionFailed` with `staging_write_failure(health())`; the message is the error's sentence, with sentence 13 after
+/// it while a root does not answer. `health` is read only for `Staging`, `lost` only for `Failed`. Def: T5-14. Use:
+/// T5-14, T5-15, T5-17. Changed: T35-10, OR-5.
 fn unit_result(
     error: UnitError,
     health: impl FnOnce() -> StagingHealth,
@@ -686,16 +692,19 @@ fn unit_result(
     match error {
         UnitError::Failed(message) => share_checked(|failure| Event::DecisionFailed { failure }, message, lost),
         UnitError::Staging(message) => {
-            with(Event::DecisionFailed { failure: staging_write_failure(health()) }, message)
+            let (failure, message) = staging_write_failure(health(), message);
+            with(Event::DecisionFailed { failure }, message)
         }
     }
 }
 
 /// The class of a title folder VerifyFile cannot list after a rip (review round 1, V3 with V9, RR1-7): classed by the
 /// share check with no write error and no read errors, so Output while staging does not answer (AwaitingShare) or is
-/// out of space (AwaitingSpace), and Unknown otherwise, never a write error a healthy staging would wait on.
-fn unlisted_title_failure(health: StagingHealth) -> Failure {
-    classify_title_failure(health.share_healthy, health.out_of_space, false, false)
+/// out of space (AwaitingSpace), and Unknown otherwise, never a write error a healthy staging would wait on. With
+/// `message`, followed by `; <sentence 13>` while staging does not answer (`StagingHealth::classed`, OR-5).
+/// Changed: OR-5.
+fn unlisted_title_failure(health: StagingHealth, message: String) -> (Failure, String) {
+    health.classed(false, false, message)
 }
 
 /// A plain sentence for a profile the default profile could not become.
@@ -1728,8 +1737,9 @@ impl Step<'_> {
     }
 
     /// The staging share's health as `classify_title_failure` reads it (design part 5.6 step 6): whether `reach` finds
-    /// the staging root reachable, and whether its free space reads as below `OUT_OF_SPACE` (R23.6), read only from a
-    /// share that answered (`staging_health_of`; review round 1 of pull request 3, R34).
+    /// the staging root reachable, with sentence 13 when it does not (OR-5), and whether its free space reads as below
+    /// `OUT_OF_SPACE` (R23.6), read only from a share that answered (`staging_health_of`; review round 1 of pull request
+    /// 3, R34).
     fn staging_health(&self) -> StagingHealth {
         let staging = self.job.settings.staging_root.as_deref().unwrap_or_default();
         staging_health_of(self.steps.shares.as_ref(), staging)
@@ -1821,8 +1831,9 @@ impl Step<'_> {
             erring.store(false, Ordering::SeqCst);
             if let Err(error) = empty_dir(&rip_dir) {
                 // The share is probed once, after the failure, on this worker thread.
-                let failure = staging_write_failure(self.staging_health());
-                return Ok(with(failed(failure), format!("{}: {error}", rip_dir.display())));
+                let message = format!("{}: {error}", rip_dir.display());
+                let (failure, message) = staging_write_failure(self.staging_health(), message);
+                return Ok(with(failed(failure), message));
             }
             let (drive, _) = self.listing(&makemkvcon, failed)?;
             let started_ms = self.steps.host.now_ms();
@@ -2007,7 +2018,11 @@ impl Step<'_> {
             Err(Unlisted { message, timed_out }) => {
                 self.log(&format!("{key}/rip-summary.json was not written: {message}"));
                 // A listing that did not answer is a lost share at once, with no second `reach` (T35-E28).
-                let failure = if timed_out { SHARE_LOST } else { unlisted_title_failure(self.staging_health()) };
+                let (failure, message) = if timed_out {
+                    (SHARE_LOST, message)
+                } else {
+                    unlisted_title_failure(self.staging_health(), message)
+                };
                 return Ok(with(failed(failure), message));
             }
         };
@@ -2253,8 +2268,8 @@ impl Step<'_> {
         loop {
             if let Err(error) = empty_dir(&dir) {
                 // The share is probed once, after the failure, on this worker thread.
-                let failure = staging_write_failure(self.staging_health());
-                return Ok(with(failed(failure), shown(&dir, error)));
+                let (failure, message) = staging_write_failure(self.staging_health(), shown(&dir, error));
+                return Ok(with(failed(failure), message));
             }
             let started_ms = self.steps.host.now_ms();
             if !self.post_title(key, move |title| title.rip_started_ms = Some(started_ms)) {
@@ -2435,15 +2450,16 @@ impl Step<'_> {
         let again = std::cell::Cell::new(None);
         let start = copy_start(
             complete,
-            health.is_some_and(|health| health.share_healthy),
+            health.as_ref().is_some_and(StagingHealth::share_healthy),
             || fs::metadata(&bdmv).map(|meta| meta.is_dir()),
             || {
                 let asked = self.staging_health();
+                let healthy = asked.share_healthy();
                 again.set(Some(asked));
-                asked.share_healthy
+                healthy
             },
         );
-        if let Some(asked) = again.get() {
+        if let Some(asked) = again.take() {
             health = Some(asked);
         }
         let hash_errors = match (start, health) {
@@ -2454,8 +2470,10 @@ impl Step<'_> {
             (CopyStart::LeaveAsIs(error), health) => {
                 let seen = format!("the complete copy in {} cannot be seen", dir.display());
                 let message = error.map_or(seen.clone(), |error| format!("{seen}: {}", shown(&bdmv, error)));
-                let health = health.unwrap_or(StagingHealth { share_healthy: false, out_of_space: false });
-                return Ok(with(failed(staging_write_failure(health)), message));
+                // A copy left as it is is complete, so the share was asked above; it is asked here only otherwise.
+                let health = health.unwrap_or_else(|| self.staging_health());
+                let (failure, message) = staging_write_failure(health, message);
+                return Ok(with(failed(failure), message));
             }
             (CopyStart::Copy, _) => self.copy_whole(plan, &makemkvcon, &flags, &dir)?,
         };
@@ -2623,8 +2641,8 @@ impl Step<'_> {
             _ => {}
         }
         if let Err(error) = empty_dir(dir) {
-            let failure = staging_write_failure(self.staging_health());
-            return Err(with(failed(failure), shown(dir, error)));
+            let (failure, message) = staging_write_failure(self.staging_health(), shown(dir, error));
+            return Err(with(failed(failure), message));
         }
         let (drive, _) = self.listing(program, failed)?;
         let health = || self.staging_health();
@@ -2964,9 +2982,10 @@ impl Step<'_> {
     }
 
     /// Each title `plan` does not want (T34-R5): the `<key>/decide.json` an earlier Decide wrote for it removed, and
-    /// sentence 22 written once in job.log, `<key>: not wanted; nothing is filed for it and its rip is kept`. Its key,
-    /// its record and its rip stay. Err is `<path>: <error>` of a decide.json that is there and cannot be removed.
-    /// Def: phase 3 pull request 4, Task 7.
+    /// one line written in job.log: sentence 22, `<key>: not wanted; nothing is filed for it and its rip is kept`, or
+    /// for a title whose record shows no finished rip or extraction (`attempts` 0) `NEVER_EXTRACTED_LINE` (OR-11). Its
+    /// key, its record and its rip, if any, stay. Err is `<path>: <error>` of a decide.json that is there and cannot be
+    /// removed. Def: phase 3 pull request 4, Task 7. Changed: OR-11.
     fn leave_out_not_wanted(&self, plan: &Plan) -> Result<(), String> {
         for planned in plan.titles.iter().filter(|title| title.role == PlannedRole::NotWanted) {
             let key = planned.key.as_str();
@@ -2975,7 +2994,10 @@ impl Step<'_> {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(shown(&path, error)),
                 _ => {}
             }
-            self.log(&format!("{key}: {NOT_WANTED_LINE}"));
+            let mut titles = self.job.record.titles.iter();
+            let never = titles.find(|title| title.key == key).is_some_and(|title| title.attempts == 0);
+            let line = if never { NEVER_EXTRACTED_LINE } else { NOT_WANTED_LINE };
+            self.log(&format!("{key}: {line}"));
         }
         Ok(())
     }
@@ -3988,14 +4010,17 @@ fn free_copy(
     }
 }
 
-/// The staging share's health of `Step::staging_health`: whether `reach` finds `staging` reachable, and whether its
-/// free space reads as below `OUT_OF_SPACE` (R23.6). Free space is read only from a share that answered, since
-/// `classify_title_failure` ignores it otherwise (review round 1 of pull request 3, R34). Def: PR #14 review round 1
-/// (R34). Use: `Step::staging_health`.
+/// The staging share's health of `Step::staging_health`: whether `reach` finds `staging` reachable, with sentence 13
+/// from the same answer when it does not (OR-5), and whether its free space reads as below `OUT_OF_SPACE` (R23.6).
+/// Free space is read only from a share that answered, since `classify_title_failure` ignores it otherwise (review
+/// round 1 of pull request 3, R34). Def: PR #14 review round 1 (R34). Use: `Step::staging_health`. Changed: OR-5.
 fn staging_health_of(shares: &dyn ShareConnector, staging: &str) -> StagingHealth {
-    let share_healthy = shares.reach(staging) == Reach::Reachable;
-    let out_of_space = share_healthy && shares.free_bytes(staging).is_ok_and(|free| free < OUT_OF_SPACE);
-    StagingHealth { share_healthy, out_of_space }
+    let unanswered = match shares.reach(staging) {
+        Reach::Reachable => None,
+        Reach::Unreachable(why) => Some(root_unanswered(staging, &why)),
+    };
+    let out_of_space = unanswered.is_none() && shares.free_bytes(staging).is_ok_and(|free| free < OUT_OF_SPACE);
+    StagingHealth { unanswered, out_of_space }
 }
 
 #[cfg(test)]
@@ -4003,17 +4028,24 @@ mod tests {
     use super::*;
     use lazymkv_core::testsupport::{default_profile_xml, ustar_build, Scratch, ScratchExt};
 
+    /// A staging share's health for these tests: answering, or not answering with sentence 13 for `S` (gone).
+    fn health(share_healthy: bool, out_of_space: bool) -> StagingHealth {
+        let unanswered = (!share_healthy).then(|| root_unanswered("S", "gone"));
+        StagingHealth { unanswered, out_of_space }
+    }
+
     /// Review round 1 of pull request 3 (R34): free space is read only from a staging share that answered.
     #[test]
     fn a_staging_share_that_does_not_answer_reads_no_free_space() {
         use lazymkv_platform::fakes::FakeShares;
         let down = FakeShares::new();
         down.set_reach("/s", Reach::Unreachable("gone".to_string()));
-        assert_eq!(staging_health_of(&down, "/s"), StagingHealth { share_healthy: false, out_of_space: false });
+        let unanswered = Some("/s does not answer (gone)".to_string());
+        assert_eq!(staging_health_of(&down, "/s"), StagingHealth { unanswered, out_of_space: false });
         assert_eq!(down.free_reads("/s"), 0);
         let full = FakeShares::new();
         full.set_free("/s", 0);
-        assert_eq!(staging_health_of(&full, "/s"), StagingHealth { share_healthy: true, out_of_space: true });
+        assert_eq!(staging_health_of(&full, "/s"), StagingHealth { unanswered: None, out_of_space: true });
         assert_eq!(full.free_reads("/s"), 1);
     }
 
@@ -4193,7 +4225,7 @@ mod tests {
     fn a_title_folder_that_cannot_be_emptied_is_classed_by_the_share_check() {
         use lazymkv_core::job::OutputCause;
         let output = |cause| Failure { class: FailureClass::Output, output: Some(cause) };
-        let classed = |share_healthy, out_of_space| staging_write_failure(StagingHealth { share_healthy, out_of_space });
+        let classed = |healthy, full| staging_write_failure(health(healthy, full), "F".into()).0;
         assert_eq!(classed(false, false), output(OutputCause::ShareUnreachable));
         assert_eq!(classed(false, true), output(OutputCause::ShareUnreachable));
         assert_eq!(classed(true, true), output(OutputCause::OutOfSpace));
@@ -4206,7 +4238,7 @@ mod tests {
     fn a_title_folder_verify_cannot_list_is_unknown_on_a_healthy_staging() {
         use lazymkv_core::job::OutputCause;
         let output = |cause| Failure { class: FailureClass::Output, output: Some(cause) };
-        let classed = |share_healthy, out_of_space| unlisted_title_failure(StagingHealth { share_healthy, out_of_space });
+        let classed = |healthy, full| unlisted_title_failure(health(healthy, full), "F".into()).0;
         assert_eq!(classed(true, false), Failure { class: FailureClass::Unknown, output: None });
         assert_eq!(classed(false, false), output(OutputCause::ShareUnreachable));
         assert_eq!(classed(false, true), output(OutputCause::ShareUnreachable));
@@ -4220,14 +4252,16 @@ mod tests {
     fn a_unit_staging_error_is_classed_by_the_share_check_and_a_failed_one_is_unknown() {
         use lazymkv_core::job::OutputCause;
         let output = |cause| Failure { class: FailureClass::Output, output: Some(cause) };
-        let down = || StagingHealth { share_healthy: false, out_of_space: false };
+        let down = || health(false, false);
         let unasked = || -> Option<String> { panic!("a staging error asks no root") };
         let staged = unit_result(UnitError::Staging("S/abc-1/evidence: denied".to_string()), down, unasked);
         assert_eq!(staged.event, Some(Event::DecisionFailed { failure: output(OutputCause::ShareUnreachable) }));
-        assert_eq!(staged.message.as_deref(), Some("S/abc-1/evidence: denied"));
-        let full = || StagingHealth { share_healthy: true, out_of_space: true };
+        // OR-5: a job that waits for the share says the share does not answer.
+        assert_eq!(staged.message.as_deref(), Some("S/abc-1/evidence: denied; S does not answer (gone)"));
+        let full = || health(true, true);
         let staged = unit_result(UnitError::Staging("S/abc-1/evidence/t00.mks: no space".to_string()), full, unasked);
         assert_eq!(staged.event, Some(Event::DecisionFailed { failure: output(OutputCause::OutOfSpace) }));
+        assert_eq!(staged.message.as_deref(), Some("S/abc-1/evidence/t00.mks: no space"));
         let unread = || -> StagingHealth { panic!("a failed unit reads no health") };
         let failed = unit_result(UnitError::Failed("mkvmerge exited with code 2".to_string()), unread, || None);
         assert_eq!(failed.event, Some(Event::DecisionFailed { failure: UNKNOWN }));

@@ -164,6 +164,23 @@ fn a_film_forced_into_copy_mode_is_copied_held_extracted_and_filed() {
     h.wait("filed sent", |h| h.notifications().iter().any(|sent| sent.event == NotifyEvent::Filed));
 }
 
+/// OR-11 of 2026-12-14 (AC-9 of phase 3's acceptance): the title the owner's answer leaves out is never extracted,
+/// so Decide's job.log line for it says so, and not that its rip is kept.
+#[test]
+fn a_title_never_extracted_gets_its_own_not_wanted_line() {
+    let h = copy_harness(None);
+    let id = held_after_copy(&h, "movie-direct");
+    let mut c = client(&h);
+    approve_titles(&mut c, &id, 0);
+    wait_filed(&h, &id);
+    h.settle();
+    assert_eq!(common::title(&h.record(&id), CUT_KEY).attempts, 0, "the left-out title was extracted");
+    let log = fs::read_to_string(h.job_dir(&id).join("job.log")).unwrap();
+    let line = format!("{CUT_KEY}: not wanted; nothing is filed for it and it was never extracted from the copy");
+    assert_eq!(log.matches(&line).count(), 1, "{log}");
+    assert!(!log.contains("its rip is kept"), "{log}");
+}
+
 /// Phase 3 pull request 7, Task 1b: a copy-mode job that keeps tuning evidence and whose answer leaves the second title
 /// not wanted is filed and its tuning copy lands. The dataset holds the film's folder and none for the title that was
 /// never extracted, whose missing staged folder once kept the copy pending for good.
@@ -187,7 +204,7 @@ fn a_copy_mode_job_with_a_title_not_wanted_lands_its_tuning_copy() {
 /// errors hold the job again at the gate, where the cut is answered not wanted, and the job is filed. The tuning root
 /// does not answer until the job is filed, so the copy is first made by the engine's start after that, once the cut is
 /// not wanted. The cut was extracted, so its staged tuning data is kept: the dataset holds both titles' staged files
-/// (T36-E21).
+/// (T36-E21). It was extracted, so its job.log line is still sentence 22, that its rip is kept (OR-11).
 #[test]
 fn a_title_extracted_and_then_not_wanted_keeps_its_tuning_data() {
     let mut settings = copy_only();
@@ -208,6 +225,9 @@ fn a_title_extracted_and_then_not_wanted_keeps_its_tuning_data() {
     drop(c);
     h.settle();
     assert!(common::title(&h.record(&id), CUT_KEY).filed.is_none());
+    let log = fs::read_to_string(h.job_dir(&id).join("job.log")).unwrap();
+    let line = format!("{CUT_KEY}: not wanted; nothing is filed for it and its rip is kept");
+    assert_eq!(log.matches(&line).count(), 1, "{log}");
     assert_eq!(h.record(&id).tuning_copy, Some(TuningCopy::Pending));
     h.shares().set_reach(&tuning, Reach::Reachable);
     // The engine's start retries every pending copy.

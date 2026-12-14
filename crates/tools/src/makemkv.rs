@@ -215,13 +215,33 @@ pub fn scan(
 }
 
 /// `classify_title_failure`'s first two arguments, read when a rip has failed (design part 5.6 step 6) and when a
-/// rip has made no progress for `limits.stall` (T35-R6). Def: T13. Use: T23.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// rip has made no progress for `limits.stall` (T35-R6), with why the share does not answer. Def: T13. Use: T23.
+/// Changed: OR-5 of 2026-12-14.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StagingHealth {
-    /// Whether the staging share can be reached.
-    pub share_healthy: bool,
+    /// None when the staging share can be reached; otherwise sentence 13 of phase 3's pull request 5 for it,
+    /// `<root> does not answer (<why>)`.
+    pub unanswered: Option<String>,
     /// Whether the staging share is out of space.
     pub out_of_space: bool,
+}
+
+impl StagingHealth {
+    /// Whether the staging share can be reached.
+    pub fn share_healthy(&self) -> bool {
+        self.unanswered.is_none()
+    }
+
+    /// A failure with `message` classed by this health, `classify_title_failure` given `write_error` and
+    /// `read_errors`. While the share does not answer, `; ` and sentence 13 follow the message, so a job that waits
+    /// for the share says that the share does not answer (OR-5 of 2026-12-14). Def: OR-5.
+    pub fn classed(&self, write_error: bool, read_errors: bool, message: String) -> (Failure, String) {
+        let failure = classify_title_failure(self.share_healthy(), self.out_of_space, write_error, read_errors);
+        match &self.unanswered {
+            Some(unanswered) => (failure, format!("{message}; {unanswered}")),
+            None => (failure, message),
+        }
+    }
 }
 
 /// Why a rip marks its drive as struggling (design part 9.3). Def: T35-7. Use: T35-7, T35-9.
@@ -379,8 +399,7 @@ fn copy_outcome(
 ) -> CopyOutcome {
     let failed = |failure, message: String| CopyOutcome::Failed { failure, message };
     let did_not_exit = |message: String| {
-        let health = staging();
-        let failure = classify_title_failure(health.share_healthy, health.out_of_space, summary.write_error, true);
+        let (failure, message) = staging().classed(summary.write_error, true, message);
         failed(failure, message)
     };
     match kill {
@@ -408,15 +427,15 @@ fn copy_outcome(
     if summary.copy_complete() {
         return CopyOutcome::Copied { hash_errors: summary.copy_hash_errors };
     }
-    // Spec 10.2: the staging share is asked first, as for a rip that ends so (T36-E24).
-    let health = staging();
-    let failure =
-        classify_title_failure(health.share_healthy, health.out_of_space, summary.write_error, summary.read_errors);
-    if summary.copy_failed {
+    let message = if summary.copy_failed {
         let text = copy_failed_text(&run.stdout).unwrap_or_default();
-        return failed(failure, format!("the copy failed (MSG:5069): {text}"));
-    }
-    failed(failure, format!("the copy ended without MSG:5070 (exit code {})", exit_text(run, kill)))
+        format!("the copy failed (MSG:5069): {text}")
+    } else {
+        format!("the copy ended without MSG:5070 (exit code {})", exit_text(run, kill))
+    };
+    // Spec 10.2: the staging share is asked first, as for a rip that ends so (T36-E24).
+    let (failure, message) = staging().classed(summary.write_error, summary.read_errors, message);
+    failed(failure, message)
 }
 
 /// The text of the first `MSG:5069` line in a copy's standard output.
@@ -431,7 +450,8 @@ fn copy_failed_text(stdout: &[u8]) -> Option<String> {
 /// a message of another class the table names (T35-R4), a rejected profile, then the summary and the title folder.
 /// A rip ended for a lost share fails as `Output` with `ShareUnreachable` and `RIP_SHARE_LOST`, and asks the share no
 /// more (T35-R6). A rip killed for silence or by the exit wait is classed by `staging` with "read errors" true, with
-/// `RIP_SILENT` or `EXIT_WAIT_PASSED` and `: process did not exit` (T35-R7).
+/// `RIP_SILENT` or `EXIT_WAIT_PASSED` and `: process did not exit` (T35-R7). Whatever `staging` classes carries
+/// `; <sentence 13>` after its message while the share does not answer (`StagingHealth::classed`, OR-5).
 ///
 /// A title folder that cannot be listed is a failed title, classed with `staging` like any other (spec 10.2: the
 /// share is checked first), and the listing error, naming the folder, is appended to the message (review round 1, V6).
@@ -465,8 +485,7 @@ fn rip_outcome_listing(
 ) -> RipOutcome {
     let failed = |message: String| RipOutcome::Failed { failure: UNKNOWN, message };
     let did_not_exit = |message: String| {
-        let health = staging();
-        let failure = classify_title_failure(health.share_healthy, health.out_of_space, summary.write_error, true);
+        let (failure, message) = staging().classed(summary.write_error, true, message);
         RipOutcome::Failed { failure, message }
     };
     match kill {
@@ -519,9 +538,7 @@ fn rip_outcome_listing(
         let failure = Failure { class: FailureClass::Output, output: Some(OutputCause::ShareUnreachable) };
         return RipOutcome::Failed { failure, message };
     }
-    let health = staging();
-    let failure =
-        classify_title_failure(health.share_healthy, health.out_of_space, summary.write_error, summary.read_errors);
+    let (failure, message) = staging().classed(summary.write_error, summary.read_errors, message);
     RipOutcome::Failed { failure, message }
 }
 
@@ -871,7 +888,7 @@ fn run_makemkv(
         if done.load(Ordering::SeqCst) || final_ref.get().is_some() {
             return None;
         }
-        if !health.share_healthy {
+        if !health.share_healthy() {
             // A share that hung and came back during the check lets MakeMKV move again: a working rip is kept.
             if quiet(progress_ref) < stall {
                 return None;
@@ -1166,7 +1183,7 @@ mod tests {
         let text = "the drive cannot read this disc".to_string();
         let message = robot::Message { code: 9999, text, params: Vec::new() };
         let summary = RunSummary { classed: Some((FailureClass::DriveIncapable, message)), ..RunSummary::default() };
-        let staging = || StagingHealth { share_healthy: true, out_of_space: false };
+        let staging = || StagingHealth { unanswered: None, out_of_space: false };
         let dir = Path::new("no-such-title-folder");
         assert_eq!(
             rip_outcome(&run, &summary, Kill::None, dir, &staging),
@@ -1207,24 +1224,27 @@ mod tests {
     }
 
     /// T35-R7: a rip killed for silence or by the exit wait is classed by the share check with "read errors" true, so
-    /// the share and the summary's write error come first and a healthy share gives `MediaReadError`.
+    /// the share and the summary's write error come first and a healthy share gives `MediaReadError`. OR-5: a lost
+    /// share adds `; ` and sentence 13.
     #[test]
     fn a_rip_that_did_not_exit_is_classed_with_read_errors() {
         use lazymkv_core::job::OutputCause;
 
         let exit_wait = format!("{EXIT_WAIT_PASSED}: process did not exit");
+        let silent_lost = format!("{RIP_SILENT}; S does not answer (gone)");
         let read = Failure { class: FailureClass::MediaReadError, output: None };
         let output = |cause| Failure { class: FailureClass::Output, output: Some(cause) };
         let written = RunSummary { write_error: true, ..RunSummary::default() };
         let cases = [
             (Kill::Silence, true, false, RunSummary::default(), read, RIP_SILENT),
             (Kill::ExitWait, true, false, RunSummary::default(), read, exit_wait.as_str()),
-            (Kill::Silence, false, false, RunSummary::default(), output(OutputCause::ShareUnreachable), RIP_SILENT),
+            (Kill::Silence, false, false, RunSummary::default(), output(OutputCause::ShareUnreachable), &silent_lost),
             (Kill::Silence, true, true, RunSummary::default(), output(OutputCause::OutOfSpace), RIP_SILENT),
             (Kill::ExitWait, true, false, written, output(OutputCause::WriteError), exit_wait.as_str()),
         ];
         for (kill, share_healthy, out_of_space, summary, failure, message) in cases {
-            let staging = || StagingHealth { share_healthy, out_of_space };
+            let unanswered = (!share_healthy).then(|| "S does not answer (gone)".to_string());
+            let staging = || StagingHealth { unanswered: unanswered.clone(), out_of_space };
             assert_eq!(
                 rip_outcome(&killed_run(), &summary, kill, Path::new("none"), &staging),
                 RipOutcome::Failed { failure, message: message.to_string() },
@@ -1274,15 +1294,18 @@ mod tests {
         let summary = RunSummary { title_failed: true, write_error: true, ..RunSummary::default() };
         for (share_healthy, cause) in [(true, OutputCause::WriteError), (false, OutputCause::ShareUnreachable)] {
             let calls = Cell::new(0);
+            let unanswered = (!share_healthy).then(|| "S does not answer (gone)".to_string());
             let staging = || {
                 calls.set(calls.get() + 1);
-                StagingHealth { share_healthy, out_of_space: false }
+                StagingHealth { unanswered: unanswered.clone(), out_of_space: false }
             };
             match rip_outcome(&run, &summary, Kill::None, &dir, &staging) {
                 RipOutcome::Failed { failure, message } => {
                     assert_eq!(failure, Failure { class: FailureClass::Output, output: Some(cause) });
                     assert!(message.starts_with("MakeMKV reported the title failed (exit code 0); "), "{message}");
                     assert!(message.contains(&dir.display().to_string()), "{message}");
+                    // OR-5: a lost share's sentence 13 comes last.
+                    assert_eq!(message.ends_with("; S does not answer (gone)"), !share_healthy, "{message}");
                 }
                 other => panic!("expected Failed, got {other:?}"),
             }
@@ -1324,7 +1347,7 @@ mod tests {
             let calls = Cell::new(0);
             let staging = || {
                 calls.set(calls.get() + 1);
-                StagingHealth { share_healthy: true, out_of_space: false }
+                StagingHealth { unanswered: None, out_of_space: false }
             };
             let list = |_: &Path| -> Option<io::Result<Vec<PathBuf>>> { None };
             assert_eq!(
@@ -1347,7 +1370,7 @@ mod tests {
         let calls = Cell::new(0);
         let staging = || {
             calls.set(calls.get() + 1);
-            StagingHealth { share_healthy: true, out_of_space: false }
+            StagingHealth { unanswered: None, out_of_space: false }
         };
         let list = |_: &Path| Some(Err(io::Error::new(io::ErrorKind::PermissionDenied, "refused")));
         match rip_outcome_listing(&exited_run(), &summary, Kill::None, Path::new("title-folder"), &staging, &list) {
@@ -1358,5 +1381,49 @@ mod tests {
             other => panic!("expected Failed, got {other:?}"),
         }
         assert_eq!(calls.get(), 1);
+    }
+
+    /// The staging share of the OR-5 tests: not answering, with sentence 13 for the root `S`.
+    fn lost_staging() -> StagingHealth {
+        StagingHealth { unanswered: Some("S does not answer (gone)".to_string()), out_of_space: false }
+    }
+
+    /// OR-5 of 2026-12-14 (AC-4 of phase 3's acceptance): a title MakeMKV failed itself while the staging share does
+    /// not answer waits for the share, and its message says so: MakeMKV's verdict, `; ` and sentence 13. A healthy
+    /// share leaves the verdict alone.
+    #[test]
+    fn a_title_makemkv_failed_on_a_lost_share_says_the_share_does_not_answer() {
+        use lazymkv_core::job::OutputCause;
+
+        let summary = RunSummary { title_failed: true, ..RunSummary::default() };
+        let list = |_: &Path| -> Option<io::Result<Vec<PathBuf>>> { Some(Ok(Vec::new())) };
+        let dir = Path::new("title-folder");
+        assert_eq!(
+            rip_outcome_listing(&exited_run(), &summary, Kill::None, dir, &lost_staging, &list),
+            RipOutcome::Failed {
+                failure: Failure { class: FailureClass::Output, output: Some(OutputCause::ShareUnreachable) },
+                message: "MakeMKV reported the title failed (exit code 0); S does not answer (gone)".to_string(),
+            }
+        );
+        let healthy = || StagingHealth { unanswered: None, out_of_space: false };
+        assert_eq!(
+            rip_outcome_listing(&exited_run(), &summary, Kill::None, dir, &healthy, &list),
+            RipOutcome::Failed { failure: UNKNOWN, message: "MakeMKV reported the title failed (exit code 0)".into() }
+        );
+    }
+
+    /// OR-5: a copy classed by a staging share that does not answer says so too, whether it ended by itself or was
+    /// killed for silence.
+    #[test]
+    fn a_copy_failed_on_a_lost_share_says_the_share_does_not_answer() {
+        use lazymkv_core::job::OutputCause;
+
+        let lost = Failure { class: FailureClass::Output, output: Some(OutputCause::ShareUnreachable) };
+        let ended = copy_outcome(&exited_run(), &RunSummary::default(), Kill::None, &lost_staging);
+        let message = "the copy ended without MSG:5070 (exit code 0); S does not answer (gone)".to_string();
+        assert_eq!(ended, CopyOutcome::Failed { failure: lost, message });
+        let silent = copy_outcome(&killed_run(), &RunSummary::default(), Kill::Silence, &lost_staging);
+        let message = format!("{RIP_SILENT}; S does not answer (gone)");
+        assert_eq!(silent, CopyOutcome::Failed { failure: lost, message });
     }
 }
