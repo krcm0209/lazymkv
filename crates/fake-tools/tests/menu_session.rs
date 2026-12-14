@@ -87,6 +87,23 @@ fn with_pictures_dropped_no_picture_is_left() {
 }
 
 #[test]
+fn a_dropped_session_keeps_no_picture_whatever_its_shots_are_called() {
+    let script = b"key DOWN\nkey ENTER\nuntil PLAYLIST 800 30000\nshot a1\nshot menutop\nstate\n";
+    for form in FORMS {
+        let m = runtime("session-drop-names", form);
+        let profile = profile();
+        let req = SessionRequest { pictures: Pictures::Drop, ..request("d01", SESSION, script, &profile) };
+        let end = play(&m, &req).unwrap();
+        assert!(end.ran, "{form}");
+        assert!(end.pictures.is_empty(), "{form}: {:?}", end.pictures);
+        assert!(end.skipped.is_empty(), "{form}: {:?}", end.skipped);
+        let pictures: Vec<String> =
+            files_in(&end.folder).into_iter().filter(|name| name.ends_with(".ppm") || name.ends_with(".png")).collect();
+        assert!(pictures.is_empty(), "{form}: {pictures:?}");
+    }
+}
+
+#[test]
 fn the_launcher_gets_the_documented_command_line() {
     for form in FORMS {
         let m = runtime("session-args", form);

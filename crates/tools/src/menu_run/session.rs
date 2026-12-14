@@ -44,7 +44,7 @@ pub const DISC_NOT_A_FOLDER: &str = "the disc is not a folder of the runtime";
 pub enum Pictures {
     /// Each picture becomes a PNG in full and in half size.
     Keep,
-    /// Each picture is removed without being converted (ST-11).
+    /// Every `.ppm` of the session folder, whatever its name, is removed without being converted (ST-11).
     Drop,
 }
 

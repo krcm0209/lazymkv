@@ -83,9 +83,11 @@ pub fn half(picture: &Picture) -> Picture {
     Picture { width: half_width as u32, height: half_height as u32, rgb }
 }
 
-/// Turns the folder's `STEM.ppm` entries (a shot name: one or two lower-case letters and one to three digits) into
-/// `STEM.png` and `STEM_half.png` and removes each PPM; with `keep` false (ST-11, a replay keeps no pictures) it only
-/// removes. At most `PICTURES_MAX` entries are taken, in name order; the rest are skipped as `too many pictures`.
+/// With `keep`, turns the folder's `STEM.ppm` entries (a shot name: one or two lower-case letters and one to three
+/// digits) into `STEM.png` and `STEM_half.png` and removes each PPM; any other `.ppm` is not touched and not reported.
+/// With `keep` false (ST-11, a replay keeps no pictures) it only removes, and takes every entry whose name ends in
+/// `.ppm` (exactly those four lower-case bytes), whatever its stem, the empty one included. At most `PICTURES_MAX`
+/// entries are taken, in name order; the rest are skipped as `too many pictures`.
 /// Returns the stems done (converted, or removed without `keep`) and, for every entry left as it was, its file name
 /// and a fixed reason: `not a plain file`, `more than one link`, `too large`, `not a picture`, `output exists`,
 /// `cannot write` or `too many pictures`. Every error of `read_plain` other than the size limit and the second link (a
@@ -104,7 +106,7 @@ pub fn convert_pictures(folder: &Path, keep: bool) -> (Vec<String>, Vec<(String,
             Err(_) => unreadable = true,
         }
     }
-    names.retain(|name| name.strip_suffix(".ppm").is_some_and(shot_name));
+    names.retain(|name| name.strip_suffix(".ppm").is_some_and(|stem| !keep || shot_name(stem)));
     names.sort();
     let (mut done, mut skipped) = (Vec::new(), Vec::new());
     if unreadable {
@@ -115,7 +117,7 @@ pub fn convert_pictures(folder: &Path, keep: bool) -> (Vec<String>, Vec<(String,
             skipped.push((name, "too many pictures"));
             continue;
         }
-        let stem = name.trim_end_matches(".ppm").to_string();
+        let stem = name.strip_suffix(".ppm").unwrap_or(&name).to_string();
         match convert_one(folder, &stem, keep) {
             Ok(()) => done.push(stem),
             Err(reason) => skipped.push((name, reason)),
@@ -329,6 +331,44 @@ mod tests {
         let (done, skipped) = convert_pictures(&scratch.0.join("s"), true);
         assert!(done.is_empty() && skipped.is_empty(), "{done:?} {skipped:?}");
         assert_eq!(fs::read_dir(scratch.0.join("s")).unwrap().count(), 9);
+    }
+
+    #[test]
+    fn without_keep_a_picture_under_any_name_is_removed() {
+        let scratch = Scratch::new("ppm-nokeep-names");
+        let plain = ["A1.ppm", "abc1.ppm", "a1234.ppm", "1.ppm", "a.ppm", ".ppm"];
+        for name in plain {
+            scratch.write(&format!("s/{name}"), ppm(1, 1));
+        }
+        // One of them is no picture at all. (No `a1.ppm`: on a case-insensitive disk it would be `A1.ppm`.)
+        scratch.write("s/frame.ppm", "not a picture at all");
+        let others = ["b1.PPM", "a1.ppm.bak", "log.txt"];
+        for name in others {
+            scratch.write(&format!("s/{name}"), format!("kept {name}"));
+        }
+        fs::create_dir_all(scratch.0.join("s/g.ppm")).unwrap();
+        scratch.write("outside/real.ppm", ppm(1, 1));
+        let linked = link_file(&scratch.0.join("outside/real.ppm"), &scratch.0.join("s/link.ppm"));
+        let s = scratch.0.join("s");
+        let (done, skipped) = convert_pictures(&s, false);
+        assert_eq!(done, ["", "1", "A1", "a", "a1234", "abc1", "frame"]);
+        for name in plain.iter().chain(&["frame.ppm"]) {
+            assert!(!s.join(name).exists(), "{name} was left");
+        }
+        for name in others {
+            assert_eq!(fs::read_to_string(s.join(name)).unwrap(), format!("kept {name}"));
+        }
+        assert!(s.join("g.ppm").is_dir());
+        let mut expected = vec![("g.ppm".to_string(), "not a plain file")];
+        if linked {
+            assert!(fs::symlink_metadata(s.join("link.ppm")).unwrap().file_type().is_symlink());
+            assert!(scratch.0.join("outside/real.ppm").exists());
+            expected.push(("link.ppm".to_string(), "not a plain file"));
+        }
+        assert_eq!(skipped, expected);
+        let names: Vec<String> =
+            fs::read_dir(&s).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into()).collect();
+        assert!(!names.iter().any(|name| name.ends_with(".png")), "{names:?}");
     }
 
     #[test]
