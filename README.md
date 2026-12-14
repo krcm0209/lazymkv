@@ -57,6 +57,13 @@ At the acceptance, after lazymkv replaced a film's file at the same path (the "r
 Jellyfin kept the old file's list of audio and subtitle tracks until the item's metadata was refreshed, and playing
 with a track of that old list failed. So refresh the item's metadata in Jellyfin after a file is replaced.
 
+On the ripping machine, the engine's desktop task (`scripts/engine-task.ps1`) starts the engine at the owner's
+sign-in, with its console window hidden; `lazymkvctl stop` stops it. Where the elevated engine can neither use the
+owner's saved login for the share nor store one, as on the mini PC after a restart since its 2026-12 security update,
+run `lazymkvctl share-login \\server\share` once in a Command Prompt that is not elevated and type the share's user
+name and password at its prompts, and again after the password changes. The engine connects with that login whenever
+the share refuses its own access ([`docs/phase3/engine-start.md`](docs/phase3/engine-start.md)).
+
 Installing (planned; decision D17): one installer carries every tool the app needs except MakeMKV: mkvmerge and
 ffmpeg/ffprobe, and the ocrs OCR engine compiled in with its models (decision D22); nothing is downloaded at run time.
 MakeMKV cannot be redistributed, so it is never shipped: the app detects it, checks its version and says what to
@@ -93,7 +100,8 @@ install.
   [`docs/phase2/engine.md`](docs/phase2/engine.md).
 - `scripts/` - `box.sh`, which mirrors the working tree to the mini PC and runs one command there; `engine-task.ps1`,
   which copies the engine, `lazymkvctl` and the OCR worker into `C:\lazymkv\run`, or with `-Zip` and `-Sha256`
-  installs a checked release zip's tree there, and starts it as the desktop task `lazymkv-engine`; and `phase0/`, the
+  installs a checked release zip's tree there, and starts it as the desktop task `lazymkv-engine`, which also starts
+  the engine at the owner's sign-in with its console window hidden (OR-4, OR-10); and `phase0/`, the
   PowerShell jobs that run on the ripping machine (`platform-ignored.ps1` among them, the desktop-session run of the
   platform's ignored tests) and the Mac's shell helpers that sync, start and wait for them and pull their recordings.
   Phase 0's Python analyses are now `crates/core` and `lazymkv-dev`;

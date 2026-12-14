@@ -1,0 +1,190 @@
+# The engine's start and share login (OR-3, OR-4, OR-10)
+
+These are the notes of the work on three of the owner's rulings of 2026-12-14 at phase 3's acceptance (pull request
+krcm0209/lazymkv#60, `docs/phase3/acceptance.md`), branch `engine-start-share-login`, pull request
+krcm0209/lazymkv#64. It is later work, not tied to a phase. The design is
+`docs/superpowers/specs/2026-12-14-engine-start-and-share-login-design.md` ("the design"), which the owner approved on
+2026-12-14, and the plan is `docs/superpowers/plans/2026-12-14-engine-start-and-share-login.md` ("the plan"). "Ruling"
+below means a decision with its reason and its cost if it is wrong; the rulings made while the work ran are named ES-E1
+and up, and none of them is ruled on by the owner yet.
+
+## The owner's rulings
+
+From `docs/phase3/acceptance.md`:
+
+- **OR-3 (on AC-3, the share login): "Design a fix next".** "It becomes its own small task: first a trial on the mini
+  PC of which way Windows allows (the engine connects at each start with its own stored login, or a login is stored
+  from the non-elevated side), then the build. Until then the owner runs `net use` in an elevated prompt after a
+  restart or a sign-out."
+- **OR-4 (on AC-3, the task's trigger): "Yes, at sign-in".** "The engine's task gets a sign-in trigger. It is a
+  standing change on the mini PC, made at the next install."
+- **OR-10 (on AC-8): "Start with no window".** "The task will start the engine hidden: a small change to the start
+  script, in effect at the next install."
+
+The owner chose way A of the design and a second trial in the signed-out-and-in state ("Yes, both"), and the build in
+this session ("Native, here").
+
+## What was wrong
+
+Since the 2026-12 security update on the mini PC's preview build of Windows, the elevated half of the owner's logon,
+where the engine runs, has no usable saved login for the share after a restart or a sign-out: the share refuses the
+engine's own access (Windows error 1326), and Credential Manager refuses to list or store anything on that side (error
+1312). So `lazymkvctl secret set` of a share's login, which runs in the elevated engine, could not store one, and the
+owner typed `net use` in an elevated prompt after each restart (AC-3). The engine's task had no trigger, so after a
+restart the engine stayed down until started by hand (AC-3), and the task's console window could be closed at the
+desktop, which stopped the engine without its request (AC-8).
+
+## The trial
+
+### Part 1 (2026-12-14)
+
+Run with made-up values only, through one-off desktop-session tasks at both run levels, in the logon session where
+the owner had typed `net use` on 2026-12-11. Every one-off task and value was removed after it.
+
+- The mini PC uses plain UAC (admin approval mode 1), not Windows' Administrator protection.
+- In that session the elevated side now lists and stores Credential Manager entries, which failed with 1312 on
+  2026-12-11 before the owner's `net use`. So an elevated connection with an explicit login most likely gave the
+  elevated half its credential store back, until the next sign-out or restart.
+- An entry in lazymkv's format (generic, user name `lazymkv`, the UTF-8 value `user` newline `password`, persisted
+  for the machine) stored at the limited level is read by name, its value equal, at the elevated level, which can also
+  remove it. On 2026-12-11, in the refusing state, the elevated side also read lazymkv's own entries by name.
+- DPAPI, at both scopes, works at both levels.
+- A console program the task starts gets a classic console window (conhost, not Windows Terminal). Detaching from the
+  console (`FreeConsole`) leaves that window open as long as the program runs; hiding it (`ShowWindow` with `SW_HIDE`)
+  hides it.
+
+So way A: the owner stores lazymkv's share login from the side that is not elevated, and the engine's existing
+fallback (design part 6.1 of phase 2, P7: try the session's own access, and on a refusal connect with lazymkv's stored
+login) reads it by name.
+
+### Part 2 (the state right after a sign-out and sign-in)
+
+Not run yet: the mini PC was busy with another session's run on 2026-12-14. It needs the owner to sign out and in
+once, with no `net use`, and then runs the same checks at both levels before the owner's `net use`, and the storing
+checks again after it.
+
+## What was built
+
+1. **`lazymkvctl share-login SHARE`** (`crates/ctl/src/share_login.rs`), one of the commands lazymkvctl runs itself
+   with no engine and no pipe, so it works in a Command Prompt that is not elevated. SHARE is `\\server\share` or a
+   root below it, read as the engine reads a root (`share_of`). It writes `user name for \\server\share: ` on standard
+   error and reads a line, then `password (not shown): ` and reads a line with the console's echo off, turns the echo
+   on again however that read ends, and stores `user` newline `password` under `share:\\server\share` in Credential
+   Manager, the entry the engine's share connector reads. On success it prints `stored lazymkv's login for
+   \\server\share; the engine uses it when the share refuses the engine's own access`. It prints neither the user name
+   nor the password. Exit codes: 0 stored; 1 refused (an empty user name or password, input that ends, text that is
+   not UTF-8, or the store's refusal); 2 an argument error; 4 on Linux and macOS, which have no Credential Manager.
+   When the store refuses with 1312 a second line says `this prompt cannot store a login; run lazymkvctl share-login
+   in a Command Prompt that is not elevated`.
+2. **`secret set` meeting 1312.** When the store refuses the engine's `secret_set` of a share's login with 1312, the
+   refusal adds `an elevated program cannot store a login in this Windows session: run lazymkvctl share-login
+   \\server\share in a Command Prompt that is not elevated`. Other secrets, and other codes, keep the plain refusal.
+3. **`lazymkv-engine --no-window`** (`crates/engine/src/lib.rs`, `native.rs`): the usage line is now `usage:
+   lazymkv-engine [--no-window] [--data DIR]`. With `--no-window` the engine hides its console window right after
+   reading its arguments, before the elevation check, so a usage error (exit 2) still shows and every later refusal
+   goes to the hidden window. `platform::win::hide_console_window` does `ShowWindow(GetConsoleWindow(), SW_HIDE)`;
+   `platform::win::set_input_echo` turns `ENABLE_ECHO_INPUT` off and on and leaves standard input that is not a console
+   alone. On Linux and macOS the argument is accepted and the binary exits 1 as before.
+4. **`scripts/engine-task.ps1`.** The task's action is `lazymkv-engine.exe --no-window [--data DIR]`. The task gets a
+   sign-in trigger for the task's own user (`whoami`), with a 30-second delay so the network and the share are up.
+   The settings stay (no time limit, priority 7, `-MultipleInstances IgnoreNew`, so a sign-in while the engine runs
+   changes nothing), and the script still starts the task at once. When `lazymkvctl status` never answers, its text
+   now says that a start-up refusal goes to the task's hidden console window, and the command it prints, without
+   `--no-window`, shows it in the console it is run from.
+5. **Documents.** Spec part 4.1's sentence on the development task, the phase 2 design's parts 3.1 and 3.9 and its
+   P5, and the README.
+
+### The commits
+
+- `df5d188` the design; `5fcf6a1` the plan.
+- `9824fc8`, `a8d93b7`, `f0fc767`: the tests of the console calls, `--no-window` and the script, first, with stubs
+  that panic, pushed as the draft pull request so that the Windows job could show them failing; `969a37f` let the
+  stub compile on Windows (ES-E10).
+- `574ef46` `share-login` and the 1312 sentence, with their tests, red on the Mac first.
+- `fc4f36d`, `81aef76`, `aaae468`: the console calls, `--no-window` and the script.
+- `53cd565` main (`1454460`, phase 3's acceptance) merged in (ES-E11).
+
+## Rulings
+
+- **ES-E1.** `share-login` is one of lazymkvctl's own commands (`OWN_COMMANDS`, now `licenses`, `export-models`,
+  `share-login`), listed with them in the help, since it needs no engine. ctl's tests that pin that list and the help
+  now name it. Cost if wrong: one line of the help moves.
+- **ES-E2.** The prompts and refusals go to standard error and the success line to standard output, as lazymkvctl's
+  other commands split them; the user name is read with the echo on, since it is no secret. Cost if wrong: the user
+  name shows on the screen as it is typed.
+- **ES-E3.** A line ends at `\n`, with one `\r` before it removed and nothing else trimmed, so a password with spaces
+  at either end is stored as typed; the last line may lack its `\n`, so piped input works. Bytes that are not UTF-8
+  are refused, as `share_credential` reads text. Cost if wrong: a password whose last character is a `\r` cannot be
+  typed.
+- **ES-E4.** The echo is a seam (`Vault::echo`), turned off just before the password's prompt and on again after the
+  read on every path, an input that ends included. Off Windows and in tests the seam does nothing or records the calls;
+  on Windows it is `set_input_echo`, which changes nothing when standard input is not a console. Cost if wrong: none
+  seen; a failed `SetConsoleMode` is ignored, so the password could then show as typed.
+- **ES-E5.** The 1312 sentence is chosen by the text `(os error 1312)` in the store's refusal, which is how
+  `CredentialStore` writes Windows' error in its message, in both lazymkvctl and the engine. Cost if wrong: if that
+  text changed, the hint would be missing and the refusal itself would still show.
+- **ES-E6.** The engine's hint is given only for a share's login (`share:` names): the TMDb token and the webhook are
+  stored already, and storing them anew where the elevated store refuses is a known limit (the design's non-goals).
+- **ES-E7.** `--no-window` hides the window after the arguments are read and before anything else, so a mistyped task
+  line shows its usage error in a visible window, and every refusal after it is hidden. That a process without a
+  console window has nothing to hide is not an error. Cost if wrong: a refusal after the hiding is seen only through
+  the command the script prints.
+- **ES-E8.** `NativeOptions` gains `hide_window`, a seam the engine's tests set to a flag; None, the production value,
+  calls `hide_console_window`. The tests pin that the hiding comes before the elevation refusal, that nothing is
+  hidden without `--no-window`, and that a usage error comes before it.
+- **ES-E9.** The trigger is the task's own user's sign-in with a 30-second delay (the design's item 4).
+  `-MultipleInstances IgnoreNew` already keeps a second engine from starting. Cost if wrong: an engine that starts
+  before the network is up meets the share later, through the waiting states.
+- **ES-E10.** The first Windows run of the stubs stopped at a compile error: the engine's `run` names every field of
+  `NativeOptions`, and the new field was missing there. It was fixed in a commit of its own, `969a37f`, before the
+  code, so the next run showed the tests failing for the right reason.
+- **ES-E11.** Main moved to `1454460` (phase 3's acceptance) after the branch was cut from `26691b3`. It was merged in
+  rather than rebased, so the draft pull request's commits keep their ids; the documents this work changes (the README
+  and spec part 4.1) were changed by that merge first.
+- **ES-E12.** `share-login` refuses extra words and a SHARE that is not a network share (exit 2, in argparse's words
+  like lazymkvctl's other argument errors), and stores nothing then.
+- **ES-E13.** Only sentences that describe the task as it is now were amended. Records of what was decided or approved
+  earlier keep "no trigger" and "the console window shown" as history: phase 2's notes (`docs/phase2/engine.md`), its
+  plan, and the phase 2 design's list of the owner's yeses and its table of new spec sentences. Cost if wrong: a
+  reader of those records meets the old task, with this file one search away.
+
+## Known limits
+
+- A window may show for a fraction of a second when the task starts the engine.
+- If Windows ever hosts the task's console in Windows Terminal, hiding the console window would not hide Terminal's
+  window. The trial found conhost.
+- A start-up refusal goes to the hidden window; the task script's text gives the command that shows it.
+- Any program of the owner's account can read lazymkv's stored login, as with every Credential Manager entry (phase 2
+  design part 6.1).
+- Changing the TMDb token or the webhook where the elevated store refuses still needs the owner's elevated `net use`
+  first (part 1 of the trial), or waits for a later change.
+- The sign-in trigger starts the engine at a sign-in only; an engine that stopped on its own stays down until the next
+  sign-in or a start by hand.
+- Whether the elevated side reads lazymkv's entry by name right after a restart rests on the evidence of 2026-12-11
+  and on part 2 of the trial; the install's restart is the proof.
+
+## Tests
+
+The new tests:
+
+- `platform::win::console`: `a_new_console_window_is_hidden`, `a_process_with_no_console_hides_nothing`,
+  `echo_is_turned_off_and_on_at_a_console_and_left_alone_elsewhere` (Windows only, each in a child process).
+- `engine` (`lib.rs`): `data_and_no_window_are_optional_in_either_order`, and the usage line in the two usage tests.
+- `fake-tools/tests/engine_native.rs` (Windows only): `no_window_hides_the_console_first_even_for_a_refusal`,
+  `without_no_window_nothing_is_hidden`, `a_usage_error_comes_before_the_hiding`.
+- `ctl` (`share_login.rs`): eight tests, of the stored value, piped lines, a root below the share and forward slashes,
+  argument errors, an empty or missing line with the echo restored, the 1312 sentence, no vault, and the help.
+- `fake-tools/tests/engine_ipc.rs`: `a_share_login_the_store_refuses_with_1312_names_share_login`.
+- `fake-tools/tests/scripts.rs`: `the_task_script_names_the_task_the_run_folder_and_the_sign_in_trigger`, and the
+  hidden window in the no-answer text.
+
+## The install at the mini PC
+
+Not run yet. Each step is a standing change and is asked of the owner at its turn:
+
+1. Deploy this branch's build with `scripts/engine-task.ps1`, which registers the task with its trigger and its
+   hidden start, and starts it.
+2. The owner runs `lazymkvctl share-login` with the share once, in a Command Prompt that is not elevated, and types
+   the login themself.
+3. A restart.
+4. After the owner's sign-in, with no `net use`: the task started the engine with no window, and `selftest` passes.
