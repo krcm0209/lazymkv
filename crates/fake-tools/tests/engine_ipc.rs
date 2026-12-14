@@ -1022,7 +1022,13 @@ fn assert_cancelled(h: &Harness, id: &str, event_tag: &str, from: &str) {
     assert_eq!(event["failure"]["class"], json!("Unknown"), "{from}");
     assert!(matches!(&last.new, State::Failed { class: FailureClass::Unknown, from: f } if f.as_str() == from), "{from}");
     assert_eq!(h.record(id).message.as_deref(), Some(CANCELLED));
-    assert!(matches!(h.notifications().last().unwrap().event, NotifyEvent::Failed { class: FailureClass::Unknown }));
+    // The notifier thread delivers the notification after the transition (design part 8.6), so a loaded runner can
+    // reach this line first (CI of krcm0209/lazymkv#64): wait for it, as for any other effect of another thread.
+    h.wait(&format!("the failed notification after cancelling from {from}"), |h| {
+        h.notifications()
+            .last()
+            .is_some_and(|last| matches!(last.event, NotifyEvent::Failed { class: FailureClass::Unknown }))
+    });
 }
 
 #[test]
