@@ -535,6 +535,26 @@ It passes when every item ends as described, `compare-job` finds no difference o
 
 Read errors, stalls, a hung `makemkvcon` and deletion when space is short cannot be provoked on demand. They are accepted on stand-ins, and the first real one is recorded when it happens.
 
+Settled by pull request 7 (2026-12-14, `docs/phase3/acceptance.md`): the acceptance ran from 2026-12-10 to 2026-12-14
+from Release run 48603161860's zip. The pass sentence's "every notification arrives" takes one exception: item 4's
+`waiting` cannot travel over the pulled cable, and the engine's own record that it was not delivered counts for it (the
+owner's answer to the plan's question 2, T37-R4); `resumed` and every later notification arrived. Item 5's lever, as
+T37-R6 found it: `direct_candidates_max` 0 sends a film to copy mode only when its title confidence is below
+`auto_threshold` and the disc is not remembered. Item 1: `fama-05` was held once with `subtitle_ambiguous` and
+`path_collision`, answered commentary and replace, filed with one English subtitle track, changed once after filing and
+filed again, with no difference in `compare-job`. Item 2: none of `walk-06`, `walk-03` and `ctrm-01` planned two cuts
+with the database's answers, so a two-cuts disc of the owner's collection, `cuts-01`, was taken; its disc labels named
+both cuts, it was held once for its identity, not for its cuts, and both cuts filed as two versions of one film, with no
+difference (T37-E5; the owner accepted item 2 as run on 2026-12-14, OR-1). Item 3: phase 2's two cancelled jobs were
+discarded, with the failed job of 2026-11-12 as a third on the owner's word (T37-R12); all three are `Discarded` and
+their staging folders are gone. Item 4: on `ctrm-01`'s only rip MakeMKV's write failed 31 s after the pull (`MSG:2018`),
+it failed the title (`MSG:5037` with 0 titles saved) and exited with code 0 36 s after the pull; the job waited in
+AwaitingShare, returned by itself 4 s after the cable was back, ripped the title again and filed, and `compare-job`
+shows 3 differences, all the copy label of a "keep both" answer (the known limit T32-E12, which the owner accepted on
+2026-12-14, OR-2). Item 5: `pixelogic-03` was copied whole, held after the copy, answered in the guided run, extracted
+and filed, with no difference. Nothing was written outside the engine's staging and tuning folders and the test library.
+The owner ruled on every open point of the run on 2026-12-14 (OR-1 to OR-14 of the notes).
+
 ## 15. Spec amendments, applied with pull request 1
 
 | Where | Change |

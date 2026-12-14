@@ -8,18 +8,18 @@ use std::collections::VecDeque;
 use std::fs;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use lazymkv_core::ipc::{read_reply, Envelope, Reply};
 use lazymkv_core::job::{Event, Held, State};
 use lazymkv_core::record::{JobRecord, TitleRecord};
-use lazymkv_core::review_doc::{answers_of, ItemKind, ReviewDoc};
+use lazymkv_core::review_doc::{answers_of, Item, ItemKind, ReviewDoc};
 use lazymkv_core::tracks::subtitle::SubtitleTrack;
 use lazymkv_core::tracks::SubtitleRole;
 use lazymkv_engine::testkit::{ci_factor, Harness};
-use lazymkv_platform::IpcConnector;
+use lazymkv_platform::{IpcConnector, Reach};
 use lazymkv_tools::Limits;
 use serde_json::{json, Value};
 
@@ -313,6 +313,13 @@ pub fn subtitle_item_id(doc: &ReviewDoc, stream: u32) -> String {
     found.unwrap_or_else(|| panic!("no subtitle item for stream {stream}")).id.clone()
 }
 
+/// The collision item of `doc`. Moved here from engine_refile.rs by Task 1 of phase 3's pull request 7, whose stand-in
+/// comparison answers a collision.
+pub fn collision_item(doc: &ReviewDoc) -> Item {
+    let mut items = doc.titles.iter().flat_map(|title| &title.items);
+    items.find(|item| item.kind == ItemKind::Collision).cloned().unwrap_or_else(|| panic!("{doc:?}"))
+}
+
 /// The first kept subtitle stream of the held job's decision: the one the tests' answers drop.
 pub fn first_kept_subtitle(h: &Harness, id: &str) -> u32 {
     h.record(id).titles[0].decision.clone().unwrap().subtitles.kept[0].stream
@@ -476,6 +483,43 @@ pub fn hold_without_watchdogs(h: &Harness) {
         read_error_rate: 20,
     });
     h.restart();
+}
+
+/// The first spawn whose arguments hold every one of its needles, held until `lose` has made a root unreachable.
+/// Moved here from engine_failures.rs, with `lose_at_spawn` and `held_point`, by Task 1 of phase 3's pull request 7,
+/// whose stand-in comparison loses the staging share in a rip.
+pub struct LoseAtSpawn {
+    spawned: Receiver<()>,
+    lost: Sender<()>,
+}
+
+/// Holds the first spawn whose arguments hold every one of `needles` until `LoseAtSpawn::lose` lets it go.
+pub fn lose_at_spawn(h: &Harness, needles: &[&str]) -> LoseAtSpawn {
+    let (loss, hold) = held_point();
+    h.on_spawn(needles, hold);
+    loss
+}
+
+/// A `LoseAtSpawn` and the point it holds: the first call of the closure waits until `lose` lets it go; a later call
+/// waits for nothing, since `lose` has dropped both ends by then.
+pub fn held_point() -> (LoseAtSpawn, impl Fn() + Send + Sync + 'static) {
+    let (started, spawned) = channel::<()>();
+    let (lost, share_lost) = channel::<()>();
+    let (started, share_lost) = (Mutex::new(started), Mutex::new(share_lost));
+    let hold = move || {
+        let _ = started.lock().unwrap().send(());
+        let _ = share_lost.lock().unwrap().recv_timeout(WAIT * ci_factor());
+    };
+    (LoseAtSpawn { spawned, lost }, hold)
+}
+
+impl LoseAtSpawn {
+    /// Waits for the held spawn, makes `root` unreachable with the reason `gone`, then lets the spawn go ahead.
+    pub fn lose(self, h: &Harness, root: &str) {
+        self.spawned.recv_timeout(WAIT * ci_factor()).expect("the spawn never came");
+        h.shares().set_reach(root, Reach::Unreachable("gone".to_string()));
+        self.lost.send(()).unwrap();
+    }
 }
 
 /// Waits until the stand-in makemkvcon has taken its response `response` once: it counts a run only after it read its

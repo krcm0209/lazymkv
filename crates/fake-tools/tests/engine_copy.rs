@@ -10,10 +10,11 @@ use std::path::{Path, PathBuf};
 use common::{approve_titles, copy_only, held_after_copy, Client};
 use lazymkv_core::job::{Event, Held, NotifyEvent, State};
 use lazymkv_core::plan::Mode;
+use lazymkv_core::record::TuningCopy;
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::{DocTitle, HeldAs, ItemKind, ReviewDoc};
 use lazymkv_engine::testkit::Harness;
-use lazymkv_platform::Spawn;
+use lazymkv_platform::{Reach, Spawn};
 use serde_json::json;
 
 /// The film's title, and the second title the copy plan offers.
@@ -178,6 +179,65 @@ fn a_title_never_extracted_gets_its_own_not_wanted_line() {
     let line = format!("{CUT_KEY}: not wanted; nothing is filed for it and it was never extracted from the copy");
     assert_eq!(log.matches(&line).count(), 1, "{log}");
     assert!(!log.contains("its rip is kept"), "{log}");
+}
+
+/// Phase 3 pull request 7, Task 1b: a copy-mode job that keeps tuning evidence and whose answer leaves the second title
+/// not wanted is filed and its tuning copy lands. The dataset holds the film's folder and none for the title that was
+/// never extracted, whose missing staged folder once kept the copy pending for good.
+#[test]
+fn a_copy_mode_job_with_a_title_not_wanted_lands_its_tuning_copy() {
+    let mut settings = copy_only();
+    settings["keep_tuning_evidence"] = json!(true);
+    let h = harness_with(&[], None, settings);
+    let id = held_after_copy(&h, "movie-direct");
+    let mut c = client(&h);
+    approve_titles(&mut c, &id, 0);
+    wait_filed(&h, &id);
+    h.wait("the copy's state", |h| h.record(&id).tuning_copy != Some(TuningCopy::Pending));
+    assert_eq!(h.record(&id).tuning_copy, Some(TuningCopy::Done));
+    let dataset = h.tuning().join("dataset").join(&id);
+    assert!(dataset.join(KEY).is_dir(), "{}", dataset.display());
+    assert!(!dataset.join(CUT_KEY).exists(), "{}", dataset.display());
+}
+
+/// Phase 3 pull request 7, Task 1b: both titles are wanted at the hold after the copy and both are extracted; the hash
+/// errors hold the job again at the gate, where the cut is answered not wanted, and the job is filed. The tuning root
+/// does not answer until the job is filed, so the copy is first made by the engine's start after that, once the cut is
+/// not wanted. The cut was extracted, so its staged tuning data is kept: the dataset holds both titles' staged files
+/// (T36-E21). It was extracted, so its job.log line is still sentence 22, that its rip is kept (OR-11).
+#[test]
+fn a_title_extracted_and_then_not_wanted_keeps_its_tuning_data() {
+    let mut settings = copy_only();
+    settings["keep_tuning_evidence"] = json!(true);
+    let h = harness_with(&[], Some("movie-direct-copy-hash"), settings);
+    let id = held_after_copy(&h, "movie-direct");
+    let tuning = h.tuning().to_str().unwrap().to_string();
+    h.shares().set_reach(&tuning, Reach::Unreachable("gone".to_string()));
+    let mut c = client(&h);
+    let cut = json!({"title": 1, "role": "cut", "edition": "Extended Cut"});
+    let both = json!({"titles": [{"title": 0, "role": "feature"}, cut]});
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": both}));
+    wait_gate(&h, &id);
+    assert_eq!(extractions(&h).len(), 2, "{:?}", extractions(&h));
+    let film_only = json!({"titles": [{"title": 0, "role": "feature"}, {"title": 1, "role": "ignored"}]});
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": film_only}));
+    wait_filed(&h, &id);
+    drop(c);
+    h.settle();
+    assert!(common::title(&h.record(&id), CUT_KEY).filed.is_none());
+    let log = fs::read_to_string(h.job_dir(&id).join("job.log")).unwrap();
+    let line = format!("{CUT_KEY}: not wanted; nothing is filed for it and its rip is kept");
+    assert_eq!(log.matches(&line).count(), 1, "{log}");
+    assert_eq!(h.record(&id).tuning_copy, Some(TuningCopy::Pending));
+    h.shares().set_reach(&tuning, Reach::Reachable);
+    // The engine's start retries every pending copy.
+    h.restart();
+    h.wait("the copy's state", |h| h.record(&id).tuning_copy != Some(TuningCopy::Pending));
+    assert_eq!(h.record(&id).tuning_copy, Some(TuningCopy::Done));
+    let dataset = h.tuning().join("dataset").join(&id);
+    for key in [KEY, CUT_KEY] {
+        assert!(dataset.join(key).join("audio-proxy.json").is_file(), "{key} in {}", dataset.display());
+    }
 }
 
 /// The copy scenarios with two English subtitle streams on the film: movie-direct-two-subs under the copy plan, for its
