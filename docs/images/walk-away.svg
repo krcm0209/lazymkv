@@ -1,0 +1,139 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 360" width="880" role="img" aria-labelledby="title desc">
+  <title id="title">One disc, start to finish</title>
+  <desc id="desc">You insert a disc and walk away. lazymkv identifies the disc, rips the main feature, ejects the disc and tells you it is out, then picks the tracks, files the film and tells you it is filed. The first three steps are the disc phase, while the disc is in the drive. The last two are the file phase, when the drive is already free for the next disc.</desc>
+  <style>
+    :root {
+      --bg: #f6f8fa; --line: #d1d9e0; --card: #ffffff; --fg: #1f2328; --muted: #59636e;
+      --accent: #0969da; --accent-soft: #ddf4ff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #151b23; --line: #3d444d; --card: #0d1117; --fg: #f0f6fc; --muted: #9198a1;
+        --accent: #4493f8; --accent-soft: #162b47;
+      }
+    }
+    .bg { fill: var(--bg); stroke: var(--line); }
+    .card { fill: var(--card); stroke: var(--line); }
+    .h { fill: var(--fg); font-size: 18px; font-weight: 600; }
+    .sub { fill: var(--muted); font-size: 14px; }
+    .t { fill: var(--fg); font-size: 15px; font-weight: 600; }
+    .d { fill: var(--muted); font-size: 13px; }
+    .step { fill: var(--muted); font-size: 12.5px; }
+    .soft { fill: var(--accent-soft); }
+    .pill { fill: var(--accent); font-size: 13px; font-weight: 600; }
+    .ico { fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    .conn { fill: none; stroke: var(--muted); stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+    .dash { fill: none; stroke: var(--muted); stroke-width: 1.4; stroke-dasharray: 3 5; stroke-linecap: round; }
+    .mid { text-anchor: middle; }
+  </style>
+
+  <rect class="bg" x="0.5" y="0.5" width="879" height="359" rx="14"/>
+  <text class="h" x="32" y="44">One disc, start to finish</text>
+  <text class="sub" x="32" y="66">You do the first step. lazymkv does the rest and tells you when to come back.</text>
+
+  <!-- Your side: insert, walk away, two notifications -->
+  <rect class="soft" x="32" y="88" width="148" height="30" rx="15"/>
+  <text class="pill mid" x="106" y="108">You insert a disc</text>
+
+  <path class="dash" d="M190 103H218M328 103H356"/>
+  <text class="d mid" x="273" y="107.5">and walk away</text>
+
+  <rect class="soft" x="366" y="88" width="148" height="30" rx="15"/>
+  <g class="ico" transform="translate(394 95.5) scale(0.9)" style="stroke-width: 1.7">
+    <path d="M8 2a4 4 0 0 0-4 4v2.5L2.5 11h11L12 8.5V6a4 4 0 0 0-4-4z"/>
+    <path d="M6.5 13.5a1.5 1.5 0 0 0 3 0"/>
+  </g>
+  <text class="pill" x="415" y="108">disc is out</text>
+
+  <path class="dash" d="M524 103H690"/>
+
+  <rect class="soft" x="700" y="88" width="148" height="30" rx="15"/>
+  <g class="ico" transform="translate(724 95.5) scale(0.9)" style="stroke-width: 1.7">
+    <path d="M8 2a4 4 0 0 0-4 4v2.5L2.5 11h11L12 8.5V6a4 4 0 0 0-4-4z"/>
+    <path d="M6.5 13.5a1.5 1.5 0 0 0 3 0"/>
+  </g>
+  <text class="pill" x="745" y="108">film is filed</text>
+
+  <path class="conn" d="M106 122v13M102 131l4 5 4-5"/>
+  <path class="conn" d="M440 137v-13M436 128l4-5 4 5"/>
+  <path class="conn" d="M774 137v-13M770 128l4-5 4 5"/>
+
+  <!-- lazymkv's five steps -->
+  <g>
+    <rect class="card" x="32" y="140" width="148" height="132" rx="10"/>
+    <circle class="soft" cx="106" cy="176" r="20"/>
+    <g class="ico" transform="translate(94 164)">
+      <circle cx="10.5" cy="10.5" r="6"/>
+      <path d="M15 15l5 5"/>
+    </g>
+    <text class="t mid" x="106" y="222">1. Identify</text>
+    <text class="step mid" x="106" y="242">TheDiscDB and TMDb</text>
+    <text class="step mid" x="106" y="259">name the disc</text>
+  </g>
+  <path class="conn" d="M186.5 200l6 6-6 6"/>
+
+  <g>
+    <rect class="card" x="199" y="140" width="148" height="132" rx="10"/>
+    <circle class="soft" cx="273" cy="176" r="20"/>
+    <g class="ico" transform="translate(261 164)">
+      <circle cx="12" cy="12" r="9"/>
+      <circle cx="12" cy="12" r="2.5"/>
+      <path d="M12 6.5a5.5 5.5 0 0 1 5.5 5.5"/>
+    </g>
+    <text class="t mid" x="273" y="222">2. Rip</text>
+    <text class="step mid" x="273" y="242">MakeMKV reads the</text>
+    <text class="step mid" x="273" y="259">main feature only</text>
+  </g>
+  <path class="conn" d="M353.5 200l6 6-6 6"/>
+
+  <g>
+    <rect class="card" x="366" y="140" width="148" height="132" rx="10"/>
+    <circle class="soft" cx="440" cy="176" r="20"/>
+    <g class="ico" transform="translate(428 164)">
+      <path d="M12 5l7 8H5z"/>
+      <path d="M5 18h14"/>
+    </g>
+    <text class="t mid" x="440" y="222">3. Eject</text>
+    <text class="step mid" x="440" y="242">the disc comes out</text>
+    <text class="step mid" x="440" y="259">when the rip is good</text>
+  </g>
+  <path class="conn" d="M520.5 200l6 6-6 6"/>
+
+  <g>
+    <rect class="card" x="533" y="140" width="148" height="132" rx="10"/>
+    <circle class="soft" cx="607" cy="176" r="20"/>
+    <g class="ico" transform="translate(595 164)">
+      <path d="M4 5.5l1.8 1.8L9 3.8"/>
+      <path d="M12.5 5.5H20"/>
+      <path d="M4 12l1.8 1.8L9 10.3"/>
+      <path d="M12.5 12H20"/>
+      <path d="M4.5 16.5l4 4M8.5 16.5l-4 4"/>
+      <path d="M12.5 18.5H20"/>
+    </g>
+    <text class="t mid" x="607" y="222">4. Pick tracks</text>
+    <text class="step mid" x="607" y="242">the audio you want,</text>
+    <text class="step mid" x="607" y="259">English subtitles</text>
+  </g>
+  <path class="conn" d="M687.5 200l6 6-6 6"/>
+
+  <g>
+    <rect class="card" x="700" y="140" width="148" height="132" rx="10"/>
+    <circle class="soft" cx="774" cy="176" r="20"/>
+    <g class="ico" transform="translate(762 164)">
+      <path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+    </g>
+    <text class="t mid" x="774" y="222">5. File</text>
+    <text class="step mid" x="774" y="242">one remux, named for</text>
+    <text class="step mid" x="774" y="259">Jellyfin and Plex</text>
+  </g>
+
+  <!-- The two phases -->
+  <path class="conn" d="M32 286v6h482v-6"/>
+  <text class="t mid" x="273" y="316" style="font-size: 14px">Disc phase</text>
+  <text class="d mid" x="273" y="334">the disc stays in the drive</text>
+
+  <path class="conn" d="M533 286v6h315v-6"/>
+  <text class="t mid" x="690.5" y="316" style="font-size: 14px">File phase</text>
+  <text class="d mid" x="690.5" y="334">the drive is already free for the next disc</text>
+</svg>
