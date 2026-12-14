@@ -475,6 +475,29 @@ fn a_secret_the_store_refuses_is_named_and_its_share_not_listed() {
     assert_eq!(h.secrets().get(name), None);
 }
 
+/// OR-3: a share's login the store refuses with 1312, as the elevated half of the mini PC's logon does after a restart,
+/// is answered with where `lazymkvctl share-login` stores it; another secret's 1312, and another code, are not.
+#[test]
+fn a_share_login_the_store_refuses_with_1312_names_share_login() {
+    let h = scripted(vec![]);
+    let refusal = "Credential Manager refused the entry: no logon session (os error 1312)";
+    h.secrets().refuse_sets(refusal);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let name = r"share:\\server\share";
+    let message = c.err("secret_set", json!({"name": name, "value": "user-sentinel-7c1e\npass-sentinel-4b9d"}));
+    assert_eq!(message, format!(
+        "{name} could not be stored: {refusal}; an elevated program cannot store a login in this Windows session: \
+         run lazymkvctl share-login \\\\server\\share in a Command Prompt that is not elevated"
+    ));
+    assert!(!message.contains("sentinel"), "{message}");
+    let message = c.err("secret_set", json!({"name": "tmdb_token", "value": "token-sentinel"}));
+    assert_eq!(message, format!("tmdb_token could not be stored: {refusal}"));
+    h.secrets().refuse_sets("Credential Manager refused the entry: other (os error 5)");
+    let message = c.err("secret_set", json!({"name": name, "value": "user-sentinel-7c1e\npass-sentinel-4b9d"}));
+    assert_eq!(message, format!("{name} could not be stored: Credential Manager refused the entry: other (os error 5)"));
+}
+
 /// Task 14, T35-R27: `secret_unset` removes a stored secret, and the snapshot shows it unset.
 #[test]
 fn secret_unset_removes_a_stored_secret_and_the_snapshot_shows_it_unset() {

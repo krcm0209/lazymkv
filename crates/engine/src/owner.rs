@@ -4163,7 +4163,8 @@ impl Owner {
     /// `secret_set` (design part 9.4, S77; Ruling W12): a name `is_secret_name` takes is stored through `SecretStore`,
     /// a share name's value only when `share_credential` reads it as a user name and a password on two lines, and a
     /// share name joins the names the snapshot lists, and a webhook name's value only when `webhook_target` reads it
-    /// (Ruling T4-R15); the value is never echoed or logged.
+    /// (Ruling T4-R15); the value is never echoed or logged. A share's login the store refuses with 1312 is answered
+    /// with where `lazymkvctl share-login` stores it (OR-3).
     fn secret_set(&mut self, name: &str, value: &str) -> Result<Value, String> {
         if !is_secret_name(name) {
             return Err(not_a_secret(name));
@@ -4174,7 +4175,18 @@ impl Owner {
         if !SECRET_NAMES.contains(&name) {
             share_credential(value).map_err(|shape| format!("{name} could not be stored: {shape}"))?;
         }
-        self.parts.secrets.set(name, value).map_err(|error| format!("{name} could not be stored: {error}"))?;
+        self.parts.secrets.set(name, value).map_err(|error| {
+            // OR-3: after a restart or a sign-out the elevated half of the mini PC's logon cannot store a login
+            // (Windows error 1312) but reads one by name, so a share's login is stored from a prompt that is not
+            // elevated.
+            match name.strip_prefix("share:") {
+                Some(share) if error.contains("(os error 1312)") => format!(
+                    "{name} could not be stored: {error}; an elevated program cannot store a login in this Windows \
+                     session: run lazymkvctl share-login {share} in a Command Prompt that is not elevated"
+                ),
+                _ => format!("{name} could not be stored: {error}"),
+            }
+        })?;
         if !SECRET_NAMES.contains(&name) {
             self.share_secrets.insert(name.to_string());
         }
