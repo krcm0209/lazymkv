@@ -60,9 +60,10 @@ with a track of that old list failed. So refresh the item's metadata in Jellyfin
 On the ripping machine, the engine's desktop task (`scripts/engine-task.ps1`) starts the engine at the owner's
 sign-in, with its console window hidden; `lazymkvctl stop` stops it. Where the elevated engine can neither use the
 owner's saved login for the share nor store one, as on the mini PC after a restart since its 2026-12 security update,
-run `lazymkvctl share-login \\server\share` once in a Command Prompt that is not elevated and type the share's user
-name and password at its prompts, and again after the password changes. The engine connects with that login whenever
-the share refuses its own access ([`docs/phase3/engine-start.md`](docs/phase3/engine-start.md)).
+run `lazymkvctl share-login \\server\share` once in a Command Prompt that is not elevated, with the run folder's
+`lazymkvctl.exe` (`C:\lazymkv\run`, or its `release\lazymkv-<version>\bin` after a zip install), and type the
+share's user name and password at its prompts, and again after the password changes. The engine connects with that
+login whenever the share refuses its own access ([`docs/phase3/engine-start.md`](docs/phase3/engine-start.md)).
 
 Installing (planned; decision D17): one installer carries every tool the app needs except MakeMKV: mkvmerge and
 ffmpeg/ffprobe, and the ocrs OCR engine compiled in with its models (decision D22); nothing is downloaded at run time.

@@ -81,8 +81,10 @@ checks again after it.
    \\server\share in a Command Prompt that is not elevated`. Other secrets, and other codes, keep the plain refusal.
 3. **`lazymkv-engine --no-window`** (`crates/engine/src/lib.rs`, `native.rs`): the usage line is now `usage:
    lazymkv-engine [--no-window] [--data DIR]`. With `--no-window` the engine hides its console window right after
-   reading its arguments, before the elevation check, so a usage error (exit 2) still shows and every later refusal
-   goes to the hidden window. `platform::win::hide_console_window` does `ShowWindow(GetConsoleWindow(), SW_HIDE)`;
+   reading its arguments, before the elevation check, and every refusal after that goes to the hidden window.
+   `platform::win::hide_console_window` does `ShowWindow(GetConsoleWindow(), SW_HIDE)` when the engine is the only
+   process on its console, as when the task starts it, and leaves a console it shares, such as a Command Prompt's,
+   shown;
    `platform::win::set_input_echo` turns `ENABLE_ECHO_INPUT` off and on and leaves standard input that is not a console
    alone. On Linux and macOS the argument is accepted and the binary exits 1 as before.
 4. **`scripts/engine-task.ps1`.** The task's action is `lazymkv-engine.exe --no-window [--data DIR]`. The task gets a
@@ -91,8 +93,13 @@ checks again after it.
    changes nothing), and the script still starts the task at once. When `lazymkvctl status` never answers, its text
    now says that a start-up refusal goes to the task's hidden console window, and the command it prints, without
    `--no-window`, shows it in the console it is run from.
-5. **Documents.** Spec part 4.1's sentence on the development task, the phase 2 design's parts 3.1 and 3.9 and its
-   P5, and the README.
+5. **The run folder's access list** (the owner's ruling "Add execute" on review C1, below): `C:\lazymkv\run` gives the
+   owner's account read and execute instead of read (`platform::security::run_folder_sddl`, `D:PAI(A;OICI;FA;;;SY)
+   (A;OICI;FA;;;BA)(A;OICI;FRFX;;;<owner>)`), so the run folder's `lazymkvctl.exe` starts from a Command Prompt that
+   is not elevated. Execute adds no write right, and the owner's account could already read, and so copy and run,
+   every program there. The data folder keeps read only.
+6. **Documents.** Spec part 4.1's sentence on the development task, the phase 2 design's parts 3.1, 3.5 and 3.9 and
+   its P5, and the README.
 
 ### The commits
 
@@ -103,6 +110,29 @@ checks again after it.
 - `574ef46` `share-login` and the 1312 sentence, with their tests, red on the Mac first.
 - `fc4f36d`, `81aef76`, `aaae468`: the console calls, `--no-window` and the script.
 - `53cd565` main (`1454460`, phase 3's acceptance) merged in (ES-E11).
+
+## The whole-branch review
+
+A fresh reviewer read the branch at `7c19f6d` on 2026-12-14. Its findings and what became of each:
+
+- **C1 (critical): the installed `lazymkvctl.exe` could not start from a prompt that is not elevated.** The run folder's
+  protected list gave the owner's account read only (`FR`, which holds no execute right), and in a token that is not
+  elevated the Administrators entry grants nothing. Confirmed on the mini PC by reading the list, unchanged. The owner
+  ruled "Add execute" on 2026-12-14 (built item 5); tests `the_run_folder_descriptor_adds_execute_for_the_owner`,
+  `the_run_folders_list_is_the_data_folders_with_execute_for_the_owner` and, on Windows,
+  `the_run_folders_list_reads_back_as_read_and_execute`.
+- **C2 (critical): a Windows-only test still expected the old usage line** (`crates/engine/tests/binary.rs`). Fixed.
+- **I1: no CI run had built the Windows code yet.** Pushed; see Tests.
+- **M1, graded up to important: `--no-window` typed at a Command Prompt hid the prompt's own window.** Fixed (ES-E14);
+  test `a_console_shared_with_another_process_is_left_alone`, seen failing on Windows before the fix.
+- **M5, graded up to important: ES-E7 gave a wrong reason.** Rewritten.
+- **M6: `crates/engine/src/main.rs`'s first line still said `[--data DIR]`.** Fixed.
+- Left as minor, for the owner: M2, a failed `SetConsoleMode` at the password is ignored, so in that rare case the
+  password would show under "(not shown)"; M3, Ctrl+C at the password prompt leaves the console's echo off (Command
+  Prompt and PowerShell reset it); M4, no test pins that `share-login` keeps the share's typed case, which works
+  because Credential Manager compares names without regard to case; M7, the hints do not quote the share and do not
+  say "at the machine's desktop" (an SSH logon also gets 1312); M8, phase 2 design part 3.1 still opens "The task has
+  no trigger;" before its amendment.
 
 ## Rulings
 
@@ -125,10 +155,20 @@ checks again after it.
   text changed, the hint would be missing and the refusal itself would still show.
 - **ES-E6.** The engine's hint is given only for a share's login (`share:` names): the TMDb token and the webhook are
   stored already, and storing them anew where the elevated store refuses is a known limit (the design's non-goals).
-- **ES-E7.** `--no-window` hides the window after the arguments are read and before anything else, so a mistyped task
-  line shows its usage error in a visible window, and every refusal after it is hidden. That a process without a
-  console window has nothing to hide is not an error. Cost if wrong: a refusal after the hiding is seen only through
-  the command the script prints.
+- **ES-E7.** `--no-window` hides the window after the arguments are read and before anything else; a usage error comes
+  first only because the arguments must be read to see `--no-window`. The task's console closes as soon as the engine
+  exits, so no refusal, before or after the hiding, can be read there; the task script's text gives the command that
+  shows it. That a process without a console window has nothing to hide is not an error. Cost if wrong: none seen.
+- **ES-E15.** CI's Ubuntu job on `bcf3611` failed `each_in_flight_action_cancels_to_its_design_part_9_4_event`
+  (`fake-tools/tests/engine_ipc.rs`), a test this work does not touch: its last check read the last notification as
+  soon as `cancel` answered, but the engine's notifier thread delivers it a moment later. The race was reproduced on
+  the Mac by slowing the test sink's delivery for one run (the test failed), and the check now waits for the
+  notification, as the harness waits for any other thread's effect (it passed with the slowed sink). Cost if wrong:
+  none; the check asserts the same notification.
+- **ES-E14 (whole-branch review M1).** `hide_console_window` hides the window only when `GetConsoleProcessList` finds
+  the engine alone on its console, as the task starts it. `lazymkv-engine --no-window` typed in a Command Prompt would
+  otherwise hide the prompt's own window until the sign-out, with the engine running out of sight. Cost if wrong: if
+  Windows ever put another process on the task's console before the engine's start, the window would stay shown.
 - **ES-E8.** `NativeOptions` gains `hide_window`, a seam the engine's tests set to a flag; None, the production value,
   calls `hide_console_window`. The tests pin that the hiding comes before the elevation refusal, that nothing is
   hidden without `--no-window`, and that a usage error comes before it.
@@ -175,8 +215,22 @@ The new tests:
 - `ctl` (`share_login.rs`): eight tests, of the stored value, piped lines, a root below the share and forward slashes,
   argument errors, an empty or missing line with the echo restored, the 1312 sentence, no vault, and the help.
 - `fake-tools/tests/engine_ipc.rs`: `a_share_login_the_store_refuses_with_1312_names_share_login`.
-- `fake-tools/tests/scripts.rs`: `the_task_script_names_the_task_the_run_folder_and_the_sign_in_trigger`, and the
-  hidden window in the no-answer text.
+- `fake-tools/tests/scripts.rs`: `the_task_script_names_the_task_the_run_folder_and_the_sign_in_trigger`, the hidden
+  window in the no-answer text, `the_run_folders_list_is_the_data_folders_with_execute_for_the_owner` and, on Windows,
+  `the_run_folders_list_reads_back_as_read_and_execute`.
+- `platform::security`: `the_run_folder_descriptor_adds_execute_for_the_owner`.
+- `platform::win::console` (Windows only): `a_console_shared_with_another_process_is_left_alone`.
+
+The runs:
+
+- CI on the stubs: on `f0fc767` the Windows job stopped at a compile error (ES-E10); on `574ef46` it failed the two
+  `--no-window` tests of `engine_native.rs` because the stub refused the argument, and Ubuntu failed the script test.
+  The console probes' failure was not seen, since CI stops at the first failing test file; their stubs panicked.
+- CI on `bcf3611` (the code, with M1's test before its fix): on Windows every new test passed but
+  `a_console_shared_with_another_process_is_left_alone`, whose inner probe printed `shared hidden=true after=false`;
+  Ubuntu failed the notifier race of ES-E15.
+- The Mac, on the code: 4637 passed, 5 ignored, and 3 failed, the real-mkvmerge tests of `layer2.rs`, which fail
+  only because `CI` was set for the run and the Mac has no mkvmerge.
 
 ## The install at the mini PC
 
@@ -184,7 +238,7 @@ Not run yet. Each step is a standing change and is asked of the owner at its tur
 
 1. Deploy this branch's build with `scripts/engine-task.ps1`, which registers the task with its trigger and its
    hidden start, and starts it.
-2. The owner runs `lazymkvctl share-login` with the share once, in a Command Prompt that is not elevated, and types
-   the login themself.
+2. The owner runs the run folder's `lazymkvctl.exe share-login` with the share once, in a Command Prompt that is not
+   elevated at the mini PC's desktop, and types the login themself.
 3. A restart.
 4. After the owner's sign-in, with no `net use`: the task started the engine with no window, and `selftest` passes.
