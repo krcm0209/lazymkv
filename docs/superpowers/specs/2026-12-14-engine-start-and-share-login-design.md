@@ -80,8 +80,8 @@ For the trigger (OR-4) there is one way: a sign-in trigger.
    neither. On success it says the login is stored and that the engine uses it when the share refuses the engine's
    own access. When the store refuses with 1312 it says to run the command in a prompt that is not elevated. On Linux
    and macOS it says there is no Credential Manager in that build.
-2. **`secret set` meeting 1312.** When the engine's reply to `secret set share:...` is the store's 1312 refusal,
-   lazymkvctl adds a line naming `share-login` in a prompt that is not elevated.
+2. **`secret set` meeting 1312.** When the store refuses the engine's `secret_set` of a share's login with 1312,
+   the engine's refusal adds that `lazymkvctl share-login` stores it from a prompt that is not elevated.
 3. **`lazymkv-engine --no-window`.** The engine hides its console window first, before any start-up check, and then
    starts as before. A start-up refusal still goes to that console, now hidden; the task script's text says so and
    gives the command without `--no-window` to read it. On Linux and macOS the argument is accepted and the binary
