@@ -145,6 +145,23 @@ pub fn unicode_args(args: impl IntoIterator<Item = OsString>) -> Result<Vec<Stri
         .collect()
 }
 
+/// The binary's arguments (design part 3.1; Ruling W1; OR-10): `--data`'s folder, None without it, and whether
+/// `--no-window` was given. Def: OR-10. Use: OR-10.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StartArgs {
+    /// `--data`'s value.
+    pub data: Option<String>,
+    /// Whether the console window is hidden first (OR-10).
+    pub no_window: bool,
+}
+
+/// The binary's arguments as `StartArgs`, or the usage error's message in argparse's words: a missing `--data` value,
+/// or `unrecognized arguments: <the words left, joined by " ">`. Def: OR-10. Use: OR-10.
+pub(crate) fn start_args(args: &[String]) -> Result<StartArgs, String> {
+    let _ = args;
+    todo!()
+}
+
 /// `--data`'s value, None without it (design part 3.1; Ruling W1), or the usage error's message in argparse's words:
 /// a missing value, or `unrecognized arguments: <the words left, joined by " ">`. Def: T21, T3-23. Use: T21, T3-23.
 pub(crate) fn data_arg(args: &[String]) -> Result<Option<String>, String> {
@@ -170,18 +187,24 @@ mod tests {
         let mut err = Vec::new();
         assert_eq!(main_with(&words(&["--data"]), &mut err), 2);
         assert_eq!(String::from_utf8(err).unwrap(),
-                   "usage: lazymkv-engine [--data DIR]\nlazymkv-engine: error: argument --data: expected one argument\n");
+                   "usage: lazymkv-engine [--no-window] [--data DIR]\nlazymkv-engine: error: argument --data: expected one argument\n");
         let mut err = Vec::new();
         assert_eq!(main_with(&words(&["--data", "x", "extra"]), &mut err), 2);
         assert_eq!(String::from_utf8(err).unwrap(),
-                   "usage: lazymkv-engine [--data DIR]\nlazymkv-engine: error: unrecognized arguments: extra\n");
+                   "usage: lazymkv-engine [--no-window] [--data DIR]\nlazymkv-engine: error: unrecognized arguments: extra\n");
     }
 
-    /// Ruling W1. It never calls `main_with` with valid arguments, which would start an engine on Windows.
+    /// Ruling W1 and OR-10: both arguments are optional and come in either order. It never calls `main_with` with valid
+    /// arguments, which would start an engine on Windows.
     #[test]
-    fn data_is_optional() {
-        assert_eq!(data_arg(&[]), Ok(None));
-        assert_eq!(data_arg(&words(&["--data", "x"])), Ok(Some("x".to_string())));
+    fn data_and_no_window_are_optional_in_either_order() {
+        let start = |data: Option<&str>, no_window| Ok(StartArgs { data: data.map(String::from), no_window });
+        assert_eq!(start_args(&[]), start(None, false));
+        assert_eq!(start_args(&words(&["--data", "x"])), start(Some("x"), false));
+        assert_eq!(start_args(&words(&["--no-window"])), start(None, true));
+        assert_eq!(start_args(&words(&["--no-window", "--data", "D"])), start(Some("D"), true));
+        assert_eq!(start_args(&words(&["--data", "D", "--no-window"])), start(Some("D"), true));
+        assert_eq!(start_args(&words(&["--no-window", "x"])), Err("unrecognized arguments: x".to_string()));
     }
 
     #[test]
@@ -214,6 +237,6 @@ mod tests {
         let mut err = Vec::new();
         assert_eq!(main_with(&words(&["extra"]), &mut err), 2);
         assert_eq!(String::from_utf8(err).unwrap(),
-                   "usage: lazymkv-engine [--data DIR]\nlazymkv-engine: error: unrecognized arguments: extra\n");
+                   "usage: lazymkv-engine [--no-window] [--data DIR]\nlazymkv-engine: error: unrecognized arguments: extra\n");
     }
 }

@@ -77,6 +77,8 @@ pub struct NativeOptions {
     pub program_data_var: Option<OsString>,
     /// The cleanup's period in minutes (design part 5.9; Ruling T4-R11); None runs no cleanup.
     pub cleanup_minutes: Option<u32>,
+    /// What `--no-window` calls first (OR-10). None: `win::hide_console_window`, its answer ignored.
+    pub hide_window: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl NativeOptions {
@@ -98,6 +100,7 @@ impl NativeOptions {
             token: None,
             program_data_var: None,
             cleanup_minutes: Some(CLEANUP_MINUTES),
+            hide_window: None,
         }
     }
 }
