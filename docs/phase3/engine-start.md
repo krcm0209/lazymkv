@@ -229,6 +229,8 @@ The runs:
 - CI on `bcf3611` (the code, with M1's test before its fix): on Windows every new test passed but
   `a_console_shared_with_another_process_is_left_alone`, whose inner probe printed `shared hidden=true after=false`;
   Ubuntu failed the notifier race of ES-E15.
+- CI on `f83b0ab` (the code with every fix): green on all three systems. Summed over each job's test runs, Windows
+  4765 passed and 14 ignored, Ubuntu 4684 passed and 5 ignored, macOS 4645 passed and 5 ignored, none failed.
 - The Mac, on the code: 4637 passed, 5 ignored, and 3 failed, the real-mkvmerge tests of `layer2.rs`, which fail
   only because `CI` was set for the run and the Mac has no mkvmerge.
 
