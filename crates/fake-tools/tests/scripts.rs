@@ -141,7 +141,7 @@ fn define_and_call(path: &Path, functions: &[&str], variables: &[&str], call: &s
 }
 
 #[test]
-fn the_task_script_names_the_task_the_run_folder_and_no_trigger() {
+fn the_task_script_names_the_task_the_run_folder_and_the_sign_in_trigger() {
     let (_, text) = script();
     for needle in [
         "$name = 'lazymkv-engine'",
@@ -158,11 +158,16 @@ fn the_task_script_names_the_task_the_run_folder_and_no_trigger() {
         // (without -Zip, call 10).
         "$checked = @($trees) + @($release) + $programs",
         "foreach ($path in $checked)",
+        // OR-4: the task starts the engine at the owner's own sign-in, 30 s after it.
+        "$trigger = New-ScheduledTaskTrigger -AtLogOn -User $user",
+        "$trigger.Delay = 'PT30S'",
+        "-Trigger $trigger",
+        "-UserId $user -LogonType Interactive",
+        // OR-10: the engine hides its console window first.
+        "-Argument \"--no-window --data $Data\"",
+        "-Argument '--no-window'",
     ] {
         assert!(text.contains(needle), "the script lacks {needle}");
-    }
-    for absent in ["New-ScheduledTaskTrigger", "-Trigger"] {
-        assert!(!text.contains(absent), "the script holds {absent}");
     }
     // Ruling T3-24-c: the run folder's parent is checked with the build trees, since whoever can write it can rename
     // the run folder away and put its own in its place.
@@ -522,10 +527,10 @@ fn the_task_scripts_no_answer_text_follows_the_tasks_state_and_result() {
     let output = define_and_call(&path, &["Get-NoAnswerText"], &[], &call);
     let lines = output.lines().map(str::trim).collect::<Vec<_>>();
     assert_eq!(lines.len(), results.len(), "{output}");
-    let exited = |code: &'static str| vec![code, r"C:\x\engine.log", command, "console window"];
+    let exited = |code: &'static str| vec![code, r"C:\x\engine.log", command, "hidden console window"];
     for (line, needles) in lines.iter().zip([
         vec![r"C:\x\engine.log", r"C:\x"],
-        vec![command, "console window"],
+        vec![command, "hidden console window"],
         vec!["0x00041303", "logged on"],
         exited("exited with 0x00000000"),
         exited("exited with 0xC0000005"),
