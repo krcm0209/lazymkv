@@ -63,26 +63,27 @@ A title with a rip keeps sentence 22 as it was. In the code: `NEVER_EXTRACTED_LI
   summary, a title folder that could not be listed or does not hold exactly one `.mkv`), one killed for silence or by
   the exit wait, the same for a copy, a staging folder that cannot be emptied before a rip, an extraction or a copy, a
   unit's write error on staging in step 10 (T5-R56), a title folder VerifyFile cannot list, and a complete copy that
-  cannot be seen. Why: OR-5's words
-  are about any job that waits for the share, each of these waits with the same gap, and one function does it for all.
-  If wrong: those messages lose their tail again; no class and no state depends on it.
+  cannot be seen. Why: OR-5's words are about any job that waits for the share, each of these waits with the same
+  gap, and one function does it for all. If wrong: those messages lose their tail again; no class and no state depends
+  on it. Accepted by the owner on 2026-12-14.
 - **MT-E2 (the words of OR-5).** Sentence 13 as it stands, after `; `, with no words that the job waits. Why: it is the
   sentence the other steps already add in the same case (T35-R14), and the job's state and the `waiting` notification
-  say that it waits. If wrong: the tail's words change in `staging_health_of` only.
+  say that it waits. If wrong: the tail's words change in `staging_health_of` only. Accepted by the owner on
+  2026-12-14.
 - **MT-E3 (when a title was never extracted).** `attempts` 0 is read as "never extracted": `attempts` counts the rips
   and extractions that ended with their file. Only a title of a whole-disc copy reaches Decide with none, since a direct
   rip, and a copy that fell back to one, rips every planned title first. If wrong: a title whose extraction was started
   and failed before a later answer left it out would get the new line while a partial extraction of it may lie in
-  staging until its retention ends.
+  staging until its retention ends. Accepted by the owner on 2026-12-14.
 - **MT-E4 (OR-11's words).** `not wanted; nothing is filed for it and it was never extracted from the copy`. Ruled on
   by the owner on 2026-12-14: "Keep as built" (see below). Why: it keeps sentence 22's head, so a reader of `job.log`
   sees one family of lines, and "from the copy" says where the title still is. If wrong: one constant changes.
 - **MT-E5 (a complete copy that cannot be seen).** Its failure was classed by a health the code assumed lost when none
   had been read; it now reads the health then. That case cannot arise: a copy is left as it is only when it is complete,
   and the share is asked before then. Why: an assumed loss has no sentence 13 to give. If wrong: nothing, the branch is
-  not reached.
+  not reached. Accepted by the owner on 2026-12-14.
 
-## The owner's answer
+## The owner's answers
 
 On 2026-12-14 the owner was asked which words a title that was never extracted should get, since the earlier notes did
 not settle them. The recommendation was the words as built; the others offered were `not wanted; nothing is filed for
@@ -90,9 +91,9 @@ it and it was not extracted` (the word of sentence 18 of pull request 6) and `no
 has no rip`. The owner answered **"Keep as built"**, so the line stays
 `not wanted; nothing is filed for it and it was never extracted from the copy`.
 
-## For the owner
-
-MT-E1 to MT-E3 and MT-E5 are not yet ruled on by the owner.
+The owner merged the pull request (krcm0209/lazymkv#63) on 2026-12-14 as main `5f288d3`. Asked then for the rulings
+left open, the owner answered **"Accept MT-E1 to MT-E5 as recommended"**. So every ruling of these notes is accepted,
+and nothing of OR-5 or OR-11 is open.
 
 ## Tests
 
