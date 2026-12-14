@@ -74,20 +74,25 @@ A title with a rip keeps sentence 22 as it was. In the code: `NEVER_EXTRACTED_LI
   rip, and a copy that fell back to one, rips every planned title first. If wrong: a title whose extraction was started
   and failed before a later answer left it out would get the new line while a partial extraction of it may lie in
   staging until its retention ends.
-- **MT-E4 (OR-11's words).** `not wanted; nothing is filed for it and it was never extracted from the copy`, built as
-  proposed below. Why: it keeps sentence 22's head, so a reader of `job.log` sees one family of lines, and "from the
-  copy" says where the title still is. If wrong: one constant changes.
+- **MT-E4 (OR-11's words).** `not wanted; nothing is filed for it and it was never extracted from the copy`. Ruled on
+  by the owner on 2026-12-14: "Keep as built" (see below). Why: it keeps sentence 22's head, so a reader of `job.log`
+  sees one family of lines, and "from the copy" says where the title still is. If wrong: one constant changes.
 - **MT-E5 (a complete copy that cannot be seen).** Its failure was classed by a health the code assumed lost when none
   had been read; it now reads the health then. That case cannot arise: a copy is left as it is only when it is complete,
   and the share is asked before then. Why: an assumed loss has no sentence 13 to give. If wrong: nothing, the branch is
   not reached.
 
+## The owner's answer
+
+On 2026-12-14 the owner was asked which words a title that was never extracted should get, since the earlier notes did
+not settle them. The recommendation was the words as built; the others offered were `not wanted; nothing is filed for
+it and it was not extracted` (the word of sentence 18 of pull request 6) and `not wanted; nothing is filed for it and it
+has no rip`. The owner answered **"Keep as built"**, so the line stays
+`not wanted; nothing is filed for it and it was never extracted from the copy`.
+
 ## For the owner
 
-1. **OR-11's words.** The notes do not settle them. Recommended: `not wanted; nothing is filed for it and it was never
-   extracted from the copy` (as built). Others: `not wanted; nothing is filed for it and it was not extracted` (the
-   word of sentence 18 of pull request 6), or `not wanted; nothing is filed for it and it has no rip`.
-2. **MT-E1 to MT-E5,** not yet ruled on by the owner.
+MT-E1 to MT-E3 and MT-E5 are not yet ruled on by the owner.
 
 ## Tests
 
