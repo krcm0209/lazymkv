@@ -241,7 +241,9 @@ mod tests {
     /// The child `probe` starts, in the mode LAZYMKV_TEST_HELPER names. `hide-probe` prints whether the console window
     /// was visible, then `hide_console_window`'s answer and whether it is visible after; `echo-probe` sets standard
     /// input to the console, prints the echo bit after `set_input_echo(false)` and after `set_input_echo(true)`, then
-    /// sets standard input to NUL and prints whether `set_input_echo(false)` is Ok. Any other mode returns at once.
+    /// sets standard input to NUL and prints whether `set_input_echo(false)` is Ok; `shared-hide-probe` starts a second
+    /// probe on its own console, `shared-hide-inner`, which prints `hide_console_window`'s answer and whether the window
+    /// is visible after, then prints whether it is visible to the first. Any other mode returns at once.
     #[test]
     #[ignore]
     fn probe_child() {
@@ -250,6 +252,19 @@ mod tests {
                 let before = window_visible();
                 let hidden = hide_console_window();
                 println!("before={before} hidden={hidden} after={}", window_visible());
+            }
+            Ok("shared-hide-probe") => {
+                // A second process on this console, as a Command Prompt is when the engine is typed in it.
+                let inner = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(PROBE_ARGS)
+                    .env("LAZYMKV_TEST_HELPER", "shared-hide-inner")
+                    .output()
+                    .unwrap();
+                print!("{}", String::from_utf8_lossy(&inner.stdout));
+                println!("outer after={}", window_visible());
+            }
+            Ok("shared-hide-inner") => {
+                println!("shared hidden={} after={}", hide_console_window(), window_visible());
             }
             Ok("echo-probe") => {
                 set_stdin("CONIN$");
@@ -270,6 +285,16 @@ mod tests {
         use windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE;
         let output = probe("hide-probe", CREATE_NEW_CONSOLE);
         assert_eq!(line(&output, "before="), "before=true hidden=true after=false", "{output}");
+    }
+
+    /// Whole-branch review M1: a console window that another process shares, as the Command Prompt the engine is typed
+    /// in, is left shown, so `--no-window` typed at a prompt never hides the prompt's own window.
+    #[test]
+    fn a_console_shared_with_another_process_is_left_alone() {
+        use windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE;
+        let output = probe("shared-hide-probe", CREATE_NEW_CONSOLE);
+        assert_eq!(line(&output, "shared "), "shared hidden=false after=true", "{output}");
+        assert_eq!(line(&output, "outer "), "outer after=true", "{output}");
     }
 
     /// OR-10: a process with no console has no window to hide.
