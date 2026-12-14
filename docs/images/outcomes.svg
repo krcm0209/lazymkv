@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 384" width="880" role="img" aria-labelledby="title desc">
+  <title id="title">Four ways a job can go</title>
+  <desc id="desc">A disc goes in and its job takes one of four roads. Sure: the film is filed with no help. Not sure: the disc is still ripped and ejected, the job is held for review, and you answer a few questions later without the disc. Blocked: the share is offline, the disk is full or there is no network, so the job waits, checks again by itself and carries on. Went wrong: an unreadable disc or a tool error fails the job, which says why, and you retry or discard it. Each road sends its own notification.</desc>
+  <style>
+    :root {
+      --bg: #f6f8fa; --line: #d1d9e0; --card: #ffffff; --fg: #1f2328; --muted: #59636e;
+      --accent: #0969da; --accent-soft: #ddf4ff; --ok: #1a7f37; --ok-soft: #dafbe1;
+      --warn: #9a6700; --warn-soft: #fff8c5; --bad: #d1242f; --bad-soft: #ffebe9;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #151b23; --line: #3d444d; --card: #0d1117; --fg: #f0f6fc; --muted: #9198a1;
+        --accent: #4493f8; --accent-soft: #162b47; --ok: #3fb950; --ok-soft: #14301f;
+        --warn: #d29922; --warn-soft: #33290f; --bad: #f85149; --bad-soft: #3a1a1c;
+      }
+    }
+    .bg { fill: var(--bg); stroke: var(--line); }
+    .card { fill: var(--card); stroke: var(--line); }
+    .h { fill: var(--fg); font-size: 18px; font-weight: 600; }
+    .sub { fill: var(--muted); font-size: 14px; }
+    .when { fill: var(--muted); font-size: 12.5px; }
+    .t { fill: var(--fg); font-size: 16px; font-weight: 600; }
+    .d { fill: var(--fg); font-size: 13px; }
+    .ev { fill: var(--muted); font-size: 12px; font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
+    .src { fill: var(--fg); font-size: 13px; font-weight: 600; }
+    .conn { fill: none; stroke: var(--muted); stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+    .rule { stroke: var(--line); }
+    .bell { fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+    .mid { text-anchor: middle; }
+    .ok { fill: var(--ok); } .ok-soft { fill: var(--ok-soft); }
+    .warn { fill: var(--warn); } .warn-soft { fill: var(--warn-soft); }
+    .info { fill: var(--accent); } .info-soft { fill: var(--accent-soft); }
+    .bad { fill: var(--bad); } .bad-soft { fill: var(--bad-soft); }
+    .tag { font-size: 13px; font-weight: 600; }
+  </style>
+  <defs>
+    <g id="bell">
+      <path class="bell" d="M8 2a4 4 0 0 0-4 4v2.5L2.5 11h11L12 8.5V6a4 4 0 0 0-4-4z"/>
+      <path class="bell" d="M6.5 13.5a1.5 1.5 0 0 0 3 0"/>
+    </g>
+  </defs>
+
+  <rect class="bg" x="0.5" y="0.5" width="879" height="383" rx="14"/>
+  <text class="h" x="32" y="44">Four ways a job can go</text>
+  <text class="sub" x="32" y="66">Whichever road a disc takes, a notification tells you which.</text>
+
+  <!-- Source and fan-out -->
+  <rect class="card" x="370" y="84" width="140" height="30" rx="15"/>
+  <text class="src mid" x="440" y="104">A disc goes in</text>
+  <path class="conn" d="M440 114v14M128 142v-6a8 8 0 0 1 8-8h608a8 8 0 0 1 8 8v6M336 128v14M544 128v14"/>
+  <path class="conn" d="M124 138l4 5 4-5M332 138l4 5 4-5M540 138l4 5 4-5M748 138l4 5 4-5"/>
+
+  <!-- Sure -->
+  <rect class="card" x="30" y="148" width="196" height="204" rx="12"/>
+  <text class="when" x="46" y="176">lazymkv is sure</text>
+  <rect class="ok-soft" x="46" y="188" width="62" height="26" rx="13"/>
+  <text class="tag ok mid" x="77" y="205.5">Filed</text>
+  <text class="d" x="46" y="240">Film, title and tracks</text>
+  <text class="d" x="46" y="258">are all clear. It files</text>
+  <text class="d" x="46" y="276">the film on its own.</text>
+  <path class="rule" d="M46 312H210"/>
+  <use href="#bell" x="46" y="321"/>
+  <text class="ev" x="68" y="333.5">filed</text>
+
+  <!-- Not sure -->
+  <rect class="card" x="238" y="148" width="196" height="204" rx="12"/>
+  <text class="when" x="254" y="176">lazymkv is not sure</text>
+  <rect class="warn-soft" x="254" y="188" width="128" height="26" rx="13"/>
+  <text class="tag warn mid" x="318" y="205.5">Held for review</text>
+  <text class="d" x="254" y="240">The disc is still ripped</text>
+  <text class="d" x="254" y="258">and ejected. You answer</text>
+  <text class="d" x="254" y="276">a few questions later,</text>
+  <text class="d" x="254" y="294">with no disc needed.</text>
+  <path class="rule" d="M254 312H418"/>
+  <use href="#bell" x="254" y="321"/>
+  <text class="ev" x="276" y="333.5">needs_review</text>
+
+  <!-- Blocked -->
+  <rect class="card" x="446" y="148" width="196" height="204" rx="12"/>
+  <text class="when" x="462" y="176">something is in the way</text>
+  <rect class="info-soft" x="462" y="188" width="66" height="26" rx="13"/>
+  <text class="tag info mid" x="495" y="205.5">Waits</text>
+  <text class="d" x="462" y="240">Share offline, disk full</text>
+  <text class="d" x="462" y="258">or no network. It checks</text>
+  <text class="d" x="462" y="276">again by itself and</text>
+  <text class="d" x="462" y="294">carries on.</text>
+  <path class="rule" d="M462 312H626"/>
+  <use href="#bell" x="462" y="321"/>
+  <text class="ev" x="484" y="333.5">waiting, resumed</text>
+
+  <!-- Went wrong -->
+  <rect class="card" x="654" y="148" width="196" height="204" rx="12"/>
+  <text class="when" x="670" y="176">something went wrong</text>
+  <rect class="bad-soft" x="670" y="188" width="68" height="26" rx="13"/>
+  <text class="tag bad mid" x="704" y="205.5">Failed</text>
+  <text class="d" x="670" y="240">An unreadable disc or a</text>
+  <text class="d" x="670" y="258">tool error. It says why,</text>
+  <text class="d" x="670" y="276">and you retry or</text>
+  <text class="d" x="670" y="294">discard the job.</text>
+  <path class="rule" d="M670 312H834"/>
+  <use href="#bell" x="670" y="321"/>
+  <text class="ev" x="692" y="333.5">failed</text>
+</svg>
