@@ -810,6 +810,12 @@ Pull request 7 (acceptance):
 - `compare-job` on each filed job's own recording with its answers (design part 14.2), which also covers the known
   limit on identity and title roles together.
 
+2026-12-14: pull request 7 ran the two-cuts item on `cuts-01`, a disc of the owner's collection, since none of the
+recorded candidates planned two cuts with the database's answers; its sheet had an open identity point and no titles
+point, the owner confirmed the disc's names for the cuts, and both filed as two versions of one film with no
+`compare-job` difference. Both title answers equalled what stood and were dropped, so the known limit on identity and
+title roles together stays (T37-E5, T37-R14); its notes are `docs/phase3/acceptance.md`.
+
 Phase 4: season answers, episode roles and TV filing, and with them which show a TV job is (T34-E27).
 
 Not tied to a pull request: main's test helper `filed_after_the_no_audio_hold` (`engine_file_phase.rs`) reads a job's

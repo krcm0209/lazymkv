@@ -41,6 +41,22 @@ approved unchanged, and `lazymkv-dev compare-job` found the engine's plan and de
 [`docs/phase2/engine.md`](docs/phase2/engine.md) says how to run them, what the acceptance found and how many tests
 there are.
 
+Phase 3 builds unsure discs and failures
+([`docs/superpowers/specs/2026-11-24-phase-3-design.md`](docs/superpowers/specs/2026-11-24-phase-3-design.md)): the
+review sheet and its answers through `lazymkvctl review`, changes after filing, discard, the waiting states and
+watchdogs, deletion when space is short, and whole-disc copy mode, each pull request with its notes in
+[`docs/phase3/`](docs/phase3/). Its seventh ran the acceptance on the mini PC from the release workflow's zip, from
+2026-12-10 to 2026-12-14: a disc ripped again over its earlier file and changed after filing, a disc with two cuts
+filed as two versions, three failed jobs discarded, a pulled network cable that the job recovered from by itself, and
+a whole-disc copy, each ending as described. The owner accepted two points on 2026-12-14: the two-cuts disc
+was held for its identity, not for its cuts, and `compare-job` shows three differences on the share-drop job, the
+copy label of a "keep both" answer;
+[`docs/phase3/acceptance.md`](docs/phase3/acceptance.md) says what it found and how the owner ruled on each finding.
+
+At the acceptance, after lazymkv replaced a film's file at the same path (the "replace" answer to a collision),
+Jellyfin kept the old file's list of audio and subtitle tracks until the item's metadata was refreshed, and playing
+with a track of that old list failed. So refresh the item's metadata in Jellyfin after a file is replaced.
+
 Installing (planned; decision D17): one installer carries every tool the app needs except MakeMKV: mkvmerge and
 ffmpeg/ffprobe, and the ocrs OCR engine compiled in with its models (decision D22); nothing is downloaded at run time.
 MakeMKV cannot be redistributed, so it is never shipped: the app detects it, checks its version and says what to

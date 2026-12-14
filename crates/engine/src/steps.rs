@@ -301,13 +301,23 @@ fn staged_titles(plan: &Plan) -> impl Iterator<Item = &PlannedTitle> {
 /// Whether `title` has a staged file: false only for a title `plan`, in copy mode, does not want and that was never
 /// extracted (its record has no `rip_index`, which the extraction posts, T36-E21); true with no plan. A title that was
 /// extracted and then answered as not wanted keeps its file under `extract/`, as a Direct job's unwanted title keeps
-/// its rip. Def: T36-10. Changed: Task 12 (T36-E21). Use: `rip_state`, `read_evidence`.
+/// its rip. Def: T36-10. Changed: Task 12 (T36-E21). Use: `rip_state`, `read_evidence`, `staged_keys`.
 pub(crate) fn has_staged_file(plan: Option<&Plan>, title: &TitleRecord) -> bool {
     plan.is_none_or(|plan| {
         plan.mode != Mode::Copy
             || title.rip_index.is_some()
             || staged_titles(plan).any(|planned| planned.key == title.key)
     })
+}
+
+/// The keys of the titles the dataset copy takes: the plan's titles, in plan order, whose record title
+/// `has_staged_file`. A planned title with no record is left out, and a record with no plan has none. Def: phase 3
+/// pull request 7, Task 1b. Use: the owner's `start_copy`.
+pub(crate) fn staged_keys(record: &JobRecord) -> Vec<String> {
+    let Some(plan) = record.plan.as_ref() else { return Vec::new() };
+    let recorded = |key: &str| record.titles.iter().find(|title| title.key == key);
+    let staged = |key: &&str| recorded(key).is_some_and(|title| has_staged_file(Some(plan), title));
+    plan.titles.iter().map(|planned| planned.key.as_str()).filter(staged).map(str::to_string).collect()
 }
 
 /// The failure an extraction feeds (T36-R5): ExtractFailed with `failure`, but never as MediaReadError, whose row
