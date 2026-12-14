@@ -113,15 +113,39 @@ pub fn on_console_stop(handler: Box<dyn Fn() + Send + Sync>) -> io::Result<()> {
 /// the console leaves the window open). True when the process has a console window and it was hidden; false when it
 /// has none. The console stays attached, so standard error still goes to it, unseen. Def: OR-10. Use: OR-10.
 pub fn hide_console_window() -> bool {
-    todo!()
+    use windows_sys::Win32::System::Console::GetConsoleWindow;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+    // SAFETY: GetConsoleWindow takes no argument and returns null when the process has no console window.
+    let window = unsafe { GetConsoleWindow() };
+    if window.is_null() {
+        return false;
+    }
+    // SAFETY: `window` is this process's console window; ShowWindow's answer is the window's previous visibility, not
+    // an error, so it is not read.
+    unsafe { ShowWindow(window, SW_HIDE) };
+    true
 }
 
 /// Turns the echo of typed input on standard input's console on (`on`) or off, keeping every other mode bit
 /// (OR-3: `share-login`'s password is not shown). Ok and no change when standard input is not a console, that is when
 /// `GetConsoleMode` fails on it; Err is `SetConsoleMode`'s. Def: OR-3. Use: OR-3.
 pub fn set_input_echo(on: bool) -> io::Result<()> {
-    let _ = on;
-    todo!()
+    use windows_sys::Win32::System::Console::{
+        GetConsoleMode, GetStdHandle, SetConsoleMode, ENABLE_ECHO_INPUT, STD_INPUT_HANDLE,
+    };
+    // SAFETY: GetStdHandle takes no pointer.
+    let input = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+    let mut mode = 0;
+    // SAFETY: `mode` is a u32 GetConsoleMode writes; it fails, writing nothing, when `input` is not a console.
+    if unsafe { GetConsoleMode(input, &mut mode) } == 0 {
+        return Ok(());
+    }
+    let mode = if on { mode | ENABLE_ECHO_INPUT } else { mode & !ENABLE_ECHO_INPUT };
+    // SAFETY: `input` is a console input handle, as GetConsoleMode just found.
+    if unsafe { SetConsoleMode(input, mode) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
