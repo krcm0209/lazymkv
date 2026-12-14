@@ -7,15 +7,16 @@ is `docs/superpowers/plans/2026-12-10-phase-3-pr7-acceptance.md` ("the plan"). T
 are `docs/phase3/review.md` (2), `docs/phase3/fix-after.md` (3), `docs/phase3/unsure-discs.md` (4),
 `docs/phase3/failures.md` (5) and `docs/phase3/whole-disc-copy.md` (6). These notes are written for the owner and for
 whoever builds phase 4. "Ruling" below means a decision with its reason and its cost if it is wrong. The plan's own
-rulings are named T37-R1 to T37-R15, and the rulings made while the work ran are named T37-E1 to T37-E7. The run was
-recorded in a ledger in the git-ignored folder `.superpowers/sdd/2026-12-10-phase-3-pr7-acceptance/`; these notes carry
-everything of it that matters. The private recordings of the run (job folders, listings, tool output) are kept out of
-this repository.
+rulings are named T37-R1 to T37-R15. The rulings made while the work ran are named T37-E1 to T37-E10: T37-E1 to
+T37-E7 are rulings on the run, and T37-E8 to T37-E10 are rulings on the process of closing it. The run was recorded in
+a ledger in the git-ignored folder `.superpowers/sdd/2026-12-10-phase-3-pr7-acceptance/`; these notes carry everything
+of it that matters. The private recordings of the run (job folders, listings, tool output) are kept out of this
+repository.
 
 The owner approved the plan on 2026-12-10 with the recommended answer to each of its three questions. The run took
 three sittings: sitting 1 on 2026-12-10, sitting 2 on 2026-12-11, and sitting 3 from 2026-12-11 (the copy) to
-2026-12-14 (the answer, the extraction and the filing). None of the rulings T37-E1 to T37-E7 has been ruled on by the
-owner in words.
+2026-12-14 (the answer, the extraction and the filing). None of the rulings T37-E1 to T37-E10 has been ruled on by
+the owner in words.
 
 Discs are named by slug only. A film's file is written `<folder> - 2160p.mkv`, where `<folder>` is the film's folder
 name. Times of sitting 1 and of item 3 are in UTC, marked `Z`, as the ledger has them. Times of sittings 2 and 3 are
@@ -31,7 +32,7 @@ test library, with `retention_days` 30:
 | 1 the disc again | `fama-05` | passes (sitting 1) | exit 0, no difference | four of four arrived |
 | 2 two cuts | `cuts-01` | passes, with T37-E5 (held for identity) | exit 0, no difference | three of three arrived |
 | 3 discard | three failed jobs | passes (before sitting 1) | not filed, none | none due, none sent |
-| 4 share drop | `ctrm-01` | passes | exit 1, 3 differences (AC-2) | four of five; `waiting` dropped (T37-R4) |
+| 4 share drop | `ctrm-01` | passes, with AC-2 | exit 1, 3 differences | four of five; `waiting` dropped (T37-R4) |
 | 5 whole-disc copy | `pixelogic-03` | passes (sitting 3) | exit 0, no difference | three of three arrived |
 
 Two points of the pass sentence are for the owner's ruling (see "Findings for the owner's ruling"): item 4's three
@@ -79,9 +80,9 @@ here. `lazymkv-0.0.0-windows-x64.zip` is 48,109,530 bytes with SHA-256
 again on the mini PC. Main was then merged into the branch as `8113562`, whose tree equals the tree of `07fb736`, so the
 installed zip is the build of the branch's head before these notes (T37-E4).
 
-Main has since gained `26691b3` (agent mode step 4, part 1, pull request krcm0209/lazymkv#61, 2026-12-10). It is not
-in the accepted build and is not merged into this branch. The two merge without a conflict, and that commit touches
-none of the files these notes change.
+As of 2026-12-14 main has gained `26691b3` (agent mode step 4, part 1, pull request krcm0209/lazymkv#61, 2026-12-10)
+and nothing after it. It is not in the accepted build and is not merged into this branch. The two merge without a
+conflict, and that commit touches none of the files this pull request changes.
 
 The install, on the owner's "Yes, install": the mini PC's copy of `scripts/engine-task.ps1` was an older text that
 would have refused this zip, and it was replaced by the repository's file (T37-R13). `engine-task.ps1 -Zip ... -Sha256
@@ -444,7 +445,7 @@ its slug stands in its place in square brackets.
 - 2026-12-14, "Yes, then mark", to "Mark it ready myself once the notes are pushed, reviewed and CI is green?": it
   covers marking the pull request ready for review only, with no merge.
 
-The owner has ruled on none of the execution rulings T37-E1 to T37-E7 in words, and on none of the findings below.
+The owner has ruled on none of the execution rulings T37-E1 to T37-E10 in words, and on none of the findings below.
 
 ## Rulings
 
@@ -458,7 +459,8 @@ applied them.
   step run, which the owner accepted; CI on `8113562`, whose tree equals the zip's, then passed on the three systems.
 - **T37-R2 (the order).** Kept, with item 4 made on the third of item 2's candidates, before item 2's own disc.
 - **T37-R3 (the cable's moment).** Five minutes into the second title's rip, out for ten minutes. `ctrm-01` had one
-  title, so the pull came in its only rip, as the ruling provides: 434 s into it, out for 13 min 2 s.
+  title, so the pull came in its only rip, as the ruling provides for that case. The pull came later and lasted longer
+  than the ruling's five and ten minutes: 434 s (7 min 14 s) into the rip, and the cable was out for 13 min 2 s.
 - **T37-R4 (item 4's notification).** As question 2's answer says: the engine's own record counts for `waiting`.
 - **T37-R5 (the watcher).** Ran; it copied `state.json` while the job waited and was removed after.
 - **T37-R6 (item 5's lever and disc).** Held: the first candidate, `pixelogic-03`, planned copy at title confidence
@@ -478,9 +480,10 @@ applied them.
 - **T37-R12 (the third failed job).** Discarded on the owner's "All three".
 - **T37-R13 (the install script).** The mini PC's copy differed and was replaced by the repository's file.
 - **T37-R14 (identity and title roles together).** Not covered (AC-5). The limit stays.
-- **T37-R15 (an open identity point).** `cuts-01`'s sheet had a list; the owner picked number 2 in chat.
+- **T37-R15 (an open identity point).** `cuts-01`'s sheet had a list. The controller read it from `review --json`
+  and proposed `identity=2` with the two title answers; the owner's "Yes, send" approved them.
 
-### The execution rulings (T37-E1 to T37-E7)
+### The execution rulings on the run (T37-E1 to T37-E7)
 
 None is ruled on by the owner in words.
 
@@ -519,6 +522,23 @@ None is ruled on by the owner in words.
   470.1 s, and other ways a share can drop are not verified. `cache_mb`'s own "not yet verified" stays: the run did
   not measure it. Why: with only the three rows amended, the spec would contradict itself on the same fact. If wrong:
   two sentences to put back.
+
+### The process rulings (T37-E8 to T37-E10)
+
+None is ruled on by the owner in words.
+
+- **T37-E8 (the task review's minor findings).** The eight Minor findings of the review of these notes went to the
+  same fix round as its two Important ones. Why: most are facts in notes for a public repository, each a one-line
+  change, and a known wrong fact should not be pushed and fixed later. If wrong: a larger fix for the scoped
+  re-review; any left open would have gone to the whole-branch review.
+- **T37-E9 (where the run's private recordings go).** The recordings of the run are kept in a folder of the private
+  evidence clone, two levels above any job folder, not as top-level job folders, and are not pushed without the
+  owner's word. Why: the dev tools read the clone's top-level folders, and the copy trial's T36-E11 showed that a
+  rip-shaped folder one level down is counted. If wrong: one move inside the private clone.
+- **T37-E10 (which CI run's counts these notes give).** The whole-branch review's wording fixes were committed only
+  when CI's run on `ade85e8` had ended, and "Tests" gives that run's counts. Why: a push cancels the run in progress
+  on the branch, and the counts of the last head's own run can never be written into that head. If wrong: the counts
+  given are of the head before the last wording fixes; no code and no test differs between the two.
 
 ## Findings for the owner's ruling
 
@@ -673,10 +693,19 @@ LAZYMKV_OCRS_MODELS="$HOME/.cargo/lazymkv-ocrs-models" cargo`. This pull request
 | Task 1, after the fix and its second round (`7eec979`) | 4316 | 0 | 5 |
 | Main merged, `8113562` | 4381 | 0 | 5 |
 | These notes | 4381 | 0 | 5 |
+| These notes with the whole-branch review's fixes | 4381 | 0 | 5 |
 
 Task 1's two failures before the fix were its own tests 4 and 5, which waited for the dataset copy that T37-E1 found
 stuck. The jump at `8113562` is main's agent mode step 3. `Cargo.lock` did not change in this pull request.
 
-CI on `8113562` (the head before these notes): every check passed, the tests on Linux, macOS (12 min 59 s) and
-Windows, the guards, the crate notices, the OCR models, CodeQL, and the Release run's package, FFmpeg build and smoke.
-The ledger did not record the three test jobs' counts.
+CI on `8113562` (run 48612094577, the head before these notes): every check passed, the guards, the crate notices,
+the OCR models, CodeQL, and the Release run's package, FFmpeg build and smoke. Its three test jobs, each job's test
+steps together: ubuntu-24.04 4423 passed, 0 failed, 5 ignored; macos-latest 4384 passed, 0 failed, 5 ignored (12 min
+59 s); windows-latest 4497 passed, 0 failed, 13 ignored.
+
+CI on `ade85e8` (run 49351714356, these notes before the whole-branch review's wording fixes, T37-E10): ubuntu-24.04
+4670 passed, 0 failed, 5 ignored; windows-latest 4743 passed, 0 failed, 13 ignored. The other checks passed, except
+the macos-latest job: it was cancelled after 15 minutes because GitHub gave it no runner, so it ran no test, and the
+run is shown as failed. A pull request's run builds GitHub's merge commit with main, and main had gained `26691b3` by
+then, so these counts include that commit's tests (247 more on Linux and 246 more on Windows than on `8113562`). CI on
+the later commits is shown on the pull request.

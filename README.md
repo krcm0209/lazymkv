@@ -48,9 +48,11 @@ watchdogs, deletion when space is short, and whole-disc copy mode, each pull req
 [`docs/phase3/`](docs/phase3/). Its seventh ran the acceptance on the mini PC from the release workflow's zip, from
 2026-12-10 to 2026-12-14: a disc ripped again over its earlier file and changed after filing, a disc with two cuts
 filed as two versions, three failed jobs discarded, a pulled network cable that the job recovered from by itself, and
-a whole-disc copy, each ending as described;
-[`docs/phase3/acceptance.md`](docs/phase3/acceptance.md) says what it found, with the differences and findings left
-for the owner's ruling.
+a whole-disc copy, each ending as described, with two points left for the owner's ruling: the two-cuts disc was
+held for its identity, not for its cuts, and `compare-job` shows three differences on the share-drop job, the copy
+label of a "keep both" answer;
+[`docs/phase3/acceptance.md`](docs/phase3/acceptance.md) says what it found, with the other findings left for the
+owner.
 
 Installing (planned; decision D17): one installer carries every tool the app needs except MakeMKV: mkvmerge and
 ffmpeg/ffprobe, and the ocrs OCR engine compiled in with its models (decision D22); nothing is downloaded at run time.
