@@ -75,6 +75,8 @@ The owner's later answers, each at its stop:
   owner chose that the run waits for it and then starts by itself (PW-2).
 - **One folder outside the runtime's root** on that machine for the command by hand, deleted at the end: yes. The bind
   refuses a work folder inside the root (FW-4), which the plan's list had not foreseen.
+- **The pictures a replay left**, found by that run: asked whether to push the notes or fix the fault first, the owner
+  said to fix it first (PW-3).
 
 ## Rulings
 
@@ -331,8 +333,9 @@ tasks, BL-1 for the starting counts, the rest while a task was built or reviewed
   holds no identity of the folder across the launch, and the outcome is safe. If wrong: T6-2's words hold only for a
   link or a missing folder.
 - **OR-1 (the review before the long proof).** The whole-branch review and its fix wave ran before the replay of all
-  13 discs and the agent's try, so both ran once, on the final code. Why: a fix after them would have made the long
-  run and the paid try run again. If wrong: the plan's order is not followed.
+  13 discs and the agent's try, so both ran once, on the code after that wave. Why: a fix after them would have made
+  the long run and the paid try run again. If wrong: the plan's order is not followed. One fix did come after them
+  (PW-3); neither was run again for it.
 - **P9-2 (the agent's try before the 13 discs).** The agent's try ran before the replay of all 13 discs. Why: both use
   the one runtime root, whose sessions never overlap, and the short paid try was the likelier to show a fault that
   changes code. If wrong: none known.
@@ -345,18 +348,21 @@ tasks, BL-1 for the starting counts, the rest while a task was built or reviewed
   recognition or a build on the machine, and looked again before each disc; it never had to pause. Why: nothing sets a
   priority (ST-14), so a loaded machine would have measured the load. If wrong: the proof says nothing about a session
   beside a rip.
-- **PW-3 (the pictures a replay leaves are written down, not fixed).** The fault is the known limit "A replay removes
-  only the pictures whose names are agent mode's". Why: it was found after both proofs had run on the final code, and
-  a change would be code that neither proof ran. If wrong: until it is fixed, a replay of a map with other shot names
-  leaves about 30 MiB a session under the runtime's root.
+- **PW-3 (the pictures a replay left: fixed after the proofs).** A replay removed a `.ppm` only when its name was a
+  shot name of agent mode (one or two lower-case letters and one to three digits). The 13 key maps were made before
+  agent mode and name every shot otherwise, so each of their replay sessions kept its pictures as the driver wrote
+  them: about 6 MiB a picture and 30 MiB a session, 10.6 GiB after the run on the Windows machine and 11.7 GiB after
+  the Mac's runs, where the plan expected under 3 GiB. A read of the Windows machine's folders before they were
+  deleted found it. Asked whether to push the notes or fix this first, the owner said to fix it first. The fix is one
+  commit after both proofs: when a session drops its pictures, every entry whose name ends in `.ppm` is taken,
+  whatever the name; the cap of 500, the plain-file check and the rule never to follow a link are unchanged, and a
+  session that keeps its pictures does what it did. Why: ST-11 says a replay keeps no pictures. If wrong: the two
+  long proofs ran the code before this commit (what was run again is under "Proofs"); a `.ppm` that a disc's program
+  wrote itself is now removed in a replay; a session with more than 500 still leaves the rest.
 - **PW-4 (the sessions' own logs were not fetched).** The verbs' outputs, with every verdict line, were fetched from the
   Windows machine; the 364 session folders, their logs among them, were deleted there at the end without a copy. Why:
   every entry was `equal`, so no log had to be read. If wrong: the plan's step said "the outputs and logs fetched", and
   a later question about one of those sessions has only its verdict line to go on.
-- **PW-5 (the last count is not from a whole run).** After the one commit that followed the last whole run (one test
-  more), only the crate that holds the new test was run again on the Mac. Why: the commit adds one test and one line
-  of attributes, and CI ran every test on three systems. If wrong: the Mac's whole count is 4,843 by addition, not by
-  a run.
 - **Parked at the whole-branch review.** Real, but nothing in this pull request builds on them; each stays a deferred
   minor for step 5:
   - A-M5: a failed wait for the launcher is reported as a failed start, and the session folder is removed.
@@ -423,18 +429,11 @@ tasks, BL-1 for the starting counts, the rest while a task was built or reviewed
   rest on that place being unknown.
 - **`lazymkv-menu` is for agent mode's own scripts and maps** (P9-1). A map made before agent mode, whose shot names are
   not one or two letters and one to three digits, has its scripts refused by `play`, and `check` gives it no picture
-  (`picture none`). The replayer judges such a map like any other, but leaves its pictures (the next limit).
-- **A replay removes only the pictures whose names are agent mode's.** ST-11 says a replay keeps no pictures. The code
-  removes a `.ppm` only when its name is a shot name of agent mode (one or two lower-case letters and one to three
-  digits); a picture under any other name stays as the driver wrote it, about 6 MiB for a full frame. The 13 key maps
-  were made before agent mode and name every shot otherwise, so each of their replay sessions kept its pictures: about
-  30 MiB a session, 10.6 GiB after the run on the Windows machine and 11.7 GiB after the Mac's runs, where the plan
-  expected under 3 GiB. A map made by agent mode holds only such names, and the two sessions of the command by hand
-  left no `.ppm`. Found by a read of the Windows machine's folders before they were deleted, then seen in the Mac's;
-  not fixed here (PW-3).
+  (`picture none`). The replayer is not affected.
 - **Nothing removes the folder of a session that ran.** Its script, its log, its state and whatever the contained
   program wrote stay under the runtime's root; the command, the replayer and the verbs never delete one. Step 5's
-  runner must remove them, or the root grows with every session.
+  runner must remove them, or the root grows with every session. A replay's pictures are removed (PW-3); a `.ppm` in
+  a session that keeps its pictures stays when its name is not a shot name.
 - **On Unix only the launcher is ended at the cap**, not what it started (A-M4): a process the launcher started can
   outlive the session, and the root's lock is free once the launcher has ended.
 - **Windows CI may not run Review Focus 1's link cases.** A runner without the right to make links skips the log that is
@@ -454,9 +453,12 @@ are the owner's private data.
 
 Run on the Mac with the trial's runtime (its launcher, its driver and its sandbox profile, each pinned by its hash in a
 runtime file) on working copies of the 13 discs the trial used. The single session, the first disc's three runs and
-the command by hand were run before the whole-branch review and again on the final code, with the same results. The
-agent's try and the replay of all 13 discs were run once, on the final code (OR-1). The programs were built at the
-fix wave's commit; the one later commit changes tests and documents only.
+the command by hand were run before the whole-branch review and again after its fix wave, with the same results. The
+agent's try and the replay of all 13 discs were run once, on the code as it stood after the fix wave (OR-1). The
+programs were built at the fix wave's commit. Of the commits after it, one changes what the code does: the pictures'
+fix (PW-3), which came after both proofs. After it the first disc's map was replayed once more on the Mac with the
+fixed program: 7 of 7 entries `equal`, 273 seconds, and the seven session folders held no `.ppm` (42 files, 0.5 MiB,
+where the same replay had left 41 pictures and 243 MiB before).
 
 - **One session.** Play of the first disc, replayed once: `equal`, 30 seconds. The Mac's launcher works with the bare
   environment of FW-2.
@@ -503,7 +505,8 @@ and every hostile input (only the tests with the stand-in runtime cover those), 
 
 Run with the owner's yes on the Windows machine of the Windows step, on that step's working copies of the same 13
 discs, with its launcher, its driver and its Java as that step left them. The two programs were the ones CI's Windows
-job built from this branch's last code commit; nothing was built on the machine. The runtime file had the `last-line`
+job built at the commit the draft then stood at, which is the code before the pictures' fix (PW-3); nothing was built
+on the machine. The runtime file had the `last-line`
 form and the option `--mitigations` and pinned the launcher, the driver and the two jars by their hashes. Each verb
 was started in the logged-on desktop session by a scheduled task made for that one run and deleted after it, as the
 Windows step did it; that harness is the proof's own and is not code of this pull request. The run started on a quiet
@@ -531,7 +534,7 @@ machine (PW-2).
 - **In all** 364 sessions: the one, the 354, the tree's 7 and the command's 2.
 - **What the run left, and the end.** The 364 session folders held 3,495 files and 10.6 GiB, and free space fell by as
   much. The Mac's folders of the same replays are within a mebibyte of these sizes and are nearly all pictures that a
-  replay of a key map leaves (see the known limits). At the end the launcher's own teardown undid its set-up, and
+  replay of a key map left then (PW-3, fixed since). At the end the launcher's own teardown undid its set-up, and
   every folder the run had made was deleted, the one outside the root included. A read after that showed the Windows
   step's folder as that step had left it (its launcher and Java files equal by hash, the folders of its 13 working
   copies in place), no container profile, no task, and the free space back where it was.
@@ -571,8 +574,8 @@ the places where two tasks meet, and sentences the code does not bear out.
   That and three sentences were corrected in one small commit (FW-10).
 - **One finding could not be fixed as ruled** (FW-11): a session folder swapped for a new real folder cannot be told
   from the session's own.
-- After the fix wave the single session, the first disc's three runs and the command by hand were run again on the
-  final code, with the same results as before.
+- After the fix wave the single session, the first disc's three runs and the command by hand were run again, with
+  the same results as before.
 
 ### What CI and the Windows machine found
 
@@ -583,8 +586,9 @@ the places where two tasks meet, and sentences the code does not bear out.
 - **The command by hand could not run inside the Windows step's folder.** The plan's list kept everything on that
   machine inside that folder, which is the runtime's root, and since the fix wave the bind refuses a work folder
   there (FW-4). The folders went outside the root, with the owner's yes.
-- **A replay of a key map leaves its pictures** (the known limit; PW-3). Neither proof's counts had shown it; a read of
-  the session folders' sizes on the Windows machine did.
+- **A replay of a key map left its pictures** (PW-3). Neither proof's counts had shown it; a read of the session
+  folders' sizes on the Windows machine did. It was fixed afterwards, with one test of the picture code and one
+  process test, both seen failing before the change. A reviewer read the fix and approved it.
 - **No session on the Windows machine failed.** The two faults the plan had feared there did not occur: the launcher
   ran under the process guard's Job Object, and it took a root that holds the session lock's file.
 
@@ -615,6 +619,13 @@ all can wait. None changes what a session does or what the command refuses.
   - The replay's guard for a replaced folder looks only at the session folder, not at the folder above it.
   - The verb reads the map again after the runs.
   - `command.rs` is about 1,700 lines and could be split.
+- **From the review of the pictures' fix** (PW-3).
+  - Two doc comments say "every `.ppm`"; an entry whose name is not text is never listed, so it is neither removed
+    nor skipped, and entries past the 500 stay.
+  - The names in a replay session's skipped list were shot names before; now they are any text a disc's program chose
+    that ends in `.ppm`. Nothing shows that list today. Code that shows it later must treat the names as hostile.
+  - The new picture test has no lower-case shot name beside its free names (two of the planned names are one file
+    where a file system ignores case); an older test covers that case alone.
 - **Wording.** A few doc comments say less than the code does (the picture reader's reasons, the runtime parser, the
   one-link check). About 34 lines of `menu.rs` and five of `docs/menu-maps/format.md` that are older than this
   branch are over 120 columns.
@@ -625,15 +636,16 @@ On the Mac, the whole workspace but for the text-recognition crate and the tests
 same run as before this branch:
 
 - before the branch (main `26691b3`): 4,620 passed, 0 failed, 5 ignored;
-- on the final code: 4,842 passed, 0 failed, 5 ignored. That is 222 more tests.
-- Where the 222 are: `lazymkv-tools` 83 (314 now), `lazymkv-dev` 24 (517 now), `lazymkv-platform` 3 (110 now), the
-  stand-in runtime's own 4, and 108 in five new files of process tests (the command 33, the session 26, the replayer
+- on the final code, at the commit of the pictures' fix: 4,845 passed, 0 failed, 5 ignored. That is 225 more tests.
+- Where the 225 are: `lazymkv-tools` 85 (316 now), `lazymkv-dev` 24 (517 now), `lazymkv-platform` 3 (110 now), the
+  stand-in runtime's own 4, and 109 in five new files of process tests (the command 33, the session 27, the replayer
   21, the stand-in 19, the built program 9). `lazymkv-core` is unchanged at 2,233.
-- After that run one commit added one test, in `lazymkv-tools` (315 now), for the briefs' line endings. That crate was
-  run again on the Mac; the whole run was not (PW-5). By addition the count is 4,843, 223 more than before the branch.
+- Three of the 225 came after the whole-branch review: one for the briefs' line endings and two for the pictures'
+  fix. The run before them counted 4,842.
 - `Cargo.lock` differs from main by one line: `sha2` among the dependencies of `lazymkv-tools` (ST-3).
 - A private scan of every changed file found no disc's name, no label of a real menu, and no host, share or user
   name.
 
-Not run here: clippy and rustfmt (neither is installed on the Mac, and CI runs neither), and every test on Windows
-and Linux, which CI runs after a push. The code behind `cfg(windows)` has not been compiled.
+Not run here: clippy and rustfmt (neither is installed on the Mac, and CI runs neither). CI ran every test on Linux,
+Windows and macOS after the first push and compiled the code behind `cfg(windows)` for the first time there; it was
+green on all three at the last code commit before the pictures' fix, and it runs again on that fix after its push.

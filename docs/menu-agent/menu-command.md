@@ -129,9 +129,9 @@ exFAT) refuses the tree. A tree is a copy under the runtime's root; it is not us
 - `SHOT.png` and `SHOT_half.png` for each picture the driver wrote as `SHOT.ppm` (a shot name is one or two lower-case
   letters and one to three digits): the full frame and its half size (a 1920x1080 frame gives 960x540). The `.ppm` is
   removed. At most 500 pictures are converted; a picture that is not a plain file with one link, is larger than 4,096 on
-  a side, is not a picture or has an output that exists already is left as it was. A replay converts nothing: each
-  `.ppm` with a shot name is removed without being converted (ST-11). A `.ppm` under any other name is not touched in
-  either case, so a replay of a map whose shots are named otherwise leaves its pictures in the folder.
+  a side, is not a picture or has an output that exists already is left as it was. A `.ppm` under any other name is
+  not touched. A replay keeps no pictures at all: each entry whose name ends in `.ppm`, whatever the name, is removed
+  without being converted (ST-11), up to the same 500; one that is not a plain file is left and skipped.
 - `stdout.txt`, with `exit-code` runtimes only: the launcher's kept standard output and then its standard error. With
   `last-line` runtimes the launcher writes the program's output into the folder itself.
 - Whatever else the contained program wrote. Everything in the folder is untrusted: lazymkv looks at it without
@@ -374,10 +374,8 @@ lazymkv-dev menu replay MAP --runtime FILE --disc NAME --job NAME [--runs N] [--
 
 Plays every scripted entry of the map folder `MAP` again, `N` times each (1 to 9, 3 when not given), as the sessions
 `JOB/replay-N/ID-K` of the runtime (`N` is the first free folder number, `K` the run). The player's profile is the map's
-`made.profile`, each session gets the map's script byte for byte, and a replay converts no picture (a picture whose
-name is not a shot name stays in the session folder; see "What a session folder holds afterwards"). A run is never
-played again to make it agree (ST-13). It prints one line for each entry, `ID VERDICT runs=N seconds=S`, where
-`VERDICT` is:
+`made.profile`, each session gets the map's script byte for byte, and a replay keeps no pictures. A run is never played
+again to make it agree (ST-13). It prints one line for each entry, `ID VERDICT runs=N seconds=S`, where `VERDICT` is:
 
 - `equal`: every run gives the map's stored effect;
 - `differs`: the runs ran, gave effects, and at least one is not the stored effect;
