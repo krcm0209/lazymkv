@@ -1064,6 +1064,12 @@ Pull request 7 (acceptance):
 - Read errors, stalls, a hung `makemkvcon` and deletion when space is short are accepted on stand-ins, and the first
   real one is recorded when it happens (design part 14.2).
 
+2026-12-14: pull request 7 pulled the cable during `ctrm-01`'s rip: MakeMKV's write failed 31 s after the pull
+(`MSG:2018` "The network path was not found"), it failed the title itself (`MSG:5003`, `MSG:5004`, `MSG:5037`) and
+exited with code 0 36 s after the pull, and the job waited in AwaitingShare, returned by itself 4 s after the cable was
+back with no command, ripped the title again and filed. No read error, stall, hung `makemkvcon` or deletion for space
+happened for real, so they stay accepted on stand-ins; its notes are `docs/phase3/acceptance.md`.
+
 Not built, and tied to no pull request: cancelling lazymkv's own share connections and listing stored share names
 (Z23); rows of the message table for `DriveIncapable`, `NeedsNetwork` and `NeedsMakeMkvUpdate`, each waiting for its
 first recording (Z13); a time bound on every file call on a share (T35-R17). From pull request 4's known limits, still
