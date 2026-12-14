@@ -7,16 +7,18 @@ is `docs/superpowers/plans/2026-12-10-phase-3-pr7-acceptance.md` ("the plan"). T
 are `docs/phase3/review.md` (2), `docs/phase3/fix-after.md` (3), `docs/phase3/unsure-discs.md` (4),
 `docs/phase3/failures.md` (5) and `docs/phase3/whole-disc-copy.md` (6). These notes are written for the owner and for
 whoever builds phase 4. "Ruling" below means a decision with its reason and its cost if it is wrong. The plan's own
-rulings are named T37-R1 to T37-R15. The rulings made while the work ran are named T37-E1 to T37-E10: T37-E1 to
-T37-E7 are rulings on the run, and T37-E8 to T37-E10 are rulings on the process of closing it. The run was recorded in
-a ledger in the git-ignored folder `.superpowers/sdd/2026-12-10-phase-3-pr7-acceptance/`; these notes carry everything
-of it that matters. The private recordings of the run (job folders, listings, tool output) are kept out of this
-repository.
+rulings are named T37-R1 to T37-R15. The rulings made while the work ran are named T37-E1 to T37-E10: T37-E1 to T37-E7
+are rulings on the run, and T37-E8 to T37-E10 are rulings on the process of closing it. The owner's rulings of
+2026-12-14 on the open points of the run are named OR-1 to OR-14. The run was recorded in a ledger in the git-ignored
+folder `.superpowers/sdd/2026-12-10-phase-3-pr7-acceptance/`; these notes carry everything of it that matters. The
+private recordings of the run (job folders, listings, tool output) are kept out of this repository.
 
 The owner approved the plan on 2026-12-10 with the recommended answer to each of its three questions. The run took
 three sittings: sitting 1 on 2026-12-10, sitting 2 on 2026-12-11, and sitting 3 from 2026-12-11 (the copy) to
-2026-12-14 (the answer, the extraction and the filing). None of the rulings T37-E1 to T37-E10 has been ruled on by
-the owner in words.
+2026-12-14 (the answer, the extraction and the filing). On 2026-12-14, after the pull request was marked ready, the
+owner answered every open point as fourteen questions, each with the recommended answer (OR-1 to OR-14, see "The
+owner's rulings of 2026-12-14"). By them every finding is ruled, and the rulings T37-E1 to T37-E10 are accepted (T37-E5
+by OR-1, the others by OR-14).
 
 Discs are named by slug only. A film's file is written `<folder> - 2160p.mkv`, where `<folder>` is the film's folder
 name. Times of sitting 1 and of item 3 are in UTC, marked `Z`, as the ledger has them. Times of sittings 2 and 3 are
@@ -35,9 +37,10 @@ test library, with `retention_days` 30:
 | 4 share drop | `ctrm-01` | passes, with AC-2 | exit 1, 3 differences | four of five; `waiting` dropped (T37-R4) |
 | 5 whole-disc copy | `pixelogic-03` | passes (sitting 3) | exit 0, no difference | three of three arrived |
 
-Two points of the pass sentence are for the owner's ruling (see "Findings for the owner's ruling"): item 4's three
-comparison lines, which are the known limit T32-E12, and item 2, which ran on a disc from the owner's collection that
-was held for its identity, not for its cuts.
+Two points of the pass sentence were put to the owner (see "Findings for the owner's ruling"), and both are ruled:
+item 2, which ran on a disc from the owner's collection that was held for its identity, not for its cuts, is accepted
+as run (OR-1, "Accept as run"); item 4's three comparison lines are accepted as the known limit T32-E12 (OR-2, "Accept
+as known limit").
 
 Nothing was written outside the engine's staging and tuning folders and the test library. The last listing of the
 share (2026-12-14 12:07, after the last filing) against the one before the run: gone are the three staging folders of
@@ -104,8 +107,8 @@ On the jobs the mini PC already held from phase 2's build (Review Focus 1):
 - `compare-job` on that job, with `plan --job` and `decide --job --title t00-00801` relayed through the new build:
   exit 1 with 2 differences, both in settings an older build could not have written:
   `decide t00-00801: /plan/settings/direct_candidates_max` and `decide t00-00801: /plan/settings/menu_agent_command`.
-  No path line: the new build names the film at the path phase 2's file is at. Read as a pass by the controller; it is
-  listed for the owner (AC-12).
+  No path line: the new build names the film at the path phase 2's file is at. Read as a pass by the controller; it was
+  listed for the owner (AC-12) and accepted (OR-14).
 
 ## Item 3: discard
 
@@ -444,8 +447,25 @@ its slug stands in its place in square brackets.
   removed, and `retention_days` stays 30.
 - 2026-12-14, "Yes, then mark", to "Mark it ready myself once the notes are pushed, reviewed and CI is green?": it
   covers marking the pull request ready for review only, with no merge.
+- 2026-12-14, after the pull request was marked ready, the owner asked for the open rulings as questions and answered
+  fourteen of them, each with the recommended answer:
+  - "Accept as run", on AC-1 and T37-E5 (OR-1).
+  - "Accept as known limit", on AC-2 (OR-2).
+  - "Design a fix next", on AC-3, the share login after a restart (OR-3).
+  - "Yes, at sign-in", on AC-3, the task's trigger (OR-4).
+  - "Fix the sentence", on AC-4 (OR-5).
+  - "Accept the limit", on AC-5 (OR-6).
+  - "Note it in the README", on AC-6, Jellyfin after a replace (OR-7).
+  - "No", on AC-6, whether the order of versions matters (OR-8).
+  - "Leave it", on AC-7 (OR-9).
+  - "Start with no window", on AC-8 (OR-10).
+  - "New words", on AC-9 (OR-11).
+  - "Leave it a note", on AC-10 (OR-12).
+  - "Leave it", on AC-11 (OR-13).
+  - "Accept all", on AC-12 and the rulings T37-E1 to T37-E4 and T37-E6 to T37-E10 (OR-14).
 
-The owner has ruled on none of the execution rulings T37-E1 to T37-E10 in words, and on none of the findings below.
+The owner accepted the execution rulings T37-E1 to T37-E10 on 2026-12-14 (T37-E5 by OR-1, the others by OR-14) and
+ruled on every finding below.
 
 ## Rulings
 
@@ -485,7 +505,7 @@ applied them.
 
 ### The execution rulings on the run (T37-E1 to T37-E7)
 
-None is ruled on by the owner in words.
+All are accepted by the owner: T37-E5 by OR-1, the others by OR-14.
 
 - **T37-E1 (the engine is at fault).** Task 1's comparison tests found that a copy-mode job with a title not wanted
   kept its dataset copy pending for good (see "What this pull request delivers besides the run"). It is fixed in this
@@ -525,7 +545,7 @@ None is ruled on by the owner in words.
 
 ### The process rulings (T37-E8 to T37-E10)
 
-None is ruled on by the owner in words.
+All are accepted by the owner (OR-14).
 
 - **T37-E8 (the task review's minor findings).** The eight Minor findings of the review of these notes went to the
   same fix round as its two Important ones. Why: most are facts in notes for a public repository, each a one-line
@@ -542,33 +562,34 @@ None is ruled on by the owner in words.
 
 ## Findings for the owner's ruling
 
-None of these is ruled on.
+Each finding is kept as it was put to the owner, with the owner's ruling of 2026-12-14 after it.
 
 - **AC-1. Item 2 ran on a disc from the owner's collection, held for identity, not for cuts (T37-E5).** All three
   recorded candidates (`walk-06` and `walk-03` with `multiple_features`, `ctrm-01` with `title_ambiguous`, each from
   structure alone) plan one title with the disc database's answers. So
   `multiple_features` was never seen on a real disc, and the titles point of an unsure two-cuts disc stays proven on
   stand-ins. `cuts-01` showed two cuts named by the disc's labels, filed as two versions of one film. The choice:
-  accept item 2 as run, or ask for a titles point on a real disc later.
+  accept item 2 as run, or ask for a titles point on a real disc later. Ruled: OR-1, "Accept as run".
 - **AC-2. Item 4's `compare-job` ends with exit 1 and 3 differences** (the path's copy label ` 2` and the `copy`
   field), all from the "keep both" answer. That is the known limit T32-E12: the replay does not look at the library.
   The pass sentence asks for no difference on each filed job. The controller recommended "keep both" to the owner
   without first checking the known limits; with "replace" the comparison would have had no such lines, as sitting 1
   showed. `compare-job` and the replay were not changed during the run. The choice: accept the three lines as the known
-  limit, or have the replay take the library facts (a change of the dev tool).
-- **AC-3. Since a Windows update the elevated half of the logon has no usable saved login for the share.** The mini
-  PC restarted on 2026-12-10 at 19:14, not at 17:30, installing the 2026-12 security update, with no restart pending
-  at 16:52. Afterwards the engine was down (its task has no trigger, so it does not come back at a logon) and, once
+  limit, or have the replay take the library facts (a change of the dev tool). Ruled: OR-2, "Accept as known limit".
+- **AC-3. Since a Windows update the elevated half of the logon has no usable saved login for the share.** The mini PC
+  restarted on 2026-12-10 at 19:14, not at 17:30, installing the 2026-12 security update, with no restart pending at
+  16:52. Afterwards the engine was down (its task has no trigger, so it does not come back at a logon) and, once
   started, could not reach the share: error 1326 for the three roots. A program at limited level in the owner's session
-  reads the share and the saved logins; an elevated one, like the engine (its task runs at the highest level, as
-  MakeMKV needs), lists no saved login (Windows error 1312) and cannot store one. An unlock, a sign-out and sign-in,
-  and a plain restart with the owner's own sign-in each left it so. The Windows cause is not known; the update is the
-  only change seen. So the plan's "the owner is asked to log on there, and the job resumes" did not hold, twice over.
-  Sittings 2 and 3 ran on a connection the owner made by hand with `net use` in an elevated prompt; it lasts until the
-  next sign-out or restart, and Windows used it again after the cable came back. lazymkv's own stored share credential
-  (design part 6.1) cannot be stored on this build by `secret set`, which runs through the elevated engine. The choice:
-  how the engine gets the share after a restart (a stored credential written from the limited side, a connection made
-  at each start, or the owner's step after each restart), and whether the engine's task gets a trigger.
+  reads the share and the saved logins; an elevated one, like the engine (its task runs at the highest level, as MakeMKV
+  needs), lists no saved login (Windows error 1312) and cannot store one. An unlock, a sign-out and sign-in, and a plain
+  restart with the owner's own sign-in each left it so. The Windows cause is not known; the update is the only change
+  seen. So the plan's "the owner is asked to log on there, and the job resumes" did not hold, twice over. Sittings 2 and
+  3 ran on a connection the owner made by hand with `net use` in an elevated prompt; it lasts until the next sign-out or
+  restart, and Windows used it again after the cable came back. lazymkv's own stored share credential (design part 6.1)
+  cannot be stored on this build by `secret set`, which runs through the elevated engine. The choice: how the engine
+  gets the share after a restart (a stored credential written from the limited side, a connection made at each start, or
+  the owner's step after each restart), and whether the engine's task gets a trigger. Ruled: OR-3, "Design a fix next",
+  and OR-4, "Yes, at sign-in".
 - **AC-4. A waiting job's sentence names the failed rip.** While `ctrm-01`'s job waited for the share, its message
   read `MakeMKV reported the title failed (exit code 0)`, which says neither that the share is gone nor that the job
   waits. In the code this is the rip's own sentence, left standing: `rip_outcome` (`crates/tools/src/makemkv.rs`)
@@ -579,36 +600,72 @@ None of these is ruled on.
   request 5's notes do not say what the sentence should be for a rip MakeMKV failed itself. And after two runs the
   title's `attempts` reads 1: in `rip_title` (`crates/engine/src/steps.rs`) the count is raised only when a rip ends
   `Ripped`, so a run that failed, for any class, is not counted. The choice: leave both, or give a waiting rip a
-  sentence that names the share.
+  sentence that names the share. Ruled: OR-5, "Fix the sentence".
 - **AC-5. T37-R14 is not covered.** On `cuts-01` both title answers equalled what stood, so they were dropped by design
   (a word equal to what stands gives nothing), no title override was recorded, and `compare-job` ran on a job with an
   identity answer only. The known limit "identity and title roles together" stays. Only a cut name other than the
   disc's would have covered it. The choice: accept the limit, or cover it later with a job answered with a cut name
-  that differs from the disc's.
-- **AC-6. Jellyfin after a replace, and the order of versions.** After a replace at the same path Jellyfin kept the
-  old file's stream list until a metadata refresh, and playing with a stream of the old list failed; it may also keep
-  a viewer's earlier track choices (the owner's reading; not tested). And for `cuts-01` Jellyfin listed the Theatrical
-  Cut first, where the controller had forecast the Extended Cut first (alphabetical, by Jellyfin's page). Which version
-  Jellyfin plays by default is not settled by the screenshot. The choice: whether lazymkv should ask Jellyfin to
-  rescan, or tell the owner, after a replace; and whether the version order matters.
+  that differs from the disc's. Ruled: OR-6, "Accept the limit".
+- **AC-6. Jellyfin after a replace, and the order of versions.** After a replace at the same path Jellyfin kept the old
+  file's stream list until a metadata refresh, and playing with a stream of the old list failed; it may also keep a
+  viewer's earlier track choices (the owner's reading; not tested). And for `cuts-01` Jellyfin listed the Theatrical Cut
+  first, where the controller had forecast the Extended Cut first (alphabetical, by Jellyfin's page). Which version
+  Jellyfin plays by default is not settled by the screenshot. The choice: whether lazymkv should ask Jellyfin to rescan,
+  or tell the owner, after a replace; and whether the version order matters. Ruled: OR-7, "Note it in the README", and
+  OR-8, "No".
 - **AC-7. Item 5's plan named 2 candidate titles, not 1, and the film filed with no edition name.** The disc database
-  names a second main movie with no edition: the same stream without the playlist's chapters. Before the copy the
-  plan named the playlist title "Theatrical Cut"; the owner's `f` answered plain film, so the file name has no
-  edition. The choice: leave it, or keep a playlist's edition name when the owner answers "film".
+  names a second main movie with no edition: the same stream without the playlist's chapters. Before the copy the plan
+  named the playlist title "Theatrical Cut"; the owner's `f` answered plain film, so the file name has no edition. The
+  choice: leave it, or keep a playlist's edition name when the owner answers "film". Ruled: OR-9, "Leave it".
 - **AC-8. The engine's console window can be closed at the desktop.** On 2026-12-11 the engine stopped at 09:46:33
   with "engine stopped", most likely because its window was closed while the owner opened the elevated prompt. Not
-  asked. The choice: leave it, or start the engine with no window.
+  asked. The choice: leave it, or start the engine with no window. Ruled: OR-10, "Start with no window".
 - **AC-9. The `NOT_WANTED_LINE` met for real.** Pull request 6's open point 3: `job.log` says `its rip is kept` for
   `pixelogic-03`'s title that was never extracted, where no rip exists. The choice is pull request 6's point 3: new
-  words for a title that was never extracted, or leave it.
+  words for a title that was never extracted, or leave it. Ruled: OR-11, "New words".
 - **AC-10. A commentary kept as a plain track.** `fama-05`'s Dolby Digital 2.0 track is an audio commentary by the
   owner's ear; the engine kept it with the note `possible_commentary` and no review reason. The owner's label now
   records it, for the tuning of the audio rule. The choice: leave it as a note, or let such a note raise a review.
+  Ruled: OR-12, "Leave it a note".
 - **AC-11. `subtitle_ambiguous` stays on a filed job.** `fama-05`'s filed job's `status` and `decide.json` still carry
-  the reason, approved. The choice: leave it, or leave an approved reason out of `status`.
+  the reason, approved. The choice: leave it, or leave an approved reason out of `status`. Ruled: OR-13, "Leave it".
 - **AC-12. The rehearsal's two differences.** `compare-job` on phase 2's filed `fama-05` job found two settings an
   older build could not have written (`direct_candidates_max`, `menu_agent_command`). The controller read them as a
-  pass. The choice: accept them as explained.
+  pass. The choice: accept them as explained. Ruled: OR-14, "Accept all".
+
+## The owner's rulings of 2026-12-14
+
+On 2026-12-14, after the pull request was marked ready, the owner asked for the open rulings as questions and answered
+fourteen of them in the app. Every answer was the recommended one. Nothing of OR-3, OR-4, OR-5, OR-10 and OR-11 is
+built in this pull request: they are later work, not tied to a phase. Only OR-7 is done here, by a sentence in the
+README.
+
+- **OR-1 (on AC-1 and T37-E5): "Accept as run".** Item 2 stays passed as it ran. The question that asks the owner to
+  name the cuts stays proven on stand-ins.
+- **OR-2 (on AC-2): "Accept as known limit".** Item 4's three comparison lines are accepted as the known limit
+  T32-E12. Nothing changes.
+- **OR-3 (on AC-3, the share login): "Design a fix next".** It becomes its own small task: first a trial on the mini
+  PC of which way Windows allows (the engine connects at each start with its own stored login, or a login is stored
+  from the non-elevated side), then the build. Until then the owner runs `net use` in an elevated prompt after a
+  restart or a sign-out.
+- **OR-4 (on AC-3, the task's trigger): "Yes, at sign-in".** The engine's task gets a sign-in trigger. It is a
+  standing change on the mini PC, made at the next install.
+- **OR-5 (on AC-4): "Fix the sentence".** A job that waits for the share will say that the share does not answer. The
+  `attempts` count stays as it is. A small later pull request.
+- **OR-6 (on AC-5): "Accept the limit".** T37-R14 stays a known limit, proven on stand-ins only.
+- **OR-7 (on AC-6, after a replace): "Note it in the README".** No code change. The README says to refresh the item
+  in Jellyfin after a replace.
+- **OR-8 (on AC-6, the order of versions): "No".** The order of versions in Jellyfin does not matter to the owner.
+  Nothing to do.
+- **OR-9 (on AC-7): "Leave it".** Answering "film" files a plain film with no edition name.
+- **OR-10 (on AC-8): "Start with no window".** The task will start the engine hidden: a small change to the start
+  script, in effect at the next install.
+- **OR-11 (on AC-9): "New words".** A title that was never extracted will get its own log line. A small later pull
+  request.
+- **OR-12 (on AC-10): "Leave it a note".** No review is raised. The owner's label feeds the tuning of the audio rule.
+- **OR-13 (on AC-11): "Leave it".** An approved reason stays in `status`.
+- **OR-14 (on AC-12 and the rulings T37-E1 to T37-E4 and T37-E6 to T37-E10): "Accept all".** They stand as recorded.
+  T37-E5 is accepted by OR-1.
 
 ## Known limits
 
@@ -618,8 +675,9 @@ None of these is ruled on.
 - **`copy_hash_errors` (T37-R9).** The replay never adds the reason, so a real copy with `MSG:5079` would compare as
   different in `/decision/decision/reviews` and `/decision/decision/disposition`. Task 1 pins that shape. No real copy
   has printed `MSG:5079`.
-- **Identity and title roles together (T37-R14).** Not covered by a real job (AC-5).
-- **A replay of a collision job (T32-E12).** It cannot reproduce a copy-labelled path (AC-2).
+- **Identity and title roles together (T37-R14).** Not covered by a real job (AC-5); accepted as a limit (OR-6).
+- **A replay of a collision job (T32-E12).** It cannot reproduce a copy-labelled path (AC-2); accepted as a known
+  limit (OR-2).
 - **A title never extracted is not compared.** `compare-job` prints `not compared: title <key> has no decide.json`.
 - **`waiting` over a pulled cable.** It cannot arrive; the engine drops it after three attempts and nothing sends it
   later. Only the engine's own record shows it.
@@ -669,11 +727,13 @@ From the design (part 17) and the spec (section 16, row 4):
 - naming cuts automatically, and cuts as editions;
 - A2's TV half.
 
-Not tied to a phase: the findings AC-1 to AC-12 that the owner rules to change; a second extraction from a kept copy
-(T36-R21); a DVD in copy mode (T36-R25); a replay that takes the library facts (T32-E12) or adds `copy_hash_errors`
-(T37-R9); the rest of experiment 4; and the design's "no phase yet" items (timing pairing and menu-map labels on the
-sheet, answers saved between sittings, forcing copy mode for one disc, the message texts of the three uncaptured
-failure classes, the text rule's tuning on `fama-05`).
+Not tied to a phase: the five pieces of later work the owner ruled on 2026-12-14, none built in this pull request: the
+share login after a restart (OR-3), the task's sign-in trigger (OR-4), the waiting rip's sentence (OR-5), the engine
+started with no window (OR-10) and the words for a title never extracted (OR-11). Also not tied to a phase: a second
+extraction from a kept copy (T36-R21); a DVD in copy mode (T36-R25); a replay that takes the library facts (T32-E12) or
+adds `copy_hash_errors` (T37-R9); the rest of experiment 4; and the design's "no phase yet" items (timing pairing and
+menu-map labels on the sheet, answers saved between sittings, forcing copy mode for one disc, the message texts of the
+three uncaptured failure classes, the text rule's tuning on `fama-05`).
 
 ## Tests
 

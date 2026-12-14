@@ -535,12 +535,13 @@ The acceptance job of design part 14.2, item 5: one real film through copy mode 
 - the open points above, among them the `NOT_WANTED_LINE` words and whether `compare-job` shows `copy_hash_errors`.
 
 2026-12-14: pull request 7 ran item 5 on `pixelogic-03`: the real copy (76.8 min, 81.1 GB, codes 1004, 1011, 5072 and
-5085 beyond the stand-in's) and extraction (20.0 min, end codes as the stand-in's), the copy's scan equal to the
-disc's title by title, the eject, `disc_done` and the drive free during the hold, the guided run, the filing and
-`compare-job` with no difference. The `NOT_WANTED_LINE` was written for the title never extracted, still not ruled
-on, and no copy printed `MSG:5079`, so `copy_hash_errors` was not met. Point 1 of "For the owner to check" is
-answered: the owner did the guided run at the hold after the copy and answered "Fine as it is", so it is left as it
-is, with no confirm question. Its notes are `docs/phase3/acceptance.md`.
+5085 beyond the stand-in's) and extraction (20.0 min, end codes as the stand-in's), the copy's scan equal to the disc's
+title by title, the eject, `disc_done` and the drive free during the hold, the guided run, the filing and `compare-job`
+with no difference. The `NOT_WANTED_LINE` was written for the title never extracted; on 2026-12-14 the owner ruled "New
+words" for that case (point 3 above; the acceptance's OR-11), for a small later pull request. No copy printed
+`MSG:5079`, so `copy_hash_errors` was not met. Point 1 of "For the owner to check" is answered: the owner did the guided
+run at the hold after the copy and answered "Fine as it is", so it is left as it is, with no confirm question. Its notes
+are `docs/phase3/acceptance.md`.
 
 Not tied to a pull request: a second extraction from a kept copy (T36-R21); a DVD in copy mode, which needs its own
 form of copy and which the owner left as built on 2026-12-10 (see "After the merge"); a replay that gives a
