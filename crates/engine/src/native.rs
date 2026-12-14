@@ -22,8 +22,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use lazymkv_clients::{HttpTransport, UreqTransport};
 use lazymkv_platform::security::TokenFacts;
 use lazymkv_platform::win::{
-    fail_critical_errors, on_console_stop, own_token, program_data, protect_data_folder, share_connector,
-    CredentialStore, EngineMutex, MutexRefusal, PipeServer, WinDrives, WinEjector, WinHost, WinKeepAwake,
+    fail_critical_errors, hide_console_window, on_console_stop, own_token, program_data, protect_data_folder,
+    share_connector, CredentialStore, EngineMutex, MutexRefusal, PipeServer, WinDrives, WinEjector, WinHost,
+    WinKeepAwake,
 };
 use lazymkv_platform::{
     native_guard, Bounded, DriveWatcher, Ejector, Platform, ProcessGuard, SecretStore, MUTEX_NAME, PIPE_NAME,
@@ -31,7 +32,8 @@ use lazymkv_platform::{
 };
 
 use crate::{
-    data_arg, start, EngineConfig, NotifySink, Services, ShutdownHandle, StdTimers, WebhookSink, CLEANUP_MINUTES, USAGE,
+    start, start_args, EngineConfig, NotifySink, Services, ShutdownHandle, StdTimers, WebhookSink, CLEANUP_MINUTES,
+    USAGE,
 };
 
 /// A start whose token is not elevated (design part 3.2; Ruling W3). Def: T3-23. Use: T3-23.
@@ -77,7 +79,8 @@ pub struct NativeOptions {
     pub program_data_var: Option<OsString>,
     /// The cleanup's period in minutes (design part 5.9; Ruling T4-R11); None runs no cleanup.
     pub cleanup_minutes: Option<u32>,
-    /// What `--no-window` calls first (OR-10). None: `win::hide_console_window`, its answer ignored.
+    /// What `--no-window` calls first (OR-10). None: `win::hide_console_window`, its answer ignored (a process with no
+    /// console window has nothing to hide).
     pub hide_window: Option<Box<dyn FnOnce() + Send>>,
 }
 
@@ -106,20 +109,32 @@ impl NativeOptions {
 }
 
 /// Runs the engine on Windows until a `shutdown` request or the console's stop event stops it (design parts 3.1 to
-/// 3.8, and design parts 8.1 and 8.6 (T4-17); Rulings W1 to W5, W19, W26): the arguments, the elevation check, the
+/// 3.8, and design parts 8.1 and 8.6 (T4-17); Rulings W1 to W5, W19, W26; OR-10): the arguments, with `--no-window`
+/// the console window hidden (`NativeOptions::hide_window`), the elevation check, the
 /// default data folder's place when no `--data` is given (whole-branch review F2), the mutex, the data folder, the
 /// first pipe instance, the console handler, the process's critical-error mode (`fail_critical_errors`, review round 1
 /// of pull request 3, V6), then `start`. Returns 0 after a clean stop, 1 for a refusal or a failed start, and 2 for a
 /// usage error; every refusal's text goes to `err` (Step 3 lists them). Def: T3-23; T4-17. Use: T3-23, T4-17.
-pub fn run_with(args: &[String], err: &mut dyn Write, options: NativeOptions) -> i32 {
-    let data = match data_arg(args) {
-        Ok(data) => data,
+pub fn run_with(args: &[String], err: &mut dyn Write, mut options: NativeOptions) -> i32 {
+    let parsed = match start_args(args) {
+        Ok(parsed) => parsed,
         Err(message) => {
             let _ = writeln!(err, "{USAGE}\nlazymkv-engine: error: {message}");
             return 2;
         }
     };
-    match run(data, options) {
+    // OR-10: before anything else, so that no console window shows on the desktop to be closed; a refusal after this
+    // still goes to standard error, into the hidden window or wherever standard error is redirected.
+    let hide_window = options.hide_window.take();
+    if parsed.no_window {
+        match hide_window {
+            Some(hide) => hide(),
+            None => {
+                hide_console_window();
+            }
+        }
+    }
+    match run(parsed.data, options) {
         Ok(()) => 0,
         Err(text) => {
             let _ = writeln!(err, "{text}");

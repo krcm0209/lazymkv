@@ -89,9 +89,9 @@ pub struct EngineConfig {
     pub ocr_cap_override: Option<Duration>,
 }
 
-/// The binary's usage line; `--data` is the one optional argument (design part 3.1; Ruling W1). Def: T21, T3-23.
-/// Use: T21, T3-23.
-pub const USAGE: &str = "usage: lazymkv-engine [--data DIR]";
+/// The binary's usage line; `--no-window` and `--data` are both optional (design part 3.1; Ruling W1; OR-10).
+/// Def: T21, T3-23; OR-10. Use: T21, T3-23, OR-10.
+pub const USAGE: &str = "usage: lazymkv-engine [--no-window] [--data DIR]";
 
 /// The binary's cleanup period: hourly (design part 5.9). Def: T4-11. Use: T4-17.
 pub const CLEANUP_MINUTES: u32 = 60;
@@ -111,7 +111,7 @@ pub const TOOL_CHECK_MINUTES: u32 = 60;
 pub const WAIT_CHECK_MOST_MINUTES: u32 = 60;
 
 /// The lazymkv-engine binary's run (design parts 3.1, 4.2, 4.6; S28; Rulings W1, W2). On Windows it is
-/// `native::run_with(args, err, NativeOptions::production())`. Elsewhere it reads the arguments with `data_arg`: a
+/// `native::run_with(args, err, NativeOptions::production())`. Elsewhere it reads the arguments with `start_args`: a
 /// usage error prints `USAGE` and `lazymkv-engine: error: <message>` to `err` and returns 2; otherwise it prints
 /// `lazymkv-engine runs only on Windows in this version` and returns 1, creating nothing. Def: T21, T3-23.
 /// Use: T21, T3-23.
@@ -122,7 +122,7 @@ pub fn main_with(args: &[String], err: &mut dyn Write) -> i32 {
     }
     #[cfg(not(windows))]
     {
-        if let Err(message) = data_arg(args) {
+        if let Err(message) = start_args(args) {
             let _ = writeln!(err, "{USAGE}\nlazymkv-engine: error: {message}");
             return 2;
         }
@@ -158,20 +158,14 @@ pub(crate) struct StartArgs {
 /// The binary's arguments as `StartArgs`, or the usage error's message in argparse's words: a missing `--data` value,
 /// or `unrecognized arguments: <the words left, joined by " ">`. Def: OR-10. Use: OR-10.
 pub(crate) fn start_args(args: &[String]) -> Result<StartArgs, String> {
-    let _ = args;
-    todo!()
-}
-
-/// `--data`'s value, None without it (design part 3.1; Ruling W1), or the usage error's message in argparse's words:
-/// a missing value, or `unrecognized arguments: <the words left, joined by " ">`. Def: T21, T3-23. Use: T21, T3-23.
-pub(crate) fn data_arg(args: &[String]) -> Result<Option<String>, String> {
-    let mut parsed = Args::new(args, &["--data"]);
+    let mut parsed = Args::new(args, &["--data", "--no-window"]);
+    let no_window = parsed.switch("--no-window");
     let data = parsed.flag("--data")?;
     let rest = parsed.positionals()?;
     if !rest.is_empty() {
         return Err(format!("unrecognized arguments: {}", rest.join(" ")));
     }
-    Ok(data)
+    Ok(StartArgs { data, no_window })
 }
 
 #[cfg(test)]
