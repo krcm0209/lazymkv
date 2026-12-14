@@ -279,9 +279,11 @@ try {
         }
         "accepted: $path lets $list write (-AcceptWritableBuild, Owner decision 13)"
     }
-    # Design part 3.5's list, folder_sddl's string, set before anything is copied (Ruling T3-24-a).
+    # Design part 3.5's list, run_folder_sddl's string, set before anything is copied (Ruling T3-24-a): the data
+    # folder's, with read and execute for the owner, so that lazymkvctl share-login starts from a Command Prompt that is
+    # not elevated (OR-3; the owner's ruling on review C1). Execute adds no write right.
     $sid = $identity.User.Value
-    $dacl = "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FR;;;$sid)"
+    $dacl = "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;$sid)"
     New-Item -ItemType Directory -Force -Path $run | Out-Null
     # A link would send the access list and the programs to its target, as for the data folder (Rulings T3-3-b, T3-24-c).
     if ((Get-Item -LiteralPath $run -Force).Attributes.HasFlag([System.IO.FileAttributes]::ReparsePoint)) {
