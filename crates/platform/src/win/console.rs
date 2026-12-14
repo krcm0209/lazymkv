@@ -110,14 +110,23 @@ pub fn on_console_stop(handler: Box<dyn Fn() + Send + Sync>) -> io::Result<()> {
 
 /// Hides this process's console window with `ShowWindow(GetConsoleWindow(), SW_HIDE)` (OR-10; the trial of
 /// 2026-12-14 found that the task's console is a classic console window, which this hides, and that detaching from
-/// the console leaves the window open). True when the process has a console window and it was hidden; false when it
-/// has none. The console stays attached, so standard error still goes to it, unseen. Def: OR-10. Use: OR-10.
+/// the console leaves the window open). True when the process has a console window of its own and it was hidden;
+/// false when it has none, or shares its console with another process, such as a Command Prompt, whose window stays
+/// shown (whole-branch review M1). The console stays attached, so standard error still goes to it, unseen.
+/// Def: OR-10. Use: OR-10.
 pub fn hide_console_window() -> bool {
-    use windows_sys::Win32::System::Console::GetConsoleWindow;
+    use windows_sys::Win32::System::Console::{GetConsoleProcessList, GetConsoleWindow};
     use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
     // SAFETY: GetConsoleWindow takes no argument and returns null when the process has no console window.
     let window = unsafe { GetConsoleWindow() };
     if window.is_null() {
+        return false;
+    }
+    // Whole-branch review M1: a console another process shares, such as the Command Prompt the engine is typed in, is
+    // not the engine's to hide. The count is of every process on the console, however many fit in `processes`.
+    let mut processes = [0u32; 2];
+    // SAFETY: `processes` holds as many entries as the length passed.
+    if unsafe { GetConsoleProcessList(processes.as_mut_ptr(), processes.len() as u32) } != 1 {
         return false;
     }
     // SAFETY: `window` is this process's console window; ShowWindow's answer is the window's previous visibility, not
