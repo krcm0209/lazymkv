@@ -29,7 +29,7 @@ mod token;
 
 pub use awake::WinKeepAwake;
 pub use client::PipeConnector;
-pub use console::on_console_stop;
+pub use console::{hide_console_window, on_console_stop, set_input_echo};
 pub use creds::CredentialStore;
 pub use drives::WinDrives;
 pub use eject::WinEjector;
