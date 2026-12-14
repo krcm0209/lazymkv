@@ -67,6 +67,15 @@ The owner said "Approve it" to the plan, which means the recommended answer of e
 That approval covered the build and the proof on the Mac. It did not cover a push, a pull request, a download of the
 two programs CI builds for Windows, or anything on the Windows machine; each of those is asked separately, at its stop.
 
+The owner's later answers, each at its stop:
+
+- **The push, the draft pull request and the download** of the two programs CI built for Windows: yes to all three.
+- **The run on the Windows machine**, as listed (ST-4's size, everything inside the Windows step's folder, the
+  launcher's set-up undone and the new folders deleted at the end): yes. A rip was running on the machine then; the
+  owner chose that the run waits for it and then starts by itself (PW-2).
+- **One folder outside the runtime's root** on that machine for the command by hand, deleted at the end: yes. The bind
+  refuses a work folder inside the root (FW-4), which the plan's list had not foreseen.
+
 ## Rulings
 
 None of the planner's rulings ST-5 to ST-20 has been ruled on by the owner in words. ST-1 to ST-4 are the owner's
@@ -327,12 +336,35 @@ tasks, BL-1 for the starting counts, the rest while a task was built or reviewed
 - **P9-2 (the agent's try before the 13 discs).** The agent's try ran before the replay of all 13 discs. Why: both use
   the one runtime root, whose sessions never overlap, and the short paid try was the likelier to show a fault that
   changes code. If wrong: none known.
+- **PW-1 (the command by hand is short on the Windows machine).** One `play`, one `check` asked of an explorer and one
+  `check` by a checker, as the plan's step lists. The Mac's longer list (the cap, a script outside the work folder, a
+  third id, a second bind) was not repeated there. Why: that code is the same on both systems, and the tests that hold
+  it run on Windows in CI. If wrong: a fault of one of those refusals that only a real Windows machine shows is not
+  seen.
+- **PW-2 (the proof ran on a quiet machine).** The run started after ten minutes without a rip, a remux, a text
+  recognition or a build on the machine, and looked again before each disc; it never had to pause. Why: nothing sets a
+  priority (ST-14), so a loaded machine would have measured the load. If wrong: the proof says nothing about a session
+  beside a rip.
+- **PW-3 (the pictures a replay leaves are written down, not fixed).** The fault is the known limit "A replay removes
+  only the pictures whose names are agent mode's". Why: it was found after both proofs had run on the final code, and
+  a change would be code that neither proof ran. If wrong: until it is fixed, a replay of a map with other shot names
+  leaves about 30 MiB a session under the runtime's root.
+- **PW-4 (the sessions' own logs were not fetched).** The verbs' outputs, with every verdict line, were fetched from the
+  Windows machine; the 364 session folders, their logs among them, were deleted there at the end without a copy. Why:
+  every entry was `equal`, so no log had to be read. If wrong: the plan's step said "the outputs and logs fetched", and
+  a later question about one of those sessions has only its verdict line to go on.
+- **PW-5 (the last count is not from a whole run).** After the one commit that followed the last whole run (one test
+  more), only the crate that holds the new test was run again on the Mac. Why: the commit adds one test and one line
+  of attributes, and CI ran every test on three systems. If wrong: the Mac's whole count is 4,843 by addition, not by
+  a run.
 - **Parked at the whole-branch review.** Real, but nothing in this pull request builds on them; each stays a deferred
   minor for step 5:
   - A-M5: a failed wait for the launcher is reported as a failed start, and the session folder is removed.
   - A-M6: a `last-line` session the tool had to kill counts as run even without a log (ST-16 stands).
   - A-M9: no bound on the work of converting pictures (500 large pictures); the lock is free by then.
-  - A-M10: the stand-in has no `time` fault; the Windows proof covers a session ended at its time cap.
+  - A-M10: the stand-in has no `time` fault. The proof on the Windows machine ended no session at its time cap either
+    (every session ended by itself), so in this pull request the launcher's `time` cause is held only by the test that
+    reads its last line.
   - B-M5: the state's 1 MiB limit is not held at the bind (out of reach at the defaults).
   - B-M6: a picture copy that failed shows as `pictures 0`, like a session that took no picture.
   - B-M7: `write_frame`'s clean-up goes through the path again (the `shots` race class).
@@ -366,7 +398,8 @@ tasks, BL-1 for the starting counts, the rest while a task was built or reviewed
   with or without `--apply` (FW-6). A build must still start only after every contained process of every session
   has ended.
 - **The Windows code of this pull request is first compiled and first run by CI.** That is the code behind
-  `cfg(windows)`, the sparse stand-ins among it; the Mac cannot build for Windows.
+  `cfg(windows)`, the sparse stand-ins among it; the Mac cannot build for Windows. The proof on the Windows machine ran
+  the two programs CI built; nothing was built there.
 - **One case has no test.** A launcher that says "did not run" beside a log that holds the stored effect: the stand-in
   runtime cannot make it. A session folder replaced by a link during a session or a replay is tested (the stand-in's
   `link-folder` fault); one swapped for a new real folder cannot be told from the session's own folder, and its run
@@ -390,7 +423,18 @@ tasks, BL-1 for the starting counts, the rest while a task was built or reviewed
   rest on that place being unknown.
 - **`lazymkv-menu` is for agent mode's own scripts and maps** (P9-1). A map made before agent mode, whose shot names are
   not one or two letters and one to three digits, has its scripts refused by `play`, and `check` gives it no picture
-  (`picture none`). The replayer is not affected.
+  (`picture none`). The replayer judges such a map like any other, but leaves its pictures (the next limit).
+- **A replay removes only the pictures whose names are agent mode's.** ST-11 says a replay keeps no pictures. The code
+  removes a `.ppm` only when its name is a shot name of agent mode (one or two lower-case letters and one to three
+  digits); a picture under any other name stays as the driver wrote it, about 6 MiB for a full frame. The 13 key maps
+  were made before agent mode and name every shot otherwise, so each of their replay sessions kept its pictures: about
+  30 MiB a session, 10.6 GiB after the run on the Windows machine and 11.7 GiB after the Mac's runs, where the plan
+  expected under 3 GiB. A map made by agent mode holds only such names, and the two sessions of the command by hand
+  left no `.ppm`. Found by a read of the Windows machine's folders before they were deleted, then seen in the Mac's;
+  not fixed here (PW-3).
+- **Nothing removes the folder of a session that ran.** Its script, its log, its state and whatever the contained
+  program wrote stay under the runtime's root; the command, the replayer and the verbs never delete one. Step 5's
+  runner must remove them, or the root grows with every session.
 - **On Unix only the launcher is ended at the cap**, not what it started (A-M4): a process the launcher started can
   outlive the session, and the root's lock is free once the launcher has ended.
 - **Windows CI may not run Review Focus 1's link cases.** A runner without the right to make links skips the log that is
@@ -457,7 +501,45 @@ and every hostile input (only the tests with the stand-in runtime cover those), 
 
 ### The Windows machine
 
-Not run yet. It waits for the owner's word; its counts are added here when it has run.
+Run with the owner's yes on the Windows machine of the Windows step, on that step's working copies of the same 13
+discs, with its launcher, its driver and its Java as that step left them. The two programs were the ones CI's Windows
+job built from this branch's last code commit; nothing was built on the machine. The runtime file had the `last-line`
+form and the option `--mitigations` and pinned the launcher, the driver and the two jars by their hashes. Each verb
+was started in the logged-on desktop session by a scheduled task made for that one run and deleted after it, as the
+Windows step did it; that harness is the proof's own and is not code of this pull request. The run started on a quiet
+machine (PW-2).
+
+- **One session.** Play of the first disc, replayed once: `equal`, 34 seconds. The Windows launcher works when it is
+  started through the process guard, with the environment the guard passes.
+- **The first disc, three runs an entry.** 7 of 7 entries `equal`, 21 sessions, 808 seconds: 38 seconds a session. The
+  Mac took 39 and the Windows step 40.5.
+- **The other twelve discs, one run an entry.** 333 of 333 entries `equal` at the first try; no entry had to be
+  replayed again. 333 sessions, 14,469 seconds: 43 seconds a session, 4.1 hours from the first to the last.
+- **ST-4's run as a whole.** 340 entries on 13 discs, every one `equal`, in 354 sessions and 15,277 seconds: 43 seconds
+  a session against the Mac's 39. Every replay ended `REPLAY ok`. No stop of the plan was reached.
+- **The disc tree.** From the first disc's job-shaped folder (111 files), `menu tree` made a tree of 169 files: 109
+  copied, each equal by its hash to the working copy's file, and 60 stand-ins with the clips' names and listed sizes.
+  The stand-ins list 56.6 GB; each is marked sparse and has no allocated range. This is the first run of the Windows
+  sparse code outside CI. The first disc's map replayed on the tree: 7 of 7 entries `equal`, 272 seconds.
+- **The command by hand**, in its short form (PW-1), on the first disc with the map the map builder's proof made for it
+  (P9-1). The command folders and the work folders stood in one folder outside the runtime's root, which FW-4
+  requires. A bind made the explorer's command folder (the program and the state, nothing else) and its work folder;
+  `status` said 0 of 150. `play` of a script printed 108 shown lines and its `== session` line with exit 0 after 25
+  seconds, and left one picture in full and half size; `status` then said 1 of 150. `check` asked of the explorer was
+  refused with exit 64 and counted nothing. A checker bound to one id ran `check` on it: exit 0 and a picture in both
+  sizes, and `status` said 1 of 2.
+- **In all** 364 sessions: the one, the 354, the tree's 7 and the command's 2.
+- **What the run left, and the end.** The 364 session folders held 3,495 files and 10.6 GiB, and free space fell by as
+  much. The Mac's folders of the same replays are within a mebibyte of these sizes and are nearly all pictures that a
+  replay of a key map leaves (see the known limits). At the end the launcher's own teardown undid its set-up, and
+  every folder the run had made was deleted, the one outside the root included. A read after that showed the Windows
+  step's folder as that step had left it (its launcher and Java files equal by hash, the folders of its 13 working
+  copies in place), no container profile, no task, and the free space back where it was.
+
+What the Windows proof does not show: an agent (none was started there); a session that fails or is ended at its time
+cap; the refusals the Mac's longer list covers (PW-1); a session beside a rip (PW-2); a launch from anywhere but the
+logged-on desktop session; a Java other than 8. Peak memory is not reported: the replayer and the command do not keep
+the launcher's last line, where the launcher states it. The sessions' own logs were not kept (PW-4).
 
 ## What the build found, and how it was checked
 
@@ -491,6 +573,20 @@ the places where two tasks meet, and sentences the code does not bear out.
   from the session's own.
 - After the fix wave the single session, the first disc's three runs and the command by hand were run again on the
   final code, with the same results as before.
+
+### What CI and the Windows machine found
+
+- **The first Windows run of CI failed two tests of the briefs.** The three briefs are built into the program as they
+  are checked out, and a Windows checkout had turned their line endings into CRLF, so the brief an agent would be given
+  held carriage returns. That was a fault of a Windows build and not only of its tests. A rule in `.gitattributes` now
+  keeps the three files LF on every checkout, and a test holds the rule. CI was green on three systems after it.
+- **The command by hand could not run inside the Windows step's folder.** The plan's list kept everything on that
+  machine inside that folder, which is the runtime's root, and since the fix wave the bind refuses a work folder
+  there (FW-4). The folders went outside the root, with the owner's yes.
+- **A replay of a key map leaves its pictures** (the known limit; PW-3). Neither proof's counts had shown it; a read of
+  the session folders' sizes on the Windows machine did.
+- **No session on the Windows machine failed.** The two faults the plan had feared there did not occur: the launcher
+  ran under the process guard's Job Object, and it took a root that holds the session lock's file.
 
 ### The deferred minor findings
 
@@ -533,6 +629,8 @@ same run as before this branch:
 - Where the 222 are: `lazymkv-tools` 83 (314 now), `lazymkv-dev` 24 (517 now), `lazymkv-platform` 3 (110 now), the
   stand-in runtime's own 4, and 108 in five new files of process tests (the command 33, the session 26, the replayer
   21, the stand-in 19, the built program 9). `lazymkv-core` is unchanged at 2,233.
+- After that run one commit added one test, in `lazymkv-tools` (315 now), for the briefs' line endings. That crate was
+  run again on the Mac; the whole run was not (PW-5). By addition the count is 4,843, 223 more than before the branch.
 - `Cargo.lock` differs from main by one line: `sha2` among the dependencies of `lazymkv-tools` (ST-3).
 - A private scan of every changed file found no disc's name, no label of a real menu, and no host, share or user
   name.
