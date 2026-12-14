@@ -145,6 +145,7 @@ fn run(data: Option<String>, options: NativeOptions) -> Result<(), String> {
         token,
         program_data_var,
         cleanup_minutes,
+        hide_window: _,
     } = options;
     // Design part 3.2; Ruling W3: the check only reads the token, so it comes before the mutex, the first step with an
     // effect.
