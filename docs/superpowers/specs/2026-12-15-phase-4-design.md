@@ -1,9 +1,9 @@
 # lazymkv phase 4: editions and TV
 
 Date: 2026-12-15.
-Status: the owner answered seven questions in the design conversation of 2026-12-15 (Y4-1 to Y4-7, part 2); the rest is the designer's, with every call listed in part 17 for the owner to check. The owner approved this document on 2026-12-15. The spec's amendments (part 16) are applied with pull request 1.
+Status: the owner answered seven questions in the design conversation of 2026-12-15 (Y4-1 to Y4-7, part 2); the rest is the designer's, with every call listed in part 17 for the owner to check. The owner approved this document on 2026-12-15. The spec's amendments (part 16) are applied with pull request 1. Two calls, Z4-34 and Z4-35, were added after the approval, while those amendments were written and reviewed, with the sentences of parts 8.4 and 10 they correct and one clause of part 8.3 (a remembered decision's episode numbers); they are marked in part 17 and the owner has not yet ruled on them.
 
-"The spec" is `docs/superpowers/specs/2026-10-04-lazymkv-design.md`; "the phase 2 design" is `docs/superpowers/specs/2026-10-21-phase-2-engine-design.md`; "the phase 3 design" is `docs/superpowers/specs/2026-11-24-phase-3-design.md`; "the notes" are the files under `docs/phase3/`. Y4-1 to Y4-7 are the owner's answers of 2026-12-15 and Z4-1 to Z4-33 the designer's calls, both recorded here. The phase 3 design's Y and Z numbers keep their meaning.
+"The spec" is `docs/superpowers/specs/2026-10-04-lazymkv-design.md`; "the phase 2 design" is `docs/superpowers/specs/2026-10-21-phase-2-engine-design.md`; "the phase 3 design" is `docs/superpowers/specs/2026-11-24-phase-3-design.md`; "the notes" are the files under `docs/phase3/`. Y4-1 to Y4-7 are the owner's answers of 2026-12-15 and Z4-1 to Z4-35 the designer's calls, both recorded here. The phase 3 design's Y and Z numbers keep their meaning.
 
 ## 1. Purpose
 
@@ -217,7 +217,7 @@ An approval that names a show whose record is not in hand, as the one-line form 
 
 ### 8.3 The suggestions
 
-**When they are made (Z4-3).** The suggestions on the sheet are made when the sheet is built, from the sessions as they stand then, by `core`'s `unmapped` over the job's scan. A plan's own suggestions are what a sheet at plan time would have shown, and may be stale: two unknown discs of a season can be ripped one after the other before either is reviewed. When the owner accepts a suggestion, `lazymkvctl` sends it as an explicit episode answer. The engine files only numbers it was sent or a database gave. `approve JOB`, which accepts a job as it stands, is therefore refused while an episodes point is open, with a sentence that names `review`.
+**When they are made (Z4-3).** The suggestions on the sheet are made when the sheet is built, from the sessions as they stand then, by `core`'s `unmapped` over the job's scan. A plan's own suggestions are what a sheet at plan time would have shown, and may be stale: two unknown discs of a season can be ripped one after the other before either is reviewed. When the owner accepts a suggestion, `lazymkvctl` sends it as an explicit episode answer. The engine files only numbers it was sent, a database gave or a remembered decision holds. `approve JOB`, which accepts a job as it stands, is therefore refused while an episodes point is open, with a sentence that names `review`.
 
 **The order (Z4-4).** Today the suggestions follow MakeMKV's title order. Before it is fixed, pull request 3's first task measures the candidates on TheDiscDB's public series data (MIT, read at a pinned commit, counts only in the notes): for every disc with two or more episode titles, whether the episodes are in order by title number and by source file name, by format (DVD, Blu-ray, UHD); and how often a disc holds an episode-length title that is not an episode. The suggestions then follow the order that is right most often for the disc's format, the sheet says which order it used, and the notes record the shares. If no order is right on at least half the discs of a format, the designer's reading is still to use the best one, since a suggestion never files by itself, and the notes say so.
 
@@ -231,7 +231,7 @@ An approval that names a show whose record is not in hand, as the one-line form 
 
 The kind of the identity the owner gives decides the roles the titles point offers (Z4-8): a film gives the phase 3 roles (the film, a named cut, not wanted), a show gives episodes. An answer set that mixes them is refused. `core`'s first plan already makes the disc TV when the assigned titles are all episodes and a film when they are all features. The plan made again after the rip keeps the earlier plan's kind today (`made_again`); phase 4 makes it follow the answers in the same way, since the kind picks the library root, the space check and the sheet.
 
-- **A TV plan answered as a film.** Every episode-length title was ripped, so the film is among them. The titles take film roles, with part 9's proposal. This is what unsticks a disc like `jard-02`.
+- **A TV plan answered as a film.** The ripped titles take film roles, with part 9's proposal. This is what unsticks a disc like `jard-02`. Only episode-length titles were ripped, and on a Blu-ray or UHD no play-all-shaped one (spec 8.2, 8.5). When the film is a title that was not ripped, the owner discards the job with the film remembered, as below for a show, and the disc is planned as a film when it is put in again (Z4-35).
 - **A film plan answered as a show (Z4-9).** Only the film's candidates were ripped (D1's limit, spec 8.8). They take episode roles. When the scan lists episode-length titles that were not ripped, the sheet says how many and offers two ways: file what was ripped; or discard the job and remember the show, so that the disc is planned as TV when it is put in again. The second writes a remembered file that holds the identity alone and no title, through `discard` with an identity (part 12). It costs one wasted rip and a second insertion, and it needs no new state in the reducer.
 
 **The kind follows the owner (Z4-10, first half).** At planning, the kind of a remembered or reviewed identity is the disc's kind, before TheDiscDB's and before structure. A remembered file with a show and no title therefore gives a TV plan: every episode-length title is planned and suggested, the job is held with `tv_unmapped`, and its sheet has the show in place.
@@ -276,14 +276,16 @@ Spec 8.2 takes the kind from TheDiscDB, else from structure and the name's seaso
 
 1. **The owner.** The kind of a reviewed or remembered identity (part 8.4; pull request 3).
 2. **TheDiscDB**, as now.
-3. **One TMDb match that fits** (pull request 4). When the name's search leaves exactly one plausible result, its record is in hand when the plan is made, and its runtime check passes under its own kind (a film: a candidate group within 3% of the running time; a show: spec 8.1's TV check, 15%, on the episode-length groups), the disc's kind is that result's kind.
+3. **One TMDb match that fits** (pull request 4), used only when TheDiscDB has no record of the disc. When the name's search leaves exactly one plausible result, its record is in hand when the plan is made, and its runtime check passes under its own kind (a film: a candidate group within 3% of the running time; a show: spec 8.1's TV check, 15%, on the episode-length groups), the disc's kind is that result's kind.
 4. **Structure and the season marker**, as now.
 
 Planning still never waits for a lookup. When the record is not in hand at plan time, source 3 is skipped, the plan is made as today, and a kind that then disagrees with the identity is held at 0.60 as today, with a sheet that part 8.4 now lets the owner answer.
 
 Whether source 3 was open depends on when an answer arrived, so the plan records it (Z4-33): the kind's source names the TMDb match when it was used, and when the name's record was not in hand the plan says so, as it marks a pending lookup today. A replay follows that record, not the answers saved later, so `compare-job` does not depend on timing. A later plan of the job keeps the first plan's kind unless the owner's answers change it.
 
-Nothing files by itself under source 3 that did not before. A film that structure took for TV becomes a film with several rivals, which spec 8.3's rule 3 holds; a show that structure took for a film becomes an unmapped TV plan, which is held. The gain is that the right titles are ripped and the right sheet is shown.
+**The play-all rule (Z4-34).** Spec 8.3's rule 3.1 makes a movie disc TV when a group is a play-all of episode-length parts. It is structure too, so it applies only to a kind from source 4. A kind from sources 1 to 3 stands, and when it is a film, rule 3 runs without 3.1, as it does today for a disc TheDiscDB knows as a movie (F4). Rule 3.5's hold on a film whose only feature is a play-all of other titles is unchanged, and only TheDiscDB's movie is exempt from it. Without this a film made of two long clips that MakeMKV also lists would stay TV whatever the owner or TMDb says, and its film title, being play-all shaped, would not even be ripped.
+
+**Source 3 never files what was held (Z4-34).** Rule 3 does not by itself keep such a disc from filing. Three groups of 100, 101 and 115 minutes are TV by structure; as a film they have one rival, since rule 3's rival band is 10%, and with a fitting film of 115 minutes the disc would file with nobody having seen it. The same holds for a disc that a season marker or a play-all made TV. So where source 3 gives a film and source 4 or rule 3.1 would have made the disc TV, the plan is held: title confidence 0.60 with `title_ambiguous`, whatever spec 8.3's rules find, and the owner confirms the film on a film's sheet. Where source 3 gives a show and source 4 a film, the plan is an unmapped TV plan, which is held. Nothing therefore files by itself under source 3 that did not before. The gain is that the right titles are ripped and the right sheet is shown.
 
 ## 11. A TV plan in whole-disc copy mode (pull request 4, T36-R20)
 
@@ -314,7 +316,7 @@ Exit codes follow the phase 2 design's part 9.6.
 
 - `plan::tv`: the suggestions' order as measured, the marks, the disc's own entries left out, `release`, and the function that gives the sessions of a plan in force (part 7.3).
 - `plan::made_again`: the kind follows the answers' roles (part 8.4).
-- `plan::kind`: `disc_kind` takes the owner's identity and the fitting TMDb match; `KindSource` gains two values, and the plan records when the name's record was not in hand (part 10).
+- `plan::kind`: `disc_kind` takes the owner's identity and the fitting TMDb match; `KindSource` gains two values, the plan records when the name's record was not in hand, rule 3.1's play-all yields to a kind from the first three sources, and a film that only the TMDb match made a film is held (part 10).
 - `lookup`: the record choice takes the kind once it is known (part 7.4).
 - `review`: the reason `episode_unlisted`, on the titles point.
 - `review_doc`: v3 and its builder, which takes the sessions; the proposals of part 9; the grouped track points; `check` with part 8.6's rules; `ONLY_DISCARD` and the TV refusals removed.
@@ -361,17 +363,20 @@ It passes when every item ends as described, `compare-job` finds no difference o
 
 | Where | Change |
 |---|---|
-| 4.5 | add `sessions` and `session_action`; `discard` takes an identity to remember |
+| 4.5 | add `sessions` and `session_action`; `discard` takes an identity to remember; `review` may name an identity and a season |
 | 5 | the session file's format string and when it is written and released (part 7.3); the job folder's `sessions.json`; a remembered file may hold an identity alone |
+| 6.1, step 5 | the kind's third source reads the TMDb match |
 | 7, "Overwriting" | a folder that the engine's own deletion left empty is removed (part 8.7) |
 | 8.1 | the record is chosen again once the kind is known (part 7.4); A2's second limit is kept by the owner's answer of 2026-12-15 (Y4-7), no longer "until TV is built" |
-| 8.2 | the four sources of the kind, in part 10's order |
+| 8.2 | the four sources of the kind, in part 10's order; where rule 3.1's play-all stands among them, and the hold on a film that only the TMDb match made a film (Z4-34) |
+| 8.3, rule 3.1 | it yields to a kind from 8.2's first three sources |
 | 8.4 | the proposal of part 9; names are never proposed |
-| 8.5 | the suggestions' order as measured and the moment they are made; the marks; `episode_unlisted`; "cannot be filed before phase 4" goes |
-| 8.8 | `episode_unlisted` in the table of reasons |
-| 11 | Set identity takes a show; Assign titles takes episodes and the kind answers of part 8.4; a group's track answer; Enter takes what the line shows |
+| 8.5 | the suggestions' order as measured and the moment they are made; the marks; `episode_unlisted`; "cannot be filed before phase 4" goes; when a disc joins and leaves a session, and that a session is advice |
+| 8.8 | `episode_unlisted` in the table of reasons; `title_ambiguous` also from 8.2 |
+| 11 | Set identity takes a show; Assign titles takes episodes and the kind answers of part 8.4; a group's track answer; Enter takes what the line shows; what Discard and Re-finalise do for a TV job |
+| 12 | `filed` for a TV job |
 | 16, row 4 | points to this document; acceptance as part 15.2 |
-| 16, later-features item 2 | TV exists; the DVD guard it names is still open |
+| 16, later-features item 2 | phase 4 designs TV; the suggestion comes from the titles' order and the session; the DVD guard it names is still open |
 
 ## 17. The designer's calls, for the owner to check
 
@@ -408,6 +413,8 @@ It passes when every item ends as described, `compare-job` finds no difference o
 - **Z4-31.** The sheet is asked for in two steps when the show or the season is open, so the episode lines carry the names and running times of the show the owner picked. The engine fetches that show's record for the sheet and saves nothing until an approval is accepted.
 - **Z4-32.** A job has one TMDb record. The show's record of part 7.4 replaces the film's, as an identity answer's does.
 - **Z4-33.** The plan records whether a TMDb match was in hand for the kind, and a replay follows that record.
+- **Z4-34** (added after the approval, with the spec's amendments; not yet ruled on). Spec 8.3's rule 3.1, a play-all that makes a movie disc TV, applies only to a kind that structure and the name gave; the owner's kind, TheDiscDB's and a fitting TMDb match's stand. And a film that only the TMDb match made a film, on a disc that structure, a season marker or a play-all would have made TV, is always held (0.60, `title_ambiguous`). The review of the amendments found that without this hold part 10's sentence, that nothing files by itself under the TMDb source that did not before, was false for those three shapes of disc. Cost: such a film is held even when spec 8.3 finds one feature; it was held before too, as TV. The TMDb source is used only when TheDiscDB has no record of the disc.
+- **Z4-35** (added after the approval, with the spec's amendments; not yet ruled on). A TV plan answered as a film whose film title was not ripped (only episode-length titles are, and on a Blu-ray or UHD no play-all-shaped one) is discarded with the film remembered, as Z4-9 does for a show. Part 8.4 said before that the film is always among the ripped titles.
 
 ## 18. Left to the builder, and left for later
 
