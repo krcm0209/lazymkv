@@ -224,7 +224,9 @@ Each with its cost if wrong; none has been ruled on by the owner.
   made the job's folder until the first session, after the agent started, so a second run of the same job could pass
   the first stage and the run that finished first would copy and delete the other's live session folders. Neither
   the bind nor the session runner minds a job folder that exists and is empty. Cost: a run refused this way made
-  nothing; one that fails later leaves the job's folder to the last stage as before.
+  nothing; one that fails later leaves the job's folder to the last stage as before. A job folder that a run left (its
+  sessions kept, a process left running, a run ended from outside) refuses a later run of the same job name until it
+  is removed by hand, and a claim that fails where `ROOT/run` was missing may leave that folder new and empty.
 - **SB-23 (left as they are).** The guard stage is not bounded by the disc's whole time: the worker may take its 600
   seconds past the disc's stop. A program the agent left behind on Unix can rewrite the accepted copy of an answer
   before the builder reads it, and a recogniser that panics on one frame fails the run with `text recognition failed`
@@ -257,7 +259,20 @@ Each with its cost if wrong; none has been ruled on by the owner.
 - **A failed run leaves a map folder that looks whole.** `RUN/map` may hold a map that validates although the run
   failed; only `run.json`'s `status` (and the run's end) says that it was not handed over. The engine's step must read
   `status` first and use `RUN/map` only when it is `ok`.
+- **A state whose lock is not got in time is not counted as a process left.** When the bounded wait for the state
+  file's lock gives up (`the state cannot be read`), `process_left` stays false, so the last stage removes the session
+  folders although the lock's holder may still be writing to them. Found by the re-review of the fix wave and not yet
+  fixed; it is the one residual point worth a fix before this pull request is merged.
+- **The time stops are real seconds, and a loaded machine uses them up.** A session's own logged seconds were the same
+  in a played-back run as in the stored one, but the real time over them was 30 to 79 seconds a session with two
+  proofs on the Mac at once, against about 5 alone; one playback of a 63-session explorer ended at the explorer's stop
+  after 47 sessions and passed when it was run alone (the free proofs, below).
 - **Minor points known now:**
+  - A frame path that is not plain text ends the run with `the run folder cannot be written`, which names the wrong
+    cause.
+  - The verb's help for `--agent` does not say that the program must be a full path and not a batch file
+    (`menu-command.md` does).
+  - The count line of a replay stage with nothing checked has no test of its own.
   - A `launch_recorded` that fails after the spawn is reported as `not started`.
   - An agent that makes `answer.json` in the role's own folder (outside its work folder) turns the role into an error,
     `the role cannot be run`, not a void role; the role is recorded and printed with that end.
@@ -293,7 +308,53 @@ Each with its cost if wrong; none has been ruled on by the owner.
 
 ## The free proofs on the Mac
 
-To be filled in by the free proofs.
+Both proofs ran on the Mac on 2026-12-15 with programs built from this branch: the verb, the menu program and the
+stand-in agent as debug builds, the worker as a release build, each copied out of the build folder first so that a
+later build could not change a proof that was running. Nothing was paid for and nothing was downloaded; the owner's
+captures and the trial's stored runs were only read.
+
+**P1, the guard's frames.** The worker's frame form read the 40 guard frames the trial stored. For 40 of 40 it gave
+the lines the trial stored for that frame, and its records count as the trial's do: 39 of 40 find the role's word. It
+was run with the worker built before the whole-branch review's fixes and again with the one built after them, with
+the same result.
+
+**P2, stored runs played back.** A stored run of the trial is played back through `lazymkv-dev menu run`. The stand-in
+agent (`fake-agent`) is the agent program of every role: it runs the stored explorer's scripts and the stored
+checker's checks through the real session tool, against the proof root of the session tool's pull request, and writes
+the stored answers. The map the run made is then compared with the stored map entry by entry (id, section, label,
+kind, surface, what it applies to, effect, the difference from Play, and the check's level, reread label, replays and
+player), and so are the map's top keys. The runs, all but the first on the head after the whole-branch review's
+fixes:
+
+1. **The trial's first disc, before the fixes, with `--keep-sessions`, alone on the Mac.** 46 sessions (30 of the
+   explorer, 3 checks, Play's check, 12 replays) in 1,775 seconds: `RUN ok`, 7 of 7 entries equal, and the verb
+   printed only its `ROLE`, `STAGE` and `RUN` lines. Then the logs step, by the owner's rule: the 138 log files
+   (3,338,330 bytes) of the kept job folder were fetched, read back equal and found equal to the run folder's own
+   copies, none missing and none extra. Only then was the kept job folder removed, by hand.
+2. **The same disc again, without `--keep-sessions`.** `RUN ok`, 7 of 7 entries equal. `logs_kept` and
+   `sessions_removed` are true and `process_left` is false; the run folder holds the 138 log files; the run removed
+   its job folder itself, and each command folder kept only its state file.
+3. **A disc whose run started the reader and needed the guard.** 32 explorer sessions, 3 checks, the reader's answer,
+   3 guard frames read by the worker, 12 replay sessions: `RUN ok`, 13 of 13 entries equal (the confirm stage split 3,
+   as stored); 144 log files; the job folder removed by the run.
+4. **The disc with the most checks, guard frames and replays.** 31 explorer sessions, 6 checks, 5 guard frames, 21
+   replay sessions: `RUN ok`, 11 of 11 entries equal; 177 log files; the job folder removed by the run.
+5. **The largest explorer among the staged discs (63 sessions), beside another proof.** The explorer was ended at its
+   stop of 5,400 seconds after 47 sessions: `ROLE explorer seconds=5400 sessions=47 end=void`, then `RUN failed
+   stage=explore reason=ended-at-the-time-stop`, and no map. The run ended as built: the session in progress was
+   waited for (111 seconds), the 141 log files were copied and the session folders removed. It shows the stop on real
+   sessions and says nothing about the map.
+6. **The same run alone on the Mac.** 63 explorer sessions in 2,750 seconds, 4 checks, 4 guard frames, 15 replay
+   sessions, 3,647 seconds in all: `RUN ok`, 25 of 25 entries equal; 249 log files; the job folder removed by the
+   run.
+
+What the played-back runs do not show: the stored run that ended without a role choice was not played back, because
+its disc is not among the 13 the proof root holds, so that early end is shown by the tests with stand-ins only. And a
+playback has no agent that thinks: the stand-in starts the next session at once.
+
+On time: a session's own logged seconds were the same in a playback as in the stored run (the first disc's explorer
+1,003 against 1,002, the third run's 775 against 775). The real seconds were more: by about 5 a session in run 6,
+alone on the Mac, and by 30 to 79 a session while two proofs shared it, which is what ended run 5.
 
 ## The paid run
 

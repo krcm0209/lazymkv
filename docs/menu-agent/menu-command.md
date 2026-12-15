@@ -465,7 +465,8 @@ lazymkv-dev menu run [-h] RUN --runtime FILE --disc NAME --job NAME --agent FILE
   folder, as the other verbs do.
 - `--runtime`, `--disc` and `--job` are as for `replay` and `bind`. The job `JOB` must not exist below `ROOT/run`;
   the run makes `ROOT/run/JOB` itself as the last act of its first stage, so that a second run of the same job is
-  refused while this one runs.
+  refused while this one runs. A job folder an earlier run left (kept with `--keep-sessions`, kept because a process
+  was left running, or left by a run ended from outside) refuses the name until it is removed by hand.
 - `--agent FILE` is a JSON file of at most 64 KiB, read as a plain file (one link, not a link). It holds the agent's
   command: a list (the program, then its arguments) for every role, or an object with `explorer` and, when wanted,
   `checker` and `reader`; a role without its own command takes the explorer's. The program is a full path, and not a
