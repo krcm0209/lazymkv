@@ -470,14 +470,14 @@ pub fn identify(
 /// of several plausible results, the one show (`TmdbKind::Tv`) when `kind` is TV and every other is a film (T42-R14,
 /// design part 7.4), else the one film (`TmdbKind::Movie`) when every other is TV (the owner's ruling A2 of
 /// 2026-11-23, pull request 7's notes). None for any other several plausible results, when no search answer is in
-/// hand, or for a generic or absent name. `kind` is the plan's kind, None before the first plan: the chain's first
-/// round starts with the scan (`crates/engine/src/steps.rs`, `run_scan`; its inputs from
-/// `crates/engine/src/arrival.rs`, `chain_inputs`), so the record is chosen before the plan gives the structural kind
-/// `identify` prefers, and a TV disc whose show shares its name with exactly one film first gets the film's record.
-/// The planner chooses again with its kind (`plan::plan`, sentence `plan::RECORD_CHOSEN_AGAIN`) and marks the lookup
-/// pending, so the next round fetches the show's. With the kind, equals `identify(..).tmdb` except on a TV disc whose
+/// hand, or for a generic or absent name. `kind` is the plan's kind. The chain gives the kind of the plan in the job's
+/// state.json (`crates/clients/src/chain.rs`, `wanted`; its inputs from `crates/engine/src/arrival.rs`,
+/// `chain_inputs`). Its first round starts with the scan, before any plan, so it gives None, and a TV disc whose show
+/// shares its name with exactly one film first gets the film's record. The planner chooses again with its kind
+/// (`plan::plan`, sentence `plan::RECORD_CHOSEN_AGAIN`) and marks the TMDb lookup pending. A later round then has
+/// the plan's kind and asks for the show's record. With the kind, equals `identify(..).tmdb` except on a TV disc whose
 /// name's search leaves several shows and exactly one film: this gives the film, where `identify` shows none of them.
-/// Def: T16, T42-R14. Use: T16, T42-R14 (`plan::plan`).
+/// Def: T16, T42-R14. Use: T16, T42-R14 (`plan::plan`, the chain's `wanted`).
 pub fn record_to_fetch(inputs: &LookupInputs<'_>, kind: Option<Kind>) -> Option<tmdb::TmdbIdentity> {
     // The same steps as `find_identity`; the evidence is thrown away, and no runtime check runs.
     let mut evidence = Vec::new();

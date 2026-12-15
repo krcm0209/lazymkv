@@ -15,6 +15,8 @@ use lazymkv_core::disc::{bdmt_candidates, bdmt_name};
 use lazymkv_core::job::{Event, Failure, FailureClass};
 use lazymkv_core::lookup::name::disc_name;
 use lazymkv_core::lookup::tmdb::TmdbIdentity;
+use lazymkv_core::plan::season::plan_seasons;
+use lazymkv_core::plan::Plan;
 use lazymkv_core::settings::Settings;
 use lazymkv_core::snapshot::{disc_meta, unit_key_file, DiscMeta};
 use lazymkv_platform::Host;
@@ -23,7 +25,7 @@ use lazymkv_tools::{list_files, snapshot, CancelToken};
 use crate::menu_keep::{hand_over, keep_for_job};
 use crate::owner::{panic_text, Msg, Outbox, StepResult, PANICKED};
 use crate::review_store;
-use crate::store::{remembered_file, Store};
+use crate::store::{remembered_file, Store, STATE_FILE};
 
 /// How often the wait for a volume looks for its root (design part 5.4).
 const READY_POLL: Duration = Duration::from_millis(100);
@@ -153,8 +155,10 @@ pub(crate) fn spawn_recording(
 
 /// The lookup chain's inputs from a job folder: meta.json's `fingerprint`, `disc_id` and `volume_label`, and the
 /// `<di:name>` of the first of `bdmt_candidates` under `nav/BDMV/META/DL/` (design part 5.4 step 1, spec 8.1). The name
-/// is `disc_name(bdmt, Some(volume_label))`. An unreadable meta.json, or one without a `fingerprint`, is an Err naming
-/// meta.json. Def: T22. Use: T23, T24, T25.
+/// is `disc_name(bdmt, Some(volume_label))`. The kind and the seasons are those of the plan in the job's state.json
+/// (`plan.kind`, `plan_seasons`; T42-R14, T42-R3); with no plan yet, or a state.json that does not read, they are None
+/// and empty. An unreadable meta.json, or one without a `fingerprint`, is an Err naming meta.json. Def: T22. Use: T23,
+/// T24, T25, phase 4 pull request 2.
 pub(crate) fn chain_inputs(job_dir: &Path) -> Result<ChainInputs, String> {
     let path = job_dir.join("meta.json");
     let shown = path.display();
@@ -175,7 +179,18 @@ pub(crate) fn chain_inputs(job_dir: &Path) -> Result<ChainInputs, String> {
         .and_then(|first| fs::read(dl.join(first)).ok())
         .and_then(|bytes| bdmt_name(&String::from_utf8_lossy(&bytes)));
     let name = disc_name(bdmt.as_deref(), meta["volume_label"].as_str());
-    Ok(ChainInputs { fingerprint, disc_id, name, remembered: None, reviewed: None })
+    let plan = job_plan(job_dir);
+    let kind = plan.as_ref().map(|plan| plan.kind);
+    let plan_seasons = plan.as_ref().map(plan_seasons).unwrap_or_default();
+    Ok(ChainInputs { fingerprint, disc_id, name, remembered: None, reviewed: None, kind, plan_seasons })
+}
+
+/// The plan in the job folder's state.json; None when the job has none yet or the file does not read. The engine's
+/// local job folder only.
+fn job_plan(job_dir: &Path) -> Option<Plan> {
+    let bytes = fs::read(job_dir.join(STATE_FILE)).ok()?;
+    let mut record: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    serde_json::from_value(record.get_mut("plan")?.take()).ok()
 }
 
 /// The identity the owner chose, from the answers of the job's `review.json` (T34-R14), read with the engine's own

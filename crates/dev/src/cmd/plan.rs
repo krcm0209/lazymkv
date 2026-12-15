@@ -1009,6 +1009,26 @@ mod tests {
         }
     }
 
+    /// T42-R15: the `tmdb-replaced` line (sentence 16) is not the record's line, so it changes no pending flag and no
+    /// answer: the plan is the one without it, whatever the line's word.
+    #[test]
+    fn a_replaced_record_line_changes_no_pending_flag() {
+        let tmp = Scratch::new("plan-replaced-line");
+        film_recording(&tmp, "rec");
+        for (record_line, pending) in [("tmdb movie/6537 200", false), ("tmdb movie/6537 000", true)] {
+            let status = format!("dischash 200\ndiscid 404\n{record_line}\n");
+            tmp.write("rec/lookup-status.txt", &status);
+            let without = planned(&tmp, &PlanOptions::default());
+            for replaced in ["tmdb-replaced movie/900302 200", "tmdb-replaced tv/900301 000"] {
+                tmp.write("rec/lookup-status.txt", &format!("{status}{replaced}\n"));
+                let with = planned(&tmp, &PlanOptions::default());
+                assert_eq!(with.plan.identity.lookup_pending, pending, "{record_line} {replaced}");
+                assert_eq!(with.inputs.tmdb, without.inputs.tmdb, "{record_line} {replaced}");
+                assert_eq!(with.plan, without.plan, "{record_line} {replaced}");
+            }
+        }
+    }
+
     /// SR8 unchanged: a given search page or record answers its own lookup only, never another TMDb lookup's.
     #[test]
     fn a_given_tmdb_search_file_does_not_clear_a_pending_search() {
@@ -1070,6 +1090,8 @@ mod tests {
                 name: Some(name.clone()),
                 remembered: None,
                 reviewed: None,
+                kind: None,
+                plan_seasons: Vec::new(),
             };
             let dir = tmp.0.join("rec");
             run_round(&http, Some("token-sentinel-5d2e"), &mut book, &inputs, "2026-10-13", &mut |file: SavedFile| {

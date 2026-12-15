@@ -1,12 +1,20 @@
 //! Whole TV jobs on stand-in tools (phase 4 design, parts 6, 7.1 and 14 item 2): a disc TheDiscDB maps files its
 //! episodes under the Shows folder (`tv_root`) with no command from the owner.
 
+mod common;
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use lazymkv_core::job::NotifyEvent;
-use lazymkv_core::plan::{Kind, KindSource, Plan, PlannedRole};
+use common::Client;
+use lazymkv_clients::{record_url, season_url};
+use lazymkv_core::job::{Event, NotifyEvent};
+use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+use lazymkv_core::lookup::IdentityStep;
+use lazymkv_core::plan::{Kind, KindSource, Plan, PlannedRole, RECORD_CHOSEN_AGAIN};
+use lazymkv_core::review::ReviewReason;
+use lazymkv_core::review_doc::{PointKind, ReviewDoc};
 use lazymkv_engine::testkit::Harness;
 use serde_json::{json, Value};
 
@@ -133,4 +141,214 @@ fn a_disc_answered_through_answer_disc_files_its_own_episodes() {
     .into();
     assert_eq!(files_under(&h.shows()), filed);
     assert_eq!(h.http().unrecorded(), Vec::<String>::new());
+}
+
+/// The reasons of each `needs_review` notification of `id`, in order.
+fn review_reasons(h: &Harness, id: &str) -> Vec<Vec<ReviewReason>> {
+    let sent = h.notifications().into_iter().filter(|n| n.job_id.as_deref() == Some(id));
+    sent.filter_map(|n| match n.event {
+        NotifyEvent::NeedsReview { reasons } => Some(reasons),
+        _ => None,
+    })
+    .collect()
+}
+
+/// The names directly under `dir`, sorted.
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> =
+        fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    names
+}
+
+/// The text of the job's `file` in its folder.
+fn job_file(h: &Harness, id: &str, file: &str) -> String {
+    fs::read_to_string(h.job_dir(id).join(file)).unwrap_or_else(|error| panic!("{file}: {error}"))
+}
+
+/// Whether the job decided any title: a `DecisionDone` was persisted or a title holds a decision.
+fn decided(h: &Harness, id: &str) -> bool {
+    let done = h.transitions(id).iter().any(|line| matches!(line.event, Some(Event::DecisionDone { .. })));
+    done || h.record(id).titles.iter().any(|title| title.decision.is_some())
+}
+
+/// The sentence 1 the titles point of an `episode_unlisted` hold starts with (T42-R2).
+const UNLISTED_HEAD: &str = "Titles: TheDiscDB gives an episode number that TMDb's season does not list.";
+/// Sentence 2 of `tv-mapped-unlisted`: the fourth episode is not among the three the season answer lists.
+const UNLISTED_LINE: &str = "t02-00803: season 1, episode 4; TMDb lists 3 episodes in season 1.";
+
+/// Asserts the job is held for `episode_unlisted` alone, that its review document is Task 2's golden shape, and that
+/// nothing was filed under the Shows folder.
+fn assert_held_for_the_unlisted_episode(h: &Harness, id: &str) {
+    assert_eq!(h.state_of(id), "NeedsReview", "{:?}", h.record(id).message);
+    assert_eq!(review_reasons(h, id), [vec![ReviewReason::EpisodeUnlisted]]);
+    let mut c = Client::open(h);
+    c.snapshot();
+    let doc: ReviewDoc = serde_json::from_value(c.ok("review", json!({"job": id}))).expect("a review document");
+    assert_eq!(doc.only_discard, None);
+    assert_eq!(doc.points.len(), 1, "{:?}", doc.points);
+    let point = &doc.points[0];
+    assert_eq!((point.kind, point.reasons.clone()), (PointKind::Titles, vec![ReviewReason::EpisodeUnlisted]));
+    assert!(!point.answerable && point.items.is_empty(), "{point:?}");
+    assert!(point.sentence.starts_with(UNLISTED_HEAD), "{}", point.sentence);
+    assert!(point.sentence.ends_with(UNLISTED_LINE), "{}", point.sentence);
+    for name in names_in(&h.shows()) {
+        assert_eq!(name, ".lazymkv-partial", "nothing is filed while the job is held");
+    }
+    assert!(files_under(&h.shows()).is_empty(), "{:?}", files_under(&h.shows()));
+}
+
+/// T42-R1, T42-R2 (design part 6, Z4-6): TMDb's season answer lists episodes 1 to 3, and TheDiscDB maps a title to
+/// episode 4. The job is held for `episode_unlisted` alone; `approve` files it as it stands, under TheDiscDB's number.
+#[test]
+fn an_episode_tmdb_does_not_list_holds_the_job_and_approve_files_it() {
+    let h = with_shows(&["tv-mapped-season", "tv-mapped-unlisted"], json!({}));
+    let id = run_job(&h, DISC);
+    assert_held_for_the_unlisted_episode(&h, &id);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    h.wait("the job is filed", |h| ["Filed", "Failed"].contains(&h.state_of(&id).as_str()));
+    h.settle();
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    let filed = files_under(&h.shows());
+    assert_eq!(filed.len(), 3, "{filed:?}");
+    let fourth = format!("{SHOW}/{SEASON}/{STEM} - S01E04");
+    assert!(filed.iter().any(|file| file.starts_with(&fourth)), "{filed:?}");
+}
+
+/// Question 1 (a): the season answer does not come before the rip ends, so the job waits in `AwaitingLookup` and
+/// decides nothing; once TMDb answers, the job is held for `episode_unlisted`. `tv-mapped-unlisted-late` answers the
+/// season with HTTP 503 until the test adds the short answer.
+#[test]
+fn a_season_answer_that_comes_late_is_waited_for_before_the_job_decides() {
+    let h = with_shows(&["tv-mapped-season", "tv-mapped-unlisted", "tv-mapped-unlisted-late"], json!({}));
+    h.insert("tok0", DISC);
+    let id = job_of(&h, DISC);
+    h.wait("AwaitingLookup", |h| h.state_of(&id) == "AwaitingLookup");
+    h.settle();
+    let message = h.record(&id).message.unwrap_or_default();
+    assert!(message.contains("season-1"), "{message}");
+    assert!(!decided(&h, &id), "nothing is decided while the season answer is missing");
+    let short = fs::read(h.tools().join("tmdb-season-short.json")).unwrap();
+    h.http().answer(&season_url(900201, 1), 200, &short);
+    h.fire_timers();
+    h.wait("the job ends", |h| ["Filed", "NeedsReview", "Failed"].contains(&h.state_of(&id).as_str()));
+    h.settle();
+    assert_held_for_the_unlisted_episode(&h, &id);
+}
+
+/// T42-R3, question 1 (a): the disc's name gives season 2 and TheDiscDB maps season 1. The first round asks season 2
+/// only (TMDb answers 404); Decide's refetch asks season 1, which the plan names, before it decides; the job files.
+#[test]
+fn a_season_the_name_does_not_give_is_asked_for_before_decide() {
+    const NAMED_S02: &str = "standin_show_s02";
+    let h = with_shows(&["tv-mapped-season"], json!({}));
+    let body = fs::read_to_string(h.tools().join("thediscdb-season-d1.json")).unwrap();
+    h.answer_disc(NAMED_S02, &body);
+    h.http().answer(&season_url(900201, 2), 404, b"");
+    let id = run_job(&h, NAMED_S02);
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    let urls = h.http().requests().into_iter().map(|(url, _)| url);
+    let seasons: Vec<String> = urls.filter(|url| url.contains("/season/")).collect();
+    assert_eq!(seasons, [season_url(900201, 2), season_url(900201, 1)]);
+    let refetched = "season 1 of the TMDb copy tmdb-record.json was fetched again";
+    assert!(job_file(&h, &id, "job.log").lines().any(|line| line.ends_with(refetched)), "Decide's refetch asks it");
+    let plan = plan_of(&h, &id);
+    assert!(!plan.identity.lookup_pending, "no later round runs for this plan");
+    let filed: BTreeSet<String> = [
+        episode_file("S01E01", "First"),
+        episode_file("S01E02-E03", "Second and Third"),
+        episode_file("S01E04", "Fourth"),
+    ]
+    .into();
+    assert_eq!(files_under(&h.shows()), filed);
+    assert!(job_file(&h, &id, "lookup-status.txt").contains("season-1 200\nseason-2 404\n"));
+    assert_eq!(h.http().unrecorded(), Vec::<String>::new());
+}
+
+/// `tv-name-show-and-film`'s show and film (made up).
+const SHARED_SHOW: TmdbIdentity = TmdbIdentity { kind: TmdbKind::Tv, id: 900301 };
+const SHARED_FILM: TmdbIdentity = TmdbIdentity { kind: TmdbKind::Movie, id: 900302 };
+
+/// A harness over `tv-direct-unmapped` and `tv-name-show-and-film`. The scenario's `http.json` holds the first
+/// round's answers only, so the scan waits for those; the show's record and its season are for `answer_show`.
+fn show_and_film() -> Harness {
+    with_shows(&["tv-direct-unmapped", "tv-name-show-and-film"], json!({}))
+}
+
+/// Records the show's record and its season 1 from the scenario's files.
+fn answer_show(h: &Harness) {
+    let record = fs::read(h.tools().join("tmdb-tv-answer.json")).unwrap();
+    let season = fs::read(h.tools().join("tmdb-season-answer.json")).unwrap();
+    h.http().answer(&record_url(SHARED_SHOW), 200, &record);
+    h.http().answer(&season_url(SHARED_SHOW.id, 1), 200, &season);
+}
+
+/// The record and season URLs asked so far, in order.
+fn tmdb_records_asked(h: &Harness) -> Vec<String> {
+    let urls = h.http().requests().into_iter().map(|(url, _)| url);
+    urls.filter(|url| url.contains("/3/movie/") || url.contains("/3/tv/")).collect()
+}
+
+/// Asserts the end of a TV disc whose name a film shares (T42-R14, T42-R15, Z4-32): held for `tv_unmapped`, its plan
+/// identified as the show at step 4, the show's record saved, the film's line kept, and sentence 14 in the evidence.
+fn assert_the_show_is_the_record(h: &Harness, id: &str) {
+    assert_eq!(h.state_of(id), "NeedsReview", "{:?}", h.record(id).message);
+    let reasons = review_reasons(h, id);
+    assert!(reasons.last().is_some_and(|last| last.contains(&ReviewReason::TvUnmapped)), "{reasons:?}");
+    let plan = plan_of(h, id);
+    assert_eq!(plan.kind, Kind::Tv);
+    assert_eq!(plan.identity.tmdb, Some(SHARED_SHOW));
+    assert_eq!((plan.identity.step, plan.identity.confidence), (IdentityStep::TmdbOne, 0.90));
+    let record: Value = serde_json::from_str(&job_file(h, id, "tmdb-record.json")).unwrap();
+    assert_eq!(record["id"], json!(SHARED_SHOW.id));
+    let status = job_file(h, id, "lookup-status.txt");
+    for line in ["tmdb tv/900301 200", "tmdb-replaced movie/900302 200", "season-1 200"] {
+        assert!(status.lines().any(|found| found == line), "{line}: {status}");
+    }
+    let chosen = format!(
+        "{RECORD_CHOSEN_AGAIN}tmdb tv/900301 in place of tmdb movie/900302, which the next lookup round asks for"
+    );
+    assert!(plan.evidence.sentences.contains(&chosen), "{:?}", plan.evidence.sentences);
+}
+
+/// T42-R14, T42-R15 (design part 7.4, Z4-14, Z4-32): the name's search gives a show and a film. The first round,
+/// before any plan, fetches the film's record; the plan is TV, so the round after the eject fetches the show's
+/// record and its season, and the film's line is kept as `tmdb-replaced`.
+#[test]
+fn a_tv_disc_whose_name_a_film_shares_gets_the_shows_record() {
+    let h = show_and_film();
+    answer_show(&h);
+    let id = run_job(&h, DISC);
+    assert_eq!(
+        tmdb_records_asked(&h),
+        [record_url(SHARED_FILM), record_url(SHARED_SHOW), season_url(SHARED_SHOW.id, 1)]
+    );
+    assert_the_show_is_the_record(&h, &id);
+    assert_eq!(h.http().unrecorded(), Vec::<String>::new());
+}
+
+/// Review Focus 5: TMDb does not answer for the show's record. The film's record is not used: the job waits in
+/// `AwaitingLookup`, its message naming the record; once TMDb answers and the timer fires, it ends as above.
+#[test]
+fn with_tmdb_down_for_the_shows_record_the_job_waits_and_the_film_is_not_used() {
+    let h = show_and_film();
+    h.insert("tok0", DISC);
+    let id = job_of(&h, DISC);
+    h.wait("AwaitingLookup", |h| h.state_of(&id) == "AwaitingLookup");
+    h.settle();
+    let message = h.record(&id).message.unwrap_or_default();
+    assert!(message.contains("tmdb record"), "{message}");
+    assert!(!decided(&h, &id));
+    let status = job_file(&h, &id, "lookup-status.txt");
+    assert!(status.contains("tmdb tv/900301 000\ntmdb-replaced movie/900302 200\n"), "{status}");
+    answer_show(&h);
+    h.fire_timers();
+    h.wait("the job ends", |h| ["Filed", "NeedsReview", "Failed"].contains(&h.state_of(&id).as_str()));
+    h.settle();
+    assert_the_show_is_the_record(&h, &id);
+    let asked = tmdb_records_asked(&h);
+    assert_eq!(asked.iter().filter(|url| **url == record_url(SHARED_FILM)).count(), 1, "{asked:?}");
+    assert_eq!(asked.last(), Some(&season_url(SHARED_SHOW.id, 1)), "{asked:?}");
 }
