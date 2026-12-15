@@ -464,8 +464,9 @@ fn episode_unlisted(
 /// The role the planned title is filed under (Open point 32). The owner's Assign titles, when it names any title, wins
 /// whole, as Task 7's re-plan applies it (`assigned_roles`): the title's assignment, with Err for a title it ignores and
 /// for a planned title it does not name (nothing is filed for either). Without it, the plan's role. A planned episode
-/// without a season takes the owner's season (8.5 "review asks for it").
-fn filed_role(planned: &PlannedTitle, overrides: Option<&Overrides>) -> Result<PlannedRole, String> {
+/// without a season takes the owner's season (8.5 "review asks for it"). Public for the engine's library read, which
+/// reads an episode's final path alone (T42-R17). Changed: phase 4 pull request 2 (public).
+pub fn filed_role(planned: &PlannedTitle, overrides: Option<&Overrides>) -> Result<PlannedRole, String> {
     let assigned = overrides.filter(|given| !given.titles.is_empty());
     let mut role = match assigned {
         None => planned.role.clone(),

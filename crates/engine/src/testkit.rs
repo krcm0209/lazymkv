@@ -30,7 +30,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use lazymkv_clients::{search_url, HttpTransport, OfflineTransport, RecordedTransport, DISCDB, TMDB};
+use lazymkv_clients::{
+    dischash_url, discid_url, search_url, HttpTransport, OfflineTransport, RecordedTransport, DISCDB, TMDB,
+};
 use lazymkv_core::disc::bdmt_name;
 use lazymkv_core::fingerprint::content_hash;
 use lazymkv_core::ipc::Notification;
@@ -446,6 +448,8 @@ pub struct Harness {
     data: PathBuf,
     staging: PathBuf,
     library: PathBuf,
+    /// `<root>/library/shows`, the `tv_root` of `with_shows`, which alone makes it (phase 4 design part 7.1).
+    shows: PathBuf,
     /// `<root>/tuning`, every engine's `tuning_root` (spec 7, design part 7.5).
     tuning: PathBuf,
     volumes: PathBuf,
@@ -576,14 +580,23 @@ impl Harness {
     ///
     /// Everything else is as `new_scripted`. Def: T23. Use: T23 to T29.
     pub fn new(fake_tool: &Path, scenarios: &[&str], settings: Value) -> Harness {
-        let harness = Harness::prepared(fake_tool, scenarios, settings);
+        let harness = Harness::prepared(fake_tool, scenarios, settings, false);
+        harness.start();
+        harness
+    }
+
+    /// As `new`, with the Shows folder `shows()` made and set as `tv_root` among the harness defaults, so a key
+    /// `tv_root` of `settings` still replaces it (phase 4 design part 7.1, T42-R19). Def: phase 4 pull request 2.
+    pub fn with_shows(fake_tool: &Path, scenarios: &[&str], settings: Value) -> Harness {
+        let harness = Harness::prepared(fake_tool, scenarios, settings, true);
         harness.start();
         harness
     }
 
     /// `new`'s harness before its engine starts: the scratch folders, the scenario and stand-in copies, the recorded
-    /// transport and the `TestGuard` (`new`, `new_native`).
-    fn prepared(fake_tool: &Path, scenarios: &[&str], settings: Value) -> Harness {
+    /// transport and the `TestGuard` (`new`, `with_shows`, `new_native`); with `shows`, the Shows folder made and set
+    /// as `tv_root` among the defaults.
+    fn prepared(fake_tool: &Path, scenarios: &[&str], settings: Value, shows: bool) -> Harness {
         let folders = Folders::make();
         let tools = folders.root.join("tools");
         let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("corpus").join("scenarios");
@@ -628,6 +641,10 @@ impl Harness {
         };
         let mut defaults = folders.defaults();
         defaults["tool_paths"] = Value::Object(tool_paths);
+        if shows {
+            fs::create_dir_all(&folders.shows).expect("the harness makes its Shows folder");
+            defaults["tv_root"] = Value::String(folders.shows.display().to_string());
+        }
         let lookups_wait = Arc::new(AtomicBool::new(true));
         let spawn_hooks = SpawnHooks::default();
         let spawns = Arc::new(Mutex::new(Vec::new()));
@@ -964,6 +981,36 @@ impl Harness {
         content_hash(&files).expect("a synthetic volume has a fingerprint")
     }
 
+    /// Records the lookup answers of `disc`, built as `insert` builds it (T42-R19): its fingerprint URL answers
+    /// `discdb_body` with 200, its disc ID URL 404, and each search of its name (the cleaned name, and the tagged one
+    /// when the two differ once folded) the merged scenarios' `tmdb-search-empty.json` with 200. A synthetic disc's
+    /// lookups are otherwise unrecorded, so this is how a test gives the season's second disc its own TheDiscDB answer.
+    /// Def: phase 4 pull request 2.
+    pub fn answer_disc(&self, disc: &str, discdb_body: &str) {
+        self.deliver();
+        let root = self.volume(disc);
+        let files = list_files(&root).expect("the harness lists its volume");
+        let unit_key = unit_key_file(&files).and_then(|key| fs::read(root.join(&key.path)).ok());
+        let label = match self.disc.as_ref().filter(|(name, _)| name == disc) {
+            Some((_, spec)) => label_of(spec),
+            None => disc.to_ascii_uppercase(),
+        };
+        let meta = disc_meta(&files, &label, unit_key.as_deref(), 0);
+        let bdmt = fs::read_to_string(root.join("BDMV/META/DL/bdmt_eng.xml")).ok().and_then(|text| bdmt_name(&text));
+        let name = disc_name(bdmt.as_deref(), Some(&label)).expect("the disc has a name");
+        let fingerprint = meta.fingerprint.expect("the disc has a fingerprint");
+        self.http.answer(&dischash_url(&fingerprint), 200, discdb_body.as_bytes());
+        if let Some(disc_id) = meta.disc_id {
+            self.http.answer(&discid_url(&disc_id), 404, b"");
+        }
+        let empty = self.tools.join("tmdb-search-empty.json");
+        let empty = fs::read(&empty).unwrap_or_else(|error| panic!("{}: {error}", empty.display()));
+        self.http.answer(&search_url(&name.cleaned), 200, &empty);
+        if name.has_tagged_form() {
+            self.http.answer(&search_url(&name.tagged), 200, &empty);
+        }
+    }
+
     /// The job folders holding a state.json, sorted (design part 7.3). Def: T22. Use: T22 to T29.
     pub fn job_ids(&self) -> Vec<String> {
         self.deliver();
@@ -1117,6 +1164,13 @@ impl Harness {
     pub fn library(&self) -> &Path {
         self.deliver();
         &self.library
+    }
+
+    /// The Shows folder, `<root>/library/shows`: `tv_root` and made for a harness of `with_shows`, never made
+    /// otherwise (phase 4 design part 7.1, T42-R19). Def: phase 4 pull request 2.
+    pub fn shows(&self) -> PathBuf {
+        self.deliver();
+        self.shows.clone()
     }
 
     /// `<data>/jobs/<id>` (design part 7.1). Def: T22. Use: T22 to T29.
@@ -1491,7 +1545,7 @@ impl Harness {
     /// `new_native`'s body; `webhook_sink` leaves `NativeOptions.notify` None (`new_native_with_webhook_sink`).
     fn native_with(fake_tool: &Path, scenarios: &[&str], settings: Value, pipe: &str, webhook_sink: bool) -> Harness {
         let slot = NativeSlot::take();
-        let mut harness = Harness::prepared(fake_tool, scenarios, settings);
+        let mut harness = Harness::prepared(fake_tool, scenarios, settings, false);
         harness.native_slot = Some(slot);
         let name = pipe.strip_prefix(r"\\.\pipe\").unwrap_or_else(|| panic!("{pipe} is not a pipe's name"));
         let mutex = format!(r"Global\{name}");
@@ -1669,12 +1723,13 @@ impl Drop for Harness {
 }
 
 /// The harness's scratch folders, `<temp>/engine-harness-<pid>-<n>/{data, staging, library/Movies, tuning, volumes}`,
-/// made empty (PF-2 names the root).
+/// made empty (PF-2 names the root), and the path of the Shows folder `library/shows`, made only by `with_shows`.
 struct Folders {
     root: PathBuf,
     data: PathBuf,
     staging: PathBuf,
     library: PathBuf,
+    shows: PathBuf,
     tuning: PathBuf,
     volumes: PathBuf,
 }
@@ -1689,6 +1744,7 @@ impl Folders {
             data: root.join("data"),
             staging: root.join("staging"),
             library: root.join("library").join("Movies"),
+            shows: root.join("library").join("shows"),
             tuning: root.join("tuning"),
             volumes: root.join("volumes"),
             root,
@@ -1722,6 +1778,7 @@ impl Folders {
             data: self.data,
             staging: self.staging,
             library: self.library,
+            shows: self.shows,
             tuning: self.tuning,
             volumes: self.volumes,
             tools: runner.tools,

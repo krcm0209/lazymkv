@@ -2,10 +2,10 @@
 //! licence code) it records across restarts, each tool's path, version and where it was found, with mkvmerge, ffprobe
 //! and ffmpeg judged against their minimum versions (S80 as amended by call 9 of pull request 6's notes, decision E1,
 //! Rulings T6-R4, T6-R5) and a tool whose version run did not complete failing its check (the review of pull request
-//! #21 (X3)), the write, rename and delete probe of the three roots, the TMDb token's check, the two webhooks'
-//! connection checks (Ruling T4-R14), and what a `retry` re-checks for a waiting job. Every run is recorded
-//! capture-style under `<data>/selftest/` (design part 7.2). The owner thread runs none of this itself: it hands each
-//! self-test and re-check to a thread of its own (design part 4.4).
+//! #21 (X3)), the write, rename and delete probe of the three roots and of `tv_root` when it is set (T42-R16), the
+//! TMDb token's check, the two webhooks' connection checks (Ruling T4-R14), and what a `retry` re-checks for a
+//! waiting job. Every run is recorded capture-style under `<data>/selftest/` (design part 7.2). The owner thread runs
+//! none of this itself: it hands each self-test and re-check to a thread of its own (design part 4.4).
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -165,11 +165,12 @@ pub(crate) fn not_checked(name: &str) -> SelfTestCheck {
 }
 
 /// The self-test a start shows until the first `run_selftest` (S80): `makemkv`, the check at start, then the other
-/// ten checks `not_checked`, in S80's order: the nine of S80, then one per webhook secret (Ruling T4-R14).
-/// Def: T26. Use: T26.
+/// eleven checks `not_checked`, in S80's order: the nine of S80 with `tv_root` after `movies_root` (T42-R16), then one
+/// per webhook secret (Ruling T4-R14). Def: T26. Use: T26. Changed: phase 4 pull request 2 (`tv_root`).
 pub(crate) fn first_selftest(makemkv: SelfTestCheck) -> SelfTest {
-    let others = ["mkvmerge", "ffprobe", "ffmpeg", "java", "staging_root", "tuning_root", "movies_root", "tmdb_token"];
-    let names = others.into_iter().chain(WEBHOOK_SECRETS);
+    let roots = ["staging_root", "tuning_root", "movies_root", "tv_root"];
+    let others = ["mkvmerge", "ffprobe", "ffmpeg", "java"].into_iter().chain(roots).chain(["tmdb_token"]);
+    let names = others.chain(WEBHOOK_SECRETS);
     SelfTest { checks: std::iter::once(makemkv).chain(names.map(not_checked)).collect() }
 }
 
@@ -421,6 +422,24 @@ pub(crate) fn root_check(
         Err(error) => (false, error),
     };
     SelfTestCheck { path: Some(root.to_string()), ..check(name, ok, detail) }
+}
+
+/// The detail of the `tv_root` check when `tv_root` is not set: the check passes, as an unset webhook does, because a
+/// TV disc is held until it is set (T42-R16, sentence 7). Def: phase 4 pull request 2.
+pub(crate) const TV_ROOT_NOT_SET: &str = "tv_root is not set; a TV disc is held until it is";
+
+/// The self-test's check of `tv_root` (T42-R16): set, `root_check` probes it as a library root, inside its
+/// `.lazymkv-partial` (sentence 6); unset, it passes with `TV_ROOT_NOT_SET` and asks nothing of a share.
+/// Def: phase 4 pull request 2.
+pub(crate) fn tv_root_check(
+    root: Option<&str>,
+    shares: &dyn ShareConnector,
+    down: &mut BTreeMap<String, String>,
+) -> SelfTestCheck {
+    match root {
+        Some(_) => root_check("tv_root", root, true, shares, down),
+        None => check("tv_root", true, TV_ROOT_NOT_SET.to_string()),
+    }
 }
 
 /// The words of a transport error, for a check's detail.
@@ -677,10 +696,10 @@ impl CheckEnv {
     }
 
     /// Every check of spec 13's self-test that needs no disc, in S80's order: the MakeMKV check (`busy` while a
-    /// `makemkvcon` runs), mkvmerge, ffprobe, ffmpeg, java, the three roots, the TMDb token and the two webhooks
-    /// (design part 9.4, S53; design part 8.6, Ruling T4-R14).
+    /// `makemkvcon` runs), mkvmerge, ffprobe, ffmpeg, java, the three roots, `tv_root` (`tv_root_check`, T42-R16), the
+    /// TMDb token and the two webhooks (design part 9.4, S53; design part 8.6, Ruling T4-R14).
     /// `listed` runs once the MakeMKV check has ended, so the owner can free the disc-phase token the check holds
-    /// (Ruling R26.c1). The three root checks share one `down` map, made here, so a share that did not answer is asked
+    /// (Ruling R26.c1). The root checks share one `down` map, made here, so a share that did not answer is asked
     /// once in this self-test; nothing is kept across self-tests or shared with jobs and re-checks (review round 1 of
     /// pull request 3, R36). Def: T26. Use: T26.
     pub(crate) fn selftest(&self, settings: &Settings, busy: bool, listed: &dyn Fn()) -> SelfTest {
@@ -693,6 +712,7 @@ impl CheckEnv {
         checks.push(root_check("staging_root", settings.staging_root.as_deref(), false, shares, &mut down));
         checks.push(root_check("tuning_root", settings.tuning_root.as_deref(), false, shares, &mut down));
         checks.push(root_check("movies_root", settings.movies_root.as_deref(), true, shares, &mut down));
+        checks.push(tv_root_check(settings.tv_root.as_deref(), shares, &mut down));
         checks.push(token_check(self.http.as_ref(), self.secrets.get("tmdb_token").as_deref()));
         for name in WEBHOOK_SECRETS {
             checks.push(webhook_check(self.http.as_ref(), name, self.secrets.get(name).as_deref()));
@@ -964,15 +984,41 @@ mod tests {
         assert!(http.connects().is_empty());
     }
 
+    /// T42-R16: `tv_root` is the ninth of twelve checks, after `movies_root`.
     #[test]
-    fn a_start_lists_the_webhook_checks_as_not_checked() {
+    fn a_start_lists_the_twelve_checks_as_not_checked() {
         let first = first_selftest(not_checked("makemkvcon"));
         let names: Vec<&str> = first.checks.iter().map(|check| check.name.as_str()).collect();
         assert_eq!(names, ["makemkvcon", "mkvmerge", "ffprobe", "ffmpeg", "java", "staging_root", "tuning_root",
-                           "movies_root", "tmdb_token", "ha_webhook_url", "webhook_url"]);
+                           "movies_root", "tv_root", "tmdb_token", "ha_webhook_url", "webhook_url"]);
         for check in &first.checks[1..] {
             assert_eq!((check.ok, check.detail.as_str()), (false, "not checked since the engine started"), "{}", check.name);
         }
+    }
+
+    /// T42-R16: an unset `tv_root` passes with sentence 7, as an unset webhook passes.
+    #[test]
+    fn an_unset_tv_root_passes_and_says_so() {
+        let check = tv_root_check(None, &FakeShares::new(), &mut BTreeMap::new());
+        assert_eq!(check, super::check("tv_root", true, TV_ROOT_NOT_SET.to_string()));
+        assert_eq!(TV_ROOT_NOT_SET, "tv_root is not set; a TV disc is held until it is");
+    }
+
+    /// T42-R16, sentence 6: a set `tv_root` is probed as `movies_root` is, inside its `.lazymkv-partial`, which is
+    /// left empty and is the only thing made.
+    #[test]
+    fn a_set_tv_root_is_probed_inside_lazymkv_partial() {
+        let s = Scratch::new("probe-tv");
+        let root = s.0.to_str().unwrap();
+        let check = tv_root_check(Some(root), &FakeShares::new(), &mut BTreeMap::new());
+        let partial = s.0.join(".lazymkv-partial");
+        assert_eq!(check.name, "tv_root");
+        assert!(check.ok, "{}", check.detail);
+        assert_eq!(check.detail, format!("{} takes a write, a rename and a delete", partial.display()));
+        assert_eq!(check.path.as_deref(), Some(root));
+        assert!(partial.is_dir());
+        assert_eq!(std::fs::read_dir(&partial).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(&s.0).unwrap().count(), 1);
     }
 
     /// A job waiting in AwaitingShare to return to `return_to`, with no plan (Ruling S81).

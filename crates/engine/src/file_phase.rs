@@ -521,19 +521,31 @@ pub(crate) fn library_unread(path: &NamedPath, error: &io::Error) -> String {
 /// share that does not answer is Err(`<folder> did not answer within <n> s`) after the limit, `<folder>` being the
 /// same film's folder, with `timed_out` set: Decide then waits for the share (T35-E28). Every other error has
 /// `timed_out` unset.
-/// Def: T24, its errors T3-18, its bound T35-6. Use: T24, T35-6. Changed: whole-branch review B1.
+///
+/// Changed (T42-R17, Z4-19): with `episode`, the title is filed as an episode, and only `path_collision` is read: the
+/// final path's metadata (and `is_own`'s of the same path). No folder is listed, since an episode has no edition, and
+/// every other fact is its default. A film's read (`episode` false) is as before.
+/// Def: T24, its errors T3-18, its bound T35-6. Use: T24, T35-6. Changed: whole-branch review B1; phase 4 pull
+/// request 2 (`episode`).
 pub(crate) fn library_facts(
     shares: &Arc<dyn ShareConnector>,
     path: &NamedPath,
     style: EditionStyle,
     own: &[FiledFile],
+    episode: bool,
 ) -> Result<LibraryFacts, Unlisted> {
     let (read, owned, folder) = (path.clone(), own.to_vec(), film_folder(path));
-    bounded_listing(shares, &folder, &folder.display().to_string(), move || read_library_facts(&read, style, &owned))
+    let facts = move || read_library_facts(&read, style, &owned, episode);
+    bounded_listing(shares, &folder, &folder.display().to_string(), facts)
 }
 
-/// `library_facts`' reads, with no bound.
-fn read_library_facts(path: &NamedPath, style: EditionStyle, own: &[FiledFile]) -> Result<LibraryFacts, String> {
+/// `library_facts`' reads, with no bound; with `episode`, the final path's alone.
+fn read_library_facts(
+    path: &NamedPath,
+    style: EditionStyle,
+    own: &[FiledFile],
+    episode: bool,
+) -> Result<LibraryFacts, String> {
     let folder = film_folder(path);
     let unread = |error: io::Error| library_unread(path, &error);
     // Read without following a link, so anything at the path is seen, a dangling link included.
@@ -543,7 +555,7 @@ fn read_library_facts(path: &NamedPath, style: EditionStyle, own: &[FiledFile]) 
         Err(error) => return Err(unread(error)),
     };
     let mut facts = LibraryFacts { path_collision, ..LibraryFacts::default() };
-    let Some(film) = path.components.first() else {
+    let Some(film) = path.components.first().filter(|_| !episode) else {
         return Ok(facts);
     };
     let entries = match fs::read_dir(&folder) {
@@ -1257,7 +1269,7 @@ mod tests {
     /// `library_facts` over shares that answer at once, its Err as its sentence.
     fn facts(path: &NamedPath, style: EditionStyle, own: &[FiledFile]) -> Result<LibraryFacts, String> {
         let shares: Arc<dyn ShareConnector> = Arc::new(lazymkv_platform::fakes::FakeShares::new());
-        library_facts(&shares, path, style, own).map_err(|error| {
+        library_facts(&shares, path, style, own, false).map_err(|error| {
             assert!(!error.timed_out, "{error:?}");
             error.message
         })
@@ -1273,7 +1285,7 @@ mod tests {
         let limit = std::time::Duration::from_millis(100);
         let shares: Arc<dyn ShareConnector> = Arc::new(lazymkv_platform::Bounded::new(Arc::clone(&fake) as _, limit));
         let gate = fake.stall_listings(&path.root);
-        let error = library_facts(&shares, &path, EditionStyle::Jellyfin, &[]).unwrap_err();
+        let error = library_facts(&shares, &path, EditionStyle::Jellyfin, &[], false).unwrap_err();
         gate.release();
         let message = format!("{} did not answer within 0.1 s", s.0.join(&path.components[0]).display());
         assert_eq!(error, Unlisted { message, timed_out: true });
@@ -1334,6 +1346,59 @@ mod tests {
         std::fs::write(&folder, b"").unwrap();
         let error = facts(&path, EditionStyle::Jellyfin, &[]).unwrap_err();
         assert!(error.starts_with(&format!("the library folder {} could not be read: ", folder.display())), "{error}");
+    }
+
+    /// An episode's final path under `root`: `<show>/Season 01/<show stem> - S01E01 - First.mkv` (all made up).
+    fn episode_path(root: &std::path::Path) -> NamedPath {
+        let show = "Stand-in Show (2011) {tmdb-900201}".to_string();
+        let components = vec![show, "Season 01".to_string(), "Stand-in Show (2011) - S01E01 - First.mkv".to_string()];
+        let root = root.to_str().unwrap().to_string();
+        NamedPath { path: join(&root, &components), root, components }
+    }
+
+    /// The show folder of `path` holding a loose file with a cut's name (an edition, as a film folder's would be) and a
+    /// season folder holding another episode.
+    fn show_folder_with_a_cut(s: &Scratch, path: &NamedPath) {
+        let show = &path.components[0];
+        s.write(&format!("{show}/{show} - 2160p Extended Cut.mkv"), "x");
+        s.write(&format!("{show}/Season 01/Stand-in Show (2011) - S01E02 - Second.mkv"), "x");
+    }
+
+    /// T42-R17 (Z4-19): an episode's library read asks only whether its final path exists. The show folder is not
+    /// listed, so a cut-named file in it gives no edition fact, and every fact but `path_collision` is its default.
+    #[test]
+    fn an_episode_reads_only_its_final_path() {
+        let s = Scratch::new("episode-facts");
+        let path = episode_path(&s.0);
+        show_folder_with_a_cut(&s, &path);
+        let shares: Arc<dyn ShareConnector> = Arc::new(lazymkv_platform::fakes::FakeShares::new());
+        let read = |path: &NamedPath| library_facts(&shares, path, EditionStyle::Jellyfin, &[], true).unwrap();
+        assert_eq!(read(&path), LibraryFacts::default());
+        s.write(&path.components.join("/"), "x");
+        assert_eq!(read(&path), LibraryFacts { path_collision: true, ..LibraryFacts::default() });
+        assert_eq!(read_library_facts(&path, EditionStyle::Jellyfin, &[], true).unwrap(), read(&path));
+    }
+
+    /// T42-R17: a film's read is unchanged: it still lists the film's folder for the edition facts.
+    #[test]
+    fn a_films_library_read_is_unchanged() {
+        let s = Scratch::new("film-facts-unchanged");
+        let path = film_path(&s.0);
+        let folder = path.components[0].clone();
+        s.write(&format!("{folder}/{}", path.components[1]), "x");
+        s.write(&format!("{folder}/{folder} - 2160p Extended Cut.mkv"), "x");
+        let expected = LibraryFacts {
+            folder_has_edition_named_file: true,
+            earlier_edition_names: [
+                ("extended cut".to_string(), "Extended Cut".to_string()),
+                ("theatrical".to_string(), String::new()),
+            ]
+            .into(),
+            path_collision: true,
+            copy_labels_taken: 0,
+        };
+        assert_eq!(facts(&path, EditionStyle::Jellyfin, &[]).unwrap(), expected);
+        assert_eq!(read_library_facts(&path, EditionStyle::Jellyfin, &[], false).unwrap(), expected);
     }
 
     /// The record of the file at `path` as File writes it (ruling T33-R4), its size `size_off` bytes larger.

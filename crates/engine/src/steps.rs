@@ -19,7 +19,9 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use lazymkv_clients::{run_round, HttpTransport, LookupBook, LookupState, PendingReason};
 use lazymkv_core::audio::rule::RULE_VERSION;
-use lazymkv_core::decision::{remember, same_path_reviews, Disposition, FileDecision, COPY_LABEL_MAX, KEEP_BOTH_COPY};
+use lazymkv_core::decision::{
+    filed_role, remember, same_path_reviews, Disposition, FileDecision, COPY_LABEL_MAX, KEEP_BOTH_COPY,
+};
 use lazymkv_core::disc::{disc, equal_titles, match_in_copy, same_scan_title, Disc, Title, TitleSource};
 use lazymkv_core::ipc::{job_summary, OutputStream, CANCELLED};
 use lazymkv_core::job::{decision_done, Action, Event, Failure, FailureClass, OutputCause, State, Tool};
@@ -2905,7 +2907,8 @@ impl Step<'_> {
     /// P3-T11b). The decision fed is the document's (Ruling R24.3). Both reads leave out the job's own files
     /// (`own_files`; design part 7, Z26). Err is the reason the inputs, the library facts (`library_facts`' error,
     /// Ruling W22, or `free_copy`'s) or the decision could not be made; only a library listing that did not answer
-    /// within the share limit is an Err with `timed_out` set (T35-E28).
+    /// within the share limit is an Err with `timed_out` set (T35-E28). The library read is an episode's, of its final
+    /// path alone, when the title is filed as an episode (`filed_role`, the owner's Assign titles counted; T42-R17).
     fn title_doc(&self, ctx: &Ctx, plan: &Plan, key: &str) -> Result<DecideDoc, Unlisted> {
         let own = own_files(&self.job.record);
         let probes = lock(&self.steps.probes).get(&(self.id.to_string(), key.to_string())).cloned();
@@ -2919,6 +2922,9 @@ impl Step<'_> {
                 inputs
             }
         };
+        let planned = plan.titles.iter().find(|title| title.key == key);
+        let filed = planned.map(|planned| filed_role(planned, inputs.overrides.as_ref()));
+        let episode = matches!(filed, Some(Ok(PlannedRole::Episode(_))));
         let mut seen = vec![inputs.library.clone()];
         let mut read_at: Option<String> = None; // the path whose facts `inputs.library` holds
         loop {
@@ -2942,7 +2948,8 @@ impl Step<'_> {
             let style = self.job.settings.edition_style;
             read_at = path.as_ref().map(|named| named.path.clone());
             let shares = &self.steps.shares;
-            let facts = path.map(|path| library_facts(shares, &path, style, &own)).transpose()?.unwrap_or_default();
+            let facts =
+                path.map(|path| library_facts(shares, &path, style, &own, episode)).transpose()?.unwrap_or_default();
             if seen.contains(&facts) {
                 return Ok(doc);
             }

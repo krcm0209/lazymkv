@@ -2587,7 +2587,7 @@ fn the_engine_runs_the_makemkv_check_at_start_into_the_snapshot() {
     assert_eq!(makemkv["busy"], json!(false));
     let names: Vec<&str> = snapshot["selftest"]["checks"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
     assert_eq!(names, ["makemkvcon", "mkvmerge", "ffprobe", "ffmpeg", "java", "staging_root", "tuning_root",
-                       "movies_root", "tmdb_token", "ha_webhook_url", "webhook_url"]);
+                       "movies_root", "tv_root", "tmdb_token", "ha_webhook_url", "webhook_url"]);
     assert!(h.http().connects().is_empty(), "a start opens no connection (S80)");
 }
 
@@ -2992,6 +2992,21 @@ fn a_selftest_probes_each_library_root_inside_lazymkv_partial() {
     for name in ["staging_root", "tuning_root", "movies_root"] { assert_eq!(check(&result, name)["ok"], json!(true), "{name}"); }
     assert!(h.library().join(".lazymkv-partial").is_dir());
     let left: Vec<_> = fs::read_dir(h.library()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left, vec![std::ffi::OsString::from(".lazymkv-partial")]);
+}
+
+/// T42-R16: a set `tv_root` is probed inside its `.lazymkv-partial`, and nothing else is left in the Shows folder.
+#[test]
+fn a_selftest_probes_the_shows_folder_when_it_is_set() {
+    let h = Harness::with_shows(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &["movie-direct"], settings());
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let result = c.ok("run_selftest", Value::Null);
+    let found = check(&result, "tv_root");
+    assert_eq!(found["ok"], json!(true), "{found}");
+    assert_eq!(found["path"], json!(h.shows().to_str().unwrap()));
+    assert!(h.shows().join(".lazymkv-partial").is_dir());
+    let left: Vec<_> = fs::read_dir(h.shows()).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(left, vec![std::ffi::OsString::from(".lazymkv-partial")]);
 }
 
