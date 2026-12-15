@@ -8,3 +8,5 @@ crates/ctl/crate-notices.txt -text
 LICENSE -text
 # The packaging scripts and manifest feed the inputs' digest, so LF on every checkout, Windows included (T6-R6).
 packaging/** text eol=lf
+# Agent mode's three briefs are built into the program as checked out, so LF on every checkout, Windows included.
+crates/tools/src/menu_run/briefs/*.md text eol=lf

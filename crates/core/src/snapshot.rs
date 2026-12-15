@@ -70,7 +70,7 @@ fn has_java_menu(files: &[DiscFile]) -> bool {
 /// than `MENU_FILE_PATH_MAX` bytes. Also (KF-E2) a part that, cut at its first dot and compared ignoring ASCII case,
 /// is a Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM0` to `COM9`, `LPT0` to `LPT9`), because on Windows such
 /// a name opens a device, not a file.
-fn menu_file_name_refused(path: &str) -> bool {
+pub fn menu_file_name_refused(path: &str) -> bool {
     path.len() > MENU_FILE_PATH_MAX
         || path.split('/').any(|part| {
             is_windows_device_name(part.split('.').next().unwrap_or(""))

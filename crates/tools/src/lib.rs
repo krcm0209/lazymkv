@@ -7,12 +7,14 @@ pub mod ffmpeg;
 /// 5.3, 5.7, 5.11). Def: T14, T5-13. Use: T24, T5-14, T5-17.
 pub mod ffprobe;
 mod lookup;
-/// Building a menu map from an agent's answers (agent mode step 4). Def: MB-4.
-pub mod menu_build;
-mod menu_files;
 /// The makemkvcon drivers: the drive listing, the scan, the rip and the whole-disc copy (design parts 5.3, 5.4, 5.6;
 /// spec 6.3). Def: T13, T36-5. Use: T23, T26.
 pub mod makemkv;
+/// Building a menu map from an agent's answers (agent mode step 4). Def: MB-4.
+pub mod menu_build;
+mod menu_files;
+/// Sessions through a contained runtime and the disc tree they play (agent mode step 4, pull request 2).
+pub mod menu_run;
 /// The mkvmerge drivers: the identification, the remux and step 10's subtitle extraction (design parts 5.3, 5.7,
 /// 5.11). Def: T14, T5-13. Use: T23, T24, T5-14.
 pub mod mkvmerge;

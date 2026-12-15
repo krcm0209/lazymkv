@@ -256,6 +256,19 @@ jobs:
         if: runner.os != 'Linux'
         run: cargo test --workspace --exclude lazymkv-ocr --locked
 
+      # ST-12: the two Windows programs of agent mode's session tool, as this job built them (the test build puts every
+      # package's programs in target/debug), kept 14 days so that the Windows step can take them from here.
+      - name: Keep the Windows menu programs
+        if: matrix.os == 'windows-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: menu-tools-windows
+          path: |
+            target/debug/lazymkv-dev.exe
+            target/debug/lazymkv-menu.exe
+          retention-days: 14
+          if-no-files-found: error
+
       # Only lazymkv-ocr links rten: lazymkvctl carries the model bytes alone, the engine starts the worker process, and
       # lazymkv-dev links it only with --features ocr-trial (notes A2, E3, call 23; K1). cargo tree either reports that
       # rten matches no package in the package's graph or prints its inverse tree; neither may start a line with rten.
