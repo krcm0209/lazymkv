@@ -15,15 +15,20 @@ under "What the user's set-up must hold".
 ## What the agent program is started with
 
 **The command line.** The user gives a command for each role (or one for all): a list whose first item is the program
-and whose other items are its arguments. For example, a list of three items, a program, `--task-file` and `{brief}`.
+and whose other items are its arguments. For example, a list of three items, the full path of a program, `--task-file`
+and `{brief}`.
 
-- The program is started as it is written. It is not looked up on a search path, and nothing runs through a shell.
+- The program must be a full path, and it is started as it is written: lazymkv does not look it up, it hands the full
+  path to the system. A bare name or a relative path is refused (`the agent command's program is not a full path`).
+- The program must not be a batch file: a program whose name ends in `.bat` or `.cmd` (in any letters) is refused on
+  every system (`the agent command's program is a batch file`), because Windows would run it through `cmd.exe`. A user
+  whose agent is started by a script names the program that runs the script, with the script as an argument.
 - `{brief}` is replaced, wherever it stands in an argument, by the full path of the role's brief, and `{work}` by the
   full path of the role's work folder. A path is put in as it is spelled, not turned into another form of it. A path
   that holds a space reaches the program whole, as part of one argument.
-- A command that never names `{brief}`, whose program is empty or holds a placeholder, or that is empty, is refused
-  before anything is made. `{work}` may be left out: the program is started in its work folder, and the brief lies in
-  it.
+- A command that never names `{brief}`, whose program is empty, holds a placeholder, is not a full path or is a batch
+  file, or that is empty, is refused before anything is made. `{work}` may be left out: the program is started in its
+  work folder, and the brief lies in it.
 - A role without a command of its own takes the explorer's.
 
 **The current folder** is the role's work folder, `RUN/ROLE/work`. It holds the brief, `BRIEF.md`; the explorer's
@@ -39,7 +44,9 @@ list's separator, or is not plain text) is refused.
 
 - On Windows the program gets only the system's usual named variables (the ones lazymkv's process runner passes to
   every program it starts), `PATH` as above and `NoDefaultCurrentDirectoryInExePath` set to `1`, so that a bare name
-  is not looked up in the current folder. A variable of the user's own, such as a key for the model's service,
+  is not looked up in the current folder by the programs that honour it (`cmd.exe` and the system's own look-up). What
+  holds for every program is the check after the role: a work folder that holds an entry named like the command makes
+  the role void. A variable of the user's own, such as a key for the model's service,
   is not passed on: an agent program that takes its key from a variable of the user's does not get it, and has to
   read it from a place of its own, such as a file or the system's credential store.
 - On Unix the program inherits the environment of the program that runs lazymkv, with `PATH` as above. A key in that
@@ -63,8 +70,9 @@ These hold for every agent program, and each is checked by code (SA-8 to SA-11).
 - It gives the program one command only: `lazymkv-menu`, bound to one role of one job, which counts the role's
   sessions, refuses a session beyond its limit and plays the disc's menu inside the contained runtime.
 - It ends the program at its time stop, and on Windows its whole tree of processes. When the program has ended, it
-  closes the command's state, which waits for a command still running. If the state then still marks a session, or
-  cannot be read, it waits the session's seconds and 120 more before anything else happens. A build stage never starts
+  closes the command's state, which waits for a command still running, but for no longer than the session's seconds and
+  120 more: a state that something holds longer cannot be read. If the state then still marks a session, or cannot be
+  read, it waits the rest of the session's seconds and 120 more before anything else happens. A build stage never starts
   while a contained process of any session may still run.
 - It counts the role's session folders itself, below the runtime's own folder: an explorer may have at most its limit
   of folders named `eNNN`; a checker at most its limit of folders named `v-ID-K` for each id it was given; anything
@@ -72,13 +80,15 @@ These hold for every agent program, and each is checked by code (SA-8 to SA-11).
 - It looks at the work folder after the role: an entry named like the command (`lazymkv-menu`, with any extension, in
   any letters) makes the role void, as does a work folder that is a link or cannot be listed.
 - It makes the role void when the command's state says a session left a process running or cannot be read.
-- It reads the answer as a plain file (not a link, one link) of at most 1 MiB, parses it as its role's form, and copies
-  the bytes it parsed to a new file in the role's folder. Every later stage reads only that copy, never the file in
-  the work folder, which the agent could change after.
+- It reads the answer as a plain file with one link, not a symbolic link, of at most 1 MiB, parses it as its role's
+  form, and copies the bytes it parsed to a new file in the role's folder. Every later stage reads only that copy, never
+  the file in the work folder, which the agent could change after.
 - It plays Play's check itself and reads the guard's label pictures with its own text recognition, so that no claim of
   the agent is taken on its word alone (design part 10).
-- It copies the sessions' logs into the run folder and compares the copies before it removes anything, and it removes
-  what it made: the job's session folders and the two copies of the command (`menu-command.md`).
+- It copies the sessions' logs into the run folder and compares the copies before it removes the session folders, and
+  it removes what it made: the job's session folders and the two copies of the command (`menu-command.md`). The two
+  copies of the command are removed in any case; the session folders are kept when a copy of a log failed, and when a
+  session left a process running, since that process may still be writing its session's log.
 
 ## What the user's set-up must hold
 

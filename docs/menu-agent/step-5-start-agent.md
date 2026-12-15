@@ -1,14 +1,14 @@
 # Agent mode, step 5, first pull request: starting the agent
 
-These are the notes of the first pull request of step 5 of agent mode, branch `claude/agent-mode-start-agent`. The plan
-is `docs/superpowers/plans/2026-12-15-menu-agent-mode-start-agent.md` ("the plan"). The design is
+These are the notes of the first pull request of step 5 of agent mode. The plan is
+`docs/superpowers/plans/2026-12-15-menu-agent-mode-start-agent.md` ("the plan"). The design is
 `docs/superpowers/specs/2026-12-04-menu-agent-mode-design.md` ("the design"). The notes of step 4 are
 `docs/menu-agent/step-4-map-builder.md` and `docs/menu-agent/step-4-session-tool.md`. The notes are written for the
 owner and for whoever builds the rest of step 5. "Ruling" below means a decision with its reason and its cost if it is
 wrong. The plan's rulings are named SA-1 to SA-22; the rulings made while the build ran are named SB-1 onward in their
-own place below. What the agent program is started with is `docs/menu-agent/agent-harness.md`; the verb, the run folder,
-`run.json` and the fixed sentences are in `docs/menu-agent/menu-command.md` ("The verb `menu run`"). These notes do not
-repeat them.
+own place below, the rulings of the whole-branch review's fixes among them (SB-19 onward). What the agent program is
+started with is `docs/menu-agent/agent-harness.md`; the verb, the run folder, `run.json` and the fixed sentences are in
+`docs/menu-agent/menu-command.md` ("The verb `menu run`"). These notes do not repeat them.
 
 These notes are a first form. The first half is what the pull request holds and does not hold, the rulings and the
 known limits. The three sections at the end, the proofs, are filled in by the proofs when they have been run.
@@ -28,7 +28,8 @@ and to make a map from what it hands in. It runs one disc, as a library function
 - **The guard's frames** (`guard.rs`): the label pictures read by lazymkv's own text recognition worker through a new
   frame form of `lazymkv-ocr`, which reads each picture twice, as its luma and as the luma turned over.
 - **One disc's run** (`run.rs`): the nine stages in their order, `run.json` written whole after each, the logs copied
-  and read back before the job's session folders are removed.
+  and read back before the job's session folders are removed, and those folders kept when a session left a process
+  running.
 - **The split of the map builder's `build_all`** into its stages (`menu_build::Build`), so that a role can start
   between them. `build_all` gives what it gave.
 - **The verb `lazymkv-dev menu run`** and its documents: `agent-harness.md`, `menu-command.md`, and these notes.
@@ -61,17 +62,19 @@ wording the difference is said.
 - **SA-2 (where the code lives).** As written: `lazymkv-tools::menu_agent` and `lazymkv-dev menu run`; no new package,
   and `Cargo.lock` does not change.
 - **SA-3 (priority).** As written: the agent is started at normal priority.
-- **SA-4 (the time stops).** As written: explorer 5,400 s and 150 sessions, checker 3,600 s, reader 900 s, disc 10,800 s,
-  replays three an entry; a role's stop is the smaller of its own and what is left of the disc's. The difference: a
-  role that the disc's remaining time cut ends with the role's own sentence, `ended at the time stop`, and not `the
-  disc's time stop`, which only a cancel or an over-long disc found before a stage gets (see the limits).
+- **SA-4 (the time stops).** As written: explorer 5,400 s and 150 sessions, checker 3,600 s, reader 900 s, disc 10,800
+  s, replays three an entry; a role's stop is the smaller of its own and what is left of the disc's. A role that the
+  disc's remaining time cut fails the run with `the disc's time stop`; its record keeps the role's own end, `ended at
+  the time stop`. The guard stage is not bounded by the disc's time (SB-23).
 - **SA-5 (failures).** As written: any role that ends without an accepted answer fails the run at its stage, nothing
   starts twice, an interrupted run is not taken up again. An addition: a role that `run_role` refused before the start
-  fails the run with the one sentence `the role cannot be run` (SB-6).
+  fails the run with the one sentence `the role cannot be run` (SB-6); such a role is still recorded, with that end,
+  and printed as `ROLE ROLE seconds=0 sessions=0 end=void`.
 - **SA-6 (the command line).** As written: a list, the two placeholders replaced wherever they stand in an argument,
   full paths as spelled, the explorer's command for a role without one, refusals before anything is made. The
-  difference: a command folder that cannot stand as one entry of a search path is refused too (SB-9), and the refusals
-  of every role's command are made in the first stage, before the run folder.
+  difference: a command folder that cannot stand as one entry of a search path is refused too (SB-9), the refusals of
+  every role's command are made in the first stage, before the run folder, and the program must be a full path that
+  is not a batch file (SB-19, SB-20).
 - **SA-7 (the role's output).** As written: two files in the role's folder, each up to 64 MiB, the rest read and
   dropped, `cut` in the record.
 - **SA-8 (the harness).** As written for what lazymkv does: it starts the program in its work folder, puts the bound
@@ -85,18 +88,22 @@ wording the difference is said.
   system a role whose work folder holds such an entry is void. Built stricter than the wording: the name is folded up to
   its first dot, and a work folder that is a link or cannot be listed is void too (SB-11). Whether the variable does
   what it should is shown only by a Windows test in CI.
-- **SA-10 (counting sessions).** As written: after a role lazymkv lists the role's folder itself; an explorer may have at
-  most its limit of folders named `eNNN`, a checker folders `v-ID-K` for the ids it was given with `K` from 1 to the
-  limit, anything else makes the role void (`the session folder holds something else`, `more sessions than the
-  limit`). The state's own count is recorded as `used` and decides nothing.
+- **SA-10 (counting sessions).** As written: after a role lazymkv lists the role's folder itself; an explorer may have
+  at most its limit of folders named `eNNN`, a checker folders `v-ID-K` for the ids it was given with `K` from 1 to the
+  limit, anything else makes the role void (`the session folder holds something else`, `more sessions than the limit`).
+  The state's own count is recorded as `used` and decides nothing.
 - **SA-11 (the wait after a role).** As written: the state is closed, which waits for a command still running; when it
   still marks a session or cannot be read, the wait is the session's seconds and 120 more, once, and nothing cuts it
   short; a state whose last fault is `process left` makes the role void. A state that cannot be closed is void as
-  `the state cannot be read` (SB-10).
+  `the state cannot be read` (SB-10). The close does not wait for ever: its lock is tried for at most the session's
+  seconds and 120 more, and the open does not wait on a FIFO swapped in for the file; a lock not got in that time is
+  `the state cannot be read`, and that wait is the wait after the role, not added to it. Step 4's own close and read
+  are left as they were for the command and the verbs.
 - **SA-12 (Play's check).** As written: lazymkv plays the map's Play script itself as `play/v-play-1`, and again as
   `v-play-2` only when the first did not run or gave no effect; no picture is kept. Two details: a map whose Play
   script cannot be read is not checked, and a session that left a process running, a cancel or the disc's time stop
-  during the check stops the run.
+  during the check stops the run. A session that left a process running is recorded, also when a cancel or the disc's
+  time stop ended the check, and keeps the session folders (SB-21).
 - **SA-13 (text recognition that cannot run).** As written: a frame the worker cannot read counts as no role word found
   for its entry; a worker that is missing, refuses, is ended at its stop (600 s) or writes something else fails the run
   at the guard stage with `text recognition failed`; with no frame the worker is not started and need not exist.
@@ -105,12 +112,15 @@ wording the difference is said.
 - **SA-15 (the record and the logs).** As written: `run.json` rewritten whole after every stage; `log.txt`, `script.txt`
   and `stdout.txt` of every session copied into the run folder before a session folder is removed, each written new
   and read back through the plain-file read and compared; a copy that fails keeps the session folders. A session
-  folder or a role's folder that is not a real folder counts as a copy that could not be made.
+  folder or a role's folder that is not a real folder counts as a copy that could not be made. Every folder of the
+  copies is made new by the copy and looked at again before a file is written in it, so a link planted in the run
+  folder is never written through and counts as a copy that failed.
 - **SA-16 (removal).** As written: at the end of a run, also a failed one, the job's session folders under the runtime's
   root and the two copies of the command are removed; the closed state files, the work folders, the outputs and the
   map stay. The job's folder is removed only when it is a real folder whose real parent is the runtime's `run`
-  folder. A removal of the session folders that fails is recorded (`sessions_removed` false); a copy of the command
-  that cannot be removed is not.
+  folder, and not when a session left a process running (SB-21). A removal of the session folders that fails is
+  recorded (`sessions_removed` false); a copy of the command that cannot be removed is not. A copy of the command is
+  removed only through a role folder and a command folder that are real folders.
 - **SA-17 (the stand-ins).** As written: `fake-agent` and `fake-menu-command` in the `fake-tools` crate, which takes
   `lazymkv-tools` and `lazymkv-platform` as plain dependencies. As built: the stand-in agent's commands are counted from
   1 in its output, a command's standard output is printed before its standard error after it ends, and a plan it
@@ -120,8 +130,8 @@ wording the difference is said.
   are `null`. If wrong: the map records neither version; the runtime file should name them.
 - **SA-19 (the profile).** As written: the run's profile goes to every bind, to Play's check and into the map; the
   verb's flags default to region `A`, country `us` and `eng` three times.
-- **SA-20 (the played-back agent in the proofs).** To be filled in by the proofs: the free proofs start the stand-in agent
-  with plans made privately from a stored run.
+- **SA-20 (the played-back agent in the proofs).** To be filled in by the proofs: the free proofs start the stand-in
+  agent with plans made privately from a stored run.
 - **SA-21 (removal in the Windows proof).** To be filled in by the proof on Windows: the code under test removes its own
   session folders after its own compared copy.
 - **SA-22 (the Windows worker from CI).** As written: after its tests the Windows job builds `lazymkv-ocr` once as a
@@ -141,8 +151,9 @@ Each with its cost if wrong; none has been ruled on by the owner.
 - **SB-3 (the kill after the reaping).** The second use of the kill handle after a process was reaped is the role's
   start only (`launch_recorded`'s private flag); `launch`, which plays a session, is left as it was, since on Windows
   it would turn a session's `streams_open` false. The two differ in that flag and in where the bytes go.
-- **SB-4 (the helpers of `bind`).** `Made`, `failure` and `remove_made` are public in `bind.rs` so that the verb's two
-  unit tests stay unedited; `bind_program` stays in the verb. Cost: three items that are public only for a test.
+- **SB-4 (the helpers of `bind`).** `Made`, `failure` and `remove_made` are public in `bind.rs`, and hidden from the
+  documentation, so that the verb's two unit tests stay unedited; `bind_program` stays in the verb. Cost: three items
+  that are public only for a test.
 - **SB-5 (derived traits).** `Stopped`, `Recorded`, `RoleReport`, `WorkerEnd` and `GuardEnd` derive what the tests
   compare or print. `GuardEnd` derives `Debug` although its lines carry recognised text; nothing prints it.
 - **SB-6 (a refusal of `run_role`).** `run_role` makes a bind's refusal an I/O error with the refusal's sentence as its
@@ -180,7 +191,8 @@ Each with its cost if wrong; none has been ruled on by the owner.
 - **SB-17 (how a run ends).** A run that ends well early returns its own stage, so the last line is `RUN ok stage=select
   reason=no-role-choice` and not `finish`; `roles` in `run.json` is keyed by the role word; a hidden `run_disc_with`
   takes a clock so that the disc's time stop can be tested; a guard error after the list was written is `text
-  recognition failed`; the stand-in runtime was not changed.
+  recognition failed`. The stand-in runtime was not changed then; the whole-branch review's tests gave it `fault_in`,
+  which makes a fault go wrong only in a session whose folder's path holds the given text.
 - **SB-18 (the verb).** The date is today's in UTC, from the system clock through the library's existing civil-date
   function (no new crate). The last line's reason is the run's with every space made a dash and nothing else changed.
   `--agent` is read as a plain file of at most 64 KiB; a file that cannot be read or is not of the form is a failed run
@@ -188,6 +200,36 @@ Each with its cost if wrong; none has been ruled on by the owner.
   `reason=the-agent-command-is-not-of-its-form`), not a usage fault, and nothing is made. The verb prints only what
   `run_disc` gives it and its last line: no path of the agent's, no text of the agent file. A default worker beside the
   running program need not exist.
+- **SB-19 (the agent's program is a full path).** `fill`, and so the check of every role's command in the first stage
+  and `run_role`, refuses a program that is not a full path, with `the agent command's program is not a full path`.
+  lazymkv does not look the program up; it hands the full path to the system. Why: a bare name was looked up through
+  the agent's own search path on Unix, whose first entry is the command folder, and on Windows through the child's
+  search path, lazymkv's own program folder, the system folders and lazymkv's own search path; a relative name meant
+  another folder on each system. A full path removes the look-up and the current folder from the question. Cost: a user
+  who wrote a bare name must write the full path.
+- **SB-20 (a batch file is refused).** A program whose name ends in `.bat` or `.cmd`, letters folded and with the dots
+  and spaces Windows drops at a name's end, is refused on every system with `the agent command's program is a batch
+  file`. Why: Windows runs such a file through `cmd.exe`, so the command line would be read by a shell after all, and a
+  run should be refused alike everywhere. Cost: a user whose agent is started by a script names the program that runs
+  the script, with the script as an argument (`agent-harness.md`).
+- **SB-21 (a process left running keeps the session folders).** A run in which a session left a process running (Play's
+  check, a replay, or a role made void by it) records `process_left: true` in `run.json` and keeps the job's session
+  folders, after its logs are copied as always. A replay that ended so fails the run with `a session left a process
+  running`, not `the replay failed`. Why: a process still running may still be writing its session's log, so the copy
+  may be cut, and the owner's rule is that logs are kept before anything is removed. Cost: such a run leaves its
+  session folders for the owner to look at and remove.
+- **SB-22 (the job folder is claimed in the first stage).** The first stage's last act, after every refusal and after
+  the run folder is made, makes `ROOT/run/JOB` new; when it cannot (another run made it in between), the run stops
+  with `the job has sessions already`, removes its own empty run folder and touches nothing else. Why: before, nothing
+  made the job's folder until the first session, after the agent started, so a second run of the same job could pass
+  the first stage and the run that finished first would copy and delete the other's live session folders. Neither
+  the bind nor the session runner minds a job folder that exists and is empty. Cost: a run refused this way made
+  nothing; one that fails later leaves the job's folder to the last stage as before.
+- **SB-23 (left as they are).** The guard stage is not bounded by the disc's whole time: the worker may take its 600
+  seconds past the disc's stop. A program the agent left behind on Unix can rewrite the accepted copy of an answer
+  before the builder reads it, and a recogniser that panics on one frame fails the run with `text recognition failed`
+  instead of counting as nothing found. Why: each is minor and their fixes reach beyond this pull request's scope (the
+  guard stage, the process tree on Unix, the worker's frame loop). Cost: see the known limits.
 
 ## Known limits
 
@@ -197,45 +239,57 @@ Each with its cost if wrong; none has been ruled on by the owner.
   inherits the runner's environment, a `LAZYMKV_` variable included (SB-8). The engine's pull request settles it.
 - **The harness is the user's.** lazymkv cannot make the agent program refuse other commands or other folders
   (`agent-harness.md`); a map is protected only by part 10's checks on it.
-- **A wait of up to seven minutes after a role ended in the middle of a session** may run past the disc's time stop by as
-  much; a `process left` fault that a later fault overwrote is not seen (the state keeps only the last).
+- **A wait of up to seven minutes after a role ended in the middle of a session** may run past the disc's time stop by
+  as much; a `process left` fault that a later fault overwrote is not seen (the state keeps only the last).
 - **A role's session folders are counted by lazymkv; an agent that can also delete folders below the runtime's root is
   not caught.**
 - **Text recognition on a broken worker** costs every map with a role choice: the run fails at the guard stage.
 - **Some tens of MiB a job are kept** in the run folder (the log copies); the second pull request decides how long a job
   keeps them. A failed run's pictures are gone with its session folders; its logs are not.
 - **The map records neither the library's nor Java's version** (SA-18).
-- **Minor points known now (the final review decides which are fixed before the pull request is ready):**
+- **The guard stage is not bounded by the disc's time:** the worker may run up to 600 seconds past the disc's stop
+  (SB-23).
+- **On Unix a program the agent left behind can rewrite the accepted copy** `RUN/ROLE/answer.json` between its
+  acceptance and the builder's read. The builder parses it again, so only an answer of the role's form gets through
+  (SB-23).
+- **A recogniser that panics on one frame** ends the worker, and the run fails at the guard stage with `text
+  recognition failed`, where SA-13 wants that frame to count as nothing found (SB-23).
+- **A failed run leaves a map folder that looks whole.** `RUN/map` may hold a map that validates although the run
+  failed; only `run.json`'s `status` (and the run's end) says that it was not handed over. The engine's step must read
+  `status` first and use `RUN/map` only when it is `ok`.
+- **Minor points known now:**
   - A `launch_recorded` that fails after the spawn is reported as `not started`.
   - An agent that makes `answer.json` in the role's own folder (outside its work folder) turns the role into an error,
-    `the role cannot be run`, not a void role.
+    `the role cannot be run`, not a void role; the role is recorded and printed with that end.
   - `e000` is accepted as an explorer's session name, and counts.
   - On Unix the test that the agent gets no variable proves only that lazymkv added none.
-  - An id that is a Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM0` to `COM9`, `LPT0` to `LPT9`, in any letters)
-    passes the reader's id check, and a picture of that name opens the device: the call succeeds with a picture missing.
-    A fix is planned.
-  - There is no test of the guard's `cancelled`.
-  - Links inside the run folder are followed: the folder for the log copies is made with `create_dir_all`, so a planted
-    link would take the copies outside the run folder while `logs_kept` reads true, and a copy of the command is removed
-    without checking that its folders are real. A fix is planned.
-  - The check of a builder sentence accepts a capitalised word in any slot of a template (`no choice with id Zebra`
-    passes). A fix is planned: allow the error-kind word only in its own template.
-  - A role cut by the disc's remaining time fails the run with the role's own sentence, and no test holds that cap.
-    A fix is planned.
-  - When the cancel or the disc's time ends Play's check, the session's `left` is not looked at and the last stage then
-    removes the session folders; they should be kept, and the record say so, when a process was left. A fix is planned.
-  - The builder's fixed sentences are a list kept by hand (a sentence not on it is `the build failed`, which fails
-    safe); nothing yet feeds the real failures through it.
   - The guard's failure sentence is guessed from whether its list file exists; `prepare` reads the program with
     `fs::metadata`, so a link to a plain file passes; there is no test of `v-play-2`, of a kept or replaced build reason
-    end to end, or of a write failure at the last stage.
-- **What only CI shows (Windows).** The code behind `cfg(windows)` cannot be compiled on the Mac, so CI compiles it first.
-  CI must show these Windows tests compile and pass: `the_time_stop_ends_the_agents_children_too`,
+    end to end, or of a write failure at the last stage. If the last write of `run.json` fails after a failed run, the
+    record keeps `status` `running`.
+  - A run ended from outside (the verb has no cancel of its own) leaves `run.json` at `running`, the command copies and
+    the session folders (`menu-command.md`).
+- **Fixed by the whole-branch review's wave:** an id that is a Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM0`
+  to `COM9`, `LPT0` to `LPT9`, in any letters, also with an extension or with dots or spaces after it) is refused by the
+  reader's id check on every system; the guard's `cancelled` has its test; the folders of the log copies are made new
+  and proven real, and a copy of the command is removed only through real folders; each slot of a builder sentence
+  takes only a part of its own kind (`no choice with id Zebra` is `the build failed`), and a test holds every failure
+  sentence the builder's source writes against the list; a role cut by the disc's remaining time fails the run with
+  `the disc's time stop`; a session that left a process running is looked at before a cancel or the disc's time ends
+  Play's check, and keeps the session folders; the worker's frame form does not follow a link it is given, and its
+  caller refuses a path that is not plain text and writes its list new; a replay stage with nothing checked still
+  gives its count line.
+- **What only CI shows (Windows).** The code behind `cfg(windows)` cannot be compiled on the Mac, so CI compiles it
+  first. CI must show these Windows tests compile and pass: `the_time_stop_ends_the_agents_children_too`,
   `cmd_does_not_take_a_planted_file_for_the_command`,
   `the_agents_search_path_starts_with_the_command_folder_and_holds_no_relative_entry`,
   `the_agent_gets_no_variable_of_lazymkvs_own` (no `LAZYMKV_` name at all), and the whole of `menu_agent_run`, with the
-  three tests of the verb. The first of them shows whether the Job Object ends a helper the agent started, the third
-  and fourth whether the search path and the environment are what `agent-harness.md` says.
+  three tests of the verb. The first of them shows whether the Job Object ends a helper the agent started, the third and
+  fourth whether the search path and the environment are what `agent-harness.md` says. Since the whole-branch review CI
+  must also show: `a_search_path_entry_with_the_windows_separator_is_refused_there` (an entry with `;` refused), the
+  command's tests with programs spelled `C:\agents\...`, the bounded wait on the state's lock
+  (`a_state_whose_lock_another_holds_is_given_up_after_the_sessions_seconds_and_120` and its neighbour, through
+  `File::try_lock` on Windows), and the build of the verb with no unused import.
 
 ## The free proofs on the Mac
 

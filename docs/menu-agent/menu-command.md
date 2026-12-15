@@ -463,11 +463,14 @@ lazymkv-dev menu run [-h] RUN --runtime FILE --disc NAME --job NAME --agent FILE
 
 - `RUN` is the run folder. It must not exist and its parent must; a relative path is made full against the current
   folder, as the other verbs do.
-- `--runtime`, `--disc` and `--job` are as for `replay` and `bind`. The job `JOB` must not exist below `ROOT/run`.
+- `--runtime`, `--disc` and `--job` are as for `replay` and `bind`. The job `JOB` must not exist below `ROOT/run`;
+  the run makes `ROOT/run/JOB` itself as the last act of its first stage, so that a second run of the same job is
+  refused while this one runs.
 - `--agent FILE` is a JSON file of at most 64 KiB, read as a plain file (one link, not a link). It holds the agent's
   command: a list (the program, then its arguments) for every role, or an object with `explorer` and, when wanted,
-  `checker` and `reader`; a role without its own command takes the explorer's. In an argument, `{brief}` is replaced by
-  the full path of the role's brief and `{work}` by the full path of its work folder. A command must name `{brief}`.
+  `checker` and `reader`; a role without its own command takes the explorer's. The program is a full path, and not a
+  batch file (`.bat` or `.cmd`); `agent-harness.md` says why. In an argument, `{brief}` is replaced by the full path of
+  the role's brief and `{work}` by the full path of its work folder. A command must name `{brief}`.
   A file that cannot be read, or is not of this form, ends the verb before anything is made.
 - `--slug` is the disc's slug for the map (the disc's name when not given). `--disc-id` and `--listing-sig` are put in
   the map when given.
@@ -484,9 +487,10 @@ lazymkv-dev menu run [-h] RUN --runtime FILE --disc NAME --job NAME --agent FILE
 
 The verb prints what `run_disc` gives it as it comes, then one last line. A `ROLE` line, after each role that was
 started: `ROLE explorer seconds=N sessions=K end=answer` (`end` is `answer` or `void`; `explorer`, `checker` or
-`reader`). A `STAGE` line for each line of counts the map builder gives: `STAGE explore choices=N dropped=N`,
-`STAGE select ids=N streams=N`, `STAGE confirm checked=N kept=N relabelled=N split=N` and `STAGE replay replayed=N
-failed=N`, and the lines of the other stages in the builder's own words. The last line is
+`reader`); a role that could not be run gives `ROLE ROLE seconds=0 sessions=0 end=void`. A `STAGE` line for each of
+the four lines of counts the map builder gives, and no other: `STAGE explore choices=N dropped=N`, `STAGE select ids=N
+streams=N`, `STAGE confirm checked=N kept=N relabelled=N split=N` and `STAGE replay replayed=N failed=N` (also
+`replayed=0 failed=0` when nothing was checked). The last line is
 
 ```text
 RUN ok stage=STAGE reason=WORDS
@@ -539,13 +543,21 @@ A JSON object, rewritten whole after every stage, with exactly these keys:
   `seconds` and `waited` (to a tenth), `exit` (the program's exit code or `null`; recorded only), `stopped` (`no`,
   `time` or `cancel`), `cut` (an output stream passed 64 MiB and the rest was dropped), `streams_open` (a stream was
   still open after the settle time), `sessions` (the session folders counted), `used` (the state's own count, recorded
-  only; `null` when the state could not be read) and `end` (`answer`, or the role's fixed sentence).
+  only; `null` when the state could not be read) and `end` (`answer`, or the role's fixed sentence). A role that could
+  not be run has `end` `the role cannot be run` and every other key `null`.
 - `lines`: the builder's lines, counts only.
 - `play_checks`: the sessions played for Play's check (0 to 2). `replay_sessions`: the folders of the replays.
 - `logs_kept`: `null` until the last stage, then whether every session's logs were copied and read back equal.
   `sessions_removed`: `null` until then, then whether the job's session folders were removed.
+- `process_left`: `true` when a session left a process running (Play's check, a replay, or a role made void by it),
+  else `false`. When it is `true` the session folders are kept.
 
 The record holds only ids, counts, numbers, stage words and fixed sentences.
+
+`logs_kept: false` on a run that ended well means the session folders were kept because a log could not be copied:
+they are to be looked at, and removed by hand once their logs are safe. A run that was ended from outside (the verb
+interrupted, the machine stopped) has no last stage: it leaves `run.json` with `status` `running`, the two copies of
+the command in their role folders, and the job's session folders below `ROOT/run/JOB`, none of them copied or removed.
 
 ### The time stops and the limits
 
@@ -558,12 +570,16 @@ a build stage starts only after every contained process of every session has end
 
 ### The logs are kept before anything is removed
 
-At the end of a run, also of a failed one, the `finish` stage copies the `log.txt`, `script.txt` and `stdout.txt` of
-every session of the job into `RUN/sessions`, each read as a plain file of at most 64 MiB, written new, read back and
-compared. Only when every copy was written and read back equal are the job's session folders (`ROOT/run/JOB`) removed.
-Nothing is removed when a copy fails, or when `--keep-sessions` is given; `run.json` says which (`logs_kept`,
-`sessions_removed`). The copies of the command in the role folders are removed after the session folders. The disc tree
-is not the run's to remove.
+At the end of a run, also of one that failed after its first stage, the `finish` stage copies the `log.txt`,
+`script.txt` and `stdout.txt` of every session of the job into `RUN/sessions`, each read as a plain file of at most 64
+MiB, written new, read back and compared. A run refused in its first stage made nothing and has no `finish`. Each
+folder below `RUN/sessions` is made new by the copy and looked at again before a file is written in it, so a link
+planted in the run folder is never written through: it counts as a copy that failed. Only when every copy was written
+and read back equal are the job's session folders (`ROOT/run/JOB`) removed. Nothing is removed when a copy fails, when
+a session left a process running (it may still be writing its session's log), or when `--keep-sessions` is given;
+`run.json` says which (`logs_kept`, `sessions_removed`, `process_left`). The copies of the command in the role folders
+are removed after the session folders, in any case, but only through role folders and command folders that are real
+folders, not links. The disc tree is not the run's to remove.
 
 ### Every fixed sentence a run can end with
 
@@ -575,14 +591,18 @@ Each is one sentence that holds no path, label, reading or agent output. The las
   file`, `... has more than one link`, `... is too large`, `... cannot be read`, `... is not JSON`, `... is not an
   object`, `... does not hold exactly its keys`, `... is of another form`, and the sentences about its root, result,
   launcher options, files, launcher and driver); `the runtime's files changed`; `the disc is not a folder of the
-  runtime`; `the job has sessions already`; the command's refusals for every role (`the agent command is empty`, `the
-  agent command's program is empty`, `the agent command's program names a placeholder`, `the agent command never names
-  {brief}`, `a path is not plain text`); `the program is not a plain file`; and, once the run folder is to be made, `the
-  run folder cannot be written` (it may end a later stage too).
+  runtime`; `the job has sessions already` (also when another run made `ROOT/run/JOB` between the look and the run's
+  own claim of it); the command's refusals for every role (`the agent command is empty`, `the agent command's program
+  is empty`, `the agent command's program names a placeholder`, `the agent command's program is not a full path`, `the
+  agent command's program is a batch file`, `the agent command never names {brief}`, `a path is not plain text`); `the
+  program is not a plain file`; and, once the run folder is to be made, `the run folder cannot be written` (it may end
+  a later stage too).
 - **A role** (stages `explore`, `check`, `third-reading`): `not started` (the program did not start); `ended at the time
   stop`; `cancelled`; `the state cannot be read`; `a session left a process running`; `the work folder holds a program
-  named as the command`; `the session folder holds something else`; `more sessions than the limit`; `bad answer`; and
-  `the role cannot be run`, for a role that `run_role` refused before the start. The refusal's own sentences (`the
+  named as the command`; `the session folder holds something else`; `more sessions than the limit`; `bad answer`;
+  `the disc's time stop`, for a role ended at its time stop when that stop was what was left of the disc's time; and
+  `the role cannot be run`, for a role that `run_role` refused before the start or whose accepted copy could not be
+  made new. The refusal's own sentences (`the
   role's folder is not a full path`, `the role and its bind do not agree`, `the command folder cannot be put on the
   search path`, a bind's refusal) are not printed or recorded: the run says `the role cannot be run`.
 - **The reader's folder**: `a frame picture does not read`.
@@ -592,15 +612,17 @@ Each is one sentence that holds no path, label, reading or agent output. The las
   stages are out of order`, `a choice of the map has no id`, `the map's choices are not a list`, `the map folder could
   not be made`, `the map folder already exists`, `the map file could not be written`, `the map file cannot be read`,
   `the map file is not JSON`, `a staging folder could not be made`, and the sentences with a part filled in by ids,
-  session names, counts or an error's kind: `the new map does not validate (N problems)`, `the map does not validate
-  (...)`, `the merged map does not validate (...)`, `session eNNN is outside the sessions folder`, `the script of
-  session eNNN cannot be read`, `the script of ID could not be staged`, `the label picture of ID could not be made`,
-  `no choice with id ID`, `thirds names ID, which checks does not hold`, `guard names ID, which checks does not hold`,
-  `the check of ID has no checker's row`, `the check session of ID is outside the sessions folder`, `ID and ID name one
-  check session`, `the check of ID has no known level`, `nothing to replay with id ID`, `a replay session of ID is
-  outside the sessions folder`, `a replay session is named more than once (by ID)`, `the check session of ID is inside
-  the explorer's folder`, `a replay session of ID is inside the explorer's folder`, `a replay session of ID is also a
-  check session` and `the map could not be saved (KIND)`. Any other reason of the builder is `the build failed`.
+  session names, counts or an error's kind, each part only of its own kind (an id is `play` or `c` and three digits, a
+  session name `e` and three digits, a count digits, and the error's kind only in the last sentence): `the new map does
+  not validate (N problems)`, `the map does not validate (...)`, `the merged map does not validate (...)`, `session eNNN
+  is outside the sessions folder`, `the script of session eNNN cannot be read`, `the script of ID could not be staged`
+  (also `start`), `the label picture of ID could not be made`, `no choice with id ID`, `thirds names ID, which checks
+  does not hold`, `guard names ID, which checks does not hold`, `the check of ID has no checker's row`, `the check
+  session of ID is outside the sessions folder`, `ID and ID name one check session`, `the check of ID has no known
+  level`, `nothing to replay with id ID`, `a replay session of ID is outside the sessions folder`, `a replay session is
+  named more than once (by ID)`, `the check session of ID is inside the explorer's folder`, `a replay session of ID is
+  inside the explorer's folder`, `a replay session of ID is also a check session` and `the map could not be saved
+  (KIND)`. Any other reason of the builder is `the build failed`.
 - **Stage `replay`**: `the replay failed`, and `a session left a process running`.
 - **Any stage**: `cancelled`, and `the disc's time stop`, when the cancel or the disc's time is found before a stage.
   Play's check (stage `check`) also ends the run with `a session left a process running`, `cancelled` or `the disc's
