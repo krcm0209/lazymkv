@@ -388,9 +388,7 @@ impl Store {
     /// Deletes `<data>/sessions/<id>.json` whether it reads or not (phase 4 design, part 7.3; T42-R13). `id` must be
     /// `<digits>-s<two or more digits>`, each number in its type's range (`session_id_shaped`), so no path is built
     /// from other text: false when it is not, or when no such file is there. Def: phase 4 pull request 2, Task 7.
-    /// Use: Task 9.
-    // Allowed only until Task 9's `session_action` calls it.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Use: `Owner::session_action`.
     pub(crate) fn forget_session(&self, id: &str) -> Result<bool, String> {
         if !session_id_shaped(id) {
             return Ok(false);

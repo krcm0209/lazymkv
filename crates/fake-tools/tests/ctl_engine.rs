@@ -189,6 +189,35 @@ fn retry_cancel_rip_again_approve_and_stop_map_ok_to_0_and_error_to_1() {
     }
 }
 
+/// Z4-17: `sessions` prints the rows, `sessions close ID` and `sessions forget ID` print nothing, and an ID the engine
+/// does not hold exits 1 with sentence 8.
+#[test]
+fn sessions_close_and_forget_over_the_test_pipe() {
+    let (harness, _) = engine(false);
+    let dir = harness.data().join("sessions");
+    fs::create_dir_all(&dir).unwrap();
+    let stored = json!({
+        "format": "lazymkv session v1", "show_id": 900201, "season": 1, "discs": ["STANDIN-DISC"],
+        "assigned": [{"episode": 1, "fingerprint": "STANDIN-DISC", "title": 1}], "episode_count": 8, "closed": false
+    });
+    fs::write(dir.join("900201-s01.json"), stored.to_string()).unwrap();
+    let (code, out, err) = ctl(&harness, &["sessions"], b"");
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(json_of(&out), json!([{
+        "id": "900201-s01", "show_id": 900201, "show": null, "season": 1, "episodes": [1], "count": 8, "discs": 1,
+        "closed": false
+    }]));
+    assert_eq!(ctl(&harness, &["sessions", "close", "900201-s01"], b""), (0, String::new(), String::new()));
+    assert_eq!(json_of(&ctl(&harness, &["sessions"], b"").1)[0]["closed"], json!(true));
+    let (code, out, err) = ctl(&harness, &["sessions", "close", "900999-s01"], b"");
+    assert_eq!((code, out.as_str(), err.as_str()), (1, "", "lazymkvctl: no session 900999-s01\n"));
+    assert_eq!(ctl(&harness, &["sessions", "forget", "900201-s01"], b""), (0, String::new(), String::new()));
+    assert!(!dir.join("900201-s01.json").exists());
+    assert_eq!(json_of(&ctl(&harness, &["sessions"], b"").1), json!([]));
+    let (code, _, err) = ctl(&harness, &["sessions", "forget", "900201-s01"], b"");
+    assert_eq!((code, err.as_str()), (1, "lazymkvctl: no session 900201-s01\n"));
+}
+
 #[test]
 fn plan_job_with_a_refused_command_exits_2() {
     let (harness, _) = engine(false);

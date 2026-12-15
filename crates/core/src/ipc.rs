@@ -173,6 +173,15 @@ pub enum Request {
         /// The name to search for; the engine refuses one that is empty or blank.
         query: String,
     },
+    /// `sessions`: the stored season sessions, as rows (phase 4 design, part 12; T42-R12).
+    Sessions,
+    /// `session_action`: close or forget one stored season session (phase 4 design, part 12; T42-R13).
+    SessionAction {
+        /// The session's ID: its file name without `.json`.
+        id: String,
+        /// `close` or `forget`; the engine refuses any other word.
+        action: String,
+    },
     /// `ui_quit`: the UI closed its window.
     UiQuit,
 }
@@ -181,6 +190,13 @@ pub enum Request {
 #[derive(serde::Deserialize)]
 struct JobPayload {
     job: String,
+}
+
+/// The payload of `session_action`.
+#[derive(serde::Deserialize)]
+struct SessionActionPayload {
+    id: String,
+    action: String,
 }
 
 /// The payload of `secret_set`.
@@ -276,8 +292,10 @@ pub fn parse_request(line: &str) -> Result<(Option<u64>, Request), String> {
     let request = match kind.as_str() {
         "run_selftest" => Request::RunSelftest,
         "ui_quit" => Request::UiQuit,
+        "sessions" => Request::Sessions,
         "settings_set" | "secret_set" | "secret_unset" | "retry" | "cancel" | "discard" | "rip_again" | "history"
-        | "shutdown" | "command" | "review_action" | "review" | "discard_preview" | "identity_search" => {
+        | "shutdown" | "command" | "review_action" | "review" | "discard_preview" | "identity_search"
+        | "session_action" => {
             let payload = match payload {
                 Value::Null if kind != "settings_set" => Value::Object(Map::new()),
                 other => other,
@@ -323,6 +341,10 @@ fn decode_request(kind: &str, payload: Value) -> Result<Request, String> {
         "identity_search" => {
             let IdentitySearchPayload { job, query } = decode(kind, payload)?;
             Request::IdentitySearch { job, query }
+        }
+        "session_action" => {
+            let SessionActionPayload { id, action } = decode(kind, payload)?;
+            Request::SessionAction { id, action }
         }
         _ => return Err(format!("unknown message type \"{kind}\"")),
     })
@@ -721,6 +743,16 @@ mod tests {
     }
 
     #[test]
+    fn a_session_action_missing_its_id_is_an_error_reply_naming_the_type() {
+        assert_eq!(refusal(r#"{"v":1,"type":"session_action","id":4,"payload":{"action":"close"}}"#),
+            error(Some(4), "the session_action payload does not fit: missing field `id`"));
+        assert_eq!(refusal(r#"{"v":1,"type":"session_action","id":4,"payload":{"id":"900201-s01"}}"#),
+            error(Some(4), "the session_action payload does not fit: missing field `action`"));
+        assert_eq!(refusal(r#"{"v":1,"type":"session_action","id":4,"payload":null}"#),
+            error(Some(4), "the session_action payload does not fit: missing field `id`"));
+    }
+
+    #[test]
     fn identity_search_is_parsed_with_its_job_and_query() {
         let line = r#"{"v":1,"type":"identity_search","id":5,"payload":{"job":"a-1","query":"made up film"}}"#;
         let expected = Request::IdentitySearch { job: "a-1".to_string(), query: "made up film".to_string() };
@@ -772,6 +804,9 @@ mod tests {
             (r#"{"v":1,"type":"discard_preview","id":2,"payload":{"job":"a-1"}}"#, Request::DiscardPreview { job: job() }),
             (r#"{"v":1,"type":"review_action","id":2,"payload":{"job":"a-1","action":"approve","labels":[]}}"#,
                 Request::ReviewAction { job: job(), action: "approve".to_string(), overrides: None, labels: Some(json!([])) }),
+            (r#"{"v":1,"type":"sessions","id":2,"payload":null}"#, Request::Sessions),
+            (r#"{"v":1,"type":"session_action","id":2,"payload":{"id":"900201-s01","action":"close"}}"#,
+                Request::SessionAction { id: "900201-s01".to_string(), action: "close".to_string() }),
             (r#"{"v":1,"type":"ui_quit","id":2,"payload":null}"#, Request::UiQuit),
         ];
         for (line, expected) in cases {

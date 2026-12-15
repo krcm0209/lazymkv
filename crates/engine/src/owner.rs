@@ -58,10 +58,11 @@ use crate::file_phase::{refreshed_plan, waiting_message, RenameFn, SlotQueue, PA
 use crate::identity::{spawn_fetch, spawn_search, take_record};
 use crate::ipc_server::{
     already_answered, already_refiling, cancel_event, cancel_not_persisted, discard_not_persisted, discard_running,
-    failure_event, history_page, main_tag, no_discard, no_job, no_retry, no_rip_again, no_running_step,
+    failure_event, history_page, main_tag, no_discard, no_job, no_retry, no_rip_again, no_running_step, no_session,
     not_a_review_action, not_a_secret, not_answered_yet, not_cancellable, not_filed, not_held, nothing_to_refile,
-    reviews_busy, rip_deleted, rip_deleted_early, rip_missing, rip_unchecked, secret_states, settings_refused,
-    snapshot_jobs, spawn_reader, spawn_serve, staging_unset, steps_running, Clients, ProgressGate, CLIENT_DRAIN,
+    reviews_busy, rip_deleted, rip_deleted_early, rip_missing, rip_unchecked, secret_states, session_action_unknown,
+    session_rows, settings_refused, snapshot_jobs, spawn_reader, spawn_serve, staging_unset, steps_running, Clients,
+    ProgressGate, CLIENT_DRAIN,
     NO_CLIENT, SEARCH_NEEDS_A_NAME, STOPPING, UI_QUIT_REFUSED,
 };
 use crate::notify::{self, spawn_notifier, NotifySink, NOTIFY_DRAIN_S};
@@ -3989,6 +3990,8 @@ impl Owner {
             Request::Review { job, all } => return self.review(client, id, &job, all),
             Request::DiscardPreview { job } => return self.discard_preview(client, id, &job),
             Request::IdentitySearch { job, query } => return self.identity_search(client, id, &job, query),
+            Request::Sessions => self.sessions(),
+            Request::SessionAction { id: session, action } => self.session_action(&session, &action),
             Request::UiQuit => Err(UI_QUIT_REFUSED.to_string()),
         };
         self.reply(client, id, answer);
@@ -4590,6 +4593,50 @@ impl Owner {
                 }
                 None
             }
+        }
+    }
+
+    /// `sessions` (phase 4 design, part 12; T42-R12): `session_rows` of the stored sessions and the owner's jobs. The
+    /// data folder is local, so it is read here. Def: phase 4 pull request 2, Task 9.
+    fn sessions(&self) -> Result<Value, String> {
+        Ok(session_rows(&self.store.sessions(), &self.records()))
+    }
+
+    /// `session_action` (phase 4 design, parts 7.3 and 12; T42-R13). An action other than `close` or `forget` is
+    /// refused with sentence 9 before the ID is looked at. `close` closes the stored session whose file is named
+    /// `<id>.json`, and `forget` deletes that file whether it reads or not (`Store::forget_session`, which checks the
+    /// ID's form): no path is built from the request's text. An ID that is no such session is refused with sentence 8.
+    /// Neither action touches a job: a session is advice only (Z4-2). Def: phase 4 pull request 2, Task 9.
+    fn session_action(&mut self, id: &str, action: &str) -> Result<Value, String> {
+        match action {
+            "close" => {
+                let file = format!("{id}.json");
+                if !self.store.sessions().sessions.iter().any(|session| session.file_name() == file) {
+                    return Err(no_session(id));
+                }
+                let close = |stored: &[SeasonSession]| {
+                    let mut after = stored.to_vec();
+                    after.iter_mut().filter(|session| session.file_name() == file).for_each(tv::close);
+                    after
+                };
+                match self.store.update_sessions(&close) {
+                    Ok(_) => Ok(Value::Null),
+                    Err(error) => {
+                        let line = format!("sessions: {id} could not be written: {error}");
+                        self.store.log(&line);
+                        Err(line)
+                    }
+                }
+            }
+            "forget" => match self.store.forget_session(id) {
+                Ok(true) => Ok(Value::Null),
+                Ok(false) => Err(no_session(id)),
+                Err(error) => {
+                    self.store.log(&format!("sessions: {id} could not be forgotten: {error}"));
+                    Err(error)
+                }
+            },
+            other => Err(session_action_unknown(other)),
         }
     }
 

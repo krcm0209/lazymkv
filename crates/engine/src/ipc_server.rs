@@ -18,11 +18,14 @@ use lazymkv_core::ipc::{
 };
 use lazymkv_core::job::{reduce, Event, Failure, FailureClass, State};
 use lazymkv_core::lookup::stale::civil_date;
+use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::record::JobRecord;
 use lazymkv_core::settings::SettingsProblem;
 use lazymkv_platform::{IpcTransport, SecretStore};
+use serde_json::{json, Value};
 
 use crate::owner::{Msg, NO_EVENT_ACTIONS};
+use crate::store::StoredSessions;
 
 /// One client's queue length; a full queue drops the client (design part 4.4, S52). Def: T26. Use: T26.
 pub(crate) const CLIENT_QUEUE: usize = 256;
@@ -63,6 +66,17 @@ pub(crate) fn reviews_busy(most: usize) -> String {
 /// `no job <id>` (Ruling S76). Def: T26. Use: T26.
 pub(crate) fn no_job(id: &str) -> String {
     format!("no job {id}")
+}
+
+/// Sentence 8: a `session_action` of an ID that is not a stored session, whatever its text (phase 4 design, part 12;
+/// T42-R13). Def: phase 4 pull request 2, Task 9.
+pub(crate) fn no_session(id: &str) -> String {
+    format!("no session {id}")
+}
+
+/// Sentence 9: a `session_action` whose action is neither `close` nor `forget`. Def: phase 4 pull request 2, Task 9.
+pub(crate) fn session_action_unknown(action: &str) -> String {
+    format!("session_action takes close or forget, not {action}")
 }
 
 /// A `cancel` of a job with no running step names its state (Ruling S76). Def: T26. Use: T26.
@@ -515,6 +529,44 @@ fn summary_of(record: &JobRecord, struggling: &BTreeSet<String>) -> JobSummary {
     JobSummary { struggling: struggling.contains(&record.id), ..job_summary(record) }
 }
 
+/// The `sessions` answer (phase 4 design, part 12; T42-R12): one row for each session that read, by show and season,
+/// then one row `{"id", "error"}` for each file that did not (T42-R11), sorted by ID. A row's keys are `id`,
+/// `show_id`, `show`, `season`, `episodes` (the numbers taken, in order), `count` (TMDb's episode count, or null),
+/// `discs` (how many) and `closed`; no fingerprint is in it. `show` is the title of the newest job, by (updated_unix,
+/// id) as `history` orders them, whose plan names the TV show, or null: no title is stored in a session file.
+/// Def: phase 4 pull request 2, Task 9. Use: `Owner::sessions`.
+pub(crate) fn session_rows(stored: &StoredSessions, jobs: &[JobRecord]) -> Value {
+    let show_of = |show_id: i64| -> Value {
+        let show = Some(TmdbIdentity { kind: TmdbKind::Tv, id: show_id });
+        let newest = jobs
+            .iter()
+            .filter(|record| record.plan.as_ref().is_some_and(|plan| plan.identity.tmdb == show))
+            .max_by(|a, b| (a.updated_unix, &a.id).cmp(&(b.updated_unix, &b.id)));
+        newest.and_then(|record| record.plan.as_ref()?.identity.title.clone()).map_or(Value::Null, Value::from)
+    };
+    let mut rows: Vec<Value> = stored
+        .sessions
+        .iter()
+        .map(|session| {
+            let episodes: Vec<u32> = session.assigned.iter().map(|entry| entry.episode).collect();
+            json!({
+                "id": session.file_name().trim_end_matches(".json"),
+                "show_id": session.show_id,
+                "show": show_of(session.show_id),
+                "season": session.season,
+                "episodes": episodes,
+                "count": session.episode_count,
+                "discs": session.discs.len(),
+                "closed": session.closed,
+            })
+        })
+        .collect();
+    let mut unreadable: Vec<&(String, String)> = stored.unreadable.iter().collect();
+    unreadable.sort();
+    rows.extend(unreadable.into_iter().map(|(id, error)| json!({"id": id, "error": error})));
+    Value::Array(rows)
+}
+
 /// The snapshot's jobs: every unfinished job by (created_unix, id), then the 50 most recently finished by
 /// (updated_unix, id) descending (design part 9.2), each marked when it is among `struggling` (T35-R12). Def: T26.
 /// Use: T26, T35-9.
@@ -676,6 +728,7 @@ mod tests {
     use super::*;
     use crate::owner::Msg;
     use crate::testkit::ci_factor;
+    use lazymkv_core::plan::tv::{AssignedEpisode, SeasonSession};
     use lazymkv_platform::fakes::MemoryIpc;
     use lazymkv_platform::{IpcStream, IpcTransport};
     use std::collections::VecDeque;
@@ -957,6 +1010,100 @@ mod tests {
             filed_unix: None, collisions: vec![], notes: vec![], tuning_copy: None, rip_deleted_unix: None,
             copy_read_failures: 0,
         }
+    }
+
+    /// A session of `show_id` and `season` that holds `taken` as episodes of disc `fp`.
+    fn session(show_id: i64, season: u32, taken: &[u32], count: Option<u32>) -> SeasonSession {
+        let mut session = SeasonSession::new(show_id, season, count);
+        session.discs.push("FP-A".to_string());
+        session.discs.push("FP-B".to_string());
+        for (title, &episode) in (1..).zip(taken) {
+            session.assigned.push(AssignedEpisode { episode, fingerprint: "FP-A".to_string(), title });
+        }
+        session
+    }
+
+    /// movie-direct's plan, which a test then gives another identity.
+    fn some_plan() -> lazymkv_core::plan::Plan {
+        let scan = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../corpus/scenarios/movie-direct/scan.txt");
+        let text = std::fs::read_to_string(scan).unwrap();
+        let typed = lazymkv_core::disc::disc(&lazymkv_core::robot::parse(&text)).unwrap();
+        lazymkv_core::plan::plan(&lazymkv_core::plan::PlanInputs {
+            disc: &typed, fingerprint: Some("AAA"), disc_id: None, lookups: Default::default(), remembered: None,
+            overrides: None, earlier: None, sessions: &[], library: &Default::default(),
+            settings: &lazymkv_core::settings::Settings::default(),
+        })
+        .unwrap()
+    }
+
+    /// A job whose plan names the TV show `show_id` with `title` (None: the plan has no title yet).
+    fn show_job(n: u64, show_id: i64, title: Option<&str>) -> JobRecord {
+        let mut record = record(n, State::Filed);
+        let mut plan = some_plan();
+        plan.identity.tmdb = Some(TmdbIdentity { kind: TmdbKind::Tv, id: show_id });
+        plan.identity.title = title.map(str::to_string);
+        record.plan = Some(plan);
+        record
+    }
+
+    /// T42-R12: the eight keys of a row, in this order, and no fingerprint anywhere in the answer.
+    #[test]
+    fn a_session_row_has_its_eight_keys_and_no_fingerprint() {
+        let stored = StoredSessions { sessions: vec![session(900201, 1, &[1, 2, 4], Some(8))], unreadable: vec![] };
+        let rows = session_rows(&stored, &[show_job(1, 900201, Some("Stand-in Show"))]);
+        assert_eq!(
+            serde_json::to_string(&rows).unwrap(),
+            concat!(
+                r#"[{"id":"900201-s01","show_id":900201,"show":"Stand-in Show","season":1,"episodes":[1,2,4],"#,
+                r#""count":8,"discs":2,"closed":false}]"#
+            )
+        );
+        assert!(!rows.to_string().contains("FP-A"));
+        let no_count = StoredSessions { sessions: vec![session(900201, 0, &[], None)], unreadable: vec![] };
+        let row = &session_rows(&no_count, &[])[0];
+        assert_eq!((&row["id"], &row["season"], &row["count"], &row["episodes"]), (
+            &json!("900201-s00"), &json!(0), &Value::Null, &json!([])
+        ));
+    }
+
+    /// T42-R12: `show` is the title of the newest job whose plan names the show, or null.
+    #[test]
+    fn a_rows_show_is_the_newest_jobs_title_or_null() {
+        let stored = StoredSessions {
+            sessions: vec![
+                session(900201, 1, &[1], None),
+                session(900202, 1, &[1], None),
+                session(900203, 1, &[1], None),
+            ],
+            unreadable: vec![],
+        };
+        let jobs = vec![
+            show_job(1, 900201, Some("Older Name")),
+            show_job(2, 900201, Some("Newer Name")),
+            show_job(3, 900202, None),
+            record(4, State::Filed),
+            show_job(5, 999999, Some("Another Show")),
+        ];
+        let rows = session_rows(&stored, &jobs);
+        let shows: Vec<Value> = rows.as_array().unwrap().iter().map(|row| row["show"].clone()).collect();
+        assert_eq!(shows, [json!("Newer Name"), Value::Null, Value::Null]);
+    }
+
+    /// T42-R11: a file that does not read is a row of its ID and its error, after the sessions, sorted by ID.
+    #[test]
+    fn an_unreadable_file_is_a_row_with_its_error() {
+        let stored = StoredSessions {
+            sessions: vec![session(900201, 1, &[1], None)],
+            unreadable: vec![
+                ("900300-s01".to_string(), "bad: not JSON".to_string()),
+                ("900101-s01".to_string(), "bad: another show".to_string()),
+            ],
+        };
+        let rows = session_rows(&stored, &[]);
+        assert_eq!(rows.as_array().unwrap().len(), 3);
+        assert_eq!(rows[1], json!({"id": "900101-s01", "error": "bad: another show"}));
+        assert_eq!(rows[2], json!({"id": "900300-s01", "error": "bad: not JSON"}));
     }
 
     #[test]
