@@ -1,4 +1,5 @@
-# Deploys and starts the engine's desktop task, lazymkv-engine (P5; design parts 3.1, 3.5). Run it elevated over SSH
+# Deploys and starts the engine's desktop task, lazymkv-engine (P5; design parts 3.1, 3.5), which also starts the
+# engine at the owner's sign-in (OR-4) with its console window hidden (OR-10). Run it elevated over SSH
 # through scripts/box.sh, after a release build:
 #   scripts/box.sh cargo build --workspace --locked --release
 #   scripts/box.sh 'powershell -NoProfile -ExecutionPolicy Bypass -File scripts\engine-task.ps1 [-Data DIR] [-AcceptWritableBuild]'
@@ -109,8 +110,9 @@ function Get-DataFolder([string]$data) {
 }
 
 # What the script says when lazymkvctl status never answered (review round 1 of pull request 3, V15). A start-up
-# refusal reaches only the task's console window at the mini PC's monitor, never engine.log, whose first line start
-# writes (design part 3.5). The last result is Task Scheduler's own code (0x0004xxxx, such as 0x41303 "has not yet
+# refusal reaches only the task's console window, which the engine hides first (--no-window, OR-10), never engine.log,
+# whose first line start writes (design part 3.5); the printed command runs the engine without --no-window, so its
+# refusal shows in the console it is run from. The last result is Task Scheduler's own code (0x0004xxxx, such as 0x41303 "has not yet
 # run", 0x8004xxxx, or a 0x8007xxxx launch failure) when the task did not start the engine, and the engine's exit code
 # otherwise: 0, 101 for a panic, or a crash code such as 0xC0000005 (the round's final review, W11).
 function Get-NoAnswerText([string]$state, [long]$result, [string]$folder, [string]$command) {
@@ -118,7 +120,7 @@ function Get-NoAnswerText([string]$state, [long]$result, [string]$folder, [strin
         return "the task's engine is running, but lazymkvctl status did not answer within 60 s; run lazymkvctl status again, and read $folder\engine.log"
     }
     if ($result -eq 1 -or $result -eq 2) {
-        return "the task's engine exited with $result before lazymkvctl status answered; a start-up refusal goes only to the task's console window at the mini PC's monitor, not to engine.log, so run $command in this elevated console to read it, and stop it with lazymkvctl stop if it starts; a failure after its start is in $folder\engine.log (design parts 3.1, 3.5)"
+        return "the task's engine exited with $result before lazymkvctl status answered; a start-up refusal goes only to the task's hidden console window, not to engine.log, so run $command in this elevated console to read it, and stop it with lazymkvctl stop if it starts; a failure after its start is in $folder\engine.log (design parts 3.1, 3.5)"
     }
     $facility = ($result -shr 16) -band 0xFFFF
     if ($facility -in 0x0004, 0x8004, 0x8007) {
@@ -126,7 +128,7 @@ function Get-NoAnswerText([string]$state, [long]$result, [string]$folder, [strin
     }
     # The code is formatted alone, so a brace in -Data's folder or command never reaches -f.
     $code = '{0:X8}' -f $result
-    "the task's engine exited with 0x$code before lazymkvctl status answered; a failure after its start is in $folder\engine.log, and a start-up refusal goes only to the task's console window at the mini PC's monitor, so run $command in this elevated console to see it, and stop it with lazymkvctl stop if it starts (design parts 3.1, 3.5)"
+    "the task's engine exited with 0x$code before lazymkvctl status answered; a failure after its start is in $folder\engine.log, and a start-up refusal goes only to the task's hidden console window, so run $command in this elevated console to see it, and stop it with lazymkvctl stop if it starts (design parts 3.1, 3.5)"
 }
 
 # The entries of an access list as Windows writes them back, where some SIDs become aliases, the built-in
@@ -277,9 +279,11 @@ try {
         }
         "accepted: $path lets $list write (-AcceptWritableBuild, Owner decision 13)"
     }
-    # Design part 3.5's list, folder_sddl's string, set before anything is copied (Ruling T3-24-a).
+    # Design part 3.5's list, run_folder_sddl's string, set before anything is copied (Ruling T3-24-a): the data
+    # folder's, with read and execute for the owner, so that lazymkvctl share-login starts from a Command Prompt that is
+    # not elevated (OR-3; the owner's ruling on review C1). Execute adds no write right.
     $sid = $identity.User.Value
-    $dacl = "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FR;;;$sid)"
+    $dacl = "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;$sid)"
     New-Item -ItemType Directory -Force -Path $run | Out-Null
     # A link would send the access list and the programs to its target, as for the data folder (Rulings T3-3-b, T3-24-c).
     if ((Get-Item -LiteralPath $run -Force).Attributes.HasFlag([System.IO.FileAttributes]::ReparsePoint)) {
@@ -378,16 +382,22 @@ try {
         throw 'an engine already answers on the pipe, such as a console run; stop it with lazymkvctl stop first (design part 3.3)'
     }
     $engine = Join-Path $bin 'lazymkv-engine.exe'
+    # OR-10: the engine hides its console window first, so no window on the desktop can be closed to stop it, which
+    # would be a forced shutdown (design part 3.8); lazymkvctl stop stops it.
     if ($Data) {
-        $action = New-ScheduledTaskAction -Execute $engine -Argument "--data $Data" -WorkingDirectory $bin
+        $action = New-ScheduledTaskAction -Execute $engine -Argument "--no-window --data $Data" -WorkingDirectory $bin
     } else {
-        $action = New-ScheduledTaskAction -Execute $engine -WorkingDirectory $bin
+        $action = New-ScheduledTaskAction -Execute $engine -Argument '--no-window' -WorkingDirectory $bin
     }
-    # Owner decision 4: no time limit, task priority 7 as phase 0's recordings had, no battery conditions. The engine's
-    # console window shows; closing it is a forced shutdown (design part 3.8).
+    # Owner decision 4: no time limit, task priority 7 as phase 0's recordings had, no battery conditions.
     $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -Priority 7 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
-    $principal = New-ScheduledTaskPrincipal -UserId (whoami) -LogonType Interactive -RunLevel Highest
-    Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
+    $user = whoami
+    $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
+    # OR-4: the task starts the engine at the owner's own sign-in, 30 s after it so the network and the share are up,
+    # as well as when this script starts it; -MultipleInstances IgnoreNew leaves an engine already running alone.
+    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+    $trigger.Delay = 'PT30S'
+    Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Trigger $trigger -Settings $settings -Force -ErrorAction Stop | Out-Null
     if ($Zip) {
         # Only now, with the new tree accepted and the task registered at its bin, do the earlier loose programs go, so
         # no refusal or failure before this point leaves the task without its programs, and a successful run leaves

@@ -92,8 +92,8 @@ only for a pushed `v<version>` tag, and refuses while the workspace version is `
 
 `scripts/box.sh`, `scripts/engine-task.ps1` and most of `scripts/phase0/` drive the maintainer's own ripping machine
 over SSH. They hard-code its host name and its `C:\lazymkv` folders, and you do not need them. `engine-task.ps1` is
-worth reading if you want to run the engine as a scheduled task: it shows the task's settings and the access list the
-install folder needs.
+worth reading if you want to run the engine as a scheduled task: it shows the task's settings, its start at sign-in
+with the console window hidden (`lazymkv-engine --no-window`), and the access list the install folder needs.
 
 ## Tests
 

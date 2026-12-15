@@ -1525,6 +1525,7 @@ impl Harness {
             token: None,
             program_data_var: None,
             cleanup_minutes: None,
+            hide_window: None,
         };
         let args = vec!["--data".to_string(), harness.data.display().to_string()];
         let stderr = Arc::new(Mutex::new(Vec::new()));

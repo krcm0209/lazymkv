@@ -30,6 +30,15 @@ pub fn folder_sddl(reader_sid: &str) -> String {
     format!("D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FR;;;{reader_sid})")
 }
 
+/// The run folder's access list, which `scripts/engine-task.ps1` sets on `C:\lazymkv\run`: the data folder's, with
+/// read and execute for `owner_sid` instead of read, so that `lazymkvctl share-login` starts from a Command Prompt that
+/// is not elevated (OR-3; the owner's ruling "Add execute" of 2026-12-14 on whole-branch review C1). Execute adds no
+/// write right, and the owner's account could already read, and so copy and run, every program there.
+/// Def: OR-3. Use: OR-3.
+pub fn run_folder_sddl(owner_sid: &str) -> String {
+    format!("D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;{owner_sid})")
+}
+
 /// Whether `owner_sid` may own the data folder: Administrators or SYSTEM, compared exactly (design part 3.5).
 /// Def: T3-2. Use: T3-3.
 pub fn owner_allowed(owner_sid: &str) -> bool {
@@ -199,6 +208,16 @@ mod tests {
         assert_eq!(
             folder_sddl(OWN),
             "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FR;;;S-1-5-21-1000-2000-3000-1001)"
+        );
+    }
+
+    /// OR-3, the owner's ruling on review C1: the run folder's list is the data folder's with execute added for the
+    /// owner, and nothing else changed.
+    #[test]
+    fn the_run_folder_descriptor_adds_execute_for_the_owner() {
+        assert_eq!(
+            run_folder_sddl(OWN),
+            "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;S-1-5-21-1000-2000-3000-1001)"
         );
     }
 

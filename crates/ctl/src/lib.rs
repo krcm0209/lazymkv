@@ -12,6 +12,9 @@ mod engine_cmds;
 pub mod licenses;
 pub mod models;
 mod review_cmd;
+mod share_login;
+
+pub use share_login::{Vault, NO_VAULT};
 
 /// What lazymkvctl reads and writes: the dev context, the engine connector (the named pipe's client on Windows, design
 /// part 3.3; None on Linux and macOS, S38), and the three streams (design parts 9.5, 9.6). Def: T27, T3-12.
@@ -34,9 +37,9 @@ pub struct Env<'a> {
 /// The commands lazymkvctl runs itself through lazymkv-dev's dispatcher (design part 9.5, P23). Def: T27. Use: T27, T28.
 pub const LOCAL_COMMANDS: [&str; 3] = ["plan", "decide", "retune"];
 
-/// The commands lazymkvctl runs itself with what it carries (design parts 9.6, 11.4; ARCH-17): no engine and no
-/// lazymkv-dev. Def: T5-23. Use: T5-23, T5-26.
-pub const OWN_COMMANDS: [&str; 2] = ["licenses", "export-models"];
+/// The commands lazymkvctl runs itself with what it carries (design parts 9.6, 11.4; ARCH-17; OR-3): no engine and no
+/// lazymkv-dev. Def: T5-23; OR-3. Use: T5-23, T5-26, OR-3.
+pub const OWN_COMMANDS: [&str; 3] = ["licenses", "export-models", "share-login"];
 
 /// The message of exit 4 when this build has no engine transport (design part 4.2, S38). Def: T27. Use: T27, T28.
 pub const NO_TRANSPORT: &str = "lazymkvctl: no engine transport exists in this build";
@@ -75,6 +78,7 @@ commands run here (design parts 9.5, 9.6):
   retune [lazymkv-dev retune's flags]   or   retune --jobs [lazymkv-dev retune's flags]
   licenses [--models]
   export-models DIR
+  share-login SHARE
 ";
 
 /// Writes `lazymkvctl --help`'s words: USAGE, then one indented line per `ENGINE_COMMANDS` synopsis (PF-33).
@@ -86,8 +90,15 @@ fn write_usage(w: &mut dyn Write) {
     }
 }
 
-/// lazymkvctl's entry: `argv` excludes the program name; returns the exit code of design part 9.6. Def: T27. Use: T27, T28.
+/// lazymkvctl's entry with no vault: `run_with_vault(argv, env, None)`, so `share-login` exits 4 with NO_VAULT.
+/// Def: T27. Use: T27, T28.
 pub fn run(argv: &[String], env: Env) -> i32 {
+    run_with_vault(argv, env, None)
+}
+
+/// lazymkvctl's entry: `argv` excludes the program name; returns the exit code of design part 9.6. `vault` is where
+/// `share-login` stores a share's login (OR-3); None when the build has none. Def: T27; OR-3. Use: T27, T28, OR-3.
+pub fn run_with_vault(argv: &[String], env: Env, vault: Option<Vault>) -> i32 {
     let Some(name) = argv.first() else {
         write_usage(env.err);
         return 2;
@@ -95,6 +106,9 @@ pub fn run(argv: &[String], env: Env) -> i32 {
     if name == "--help" || name == "-h" {
         write_usage(env.out);
         return 0;
+    }
+    if name == "share-login" {
+        return share_login::run(argv, env, vault);
     }
     if OWN_COMMANDS.contains(&name.as_str()) {
         return own(argv, env);

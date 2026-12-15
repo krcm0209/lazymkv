@@ -407,7 +407,7 @@ fn help_lists_licenses_and_export_models_among_the_commands_run_here() {
     let help = String::from_utf8(out).unwrap();
     assert_eq!(code, 0);
     assert!(help.contains("\ncommands run here (design parts 9.5, 9.6):\n  plan "), "{help}");
-    assert!(help.contains("\n  licenses [--models]\n  export-models DIR\n\ncommands sent to the engine (design part 9.6):\n"), "{help}");
+    assert!(help.contains("\n  licenses [--models]\n  export-models DIR\n  share-login SHARE\n\ncommands sent to the engine (design part 9.6):\n"), "{help}");
 }
 
 #[test]
@@ -419,7 +419,7 @@ fn licenses_and_export_models_need_no_engine() {
     assert_eq!((code, String::from_utf8(err).unwrap()), (0, String::new()));
     assert_eq!(String::from_utf8(out).unwrap(), licenses_text(Some(&exe)).unwrap());
     assert_eq!(ctl(&ctx, &["export-models", "out"]).0, 0, "no connector, and still not exit 4");
-    assert_eq!(OWN_COMMANDS, ["licenses", "export-models"]);
+    assert_eq!(OWN_COMMANDS, ["licenses", "export-models", "share-login"]);
     for name in OWN_COMMANDS {
         assert!(!LOCAL_COMMANDS.contains(&name), "{name}");
         assert!(!engine_cmds::ENGINE_COMMANDS.iter().any(|(command, _)| *command == name), "{name}");

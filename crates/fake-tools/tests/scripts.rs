@@ -15,7 +15,7 @@ use std::path::PathBuf;
 #[cfg(windows)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use lazymkv_platform::security::folder_sddl;
+use lazymkv_platform::security::{folder_sddl, run_folder_sddl};
 
 fn script() -> (PathBuf, String) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("scripts").join("engine-task.ps1");
@@ -141,7 +141,7 @@ fn define_and_call(path: &Path, functions: &[&str], variables: &[&str], call: &s
 }
 
 #[test]
-fn the_task_script_names_the_task_the_run_folder_and_no_trigger() {
+fn the_task_script_names_the_task_the_run_folder_and_the_sign_in_trigger() {
     let (_, text) = script();
     for needle in [
         "$name = 'lazymkv-engine'",
@@ -158,22 +158,30 @@ fn the_task_script_names_the_task_the_run_folder_and_no_trigger() {
         // (without -Zip, call 10).
         "$checked = @($trees) + @($release) + $programs",
         "foreach ($path in $checked)",
+        // OR-4: the task starts the engine at the owner's own sign-in, 30 s after it.
+        "$trigger = New-ScheduledTaskTrigger -AtLogOn -User $user",
+        "$trigger.Delay = 'PT30S'",
+        "-Trigger $trigger",
+        "-UserId $user -LogonType Interactive",
+        // OR-10: the engine hides its console window first.
+        "-Argument \"--no-window --data $Data\"",
+        "-Argument '--no-window'",
     ] {
         assert!(text.contains(needle), "the script lacks {needle}");
-    }
-    for absent in ["New-ScheduledTaskTrigger", "-Trigger"] {
-        assert!(!text.contains(absent), "the script holds {absent}");
     }
     // Ruling T3-24-c: the run folder's parent is checked with the build trees, since whoever can write it can rename
     // the run folder away and put its own in its place.
     assert!(text.contains("$trees = (Split-Path $run), "), "the script does not check the run folder's parent");
 }
 
-/// Design part 3.5: the run folder gets the data folder's protected list, one string with `protect_data_folder`'s.
+/// Design part 3.5, amended by the owner's ruling on review C1 (OR-3): the run folder gets the data folder's protected
+/// list with read and execute for the owner, one string with `run_folder_sddl`'s, so that `lazymkvctl share-login`
+/// starts from a prompt that is not elevated.
 #[test]
-fn the_run_folders_list_is_the_data_folders() {
+fn the_run_folders_list_is_the_data_folders_with_execute_for_the_owner() {
     let (_, text) = script();
-    assert!(text.contains(&folder_sddl("$sid")), "the script's list is not folder_sddl's");
+    assert!(text.contains(&run_folder_sddl("$sid")), "the script's list is not run_folder_sddl's");
+    assert!(!text.contains(&folder_sddl("$sid")), "the script still sets the data folder's list");
 }
 
 /// Call 18, T5-R35: the OCR worker is copied into the run folder with the other two programs, and a release tree
@@ -522,10 +530,10 @@ fn the_task_scripts_no_answer_text_follows_the_tasks_state_and_result() {
     let output = define_and_call(&path, &["Get-NoAnswerText"], &[], &call);
     let lines = output.lines().map(str::trim).collect::<Vec<_>>();
     assert_eq!(lines.len(), results.len(), "{output}");
-    let exited = |code: &'static str| vec![code, r"C:\x\engine.log", command, "console window"];
+    let exited = |code: &'static str| vec![code, r"C:\x\engine.log", command, "hidden console window"];
     for (line, needles) in lines.iter().zip([
         vec![r"C:\x\engine.log", r"C:\x"],
-        vec![command, "console window"],
+        vec![command, "hidden console window"],
         vec!["0x00041303", "logged on"],
         exited("exited with 0x00000000"),
         exited("exited with 0xC0000005"),
@@ -572,6 +580,22 @@ fn the_task_scripts_read_back_expects_aliases_as_windows_writes_them() {
     let output = define_and_call(&path, &["Get-WrittenAces"], &[], &call);
     let lines = output.lines().map(str::trim).collect::<Vec<_>>();
     assert_eq!(lines, ["same", "LA"], "{output}");
+}
+
+/// OR-3, the owner's ruling on review C1: Windows reads the run folder's `FRFX` and writes it back as one mask,
+/// FILE_GENERIC_READ with FILE_GENERIC_EXECUTE (0x1200a9), which the script's read-back then compares like with like.
+#[cfg(windows)]
+#[test]
+fn the_run_folders_list_reads_back_as_read_and_execute() {
+    let (path, _) = script();
+    let call = format!(
+        "$d = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.AccountDomainSid.Value\r\n\
+         $written = Get-WrittenAces \"{run}\"\r\n\
+         if ($written -like \"*(A;OICI;0x1200a9;;;$d-1999)\") {{ 'read and execute' }} else {{ 'other' }}",
+        run = run_folder_sddl("$d-1999"),
+    );
+    let output = define_and_call(&path, &["Get-WrittenAces"], &[], &call);
+    assert_eq!(output.lines().map(str::trim).collect::<Vec<_>>(), ["read and execute"], "{output}");
 }
 
 /// Runs icacls with `args` and panics when it fails, with what icacls printed, `redacted`.

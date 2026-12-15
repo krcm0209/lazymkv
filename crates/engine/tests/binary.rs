@@ -89,5 +89,5 @@ fn an_unknown_argument_is_a_usage_error_exit_2() {
     let output = Command::new(env!("CARGO_BIN_EXE_lazymkv-engine")).arg("extra").output().unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(String::from_utf8(output.stderr).unwrap(),
-               "usage: lazymkv-engine [--data DIR]\nlazymkv-engine: error: unrecognized arguments: extra\n");
+               "usage: lazymkv-engine [--no-window] [--data DIR]\nlazymkv-engine: error: unrecognized arguments: extra\n");
 }

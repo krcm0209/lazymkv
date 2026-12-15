@@ -60,7 +60,7 @@ The owner answered the 24 questions the design could not settle alone, five more
 
 ### 2.2 Machines and shares
 
-- **P5 (Q-START).** How the engine starts on the mini PC until phase 5's autostart exists. Answer: an on-demand desktop task; a script or `lazymkvctl` registers a scheduled task with no trigger that runs the engine elevated in the owner's desktop session, as phase 0's task did; `lazymkvctl` reaches it from SSH; quick stand-in runs may run in the SSH console with local folders. It changes: the engine runs in the one session that reaches the share and its saved credentials (part 3.1); registering the task is a standing change on the mini PC (part 15).
+- **P5 (Q-START).** How the engine starts on the mini PC until phase 5's autostart exists. Answer: an on-demand desktop task; a script or `lazymkvctl` registers a scheduled task with no trigger that runs the engine elevated in the owner's desktop session, as phase 0's task did (a sign-in trigger was added after phase 3's acceptance, OR-4, `docs/phase3/engine-start.md`); `lazymkvctl` reaches it from SSH; quick stand-in runs may run in the SSH console with local folders. It changes: the engine runs in the one session that reaches the share and its saved credentials (part 3.1); registering the task is a standing change on the mini PC (part 15).
 - **P6 (Q-PIPE-ACCESS).** Which of the owner's processes may talk to the elevated engine. Answer: elevated clients only; only elevated processes of the owner's account may connect, remote clients are refused, `lazymkvctl` runs elevated, and the engine starts the phase 5 UI elevated. It changes: it sets the pipe's DACL [ARCH-16] (part 3.4); with the protected data folder [MISS-ARCH-18], no non-elevated process can choose what the engine runs. The SSH account has administrator rights, since phase 0 ran MakeMKV over SSH, so `lazymkvctl` over SSH qualifies.
 - **P7 (Q-SHARE-CRED).** Which credentials the engine uses when the logon session can already reach a share. Answer: session first, own fallback; the engine uses the session's existing access and connects with lazymkv's stored credential only on access denied. It changes: `ShareConnector`'s order (part 6.1); on the owner's machine no stored credential is needed.
 - **P8 (Q-FOLDERS).** Which folders the engine writes during development and acceptance. Answer: a new test library folder beside staging, for example `lazymkv-test-library\Movies`, added to Jellyfin (P36), and the engine's staging and tuning as subfolders of `lazymkv-staging` and `lazymkv-tuning`. It changes: nothing is written to the real Movies and Shows libraries (part 6.2).
@@ -160,7 +160,7 @@ Phase 2 builds three of spec 4.1's four executables, `lazymkv-engine.exe`, `lazy
 
 ### 3.1 Starting the engine
 
-The engine runs as a scheduled task in the owner's desktop session (P5). The task has no trigger; its principal is the owner's own account, logged on interactively, at the highest run level, which is spec 4.1's principal without the logon trigger. Phase 0's task `lazymkv-phase0` made every recording this way, because the shares, the saved credentials and the drive are reachable from the desktop session, and the share is denied over SSH.
+The engine runs as a scheduled task in the owner's desktop session (P5). The task has no trigger; its principal is the owner's own account, logged on interactively, at the highest run level, which is spec 4.1's principal without the logon trigger. Amended after phase 3's acceptance (OR-4 and OR-10, `docs/phase3/engine-start.md`): the task has a sign-in trigger for the owner's own account, 30 seconds after the sign-in, and its action runs the engine with `--no-window`, which hides the engine's console window before anything else, so no window on the desktop can be closed to stop it. Phase 0's task `lazymkv-phase0` made every recording this way, because the shares, the saved credentials and the drive are reachable from the desktop session, and the share is denied over SSH.
 
 A PowerShell script, `scripts/engine-task.ps1`, modelled on phase 0's `run-interactive.ps1`, registers and starts the task under the name `lazymkv-engine`. P5 allows a script or a `lazymkvctl` command; a script does it because Task Scheduler's own interface is COM, which phase 2 leaves to phase 5 [ARCH-3]. The script refuses to act while the task is running. Otherwise, run over SSH through `scripts/box.sh` like every other command on the mini PC, it works in this order:
 
@@ -171,7 +171,7 @@ A PowerShell script, `scripts/engine-task.ps1`, modelled on phase 0's `run-inter
 
 The task starts only while the owner is logged on at the mini PC's own monitor, as phase 0's task did; a locked session is enough, and a logoff ends the engine.
 
-Quick runs with the stand-in tools may instead run the engine in the foreground of the SSH console, with local folders under `C:\lazymkv\dev\` for staging, tuning and the library (P5, part 6.2). The engine's one optional argument, `--data DIR`, moves its data folder from `%ProgramData%\lazymkv` to `C:\lazymkv\dev\data` for such runs [DEV-16]. A console run has no share and no saved credential. Nobody knows yet whether a hidden window in an SSH session receives drive notifications, so a console run is never used with a disc.
+Quick runs with the stand-in tools may instead run the engine in the foreground of the SSH console, with local folders under `C:\lazymkv\dev\` for staging, tuning and the library (P5, part 6.2). The engine's optional argument `--data DIR` moves its data folder from `%ProgramData%\lazymkv` to `C:\lazymkv\dev\data` for such runs [DEV-16]. The other optional argument, `--no-window` (OR-10), is the task's: it hides the engine's console window, so a console run leaves it out. A console run has no share and no saved credential. Nobody knows yet whether a hidden window in an SSH session receives drive notifications, so a console run is never used with a disc.
 
 ### 3.2 Elevation
 
@@ -201,7 +201,7 @@ The elevated engine reads from `settings.json` which programs to run, and keeps 
 - If the folder exists and its owner is neither Administrators nor SYSTEM, the engine refuses to start: another process made it and may have planted files.
 - At every start it sets a protected access list that everything beneath inherits: full control for SYSTEM and Administrators, read for the owner's account, nothing for anyone else.
 
-The owner's account keeps read access, so `lazymkv-dev` and a non-elevated terminal can read job records, which hold no secrets. The `--data` folder of a development run gets the same owner check and access list. The script gives `C:\lazymkv\run` the same access list, because the elevated task runs the program inside it, and a folder created under `C:\` otherwise lets every authenticated user write; this extends MISS-ARCH-18 from the data folder to the program the task runs (designer's call; no builder call).
+The owner's account keeps read access, so `lazymkv-dev` and a non-elevated terminal can read job records, which hold no secrets. The `--data` folder of a development run gets the same owner check and access list. The script gives `C:\lazymkv\run` the same access list (with read and execute for the owner's account instead of read since phase 3's acceptance, so that `lazymkvctl share-login` starts from a prompt that is not elevated: the owner's ruling on OR-3's whole-branch review, `docs/phase3/engine-start.md`), because the elevated task runs the program inside it, and a folder created under `C:\` otherwise lets every authenticated user write; this extends MISS-ARCH-18 from the data folder to the program the task runs (designer's call; no builder call).
 
 The engine writes its own log, `engine.log`, in the data folder; it is new in phase 2. It holds what belongs to no job: starts, stops, refused clients, arrivals that made no job (part 5.4) and undelivered notifications, which spec 12 says are logged. In a console run the same lines also go to standard error.
 
@@ -235,7 +235,7 @@ The rips and the rest of the staging data stay for Retry or phase 3's Discard (R
 
 ### 3.9 What of spec 4.1 waits for phase 5
 
-- The logon trigger, and the `Autostart` implementation that creates and removes that task (spec 4.3).
+- The logon trigger, and the `Autostart` implementation that creates and removes that task (spec 4.3). The development task got a sign-in trigger after phase 3's acceptance (OR-4); `Autostart` still waits.
 - `lazymkv.exe`, which the engine starts elevated (P6) and restarts when it exits unexpectedly, with the `ui_quit` message (R-A8).
 - D22's commands on the UI program; until then they are `lazymkvctl licenses` and `lazymkvctl export-models` [ARCH-17] (part 9.6).
 

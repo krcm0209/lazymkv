@@ -74,6 +74,7 @@ fn options(mutex: &str, pipe: &str) -> NativeOptions {
         token: None,
         program_data_var: None,
         cleanup_minutes: None,
+        hide_window: None,
     }
 }
 
@@ -235,6 +236,52 @@ fn a_native_engine_that_is_not_elevated_says_so_before_the_mutex() {
     drop(held);
     assert_eq!((code, err), (1, format!("{NOT_ELEVATED}\n")));
     assert!(!data.exists(), "no data folder before the elevation check (W3)");
+}
+
+/// OR-10's options: `options`, a token that is not elevated, and a `hide_window` that sets the returned flag.
+fn hiding_options(mutex: &str, pipe: &str) -> (NativeOptions, Arc<std::sync::atomic::AtomicBool>) {
+    let hidden = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let set = Arc::clone(&hidden);
+    let token = TokenFacts { elevated: false, ..own_token().unwrap() };
+    let options = NativeOptions {
+        token: Some(token),
+        hide_window: Some(Box::new(move || set.store(true, std::sync::atomic::Ordering::SeqCst))),
+        ..options(mutex, pipe)
+    };
+    (options, hidden)
+}
+
+/// OR-10: `--no-window` hides the console window before anything else, so even the elevation refusal comes after it,
+/// and the refusal still reaches standard error with exit 1.
+#[test]
+fn no_window_hides_the_console_first_even_for_a_refusal() {
+    let (mutex, pipe, data) = names("native-hide");
+    let (options, hidden) = hiding_options(&mutex, &pipe);
+    let args = vec!["--no-window".to_string(), "--data".to_string(), data.display().to_string()];
+    let (code, err) = refused_with(args, options);
+    assert_eq!((code, err), (1, format!("{NOT_ELEVATED}\n")));
+    assert!(hidden.load(std::sync::atomic::Ordering::SeqCst), "--no-window did not hide the console window");
+}
+
+/// OR-10: without `--no-window` the console window stays.
+#[test]
+fn without_no_window_nothing_is_hidden() {
+    let (mutex, pipe, data) = names("native-nohide");
+    let (options, hidden) = hiding_options(&mutex, &pipe);
+    let (code, err) = refused(&data, options);
+    assert_eq!((code, err), (1, format!("{NOT_ELEVATED}\n")));
+    assert!(!hidden.load(std::sync::atomic::Ordering::SeqCst), "the console window was hidden without --no-window");
+}
+
+/// OR-10: a usage error is printed before anything is hidden, so a mistyped task line shows in its window.
+#[test]
+fn a_usage_error_comes_before_the_hiding() {
+    let (mutex, pipe, _) = names("native-hide-usage");
+    let (options, hidden) = hiding_options(&mutex, &pipe);
+    let (code, err) = refused_with(vec!["--no-window".to_string(), "--bogus".to_string()], options);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.starts_with("usage: lazymkv-engine [--no-window] [--data DIR]\n"), "{err}");
+    assert!(!hidden.load(std::sync::atomic::Ordering::SeqCst), "the console window was hidden before the usage error");
 }
 
 /// Whole-branch review F2: with no `--data`, a `ProgramData` variable that names another folder than the registry's is

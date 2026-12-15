@@ -131,7 +131,7 @@ tried on a Plex server yet. lazymkv never overwrites a file it did not write its
 | TV discs | **Not yet.** A TV disc is recognised and ripped, but episodes cannot be filed, so the job can only be kept or discarded. |
 | Desktop app | **Not yet.** Everything is done with `lazymkvctl`. |
 | Download | **Not yet.** No release has been published; you build the release zip yourself (below). |
-| Start at sign-in | **Not yet.** You start the engine after signing in. |
+| Start at sign-in | **Not yet**, except through `scripts/engine-task.ps1`, which is written for the maintainer's machine ([Scripts you can ignore](CONTRIBUTING.md#scripts-you-can-ignore)). You start the engine after signing in. |
 | Linux and macOS | **Later.** The engine runs on Windows only. |
 
 ## Getting started
@@ -212,8 +212,11 @@ Then:
 ## Good to know
 
 - **Network shares.** The engine runs as administrator, because MakeMKV needs that to reach the drive, and on current
-  Windows an elevated program may not see the share login your account has saved. If the self-test cannot reach a
-  share, run `net use \\server\share` once in an elevated prompt after signing in.
+  Windows an elevated program may not see the share login your account has saved, nor save one. If the self-test
+  cannot reach a share, give lazymkv its own login for it once: open a Command Prompt that is **not** elevated, go to
+  the `bin` folder, run `.\lazymkvctl.exe share-login \\server\share`, and type the share's user name and password at
+  its prompts. The engine uses that login whenever the share refuses its own access. Do it again after the password
+  changes. (Running `net use \\server\share` in an elevated prompt after each sign-in also works.)
 - **The engine's window.** Closing it stops the engine at once, whatever it is doing. `lazymkvctl stop` is the safe
   way: it refuses while a step is running unless you add `--force`.
 - **Whole-disc copies.** When lazymkv cannot narrow a film down to a few titles it copies the whole disc and asks you
