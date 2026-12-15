@@ -47,6 +47,28 @@ pub fn volume_key(root: &str) -> Option<String> {
     }
 }
 
+/// Windows' ERROR_NOT_FOUND, which CredDeleteW gives for a target with no entry.
+const NOT_FOUND: i32 = 1168;
+
+/// What `CredentialStore::remove` answers after CredDeleteW refused the entry `target` with `error`. For `NOT_FOUND`
+/// it asks `still_stored` whether the entry still reads by name: Ok when it does not, since nothing is stored, and a
+/// refusal naming the entry when it does, which an elevated program meets after a restart or a sign-out on the mini
+/// PC's Windows build (the engine's start notes, trial part 2). Any other error is refused in words, with no read.
+/// Def: ES-E17. Use: ES-E17.
+pub fn removal_result(target: &str, error: &io::Error, still_stored: impl FnOnce() -> bool) -> Result<(), String> {
+    if error.raw_os_error() != Some(NOT_FOUND) {
+        return Err(format!("Credential Manager could not remove the entry: {error}"));
+    }
+    if !still_stored() {
+        return Ok(());
+    }
+    Err(format!(
+        "Credential Manager could not remove the entry {target}: it answered that there is none ({error}), but the \
+         entry is still there, as an elevated program finds after a restart or a sign-out on some Windows builds; \
+         remove it at the desktop in Credential Manager, under Windows Credentials"
+    ))
+}
+
 /// The secret name of a share's credential: "share:" and the share (design parts 6.1, 9.4; Ruling T7-f).
 /// Def: T3-14. Use: T3-14.
 pub fn share_secret_name(share: &str) -> String {
@@ -287,6 +309,36 @@ mod tests {
     /// The text of a Windows error code, as the connector writes it.
     fn e(code: u32) -> String {
         io::Error::from_raw_os_error(code as i32).to_string()
+    }
+
+    const TARGET: &str = r"lazymkv:share:\\nas\media";
+
+    /// ES-E17 (trial part 2): after a restart or a sign-out, an elevated program's CredDeleteW answers 1168 for an
+    /// entry the same program still reads by name, and the entry stays.
+    #[test]
+    fn a_delete_that_finds_no_entry_while_the_entry_still_reads_is_refused() {
+        let refused = removal_result(TARGET, &io::Error::from_raw_os_error(1168), || true).unwrap_err();
+        assert!(refused.starts_with(r"Credential Manager could not remove the entry lazymkv:share:\\nas\media: "), "{refused}");
+        assert!(refused.contains(&e(1168)), "{refused}");
+        assert!(refused.contains("still there"), "{refused}");
+        assert!(refused.contains("Windows Credentials"), "{refused}");
+    }
+
+    #[test]
+    fn a_delete_that_finds_no_entry_is_ok_when_none_reads() {
+        let mut read = false;
+        let result = removal_result(TARGET, &io::Error::from_raw_os_error(1168), || {
+            read = true;
+            false
+        });
+        assert_eq!(result, Ok(()));
+        assert!(read);
+    }
+
+    #[test]
+    fn another_refused_delete_keeps_its_text_and_reads_nothing() {
+        let refused = removal_result(TARGET, &io::Error::from_raw_os_error(5), || panic!("the entry was read")).unwrap_err();
+        assert_eq!(refused, format!("Credential Manager could not remove the entry: {}", e(5)));
     }
 
     /// A scripted ShareApi: `probe` answers from `answers` in order and repeats the last one, `connect` and `free` give

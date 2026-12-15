@@ -73,7 +73,7 @@ value was removed after it.
   level. So it is the elevated `net use` that gives the elevated half its credential store back, as part 1 supposed.
 
 So way A holds in the state a restart or a sign-out leaves: lazymkv's login, stored from the limited side, is read by
-the elevated engine. The removal is a new limit, in Known limits.
+the elevated engine. The removal reported a false success, fixed afterwards on the owner's word (built item 7).
 
 The trial was closed with the owner's yes ("Yes, close it"): the engine's task was started again, with the build it
 had, and `selftest` passed all 11 checks, and the trial's folder on the mini PC was deleted.
@@ -115,6 +115,16 @@ had, and `selftest` passed all 11 checks, and the trial's folder on the mini PC 
    every program there. The data folder keeps read only.
 6. **Documents.** Spec part 4.1's sentence on the development task, the phase 2 design's parts 3.1, 3.5 and 3.9 and
    its P5, the README and CONTRIBUTING (ES-E16).
+7. **`secret unset` meeting 1168** (the owner's "Yes, fix it here", after part 2 of the trial and the install). Where
+   the elevated store refuses, CredDeleteW answers 1168 (not found) for an entry that is there, and the store read
+   1168 as nothing stored, so `secret unset` of a share's login said it was removed while the entry stayed and the
+   engine went on using it. `CredentialStore::remove` now asks `platform::shares::removal_result`, which on 1168 reads
+   the entry by name, as that side still can: when nothing reads it is Ok as before, and when the entry is still there
+   the removal is refused with `Credential Manager could not remove the entry lazymkv:share:\\server\share: it
+   answered that there is none (...), but the entry is still there, as an elevated program finds after a restart or a
+   sign-out on some Windows builds; remove it at the desktop in Credential Manager, under Windows Credentials`, after
+   the engine's `<name> could not be removed: `, and the engine's list of stored share logins is left as it was.
+   Other errors keep their text and read nothing.
 
 ### The commits
 
@@ -125,6 +135,8 @@ had, and `selftest` passed all 11 checks, and the trial's folder on the mini PC 
 - `574ef46` `share-login` and the 1312 sentence, with their tests, red on the Mac first.
 - `fc4f36d`, `81aef76`, `aaae468`: the console calls, `--no-window` and the script.
 - `53cd565` main (`1454460`, phase 3's acceptance) merged in (ES-E11).
+- The review's fixes, below; `cad24ae` main (`f15ef0d`) merged in (ES-E16); `b6da90d` the install's notes; the
+  `secret unset` fix (built item 7) in the commit after it.
 
 ## The whole-branch review
 
@@ -211,6 +223,13 @@ A fresh reviewer read the branch at `7c19f6d` on 2026-12-14. Its findings and wh
   `engine-task.ps1` now names the sign-in start and `--no-window`. "The engine's window" note stays: a user's engine,
   started from their own PowerShell, shares that window, which `--no-window` leaves shown. Cost if wrong: a wording
   change in the README.
+- **ES-E17 (built item 7).** The decision lives in `platform::shares`, compiled and tested on every system, with the
+  read as a closure, so the Windows store only supplies CredDeleteW's error and its own `get`. The refusal points to
+  Credential Manager's window rather than adding a removal to `share-login`, which stays a command that only stores;
+  `cmdkey` was not tried on this kind of entry, so it is not named. The refusal is for every secret, not only a
+  share's login, since the TMDb token and the webhook meet the same 1168. The case cannot be made on continuous
+  integration, whose elevated runner has a working store; the vault test's second `remove` of an absent entry still
+  pins the Ok side on Windows. Cost if wrong: the owner removes the entry by hand once, as the refusal says.
 
 ## Known limits
 
@@ -224,11 +243,9 @@ A fresh reviewer read the branch at `7c19f6d` on 2026-12-14. Its findings and wh
   first (part 1 of the trial), or waits for a later change.
 - The sign-in trigger starts the engine at a sign-in only; an engine that stopped on its own stays down until the next
   sign-in or a start by hand.
-- Removing a share's login with `lazymkvctl secret unset` where the elevated store refuses: the delete answers 1168
-  (not found) for an entry that is there (part 2 of the trial), and the store reads 1168 as nothing stored, so the
-  reply says it was removed while the entry stays and the engine goes on using it. Until a later change, remove it in
-  Windows' Credential Manager (the generic entry `lazymkv:share:\\server\share`), or with `secret unset` after the
-  owner's elevated `net use`. Not changed in this pull request: for the owner.
+- `secret unset` where the elevated store refuses (after a restart or a sign-out) cannot remove a secret: it says so
+  and names the entry to remove in Credential Manager at the desktop (built item 7), or the owner's elevated `net use`
+  comes first.
 
 ## Tests
 
@@ -246,6 +263,10 @@ The new tests:
   window in the no-answer text, `the_run_folders_list_is_the_data_folders_with_execute_for_the_owner` and, on Windows,
   `the_run_folders_list_reads_back_as_read_and_execute`.
 - `platform::security`: `the_run_folder_descriptor_adds_execute_for_the_owner`.
+- `platform::shares` (built item 7): `a_delete_that_finds_no_entry_while_the_entry_still_reads_is_refused` and
+  `a_delete_that_finds_no_entry_is_ok_when_none_reads`, seen failing on the Mac before the fix (the first got Ok, the
+  second never read the entry), and `another_refused_delete_keeps_its_text_and_reads_nothing`, which passed before it,
+  as it pins the text kept.
 - `platform::win::console` (Windows only): `a_console_shared_with_another_process_is_left_alone`.
 
 The runs:
@@ -261,6 +282,7 @@ The runs:
 - The Mac, on the code: 4637 passed, 5 ignored, and 3 failed, the real-mkvmerge tests of `layer2.rs`, which fail
   only because `CI` was set for the run and the Mac has no mkvmerge.
 - The Mac, after main was merged in at `f15ef0d` (ES-E16): 4867 passed, 5 ignored, and the same 3 failed.
+- The Mac, with the `secret unset` fix (built item 7): 4870 passed, 5 ignored, and the same 3 failed.
 
 ## The install at the mini PC
 

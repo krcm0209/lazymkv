@@ -6,14 +6,13 @@ use std::io;
 use std::ptr::null_mut;
 use std::slice;
 
-use windows_sys::Win32::Foundation::ERROR_NOT_FOUND;
 use windows_sys::Win32::Security::Credentials::{
     CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_MAX_CREDENTIAL_BLOB_SIZE,
     CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
 };
 
 use super::wide;
-use crate::shares::{credential_target, CREDENTIAL_PREFIX};
+use crate::shares::{credential_target, removal_result, CREDENTIAL_PREFIX};
 use crate::SecretStore;
 
 /// The user name every lazymkv entry carries (Ruling W13).
@@ -109,8 +108,8 @@ impl SecretStore for CredentialStore {
     }
 
     /// Removes the entry of `name`, Ok also when nothing is stored under it (`ERROR_NOT_FOUND`, 1168), so a test's
-    /// cleanup may run after the test removed it, and so may `secret unset` of a secret that was never set. Err never
-    /// holds a value: the call reads none.
+    /// cleanup may run after the test removed it, and so may `secret unset` of a secret that was never set. A 1168 for
+    /// an entry that still reads by name is refused (`removal_result`; ES-E17). Err never holds a value.
     fn remove(&self, name: &str) -> Result<(), String> {
         let target = wide(credential_target(&self.prefix, name));
         // SAFETY: `target` is NUL-terminated and outlives the call, which takes no other pointer.
@@ -118,11 +117,7 @@ impl SecretStore for CredentialStore {
             return Ok(());
         }
         let error = io::Error::last_os_error();
-        if error.raw_os_error() == Some(ERROR_NOT_FOUND as i32) {
-            Ok(())
-        } else {
-            Err(format!("Credential Manager could not remove the entry: {error}"))
-        }
+        removal_result(&credential_target(&self.prefix, name), &error, || self.get(name).is_some())
     }
 }
 
