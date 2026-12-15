@@ -58,9 +58,12 @@ const SESSIONS_OTHER: &str = "the session folder holds something else";
 const SESSIONS_MORE: &str = "more sessions than the limit";
 /// An answer that does not read or does not parse.
 const BAD_ANSWER: &str = "bad answer";
+/// A role's folder that is not a full path.
+const DIR_RELATIVE: &str = "the role's folder is not a full path";
 /// A role whose plan has a bind it must not have, or lacks one it needs.
 const BIND_DISAGREES: &str = "the role and its bind do not agree";
-/// A command folder whose path cannot be one entry of a search path.
+/// A command folder whose path cannot be one entry of a search path (not a full path, not plain text, or holding the
+/// search path's separator).
 const NOT_ON_PATH: &str = "the command folder cannot be put on the search path";
 
 /// What a bound role (the explorer, the checker) is bound with (SA-1, SA-10).
@@ -81,7 +84,7 @@ pub struct Bound<'a> {
 pub struct RolePlan<'a> {
     /// The role.
     pub role: BriefRole,
-    /// The role's folder: it exists; `dir/work` exists already only for the reader, with its brief in it.
+    /// The role's folder, a full path: it exists; `dir/work` exists already only for the reader, with its brief in it.
     pub dir: &'a Path,
     /// The user's command for the role, with its placeholders.
     pub command: &'a [String],
@@ -149,6 +152,10 @@ pub fn run_role_with(
     plan: &RolePlan,
     sleep: &dyn Fn(Duration),
 ) -> io::Result<RoleReport> {
+    // Before anything is made: a relative command folder on the search path would be looked up from the work folder.
+    if !plan.dir.is_absolute() {
+        return Err(io::Error::other(DIR_RELATIVE));
+    }
     let work = plan.dir.join(WORK_DIR);
     let cmd_dir = plan.dir.join(CMD_DIR);
     let state = cmd_dir.join(STATE_FILE);
@@ -236,8 +243,9 @@ pub fn run_role_with(
 }
 
 /// The variables the agent gets beside the system's usual environment (SA-8, SA-9): `PATH`, the command folder first
-/// when there is one, then every entry of this process's own search path that is an absolute path (an entry that
-/// cannot be written into a search path, or is not plain text, is left out); on Windows also
+/// when there is one, then every entry of this process's own search path that is an absolute path (an entry that is
+/// not a full path, cannot be written into a search path, or is not plain text, is left out, a relative command
+/// folder included; `run_role` refuses such a command folder before the start); on Windows also
 /// `NoDefaultCurrentDirectoryInExePath` = `1`, so that a bare name is not looked up in the current folder.
 pub fn agent_env(command_dir: Option<&Path>) -> Vec<(String, String)> {
     let mut entries: Vec<PathBuf> = command_dir.map(Path::to_path_buf).into_iter().collect();
@@ -253,9 +261,10 @@ pub fn agent_env(command_dir: Option<&Path>) -> Vec<(String, String)> {
     env
 }
 
-/// True when `entry` is plain text and can stand as one entry of a search path.
+/// True when `entry` is a full path, plain text, and can stand as one entry of a search path. A relative entry would
+/// be looked up from the agent's current folder, which the agent writes.
 fn one_path_entry(entry: &Path) -> bool {
-    entry.to_str().is_some() && std::env::join_paths([entry]).is_ok()
+    entry.is_absolute() && entry.to_str().is_some() && std::env::join_paths([entry]).is_ok()
 }
 
 /// The wait after a bound role (SA-11): the state is closed (which waits for a command still running) and read; when
@@ -517,6 +526,39 @@ mod tests {
             let named = |(name, value): &(String, String)| name == "NoDefaultCurrentDirectoryInExePath" && value == "1";
             assert_eq!(env.iter().any(named), cfg!(windows));
         }
+    }
+
+    #[test]
+    fn a_relative_role_folder_is_refused_and_nothing_is_made() {
+        let dir = PathBuf::from("lazymkv-role-relative-made-up");
+        let rt = Runtime {
+            root: std::env::temp_dir().join("lazymkv-role-relative-root"),
+            launcher: PathBuf::from("bin/l"),
+            result: crate::menu_run::runtime::ResultForm::ExitCode,
+            launcher_options: Vec::new(),
+            driver: PathBuf::from("bin/d"),
+            files: BTreeMap::new(),
+        };
+        let command = ["agent".to_string(), "{brief}".to_string()];
+        let cap = Duration::from_secs(1);
+        let plan = RolePlan { role: BriefRole::Reader, dir: &dir, command: &command, cap, bound: None };
+        let slept = RefCell::new(Vec::new());
+        let guard = lazymkv_platform::native_guard();
+        let refused = run_role_with(&rt, &*guard, &|| false, &plan, &|time| slept.borrow_mut().push(time)).unwrap_err();
+        assert_eq!(refused.to_string(), "the role's folder is not a full path");
+        assert!(!dir.exists() && !dir.join("cmd").exists() && !dir.join("work").exists());
+        assert!(slept.into_inner().is_empty());
+    }
+
+    #[test]
+    fn a_relative_command_folder_is_never_put_on_the_search_path() {
+        let relative = Path::new("relative").join("cmd");
+        let env = agent_env(Some(&relative));
+        let path = env.iter().find(|(name, _)| name == "PATH").map(|(_, value)| value.clone()).unwrap();
+        let entries: Vec<PathBuf> = std::env::split_paths(&path).collect();
+        assert_ne!(entries.first(), Some(&relative));
+        assert!(entries.iter().all(|entry| entry.is_absolute()), "{entries:?}");
+        assert!(!one_path_entry(&relative), "run_role refuses it as the command folder that cannot be on the path");
     }
 
     #[test]
