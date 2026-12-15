@@ -1,6 +1,8 @@
 //! The worker's frame form `lazymkv-ocr frame --list FILE --out FILE` (agent mode, MB-8): reads the text lines of whole
 //! menu frames, each in plain grey and in inverted grey, for the map builder's guard. Nothing is written to standard
-//! output, and no recognised text to standard error.
+//! output, and no recognised text to standard error. A listed file that cannot be read gives an `error` line with one
+//! of the words `unreadable`, `not a png`, `not an 8-bit colour picture`, `too large` or `not recognised` (the
+//! recogniser failed on it); the run goes on and exits 0.
 
 use std::fs::OpenOptions;
 use std::io::{BufWriter, Cursor, Read, Write};
@@ -90,18 +92,20 @@ fn read_listed(path: &Path) -> Option<Vec<u8>> {
 }
 
 /// The two readings of one listed file, as its output line.
-fn frame_line(ocr: &Ocr, file: &str) -> Result<serde_json::Value, String> {
+/// A frame the recogniser fails on is that frame's `not recognised` error line.
+fn frame_line(ocr: &Ocr, file: &str) -> serde_json::Value {
     let grey = match read_listed(Path::new(file)) {
-        None => return Ok(json!({ "file": file, "error": "unreadable" })),
+        None => return json!({ "file": file, "error": "unreadable" }),
         Some(bytes) => match read_frame(&bytes) {
             Ok(grey) => grey,
-            Err(word) => return Ok(json!({ "file": file, "error": word })),
+            Err(word) => return json!({ "file": file, "error": word }),
         },
     };
     let inverted = Grey { width: grey.width, height: grey.height, pixels: grey.pixels.iter().map(|p| 255 - p).collect() };
-    let plain = ocr.detect(&grey)?;
-    let flipped = ocr.detect(&inverted)?;
-    Ok(json!({ "file": file, "luma": plain.lines, "inverted": flipped.lines }))
+    match (ocr.detect(&grey), ocr.detect(&inverted)) {
+        (Ok(plain), Ok(flipped)) => json!({ "file": file, "luma": plain.lines, "inverted": flipped.lines }),
+        _ => json!({ "file": file, "error": "not recognised" }),
+    }
 }
 
 /// The frame form's run (the arguments after the word `frame`): exit 0 when every listed file was tried, 2 with
@@ -132,9 +136,7 @@ pub fn main_with(args: &[String], err: &mut dyn Write) -> i32 {
         return refuse(err, "the models did not load");
     };
     for file in files {
-        let Ok(line) = frame_line(&ocr, file) else {
-            return refuse(err, "the models did not load");
-        };
+        let line = frame_line(&ocr, file);
         if writeln!(out, "{line}").is_err() {
             return refuse(err, "the out file cannot be written");
         }
