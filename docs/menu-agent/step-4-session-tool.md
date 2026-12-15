@@ -77,6 +77,12 @@ The owner's later answers, each at its stop:
   refuses a work folder inside the root (FW-4), which the plan's list had not foreseen.
 - **The pictures a replay left**, found by that run: asked whether to push the notes or fix the fault first, the owner
   said to fix it first (PW-3).
+- **The four rulings of the Windows proof** (PW-1 to PW-4): put to the owner one by one on 2026-12-15, each with its
+  cost. The owner accepted all four, PW-4 with a rule for step 5 (see PW-4). The answers came after the pull request
+  was merged, so a later pull request that changes only these notes records them.
+- **The Windows step's folder** on that machine: deleted on the owner's word on 2026-12-15, after a read showed it as
+  that step had left it. A later proof there must stage the launcher, the driver, the Java files and the disc copies
+  again and run the launcher's set-up again.
 
 ## Rulings
 
@@ -155,8 +161,9 @@ answers above.
 
 ### Rulings made during the build
 
-Made on the owner's behalf while the plan was run. None has been ruled on by the owner. PF rulings were made before the
-tasks, BL-1 for the starting counts, the rest while a task was built or reviewed (T followed by the task's number).
+Made on the owner's behalf while the plan was run. The owner has ruled on PW-1 to PW-4 (accepted on 2026-12-15) and on
+none of the others. PF rulings were made before the tasks, BL-1 for the starting counts, the rest while a task was
+built or reviewed (T followed by the task's number).
 
 - **PF-1 (the program's name is proven by a test of `lazymkv-tools`).** An integration test starts the built program
   with no state beside it and expects exit 64 and the line `lazymkv-menu: not bound to a job`. Why: the plan's test
@@ -343,11 +350,11 @@ tasks, BL-1 for the starting counts, the rest while a task was built or reviewed
   `check` by a checker, as the plan's step lists. The Mac's longer list (the cap, a script outside the work folder, a
   third id, a second bind) was not repeated there. Why: that code is the same on both systems, and the tests that hold
   it run on Windows in CI. If wrong: a fault of one of those refusals that only a real Windows machine shows is not
-  seen.
+  seen. Accepted by the owner on 2026-12-15.
 - **PW-2 (the proof ran on a quiet machine).** The run started after ten minutes without a rip, a remux, a text
   recognition or a build on the machine, and looked again before each disc; it never had to pause. Why: nothing sets a
   priority (ST-14), so a loaded machine would have measured the load. If wrong: the proof says nothing about a session
-  beside a rip.
+  beside a rip. Accepted by the owner on 2026-12-15.
 - **PW-3 (the pictures a replay left: fixed after the proofs).** A replay removed a `.ppm` only when its name was a
   shot name of agent mode (one or two lower-case letters and one to three digits). The 13 key maps were made before
   agent mode and name every shot otherwise, so each of their replay sessions kept its pictures as the driver wrote
@@ -358,11 +365,14 @@ tasks, BL-1 for the starting counts, the rest while a task was built or reviewed
   whatever the name; the cap of 500, the plain-file check and the rule never to follow a link are unchanged, and a
   session that keeps its pictures does what it did. Why: ST-11 says a replay keeps no pictures. If wrong: the two
   long proofs ran the code before this commit (what was run again is under "Proofs"); a `.ppm` that a disc's program
-  wrote itself is now removed in a replay; a session with more than 500 still leaves the rest.
+  wrote itself is now removed in a replay; a session with more than 500 still leaves the rest. Accepted by the owner
+  on 2026-12-15, without the long proofs run again.
 - **PW-4 (the sessions' own logs were not fetched).** The verbs' outputs, with every verdict line, were fetched from the
   Windows machine; the 364 session folders, their logs among them, were deleted there at the end without a copy. Why:
   every entry was `equal`, so no log had to be read. If wrong: the plan's step said "the outputs and logs fetched", and
-  a later question about one of those sessions has only its verdict line to go on.
+  a later question about one of those sessions has only its verdict line to go on. Accepted by the owner on
+  2026-12-15, with a rule for step 5: a proof fetches its sessions' own logs before any of its folders is deleted.
+  Step 5's plan must carry that as a step of its own.
 - **Parked at the whole-branch review.** Real, but nothing in this pull request builds on them; each stays a deferred
   minor for step 5:
   - A-M5: a failed wait for the launcher is reported as a failed start, and the session folder is removed.
@@ -537,7 +547,8 @@ machine (PW-2).
   replay of a key map left then (PW-3, fixed since). At the end the launcher's own teardown undid its set-up, and
   every folder the run had made was deleted, the one outside the root included. A read after that showed the Windows
   step's folder as that step had left it (its launcher and Java files equal by hash, the folders of its 13 working
-  copies in place), no container profile, no task, and the free space back where it was.
+  copies in place), no container profile, no task, and the free space back where it was. That folder was deleted
+  later, on the owner's word (see "The owner's answers").
 
 What the Windows proof does not show: an agent (none was started there); a session that fails or is ended at its time
 cap; the refusals the Mac's longer list covers (PW-1); a session beside a rip (PW-2); a launch from anywhere but the
@@ -648,4 +659,5 @@ same run as before this branch:
 
 Not run here: clippy and rustfmt (neither is installed on the Mac, and CI runs neither). CI ran every test on Linux,
 Windows and macOS after the first push and compiled the code behind `cfg(windows)` for the first time there; it was
-green on all three at the last code commit before the pictures' fix, and it runs again on that fix after its push.
+green on all three at the last code commit before the pictures' fix, and green on all three again at the branch's last
+commit, which holds that fix.
