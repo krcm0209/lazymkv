@@ -91,7 +91,7 @@ const STATE_MAX_BYTES: u64 = 1024 * 1024;
 /// The most seconds a session may be given (as `run_session` has it).
 const MAXSEC_MAX: u64 = 3600;
 /// The seconds a killed command's session may outlive its `maxsec` (ST-15).
-const MARK_GRACE: u64 = 120;
+pub const MARK_GRACE: u64 = 120;
 /// The highest number of a session's name; past it is the session stop.
 const NAME_LAST: u64 = 999;
 /// The key of `names` under which an explorer's numbers are kept.
