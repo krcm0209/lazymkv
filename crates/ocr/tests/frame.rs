@@ -102,6 +102,40 @@ fn a_grey_png_is_an_error_line_and_not_a_failure() {
 }
 
 #[test]
+fn an_indexed_png_is_not_an_8_bit_colour_picture() {
+    let dir = scratch("indexed");
+    let indexed = dir.join("indexed.png");
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, 8, 4);
+        encoder.set_color(png::ColorType::Indexed);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_palette(vec![20, 20, 20, 230, 230, 230]);
+        let data: Vec<u8> = (0..8 * 4).map(|at| u8::from(at % 8 >= 4)).collect();
+        encoder.write_header().unwrap().write_image_data(&data).unwrap();
+    }
+    fs::write(&indexed, bytes).unwrap();
+    let (code, err, out) = run(&[&indexed], &dir);
+    assert_eq!(code, 0);
+    assert_eq!(json_lines(&out)[0]["error"], "not an 8-bit colour picture");
+    assert!(err.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_listed_link_is_unreadable() {
+    let dir = scratch("link");
+    let (real, link) = (dir.join("real.png"), dir.join("link.png"));
+    fs::write(&real, rgb(16, 8)).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let (code, _, out) = run(&[&link, &real], &dir);
+    assert_eq!(code, 0);
+    let lines = json_lines(&out);
+    assert_eq!(lines[0]["error"], "unreadable");
+    assert!(lines[1].get("error").is_none(), "the file itself reads");
+}
+
+#[test]
 fn a_picture_of_4097_pixels_a_side_is_too_large() {
     let dir = scratch("large");
     let (wide, tall, fine) = (dir.join("wide.png"), dir.join("tall.png"), dir.join("fine.png"));

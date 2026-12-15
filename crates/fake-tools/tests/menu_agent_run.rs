@@ -46,8 +46,9 @@ fn script(keys: &[&str], shot: &str) -> String {
     format!("{keys}until PLAYLIST 800 30000\nshot {shot}\nstate\n")
 }
 
-/// The made-up menu: `ENTER` plays with audio 1; `DOWN ENTER` and `DOWN DOWN ENTER` play with audio 2.
-fn menu(fault: Option<&str>) -> String {
+/// The made-up menu: `ENTER` plays with audio 1; `DOWN ENTER` and `DOWN DOWN ENTER` play with audio 2. `fault` goes
+/// wrong in every session, or only in a session whose folder's path holds `fault_in`.
+fn menu(fault: Option<&str>, fault_in: Option<&str>) -> String {
     json!({
         "result": "last-line",
         "effects": {
@@ -59,6 +60,7 @@ fn menu(fault: Option<&str>) -> String {
         "clock": 4.25,
         "frame": [16, 12],
         "fault": fault,
+        "fault_in": fault_in,
     })
     .to_string()
 }
@@ -130,8 +132,13 @@ fn disc(tag: &str) -> Disc {
 }
 
 fn disc_with(tag: &str, fault: Option<&str>) -> Disc {
+    disc_faulted(tag, fault, None)
+}
+
+/// A made-up disc whose `fault` goes wrong only in a session whose folder's path holds `fault_in`, when given.
+fn disc_faulted(tag: &str, fault: Option<&str>, fault_in: Option<&str>) -> Disc {
     let m = runtime(tag, "last-line");
-    fs::write(m.root().join("disc/d01/fake-menu.json"), menu(fault)).unwrap();
+    fs::write(m.root().join("disc/d01/fake-menu.json"), menu(fault, fault_in)).unwrap();
     let agent = m.scratch.0.join(format!("fake-agent{EXE}"));
     fs::copy(env!("CARGO_BIN_EXE_fake-agent"), &agent).unwrap();
     let tools = m.scratch.0.join("worker");
@@ -189,6 +196,17 @@ impl Disc {
         cancel: CancelToken,
         clock: Option<&dyn Fn() -> Duration>,
     ) -> (RunEnd, Vec<String>) {
+        self.run_at(&self.run, commands, cancel, clock)
+    }
+
+    /// `run_with` in the run folder `run`.
+    fn run_at(
+        &self,
+        run: &Path,
+        commands: &AgentCommands,
+        cancel: CancelToken,
+        clock: Option<&dyn Fn() -> Duration>,
+    ) -> (RunEnd, Vec<String>) {
         let host = FakeHost::new("2026-12-15", NOW);
         let limits = Limits::from_settings(&Settings::default());
         let ctx = ToolCtx {
@@ -201,7 +219,7 @@ impl Disc {
         };
         let program = Path::new(env!("CARGO_BIN_EXE_fake-menu-command"));
         let plan = RunPlan {
-            run: &self.run,
+            run,
             runtime: &self.m.runtime_file,
             disc: "d01",
             job: "job1",
@@ -603,4 +621,189 @@ fn an_agent_file_that_is_not_of_its_form_is_refused_before_anything_is_made() {
     assert_eq!(code, 1);
     assert_eq!(out, "RUN failed stage=prepare reason=the-agent-file-cannot-be-read\n");
     assert!(!d.run.exists() && !d.job().exists());
+}
+
+/// The names of the folders directly in `dir`.
+fn folders(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.file_type().unwrap().is_dir())
+        .map(|entry| entry.file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_replay_session_that_leaves_a_process_keeps_the_session_folders() {
+    let d = disc_faulted("run-left-replay", Some("left"), Some("replay-1"));
+    let (end, lines) = d.run();
+    assert_eq!(outcome(&end), (false, "replay", "a session left a process running"), "{lines:?}");
+    let record = d.record();
+    assert_eq!(record["process_left"].as_bool(), Some(true));
+    assert_eq!((record["logs_kept"].as_bool(), record["sessions_removed"].as_bool()), (Some(true), Some(false)));
+    assert_eq!(folders(&d.job()), ["checker-1", "explorer-1", "play", "replay-1"]);
+    let replays = folders(&d.job().join("replay-1"));
+    assert_eq!(replays.len(), 1, "the replay ended at its first session: {replays:?}");
+    // The logs are in the run folder too.
+    let copied = d.run.join("sessions/replay-1").join(&replays[0]).join("log.txt");
+    let own = d.job().join("replay-1").join(&replays[0]).join("log.txt");
+    assert_eq!(fs::read(&copied).unwrap(), fs::read(own).unwrap());
+    assert!(d.run.join("sessions/explorer-1/e001/log.txt").is_file());
+}
+
+#[test]
+fn a_play_check_that_leaves_a_process_keeps_the_session_folders() {
+    let d = disc_faulted("run-left-play", Some("left"), Some("v-play-"));
+    let (end, lines) = d.run();
+    assert_eq!(outcome(&end), (false, "check", "a session left a process running"), "{lines:?}");
+    let record = d.record();
+    assert_eq!(record["process_left"].as_bool(), Some(true));
+    assert_eq!(record["sessions_removed"].as_bool(), Some(false));
+    assert!(d.job().join("play/v-play-1/log.txt").is_file());
+    assert!(d.run.join("sessions/play/v-play-1/log.txt").is_file());
+}
+
+#[test]
+fn a_play_check_that_leaves_a_process_as_the_discs_time_ends_keeps_the_session_folders() {
+    let d = disc_faulted("run-left-play-time", Some("left"), Some("v-play-"));
+    let play = d.job().join("play/v-play-1");
+    let started = Instant::now();
+    // The disc's time is over as soon as Play's first check has its folder.
+    let clock = || if play.exists() { Duration::from_secs(1_000_000) } else { started.elapsed() };
+    let (end, lines) = d.run_with(&d.commands(), CancelToken::default(), Some(&clock));
+    assert_eq!(outcome(&end), (false, "check", "the disc's time stop"), "{lines:?}");
+    let record = d.record();
+    assert_eq!(record["process_left"].as_bool(), Some(true));
+    assert_eq!(record["sessions_removed"].as_bool(), Some(false));
+    assert!(play.join("log.txt").is_file());
+}
+
+#[test]
+fn a_role_void_because_a_session_left_a_process_keeps_the_session_folders() {
+    let d = disc_faulted("run-left-role", Some("left"), Some("explorer-1"));
+    let (end, lines) = d.run();
+    assert_eq!(outcome(&end), (false, "explore", "a session left a process running"), "{lines:?}");
+    let record = d.record();
+    assert_eq!(record["roles"]["explorer"]["end"], "a session left a process running");
+    assert_eq!(record["process_left"].as_bool(), Some(true));
+    assert_eq!(record["sessions_removed"].as_bool(), Some(false));
+    assert!(d.job().join("explorer-1/e001/log.txt").is_file());
+}
+
+#[test]
+fn a_run_that_ends_well_records_that_no_process_was_left() {
+    let d = disc("run-left-none");
+    let (end, _) = d.run();
+    assert!(end.ok, "{end:?}");
+    assert_eq!(d.record()["process_left"].as_bool(), Some(false));
+}
+
+#[test]
+fn a_second_run_of_the_same_job_is_refused_while_the_first_runs() {
+    let mut d = disc("run-same-job");
+    // The explorer waits until the cancel ends it, having played no session.
+    d.explorer = json!({"fault": "hang"});
+    let commands = d.commands();
+    let cancel = CancelToken::default();
+    let output = d.run.join("explorer/output.txt");
+    let second = d.m.scratch.0.join("a second run folder");
+    let raise = cancel.clone();
+    let (end, (second_end, job_seen)) = std::thread::scope(|scope| {
+        let watcher = scope.spawn(|| {
+            let until = Instant::now() + Duration::from_secs(60);
+            while Instant::now() < until && !fs::read_to_string(&output).is_ok_and(|text| text.contains("agent cwd=")) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let job_seen = d.job().is_dir() && fs::read_dir(d.job()).unwrap().count() == 0;
+            let (second_end, _) = d.run_at(&second, &commands, CancelToken::default(), None);
+            raise.cancel();
+            (second_end, job_seen)
+        });
+        let (end, _) = d.run_with(&commands, cancel.clone(), None);
+        (end, watcher.join().unwrap())
+    });
+    assert!(job_seen, "the first run claimed its job folder before the agent started");
+    assert_eq!(outcome(&second_end), (false, "prepare", "the job has sessions already"));
+    assert!(!second.exists(), "the second run made nothing");
+    assert_eq!(outcome(&end), (false, "explore", "cancelled"));
+    assert_eq!(d.record()["sessions_removed"].as_bool(), Some(true), "the first run's own finish");
+}
+
+#[test]
+fn links_planted_in_the_run_folder_are_not_written_or_removed_through() {
+    if !cfg!(unix) {
+        println!("skipped: no link can be made here");
+        return;
+    }
+    let mut d = disc("run-planted-links");
+    // The explorer plays its sessions, then puts a link at RUN/sessions and moves its command folder away, leaving a
+    // link in its place.
+    let outside = d.m.scratch.0.join("outside");
+    fs::create_dir_all(outside.join("sessions")).unwrap();
+    let text = |path: &Path| path.to_str().unwrap().to_string();
+    let mut commands = d.explorer["commands"].as_array().unwrap().clone();
+    commands.push(json!(["/bin/ln", "-s", text(&outside.join("sessions")), text(&d.run.join("sessions"))]));
+    commands.push(json!(["/bin/mv", text(&d.run.join("explorer/cmd")), text(&outside.join("cmd"))]));
+    commands.push(json!(["/bin/ln", "-s", text(&outside.join("cmd")), text(&d.run.join("explorer/cmd"))]));
+    d.explorer["commands"] = json!(commands);
+    let (end, lines) = d.run();
+    assert!(fs::symlink_metadata(d.run.join("sessions")).unwrap().file_type().is_symlink(), "{lines:?}");
+    assert!(fs::symlink_metadata(d.run.join("explorer/cmd")).unwrap().file_type().is_symlink());
+    assert!(!end.ok, "{end:?}");
+    assert_eq!(fs::read_dir(outside.join("sessions")).unwrap().count(), 0, "nothing was written through the link");
+    assert!(outside.join("cmd").join(command_file_name()).is_file(), "nothing was removed through the link");
+    let record = d.record();
+    assert_eq!((record["logs_kept"].as_bool(), record["sessions_removed"].as_bool()), (Some(false), Some(false)));
+    assert!(d.job().join("explorer-1/e001/log.txt").is_file());
+    // The checker's own copy, in real folders, is still removed.
+    assert!(!d.run.join("checker/cmd").join(command_file_name()).exists());
+}
+
+#[test]
+fn an_id_that_is_a_word_reaches_neither_the_record_nor_the_lines() {
+    let mut d = disc("run-word-id");
+    d.checker["answer"]["checks"][0]["id"] = json!("Zebra");
+    let (end, lines) = d.run();
+    assert_eq!(outcome(&end), (false, "check", "bad answer"), "{lines:?}");
+    let mut d2 = disc("run-word-id-reader");
+    d2.checker = checker_plan(ODD_READING);
+    d2.reader["answer"]["readings"][0]["id"] = json!("Zebra");
+    let (end2, lines2) = d2.run();
+    assert_eq!(outcome(&end2), (false, "third-reading", "bad answer"), "{lines2:?}");
+    for (d, lines, end) in [(&d, &lines, &end), (&d2, &lines2, &end2)] {
+        let record = fs::read_to_string(d.run.join("run.json")).unwrap().to_lowercase();
+        let printed = lines.join("\n").to_lowercase();
+        let reason = end.reason.to_lowercase();
+        assert!(!record.contains("zebra") && !printed.contains("zebra") && !reason.contains("zebra"));
+    }
+}
+
+#[test]
+fn a_role_cut_by_the_discs_remaining_time_fails_the_run_with_the_discs_time_stop() {
+    let mut d = disc("run-disc-cap");
+    d.explorer = json!({"fault": "hang"});
+    d.limits.disc = Duration::from_secs(2);
+    let started = Instant::now();
+    let (end, lines) = d.run();
+    assert_eq!(outcome(&end), (false, "explore", "the disc's time stop"), "{lines:?}");
+    assert!(started.elapsed() < Duration::from_secs(25), "{:?}", started.elapsed());
+    let record = d.record();
+    assert_eq!(record["roles"]["explorer"]["stopped"], "time");
+    assert_eq!((record["status"].as_str(), record["reason"].as_str()), (Some("failed"), Some("the disc's time stop")));
+    // A role cut by its own, smaller, time stop keeps the role's own sentence (a_checker_ended_at_its_time_stop...).
+}
+
+#[test]
+fn a_role_that_cannot_be_run_after_its_agent_ran_is_still_recorded() {
+    let mut d = disc("run-role-err");
+    // The agent writes the accepted copy's name in its role folder itself, so the copy cannot be made new.
+    d.explorer["files"]["../answer.json"] = json!("made up");
+    let (end, lines) = d.run();
+    assert_eq!(outcome(&end), (false, "explore", "the role cannot be run"), "{lines:?}");
+    let record = d.record();
+    assert_eq!(record["roles"]["explorer"]["end"], "the role cannot be run");
+    let roles: Vec<&String> = lines.iter().filter(|line| line.starts_with("ROLE ")).collect();
+    assert_eq!(roles, ["ROLE explorer seconds=0 sessions=0 end=void"], "{lines:?}");
 }

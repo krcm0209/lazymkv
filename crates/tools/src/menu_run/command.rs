@@ -717,6 +717,81 @@ pub fn read_state(state: &Path) -> Result<StateView, String> {
     })
 }
 
+/// The pause between two tries of the state file's lock in `close_read_state_within` (A3-1).
+const STATE_LOCK_POLL: Duration = Duration::from_millis(200);
+
+/// The state file opened for reading and writing without waiting: a plain file, not a link, looked at before the open
+/// and again through the opened handle. On Unix the open passes `O_NONBLOCK`, so a path swapped for a FIFO in between
+/// is opened at once (and then refused as not a plain file) instead of blocking until a reader or writer comes.
+fn open_unwaiting(path: &Path) -> Option<File> {
+    if !fs::symlink_metadata(path).ok()?.file_type().is_file() {
+        return None;
+    }
+    let mut options = OpenOptions::new();
+    options.read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // The ABI value of O_NONBLOCK, as `lazymkv_platform`'s plain read has it; any other Unix gets 0.
+        #[cfg(target_os = "macos")]
+        const O_NONBLOCK: i32 = 0x0004;
+        #[cfg(target_os = "linux")]
+        const O_NONBLOCK: i32 = 0o4000;
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        const O_NONBLOCK: i32 = 0;
+        options.custom_flags(O_NONBLOCK);
+    }
+    let file = options.open(path).ok()?;
+    file.metadata().ok()?.is_file().then_some(file)
+}
+
+/// Step 5's bounded form of `close_state` followed by `read_state`, for the runner's wait after a role (A3-1, SA-11):
+/// the state file is opened without waiting (`open_unwaiting`) and its lock tried with `File::try_lock`; while another
+/// handle holds the lock, `sleep` is called with 200 ms (less at the end) and the lock tried again, until the pauses
+/// add up to `bound`. Under the lock the state is marked closed, as `close_state` does, and read, as `read_state`
+/// does. Gives the view, or a fixed sentence (`the state file stayed locked` when the lock was not got in time), and
+/// the time given to `sleep`. `close_state` and `read_state` are left as they are for their callers.
+pub fn close_read_state_within(
+    state: &Path,
+    bound: Duration,
+    sleep: &dyn Fn(Duration),
+) -> (Result<StateView, String>, Duration) {
+    let mut slept = Duration::ZERO;
+    let Some(mut file) = open_unwaiting(state) else {
+        return (Err("the state file cannot be opened".to_string()), slept);
+    };
+    loop {
+        match file.try_lock() {
+            Ok(()) => break,
+            Err(fs::TryLockError::WouldBlock) if slept < bound => {
+                let pause = STATE_LOCK_POLL.min(bound - slept);
+                sleep(pause);
+                slept += pause;
+            }
+            Err(fs::TryLockError::WouldBlock) => return (Err("the state file stayed locked".to_string()), slept),
+            Err(fs::TryLockError::Error(_)) => return (Err("the state file cannot be opened".to_string()), slept),
+        }
+    }
+    let Some(mut read) = load(&mut file) else {
+        return (Err("the state file does not read as the form".to_string()), slept);
+    };
+    if !read.closed {
+        read.closed = true;
+        if save(&mut file, &read).is_err() {
+            return (Err("the state file cannot be written".to_string()), slept);
+        }
+    }
+    let view = StateView {
+        role: read.role,
+        used: read.used,
+        checks: read.checks,
+        running: read.running.is_some(),
+        closed: read.closed,
+        fault: read.fault,
+    };
+    (Ok(view), slept)
+}
+
 /// How a verb ended other than with a session's exit (ST-9).
 #[derive(Debug, PartialEq, Eq)]
 enum Fail {

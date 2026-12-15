@@ -1,6 +1,7 @@
 //! The agent's command line (agent mode step 5, Task 4): the user's command for each role, a list of the program and
 //! its arguments with the placeholders `{brief}` and `{work}`, read from JSON, checked, and filled in with a role's
-//! two paths. The program is never looked up and nothing runs through a shell (SA-6).
+//! two paths. The program must be a full path, which lazymkv hands to the system as it is without looking it up, and
+//! must not be a batch file, which the system would run through `cmd.exe` (SA-6, R8, R9).
 
 use std::path::{Path, PathBuf};
 
@@ -19,6 +20,10 @@ const EMPTY: &str = "the agent command is empty";
 const PROGRAM_EMPTY: &str = "the agent command's program is empty";
 /// A command whose first item holds `{brief}` or `{work}`.
 const PROGRAM_PLACEHOLDER: &str = "the agent command's program names a placeholder";
+/// A command whose first item is not a full path (R8).
+const PROGRAM_RELATIVE: &str = "the agent command's program is not a full path";
+/// A command whose first item names a batch file, which the system would run through `cmd.exe` (R9).
+const PROGRAM_BATCH: &str = "the agent command's program is a batch file";
 /// A command none of whose arguments holds `{brief}`.
 const NO_BRIEF: &str = "the agent command never names {brief}";
 /// A path that is not UTF-8.
@@ -90,10 +95,12 @@ fn strings(value: &Value) -> Result<Vec<String>, String> {
 }
 
 /// The program and the arguments of `template` for a role whose brief is `brief` and whose work folder is `work`: the
-/// first item is the program, returned as it is (never looked up); in every other item each `{brief}` and `{work}`
-/// is replaced, in one pass, by the path as it is spelled, and any other text in braces is left alone. Refused, with
-/// a fixed sentence: an empty command, an empty program, a program that holds a placeholder, a command that never
-/// names `{brief}` (`{work}` may be left out) and a path that is not UTF-8 (SA-6).
+/// first item is the program, a full path returned as it is (lazymkv does not look it up: the system is handed the
+/// full path); in every other item each `{brief}` and `{work}` is replaced, in one pass, by the path as it is spelled,
+/// and any other text in braces is left alone. Refused, with a fixed sentence: an empty command, an empty program, a
+/// program that holds a placeholder, a program that is not a full path (R8), a program whose name ends in `.bat` or
+/// `.cmd`, letters folded (R9), a command that never names `{brief}` (`{work}` may be left out) and a path that is not
+/// UTF-8 (SA-6).
 pub fn fill(template: &[String], brief: &Path, work: &Path) -> Result<(PathBuf, Vec<String>), String> {
     let (program, rest) = template.split_first().ok_or_else(|| EMPTY.to_string())?;
     if program.is_empty() {
@@ -102,6 +109,12 @@ pub fn fill(template: &[String], brief: &Path, work: &Path) -> Result<(PathBuf, 
     if program.contains(BRIEF_MARK) || program.contains(WORK_MARK) {
         return Err(PROGRAM_PLACEHOLDER.to_string());
     }
+    if !Path::new(program).is_absolute() {
+        return Err(PROGRAM_RELATIVE.to_string());
+    }
+    if batch_file(program) {
+        return Err(PROGRAM_BATCH.to_string());
+    }
     if !rest.iter().any(|item| item.contains(BRIEF_MARK)) {
         return Err(NO_BRIEF.to_string());
     }
@@ -109,6 +122,13 @@ pub fn fill(template: &[String], brief: &Path, work: &Path) -> Result<(PathBuf, 
     let work = work.to_str().ok_or_else(|| NOT_TEXT.to_string())?;
     let args = rest.iter().map(|item| put(item, brief, work)).collect();
     Ok((PathBuf::from(program), args))
+}
+
+/// True when `program`'s name ends in `.bat` or `.cmd`, letters folded, also with dots or spaces after it, which
+/// Windows drops from a name (R9).
+fn batch_file(program: &str) -> bool {
+    let name = program.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    name.ends_with(".bat") || name.ends_with(".cmd")
 }
 
 /// `item` with each `{brief}` replaced by `brief` and each `{work}` by `work`, in one pass from the start, so that a
@@ -142,27 +162,48 @@ mod tests {
         items.iter().map(|item| item.to_string()).collect()
     }
 
+    /// A made-up program `name` as a full path on this system.
+    fn full(name: &str) -> String {
+        if cfg!(windows) {
+            format!("C:\\agents\\{name}")
+        } else {
+            format!("/agents/{name}")
+        }
+    }
+
+    /// `items` with the first a full path made by `full`.
+    fn command(items: &[&str]) -> Vec<String> {
+        let mut command = list(items);
+        command[0] = full(items[0]);
+        command
+    }
+
+    /// The JSON text of `value`.
+    fn text(value: serde_json::Value) -> Vec<u8> {
+        value.to_string().into_bytes()
+    }
+
     #[test]
     fn fill_puts_the_two_paths_wherever_they_stand() {
-        let template =
-            ["agent", "-p", "Read {brief} first. Folder: {work}.", "--dir={work}", "{other}"].map(String::from);
+        let template = command(&["agent", "-p", "Read {brief} first. Folder: {work}.", "--dir={work}", "{other}"]);
         let (program, args) = fill(&template, Path::new("/r u n/work/BRIEF.md"), Path::new("/r u n/work")).unwrap();
-        assert_eq!(program, Path::new("agent"));
+        assert_eq!(program, Path::new(&full("agent")));
         assert_eq!(
             args,
             ["-p", "Read /r u n/work/BRIEF.md first. Folder: /r u n/work.", "--dir=/r u n/work", "{other}"]
         );
         // One pass: a placeholder spelled inside a path is not replaced again, and braces around a mark stay.
-        let template = list(&["a", "{{brief}}", "{work}{brief}"]);
+        let template = command(&["a", "{{brief}}", "{work}{brief}"]);
         let (_, args) = fill(&template, Path::new("/x/{work}"), Path::new("/w")).unwrap();
         assert_eq!(args, ["{/x/{work}}", "/w/x/{work}"]);
     }
 
     #[test]
     fn a_command_without_the_brief_is_refused() {
-        let refused = fill(&list(&["agent", "-p", "{work}", "{Brief}", "{ brief}"]), Path::new("/b"), Path::new("/w"));
+        let template = command(&["agent", "-p", "{work}", "{Brief}", "{ brief}"]);
+        let refused = fill(&template, Path::new("/b"), Path::new("/w"));
         assert_eq!(refused, Err("the agent command never names {brief}".to_string()));
-        assert_eq!(fill(&list(&["agent"]), Path::new("/b"), Path::new("/w")).unwrap_err(), NO_BRIEF);
+        assert_eq!(fill(&command(&["agent"]), Path::new("/b"), Path::new("/w")).unwrap_err(), NO_BRIEF);
     }
 
     #[test]
@@ -180,15 +221,45 @@ mod tests {
             assert_eq!(refused, Err("the agent command's program names a placeholder".to_string()), "{program}");
         }
         // Other text in braces in the program is the program's own.
-        let (program, _) = fill(&list(&["/opt/{x}/agent", "{brief}"]), brief, work).unwrap();
-        assert_eq!(program, Path::new("/opt/{x}/agent"));
+        let (program, _) = fill(&command(&["{x}-agent", "{brief}"]), brief, work).unwrap();
+        assert_eq!(program, Path::new(&full("{x}-agent")));
+    }
+
+    #[test]
+    fn a_program_that_is_not_a_full_path_is_refused() {
+        let (brief, work) = (Path::new("/b"), Path::new("/w"));
+        let other_system = if cfg!(windows) { "/agents/agent" } else { "C:\\agents\\agent" };
+        for program in ["agent", "bin/agent", "./agent", "../agent", other_system] {
+            let refused = fill(&list(&[program, "{brief}"]), brief, work);
+            assert_eq!(refused, Err("the agent command's program is not a full path".to_string()), "{program}");
+        }
+        // It comes after the placeholder's refusal and before the brief's.
+        assert_eq!(fill(&list(&["{work}/agent", "{brief}"]), brief, work), Err(PROGRAM_PLACEHOLDER.to_string()));
+        assert_eq!(fill(&list(&["agent"]), brief, work), Err(PROGRAM_RELATIVE.to_string()));
+        // `check` refuses it too.
+        let commands = AgentCommands::from_json(&text(serde_json::json!(["agent", "{brief}"]))).unwrap();
+        assert_eq!(commands.check(), Err(PROGRAM_RELATIVE.to_string()));
+    }
+
+    #[test]
+    fn a_batch_file_is_refused_on_every_system() {
+        let (brief, work) = (Path::new("/b"), Path::new("/w"));
+        for name in ["agent.bat", "agent.cmd", "AGENT.BAT", "agent.Cmd", "agent.bat.", "agent.cmd ", "a.x.bat"] {
+            let refused = fill(&command(&[name, "{brief}"]), brief, work);
+            assert_eq!(refused, Err("the agent command's program is a batch file".to_string()), "{name}");
+        }
+        for name in ["agent.exe", "agent.bat.exe", "agent-cmd", "agentbat", "agent.sh"] {
+            assert!(fill(&command(&[name, "{brief}"]), brief, work).is_ok(), "{name}");
+        }
+        // It comes before the brief's refusal.
+        assert_eq!(fill(&command(&["agent.cmd"]), brief, work), Err(PROGRAM_BATCH.to_string()));
     }
 
     #[test]
     fn the_work_folder_may_be_left_out() {
-        let template = list(&["agent", "--brief", "{brief}"]);
+        let template = command(&["agent", "--brief", "{brief}"]);
         let (program, args) = fill(&template, Path::new("/w/B.md"), Path::new("/w")).unwrap();
-        assert_eq!((program, args), (PathBuf::from("agent"), list(&["--brief", "/w/B.md"])));
+        assert_eq!((program, args), (PathBuf::from(full("agent")), list(&["--brief", "/w/B.md"])));
     }
 
     #[cfg(unix)]
@@ -197,27 +268,27 @@ mod tests {
         use std::ffi::OsStr;
         use std::os::unix::ffi::OsStrExt;
         let odd = Path::new(OsStr::from_bytes(b"/w/\xff"));
-        let template = list(&["agent", "{brief}"]);
+        let template = command(&["agent", "{brief}"]);
         assert_eq!(fill(&template, odd, Path::new("/w")), Err("a path is not plain text".to_string()));
         assert_eq!(fill(&template, Path::new("/w/B.md"), odd), Err("a path is not plain text".to_string()));
     }
 
     #[test]
     fn one_list_serves_every_role_and_an_object_names_them() {
-        let one = AgentCommands::from_json(br#"["agent", "-p", "{brief}"]"#).unwrap();
-        assert_eq!(one, AgentCommands { explorer: list(&["agent", "-p", "{brief}"]), checker: None, reader: None });
+        let agent = command(&["agent", "-p", "{brief}"]);
+        let one = AgentCommands::from_json(&text(serde_json::json!(agent))).unwrap();
+        assert_eq!(one, AgentCommands { explorer: agent.clone(), checker: None, reader: None });
         for role in [BriefRole::Explorer, BriefRole::Checker, BriefRole::Reader] {
-            assert_eq!(one.of(role), list(&["agent", "-p", "{brief}"]));
+            assert_eq!(one.of(role), agent);
         }
         assert_eq!(one.check(), Ok(()));
 
-        let named = AgentCommands::from_json(
-            br#"{"explorer": ["e", "{brief}"], "checker": ["c", "{brief}"], "reader": ["r", "{brief}", "{work}"]}"#,
-        )
-        .unwrap();
-        assert_eq!(named.of(BriefRole::Explorer), list(&["e", "{brief}"]));
-        assert_eq!(named.of(BriefRole::Checker), list(&["c", "{brief}"]));
-        assert_eq!(named.of(BriefRole::Reader), list(&["r", "{brief}", "{work}"]));
+        let (e, c, r) = (command(&["e", "{brief}"]), command(&["c", "{brief}"]), command(&["r", "{brief}", "{work}"]));
+        let named =
+            AgentCommands::from_json(&text(serde_json::json!({"explorer": e, "checker": c, "reader": r}))).unwrap();
+        assert_eq!(named.of(BriefRole::Explorer), e);
+        assert_eq!(named.of(BriefRole::Checker), c);
+        assert_eq!(named.of(BriefRole::Reader), r);
         assert_eq!(named.check(), Ok(()));
 
         // Not of the form: no explorer, an unknown key, a value that is not a list of strings, not JSON, not a list.
@@ -240,20 +311,20 @@ mod tests {
         let empty = AgentCommands::from_json(b"[]").unwrap();
         assert_eq!(empty.check(), Err(EMPTY.to_string()));
         // `check` looks at every role's own command.
-        let bad_reader = AgentCommands::from_json(br#"{"explorer": ["e", "{brief}"], "reader": ["r"]}"#).unwrap();
-        assert_eq!(bad_reader.check(), Err(NO_BRIEF.to_string()));
-        let bad_checker = br#"{"explorer": ["e", "{brief}"], "checker": ["{work}", "{brief}"]}"#;
-        assert_eq!(AgentCommands::from_json(bad_checker).unwrap().check(), Err(PROGRAM_PLACEHOLDER.to_string()));
+        let bad_reader = text(serde_json::json!({"explorer": e, "reader": command(&["r"])}));
+        assert_eq!(AgentCommands::from_json(&bad_reader).unwrap().check(), Err(NO_BRIEF.to_string()));
+        let bad_checker = text(serde_json::json!({"explorer": e, "checker": ["{work}", "{brief}"]}));
+        assert_eq!(AgentCommands::from_json(&bad_checker).unwrap().check(), Err(PROGRAM_PLACEHOLDER.to_string()));
     }
 
     #[test]
     fn a_role_without_its_own_command_takes_the_explorers() {
-        let text = br#"{"explorer": ["e", "{brief}"], "reader": ["r", "{brief}"]}"#;
-        let commands = AgentCommands::from_json(text).unwrap();
+        let (e, r) = (command(&["e", "{brief}"]), command(&["r", "{brief}"]));
+        let commands = AgentCommands::from_json(&text(serde_json::json!({"explorer": e, "reader": r}))).unwrap();
         assert_eq!(commands.checker, None);
-        assert_eq!(commands.of(BriefRole::Checker), list(&["e", "{brief}"]));
-        assert_eq!(commands.of(BriefRole::Reader), list(&["r", "{brief}"]));
-        let only = AgentCommands::from_json(br#"{"explorer": ["e", "{brief}"]}"#).unwrap();
+        assert_eq!(commands.of(BriefRole::Checker), e);
+        assert_eq!(commands.of(BriefRole::Reader), r);
+        let only = AgentCommands::from_json(&text(serde_json::json!({"explorer": e}))).unwrap();
         assert_eq!((only.checker.as_ref(), only.reader.as_ref()), (None, None));
         assert_eq!(only.of(BriefRole::Reader), only.of(BriefRole::Explorer));
     }

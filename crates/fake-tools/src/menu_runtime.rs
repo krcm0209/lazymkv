@@ -3,7 +3,8 @@
 //! starts the real launcher, the real driver or Java. It is called as a launcher is called, reads a made-up menu from
 //! `DISC/fake-menu.json`, plays the script of the session folder line by line and writes `log.txt` in the driver's
 //! line form (the spelling that `lazymkv_core::menu::log` reads) and, in the launcher's form, a last line `SBRUN ...`.
-//! A made-up `fault` makes one thing go wrong. It uses the standard library and `serde_json` only, never
+//! A made-up `fault` makes one thing go wrong, in every session or, with `fault_in`, only in a session whose folder's
+//! path holds that text. It uses the standard library and `serde_json` only, never
 //! canonicalizes a path and starts no thread. Only the fault `orphan` starts a process: a copy of itself that sleeps
 //! about 20 s with the same output streams, then exits on its own.
 
@@ -42,6 +43,9 @@ struct Menu {
     frame: [u32; 2],
     #[serde(default)]
     fault: Option<String>,
+    /// When given, `fault` applies only to a session whose folder's path holds this text.
+    #[serde(default)]
+    fault_in: Option<String>,
 }
 
 /// The player's state after some keys.
@@ -401,7 +405,8 @@ fn run(args: &[String]) -> Result<u8, String> {
         "exit-code" => Form::ExitCode,
         other => return Err(format!("result {other}")),
     };
-    let fault = menu.fault.as_deref();
+    let faulted = menu.fault_in.as_deref().is_none_or(|part| launch.session.contains(part));
+    let fault = menu.fault.as_deref().filter(|_| faulted);
     let known = [None, Some("refuse"), Some("busy"), Some("jvm"), Some("exit3"), Some("hang"), Some("no-line")];
     let more = [Some("left"), Some("log-link"), Some("big-ppm"), Some("loud"), Some("orphan")];
     let folder_faults = [Some("env"), Some("swap-folder"), Some("link-folder"), Some("lock-folder")];

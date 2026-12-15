@@ -154,6 +154,23 @@ fn an_explorer_that_plays_two_scripts_and_answers_is_accepted() {
 }
 
 #[test]
+fn a_program_that_does_not_exist_is_not_started_and_its_state_is_closed() {
+    let s = setup("role-no-program", "explorer-1");
+    let missing = s.m.scratch.0.join(format!("no-such-agent{EXE}"));
+    let command = [missing.to_str().unwrap().to_string(), "{brief}".to_string()];
+    let cap = Duration::from_secs(60);
+    let plan = RolePlan { role: BriefRole::Explorer, dir: &s.dir, command: &command, cap, bound: Some(s.explorer(3)) };
+    let report = run_role(&s.m.rt, &*native_guard(), &|| false, &plan).unwrap();
+    assert_eq!(report.end, RoleEnd::Void("not started"));
+    assert_eq!((report.exit, report.seconds, report.sessions), (None, 0.0, 0));
+    // The wait after the role was kept: the state was closed, and it marked no session, so nothing more was waited.
+    let state = read_state(&s.dir.join("cmd").join(STATE_FILE)).unwrap();
+    assert!(state.closed && !state.running);
+    assert!(report.waited < 30.0, "{report:?}");
+    assert!(!s.dir.join("answer.json").exists());
+}
+
+#[test]
 fn the_bare_name_means_the_bound_copy() {
     let s = setup("role-bare-name", "explorer-1");
     let plan = json!({"fault": "env", "commands": [["lazymkv-menu", "status"]], "answer": explorer_answer()});

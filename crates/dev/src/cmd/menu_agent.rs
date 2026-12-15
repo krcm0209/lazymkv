@@ -22,7 +22,9 @@ use lazymkv_tools::menu_run::Profile;
 use lazymkv_tools::{CancelToken, Limits, ToolCtx};
 use serde_json::json;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+#[cfg(not(windows))]
+use std::path::Path;
+use std::path::PathBuf;
 
 /// argparse's usage line of the verb `run`, under the command's name.
 pub(super) const RUN_USAGE: &str = "menu run [-h] RUN --runtime FILE --disc NAME --job NAME --agent FILE \

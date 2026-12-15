@@ -20,7 +20,9 @@ use super::ROLE_OUTPUT_MAX;
 use crate::menu_build::CheckEntry;
 use crate::menu_run::bind::{bind_role, BindPlan};
 use crate::menu_run::briefs::BriefRole;
-use crate::menu_run::command::{close_state, read_state, Binding, Role, StateView, COMMAND, MARK_GRACE, STATE_FILE};
+use crate::menu_run::command::{
+    close_read_state_within, close_state, Binding, Role, StateView, COMMAND, MARK_GRACE, STATE_FILE,
+};
 use crate::menu_run::launch::{launch_recorded, Stopped};
 use crate::menu_run::runtime::Runtime;
 use crate::menu_run::SESSIONS_DIR;
@@ -261,20 +263,25 @@ pub fn agent_env(command_dir: Option<&Path>) -> Vec<(String, String)> {
     env
 }
 
-/// True when `entry` is a full path, plain text, and can stand as one entry of a search path. A relative entry would
-/// be looked up from the agent's current folder, which the agent writes.
+/// True when `entry` is a full path, plain text, and can stand as one entry of a search path (on Windows it holds no
+/// `;`). A relative entry would be looked up from the agent's current folder, which the agent writes.
 fn one_path_entry(entry: &Path) -> bool {
-    entry.is_absolute() && entry.to_str().is_some() && std::env::join_paths([entry]).is_ok()
+    let Some(text) = entry.to_str() else { return false };
+    // On Windows `join_paths` quotes an entry that holds `;` instead of refusing it (A3-5).
+    entry.is_absolute() && !(cfg!(windows) && text.contains(';')) && std::env::join_paths([entry]).is_ok()
 }
 
-/// The wait after a bound role (SA-11): the state is closed (which waits for a command still running) and read; when
-/// it could not be closed or read, or it still marks a session, `sleep` is called once with `maxsec` plus
-/// `MARK_GRACE`. `None` when the state could not be closed or read.
+/// The wait after a bound role (SA-11): the state is closed (which waits for a command still running) and read, both
+/// under one lock that is tried for at most `maxsec` plus `MARK_GRACE` (A3-1), the tries' pauses given to `sleep`; when
+/// the lock was not got in that time, nothing more is waited, since the pauses were the wait. When the state could not
+/// be closed or read otherwise, or it still marks a session, `sleep` is then called once with what is left of
+/// `maxsec` plus `MARK_GRACE`. `None` when the state could not be closed or read, its lock not got in time included.
 fn wait_after(state: &Path, maxsec: u32, sleep: &dyn Fn(Duration)) -> Option<StateView> {
-    let closed = close_state(state).is_ok();
-    let view = read_state(state).ok().filter(|_| closed);
-    if view.as_ref().is_none_or(|view| view.running) {
-        sleep(Duration::from_secs(u64::from(maxsec) + MARK_GRACE));
+    let bound = Duration::from_secs(u64::from(maxsec) + MARK_GRACE);
+    let (view, slept) = close_read_state_within(state, bound, sleep);
+    let view = view.ok();
+    if slept < bound && view.as_ref().is_none_or(|view| view.running) {
+        sleep(bound - slept);
     }
     view
 }
@@ -433,7 +440,7 @@ fn accept(role: BriefRole, work: &Path, dir: &Path) -> io::Result<RoleEnd> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::menu_run::command::bind_explorer;
+    use crate::menu_run::command::{bind_explorer, read_state};
     use crate::menu_run::Profile;
     use lazymkv_core::testsupport::Scratch;
     use serde_json::{json, Value};
@@ -513,6 +520,61 @@ mod tests {
     }
 
     #[test]
+    fn a_state_whose_lock_another_holds_is_given_up_after_the_sessions_seconds_and_120() {
+        let scratch = Scratch::new("role-wait-locked");
+        let state = bound_state(&scratch);
+        let holder = fs::File::open(&state).unwrap();
+        holder.lock().unwrap();
+        // The holder lets go after a while, so that a wait without a bound ends too and the test does not hang.
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(3));
+            drop(holder);
+        });
+        let started = Instant::now();
+        let (view, slept) = wait_recorded(&state);
+        let real = started.elapsed();
+        release.join().unwrap();
+        assert_eq!(view, None, "not got in time: the state cannot be read");
+        assert_eq!(void_of(&seen(Some(view.as_ref()))), Some("the state cannot be read"));
+        // The tries' pauses add up to the session's seconds and 120, and no second wait of that length follows.
+        assert_eq!(slept.iter().sum::<Duration>(), Duration::from_secs(420));
+        assert!(slept.iter().all(|pause| *pause <= Duration::from_secs(1)), "{:?}", slept.iter().max());
+        assert!(real < Duration::from_secs(3), "{real:?}");
+        // The state was not closed by the wait that gave up.
+        assert!(!read_state(&state).unwrap().closed);
+    }
+
+    #[test]
+    fn a_state_whose_lock_is_let_go_during_the_wait_is_read_and_the_rest_is_waited() {
+        let scratch = Scratch::new("role-wait-late-lock");
+        let state = bound_state(&scratch);
+        let mut value: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+        value["running"] = json!({"session": "e001", "until": 1});
+        fs::write(&state, serde_json::to_vec(&value).unwrap()).unwrap();
+        let holder = RefCell::new(Some(fs::File::open(&state).unwrap()));
+        holder.borrow().as_ref().unwrap().lock().unwrap();
+        // The lock is let go at the third pause.
+        let slept = RefCell::new(Vec::new());
+        let view = wait_after(&state, 300, &|time| {
+            slept.borrow_mut().push(time);
+            if slept.borrow().len() == 3 {
+                holder.borrow_mut().take();
+            }
+        });
+        let slept = slept.into_inner();
+        let view = view.unwrap();
+        assert!(view.closed && view.running);
+        assert_eq!(slept.iter().sum::<Duration>(), Duration::from_secs(420), "{slept:?}");
+        assert_eq!(slept.len(), 4, "three pauses, then the rest at once: {slept:?}");
+    }
+
+    #[test]
+    fn a_search_path_entry_with_the_windows_separator_is_refused_there() {
+        let entry = std::env::temp_dir().join("lazymkv;role-cmd");
+        assert_eq!(one_path_entry(&entry), !cfg!(windows));
+    }
+
+    #[test]
     fn the_agents_search_path_starts_with_the_command_folder_and_holds_no_relative_entry() {
         let command_dir = std::env::temp_dir().join("lazymkv-role-cmd");
         for given in [Some(command_dir.as_path()), None] {
@@ -539,7 +601,8 @@ mod tests {
             driver: PathBuf::from("bin/d"),
             files: BTreeMap::new(),
         };
-        let command = ["agent".to_string(), "{brief}".to_string()];
+        let program = std::env::temp_dir().join("lazymkv-made-up-agent").to_string_lossy().into_owned();
+        let command = [program, "{brief}".to_string()];
         let cap = Duration::from_secs(1);
         let plan = RolePlan { role: BriefRole::Reader, dir: &dir, command: &command, cap, bound: None };
         let slept = RefCell::new(Vec::new());

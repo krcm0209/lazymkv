@@ -429,7 +429,9 @@ const OUT_OF_ORDER: &str = "the stages are out of order";
 
 /// A build in progress: `build_all`'s stages as calls that keep their state between them, so that a caller can do
 /// something (start an agent program) between two of them. Taken in the order `explore`, `select`, `check`,
-/// `third_readings`, `confirm`, `replay`; a call out of its order is refused and changes nothing. Def: FR-1.
+/// `third_readings`, `confirm`, `replay`; a call out of its order is refused and changes nothing. After a stage that
+/// failed the build stays at the step before it, so the same stage may be called again: `confirm` writes all or
+/// nothing, and `replay` refuses before it writes anything. Def: FR-1.
 pub struct Build {
     out: PathBuf,
     sessions: PathBuf,
@@ -699,8 +701,8 @@ impl Build {
     }
 }
 
-/// Runs every stage the inputs hold (as the stages of `Build`), in the order explore, select, check, guard, confirm, replay, and leaves the map
-/// folder `out` (which must not exist). The wiring is the trial runner's (PF-6):
+/// Runs every stage the inputs hold (as the stages of `Build`), in the order explore, select, check, guard, confirm,
+/// replay, and leaves the map folder `out` (which must not exist). The wiring is the trial runner's (PF-6):
 ///
 /// 1. explore: the explorer's answer is read first (a bad answer makes no folder), then the empty map is made and the
 ///    answer merged (`explore choices=N dropped=N`). A failure here takes `out` away again.
@@ -1454,6 +1456,30 @@ mod tests {
         assert!(checked.iter().any(|id| id == "play"));
         build.replay(inputs.replays.as_ref().unwrap()).unwrap();
         assert_eq!((build.stage(), build.lines()), (outcome.stage, &outcome.lines[..]));
+        assert_eq!(fs::read(a.join("menu-map.json")).unwrap(), fs::read(b.join("menu-map.json")).unwrap());
+        assert_eq!(listing(&a), listing(&b));
+    }
+
+    #[test]
+    fn the_stages_one_by_one_give_what_build_all_gives_on_a_disputed_reading() {
+        // The checker reads another label, the reader gives the third reading, and the guard has its lines.
+        let world = World::new("stages-one-by-one-disputed");
+        world.write_checker("made-up other");
+        world.write_reader("made-up commentary");
+        let inputs = world.inputs();
+        let (a, b) = (world.scratch.0.join("a"), world.scratch.0.join("b"));
+        let outcome = build_all(&inputs, &a).unwrap();
+        let mut build = Build::explore(start(&inputs), &b).unwrap();
+        assert_eq!(build.select().unwrap(), None);
+        build.check(inputs.checker.as_ref().unwrap()).unwrap();
+        let disputed: Vec<String> = build.disputed().unwrap().into_iter().map(|frame| frame.id).collect();
+        assert_eq!(disputed, ["c001"]);
+        build.third_readings(inputs.reader.as_deref()).unwrap();
+        build.guard_frames().unwrap();
+        build.confirm(&inputs.guard).unwrap();
+        build.replay(inputs.replays.as_ref().unwrap()).unwrap();
+        assert_eq!((build.stage(), build.lines()), (outcome.stage, &outcome.lines[..]));
+        assert_eq!(outcome.lines[2], "confirm checked=2 kept=0 relabelled=0 split=0", "the reader's reading was used");
         assert_eq!(fs::read(a.join("menu-map.json")).unwrap(), fs::read(b.join("menu-map.json")).unwrap());
         assert_eq!(listing(&a), listing(&b));
     }

@@ -424,7 +424,7 @@ pub(super) fn run_bind(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mu
         maxsec,
     };
     let dir = ctx.abs(&words[1]);
-    // Everything that can be refused before anything is made or written is refused here (T8-1, T8-3).
+    // Everything that can be refused before anything is made or written is refused here (T8-2, T8-3).
     let program = match bind_program(ctx, flag("--program").as_deref()) {
         Ok(program) => program,
         Err(reason) => return failed(out, &reason),

@@ -15,10 +15,10 @@ use crate::ocr::{FramesEnd, WorkerEnd};
 use crate::record::ToolCtx;
 use crate::worker_limit::read_frames;
 
-/// The most seconds the worker may take over all the guard's frames: 600 (SA-9).
+/// The most seconds the worker may take over all the guard's frames: 600 (SA-13).
 pub const GUARD_SECONDS: u64 = 600;
 
-/// How the guard's reading ended. Def: SA-9.
+/// How the guard's reading ended. Def: SA-13.
 #[derive(Debug)]
 pub enum GuardEnd {
     /// The lines of each frame the worker read, by id; a frame it could not read has no entry.
@@ -31,7 +31,7 @@ pub enum GuardEnd {
 /// not read gets no entry. No frame gives `Lines` empty, starts nothing and makes nothing. An existing `dir` is an
 /// error and is left alone. `Failed` is `text recognition failed` for a worker that did not read the list (a cancel
 /// excepted) and for an output that cannot be read, and `cancelled` for a cancel. The worker's list and output stay
-/// in `dir`. Err when `dir` cannot be made, the list cannot be written or the worker cannot start (SA-9).
+/// in `dir`. Err when `dir` cannot be made, the list cannot be written or the worker cannot start (SA-13).
 pub fn read_guard(ctx: &ToolCtx, worker: &Path, frames: &[Frame], dir: &Path) -> io::Result<GuardEnd> {
     read_guard_with(ctx, worker, frames, dir, Duration::from_secs(GUARD_SECONDS))
 }

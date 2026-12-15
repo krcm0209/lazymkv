@@ -4,11 +4,13 @@
 //! for the ids in dispute, reads the guard's frames with the worker, confirms, and replays what was checked. Stage
 //! `finish`, which also runs after a run that failed after `prepare`, copies every session's logs into the run folder
 //! and reads them back before any session folder is removed (the owner's rule of 2026-12-15, SA-15), then removes the
-//! job's session folders and the two copies of the command (SA-16). `run.json` is written whole after every stage.
+//! job's session folders, unless a copy failed or a session left a process running (R10), and the two copies of the
+//! command (SA-16). `prepare`'s last act claims the job's sessions folder, so that no other run uses it (R11).
+//! `run.json` is written whole after every stage.
 //! Nothing is printed: `on_line` gets the `ROLE` and `STAGE` lines. Neither those lines nor `run.json` hold a label, a
 //! reading, a log line or anything an agent wrote; they hold ids, counts, numbers, stage words and fixed sentences.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -130,29 +132,36 @@ const BUILD_SENTENCES: [&str; 17] = [
     "a staging folder could not be made",
 ];
 
-/// The builder's sentences with parts (`{}`) that hold only ids, session names, counts or an error's kind.
-const BUILD_TEMPLATES: [&str; 21] = [
-    "the new map does not validate ({})",
-    "the map does not validate ({})",
-    "the merged map does not validate ({})",
-    "session {} is outside the sessions folder",
-    "the script of session {} cannot be read",
-    "the script of {} could not be staged",
-    "the label picture of {} could not be made",
-    "no choice with id {}",
-    "thirds names {}, which checks does not hold",
-    "guard names {}, which checks does not hold",
-    "the check of {} has no checker's row",
-    "the check session of {} is outside the sessions folder",
-    "{} and {} name one check session",
-    "the check of {} has no known level",
-    "nothing to replay with id {}",
-    "a replay session of {} is outside the sessions folder",
-    "a replay session is named more than once (by {})",
-    "the check session of {} is inside the explorer's folder",
-    "a replay session of {} is inside the explorer's folder",
-    "a replay session of {} is also a check session",
-    "the map could not be saved ({})",
+/// The builder's sentences with parts, each part a slot of one kind: `{id}` an id (`play`, or `c` and three digits),
+/// `{ids}` one or more ids separated by `, `, `{session}` an explorer's session name (`e` and three digits),
+/// `{staged}` an id or `start`, `{count}` digits, `{kind}` an error's kind (ASCII letters, a capital first), which only
+/// the sentence of a map that could not be saved has.
+const BUILD_TEMPLATES: [&str; 25] = [
+    "the new map does not validate ({count} problem)",
+    "the new map does not validate ({count} problems)",
+    "the map does not validate ({count} problem)",
+    "the map does not validate ({count} problems)",
+    "the merged map does not validate ({count} problem)",
+    "the merged map does not validate ({count} problems)",
+    "session {session} is outside the sessions folder",
+    "the script of session {session} cannot be read",
+    "the script of {staged} could not be staged",
+    "the label picture of {id} could not be made",
+    "no choice with id {ids}",
+    "thirds names {ids}, which checks does not hold",
+    "guard names {ids}, which checks does not hold",
+    "the check of {id} has no checker's row",
+    "the check session of {id} is outside the sessions folder",
+    "{id} and {id} name one check session",
+    "the check of {id} has no known level",
+    "nothing to replay with id {ids}",
+    "a replay session of {id} is outside the sessions folder",
+    "a replay session is named more than once (by {id})",
+    "a replay session is named more than once (by {id} and {id})",
+    "the check session of {id} is inside the explorer's folder",
+    "a replay session of {id} is inside the explorer's folder",
+    "a replay session of {id} is also a check session",
+    "the map could not be saved ({kind})",
 ];
 
 /// The time stops and counts of one run (SA-4).
@@ -252,6 +261,11 @@ pub fn run_disc_with(
     if fs::create_dir(plan.run).is_err() {
         return RunEnd { ok: false, stage: "prepare", reason: RUN_UNWRITABLE.to_string() };
     }
+    if !claim_job(&rt, plan.job) {
+        // As prepare's other refusals: nothing of this run is left, and nothing of another's is touched.
+        let _ = fs::remove_dir(plan.run);
+        return RunEnd { ok: false, stage: "prepare", reason: JOB_TAKEN.to_string() };
+    }
     let mut run = Run { ctx, plan, rt, on_line, elapsed, record: Record::default(), printed: 0 };
     let outcome = run.save("prepare").and_then(|()| run.stages());
     run.finish(outcome)
@@ -285,6 +299,17 @@ fn prepare(plan: &RunPlan) -> Result<Runtime, String> {
         return Err(PROGRAM_NOT_FILE.to_string());
     }
     Ok(rt)
+}
+
+/// Stage 1's last act (R11): makes the job's sessions folder `ROOT/run/JOB` new, `ROOT/run` first when it is missing,
+/// so that a second run of the same job is refused in its own stage 1 while this one runs. False when `ROOT/run` is
+/// not a real folder or `ROOT/run/JOB` cannot be made new.
+fn claim_job(rt: &Runtime, job: &str) -> bool {
+    let runs = rt.root.join(SESSIONS_DIR);
+    if fs::create_dir(&runs).is_err_and(|error| error.kind() != io::ErrorKind::AlreadyExists) {
+        return false;
+    }
+    real_folder(&runs) && fs::create_dir(runs.join(job)).is_ok()
 }
 
 /// True for `YYYY-MM-DD` in ASCII digits.
@@ -324,6 +349,8 @@ struct Record {
     replay_sessions: u32,
     logs_kept: Option<bool>,
     sessions_removed: Option<bool>,
+    /// A session left a process running: Play's check, a replay, or a role made void by it (R10).
+    process_left: bool,
 }
 
 /// A run in progress.
@@ -368,7 +395,10 @@ impl Run<'_> {
         self.done("confirm", &build)?;
 
         self.begin("replay")?;
-        if !checked.is_empty() {
+        if checked.is_empty() {
+            // Nothing to replay: the builder still gives its line, as `build_all` does, and writes nothing.
+            build.replay(&BTreeMap::new()).map_err(|failure| self.build_stop("replay", failure))?;
+        } else {
             self.replay(&mut build, &checked)?;
         }
         self.done("replay", &build)?;
@@ -458,6 +488,7 @@ impl Run<'_> {
             "replay_sessions": record.replay_sessions,
             "logs_kept": record.logs_kept,
             "sessions_removed": record.sessions_removed,
+            "process_left": record.process_left,
         })
     }
 
@@ -487,8 +518,9 @@ impl Run<'_> {
     }
 
     /// One role in its folder `dir`: its cap is the smaller of `own` and what is left of the disc's time (SA-4). The
-    /// accepted answer, or the stop: the role's own sentence when it is void (SA-5), `the role cannot be run` when
-    /// `run_role` refused (R6).
+    /// accepted answer, or the stop: the role's own sentence when it is void (SA-5), but `the disc's time stop` when
+    /// the role was ended at its time stop and that stop was what was left of the disc's time; `the role cannot be
+    /// run` when `run_role` gave an error (R6), which is recorded and printed as the role's end too.
     fn role(
         &mut self,
         stage: &'static str,
@@ -500,8 +532,20 @@ impl Run<'_> {
         let cap = own.min(self.plan.limits.disc.saturating_sub((self.elapsed)()));
         let cancel = || self.ctx.cancel.is_cancelled();
         let plan = RolePlan { role, dir, command: self.plan.commands.of(role), cap, bound };
-        let report = run_role(&self.rt, self.ctx.guard, &cancel, &plan).map_err(|_| stop(stage, ROLE_NOT_RUN))?;
         let word = role_word(role);
+        let Ok(report) = run_role(&self.rt, self.ctx.guard, &cancel, &plan) else {
+            // Nothing more is known of the role: its error's own text is not kept (R6).
+            let unknown = Value::Null;
+            self.record.roles.insert(
+                word.to_string(),
+                json!({
+                    "seconds": unknown, "exit": unknown, "stopped": unknown, "cut": unknown, "streams_open": unknown,
+                    "waited": unknown, "sessions": unknown, "used": unknown, "end": ROLE_NOT_RUN,
+                }),
+            );
+            (self.on_line)(&format!("ROLE {word} seconds=0 sessions=0 end=void"));
+            return Err(stop(stage, ROLE_NOT_RUN));
+        };
         let (end, short) = match &report.end {
             RoleEnd::Answer(_) => ("answer", "answer"),
             RoleEnd::Void(reason) => (*reason, "void"),
@@ -529,7 +573,13 @@ impl Run<'_> {
         (self.on_line)(&format!("ROLE {word} seconds={seconds} sessions={} end={short}", report.sessions));
         match &report.end {
             RoleEnd::Answer(answer) => Ok((answer.clone(), report)),
-            RoleEnd::Void(reason) => Err(stop(stage, reason)),
+            RoleEnd::Void(reason) => {
+                if *reason == LEFT_RUNNING {
+                    self.record.process_left = true;
+                }
+                let cut_by_disc = report.stopped == Stopped::Time && cap < own;
+                Err(stop(stage, if cut_by_disc { DISC_TIME } else { reason }))
+            }
         }
     }
 
@@ -605,7 +655,8 @@ impl Run<'_> {
     /// Play's check (SA-12): the map's Play script played as `play/v-play-1`, and as `play/v-play-2` only when the
     /// first did not run or its log gives no effect; no picture is kept. The last session that ran, or none (a map
     /// whose Play script cannot be read is not checked). A cancel or the disc's time stop during it stops the run; a
-    /// session that left a process running stops it too (FR-14).
+    /// session that left a process running stops it too (FR-14), and is recorded first, also when a cancel or the
+    /// disc's time stop ended the check (R10).
     fn play_check(&mut self) -> Result<Option<String>, Stop> {
         let map_dir = self.plan.run.join(MAP_DIR);
         let Ok(map) = load_map(&map_dir) else { return Ok(None) };
@@ -633,6 +684,9 @@ impl Run<'_> {
             };
             let cancel = || self.interrupted().is_some();
             let end = run_session(&self.rt, self.ctx.guard, &cancel, &req);
+            if end.as_ref().is_ok_and(|end| end.left >= 1) {
+                self.record.process_left = true;
+            }
             if let Some(reason) = self.interrupted() {
                 return Err(stop("check", reason));
             }
@@ -687,7 +741,8 @@ impl Run<'_> {
     }
 
     /// Stage 8: the checked ids replayed as `replay-1`, then the runs given to the builder. A replay that the cancel
-    /// or the disc's time stop cut is not applied.
+    /// or the disc's time stop cut is not applied. A replay that ended because a session left a process running is
+    /// recorded so (R10) and stops the run with that sentence; any other refusal is `the replay failed`.
     fn replay(&mut self, build: &mut Build, checked: &[String]) -> Result<(), Stop> {
         let map_dir = self.plan.run.join(MAP_DIR);
         let plan = ReplayPlan {
@@ -702,22 +757,32 @@ impl Run<'_> {
         let cancel = || self.interrupted().is_some();
         let replayed = replay_map(&self.rt, self.ctx.guard, &cancel, &plan);
         self.record.replay_sessions = count_folders(&self.sessions_dir().join(REPLAY_FOLDER));
+        let left = replayed.as_ref().is_err_and(|reason| reason == LEFT_RUNNING);
+        if left {
+            self.record.process_left = true;
+        }
         if let Some(reason) = self.interrupted() {
             return Err(stop("replay", reason));
         }
-        let entries = replayed.map_err(|_| stop("replay", REPLAY_FAILED))?;
+        let entries = replayed.map_err(|_| stop("replay", if left { LEFT_RUNNING } else { REPLAY_FAILED }))?;
         build.replay(&replay_runs(&entries)).map_err(|failure| self.build_stop("replay", failure))
     }
 
-    /// Stage 9 (SA-15, SA-16): the logs copied and read back, then, unless `keep_sessions` or a copy failed, the job's
-    /// session folders removed, then the two copies of the command; `run.json` gets its last form.
+    /// Stage 9 (SA-15, SA-16): the logs copied and read back, then, unless `keep_sessions`, a copy failed or a session
+    /// left a process running (R10), the job's session folders removed, then the two copies of the command, each only
+    /// through folders of the run folder proven real (not links); `run.json` gets its last form.
     fn finish(mut self, outcome: Result<(&'static str, String), Stop>) -> RunEnd {
         let job = self.sessions_dir();
-        let (kept, unwritable) = copy_logs(&job, &self.plan.run.join(LOGS_DIR));
-        let removed = kept && !self.plan.keep_sessions && remove_job(&job, &self.rt.root.join(SESSIONS_DIR));
+        let (kept, unwritable) = copy_logs(&job, self.plan.run);
+        let keep = self.plan.keep_sessions || self.record.process_left;
+        let removed = kept && !keep && remove_job(&job, &self.rt.root.join(SESSIONS_DIR));
         let copy = format!("{COMMAND}{}", std::env::consts::EXE_SUFFIX);
         for role in [EXPLORER_DIR, CHECKER_DIR] {
-            let program = self.plan.run.join(role).join(CMD_DIR).join(&copy);
+            let (role_dir, cmd) = (self.plan.run.join(role), self.plan.run.join(role).join(CMD_DIR));
+            if !real_folder(&role_dir) || !real_folder(&cmd) {
+                continue;
+            }
+            let program = cmd.join(&copy);
             if fs::symlink_metadata(&program).is_ok() {
                 let _ = fs::remove_file(&program);
             }
@@ -763,49 +828,56 @@ fn count_folders(dir: &Path) -> u32 {
     entries.filter_map(Result::ok).filter(|entry| real_folder(&entry.path())).count() as u32
 }
 
-/// True when `reason` is one of the builder's fixed sentences: one of `BUILD_SENTENCES`, or a `BUILD_TEMPLATES` whose
-/// parts hold only ids, session names, counts or an error's kind.
+/// True when `reason` is one of the builder's fixed sentences: one of `BUILD_SENTENCES`, or one of `BUILD_TEMPLATES`
+/// with each slot filled by a part of its own kind. Anything else is `the build failed` to the caller.
 fn builder_sentence(reason: &str) -> bool {
     BUILD_SENTENCES.contains(&reason) || BUILD_TEMPLATES.iter().any(|template| fits(template, reason))
 }
 
-/// True when `text` is `template` with each `{}` filled by a part `part_ok` takes.
+/// True when `text` is `template` with each slot (`{id}`, `{ids}`, `{session}`, `{staged}`, `{count}`, `{kind}`)
+/// filled by a part that `slot_ok` takes for it; each part ends where the template's next words first follow it.
 fn fits(template: &str, text: &str) -> bool {
-    let mut pieces = template.split("{}");
-    let head = pieces.next().unwrap_or_default();
-    let Some(mut rest) = text.strip_prefix(head) else { return false };
-    let pieces: Vec<&str> = pieces.collect();
-    for (at, piece) in pieces.iter().enumerate() {
-        let end = if at + 1 == pieces.len() {
-            rest.ends_with(piece).then(|| rest.len() - piece.len())
-        } else if piece.is_empty() {
+    let mut template = template;
+    let mut rest = text;
+    while let Some(open) = template.find('{') {
+        let Some(after) = rest.strip_prefix(&template[..open]) else { return false };
+        let Some(close) = template[open..].find('}') else { return false };
+        let slot = &template[open + 1..open + close];
+        template = &template[open + close + 1..];
+        let words = template.split('{').next().unwrap_or_default();
+        let end = if template.is_empty() {
+            Some(after.len())
+        } else if words.is_empty() {
             None
         } else {
-            rest.find(piece)
+            after.find(words)
         };
         let Some(end) = end else { return false };
-        if !part_ok(&rest[..end]) {
+        if !slot_ok(slot, &after[..end]) {
             return false;
         }
-        rest = &rest[end + piece.len()..];
+        rest = &after[end..];
     }
-    rest.is_empty()
+    rest == template
 }
 
-/// A filled part of a builder sentence: ids (`play`, `cNNN`), session names (`eNNN`), `N problem(s)`, numbers and an
-/// error's kind (ASCII letters, a capital first), separated by `, `.
-fn part_ok(part: &str) -> bool {
-    let token = |token: &str| {
-        let bytes = token.as_bytes();
-        let numbered = |first: u8| bytes.len() == 4 && bytes[0] == first && bytes[1..].iter().all(u8::is_ascii_digit);
-        let count = token.strip_suffix(" problems").or_else(|| token.strip_suffix(" problem")).unwrap_or(token);
-        token == PLAY
-            || numbered(b'c')
-            || numbered(b'e')
-            || (!count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit()))
-            || (bytes.first().is_some_and(u8::is_ascii_uppercase) && bytes.iter().all(u8::is_ascii_alphabetic))
+/// True when `part` is of the slot's kind (see `BUILD_TEMPLATES`).
+fn slot_ok(slot: &str, part: &str) -> bool {
+    let numbered = |part: &str, first: u8| {
+        let bytes = part.as_bytes();
+        bytes.len() == 4 && bytes[0] == first && bytes[1..].iter().all(u8::is_ascii_digit)
     };
-    !part.is_empty() && part.split(", ").all(token)
+    let id = |part: &str| part == PLAY || numbered(part, b'c');
+    let letters = |part: &str| part.as_bytes().first().is_some_and(u8::is_ascii_uppercase);
+    match slot {
+        "id" => id(part),
+        "ids" => part.split(", ").all(id),
+        "session" => numbered(part, b'e'),
+        "staged" => part == "start" || id(part),
+        "count" => !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()),
+        "kind" => letters(part) && part.bytes().all(|byte| byte.is_ascii_alphabetic()),
+        _ => false,
+    }
 }
 
 /// How one file's copy went.
@@ -820,18 +892,22 @@ enum Copied {
     Unwritable,
 }
 
-/// Copies the three files of every session folder `JOB/FOLDER/SESSION` into `to/FOLDER/SESSION` (SA-15): each read
-/// through `read_plain` (at most 64 MiB), written new, read back and compared; an absent file is skipped. Gives
-/// (every session's files were kept, the run folder could not be written). A job folder that does not exist keeps
-/// nothing and loses nothing; one that is not a real folder, and an entry of it or of a role's folder that is not a
-/// real folder, count as files that could not be copied, so nothing is removed.
-fn copy_logs(job: &Path, to: &Path) -> (bool, bool) {
+/// Copies the three files of every session folder `JOB/FOLDER/SESSION` into `RUN/sessions/FOLDER/SESSION` (SA-15):
+/// each read through `read_plain` (at most 64 MiB), written new, read back and compared; an absent file is skipped.
+/// Each folder of the copies is made new by this call (`create_dir`, never through something that exists) and proven
+/// a real folder again before a file is written in it, so a link planted in the run folder is never written through:
+/// such a folder is a copy that failed. Gives (every session's files were kept, the run folder could not be written).
+/// A job folder that does not exist keeps nothing and loses nothing; one that is not a real folder, and an entry of it
+/// or of a role's folder that is not a real folder, count as files that could not be copied, so nothing is removed.
+fn copy_logs(job: &Path, run: &Path) -> (bool, bool) {
     match fs::symlink_metadata(job) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return (true, false),
         Ok(meta) if meta.is_dir() => {}
         _ => return (false, false),
     }
     let Ok(folders) = fs::read_dir(job) else { return (false, false) };
+    let to = run.join(LOGS_DIR);
+    let mut made = MadeFolders::default();
     let (mut kept, mut unwritable) = (true, false);
     for folder in folders {
         let Some((folder_name, folder)) = real_entry(folder) else {
@@ -847,9 +923,9 @@ fn copy_logs(job: &Path, to: &Path) -> (bool, bool) {
                 kept = false;
                 continue;
             };
-            let target = to.join(&folder_name).join(&session_name);
+            let levels = [to.clone(), to.join(&folder_name), to.join(&folder_name).join(&session_name)];
             for name in LOG_FILES {
-                match copy_one(&session.join(name), &target, name) {
+                match copy_one(&session.join(name), &levels, &mut made, name) {
                     Copied::Done | Copied::Absent => {}
                     Copied::Unreadable => kept = false,
                     Copied::Unwritable => (kept, unwritable) = (false, true),
@@ -860,6 +936,24 @@ fn copy_logs(job: &Path, to: &Path) -> (bool, bool) {
     (kept, unwritable)
 }
 
+/// The folders of the log copies that one call of `copy_logs` made.
+#[derive(Default)]
+struct MadeFolders(BTreeSet<PathBuf>);
+
+impl MadeFolders {
+    /// True when `path` is a real folder that this call made: made new now, or made before and still a real folder.
+    fn real(&mut self, path: &Path) -> bool {
+        if self.0.contains(path) {
+            return real_folder(path);
+        }
+        let made = fs::create_dir(path).is_ok();
+        if made {
+            self.0.insert(path.to_path_buf());
+        }
+        made
+    }
+}
+
 /// The name and path of a listed entry when it is a real folder.
 fn real_entry(entry: io::Result<fs::DirEntry>) -> Option<(std::ffi::OsString, PathBuf)> {
     let entry = entry.ok()?;
@@ -867,15 +961,17 @@ fn real_entry(entry: io::Result<fs::DirEntry>) -> Option<(std::ffi::OsString, Pa
     real_folder(&path).then(|| (entry.file_name(), path))
 }
 
-/// One file's copy into the folder `target` (made when missing) under `name`.
-fn copy_one(source: &Path, target: &Path, name: &str) -> Copied {
+/// One file's copy under `name` into the last of `levels`, the folders from `RUN/sessions` down, each made new by this
+/// call of `copy_logs` when missing and proven a real folder before the file is written.
+fn copy_one(source: &Path, levels: &[PathBuf], made: &mut MadeFolders, name: &str) -> Copied {
     if fs::symlink_metadata(source).is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
         return Copied::Absent;
     }
     let Ok(bytes) = read_plain(source, LOG_COPY_MAX) else { return Copied::Unreadable };
-    if fs::create_dir_all(target).is_err() {
+    if !levels.iter().all(|level| made.real(level)) {
         return Copied::Unwritable;
     }
+    let Some(target) = levels.last() else { return Copied::Unwritable };
     let copy = target.join(name);
     let written = OpenOptions::new()
         .write(true)
@@ -929,6 +1025,153 @@ mod tests {
             "no choice with id ",
         ] {
             assert!(!builder_sentence(reason), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_slot_takes_only_a_part_of_its_own_kind() {
+        for reason in [
+            "the map could not be saved (Zebra)",
+            "the script of start could not be staged",
+            "a replay session is named more than once (by c001 and c002)",
+            "nothing to replay with id play",
+            "thirds names c002, which checks does not hold",
+        ] {
+            assert!(builder_sentence(reason), "{reason}");
+        }
+        for reason in [
+            "no choice with id Zebra",
+            "no choice with id c001, Zebra",
+            "the check of Zebra has no known level",
+            "Zebra and c001 name one check session",
+            "session Zebra is outside the sessions folder",
+            "session c001 is outside the sessions folder",
+            "the new map does not validate (Zebra problems)",
+            "the new map does not validate (1 Zebra)",
+            "the script of Zebra could not be staged",
+            "a replay session is named more than once (by Zebra)",
+            "a replay session is named more than once (by c001 and Zebra)",
+            "the label picture of e001 could not be made",
+            "the map could not be saved (zebra)",
+            "the map could not be saved (Zebra stripes)",
+            "no choice with id c0001",
+        ] {
+            assert!(!builder_sentence(reason), "{reason}");
+        }
+    }
+
+    /// The builder's own failure sentences, as its source writes them in `fail(...)`, each with its parts filled as the
+    /// builder fills them. The list of `fits` must take every one, so that a sentence of the builder is not turned
+    /// into `the build failed` by a list that was not kept up. `None`: read only by `build_all` from an inputs file,
+    /// never by a run.
+    const BUILDER_FAILURES: [(&str, Option<&[&str]>); 31] = [
+        ("a choice of the map has no id", Some(&["a choice of the map has no id"])),
+        ("a staging folder could not be made", Some(&["a staging folder could not be made"])),
+        ("the explorer's sessions folder is missing", Some(&["the explorer's sessions folder is missing"])),
+        ("the map file cannot be read", Some(&["the map file cannot be read"])),
+        ("the map file could not be written", Some(&["the map file could not be written"])),
+        ("the map file is not JSON", Some(&["the map file is not JSON"])),
+        ("the map folder already exists", Some(&["the map folder already exists"])),
+        ("the map folder could not be made", Some(&["the map folder could not be made"])),
+        ("the map's choices are not a list", Some(&["the map's choices are not a list"])),
+        ("the sessions folder is missing", Some(&["the sessions folder is missing"])),
+        (
+            "a replay session is named more than once (by {ids})",
+            Some(&[
+                "a replay session is named more than once (by c001)",
+                "a replay session is named more than once (by play and c002)",
+            ]),
+        ),
+        (
+            "a replay session of {id} is outside the sessions folder",
+            Some(&["a replay session of play is outside the sessions folder"]),
+        ),
+        ("no choice with id {id}", Some(&["no choice with id c004"])),
+        ("no choice with id {}", Some(&["no choice with id c004", "no choice with id c004, c010"])),
+        ("nothing to replay with id {}", Some(&["nothing to replay with id play, c002"])),
+        ("session {} is outside the sessions folder", Some(&["session e012 is outside the sessions folder"])),
+        ("the check of {id} has no checker's row", Some(&["the check of c001 has no checker's row"])),
+        ("the check of {id} has no known level", Some(&["the check of c001 has no known level"])),
+        (
+            "the check session of {id} is outside the sessions folder",
+            Some(&["the check session of play is outside the sessions folder"]),
+        ),
+        ("the inputs file {what}", None),
+        ("the inputs file: {what}", None),
+        ("the label picture of {id} could not be made", Some(&["the label picture of c003 could not be made"])),
+        ("the map does not validate ({})", Some(&["the map does not validate (1 problem)"])),
+        ("the merged map does not validate ({})", Some(&["the merged map does not validate (2 problems)"])),
+        ("the new map does not validate ({})", Some(&["the new map does not validate (30 problems)"])),
+        ("the script of session {} cannot be read", Some(&["the script of session e001 cannot be read"])),
+        (
+            "the script of {name} could not be staged",
+            Some(&[
+                "the script of start could not be staged",
+                "the script of play could not be staged",
+                "the script of c002 could not be staged",
+            ]),
+        ),
+        (
+            "the {role}'s answer cannot be read",
+            Some(&[
+                "the explorer's answer cannot be read",
+                "the checker's answer cannot be read",
+                "the reader's answer cannot be read",
+            ]),
+        ),
+        (
+            "the {role}'s answer is not of its form",
+            Some(&[
+                "the explorer's answer is not of its form",
+                "the checker's answer is not of its form",
+                "the reader's answer is not of its form",
+            ]),
+        ),
+        ("{first} and {id} name one check session", Some(&["c001 and c002 name one check session"])),
+        (
+            "{name} names {}, which checks does not hold",
+            Some(&[
+                "thirds names c002, which checks does not hold",
+                "guard names c002, c003, which checks does not hold",
+            ]),
+        ),
+    ];
+
+    #[test]
+    fn every_failure_sentence_of_the_builder_is_kept() {
+        let sources = [
+            include_str!("../menu_build/mod.rs"),
+            include_str!("../menu_build/build.rs"),
+            include_str!("../menu_build/confirm.rs"),
+            include_str!("../menu_build/explore.rs"),
+            include_str!("../menu_build/replays.rs"),
+            include_str!("../menu_build/picture.rs"),
+        ];
+        let mut written = BTreeSet::new();
+        for source in sources {
+            for marker in ["fail(\"", "fail(format!(\""] {
+                for piece in source.split(marker).skip(1) {
+                    written.insert(piece.split('"').next().unwrap_or_default());
+                }
+            }
+        }
+        let listed: BTreeSet<&str> = BUILDER_FAILURES.iter().map(|(written, _)| *written).collect();
+        assert_eq!(written, listed, "a failure sentence of the builder was added, changed or removed");
+        for (_, filled) in BUILDER_FAILURES {
+            for reason in filled.unwrap_or_default() {
+                assert!(builder_sentence(reason), "{reason}");
+            }
+        }
+        // The sentences the builder makes outside `fail(...)`.
+        for reason in [
+            "the stages are out of order",
+            "the check session of c001 is inside the explorer's folder",
+            "a replay session of c002 is inside the explorer's folder",
+            "a replay session of play is also a check session",
+            "the map could not be saved (PermissionDenied)",
+            "the map could not be saved (StorageFull)",
+        ] {
+            assert!(builder_sentence(reason), "{reason}");
         }
     }
 

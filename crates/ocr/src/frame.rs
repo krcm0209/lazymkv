@@ -80,9 +80,9 @@ fn parse_args(args: &[String]) -> Option<FrameArgs> {
     Some(FrameArgs { list: list?, out: out? })
 }
 
-/// The bytes of a plain file of at most `FRAME_MAX_BYTES`, or None.
+/// The bytes of a plain file of at most `FRAME_MAX_BYTES`, or None. A link is not followed: it is not a plain file.
 fn read_listed(path: &Path) -> Option<Vec<u8>> {
-    let meta = std::fs::metadata(path).ok()?;
+    let meta = std::fs::symlink_metadata(path).ok()?;
     if !meta.is_file() || meta.len() > FRAME_MAX_BYTES {
         return None;
     }

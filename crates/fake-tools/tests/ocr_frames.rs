@@ -13,8 +13,8 @@ use lazymkv_tools::menu_build::Frame;
 use lazymkv_tools::ocr::{FramesEnd, WorkerEnd};
 use lazymkv_tools::{read_frames, CancelToken, Limits, ToolCtx};
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::io;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const NOW: u64 = 1_790_000_000;
@@ -36,6 +36,10 @@ fn call(dir: &Scratch, count: usize) -> (PathBuf, Vec<PathBuf>) {
 }
 
 fn read(program: &Path, frames: &[PathBuf], work: &Path, cap: Duration) -> FramesEnd {
+    read_result(program, frames, work, cap).unwrap()
+}
+
+fn read_result(program: &Path, frames: &[PathBuf], work: &Path, cap: Duration) -> io::Result<FramesEnd> {
     let host = FakeHost::new("2026-12-15", NOW);
     let limits = Limits::from_settings(&Settings::default());
     let ctx = ToolCtx {
@@ -46,7 +50,7 @@ fn read(program: &Path, frames: &[PathBuf], work: &Path, cap: Duration) -> Frame
         on_output: &|_: OutputStream, _: &str| {},
         on_progress: &|_: f64| {},
     };
-    read_frames(&ctx, program, frames, work, cap).unwrap()
+    read_frames(&ctx, program, frames, work, cap)
 }
 
 #[test]
@@ -105,16 +109,63 @@ fn no_frame_starts_no_worker() {
     assert_eq!(fs::read_dir(&work).unwrap().count(), 0);
 }
 
+#[test]
+fn a_frame_path_with_a_space_and_a_non_ascii_letter_is_one_list_line() {
+    let dir = Scratch::new("frames-spelled");
+    let tool = stand_in(&dir, WRITES_CANNED);
+    dir.write("canned.txt", "{\"file\":\"x\",\"luma\":[],\"inverted\":[]}\n");
+    let (work, _) = call(&dir, 0);
+    let frame = dir.0.join("a made-up fr\u{e9}me.png");
+    let end = read(&tool, std::slice::from_ref(&frame), &work, Duration::from_secs(60));
+    assert_eq!(end, FramesEnd::Read(vec![Some(GuardLines { luma: vec![], inverted: Some(vec![]) })]));
+    let list = fs::read_to_string(work.join("frames.txt")).unwrap();
+    assert_eq!(list, format!("{}\n", frame.to_str().unwrap()));
+}
+
+#[test]
+fn an_existing_list_is_refused_and_left_alone() {
+    let dir = Scratch::new("frames-list-exists");
+    let (work, frames) = call(&dir, 1);
+    fs::write(work.join("frames.txt"), "kept\n").unwrap();
+    let error = read_result(&dir.0.join("no-such-program"), &frames, &work, Duration::from_secs(1)).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read_to_string(work.join("frames.txt")).unwrap(), "kept\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_frame_path_or_a_folder_that_is_not_plain_text_is_refused_before_anything_is_made() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let dir = Scratch::new("frames-not-text");
+    let tool = stand_in(&dir, WRITES_CANNED);
+    let (work, mut frames) = call(&dir, 1);
+    let mut odd = dir.0.clone().into_os_string();
+    odd.push(OsStr::from_bytes(b"/f\xff.png"));
+    frames.push(PathBuf::from(odd));
+    let error = read_result(&tool, &frames, &work, Duration::from_secs(60)).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(fs::read_dir(&work).unwrap().count(), 0, "nothing was made");
+    let mut odd_work = dir.0.clone().into_os_string();
+    odd_work.push(OsStr::from_bytes(b"/w\xff"));
+    let error = read_result(&tool, &frames[..1], Path::new(&odd_work), Duration::from_secs(60)).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+}
+
 // The guard's frames, `menu_agent::guard`, over the same stand-in.
 
 fn ctx_run<T>(body: impl FnOnce(&ToolCtx) -> T) -> T {
+    ctx_run_with(CancelToken::default(), body)
+}
+
+fn ctx_run_with<T>(cancel: CancelToken, body: impl FnOnce(&ToolCtx) -> T) -> T {
     let host = FakeHost::new("2026-12-15", NOW);
     let limits = Limits::from_settings(&Settings::default());
     let ctx = ToolCtx {
         guard: &StdProcessGuard,
         host: &host,
         limits: &limits,
-        cancel: CancelToken::default(),
+        cancel,
         on_output: &|_: OutputStream, _: &str| {},
         on_progress: &|_: f64| {},
     };
@@ -188,4 +239,17 @@ fn an_existing_guard_folder_is_refused_and_left_alone() {
     let frames = guard_frames(&dir, &["c001"]);
     assert!(guard(&dir.0.join("no-such-program"), &frames, &work, None).is_err());
     assert_eq!(fs::read_dir(&work).unwrap().count(), 0);
+}
+
+#[test]
+fn a_cancelled_guard_is_cancelled() {
+    let dir = Scratch::new("guard-cancelled");
+    let hang = stand_in(&dir, r#"{"responses":[{"args_contain":["frame"],"hang_after_line":0}]}"#);
+    let frames = guard_frames(&dir, &["c001"]);
+    let cancel = CancelToken::default();
+    cancel.cancel();
+    let started = std::time::Instant::now();
+    let end = ctx_run_with(cancel, |ctx| read_guard(ctx, &hang, &frames, &dir.0.join("guard"))).unwrap();
+    assert!(matches!(end, GuardEnd::Failed("cancelled")), "{end:?}");
+    assert!(started.elapsed() < Duration::from_secs(30), "{:?}", started.elapsed());
 }

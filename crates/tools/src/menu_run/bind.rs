@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 pub struct BindPlan<'a> {
     /// The role to bind.
     pub role: Role,
-    /// The command folder; it must not exist, its parent must.
+    /// The command folder: made when it does not exist (its parent must); one that exists must be a folder that holds
+    /// neither the program's copy nor the state file.
     pub dir: &'a Path,
     /// The file copied into `dir` as `lazymkv-menu` (with the system's suffix).
     pub program: &'a Path,
@@ -90,6 +91,7 @@ pub fn bind_role(plan: &BindPlan) -> Result<(), String> {
 }
 
 /// What one call of `bind_role` made, to be removed again when the bind fails (T8-2).
+#[doc(hidden)]
 #[derive(Debug, PartialEq)]
 pub enum Made {
     /// A folder this call made; removed only when empty.
@@ -99,6 +101,7 @@ pub enum Made {
 }
 
 /// The reason a step's error gives: `LEFTOVER` words alone when the step could not clean up after itself, else `fixed`.
+#[doc(hidden)]
 pub fn failure(error: &std::io::Error, fixed: &str) -> String {
     if error.to_string() == LEFTOVER {
         format!("{fixed}{LEFTOVER}")
@@ -110,6 +113,7 @@ pub fn failure(error: &std::io::Error, fixed: &str) -> String {
 /// Removes what a failed bind made, last made first: a file by `remove_file`, a folder by `remove_dir` (so only an
 /// empty one). Gives false when something could not be removed; the rest is still tried. Never touches anything not
 /// listed.
+#[doc(hidden)]
 pub fn remove_made(made: &[Made]) -> bool {
     let mut all = true;
     for item in made.iter().rev() {

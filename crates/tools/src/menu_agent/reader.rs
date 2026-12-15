@@ -19,9 +19,21 @@ const IDS_FILE: &str = "ids.txt";
 /// The pictures' folder in the work folder.
 const SHOTS_DIR: &str = "shots";
 
-/// Whether `id` can be a file name's stem: not empty, not `.` or `..`, and holding no path separator, colon or NUL.
+/// Whether `id` can be a file name's stem: not empty, not `.` or `..`, holding no path separator, colon or NUL, and
+/// not a Windows device name.
 fn id_is_a_name(id: &str) -> bool {
-    !(id.is_empty() || id == "." || id == ".." || id.contains(['/', '\\', ':', '\0']))
+    !(id.is_empty() || id == "." || id == ".." || id.contains(['/', '\\', ':', '\0']) || device_name(id))
+}
+
+/// Whether Windows takes a file named `id` (with any extension) for a device: its name up to the first dot, without
+/// the dots and spaces Windows drops at its end, is `CON`, `PRN`, `AUX`, `NUL`, `COM0` to `COM9` or `LPT0` to `LPT9`,
+/// letters folded. Refused on every system, so that a run behaves the same everywhere.
+fn device_name(id: &str) -> bool {
+    let stem = id.split('.').next().unwrap_or_default().trim_end_matches([' ', '.']).to_ascii_uppercase();
+    let numbered = |prefix: &str| {
+        stem.strip_prefix(prefix).is_some_and(|digit| digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit())
+    };
+    ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str()) || numbered("COM") || numbered("LPT")
 }
 
 fn refused(reason: &'static str) -> io::Error {
@@ -30,9 +42,10 @@ fn refused(reason: &'static str) -> io::Error {
 
 /// Makes `work` new: `BRIEF.md`, `ids.txt` (one id a line, in the frames' order) and, for each frame,
 /// `shots/<id>.png` and `shots/<id>_half.png`. Each picture is decoded and written new, the half with `half`. An id
-/// that is empty, is `.` or `..`, or holds a path separator, a colon or a NUL, and a second frame with an id already
-/// seen, are `InvalidInput` before anything is made. An existing `work` is an error and is left alone; a frame that
-/// no longer reads is an error, and on any failure after `work` was made `work` is removed whole (SA-8).
+/// that is empty, is `.` or `..`, holds a path separator, a colon or a NUL, or is a Windows device name, and a second
+/// frame with an id already seen, are `InvalidInput` before anything is made. An existing `work` is an error and is
+/// left alone; a frame that no longer reads is an error, and on any failure after `work` was made `work` is removed
+/// whole (SA-8).
 pub fn prepare_reader(work: &Path, frames: &[Frame]) -> io::Result<()> {
     let mut seen = BTreeSet::new();
     for frame in frames {
@@ -121,6 +134,27 @@ mod tests {
         let work = scratch.0.join("work");
         assert!(prepare_reader(&work, &[good, bad]).is_err());
         assert!(!work.exists());
+    }
+
+    #[test]
+    fn an_id_that_is_a_windows_device_name_is_refused_on_every_system() {
+        let scratch = Scratch::new("reader-device");
+        let source = frame(&scratch, "c001", 2, 2);
+        let names = ["CON", "prn", "Aux", "nul", "COM0", "com9", "LPT1", "lpt0", "NUL.png", "con.x.y", "AUX.", "nul "];
+        for id in names.into_iter().chain(["PRN . "]) {
+            let work = scratch.0.join("work");
+            let odd = Frame { id: id.to_string(), png: source.png.clone() };
+            let error = prepare_reader(&work, &[odd]).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{id}");
+            assert!(!work.exists(), "{id}");
+        }
+        for id in ["CONX", "COM", "COM10", "LPTA", "xnul", "nul_x", "c001"] {
+            let work = scratch.0.join(format!("work-{}", id.len()));
+            let _ = fs::remove_dir_all(&work);
+            let fine = Frame { id: id.to_string(), png: source.png.clone() };
+            prepare_reader(&work, &[fine]).unwrap_or_else(|error| panic!("{id}: {error}"));
+            fs::remove_dir_all(&work).unwrap();
+        }
     }
 
     #[test]
