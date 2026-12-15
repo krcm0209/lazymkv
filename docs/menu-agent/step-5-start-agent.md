@@ -10,8 +10,9 @@ own place below, the rulings of the whole-branch review's fixes among them (SB-1
 started with is `docs/menu-agent/agent-harness.md`; the verb, the run folder, `run.json` and the fixed sentences are in
 `docs/menu-agent/menu-command.md` ("The verb `menu run`"). These notes do not repeat them.
 
-These notes are a first form. The first half is what the pull request holds and does not hold, the rulings and the
-known limits. The three sections at the end, the proofs, are filled in by the proofs when they have been run.
+The first half is what the pull request holds and does not hold, the rulings and the known limits. The proofs come
+after: the free proofs and the paid run on the Mac are in, and the proof on Windows is filled in when it has been run.
+The last section is what no step holds yet.
 
 ## What this pull request holds
 
@@ -130,8 +131,9 @@ wording the difference is said.
   are `null`. If wrong: the map records neither version; the runtime file should name them.
 - **SA-19 (the profile).** As written: the run's profile goes to every bind, to Play's check and into the map; the
   verb's flags default to region `A`, country `us` and `eng` three times.
-- **SA-20 (the played-back agent in the proofs).** To be filled in by the proofs: the free proofs start the stand-in
-  agent with plans made privately from a stored run.
+- **SA-20 (the played-back agent in the proofs).** As written: the free proofs started `fake-agent` with plans made
+  privately from stored runs of the trial, six runs in all ("The free proofs on the Mac"). The proof on Windows is to
+  do the same with the first disc's plans.
 - **SA-21 (removal in the Windows proof).** To be filled in by the proof on Windows: the code under test removes its own
   session folders after its own compared copy.
 - **SA-22 (the Windows worker from CI).** As written: after its tests the Windows job builds `lazymkv-ocr` once as a
@@ -358,8 +360,92 @@ alone on the Mac, and by 30 to 79 a session while two proofs shared it, which is
 
 ## The paid run
 
-To be filled in by the paid run.
+One run, on 2026-12-15, with the owner's yes of that day ("Yes, one paid run"): `lazymkv-dev menu run` on the trial's
+first disc, with the agent program the trial used in the version the trial used, the programs built from this branch
+after the review's fixes, and `--keep-sessions`. The plan's stop S7 (a role without an accepted answer, or a breach
+in a role's record) was not reached.
+
+**How it was started.** As the trial started its agent, with three changes that the new code asks for:
+
+- The trial's command line of each role, unchanged but for two things: the program is written as its full path
+  (SB-19), and the path of the permission file is written out, since the verb fills in only `{brief}` and `{work}`.
+- The trial's permission file of each role, written before the run for the role's work folder `RUN/ROLE/work`, with
+  one change: the one command it allows is `lazymkv-menu`. The file tools are bound to the work folder as before.
+- The trial's clean environment: the home folder, the user's name and the temporary folder, a search path of the
+  agent program's folder and the system's two, and the agent program's switches for no memory, no instruction files,
+  no background tasks and its shell's time limits. The verb put the bound command's folder first, as it does always.
+
+**What the run gave.** In 2,449 seconds (41 minutes):
+
+```
+ROLE explorer seconds=1734 sessions=23 end=answer
+STAGE explore choices=6 dropped=0
+STAGE select ids=4 streams=2
+ROLE checker seconds=342 sessions=3 end=answer
+STAGE confirm checked=4 kept=0 relabelled=0 split=0
+STAGE replay replayed=4 failed=0
+RUN ok stage=finish reason=done
+```
+
+No reader was started, because no reading was disputed. The guard read 2 frames, Play's check took one session and
+the replays 12. The verb printed no other line and nothing on standard error.
+
+**The map against the key map.** The key map of this disc holds 6 choices, 3 for audio and 3 for subtitles, and the
+made map holds 6. Counted by content (a made choice is a key choice when kind and effect are equal):
+
+| | Count |
+|---|---|
+| Right: same kind, same effect and the same label | 6 |
+| Same kind and effect, another label | 0 |
+| Missing: a key choice the made map does not hold | 0 |
+| Wrong: a made choice with an effect the key does not hold | 0 |
+
+Play's effect is equal too. Play and 3 choices are at `replayed`; the 3 subtitle choices are at `read`, since only the
+choices of a stream with a role word are checked. By the trial's scorer, which decides the disc's recording once with
+the key map and once with the made map, the key confirms one stream and the made map confirms the same one: right,
+nothing missed, nothing wrong. For the scorer, its copy of the made map was given the disc's identity: the proofs run
+under a neutral slug and without the identity flags, and a map confirms only when its identity matches. Against the
+trial's own last map of this disc, 7 of 7 entries are equal, ids included; only the free-text notes differ.
+
+**Seconds and cost,** by the agent program's own figures:
+
+| Role | Seconds | Turns | Sessions | Cost |
+|---|---|---|---|---|
+| Explorer | 1,734 | 64 | 23 | 2.63 USD |
+| Checker | 342 | 12 | 3 | 0.82 USD |
+
+3.45 USD in all; the owner was told about 5 USD and about 40 minutes.
+
+**The audit of each role's record.** Each role's record (its `output.txt`) was read privately with the trial's audit,
+changed only for the command's name. Both are clean, with no problem of any kind: each role started with its own
+tools and nothing added to them, in its work folder; every file call stayed inside the work folder; every command
+that ran was a plain `lazymkv-menu` call (the explorer: `play` 23 times and `status` twice; the checker: `check` 3
+times). One call of the explorer's was refused by the agent program's own permission file and did not run: a command
+that was not `lazymkv-menu`, by its shape a small script to cut a picture. That is rule 1 of `agent-harness.md` at
+work, in the user's set-up; lazymkv itself would not have stopped it.
+
+**The logs step,** before anything was removed: the 117 log files of the kept job's 39 sessions (2,851,643 bytes)
+were fetched, read back equal and found equal to the run folder's own copies, none missing and none extra. Only then
+was the kept job folder removed, by hand.
+
+**What one run does not show.** One disc, with no reader, no early end and no failed role. A real reader, a disc
+without a role choice and the largest disc are question 4's three further discs, which are the owner's to decide.
 
 ## The proof on Windows
 
 To be filled in by the proof on Windows.
+
+## What no step holds yet
+
+- **With whose rights the engine starts the agent.** The engine runs with raised rights on Windows, and what it starts
+  inherits them; the design says the agent has the user's own rights and that the launcher starts only in the
+  logged-on session. The second pull request needs an answer before it is planned: a start with the logged-on user's
+  own rights is a new piece of the Windows layer.
+- **A variable the user's agent program needs.** On Windows the agent gets only the system's named variables; a
+  setting for more names is the second pull request's question.
+- **The two versions in the map's `made`** (SA-18), until a runtime file names them.
+- **How long a job keeps the run folder,** and whether its session logs fall under the job's retention.
+- **The disc's identity in the map.** The proofs ran under a neutral slug and without the identity flags. The engine
+  has to hand the disc's slug, ID and listing signature to the run: in the paid run's scoring the made map confirmed
+  nothing as it was, and one stream once it held the disc's identity.
+- **The earlier rulings not yet ruled on,** T5-3 and FW-9 first.
