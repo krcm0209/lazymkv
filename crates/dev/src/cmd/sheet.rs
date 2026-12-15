@@ -480,6 +480,7 @@ SINFO:0,3,6,0,"PGS"
                 path: "M:/Movies/Film (2000)/Film (2000).mkv".to_string(),
             }),
             copy: None,
+            unlisted: None,
             confidences: Confidences { identity: 0.90, title: 0.98, track: 0.60 },
             reviews: vec![ReviewReason::SubtitleAmbiguous],
             notes: vec![],

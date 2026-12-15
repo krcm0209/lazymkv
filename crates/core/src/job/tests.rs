@@ -1060,6 +1060,7 @@ fn title_decision(disposition: Disposition, reviews: Vec<ReviewReason>, path: bo
             path: "/library/Show".to_string(),
         }),
         copy: None,
+        unlisted: None,
         confidences: Confidences { identity: 0.95, title: 0.98, track: 0.95 },
         reviews,
         notes: Vec::new(),
