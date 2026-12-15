@@ -283,6 +283,9 @@ The runs:
   only because `CI` was set for the run and the Mac has no mkvmerge.
 - The Mac, after main was merged in at `f15ef0d` (ES-E16): 4867 passed, 5 ignored, and the same 3 failed.
 - The Mac, with the `secret unset` fix (built item 7): 4870 passed, 5 ignored, and the same 3 failed.
+- CI on `9e1cccc` (the `secret unset` fix): green on all three systems, Windows 4984 passed and 14 ignored, Ubuntu
+  4912 passed and 5 ignored, macOS 4873 passed and 5 ignored, none failed; on Windows the vault tests, whose removals
+  now go through `removal_result`, passed.
 
 ## The install at the mini PC
 
