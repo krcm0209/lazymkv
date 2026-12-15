@@ -229,8 +229,6 @@ A fresh reviewer read the branch at `7c19f6d` on 2026-12-14. Its findings and wh
   reply says it was removed while the entry stays and the engine goes on using it. Until a later change, remove it in
   Windows' Credential Manager (the generic entry `lazymkv:share:\\server\share`), or with `secret unset` after the
   owner's elevated `net use`. Not changed in this pull request: for the owner.
-- That the elevated side reads lazymkv's entry by name after a sign-out is shown by part 2 of the trial; after a
-  restart it rests on the evidence of 2026-12-11, and the install's restart is the proof.
 
 ## Tests
 
@@ -266,11 +264,32 @@ The runs:
 
 ## The install at the mini PC
 
-Not run yet. Each step is a standing change and is asked of the owner at its turn:
+Run on 2026-12-15, each step with the owner's yes, with the release zip the Release workflow built for `cad24ae` (the
+pull request merged with main, whose own CI run was green on all three systems: Windows 4981 passed and 14 ignored,
+Ubuntu 4909 passed and 5 ignored, macOS 4870 passed and 5 ignored, none failed).
 
-1. Deploy this branch's build with `scripts/engine-task.ps1`, which registers the task with its trigger and its
-   hidden start, and starts it.
-2. The owner runs the run folder's `lazymkvctl.exe share-login` with the share once, in a Command Prompt that is not
-   elevated at the mini PC's desktop, and types the login themself.
-3. A restart.
-4. After the owner's sign-in, with no `net use`: the task started the engine with no window, and `selftest` passes.
+1. **The deploy** ("Yes, deploy"). The zip's SHA-256 was checked against the run's `SHA256SUMS`, the zip and this
+   branch's `engine-task.ps1` were copied to the mini PC, and the engine, idle with every job filed or discarded, was
+   stopped with `lazymkvctl stop`. The first run of `engine-task.ps1 -Zip ... -Sha256 ...` refused before changing
+   anything, because `C:\lazymkv` lets every signed-in user write (Owner decision 13 of phase 2); with the owner's yes
+   ("Yes, accept it") the second run passed `-AcceptWritableBuild`, as every install since phase 2 has, printed the
+   one `accepted:` line for `C:\lazymkv` and ended `ENGINE-TASK-DONE status=ok`. The task then ran `...\bin\lazymkv-
+   engine.exe --no-window`, at the run level Highest and the logon type Interactive, with one trigger, at the owner's
+   sign-in with a delay of 30 seconds; the run folder's list read back as `D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)
+   (A;OICI;0x1200a9;;;<owner>)`, read and execute; the installed `lazymkvctl` lists `share-login`; and `selftest`
+   passed all 11 checks, on the owner's elevated `net use` of that morning.
+2. **The login** ("Login stored"). The owner ran the run folder's `lazymkvctl.exe share-login` with the share in a
+   Command Prompt that was not elevated, at the mini PC's desktop, and typed the login themself. It was not read back
+   over SSH, whose logon session has no credential store.
+3. **The restart.** The owner restarted the mini PC, signed in, and opened nothing: no `net use`, no File Explorer on
+   the share.
+4. **After the sign-in.** Windows started at 09:39:41 and the owner signed in at 09:39:52; the task started the engine
+   at 09:40:28, 36 seconds later (the trigger's delay is 30 seconds), in the owner's desktop session, and the engine's log says `engine started` at
+   09:40:32. `selftest` passed all 11 checks, the three share roots among them, each taking a write, a rename and a
+   delete. The engine's log has no refusal from the share since the restart; its last ones (error 1326) are of
+   2026-12-11, before that day's `net use`. No log line names the way the engine reached the share, but in this state
+   the elevated side's own access is refused (error 1326, seen after a restart and after a sign-out on 2026-12-11),
+   so the login stored by `share-login` is the one it used. The owner saw no window of the engine's after signing in ("No window").
+
+So OR-3, OR-4 and OR-10 hold on the mini PC: after a restart the engine starts by itself, hidden, and reaches the
+share with no `net use`. The zip and the script copied for the deploy are in `C:\lazymkv\tmp\install-cad24ae`.
