@@ -1,0 +1,952 @@
+//! One disc's run (agent mode step 5, Task 8): the agent's three roles and the map builder's stages in their order,
+//! for one disc. `run_disc` checks everything it can before it makes anything (stage `prepare`), then starts the
+//! explorer and builds the map from its answer, selects, starts the checker and checks Play itself, starts the reader
+//! for the ids in dispute, reads the guard's frames with the worker, confirms, and replays what was checked. Stage
+//! `finish`, which also runs after a run that failed after `prepare`, copies every session's logs into the run folder
+//! and reads them back before any session folder is removed (the owner's rule of 2026-12-15, SA-15), then removes the
+//! job's session folders and the two copies of the command (SA-16). `run.json` is written whole after every stage.
+//! Nothing is printed: `on_line` gets the `ROLE` and `STAGE` lines. Neither those lines nor `run.json` hold a label, a
+//! reading, a log line or anything an agent wrote; they hold ids, counts, numbers, stage words and fixed sentences.
+
+use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use lazymkv_core::menu::log::{effect_of, parse};
+use lazymkv_core::menu::settle::GuardLines;
+use lazymkv_platform::{read_plain, write_atomic};
+use serde_json::{json, Map, Value};
+
+use super::command::AgentCommands;
+use super::guard::{read_guard, GuardEnd};
+use super::reader::prepare_reader;
+use super::role::{run_role, Bound, RoleEnd, RolePlan, RoleReport};
+use crate::menu_build::{
+    load_map, script_problem, Build, BuildFailure, BuildStart, CheckerInput, ExplorerInput, SCRIPT_MAX_BYTES,
+};
+use crate::menu_run::briefs::BriefRole;
+use crate::menu_run::command::{Binding, CHECK_RUNS_DEFAULT, COMMAND, EXPLORER_CAP_DEFAULT};
+use crate::menu_run::launch::Stopped;
+use crate::menu_run::replay::{replay_map, replay_runs, ReplayPlan, LEFT_RUNNING};
+use crate::menu_run::runtime::{check_files, read_runtime, Runtime};
+use crate::menu_run::session::{run_session, Pictures, SessionRequest, DISC_NOT_A_FOLDER};
+use crate::menu_run::{plain_name, Profile, DISCS_DIR, SESSIONS_DIR, SESSION_SECONDS};
+use crate::record::ToolCtx;
+
+/// The `form` of `run.json` (SA-15).
+pub const RUN_FORM: &str = "lazymkv menu agent run v1";
+/// The run's record in the run folder (SA-15).
+pub const RUN_FILE: &str = "run.json";
+/// The stages of a run, in their order.
+pub const STAGES: [&str; 9] =
+    ["prepare", "explore", "select", "check", "third-reading", "guard", "confirm", "replay", "finish"];
+
+/// The map folder in the run folder.
+const MAP_DIR: &str = "map";
+/// The explorer's role folder in the run folder.
+const EXPLORER_DIR: &str = "explorer";
+/// The checker's role folder in the run folder.
+const CHECKER_DIR: &str = "checker";
+/// The reader's role folder in the run folder.
+const READER_DIR: &str = "reader";
+/// A role's work folder in its role folder.
+const WORK_DIR: &str = "work";
+/// A bound role's command folder in its role folder.
+const CMD_DIR: &str = "cmd";
+/// The guard's folder in the run folder.
+const GUARD_DIR: &str = "guard";
+/// The worker's list of frames in the guard's folder.
+const GUARD_LIST: &str = "frames.txt";
+/// The copies of the sessions' logs in the run folder.
+const LOGS_DIR: &str = "sessions";
+/// The explorer's sessions below `ROOT/run/JOB`.
+const EXPLORER_FOLDER: &str = "explorer-1";
+/// The checker's sessions below `ROOT/run/JOB`.
+const CHECKER_FOLDER: &str = "checker-1";
+/// Play's checks below `ROOT/run/JOB` (SA-12).
+const PLAY_FOLDER: &str = "play";
+/// The replays below `ROOT/run/JOB`.
+const REPLAY_FOLDER: &str = "replay-1";
+/// The id of Play.
+const PLAY: &str = "play";
+/// The files of a session folder that are copied into the run folder (SA-15).
+const LOG_FILES: [&str; 3] = ["log.txt", "script.txt", "stdout.txt"];
+/// The most bytes of one session file that are copied: 64 MiB (SA-15).
+const LOG_COPY_MAX: u64 = 64 * 1024 * 1024;
+
+/// The run folder path is not a full path (R7).
+const RUN_RELATIVE: &str = "the run folder is not a full path";
+/// The run folder exists already.
+const RUN_EXISTS: &str = "the run folder exists";
+/// A job, disc or slug that is not a plain name.
+const NOT_PLAIN: &str = "a name of the run is not a plain name";
+/// A date that is not `YYYY-MM-DD`.
+const BAD_DATE: &str = "the date is not of the form YYYY-MM-DD";
+/// A runtime whose files differ from their hashes.
+const RUNTIME_CHANGED: &str = "the runtime's files changed";
+/// `ROOT/run/JOB` exists already.
+const JOB_TAKEN: &str = "the job has sessions already";
+/// The program to bind is not a plain file.
+const PROGRAM_NOT_FILE: &str = "the program is not a plain file";
+/// An error of the file system in the run's own folder.
+const RUN_UNWRITABLE: &str = "the run folder cannot be written";
+/// `run_role` refused before the start (R6): its own text is not kept.
+const ROLE_NOT_RUN: &str = "the role cannot be run";
+/// The disc's time stop (SA-4).
+const DISC_TIME: &str = "the disc's time stop";
+/// The cancel.
+const CANCELLED: &str = "cancelled";
+/// A failure of the builder whose reason is not one of its fixed sentences.
+const BUILD_FAILED: &str = "the build failed";
+/// A refusal of the replayer.
+const REPLAY_FAILED: &str = "the replay failed";
+/// A frame the reader's work folder could not take.
+const READER_FRAME: &str = "a frame picture does not read";
+/// The worker could not be started on the guard's frames (SA-13).
+const GUARD_FAILED: &str = "text recognition failed";
+/// The reason of a run that went through every stage.
+const DONE: &str = "done";
+
+/// The builder's sentences without a part filled in.
+const BUILD_SENTENCES: [&str; 17] = [
+    "the explorer's answer cannot be read",
+    "the explorer's answer is not of its form",
+    "the checker's answer cannot be read",
+    "the checker's answer is not of its form",
+    "the reader's answer cannot be read",
+    "the reader's answer is not of its form",
+    "the sessions folder is missing",
+    "the explorer's sessions folder is missing",
+    "the stages are out of order",
+    "a choice of the map has no id",
+    "the map's choices are not a list",
+    "the map folder could not be made",
+    "the map folder already exists",
+    "the map file could not be written",
+    "the map file cannot be read",
+    "the map file is not JSON",
+    "a staging folder could not be made",
+];
+
+/// The builder's sentences with parts (`{}`) that hold only ids, session names, counts or an error's kind.
+const BUILD_TEMPLATES: [&str; 21] = [
+    "the new map does not validate ({})",
+    "the map does not validate ({})",
+    "the merged map does not validate ({})",
+    "session {} is outside the sessions folder",
+    "the script of session {} cannot be read",
+    "the script of {} could not be staged",
+    "the label picture of {} could not be made",
+    "no choice with id {}",
+    "thirds names {}, which checks does not hold",
+    "guard names {}, which checks does not hold",
+    "the check of {} has no checker's row",
+    "the check session of {} is outside the sessions folder",
+    "{} and {} name one check session",
+    "the check of {} has no known level",
+    "nothing to replay with id {}",
+    "a replay session of {} is outside the sessions folder",
+    "a replay session is named more than once (by {})",
+    "the check session of {} is inside the explorer's folder",
+    "a replay session of {} is inside the explorer's folder",
+    "a replay session of {} is also a check session",
+    "the map could not be saved ({})",
+];
+
+/// The time stops and counts of one run (SA-4).
+#[derive(Debug, Clone)]
+pub struct RunLimits {
+    /// The explorer's sessions: 150.
+    pub explorer_sessions: u32,
+    /// The explorer's time stop: 5,400 s.
+    pub explorer: Duration,
+    /// The checker's time stop: 3,600 s.
+    pub checker: Duration,
+    /// The reader's time stop: 900 s.
+    pub reader: Duration,
+    /// The disc's time stop: 10,800 s.
+    pub disc: Duration,
+    /// The replays of each checked entry: 3.
+    pub replay_runs: u32,
+}
+
+impl Default for RunLimits {
+    /// The limits of question 2 (SA-4).
+    fn default() -> RunLimits {
+        RunLimits {
+            explorer_sessions: EXPLORER_CAP_DEFAULT,
+            explorer: Duration::from_secs(5_400),
+            checker: Duration::from_secs(3_600),
+            reader: Duration::from_secs(900),
+            disc: Duration::from_secs(10_800),
+            replay_runs: 3,
+        }
+    }
+}
+
+/// One disc's run (SA-1, SA-18, SA-19).
+pub struct RunPlan<'a> {
+    /// The run folder, a full path: it must not exist, its parent must.
+    pub run: &'a Path,
+    /// The runtime file.
+    pub runtime: &'a Path,
+    /// The disc tree's plain name below `ROOT/disc`.
+    pub disc: &'a str,
+    /// The job's plain name below `ROOT/run`; `ROOT/run/JOB` must not exist.
+    pub job: &'a str,
+    /// The disc's slug for the map, a plain name.
+    pub slug: &'a str,
+    /// The disc's ID hash for the map, if known.
+    pub disc_id_sha1: Option<&'a str>,
+    /// The disc's listing signature for the map, if known.
+    pub listing_sig: Option<&'a str>,
+    /// `YYYY-MM-DD`, into the map's `made`.
+    pub date: &'a str,
+    /// The player's profile of every session and of the map (SA-19).
+    pub profile: Profile,
+    /// The user's agent command of each role.
+    pub commands: &'a AgentCommands,
+    /// The program bound as `lazymkv-menu`.
+    pub program: &'a Path,
+    /// The text recognition worker, `lazymkv-ocr`.
+    pub worker: &'a Path,
+    /// The time stops and counts.
+    pub limits: RunLimits,
+    /// True to leave the job's session folders after their logs are copied.
+    pub keep_sessions: bool,
+}
+
+/// How a run ended: `ok`, the stage it ended at (`finish`, or `select` for a menu that ends there well, or the stage
+/// that failed) and the reason (`done`, the builder's early reason, or a fixed sentence) (SA-5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunEnd {
+    /// True when the run ended well.
+    pub ok: bool,
+    /// The stage the run ended at.
+    pub stage: &'static str,
+    /// Why, in fixed words.
+    pub reason: String,
+}
+
+/// Runs one disc (SA-1 to SA-19): see the module's comment. The disc's clock starts here.
+pub fn run_disc(ctx: &ToolCtx, plan: &RunPlan, on_line: &mut dyn FnMut(&str)) -> RunEnd {
+    let start = Instant::now();
+    run_disc_with(ctx, plan, on_line, &|| start.elapsed())
+}
+
+/// `run_disc` with the disc's clock given as the time passed since the run began, so that a test can end the disc's
+/// time at a stage of its choice without waiting for it.
+#[doc(hidden)]
+pub fn run_disc_with(
+    ctx: &ToolCtx,
+    plan: &RunPlan,
+    on_line: &mut dyn FnMut(&str),
+    elapsed: &dyn Fn() -> Duration,
+) -> RunEnd {
+    let rt = match prepare(plan) {
+        Ok(rt) => rt,
+        Err(reason) => return RunEnd { ok: false, stage: "prepare", reason: reason.to_string() },
+    };
+    if fs::create_dir(plan.run).is_err() {
+        return RunEnd { ok: false, stage: "prepare", reason: RUN_UNWRITABLE.to_string() };
+    }
+    let mut run = Run { ctx, plan, rt, on_line, elapsed, record: Record::default(), printed: 0 };
+    let outcome = run.save("prepare").and_then(|()| run.stages());
+    run.finish(outcome)
+}
+
+/// Stage 1's refusals, before anything is made: each a fixed sentence.
+fn prepare(plan: &RunPlan) -> Result<Runtime, String> {
+    if !plan.run.is_absolute() {
+        return Err(RUN_RELATIVE.to_string());
+    }
+    if fs::symlink_metadata(plan.run).is_ok() {
+        return Err(RUN_EXISTS.to_string());
+    }
+    if ![plan.job, plan.disc, plan.slug].into_iter().all(plain_name) {
+        return Err(NOT_PLAIN.to_string());
+    }
+    if !is_date(plan.date) {
+        return Err(BAD_DATE.to_string());
+    }
+    let rt = read_runtime(plan.runtime)?;
+    check_files(&rt).map_err(|_| RUNTIME_CHANGED.to_string())?;
+    let discs = rt.root.join(DISCS_DIR);
+    if !real_folder(&discs) || !real_folder(&discs.join(plan.disc)) {
+        return Err(DISC_NOT_A_FOLDER.to_string());
+    }
+    if fs::symlink_metadata(rt.root.join(SESSIONS_DIR).join(plan.job)).is_ok() {
+        return Err(JOB_TAKEN.to_string());
+    }
+    plan.commands.check()?;
+    if !fs::metadata(plan.program).is_ok_and(|meta| meta.is_file()) {
+        return Err(PROGRAM_NOT_FILE.to_string());
+    }
+    Ok(rt)
+}
+
+/// True for `YYYY-MM-DD` in ASCII digits.
+fn is_date(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() == 10
+        && bytes.iter().enumerate().all(|(at, byte)| match at {
+            4 | 7 => *byte == b'-',
+            _ => byte.is_ascii_digit(),
+        })
+}
+
+/// True when `path` is a folder and not a link.
+fn real_folder(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+}
+
+/// Why a stage stopped the run.
+struct Stop {
+    stage: &'static str,
+    reason: String,
+}
+
+fn stop(stage: &'static str, reason: &str) -> Stop {
+    Stop { stage, reason: reason.to_string() }
+}
+
+/// What `run.json` holds besides the plan's own words (SA-15).
+#[derive(Default)]
+struct Record {
+    status: &'static str,
+    stage: &'static str,
+    reason: Option<String>,
+    roles: Map<String, Value>,
+    lines: Vec<String>,
+    play_checks: u32,
+    replay_sessions: u32,
+    logs_kept: Option<bool>,
+    sessions_removed: Option<bool>,
+}
+
+/// A run in progress.
+struct Run<'r> {
+    ctx: &'r ToolCtx<'r>,
+    plan: &'r RunPlan<'r>,
+    rt: Runtime,
+    on_line: &'r mut dyn FnMut(&str),
+    elapsed: &'r dyn Fn() -> Duration,
+    record: Record,
+    /// The builder's lines already given to `on_line`.
+    printed: usize,
+}
+
+impl Run<'_> {
+    /// Stages 2 to 8, in order: the stage the run ended well at and its reason, or why it stopped.
+    fn stages(&mut self) -> Result<(&'static str, String), Stop> {
+        self.begin("explore")?;
+        let mut build = self.explore()?;
+
+        self.begin("select")?;
+        let ended = build.select().map_err(|failure| self.build_stop("select", failure))?;
+        self.done("select", &build)?;
+        if let Some(reason) = ended {
+            return Ok(("select", reason.to_string()));
+        }
+
+        self.begin("check")?;
+        self.check(&mut build)?;
+        self.done("check", &build)?;
+
+        self.begin("third-reading")?;
+        self.third_reading(&mut build)?;
+        self.done("third-reading", &build)?;
+
+        self.begin("guard")?;
+        let lines = self.guard(&build)?;
+        self.done("guard", &build)?;
+
+        self.begin("confirm")?;
+        let checked = build.confirm(&lines).map_err(|failure| self.build_stop("confirm", failure))?;
+        self.done("confirm", &build)?;
+
+        self.begin("replay")?;
+        if !checked.is_empty() {
+            self.replay(&mut build, &checked)?;
+        }
+        self.done("replay", &build)?;
+        Ok(("finish", DONE.to_string()))
+    }
+
+    /// Before a stage: the record names it, and a cancel or a disc whose time is over stops the run there.
+    fn begin(&mut self, stage: &'static str) -> Result<(), Stop> {
+        self.record.stage = stage;
+        match self.interrupted() {
+            Some(reason) => Err(stop(stage, reason)),
+            None => Ok(()),
+        }
+    }
+
+    /// `cancelled` when the cancel was given, else the disc's time stop when its time is over.
+    fn interrupted(&self) -> Option<&'static str> {
+        if self.ctx.cancel.is_cancelled() {
+            Some(CANCELLED)
+        } else if self.disc_over() {
+            Some(DISC_TIME)
+        } else {
+            None
+        }
+    }
+
+    fn disc_over(&self) -> bool {
+        (self.elapsed)() >= self.plan.limits.disc
+    }
+
+    /// After a stage: the builder's new lines are given out and `run.json` is written.
+    fn done(&mut self, stage: &'static str, build: &Build) -> Result<(), Stop> {
+        self.take_lines(build.lines());
+        self.save(stage)
+    }
+
+    /// Gives `on_line` each of `lines` not given yet, as `STAGE <line>`, and keeps them for the record.
+    fn take_lines(&mut self, lines: &[String]) {
+        for line in lines.iter().skip(self.printed) {
+            (self.on_line)(&format!("STAGE {line}"));
+        }
+        self.printed = self.printed.max(lines.len());
+        self.record.lines = lines.to_vec();
+    }
+
+    /// The builder's failure at `stage`: its lines are taken, and its reason kept only when it is one of its fixed
+    /// sentences.
+    fn build_stop(&mut self, stage: &'static str, failure: BuildFailure) -> Stop {
+        self.take_lines(&failure.lines);
+        let reason = if builder_sentence(&failure.reason) { failure.reason.as_str() } else { BUILD_FAILED };
+        stop(stage, reason)
+    }
+
+    /// Writes `run.json` whole at `stage` (SA-15).
+    fn save(&mut self, stage: &'static str) -> Result<(), Stop> {
+        self.record.stage = stage;
+        if self.record.status.is_empty() {
+            self.record.status = "running";
+        }
+        let bytes = serde_json::to_vec_pretty(&self.record_value()).map_err(|_| stop(stage, RUN_UNWRITABLE))?;
+        write_atomic(&self.plan.run.join(RUN_FILE), &bytes).map_err(|_| stop(stage, RUN_UNWRITABLE))
+    }
+
+    /// `run.json`'s form: only ids, counts, numbers, stage words and fixed sentences (SA-15).
+    fn record_value(&self) -> Value {
+        let limits = &self.plan.limits;
+        let record = &self.record;
+        json!({
+            "form": RUN_FORM,
+            "status": record.status,
+            "stage": record.stage,
+            "reason": record.reason,
+            "date": self.plan.date,
+            "disc": self.plan.disc,
+            "job": self.plan.job,
+            "limits": {
+                "explorer_sessions": limits.explorer_sessions,
+                "explorer_seconds": limits.explorer.as_secs_f64(),
+                "checker_seconds": limits.checker.as_secs_f64(),
+                "reader_seconds": limits.reader.as_secs_f64(),
+                "disc_seconds": limits.disc.as_secs_f64(),
+                "replay_runs": limits.replay_runs,
+            },
+            "roles": record.roles,
+            "lines": record.lines,
+            "play_checks": record.play_checks,
+            "replay_sessions": record.replay_sessions,
+            "logs_kept": record.logs_kept,
+            "sessions_removed": record.sessions_removed,
+        })
+    }
+
+    /// The job's sessions folder, `ROOT/run/JOB`, as the runtime spells its root.
+    fn sessions_dir(&self) -> PathBuf {
+        self.rt.root.join(SESSIONS_DIR).join(self.plan.job)
+    }
+
+    /// Makes the role folder `name` in the run folder.
+    fn make(&self, stage: &'static str, name: &str) -> Result<PathBuf, Stop> {
+        let dir = self.plan.run.join(name);
+        fs::create_dir(&dir).map_err(|_| stop(stage, RUN_UNWRITABLE))?;
+        Ok(dir)
+    }
+
+    /// What a bound role's sessions are played with: the run's runtime, disc, job and profile, the briefs' seconds.
+    fn binding(&self, folder: &str, dir: &Path) -> Binding {
+        Binding {
+            runtime: self.plan.runtime.to_path_buf(),
+            disc: self.plan.disc.to_string(),
+            job: self.plan.job.to_string(),
+            folder: folder.to_string(),
+            work: dir.join(WORK_DIR),
+            profile: self.plan.profile.clone(),
+            maxsec: SESSION_SECONDS,
+        }
+    }
+
+    /// One role in its folder `dir`: its cap is the smaller of `own` and what is left of the disc's time (SA-4). The
+    /// accepted answer, or the stop: the role's own sentence when it is void (SA-5), `the role cannot be run` when
+    /// `run_role` refused (R6).
+    fn role(
+        &mut self,
+        stage: &'static str,
+        role: BriefRole,
+        dir: &Path,
+        own: Duration,
+        bound: Option<Bound>,
+    ) -> Result<(PathBuf, RoleReport), Stop> {
+        let cap = own.min(self.plan.limits.disc.saturating_sub((self.elapsed)()));
+        let cancel = || self.ctx.cancel.is_cancelled();
+        let plan = RolePlan { role, dir, command: self.plan.commands.of(role), cap, bound };
+        let report = run_role(&self.rt, self.ctx.guard, &cancel, &plan).map_err(|_| stop(stage, ROLE_NOT_RUN))?;
+        let word = role_word(role);
+        let (end, short) = match &report.end {
+            RoleEnd::Answer(_) => ("answer", "answer"),
+            RoleEnd::Void(reason) => (*reason, "void"),
+        };
+        let stopped = match report.stopped {
+            Stopped::No => "no",
+            Stopped::Time => "time",
+            Stopped::Cancel => "cancel",
+        };
+        self.record.roles.insert(
+            word.to_string(),
+            json!({
+                "seconds": tenths(report.seconds),
+                "exit": report.exit,
+                "stopped": stopped,
+                "cut": report.cut,
+                "streams_open": report.streams_open,
+                "waited": tenths(report.waited),
+                "sessions": report.sessions,
+                "used": report.used,
+                "end": end,
+            }),
+        );
+        let seconds = report.seconds.max(0.0).round() as u64;
+        (self.on_line)(&format!("ROLE {word} seconds={seconds} sessions={} end={short}", report.sessions));
+        match &report.end {
+            RoleEnd::Answer(answer) => Ok((answer.clone(), report)),
+            RoleEnd::Void(reason) => Err(stop(stage, reason)),
+        }
+    }
+
+    /// Stage 2: the explorer, then the map made from its answer (SA-18).
+    fn explore(&mut self) -> Result<Build, Stop> {
+        let dir = self.make("explore", EXPLORER_DIR)?;
+        let bound = Bound {
+            program: self.plan.program,
+            binding: self.binding(EXPLORER_FOLDER, &dir),
+            limit: self.plan.limits.explorer_sessions,
+            map: None,
+            entries: &[],
+        };
+        let own = self.plan.limits.explorer;
+        let (answer, _) = self.role("explore", BriefRole::Explorer, &dir, own, Some(bound))?;
+        let sessions = self.sessions_dir();
+        let explorer = ExplorerInput { folder: EXPLORER_FOLDER.to_string(), answer };
+        let start = BuildStart {
+            slug: self.plan.slug,
+            disc_id_sha1: self.plan.disc_id_sha1,
+            listing_sig: self.plan.listing_sig,
+            made: self.made(),
+            sessions: &sessions,
+            explorer: &explorer,
+        };
+        let build = Build::explore(start, &self.plan.run.join(MAP_DIR));
+        let build = build.map_err(|failure| self.build_stop("explore", failure))?;
+        self.done("explore", &build)?;
+        Ok(build)
+    }
+
+    /// The map's `made` (SA-18).
+    fn made(&self) -> Value {
+        let driver = self.rt.files.get(self.rt.driver.to_string_lossy().as_ref());
+        json!({
+            "by": "agent-explorer",
+            "checked_by": "agent-checker",
+            "date": self.plan.date,
+            "driver_sha256": driver,
+            "libbluray": null,
+            "java": null,
+            "profile": self.plan.profile.to_value(),
+        })
+    }
+
+    /// Stage 4: the checker for the entries (none: no checker), Play's check (SA-12), and the builder's check with each
+    /// id's last session.
+    fn check(&mut self, build: &mut Build) -> Result<(), Stop> {
+        let entries = build.check_entries().map_err(|failure| self.build_stop("check", failure))?;
+        let mut sessions: BTreeMap<String, String> = BTreeMap::new();
+        let mut answer = None;
+        if !entries.is_empty() {
+            let dir = self.make("check", CHECKER_DIR)?;
+            let map = self.plan.run.join(MAP_DIR);
+            let bound = Bound {
+                program: self.plan.program,
+                binding: self.binding(CHECKER_FOLDER, &dir),
+                limit: CHECK_RUNS_DEFAULT,
+                map: Some(&map),
+                entries: &entries,
+            };
+            let own = self.plan.limits.checker;
+            let (accepted, report) = self.role("check", BriefRole::Checker, &dir, own, Some(bound))?;
+            answer = Some(accepted);
+            sessions.extend(report.checks);
+        }
+        if let Some(play) = self.play_check()? {
+            sessions.insert(PLAY.to_string(), play);
+        }
+        build.check(&CheckerInput { answer, sessions }).map_err(|failure| self.build_stop("check", failure))
+    }
+
+    /// Play's check (SA-12): the map's Play script played as `play/v-play-1`, and as `play/v-play-2` only when the
+    /// first did not run or its log gives no effect; no picture is kept. The last session that ran, or none (a map
+    /// whose Play script cannot be read is not checked). A cancel or the disc's time stop during it stops the run; a
+    /// session that left a process running stops it too (FR-14).
+    fn play_check(&mut self) -> Result<Option<String>, Stop> {
+        let map_dir = self.plan.run.join(MAP_DIR);
+        let Ok(map) = load_map(&map_dir) else { return Ok(None) };
+        let script = map.get("play").and_then(|play| play.get("script")).and_then(Value::as_str);
+        if script_problem(&map_dir, script).is_some() {
+            return Ok(None);
+        }
+        let Ok(bytes) = read_plain(&map_dir.join(script.unwrap_or_default()), SCRIPT_MAX_BYTES) else {
+            return Ok(None);
+        };
+        let mut last = None;
+        for k in 1..=2 {
+            if let Some(reason) = self.interrupted() {
+                return Err(stop("check", reason));
+            }
+            let name = format!("{PLAY_FOLDER}/v-play-{k}");
+            let session = format!("{}/{name}", self.plan.job);
+            let req = SessionRequest {
+                disc: self.plan.disc,
+                session: &session,
+                script: &bytes,
+                profile: &self.plan.profile,
+                maxsec: SESSION_SECONDS,
+                pictures: Pictures::Drop,
+            };
+            let cancel = || self.interrupted().is_some();
+            let end = run_session(&self.rt, self.ctx.guard, &cancel, &req);
+            if let Some(reason) = self.interrupted() {
+                return Err(stop("check", reason));
+            }
+            let Ok(end) = end else { continue };
+            self.record.play_checks += 1;
+            if end.left >= 1 {
+                return Err(stop("check", LEFT_RUNNING));
+            }
+            if end.replaced || !end.ran {
+                continue;
+            }
+            last = Some(name);
+            if effect_of(&parse(&end.log)).is_ok() {
+                break;
+            }
+        }
+        Ok(last)
+    }
+
+    /// Stage 5: the reader for the ids in dispute, with their pictures in its work folder, and the third readings.
+    fn third_reading(&mut self, build: &mut Build) -> Result<(), Stop> {
+        const STAGE: &str = "third-reading";
+        let frames = build.disputed().map_err(|failure| self.build_stop(STAGE, failure))?;
+        let answer = if frames.is_empty() {
+            None
+        } else {
+            let dir = self.make(STAGE, READER_DIR)?;
+            prepare_reader(&dir.join(WORK_DIR), &frames).map_err(|error| {
+                let frame = error.kind() == io::ErrorKind::InvalidInput || error.to_string() == READER_FRAME;
+                stop(STAGE, if frame { READER_FRAME } else { RUN_UNWRITABLE })
+            })?;
+            let own = self.plan.limits.reader;
+            let (accepted, _) = self.role(STAGE, BriefRole::Reader, &dir, own, None)?;
+            Some(accepted)
+        };
+        build.third_readings(answer.as_deref()).map_err(|failure| self.build_stop(STAGE, failure))
+    }
+
+    /// Stage 6: the guard's frames read by the worker (SA-13, SA-14). A worker that cannot be started is `text
+    /// recognition failed`; the guard's folder that cannot be made or written is the run folder's fault.
+    fn guard(&mut self, build: &Build) -> Result<BTreeMap<String, GuardLines>, Stop> {
+        let frames = build.guard_frames().map_err(|failure| self.build_stop("guard", failure))?;
+        let dir = self.plan.run.join(GUARD_DIR);
+        match read_guard(self.ctx, self.plan.worker, &frames, &dir) {
+            Ok(GuardEnd::Lines(lines)) => Ok(lines),
+            Ok(GuardEnd::Failed(reason)) => Err(stop("guard", reason)),
+            Err(_) => {
+                let listed = fs::symlink_metadata(dir.join(GUARD_LIST)).is_ok_and(|meta| meta.is_file());
+                Err(stop("guard", if listed { GUARD_FAILED } else { RUN_UNWRITABLE }))
+            }
+        }
+    }
+
+    /// Stage 8: the checked ids replayed as `replay-1`, then the runs given to the builder. A replay that the cancel
+    /// or the disc's time stop cut is not applied.
+    fn replay(&mut self, build: &mut Build, checked: &[String]) -> Result<(), Stop> {
+        let map_dir = self.plan.run.join(MAP_DIR);
+        let plan = ReplayPlan {
+            map_dir: &map_dir,
+            disc: self.plan.disc,
+            job: self.plan.job,
+            folder: REPLAY_FOLDER,
+            only: Some(checked),
+            runs: self.plan.limits.replay_runs,
+            maxsec: SESSION_SECONDS,
+        };
+        let cancel = || self.interrupted().is_some();
+        let replayed = replay_map(&self.rt, self.ctx.guard, &cancel, &plan);
+        self.record.replay_sessions = count_folders(&self.sessions_dir().join(REPLAY_FOLDER));
+        if let Some(reason) = self.interrupted() {
+            return Err(stop("replay", reason));
+        }
+        let entries = replayed.map_err(|_| stop("replay", REPLAY_FAILED))?;
+        build.replay(&replay_runs(&entries)).map_err(|failure| self.build_stop("replay", failure))
+    }
+
+    /// Stage 9 (SA-15, SA-16): the logs copied and read back, then, unless `keep_sessions` or a copy failed, the job's
+    /// session folders removed, then the two copies of the command; `run.json` gets its last form.
+    fn finish(mut self, outcome: Result<(&'static str, String), Stop>) -> RunEnd {
+        let job = self.sessions_dir();
+        let (kept, unwritable) = copy_logs(&job, &self.plan.run.join(LOGS_DIR));
+        let removed = kept && !self.plan.keep_sessions && remove_job(&job, &self.rt.root.join(SESSIONS_DIR));
+        let copy = format!("{COMMAND}{}", std::env::consts::EXE_SUFFIX);
+        for role in [EXPLORER_DIR, CHECKER_DIR] {
+            let program = self.plan.run.join(role).join(CMD_DIR).join(&copy);
+            if fs::symlink_metadata(&program).is_ok() {
+                let _ = fs::remove_file(&program);
+            }
+        }
+        let mut end = match outcome {
+            Ok((stage, reason)) => RunEnd { ok: true, stage, reason },
+            Err(Stop { stage, reason }) => RunEnd { ok: false, stage, reason },
+        };
+        if end.ok && unwritable {
+            end = RunEnd { ok: false, stage: "finish", reason: RUN_UNWRITABLE.to_string() };
+        }
+        self.record.logs_kept = Some(kept);
+        self.record.sessions_removed = Some(removed);
+        self.record.status = if end.ok { "ok" } else { "failed" };
+        self.record.reason = Some(end.reason.clone());
+        if self.save(end.stage).is_err() && end.ok {
+            end = RunEnd { ok: false, stage: "finish", reason: RUN_UNWRITABLE.to_string() };
+            self.record.status = "failed";
+            self.record.reason = Some(end.reason.clone());
+            let _ = self.save(end.stage);
+        }
+        end
+    }
+}
+
+/// The role's word in the record and the lines.
+fn role_word(role: BriefRole) -> &'static str {
+    match role {
+        BriefRole::Explorer => "explorer",
+        BriefRole::Checker => "checker",
+        BriefRole::Reader => "reader",
+    }
+}
+
+/// Seconds to a tenth.
+fn tenths(seconds: f64) -> f64 {
+    (seconds * 10.0).round() / 10.0
+}
+
+/// The real folders directly in `dir`; 0 when it cannot be listed.
+fn count_folders(dir: &Path) -> u32 {
+    let Ok(entries) = fs::read_dir(dir) else { return 0 };
+    entries.filter_map(Result::ok).filter(|entry| real_folder(&entry.path())).count() as u32
+}
+
+/// True when `reason` is one of the builder's fixed sentences: one of `BUILD_SENTENCES`, or a `BUILD_TEMPLATES` whose
+/// parts hold only ids, session names, counts or an error's kind.
+fn builder_sentence(reason: &str) -> bool {
+    BUILD_SENTENCES.contains(&reason) || BUILD_TEMPLATES.iter().any(|template| fits(template, reason))
+}
+
+/// True when `text` is `template` with each `{}` filled by a part `part_ok` takes.
+fn fits(template: &str, text: &str) -> bool {
+    let mut pieces = template.split("{}");
+    let head = pieces.next().unwrap_or_default();
+    let Some(mut rest) = text.strip_prefix(head) else { return false };
+    let pieces: Vec<&str> = pieces.collect();
+    for (at, piece) in pieces.iter().enumerate() {
+        let end = if at + 1 == pieces.len() {
+            rest.ends_with(piece).then(|| rest.len() - piece.len())
+        } else if piece.is_empty() {
+            None
+        } else {
+            rest.find(piece)
+        };
+        let Some(end) = end else { return false };
+        if !part_ok(&rest[..end]) {
+            return false;
+        }
+        rest = &rest[end + piece.len()..];
+    }
+    rest.is_empty()
+}
+
+/// A filled part of a builder sentence: ids (`play`, `cNNN`), session names (`eNNN`), `N problem(s)`, numbers and an
+/// error's kind (ASCII letters, a capital first), separated by `, `.
+fn part_ok(part: &str) -> bool {
+    let token = |token: &str| {
+        let bytes = token.as_bytes();
+        let numbered = |first: u8| bytes.len() == 4 && bytes[0] == first && bytes[1..].iter().all(u8::is_ascii_digit);
+        let count = token.strip_suffix(" problems").or_else(|| token.strip_suffix(" problem")).unwrap_or(token);
+        token == PLAY
+            || numbered(b'c')
+            || numbered(b'e')
+            || (!count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit()))
+            || (bytes.first().is_some_and(u8::is_ascii_uppercase) && bytes.iter().all(u8::is_ascii_alphabetic))
+    };
+    !part.is_empty() && part.split(", ").all(token)
+}
+
+/// How one file's copy went.
+enum Copied {
+    /// Copied, read back and equal.
+    Done,
+    /// Not there: skipped.
+    Absent,
+    /// The session's file could not be read as a plain file.
+    Unreadable,
+    /// The run folder could not take the copy, or it did not read back equal.
+    Unwritable,
+}
+
+/// Copies the three files of every session folder `JOB/FOLDER/SESSION` into `to/FOLDER/SESSION` (SA-15): each read
+/// through `read_plain` (at most 64 MiB), written new, read back and compared; an absent file is skipped. Gives
+/// (every session's files were kept, the run folder could not be written). A job folder that does not exist keeps
+/// nothing and loses nothing; one that is not a real folder, and an entry of it or of a role's folder that is not a
+/// real folder, count as files that could not be copied, so nothing is removed.
+fn copy_logs(job: &Path, to: &Path) -> (bool, bool) {
+    match fs::symlink_metadata(job) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return (true, false),
+        Ok(meta) if meta.is_dir() => {}
+        _ => return (false, false),
+    }
+    let Ok(folders) = fs::read_dir(job) else { return (false, false) };
+    let (mut kept, mut unwritable) = (true, false);
+    for folder in folders {
+        let Some((folder_name, folder)) = real_entry(folder) else {
+            kept = false;
+            continue;
+        };
+        let Ok(sessions) = fs::read_dir(&folder) else {
+            kept = false;
+            continue;
+        };
+        for session in sessions {
+            let Some((session_name, session)) = real_entry(session) else {
+                kept = false;
+                continue;
+            };
+            let target = to.join(&folder_name).join(&session_name);
+            for name in LOG_FILES {
+                match copy_one(&session.join(name), &target, name) {
+                    Copied::Done | Copied::Absent => {}
+                    Copied::Unreadable => kept = false,
+                    Copied::Unwritable => (kept, unwritable) = (false, true),
+                }
+            }
+        }
+    }
+    (kept, unwritable)
+}
+
+/// The name and path of a listed entry when it is a real folder.
+fn real_entry(entry: io::Result<fs::DirEntry>) -> Option<(std::ffi::OsString, PathBuf)> {
+    let entry = entry.ok()?;
+    let path = entry.path();
+    real_folder(&path).then(|| (entry.file_name(), path))
+}
+
+/// One file's copy into the folder `target` (made when missing) under `name`.
+fn copy_one(source: &Path, target: &Path, name: &str) -> Copied {
+    if fs::symlink_metadata(source).is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
+        return Copied::Absent;
+    }
+    let Ok(bytes) = read_plain(source, LOG_COPY_MAX) else { return Copied::Unreadable };
+    if fs::create_dir_all(target).is_err() {
+        return Copied::Unwritable;
+    }
+    let copy = target.join(name);
+    let written = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&copy)
+        .and_then(|mut file| file.write_all(&bytes).and_then(|()| file.sync_all()));
+    match written.and_then(|()| read_plain(&copy, LOG_COPY_MAX)) {
+        Ok(back) if back == bytes => Copied::Done,
+        _ => Copied::Unwritable,
+    }
+}
+
+/// Removes the job's sessions folder `job` (SA-16) when it is a real folder, not a link, whose real parent is the
+/// real `runs` (`ROOT/run`); no link is followed. True when it was removed.
+fn remove_job(job: &Path, runs: &Path) -> bool {
+    if !real_folder(job) {
+        return false;
+    }
+    let (Ok(real), Ok(real_runs)) = (fs::canonicalize(job), fs::canonicalize(runs)) else { return false };
+    if real.parent() != Some(real_runs.as_path()) {
+        return false;
+    }
+    fs::remove_dir_all(job).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_builder_reason_is_kept_only_when_it_is_a_fixed_sentence() {
+        for reason in [
+            "the explorer's answer is not of its form",
+            "the check session of c001 is inside the explorer's folder",
+            "no choice with id c001, c002",
+            "session e003 is outside the sessions folder",
+            "the new map does not validate (1 problem)",
+            "the merged map does not validate (12 problems)",
+            "c001 and c002 name one check session",
+            "the map could not be saved (PermissionDenied)",
+        ] {
+            assert!(builder_sentence(reason), "{reason}");
+        }
+        for reason in [
+            "no choice with id Zebra commentary",
+            "session ../e003 is outside the sessions folder",
+            "the map could not be saved (PermissionDenied); the map folder was not fully restored, what could not \
+             be put back is in .merge-1-1",
+            "something else",
+            "",
+            "no choice with id ",
+        ] {
+            assert!(!builder_sentence(reason), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_date_is_four_two_and_two_digits() {
+        assert!(is_date("2026-12-15"));
+        for text in ["2026-12-1", "2026/12/15", "26-12-15xx", "", "2026-12-15 "] {
+            assert!(!is_date(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_stages_are_in_their_order_and_the_limits_are_question_twos() {
+        assert_eq!(STAGES.first(), Some(&"prepare"));
+        assert_eq!(STAGES.last(), Some(&"finish"));
+        let limits = RunLimits::default();
+        assert_eq!((limits.explorer_sessions, limits.replay_runs), (150, 3));
+        let seconds = [limits.explorer, limits.checker, limits.reader, limits.disc].map(|stop| stop.as_secs());
+        assert_eq!(seconds, [5_400, 3_600, 900, 10_800]);
+    }
+}
