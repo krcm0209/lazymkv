@@ -37,13 +37,13 @@ pub use makemkv::{
 };
 pub use menu_files::{keep_menu_files, size_text, MenuFilesKept, Stop, MENU_FILES_DIR, MENU_FILES_NEW};
 pub use mkvmerge::{extract, extract_args, gui_progress, ident, ident_args, remux, remux_args};
-pub use ocr::{end_reason, ocr_args, run_worker, WorkerEnd, RTEN_NUM_THREADS};
+pub use ocr::{end_reason, frame_args, ocr_args, parse_frames, run_worker, FramesEnd, WorkerEnd, RTEN_NUM_THREADS};
 pub use record::{
     run_recorded, run_recorded_in, tee_lines, with_suffix, CancelToken, Clock, LineAction, Limits, RealClock,
     RunResult, ToolCtx,
 };
 pub use snapshot::{list_files, snapshot};
-pub use worker_limit::{run_worker_limited, WORKER_MEMORY_LIMIT};
+pub use worker_limit::{read_frames, run_worker_limited, WORKER_MEMORY_LIMIT};
 
 #[cfg(test)]
 pub(crate) mod testutil {

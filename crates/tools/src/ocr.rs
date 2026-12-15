@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use lazymkv_core::ipc::OutputStream;
+use lazymkv_core::menu::settle::GuardLines;
 use lazymkv_platform::Spawn;
 
 use crate::record::{run_recorded_in, with_suffix, LineAction, RunResult, ToolCtx};
@@ -119,6 +120,60 @@ pub fn run_worker(ctx: &ToolCtx, program: &Path, args: &[String], capture: &Path
     Ok(worker_end(&run, &first_line(&with_suffix(capture, ".stderr"))))
 }
 
+/// The worker's frame form's command line `frame --list LIST --out OUT` (agent mode, MB-8): the paths as
+/// `to_string_lossy` gives them. Def: MB-8.
+pub fn frame_args(list: &Path, out: &Path) -> Vec<String> {
+    vec![
+        "frame".to_string(),
+        "--list".to_string(),
+        list.to_string_lossy().into_owned(),
+        "--out".to_string(),
+        out.to_string_lossy().into_owned(),
+    ]
+}
+
+/// How one frame-form run ended (MB-8). Def: MB-8.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FramesEnd {
+    /// The worker read the list: the lines of each frame in the list's order, None for a frame it could not read.
+    Read(Vec<Option<GuardLines>>),
+    /// The worker did not end as `WorkerEnd::Read`.
+    Failed(WorkerEnd),
+    /// The worker ended well but its output cannot be read: it is missing, too large, or not `count` lines of the two
+    /// forms.
+    BadOutput,
+}
+
+/// The frame form's output as the lines of each frame (MB-8): line K is frame K. None when the number of lines is not
+/// `count`, a line is not an object of one of the two forms (`error` alone, or `luma` and `inverted`), or a list
+/// holds something that is not a string. A line with `error` is None in its place; the `file` value is not compared.
+/// Def: MB-8.
+pub fn parse_frames(out: &[u8], count: usize) -> Option<Vec<Option<GuardLines>>> {
+    let text = std::str::from_utf8(out).ok()?;
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() != count {
+        return None;
+    }
+    lines.into_iter().map(parse_frame_line).collect()
+}
+
+/// One output line: `Some(None)` for an error line, `Some(Some(lines))` for a reading, None for neither.
+fn parse_frame_line(line: &str) -> Option<Option<GuardLines>> {
+    let serde_json::Value::Object(object) = serde_json::from_str(line).ok()? else {
+        return None;
+    };
+    let strings = |value: &serde_json::Value| -> Option<Vec<String>> {
+        value.as_array()?.iter().map(|item| item.as_str().map(str::to_string)).collect()
+    };
+    match (object.get("error"), object.get("luma"), object.get("inverted")) {
+        (Some(error), None, None) if error.is_string() => Some(None),
+        (None, Some(luma), Some(inverted)) => {
+            Some(Some(GuardLines { luma: strings(luma)?, inverted: Some(strings(inverted)?) }))
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,6 +193,48 @@ mod tests {
             out.to_string_lossy().into_owned(),
         ];
         assert_eq!(ocr_args(&evidence, 1, 64, &out), want);
+    }
+
+    #[test]
+    fn frame_args_are_the_word_frame_list_and_out() {
+        let (list, out) = (Path::new("dir").join("frames.txt"), Path::new("dir").join("lines.jsonl"));
+        assert_eq!(
+            frame_args(&list, &out),
+            ["frame", "--list", &list.to_string_lossy(), "--out", &out.to_string_lossy()].map(String::from)
+        );
+    }
+
+    #[test]
+    fn parse_frames_reads_each_line_in_order() {
+        let out = br#"{"file":"x","luma":["Commentary"],"inverted":[]}
+{"file":"y","error":"not a png"}
+"#;
+        assert_eq!(
+            parse_frames(out, 2),
+            Some(vec![Some(GuardLines { luma: vec!["Commentary".into()], inverted: Some(vec![]) }), None])
+        );
+        assert_eq!(parse_frames(b"", 0), Some(vec![]));
+    }
+
+    #[test]
+    fn parse_frames_refuses_a_wrong_count_and_a_line_of_neither_form() {
+        let good = r#"{"file":"x","luma":[],"inverted":[]}"#;
+        assert_eq!(parse_frames(format!("{good}\n").as_bytes(), 2), None);
+        assert_eq!(parse_frames(format!("{good}\n{good}\n").as_bytes(), 1), None);
+        for bad in [
+            "",
+            "[]",
+            "not json",
+            r#"{"file":"x"}"#,
+            r#"{"file":"x","luma":[]}"#,
+            r#"{"file":"x","luma":[1],"inverted":[]}"#,
+            r#"{"file":"x","luma":[],"inverted":"a"}"#,
+            r#"{"file":"x","error":3}"#,
+            r#"{"file":"x","error":"w","luma":[],"inverted":[]}"#,
+        ] {
+            assert_eq!(parse_frames(format!("{bad}\n").as_bytes(), 1), None, "{bad}");
+        }
+        assert_eq!(parse_frames(&[0xff, 0xfe, b'\n'], 1), None);
     }
 
     #[test]

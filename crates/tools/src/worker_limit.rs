@@ -3,12 +3,12 @@
 //! the worker's Job Object holds its whole tree to `WORKER_MEMORY_LIMIT`. No other tool gets a limit.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use lazymkv_platform::MemoryLimited;
+use lazymkv_platform::{read_plain, MemoryLimited};
 
-use crate::ocr::{run_worker, WorkerEnd};
+use crate::ocr::{frame_args, parse_frames, run_worker, FramesEnd, WorkerEnd};
 use crate::record::ToolCtx;
 
 /// The most memory the OCR worker and what it starts may commit together, in bytes: 2 gibibytes (GiB), a fixed value
@@ -38,4 +38,28 @@ pub fn run_worker_limited(
         on_progress: ctx.on_progress,
     };
     run_worker(&limited, program, args, capture, cap)
+}
+
+/// The most bytes of the frame form's output `read_frames` reads: 16 MiB (MB-8). Def: MB-8.
+const FRAMES_OUT_MAX: u64 = 16 * 1024 * 1024;
+
+/// Reads the text lines of whole menu frames through the worker's frame form, started with `run_worker_limited`
+/// (MB-8). `dir` must exist and be empty: `read_frames` writes `dir/frames.txt` (one path a line), starts `program`
+/// with `frame_args(dir/frames.txt, dir/lines.jsonl)` and the capture `dir/worker.out`, and reads `dir/lines.jsonl`.
+/// A worker that ends as anything but `WorkerEnd::Read` is `Failed(end)`; an output that does not parse is
+/// `BadOutput`; no frame starts no worker. Err only when the list cannot be written or the worker cannot start, as
+/// `run_worker`. Def: MB-8.
+pub fn read_frames(ctx: &ToolCtx, program: &Path, frames: &[PathBuf], dir: &Path, cap: Duration) -> io::Result<FramesEnd> {
+    if frames.is_empty() {
+        return Ok(FramesEnd::Read(Vec::new()));
+    }
+    let (list, out) = (dir.join("frames.txt"), dir.join("lines.jsonl"));
+    let text: String = frames.iter().map(|frame| format!("{}\n", frame.to_string_lossy())).collect();
+    std::fs::write(&list, text)?;
+    match run_worker_limited(ctx, program, &frame_args(&list, &out), &dir.join("worker.out"), cap)? {
+        WorkerEnd::Read => {}
+        end => return Ok(FramesEnd::Failed(end)),
+    }
+    let parsed = read_plain(&out, FRAMES_OUT_MAX).ok().and_then(|bytes| parse_frames(&bytes, frames.len()));
+    Ok(parsed.map_or(FramesEnd::BadOutput, FramesEnd::Read))
 }
