@@ -59,9 +59,21 @@ login) reads it by name.
 
 ### Part 2 (the state right after a sign-out and sign-in)
 
-Not run yet: the mini PC was busy with another session's run on 2026-12-14. It needs the owner to sign out and in
-once, with no `net use`, and then runs the same checks at both levels before the owner's `net use`, and the storing
-checks again after it.
+Run on 2026-12-15 with the same made-up values and the same one-off tasks, in a new logon session: the owner signed
+out and in, opened nothing, and typed no `net use`. The engine had stopped at the sign-out. Every one-off task and
+value was removed after it.
+
+- The limited level lists, stores and reads lazymkv's entries, and DPAPI works at both scopes.
+- The elevated level is refused listing and storing (1312), as on 2026-12-11. It reads the entry stored at the limited
+  level by name, its value equal, and DPAPI works at both scopes, including what the limited level protected.
+- The elevated level cannot remove that entry: the delete answers 1168 (not found) for the entry it has just read, and
+  the entry stays.
+- Then the owner typed `net use` for the share in an elevated Command Prompt, with an explicit login, in the same logon
+  session. After it the elevated level lists, stores and removes entries, and a removal there is seen at the limited
+  level. So it is the elevated `net use` that gives the elevated half its credential store back, as part 1 supposed.
+
+So way A holds in the state a restart or a sign-out leaves: lazymkv's login, stored from the limited side, is read by
+the elevated engine. The removal is a new limit, in Known limits.
 
 ## What was built
 
@@ -200,8 +212,13 @@ A fresh reviewer read the branch at `7c19f6d` on 2026-12-14. Its findings and wh
   first (part 1 of the trial), or waits for a later change.
 - The sign-in trigger starts the engine at a sign-in only; an engine that stopped on its own stays down until the next
   sign-in or a start by hand.
-- Whether the elevated side reads lazymkv's entry by name right after a restart rests on the evidence of 2026-12-11
-  and on part 2 of the trial; the install's restart is the proof.
+- Removing a share's login with `lazymkvctl secret unset` where the elevated store refuses: the delete answers 1168
+  (not found) for an entry that is there (part 2 of the trial), and the store reads 1168 as nothing stored, so the
+  reply says it was removed while the entry stays and the engine goes on using it. Until a later change, remove it in
+  Windows' Credential Manager (the generic entry `lazymkv:share:\\server\share`), or with `secret unset` after the
+  owner's elevated `net use`. Not changed in this pull request: for the owner.
+- That the elevated side reads lazymkv's entry by name after a sign-out is shown by part 2 of the trial; after a
+  restart it rests on the evidence of 2026-12-11, and the install's restart is the proof.
 
 ## Tests
 
