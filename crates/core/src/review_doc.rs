@@ -16,6 +16,7 @@ use crate::lookup::{DescriptionKind, Kind};
 use crate::menu::AudioRole;
 use crate::naming::{cut_name, edition_label, is_hiding_mark, EDITION_MAX_CHARS};
 use crate::plan::movie::is_theatrical;
+use crate::plan::season::episode_numbers_text;
 use crate::plan::{Mode, Plan, PlannedRole, PlannedTitle};
 use crate::record::{JobRecord, TitleRecord};
 use crate::remembered::{
@@ -537,13 +538,12 @@ fn one_file(keys: &[String]) -> String {
 const NAMES: [&str; 2] = ["TheDiscDB", "TMDb"];
 
 /// Sentence 2 (T42-R2): one line for the title `key` held for `episode_unlisted`, with its season, its numbers (one,
-/// or `episodes <first> to <last>`) and what TMDb lists for the season.
+/// or sentence 3's words for several) and what TMDb lists for the season.
 fn unlisted_line(key: &str, unlisted: &UnlistedEpisode) -> String {
     let season = unlisted.season;
     let numbers = match unlisted.episodes.as_slice() {
-        [one] => format!("episode {one}"),
-        [first, .., last] => format!("episodes {first} to {last}"),
         [] => "no episode".to_string(),
+        some => episode_numbers_text(some),
     };
     let listed = match unlisted.listed {
         None => format!("TMDb lists no season {season}."),
@@ -4359,6 +4359,10 @@ Files as: T:/Shows/Show (2001)/Season 01/Show (2001) - S01E04.mkv
         assert_eq!(
             line(UnlistedEpisode { season: 1, episodes: vec![3, 4], listed: Some(3) }),
             "t02-00803: season 1, episodes 3 to 4; TMDb lists 3 episodes in season 1."
+        );
+        assert_eq!(
+            line(UnlistedEpisode { season: 1, episodes: vec![1, 3], listed: Some(3) }),
+            "t02-00803: season 1, episodes 1 and 3; TMDb lists 3 episodes in season 1."
         );
         assert_eq!(
             line(UnlistedEpisode { season: 2, episodes: vec![1], listed: None }),

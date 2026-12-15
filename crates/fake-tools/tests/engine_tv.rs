@@ -118,6 +118,38 @@ fn a_mapped_tv_disc_files_its_episodes_with_no_command() {
     assert_eq!(sent, [NotifyEvent::DiscDone, NotifyEvent::Filed]);
 }
 
+/// T42-R18 (Z4-24): the `filed` notification of a TV job and the `history` row name the show and the episodes.
+#[test]
+fn the_filed_notification_and_history_name_the_show_and_the_episodes() {
+    let h = with_shows(&["tv-mapped-season"], json!({}));
+    let id = run_job(&h, DISC);
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    let record = h.record(&id);
+    let first = record.titles.iter().find_map(|title| title.filed.as_ref()).expect("a filed title").path.clone();
+    let show_folder = Path::new(&first).parent().and_then(Path::parent).expect("the show folder").to_path_buf();
+    assert!(show_folder.ends_with(SHOW), "{show_folder:?}");
+    let sent = h.notifications();
+    let filed: Vec<_> = sent
+        .iter()
+        .filter(|n| n.job_id.as_deref() == Some(id.as_str()) && n.event == NotifyEvent::Filed)
+        .collect();
+    assert_eq!(filed.len(), 1, "{sent:?}");
+    assert_eq!(
+        filed[0].message,
+        format!(
+            "filed Stand-in Show (2011), season 1, episodes 1 to 4 as 3 files under {}",
+            show_folder.display()
+        )
+    );
+    assert_eq!(filed[0].title.as_deref(), Some("Stand-in Show"));
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let history = c.ok("history", json!({}));
+    let row = history.as_array().unwrap().iter().find(|row| row["id"] == id.as_str()).expect("the job's row");
+    assert_eq!(row["episodes"], "Stand-in Show (2011), season 1, episodes 1 to 4");
+    assert_eq!(row["title"], "Stand-in Show");
+}
+
 /// Every URL the whole TV job asks has a recorded answer: the scenario is complete.
 #[test]
 fn the_whole_tv_job_runs_with_no_unrecorded_url() {

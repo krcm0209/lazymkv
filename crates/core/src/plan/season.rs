@@ -66,6 +66,65 @@ pub fn plan_seasons(plan: &Plan) -> Vec<u32> {
     seasons
 }
 
+/// Phase 4 design Z4-24 (T42-R18, sentence 3): the show and the episodes the plan's wanted titles name, as the
+/// `episodes` key of `status` and `history` and the `filed` notification word them: `Stand-in Show (2011), season
+/// 1, episodes 1 to 4`. Seasons are in order and joined by `; `; season 0 reads `specials`; without a year the
+/// brackets go, and without the show's title the sentence starts at the season. None for a film plan or when no
+/// wanted episode title has both a season and a number. Pure. Def: phase 4 pull request 2, Task 10. Use:
+/// `job_summary`, the engine's `filed` message.
+pub fn episodes_sentence(plan: &Plan) -> Option<String> {
+    let seasons: Vec<String> = plan_seasons(plan)
+        .into_iter()
+        .filter_map(|season| {
+            let numbers: Vec<u32> = season_pairs(plan, season).into_iter().map(|(number, _)| number).collect();
+            if numbers.is_empty() {
+                return None;
+            }
+            let numbers = episode_numbers_text(&numbers);
+            Some(if season == 0 { format!("specials, {numbers}") } else { format!("season {season}, {numbers}") })
+        })
+        .collect();
+    if seasons.is_empty() {
+        return None;
+    }
+    let seasons = seasons.join("; ");
+    Some(match (&plan.identity.title, plan.identity.year) {
+        (Some(title), Some(year)) => format!("{title} ({year}), {seasons}"),
+        (Some(title), None) => format!("{title}, {seasons}"),
+        (None, _) => seasons,
+    })
+}
+
+/// Episode numbers in sentence 3's words: `episode 4`, `episodes 1 to 4`, `episodes 1 to 3 and 5`, `episodes 1, 3
+/// and 5 to 6`. Sorted and unique first; numbers that follow each other read `<a> to <b>`. Pure. Def: phase 4 pull
+/// request 2, Task 8, moved here by Task 10. Use: `episodes_sentence`, the review sheet's sentence 2, the engine's
+/// sentence 13.
+pub fn episode_numbers_text(numbers: &[u32]) -> String {
+    let mut sorted = numbers.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    for number in sorted {
+        match runs.last_mut() {
+            Some((_, last)) if last.checked_add(1) == Some(number) => *last = number,
+            _ => runs.push((number, number)),
+        }
+    }
+    let words: Vec<String> = runs
+        .iter()
+        .map(|&(first, last)| if first == last { first.to_string() } else { format!("{first} to {last}") })
+        .collect();
+    let joined = match words.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    match runs.as_slice() {
+        [(first, last)] if first == last => format!("episode {joined}"),
+        _ => format!("episodes {joined}"),
+    }
+}
+
 /// The (episode number, scan title) pairs the plan's wanted titles give `season`, titles with no number left out.
 fn season_pairs(plan: &Plan, season: u32) -> Vec<(u32, u32)> {
     plan.wanted_titles()
@@ -78,7 +137,7 @@ fn season_pairs(plan: &Plan, season: u32) -> Vec<(u32, u32)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     use crate::lang::wanted_languages;
@@ -298,5 +357,91 @@ mod tests {
         assert_eq!(plan_seasons(&plan), vec![1, 3]);
         let film = plan_of(Kind::Movie, None, vec![(1, PlannedRole::Feature { edition: None, theatrical: true })]);
         assert_eq!(plan_seasons(&film), Vec::<u32>::new());
+    }
+
+    /// A TV plan of the show, titled and dated as given, with these (season, numbers) per title.
+    pub(crate) fn named(title: Option<&str>, year: Option<i32>, titles: &[(u32, &[u32])]) -> Plan {
+        let numbered: Vec<(u32, u32, &[u32])> =
+            titles.iter().enumerate().map(|(at, &(season, numbers))| (at as u32 + 1, season, numbers)).collect();
+        let mut plan = tv_plan(&numbered);
+        plan.identity.title = title.map(str::to_string);
+        plan.identity.year = year;
+        plan
+    }
+
+    fn sentence(titles: &[(u32, &[u32])]) -> Option<String> {
+        episodes_sentence(&named(Some("Stand-in Show"), Some(2011), titles))
+    }
+
+    #[test]
+    fn one_episode() {
+        assert_eq!(sentence(&[(1, &[3])]).as_deref(), Some("Stand-in Show (2011), season 1, episode 3"));
+    }
+
+    #[test]
+    fn a_run_of_episodes() {
+        let found = sentence(&[(1, &[1]), (1, &[2, 3]), (1, &[4])]);
+        assert_eq!(found.as_deref(), Some("Stand-in Show (2011), season 1, episodes 1 to 4"));
+    }
+
+    #[test]
+    fn a_run_and_a_single_number() {
+        let found = sentence(&[(1, &[1, 2, 3]), (1, &[5])]);
+        assert_eq!(found.as_deref(), Some("Stand-in Show (2011), season 1, episodes 1 to 3 and 5"));
+    }
+
+    #[test]
+    fn two_runs_and_a_single_number() {
+        let found = sentence(&[(1, &[1]), (1, &[3]), (1, &[5, 6])]);
+        assert_eq!(found.as_deref(), Some("Stand-in Show (2011), season 1, episodes 1, 3 and 5 to 6"));
+    }
+
+    #[test]
+    fn a_two_episode_title_counts_both_numbers() {
+        let found = sentence(&[(1, &[1, 2])]);
+        assert_eq!(found.as_deref(), Some("Stand-in Show (2011), season 1, episodes 1 to 2"));
+    }
+
+    #[test]
+    fn two_seasons_in_order() {
+        let found = sentence(&[(2, &[1]), (1, &[21]), (1, &[22])]);
+        assert_eq!(found.as_deref(), Some("Stand-in Show (2011), season 1, episodes 21 to 22; season 2, episode 1"));
+    }
+
+    #[test]
+    fn season_0_reads_specials() {
+        assert_eq!(sentence(&[(0, &[2])]).as_deref(), Some("Stand-in Show (2011), specials, episode 2"));
+    }
+
+    #[test]
+    fn no_year_and_no_title() {
+        let titles: &[(u32, &[u32])] = &[(1, &[1, 2])];
+        assert_eq!(
+            episodes_sentence(&named(Some("Stand-in Show"), None, titles)).as_deref(),
+            Some("Stand-in Show, season 1, episodes 1 to 2")
+        );
+        assert_eq!(
+            episodes_sentence(&named(None, Some(2011), titles)).as_deref(),
+            Some("season 1, episodes 1 to 2")
+        );
+        assert_eq!(episodes_sentence(&named(None, None, titles)).as_deref(), Some("season 1, episodes 1 to 2"));
+    }
+
+    #[test]
+    fn a_film_plan_has_none() {
+        let film = plan_of(
+            Kind::Movie,
+            Some(TmdbIdentity { kind: TmdbKind::Movie, id: 900301 }),
+            vec![(1, PlannedRole::Feature { edition: None, theatrical: true })],
+        );
+        assert_eq!(episodes_sentence(&film), None);
+        let no_numbers = plan_of(Kind::Tv, show(), vec![(1, episode(Some(1), &[])), (2, episode(None, &[4]))]);
+        assert_eq!(episodes_sentence(&no_numbers), None);
+    }
+
+    #[test]
+    fn a_gap_in_numbers_is_worded_by_the_shared_function() {
+        assert_eq!(episode_numbers_text(&[5, 1, 3, 1]), "episodes 1, 3 and 5");
+        assert_eq!(episode_numbers_text(&[4]), "episode 4");
     }
 }

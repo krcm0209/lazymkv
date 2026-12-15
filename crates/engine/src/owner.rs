@@ -31,7 +31,7 @@ use lazymkv_core::job::{
     job_id, job_lookup, new_job, reduce, Action, Event, FailureClass, Held, JobLookup, NotifyEvent, State, Tool,
 };
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
-use lazymkv_core::plan::season::sessions_in_force;
+use lazymkv_core::plan::season::{episode_numbers_text, sessions_in_force};
 use lazymkv_core::plan::tv::{self, SeasonSession};
 use lazymkv_core::plan::Kind;
 use lazymkv_core::profile::JOB_PROFILE_FILE;
@@ -1125,35 +1125,6 @@ fn released_any(stored: &[SeasonSession], after: &[SeasonSession], fingerprint: 
     };
     let kept = entries(after);
     entries(stored).iter().any(|entry| !kept.contains(entry))
-}
-
-/// Episode numbers in sentence 3's words: `episode 4`, `episodes 1 to 4`, `episodes 1 to 3 and 5`, `episodes 1, 3
-/// and 5 to 6`. A run of numbers that follow each other reads `<a> to <b>`. Sorted and unique first. Task 10's
-/// `episodes_sentence` may replace it. Def: phase 4 pull request 2, Task 8.
-fn episode_numbers(numbers: &[u32]) -> String {
-    let mut sorted = numbers.to_vec();
-    sorted.sort_unstable();
-    sorted.dedup();
-    let mut runs: Vec<(u32, u32)> = Vec::new();
-    for number in sorted {
-        match runs.last_mut() {
-            Some((_, last)) if last.checked_add(1) == Some(number) => *last = number,
-            _ => runs.push((number, number)),
-        }
-    }
-    let words: Vec<String> = runs
-        .iter()
-        .map(|&(first, last)| if first == last { first.to_string() } else { format!("{first} to {last}") })
-        .collect();
-    let joined = match words.as_slice() {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    };
-    match runs.as_slice() {
-        [(first, last)] if first == last => format!("episode {joined}"),
-        _ => format!("episodes {joined}"),
-    }
 }
 
 /// Locks `mutex`, ignoring a poison a panicked thread left, so one failed step never stops the owner.
@@ -4526,7 +4497,7 @@ impl Owner {
                 .map(|entry| entry.episode)
                 .collect();
             if !held.is_empty() {
-                let line = format!("sessions: {} holds this disc's {}", session_id(session), episode_numbers(&held));
+                let line = format!("sessions: {} holds this disc's {}", session_id(session), episode_numbers_text(&held));
                 self.store.job_log(id, &line);
             }
         }

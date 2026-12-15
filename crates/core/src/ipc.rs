@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use serde_json::{json, Map, Value};
 
 use crate::job::{FailureClass, NotifyEvent, State};
+use crate::plan::season::episodes_sentence;
 use crate::plan::Plan;
 use crate::record::JobRecord;
 use crate::review::{sorted_unique, Noted, ReviewReason};
@@ -471,7 +472,8 @@ pub fn read_reply(line: &str) -> Result<Reply, String> {
 }
 
 /// A job as the job list shows it (design part 9.3). `state` nests as `State` serialises, a `{"state": ...}` object.
-/// Every `Option` serialises as `null` and is never omitted (Ruling T7-a). Def: T7. Use: T26, T28.
+/// Every `Option` serialises as `null` and is never omitted (Ruling T7-a), except `episodes` (T42-R18).
+/// Def: T7. Use: T26, T28.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct JobSummary {
     /// The job's ID.
@@ -480,6 +482,10 @@ pub struct JobSummary {
     pub state: State,
     /// The plan's identity title, None without a plan (Ruling T7-d).
     pub title: Option<String>,
+    /// The show and the episodes of a TV plan (T42-R18, sentence 3), e.g. `Stand-in Show (2011), season 1, episodes 1
+    /// to 4`. Written only for a TV plan that names an episode, so a film's summary is what it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub episodes: Option<String>,
     /// The disc's fingerprint.
     pub fingerprint: String,
     /// The drive's ID the job runs on.
@@ -519,6 +525,7 @@ pub fn job_summary(record: &JobRecord) -> JobSummary {
         id: record.id.clone(),
         state: record.state.clone(),
         title: record.plan.as_ref().and_then(|plan| plan.identity.title.clone()),
+        episodes: record.plan.as_ref().and_then(episodes_sentence),
         fingerprint: record.fingerprint.clone(),
         drive: record.drive.clone(),
         created_unix: record.created_unix,
@@ -852,6 +859,37 @@ mod tests {
             r#""struggling":false}"#));
         let running = job_summary(&record(State::Ripping, Some("ripping t00-00800")));
         assert_eq!((running.class, running.message), (None, None));
+    }
+
+    /// T42-R18: a TV plan that names an episode adds the key `episodes` after `title`; `title` stays the show's.
+    #[test]
+    fn the_summary_names_the_show_and_the_episodes() {
+        let mut rec = record(State::Filed, None);
+        rec.plan = Some(crate::plan::season::tests::named(
+            Some("Stand-in Show"),
+            Some(2011),
+            &[(1, &[1]), (1, &[2, 3]), (1, &[4])],
+        ));
+        let summary = job_summary(&rec);
+        assert_eq!(summary.title.as_deref(), Some("Stand-in Show"));
+        assert_eq!(summary.episodes.as_deref(), Some("Stand-in Show (2011), season 1, episodes 1 to 4"));
+        assert_eq!(serde_json::to_string(&summary).unwrap(), concat!(
+            r#"{"id":"abc-1","state":{"state":"Filed"},"title":"Stand-in Show","#,
+            r#""episodes":"Stand-in Show (2011), season 1, episodes 1 to 4","#,
+            r#""fingerprint":"ABC","drive":"tok0","created_unix":1800000000,"updated_unix":1800000060,"#,
+            r#""review_reasons":[],"notes":[],"class":null,"message":null,"struggling":false}"#));
+        assert_eq!(serde_json::from_str::<JobSummary>(&serde_json::to_string(&summary).unwrap()).unwrap(), summary);
+    }
+
+    /// T42-R18: a film's summary has no `episodes` key, so it is byte for byte what it was (the exact-JSON test
+    /// above), and a summary written before the key existed reads as None.
+    #[test]
+    fn a_films_summary_is_what_it_was() {
+        let summary = job_summary(&record(State::Filed, None));
+        assert_eq!(summary.episodes, None);
+        let text = serde_json::to_string(&summary).unwrap();
+        assert!(!text.contains("episodes"), "{text}");
+        assert_eq!(serde_json::from_str::<JobSummary>(&text).unwrap(), summary);
     }
 
     /// T35-R12: the mark is kept in the owner thread's memory, never in the record, so a summary built from the
