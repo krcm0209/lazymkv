@@ -12,9 +12,21 @@ path = "src/main.rs"
 name = "fake-menu-runtime"
 path = "src/menu_runtime.rs"
 
+[[bin]]
+name = "fake-agent"
+path = "src/agent.rs"
+
+# The real `lazymkv-menu` source file under another name, so that a test of this package can reach the agent's one
+# command (agent mode step 5). Its two libraries are listed below as dependencies for that.
+[[bin]]
+name = "fake-menu-command"
+path = "../tools/src/bin/lazymkv-menu.rs"
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+lazymkv-platform = { path = "../platform" }
+lazymkv-tools = { path = "../tools" }
 
 [dev-dependencies]
 # Pull request 2's stand-in tests (Ruling S12): this is the only crate whose tests get CARGO_BIN_EXE_fake-tool.
