@@ -22,7 +22,9 @@ use crate::lang::{wanted_languages, Wanted};
 use crate::lookup::discdb::{match_titles, DiscDbRecord};
 use crate::lookup::name::DiscName;
 use crate::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord};
-use crate::lookup::{identify, Identity, IdentityStep, LookupInputs, RuntimeFacts, REMEMBERED_CONFIDENCE};
+use crate::lookup::{
+    identify, record_to_fetch, Identity, IdentityStep, LookupInputs, RuntimeFacts, REMEMBERED_CONFIDENCE,
+};
 use crate::plan::movie::{is_theatrical, Feature, LibraryFacts, MoviePlan, StructureOutcome, TitleRule};
 use crate::plan::tv::{Episode, EpisodeTitle, Found, SeasonSession, TvPlan};
 use crate::remembered::{Overrides, Remembered, TitleRole};
@@ -240,7 +242,10 @@ pub struct PlanInputs<'a> {
 /// kind and rule 3 plans exactly one feature that is one of those play-all titles, the plan is held at 0.60 with
 /// title_ambiguous and an evidence sentence for review, 8.3 rule 3.5 under ruling G1); identify (8.1)
 /// over `inputs.lookups` with `remembered` set to `inputs.remembered.map(|r| r.tmdb)` and `reviewed` to
-/// `inputs.overrides.and_then(|o| o.identity)`; when `identity.original_language` is Some and not English, by_labels
+/// `inputs.overrides.and_then(|o| o.identity)`, after `record_to_fetch` is asked again with the planned kind (T42-R14):
+/// when the kind changes its choice and a record of another identity than the chosen one is in hand, that record is
+/// dropped, the TMDb lookup is pending and `RECORD_CHOSEN_AGAIN`'s sentence says so; in every other case nothing
+/// changes; when `identity.original_language` is Some and not English, by_labels
 /// runs again, over the same candidates (J5), with `wanted_languages(identity.original_language)` for a rule 2 plan
 /// only (a rule 1 plan's unlisted cut keeps the variant chosen with English only, SR3) and its features replace the
 /// first pass's (cuts, editions and confidence never change between the passes, only the variant chosen within a cut);
@@ -376,8 +381,19 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
     if let Some(reviewed) = inputs.overrides.and_then(|overrides| overrides.identity) {
         lookups.reviewed = Some(reviewed);
     }
+    // T42-R14: the record is chosen again with the planned kind. Only when the kind changes the choice, and a record
+    // of another identity is in hand, is that record dropped and the TMDb lookup pending, so the next lookup round
+    // fetches the chosen one. A reviewed, remembered or TheDiscDB identity is chosen whatever the kind.
+    let chosen = record_to_fetch(&lookups, Some(planned_kind));
+    if let (Some(chosen), Some(in_hand)) = (chosen, lookups.record) {
+        if chosen != in_hand.identity && Some(chosen) != record_to_fetch(&lookups, None) {
+            sentences.push(record_chosen_again(chosen, in_hand.identity));
+            lookups.record = None;
+            lookups.tmdb_pending = true;
+        }
+    }
     let identity = identify(&lookups, planned_kind, &runtime, settings);
-    let record = inputs.lookups.record.filter(|record| identity.tmdb == Some(record.identity));
+    let record = lookups.record.filter(|record| identity.tmdb == Some(record.identity));
 
     // R4: the wanted languages, and 8.3 rule 2 again once the original language is known (Review Focus 6).
     let wanted = wanted_languages(identity.original_language.as_deref());
@@ -681,6 +697,22 @@ fn answered_title(ripped: &PlannedTitle, answers: &Overrides, fresh: &Plan) -> R
             .ok_or_else(|| format!("title {} ({}) of the earlier plan is not in the scan", ripped.title, ripped.key))?,
     };
     Ok(PlannedTitle { role, suggested: false, remembered: true, ..ripped.clone() })
+}
+
+/// The start of the evidence sentence `plan` adds when the record chosen with the disc's kind is not the one in hand
+/// (sentence 14, T42-R14).
+pub const RECORD_CHOSEN_AGAIN: &str = "the record is chosen again with the disc's kind (8.1): ";
+
+/// Sentence 14: "tmdb tv/99 in place of tmdb movie/97, which the next lookup round asks for" after
+/// `RECORD_CHOSEN_AGAIN`.
+fn record_chosen_again(chosen: TmdbIdentity, in_hand: TmdbIdentity) -> String {
+    format!(
+        "{RECORD_CHOSEN_AGAIN}tmdb {}/{} in place of tmdb {}/{}, which the next lookup round asks for",
+        chosen.kind.as_str(),
+        chosen.id,
+        in_hand.kind.as_str(),
+        in_hand.id
+    )
 }
 
 /// The start of the evidence sentence `refresh_identity` adds; a plan whose sentences hold one was planned with a lookup
@@ -2185,6 +2217,99 @@ mod tests {
         assert_eq!(plan.reviews, vec![ReviewReason::TvUnmapped]);
         // An unmapped disc does not join a session until review confirms its episodes.
         assert_eq!(plan.session, None);
+    }
+
+    /// TMDb's `/search/multi` answer for "SHOW" with the show and one film of its name (synthetic, TMDb's shape).
+    fn show_and_film_search() -> TmdbSearch {
+        let results = [("tv", 99, "Show", "Show", "2010-01-01"), ("movie", 97, "Show", "Show", "2012-06-01")];
+        parse_search(&search_json(&results), "search.json").unwrap()
+    }
+
+    #[test]
+    fn a_tv_plan_with_the_films_record_in_hand_asks_for_the_shows() {
+        // T42-R14: the chain fetched the film's record before the kind was known (ruling A2); the plan says TV, so the
+        // show is the record to fetch, the film's is dropped and the TMDb lookup is pending.
+        let disc = episodes_disc("SHOW_S2_D1", true);
+        let name = disc_name(None, disc.volume_label.as_deref());
+        let search = show_and_film_search();
+        let film_json = tmdb_movie_json(97, "Show", "Show", "2012-06-01", "en", Some(100));
+        let film = parse_movie(&film_json, "movie.json").unwrap();
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let plan = run(&inputs(&disc, searched(name.as_ref(), &search, Some(&film)), &settings, &library));
+        assert_eq!(plan.kind, Kind::Tv);
+        assert!(plan.identity.lookup_pending);
+        assert_eq!(plan.identity.tmdb, Some(show_id(99)));
+        let pending_sentence = "the TMDb lookup is pending".to_string();
+        assert!(plan.identity.evidence.contains(&pending_sentence), "{:?}", plan.identity.evidence);
+        let sentence =
+            format!("{RECORD_CHOSEN_AGAIN}tmdb tv/99 in place of tmdb movie/97, which the next lookup round asks for");
+        assert!(plan.evidence.sentences.contains(&sentence), "{:?}", plan.evidence.sentences);
+        // `lazymkv-dev plan`'s second run under G3 sets the pending flag itself; it gives the same plan.
+        let pending = LookupInputs { tmdb_pending: true, ..searched(name.as_ref(), &search, Some(&film)) };
+        assert_eq!(run(&inputs(&disc, pending, &settings, &library)), plan);
+    }
+
+    #[test]
+    fn the_shows_record_in_hand_leaves_nothing_pending() {
+        let disc = episodes_disc("SHOW_S2_D1", true);
+        let name = disc_name(None, disc.volume_label.as_deref());
+        let search = show_and_film_search();
+        let record = show_record(2);
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let plan = run(&inputs(&disc, searched(name.as_ref(), &search, Some(&record)), &settings, &library));
+        assert_eq!((plan.identity.step, plan.identity_confidence), (IdentityStep::TmdbOne, 0.90));
+        assert_eq!(plan.identity.tmdb, Some(show_id(99)));
+        assert!(!plan.identity.lookup_pending);
+        assert!(!plan.evidence.sentences.iter().any(|sentence| sentence.starts_with(RECORD_CHOSEN_AGAIN)));
+    }
+
+    #[test]
+    fn a_record_tmdb_does_not_have_leaves_nothing_pending() {
+        // TMDb answered 404 for the show's record: no record is in hand, so nothing is asked again.
+        let disc = episodes_disc("SHOW_S2_D1", true);
+        let name = disc_name(None, disc.volume_label.as_deref());
+        let search = show_and_film_search();
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let plan = run(&inputs(&disc, searched(name.as_ref(), &search, None), &settings, &library));
+        assert_eq!(plan.identity.tmdb, Some(show_id(99)));
+        assert!(!plan.identity.lookup_pending);
+        assert!(!plan.evidence.sentences.iter().any(|sentence| sentence.starts_with(RECORD_CHOSEN_AGAIN)));
+    }
+
+    /// A made-up film record of movie 999, another identity than the one the owner or a remembered decision names.
+    fn another_film_record() -> TmdbRecord {
+        parse_movie(&tmdb_movie_json(999, "Other", "Other", "2001-01-01", "en", Some(100)), "movie.json").unwrap()
+    }
+
+    #[test]
+    fn a_reviewed_identity_with_another_record_in_hand_is_not_chosen_again() {
+        // The kind plays no part in a reviewed identity: the other record is dropped and nothing is marked pending.
+        let disc = one_feature("30000000000");
+        let record = another_film_record();
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let overrides = Overrides { identity: Some(movie_id(6537)), ..Overrides::default() };
+        let lookups = LookupInputs { record: Some(&record), ..LookupInputs::default() };
+        let mut planned_inputs = inputs(&disc, lookups, &settings, &library);
+        planned_inputs.overrides = Some(&overrides);
+        let plan = run(&planned_inputs);
+        assert_eq!(plan.identity.tmdb, Some(movie_id(6537)));
+        assert!(!plan.identity.lookup_pending);
+        assert!(!plan.evidence.sentences.iter().any(|sentence| sentence.starts_with(RECORD_CHOSEN_AGAIN)));
+    }
+
+    #[test]
+    fn a_remembered_identity_with_another_record_in_hand_is_not_chosen_again() {
+        let disc = one_feature("30000000000");
+        let record = another_film_record();
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let remembered = remembered_film(vec![remembered_title("00001.mpls", "1", 6000, TitleRole::Feature)]);
+        let lookups = LookupInputs { record: Some(&record), ..LookupInputs::default() };
+        let mut planned_inputs = inputs(&disc, lookups, &settings, &library);
+        planned_inputs.remembered = Some(&remembered);
+        let plan = run(&planned_inputs);
+        assert_eq!(plan.identity.tmdb, Some(movie_id(6537)));
+        assert!(!plan.identity.lookup_pending);
+        assert!(!plan.evidence.sentences.iter().any(|sentence| sentence.starts_with(RECORD_CHOSEN_AGAIN)));
     }
 
     #[test]

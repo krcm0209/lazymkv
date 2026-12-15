@@ -467,17 +467,18 @@ pub fn identify(
 /// reviewed identity, else the remembered one; else the TheDiscDB match's TMDb ID (`discdb_match`); else, for a match
 /// without a TMDb ID but with a title, the one result `search_by_entry` keeps after preferring the entry's kind and
 /// year, read over `inputs.search`; else, for a non-generic disc name, the one result `plausible_by_name` leaves, or,
-/// of several plausible results, the one film (`TmdbKind::Movie`) when every other is TV (the owner's ruling A2 of
-/// 2026-11-23, pull request 7's notes). None for any other several plausible results, when no search answer is in hand,
-/// or for a generic or absent name. The film-only fetch is on purpose: the chain's first round starts with the scan
-/// (`crates/engine/src/steps.rs`, `run_scan`; its inputs from `crates/engine/src/arrival.rs`, `chain_inputs`), so the
-/// record is chosen before the plan gives the structural kind `identify` prefers, and this function takes no kind, so
-/// later rounds choose the same record. A TV disc whose show shares its name with exactly one film therefore gets the film's record,
-/// `identify` picks the show and finds no record of it for the runtime check, and the step stays 5. Equals
-/// `identify(..).tmdb` except on a TV disc whose name's search leaves several plausible results: with exactly one film
-/// among them, this gives the film where `identify` shows the one show or nothing; with one show and not exactly one
-/// film, `identify` shows the show where this gives None. Def: T16. Use: T16.
-pub fn record_to_fetch(inputs: &LookupInputs<'_>) -> Option<tmdb::TmdbIdentity> {
+/// of several plausible results, the one show (`TmdbKind::Tv`) when `kind` is TV and every other is a film (T42-R14,
+/// design part 7.4), else the one film (`TmdbKind::Movie`) when every other is TV (the owner's ruling A2 of
+/// 2026-11-23, pull request 7's notes). None for any other several plausible results, when no search answer is in
+/// hand, or for a generic or absent name. `kind` is the plan's kind, None before the first plan: the chain's first
+/// round starts with the scan (`crates/engine/src/steps.rs`, `run_scan`; its inputs from
+/// `crates/engine/src/arrival.rs`, `chain_inputs`), so the record is chosen before the plan gives the structural kind
+/// `identify` prefers, and a TV disc whose show shares its name with exactly one film first gets the film's record.
+/// The planner chooses again with its kind (`plan::plan`, sentence `plan::RECORD_CHOSEN_AGAIN`) and marks the lookup
+/// pending, so the next round fetches the show's. With the kind, equals `identify(..).tmdb` except on a TV disc whose
+/// name's search leaves several shows and exactly one film: this gives the film, where `identify` shows none of them.
+/// Def: T16, T42-R14. Use: T16, T42-R14 (`plan::plan`).
+pub fn record_to_fetch(inputs: &LookupInputs<'_>, kind: Option<Kind>) -> Option<tmdb::TmdbIdentity> {
     // The same steps as `find_identity`; the evidence is thrown away, and no runtime check runs.
     let mut evidence = Vec::new();
     if let Some(identity) = inputs.reviewed.or(inputs.remembered) {
@@ -493,17 +494,23 @@ pub fn record_to_fetch(inputs: &LookupInputs<'_>) -> Option<tmdb::TmdbIdentity> 
     }
     let disc_name = inputs.name.filter(|disc_name| !disc_name.generic)?;
     let search = inputs.search?;
-    match plausible_by_name(search, disc_name, &mut evidence).as_slice() {
-        [(identity, _)] => Some(*identity),
-        several => {
-            // Ruling A2: the one film among TV entries, whatever the structure will say (it is not known yet).
-            let mut films = several.iter().filter(|(identity, _)| identity.kind == tmdb::TmdbKind::Movie);
-            match (films.next(), films.next()) {
-                (Some((film, _)), None) => Some(*film),
-                _ => None,
-            }
-        }
+    let plausible = plausible_by_name(search, disc_name, &mut evidence);
+    if let [(identity, _)] = plausible.as_slice() {
+        return Some(*identity);
     }
+    // T42-R14: with the kind TV, the one show among films; else ruling A2's one film among TV entries.
+    let only_one_of = |kind: tmdb::TmdbKind| {
+        let mut of_kind = plausible.iter().filter(|(identity, _)| identity.kind == kind);
+        match (of_kind.next(), of_kind.next()) {
+            (Some((identity, _)), None) => Some(*identity),
+            _ => None,
+        }
+    };
+    let one_show = only_one_of(tmdb::TmdbKind::Tv);
+    if kind == Some(Kind::Tv) && one_show.is_some() {
+        return one_show;
+    }
+    only_one_of(tmdb::TmdbKind::Movie)
 }
 
 /// The title of S47's entry-title search (design part 8.2 item 3, spec 8.1; Ruling T4-R5): the trimmed media title of

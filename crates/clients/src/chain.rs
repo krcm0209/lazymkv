@@ -191,12 +191,13 @@ fn status_word(state: &LookupState) -> Option<String> {
 }
 
 /// The record the chain wants: `record_to_fetch` over the book with the reviewed and the remembered identity, which it
-/// takes before any answer, the reviewed one first (Rulings T4-R6, T34-R14).
+/// takes before any answer, the reviewed one first (Rulings T4-R6, T34-R14). No kind is given: the chain's choice is
+/// the one made before the plan (T42-R14).
 fn wanted(book: &LookupBook, inputs: &ChainInputs) -> Option<TmdbIdentity> {
     let mut lookup = book.lookup_inputs(inputs.name.as_ref());
     lookup.remembered = inputs.remembered;
     lookup.reviewed = inputs.reviewed;
-    record_to_fetch(&lookup)
+    record_to_fetch(&lookup, None)
 }
 
 /// `lookup-status.txt` for the book as it stands: one line per lookup asked. The record's key is `tmdb <kind>/<id>`,
@@ -758,7 +759,7 @@ mod tests {
         misses(&t);
         t.answer(&search_of(&inputs), 200, &search_body(&[(245891, "John Wick", "2014-10-22"), (900003, "John Wick", "1990-01-01")]));
         let saved = round(&t, &mut book, &inputs);
-        assert_eq!(record_to_fetch(&book.lookup_inputs(inputs.name.as_ref())), None);
+        assert_eq!(record_to_fetch(&book.lookup_inputs(inputs.name.as_ref()), None), None);
         assert_eq!(urls(&t), [dischash_url(FP), discid_url(DISC_ID), search_url("JOHN WICK")]);
         for file in saved.iter().filter(|file| file.name == "lookup-status.txt") {
             let text = String::from_utf8(file.bytes.clone()).unwrap();
