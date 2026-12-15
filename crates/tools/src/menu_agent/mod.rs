@@ -4,6 +4,8 @@
 //! an agent printed.
 
 pub mod command;
+pub mod guard;
+pub mod reader;
 pub mod role;
 
 /// The most bytes of each of a role's two output streams that are written to its files: 64 MiB. What comes after is
