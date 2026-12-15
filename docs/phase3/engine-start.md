@@ -6,7 +6,7 @@ krcm0209/lazymkv#64. It is later work, not tied to a phase. The design is
 `docs/superpowers/specs/2026-12-14-engine-start-and-share-login-design.md` ("the design"), which the owner approved on
 2026-12-14, and the plan is `docs/superpowers/plans/2026-12-14-engine-start-and-share-login.md` ("the plan"). "Ruling"
 below means a decision with its reason and its cost if it is wrong; the rulings made while the work ran are named ES-E1
-and up, and none of them is ruled on by the owner yet.
+to ES-E17, and the owner accepted all of them as recommended on 2026-12-15 (Rulings, below).
 
 ## The owner's rulings
 
@@ -162,6 +162,10 @@ A fresh reviewer read the branch at `7c19f6d` on 2026-12-14. Its findings and wh
   no trigger;" before its amendment.
 
 ## Rulings
+
+The owner merged the pull request (krcm0209/lazymkv#64) on 2026-12-15 as main `6cdc775`. Asked then for the rulings
+left open, the owner answered **"accept all the rulings as recommended"**. So ES-E1 to ES-E17 below are accepted as
+written. The review's minors M2, M3, M4, M7 and M8 are not rulings and stay as listed under the review.
 
 - **ES-E1.** `share-login` is one of lazymkvctl's own commands (`OWN_COMMANDS`, now `licenses`, `export-models`,
   `share-login`), listed with them in the help, since it needs no engine. ctl's tests that pin that list and the help
