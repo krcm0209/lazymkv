@@ -12,9 +12,12 @@ use lazymkv_clients::{record_url, season_url};
 use lazymkv_core::job::{Event, NotifyEvent};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::lookup::IdentityStep;
+use lazymkv_core::plan::tv::{AssignedEpisode, SeasonSession};
 use lazymkv_core::plan::{Kind, KindSource, Plan, PlannedRole, RECORD_CHOSEN_AGAIN};
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::{PointKind, ReviewDoc};
+use lazymkv_dev::cmd::plan::read_sessions;
+use lazymkv_dev::evidence::Ctx;
 use lazymkv_engine::testkit::Harness;
 use serde_json::{json, Value};
 
@@ -351,4 +354,93 @@ fn with_tmdb_down_for_the_shows_record_the_job_waits_and_the_film_is_not_used() 
     let asked = tmdb_records_asked(&h);
     assert_eq!(asked.iter().filter(|url| **url == record_url(SHARED_FILM)).count(), 1, "{asked:?}");
     assert_eq!(asked.last(), Some(&season_url(SHARED_SHOW.id, 1)), "{asked:?}");
+}
+
+/// The made-up disc whose episodes the stored sessions hold.
+const OTHER_DISC: &str = "STANDIN-OTHER-DISC";
+
+/// A session of `show` and `season` holding `episodes` of `OTHER_DISC`, its titles numbered from 1.
+fn stored_session(show: i64, season: u32, episodes: &[u32]) -> SeasonSession {
+    let mut session = SeasonSession::new(show, season, None);
+    session.discs.push(OTHER_DISC.to_string());
+    for (title, &episode) in (1..).zip(episodes) {
+        session.assigned.push(AssignedEpisode { episode, fingerprint: OTHER_DISC.to_string(), title });
+    }
+    session
+}
+
+/// Writes `session` into the data folder's `sessions/` as the engine's store does: the format key, then its own keys.
+fn store_session(h: &Harness, session: &SeasonSession) {
+    let mut value = json!({"format": "lazymkv session v1"});
+    value.as_object_mut().unwrap().extend(serde_json::to_value(session).unwrap().as_object().unwrap().clone());
+    let dir = h.data().join("sessions");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(session.file_name()), serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+}
+
+/// The episode numbers of the plan's wanted titles, in plan order.
+fn episodes_of(plan: &Plan) -> Vec<Vec<u32>> {
+    let numbers = plan.wanted_titles().map(|title| match &title.role {
+        PlannedRole::Episode(episode) => episode.episodes.clone(),
+        other => panic!("{} is {other:?}", title.key),
+    });
+    numbers.collect()
+}
+
+/// T42-R10 (design part 7.3, Z4-1): the Plan step hands the planner the stored sessions. The show's session holds
+/// episodes 1 to 3 of another disc, so this unknown disc's suggestions start at episode 4; the job folder's
+/// sessions.json holds that session alone, not the other show's, in the layout `--sessions` reads.
+#[test]
+fn an_unknown_tv_disc_is_planned_from_the_stored_session() {
+    let h = show_and_film();
+    answer_show(&h);
+    let shows = stored_session(SHARED_SHOW.id, 1, &[1, 2, 3]);
+    store_session(&h, &shows);
+    store_session(&h, &stored_session(900999, 1, &[1, 2]));
+    let id = run_job(&h, DISC);
+    assert_the_show_is_the_record(&h, &id);
+    let plan = plan_of(&h, &id);
+    let episodes = episodes_of(&plan);
+    assert_eq!(episodes.first().and_then(|first| first.first()), Some(&4), "{episodes:?}");
+    assert!(episodes.iter().flatten().all(|&episode| episode >= 4), "{episodes:?}");
+    let copy: Value = serde_json::from_str(&job_file(&h, &id, "sessions.json")).unwrap();
+    assert_eq!(copy, json!({"format": "lazymkv sessions v1", "sessions": [serde_json::to_value(&shows).unwrap()]}));
+    let ctx = Ctx::for_test(&h.job_dir(&id));
+    let read = read_sessions(&ctx, &h.job_dir(&id).join("sessions.json")).map_err(|refused| refused.line);
+    assert_eq!(read, Ok(vec![shows]), "the copy reads as the replay reads it");
+}
+
+/// T42-R10: a film's plan names no show, so its job folder holds no sessions.json. A copy an earlier Plan of the job
+/// left is removed when Plan runs again after a restart; the job files as before.
+#[test]
+fn a_film_job_leaves_no_sessions_file() {
+    let h = with_shows(&[], json!({}));
+    store_session(&h, &stored_session(900999, 1, &[1]));
+    h.insert("tok0", DISC);
+    h.run_until("Scanned");
+    let id = job_of(&h, DISC);
+    let copy = h.job_dir(&id).join("sessions.json");
+    fs::write(&copy, r#"{"format": "lazymkv sessions v1", "sessions": []}"#).unwrap();
+    h.restart();
+    h.wait("the job ends", |h| ["Filed", "NeedsReview", "Failed"].contains(&h.state_of(&id).as_str()));
+    h.settle();
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(plan_of(&h, &id).kind, Kind::Movie);
+    assert!(!copy.exists());
+}
+
+/// T42-R11, Z4-2, Review Focus 1: a session file of bad JSON fails no job. The mapped disc files its episodes, the
+/// file is left as it was, and engine.log names it with sentence 11.
+#[test]
+fn a_damaged_session_file_fails_no_job() {
+    let h = with_shows(&["tv-mapped-season"], json!({}));
+    let dir = h.data().join("sessions");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("900201-s01.json"), "{ not JSON").unwrap();
+    let id = run_job(&h, DISC);
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(files_under(&h.shows()).len(), 3, "{:?}", files_under(&h.shows()));
+    assert_eq!(fs::read_to_string(dir.join("900201-s01.json")).unwrap(), "{ not JSON");
+    let log = h.engine_log();
+    assert!(log.lines().any(|line| line.contains("sessions: 900201-s01.json is not read: ")), "{log}");
 }

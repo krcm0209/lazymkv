@@ -40,7 +40,7 @@ use serde_json::Value;
 
 use crate::arrival::{chain_inputs, reviewed_identity};
 use crate::owner::JobContext;
-use crate::steps::{bounded_listing, Unlisted};
+use crate::steps::{bounded_listing, Unlisted, SESSIONS_COPY};
 use crate::staged::tuning_dir;
 use crate::store::STATE_FILE;
 
@@ -312,7 +312,7 @@ pub(crate) fn replay_options(job_dir: &Path) -> PlanOptions {
         remembered: given("remembered.json"),
         overrides: given(REVIEW_FILE),
         again: given(STATE_FILE),
-        sessions: given("sessions.json").filter(|path| read_sessions(&Ctx::from_process(), path).is_ok()),
+        sessions: given(SESSIONS_COPY).filter(|path| read_sessions(&Ctx::from_process(), path).is_ok()),
     }
 }
 

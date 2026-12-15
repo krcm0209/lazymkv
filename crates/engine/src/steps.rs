@@ -25,8 +25,10 @@ use lazymkv_core::decision::{
 use lazymkv_core::disc::{disc, equal_titles, match_in_copy, same_scan_title, Disc, Title, TitleSource};
 use lazymkv_core::ipc::{job_summary, OutputStream, CANCELLED};
 use lazymkv_core::job::{decision_done, Action, Event, Failure, FailureClass, OutputCause, State, Tool};
+use lazymkv_core::lookup::tmdb::TmdbKind;
 use lazymkv_core::naming::NamedPath;
 use lazymkv_core::plan::movie::LibraryFacts;
+use lazymkv_core::plan::tv::SeasonSession;
 use lazymkv_core::plan::{
     fallen_back, offering, plan, Kind, Mode, Plan, PlanInputs, PlannedRole, PlannedTitle, MADE_AGAIN,
 };
@@ -34,7 +36,7 @@ use lazymkv_core::profile::{
     make_job_profile, ProfileError, ALL_TRACKS_SELECTION, FALLBACK_PROFILE_FILE, FALLBACK_SELECTION, JOB_PROFILE_FILE,
 };
 use lazymkv_core::reconcile::RIP_LOG_NAMES;
-use lazymkv_core::record::{FiledFile, JobRecord, TitleRecord};
+use lazymkv_core::record::{FiledFile, JobRecord, TitleRecord, SESSIONS_FILE_FORMAT};
 use lazymkv_core::recording::files::{FfprobeStreams, MkvmergeIdent, Selection};
 use lazymkv_core::remembered::{Collision, Overrides, Remembered};
 use lazymkv_core::review::{sorted_unique, Note, Noted, ReviewReason};
@@ -222,6 +224,10 @@ fn new_title(planned: &PlannedTitle) -> TitleRecord {
 
 /// The copy's output in the job folder, `backup.txt` (T36-R11). Def: T36-7. Use: T36-7, T36-8.
 pub(crate) const COPY_OUTPUT: &str = "backup.txt";
+
+/// The stored sessions of the plan's show in the job folder, `sessions.json`, which the Plan step writes and a replay
+/// reads as `--sessions` (T42-R10, T42-R20). Def: phase 4 pull request 2, Task 7. Use: `file_phase::replay_options`.
+pub(crate) const SESSIONS_COPY: &str = "sessions.json";
 
 /// The copy's scan in the job folder, `copy-scan.txt`, which the extraction reads (T36-E10). Def: T36-7. Use: T36-7,
 /// T36-10.
@@ -1553,7 +1559,9 @@ impl Step<'_> {
     /// when the copy cannot be written (`<path>: <error>` in job.log), a copy an earlier Plan of the job left there is
     /// removed, so the job folder never holds a remembered file the plan did not use, unless that copy can be neither
     /// replaced nor removed, both errors then in job.log (review round 1, the prerequisite of V14; the final review's
-    /// C7).
+    /// C7). The stored season sessions are handed to the planner as they are, each file that does not read named in
+    /// engine.log (sentence 11), and those of the plan's show copied to `<job>/sessions.json` (`copy_sessions`;
+    /// phase 4 design, part 7.3; T42-R10, T42-R11).
     fn plan(&self) -> Outcome {
         let failed = |failure| Event::PlanFailed { failure };
         let record = &self.job.record;
@@ -1589,6 +1597,11 @@ impl Step<'_> {
                 None
             }
         };
+        // T42-R10, T42-R11: every stored session, as it is; the planner releases this disc's own entries (T42-R7).
+        let stored = self.steps.store.sessions();
+        for (id, error) in &stored.unreadable {
+            self.steps.store.log(&format!("sessions: {id}.json is not read: {error}"));
+        }
         let planned = plan(&PlanInputs {
             disc: &typed,
             fingerprint: Some(&record.fingerprint),
@@ -1597,11 +1610,12 @@ impl Step<'_> {
             remembered: remembered.as_ref(),
             overrides: None,
             earlier: None,
-            sessions: &[],
+            sessions: &stored.sessions,
             library: &LibraryFacts::default(),
             settings: &self.job.settings,
         })
         .map_err(|error| unknown(failed, error))?;
+        self.copy_sessions(&planned, &stored.sessions);
         let mode = planned.mode;
         let titles: Vec<TitleRecord> = planned.titles.iter().map(new_title).collect();
         if !self.post_edit(move |record| {
@@ -1634,7 +1648,45 @@ impl Step<'_> {
     /// Removes `<job>/remembered.json`, the copy an earlier Plan of the job made, when it is there; a removal that
     /// fails writes `<path>: <error>` in job.log (review round 1, the prerequisite of V14).
     fn drop_remembered_copy(&self) {
-        let path = self.job.job_dir.join("remembered.json");
+        self.drop_job_file("remembered.json");
+    }
+
+    /// Writes `<job>/sessions.json` (phase 4 design, part 7.3; T42-R10): the stored sessions of the plan's show as Plan
+    /// read them and handed them to the planner, in show and season order, as
+    /// `{"format": "lazymkv sessions v1", "sessions": [...]}`, the layout `--sessions` reads in a replay. A plan that
+    /// is not TV, or names no TMDb show, leaves no file: an older one is removed. A write that fails is
+    /// `<path>: <error>` in job.log and the older copy is removed; nothing fails the step (Z4-2).
+    fn copy_sessions(&self, planned: &Plan, sessions: &[SeasonSession]) {
+        /// The job folder's sessions.json.
+        #[derive(serde::Serialize)]
+        struct Copy<'a> {
+            format: &'static str,
+            sessions: Vec<&'a SeasonSession>,
+        }
+        let show = planned.identity.tmdb.filter(|tmdb| planned.kind == Kind::Tv && tmdb.kind == TmdbKind::Tv);
+        let Some(show) = show else {
+            self.drop_job_file(SESSIONS_COPY);
+            return;
+        };
+        let copy = Copy {
+            format: SESSIONS_FILE_FORMAT,
+            sessions: sessions.iter().filter(|session| session.show_id == show.id).collect(),
+        };
+        let path = self.job.job_dir.join(SESSIONS_COPY);
+        let written = serde_json::to_vec_pretty(&copy).map_err(io::Error::from).and_then(|mut bytes| {
+            bytes.push(b'\n');
+            write_atomic(&path, &bytes)
+        });
+        if let Err(error) = written {
+            self.log(&format!("{}: {error}", path.display()));
+            // An older copy left in place would hand a replay sessions this plan was not given.
+            self.drop_job_file(SESSIONS_COPY);
+        }
+    }
+
+    /// Removes `<job>/<name>` when it is there; a removal that fails writes `<path>: <error>` in job.log.
+    fn drop_job_file(&self, name: &str) {
+        let path = self.job.job_dir.join(name);
         match fs::remove_file(&path) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => self.log(&format!("{}: {error}", path.display())),
             _ => {}
