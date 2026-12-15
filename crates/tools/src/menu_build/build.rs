@@ -22,7 +22,7 @@ use serde_json::{json, Map, Value};
 use super::picture::read_png;
 use super::{
     apply_replays, check_entries, confirm, create_map, disputed, fail, inside, load_map, merge_explorer, needs_guard,
-    session_log, BuildError, Checked, Checks, ReplayRun,
+    session_log, BuildError, CheckEntry, Checked, Checks, ReplayRun,
 };
 
 /// The form word the inputs file must carry.
@@ -346,24 +346,29 @@ fn is_shot(name: &str) -> bool {
     (1..=2).contains(&letters) && (1..=3).contains(&digits) && b[letters..].iter().all(u8::is_ascii_digit)
 }
 
-/// Whether the check session's label frame can be read, as the trial's `_frame` finds it: the session's folder is a
+/// The check session's label frame when it can be read, as the trial's `_frame` finds it: the session's folder is a
 /// real folder inside `sessions` (not a link) whose log `session_log` reads; the shot is the check's `label_shot`, or
 /// the log's default shot for Play or when there is none; the name fits the shot pattern; and the full-size
-/// `<shot>.png` there reads as a picture. Def: PF-6.
-fn frame_readable(sessions: &Path, id: &str, checked: &Checked) -> bool {
+/// `<shot>.png` there reads as a picture. The path is built from `sessions` as it is spelled. Def: PF-6.
+fn frame_png(sessions: &Path, id: &str, checked: &Checked) -> Option<PathBuf> {
     let dir = sessions.join(&checked.session);
     let is_folder = fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir());
-    let Some(real) = inside(sessions, &dir).filter(|_| is_folder) else {
-        return false;
-    };
-    let Ok(log) = session_log(&real) else {
-        return false;
-    };
+    let real = inside(sessions, &dir).filter(|_| is_folder)?;
+    let log = session_log(&real).ok()?;
     let shot = match (&checked.label_shot, id) {
         (Some(shot), id) if id != PLAY => Some(shot.clone()),
         _ => default_shot(&log),
-    };
-    shot.is_some_and(|shot| is_shot(&shot) && read_png(&real.join(format!("{shot}.png"))).is_some())
+    }
+    .filter(|shot| is_shot(shot))?;
+    let name = format!("{shot}.png");
+    read_png(&real.join(&name))?;
+    Some(dir.join(name))
+}
+
+/// Whether the check session's label frame can be read (see `frame_png`).
+#[cfg(test)]
+fn frame_readable(sessions: &Path, id: &str, checked: &Checked) -> bool {
+    frame_png(sessions, id, checked).is_some()
 }
 
 /// The folders above `out` that do not exist yet, innermost first.
@@ -382,7 +387,319 @@ fn take_away(out: &Path, parents: &[PathBuf]) {
     }
 }
 
-/// Runs every stage the inputs hold, in the order explore, select, check, guard, confirm, replay, and leaves the map
+/// What `Build::explore` starts from: the new map's names and the folders the explorer worked in. Def: FR-1.
+pub struct BuildStart<'a> {
+    /// The disc's slug for the new map.
+    pub slug: &'a str,
+    /// The disc's ID hash for the new map, if known.
+    pub disc_id_sha1: Option<&'a str>,
+    /// The disc's listing signature for the new map, if known.
+    pub listing_sig: Option<&'a str>,
+    /// The map's `made` section, stored as given (an object).
+    pub made: Value,
+    /// The folder that holds every session folder.
+    pub sessions: &'a Path,
+    /// The explorer's folder (below `sessions`) and answer file.
+    pub explorer: &'a ExplorerInput,
+}
+
+/// A check session's full-size picture of the label's frame: `<shot>.png` in that session's folder, as `sessions`
+/// is spelled. Def: FR-1.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Frame {
+    /// The id the frame belongs to.
+    pub id: String,
+    /// The picture, which reads.
+    pub png: PathBuf,
+}
+
+/// How far a build has come; the order the stages are taken in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Step {
+    Explored,
+    Selected,
+    Checked,
+    Thirds,
+    Confirmed,
+    Replayed,
+}
+
+/// The sentence of a stage called out of its order.
+const OUT_OF_ORDER: &str = "the stages are out of order";
+
+/// A build in progress: `build_all`'s stages as calls that keep their state between them, so that a caller can do
+/// something (start an agent program) between two of them. Taken in the order `explore`, `select`, `check`,
+/// `third_readings`, `confirm`, `replay`; a call out of its order is refused and changes nothing. Def: FR-1.
+pub struct Build {
+    out: PathBuf,
+    sessions: PathBuf,
+    explorer_folder: PathBuf,
+    label_shots: BTreeMap<(String, String), String>,
+    ids: Vec<String>,
+    lines: Vec<String>,
+    step: Step,
+    /// Set when `select` ended the build well; no later stage runs.
+    ended: bool,
+    checks: Checks,
+    not_checked: Vec<String>,
+    check_folders: Vec<PathBuf>,
+    in_dispute: Vec<Frame>,
+    thirds: BTreeMap<String, ReadingRow>,
+    checked: Vec<String>,
+}
+
+impl Build {
+    /// Stage 1, explore: the explorer's answer is read first (a bad answer makes no folder), then the empty map is
+    /// made in `out` (which must not exist) and the answer merged. A failure takes `out` away again. Def: FR-1.
+    pub fn explore(start: BuildStart, out: &Path) -> Result<Build, BuildFailure> {
+        let explorer = read_answer(&start.explorer.answer, "explorer", parse_explorer).map_err(at("explore", &[]))?;
+        let sessions = start.sessions;
+        if !fs::metadata(sessions).is_ok_and(|m| m.is_dir()) {
+            return Err(at("explore", &[])(fail("the sessions folder is missing")));
+        }
+        let Some(explorer_folder) = real_session(sessions, &start.explorer.folder).filter(|real| real.is_dir()) else {
+            return Err(at("explore", &[])(fail("the explorer's sessions folder is missing")));
+        };
+        let parents = missing_parents(out);
+        create_map(out, start.slug, start.disc_id_sha1, start.listing_sig, start.made).map_err(at("explore", &[]))?;
+        let explored = match merge_explorer(out, &explorer, sessions, &start.explorer.folder) {
+            Ok(report) => report,
+            Err(error) => {
+                take_away(out, &parents);
+                return Err(at("explore", &[])(error));
+            }
+        };
+        let lines = vec![format!("explore choices={} dropped={}", explored.choices_found, explored.claims_dropped)];
+        Ok(Build {
+            out: out.to_path_buf(),
+            sessions: sessions.to_path_buf(),
+            explorer_folder,
+            label_shots: explored.label_shots,
+            ids: Vec::new(),
+            lines,
+            step: Step::Explored,
+            ended: false,
+            checks: Checks::new(),
+            not_checked: Vec::new(),
+            check_folders: Vec::new(),
+            in_dispute: Vec::new(),
+            thirds: BTreeMap::new(),
+            checked: Vec::new(),
+        })
+    }
+
+    /// The refusal of a call at `stage` unless the build is at one of `steps` and has not ended.
+    fn ready(&self, stage: &'static str, steps: std::ops::RangeInclusive<Step>) -> Result<(), BuildFailure> {
+        if self.ended || !steps.contains(&self.step) {
+            return Err(at(stage, &self.lines)(fail(OUT_OF_ORDER)));
+        }
+        Ok(())
+    }
+
+    /// Stage 2, select: `Some("no role choice")` or `Some("play has no effect")` when the build ends well here.
+    pub fn select(&mut self) -> Result<Option<&'static str>, BuildFailure> {
+        self.ready("select", Step::Explored..=Step::Explored)?;
+        let selection = relevant(&load_map(&self.out).map_err(at("select", &self.lines))?);
+        self.lines.push(format!("select ids={} streams={}", selection.ids.len(), selection.numbers.len()));
+        self.step = Step::Selected;
+        let ids = selection.ids;
+        let reason = if !ids.iter().any(|id| id != PLAY) {
+            Some("no role choice")
+        } else if !ids.iter().any(|id| id == PLAY) {
+            Some("play has no effect")
+        } else {
+            None
+        };
+        self.ended = reason.is_some();
+        self.ids = ids;
+        Ok(reason)
+    }
+
+    /// What the checker is bound to: the selected ids but Play, each with its script and label shot.
+    pub fn check_entries(&self) -> Result<Vec<CheckEntry>, BuildFailure> {
+        self.ready("check", Step::Selected..=Step::Replayed)?;
+        check_entries(&self.out, &self.label_shots, &self.ids).map_err(at("check", &self.lines))
+    }
+
+    /// Stage 3, check: binds the checker's answer and sessions to the ids; each selected id but Play is checked only
+    /// when it has a script, a session and a row in the answer, Play when `checker.sessions` names a session. The
+    /// others are kept as `not checked`. Refuses a check session inside the explorer's folder (FR-2).
+    pub fn check(&mut self, checker: &CheckerInput) -> Result<(), BuildFailure> {
+        self.ready("check", Step::Selected..=Step::Selected)?;
+        let (lines, ids) = (&self.lines, &self.ids);
+        let rows: BTreeMap<String, CheckRow> = match &checker.answer {
+            Some(path) => read_answer(path, "checker", parse_checker)
+                .map_err(at("check", lines))?
+                .into_iter()
+                .map(|row| (row.id.clone(), row))
+                .collect(),
+            None => BTreeMap::new(),
+        };
+        let entries = check_entries(&self.out, &self.label_shots, ids).map_err(at("check", lines))?;
+        let mut checks = Checks::new();
+        let mut not_checked: Vec<String> = Vec::new();
+        for id in ids.iter().filter(|id| id.as_str() != PLAY) {
+            let found = (entries.iter().find(|e| &e.id == id), checker.sessions.get(id), rows.get(id));
+            match found {
+                (Some(entry), Some(session), Some(row)) => {
+                    let (session, row) = (session.clone(), Some(row.clone()));
+                    checks.insert(id.clone(), Checked { session, row, label_shot: entry.label_shot.clone() });
+                }
+                _ => not_checked.push(id.clone()),
+            }
+        }
+        match checker.sessions.get(PLAY) {
+            Some(session) => {
+                checks.insert(PLAY.to_string(), Checked { session: session.clone(), row: None, label_shot: None });
+            }
+            None => not_checked.push(PLAY.to_string()),
+        }
+        // The real paths of the check sessions: none may be the explorer's own (FR-2).
+        let mut check_folders: Vec<PathBuf> = Vec::new();
+        for (id, checked) in &checks {
+            let Some(real) = real_session(&self.sessions, &checked.session) else { continue };
+            if real.starts_with(&self.explorer_folder) {
+                let reason = format!("the check session of {id} is inside the explorer's folder");
+                return Err(at("check", lines)(fail(reason)));
+            }
+            check_folders.push(real);
+        }
+        let mut in_dispute = Vec::new();
+        for id in disputed(&self.out, &checks).map_err(at("check", lines))? {
+            if let Some(png) = frame_png(&self.sessions, &id, &checks[&id]) {
+                in_dispute.push(Frame { id, png });
+            }
+        }
+        self.checks = checks;
+        self.not_checked = not_checked;
+        self.check_folders = check_folders;
+        self.in_dispute = in_dispute;
+        self.step = Step::Checked;
+        Ok(())
+    }
+
+    /// The ids in dispute whose frame reads, in the map's order.
+    pub fn disputed(&self) -> Result<Vec<Frame>, BuildFailure> {
+        self.ready("check", Step::Checked..=Step::Thirds)?;
+        Ok(self.in_dispute.clone())
+    }
+
+    /// Stage 3b, the third readings: `reader` is read only when `disputed` is not empty; only the readings of ids in
+    /// dispute are kept.
+    pub fn third_readings(&mut self, reader: Option<&Path>) -> Result<(), BuildFailure> {
+        self.ready("check", Step::Checked..=Step::Checked)?;
+        let mut thirds: BTreeMap<String, ReadingRow> = BTreeMap::new();
+        if let (Some(path), false) = (reader, self.in_dispute.is_empty()) {
+            for reading in read_answer(path, "reader", parse_reader).map_err(at("check", &self.lines))? {
+                if self.in_dispute.iter().any(|frame| frame.id == reading.id) {
+                    thirds.insert(reading.id.clone(), reading);
+                }
+            }
+        }
+        self.thirds = thirds;
+        self.step = Step::Thirds;
+        Ok(())
+    }
+
+    /// The ids `needs_guard` gives, in the map's order.
+    fn guarded(&self) -> Result<Vec<String>, BuildFailure> {
+        needs_guard(&self.out, &self.checks, &self.thirds).map_err(at("guard", &self.lines))
+    }
+
+    /// The ids the guard must read whose frame reads. Never Play.
+    pub fn guard_frames(&self) -> Result<Vec<Frame>, BuildFailure> {
+        self.ready("guard", Step::Thirds..=Step::Thirds)?;
+        Ok(self
+            .guarded()?
+            .into_iter()
+            .filter(|id| id != PLAY)
+            .filter_map(|id| {
+                let png = frame_png(&self.sessions, &id, &self.checks[&id])?;
+                Some(Frame { id, png })
+            })
+            .collect())
+    }
+
+    /// Stage 5 and 6, guard and confirm: each id `needs_guard` gives gets the roles of its guard lines when there are
+    /// lines and a readable frame, else none (lines for other ids are ignored). Gives the checked ids, which are the
+    /// ones to replay.
+    pub fn confirm(&mut self, guard: &BTreeMap<String, GuardLines>) -> Result<Vec<String>, BuildFailure> {
+        self.ready("confirm", Step::Thirds..=Step::Thirds)?;
+        let mut roles = BTreeMap::new();
+        for id in self.guarded()? {
+            let found = match guard.get(&id) {
+                Some(found) if frame_png(&self.sessions, &id, &self.checks[&id]).is_some() => guard_roles(found),
+                _ => Vec::new(),
+            };
+            roles.insert(id, found);
+        }
+        let report = confirm(&self.out, &self.sessions, &self.checks, &self.thirds, &roles)
+            .map_err(at("confirm", &self.lines))?;
+        let mut kept: Vec<&str> = self.not_checked.iter().map(String::as_str).collect();
+        kept.extend(report.kept.keys().map(String::as_str).filter(|id| !self.not_checked.iter().any(|n| n == id)));
+        self.lines.push(format!(
+            "confirm checked={} kept={} relabelled={} split={}",
+            report.checked.len(),
+            kept.len(),
+            report.relabelled.len(),
+            report.split.len()
+        ));
+        self.checked = report.checked;
+        self.step = Step::Confirmed;
+        Ok(self.checked.clone())
+    }
+
+    /// Stage 7, replay: only the ids `confirm` checked are replayed, each with its runs; an id without runs is left
+    /// out. Refuses a replay session inside the explorer's folder, and one that is also a check session (FR-2).
+    pub fn replay(&mut self, runs: &BTreeMap<String, Vec<ReplayRun>>) -> Result<(), BuildFailure> {
+        self.ready("replay", Step::Confirmed..=Step::Confirmed)?;
+        let runs: BTreeMap<String, Vec<ReplayRun>> = self
+            .checked
+            .iter()
+            .filter_map(|id| runs.get(id).filter(|runs| !runs.is_empty()).map(|runs| (id.clone(), runs.clone())))
+            .collect();
+        for (id, given) in &runs {
+            for run in given {
+                let Some(real) = real_session(&self.sessions, &run.session) else { continue };
+                let reason = if real.starts_with(&self.explorer_folder) {
+                    format!("a replay session of {id} is inside the explorer's folder")
+                } else if self.check_folders.contains(&real) {
+                    format!("a replay session of {id} is also a check session")
+                } else {
+                    continue;
+                };
+                return Err(at("replay", &self.lines)(fail(reason)));
+            }
+        }
+        let (replayed, failed) = if runs.is_empty() {
+            (0, 0)
+        } else {
+            let done = apply_replays(&self.out, &self.sessions, &runs).map_err(at("replay", &self.lines))?;
+            (done.replayed.len(), done.failed.len())
+        };
+        self.lines.push(format!("replay replayed={replayed} failed={failed}"));
+        self.step = Step::Replayed;
+        Ok(())
+    }
+
+    /// The last stage that ran: `explore`, `select`, `check`, `confirm` or `replay`.
+    pub fn stage(&self) -> &'static str {
+        match self.step {
+            Step::Explored => "explore",
+            Step::Selected => "select",
+            Step::Checked | Step::Thirds => "check",
+            Step::Confirmed => "confirm",
+            Step::Replayed => "replay",
+        }
+    }
+
+    /// The lines of the stages that ran, in order.
+    pub fn lines(&self) -> &[String] {
+        &self.lines
+    }
+}
+
+/// Runs every stage the inputs hold (as the stages of `Build`), in the order explore, select, check, guard, confirm, replay, and leaves the map
 /// folder `out` (which must not exist). The wiring is the trial runner's (PF-6):
 ///
 /// 1. explore: the explorer's answer is read first (a bad answer makes no folder), then the empty map is made and the
@@ -410,144 +727,32 @@ fn take_away(out: &Path, parents: &[PathBuf]) {
 /// the stage, the reason and the lines of the stages before it (`BuildFailure`). Nothing is printed. Def: PF-6,
 /// PF-10, MB-13, FR-1.
 pub fn build_all(inputs: &BuildInputs, out: &Path) -> Result<BuildOutcome, BuildFailure> {
-    let explorer = read_answer(&inputs.explorer.answer, "explorer", parse_explorer).map_err(at("explore", &[]))?;
-    let sessions = &inputs.sessions;
-    if !fs::metadata(sessions).is_ok_and(|m| m.is_dir()) {
-        return Err(at("explore", &[])(fail("the sessions folder is missing")));
-    }
-    let Some(explorer_folder) = real_session(sessions, &inputs.explorer.folder).filter(|real| real.is_dir()) else {
-        return Err(at("explore", &[])(fail("the explorer's sessions folder is missing")));
+    let start = BuildStart {
+        slug: &inputs.slug,
+        disc_id_sha1: inputs.disc_id_sha1.as_deref(),
+        listing_sig: inputs.listing_sig.as_deref(),
+        made: inputs.made.clone(),
+        sessions: &inputs.sessions,
+        explorer: &inputs.explorer,
     };
-    let parents = missing_parents(out);
-    create_map(out, &inputs.slug, inputs.disc_id_sha1.as_deref(), inputs.listing_sig.as_deref(), inputs.made.clone())
-        .map_err(at("explore", &[]))?;
-    let explored = match merge_explorer(out, &explorer, sessions, &inputs.explorer.folder) {
-        Ok(report) => report,
-        Err(error) => {
-            take_away(out, &parents);
-            return Err(at("explore", &[])(error));
-        }
+    let mut build = Build::explore(start, out)?;
+    let ended = |build: &Build, reason| BuildOutcome {
+        stage: build.stage(),
+        reason,
+        lines: build.lines().to_vec(),
     };
-    let mut lines = vec![format!("explore choices={} dropped={}", explored.choices_found, explored.claims_dropped)];
-    let ended = |stage, reason, lines| -> Result<BuildOutcome, BuildFailure> {
-        Ok(BuildOutcome { stage, reason, lines })
+    let reason = build.select()?;
+    let Some(checker) = inputs.checker.as_ref().filter(|_| reason.is_none()) else {
+        return Ok(ended(&build, reason));
     };
-
-    let selection = relevant(&load_map(out).map_err(at("select", &lines))?);
-    lines.push(format!("select ids={} streams={}", selection.ids.len(), selection.numbers.len()));
-    let ids = &selection.ids;
-    if !ids.iter().any(|id| id != PLAY) {
-        return ended("select", Some("no role choice"), lines);
-    }
-    if !ids.iter().any(|id| id == PLAY) {
-        return ended("select", Some("play has no effect"), lines);
-    }
-    let Some(checker) = &inputs.checker else {
-        return ended("select", None, lines);
-    };
-
-    let rows: BTreeMap<String, CheckRow> = match &checker.answer {
-        Some(path) => read_answer(path, "checker", parse_checker)
-            .map_err(at("check", &lines))?
-            .into_iter()
-            .map(|row| (row.id.clone(), row))
-            .collect(),
-        None => BTreeMap::new(),
-    };
-    let entries = check_entries(out, &explored.label_shots, ids).map_err(at("check", &lines))?;
-    let mut checks = Checks::new();
-    let mut not_checked: Vec<String> = Vec::new();
-    for id in ids.iter().filter(|id| id.as_str() != PLAY) {
-        let found = (entries.iter().find(|e| &e.id == id), checker.sessions.get(id), rows.get(id));
-        match found {
-            (Some(entry), Some(session), Some(row)) => {
-                let (session, row) = (session.clone(), Some(row.clone()));
-                checks.insert(id.clone(), Checked { session, row, label_shot: entry.label_shot.clone() });
-            }
-            _ => not_checked.push(id.clone()),
-        }
-    }
-    match checker.sessions.get(PLAY) {
-        Some(session) => {
-            checks.insert(PLAY.to_string(), Checked { session: session.clone(), row: None, label_shot: None });
-        }
-        None => not_checked.push(PLAY.to_string()),
-    }
-    // The real paths of the check sessions: none may be the explorer's own (FR-2).
-    let mut check_folders: Vec<PathBuf> = Vec::new();
-    for (id, checked) in &checks {
-        let Some(real) = real_session(sessions, &checked.session) else { continue };
-        if real.starts_with(&explorer_folder) {
-            let reason = format!("the check session of {id} is inside the explorer's folder");
-            return Err(at("check", &lines)(fail(reason)));
-        }
-        check_folders.push(real);
-    }
-
-    let in_dispute: Vec<String> = disputed(out, &checks)
-        .map_err(at("check", &lines))?
-        .into_iter()
-        .filter(|id| frame_readable(sessions, id, &checks[id]))
-        .collect();
-    let mut thirds: BTreeMap<String, ReadingRow> = BTreeMap::new();
-    if let (Some(path), false) = (&inputs.reader, in_dispute.is_empty()) {
-        for reading in read_answer(path, "reader", parse_reader).map_err(at("check", &lines))? {
-            if in_dispute.contains(&reading.id) {
-                thirds.insert(reading.id.clone(), reading);
-            }
-        }
-    }
-
-    let mut guard = BTreeMap::new();
-    for id in needs_guard(out, &checks, &thirds).map_err(at("guard", &lines))? {
-        let roles = match inputs.guard.get(&id) {
-            Some(found) if frame_readable(sessions, &id, &checks[&id]) => guard_roles(found),
-            _ => Vec::new(),
-        };
-        guard.insert(id, roles);
-    }
-
-    let report = confirm(out, sessions, &checks, &thirds, &guard).map_err(at("confirm", &lines))?;
-    let mut kept: Vec<&str> = not_checked.iter().map(String::as_str).collect();
-    kept.extend(report.kept.keys().map(String::as_str).filter(|id| !not_checked.iter().any(|n| n == id)));
-    lines.push(format!(
-        "confirm checked={} kept={} relabelled={} split={}",
-        report.checked.len(),
-        kept.len(),
-        report.relabelled.len(),
-        report.split.len()
-    ));
+    build.check(checker)?;
+    build.third_readings(inputs.reader.as_deref())?;
+    build.confirm(&inputs.guard)?;
     let Some(given) = &inputs.replays else {
-        return ended("confirm", None, lines);
+        return Ok(ended(&build, None));
     };
-
-    let runs: BTreeMap<String, Vec<ReplayRun>> = report
-        .checked
-        .iter()
-        .filter_map(|id| given.get(id).filter(|runs| !runs.is_empty()).map(|runs| (id.clone(), runs.clone())))
-        .collect();
-    // No replay session may be the explorer's own or a check session (FR-2).
-    for (id, given) in &runs {
-        for run in given {
-            let Some(real) = real_session(sessions, &run.session) else { continue };
-            let reason = if real.starts_with(&explorer_folder) {
-                format!("a replay session of {id} is inside the explorer's folder")
-            } else if check_folders.contains(&real) {
-                format!("a replay session of {id} is also a check session")
-            } else {
-                continue;
-            };
-            return Err(at("replay", &lines)(fail(reason)));
-        }
-    }
-    let (replayed, failed) = if runs.is_empty() {
-        (0, 0)
-    } else {
-        let done = apply_replays(out, sessions, &runs).map_err(at("replay", &lines))?;
-        (done.replayed.len(), done.failed.len())
-    };
-    lines.push(format!("replay replayed={replayed} failed={failed}"));
-    ended("replay", None, lines)
+    build.replay(given)?;
+    Ok(ended(&build, None))
 }
 
 #[cfg(test)]
@@ -1204,5 +1409,156 @@ mod tests {
         assert_eq!(read_inputs(&path).unwrap_err().0, "the inputs file: `the file` is not an object");
         fs::File::create(&path).unwrap().set_len(INPUTS_MAX_BYTES + 1).unwrap();
         assert_eq!(read_inputs(&path).unwrap_err().0, "the inputs file is over the size limit");
+    }
+
+    fn start(inputs: &BuildInputs) -> BuildStart<'_> {
+        BuildStart {
+            slug: &inputs.slug,
+            disc_id_sha1: inputs.disc_id_sha1.as_deref(),
+            listing_sig: inputs.listing_sig.as_deref(),
+            made: inputs.made.clone(),
+            sessions: &inputs.sessions,
+            explorer: &inputs.explorer,
+        }
+    }
+
+    /// Every file below `dir`: its relative path and its bytes.
+    fn listing(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+        fn walk(root: &Path, dir: &Path, into: &mut BTreeMap<String, Vec<u8>>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(root, &path, into);
+                } else {
+                    let rel = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+                    into.insert(rel, fs::read(&path).unwrap());
+                }
+            }
+        }
+        let mut into = BTreeMap::new();
+        walk(dir, dir, &mut into);
+        into
+    }
+
+    #[test]
+    fn the_stages_one_by_one_give_what_build_all_gives() {
+        let world = World::new("stages-one-by-one");
+        let inputs = world.inputs();
+        let (a, b) = (world.scratch.0.join("a"), world.scratch.0.join("b"));
+        let outcome = build_all(&inputs, &a).unwrap();
+        let mut build = Build::explore(start(&inputs), &b).unwrap();
+        assert_eq!(build.select().unwrap(), None);
+        build.check(inputs.checker.as_ref().unwrap()).unwrap();
+        build.third_readings(inputs.reader.as_deref()).unwrap();
+        let checked = build.confirm(&inputs.guard).unwrap();
+        assert!(checked.iter().any(|id| id == "play"));
+        build.replay(inputs.replays.as_ref().unwrap()).unwrap();
+        assert_eq!((build.stage(), build.lines()), (outcome.stage, &outcome.lines[..]));
+        assert_eq!(fs::read(a.join("menu-map.json")).unwrap(), fs::read(b.join("menu-map.json")).unwrap());
+        assert_eq!(listing(&a), listing(&b));
+    }
+
+    #[test]
+    fn a_stage_called_out_of_its_order_is_refused_and_changes_nothing() {
+        let world = World::new("stages-out-of-order");
+        let inputs = world.inputs();
+        let mut build = Build::explore(start(&inputs), &world.out()).unwrap();
+        let before = listing(&world.out());
+        let error = build.check(inputs.checker.as_ref().unwrap()).unwrap_err();
+        assert_eq!((error.stage, error.reason.as_str()), ("check", "the stages are out of order"));
+        assert_eq!(error.lines, ["explore choices=2 dropped=0"]);
+        assert!(build.confirm(&inputs.guard).is_err());
+        assert!(build.replay(inputs.replays.as_ref().unwrap()).is_err());
+        assert!(build.disputed().is_err());
+        assert_eq!((build.stage(), build.lines().len()), ("explore", 1));
+        assert_eq!(listing(&world.out()), before);
+        assert_eq!(build.select().unwrap(), None, "the order was not moved");
+        assert_eq!(build.select().unwrap_err().reason, "the stages are out of order");
+    }
+
+    #[test]
+    fn select_ends_the_build_when_no_choice_names_a_role() {
+        let world = World::new("stages-no-role");
+        let explorer = answer_text(
+            "explorer",
+            "choices",
+            json!([]),
+            json!({"start": {"session": "e001", "passed": [], "seconds_to_menu": null},
+                   "play": {"label": "PLAY", "session": "e002"}, "not_mapped": [], "quirks": [], "blocker": ""}),
+        );
+        put(&world.scratch.0, "answers/explorer.json", explorer);
+        let inputs = world.inputs();
+        let mut build = Build::explore(start(&inputs), &world.out()).unwrap();
+        assert_eq!(build.select().unwrap(), Some("no role choice"));
+        assert_eq!(build.stage(), "select");
+        assert!(build.check(inputs.checker.as_ref().unwrap()).is_err());
+    }
+
+    #[test]
+    fn select_ends_the_build_when_play_has_no_effect() {
+        let world = World::new("stages-play-no-effect");
+        put(&world.sessions(), "explorer-1/e002/log.txt", "");
+        let inputs = world.inputs();
+        let mut build = Build::explore(start(&inputs), &world.out()).unwrap();
+        assert_eq!(build.select().unwrap(), Some("play has no effect"));
+        assert_eq!(build.stage(), "select");
+        assert_eq!(build.lines(), ["explore choices=2 dropped=0", "select ids=1 streams=1"]);
+    }
+
+    #[test]
+    fn check_entries_carry_the_explorers_label_shot_and_never_play() {
+        let world = World::new("stages-entries");
+        let inputs = world.inputs();
+        let mut build = Build::explore(start(&inputs), &world.out()).unwrap();
+        assert_eq!(build.check_entries().unwrap_err().reason, "the stages are out of order");
+        build.select().unwrap();
+        let entries = build.check_entries().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, "c001");
+        assert_eq!(entries[0].label_shot.as_deref(), Some("a1"));
+        assert_eq!(entries[0].script, world.out().join("scripts/c001.txt"));
+        assert_eq!(build.stage(), "select", "asking does not move the order");
+    }
+
+    #[test]
+    fn a_disputed_id_whose_frame_does_not_read_gets_no_frame() {
+        let world = World::new("stages-dispute-no-frame");
+        world.write_checker("made-up other");
+        fs::remove_file(world.sessions().join("checker-1/v-c001-1/a1.png")).unwrap();
+        let inputs = world.inputs();
+        let mut build = Build::explore(start(&inputs), &world.out()).unwrap();
+        build.select().unwrap();
+        build.check(inputs.checker.as_ref().unwrap()).unwrap();
+        assert!(build.disputed().unwrap().is_empty());
+        assert!(build.guard_frames().is_err(), "the guard comes after the third readings");
+        build.third_readings(inputs.reader.as_deref()).unwrap();
+        assert!(build.guard_frames().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_guards_frames_are_the_check_sessions_full_size_pictures() {
+        let world = World::new("stages-guard-frames");
+        let inputs = world.inputs();
+        let mut build = Build::explore(start(&inputs), &world.out()).unwrap();
+        build.select().unwrap();
+        build.check(inputs.checker.as_ref().unwrap()).unwrap();
+        build.third_readings(inputs.reader.as_deref()).unwrap();
+        let frames = build.guard_frames().unwrap();
+        assert_eq!(frames.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["c001"]);
+        assert!(frames[0].png.ends_with("checker-1/v-c001-1/a1.png"));
+        assert!(frames[0].png.starts_with(world.sessions()));
+        assert!(frames[0].png.is_file());
+    }
+
+    #[test]
+    fn third_readings_without_a_dispute_read_no_answer() {
+        let world = World::new("stages-no-dispute-no-read");
+        let inputs = world.inputs();
+        let mut build = Build::explore(start(&inputs), &world.out()).unwrap();
+        build.select().unwrap();
+        build.check(inputs.checker.as_ref().unwrap()).unwrap();
+        assert!(build.disputed().unwrap().is_empty());
+        let missing = world.scratch.0.join("answers/no-such-reader.json");
+        build.third_readings(Some(&missing)).unwrap();
     }
 }
