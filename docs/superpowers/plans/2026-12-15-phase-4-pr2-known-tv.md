@@ -79,6 +79,9 @@ This plan covers pull request 2 of the design's part 14. Pull requests 3, 4 and 
 
 The plan is written for the recommended answer. Another answer changes only the tasks named.
 
+**Answered by the owner on 2026-12-15: the recommended answer ("As recommended"): 1 (a).** No task changes. The word to
+start the build (prerequisite 1) is not given by this answer.
+
 1. **When `episode_unlisted` is checked, if TMDb's season answer comes after the first plan** (the point the design's
    part 7.2 leaves to this plan). The first plan is made while the disc is scanned. The season answer it would need may
    not be there yet: TMDb may be slow or down, and today the chain asks only for the season in the disc's name, so a
