@@ -461,6 +461,38 @@ pub fn assign(session: &mut SeasonSession, fingerprint: &str, episodes: &[(u32, 
     }
 }
 
+/// T42-R4, T42-R5: every session without the disc `fingerprint`, in the order given. The fingerprint leaves `discs` and
+/// the entries it assigned leave `assigned`; a session left with no disc and no entry is left out. A session that was
+/// closed holding every episode of TMDb's count opens again when it is left short; one closed while short (the owner's
+/// close) stays closed. A session that never held the disc is returned as it was. Pure. Def: phase 4 pull request 2.
+/// Use: `season::sessions_in_force`, `plan`.
+pub fn release(sessions: &[SeasonSession], fingerprint: &str) -> Vec<SeasonSession> {
+    let complete = |session: &SeasonSession| {
+        session.episode_count.is_some_and(|count| (1..=count).all(|episode| session.get(episode).is_some()))
+    };
+    sessions
+        .iter()
+        .filter_map(|session| {
+            let held = session.discs.iter().any(|seen| seen == fingerprint)
+                || session.assigned.iter().any(|entry| entry.fingerprint == fingerprint);
+            if !held {
+                return Some(session.clone());
+            }
+            let was_full_and_closed = session.closed && complete(session);
+            let mut released = session.clone();
+            released.discs.retain(|seen| seen != fingerprint);
+            released.assigned.retain(|entry| entry.fingerprint != fingerprint);
+            if released.discs.is_empty() && released.assigned.is_empty() {
+                return None;
+            }
+            if was_full_and_closed {
+                released.closed = complete(&released);
+            }
+            Some(released)
+        })
+        .collect()
+}
+
 /// The owner's close (8.5 "or when the owner closes it"). Def: T6. Use: phase 2.
 pub fn close(session: &mut SeasonSession) {
     session.closed = true;
@@ -595,6 +627,63 @@ mod tests {
             SHOW_TITLES.iter().zip(&attrs).map(|(row, attrs)| (row.0, attrs.as_slice(), streams)).collect();
         let text = scan_text(&[(1, "Blu-ray disc"), (2, "EXAMPLE SHOW S2D3"), (32, "EXAMPLE SHOW S2D3")], &titles);
         disc(&parse(&text)).unwrap()
+    }
+
+    fn entry(episode: u32, fingerprint: &str, title: u32) -> AssignedEpisode {
+        AssignedEpisode { episode, fingerprint: fingerprint.to_string(), title }
+    }
+
+    /// A session of show 7, season 1 with these (episode, fingerprint) entries, its discs in first-seen order.
+    fn session_of(count: Option<u32>, closed: bool, entries: &[(u32, &str)]) -> SeasonSession {
+        let mut session = SeasonSession::new(7, 1, count);
+        for &(episode, fingerprint) in entries {
+            assign(&mut session, fingerprint, &[(episode, episode)]);
+        }
+        session.closed = closed;
+        session
+    }
+
+    #[test]
+    fn release_takes_a_discs_entries_and_its_fingerprint_from_every_session() {
+        let mut other_show = session_of(None, false, &[(1, "disc-one"), (2, "disc-two")]);
+        other_show.show_id = 8;
+        let sessions = [session_of(None, false, &[(1, "disc-one"), (2, "disc-two"), (3, "disc-one")]), other_show];
+        let released = release(&sessions, "disc-one");
+        assert_eq!(released.len(), 2);
+        for session in &released {
+            assert_eq!(session.discs, vec!["disc-two".to_string()]);
+            assert_eq!(session.assigned, vec![entry(2, "disc-two", 2)]);
+        }
+        assert_eq!((released[0].show_id, released[1].show_id), (7, 8));
+    }
+
+    #[test]
+    fn release_leaves_out_a_session_no_disc_is_left_in() {
+        let sessions = [session_of(None, false, &[(1, "disc-one")]), session_of(None, false, &[(1, "disc-two")])];
+        let released = release(&sessions, "disc-one");
+        assert_eq!(released, vec![sessions[1].clone()]);
+        assert_eq!(release(&released, "disc-two"), Vec::<SeasonSession>::new());
+    }
+
+    #[test]
+    fn release_opens_a_session_that_was_full_and_leaves_one_closed_while_short_closed() {
+        let full = session_of(Some(4), true, &[(1, "disc-one"), (2, "disc-one"), (3, "disc-two"), (4, "disc-two")]);
+        assert!(full.closed);
+        let opened = release(&[full], "disc-one");
+        assert_eq!(opened.len(), 1);
+        assert!(!opened[0].closed);
+        assert_eq!(opened[0].assigned.len(), 2);
+        let short = session_of(Some(4), true, &[(1, "disc-one"), (2, "disc-two")]);
+        let kept = release(&[short], "disc-one");
+        assert_eq!(kept.len(), 1);
+        assert!(kept[0].closed);
+    }
+
+    #[test]
+    fn release_of_a_disc_no_session_holds_changes_nothing() {
+        let empty = SeasonSession::new(9, 2, Some(6));
+        let sessions = [session_of(Some(2), true, &[(1, "disc-one"), (2, "disc-one")]), empty];
+        assert_eq!(release(&sessions, "disc-three"), sessions.to_vec());
     }
 
     #[test]

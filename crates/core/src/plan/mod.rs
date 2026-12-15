@@ -9,6 +9,7 @@
 
 pub mod kind;
 pub mod movie;
+pub mod season;
 pub mod tv;
 
 pub use crate::lookup::Kind;
@@ -282,6 +283,10 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
     }
     let name = inputs.lookups.name;
     let mut sentences = input_sentences(inputs);
+    // T42-R7: the disc's own entries are released from the sessions before the planner reads them.
+    let released: Option<Vec<SeasonSession>> =
+        inputs.fingerprint.map(|fingerprint| tv::release(inputs.sessions, fingerprint));
+    let sessions: &[SeasonSession] = released.as_deref().unwrap_or(inputs.sessions);
 
     // 8.3 first paragraph: the TheDiscDB record the scan's titles are matched against, the fingerprint's first (8.1).
     let discdb: Option<&DiscDbRecord> = inputs.lookups.discdb_by_fingerprint.or(inputs.lookups.discdb_by_disc_id);
@@ -399,7 +404,7 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
         (Some(found), _) => Planned::Movie(found),
         (None, Some(found)) => Planned::Tv(found),
         (None, None) => {
-            let (season, start, found) = match show.map(|show| tv::find(inputs.sessions, show.id, season_hint)) {
+            let (season, start, found) = match show.map(|show| tv::find(sessions, show.id, season_hint)) {
                 Some(Found::Session(session)) | Some(Found::SingleOpen(session)) => {
                     sentences.push(format!(
                         "season session {} gives season {} and starts the suggestions at episode {}",
@@ -415,6 +420,18 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
                 }
                 Some(Found::None) | None => (season_hint, 1, None),
             };
+            // T42-R7: the session the suggestions start from, as stored, held entries of this disc.
+            if let (Some(show), Some(fingerprint)) = (show, inputs.fingerprint) {
+                let stored = match (found, tv::find(inputs.sessions, show.id, season_hint)) {
+                    (Some(now), _) => tv::find(inputs.sessions, show.id, Some(now.season)),
+                    (None, was) => was,
+                };
+                if let Found::Session(session) | Found::SingleOpen(session) = stored {
+                    if session.assigned.iter().any(|entry| entry.fingerprint == fingerprint) {
+                        sentences.push(own_entries_do_not_count(&session.file_name()));
+                    }
+                }
+            }
             let episodes = record.and_then(|record| season.and_then(|season| record.season(season)));
             Planned::Tv(tv::unmapped(&episode_groups, season, start, episodes, found))
         }
@@ -489,7 +506,7 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
     };
     let session = match show {
         Some(show) if joins || attaches => {
-            join_session(inputs.sessions, show, record, inputs.fingerprint, &titles, joins, &mut sentences)
+            join_session(sessions, show, record, inputs.fingerprint, &titles, joins, &mut sentences)
         }
         _ => None,
     };
@@ -551,6 +568,12 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
         Some(earlier) => made_again(planned, earlier, inputs.overrides),
         None => Ok(planned),
     }
+}
+
+/// The evidence sentence (phase 4 design 8.5) for a season session whose entries of the disc being planned were
+/// released: they do not count as taken, so the suggestions start where they began. Def: phase 4 pull request 2.
+pub fn own_entries_do_not_count(session_file: &str) -> String {
+    format!("this disc's own entries in season session {session_file} do not count as taken (8.5)")
 }
 
 /// The evidence sentence of a plan made again after the rip (T34-R6). Def: phase 3 pull request 4.
@@ -2184,6 +2207,49 @@ mod tests {
             ]
         );
         assert_eq!(plan.session, None);
+    }
+
+    /// The episode numbers each planned title holds, in plan order.
+    fn episode_numbers(plan: &Plan) -> Vec<Vec<u32>> {
+        let mut numbers = Vec::new();
+        for title in &plan.titles {
+            match &title.role {
+                PlannedRole::Episode(episode) => numbers.push(episode.episodes.clone()),
+                other => panic!("{other:?}"),
+            }
+        }
+        numbers
+    }
+
+    /// The plan of an unknown TV scan of season 2 under `fingerprint`, with a stored session of the show holding
+    /// episodes 1 to 3 under "FP".
+    fn replanned_with_stored_entries(fingerprint: &str) -> Plan {
+        let disc = episodes_disc("SHOW_S2_D1", true);
+        let name = disc_name(None, disc.volume_label.as_deref());
+        let search = show_search();
+        let record = show_record(2);
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let sessions = [session_with(99, 2, None, "FP", &[(1, 7), (2, 8), (3, 9)])];
+        let mut planned_inputs = inputs(&disc, searched(name.as_ref(), &search, Some(&record)), &settings, &library);
+        planned_inputs.fingerprint = Some(fingerprint);
+        planned_inputs.sessions = &sessions;
+        run(&planned_inputs)
+    }
+
+    #[test]
+    fn a_discs_own_entries_do_not_count_as_taken_when_it_is_planned_again() {
+        let plan = replanned_with_stored_entries("FP");
+        let starts = episode_numbers(&plan);
+        assert_eq!(starts, vec![vec![1], vec![2], vec![3]]);
+        assert!(plan.evidence.sentences.contains(&own_entries_do_not_count("99-s02.json")));
+    }
+
+    #[test]
+    fn another_discs_entries_still_count_as_taken() {
+        let plan = replanned_with_stored_entries("OTHER");
+        let starts = episode_numbers(&plan);
+        assert_eq!(starts, vec![vec![4], vec![5], vec![6]]);
+        assert!(!plan.evidence.sentences.iter().any(|sentence| sentence.contains("do not count as taken")));
     }
 
     #[test]
