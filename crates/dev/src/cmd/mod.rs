@@ -25,6 +25,8 @@ pub mod census;
 pub mod menu;
 /// The `menu tree`, `menu replay` and `menu bind` verbs (agent mode step 4, pull request 2, Tasks 1, 6 and 8).
 mod menu_run;
+/// The `menu run` verb (agent mode step 5, pull request 1, Task 9).
+mod menu_agent;
 pub mod compare_job;
 /// The review sheet's reader of subtitle lines (phase 3 design, part 6.2). Def: P3-T9. Use: P3-T13, P3-T14, P3-T16.
 pub mod sheet;

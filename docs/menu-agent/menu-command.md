@@ -3,9 +3,11 @@
 This document describes the part of agent mode that lets an agent program play a disc's menu without touching
 anything else: the runtime file that tells lazymkv where the contained runtime is, the layout of the folders a session
 uses, the one command `lazymkv-menu` that the agent runs, the state file that binds the command to one role, and the
-three developer verbs `tree`, `replay` and `bind` of `lazymkv-dev menu`. It is written from the code of
+three developer verbs `tree`, `replay` and `bind` of `lazymkv-dev menu`. A fourth verb, `run`, which starts the user's
+agent program, is described last, under "The verb `menu run`". It is written from the code of
 `lazymkv-tools::menu_run` (`runtime.rs`, `session.rs`, `launch.rs`, `command.rs`, `replay.rs`, `tree.rs`) and the verbs
-in `crates/dev/src/cmd/menu_run.rs`. The notes of the pull request that built it are
+in `crates/dev/src/cmd/menu_run.rs`; the verb `run` is written from `lazymkv-tools::menu_agent` and
+`crates/dev/src/cmd/menu_agent.rs`. The notes of the pull request that built it are
 `docs/menu-agent/step-4-session-tool.md`. The rulings named here (ST-n, Tn-n) are listed there with their costs.
 Every example below is made up.
 
@@ -20,8 +22,9 @@ Every example below is made up.
 - A **role** is `explorer` (writes scripts and plays them) or `checker` (runs a map's stored scripts by id and gets
   one picture of each back).
 
-Nothing in this part starts an agent program. A session needs a launcher, and this pull request does not ship one:
-the runtime file names where the owner put it.
+Nothing in this part, up to the verb `run`, starts an agent program. A session needs a launcher, and no pull request
+ships one: the runtime file names where the owner put it. What an agent program is started with, and what its set-up
+must hold, is `docs/menu-agent/agent-harness.md`.
 
 ## The runtime file
 
@@ -444,3 +447,165 @@ state file already`, `the work folder already holds a file this bind would write
 `the program cannot be copied`, or a refusal of the state's own binding (`the state file ...`). A usage error (a missing
 argument, a role that is not `explorer` or `checker`, a `--cap` below 1, a `--maxsec` outside 1 to 3,600, an empty id in
 `--ids`, or an id that is not letters and digits only, such as one with a space) exits 2.
+
+## The verb `menu run`
+
+The fourth developer verb starts the user's own agent program (agent mode step 5, first pull request). It is a thin
+wrapper of `lazymkv_tools::menu_agent::run::run_disc`, which runs one disc: the explorer, the checker and, only for a
+reading in dispute, the reader, between the stages of the map builder. The notes are
+`docs/menu-agent/step-5-start-agent.md`; what the agent program is started with is `docs/menu-agent/agent-harness.md`.
+
+```text
+lazymkv-dev menu run [-h] RUN --runtime FILE --disc NAME --job NAME --agent FILE [--slug NAME] [--disc-id SHA1]
+    [--listing-sig SIG] [--region R] [--country C] [--menu-lang L] [--audio-lang L] [--pg-lang L] [--program FILE]
+    [--worker FILE] [--keep-sessions]
+```
+
+- `RUN` is the run folder. It must not exist and its parent must; a relative path is made full against the current
+  folder, as the other verbs do.
+- `--runtime`, `--disc` and `--job` are as for `replay` and `bind`. The job `JOB` must not exist below `ROOT/run`.
+- `--agent FILE` is a JSON file of at most 64 KiB, read as a plain file (one link, not a link). It holds the agent's
+  command: a list (the program, then its arguments) for every role, or an object with `explorer` and, when wanted,
+  `checker` and `reader`; a role without its own command takes the explorer's. In an argument, `{brief}` is replaced by
+  the full path of the role's brief and `{work}` by the full path of its work folder. A command must name `{brief}`.
+  A file that cannot be read, or is not of this form, ends the verb before anything is made.
+- `--slug` is the disc's slug for the map (the disc's name when not given). `--disc-id` and `--listing-sig` are put in
+  the map when given.
+- `--region`, `--country`, `--menu-lang`, `--audio-lang` and `--pg-lang` are the player's profile of every session and
+  of the map: region `A`, country `us` and `eng` three times when not given. A value that is not of the profile's form
+  is a usage error.
+- `--program` and `--worker` are the program bound as `lazymkv-menu` and the text recognition worker. When not given
+  they are the files named `lazymkv-menu` and `lazymkv-ocr` (with `.exe` on Windows) beside the running `lazymkv-dev`.
+  The worker is looked at only when a frame is to be read, so it need not exist for a menu that has none.
+- `--keep-sessions` leaves the job's session folders in place after their logs are copied (below).
+- The date put in the map is today's, in UTC. The time stops are the defaults (below).
+
+### What it prints and its exit codes
+
+The verb prints what `run_disc` gives it as it comes, then one last line. A `ROLE` line, after each role that was
+started: `ROLE explorer seconds=N sessions=K end=answer` (`end` is `answer` or `void`; `explorer`, `checker` or
+`reader`). A `STAGE` line for each line of counts the map builder gives: `STAGE explore choices=N dropped=N`,
+`STAGE select ids=N streams=N`, `STAGE confirm checked=N kept=N relabelled=N split=N` and `STAGE replay replayed=N
+failed=N`, and the lines of the other stages in the builder's own words. The last line is
+
+```text
+RUN ok stage=STAGE reason=WORDS
+RUN failed stage=STAGE reason=WORDS
+```
+
+with the reason's spaces written as dashes and nothing else changed. A run that went through every stage ends `RUN ok
+stage=finish reason=done`. A run whose menu has no role choice ends well at the select stage and says so (`RUN ok
+stage=select reason=no-role-choice`), as does a menu whose Play has no effect (`reason=play-has-no-effect`); no checker
+is started for either. The exit code is 0 for `RUN ok`, 1 for `RUN failed` and 2 for an argument fault, which prints a
+usage line and `lazymkv-dev menu run: error: MESSAGE` as the other verbs do. The verb prints no path, no label, no
+reading, no log line and nothing the agent wrote, and no text of the agent file.
+
+### The run folder
+
+```text
+RUN/run.json                        the record, written whole after every stage
+RUN/map/                            the map folder the builder makes (menu-map.json, scripts, label pictures)
+RUN/explorer/                       the explorer's folder
+RUN/explorer/work/                  its current folder: BRIEF.md, scripts/, the shots, and answer.json once written
+RUN/explorer/cmd/                   its command folder: the bound copy (removed at the end) and its state file
+RUN/explorer/output.txt             what the agent program wrote on standard output (at most 64 MiB)
+RUN/explorer/output.err.txt         the same on standard error
+RUN/explorer/answer.json            the accepted copy of the answer
+RUN/checker/                        the same, started only when there is an entry to check
+RUN/reader/                         the reader's folder: work/ (BRIEF.md, ids.txt, shots/), the two output files and
+                                    answer.json; no cmd/, since the reader has no command; only for a reading in dispute
+RUN/guard/                          frames.txt (the list of the guard's pictures), lines.jsonl (what the worker read)
+                                    and worker.out; only when a frame was read
+RUN/sessions/FOLDER/SESSION/        a copy of log.txt, script.txt and stdout.txt of every session of the job
+```
+
+`FOLDER` and `SESSION` are the session folders' own names (`explorer-1/e001`, `checker-1/v-c001-1`, `play/v-play-1`,
+`replay-1/c001-3`). The session logs and `RUN/guard/lines.jsonl` hold text of the disc's own menu; the output files and
+the answers hold what the agent program wrote. They are kept as they are and are for the owner's eyes: nothing reads
+them back but the answer's parser and the guard's reader, and nothing of them is printed.
+
+### `run.json`
+
+A JSON object, rewritten whole after every stage, with exactly these keys:
+
+- `form`: `lazymkv menu agent run v1`.
+- `status`: `running`, then `ok` or `failed`. `stage`: the stage the run is at, or ended at (`prepare`, `explore`,
+  `select`, `check`, `third-reading`, `guard`, `confirm`, `replay`, `finish`). `reason`: `null` while running, then the
+  last line's reason (before its spaces are made dashes).
+- `date`, `disc`, `job`: the caller's, as spelled.
+- `limits`: `explorer_sessions`, `explorer_seconds`, `checker_seconds`, `reader_seconds`, `disc_seconds`,
+  `replay_runs`.
+- `roles`: an object keyed by the role word (`explorer`, `checker`, `reader`), for each role that was started:
+  `seconds` and `waited` (to a tenth), `exit` (the program's exit code or `null`; recorded only), `stopped` (`no`,
+  `time` or `cancel`), `cut` (an output stream passed 64 MiB and the rest was dropped), `streams_open` (a stream was
+  still open after the settle time), `sessions` (the session folders counted), `used` (the state's own count, recorded
+  only; `null` when the state could not be read) and `end` (`answer`, or the role's fixed sentence).
+- `lines`: the builder's lines, counts only.
+- `play_checks`: the sessions played for Play's check (0 to 2). `replay_sessions`: the folders of the replays.
+- `logs_kept`: `null` until the last stage, then whether every session's logs were copied and read back equal.
+  `sessions_removed`: `null` until then, then whether the job's session folders were removed.
+
+The record holds only ids, counts, numbers, stage words and fixed sentences.
+
+### The time stops and the limits
+
+The explorer may start at most 150 sessions and runs for at most 5,400 seconds; the checker runs for at most 3,600
+seconds and each id may be run twice; the reader runs for at most 900 seconds; the whole disc may take 10,800 seconds;
+a session is given 300 seconds; the worker that reads the guard's frames is given 600 seconds; the replays are three a
+checked entry. A role's time stop is the smaller of its own and what is left of the disc's. A cancel and the disc's
+time are looked at before each stage. A cancel or a time stop ends the agent program, but never the wait after a role:
+a build stage starts only after every contained process of every session has ended.
+
+### The logs are kept before anything is removed
+
+At the end of a run, also of a failed one, the `finish` stage copies the `log.txt`, `script.txt` and `stdout.txt` of
+every session of the job into `RUN/sessions`, each read as a plain file of at most 64 MiB, written new, read back and
+compared. Only when every copy was written and read back equal are the job's session folders (`ROOT/run/JOB`) removed.
+Nothing is removed when a copy fails, or when `--keep-sessions` is given; `run.json` says which (`logs_kept`,
+`sessions_removed`). The copies of the command in the role folders are removed after the session folders. The disc tree
+is not the run's to remove.
+
+### Every fixed sentence a run can end with
+
+Each is one sentence that holds no path, label, reading or agent output. The last line holds it with dashes for spaces.
+
+- **Stage `prepare`, refused before anything is made**: `the agent file cannot be read` and `the agent command is not of
+  its form` (the verb's own); `the run folder is not a full path`; `the run folder exists`; `a name of the run is not a
+  plain name`; `the date is not of the form YYYY-MM-DD`; the runtime file's refusals (`the runtime file is not a plain
+  file`, `... has more than one link`, `... is too large`, `... cannot be read`, `... is not JSON`, `... is not an
+  object`, `... does not hold exactly its keys`, `... is of another form`, and the sentences about its root, result,
+  launcher options, files, launcher and driver); `the runtime's files changed`; `the disc is not a folder of the
+  runtime`; `the job has sessions already`; the command's refusals for every role (`the agent command is empty`, `the
+  agent command's program is empty`, `the agent command's program names a placeholder`, `the agent command never names
+  {brief}`, `a path is not plain text`); `the program is not a plain file`; and, once the run folder is to be made, `the
+  run folder cannot be written` (it may end a later stage too).
+- **A role** (stages `explore`, `check`, `third-reading`): `not started` (the program did not start); `ended at the time
+  stop`; `cancelled`; `the state cannot be read`; `a session left a process running`; `the work folder holds a program
+  named as the command`; `the session folder holds something else`; `more sessions than the limit`; `bad answer`; and
+  `the role cannot be run`, for a role that `run_role` refused before the start. The refusal's own sentences (`the
+  role's folder is not a full path`, `the role and its bind do not agree`, `the command folder cannot be put on the
+  search path`, a bind's refusal) are not printed or recorded: the run says `the role cannot be run`.
+- **The reader's folder**: `a frame picture does not read`.
+- **Stage `guard`**: `text recognition failed` and `cancelled`.
+- **The builder** (any stage it runs in): `the explorer's answer cannot be read`, `... is not of its form`, the same for
+  the checker's and the reader's, `the sessions folder is missing`, `the explorer's sessions folder is missing`, `the
+  stages are out of order`, `a choice of the map has no id`, `the map's choices are not a list`, `the map folder could
+  not be made`, `the map folder already exists`, `the map file could not be written`, `the map file cannot be read`,
+  `the map file is not JSON`, `a staging folder could not be made`, and the sentences with a part filled in by ids,
+  session names, counts or an error's kind: `the new map does not validate (N problems)`, `the map does not validate
+  (...)`, `the merged map does not validate (...)`, `session eNNN is outside the sessions folder`, `the script of
+  session eNNN cannot be read`, `the script of ID could not be staged`, `the label picture of ID could not be made`,
+  `no choice with id ID`, `thirds names ID, which checks does not hold`, `guard names ID, which checks does not hold`,
+  `the check of ID has no checker's row`, `the check session of ID is outside the sessions folder`, `ID and ID name one
+  check session`, `the check of ID has no known level`, `nothing to replay with id ID`, `a replay session of ID is
+  outside the sessions folder`, `a replay session is named more than once (by ID)`, `the check session of ID is inside
+  the explorer's folder`, `a replay session of ID is inside the explorer's folder`, `a replay session of ID is also a
+  check session` and `the map could not be saved (KIND)`. Any other reason of the builder is `the build failed`.
+- **Stage `replay`**: `the replay failed`, and `a session left a process running`.
+- **Any stage**: `cancelled`, and `the disc's time stop`, when the cancel or the disc's time is found before a stage.
+  Play's check (stage `check`) also ends the run with `a session left a process running`, `cancelled` or `the disc's
+  time stop`.
+- **Stage `finish`**: `the run folder cannot be written`, for a run that went well but whose record or log copies could
+  not be written.
+- **Ending well**: `done` (stage `finish`), `no role choice` and `play has no effect` (stage `select`).
+

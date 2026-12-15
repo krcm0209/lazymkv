@@ -15,6 +15,7 @@ use lazymkv_core::ipc::OutputStream;
 use lazymkv_core::menu::answer::ANSWER_FORM;
 use lazymkv_core::menu::settle::entry_by_id;
 use lazymkv_core::settings::Settings;
+use lazymkv_dev::evidence::Ctx;
 use lazymkv_platform::fakes::FakeHost;
 use lazymkv_platform::StdProcessGuard;
 use lazymkv_tools::menu_agent::command::AgentCommands;
@@ -531,4 +532,75 @@ fn a_relative_run_folder_is_refused() {
     let (end, _) = d.run();
     assert_eq!(outcome(&end), (false, "prepare", "the run folder is not a full path"));
     assert!(!d.run.exists());
+}
+
+/// The agent file the verb reads: the three roles' commands of `d`, as the JSON object `from_json` takes.
+fn agent_file(d: &Disc) -> PathBuf {
+    let commands = d.commands();
+    let object = json!({"explorer": commands.explorer, "checker": commands.checker, "reader": commands.reader});
+    let file = d.m.scratch.0.join("agent.json");
+    fs::write(&file, object.to_string()).unwrap();
+    file
+}
+
+/// Runs `lazymkv-dev menu run RUN ...` for `d` with the agent file `agent` and `more` flags.
+fn verb(d: &Disc, agent: &Path, more: &[&str]) -> (i32, String, String) {
+    let text = |path: &Path| path.to_str().unwrap().to_string();
+    let mut argv: Vec<String> = ["menu", "run"].map(String::from).to_vec();
+    argv.push(text(&d.run));
+    argv.extend(["--runtime".to_string(), text(&d.m.runtime_file), "--agent".to_string(), text(agent)]);
+    argv.extend(["--disc", "d01", "--job", "job1", "--slug", "made-up-1"].map(String::from));
+    argv.extend(["--program".to_string(), env!("CARGO_BIN_EXE_fake-menu-command").to_string()]);
+    argv.extend(["--worker".to_string(), text(&d.worker)]);
+    argv.extend(more.iter().map(|word| word.to_string()));
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = lazymkv_dev::dispatch(&Ctx::for_test(&d.m.scratch.0), &argv, &mut out, &mut err);
+    (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+}
+
+#[test]
+fn the_verb_runs_a_made_up_disc_and_prints_its_last_line() {
+    let d = disc("verb-whole");
+    let (code, out, err) = verb(&d, &agent_file(&d), &[]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.ends_with("RUN ok stage=finish reason=done\n"), "{out}");
+    assert!(out.contains("ROLE explorer ") && out.contains("STAGE explore choices="), "{out}");
+    assert_eq!(run_json(&d.run)["status"], "ok");
+    assert!(!d.job().exists(), "the sessions were removed");
+
+    let d = disc("verb-keep");
+    let (code, out, _) = verb(&d, &agent_file(&d), &["--keep-sessions"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(d.job().join("explorer-1/e001/log.txt").is_file());
+}
+
+#[test]
+fn a_failed_run_prints_its_stage_and_reason_and_exits_1() {
+    let mut d = disc("verb-failed");
+    d.explorer["answer"] = json!({"form": ANSWER_FORM, "role": "explorer"});
+    let (code, out, err) = verb(&d, &agent_file(&d), &[]);
+    assert_eq!((code, err.as_str()), (1, ""), "{out}");
+    assert!(out.ends_with("RUN failed stage=explore reason=bad-answer\n"), "{out}");
+}
+
+#[test]
+fn an_agent_file_that_is_not_of_its_form_is_refused_before_anything_is_made() {
+    let d = disc("verb-bad-agent");
+    let bad = d.m.scratch.0.join("bad.json");
+    fs::write(&bad, r#"{"explorer": 5}"#).unwrap();
+    let (code, out, err) = verb(&d, &bad, &[]);
+    assert_eq!((code, err.as_str()), (1, ""), "{out}");
+    assert_eq!(out, "RUN failed stage=prepare reason=the-agent-command-is-not-of-its-form\n");
+    assert!(!d.run.exists() && !d.job().exists());
+
+    let (code, out, _) = verb(&d, &d.m.scratch.0.join("missing.json"), &[]);
+    assert_eq!(code, 1);
+    assert_eq!(out, "RUN failed stage=prepare reason=the-agent-file-cannot-be-read\n");
+
+    let big = d.m.scratch.0.join("big.json");
+    fs::write(&big, vec![b' '; 64 * 1024 + 1]).unwrap();
+    let (code, out, _) = verb(&d, &big, &[]);
+    assert_eq!(code, 1);
+    assert_eq!(out, "RUN failed stage=prepare reason=the-agent-file-cannot-be-read\n");
+    assert!(!d.run.exists() && !d.job().exists());
 }
