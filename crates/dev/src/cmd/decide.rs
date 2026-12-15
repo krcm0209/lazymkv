@@ -102,14 +102,14 @@ const NAME: &str = "decide";
 /// The usage line, under the command's name: spec 3.4's synopsis with the --evidence flag every slug command takes.
 const USAGE: &str = "decide (<slug> <label> | --rec DIR) [--text DIR] [--selection all|eng] [--settings FILE] \
                      [--tmdb-search FILE] [--tmdb-record FILE] [--remembered FILE] [--overrides FILE] [--again FILE] \
-                     [--menu MAP] [--evidence DIR]";
+                     [--menu MAP] [--evidence DIR] [--sessions FILE]";
 /// decide's long flags, as `run` declares them; lazymkvctl reads a relayed decide's words with them (V10's ruling).
-/// `--overrides` is phase 3's (phase 3 design, part 6.4), and `--again` pull request 4's (T34-R6). Def: PR #14 review
-/// round 1 (V10), P3-T7. Use: T19, PR #14 review round 1 (V10), menu maps increment 3 (`--menu`), P3-T8, P3-T12,
-/// P3-T16.
-pub const FLAGS: [&str; 11] = [
+/// `--overrides` is phase 3's (phase 3 design, part 6.4), `--again` pull request 4's (T34-R6) and `--sessions` phase
+/// 4's (T42-R20). Def: PR #14 review round 1 (V10), P3-T7. Use: T19, PR #14 review round 1 (V10), menu maps
+/// increment 3 (`--menu`), P3-T8, P3-T12, P3-T16.
+pub const FLAGS: [&str; 12] = [
     "--rec", "--text", "--selection", "--settings", "--tmdb-search", "--tmdb-record", "--remembered", "--overrides",
-    "--again", "--evidence", "--menu",
+    "--again", "--evidence", "--menu", "--sessions",
 ];
 /// What -h prints after the usage line.
 const HELP: &str = "
@@ -143,6 +143,7 @@ arguments:
                         is made again from its plan, and every ripped title keeps its key (phase 3 design, 6.5)
   --menu MAP            a menu map, its folder or its menu-map.json: adds the menu key, and a commentary or
                         audio description it confirms is dropped (docs/menu-maps/format.md)
+  --sessions FILE       a job's sessions.json: the season sessions the plan section is made with (as plan's)
   --evidence DIR        the evidence clone (default: LAZYMKV_EVIDENCE, else corpus/owner)
 
 exit status: 0; 1 when a reconcile verdict is no; 2 for an argument error, an unreadable scan.txt or
@@ -823,6 +824,10 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write)
         Ok(value) => value,
         Err(message) => return usage_error(err, NAME, USAGE, &message),
     };
+    let sessions = match parsed.flag("--sessions") {
+        Ok(value) => value,
+        Err(message) => return usage_error(err, NAME, USAGE, &message),
+    };
     let words = match parsed.positionals() {
         Ok(words) => words,
         Err(message) => return usage_error(err, NAME, USAGE, &message),
@@ -886,6 +891,7 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write)
         remembered: remembered.map(PathBuf::from),
         overrides: overrides.map(PathBuf::from),
         again: again.map(PathBuf::from),
+        sessions: sessions.map(PathBuf::from),
     };
     let mut inputs = match read_decide_inputs(ctx, &rec, &label, text.as_deref(), selection, &options) {
         Ok(inputs) => inputs,
@@ -2022,7 +2028,7 @@ SINFO:0,4,6,0,"PGS"
         let root = tmp.0.clone();
         let usage = "usage: lazymkv-dev decide (<slug> <label> | --rec DIR) [--text DIR] [--selection all|eng] \
                      [--settings FILE] [--tmdb-search FILE] [--tmdb-record FILE] [--remembered FILE] \
-                     [--overrides FILE] [--again FILE] [--menu MAP] [--evidence DIR]\n";
+                     [--overrides FILE] [--again FILE] [--menu MAP] [--evidence DIR] [--sessions FILE]\n";
         let cases: [(&[&str], &str); 9] = [
             (&[], "the following arguments are required: slug, label"),
             (&["recs/disc-a"], "the following arguments are required: label"),
@@ -3177,6 +3183,7 @@ SINFO:0,4,6,0,"PGS"
             remembered: Some("remembered.json".into()),
             overrides: None,
             again: None,
+            sessions: None,
         };
         let planned = plan_doc(&ctx, &PlanSource::Recording(&rec), &options).unwrap();
         assert_eq!(value["plan"], serde_json::to_value(&planned).unwrap());
@@ -3291,6 +3298,29 @@ SINFO:0,4,6,0,"PGS"
         let plain = &results_of(&plain.decision).decision;
         assert_eq!(kept_audio(plain), [(1, true)]);
         assert_eq!((plain.audio.confidence, plain.subtitles.confidence), (0.95, 0.90));
+    }
+
+    /// T42-R20: `--sessions FILE` reaches the plan section as plan's does: a file that is not a sessions file leaves
+    /// the plan section skipped, naming the file, and a sessions file with no session leaves the document as it was.
+    #[test]
+    fn decide_takes_sessions_as_plan_does() {
+        let tmp = Scratch::new("decide-sessions");
+        let root = tmp.0.clone();
+        disc_b(&root);
+        write(&root.join("empty.json"), r#"{"format": "lazymkv sessions v1", "sessions": []}"#);
+        write(&root.join("other.json"), r#"{"format": "lazymkv sessions v2", "sessions": []}"#);
+        let plain = doc_b(&root, "all-tracks");
+        let (code, out, err) = run_in(&root, &["recs/disc-b", "all-tracks", "--sessions", "empty.json"]);
+        let printed = dumps(&serde_json::to_value(&plain).unwrap(), Style::INDENT1_ASCII);
+        assert_eq!((code, out, err.as_str()), (0, format!("{printed}\n"), ""));
+        let ctx = Ctx::for_test(&root);
+        let rec = resolve_recording(&ctx, None, "recs/disc-b").unwrap();
+        let options = PlanOptions { sessions: Some("other.json".into()), ..PlanOptions::default() };
+        let inputs = read_decide_inputs(&ctx, &rec, "all-tracks", None, None, &options).unwrap();
+        match decide_doc(&inputs).plan {
+            PlanEntry::Skipped { skipped } => assert!(skipped.starts_with("other.json: the format is "), "{skipped}"),
+            PlanEntry::Results(_) => panic!("the plan section was made from a sessions file of another format"),
+        }
     }
 
     /// Phase 3 design, part 6.4 (T32-R9): `--overrides FILE` reads a review.json's `overrides` and hands them to the
@@ -3591,7 +3621,8 @@ SINFO:0,4,6,0,"PGS"
             row.map(|(_, _, synopsis)| *synopsis),
             Some(
                 "(<slug> <label> | --rec DIR) [--text DIR] [--selection all|eng] [--settings FILE] [--tmdb-search FILE] \
-                 [--tmdb-record FILE] [--remembered FILE] [--overrides FILE] [--again FILE] [--menu MAP]"
+                 [--tmdb-record FILE] [--remembered FILE] [--overrides FILE] [--again FILE] [--menu MAP] \
+                 [--sessions FILE]"
             )
         );
     }

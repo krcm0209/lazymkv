@@ -1,6 +1,7 @@
 //! `lazymkv-dev plan <slug|recording dir|scan file> [--evidence DIR] [--settings FILE] [--tmdb-search FILE]
-//! [--tmdb-record FILE] [--remembered FILE] [--overrides FILE] [--again FILE]` (ruling RP14 of the phase 1 plan; port
-//! spec 3.4): the disc phase of the design spec's 6.1 step 5 for one recording or one pinned TheDiscDB scan log,
+//! [--tmdb-record FILE] [--remembered FILE] [--overrides FILE] [--again FILE] [--sessions FILE]` (ruling RP14 of the
+//! phase 1 plan; port spec 3.4): the disc phase of the design spec's 6.1 step 5 for one recording or one pinned
+//! TheDiscDB scan log,
 //! printed as one JSON document, `PlanDoc`: the slug or path, the inputs found, the settings in force (spec 14) with
 //! their problems, and the `Plan`
 //! of `lazymkv_core::plan::plan` (the identity of 8.1, the kind of 8.2, the titles of 8.3 to 8.5, the mode of 6.2 and
@@ -26,6 +27,11 @@
 //! Pull request 4 of phase 3 (ruling T34-R6) adds `--again FILE`: a job folder's state.json. When the answers of
 //! `--overrides` hold an identity or a title role, the plan is made again from the job's plan (`read_earlier`), so
 //! every ripped title keeps its key; otherwise the file is not read.
+//!
+//! Phase 4 (design part 7.3; Z4-18, T42-R10 and T42-R20) adds `--sessions FILE`: a job folder's sessions.json, the
+//! season sessions the job was planned with, handed to the planner as `PlanInputs.sessions` (`read_sessions`). It is
+//! read strictly, and a file that is missing, has another format or holds anything that is not a session exits 2
+//! naming the file.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -38,7 +44,9 @@ use lazymkv_core::lookup::name::disc_name;
 use lazymkv_core::lookup::tmdb::{parse_movie, parse_recorded, parse_search, parse_tv, TmdbRecord, TmdbSearch};
 use lazymkv_core::lookup::LookupInputs;
 use lazymkv_core::plan::movie::LibraryFacts;
+use lazymkv_core::plan::tv::SeasonSession;
 use lazymkv_core::plan::{plan, Plan, PlanInputs};
+use lazymkv_core::record::SESSIONS_FILE_FORMAT;
 use lazymkv_core::recording::files::Meta;
 use lazymkv_core::recording::{pathlib_str_beside, read_json, read_text, text_mode, Encoding, Errors, PathKey, Tree};
 use lazymkv_core::remembered::{overrides_from_value, Overrides, Remembered};
@@ -144,6 +152,9 @@ pub struct PlanOptions {
     /// `overrides` change the plan (`Overrides::change_the_plan`; ruling T34-R6); otherwise it is not read and changes
     /// nothing. Def: phase 3 pull request 4. Use: Task 7.
     pub again: Option<PathBuf>,
+    /// A job folder's sessions.json: the season sessions the plan is made with (phase 4 design, part 7.3; T42-R10,
+    /// T42-R20), read by `read_sessions`. Without it the planner is given no session. Def: phase 4 pull request 2.
+    pub sessions: Option<PathBuf>,
 }
 
 /// What a recording or a pinned log gives before the option files: the document's inputs and the parsed answers.
@@ -191,8 +202,9 @@ struct Found {
 /// and so clears the pending flag a failed TMDb lookup set, SR8; `inputs.tmdb` still says "failed", a failed TheDiscDB
 /// lookup stays pending, and --tmdb-search, a different lookup, does not clear the flag), --remembered (refused
 /// when it remembers another fingerprint) and --overrides (`replay_overrides`; phase 3 design, part 6.4); the disc name
-/// with `lookup::name::disc_name(bdmt, disc.volume_label)`; PlanInputs with no sessions, the overrides of --overrides
-/// (none without it) and default LibraryFacts; `plan::plan` (its Err is Refused { code: 2 }, prefixed by the scan's path). The flag stays cleared
+/// with `lookup::name::disc_name(bdmt, disc.volume_label)`; PlanInputs with the sessions of --sessions (none without
+/// it), the overrides of --overrides (none without it) and default LibraryFacts; `plan::plan` (its Err is Refused {
+/// code: 2 }, prefixed by the scan's path). The flag stays cleared
 /// only when the given record is the planned identity's (spec 8.1, ruling G3): when the plan's `identity.tmdb` is not
 /// the record's identity, `plan::plan` dropped the record, so it runs a second time with the pending flag the lookups
 /// set.
@@ -235,6 +247,10 @@ pub fn plan_doc(ctx: &Ctx, source: &PlanSource<'_>, options: &PlanOptions) -> Re
         (Some(path), Some(answers)) if answers.change_the_plan() => Some(read_earlier(ctx, path)?),
         _ => None,
     };
+    let sessions = match &options.sessions {
+        Some(path) => read_sessions(ctx, path)?,
+        None => Vec::new(),
+    };
     let name = disc_name(found.bdmt_name.as_deref(), found.disc.volume_label.as_deref());
     let record = given_record.as_ref().map(|(_, record)| record).or(found.recorded.as_ref());
     let library = LibraryFacts::default();
@@ -260,7 +276,7 @@ pub fn plan_doc(ctx: &Ctx, source: &PlanSource<'_>, options: &PlanOptions) -> Re
         remembered: remembered.as_ref().map(|(_, remembered)| remembered),
         overrides: overrides.as_ref(),
         earlier: earlier.as_ref(),
-        sessions: &[],
+        sessions: &sessions,
         library: &library,
         settings: &settings,
     };
@@ -559,6 +575,52 @@ pub fn review_overrides(value: &serde_json::Value, shown: &str) -> Result<Overri
     overrides_from_value(answers).map_err(|error| format!("{shown}: {error}"))
 }
 
+/// The keys of a `SeasonSession` as serde writes them, and of one of its `assigned` entries.
+const SESSION_KEYS: [&str; 6] = ["show_id", "season", "discs", "assigned", "episode_count", "closed"];
+const ASSIGNED_KEYS: [&str; 3] = ["episode", "fingerprint", "title"];
+
+/// The first key of the object `value` that is not in `known`, as a refusal line `<where>unknown key "<key>"`.
+fn unknown_key(value: &serde_json::Value, known: &[&str], place: &str) -> Option<String> {
+    let object = value.as_object()?;
+    let key = object.keys().find(|key| !known.contains(&key.as_str()))?;
+    Some(format!("{place}unknown key \"{key}\""))
+}
+
+/// `--sessions FILE` (phase 4 design, part 7.3; T42-R10 and T42-R20): a job folder's sessions.json, read strictly like
+/// `--overrides`. The file is read with `option_text` (a missing file is refused naming it, exit 2) and must be
+/// `{"format": "lazymkv sessions v1", "sessions": [...]}`, each entry a `SeasonSession` as serde writes it. Another
+/// format string, an unknown key at the top level or in an entry (or in one of its assigned episodes), or an entry
+/// that is not a session is refused as `<file>: <sentence>`. Def: phase 4 pull request 2, Task 6.
+pub fn read_sessions(ctx: &Ctx, path: &Path) -> Result<Vec<SeasonSession>, Refused> {
+    let (shown, text) = option_text(ctx, path)?;
+    let value: serde_json::Value = serde_json::from_str(&text).map_err(|error| refused(format!("{shown}: {error}")))?;
+    let found = value.get("format").and_then(serde_json::Value::as_str).unwrap_or_default();
+    if found != SESSIONS_FILE_FORMAT {
+        return Err(refused(format!("{shown}: the format is \"{found}\", not \"{SESSIONS_FILE_FORMAT}\"")));
+    }
+    if let Some(line) = unknown_key(&value, &["format", "sessions"], "") {
+        return Err(refused(format!("{shown}: {line}")));
+    }
+    let Some(entries) = value.get("sessions").and_then(serde_json::Value::as_array) else {
+        return Err(refused(format!("{shown}: sessions is not a list")));
+    };
+    let mut sessions = Vec::with_capacity(entries.len());
+    for (index, entry) in entries.iter().enumerate() {
+        let place = format!("sessions[{index}]: ");
+        let strict = unknown_key(entry, &SESSION_KEYS, &place).or_else(|| {
+            let assigned = entry.get("assigned")?.as_array()?;
+            assigned.iter().find_map(|episode| unknown_key(episode, &ASSIGNED_KEYS, &format!("{place}assigned: ")))
+        });
+        if let Some(line) = strict {
+            return Err(refused(format!("{shown}: {line}")));
+        }
+        let session = serde_json::from_value(entry.clone())
+            .map_err(|error| refused(format!("{shown}: {place}{error}")))?;
+        sessions.push(session);
+    }
+    Ok(sessions)
+}
+
 /// `--again FILE` (ruling T34-R6): the `plan` of a job's state.json, read with `option_text`; refused as `<file>:
 /// <error>` when it is not JSON or its plan does not parse, and as `<file>: the job has no plan to make again` when it
 /// holds none. Only the plan is read: core stays pure, and the engine's record is not checked here.
@@ -651,12 +713,15 @@ const NAME: &str = "plan";
 /// The usage line under the command's name: the COMMANDS synopsis after "plan ", with the --evidence flag every slug
 /// command takes (port spec 3.4).
 const USAGE: &str = "plan <slug|recording dir|scan file> [--evidence DIR] [--settings FILE] [--tmdb-search FILE] \
-                     [--tmdb-record FILE] [--remembered FILE] [--overrides FILE] [--again FILE]";
+                     [--tmdb-record FILE] [--remembered FILE] [--overrides FILE] [--again FILE] \
+                     [--sessions FILE]";
 /// plan's long flags, as parse_args declares them; lazymkvctl reads a relayed plan's words with them (V10's ruling).
-/// `--overrides` is phase 3's (phase 3 design, part 6.4), and `--again` pull request 4's (T34-R6). Def: T15, PR #14
-/// review round 1 (V10), P3-T7. Use: T15, PR #14 review round 1 (V10), P3-T8, P3-T12, P3-T16.
-pub const FLAGS: [&str; 7] =
-    ["--evidence", "--settings", "--tmdb-search", "--tmdb-record", "--remembered", "--overrides", "--again"];
+/// `--overrides` is phase 3's (phase 3 design, part 6.4), `--again` pull request 4's (T34-R6) and `--sessions` phase
+/// 4's (T42-R20). Def: T15, PR #14 review round 1 (V10), P3-T7. Use: T15, PR #14 review round 1 (V10), P3-T8, P3-T12,
+/// P3-T16.
+pub const FLAGS: [&str; 8] = [
+    "--evidence", "--settings", "--tmdb-search", "--tmdb-record", "--remembered", "--overrides", "--again", "--sessions",
+];
 /// What -h prints after the usage line.
 const HELP: &str = "
 The disc phase's plan (design spec 6.1 step 5) as one JSON document: the identity (8.1), the kind (8.2), the titles
@@ -674,6 +739,7 @@ arguments:
   --overrides FILE      a job's review.json: the owner's answers the plan is made with (phase 3 design, 6.4)
   --again FILE          a job's state.json: when the answers give an identity or a title role, the plan is made
                         again from its plan, and every ripped title keeps its key (phase 3 design, 6.5)
+  --sessions FILE       a job's sessions.json: the season sessions the plan is made with (phase 4 design, 7.3)
 
 exit status: 0 when the plan is printed, with or without review reasons or settings problems; 2 for an argument
 error, a scan that cannot be read, typed or planned, a lookup, settings, TMDb, remembered or review file that cannot
@@ -700,13 +766,14 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
     let remembered = parsed.flag("--remembered")?.map(PathBuf::from);
     let overrides = parsed.flag("--overrides")?.map(PathBuf::from);
     let again = parsed.flag("--again")?.map(PathBuf::from);
+    let sessions = parsed.flag("--sessions")?.map(PathBuf::from);
     let words = parsed.positionals()?;
     match words.as_slice() {
         [] => Err("the following arguments are required: source".to_string()),
         [source] => Ok(Parsed {
             source: source.clone(),
             evidence,
-            options: PlanOptions { settings, tmdb_search, tmdb_record, remembered, overrides, again },
+            options: PlanOptions { settings, tmdb_search, tmdb_record, remembered, overrides, again, sessions },
         }),
         [_, rest @ ..] => Err(format!("unrecognized arguments: {}", rest.join(" "))),
     }
@@ -773,6 +840,7 @@ mod tests {
     use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
     use lazymkv_core::lookup::{IdentityStep, Kind};
     use lazymkv_core::plan::movie::TitleRule;
+    use lazymkv_core::plan::tv::AssignedEpisode;
     use lazymkv_core::plan::{DiscDbMatch, KindSource, Mode, PlannedRole, PlannedTitle};
     use lazymkv_core::remembered::{RememberedTitle, TitleRole};
     use lazymkv_core::review::{Note, ReviewReason};
@@ -2111,7 +2179,7 @@ mod tests {
         assert_eq!(
             synopsis,
             "<slug|recording dir|scan file> [--evidence DIR] [--settings FILE] [--tmdb-search FILE] [--tmdb-record FILE] \
-             [--remembered FILE] [--overrides FILE] [--again FILE]"
+             [--remembered FILE] [--overrides FILE] [--again FILE] [--sessions FILE]"
         );
         assert_eq!(USAGE.strip_prefix("plan "), Some(synopsis));
         // dispatch reaches the command by its name.
@@ -2123,5 +2191,144 @@ mod tests {
         assert_eq!(crate::dispatch(&ctx, &argv, &mut out, &mut err), 0);
         assert!(err.is_empty());
         assert!(String::from_utf8(out).unwrap().starts_with("{\n \"slug\": \"rec\",\n"));
+    }
+
+    /// The disc of a made-up show's season 2: three titles of 22:00, 22:30 and 23:00 under the volume label
+    /// SHOW_S2_D1, which TMDb's search and a record of the show (99) with season 2 expanded name.
+    fn show_recording(tmp: &Scratch, name: &str) {
+        let title = |length: &'static str, size: &'static str, playlist: &'static str, map: &'static str| {
+            vec![(8, "5"), (9, length), (11, size), (16, playlist), (25, "1"), (26, map)]
+        };
+        let titles = [
+            title("0:22:00", "4000000000", "00001.mpls", "1"),
+            title("0:22:30", "4100000000", "00002.mpls", "2"),
+            title("0:23:00", "4200000000", "00003.mpls", "3"),
+        ];
+        let streams: &[(u32, &[(u32, &str)])] = &[(0, VIDEO), (1, ENG_AC3)];
+        let scan = scan_text_with_messages(
+            "2.0.0",
+            false,
+            &[(1, "Blu-ray disc"), (32, "SHOW_S2_D1")],
+            &[(0, &titles[0], streams), (1, &titles[1], streams), (2, &titles[2], streams)],
+        );
+        tmp.write(&format!("{name}/scan.txt"), scan);
+        tmp.write("search.json", search_json(&[("tv", 99, "Show", "Show", "2010-01-01")]));
+        let episodes: &[(u32, &str, Option<u32>)] = &[
+            (1, "One", Some(22)),
+            (2, "Two", Some(22)),
+            (3, "Three", Some(23)),
+            (4, "Four", Some(22)),
+            (5, "Five", Some(23)),
+            (6, "Six", Some(22)),
+        ];
+        tmp.write("tv.json", tmdb_tv_json(99, "Show", "2010-01-01", "en", &[(2, episodes)]));
+    }
+
+    /// A sessions.json holding one session of show 99, season 2, with episodes 1 to 3 assigned from another disc.
+    fn write_sessions(tmp: &Scratch, name: &str) {
+        let session = SeasonSession {
+            show_id: 99,
+            season: 2,
+            discs: vec!["EARLIER".to_string()],
+            assigned: (1..=3)
+                .map(|episode| AssignedEpisode { episode, fingerprint: "EARLIER".to_string(), title: episode + 6 })
+                .collect(),
+            episode_count: None,
+            closed: false,
+        };
+        let file = serde_json::json!({"format": SESSIONS_FILE_FORMAT, "sessions": [session]});
+        tmp.write(name, file.to_string());
+    }
+
+    /// The episode numbers of the plan's titles, in plan order.
+    fn episode_numbers(plan: &Plan) -> Vec<Vec<u32>> {
+        let numbers = plan.titles.iter().map(|title| match &title.role {
+            PlannedRole::Episode(episode) => episode.episodes.clone(),
+            other => panic!("{other:?}"),
+        });
+        numbers.collect()
+    }
+
+    fn show_options(sessions: Option<&str>) -> PlanOptions {
+        PlanOptions {
+            tmdb_search: Some(PathBuf::from("search.json")),
+            tmdb_record: Some(PathBuf::from("tv.json")),
+            sessions: sessions.map(PathBuf::from),
+            ..PlanOptions::default()
+        }
+    }
+
+    /// T42-R20: the sessions of --sessions reach the planner, so an unknown disc's suggestions start where the
+    /// session's episodes end (as core's planner does it over `PlanInputs.sessions`).
+    #[test]
+    fn plan_with_sessions_starts_an_unknown_discs_suggestions_where_they_end() {
+        let tmp = Scratch::new("plan-sessions");
+        show_recording(&tmp, "rec");
+        write_sessions(&tmp, "sessions.json");
+        let plan = planned(&tmp, &show_options(Some("sessions.json"))).plan;
+        assert_eq!(episode_numbers(&plan), vec![vec![4], vec![5], vec![6]]);
+        assert!(plan.titles.iter().all(|title| title.suggested));
+    }
+
+    /// Without the flag the planner is given no session: the suggestions start at the first episode, as before.
+    #[test]
+    fn plan_without_the_flag_is_what_it_was() {
+        let tmp = Scratch::new("plan-no-sessions");
+        show_recording(&tmp, "rec");
+        write_sessions(&tmp, "sessions.json");
+        let plan = planned(&tmp, &show_options(None)).plan;
+        assert_eq!(episode_numbers(&plan), vec![vec![1], vec![2], vec![3]]);
+        // An empty list is no session either.
+        tmp.write("none.json", format!(r#"{{"format": "{SESSIONS_FILE_FORMAT}", "sessions": []}}"#));
+        assert_eq!(planned(&tmp, &show_options(Some("none.json"))).plan, plan);
+    }
+
+    /// T42-R20: the file is read strictly, and each refusal names the file and exits 2.
+    #[test]
+    fn a_sessions_file_is_read_strictly() {
+        let tmp = Scratch::new("plan-sessions-strict");
+        show_recording(&tmp, "rec");
+        let refuse = |name: &str| refusal(&tmp, &show_options(Some(name)));
+        // A missing file.
+        let missing = refuse("missing.json");
+        assert_eq!(missing.code, 2);
+        assert!(missing.line.contains("missing.json"), "{}", missing.line);
+        // Another format string, and none.
+        tmp.write("other.json", r#"{"format": "lazymkv sessions v2", "sessions": []}"#);
+        assert_eq!(
+            refuse("other.json"),
+            Refused {
+                code: 2,
+                line: "other.json: the format is \"lazymkv sessions v2\", not \"lazymkv sessions v1\"".to_string()
+            }
+        );
+        tmp.write("bare.json", r#"{"sessions": []}"#);
+        assert!(refuse("bare.json").line.starts_with("bare.json: the format is \"\""));
+        // An unknown key at the top level, in an entry, and in an assigned episode.
+        tmp.write("top.json", format!(r#"{{"format": "{SESSIONS_FILE_FORMAT}", "sessions": [], "extra": 1}}"#));
+        assert_eq!(refuse("top.json"), Refused { code: 2, line: "top.json: unknown key \"extra\"".to_string() });
+        let entry = r#"{"show_id": 99, "season": 2, "discs": [], "assigned": [], "episode_count": null, "closed": false"#;
+        tmp.write("entry.json", format!(r#"{{"format": "{SESSIONS_FILE_FORMAT}", "sessions": [{entry}, "extra": 1}}]}}"#));
+        assert_eq!(
+            refuse("entry.json"),
+            Refused { code: 2, line: "entry.json: sessions[0]: unknown key \"extra\"".to_string() }
+        );
+        let assigned = r#"{"show_id": 99, "season": 2, "discs": [], "episode_count": null, "closed": false,
+            "assigned": [{"episode": 1, "fingerprint": "A", "title": 0, "extra": 1}]}"#;
+        tmp.write("assigned.json", format!(r#"{{"format": "{SESSIONS_FILE_FORMAT}", "sessions": [{assigned}]}}"#));
+        assert_eq!(
+            refuse("assigned.json").line,
+            "assigned.json: sessions[0]: assigned: unknown key \"extra\""
+        );
+        // An entry that is not a session, and a list that is not a list.
+        tmp.write("string.json", format!(r#"{{"format": "{SESSIONS_FILE_FORMAT}", "sessions": ["x"]}}"#));
+        assert!(refuse("string.json").line.starts_with("string.json: sessions[0]: "), "{}", refuse("string.json").line);
+        tmp.write("short.json", format!(r#"{{"format": "{SESSIONS_FILE_FORMAT}", "sessions": [{{"show_id": 99}}]}}"#));
+        let short = refuse("short.json");
+        assert!(short.line.starts_with("short.json: sessions[0]: missing field"), "{}", short.line);
+        tmp.write("map.json", format!(r#"{{"format": "{SESSIONS_FILE_FORMAT}", "sessions": {{}}}}"#));
+        assert_eq!(refuse("map.json").line, "map.json: sessions is not a list");
+        tmp.write("text.json", "not json");
+        assert!(refuse("text.json").line.starts_with("text.json: "));
     }
 }

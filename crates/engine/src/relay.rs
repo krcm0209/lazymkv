@@ -96,7 +96,8 @@ pub(crate) struct CommandJob {
 /// replay flags are `replay_options`' files in its order, the job's review.json as `--overrides` (phase 3 design,
 /// part 6.4), so the relayed documents read the answers the engine's Decide read, and last the job's state.json as
 /// `--again` when review.json is there too (T34-R6), so the child makes the plan again from the earlier plan as the
-/// engine's Decide does. Def: T3-22, T5-22, P3-T7, phase 3 pull request 4 Task 14. Use: T3-22, T5-22, P3-T8.
+/// engine's Decide does, then the job's sessions.json as `--sessions` when it is there and reads (T42-R20). Def:
+/// T3-22, T5-22, P3-T7, phase 3 pull request 4 Task 14. Use: T3-22, T5-22, P3-T8.
 pub(crate) fn child_words(
     words: &[String],
     job: &dyn Fn(&str) -> Option<CommandJob>,
@@ -143,6 +144,7 @@ pub(crate) fn child_words(
         ("--remembered", replay.remembered),
         ("--overrides", replay.overrides),
         ("--again", again),
+        ("--sessions", replay.sessions),
     ];
     for (flag, path) in flags {
         if let Some(path) = path {
@@ -614,6 +616,62 @@ mod tests {
         assert_eq!(child_words(&words(&["plan", "--job", "a-1", "--evidence", "e"]), &job, None), Ok(plan_child));
         let decide = words(&["decide", "--job", "a-1", "--title", "t00-00800", "--evidence", "e"]);
         assert_eq!(child_words(&decide, &job, None), Ok(decide_child));
+    }
+
+    /// T42-R20: a job folder's sessions.json goes to the child as `--sessions`, after `--again`, and only when the
+    /// file is there.
+    #[test]
+    fn a_job_with_a_sessions_file_gets_sessions_in_the_childs_words() {
+        let s = Scratch::new("relay-sessions");
+        s.write(&format!("a-1/{REVIEW_FILE}"), "{}");
+        s.write(&format!("a-1/{STATE_FILE}"), "{}");
+        let folder = s.0.join("a-1");
+        let job = rooted_job(folder.clone(), false, None);
+        let replay = |sessions: bool| {
+            let mut tail = vec![
+                "--overrides".to_string(),
+                text(folder.join(REVIEW_FILE)),
+                "--again".to_string(),
+                text(folder.join(STATE_FILE)),
+            ];
+            if sessions {
+                tail.extend(["--sessions".to_string(), text(folder.join("sessions.json"))]);
+            }
+            tail.extend(words(&["--evidence", "e"]));
+            tail
+        };
+        let plan = words(&["plan", "--job", "a-1", "--evidence", "e"]);
+        let decide = words(&["decide", "--job", "a-1", "--title", "t00-00800", "--evidence", "e"]);
+        let child = |head: Vec<String>, sessions: bool| {
+            let mut child = head;
+            child.extend(replay(sessions));
+            child
+        };
+        let plan_head = vec!["plan".to_string(), text(folder.clone())];
+        let decide_head = vec!["decide".to_string(), "--rec".to_string(), text(folder.join("t00-00800"))];
+        assert_eq!(child_words(&plan, &job, None), Ok(child(plan_head.clone(), false)));
+        assert_eq!(child_words(&decide, &job, None), Ok(child(decide_head.clone(), false)));
+        s.write("a-1/sessions.json", r#"{"format": "lazymkv sessions v1", "sessions": []}"#);
+        assert_eq!(child_words(&plan, &job, None), Ok(child(plan_head, true)));
+        assert_eq!(child_words(&decide, &job, None), Ok(child(decide_head, true)));
+    }
+
+    /// Z4-2: a sessions.json that does not read is not in the child's words, so the child and the engine read the same
+    /// files.
+    #[test]
+    fn a_damaged_sessions_file_is_not_in_the_childs_words() {
+        let s = Scratch::new("relay-damaged-sessions");
+        s.write("a-1/sessions.json", "not json");
+        let folder = s.0.join("a-1");
+        let job = rooted_job(folder.clone(), false, None);
+        assert_eq!(
+            child_words(&words(&["plan", "--job", "a-1"]), &job, None),
+            Ok(vec!["plan".to_string(), text(folder.clone())])
+        );
+        s.write("a-1/sessions.json", r#"{"format": "lazymkv sessions v1", "sessions": []}"#);
+        let mut with = vec!["plan".to_string(), text(folder.clone())];
+        with.extend(["--sessions".to_string(), text(folder.join("sessions.json"))]);
+        assert_eq!(child_words(&words(&["plan", "--job", "a-1"]), &job, None), Ok(with));
     }
 
     /// T34-R6: a job without answers gets no `--again`, though its state.json is there: its words are what they were.

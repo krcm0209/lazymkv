@@ -838,6 +838,27 @@ mod tests {
         assert_eq!(relayed_words(&argv, &scratch), (json!(expected), 5));
     }
 
+    /// T42-R20: `--sessions`, a job's sessions.json, is a path of plan and of decide, so a relative one goes again made
+    /// absolute, after the other path flags of each.
+    #[test]
+    fn a_relayed_plan_sends_its_relative_sessions_path_made_absolute() {
+        let scratch = Scratch::new("ctl-relay-sessions");
+        let argv = ["plan", "--job", "a-1", "--sessions", "s.json", "--again", "a.json"];
+        let mut expected: Vec<String> = argv.iter().map(|word| word.to_string()).collect();
+        expected.extend([
+            "--again".to_string(), under(&scratch, "a.json"),
+            "--sessions".to_string(), under(&scratch, "s.json"),
+        ]);
+        assert_eq!(relayed_words(&argv, &scratch), (json!(expected), 5));
+        let argv = ["decide", "--job", "a-1", "--title", "t00-00800", "--sessions", "s.json", "--menu", "m"];
+        let mut expected: Vec<String> = argv.iter().map(|word| word.to_string()).collect();
+        expected.extend([
+            "--menu".to_string(), under(&scratch, "m"),
+            "--sessions".to_string(), under(&scratch, "s.json"),
+        ]);
+        assert_eq!(relayed_words(&argv, &scratch), (json!(expected), 5));
+    }
+
     /// V10's ruling: decide's `--rec` and `--text` are paths too; `--selection` is not.
     #[test]
     fn a_relayed_decide_makes_rec_and_text_absolute_and_leaves_selection_alone() {

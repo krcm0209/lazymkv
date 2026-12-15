@@ -33,7 +33,7 @@ use lazymkv_dev::cmd::decide::{
     audio_section, read_decide_inputs, read_level_md5, read_subs, read_unread, rec_folder, replay_answers,
     replay_remembered, subtitle_section, DecideInputs, FileFacts, PlanEntry, RipLogText,
 };
-use lazymkv_dev::cmd::plan::{plan_doc, replay_overrides, PlanOptions, PlanSource};
+use lazymkv_dev::cmd::plan::{plan_doc, read_sessions, replay_overrides, PlanOptions, PlanSource};
 use lazymkv_dev::evidence::{resolve_recording, Ctx};
 use lazymkv_platform::{write_atomic, ShareConnector};
 use serde_json::Value;
@@ -296,11 +296,13 @@ pub(crate) fn put_back_with(
 
 /// The replay files of a job folder as `lazymkv-dev plan` and `decide` take them (design part 7.1):
 /// `settings.json`, `tmdb-search.json`, `tmdb-record.json`, `remembered.json`, the owner's answers `review.json`
-/// (`REVIEW_FILE`, as `--overrides`; phase 3 design, part 6.4) and the job's record `state.json` (as `--again`, whose
-/// plan is the earlier plan when the answers change the plan; T34-R6), each its absolute path in the job folder, given
-/// only when the file exists. The `command` relay gives the child the same files (design part 9.5), `state.json` only
-/// once phase 3 pull request 4's Task 14 hands it on. Def: T24, P3-T7. Use: T24, T3-22, P3-T8, P3-T12, P3-T16.
-/// Changed: phase 3 pull request 4, Task 7 (`again`).
+/// (`REVIEW_FILE`, as `--overrides`; phase 3 design, part 6.4), the job's record `state.json` (as `--again`, whose
+/// plan is the earlier plan when the answers change the plan; T34-R6) and `sessions.json` (as `--sessions`; T42-R20),
+/// each its absolute path in the job folder, given only when the file exists. A `sessions.json` that does not read
+/// (`read_sessions`) is left out, as a session is advice only (Z4-2): no job fails for it. The `command` relay gives
+/// the child the same files (design part 9.5), `state.json` only once phase 3 pull request 4's Task 14 hands it on.
+/// Def: T24, P3-T7. Use: T24, T3-22, P3-T8, P3-T12, P3-T16.
+/// Changed: phase 3 pull request 4, Task 7 (`again`); phase 4 pull request 2 (`sessions`).
 pub(crate) fn replay_options(job_dir: &Path) -> PlanOptions {
     let given = |name: &str| Some(job_dir.join(name)).filter(|path| path.is_file());
     PlanOptions {
@@ -310,6 +312,7 @@ pub(crate) fn replay_options(job_dir: &Path) -> PlanOptions {
         remembered: given("remembered.json"),
         overrides: given(REVIEW_FILE),
         again: given(STATE_FILE),
+        sessions: given("sessions.json").filter(|path| read_sessions(&Ctx::from_process(), path).is_ok()),
     }
 }
 
@@ -1177,6 +1180,21 @@ mod tests {
     use lazymkv_core::naming::join;
     use lazymkv_core::record::{JobRecord, TitleRecord, JOB_FORMAT};
     use lazymkv_core::testsupport::{Scratch, ScratchExt};
+
+    /// Z4-2, T42-R20: a job folder's sessions.json that does not read is left out of the replay, so no job fails.
+    #[test]
+    fn a_damaged_job_sessions_file_is_left_out_of_the_replay() {
+        let s = Scratch::new("replay-sessions");
+        let given = |name: &str, text: &str| {
+            s.write(&format!("{name}/sessions.json"), text);
+            replay_options(&s.0.join(name)).sessions
+        };
+        assert_eq!(given("not-json", "not json"), None);
+        assert_eq!(given("other", r#"{"format": "lazymkv sessions v2", "sessions": []}"#), None);
+        assert_eq!(replay_options(&s.0.join("absent")).sessions, None);
+        let good = given("good", r#"{"format": "lazymkv sessions v1", "sessions": []}"#);
+        assert_eq!(good, Some(s.0.join("good").join("sessions.json")));
+    }
 
     #[test]
     fn the_slot_is_granted_to_the_oldest_ejected_job() {
