@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 440" width="880" role="img" aria-labelledby="title desc">
+  <title id="title">Where everything runs</title>
+  <desc id="desc">A Windows PC with a Blu-ray or UHD drive runs MakeMKV, which you install, the lazymkv engine, which bundles mkvmerge, FFmpeg and OCR, and the lazymkvctl command line. The engine asks TheDiscDB and TMDb which film a disc is, writes rips and finished films to your storage (a network share or a local disk, with a staging folder and your Movies and Shows libraries), and sends notifications to Home Assistant or any webhook. Jellyfin or Plex reads the library from the storage.</desc>
+  <style>
+    :root {
+      --bg: #f6f8fa; --line: #d1d9e0; --card: #ffffff; --fg: #1f2328; --muted: #59636e;
+      --accent: #0969da; --accent-soft: #ddf4ff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #151b23; --line: #3d444d; --card: #0d1117; --fg: #f0f6fc; --muted: #9198a1;
+        --accent: #4493f8; --accent-soft: #162b47;
+      }
+    }
+    .bg { fill: var(--bg); stroke: var(--line); }
+    .card { fill: var(--card); stroke: var(--line); }
+    .inner { fill: var(--bg); stroke: var(--line); }
+    .engine { fill: var(--accent-soft); stroke: var(--accent); }
+    .h { fill: var(--fg); font-size: 18px; font-weight: 600; }
+    .sub { fill: var(--muted); font-size: 14px; }
+    .t { fill: var(--fg); font-size: 15px; font-weight: 600; }
+    .d { fill: var(--muted); font-size: 13px; }
+    .on-engine { fill: var(--fg); font-size: 13px; }
+    .tagline { fill: var(--muted); font-size: 12.5px; }
+    .chip { fill: var(--bg); stroke: var(--line); }
+    .mono { fill: var(--fg); font-size: 12px; font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
+    .ico { fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    .arrow { fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+  </style>
+
+  <rect class="bg" x="0.5" y="0.5" width="879" height="439" rx="14"/>
+  <text class="h" x="32" y="44">Where everything runs</text>
+  <text class="sub" x="32" y="66">One always-on PC does the work. Films land wherever your media server reads them.</text>
+
+  <!-- The ripping PC -->
+  <rect class="card" x="32" y="88" width="340" height="320" rx="12"/>
+  <text class="t" x="52" y="118">Your ripping PC</text>
+  <text class="tagline end" x="352" y="118">Windows</text>
+
+  <rect class="inner" x="52" y="132" width="300" height="54" rx="8"/>
+  <g class="ico" transform="translate(66 147)">
+    <circle cx="12" cy="12" r="9"/>
+    <circle cx="12" cy="12" r="2.5"/>
+    <path d="M12 6.5a5.5 5.5 0 0 1 5.5 5.5"/>
+  </g>
+  <text class="t" x="104" y="156" style="font-size: 14px">Blu-ray or UHD drive</text>
+  <text class="d" x="104" y="174">where the disc goes in</text>
+
+  <rect class="inner" x="52" y="196" width="300" height="54" rx="8"/>
+  <g class="ico" transform="translate(66 211)">
+    <rect x="3" y="4" width="18" height="16" rx="2"/>
+    <path d="M10 9l5 3-5 3z"/>
+  </g>
+  <text class="t" x="104" y="220" style="font-size: 14px">MakeMKV</text>
+  <text class="d" x="104" y="238">you install it; lazymkv drives it</text>
+
+  <rect class="engine" x="52" y="260" width="300" height="72" rx="8"/>
+  <g class="ico" transform="translate(66 284)">
+    <circle cx="12" cy="12" r="3.2"/>
+    <path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/>
+  </g>
+  <text class="t" x="104" y="284" style="font-size: 14px">lazymkv engine</text>
+  <text class="on-engine" x="104" y="302">decides, remuxes, files and notifies;</text>
+  <text class="on-engine" x="104" y="319">mkvmerge, FFmpeg and OCR built in</text>
+
+  <rect class="inner" x="52" y="342" width="300" height="54" rx="8"/>
+  <g class="ico" transform="translate(66 357)">
+    <rect x="2.5" y="4" width="19" height="16" rx="2"/>
+    <path d="M6.5 10l3 2.5-3 2.5M12 15h5"/>
+  </g>
+  <text class="t" x="104" y="366" style="font-size: 14px">lazymkvctl</text>
+  <text class="d" x="104" y="384">status, settings and review</text>
+
+  <!-- Arrows out of the PC -->
+  <path class="arrow" d="M380 123h88M460 116l8 7-8 7"/>
+  <text class="tagline mid" x="422" y="115">asks</text>
+  <path class="arrow" d="M380 248h88M460 241l8 7-8 7"/>
+  <text class="tagline mid" x="422" y="240">writes</text>
+  <path class="arrow" d="M380 373h88M460 366l8 7-8 7"/>
+  <text class="tagline mid" x="422" y="365">tells</text>
+
+  <!-- Lookups -->
+  <rect class="card" x="478" y="88" width="236" height="70" rx="12"/>
+  <text class="t" x="498" y="118">TheDiscDB and TMDb</text>
+  <text class="d" x="498" y="138">say which film this is</text>
+
+  <!-- Storage -->
+  <rect class="card" x="478" y="182" width="236" height="132" rx="12"/>
+  <text class="t" x="498" y="212">Your storage</text>
+  <text class="d" x="498" y="232">a network share or a local disk</text>
+  <rect class="chip" x="498" y="246" width="196" height="24" rx="6"/>
+  <text class="mono" x="508" y="262">staging/</text>
+  <text class="d end" x="686" y="262" style="font-size: 12px">rips in progress</text>
+  <rect class="chip" x="498" y="276" width="196" height="24" rx="6"/>
+  <text class="mono" x="508" y="292">Movies/</text>
+  <text class="d end" x="686" y="292" style="font-size: 12px">your library</text>
+
+  <!-- Media server -->
+  <path class="arrow" d="M722 288h22M737 281l8 7-8 7"/>
+  <rect class="card" x="752" y="250" width="96" height="76" rx="12"/>
+  <text class="t mid" x="800" y="284">Jellyfin</text>
+  <text class="d mid" x="800" y="304">or Plex</text>
+
+  <!-- Notifications -->
+  <rect class="card" x="478" y="338" width="236" height="70" rx="12"/>
+  <text class="t" x="498" y="368">Notifications</text>
+  <text class="d" x="498" y="388">Home Assistant or any webhook</text>
+</svg>

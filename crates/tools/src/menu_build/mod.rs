@@ -28,6 +28,7 @@ pub use build::{
 };
 pub use confirm::{check_entries, confirm, disputed, needs_guard, CheckEntry, Checked, Checks, ConfirmReport};
 pub use explore::{merge_explorer, ExploreReport};
+pub(crate) use replays::script_problem;
 pub use replays::{apply_replays, ReplayReport, ReplayRun};
 
 /// The most bytes a session's `script.txt` may hold to be copied into a map (the trial's limit).

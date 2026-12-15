@@ -4,6 +4,9 @@
 
 #![allow(dead_code)]
 
+/// The made-up menu runtime the session tool's tests start (agent mode step 4, pull request 2).
+pub mod menu;
+
 use std::collections::VecDeque;
 use std::fs;
 use std::io::{BufRead, Write};

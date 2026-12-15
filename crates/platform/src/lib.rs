@@ -39,7 +39,7 @@ pub mod eject;
 pub mod drives;
 
 mod plain;
-pub use plain::{read_plain, PLAIN_MORE_THAN_ONE_LINK, PLAIN_NOT_A_PLAIN_FILE, PLAIN_TOO_LARGE};
+pub use plain::{is_plain_single, read_plain, PLAIN_MORE_THAN_ONE_LINK, PLAIN_NOT_A_PLAIN_FILE, PLAIN_TOO_LARGE};
 
 mod process;
 pub use process::StdProcessGuard;
@@ -138,7 +138,15 @@ pub struct Spawn {
     /// `MemoryLimited` never raises a limit a spawn already carries (the review of pull request #21 (X10)).
     /// Def: T6-1. Use: T6-1.
     pub memory_limit: Option<u64>,
+    /// True: on Unix the child gets nothing of this process's environment but `PATH` set to `BARE_PATH`, and then
+    /// `env`. On Windows the field changes nothing: the guard's own rule (`security::CHILD_ENV_NAMES`) applies as it
+    /// does to every spawn. False, the default, keeps what every spawn got before. Only the menu session's launcher
+    /// sets it, so that no variable of the agent's reaches the launcher or what it contains (FW-2). Def: FW-2.
+    pub bare_env: bool,
 }
+
+/// The one variable a spawn with `Spawn::bare_env` gets on Unix: `PATH`, set to this (FW-2).
+pub const BARE_PATH: &str = "/usr/bin:/bin";
 
 /// A process runner that starts every spawn through another with `Spawn::memory_limit` held to one limit at most, and
 /// changes no other field: a spawn with no limit gets it, and a spawn that carries a lower one keeps it, since the
@@ -434,6 +442,33 @@ pub fn rename_replacing(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// Makes the file `path` new, of length `len`, taking no space for its bytes where the system allows it (ruling ST-18).
+/// It never opens an existing file: one that is there is `ErrorKind::AlreadyExists`. On Windows the file is first
+/// marked sparse with `DeviceIoControl(FSCTL_SET_SPARSE)`, and a refused mark is the error. Elsewhere nothing is
+/// marked: a file whose length is set past its end is sparse on a file system that has sparse files (APFS, ext4,
+/// XFS, Btrfs), while one without them (HFS+, exFAT, FAT) takes the full size or fails, and nothing here refuses it
+/// (A-M7). Then the length is set. A failure after the file was made removes
+/// it, best effort, and returns that failure's error. Def: ST-18. Use: the disc tree's stand-ins for clips.
+pub fn make_sparse_file(path: &Path, len: u64) -> io::Result<()> {
+    let file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    let made = mark_sparse(&file).and_then(|()| file.set_len(len));
+    drop(file);
+    if made.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    made
+}
+
+#[cfg(windows)]
+fn mark_sparse(file: &std::fs::File) -> io::Result<()> {
+    win::mark_sparse(file)
+}
+
+#[cfg(not(windows))]
+fn mark_sparse(_file: &std::fs::File) -> io::Result<()> {
+    Ok(())
+}
+
 #[cfg(test)]
 #[allow(dead_code)] // ci_factor, skip and cue serve the Windows tests, so the other systems never call them
 mod testutil;
@@ -446,6 +481,28 @@ mod tests {
 
     use super::*;
     use lazymkv_core::testsupport::Scratch;
+
+    #[test]
+    fn make_sparse_file_sets_the_length_and_refuses_an_existing_file() {
+        let scratch = Scratch::new("sparse");
+        let dir = &scratch.0;
+        let path = dir.join("clip.m2ts");
+        make_sparse_file(&path, 3_000_000_000).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().len(), 3_000_000_000);
+        let empty = dir.join("empty.m2ts");
+        make_sparse_file(&empty, 0).unwrap();
+        assert_eq!(fs::metadata(&empty).unwrap().len(), 0);
+        let taken = dir.join("taken.m2ts");
+        fs::write(&taken, "old").unwrap();
+        let error = make_sparse_file(&taken, 10).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&taken).unwrap(), b"old");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert!(fs::metadata(&path).unwrap().blocks() * 512 < 1024 * 1024, "the stand-in holds blocks");
+        }
+    }
 
     #[test]
     fn write_atomic_replaces_the_file_whole() {
@@ -556,7 +613,7 @@ mod tests {
     fn a_memory_limited_guard_sets_the_limit_and_changes_nothing_else() {
         let seen = Seen(Mutex::new(Vec::new()));
         let spawn = Spawn { program: "p".into(), args: vec!["a".into()], env: vec![("K".into(), "V".into())],
-            below_normal: true, cwd: Some("d".into()), memory_limit: None };
+            below_normal: true, cwd: Some("d".into()), memory_limit: None, bare_env: false };
         assert!(MemoryLimited::new(&seen, 4096).spawn(&spawn).is_err());
         let got = seen.0.lock().unwrap().remove(0);
         assert_eq!(got.memory_limit, Some(4096));
@@ -579,5 +636,6 @@ mod tests {
         assert!(spawn.args.is_empty());
         assert!(spawn.env.is_empty());
         assert!(!spawn.below_normal);
+        assert!(!spawn.bare_env);
     }
 }

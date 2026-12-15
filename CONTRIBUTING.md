@@ -1,0 +1,254 @@
+# Contributing to lazymkv
+
+This file is for people who want to build lazymkv, change it or understand how it is put together. To use it, start
+with the [README](README.md).
+
+lazymkv is a Rust workspace. Most of it builds and is tested on Linux, macOS and Windows with no disc and no network;
+only the engine itself needs Windows, a drive and MakeMKV.
+
+- [Ways to help](#ways-to-help)
+- [Building and running from source](#building-and-running-from-source)
+- [Tests](#tests)
+- [What CI checks](#what-ci-checks)
+- [How the code is laid out](#how-the-code-is-laid-out)
+- [Test data, and what never goes in this repository](#test-data-and-what-never-goes-in-this-repository)
+- [Bundled tools and their pins](#bundled-tools-and-their-pins)
+- [Where the design is written down](#where-the-design-is-written-down)
+- [Pull requests](#pull-requests)
+
+## Ways to help
+
+- **Tell us about a disc lazymkv got wrong.** Open an issue with the output of `lazymkvctl review JOB --json` or
+  `lazymkvctl plan --job JOB`, and say what you expected. These hold your disc's title, track list and paths, so read
+  them before you post. Never attach anything ripped from a disc, a MakeMKV key or a TMDb token.
+- **Fix a bug or build something.** For anything that changes what lazymkv decides (which title, which tracks, what
+  name), open an issue first. Those rules were settled one by one with their reasons written down, and a change needs
+  to be weighed against them. See [Where the design is written down](#where-the-design-is-written-down).
+
+## Building and running from source
+
+You need [rustup](https://rustup.rs/). The toolchain is pinned in `rust-toolchain.toml`, and rustup installs it the
+first time you run cargo in the checkout. On Windows you also need the Visual Studio Build Tools with the Windows SDK.
+
+```bash
+cargo build --workspace --locked
+```
+
+Two things to know about that first build:
+
+- **It downloads the two OCR model files** (about 12 MB) from the ocrs project's model bucket, by pinned URL, and
+  checks each file's SHA-256. To build without the network, put `text-detection.onnx` and `text-recognition.onnx` in a
+  folder and name it in `LAZYMKV_OCRS_MODELS`.
+- **The OCR engine is slow to compile.** Add `--exclude lazymkv-ocr` to leave it out, as CI does on macOS and Windows.
+  Nothing else in the workspace links it.
+
+Always pass `--locked`. `Cargo.lock` is committed and changes only on purpose (see
+[Pull requests](#pull-requests)).
+
+### Try it without a disc
+
+`lazymkv-dev` runs the decision rules over recorded MakeMKV output, on any system. This plans a disc from one of the
+public scan logs in the repository:
+
+```bash
+cargo run -q -p lazymkv-dev --locked -- plan "corpus/thediscdb/movie/John Wick (2014)/4k-ultra-hd--blu-ray/disc01.txt"
+```
+
+It prints the plan as JSON: how the disc was identified and how sure lazymkv is, which titles it would rip and in
+which mode, and anything it would ask about. `lazymkv-dev --help` lists the other commands, and
+[`docs/phase1/decision-core.md`](docs/phase1/decision-core.md) describes `plan` and `decide`.
+
+### Run the engine from a source build
+
+On Windows:
+
+```powershell
+cargo build --locked --release -p lazymkv-engine -p lazymkv-ocr -p lazymkv-ctl
+```
+
+That gives `lazymkv-engine.exe`, `lazymkv-ocr.exe` and `lazymkvctl.exe` in `target\release`. The engine starts the OCR
+worker from its own folder. A source build has no bundled tools, so the engine looks for mkvmerge, ffprobe and ffmpeg
+in this order:
+
+1. the paths in the `tool_paths` setting (`mkvmerge`, `ffprobe`, `ffmpeg`, `makemkvcon`, `java`);
+2. a `resources` folder beside the folder that holds the engine, which is where the release zip puts them;
+3. MKVToolNix's and MakeMKV's own install folders;
+4. a folder on `PATH`.
+
+A `resources` or `PATH` folder counts only when a process that is not elevated cannot write to it. From there, follow
+the README's [Getting started](README.md#getting-started) from step 3.
+
+`lazymkv-engine.exe --data DIR` keeps the engine's data in `DIR`; the default is `%ProgramData%\lazymkv`. Jobs,
+`settings.json` and the logs live there.
+
+### Build the release zip
+
+The **Release** workflow (`.github/workflows/release.yml`) builds the zip a user installs: the three programs, a
+minimal FFmpeg built from source, mkvmerge, and every licence. It runs on pull requests that touch the code or the
+packaging and can be started by hand, and uploads the artifact `lazymkv-release-dry-run`. It creates a draft release
+only for a pushed `v<version>` tag, and refuses while the workspace version is `0.0.0`.
+
+### Scripts you can ignore
+
+`scripts/box.sh`, `scripts/engine-task.ps1` and most of `scripts/phase0/` drive the maintainer's own ripping machine
+over SSH. They hard-code its host name and its `C:\lazymkv` folders, and you do not need them. `engine-task.ps1` is
+worth reading if you want to run the engine as a scheduled task: it shows the task's settings, its start at sign-in
+with the console window hidden (`lazymkv-engine --no-window`), and the access list the install folder needs.
+
+## Tests
+
+```bash
+cargo test --workspace --locked
+```
+
+Add `--exclude lazymkv-ocr` to skip the OCR worker's tests. What to expect:
+
+- **No disc, drive or network is needed.** Whole jobs run against stand-ins: `fake-tool` plays the part of
+  `makemkvcon`, `mkvmerge`, `ffprobe` and `ffmpeg` by replaying scenarios from `corpus/scenarios/`, and the operating
+  system is an in-memory fake. TheDiscDB and TMDb answers are replayed from recordings.
+- **Some tests print `skipped: ...` and pass.** They compare against the maintainer's private recordings
+  ([below](#test-data-and-what-never-goes-in-this-repository)), which you will not have. That is expected.
+- **A second layer runs the real tools.** `cargo test -p fake-tools --locked --test layer2` runs mkvmerge, ffprobe and
+  ffmpeg (7.0 or later) on generated files. It finds them on `PATH`, or where `LAZYMKV_TEST_MKVMERGE`,
+  `LAZYMKV_TEST_FFPROBE` and `LAZYMKV_TEST_FFMPEG` point, and skips when they are missing. With `CI` set, a missing
+  tool is a failure.
+- **The engine's tests wait on real timers.** On a busy machine some can time out. If a run fails only at waits in the
+  `fake-tools` or `lazymkv-engine` tests, run them again with `-- --test-threads=2`.
+- **`#[ignore]` tests are not for a normal run.** They are the live checks against TheDiscDB and TMDb and the tests
+  that need a real drive, a real share or the Windows credential store. They run on a ripping machine, on purpose.
+- **The OCR trial is behind a feature.** `cargo test -p lazymkv-dev --features ocr-trial --locked ocr_trial` builds
+  and tests `lazymkv-dev ocr-trial`, the only `lazymkv-dev` build that links the OCR engine.
+
+There is no formatter or linter step in CI and no `rustfmt.toml`. The code is wrapped at 120 columns, which rustfmt's
+defaults would rewrite, so do not run `cargo fmt` over files you touch. Match the code around your change.
+
+## What CI checks
+
+Every pull request runs `.github/workflows/ci.yml`:
+
+| Job | What it does |
+|---|---|
+| `test` | Builds and tests the workspace on Linux, macOS and Windows with `--locked`, with real mkvmerge and FFmpeg installed for the second layer. Linux also builds the OCR worker, runs the `ocr-trial` tests and checks that the OCR engine is linked into `lazymkv-ocr` only. |
+| `guard` | Fails if anything under `corpus/owner/` is tracked or if any file holds something shaped like a TMDb token. |
+| `notices` | Regenerates the third-party licence notices with `cargo about` and fails if they differ from `crates/ctl/crate-notices.txt`. |
+| `models` | Fetches the two OCR model files once and caches them for the other jobs. |
+
+A pull request that touches `crates/`, `packaging/`, the manifests or the toolchain pin also runs the Release dry run,
+which builds FFmpeg twice and requires the two builds to be identical, assembles the zip, and starts the engine from
+it on a Windows runner.
+
+Three things that catch people out:
+
+- **You added or removed a layer-2 test.** `.github/workflows/ffmpeg.yml` requires an exact count
+  (`test result: ok. 6 passed; 0 failed`). Change the number there and in the comment above it.
+- **You changed a dependency.** The `notices` job fails until `crates/ctl/crate-notices.txt` matches. Download the
+  job's `crate-notices` artifact and commit it as that file.
+- **You changed an OCR model pin.** The two SHA-256 values are repeated in `crates/ocr-models/src/pins.rs`,
+  `packaging/tools.json` and the `env` block of all three workflows.
+
+The `main` branch takes changes only through pull requests, with signed commits and a linear history, and CodeQL
+scans every pull request.
+
+## How the code is laid out
+
+| Crate | Builds | What it holds |
+|---|---|---|
+| `crates/core` | library | Every decision, with no I/O: the MakeMKV output parser and disc model, identification, the title planner, the audio and subtitle rules, naming, the check of a rip against its scan, confidence, the job state machine, the review sheet, and the decoders for bitmap subtitles. |
+| `crates/platform` | library | What lazymkv asks of the operating system (drives, eject, shares, the credential store, child processes, the named pipe) as traits, with the Windows implementations and in-memory fakes. |
+| `crates/tools` | library | Drivers for `makemkvcon`, `mkvmerge`, `ffprobe`, `ffmpeg` and the OCR worker: command lines, watchdogs, parsed output, and finding each tool. |
+| `crates/clients` | library | TheDiscDB and TMDb over HTTPS, and a transport that replays recorded answers in tests. |
+| `crates/engine` | `lazymkv-engine` | The job owner: the pipeline's steps, persistence, restart, cleanup, notifications and the IPC server. Windows only. |
+| `crates/ctl` | `lazymkvctl` | The command line. The engine commands go over the named pipe; `plan`, `decide`, `retune`, `licenses` and `export-models` run locally. |
+| `crates/ocr` | `lazymkv-ocr` | The OCR worker process, and the only crate that links the OCR engine (ocrs and rten). |
+| `crates/ocr-models` | library | The two ocrs model files, fetched and checked by its build script and embedded. |
+| `crates/dev` | `lazymkv-dev` | Developer commands over recordings: `plan`, `decide`, `retune`, `compare-job`, menu maps and the phase 0 analysers. The engine and `lazymkvctl` call its library. |
+| `crates/capture` | `lazymkv-capture` | Records a tool's output with its timing, snapshots a disc's file list, ejects. Used to make recordings. |
+| `crates/fake-tools` | `fake-tool` | The stand-in for the external tools, and the home of every test that runs a whole job. |
+
+Two rules hold the design together. `core` does no I/O, so every rule can be tested against recorded inputs on any
+system. And everything that touches Windows sits behind a trait in `platform`, so the engine's own logic runs in tests
+on Linux and macOS, and a port has one place to go.
+
+Elsewhere in the tree:
+
+- `corpus/` holds recorded test inputs ([below](#test-data-and-what-never-goes-in-this-repository)).
+- `packaging/` holds the release build: `tools.json` (the pins), `ffmpeg/` (the FFmpeg build) and `release/` (the zip's
+  assembly, its gate and its smoke test).
+- `docs/` holds the design, the plans and the notes of each pull request, and `docs/images/` the README's
+  illustrations. Those are hand-written SVG files with light and dark colours in one file; edit them as text and look
+  at them in a browser.
+- `experiments/ocrs-trial/` is a separate little workspace: the trial that compared the ocrs OCR engine with Tesseract.
+
+## Test data, and what never goes in this repository
+
+[`corpus/README.md`](corpus/README.md) has the full account. In short:
+
+- `corpus/scenarios/` holds replay scenarios for `fake-tool`. `movie-direct/` is a made-up film disc, and each
+  `movie-direct-*` folder holds only the files it changes. Every value in them is invented.
+- `corpus/thediscdb/` holds real MakeMKV scan logs with human-labelled titles, pinned from
+  [TheDiscDB's data repository](https://github.com/TheDiscDb/data) (MIT). `corpus/thediscdb-api/` holds saved API
+  answers for the same discs.
+- `corpus/owner/` is where the maintainer's own disc recordings are cloned from a private repository. They hold
+  navigation files copied from commercial discs and TMDb data that is not ours to republish, so they stay private. The
+  folder is ignored by git, and the tests that need it skip without it.
+
+The repository is public. Before you commit, make sure the change holds none of these:
+
+- audio, video or subtitle streams from a disc, or text read from a disc's subtitles;
+- a TMDb token, a MakeMKV key, or an `AACS/Unit_Key_RO.inf` file;
+- anything under `corpus/owner/`;
+- your machine's user name in a recorded path or log. Recordings replace it with `USER`.
+
+`scripts/phase0/check-names.sh` checks the last two and prints nothing when all is well. If you record your own discs
+to work on a rule, keep those recordings out of the repository too.
+
+## Bundled tools and their pins
+
+`packaging/tools.json` pins everything the release carries that lazymkv does not build from its own source: the FFmpeg
+and zlib sources, the MKVToolNix release, the two OCR models and the build machine's packages, each by URL, version
+and SHA-256. FFmpeg is built from source by `packaging/ffmpeg/build.sh` in `.github/workflows/ffmpeg.yml`, twice, and
+the two results must be byte-identical and match the hashes in the manifest.
+
+Changing a pin is more than an edit. The manifest also records that the built FFmpeg was checked on a real ripping
+machine, and that record lapses when any input changes. `bash packaging/release/gate.sh status` says where things
+stand, and a release cannot be published until the new build has been checked again.
+
+lazymkv never downloads a tool, a model or any other program while it runs. Keep it that way.
+
+## Where the design is written down
+
+Almost every decision in lazymkv has a written reason, and the code points at it. A comment such as
+`(design part 10.11; T5-R36)` names a part of a design document and a ruling made while building it.
+
+| Where | What is there |
+|---|---|
+| [`docs/superpowers/specs/2026-10-04-lazymkv-design.md`](docs/superpowers/specs/2026-10-04-lazymkv-design.md) | **Start here.** The design: requirements (R1 to R8), the owner's decisions (D1 to D23), the pipeline, every decision rule, naming, states and failures, settings, and the build phases. |
+| `docs/superpowers/specs/` | The design of each phase and feature: the engine, unsure discs and failures, menu maps, the agent mode. |
+| `docs/superpowers/plans/` | The step-by-step plan each pull request was built from. |
+| `docs/phase0/` | The experiments on real discs that the rules rest on, one report each. |
+| `docs/phase1/`, `docs/phase2/`, `docs/phase3/` | The notes of each phase: what was built, how to run it, how it was accepted, and every ruling with its ID. |
+| `docs/menu-maps/`, `docs/menu-agent/` | The menu map format, and the notes of the agent mode's steps. |
+
+The letters in a ruling's ID say where to find it. `R` and `D` numbers are in the design. `OR` numbers are the
+owner's rulings, and `T<n>-R` and `T<n>-E` numbers are rulings made while planning and while building a pull request;
+they are in that phase's notes. Other letters (`P`, `S`, `W`, `Y`, `Z` and more) belong to one phase's design or notes.
+When in doubt, search the `docs/` folder for the ID.
+
+Where things stand: phases 0 to 3 are done (the evidence, the decision core, the engine, unsure discs and failures).
+Phase 4 is TV and editions, and phase 5 is the desktop app and start at sign-in. Section 16 of the design lists them
+with what each delivers.
+
+## Pull requests
+
+- **One change, with its tests.** Every rule in `core` has a test for its normal case and for each of its guards. A
+  change to a rule changes or adds those tests.
+- **Say why.** Where a change follows from a design part or a ruling, name it in the comment, as the surrounding code
+  does. Where it departs from one, say so in the pull request.
+- **Sign your commits.** The `main` branch accepts only signed commits. Pull requests are squash-merged, so the pull
+  request's title becomes the commit's title: a plain sentence about what changed, or a `docs:` or `ci:` prefix for a
+  small change of that kind.
+- **Leave `Cargo.lock` alone** unless the change is a dependency update, and then make that the whole pull request.
+  Several crates are pinned exactly on purpose (`ocrs`, `rten`, `windows-sys`); the comments in `Cargo.toml` say why.
+- **Run the checks** in [Test data](#test-data-and-what-never-goes-in-this-repository) before you push.
+
+lazymkv is MIT-licensed, and contributions are accepted under the same licence.

@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 562" width="880" role="img" aria-labelledby="title desc">
+  <title id="title">What lazymkv keeps from a disc</title>
+  <desc id="desc">An example film disc. Of its titles, the main feature is kept and the featurettes and trailers are not ripped. Of the feature's audio, both English tracks are kept, the one with the most channels first; a confirmed commentary and a French dub are dropped. Of its subtitles, English, English SDH and forced English are kept; commentary subtitles and other languages are dropped. The library file holds the untouched video, two audio tracks, three subtitle tracks and the chapters.</desc>
+  <style>
+    :root {
+      --bg: #f6f8fa; --line: #d1d9e0; --card: #ffffff; --fg: #1f2328; --muted: #59636e;
+      --accent: #0969da; --accent-soft: #ddf4ff; --ok: #1a7f37; --ok-soft: #dafbe1; --off: #818b98; --off-soft: #eaeef2;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #151b23; --line: #3d444d; --card: #0d1117; --fg: #f0f6fc; --muted: #9198a1;
+        --accent: #4493f8; --accent-soft: #162b47; --ok: #3fb950; --ok-soft: #14301f; --off: #7d8590; --off-soft: #212830;
+      }
+    }
+    .bg { fill: var(--bg); stroke: var(--line); }
+    .card { fill: var(--card); stroke: var(--line); }
+    .h { fill: var(--fg); font-size: 18px; font-weight: 600; }
+    .sub { fill: var(--muted); font-size: 14px; }
+    .t { fill: var(--fg); font-size: 15px; font-weight: 600; }
+    .sec { fill: var(--muted); font-size: 11.5px; font-weight: 600; letter-spacing: 0.08em; }
+    .keep { fill: var(--fg); font-size: 14px; }
+    .drop { fill: var(--off); font-size: 14px; }
+    .why { fill: var(--muted); font-size: 12.5px; text-anchor: end; }
+    .lab { fill: var(--muted); font-size: 12.5px; }
+    .note { fill: var(--muted); font-size: 13px; }
+    .mono { fill: var(--fg); font-size: 12px; font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
+    .mono.dim { fill: var(--muted); }
+    .okdot { fill: var(--ok-soft); }
+    .oktick { fill: none; stroke: var(--ok); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    .offdot { fill: var(--off-soft); }
+    .offx { fill: none; stroke: var(--off); stroke-width: 1.6; stroke-linecap: round; }
+    .rule { stroke: var(--line); }
+    .arrow { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .mid { text-anchor: middle; }
+  </style>
+  <defs>
+    <g id="yes"><circle class="okdot" r="9"/><path class="oktick" d="M-4 0.3l2.7 2.7L4 -2.8"/></g>
+    <g id="no"><circle class="offdot" r="9"/><path class="offx" d="M-3 -3l6 6M3 -3l-6 6"/></g>
+  </defs>
+
+  <rect class="bg" x="0.5" y="0.5" width="879" height="561" rx="14"/>
+  <text class="h" x="32" y="44">What ends up in the file</text>
+  <text class="sub" x="32" y="66">An example film disc on the left, and what lazymkv files from it on the right.</text>
+
+  <!-- On the disc -->
+  <rect class="card" x="32" y="88" width="438" height="422" rx="12"/>
+  <text class="t" x="52" y="118">On the disc</text>
+
+  <text class="sec" x="52" y="146">TITLES</text>
+  <use href="#yes" x="62" y="167"/>
+  <text class="keep" x="82" y="172">Main feature, 2 h 11 min</text>
+  <text class="why" x="452" y="172">the film itself</text>
+  <use href="#no" x="62" y="193"/>
+  <text class="drop" x="82" y="198">Featurettes and trailers</text>
+  <text class="why" x="452" y="198">extras are not ripped</text>
+
+  <path class="rule" d="M52 215H452"/>
+  <text class="sec" x="52" y="238">AUDIO OF THE FEATURE</text>
+  <use href="#yes" x="62" y="259"/>
+  <text class="keep" x="82" y="264">English · Atmos 7.1</text>
+  <text class="why" x="452" y="264">most channels goes first</text>
+  <use href="#yes" x="62" y="285"/>
+  <text class="keep" x="82" y="290">English · 5.1</text>
+  <text class="why" x="452" y="290">every English track is kept</text>
+  <use href="#no" x="62" y="311"/>
+  <text class="drop" x="82" y="316">English · director's commentary</text>
+  <text class="why" x="452" y="316">dropped once confirmed</text>
+  <use href="#no" x="62" y="337"/>
+  <text class="drop" x="82" y="342">French · 5.1</text>
+  <text class="why" x="452" y="342">not a wanted language</text>
+
+  <path class="rule" d="M52 359H452"/>
+  <text class="sec" x="52" y="382">SUBTITLES OF THE FEATURE</text>
+  <use href="#yes" x="62" y="403"/>
+  <text class="keep" x="82" y="408">English</text>
+  <text class="why" x="452" y="408">the dialogue</text>
+  <use href="#yes" x="62" y="429"/>
+  <text class="keep" x="82" y="434">English SDH</text>
+  <text class="why" x="452" y="434">dialogue and sound cues</text>
+  <use href="#yes" x="62" y="455"/>
+  <text class="keep" x="82" y="460">English, forced only</text>
+  <text class="why" x="452" y="460">foreign lines in an English film</text>
+  <use href="#no" x="62" y="481"/>
+  <text class="drop" x="82" y="486">Commentary subtitles, other languages</text>
+  <text class="why" x="452" y="486">not wanted</text>
+
+  <!-- Arrow -->
+  <path class="arrow" d="M480 299h32M504 291l8 8-8 8"/>
+
+  <!-- In the library -->
+  <rect class="card" x="526" y="88" width="322" height="422" rx="12"/>
+  <text class="t" x="546" y="118">In your library</text>
+
+  <text class="mono dim" x="546" y="146">Movies/Film (2019) {tmdb-12345}/</text>
+  <text class="mono" x="546" y="165">Film (2019) {tmdb-12345} - 2160p.mkv</text>
+
+  <path class="rule" d="M546 182H828"/>
+  <text class="lab" x="546" y="210">Video</text>
+  <text class="keep" x="626" y="210">2160p, untouched</text>
+  <text class="lab" x="546" y="238">Audio 1</text>
+  <text class="keep" x="626" y="238">English · Atmos 7.1</text>
+  <text class="lab" x="546" y="266">Audio 2</text>
+  <text class="keep" x="626" y="266">English · 5.1</text>
+  <text class="lab" x="546" y="294">Subtitles 1</text>
+  <text class="keep" x="626" y="294">English, forced</text>
+  <text class="lab" x="546" y="322">Subtitles 2</text>
+  <text class="keep" x="626" y="322">English</text>
+  <text class="lab" x="546" y="350">Subtitles 3</text>
+  <text class="keep" x="626" y="350">English SDH</text>
+  <text class="lab" x="546" y="378">Chapters</text>
+  <text class="keep" x="626" y="378">kept</text>
+
+  <path class="rule" d="M546 398H828"/>
+  <text class="note" x="546" y="424">Nothing is re-encoded. The kept tracks</text>
+  <text class="note" x="546" y="442">are copied as they are, in one remux,</text>
+  <text class="note" x="546" y="460">with their languages and flags set.</text>
+
+  <text class="note mid" x="440" y="540">Not an English-language film? Its original-language audio is kept as well, and goes first.</text>
+</svg>

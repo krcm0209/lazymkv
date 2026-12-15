@@ -75,6 +75,9 @@ value was removed after it.
 So way A holds in the state a restart or a sign-out leaves: lazymkv's login, stored from the limited side, is read by
 the elevated engine. The removal is a new limit, in Known limits.
 
+The trial was closed with the owner's yes ("Yes, close it"): the engine's task was started again, with the build it
+had, and `selftest` passed all 11 checks, and the trial's folder on the mini PC was deleted.
+
 ## What was built
 
 1. **`lazymkvctl share-login SHARE`** (`crates/ctl/src/share_login.rs`), one of the commands lazymkvctl runs itself
@@ -111,7 +114,7 @@ the elevated engine. The removal is a new limit, in Known limits.
    is not elevated. Execute adds no write right, and the owner's account could already read, and so copy and run,
    every program there. The data folder keeps read only.
 6. **Documents.** Spec part 4.1's sentence on the development task, the phase 2 design's parts 3.1, 3.5 and 3.9 and
-   its P5, and the README.
+   its P5, the README and CONTRIBUTING (ES-E16).
 
 ### The commits
 
@@ -199,6 +202,15 @@ A fresh reviewer read the branch at `7c19f6d` on 2026-12-14. Its findings and wh
   earlier keep "no trigger" and "the console window shown" as history: phase 2's notes (`docs/phase2/engine.md`), its
   plan, and the phase 2 design's list of the owner's yeses and its table of new spec sentences. Cost if wrong: a
   reader of those records meets the old task, with this file one search away.
+- **ES-E16.** Main moved again, to `f15ef0d`, and rewrote the README for users (#65) while this branch was open, so the
+  README conflicted. Main was merged in, again rather than rebased. The README takes main's text; this branch's two
+  facts went into it: the "Network shares" note now gives `share-login` from a Command Prompt that is not elevated,
+  with the elevated `net use` kept as the other way, and the "Start at sign-in" row says the task script does it on
+  the maintainer's machine and is still "Not yet" otherwise. The maintainer's own paragraph (the mini PC, its update,
+  `C:\lazymkv\run`) was dropped from the README, as main moved such matters to CONTRIBUTING, whose line on
+  `engine-task.ps1` now names the sign-in start and `--no-window`. "The engine's window" note stays: a user's engine,
+  started from their own PowerShell, shares that window, which `--no-window` leaves shown. Cost if wrong: a wording
+  change in the README.
 
 ## Known limits
 
@@ -250,6 +262,7 @@ The runs:
   4765 passed and 14 ignored, Ubuntu 4684 passed and 5 ignored, macOS 4645 passed and 5 ignored, none failed.
 - The Mac, on the code: 4637 passed, 5 ignored, and 3 failed, the real-mkvmerge tests of `layer2.rs`, which fail
   only because `CI` was set for the run and the Mac has no mkvmerge.
+- The Mac, after main was merged in at `f15ef0d` (ES-E16): 4867 passed, 5 ignored, and the same 3 failed.
 
 ## The install at the mini PC
 
