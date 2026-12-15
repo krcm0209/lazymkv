@@ -5,7 +5,7 @@ mod common;
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use common::Client;
 use lazymkv_clients::{record_url, season_url};
@@ -443,4 +443,129 @@ fn a_damaged_session_file_fails_no_job() {
     assert_eq!(fs::read_to_string(dir.join("900201-s01.json")).unwrap(), "{ not JSON");
     let log = h.engine_log();
     assert!(log.lines().any(|line| line.contains("sessions: 900201-s01.json is not read: ")), "{log}");
+}
+
+/// The session file of `tv-mapped-season`'s show and season 1 in the data folder.
+fn season_file(h: &Harness) -> PathBuf {
+    h.data().join("sessions").join("900201-s01.json")
+}
+
+/// The episode numbers `fingerprint` holds in the session file, in its order; panics when the file does not read.
+fn held_episodes(h: &Harness, fingerprint: &str) -> Vec<u32> {
+    let text = fs::read_to_string(season_file(h)).unwrap_or_else(|error| panic!("the session file: {error}"));
+    let mut value: Value = serde_json::from_str(&text).unwrap();
+    value.as_object_mut().unwrap().remove("format");
+    let session: SeasonSession = serde_json::from_value(value).unwrap();
+    let entries = session.assigned.iter().filter(|entry| entry.fingerprint == fingerprint);
+    entries.map(|entry| entry.episode).collect()
+}
+
+/// Sentence 13's first form for `tv-mapped-season`'s first disc.
+const HOLDS_LINE: &str = "sessions: 900201-s01 holds this disc's episodes 1 to 4";
+/// Sentence 13's second form.
+const RELEASED_LINE: &str = "sessions: this disc's episodes were released";
+
+/// T42-R8, Z4-1 (design part 7.3): the session is written right after the gate's transition is persisted, before the
+/// transition's actions run: at the first `Decided`, nothing is in the Shows folder and the file is there. It starts
+/// with its format, holds one disc and episodes 1 to 4 of TMDb's 8, and is open; job.log holds sentence 13.
+#[test]
+fn a_tv_job_that_leaves_the_gate_writes_its_session() {
+    let h = with_shows(&["tv-mapped-season"], json!({}));
+    h.insert("tok0", DISC);
+    h.run_until("Decided");
+    let id = job_of(&h, DISC);
+    assert!(season_file(&h).is_file(), "the session is written with the gate's transition");
+    assert!(files_under(&h.shows()).is_empty(), "{:?}", files_under(&h.shows()));
+    h.restart();
+    h.wait("the job ends", |h| ["Filed", "NeedsReview", "Failed"].contains(&h.state_of(&id).as_str()));
+    h.settle();
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    let text = fs::read_to_string(season_file(&h)).unwrap();
+    assert!(text.starts_with("{\n  \"format\": \"lazymkv session v1\","), "{text}");
+    let fingerprint = h.fingerprint(DISC);
+    let value: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(value["show_id"], json!(900201));
+    assert_eq!(value["season"], json!(1));
+    assert_eq!(value["discs"], json!([fingerprint]));
+    assert_eq!(value["episode_count"], json!(8));
+    assert_eq!(value["closed"], json!(false));
+    assert_eq!(held_episodes(&h, &fingerprint), [1, 2, 3, 4]);
+    let log = job_file(&h, &id, "job.log");
+    assert_eq!(log.lines().filter(|line| *line == HOLDS_LINE).count(), 1, "{log}");
+}
+
+/// T42-R8: a job held at the gate has not left it, so it writes no session; its approval is the transition that does.
+#[test]
+fn a_held_tv_job_writes_no_session_until_it_is_approved() {
+    let h = with_shows(&["tv-mapped-season", "tv-mapped-unlisted"], json!({}));
+    let id = run_job(&h, DISC);
+    assert_eq!(h.state_of(&id), "NeedsReview", "{:?}", h.record(&id).message);
+    assert!(!season_file(&h).exists(), "a held job writes no session");
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    h.wait("the job is filed", |h| ["Filed", "Failed"].contains(&h.state_of(&id).as_str()));
+    h.settle();
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(held_episodes(&h, &h.fingerprint(DISC)), [1, 2, 3, 4]);
+}
+
+/// Design part 7.3: a job that left the gate and then failed keeps its entries; its discard releases them. The disc
+/// was the session's only one, so the file is deleted, and job.log holds sentence 13's second form.
+#[test]
+fn a_discarded_tv_job_releases_its_episodes() {
+    let h = with_shows(&["tv-mapped-season", "tv-mapped-remux-error"], json!({}));
+    let id = run_job(&h, DISC);
+    assert_eq!(h.state_of(&id), "Failed", "{:?}", h.record(&id).message);
+    assert_eq!(held_episodes(&h, &h.fingerprint(DISC)), [1, 2, 3, 4], "a failed job keeps its entries");
+    assert!(!job_file(&h, &id, "job.log").contains(RELEASED_LINE));
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("discard", json!({"job": id}));
+    h.wait("Discarded", |h| h.state_of(&id) == "Discarded");
+    h.settle();
+    assert!(!season_file(&h).exists(), "the session the disc alone held is gone");
+    let log = job_file(&h, &id, "job.log");
+    assert_eq!(log.lines().filter(|line| *line == RELEASED_LINE).count(), 1, "{log}");
+}
+
+/// T42-R9, Review Focus 4: the disc files, is ripped again, and the second job, held, is discarded. The filed job's
+/// episodes are assigned again, so the session still holds episodes 1 to 4 of the disc.
+#[test]
+fn a_discard_of_a_second_rip_leaves_the_filed_jobs_episodes() {
+    let h = with_shows(&["tv-mapped-season"], json!({}));
+    let first = run_job(&h, DISC);
+    assert_eq!(h.state_of(&first), "Filed", "{:?}", h.record(&first).message);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("rip_again", json!({"job": first}));
+    h.remove("tok0");
+    h.insert("tok0", DISC);
+    let second = format!("{}-2", h.fingerprint(DISC).to_ascii_lowercase());
+    let ended = ["NeedsReview", "Failed", "Filed"];
+    h.wait("the second job ends", |h| h.job_ids().contains(&second) && ended.contains(&h.state_of(&second).as_str()));
+    h.settle();
+    assert_eq!(h.state_of(&second), "NeedsReview", "{:?}", h.record(&second).message);
+    c.ok("discard", json!({"job": second}));
+    h.wait("Discarded", |h| h.state_of(&second) == "Discarded");
+    h.settle();
+    assert_eq!(held_episodes(&h, &h.fingerprint(DISC)), [1, 2, 3, 4]);
+    assert!(!job_file(&h, &second, "job.log").contains(RELEASED_LINE));
+}
+
+/// T42-R8, Z4-2: a session that cannot be written holds no job. A folder stands where the session's file would be;
+/// the job files, and job.log and engine.log hold sentence 12.
+#[test]
+fn a_session_that_cannot_be_written_holds_no_job() {
+    let h = with_shows(&["tv-mapped-season"], json!({}));
+    fs::create_dir_all(season_file(&h)).unwrap();
+    let id = run_job(&h, DISC);
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(files_under(&h.shows()).len(), 3, "{:?}", files_under(&h.shows()));
+    let failed = "sessions: 900201-s01 could not be written: ";
+    let log = job_file(&h, &id, "job.log");
+    assert!(log.lines().any(|line| line.starts_with(failed)), "{log}");
+    let engine = h.engine_log();
+    assert!(engine.lines().any(|line| line.contains(failed)), "{engine}");
+    assert!(season_file(&h).is_dir());
 }

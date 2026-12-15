@@ -333,9 +333,8 @@ impl Store {
     /// file of each session that read and that the answer left out is deleted. The Ok is the answer, sorted by show and
     /// season. It is all or nothing for a file that did not read: when the answer would write over one, the Err names
     /// it and nothing is written or deleted. Otherwise the Err is the first write or delete that failed,
-    /// `<path>: <error>`, after the ones before it were made. Def: phase 4 pull request 2, Task 7. Use: Task 8.
-    // Allowed only until Task 8's gate calls it.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// `<path>: <error>`, after the ones before it were made. `change` runs under the `writing` lock, so it must not
+    /// call the store. Def: phase 4 pull request 2, Task 7. Use: `Owner::change_sessions`.
     pub(crate) fn update_sessions(
         &self,
         change: &dyn Fn(&[SeasonSession]) -> Vec<SeasonSession>,
@@ -363,7 +362,10 @@ impl Store {
             let path = dir.join(format!("{id}.json"));
             return Err(at(&path, format!("the file is not read, so it is not written over: {error}")));
         }
-        fs::create_dir_all(&dir).map_err(|error| at(&dir, error))?;
+        // A change that writes nothing, such as a film job's at the gate, leaves no empty folder behind.
+        if after.iter().any(|session| !stored.sessions.contains(session)) {
+            fs::create_dir_all(&dir).map_err(|error| at(&dir, error))?;
+        }
         for session in &after {
             if stored.sessions.contains(session) {
                 continue;

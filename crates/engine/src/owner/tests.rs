@@ -1107,3 +1107,13 @@ fn a_restart_holds_a_job_left_ejected_after_its_copy() {
     assert!(restarted.is_some() && held > restarted, "{lines:?}");
     assert_eq!(the_hold(&h, &a).event, Some(Event::HoldForReview { reasons: vec![ReviewReason::TitleAmbiguous] }));
 }
+
+/// Sentence 13's numbers read as sentence 3's: one number, a run, a run and one more, and runs with a gap.
+#[test]
+fn a_discs_episode_numbers_read_as_the_summary_reads_them() {
+    assert_eq!(episode_numbers(&[4]), "episode 4");
+    assert_eq!(episode_numbers(&[1, 2, 3, 4]), "episodes 1 to 4");
+    assert_eq!(episode_numbers(&[5, 1, 2, 3, 3]), "episodes 1 to 3 and 5");
+    assert_eq!(episode_numbers(&[1, 3, 5, 6]), "episodes 1, 3 and 5 to 6");
+    assert_eq!(episode_numbers(&[2, 7]), "episodes 2 and 7");
+}

@@ -1797,3 +1797,28 @@ fn a_restart_while_the_shows_record_is_pending_asks_for_it_again() {
     }
     assert_eq!(asked(&h, &record_url(film)), 1);
 }
+
+/// Review Focus 3, T42-R8: the engine stops right after the gate's `Decided` transition is persisted, and the session
+/// file is removed, as if the engine had stopped before writing it. The re-decide after the restart is a way through
+/// the gate, so the job files and the session is written.
+#[test]
+fn a_restart_after_the_gate_and_before_the_space_check_still_writes_the_session() {
+    let h = Harness::with_shows(
+        Path::new(env!("CARGO_BIN_EXE_fake-tool")),
+        &["movie-direct", "tv-mapped-season"],
+        settings(),
+    );
+    h.insert("tok0", DISC);
+    h.run_until("Decided");
+    let id = only_job(&h);
+    let session = h.data().join("sessions").join("900201-s01.json");
+    fs::remove_file(&session).unwrap();
+    h.restart();
+    h.wait("the job ends", |h| ["Filed", "NeedsReview", "Failed"].contains(&h.state_of(&id).as_str()));
+    h.settle();
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    let text = fs::read_to_string(&session).unwrap_or_else(|error| panic!("the session is written: {error}"));
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(value["discs"], json!([h.fingerprint(DISC)]));
+    assert_eq!(value["assigned"].as_array().map(Vec::len), Some(4), "{text}");
+}

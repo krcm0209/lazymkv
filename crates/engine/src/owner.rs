@@ -6,6 +6,7 @@
 //! clients and answers their requests (Task 26).
 
 use std::any::Any;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io;
@@ -29,7 +30,10 @@ use lazymkv_core::ipc::{
 use lazymkv_core::job::{
     job_id, job_lookup, new_job, reduce, Action, Event, FailureClass, Held, JobLookup, NotifyEvent, State, Tool,
 };
-use lazymkv_core::lookup::tmdb::TmdbIdentity;
+use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+use lazymkv_core::plan::season::sessions_in_force;
+use lazymkv_core::plan::tv::{self, SeasonSession};
+use lazymkv_core::plan::Kind;
 use lazymkv_core::profile::JOB_PROFILE_FILE;
 use lazymkv_core::record::{DriveRecord, DrivesFile, JobRecord, Transition, TuningCopy, DRIVES_FORMAT, JOB_FORMAT};
 use lazymkv_core::remembered::{overrides_from_value, Overrides};
@@ -1077,6 +1081,78 @@ fn job_settings(store: &Store, job_dir: &Path) -> Settings {
         .and_then(|text| Settings::from_json(&text).ok())
         .map(|(settings, _)| settings)
         .unwrap_or_else(|| store.settings().0)
+}
+
+/// What a change of the stored sessions left (`Owner::change_sessions`). Def: phase 4 pull request 2, Task 8.
+struct SessionsChanged {
+    /// The sessions after the change, sorted by show and season.
+    sessions: Vec<SeasonSession>,
+    /// Whether an entry of the disc was among the stored sessions and is not among these.
+    released: bool,
+}
+
+/// T42-R8: a transition by which a job leaves the gate towards filing. Its event is DecisionDone and its actions hold
+/// CheckSpace: the first pass, an approval, a fix-after and the re-decide after a restart.
+fn leaves_the_gate(transition: &Transition) -> bool {
+    matches!(transition.event, Some(Event::DecisionDone { .. }))
+        && transition.actions.iter().any(|action| matches!(action, Action::CheckSpace))
+}
+
+/// A session's ID, its file name without `.json` (`<show>-s<NN>`).
+fn session_id(session: &SeasonSession) -> String {
+    session.file_name().trim_end_matches(".json").to_string()
+}
+
+/// The IDs of the sessions `after` writes or deletes against `stored`, sorted.
+fn changed_ids(stored: &[SeasonSession], after: &[SeasonSession]) -> Vec<String> {
+    let written = after.iter().filter(|session| !stored.contains(session));
+    let deleted = stored.iter().filter(|old| !after.iter().any(|new| new.file_name() == old.file_name()));
+    let mut ids: Vec<String> = written.chain(deleted).map(session_id).collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+/// Whether an entry of the disc `fingerprint` among `stored` is not among `after`.
+fn released_any(stored: &[SeasonSession], after: &[SeasonSession], fingerprint: &str) -> bool {
+    let entries = |sessions: &[SeasonSession]| -> Vec<(i64, u32, u32, u32)> {
+        let held = sessions.iter().flat_map(|session| {
+            let of_disc = session.assigned.iter().filter(|entry| entry.fingerprint == fingerprint);
+            of_disc.map(|entry| (session.show_id, session.season, entry.episode, entry.title))
+        });
+        held.collect()
+    };
+    let kept = entries(after);
+    entries(stored).iter().any(|entry| !kept.contains(entry))
+}
+
+/// Episode numbers in sentence 3's words: `episode 4`, `episodes 1 to 4`, `episodes 1 to 3 and 5`, `episodes 1, 3
+/// and 5 to 6`. A run of numbers that follow each other reads `<a> to <b>`. Sorted and unique first. Task 10's
+/// `episodes_sentence` may replace it. Def: phase 4 pull request 2, Task 8.
+fn episode_numbers(numbers: &[u32]) -> String {
+    let mut sorted = numbers.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    for number in sorted {
+        match runs.last_mut() {
+            Some((_, last)) if last.checked_add(1) == Some(number) => *last = number,
+            _ => runs.push((number, number)),
+        }
+    }
+    let words: Vec<String> = runs
+        .iter()
+        .map(|&(first, last)| if first == last { first.to_string() } else { format!("{first} to {last}") })
+        .collect();
+    let joined = match words.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    match runs.as_slice() {
+        [(first, last)] if first == last => format!("episode {joined}"),
+        _ => format!("episodes {joined}"),
+    }
 }
 
 /// Locks `mutex`, ignoring a poison a panicked thread left, so one failed step never stops the owner.
@@ -2773,7 +2849,7 @@ impl Owner {
     /// step posted with it applied in order (`Job::edits`), then the record actions (RefreshIdentity's refreshed plan
     /// among them, and DeleteJobData's pending dataset copy made `TuningCopy::Dropped`, phase 3 design, part 6.8), for
     /// ReFinalise each title's `in_library` taken from its `filed` when it has none (ruling T33-R4), `filed_unix` on
-    /// entering Filed, `updated_unix`, the message, then `Store::persist`; then the
+    /// entering Filed, `updated_unix`, the message, then `Store::persist`; then a gate's sessions written (T42-R8), the
     /// promises released or rebuilt and the stop hook. None when it could not be persisted, or when the stop hook
     /// stopped the engine. All of it is applied to a copy of the record, which becomes the job's record only once
     /// persisted, so a transition that could not be persisted takes its posted edits with it (RR1-16). A transition
@@ -2882,6 +2958,11 @@ impl Owner {
         lock(&self.shown).insert(id.to_string(), record.clone());
         if let Some(job) = self.jobs.get_mut(id) {
             job.record = record;
+        }
+        // T42-R8 (phase 4 design, part 7.3, Z4-1): a job that leaves the gate towards filing writes its sessions
+        // here, after its transition is persisted and before the stop hook or any of its actions.
+        if leaves_the_gate(&transition) {
+            self.sessions_at_the_gate(id);
         }
         self.release_promises(id, &transition);
         self.promise_on_return(id, &transition);
@@ -4405,7 +4486,111 @@ impl Owner {
             promises.release(id, PromisedStep::Rip);
             promises.release(id, PromisedStep::Remux);
         }
+        self.sessions_at_a_discard(id);
         self.cleanup_for_discard();
+    }
+
+    /// The season sessions of a job that leaves the gate towards filing (phase 4 design, part 7.3; T42-R6, T42-R8):
+    /// `sessions_in_force` of the plan the job's persisted record holds, for its disc, with the job's book's TMDb
+    /// record when that is the plan's show's (the book locked only to copy it). A film plan only releases the disc.
+    /// A job with no plan or no fingerprint writes nothing. Def: phase 4 pull request 2, Task 8. Use:
+    /// `persist_transition`.
+    fn sessions_at_the_gate(&self, id: &str) {
+        let Some(job) = self.jobs.get(id) else {
+            return;
+        };
+        let Some(plan) = job.record.plan.clone() else {
+            return;
+        };
+        let fingerprint = job.record.fingerprint.clone();
+        if fingerprint.is_empty() {
+            return;
+        }
+        let show = plan.identity.tmdb.filter(|tmdb| tmdb.kind == TmdbKind::Tv);
+        let record = {
+            let book = lock(&job.lookups);
+            book.answers.record.as_ref().filter(|record| Some(record.identity) == show).cloned()
+        };
+        let change = |stored: &[SeasonSession]| sessions_in_force(&plan, &fingerprint, stored, record.as_ref());
+        let Some(after) = self.change_sessions(id, &fingerprint, &change) else {
+            return;
+        };
+        for session in &after.sessions {
+            let held: Vec<u32> = session
+                .assigned
+                .iter()
+                .filter(|entry| entry.fingerprint == fingerprint)
+                .map(|entry| entry.episode)
+                .collect();
+            if !held.is_empty() {
+                let line = format!("sessions: {} holds this disc's {}", session_id(session), episode_numbers(&held));
+                self.store.job_log(id, &line);
+            }
+        }
+    }
+
+    /// The release of a discarded job's disc (phase 4 design, part 7.3; T42-R9): `tv::release` of the stored
+    /// sessions, or, when another job of the same disc is Filed with a TV plan, `sessions_in_force` of the plan of the
+    /// newest such job by (`created_unix`, `id`), with no record, so its episodes stay assigned. job.log gets sentence
+    /// 13's second form when an entry of the disc was released. Def: phase 4 pull request 2, Task 8. Use:
+    /// `delete_job_data`.
+    fn sessions_at_a_discard(&self, id: &str) {
+        let Some(job) = self.jobs.get(id) else {
+            return;
+        };
+        let fingerprint = job.record.fingerprint.clone();
+        if fingerprint.is_empty() {
+            return;
+        }
+        let filed = self
+            .jobs
+            .values()
+            .filter(|other| other.record.id != id && other.record.fingerprint == fingerprint)
+            .filter(|other| other.record.state == State::Filed)
+            .filter(|other| other.record.plan.as_ref().is_some_and(|plan| plan.kind == Kind::Tv))
+            .max_by(|a, b| (a.record.created_unix, &a.record.id).cmp(&(b.record.created_unix, &b.record.id)))
+            .and_then(|other| other.record.plan.clone());
+        let change = |stored: &[SeasonSession]| match &filed {
+            Some(plan) => sessions_in_force(plan, &fingerprint, stored, None),
+            None => tv::release(stored, &fingerprint),
+        };
+        if self.change_sessions(id, &fingerprint, &change).is_some_and(|after| after.released) {
+            self.store.job_log(id, "sessions: this disc's episodes were released");
+        }
+    }
+
+    /// `Store::update_sessions` with `change`, which must not call the store, for the job `id` of the disc
+    /// `fingerprint`. A session is advice only (Z4-2): an Err is sentence 12 in job.log and engine.log, once for each
+    /// session the change would write or delete (`*` when the folder could not be listed), and the job goes on. None
+    /// when the change left every session as it was, or failed; then nothing more is logged. Def: phase 4 pull
+    /// request 2, Task 8. Use: `sessions_at_the_gate`, `sessions_at_a_discard`.
+    fn change_sessions(
+        &self,
+        id: &str,
+        fingerprint: &str,
+        change: &dyn Fn(&[SeasonSession]) -> Vec<SeasonSession>,
+    ) -> Option<SessionsChanged> {
+        let seen: RefCell<(Vec<String>, bool)> = RefCell::default();
+        let watched = |stored: &[SeasonSession]| {
+            let after = change(stored);
+            *seen.borrow_mut() = (changed_ids(stored, &after), released_any(stored, &after, fingerprint));
+            after
+        };
+        let result = self.store.update_sessions(&watched);
+        let (changed, released) = seen.take();
+        match result {
+            Ok(_) if changed.is_empty() => None,
+            Ok(sessions) => Some(SessionsChanged { sessions, released }),
+            Err(error) => {
+                let ids = if changed.is_empty() { vec!["*".to_string()] } else { changed };
+                for session in ids {
+                    let line = format!("sessions: {session} could not be written: {error}");
+                    self.store.job_log(id, &line);
+                    self.store.log(&line);
+                }
+                None
+            }
+        }
     }
 
     /// `rip_again` (design part 9.4): RipAgain for a job past its disc phase, which arms it; refused otherwise.
