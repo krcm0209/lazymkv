@@ -449,7 +449,9 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
                 }
             }
             let episodes = record.and_then(|record| season.and_then(|season| record.season(season)));
-            Planned::Tv(tv::unmapped(&episode_groups, season, start, episodes, found))
+            // T43-R4: the suggestions follow the order measured for the disc's format.
+            let order = tv::suggest_order(tv::disc_format(disc));
+            Planned::Tv(tv::unmapped(&episode_groups, disc, order, season, start, episodes, found))
         }
     };
     if let Planned::Tv(found) = &mut planned {
@@ -2192,6 +2194,45 @@ mod tests {
         assert_eq!(plan.evidence.title_rule, None);
         // TV by its season marker: 8.3 rule 2 is never reached, so no label-rule note (10.2).
         assert_eq!(plan.notes, Vec::<Noted>::new());
+    }
+
+    #[test]
+    fn the_plan_suggests_in_the_order_of_the_discs_format() {
+        // A Blu-ray with no TheDiscDB record whose playlists are not in title order: title 2 plays from 00001.mpls.
+        let disc = made_disc(
+            false,
+            "SHOW_S2_D1",
+            &[
+                made(1, "0:22:00", "5", "00003.mpls", "1", "4000000000", "", ENG),
+                made(2, "0:22:30", "5", "00001.mpls", "2", "4100000000", "", ENG),
+                made(3, "0:23:00", "5", "00002.mpls", "3", "4200000000", "", ENG),
+            ],
+        );
+        let name = disc_name(None, disc.volume_label.as_deref());
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let lookups = LookupInputs { name: name.as_ref(), ..LookupInputs::default() };
+        let plan = run(&inputs(&disc, lookups, &settings, &library));
+        let mut planned: Vec<(u32, Vec<u32>)> = plan
+            .titles
+            .iter()
+            .filter_map(|title| match &title.role {
+                PlannedRole::Episode(episode) => Some((title.title, episode.episodes.clone())),
+                _ => None,
+            })
+            .collect();
+        planned.sort();
+        let groups = kind::groups(&disc, &kind::candidate_filter(&disc, &settings));
+        let order = tv::suggest_order(tv::disc_format(&disc));
+        let mut expected: Vec<(u32, Vec<u32>)> = tv::unmapped(&groups, &disc, order, Some(2), 1, None, None)
+            .episodes
+            .into_iter()
+            .map(|item| (item.title, item.episode.episodes))
+            .collect();
+        expected.sort();
+        assert_eq!(planned, expected);
+        // A Blu-ray's suggestions follow its playlists (T43-R4's table).
+        assert_eq!(order, tv::SuggestOrder::Source);
+        assert_eq!(planned, vec![(1, vec![3]), (2, vec![1]), (3, vec![2])]);
     }
 
     #[test]
