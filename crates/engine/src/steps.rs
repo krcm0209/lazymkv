@@ -67,12 +67,12 @@ use serde_json::{json, Value};
 
 use crate::arrival::{chain_inputs, round_inputs};
 use crate::file_phase::{
-    engine_decide_inputs, is_own, library_facts, library_unread, lookup_word, move_aside, own_files, partial_path,
+    engine_decide_inputs, is_own, job_menu, library_facts, library_unread, lookup_word, move_aside, own_files, partial_path,
     place_with, planned_again, put_back_landing, put_back_with, read_back_inputs, refetch_stale, refreshed_plan,
     replaced_dir, settle_earlier, settle_unless_filed_there, settle_unwanted, staged_text, Earlier, NotPlaced,
     OwedCheck, Placed, Refetched, RenameFn,
 };
-use crate::menu_keep::{hand_over, keep_for_job};
+use crate::menu_keep::{apply_note, hand_over, keep_for_job, NoteChange};
 use crate::owner::{action_tag, panic_text, JobContext, Outbox, StepResult, StepRunner};
 use crate::restart::READ_BACK_LINE;
 use crate::review_store;
@@ -91,6 +91,12 @@ use crate::step10::{read_streams, stream_cap, OCR_MISSING};
 use crate::step10a::{has_audio, run_pass, PassEnd, PassInputs, NO_AUDIO, WORK_KIND};
 use crate::store::{remembered_file, Store};
 use crate::EngineConfig;
+
+/// What job.log says before each problem line of a job's menu map that does not read (`Step::read_job_menu`).
+const MENU_MAP_NOT_USED_LINE: &str = "menu map: not used: ";
+
+/// The detail of the job's `menu_map_not_used` note: its menu map does not read.
+const MENU_MAP_NOT_READ: &str = "the job's menu map does not read";
 
 /// Ruling R23.6: a failed rip's staging is out of space below 1 MiB free, because design part 5.6 gives no number.
 const OUT_OF_SPACE: u64 = 1_048_576;
@@ -2981,6 +2987,7 @@ impl Step<'_> {
                 inputs
             }
         };
+        self.read_job_menu(ctx, key, &mut inputs);
         let planned = plan.titles.iter().find(|title| title.key == key);
         let filed = planned.map(|planned| filed_role(planned, inputs.overrides.as_ref()));
         let episode = matches!(filed, Some(Ok(PlannedRole::Episode(_))));
@@ -3014,6 +3021,25 @@ impl Step<'_> {
             }
             seen.push(facts.clone());
             inputs.library = facts;
+        }
+    }
+
+    /// Sets `inputs.menu` from the job folder's `menu-map.json`, in the one place every document of the title goes
+    /// through (`title_doc`, so `plain_path_of` and `free_copy` too). No file: nothing changes, no line and no note. A
+    /// map that does not read leaves `inputs.menu` None, writes `menu map: not used: <line>` to job.log for each
+    /// problem line and sets the note `menu_map_not_used` with `MENU_MAP_NOT_READ`; a map that reads leaves the note
+    /// as it is.
+    fn read_job_menu(&self, ctx: &Ctx, key: &str, inputs: &mut DecideInputs) {
+        match job_menu(ctx, &self.job.job_dir, key, inputs) {
+            None => {}
+            Some(Ok(menu)) => inputs.menu = Some(menu),
+            Some(Err(problems)) => {
+                for line in &problems {
+                    self.log(&format!("{MENU_MAP_NOT_USED_LINE}{line}"));
+                }
+                let detail = NoteChange::Set(MENU_MAP_NOT_READ.to_string());
+                self.post_edit(move |record| apply_note(record, Note::MenuMapNotUsed, detail));
+            }
         }
     }
 

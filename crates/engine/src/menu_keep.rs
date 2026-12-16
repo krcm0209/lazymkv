@@ -147,21 +147,21 @@ pub(crate) fn hand_over(
     let (token, change) = (cancel.clone(), report.note);
     post(Box::new(move |record: &mut JobRecord| {
         if !token.is_cancelled() {
-            apply_note(record, change);
+            apply_note(record, Note::MenuFilesNotKept, change);
         }
     }));
 }
 
-/// Applies `change` to the record's `menu_files_not_kept` note, the job's one such note (KF-13), keeping the notes
-/// sorted by note. `Leave` changes nothing.
-pub(crate) fn apply_note(record: &mut JobRecord, change: NoteChange) {
-    let ours = |noted: &Noted| noted.note == Note::MenuFilesNotKept;
+/// Applies `change` to the record's one `note` (KF-13: the menu files' note, or the menu map's), keeping the notes sorted by
+/// note. `Leave` changes nothing.
+pub(crate) fn apply_note(record: &mut JobRecord, note: Note, change: NoteChange) {
+    let ours = |noted: &Noted| noted.note == note;
     match change {
         NoteChange::Leave => return,
         NoteChange::Remove => record.notes.retain(|noted| !ours(noted)),
         NoteChange::Set(detail) => {
             record.notes.retain(|noted| !ours(noted));
-            record.notes.push(Noted { note: Note::MenuFilesNotKept, stream: None, detail });
+            record.notes.push(Noted { note, stream: None, detail });
         }
     }
     record.notes.sort_by_key(|noted| noted.note);
@@ -296,7 +296,7 @@ mod tests {
     #[test]
     fn apply_note_sets_the_note_and_keeps_the_notes_sorted() {
         let mut record = record_with(vec![noted(Note::LabelRuleUnavailable, "a"), noted(Note::OldFileKept, "b")]);
-        apply_note(&mut record, NoteChange::Set("first".to_string()));
+        apply_note(&mut record, Note::MenuFilesNotKept, NoteChange::Set("first".to_string()));
         let mut expected = record_with(vec![noted(Note::LabelRuleUnavailable, "a"), noted(Note::OldFileKept, "b")]);
         expected.notes.push(noted(Note::MenuFilesNotKept, "first"));
         expected.notes.sort_by_key(|noted| noted.note);
@@ -308,7 +308,7 @@ mod tests {
     fn apply_note_replaces_the_sentence_of_the_one_note() {
         let notes = vec![noted(Note::MenuFilesNotKept, "old"), noted(Note::LabelRuleUnavailable, "a")];
         let mut record = record_with(notes);
-        apply_note(&mut record, NoteChange::Set("new".to_string()));
+        apply_note(&mut record, Note::MenuFilesNotKept, NoteChange::Set("new".to_string()));
         let ours: Vec<&Noted> = record.notes.iter().filter(|noted| noted.note == Note::MenuFilesNotKept).collect();
         assert_eq!(ours, vec![&noted(Note::MenuFilesNotKept, "new")]);
         assert_eq!(record.notes.len(), 2);
@@ -320,9 +320,9 @@ mod tests {
         let mut others = vec![noted(Note::LabelRuleUnavailable, "a"), noted(Note::OldFileKept, "b")];
         others.sort_by_key(|noted| noted.note);
         let mut record = record_with(vec![others[0].clone(), noted(Note::MenuFilesNotKept, "x"), others[1].clone()]);
-        apply_note(&mut record, NoteChange::Remove);
+        apply_note(&mut record, Note::MenuFilesNotKept, NoteChange::Remove);
         assert_eq!(record.notes, others);
-        apply_note(&mut record, NoteChange::Leave);
+        apply_note(&mut record, Note::MenuFilesNotKept, NoteChange::Leave);
         assert_eq!(record.notes, others);
     }
 

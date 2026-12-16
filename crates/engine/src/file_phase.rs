@@ -17,6 +17,7 @@ use lazymkv_clients::{
 use lazymkv_core::job::State;
 use lazymkv_core::lookup::{search_queries, LookupInputs};
 use lazymkv_core::lookup::tmdb::TmdbRecord;
+use lazymkv_core::menu::FILE_NAME as MENU_MAP_FILE;
 use lazymkv_core::naming::{edition_label, NamedPath};
 use lazymkv_core::plan::movie::{LibraryFacts, THEATRICAL_CUT};
 use lazymkv_core::plan::season::plan_seasons;
@@ -30,8 +31,8 @@ use lazymkv_core::record::{FiledFile, JobRecord};
 use lazymkv_core::settings::{same_path, EditionStyle, Settings};
 use lazymkv_core::subtitle::text::READING;
 use lazymkv_dev::cmd::decide::{
-    audio_section, read_decide_inputs, read_level_md5, read_subs, read_unread, rec_folder, replay_answers,
-    replay_remembered, subtitle_section, DecideInputs, FileFacts, PlanEntry, RipLogText,
+    audio_section, menu_input, read_decide_inputs, read_level_md5, read_menu_pair, read_subs, read_unread, rec_folder,
+    replay_answers, replay_remembered, subtitle_section, DecideInputs, FileFacts, MenuInput, PlanEntry, RipLogText,
 };
 use lazymkv_dev::cmd::plan::{plan_doc, read_sessions, replay_overrides, PlanOptions, PlanSource};
 use lazymkv_dev::evidence::{resolve_recording, Ctx};
@@ -438,6 +439,31 @@ pub(crate) fn read_back_inputs(
     }
     inputs.subtitles = subtitle_section(&rec, &label, text, clear_max);
     Ok(inputs)
+}
+
+/// The menu input of a job folder: None when the folder has no `menu-map.json`; Err with one line for each problem
+/// when the map, or the off-decisions beside it, does not read. It is read through the readers `decide --menu` uses
+/// (`read_menu_pair`, `menu_input`), over the rip label `<job_dir>/<key>` and the `inputs` already built for it.
+pub fn job_menu(
+    ctx: &Ctx,
+    job_dir: &Path,
+    key: &str,
+    inputs: &DecideInputs,
+) -> Option<Result<MenuInput, Vec<String>>> {
+    let map_path = job_dir.join(MENU_MAP_FILE);
+    if !map_path.is_file() {
+        return None;
+    }
+    let lines = |line: String| line.split('\n').map(str::to_string).collect::<Vec<String>>();
+    let (map, off) = match read_menu_pair(ctx, &map_path.display().to_string()) {
+        Ok(pair) => pair,
+        Err(refused) => return Some(Err(lines(refused.line))),
+    };
+    let rec = match rec_folder(ctx, &job_dir.join(key).display().to_string()) {
+        Ok((rec, _)) => rec,
+        Err(refused) => return Some(Err(lines(refused.line))),
+    };
+    Some(Ok(menu_input(&rec, map, off, inputs)))
 }
 
 /// The staged OCR text of the title `key` (design parts 7.5, 10.12): `<staging_root>\<job id>\tuning\<key>\subs-ocr\`
