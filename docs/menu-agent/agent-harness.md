@@ -66,10 +66,10 @@ list's separator, or is not plain text) is refused.
 - `menu_agent_env` is a list of names, empty by default; it never holds a value. A name that is set in the engine's own
   environment is handed to the runner when the engine starts it, and the runner hands it to the agent program of each
   role; the menu sessions themselves get none of it. No value is written into the settings, the plan file, a log or the
-  job folder. A name is left out, and the job's log says which (names only), when it is empty, holds `=`, starts with
-  `LAZYMKV_`, is `PATH` or `NoDefaultCurrentDirectoryInExePath` (letters' case ignored), repeats an earlier name, is
-  beyond the 32nd or is not set in the engine's environment. A named variable reaches the agent program's whole tree of
-  processes: it is the user's own program and the user's own secret.
+  job folder. A name is left out, and the job's log says which (names only), when it is empty, holds `=` or a NUL,
+  starts with `LAZYMKV_`, is `PATH` or `NoDefaultCurrentDirectoryInExePath` (letters' case ignored), repeats an earlier
+  name, is not set in the engine's environment, or comes after 32 names that were allowed and set. A named variable
+  reaches the agent program's whole tree of processes: it is the user's own program and the user's own secret.
 - On Unix the program inherits the environment of the program that runs lazymkv, with `PATH` as above. A key in that
   environment reaches the agent program, and so does every other variable of it.
 

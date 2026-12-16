@@ -120,9 +120,10 @@ another way than the ruling's text, the entry says what and why. The code is the
   with the system's own metadata and must be a real folder, with no `..`; the file is read by the plain-file read, which
   refuses a link, a file with a second link and a file over its limit, and stops at the limit. The end record must be of
   its form with a known stage. The map must be UTF-8, must pass the format's reader and must name the job's own disc ID
-  (`Identity::Matches`). What reaches `job.log` from these files is only the stage word, when it is one the runner or
-  the run knows (else the words `the run`), and a sentence of printable ASCII of at most 200 characters (else `(a reason
-  that cannot be shown)`); the map's first problem goes through the same filter (SD-10). If wrong: see the known limits
+  (`Identity::Matches`). An end record whose stage is not a stage word the runner or the run knows is refused by the
+  reader, so it counts as no end record. What reaches `job.log` from these files is only the stage word and a sentence
+  of printable ASCII of at most 200 characters (else `(a reason that cannot be shown)`); the map's first problem goes
+  through the same filter (SD-10). If wrong: see the known limits
   on a swap between the check and the read.
 - **SC-6 (one start for a job, ever).** As written. The mark `menu-agent.json` is written before the runner is started
   and rewritten, ended, with the outcome `map` or `no_map`, at every end the step reaches. A job whose mark is `ended`
@@ -202,7 +203,8 @@ Each is the builder's, as built, with its reason. None is ruled on by the owner.
   variables not handed on: <names>`, directly before the start line, when a name of `menu_agent_env` is left out. A name
   is left out when it is empty, holds `=` or a NUL, starts with `LAZYMKV_`, is `PATH` or
   `NoDefaultCurrentDirectoryInExePath` (all four compared with ASCII letters' case ignored), repeats an earlier name
-  (also case ignored), is beyond the 32nd, or is not set. Names only, never a value; an empty name shows as `(empty)`
+  (also case ignored), is not set, or comes after 32 names that were allowed and set (a name that is not set uses none
+  of the 32 up). Names only, never a value; an empty name shows as `(empty)`
   and one that is not printable ASCII or is longer than 64 characters as `(a name that cannot be shown)`. The code's
   comments call this ruling PD-4. The runner makes the same choice again from its plan file and prints only the count.
 - **SD-5 (the note's detail).** The note `menu_map_not_used` carries the whole `job.log` line as its detail, as the note
@@ -258,7 +260,7 @@ from the runner's own list).
 | `menu map: the agent run started (it can take up to 3 hours)` | the runner was started | none |
 | `menu map: not made: the run did not end in its time` | the runner did not end within 14,400 seconds | set |
 | `menu map: not made: the run left no end record` | `end.json` is missing, not a plain file below HOME, over 64 KiB or not of its form | set |
-| `menu map: not made: <stage>: <reason>` | the end record says the run failed; `<stage>` is one of the runner's or the run's stage words, else `the run`; `<reason>` is the record's sentence, else `(a reason that cannot be shown)` | set |
+| `menu map: not made: <stage>: <reason>` | the end record says the run failed; `<stage>` is one of the stage words below (a record with another stage counts as no end record); `<reason>` is the record's sentence, else `(a reason that cannot be shown)` | set |
 | `menu map: not made: the run's map does not read: <problem>` | the map is missing, over its limit, not a plain file, not UTF-8 or refused by the format's reader (its first problem) | set |
 | `menu map: not made: the run's map names another disc` | the map reads but names another disc ID | set |
 | `menu map: made in <n> s` | the map was put into the job folder; `<n>` is the seconds the wait took | removed |
@@ -268,9 +270,10 @@ The note is set by the line, with the whole line as its detail, except for the t
 detail is the sentence in the last row. Nothing is written when the mode is off (no line, no note, no mark), when the
 job has an ended mark, and when a cancel ends the step (the start line, if it was written, stays).
 
-The stage words of an end record are `rights`, `plan`, `runtime`, `tree`, `first-session`, `clean-up` and the run's own:
+The stage words an end record may hold are `runtime`, `tree`, `first-session`, `clean-up` and the run's own:
 `prepare`, `explore`, `select`, `check`, `third-reading`, `guard`, `confirm`, `replay` and `finish`. The reasons are the
-fixed sentences of `menu-command.md` and of the runner's section there.
+fixed sentences of `menu-command.md` and of the runner's section there. The stages `rights` and `plan` never write an
+end record (the runner ends with exit code 2 and nothing in `end.json`), so `end.json` never holds them.
 
 ### The files
 
@@ -318,6 +321,8 @@ this list.
   the end record's or the map's reader, and at most 200 printable characters of a sentence reach `job.log`.
 - A crash between making a job's folder in HOME and writing its mark leaves an empty unmarked folder that blocks that
   job's name for the runner (`a folder of this job exists already`).
+- The test for a repeated name of `menu_agent_env` ignores ASCII case, so on a system whose variables are
+  case-sensitive, of two names that differ only in case the second is left out.
 - A job that waits for its agent holds its place in the file phase. With `file_phase_concurrency` at its default of 1,
   every other job's file phase waits behind it, up to the disc's time stop; rips of other discs go on.
 - The plan file, which holds the user's command line, stays in the job folder, which the user's own account can read but

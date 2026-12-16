@@ -672,8 +672,8 @@ ends the job there with a fixed sentence:
 
 | Stage | What | Sentences |
 |---|---|---|
-| `rights` | Refuses to work when this process has raised rights. No end record: nothing was made | `the runner has raised rights` |
-| `plan` | The job's name must be a plain name, and so must `<job>.first`. HOME is made. `HOME/run.lock` is locked without waiting. `HOME/<job>` is made and, first of all in it, the runner's mark `runner.json`. No end record is written for a refusal in this stage | `the job's name is refused`, `the work folder cannot be made`, `another agent run is going`, `a folder of this job exists already` |
+| `rights` | Refuses to work when this process has raised rights. No end record: nothing was made, so `end.json` never holds `rights` | `the runner has raised rights` |
+| `plan` | The job's name must be a plain name, and so must `<job>.first`. HOME is made. `HOME/run.lock` is locked without waiting. `HOME/<job>` is made and, first of all in it, the runner's mark `runner.json`. No end record is written for a refusal in this stage, so `end.json` never holds `plan` | `the job's name is refused`, `the work folder cannot be made`, `another agent run is going`, `a folder of this job exists already` |
 | `runtime` | Reads the runtime file; refuses a HOME inside the runtime's root, a root inside HOME and a job folder inside HOME; removes what earlier jobs of this HOME left (below); checks the runtime's files against their hashes | the runtime file's refusals, `the work folder lies inside the runtime's root`, `the runtime's root lies inside the work folder`, `the job folder lies inside the work folder`, `the runtime's files changed` |
 | `tree` | Makes `ROOT/disc/<job>` from the job folder's `nav` and `menu-files` and `files.json` (the same tree `menu tree` makes), and computes the listing signature | the tree's sentences |
 | `first-session` | Plays one session of 60 seconds, `<job>.first/s1`, with the script `wait 3000` then `state`. It counts when it ran and left no process. No agent is started unless it counts | `the menu runtime did not play a first session` |
@@ -684,8 +684,9 @@ The **listing signature** is the SHA-256, as lower-case hex, of one line `path|s
 `files.json`, the paths as the listing spells them, the lines sorted by their bytes, each ended by a line feed.
 
 The **end record** `HOME/<job>/end.json` is written last, with the lock still held, whenever `HOME/<job>` could be made:
-`{"form": "lazymkv menu agent job end v1", "ok", "stage", "reason", "seconds"}`, where `stage` is one of the stage words
-above or of `run.json`'s stages and `reason` is a fixed sentence (or `done`). The record holds no path, label or
+`{"form": "lazymkv menu agent job end v1", "ok", "stage", "reason", "seconds"}`, where `stage` is `runtime`, `tree`,
+`first-session`, `clean-up` or one of `run.json`'s stages (never `rights` or `plan`, which write no record) and
+`reason` is a fixed sentence (or `done`). The record holds no path, label or
 anything an agent wrote. The run folder is `HOME/<job>/run`, laid out as in "The run folder"; its map is
 `HOME/<job>/run/map/menu-map.json`. The engine reads these two files back, and nothing else of the run.
 

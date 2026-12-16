@@ -339,6 +339,8 @@ The crawler design's part 11 carries over with the agent in the crawler's place:
 - No map, a refused map, and an agent that failed or ran out of time all decide as today, with one line in `job.log`
   and one note on the job.
 - A replay of the job reads the job's own map and starts no agent.
+- The engine design's parts 10.3 to 15 carry over where they do not speak of a share. Its lookup of a map made ahead
+  of time stays parked.
 
 Amended 2026-12-16 (agent mode's engine step): the new step is the action `MakeMenuMap`, between
 `ExtractSubtitleEvidence` and `Decide`. The map reaches Decide as the file `menu-map.json` in the job folder, which
@@ -349,8 +351,7 @@ runner is started, because a run takes up to three hours, and a line for the var
 for a job that kept no menu files. A job gets one start of the runner, ever: the engine's mark `menu-agent.json` is
 written before the start, and a run cut short costs that job's map. A job that waits for its agent holds its place in
 the file phase, so with `file_phase_concurrency` at its default every other job's file phase waits behind it, up to the
-disc's time stop; rips of other discs go on. - The engine design's parts 10.3 to 15 carry over where they do not speak
-of a share. Its lookup of a map made ahead of time stays parked.
+disc's time stop; rips of other discs go on.
 
 ## 10. How far such a map is trusted (AM-3)
 
