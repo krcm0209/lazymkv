@@ -316,7 +316,7 @@ fn claim_job(rt: &Runtime, job: &str) -> bool {
 }
 
 /// True for `YYYY-MM-DD` in ASCII digits.
-fn is_date(text: &str) -> bool {
+pub(crate) fn is_date(text: &str) -> bool {
     let bytes = text.as_bytes();
     bytes.len() == 10
         && bytes.iter().enumerate().all(|(at, byte)| match at {

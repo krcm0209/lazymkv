@@ -17,7 +17,7 @@ use super::runtime::sha256_hex;
 /// The most bytes of `files.json` that are read: 64 MiB.
 const LISTING_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// What is appended to the target's name to make the part folder's (PF-4).
-const PART_SUFFIX: &str = ".lazymkv-new";
+pub(crate) const PART_SUFFIX: &str = ".lazymkv-new";
 /// The folders of a job whose files are copied.
 const KEPT_FOLDERS: [&str; 2] = ["nav", "menu-files"];
 /// A listing path under this folder, ASCII letters folded, is a clip.

@@ -1,7 +1,8 @@
 //! The runner (the engine step, Task 6): `run_job` on a made-up job folder whose kept files hold the made-up menu of
 //! the stand-in runtime, with the stand-in agent `fake-agent` playing a made-up plan for each role, `fake-menu-command`
 //! bound as `lazymkv-menu` and the stand-in tool `fake-tool` as the text recognition worker; `prune` on made-up
-//! folders; the program `fake-menu-run` (the real `lazymkv-menu-run`) ended by its stop file. Every plan, script,
+//! folders; the program `fake-menu-run` (the runner's `run_program`, told that the process is not raised) ended by its
+//! stop file. Every plan, script,
 //! label, name and reading here is made up.
 
 mod common;
@@ -186,6 +187,17 @@ impl Job {
 
     /// Runs the job with `raised` and the cancel `cancel`.
     fn run_as(&self, raised: bool, cancel: CancelToken) -> (JobEnd, Vec<String>) {
+        self.run_plan(&self.plan(), raised, cancel, &|_: &str| None)
+    }
+
+    /// Runs `plan` with `raised`, the cancel `cancel` and the variables `get_env`.
+    fn run_plan(
+        &self,
+        plan: &JobPlan,
+        raised: bool,
+        cancel: CancelToken,
+        get_env: &dyn Fn(&str) -> Option<String>,
+    ) -> (JobEnd, Vec<String>) {
         let host = FakeHost::new("2026-12-16", NOW);
         let limits = Limits::from_settings(&Settings::default());
         let ctx = ToolCtx {
@@ -197,7 +209,7 @@ impl Job {
             on_progress: &|_: f64| {},
         };
         let mut lines = Vec::new();
-        let end = run_job(&ctx, &self.plan(), raised, &|_: &str| None, NOW, &mut |line| lines.push(line.to_string()));
+        let end = run_job(&ctx, plan, raised, get_env, NOW, &mut |line| lines.push(line.to_string()));
         (end, lines)
     }
 
@@ -240,6 +252,16 @@ fn marked_folder(home: &Path, name: &str, job: &str) -> PathBuf {
     fs::create_dir_all(&folder).unwrap();
     fs::write(folder.join(MARK_FILE), json!({"form": MARK_FORM, "job": job}).to_string()).unwrap();
     folder
+}
+
+/// True while a process started from the program file `program` runs: on Windows a running program's file cannot be
+/// removed (the copy is removed when none runs), elsewhere the system's process list names it.
+fn program_runs(program: &Path) -> bool {
+    if cfg!(windows) {
+        return program.exists() && fs::remove_file(program).is_err();
+    }
+    let out = Command::new("ps").args(["-A", "-o", "command="]).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).lines().any(|line| line.contains(program.to_str().unwrap()))
 }
 
 /// The newest modification time of the file `path`, in seconds since 1970.
@@ -338,8 +360,12 @@ fn the_stop_file_ends_a_run() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
+    // The stop file is written once the agent runs, so that the run ends in its own stage.
+    let until = Instant::now() + Duration::from_secs(60);
+    while j.agent_starts() == 0 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let started = Instant::now();
-    std::thread::sleep(Duration::from_secs(1));
     fs::write(j.job_dir.join(STOP_FILE), "").unwrap();
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
@@ -354,8 +380,63 @@ fn the_stop_file_ends_a_run() {
     };
     assert_eq!(status.code(), Some(0));
     let end = j.end_record();
-    assert!(!end.ok, "{end:?}");
+    assert_eq!(outcome(&end), (false, "explore", "cancelled"));
     assert!(!j.tree().exists(), "the tree was removed");
+    let until = Instant::now() + Duration::from_secs(10);
+    while program_runs(&j.agent) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(!program_runs(&j.agent), "the hanging agent was ended");
+}
+
+#[test]
+fn a_job_cancelled_before_it_starts_starts_no_agent() {
+    let j = job("job-cancelled");
+    let cancel = CancelToken::default();
+    cancel.cancel();
+    let (end, lines) = j.run_as(false, cancel);
+    assert!(!end.ok, "{end:?} {lines:?}");
+    assert_eq!(j.agent_starts(), 0);
+    assert!(!j.tree().exists());
+}
+
+#[test]
+fn a_named_variables_value_is_in_no_line_and_not_in_the_end_record() {
+    const VALUE: &str = "made-up-value-of-a-key-7";
+    let mut j = job("job-env-value");
+    j.explorer["fault"] = json!("env");
+    let mut plan = j.plan();
+    plan.env = vec!["AGENT_MADE_UP_KEY".to_string()];
+    let get = |name: &str| (name == "AGENT_MADE_UP_KEY").then(|| VALUE.to_string());
+    let (end, lines) = j.run_plan(&plan, false, CancelToken::default(), &get);
+    assert!(end.ok, "{end:?} {lines:?}");
+    let output = fs::read_to_string(run_folder(&j.home, JOB).join("explorer/output.txt")).unwrap();
+    assert!(output.contains(&format!("AGENT_MADE_UP_KEY={VALUE}")), "the agent got the variable");
+    assert!(lines.iter().all(|line| !line.contains(VALUE)), "{lines:?}");
+    let record = fs::read_to_string(job_home(&j.home, JOB).join(END_FILE)).unwrap();
+    assert!(!record.contains(VALUE), "{record}");
+}
+
+#[test]
+fn a_plan_that_is_refused_whole_makes_nothing() {
+    let j = job("job-plan-refused");
+    let mut bad_command = j.plan();
+    bad_command.commands.explorer = vec!["relative-agent".to_string(), "{brief}".to_string()];
+    let cases: [(&str, JobPlan); 4] = [
+        ("home", JobPlan { home: PathBuf::from("a relative home"), ..j.plan() }),
+        ("worker", JobPlan { worker: j.m.scratch.0.join("no such worker"), ..j.plan() }),
+        ("command", bad_command),
+        ("date", JobPlan { date: "16 December".to_string(), ..j.plan() }),
+    ];
+    for (case, plan) in cases {
+        let (end, lines) = j.run_plan(&plan, false, CancelToken::default(), &|_: &str| None);
+        assert_eq!(outcome(&end), (false, "plan", "the job plan is refused"), "{case}");
+        assert_eq!(lines.len(), 1, "{case}: {lines:?}");
+        assert!(lines[0].starts_with("JOB plan refused: "), "{case}: {lines:?}");
+        assert!(!j.home.exists() && !Path::new("a relative home").exists(), "{case}: HOME was made");
+        assert_eq!(j.agent_starts(), 0, "{case}");
+        assert!(!j.tree().exists(), "{case}");
+    }
 }
 
 #[test]
@@ -366,10 +447,14 @@ fn a_second_job_cleans_up_after_a_cut_short_one() {
     fs::write(j.home.join("old/note.txt"), "x").unwrap();
     fs::create_dir_all(j.root().join("disc/old/BDMV")).unwrap();
     fs::create_dir_all(j.root().join("run/old/explorer-1")).unwrap();
+    fs::create_dir_all(j.root().join("run/old.first/s1")).unwrap();
+    fs::create_dir_all(j.root().join("disc/old.lazymkv-new/BDMV")).unwrap();
     let (end, _) = j.run();
     assert_eq!(end.stage, "explore", "{end:?}");
     assert!(!j.root().join("disc/old").exists());
     assert!(!j.root().join("run/old").exists());
+    assert!(!j.root().join("run/old.first").exists(), "the first session's folder was removed");
+    assert!(!j.root().join("disc/old.lazymkv-new").exists(), "the part folder was removed");
     assert!(j.home.join("old").is_dir(), "a young folder stays");
     let old = JobEnd::from_json(&fs::read(j.home.join("old").join(END_FILE)).unwrap()).unwrap();
     assert_eq!(outcome(&old), (false, "clean-up", "the run was cut short"));

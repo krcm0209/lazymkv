@@ -21,10 +21,10 @@ use lazymkv_platform::{native_guard, process_is_raised, process_session, read_pl
 use serde_json::{json, Map, Value};
 
 use super::command::AgentCommands;
-use super::run::{run_disc, RunLimits, RunPlan, STAGES};
+use super::run::{is_date, run_disc, RunLimits, RunPlan, STAGES};
 use crate::menu_run::runtime::{check_files, read_runtime, Runtime};
 use crate::menu_run::session::{run_session, Pictures, SessionRequest};
-use crate::menu_run::tree::{listing_sig, make_tree};
+use crate::menu_run::tree::{listing_sig, make_tree, PART_SUFFIX};
 use crate::menu_run::{plain_name, Profile, DISCS_DIR, SESSIONS_DIR};
 use crate::record::{CancelToken, Limits, ToolCtx};
 
@@ -118,10 +118,38 @@ const PLAN_UNREAD: &str = "the job plan cannot be read";
 const PLAN_NOT_FORM: &str = "the job plan is not of its form";
 /// A plan file of another form.
 const PLAN_OTHER_FORM: &str = "the job plan is of another form";
+/// A plan whose paths are not full paths, whose command fails its check, whose date is not a date or whose menu tool
+/// or worker is not a file (checked whole before anything is made).
+const PLAN_REFUSED: &str = "the job plan is refused";
 /// An end record that is not JSON, lacks a key, has another, holds a value of the wrong kind or an unknown stage.
 const END_NOT_FORM: &str = "the end record is not of its form";
 /// An end record of another form.
 const END_OTHER_FORM: &str = "the end record is of another form";
+
+/// The refusals that end a job before `HOME/<job>` is this run's own, so that no end record is written: each with the
+/// program's exit code, its stage and its fixed sentence. The code 15 stands for every plan file that does not read
+/// or is not of its form (`the job plan is not of its form` and `the job plan is of another form` included); its
+/// sentence here is the first. The program gives 0 when the end record was written and 2 for any other ending
+/// without one.
+pub const REFUSALS: [(u8, &str, &str); 7] = [
+    (10, "rights", RAISED),
+    (11, "plan", NAME_REFUSED),
+    (12, "plan", WORK_UNMADE),
+    (13, "plan", ANOTHER_RUN),
+    (14, "plan", JOB_EXISTS),
+    (15, "plan", PLAN_UNREAD),
+    (16, "plan", PLAN_REFUSED),
+];
+
+/// The stage and the fixed sentence of the refusal whose exit code is `code` (`REFUSALS`), or None for any other code.
+pub fn refusal_of(code: i32) -> Option<(&'static str, &'static str)> {
+    REFUSALS.iter().find(|(own, _, _)| i32::from(*own) == code).map(|&(_, stage, sentence)| (stage, sentence))
+}
+
+/// The exit code of a refusal at `stage` with the sentence `reason` (`REFUSALS`), or None.
+fn refusal_code(stage: &str, reason: &str) -> Option<u8> {
+    REFUSALS.iter().find(|(_, own, sentence)| *own == stage && *sentence == reason).map(|&(code, _, _)| code)
+}
 
 /// One job of the runner, as the engine writes it in the plan file.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -372,11 +400,12 @@ fn remove_real_folder(path: &Path) -> bool {
     }
 }
 
-/// Removes what the job `name` left under the runtime's root `root`: its disc tree, its sessions and its first
-/// session. True when none of them is left.
+/// Removes what the job `name` left under the runtime's root `root`: its disc tree, the part folder of a tree whose
+/// making was cut short, its sessions and its first session. True when none of them is left.
 fn remove_leftovers(root: &Path, name: &str) -> bool {
     let sessions = root.join(SESSIONS_DIR);
-    let mut paths = vec![root.join(DISCS_DIR).join(name), sessions.join(name)];
+    let discs = root.join(DISCS_DIR);
+    let mut paths = vec![discs.join(name), discs.join(format!("{name}{PART_SUFFIX}")), sessions.join(name)];
     let first = format!("{name}{FIRST_SUFFIX}");
     if plain_name(&first) {
         paths.push(sessions.join(first));
@@ -384,9 +413,9 @@ fn remove_leftovers(root: &Path, name: &str) -> bool {
     paths.iter().map(|path| remove_real_folder(path)).fold(true, |all, gone| all && gone)
 }
 
-/// Removes, under the lock: what an earlier job of this HOME left under the runtime's root, and each HOME/<job>
-/// whose newest file is older than `keep_days` days. Never follows a link; never touches a name that is not a folder of
-/// HOME.
+/// Removes what an earlier job of this HOME left under the runtime's root, and each HOME/<job> whose newest file is
+/// older than `keep_days` days. The caller must hold HOME's lock: this function takes none. Never follows a link;
+/// never touches a name that is not a folder of HOME.
 ///
 /// Only a folder the runner made is handled: a real folder of HOME whose name is a plain name and that holds the
 /// runner's mark, a plain file naming that job; every other entry of HOME is left alone, whatever its age. Such a
@@ -461,6 +490,25 @@ fn take_lock(home: &Path) -> Result<File, &'static str> {
     }
 }
 
+/// The first part of `plan` that is refused before anything is made, as a fixed word (the plan's key) or the fixed
+/// sentence of `AgentCommands::check`: `home`, `job_dir` or `runtime` not a full path, the command, `date` not a
+/// date, `menu` or `worker` not an existing regular file. None when the plan passes.
+fn plan_refusal(plan: &JobPlan) -> Option<String> {
+    let paths = [("home", &plan.home), ("job_dir", &plan.job_dir), ("runtime", &plan.runtime)];
+    if let Some((word, _)) = paths.iter().find(|(_, path)| !path.is_absolute()) {
+        return Some(word.to_string());
+    }
+    if let Err(sentence) = plan.commands.check() {
+        return Some(sentence);
+    }
+    if !is_date(&plan.date) {
+        return Some("date".to_string());
+    }
+    let files = [("menu", &plan.menu), ("worker", &plan.worker)];
+    let missing = files.iter().find(|(_, path)| !fs::metadata(path).is_ok_and(|meta| meta.is_file()));
+    missing.map(|(word, _)| word.to_string())
+}
+
 /// How the stages after `plan` ended: `ok`, the stage and the reason.
 type Outcome = (bool, &'static str, String);
 
@@ -502,6 +550,10 @@ fn run_job_recorded(
     let first = format!("{}{FIRST_SUFFIX}", plan.job);
     if !plain_name(&plan.job) || !plain_name(&first) {
         return (ended(false, "plan", NAME_REFUSED), false);
+    }
+    if let Some(which) = plan_refusal(plan) {
+        on_line(&format!("JOB plan refused: {which}"));
+        return (ended(false, "plan", PLAN_REFUSED), false);
     }
     if fs::create_dir_all(&plan.home).is_err() {
         return (ended(false, "plan", WORK_UNMADE), false);
@@ -680,8 +732,13 @@ impl Host for ClockHost {
 }
 
 /// `run_job` as the program runs it: the system's process guard, the system clock, the default limits, this process's
-/// own variables and the time now, with the cancel `cancel`. True when the end record was written.
-pub fn run_job_here(plan: &JobPlan, cancel: CancelToken, raised: bool, on_line: &mut dyn FnMut(&str)) -> bool {
+/// own variables and the time now, with the cancel `cancel`. The end, and true when the end record was written.
+pub fn run_job_here(
+    plan: &JobPlan,
+    cancel: CancelToken,
+    raised: bool,
+    on_line: &mut dyn FnMut(&str),
+) -> (JobEnd, bool) {
     let host = ClockHost;
     let limits = Limits::from_settings(&Settings::default());
     let guard = native_guard();
@@ -695,7 +752,7 @@ pub fn run_job_here(plan: &JobPlan, cancel: CancelToken, raised: bool, on_line: 
     };
     let get_env = |name: &str| std::env::var(name).ok();
     let now_unix = host.now_unix();
-    run_job_recorded(&ctx, plan, raised, &get_env, now_unix, on_line).1
+    run_job_recorded(&ctx, plan, raised, &get_env, now_unix, on_line)
 }
 
 /// The program's usage line.
@@ -709,7 +766,9 @@ const STOP_EVERY: Duration = Duration::from_millis(500);
 ///
 /// `job PLANFILE` reads the plan file, starts a thread that looks for the job folder's stop file twice a second and
 /// cancels the job when it is there, and runs the job through `run_job_here` with `raised`, printing its lines. It
-/// gives 0 when the job's end record was written, 2 otherwise (a plan file that does not read included).
+/// gives 0 when the job's end record was written; the code of `REFUSALS` when the job ended at one of those refusals,
+/// which write no end record (15 for a plan file that does not read or is not of its form); 2 for any other ending
+/// that wrote no end record (the end record could not be written).
 /// `rights OUT` writes one line to the file OUT and gives 0: `raised=<yes|no>`, followed on Windows by
 /// ` session=<n>`, both asked of the operating system whatever `raised` is, since it reports what is true. Anything
 /// else is a usage error (2).
@@ -730,7 +789,7 @@ fn job_program(plan_file: &Path, raised: bool) -> u8 {
         Ok(plan) => plan,
         Err(reason) => {
             eprintln!("lazymkv-menu-run: {reason}");
-            return 2;
+            return refusal_code("plan", PLAN_UNREAD).unwrap_or(2);
         }
     };
     let cancel = CancelToken::default();
@@ -747,11 +806,9 @@ fn job_program(plan_file: &Path, raised: bool) -> u8 {
     let mut print = |line: &str| {
         let _ = writeln!(io::stdout(), "{line}");
     };
-    let written = run_job_here(&plan, cancel, raised, &mut print);
-    if written {
-        0
-    } else {
-        2
+    match run_job_here(&plan, cancel, raised, &mut print) {
+        (_, true) => 0,
+        (end, false) => refusal_code(&end.stage, &end.reason).unwrap_or(2),
     }
 }
 
@@ -786,6 +843,19 @@ mod tests {
         assert_eq!(JobEnd::from_json(value.to_string().as_bytes()), Err(END_NOT_FORM.to_string()));
         value["form"] = json!("another");
         assert_eq!(JobEnd::from_json(value.to_string().as_bytes()), Err(END_OTHER_FORM.to_string()));
+    }
+
+    #[test]
+    fn every_refusal_code_maps_back_and_none_is_0_or_2() {
+        for (code, stage, sentence) in REFUSALS {
+            assert!(code != 0 && code != 2, "{code}");
+            assert_eq!(refusal_of(i32::from(code)), Some((stage, sentence)));
+            assert_eq!(refusal_code(stage, sentence), Some(code));
+        }
+        assert_eq!(refusal_of(0), None);
+        assert_eq!(refusal_of(2), None);
+        assert_eq!(refusal_of(-1), None);
+        assert_eq!(refusal_of(14), Some(("plan", "a folder of this job exists already")));
     }
 
     #[test]
