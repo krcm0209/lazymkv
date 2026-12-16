@@ -73,6 +73,7 @@ use crate::file_phase::{
     OwedCheck, Placed, Refetched, RenameFn,
 };
 use crate::menu_keep::{apply_note, hand_over, keep_for_job, NoteChange};
+use crate::menu_map::{make_for_job, AgentSeam};
 use crate::owner::{action_tag, panic_text, JobContext, Outbox, StepResult, StepRunner};
 use crate::restart::READ_BACK_LINE;
 use crate::review_store;
@@ -1012,6 +1013,9 @@ pub(crate) struct RealSteps {
     /// Tells the owner thread that the drive of a job's step is struggling, with the job's ID and the step's
     /// generation (`Msg::Struggling`; T35-R12, T35-E9); None tells nobody. Def: T35-9. Use: T35-9.
     struggling: Option<StruggleFn>,
+    /// What MakeMenuMap needs from outside the job (SC-2, SC-4, SC-14): `AgentSeam::native` over the configuration's
+    /// programs, or a test's own (`with_agent_seam`). Def: the engine step's task 7.
+    agent: AgentSeam,
 }
 
 /// What `RealSteps` tells of a struggling drive: the job's ID and the generation its step was handed at. Def: T35-9.
@@ -1062,7 +1066,15 @@ impl RealSteps {
             file_rename: None,
             file_replace: None,
             struggling: None,
+            agent: AgentSeam::native(&config.data, config.menu_run.clone(), config.menu.clone(), config.ocr.clone()),
         }
+    }
+
+    /// The runner with `seam` in place of the native seam for MakeMenuMap, for tests (`Harness::set_agent_seam`).
+    /// Def: the engine step's task 7.
+    pub(crate) fn with_agent_seam(mut self, seam: AgentSeam) -> RealSteps {
+        self.agent = seam;
+        self
     }
 
     /// The runner with `struggling` told of each struggling drive (T35-R12). Def: T35-9. Use: T35-9.
@@ -2945,9 +2957,19 @@ impl Step<'_> {
         Ok(StepResult { event: None, message: None })
     }
 
-    /// MakeMenuMap (agent mode's engine step, SC-8): has the disc's menu map made, after ExtractSubtitleEvidence and
-    /// before Decide. The body comes with the engine's step (SC-8); until then it returns no event and does nothing.
+    /// MakeMenuMap (agent mode's engine step, SC-6 to SC-8): has the disc's menu map made, after
+    /// ExtractSubtitleEvidence and before Decide, through `menu_map::make_for_job` with this step's job.log, and posts
+    /// the change of the note `menu_map_not_used` unless the step was cancelled. It never fails and never holds the
+    /// job: it always returns no event.
     fn make_menu_map(&self) -> Outcome {
+        let (steps, job) = (self.steps, self.job);
+        let mut log = |line: &str| self.log(line);
+        let host = steps.host.as_ref();
+        let change =
+            make_for_job(&steps.agent, host, &job.job_dir, &job.record, &job.settings, &self.cancel, &mut log);
+        if change != NoteChange::Leave {
+            self.post_edit(move |record| apply_note(record, Note::MenuMapNotUsed, change));
+        }
         Ok(StepResult { event: None, message: None })
     }
 

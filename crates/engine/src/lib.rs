@@ -13,6 +13,8 @@ mod ipc_server;
 /// The job's side of keeping a Java menu's files while it is `Detected`, shared by the new job's recording and the
 /// Fingerprint step (plan: agent mode step 3, KF-9 to KF-14).
 mod menu_keep;
+/// Agent mode's engine step: the job's menu map made by the runner with the user's own rights (SC-1 to SC-21).
+mod menu_map;
 /// The engine on Windows (design parts 3.1 to 3.8). Def: T3-23. Use: T3-23.
 #[cfg(windows)]
 pub mod native;
@@ -51,6 +53,7 @@ use std::time::Duration;
 use lazymkv_dev::Args;
 use lazymkv_tools::Limits;
 
+pub use menu_map::AgentSeam;
 pub use notify::{NotifySink, WebhookSink, ATTEMPT_WAITS_S, NOTIFY_DRAIN_S};
 pub use owner::{start, EngineHandle, JobContext, Services, ShutdownHandle, StepResult, StepRunner};
 pub use timers::{StdTimers, Timers};
@@ -87,6 +90,12 @@ pub struct EngineConfig {
     /// (design part 10.8; T5-R10, T5-R58): no settings key reads it and the native main passes None. Def: T5-15. Use:
     /// T5-15.
     pub ocr_cap_override: Option<Duration>,
+    /// The runner `lazymkv-menu-run` the menu map step starts (SC-1): `native::binary_paths`' sibling in a native run;
+    /// None in the testkit harness, whose tests give a seam of their own. Def: the engine step's task 7.
+    pub menu_run: Option<PathBuf>,
+    /// The menu tool `lazymkv-menu` the runner binds for the agent: `native::binary_paths`' sibling in a native run;
+    /// None in the testkit harness. Def: the engine step's task 7.
+    pub menu: Option<PathBuf>,
 }
 
 /// The binary's usage line; `--no-window` and `--data` are both optional (design part 3.1; Ruling W1; OR-10).

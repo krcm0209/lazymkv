@@ -14,7 +14,7 @@ use lazymkv_core::job::Tool;
 
 use crate::localtime::format_local_time;
 use crate::{ConnectError, DriveEvent, DriveWatcher, Ejector, Host, IpcConnector, IpcStream, IpcTransport, KeepAwake,
-    Reach, SecretStore, ShareConnector};
+    KillHandle, Reach, SecretStore, ShareConnector};
 
 /// Locks `mutex`, ignoring a poison left by a panicked test thread, so one failed test does not cascade into others.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -753,6 +753,12 @@ impl Host for FakeHost {
     fn user_writable(&self, path: &Path) -> bool {
         lock(&self.state).writable.contains(path)
     }
+}
+
+/// A `KillHandle` that calls `kill`, for a test's own `GuardedChild` that starts no process (Ruling T8-d keeps every
+/// other `KillHandle` this crate's). Def: the engine step's task 7. Use: the engine's menu map step's tests.
+pub fn kill_handle(kill: impl Fn() -> io::Result<()> + Send + Sync + 'static) -> KillHandle {
+    KillHandle(Arc::new(kill))
 }
 
 #[cfg(test)]
