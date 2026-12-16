@@ -1594,6 +1594,25 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         assert!(doc.identity.candidates.iter().all(|each| !each.last_filed));
     }
 
+    /// Z4-7 (Task 11's finding): the stored session's default is for a held sheet. A filed job's sheet keeps the
+    /// search's order, marks no row and has no default, so Enter leaves the job's own identity.
+    #[test]
+    fn a_filed_jobs_sheet_has_no_session_default() {
+        let (disc, mut record) = three();
+        record.state = State::Filed;
+        let search = TmdbSearch {
+            results: vec![
+                result(TmdbKind::Tv, 900402, "Made Up", "2001-01-01"),
+                result(TmdbKind::Tv, SHOW, "Made Up", "2005-01-01"),
+            ],
+        };
+        let given = Given { search: Some(search), session_order: vec![SHOW], ..Given::default() };
+        let doc = sheet(&record, &disc, &given);
+        let ids: Vec<(i64, bool)> = doc.identity.candidates.iter().map(|each| (each.id, each.last_filed)).collect();
+        assert_eq!(ids, vec![(900402, false), (SHOW, false)]);
+        assert_eq!(doc.identity.default, None);
+    }
+
     #[test]
     fn a_sheet_built_for_a_film_on_a_tv_plan_offers_film_roles() {
         let disc = bluray(&[(0, "0:22:00", 1), (1, "0:22:00", 2), (2, "0:22:00", 3), (3, "2:10:00", 4)]);

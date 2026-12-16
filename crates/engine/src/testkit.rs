@@ -996,6 +996,42 @@ impl Harness {
     /// season of the disc's name, or the scenarios' seasons when the name gives none. The record and its seasons are
     /// for the test to answer. Def: phase 4 pull request 2.
     pub fn answer_disc(&self, disc: &str, discdb_body: &str) {
+        let empty = self.tools.join("tmdb-search-empty.json");
+        let empty = fs::read(&empty).unwrap_or_else(|error| panic!("{}: {error}", empty.display()));
+        let (fingerprint, mut urls, season) = self.record_disc(disc, (200, discdb_body.as_bytes()), &empty);
+        let mut waited = lock(&self.lookup_urls);
+        let record = parse_dischash(discdb_body, disc).ok().flatten().and_then(|record| record.tmdb_identity());
+        if let Some(record) = record {
+            urls.keys.insert(format!("tmdb {}/{}", record.kind.as_str(), record.id));
+            if record.kind == TmdbKind::Tv {
+                match season {
+                    Some(n) => {
+                        urls.keys.insert(format!("season-{n}"));
+                    }
+                    None => {
+                        let seasons = waited.scenario.keys.iter().filter(|key| key.starts_with("season-")).cloned();
+                        urls.keys.extend(seasons.collect::<Vec<_>>());
+                    }
+                }
+            }
+        }
+        waited.discs.insert(fingerprint, urls);
+    }
+
+    /// Records a TheDiscDB miss for a synthetic disc, built as `insert` builds it: its fingerprint and disc ID URLs
+    /// answer 404 and each search of its name (the cleaned name, and the tagged one when the two differ once folded)
+    /// answers `search_body` with 200. A scan of `disc` then waits for the status lines of these lookups in place of
+    /// the scenarios' (Ruling T4-R1). The record and seasons of what the search finds are for the test to answer. Def:
+    /// phase 4 pull request 3.
+    pub fn miss_disc(&self, disc: &str, search_body: &str) {
+        let (fingerprint, urls, _) = self.record_disc(disc, (404, b""), search_body.as_bytes());
+        lock(&self.lookup_urls).discs.insert(fingerprint, urls);
+    }
+
+    /// `answer_disc`'s and `miss_disc`'s recording: `disc`'s fingerprint URL answers `dischash`, its disc ID URL 404
+    /// and each search of its name `search_body`. Gives the fingerprint, the lookups a scan waits for (`dischash`,
+    /// `discid` when the disc has an ID, and the searches) and the season its name gives.
+    fn record_disc(&self, disc: &str, dischash: (u16, &[u8]), search_body: &[u8]) -> (String, LookupUrls, Option<u32>) {
         self.deliver();
         let root = self.volume(disc);
         let files = list_files(&root).expect("the harness lists its volume");
@@ -1008,35 +1044,18 @@ impl Harness {
         let bdmt = fs::read_to_string(root.join("BDMV/META/DL/bdmt_eng.xml")).ok().and_then(|text| bdmt_name(&text));
         let name = disc_name(bdmt.as_deref(), Some(&label)).expect("the disc has a name");
         let fingerprint = meta.fingerprint.expect("the disc has a fingerprint");
-        self.http.answer(&dischash_url(&fingerprint), 200, discdb_body.as_bytes());
+        self.http.answer(&dischash_url(&fingerprint), dischash.0, dischash.1);
+        let mut keys = BTreeSet::from(["dischash".to_string()]);
         if let Some(disc_id) = &meta.disc_id {
             self.http.answer(&discid_url(disc_id), 404, b"");
-        }
-        let empty = self.tools.join("tmdb-search-empty.json");
-        let empty = fs::read(&empty).unwrap_or_else(|error| panic!("{}: {error}", empty.display()));
-        self.http.answer(&search_url(&name.cleaned), 200, &empty);
-        if name.has_tagged_form() {
-            self.http.answer(&search_url(&name.tagged), 200, &empty);
-        }
-        let mut waited = lock(&self.lookup_urls);
-        let mut keys = BTreeSet::from(["dischash".to_string()]);
-        if meta.disc_id.is_some() {
             keys.insert("discid".to_string());
         }
-        let record = parse_dischash(discdb_body, disc).ok().flatten().and_then(|record| record.tmdb_identity());
-        if let Some(record) = record {
-            keys.insert(format!("tmdb {}/{}", record.kind.as_str(), record.id));
-            if record.kind == TmdbKind::Tv {
-                match name.season {
-                    Some(n) => {
-                        keys.insert(format!("season-{n}"));
-                    }
-                    None => keys.extend(waited.scenario.keys.iter().filter(|key| key.starts_with("season-")).cloned()),
-                }
-            }
+        self.http.answer(&search_url(&name.cleaned), 200, search_body);
+        if name.has_tagged_form() {
+            self.http.answer(&search_url(&name.tagged), 200, search_body);
         }
         let searches = if name.has_tagged_form() { 2 } else { 1 };
-        waited.discs.insert(fingerprint, LookupUrls { keys, searches });
+        (fingerprint, LookupUrls { keys, searches }, name.season)
     }
 
     /// The job folders holding a state.json, sorted (design part 7.3). Def: T22. Use: T22 to T29.

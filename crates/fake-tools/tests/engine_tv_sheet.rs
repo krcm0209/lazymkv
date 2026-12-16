@@ -1045,3 +1045,298 @@ fn a_track_answer_on_one_filed_episode_names_that_title_only() {
         assert_eq!(log.lines().filter(replaced).count(), 1, "{key}: {log}");
     }
 }
+
+// Task 11: whole jobs on stand-ins (design part 14 item 3, Review Focus 1 and 2).
+
+/// The season's second disc: a synthetic disc in tok1, whose scan is `tv-mapped-season-d2`'s `scan-d2.txt` (the first
+/// disc's titles under another volume name). TheDiscDB does not know it (`Harness::miss_disc`). Its label names the
+/// show and a disc number but no season, so its name's search finds `SHOW`, as the first disc's does.
+const SECOND: &str = "stand-in_show_d2";
+
+/// `tv-unknown-season` with the second disc in tok1: `tv-unknown-season-d2` holds both discs' scans and rips.
+const TWO_DISCS: [&str; 5] =
+    ["movie-direct", "tv-mapped-season", "tv-mapped-season-d2", "tv-unknown-season", "tv-unknown-season-d2"];
+
+/// A harness with a Shows folder over `TWO_DISCS`, `SHOW` answered and the second disc's lookups recorded as a miss.
+fn two_discs() -> Harness {
+    let h = Harness::with_shows(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &TWO_DISCS, json!({}));
+    let search = fs::read_to_string(h.tools().join("tmdb-search-show.json")).unwrap();
+    h.miss_disc(SECOND, &search);
+    answer_show(&h);
+    h
+}
+
+/// Inserts `SECOND` in tok1 and waits until its job ends: the job's ID.
+fn second_ended(h: &Harness) -> String {
+    h.insert("tok1", SECOND);
+    let id = format!("{}-1", h.fingerprint(SECOND).to_ascii_lowercase());
+    ended_once(h, &id);
+    id
+}
+
+/// The episodes each title's line shows, by title key, in the sheet's order.
+fn lines_of(doc: &ReviewDoc) -> Vec<(String, Vec<u32>)> {
+    let line = |title: &lazymkv_core::review_doc::DocTitle| title.episode.as_ref().map(|line| line.episodes.clone());
+    doc.titles.iter().map(|title| (title.key.clone(), line(title).unwrap_or_default())).collect()
+}
+
+/// The episodes of each title's line, by its scan title, in the sheet's order.
+fn numbers_on(doc: &ReviewDoc) -> Vec<(u32, Vec<u32>)> {
+    lines_of(doc).into_iter().map(|(key, numbers)| (doc_title(doc, &key), numbers)).collect()
+}
+
+/// The scan title of `key` on the sheet.
+fn doc_title(doc: &ReviewDoc, key: &str) -> u32 {
+    doc.titles.iter().find(|title| title.key == key).map(|title| title.scan_title).expect("the title on the sheet")
+}
+
+/// Approves `id` with `overrides`, which must be taken, and waits until it is filed.
+fn approve_and_file(h: &Harness, c: &mut Client, id: &str, overrides: Value) {
+    assert_eq!(approve(c, id, overrides), None);
+    ended(h, id);
+    assert_eq!(h.state_of(id), "Filed", "{:?}", h.record(id).message);
+}
+
+/// The second disc's four files, of episodes 5, 6 to 7 and 8, with TMDb's names where one episode is filed.
+fn second_files() -> BTreeSet<String> {
+    [episode_file("S01E05", Some("Fifth")), episode_file("S01E06-E07", None), episode_file("S01E08", Some("Eighth"))]
+        .into()
+}
+
+/// Design part 14 item 3, Review Focus 1 (design parts 7.3, 8.2, 8.3, Z4-7): the first disc is filed with episodes 1,
+/// 2-3 and 4, its 27-minute title not wanted. The second disc, which TheDiscDB does not know, is held; its sheet, asked
+/// with nothing, takes season 1 from the open session and starts after episode 4: lines 5, 6-7, 8 and 9 (the 27-minute
+/// title). The identity's list leads with the show, marked as the show of the last disc filed, and it is the default.
+#[test]
+fn the_next_discs_sheet_starts_at_the_next_episode() {
+    let h = two_discs();
+    let first = held(&h);
+    let mut c = client(&h);
+    approve_and_file(&h, &mut c, &first, json!({"identity": SHOW, "titles": every_title()}));
+    let second = second_ended(&h);
+    assert_eq!(h.state_of(&second), "NeedsReview", "{:?}", h.record(&second).message);
+    let doc = sheet(&mut c, &second, json!({}));
+    let show = doc.show.as_ref().expect("a show block");
+    assert_eq!((show.season, show.after, show.start), (Some(1), Some(4), 5));
+    assert_eq!(numbers_on(&doc), [(0, vec![5]), (1, vec![6, 7]), (2, vec![8]), (4, vec![9])]);
+    let row = doc.identity.candidates.first().expect("the identity list");
+    assert_eq!((row.kind, row.id, row.last_filed), (TmdbKind::Tv, SHOW.id, true));
+    assert_eq!(doc.identity.default, Some(0));
+}
+
+/// Review Focus 1: both discs are ripped and held before either is reviewed. Each sheet, asked for the show and season
+/// 1, suggests 1, 2-3, 4 and 5. The first disc is approved with 1, 2-3 and 4, its fourth title not wanted; the second
+/// disc's sheet, asked again, starts after the episodes that approval gave: 5, 6-7, 8 and 9.
+#[test]
+fn two_unknown_discs_ripped_before_either_is_reviewed_get_numbers_that_follow() {
+    let h = two_discs();
+    h.insert("tok0", DISC);
+    h.insert("tok1", SECOND);
+    let first = format!("{}-1", h.fingerprint(DISC).to_ascii_lowercase());
+    let second = format!("{}-1", h.fingerprint(SECOND).to_ascii_lowercase());
+    ended_once(&h, &first);
+    ended_once(&h, &second);
+    for id in [&first, &second] {
+        assert_eq!(h.state_of(id), "NeedsReview", "{id}: {:?}", h.record(id).message);
+    }
+    let mut c = client(&h);
+    let with = json!({"identity": SHOW, "season": 1});
+    let from_one = [(0, vec![1]), (1, vec![2, 3]), (2, vec![4]), (4, vec![5])];
+    assert_eq!(numbers_on(&sheet(&mut c, &first, with.clone())), from_one);
+    assert_eq!(numbers_on(&sheet(&mut c, &second, with.clone())), from_one);
+    approve_and_file(&h, &mut c, &first, json!({"identity": SHOW, "titles": every_title()}));
+    let doc = sheet(&mut c, &second, with);
+    assert_eq!(doc.show.as_ref().map(|show| (show.after, show.start)), Some((Some(4), 5)));
+    assert_eq!(numbers_on(&doc), [(0, vec![5]), (1, vec![6, 7]), (2, vec![8]), (4, vec![9])]);
+}
+
+/// A made-up fingerprint of another disc of `SHOW`'s season 1.
+const ANOTHER_DISC: &str = "0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F";
+
+/// Review Focus 2 (design part 7.3, T42-R4, T42-E13): before the disc goes in, `SHOW`'s stored season 1 holds this
+/// disc's episodes 1 to 4 from an earlier plan and another disc's 5 and 6. The job's plan reads that session (its
+/// sessions.json holds it). The approval names `OTHER`: `OTHER`'s season 1 holds the disc's episodes, and `SHOW`'s no
+/// longer holds the disc but keeps the other disc's entries.
+#[test]
+fn an_answer_that_changes_the_show_writes_the_new_shows_session_and_releases_the_old() {
+    let h = harness();
+    let fingerprint = h.fingerprint(DISC);
+    let mut earlier = SeasonSession::new(SHOW.id, 1, Some(8));
+    lazymkv_core::plan::tv::assign(&mut earlier, &fingerprint, &[(1, 0), (2, 1), (3, 1), (4, 2)]);
+    lazymkv_core::plan::tv::assign(&mut earlier, ANOTHER_DISC, &[(5, 0), (6, 1)]);
+    let mut stored = serde_json::to_value(&earlier).unwrap();
+    stored.as_object_mut().unwrap().insert("format".to_string(), json!("lazymkv session v1"));
+    fs::create_dir_all(h.data().join("sessions")).unwrap();
+    fs::write(h.data().join("sessions").join(format!("{}-s01.json", SHOW.id)), stored.to_string()).unwrap();
+    let id = held(&h);
+    let copy: Value = serde_json::from_str(&job_file(&h, &id, "sessions.json")).unwrap();
+    assert_eq!(copy["sessions"], json!([serde_json::to_value(&earlier).unwrap()]), "the plan read SHOW's session");
+    answer_other(&h);
+    let mut c = client(&h);
+    approve_and_file(&h, &mut c, &id, json!({"identity": OTHER, "season": 1, "titles": every_title()}));
+    let new = stored_session(&h, OTHER.id, 1);
+    assert_eq!(entries_of(&new, &fingerprint), [(1, 0), (2, 1), (3, 1), (4, 2)]);
+    let old = stored_session(&h, SHOW.id, 1);
+    assert_eq!(entries_of(&old, &fingerprint), []);
+    assert!(!old.discs.contains(&fingerprint), "{old:?}");
+    assert_eq!(entries_of(&old, ANOTHER_DISC), [(5, 0), (6, 1)]);
+}
+
+/// Every session file under the data folder that holds an entry of `fingerprint`, by file name.
+fn sessions_holding(h: &Harness, fingerprint: &str) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(h.data().join("sessions")) else { return Vec::new() };
+    let mut found = Vec::new();
+    for path in entries.map(|entry| entry.unwrap().path()) {
+        let text = fs::read_to_string(&path).unwrap();
+        if text.contains(fingerprint) {
+            found.push(path.file_name().unwrap().to_string_lossy().into_owned());
+        }
+    }
+    found
+}
+
+/// Design part 14 item 3 and part 8.4 (T43-R16): the unknown TV disc is answered as a film, title 0 the film and the
+/// three other ripped titles not wanted. One file is under the Movies folder and none under the Shows folder, no
+/// stored session holds the disc, and the plan made again is a film's, its kind the owner's.
+#[test]
+fn a_disc_planned_as_tv_is_answered_as_a_film_and_filed() {
+    let h = harness();
+    let id = held(&h);
+    h.http().answer(&record_url(FILM), 200, &fs::read(h.tools().join("tmdb-movie-answer.json")).unwrap());
+    let mut c = client(&h);
+    let titles = json!([{"title": 0, "role": "feature"}, not_wanted(1), not_wanted(2), not_wanted(4)]);
+    approve_and_file(&h, &mut c, &id, json!({"identity": FILM, "titles": titles}));
+    assert!(files_under(&h.shows()).is_empty(), "{:?}", files_under(&h.shows()));
+    let films: Vec<String> = files_under(h.library()).into_iter().collect();
+    assert_eq!(films.len(), 1, "{films:?}");
+    assert!(films[0].starts_with("Synthetic Movie (2001) {tmdb-900001}/"), "{films:?}");
+    assert_eq!(sessions_holding(&h, &h.fingerprint(DISC)), Vec::<String>::new());
+    let plan = h.record(&id).plan.expect("a plan");
+    assert_eq!(plan.kind, lazymkv_core::lookup::Kind::Movie);
+    assert_eq!(plan.kind_source, lazymkv_core::plan::KindSource::Owner);
+    assert_eq!(plan.identity.tmdb, Some(FILM));
+}
+
+/// Design part 14 item 3 and part 8.4 (Z4-9, T43-R16): `movie-direct-episodes` is planned as a film and only its
+/// 118-minute title is ripped. The sheet asked for the show says three fitting titles were not ripped. The ripped title
+/// is answered as episodes 1 and 2 of season 1: one file is under the Shows folder, none under the Movies folder, and
+/// the plan made again is TV, its kind the owner's.
+#[test]
+fn a_film_plan_answered_as_a_show_files_what_was_ripped() {
+    let h = episodes_harness();
+    h.insert("tok0", DISC);
+    let id = format!("{}-1", h.fingerprint(DISC).to_ascii_lowercase());
+    ended_once(&h, &id);
+    assert_eq!(h.state_of(&id), "NeedsReview", "{:?}", h.record(&id).message);
+    assert_eq!(ripped_keys(&h, &id), ["t00-00800"]);
+    answer_show(&h);
+    let mut c = client(&h);
+    let doc = sheet(&mut c, &id, json!({"identity": SHOW, "season": 1}));
+    assert!(doc.tv);
+    assert_eq!(doc.not_ripped, 3);
+    let title = doc_title(&doc, "t00-00800");
+    approve_and_file(&h, &mut c, &id, json!({"identity": SHOW, "titles": [episodes(title, 1, &[1, 2])]}));
+    assert_eq!(files_under(&h.shows()), BTreeSet::from([episode_file("S01E01-E02", None)]));
+    assert!(files_under(h.library()).is_empty(), "{:?}", files_under(h.library()));
+    let plan = h.record(&id).plan.expect("a plan");
+    assert_eq!(plan.kind, lazymkv_core::lookup::Kind::Tv);
+    assert_eq!(plan.kind_source, lazymkv_core::plan::KindSource::Owner);
+}
+
+/// Design part 8.6 (Z6): a TV job filed through the sheet is remembered. Its files are gone from the library (the
+/// owner deleted them), and the disc is ripped again: the new job plans from the remembered answers and files the same
+/// episodes with no hold and no answer sent, and the stored session holds the same entries.
+#[test]
+fn a_filed_tv_disc_put_in_again_files_by_itself_from_the_remembered_answers() {
+    let h = harness();
+    let first = held(&h);
+    let mut c = client(&h);
+    approve_and_file(&h, &mut c, &first, json!({"identity": SHOW, "titles": every_title()}));
+    let remembered = remembered_file(&h).expect("the remembered file");
+    assert_eq!(remembered["tmdb"], json!(SHOW));
+    fs::remove_dir_all(h.shows().join(SHOW_FOLDER)).unwrap();
+    assert_eq!(c.ok("rip_again", json!({"job": first})), Value::Null);
+    let second = put_in_again(&h, 2);
+    assert_eq!(h.state_of(&second), "Filed", "{:?}", h.record(&second).message);
+    assert!(h.transitions(&second).iter().all(|line| line.new.as_str() != "NeedsReview"), "the job was never held");
+    assert!(!h.job_dir(&second).join("review.json").exists());
+    assert_eq!(files_under(&h.shows()), mapped_files());
+    let session = stored_session(&h, SHOW.id, 1);
+    assert_eq!(entries_of(&session, &h.fingerprint(DISC)), [(1, 0), (2, 1), (3, 1), (4, 2)]);
+}
+
+/// Design part 12 (Z4-18), as `a_tv_job_records_and_replays_with_its_sessions`: an unknown TV disc answered through
+/// the sheet and filed. Its relayed `plan --job` gives the plan in its state.json, the plan made again from the
+/// answers, and each relayed `decide --job --title` of a filed title gives its decide.json without the engine's two
+/// extra keys; each relayed command was handed the job's sessions.json.
+#[test]
+fn an_answered_tv_job_records_and_replays() {
+    let all = ["movie-direct", "tv-mapped-season", "tv-unknown-season", "command-relay"];
+    let h = Harness::with_shows(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &all, json!({}));
+    let id = held(&h);
+    let mut c = client(&h);
+    approve_and_file(&h, &mut c, &id, json!({"identity": SHOW, "titles": every_title()}));
+    drop(c);
+    h.restart();
+    let state: Value = serde_json::from_str(&job_file(&h, &id, "state.json")).unwrap();
+    let (plan, words) = common::relayed(&h, &id, &["plan", "--job", &id]);
+    assert!(common::hands_on_the_sessions(&h, &id, &words), "{words:?}");
+    assert_eq!(plan["plan"], state["plan"]);
+    for key in &KEYS[..3] {
+        let (decided, words) = common::relayed(&h, &id, &["decide", "--job", &id, "--title", key]);
+        assert!(common::hands_on_the_sessions(&h, &id, &words), "{words:?}");
+        let mut own: Value = serde_json::from_str(&job_file(&h, &id, &format!("{key}/decide.json"))).unwrap();
+        let object = own.as_object_mut().unwrap();
+        for extra in ["audio_rule_version", "lazymkv_version"] {
+            assert!(object.remove(extra).is_some(), "{key}: {extra}");
+        }
+        assert_eq!(decided, own, "{key}");
+    }
+}
+
+/// The record of the film `tmdb-search-show.json` lists beside the show (made up). The lookups ask it first and then
+/// choose the show's record by the disc's kind (`tmdb-replaced`, T42-R15); `tv-unknown-season`'s http.json does not
+/// record it, so the scan's lookup guard waits for no line of it.
+const FILM_RESULT: &str = r#"{"id":900209,"title":"Stand-in Show","original_title":"Stand-in Show",
+    "release_date":"2003-04-05","original_language":"en","runtime":101,"external_ids":{"imdb_id":"tt0900209"}}"#;
+
+/// Both discs of the season answered through their sheets and filed, the second with a TheDiscDB miss of its own: once
+/// the film result's record is recorded too, no URL was asked that the test had not recorded.
+#[test]
+fn an_answered_tv_job_runs_with_no_unrecorded_url() {
+    let h = two_discs();
+    let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900209 };
+    h.http().answer(&record_url(film), 200, FILM_RESULT.as_bytes());
+    let first = held(&h);
+    let mut c = client(&h);
+    approve_and_file(&h, &mut c, &first, json!({"identity": SHOW, "titles": every_title()}));
+    let second = second_ended(&h);
+    sheet(&mut c, &second, json!({"identity": SHOW}));
+    let titles = json!([episodes(0, 1, &[5]), episodes(1, 1, &[6, 7]), episodes(2, 1, &[8]), not_wanted(4)]);
+    approve_and_file(&h, &mut c, &second, json!({"identity": SHOW, "season": 1, "titles": titles}));
+    let mut season: BTreeSet<String> = mapped_files();
+    season.extend(second_files());
+    assert_eq!(files_under(&h.shows()), season);
+    assert_eq!(h.http().unrecorded(), Vec::<String>::new());
+}
+
+/// Design part 8.2 (Z4-7): the session's default is a default on a held sheet. The second disc is filed first, as
+/// `OTHER`; then the first disc is filed as `SHOW`, so `SHOW`'s session is the one written last. The second job's
+/// sheet, asked again once it is filed, lists `SHOW` (its name's search finds it) but does not offer it as Enter's
+/// default or mark it as the show of the last disc filed: the job's own show stands.
+#[test]
+fn a_filed_jobs_sheet_does_not_default_to_the_show_filed_last() {
+    let h = two_discs();
+    answer_other(&h);
+    let second = second_ended(&h);
+    assert_eq!(h.state_of(&second), "NeedsReview", "{:?}", h.record(&second).message);
+    let mut c = client(&h);
+    approve_and_file(&h, &mut c, &second, json!({"identity": OTHER, "season": 1, "titles": every_title()}));
+    let first = held(&h);
+    approve_and_file(&h, &mut c, &first, json!({"identity": SHOW, "titles": every_title()}));
+    let doc = sheet(&mut c, &second, json!({}));
+    assert_eq!(doc.identity.tmdb, Some(OTHER));
+    assert!(doc.identity.candidates.iter().any(|row| row.id == SHOW.id), "{:?}", doc.identity);
+    assert_eq!(doc.identity.default, None, "{:?}", doc.identity);
+    assert!(doc.identity.candidates.iter().all(|row| !row.last_filed), "{:?}", doc.identity);
+}

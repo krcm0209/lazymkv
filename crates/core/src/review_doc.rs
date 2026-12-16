@@ -1119,8 +1119,8 @@ pub fn nothing_to_review(record: &JobRecord) -> Option<String> {
 /// show's sheet adds sentences 15 and 28 (`review_tv::episodes_more`). Err is `nothing_to_review`'s refusal first, and
 /// Err for a title or stream the scan lacks. A title whose final path is in `nothing_at` (and holds no file) has its
 /// collision point without an item and says nothing is there (phase 3 design, part 6.7). A job held after its copy gets
-/// `after_copy`'s document. Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14. Changed: phase 4 pull request 3, Tasks 4 and
-/// 7.
+/// `after_copy`'s document. The identity's list on a filed job's sheet has no session default (Z4-7). Def: P3-T4. Use:
+/// P3-T5, P3-T8, P3-T9, P3-T14. Changed: phase 4 pull request 3, Tasks 4, 7 and 11.
 pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
     let record = inputs.record;
     if let Some(refusal) = nothing_to_review(record) {
@@ -1246,7 +1246,9 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
         points = review_tv::group_tracks(points, &titles, inputs.disc);
     }
     let not_ripped = review_tv::not_ripped(inputs, plan, tv);
-    let identity_shown = doc_identity(plan, inputs.search, inputs.session_order);
+    // Z4-7: the show of the last disc filed is a default on a held sheet only; a filed job's own identity stands.
+    let session_order = if filed { &[][..] } else { inputs.session_order };
+    let identity_shown = doc_identity(plan, inputs.search, session_order);
     let job_reasons = sorted_unique(job_reasons);
     let raised = |kind: PointKind| -> Vec<ReviewReason> {
         job_reasons.iter().copied().filter(|reason| kind_of(*reason) == kind).collect()

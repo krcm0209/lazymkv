@@ -536,3 +536,26 @@ pub fn wait_taken(h: &Harness, response: &str) {
     };
     h.wait(&format!("makemkvcon64 response {response}"), taken);
 }
+
+/// Sends `words` as a `command`, runs the words the relay gave the stand-in lazymkvctl through the real `lazymkv-dev`,
+/// requires exit 0 and gives its output as JSON with those words (as compare_job.rs's `saved`). Used by
+/// engine_tv.rs and engine_tv_sheet.rs.
+pub fn relayed(h: &Harness, id: &str, words: &[&str]) -> (Value, Vec<String>) {
+    let mut c = Client::open(h);
+    c.snapshot();
+    let (_, reply) = c.command(words);
+    assert_eq!(reply, Reply::Ok { id: Some(1), result: json!({"exit_code": 0}) });
+    let ctl = h.spawns().into_iter().filter(|spawn| spawn.program.file_stem().is_some_and(|stem| stem == "lazymkvctl"));
+    let spawned = ctl.last().expect("a lazymkvctl spawn").args;
+    let ctx = lazymkv_dev::evidence::Ctx::for_test(&h.job_dir(id));
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = lazymkv_dev::dispatch(&ctx, &spawned, &mut out, &mut err);
+    assert_eq!((code, String::from_utf8(err).unwrap()), (0, String::new()), "{spawned:?}");
+    (serde_json::from_slice(&out).unwrap(), spawned)
+}
+
+/// The words hold `--sessions` and the job folder's sessions.json (T42-R20).
+pub fn hands_on_the_sessions(h: &Harness, id: &str, words: &[String]) -> bool {
+    let at = words.iter().position(|word| word == "--sessions");
+    at.is_some_and(|at| words[at + 1] == h.job_dir(id).join("sessions.json").display().to_string())
+}
