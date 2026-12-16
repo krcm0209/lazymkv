@@ -6,6 +6,7 @@
 //! only, as part of the sheet.
 
 mod discard;
+mod episodes;
 mod guided;
 mod identity;
 mod one_line;
@@ -15,6 +16,8 @@ mod tests;
 
 use std::io::{BufRead, BufReader, Read, Write};
 
+use lazymkv_core::lookup::tmdb::TmdbIdentity;
+use lazymkv_core::remembered::TitleRole;
 use lazymkv_core::review_doc::{self, Answers, DocTitle, HeldAs, Item, ItemKind, PointKind, ReviewDoc, IDENTITY_ID};
 use lazymkv_dev::Args;
 use serde_json::json;
@@ -117,11 +120,12 @@ fn options(words: &[String]) -> Result<Options, String> {
 }
 
 /// `lazymkvctl review JOB [--all] [--json] [--answer ID=WORD ...] [--yes]` (`argv[0]` is `review`): one connection,
-/// where request 1 is `review`, then `review_action` (or `discard_preview` and `discard`). Exits 0 when the engine
-/// accepted, a filed job's `refinalise` included (`REFILED`), when the owner said "not yet" or the input ended, when
-/// only the sheet was printed, and when the answers to a filed job change nothing, so nothing is sent
+/// where request 1 is `review`, then a second `review` for a show or a season the owner gave (phase 4 design, part
+/// 8.2), then `review_action` (or `discard_preview` and `discard`, or `discard` with an identity to remember). Exits 0
+/// when the engine accepted, a filed job's `refinalise` included (`REFILED`), when the owner said "not yet" or the
+/// input ended, when only the sheet was printed, and when the answers to a filed job change nothing, so nothing is sent
 /// (`NO_CHANGE_FILED`); 1 when the engine refused; 2 for an argument error; 4 when no engine answered or it closed the
-/// connection.
+/// connection, or its review document is not one this version reads.
 pub(crate) fn run(argv: &[String], env: Env) -> i32 {
     let Env { connector, stdin, out, err, interactive, .. } = env;
     let options = match options(&argv[1..]) {
@@ -147,14 +151,16 @@ pub(crate) fn run(argv: &[String], env: Env) -> i32 {
         print_json(out, &document);
         return 0;
     }
-    let doc = match serde_json::from_value::<ReviewDoc>(document) {
-        Ok(doc) if doc.format == review_doc::DOC_FORMAT => doc,
-        _ => {
-            let _ = writeln!(err, "{UNREADABLE_DOCUMENT}");
-            return 4;
-        }
+    let Some(doc) = readable(document) else {
+        let _ = writeln!(err, "{UNREADABLE_DOCUMENT}");
+        return 4;
     };
-    let session = Session { peer, doc, job: options.job.clone(), input: BufReader::new(stdin), out, err };
+    // The first document is built for the identity and the season as they stand (T43-R22).
+    let built = Built { identity: doc.identity.tmdb, season: doc.show.as_ref().and_then(|show| show.season) };
+    let job = options.job.clone();
+    let input = BufReader::new(stdin);
+    let (picked, season_given) = (None, None);
+    let session = Session { peer, doc, job, all: options.all, built, picked, season_given, input, out, err };
     if options.yes || !options.answers.is_empty() {
         session.on_the_command_line(&options)
     } else if interactive {
@@ -164,11 +170,33 @@ pub(crate) fn run(argv: &[String], env: Env) -> i32 {
     }
 }
 
-/// One review: the connection, the document, and the owner's streams.
+/// The engine's reply read as a review document of `review_doc::DOC_FORMAT`; None for any other (T34-R16).
+fn readable(document: serde_json::Value) -> Option<ReviewDoc> {
+    serde_json::from_value::<ReviewDoc>(document).ok().filter(|doc| doc.format == review_doc::DOC_FORMAT)
+}
+
+/// What the document in hand was built for (design part 8.2): the identity and the season, as the first document
+/// stands or as the `review` request asked again named them.
+#[derive(Clone, Copy, PartialEq)]
+struct Built {
+    identity: Option<TmdbIdentity>,
+    season: Option<u32>,
+}
+
+/// One review: the connection, the document, what it was built for, and the owner's streams.
 struct Session<'a> {
     peer: Peer,
     doc: ReviewDoc,
     job: String,
+    /// `--all`, which a `review` asked again keeps.
+    all: bool,
+    built: Built,
+    /// The film or show the owner answered in this run (the identity question, Enter on its default included, or
+    /// `--answer identity=`): what a show's approval carries (T43-E47) and what `r` remembers.
+    picked: Option<TmdbIdentity>,
+    /// The season the owner answered in this run (the season question, Enter on its standing season included, or
+    /// `--answer season=`): what a show's approval carries (T43-E47).
+    season_given: Option<u32>,
     input: BufReader<&'a mut dyn Read>,
     out: &'a mut dyn Write,
     err: &'a mut dyn Write,
@@ -222,6 +250,11 @@ impl Session<'_> {
     /// `TITLES_UNANSWERED` when `words` give no title answer and two or more wanted titles share a final path. The
     /// engine holds such a job again.
     fn unanswered_points(&self, words: &[(String, String)]) -> Vec<String> {
+        // A show's sheet names every title and its identity in the answers it sends (T43-R11): the engine says what
+        // is still missing when it holds the job again (design part 8.6).
+        if self.doc.show.is_some() {
+            return Vec::new();
+        }
         let wanted: Vec<&DocTitle> = self.doc.titles.iter().filter(|title| title.role != "not_wanted").collect();
         let mut unanswered = Vec::new();
         let identity_open = self.doc.points.iter().any(|point| {
@@ -280,6 +313,27 @@ impl Session<'_> {
             item.kind == ItemKind::Title && words.iter().any(|(id, word)| *id == item.id && word == "not_wanted")
         };
         self.doc.titles.iter().filter(|title| title.items.iter().any(given_up)).map(|title| title.key.clone()).collect()
+    }
+
+    /// The answers `words` give on this sheet (`review_doc::answers_of`); on a show's sheet with every other title
+    /// named as its line shows it (`review_doc::naming_every_title`, T43-R11), so the guided and the one-line forms
+    /// send one role per ripped title once one is named.
+    fn answers_for(&self, words: &[(String, String)]) -> Result<Answers, String> {
+        let mut answers = review_doc::answers_of(&self.doc, words)?;
+        if self.doc.show.is_some() {
+            let mut overrides = review_doc::naming_every_title(&self.doc, answers.overrides);
+            // A title answered not wanted gets no track answer, also one a group's answer repeated onto it.
+            let ignored: Vec<u32> = overrides
+                .titles
+                .iter()
+                .filter(|entry| entry.role == TitleRole::Ignored)
+                .map(|entry| entry.title)
+                .collect();
+            overrides.audio.retain(|entry| !ignored.contains(&entry.title));
+            overrides.subtitles.retain(|entry| !ignored.contains(&entry.title));
+            answers.overrides = overrides;
+        }
+        Ok(answers)
     }
 
     /// One line of the owner's input, without its line end; None when the input ended or cannot be read.

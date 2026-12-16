@@ -2087,11 +2087,16 @@ fn asked(item: &Item, more: Option<&str>) -> String {
     format!("{subject}  {}     [Enter = {enter}]", options.join("   "))
 }
 
-/// The identity question (sentence 7): the number of a listed film, a name to search for, or `movie` and a TMDb ID;
-/// Enter leaves the identity as it is. Def: phase 3 pull request 4, Task 6. Use: Task 13.
-pub fn identity_question() -> &'static str {
-    "Which film is this? Type a number from the list, a name to search TMDb for, or \"movie\" and a TMDb ID.     \
-     [Enter = leave it as it is]"
+/// The identity question (phase 4's sentence 4): the number of a listed film or show, a name to search for, or
+/// `movie` or `tv` and a TMDb ID. Enter takes the list's `default` (an index of `DocIdentity.candidates`, shown counted
+/// from 1, Z4-7); with none, Enter leaves the identity as it is. Def: phase 3 pull request 4, Task 6. Use: Task 13.
+/// Changed: phase 4 pull request 3, Task 10.
+pub fn identity_question(default: Option<usize>) -> String {
+    let enter = default.map_or("leave it as it is".to_string(), |at| (at + 1).to_string());
+    format!(
+        "Which film or show is this? Type a number from the list, a name to search TMDb for, or \"movie\" or \"tv\" \
+         and a TMDb ID.     [Enter = {enter}]"
+    )
 }
 
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -4677,13 +4682,14 @@ Held since 15 Jan. Identified by no database (0.00). One point needs your answer
         assert_eq!(answer_line(film, "not_wanted"), "title t00-00801: not wanted");
     }
 
+    /// Phase 4's sentence 4: the question names a film or a show, and Enter takes the list's default when it has one.
     #[test]
-    fn the_identity_question_is_sentence_7() {
-        assert_eq!(
-            identity_question(),
-            "Which film is this? Type a number from the list, a name to search TMDb for, or \"movie\" and a TMDb \
-             ID.     [Enter = leave it as it is]"
-        );
+    fn the_identity_question_is_sentence_4() {
+        let asked = "Which film or show is this? Type a number from the list, a name to search TMDb for, or \"movie\" \
+                     or \"tv\" and a TMDb ID.";
+        assert_eq!(identity_question(None), format!("{asked}     [Enter = leave it as it is]"));
+        assert_eq!(identity_question(Some(0)), format!("{asked}     [Enter = 1]"));
+        assert_eq!(identity_question(Some(2)), format!("{asked}     [Enter = 3]"));
     }
 
     // ---- The fix wave of the whole-branch review (A1 to A3, A7) ----

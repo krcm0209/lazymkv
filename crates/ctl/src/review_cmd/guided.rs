@@ -1,9 +1,12 @@
+use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::naming::cut_name;
 use lazymkv_core::review_doc::{self, Item, ItemKind, IDENTITY_ID};
+use lazymkv_core::review_tv;
 
 use crate::argument_error;
 
-use super::identity::Identified;
+use super::episodes::Stop;
+use super::identity::{kind_word, Identified};
 use super::one_line::one_line;
 use super::{
     Session, CUT_NAME, FILE_IT_AGAIN, FILE_IT_NOW, NOT_A_CHOICE, NO_CHANGE_FILED, NO_PLAIN_LINE,
@@ -11,20 +14,24 @@ use super::{
 };
 
 /// What the owner typed at an item's question.
-enum Asked {
+pub(super) enum Asked {
     /// A letter of the item's: the answer word it stands for; for a title's `c`, `cut <name>`.
     Word(String),
     /// Enter: the item keeps what it stands as.
     Enter,
+    /// `e` at a grouped point's first question: each title of the group is asked by itself (T43-R19).
+    Each,
     /// The input ended.
     Ended,
 }
 
 /// What the owner typed at the last question.
-enum Verdict {
+pub(super) enum Verdict {
     File,
     NotYet,
     Discard,
+    /// `r`, then `y`: discard the job and remember the identity the sheet is built for (T43-R23).
+    Remember,
     Ended,
 }
 
@@ -41,17 +48,26 @@ impl Session<'_> {
         }
         let mut words: Vec<(String, String)> = Vec::new();
         let mut identity: Option<String> = None;
+        let mut picked = None;
         // The identity is asked before the titles and the tracks (T34-R17).
         if self.asks_identity() {
             match self.ask_identity() {
-                Identified::Word(word, film) => {
+                Identified::Word(word, film, chosen) => {
                     words.push((IDENTITY_ID.to_string(), word));
                     identity = Some(film);
+                    picked = Some(chosen);
                 }
                 Identified::Enter => {}
                 Identified::Ended => return self.nothing_changed(),
                 Identified::Failed(code) => return code,
             }
+        }
+        // A show's sheet asks its season next, and is asked for again when either answer differs (design part 8.2).
+        match self.settle_the_sheet(picked) {
+            Ok(asked_again) if self.doc.show.is_some() => return self.guided_show(asked_again),
+            Ok(_) => {}
+            Err(Stop::Ended) => return self.nothing_changed(),
+            Err(Stop::Failed(code)) => return code,
         }
         let mut named: Option<String> = None;
         // The titles the owner has said are not wanted: their tracks are not asked (T34-R17).
@@ -69,7 +85,7 @@ impl Session<'_> {
             }
             let word = match self.ask_item(&item) {
                 Asked::Word(word) => word,
-                Asked::Enter => item.stands.clone(),
+                Asked::Enter | Asked::Each => item.stands.clone(),
                 Asked::Ended => return self.nothing_changed(),
             };
             if word != item.stands {
@@ -104,6 +120,7 @@ impl Session<'_> {
             Verdict::File => {}
             Verdict::NotYet | Verdict::Ended => return self.nothing_changed(),
             Verdict::Discard => return self.discard(),
+            Verdict::Remember => return self.discard_remembering(),
         }
         let answers = match review_doc::answers_of(&self.doc, &words) {
             Ok(answers) => answers,
@@ -151,12 +168,21 @@ impl Session<'_> {
 
     /// Asks `item`'s question until the owner types a letter it offers, or Enter.
     fn ask_item(&mut self, item: &Item) -> Asked {
+        self.ask_item_as(item, &review_doc::question(item), false)
+    }
+
+    /// Asks `item` with the question line `line` until the owner types a letter it offers, or Enter; with `each`, the
+    /// letter `review_tv::EACH_LETTER` is one too, and gives `Asked::Each` (a grouped point's first question).
+    pub(super) fn ask_item_as(&mut self, item: &Item, line: &str, each: bool) -> Asked {
         loop {
-            let _ = writeln!(self.out, "{}", review_doc::question(item));
+            let _ = writeln!(self.out, "{line}");
             let _ = self.out.flush();
             let Some(typed) = self.read_line() else { return Asked::Ended };
             if typed.is_empty() {
                 return Asked::Enter;
+            }
+            if each && typed.eq_ignore_ascii_case(review_tv::EACH_LETTER) {
+                return Asked::Each;
             }
             // A title's `c` is no word of its own: the cut's name follows it (sentence 6).
             let offers_cut = item.answers.iter().any(|answer| answer == "cut");
@@ -210,21 +236,49 @@ impl Session<'_> {
     }
 
     /// Asks `FILE_IT_NOW` (`FILE_IT_AGAIN` for a filed job, where `x` is not a choice) until the owner types one of its
-    /// letters, or Enter, which is "not yet" (ruling T32-E29).
-    fn ask_file_it(&mut self) -> Verdict {
+    /// letters, or Enter, which is "not yet" (ruling T32-E29). Where `remembers` gives an identity, the question is
+    /// sentence 17's and offers `r`, which asks its second question: `y` there is `Verdict::Remember`, and `n` or
+    /// Enter asks the last question again.
+    pub(super) fn ask_file_it(&mut self) -> Verdict {
         let filed = self.filed();
+        let remembered = self.remembers();
+        let asked = match remembered {
+            Some(identity) => file_it_or_remember(identity.kind),
+            None if filed => FILE_IT_AGAIN.to_string(),
+            None => FILE_IT_NOW.to_string(),
+        };
         loop {
-            let _ = writeln!(self.out, "{}", if filed { FILE_IT_AGAIN } else { FILE_IT_NOW });
+            let _ = writeln!(self.out, "{asked}");
             let _ = self.out.flush();
             let Some(typed) = self.read_line() else { return Verdict::Ended };
             match typed.to_lowercase().as_str() {
                 "y" | "yes" => return Verdict::File,
                 "n" | "no" | "" => return Verdict::NotYet,
                 "x" if !filed => return Verdict::Discard,
+                "r" if remembered.is_some() => match remembered.map(|identity| self.confirm_remember(identity)) {
+                    Some(Some(true)) => return Verdict::Remember,
+                    Some(Some(false)) => {}
+                    _ => return Verdict::Ended,
+                },
                 _ => {
                     let _ = writeln!(self.out, "{NOT_A_CHOICE}");
                 }
             }
         }
     }
+
+    /// Sentence 17's second question for `identity`; Some(true) only for `y`, None when the input ended.
+    fn confirm_remember(&mut self, identity: TmdbIdentity) -> Option<bool> {
+        let named = format!("{} {}", kind_word(identity.kind), identity.id);
+        let _ = writeln!(self.out, "Discard the job and remember {named}?  y yes   n no     [Enter = n]");
+        let _ = self.out.flush();
+        let typed = self.read_line()?;
+        Some(matches!(typed.to_lowercase().as_str(), "y" | "yes"))
+    }
+}
+
+/// Sentence 17: the last question with `r`, which names the show or the film as `kind` says.
+fn file_it_or_remember(kind: TmdbKind) -> String {
+    let what = if kind == TmdbKind::Tv { "the show" } else { "the film" };
+    format!("File it now?  y yes   n not yet   x discard the job   r discard it and remember {what}     [Enter = n]")
 }
