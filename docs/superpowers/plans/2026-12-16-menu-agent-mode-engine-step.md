@@ -991,8 +991,9 @@ by name).
 - [ ] **Step 1:** B1's reads. A pending restart or a running job ends the step until the owner says when.
 - [ ] **Step 2:** B2 and B3.
 - [ ] **Step 3 (B4, one item first).** The lowered start alone. Expected in the file the runner's `rights` verb
-  wrote: `raised=no` and the logged-on session's number; the verb printed `started` and `exit 0`. Anything else is
-  S1, and nothing further runs.
+  wrote: `raised=no` and the logged-on session's number; the verb printed `started` and `exit 0`. The verb does not
+  report the user, so the user is read from the file's owner: the logged-on user (a file a raised process makes
+  belongs to the Administrators group). Anything else is S1, and nothing further runs.
 - [ ] **Step 4 (B5).** The runner through the same start with the stand-in agent. Expected: as P2 on the Mac, entry
   for entry. The run folder and the logs are fetched and compared. S2 when the launcher refuses.
 - [ ] **Step 5 (B6).** The engine itself with a disc in the drive. Expected: the job's `job.log` has the start line
