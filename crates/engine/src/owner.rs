@@ -875,6 +875,22 @@ pub(crate) fn needs_token(state: &State) -> bool {
     state.is_disc_phase() || *state == State::Extracting
 }
 
+/// Whether a job in `state` has passed the disposition gate and is on its way to filing, or filed (T42-E21): Decided,
+/// Remuxing, Verified or Filed, or a waiting state that returns to one of them. A held, failed or discarded job is
+/// not. Def: phase 4 pull request 2, fix wave. Use: `sessions_at_a_discard`.
+fn past_the_gate(state: &State) -> bool {
+    match state {
+        State::Decided { .. } | State::Remuxing | State::Verified | State::Filed => true,
+        State::AwaitingShare { return_to }
+        | State::AwaitingSpace { return_to }
+        | State::AwaitingMakeMkv { return_to }
+        | State::AwaitingNetwork { return_to }
+        | State::AwaitingLookup { return_to }
+        | State::AwaitingTool { return_to } => past_the_gate(return_to),
+        _ => false,
+    }
+}
+
 /// Whether an event whose transition from `state` could not be persisted is kept and fed again at the refeed timer
 /// (Rulings W23, T3-20-b; review round 1 of pull request 3, R27): any event of Planned or RipVerified; a
 /// FilePhaseSlot; an Ejected job's LookupPending; an AwaitingLookup job's LookupPending, LookupAnswered or
@@ -4503,11 +4519,11 @@ impl Owner {
         }
     }
 
-    /// The release of a discarded job's disc (phase 4 design, part 7.3; T42-R9): `tv::release` of the stored
-    /// sessions, or, when another job of the same disc is Filed with a TV plan, `sessions_in_force` of the plan of the
-    /// newest such job by (`created_unix`, `id`), with no record, so its episodes stay assigned. job.log gets sentence
-    /// 13's second form when an entry of the disc was released. Def: phase 4 pull request 2, Task 8. Use:
-    /// `delete_job_data`.
+    /// The release of a discarded job's disc (phase 4 design, part 7.3; T42-R9, T42-E21): `tv::release` of the stored
+    /// sessions, or, when another job of the same disc with a TV plan has passed the gate and is on its way to filing
+    /// or filed (`past_the_gate`), `sessions_in_force` of the plan of the newest such job by (`created_unix`, `id`),
+    /// with no record, so its episodes stay assigned. job.log gets sentence 13's second form when an entry of the disc
+    /// was released. Def: phase 4 pull request 2, Task 8. Use: `delete_job_data`.
     fn sessions_at_a_discard(&self, id: &str) {
         let Some(job) = self.jobs.get(id) else {
             return;
@@ -4520,7 +4536,7 @@ impl Owner {
             .jobs
             .values()
             .filter(|other| other.record.id != id && other.record.fingerprint == fingerprint)
-            .filter(|other| other.record.state == State::Filed)
+            .filter(|other| past_the_gate(&other.record.state))
             .filter(|other| other.record.plan.as_ref().is_some_and(|plan| plan.kind == Kind::Tv))
             .max_by(|a, b| (a.record.created_unix, &a.record.id).cmp(&(b.record.created_unix, &b.record.id)))
             .and_then(|other| other.record.plan.clone());

@@ -481,6 +481,26 @@ fn a_damaged_session_file_fails_no_job() {
     assert!(log.lines().any(|line| line.contains("sessions: 900201-s01.json is not read: ")), "{log}");
 }
 
+/// Z4-2, Review Focus 1: the job's own copy, `<job>/sessions.json`, is damaged after its Plan step. The job is stopped
+/// at `Ejected`, the copy is overwritten with text that is not JSON, and the engine is started again: the job decides
+/// and files its episodes, and the copy is left as it was.
+#[test]
+fn a_damaged_job_sessions_copy_fails_no_job() {
+    let h = with_shows(&["tv-mapped-season"], json!({}));
+    h.insert("tok0", DISC);
+    h.run_until("Ejected");
+    let id = job_of(&h, DISC);
+    let copy = h.job_dir(&id).join("sessions.json");
+    assert!(copy.is_file(), "the Plan step wrote the copy");
+    fs::write(&copy, "not json").unwrap();
+    h.restart();
+    h.wait("the job ends", |h| ["Filed", "NeedsReview", "Failed"].contains(&h.state_of(&id).as_str()));
+    h.settle();
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(files_under(&h.shows()).len(), 3, "{:?}", files_under(&h.shows()));
+    assert_eq!(fs::read_to_string(&copy).unwrap(), "not json");
+}
+
 /// The session file of `tv-mapped-season`'s show and season 1 in the data folder.
 fn season_file(h: &Harness) -> PathBuf {
     h.data().join("sessions").join("900201-s01.json")
@@ -589,6 +609,49 @@ fn a_discard_of_a_second_rip_leaves_the_filed_jobs_episodes() {
     assert!(!job_file(&h, &second, "job.log").contains(RELEASED_LINE));
 }
 
+/// T42-E21, Review Focus 4: the first job of the disc fails at its remux after the gate, so it keeps its entries, and
+/// is ripped again. The second job passes the gate and is held at its first remux; the first job is then discarded.
+/// The second job is on its way to filing, so the session still holds the disc's episodes 1 to 4 and the discard
+/// logs no release. Let go, the second job files and the session is as it was.
+#[test]
+fn a_discard_while_a_newer_rip_is_past_the_gate_leaves_its_episodes() {
+    let h = with_shows(&["tv-mapped-season", "tv-mapped-remux-error"], json!({}));
+    let first = run_job(&h, DISC);
+    assert_eq!(h.state_of(&first), "Failed", "{:?}", h.record(&first).message);
+    let fingerprint = h.fingerprint(DISC);
+    assert_eq!(held_episodes(&h, &fingerprint), [1, 2, 3, 4], "a failed job keeps its entries");
+    let remux = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/tv-mapped-season/mkvmerge.json");
+    fs::copy(remux, h.tools().join("mkvmerge.json")).unwrap();
+    let second = format!("{}-2", fingerprint.to_ascii_lowercase());
+    let (let_go, held) = std::sync::mpsc::channel::<()>();
+    let held = std::sync::Mutex::new(held);
+    let at_remux = Arc::new(AtomicBool::new(false));
+    let (entered, cap) = (Arc::clone(&at_remux), Duration::from_secs(60) * ci_factor());
+    h.on_spawn(&["--gui-mode", &second], move || {
+        if !entered.swap(true, Ordering::SeqCst) {
+            let _ = held.lock().unwrap().recv_timeout(cap);
+        }
+    });
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("rip_again", json!({"job": first}));
+    h.remove("tok0");
+    h.insert("tok0", DISC);
+    h.wait("the second job's first remux", |_| at_remux.load(Ordering::SeqCst));
+    assert_eq!(h.state_of(&second), "Remuxing", "{:?}", h.record(&second).message);
+    c.ok("discard", json!({"job": first}));
+    h.wait("Discarded", |h| h.state_of(&first) == "Discarded");
+    h.settle();
+    assert_eq!(held_episodes(&h, &fingerprint), [1, 2, 3, 4], "the second job's entries are kept");
+    assert!(!job_file(&h, &first, "job.log").contains(RELEASED_LINE));
+    let_go.send(()).unwrap();
+    h.wait("the second job ends", |h| ["NeedsReview", "Failed", "Filed"].contains(&h.state_of(&second).as_str()));
+    h.settle();
+    assert_eq!(h.state_of(&second), "Filed", "{:?}", h.record(&second).message);
+    assert_eq!(held_episodes(&h, &fingerprint), [1, 2, 3, 4]);
+    assert_eq!(files_under(&h.shows()).len(), 3, "{:?}", files_under(&h.shows()));
+}
+
 /// T42-R8, Z4-2: a session that cannot be written holds no job. A folder stands where the session's file would be;
 /// the job files, and job.log and engine.log hold sentence 12.
 #[test]
@@ -617,6 +680,21 @@ const SECOND: &str = "standin-second";
 fn answer_second(h: &Harness) {
     let body = fs::read_to_string(h.tools().join("thediscdb-season-d2.json")).unwrap();
     h.answer_disc(SECOND, &body);
+}
+
+/// `scan-d2.txt` is `tv-mapped-season`'s scan.txt with the volume name (`CINFO:32`) changed, and nothing else, so the
+/// copy cannot drift from the first disc's scan.
+#[test]
+fn the_second_discs_scan_differs_from_the_first_in_its_volume_name_only() {
+    let scenarios = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios");
+    let first = fs::read_to_string(scenarios.join("tv-mapped-season/scan.txt")).unwrap();
+    let second = fs::read_to_string(scenarios.join("tv-mapped-season-d2/scan-d2.txt")).unwrap();
+    let (first, second): (Vec<&str>, Vec<&str>) = (first.lines().collect(), second.lines().collect());
+    assert_eq!(first.len(), second.len());
+    let differ: Vec<(&str, &str)> = first.iter().zip(&second).filter(|(a, b)| a != b).map(|(a, b)| (*a, *b)).collect();
+    assert_eq!(differ.len(), 1, "{differ:?}");
+    let (from, to) = differ[0];
+    assert!(from.starts_with("CINFO:32,") && to.starts_with("CINFO:32,"), "{differ:?}");
 }
 
 /// Inserts `SECOND` in tok1, waits until its job ends (Filed, NeedsReview or Failed) and settles: the job's ID.
@@ -710,10 +788,10 @@ fn ejected(dir: &Path) -> bool {
     false
 }
 
-/// Review Focus 4 item 1: the two discs of the season are in two drives, and both jobs are in the file phase before
-/// either decides. Either disc may get the disc phase first, so each job's probe (its first step in the file-phase
-/// slot, before Decide) waits until the other job has gone into `Ejected`; neither disc was then planned with a stored
-/// session. Both file, and the session holds all eight episodes.
+/// Review Focus 4, its second case: the two discs of the season are in two drives, and both jobs are in the file phase
+/// before either decides. Either disc may get the disc phase first, so each job's probe (its first step in the
+/// file-phase slot, before Decide) waits until the other job has gone into `Ejected`; neither disc was then planned
+/// with a stored session. Both file, and the session holds all eight episodes.
 #[test]
 fn two_discs_ripped_before_either_is_decided_both_file() {
     let h = with_shows(&["tv-mapped-season", "tv-mapped-season-d2"], json!({}));
@@ -752,8 +830,9 @@ fn two_discs_ripped_before_either_is_decided_both_file() {
     assert_eq!(filed, both);
 }
 
-/// Z4-2, Review Focus 4: a filed TV disc is ripped again. Its own entries do not push it on, so the second job plans
-/// the same episodes, meets the first job's files and is held for `path_collision` alone; the session is unchanged.
+/// Z4-2, Review Focus 4: a filed TV disc is ripped again. The disc is mapped, so the second job plans the same
+/// episodes from TheDiscDB, meets the first job's files and is held for `path_collision` alone; the session's bytes
+/// are unchanged.
 #[test]
 fn a_filed_tv_disc_ripped_again_collides_and_keeps_its_session() {
     let h = with_shows(&["tv-mapped-season"], json!({}));

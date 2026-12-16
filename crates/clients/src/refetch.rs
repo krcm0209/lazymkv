@@ -155,10 +155,11 @@ pub enum Seasons {
 /// TMDb's record `id` fetched again (design part 8.4; Ruling T4-R4): a `RecordRefetch` with the parsed record and the
 /// slim `tmdb.json` and `tmdb-record.json` dated `today`; for a TV record, the seasons `seasons` names (Ruling T4-R4:
 /// `One(n)` for a parsed season `n`, `Listed` for every season the record lists, `None` for none; PR #15 review round
-/// 1, R3) fetched too with `refetch_seasons`, its `seasons` saying
-/// which were merged, which TMDb answered 404, and the first pending one and those after it, not asked: the files
-/// then hold the record and the seasons merged before it (PR #15 review round 1, R2). Err `Status(404)` when TMDb has
-/// no such record, else the record's own pending reason (`NoToken` asks nothing). Def: T4-8. Use: T4-9, T4-10, T4-11.
+/// 1, R3; `Chain` for the seasons the chain's round would ask, T42-R3) fetched too with `refetch_seasons`, its
+/// `seasons` saying which were merged, which TMDb answered 404, and the first pending one and those after it, not
+/// asked: the files then hold the record and the seasons merged before it (PR #15 review round 1, R2). Err
+/// `Status(404)` when TMDb has no such record, else the record's own pending reason (`NoToken` asks nothing). Def:
+/// T4-8. Use: T4-9, T4-10, T4-11.
 pub fn refetch_record(
     t: &dyn HttpTransport,
     token: Option<&str>,

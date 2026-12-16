@@ -152,7 +152,9 @@ cannot be read or does not pass the format's rules, a menu-off.tsv beside it tha
 library root in the settings file that is not absolute (a map never changes the exit code otherwise: with a
 meta.json that cannot be read the menu key says so and decide exits as without a map); 3 when the evidence clone is
 not there; 3 when a TMDb copy of the folder is more than six months old and cannot be fetched again (TMDB_TOKEN
-unset, or the fetch failed; design part 8.4, K15); an engine job folder is read as it is.
+unset, or the fetch failed; design part 8.4, K15); an engine job folder is read as it is. A sessions file that is
+missing, of another format or holds anything but sessions changes no exit code: the plan section is skipped, naming
+the file.
 ";
 /// The level folders of a label: the folders the tuning harness measures. Py: audio_dataset.find_folders' glob.
 const LEVEL_FOLDERS: &str = "audio-levels-20ms-*";
@@ -3300,10 +3302,11 @@ SINFO:0,4,6,0,"PGS"
         assert_eq!((plain.audio.confidence, plain.subtitles.confidence), (0.95, 0.90));
     }
 
-    /// T42-R20: `--sessions FILE` reaches the plan section as plan's does: a file that is not a sessions file leaves
-    /// the plan section skipped, naming the file, and a sessions file with no session leaves the document as it was.
+    /// T42-R20: `--sessions FILE` reaches the plan section as plan's does, but a file that is not a sessions file
+    /// leaves the plan section skipped, naming the file (plan exits 2), and a sessions file with no session leaves the
+    /// document as it was.
     #[test]
-    fn decide_takes_sessions_as_plan_does() {
+    fn decide_skips_its_plan_section_for_a_bad_sessions_file() {
         let tmp = Scratch::new("decide-sessions");
         let root = tmp.0.clone();
         disc_b(&root);

@@ -975,12 +975,13 @@ pub fn nothing_to_review(record: &JobRecord) -> Option<String> {
 /// (T34-R12). A film's titles point holds each title's item in plan order; a TV job's holds none and cannot be
 /// answered. A title that is not wanted has only its title item. When the decisions of two titles hold one path, the
 /// path is the titles point's (T34-R9): path_collision is one of its reasons, its sentence ends with sentence 2, and
-/// the path gives no collision item or point. A held title whose decision holds episode_unlisted adds sentence 2 of T42-R2 to the
-/// titles point's sentence, which a TV job still cannot answer (T42-R2). A TV job with tv_unmapped or a wanted title with no path gets
-/// `only_discard`, and none of its points can be answered (T34-R10). Err is `nothing_to_review`'s refusal first, and
-/// Err for a title or stream the scan lacks. A title whose final path is in `nothing_at` (and holds no file) has its
-/// collision point without an item and says nothing is there (phase 3 design, part 6.7). A job held after its copy
-/// gets `after_copy`'s document. Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14.
+/// the path gives no collision item or point. A held title whose decision holds episode_unlisted adds sentence 2 of
+/// T42-R2 to the titles point's sentence, which a TV job still cannot answer (T42-R2). A TV job with tv_unmapped or a
+/// wanted title with no path gets `only_discard`, and none of its points can be answered (T34-R10). Err is
+/// `nothing_to_review`'s refusal first, and Err for a title or stream the scan lacks. A title whose final path is in
+/// `nothing_at` (and holds no file) has its collision point without an item and says nothing is there (phase 3
+/// design, part 6.7). A job held after its copy gets `after_copy`'s document. Def: P3-T4. Use: P3-T5, P3-T8, P3-T9,
+/// P3-T14.
 pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
     let record = inputs.record;
     if let Some(refusal) = nothing_to_review(record) {

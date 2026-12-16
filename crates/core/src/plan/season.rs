@@ -8,11 +8,11 @@ use crate::plan::tv::{self, SeasonSession};
 use crate::plan::{Kind, Plan, PlannedRole};
 
 /// The season sessions after `plan` is in force for the disc `fingerprint`: `release(stored, fingerprint)`, then, for a
-/// TV plan whose identity is a show, each wanted title whose role is an episode with a season and at least one number
-/// is assigned (`tv::assign`) to the session of that show and season. A session no stored one matches is made with
-/// `SeasonSession::new`; a session made, or stored with no count, takes TMDb's episode count for its season when
-/// `record` is that show's (T42-R6). A film plan, or a TV plan with no show, only releases. Sorted by show and season.
-/// Def: phase 4 pull request 2. Use: the engine.
+/// TV plan whose identity is a show, each wanted title that is not suggested and whose role is an episode with a
+/// season and at least one number is assigned (`tv::assign`) to the session of that show and season (T42-E20). A
+/// session no stored one matches is made with `SeasonSession::new`; a session made, or stored with no count, takes
+/// TMDb's episode count for its season when `record` is that show's (T42-R6). A film plan, or a TV plan with no show,
+/// only releases. Sorted by show and season. Def: phase 4 pull request 2. Use: the engine.
 pub fn sessions_in_force(
     plan: &Plan,
     fingerprint: &str,
@@ -70,8 +70,8 @@ pub fn plan_seasons(plan: &Plan) -> Vec<u32> {
 /// `episodes` key of `status` and `history` and the `filed` notification word them: `Stand-in Show (2011), season
 /// 1, episodes 1 to 4`. Seasons are in order and joined by `; `; season 0 reads `specials`; without a year the
 /// brackets go, and without the show's title the sentence starts at the season. None for a film plan or when no
-/// wanted episode title has both a season and a number. Pure. Def: phase 4 pull request 2, Task 10. Use:
-/// `job_summary`, the engine's `filed` message.
+/// wanted episode title that is not suggested has both a season and a number (T42-E20). Pure. Def: phase 4 pull
+/// request 2, Task 10. Use: `job_summary`, the engine's `filed` message.
 pub fn episodes_sentence(plan: &Plan) -> Option<String> {
     let seasons: Vec<String> = plan_seasons(plan)
         .into_iter()
@@ -126,8 +126,10 @@ pub fn episode_numbers_text(numbers: &[u32]) -> String {
 }
 
 /// The (episode number, scan title) pairs the plan's wanted titles give `season`, titles with no number left out.
+/// A suggested title is left out too (T42-E20): its episode is a guess, so it is neither named nor assigned.
 fn season_pairs(plan: &Plan, season: u32) -> Vec<(u32, u32)> {
     plan.wanted_titles()
+        .filter(|title| !title.suggested)
         .filter_map(|title| match &title.role {
             PlannedRole::Episode(episode) if episode.season == Some(season) => Some((title.title, episode)),
             _ => None,
@@ -350,6 +352,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_stored_session_with_no_count_takes_the_records_count() {
+        let stored = sessions_in_force(&first_disc(), "disc-one", &[], None);
+        assert_eq!(stored[0].episode_count, None);
+        let second = tv_plan(&[(1, 1, &[5])]);
+        let sessions = sessions_in_force(&second, "disc-two", &stored, Some(&record()));
+        assert_eq!(sessions[0].episode_count, Some(8));
+    }
+
+    #[test]
+    fn a_stored_count_is_kept() {
+        let stored = sessions_in_force(&first_disc(), "disc-one", &[], Some(&record()));
+        assert_eq!(stored[0].episode_count, Some(8));
+        let mut changed = record();
+        changed.seasons[0].episode_count = Some(12);
+        let second = tv_plan(&[(1, 1, &[5])]);
+        let sessions = sessions_in_force(&second, "disc-two", &stored, Some(&changed));
+        assert_eq!(sessions[0].episode_count, Some(8));
+    }
+
+    #[test]
     fn plan_seasons_are_the_wanted_episodes_seasons_once_each() {
         let mut plan = tv_plan(&[(1, 3, &[1]), (2, 1, &[1]), (3, 3, &[2])]);
         plan.titles.push(PlannedTitle { role: PlannedRole::NotWanted, ..plan.titles[0].clone() });
@@ -437,6 +459,32 @@ pub(crate) mod tests {
         assert_eq!(episodes_sentence(&film), None);
         let no_numbers = plan_of(Kind::Tv, show(), vec![(1, episode(Some(1), &[])), (2, episode(None, &[4]))]);
         assert_eq!(episodes_sentence(&no_numbers), None);
+    }
+
+    /// The plan with its titles at these positions marked as suggested (T42-E20).
+    fn with_suggested(mut plan: Plan, at: &[usize]) -> Plan {
+        for &at in at {
+            plan.titles[at].suggested = true;
+        }
+        plan
+    }
+
+    #[test]
+    fn a_plan_whose_only_episodes_are_suggested_has_no_sentence_and_no_session() {
+        let plan = with_suggested(named(Some("Stand-in Show"), Some(2011), &[(1, &[1]), (1, &[2])]), &[0, 1]);
+        assert_eq!(episodes_sentence(&plan), None);
+        assert_eq!(sessions_in_force(&plan, "disc-one", &[], Some(&record())), Vec::<SeasonSession>::new());
+        assert_eq!(plan_seasons(&plan), vec![1]);
+    }
+
+    #[test]
+    fn a_mapped_title_and_a_suggested_one_name_only_the_mapped_one() {
+        let plan = with_suggested(named(Some("Stand-in Show"), Some(2011), &[(1, &[3]), (1, &[4])]), &[1]);
+        assert_eq!(episodes_sentence(&plan).as_deref(), Some("Stand-in Show (2011), season 1, episode 3"));
+        let sessions = sessions_in_force(&plan, "disc-one", &[], Some(&record()));
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(numbers(&sessions[0]), vec![3]);
+        assert_eq!(sessions[0].assigned[0].title, 1);
     }
 
     #[test]

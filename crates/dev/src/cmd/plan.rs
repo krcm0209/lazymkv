@@ -1,24 +1,21 @@
 //! `lazymkv-dev plan <slug|recording dir|scan file> [--evidence DIR] [--settings FILE] [--tmdb-search FILE]
 //! [--tmdb-record FILE] [--remembered FILE] [--overrides FILE] [--again FILE] [--sessions FILE]` (ruling RP14 of the
 //! phase 1 plan; port spec 3.4): the disc phase of the design spec's 6.1 step 5 for one recording or one pinned
-//! TheDiscDB scan log,
-//! printed as one JSON document, `PlanDoc`: the slug or path, the inputs found, the settings in force (spec 14) with
-//! their problems, and the `Plan`
-//! of `lazymkv_core::plan::plan` (the identity of 8.1, the kind of 8.2, the titles of 8.3 to 8.5, the mode of 6.2 and
-//! 6.3, the identity and title confidences and the review reasons of 8.8). A recording is read from its scan.txt,
-//! meta.json, nav/BDMV/META/DL/bdmt_*.xml, thediscdb-hash.json, thediscdb-discid.json, tmdb.json and
-//! lookup-status.txt (spec 15 "Recordings"); a file that is absent means that lookup was not made, an answer file
-//! whose lookup-status.txt line is not 200 is not parsed (the recorder keeps the error body of a 404 or a failed
-//! lookup), and only a file that exists and does not parse is refused. A bare scan file (a pinned log of corpus/thediscdb) takes its
-//! fingerprint from its HSH lines (spec 5) and its TheDiscDB answer from corpus/thediscdb-api under the repository
-//! root, else from the discNN.json beside it, and has no TMDb answer. Exit 0 when the plan is printed, with or without
-//! review reasons or settings problems (a plan that needs review is still a plan); 2 for an argument error, a scan that
-//! cannot be read, typed or planned, a lookup, settings, TMDb or remembered file that exists and cannot be read or does
-//! not parse, or a remembered decision for another disc; 3 when a slug is given and the evidence clone is absent;
-//! 3 when a TMDb copy of the folder is more than six months old and cannot be fetched again (TMDB_TOKEN unset, or
-//! the fetch failed; design part 8.4, K15); an engine job folder is read as it is; never 1 (ruling RP24). Defined
-//! by Task 15;
-//! `lazymkv-dev decide`'s `plan` section (Task 16) calls `plan_doc`.
+//! TheDiscDB scan log, printed as one JSON document, `PlanDoc`: the slug or path, the inputs found, the settings in
+//! force (spec 14) with their problems, and the `Plan` of `lazymkv_core::plan::plan` (the identity of 8.1, the kind of
+//! 8.2, the titles of 8.3 to 8.5, the mode of 6.2 and 6.3, the identity and title confidences and the review reasons of
+//! 8.8). A recording is read from its scan.txt, meta.json, nav/BDMV/META/DL/bdmt_*.xml, thediscdb-hash.json,
+//! thediscdb-discid.json, tmdb.json and lookup-status.txt (spec 15 "Recordings"); a file that is absent means that
+//! lookup was not made, an answer file whose lookup-status.txt line is not 200 is not parsed (the recorder keeps the
+//! error body of a 404 or a failed lookup), and only a file that exists and does not parse is refused. A bare scan file
+//! (a pinned log of corpus/thediscdb) takes its fingerprint from its HSH lines (spec 5) and its TheDiscDB answer from
+//! corpus/thediscdb-api under the repository root, else from the discNN.json beside it, and has no TMDb answer. Exit 0
+//! when the plan is printed, with or without review reasons or settings problems (a plan that needs review is still a
+//! plan); 2 for an argument error, a scan that cannot be read, typed or planned, a lookup, settings, TMDb or remembered
+//! file that exists and cannot be read or does not parse, or a remembered decision for another disc; 3 when a slug is
+//! given and the evidence clone is absent; 3 when a TMDb copy of the folder is more than six months old and cannot be
+//! fetched again (TMDB_TOKEN unset, or the fetch failed; design part 8.4, K15); an engine job folder is read as it is;
+//! never 1 (ruling RP24). Defined by Task 15; `lazymkv-dev decide`'s `plan` section (Task 16) calls `plan_doc`.
 //!
 //! Phase 3 (phase 3 design, part 6.4; ruling T32-R9) adds `--overrides FILE`: a job folder's review.json, whose
 //! `overrides` (the owner's answers) the plan is made with. It is read strictly (`replay_overrides`), and a file the
@@ -184,31 +181,29 @@ struct Found {
     other_tmdb_pending: bool,
 }
 
-/// The document for one recording or pinned log (RP14). A recording (slug or directory) is read from scan.txt
-/// (typed by `disc::disc`), meta.json (fingerprint and disc ID), the first of `disc::bdmt_candidates` under
-/// nav/BDMV/META/DL through `disc::bdmt_name`, thediscdb-hash.json (`parse_dischash`), thediscdb-discid.json
-/// (`parse_discid`; its first record with titles is `discdb_by_disc_id`), tmdb.json (`parse_recorded`) and
-/// lookup-status.txt (`hit_rate::statuses`), TheDiscDB's two files read by `discdb_answer` (S46: a 200 that names no
-/// disc is a miss), and the other TMDb lookups' words (`search`, `search-tagged`, `search-entry`, `season-<n>`), each
-/// pending when present and neither 200 nor 404, whatever file is given (Ruling T4-R17); an absent lookup file means
-/// that lookup was not made, a lookup that failed is pending (8.1), an answer file whose status line is not 200 is not
-/// parsed (the recorder keeps the error body of a 404 or a failed lookup), and only a file that exists and does not
-/// parse is Refused { code: 2 }. A bare scan file `<dir>/discNN.txt` is a pinned log: its fingerprint is
+/// The document for one recording or pinned log (RP14). A recording (slug or directory) is read from scan.txt (typed by
+/// `disc::disc`), meta.json (fingerprint and disc ID), the first of `disc::bdmt_candidates` under nav/BDMV/META/DL
+/// through `disc::bdmt_name`, thediscdb-hash.json (`parse_dischash`), thediscdb-discid.json (`parse_discid`; its first
+/// record with titles is `discdb_by_disc_id`), tmdb.json (`parse_recorded`) and lookup-status.txt
+/// (`hit_rate::statuses`), TheDiscDB's two files read by `discdb_answer` (S46: a 200 that names no disc is a miss), and
+/// the other TMDb lookups' words (`search`, `search-tagged`, `search-entry`, `season-<n>`), each pending when present
+/// and neither 200 nor 404, whatever file is given (Ruling T4-R17); an absent lookup file means that lookup was not
+/// made, a lookup that failed is pending (8.1), an answer file whose status line is not 200 is not parsed (the recorder
+/// keeps the error body of a 404 or a failed lookup), and only a file that exists and does not parse is
+/// Refused { code: 2 }. A bare scan file `<dir>/discNN.txt` is a pinned log: its fingerprint is
 /// `fingerprint::content_hash(&fingerprint::hashed_files(log))` of its HSH lines; `discdb_by_fingerprint` is
-/// `corpus/thediscdb-api/dischash-<fingerprint>.json` under
-/// `repo_root(ctx.cwd)` when present (it carries media), else `<dir>/discNN.json` with the same stem (no media: kind
-/// and TMDb ID then unknown); `discdb_by_disc_id` is None (TheDiscDB's global_disc_id is not the disc ID, spec 5); no
-/// TMDb answer. Then --settings (defaults otherwise), --tmdb-search, --tmdb-record (which replaces tmdb.json's record
-/// and so clears the pending flag a failed TMDb lookup set, SR8; `inputs.tmdb` still says "failed", a failed TheDiscDB
-/// lookup stays pending, and --tmdb-search, a different lookup, does not clear the flag), --remembered (refused
-/// when it remembers another fingerprint) and --overrides (`replay_overrides`; phase 3 design, part 6.4); the disc name
-/// with `lookup::name::disc_name(bdmt, disc.volume_label)`; PlanInputs with the sessions of --sessions (none without
-/// it), the overrides of --overrides (none without it) and default LibraryFacts; `plan::plan` (its Err is Refused {
-/// code: 2 }, prefixed by the scan's path). The flag stays cleared
-/// only when the given record is the planned identity's (spec 8.1, ruling G3): when the plan's `identity.tmdb` is not
-/// the record's identity, `plan::plan` dropped the record, so it runs a second time with the pending flag the lookups
-/// set.
-/// Def: T15. Use: T15, T16.
+/// `corpus/thediscdb-api/dischash-<fingerprint>.json` under `repo_root(ctx.cwd)` when present (it carries media), else
+/// `<dir>/discNN.json` with the same stem (no media: kind and TMDb ID then unknown); `discdb_by_disc_id` is None
+/// (TheDiscDB's global_disc_id is not the disc ID, spec 5); no TMDb answer. Then --settings (defaults otherwise),
+/// --tmdb-search, --tmdb-record (which replaces tmdb.json's record and so clears the pending flag a failed TMDb lookup
+/// set, SR8; `inputs.tmdb` still says "failed", a failed TheDiscDB lookup stays pending, and --tmdb-search, a different
+/// lookup, does not clear the flag), --remembered (refused when it remembers another fingerprint) and --overrides
+/// (`replay_overrides`; phase 3 design, part 6.4); the disc name with
+/// `lookup::name::disc_name(bdmt, disc.volume_label)`; PlanInputs with the sessions of --sessions (none without it),
+/// the overrides of --overrides (none without it) and default LibraryFacts; `plan::plan` (its Err is
+/// Refused { code: 2 }, prefixed by the scan's path). The flag stays cleared only when the given record is the planned
+/// identity's (spec 8.1, ruling G3): when the plan's `identity.tmdb` is not the record's identity, `plan::plan` dropped
+/// the record, so it runs a second time with the pending flag the lookups set. Def: T15. Use: T15, T16.
 pub fn plan_doc(ctx: &Ctx, source: &PlanSource<'_>, options: &PlanOptions) -> Result<PlanDoc, Refused> {
     let found = match source {
         PlanSource::Recording(rec) => recording_inputs(rec)?,
@@ -742,10 +737,11 @@ arguments:
   --sessions FILE       a job's sessions.json: the season sessions the plan is made with (phase 4 design, 7.3)
 
 exit status: 0 when the plan is printed, with or without review reasons or settings problems; 2 for an argument
-error, a scan that cannot be read, typed or planned, a lookup, settings, TMDb, remembered or review file that cannot
-be read or does not parse (or is a review file of another format), or a remembered decision for another disc; 3 when
-a TMDb copy of the folder is more than six months old and cannot be fetched again (TMDB_TOKEN unset, or the fetch
-failed; design part 8.4, K15); an engine job folder is read as it is; 3 when a slug is given and the evidence clone is
+error, a scan that cannot be read, typed or planned, a lookup, settings, TMDb, remembered or review file that
+cannot be read or does not parse (or is a review file of another format), a sessions file that is missing, of
+another format or holds anything but sessions, or a remembered decision for another disc; 3 when a TMDb copy of
+the folder is more than six months old and cannot be fetched again (TMDB_TOKEN unset, or the fetch failed;
+design part 8.4, K15); an engine job folder is read as it is; 3 when a slug is given and the evidence clone is
 absent; never 1.
 ";
 

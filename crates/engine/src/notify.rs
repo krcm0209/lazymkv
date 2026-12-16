@@ -158,7 +158,8 @@ pub(crate) fn undelivered_line(notification: &Notification, reason: &str) -> Str
 /// - `disc_done`: "the disc phase is done and the disc was ejected";
 /// - `already_ripped`: "the disc was already ripped as job <id> and was ejected";
 /// - `filed`: "filed at <first title's filed path>", or "filed"; for a TV job (T42-R18, sentence 5) "filed <the
-///   show and the episodes> as <n> files under <the show folder>" ("1 file" for one);
+///   show and the episodes> as <n> files under <the show folder>" ("1 file" for one), the folder taken from the
+///   first title that has a filed path;
 /// - `needs_review`: "held for review: <reasons, snake_case, joined by ", ">";
 /// - `waiting`: "waiting: <reason>", plus ": <record.message>" when the record has one;
 /// - `resumed`: "resumed";
@@ -177,8 +178,11 @@ pub(crate) fn message(event: &NotifyEvent, record: Option<&JobRecord>) -> String
         },
         NotifyEvent::Filed => {
             let first = record.and_then(|record| record.titles.first()).and_then(|title| title.filed.as_ref());
-            match (first, record.and_then(tv_sentence)) {
-                (Some(filed), Some(episodes)) => {
+            // A TV job's titles include those not wanted (a play-all title), so it takes the first filed one.
+            let first_filed = record.and_then(|record| record.titles.iter().find_map(|title| title.filed.as_ref()));
+            let tv = record.and_then(tv_sentence).zip(first_filed);
+            match (tv, first) {
+                (Some((episodes, filed)), _) => {
                     let count = record
                         .map_or(0, |record| record.titles.iter().filter(|title| title.filed.is_some()).count());
                     let files = if count == 1 { "1 file".to_string() } else { format!("{count} files") };
@@ -187,8 +191,8 @@ pub(crate) fn message(event: &NotifyEvent, record: Option<&JobRecord>) -> String
                         None => format!("filed at {}", filed.path),
                     }
                 }
-                (Some(filed), None) => format!("filed at {}", filed.path),
-                (None, _) => "filed".to_string(),
+                (None, Some(filed)) => format!("filed at {}", filed.path),
+                (None, None) => "filed".to_string(),
             }
         }
         NotifyEvent::NeedsReview { reasons } => {
@@ -528,6 +532,21 @@ mod tests {
         assert_eq!(
             super::message(&NotifyEvent::Filed, Some(&job)),
             "filed Stand-in Show (2011), season 1, episode 2 as 1 file under M:/Shows/Stand-in Show (2011) {tmdb-900201}"
+        );
+    }
+
+    /// A TV disc whose first title is not wanted (a play-all title, never filed): the sentence takes the first title
+    /// that has a filed path, so the message is still sentence 5.
+    #[test]
+    fn a_tv_jobs_filed_message_skips_a_first_title_not_filed() {
+        let first = format!("{SHOW_FOLDER}/Season 01/Stand-in Show (2011) - S01E01 - First.mkv");
+        let second = format!("{SHOW_FOLDER}/Season 01/Stand-in Show (2011) - S01E02 - Second.mkv");
+        let mut job = tv_job(&[&[9], &[1], &[2]], &["x/play-all.mkv", &first, &second]);
+        job.plan.as_mut().unwrap().titles[0].role = lazymkv_core::plan::PlannedRole::NotWanted;
+        job.titles[0].filed = None;
+        assert_eq!(
+            super::message(&NotifyEvent::Filed, Some(&job)),
+            "filed Stand-in Show (2011), season 1, episodes 1 to 2 as 2 files under M:/Shows/Stand-in Show (2011) {tmdb-900201}"
         );
     }
 
