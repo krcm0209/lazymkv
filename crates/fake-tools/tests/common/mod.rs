@@ -34,8 +34,10 @@ pub const WAIT: Duration = Duration::from_secs(20);
 /// freshly copied program can be refused as busy (ETXTBSY) while another test thread's fork still holds the copy's
 /// write handle (Rulings R29.c3, R29.c4). The copy's own handle is closed when the copy returns, so the handles left
 /// can only become fewer: once one start has got through, none is left, and no later start is refused, also one by
-/// code that has no retry of its own (the verb's guard, a role's agent). It is called before anything is put beside
-/// the copy: a stand-in started alone, with no argument, ends at once and writes nothing.
+/// code that has no retry of its own (the verb's guard, a role's agent). That holds for this copy: a path copied to
+/// once more is settled by its own call. It is called before anything is put beside the copy: a stand-in started
+/// alone, with no argument, ends at once and writes nothing. Where a scenario already stands beside a `fake-tool`
+/// that is copied again, the scenario must hold no response for an empty argument list, or the start would count.
 pub fn copy_settled(from: &str, to: &Path) {
     use std::process::{Command, Stdio};
     fs::copy(from, to).unwrap();

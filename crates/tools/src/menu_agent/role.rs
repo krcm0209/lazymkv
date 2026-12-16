@@ -308,7 +308,8 @@ struct Seen<'a> {
 /// True when a session of a bound role may still be running after the wait (SB-24): its state could not be closed or
 /// read, the lock not got in time included (the lock's holder may be a command in the middle of a session), or its
 /// last fault is `process left`. The reader has no state and no session. It does not depend on what ended the role: a
-/// time stop or a cancel comes first among the role's sentences and hides neither.
+/// time stop or a cancel comes first among the role's sentences and hides neither. A state that still marks a session
+/// after the wait is not unsettled: the wait is as long as the mark, so that session's time is over.
 fn unsettled_of(state: Option<Option<&StateView>>) -> bool {
     match state {
         None => false,
