@@ -32,6 +32,10 @@ verb `menu run`, the run folder and `run.json` are in `docs/menu-agent/menu-comm
 The plan goes ahead on the recommended answer of each; an answer in review changes it. Questions 1 to 4 are the four
 the first pull request left open. Question 5 is asked again at its stop, because it spends your tokens.
 
+**The owner's answer (2026-12-16): "Yes, as recommended", to all six.** Question 5's paid run is still asked by name
+at stop C, and every push, pull request, download and step on the mini PC at its own stop. The SC rulings below are
+not ruled on by this answer.
+
 1. **With whose rights does the agent run on Windows?** The engine runs with raised rights, and what it starts
    inherits them. The design says the agent has the user's own rights (part 11), and the engine's own rule is that it
    never runs a program the user can write to with raised rights (W17). An agent program is such a program.
