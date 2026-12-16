@@ -115,6 +115,8 @@ Cuts as editions are therefore mostly built: phase 1 names and files them, phase
 
 For an episode the engine reads the library once: whether the final path exists (`path_collision`). It makes no listing of the show's folder, since spec 8.4's edition facts are a film's (Z4-19).
 
+As built in pull request 2 (2026-12-16): `tv_root` is always one of the self-test's checks, after `movies_root`, so there are twelve. Set, it is probed inside its `.lazymkv-partial` like `movies_root`; unset, the check passes and says `tv_root is not set; a TV disc is held until it is` (T42-R16). The notes are `docs/phase4/known-tv.md`.
+
 ### 7.2 The path of a mapped disc
 
 1. Detect, fingerprint and job lookup, as for any disc.
@@ -129,6 +131,8 @@ A mapped job is held, as now, when a track rule raises a reason, when a final pa
 **An episode TMDb does not list (Z4-6).** TheDiscDB's numbers and TMDb's can disagree, for example disc order against aired order. A mapped plan in which the season answer is in hand and does not list an episode the plan names gets a new review reason, `episode_unlisted`, on the titles point, with the title's line open. Title confidence stays 0.98; the reason holds the job. Without this the episode would be filed under a number TMDb does not have, with TheDiscDB's name, where a media server that reads TMDb cannot match it, and nobody would have seen it.
 
 `status`, `history` and the `filed` notification name the show and the range of episodes, in a plain sentence (Z4-24; the words are the builder's, read by the owner before pull request 2 is done).
+
+As built in pull request 2 (2026-12-16): the owner answered the plan's question on 2026-12-15, so `episode_unlisted` is checked at Decide, title by title, and never at plan time. Before Decide the engine makes sure the season answer of every season the plan names is in hand, and while TMDb does not answer the job waits in `AwaitingLookup`. The reason is on the title's decision, which also holds what the sheet's line needs (an optional key `unlisted`, T42-E3). Until pull request 3 the sheet shows the point as open and not answerable, and `approve JOB` files the job as it stands (T42-R2). "In hand" is T42-R1's: a season the show's record does not list at all holds the title; a season whose answer holds no episode, and a record that lists no season, raise nothing. `status` and `history` name the show and the episodes in a new key of a TV job's row, `episodes`, and name only mapped or answered episodes, never an unknown disc's suggestions (T42-R18, T42-E20). The sheet's line writes `season 0` where that key writes `specials`.
 
 ### 7.3 Season sessions, stored
 
@@ -151,6 +155,8 @@ Because the disc's entries are released first, a disc moved to another season by
 
 **The replay (Z4-18).** The job folder keeps `sessions.json`, the show's sessions as the plan in force read them, beside the lookup answers the plan used. The relayed `plan --job` hands it to the `dev` library through a new `--sessions FILE`, so `compare-job` compares like with like.
 
+As built in pull request 2 (2026-12-16), where it differs from the paragraphs above. A disc is released from every stored session, not only the show's (T42-R4). The engine writes at one persisted transition, a `DecisionDone` whose actions hold `CheckSpace`, which is also the re-decide after a restart (T42-R8). A discard does not release the disc when a newer job of the same disc with a TV plan is past the gate: that job's episodes are assigned again (T42-R9, T42-E21). A session file that cannot be read is skipped, logged and listed with its error, and fails no job (T42-R11); `sessions forget ID` removes only a file named in the engine's own form (T42-E14). The job's `sessions.json` holds only the sessions of the plan's show, and a copy that cannot be read is treated as absent (T42-R10, T42-E13). Its format string is `lazymkv sessions v1`.
+
 ### 7.4 The show's record (A2's TV half, Z4-14)
 
 Today the lookup chain chooses the TMDb record while the scan runs, before the plan gives the disc's kind: of several plausible results it takes the one film when every other is TV (ruling A2). A TV disc whose show shares its name with exactly one film therefore gets the film's record and stays at spec 8.1's step 5.
@@ -158,6 +164,8 @@ Today the lookup chain chooses the TMDb record while the scan runs, before the p
 Phase 4: once the first plan has given the kind, the choice is made again with it. When the kind is TV and the plausible results hold exactly one show and otherwise only films, the show's record and its seasons are asked for in the next lookup round. The show's record takes the job's one record slot in place of the film's, as the record of an identity the owner gives does today, and `lookup-status.txt` keeps both lines (Z4-32). The choice is a pure function of the saved search and the plan's kind, so a replay makes it again. The plan's identity is refreshed from the saved answers before Decide, as the phase 2 design's part 8.4 already does, and `core`'s step rule, which is symmetric (T7-E15), gives step 4 at 0.90 when the TV runtime check passes. While the show's record is pending the job waits in `AwaitingLookup` like any other.
 
 What stays: a name several shows share is step 5, held, and the owner picks the show on the sheet (part 8.2). A2's second limit stays too (Y4-7, part 18).
+
+As built in pull request 2 (2026-12-16): the planner makes the choice again with its own kind and marks the TMDb lookup pending only when the kind is what changed the choice, so a reviewed or remembered identity is left as phase 3 left it (T42-R14, T42-E7). "`lookup-status.txt` keeps both lines" is built as one `tmdb <kind>/<id>` line for the record in the slot and one `tmdb-replaced movie/<id> 200` line for the film's, so a reader of "the `tmdb` line" still finds exactly one (T42-R15). That second line is written whenever a round replaces an answered record with one of another identity (T42-E9).
 
 ## 8. TV on the review sheet (pull request 3)
 
@@ -312,6 +320,8 @@ The protocol stays at `v` 1; an older client ignores the new fields and gets an 
 
 Exit codes follow the phase 2 design's part 9.6.
 
+As built in pull request 2 (2026-12-16): a row of `sessions` has the keys `id`, `show_id`, `show`, `season`, `episodes`, `count`, `discs` and `closed`; `show` is the title of the newest job whose plan names that show, or null, and a file that cannot be read is a row of `id` and `error` (T42-R12, T42-E19). `session_action` refuses an ID that is not stored or not of the form `<digits>-s<two or more digits>` with `no session <id>`, and an action other than `close` or `forget` with `session_action takes close or forget, not <action>` (T42-R13). The job summary of `status` and `history` gains the optional key `episodes` (T42-R18).
+
 ## 13. Changes in core
 
 - `plan::tv`: the suggestions' order as measured, the marks, the disc's own entries left out, `release`, and the function that gives the sessions of a plan in force (part 7.3).
@@ -415,6 +425,8 @@ It passes when every item ends as described, `compare-job` finds no difference o
 - **Z4-33.** The plan records whether a TMDb match was in hand for the kind, and a replay follows that record.
 - **Z4-34** (added after the approval, with the spec's amendments; accepted by the owner on 2026-12-15). Spec 8.3's rule 3.1, a play-all that makes a movie disc TV, applies only to a kind that structure and the name gave; the owner's kind, TheDiscDB's and a fitting TMDb match's stand. And a film that only the TMDb match made a film, on a disc that structure, a season marker or a play-all would have made TV, is always held (0.60, `title_ambiguous`). The review of the amendments found that without this hold part 10's sentence, that nothing files by itself under the TMDb source that did not before, was false for those three shapes of disc. Cost: such a film is held even when spec 8.3 finds one feature; it was held before too, as TV. The TMDb source is used only when TheDiscDB has no record of the disc.
 - **Z4-35** (added after the approval, with the spec's amendments; accepted by the owner on 2026-12-15). A TV plan answered as a film whose film title was not ripped (only episode-length titles are, and on a Blu-ray or UHD no play-all-shaped one) is discarded with the film remembered, as Z4-9 does for a show. Part 8.4 said before that the film is always among the ripped titles.
+
+2026-12-16, pull request 2 (known TV): Z4-1, Z4-2, Z4-6, Z4-14, Z4-17 to Z4-19, Z4-24, Z4-25 and Z4-32 are built, and Z4-30's list is empty (no recorded or captured plan changed). Where the build is narrower or wider than a call's words, parts 7 and 12 say so above, and `docs/phase4/known-tv.md` gives each ruling with its reason and its cost.
 
 ## 18. Left to the builder, and left for later
 
