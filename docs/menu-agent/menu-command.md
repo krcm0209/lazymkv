@@ -4,7 +4,8 @@ This document describes the part of agent mode that lets an agent program play a
 anything else: the runtime file that tells lazymkv where the contained runtime is, the layout of the folders a session
 uses, the one command `lazymkv-menu` that the agent runs, the state file that binds the command to one role, and the
 three developer verbs `tree`, `replay` and `bind` of `lazymkv-dev menu`. A fourth verb, `run`, which starts the user's
-agent program, is described last, under "The verb `menu run`". It is written from the code of
+agent program, is described under "The verb `menu run`"; after it come the runner `lazymkv-menu-run`, which the engine
+starts for a rip job, and the fifth verb, `user-start`. It is written from the code of
 `lazymkv-tools::menu_run` (`runtime.rs`, `session.rs`, `launch.rs`, `command.rs`, `replay.rs`, `tree.rs`) and the verbs
 in `crates/dev/src/cmd/menu_run.rs`; the verb `run` is written from `lazymkv-tools::menu_agent` and
 `crates/dev/src/cmd/menu_agent.rs`. The notes of the pull request that built it are
@@ -633,3 +634,96 @@ Each is one sentence that holds no path, label, reading or agent output. The las
   not be written.
 - **Ending well**: `done` (stage `finish`), `no role choice` and `play has no effect` (stage `select`).
 
+## The runner `lazymkv-menu-run`
+
+The runner is the program the engine starts, with the logged-on user's own rights, to make one rip job's menu map with
+the user's own agent program (agent mode step 5, second pull request). It does everything the user's rights are needed
+for, so that the engine, which runs with raised rights on Windows, starts nothing but the runner; why is in
+`docs/menu-agent/agent-harness.md` ("Who starts the agent program"). The notes are
+`docs/menu-agent/step-5-engine-step.md`.
+
+```text
+lazymkv-menu-run job PLANFILE
+lazymkv-menu-run rights OUT
+```
+
+Anything else prints `usage: lazymkv-menu-run job PLANFILE | lazymkv-menu-run rights OUT` and exits 2.
+
+### `job PLANFILE`
+
+`PLANFILE` is the plan file `menu-agent-plan.json` that the engine wrote into the job folder, a plain file of at most 1
+MiB. It holds exactly the keys `form` (`lazymkv menu agent job v1`), `job` (the job's ID, which is also the disc tree's
+name and the run's job name), `job_dir` (the job folder), `home`, `runtime`, `disc_id_sha1`, `date`, `commands` (an
+object with `explorer` and the roles that have their own command), `env` (names of variables, never values), `menu`
+(the program bound as `lazymkv-menu`), `worker` (the text recognition worker), `keep_days` and `profile`. A plan that
+cannot be read, is not of its form or is of another form prints `lazymkv-menu-run: ` and one of the sentences
+`the job plan cannot be read`, `the job plan is not of its form`, `the job plan is of another form` on standard error
+and exits 2.
+
+The program reads the plan, then looks for the **stop file** `menu-agent.stop` in the job folder twice a second on a
+thread of its own and, when it is there, cancels the job (a cancel is what ends a role, a session or a wait at once).
+It runs the job and prints its lines, each starting with `JOB ` or one of the run's own (`ROLE`, `STAGE`, `RUN`), on
+standard output; nobody reads them, since the engine gets no stream from a program started with the user's rights. It
+exits 0 when the job's **end record** was written and 2 when it was not.
+
+HOME, the plan's `home`, is the runner's work folder: `%LOCALAPPDATA%\lazymkv\menu-agent` on Windows and
+`<data folder>/menu-agent` where the engine is not raised. The job runs in these stages, and a refusal in any of them
+ends the job there with a fixed sentence:
+
+| Stage | What | Sentences |
+|---|---|---|
+| `rights` | Refuses to work when this process has raised rights. No end record: nothing was made | `the runner has raised rights` |
+| `plan` | The job's name must be a plain name, and so must `<job>.first`. HOME is made. `HOME/run.lock` is locked without waiting. `HOME/<job>` is made and, first of all in it, the runner's mark `runner.json`. No end record is written for a refusal in this stage | `the job's name is refused`, `the work folder cannot be made`, `another agent run is going`, `a folder of this job exists already` |
+| `runtime` | Reads the runtime file; refuses a HOME inside the runtime's root, a root inside HOME and a job folder inside HOME; removes what earlier jobs of this HOME left (below); checks the runtime's files against their hashes | the runtime file's refusals, `the work folder lies inside the runtime's root`, `the runtime's root lies inside the work folder`, `the job folder lies inside the work folder`, `the runtime's files changed` |
+| `tree` | Makes `ROOT/disc/<job>` from the job folder's `nav` and `menu-files` and `files.json` (the same tree `menu tree` makes), and computes the listing signature | the tree's sentences |
+| `first-session` | Plays one session of 60 seconds, `<job>.first/s1`, with the script `wait 3000` then `state`. It counts when it ran and left no process. No agent is started unless it counts | `the menu runtime did not play a first session` |
+| the run's stages | `run_disc` as the verb `menu run` runs it, with the plan's commands, the player's profile (region `A`, country `us`, `eng` for the menu, audio and subtitles) and the variables the plan names that are set in the runner's own environment, the disc ID and the listing signature in the map, and no `--keep-sessions` | the sentences of "Every fixed sentence a run can end with" |
+| `clean-up` | Removes the disc tree, whatever the end. Also the stage of the record that prunes a cut-short job | `the run was cut short` |
+
+The **listing signature** is the SHA-256, as lower-case hex, of one line `path|size` for every file of the job's
+`files.json`, the paths as the listing spells them, the lines sorted by their bytes, each ended by a line feed.
+
+The **end record** `HOME/<job>/end.json` is written last, with the lock still held, whenever `HOME/<job>` could be made:
+`{"form": "lazymkv menu agent job end v1", "ok", "stage", "reason", "seconds"}`, where `stage` is one of the stage words
+above or of `run.json`'s stages and `reason` is a fixed sentence (or `done`). The record holds no path, label or
+anything an agent wrote. The run folder is `HOME/<job>/run`, laid out as in "The run folder"; its map is
+`HOME/<job>/run/map/menu-map.json`. The engine reads these two files back, and nothing else of the run.
+
+**What the runner removes, and when.**
+
+- The disc tree `ROOT/disc/<job>`, at every end it reaches after the tree was made.
+- The run's session folders, after their logs are copied (the verb `run`'s rule).
+- The first session's folder, whatever its end.
+- Under the lock, after the runtime file is read and before its files are checked: for each folder of HOME that the
+  runner marked (a real folder with a plain-file `runner.json` of form `lazymkv menu agent job folder v1` naming that
+  folder; a link, a file or an unmarked folder is never touched): if it has no end record, the disc tree, the session
+  folders and the first session's folder it left under the root, and then an end record `clean-up`, `the run was cut
+  short`; if its newest file is older than `keep_days` days, the whole folder once nothing is left under the root. It
+  prints `JOB pruned cut-short=N old=M` when it did anything. The running job's own folder is never touched.
+
+It prints `JOB variables-left-out=N` when names of `env` were left out, `JOB the disc tree cannot be removed` and `JOB
+the end record cannot be written` for those two failures.
+
+### `rights OUT`
+
+Writes one line to the file `OUT` and exits 0: `raised=yes` or `raised=no`, and on Windows ` session=<n>` (the number
+of the logon session, or `unknown`), both asked of the operating system. A file that cannot be written prints
+`lazymkv-menu-run: the file cannot be written` and exits 2. It is for the proof on the Windows machine: started the way
+the engine starts the runner, it says what rights and session the runner got.
+
+## The verb `menu user-start`
+
+```text
+lazymkv-dev menu user-start [-h] PROGRAM [ARG ...]
+```
+
+Starts `PROGRAM` the way the engine starts the runner, with the logged-on user's own rights (on Windows with the
+desktop shell's process as the parent; elsewhere as a plain child), in `PROGRAM`'s own folder, with no variable beyond
+what that start gives, and waits for it. `PROGRAM` is made a full path against the current folder. Every word after
+it is the program's, words that start with a dash too; only `-h` or `--help` directly after `user-start` is the
+verb's own.
+It prints `started` as soon as the program runs, then `exit CODE` when it ends (`exit none` when it ended without a
+code); the program's own output is not shown. It exits 0 when the program was started and waited for, whatever its code,
+and 2 for a missing `PROGRAM` (a usage error), a failed start (the sentence of `UserStartError` after
+`lazymkv-dev menu user-start: ` on standard error) or a failed wait (`the wait failed: <kind>`). It is for the proof of
+that start on a Windows machine, with `lazymkv-menu-run rights OUT` as the program, and for nobody's daily use.

@@ -708,6 +708,13 @@ Progress is updated at most once a second.
 | tool paths | auto | overrides for the programs in 4.4 |
 | `tool_paths.menu_runtime` | none | the runtime file agent mode plays menus with; without it no map is made |
 
+> **Read this before you switch agent mode on.** The agent program is given a brief, a work folder and the menu tool,
+> and through the tool it sees pictures and text from the disc's menus. Whatever that program sends to its maker's
+> service leaves this machine, and lazymkv neither sees nor limits it. The program runs with your own rights and can do
+> what you can do on this machine. Agent mode is off until you name a command in `menu_agent_command`.
+
+How the three agent mode settings are used, with a made-up worked example, is in `docs/menu-agent/agent-harness.md`.
+
 Fixed values, not settings: the 3% and 15% runtime checks, the 2-second duration match, the 10% and 150-event subtitle limits, the 256 kb/s guard, the space margins, the OCR time cap (2.03 s per event, at least 60 s per stream; P26).
 
 ## 15. Testing

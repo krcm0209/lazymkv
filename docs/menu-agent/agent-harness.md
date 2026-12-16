@@ -5,8 +5,24 @@ for up to three roles (the explorer, the checker and the reader) and builds the 
 document says what the program is started with, what lazymkv does and checks whatever the program is, what the user's
 own set-up of the program must hold, and what lazymkv cannot hold. It describes the code of
 `lazymkv-tools::menu_agent` as built; the verb that runs it is described in `docs/menu-agent/menu-command.md`
-("The verb `menu run`") and the notes of the pull request are `docs/menu-agent/step-5-start-agent.md`. Every example
-below is made up.
+("The verb `menu run`") and the notes of the pull requests are `docs/menu-agent/step-5-start-agent.md` and
+`docs/menu-agent/step-5-engine-step.md`. Every example below is made up.
+
+> **Read this before you switch agent mode on.** The agent program is given a brief, a work folder and the menu tool,
+> and through the tool it sees pictures and text from the disc's menus. Whatever that program sends to its maker's
+> service leaves this machine, and lazymkv neither sees nor limits it. The program runs with your own rights and can do
+> what you can do on this machine. Agent mode is off until you name a command in `menu_agent_command`.
+
+## Who starts the agent program
+
+When a rip job has the mode on, the engine does not start the agent program itself. On Windows the engine runs with
+raised rights, and a program it started would have them too, so it starts one program of lazymkv's own, the runner
+`lazymkv-menu-run`, with the logged-on user's ordinary rights, in the user's own session. The runner starts the agent
+program for each role; the agent program runs the menu tool, and the menu tool starts the Java program of each session.
+So all of them run with the user's own rights and none with raised ones. The runner refuses to work if its own rights
+are raised. Where the engine is not raised (other systems) it starts the runner as a plain child. The runner is
+described in `docs/menu-agent/menu-command.md` ("The runner `lazymkv-menu-run`"); this document is about the agent
+program.
 
 The short version: lazymkv keeps the agent to the one command it was given and checks every answer, but it does not
 make the agent program refuse other commands or other folders. That is the user's set-up, and the rules for it are
@@ -42,13 +58,18 @@ list's separator, or is not plain text) is refused.
 
 **The variables.**
 
-- On Windows the program gets only the system's usual named variables (the ones lazymkv's process runner passes to
-  every program it starts), `PATH` as above and `NoDefaultCurrentDirectoryInExePath` set to `1`, so that a bare name
-  is not looked up in the current folder by the programs that honour it (`cmd.exe` and the system's own look-up). What
-  holds for every program is the check after the role: a work folder that holds an entry named like the command makes
-  the role void. A variable of the user's own, such as a key for the model's service,
-  is not passed on: an agent program that takes its key from a variable of the user's does not get it, and has to
-  read it from a place of its own, such as a file or the system's credential store.
+- On Windows the program gets the system's usual named variables (the ones lazymkv's process runner passes to every
+  program it starts), `PATH` as above, `NoDefaultCurrentDirectoryInExePath` set to `1`, so that a bare name is not
+  looked up in the current folder by the programs that honour it (`cmd.exe` and the system's own look-up), and the
+  variables the user named in the setting `menu_agent_env`. What holds for every program is the check after the role: a
+  work folder that holds an entry named like the command makes the role void.
+- `menu_agent_env` is a list of names, empty by default; it never holds a value. A name that is set in the engine's own
+  environment is handed to the runner when the engine starts it, and the runner hands it to the agent program of each
+  role; the menu sessions themselves get none of it. No value is written into the settings, the plan file, a log or the
+  job folder. A name is left out, and the job's log says which (names only), when it is empty, holds `=`, starts with
+  `LAZYMKV_`, is `PATH` or `NoDefaultCurrentDirectoryInExePath` (letters' case ignored), repeats an earlier name, is
+  beyond the 32nd or is not set in the engine's environment. A named variable reaches the agent program's whole tree of
+  processes: it is the user's own program and the user's own secret.
 - On Unix the program inherits the environment of the program that runs lazymkv, with `PATH` as above. A key in that
   environment reaches the agent program, and so does every other variable of it.
 
@@ -66,7 +87,8 @@ dropped, and the run's record says that the output was cut. Nothing reads these 
 These hold for every agent program, and each is checked by code (SA-8 to SA-11).
 
 - It starts the program in its work folder and puts the bound command's folder first on its search path.
-- It hands the program no variable of its own beyond the search path and, on Windows, the one above.
+- It hands the program no variable of its own beyond the search path, on Windows the one above, and the names the user
+  listed in `menu_agent_env`.
 - It gives the program one command only: `lazymkv-menu`, bound to one role of one job, which counts the role's
   sessions, refuses a session beyond its limit and plays the disc's menu inside the contained runtime.
 - It ends the program at its time stop, and on Windows its whole tree of processes. When the program has ended, it
@@ -89,6 +111,45 @@ These hold for every agent program, and each is checked by code (SA-8 to SA-11).
   it removes what it made: the job's session folders and the two copies of the command (`menu-command.md`). The two
   copies of the command are removed in any case; the session folders are kept when a copy of a log failed, and when a
   session left a process running, since that process may still be writing its session's log.
+
+## A worked example
+
+Everything here is made up: `my-agent` is not a real program and `MY_AGENT_KEY` is not a real variable. Replace them
+with your own program, its options and the variable your program reads its login from, if it reads one.
+
+An agent program that suits the mode can run without a person (no prompt, no window), run one command, read a PNG
+picture and write a file. Suppose `my-agent` is installed as `C:\Tools\my-agent\my-agent.exe`, takes the task from a
+file with `--task-file`, works in the folder `--workdir` names, never asks anything with `--no-prompt`, and reads its
+login from the variable `MY_AGENT_KEY`. The settings file, loaded with `lazymkvctl settings set`, then holds:
+
+```json
+{
+  "menu_agent_command": [
+    "C:\\Tools\\my-agent\\my-agent.exe", "--task-file", "{brief}", "--workdir", "{work}", "--no-prompt"
+  ],
+  "menu_agent_env": ["MY_AGENT_KEY"],
+  "tool_paths": { "menu_runtime": "C:\\Tools\\menu-runtime\\runtime.json" }
+}
+```
+
+- The program is a full path, not a batch file, and `{brief}` is named. `{work}` is put in where the program wants its
+  folder; the program is started in that folder in any case.
+- `MY_AGENT_KEY` is a name only. Set the variable where the engine runs, so that it is in the engine's own environment
+  when a disc arrives; on Windows an agent program gets nothing else of the user's variables.
+- A different command for the checker (and for the reader, if wanted) is a command for that role. The same file then
+  holds an object in place of the list, and a role without a command takes the explorer's:
+
+```json
+{
+  "menu_agent_command": {
+    "explorer": ["C:\\Tools\\my-agent\\my-agent.exe", "--task-file", "{brief}", "--no-prompt"],
+    "checker": ["C:\\Tools\\my-agent\\my-agent.exe", "--task-file", "{brief}", "--no-prompt", "--model", "big"]
+  }
+}
+```
+
+- Set up the program itself by its own configuration, as the rules below say: allow it the one command `lazymkv-menu`
+  and file tools inside its work folder, and nothing else.
 
 ## What the user's set-up must hold
 
@@ -113,9 +174,9 @@ brief tells the agent to read such words and never to act on them; the set-up ab
 - **A program the agent started and left running.** On Unix, lazymkv ends only the direct child of its start: a program
   that the agent program started and left running is not ended by lazymkv. On Windows the whole tree of processes
   is in one Job Object and is ended with it. So on Unix a loose set-up can leave something running after the role.
-- **An environment it did not set.** On Windows the agent gets only the system's named variables, so an agent program
-  that takes a key from a variable of the user's does not get it. On Unix the agent inherits the runner's
-  environment, so a key there reaches it, and so does anything else in it.
+- **An environment it did not set.** On Windows the agent gets only the system's named variables and the names in
+  `menu_agent_env`, so an agent program that takes a key from another variable of the user's does not get it. On Unix
+  the agent inherits the runner's environment, so a key there reaches it, and so does anything else in it.
 - **Other commands and other folders.** lazymkv cannot make the agent program refuse a command other than
   `lazymkv-menu`, or a file outside its work folder; a misled agent with the user's own rights can do what those
   rights allow. This is the cost of using a command and not a tool server, and the user's set-up is all that bounds
@@ -124,6 +185,7 @@ brief tells the agent to read such words and never to act on them; the set-up ab
   is not caught by lazymkv's count of them.
 - **What the agent's model service does with the pictures.** The agent program sends what it reads to whatever service
   it uses. lazymkv does not know or limit that.
+- **The agent's rights.** The agent program runs with the user's own rights, and so does everything it starts.
 - **A copy of the command that is not the bound one.** The command is bound by where its file stands, so an agent that
   can write a file and run it (rules 1 and 2 forbid it) could bind a copy to a state of its own.
 
