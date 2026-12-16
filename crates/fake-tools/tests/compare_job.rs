@@ -509,6 +509,47 @@ fn a_copy_mode_job_whose_title_has_another_number_in_the_copy_compares_with_no_d
     assert_eq!(compared(&h, &id, &plan, &decided, &[KEY]), (0, lines, String::new()));
 }
 
+/// The three episode titles of `tv-mapped-season`'s scan, which both discs of the season share.
+const EPISODE_KEYS: [&str; 3] = ["t00-00801", "t01-00802", "t02-00803"];
+
+/// T42-R10, T42-R20 (phase 4 design part 7.3, Z4-18): the season's first disc files, then its second disc
+/// (`tv-mapped-season-d2`'s tok1, answered through `answer_disc`) files with the first disc's session read at its
+/// plan. Its relayed `plan --job` and `decide --job --title` are handed the job's sessions.json, and `compare-job`
+/// over its three episode titles finds no difference.
+#[test]
+fn compare_job_agrees_on_a_tv_job_that_read_a_session() {
+    let scenarios = ["movie-direct", "tv-mapped-season", "tv-mapped-season-d2", "command-relay"];
+    let settings = json!({"keep_tuning_evidence": true, "drive_settle_s": 0, "drive_ready_timeout_s": 1});
+    let h = Harness::with_shows(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &scenarios, settings);
+    let body = fs::read_to_string(h.tools().join("thediscdb-season-d2.json")).unwrap();
+    h.answer_disc("standin-second", &body);
+    h.insert("tok0", "movie-direct");
+    let first = format!("{}-1", h.fingerprint("movie-direct").to_ascii_lowercase());
+    wait_filed(&h, &first);
+    h.insert("tok1", "standin-second");
+    let id = format!("{}-1", h.fingerprint("standin-second").to_ascii_lowercase());
+    let h = settled_as(h, &id, "Filed");
+    let copy: Value = serde_json::from_slice(&fs::read(h.job_dir(&id).join("sessions.json")).unwrap()).unwrap();
+    let read = copy["sessions"].as_array().cloned().unwrap_or_default();
+    assert_eq!(read.len(), 1, "the job read the first disc's session: {copy}");
+    assert_eq!(read[0]["discs"], json!([h.fingerprint("movie-direct")]));
+    let (plan, plan_words) = saved(&h, &id, &["plan", "--job", &id], "saved-plan.json");
+    let decide = |key: &&str| {
+        let file = format!("saved-decide-{key}.json");
+        let (file, words) = saved(&h, &id, &["decide", "--job", &id, "--title", key], &file);
+        Decided { key: key.to_string(), file, words }
+    };
+    let decided: Vec<Decided> = EPISODE_KEYS.iter().map(decide).collect();
+    let sessions = h.job_dir(&id).join("sessions.json").display().to_string();
+    for words in [&plan_words].into_iter().chain(decided.iter().map(|one| &one.words)) {
+        let at = words.iter().position(|word| word == "--sessions");
+        assert_eq!(at.map(|at| &words[at + 1]), Some(&sessions), "{words:?}");
+    }
+    let keys: Vec<String> = h.record(&id).titles.iter().map(|title| title.key.clone()).collect();
+    assert_eq!(keys, EPISODE_KEYS, "every title of the job has a decide.json to compare");
+    assert_eq!(compared(&h, &id, &plan, &decided, &EPISODE_KEYS), no_difference());
+}
+
 /// T37-R9: scenario `movie-direct-copy-hash`, approved at the gate and filed. Asserts exit 1 and that every
 /// difference line starts with `decide <key>: /decision/decision/reviews` or
 /// `decide <key>: /decision/decision/disposition`.

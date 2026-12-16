@@ -218,6 +218,36 @@ fn sessions_close_and_forget_over_the_test_pipe() {
     assert_eq!((code, err.as_str()), (1, "lazymkvctl: no session 900201-s01\n"));
 }
 
+/// T42-R18 (phase 4 design part 7.2, Z4-24): a filed TV job's row in `lazymkvctl status` and `lazymkvctl history`
+/// carries `episodes`, sentence 3, right after `title`, which stays the show's title.
+#[test]
+fn status_and_history_show_the_episodes_over_the_test_pipe() {
+    let harness = Harness::with_shows(
+        Path::new(env!("CARGO_BIN_EXE_fake-tool")),
+        &["movie-direct", "tv-mapped-season"],
+        json!({"keep_tuning_evidence": false, "drive_settle_s": 0, "drive_ready_timeout_s": 1}),
+    );
+    harness.insert("tok0", "movie-direct");
+    let id = format!("{}-1", harness.fingerprint("movie-direct").to_ascii_lowercase());
+    harness.run_until("Filed");
+    harness.restart();
+    let (code, status, err) = ctl(&harness, &["status"], b"");
+    assert_eq!((code, err.as_str()), (0, ""));
+    let (code, history, err) = ctl(&harness, &["history"], b"");
+    assert_eq!((code, err.as_str()), (0, ""));
+    let status = json_of(&status);
+    let history = json_of(&history);
+    for rows in [&status["jobs"], &history] {
+        let row = rows.as_array().unwrap().iter().find(|row| row["id"] == id.as_str()).expect("the job's row");
+        assert_eq!(row["state"], json!({"state": "Filed"}));
+        assert_eq!(row["title"], "Stand-in Show");
+        assert_eq!(row["episodes"], "Stand-in Show (2011), season 1, episodes 1 to 4");
+        let keys: Vec<&str> = row.as_object().unwrap().keys().map(String::as_str).collect();
+        let at = keys.iter().position(|key| *key == "title").unwrap();
+        assert_eq!(keys.get(at + 1), Some(&"episodes"), "{keys:?}");
+    }
+}
+
 #[test]
 fn plan_job_with_a_refused_command_exits_2() {
     let (harness, _) = engine(false);

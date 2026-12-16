@@ -6,9 +6,13 @@ mod common;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use common::Client;
 use lazymkv_clients::{record_url, season_url};
+use lazymkv_core::ipc::Reply;
 use lazymkv_core::job::{Event, NotifyEvent};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::lookup::IdentityStep;
@@ -18,7 +22,7 @@ use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::{PointKind, ReviewDoc};
 use lazymkv_dev::cmd::plan::read_sessions;
 use lazymkv_dev::evidence::Ctx;
-use lazymkv_engine::testkit::Harness;
+use lazymkv_engine::testkit::{ci_factor, Harness};
 use serde_json::{json, Value};
 
 /// The disc every scenario here is laid over: `movie-direct`'s name, whose volume the harness builds from the merged
@@ -38,7 +42,7 @@ fn with_shows(scenarios: &[&str], settings: Value) -> Harness {
     Harness::with_shows(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &all, settings)
 }
 
-/// The job of `disc` in tok0.
+/// The first job of `disc`, in any drive.
 fn job_of(h: &Harness, disc: &str) -> String {
     format!("{}-1", h.fingerprint(disc).to_ascii_lowercase())
 }
@@ -600,4 +604,232 @@ fn a_session_that_cannot_be_written_holds_no_job() {
     let engine = h.engine_log();
     assert!(engine.lines().any(|line| line.contains(failed)), "{engine}");
     assert!(season_file(&h).is_dir());
+}
+
+// Task 11: whole jobs of two discs of one season (design part 7.3, part 13's ending for this pull request).
+
+/// The season's second disc: a synthetic disc that `thediscdb-season-d2.json` maps to episodes 5 to 8. It goes in tok1,
+/// which `tv-mapped-season-d2` adds, so its scan is `scan-d2.txt`, whose volume name is its own label (a replay takes
+/// the disc's name from the scan).
+const SECOND: &str = "standin-second";
+
+/// Gives `SECOND` its own TheDiscDB answer (T42-R19).
+fn answer_second(h: &Harness) {
+    let body = fs::read_to_string(h.tools().join("thediscdb-season-d2.json")).unwrap();
+    h.answer_disc(SECOND, &body);
+}
+
+/// Inserts `SECOND` in tok1, waits until its job ends (Filed, NeedsReview or Failed) and settles: the job's ID.
+fn run_second(h: &Harness) -> String {
+    h.insert("tok1", SECOND);
+    let id = job_of(h, SECOND);
+    h.wait("the second job ends", |h| ["Filed", "NeedsReview", "Failed"].contains(&h.state_of(&id).as_str()));
+    h.settle();
+    id
+}
+
+/// The six files of the whole season under the Shows folder: both discs' episodes, two of them two-episode files.
+fn whole_season() -> BTreeSet<String> {
+    [
+        episode_file("S01E01", "First"),
+        episode_file("S01E02-E03", "Second and Third"),
+        episode_file("S01E04", "Fourth"),
+        episode_file("S01E05", "Fifth"),
+        episode_file("S01E06-E07", "Sixth and Seventh"),
+        episode_file("S01E08", "Eighth"),
+    ]
+    .into()
+}
+
+/// The session file of the show's season 1 as a `SeasonSession`, its format key checked and dropped.
+fn stored_season(h: &Harness) -> SeasonSession {
+    let text = fs::read_to_string(season_file(h)).unwrap_or_else(|error| panic!("the session file: {error}"));
+    let mut value: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(value.as_object_mut().unwrap().remove("format"), Some(json!("lazymkv session v1")));
+    serde_json::from_value(value).unwrap()
+}
+
+/// The episode numbers of a session's entries, in its order.
+fn numbers(session: &SeasonSession) -> Vec<u32> {
+    session.assigned.iter().map(|entry| entry.episode).collect()
+}
+
+/// The jobs a `filed` notification was sent for, in order.
+fn filed_jobs(h: &Harness) -> Vec<String> {
+    let filed = h.notifications().into_iter().filter(|n| n.event == NotifyEvent::Filed);
+    filed.map(|n| n.job_id.unwrap_or_default()).collect()
+}
+
+/// Design part 13's ending for this pull request (7.3, Z4-1): the first disc of the season files; the second disc goes
+/// in and files with no request from the test's client. Its job read the session as the first job left it, its plan's
+/// session holds both discs, and the stored session holds both discs, all eight episodes and is closed.
+#[test]
+fn a_second_disc_of_the_season_joins_the_stored_session_and_closes_it() {
+    let h = with_shows(&["tv-mapped-season", "tv-mapped-season-d2"], json!({}));
+    answer_second(&h);
+    let first = run_job(&h, DISC);
+    assert_eq!(h.state_of(&first), "Filed", "{:?}", h.record(&first).message);
+    let (one, two) = (h.fingerprint(DISC), h.fingerprint(SECOND));
+    let left = stored_season(&h);
+    assert_eq!((left.discs.clone(), numbers(&left)), (vec![one.clone()], vec![1, 2, 3, 4]));
+    let second = run_second(&h);
+    assert_eq!(h.state_of(&second), "Filed", "{:?}", h.record(&second).message);
+    assert_eq!(files_under(&h.shows()), whole_season());
+    let copy: Value = serde_json::from_str(&job_file(&h, &second, "sessions.json")).unwrap();
+    assert_eq!(copy, json!({"format": "lazymkv sessions v1", "sessions": [serde_json::to_value(&left).unwrap()]}));
+    let planned = plan_of(&h, &second).session.expect("the second plan's session");
+    assert_eq!(planned.discs, [one.clone(), two.clone()]);
+    assert_eq!(numbers(&planned), (1..=8).collect::<Vec<u32>>());
+    let stored = stored_season(&h);
+    assert_eq!(stored.discs, [one.clone(), two.clone()]);
+    assert_eq!(stored.assigned.len(), 8, "{stored:?}");
+    assert_eq!(numbers(&stored), (1..=8).collect::<Vec<u32>>());
+    assert_eq!((held_episodes(&h, &one), held_episodes(&h, &two)), (vec![1, 2, 3, 4], vec![5, 6, 7, 8]));
+    assert_eq!(stored.episode_count, Some(8));
+    assert!(stored.closed, "{stored:?}");
+    let holds = "sessions: 900201-s01 holds this disc's episodes 5 to 8";
+    let log = job_file(&h, &second, "job.log");
+    assert_eq!(log.lines().filter(|line| *line == holds).count(), 1, "{log}");
+    assert_eq!(filed_jobs(&h), [first, second]);
+}
+
+/// Waits (60 s, more under CI) until a line of the job folder `dir`'s transitions.jsonl goes into `Ejected`, the first
+/// state of the file phase: true when one did.
+fn ejected(dir: &Path) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(60) * ci_factor();
+    let into = |line: &str| {
+        let line: Option<Value> = serde_json::from_str(line).ok();
+        line.is_some_and(|line| line["new"]["state"] == "Ejected")
+    };
+    while Instant::now() < deadline {
+        if fs::read_to_string(dir.join("transitions.jsonl")).is_ok_and(|text| text.lines().any(into)) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+/// Review Focus 4 item 1: the two discs of the season are in two drives, and both jobs are in the file phase before
+/// either decides. Either disc may get the disc phase first, so each job's probe (its first step in the file-phase
+/// slot, before Decide) waits until the other job has gone into `Ejected`; neither disc was then planned with a stored
+/// session. Both file, and the session holds all eight episodes.
+#[test]
+fn two_discs_ripped_before_either_is_decided_both_file() {
+    let h = with_shows(&["tv-mapped-season", "tv-mapped-season-d2"], json!({}));
+    answer_second(&h);
+    let (first, second) = (job_of(&h, DISC), job_of(&h, SECOND));
+    let waited = [Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false))];
+    for (id, other, flag) in [(&first, &second, &waited[0]), (&second, &first, &waited[1])] {
+        let (flag, other_dir) = (Arc::clone(flag), h.job_dir(other));
+        h.on_spawn(&["-show_streams", id], move || flag.store(ejected(&other_dir), Ordering::SeqCst));
+    }
+    h.insert("tok0", DISC);
+    h.insert("tok1", SECOND);
+    let ended = ["Filed", "NeedsReview", "Failed"];
+    h.wait("both jobs end", |h| [&first, &second].iter().all(|id| ended.contains(&h.state_of(id).as_str())));
+    h.settle();
+    let seen = waited.each_ref().map(|flag| flag.load(Ordering::SeqCst));
+    assert_eq!(seen, [true, true], "each job's probe ran after the other job went into Ejected");
+    for id in [&first, &second] {
+        assert_eq!(h.state_of(id), "Filed", "{id}: {:?}", h.record(id).message);
+        let into = |state: &str| h.transitions(id).iter().any(|line| line.new.as_str() == state);
+        assert!(into("Ejected") && into("Decided"), "{id}");
+        let copy: Value = serde_json::from_str(&job_file(&h, id, "sessions.json")).unwrap();
+        let empty = json!({"format": "lazymkv sessions v1", "sessions": []});
+        assert_eq!(copy, empty, "{id}: no session was stored at its plan");
+    }
+    assert_eq!(files_under(&h.shows()), whole_season());
+    let stored = stored_season(&h);
+    assert_eq!(stored.assigned.len(), 8, "{stored:?}");
+    assert_eq!(numbers(&stored), (1..=8).collect::<Vec<u32>>());
+    let (one, two) = (h.fingerprint(DISC), h.fingerprint(SECOND));
+    assert_eq!((held_episodes(&h, &one), held_episodes(&h, &two)), (vec![1, 2, 3, 4], vec![5, 6, 7, 8]));
+    let mut filed = filed_jobs(&h);
+    filed.sort();
+    let mut both = vec![first, second];
+    both.sort();
+    assert_eq!(filed, both);
+}
+
+/// Z4-2, Review Focus 4: a filed TV disc is ripped again. Its own entries do not push it on, so the second job plans
+/// the same episodes, meets the first job's files and is held for `path_collision` alone; the session is unchanged.
+#[test]
+fn a_filed_tv_disc_ripped_again_collides_and_keeps_its_session() {
+    let h = with_shows(&["tv-mapped-season"], json!({}));
+    let first = run_job(&h, DISC);
+    assert_eq!(h.state_of(&first), "Filed", "{:?}", h.record(&first).message);
+    let before = fs::read(season_file(&h)).unwrap();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("rip_again", json!({"job": first}));
+    h.remove("tok0");
+    h.insert("tok0", DISC);
+    let second = format!("{}-2", h.fingerprint(DISC).to_ascii_lowercase());
+    let ended = ["NeedsReview", "Failed", "Filed"];
+    h.wait("the second job ends", |h| h.job_ids().contains(&second) && ended.contains(&h.state_of(&second).as_str()));
+    h.settle();
+    assert_eq!(h.state_of(&second), "NeedsReview", "{:?}", h.record(&second).message);
+    assert_eq!(review_reasons(&h, &second), [vec![ReviewReason::PathCollision]]);
+    let record = h.record(&second);
+    for key in EPISODE_KEYS {
+        let title = record.titles.iter().find(|title| title.key == key).expect("the title");
+        let reviews = &title.decision.as_ref().expect("a decision").reviews;
+        assert_eq!(reviews, &[ReviewReason::PathCollision], "{key}");
+    }
+    assert_eq!(episodes_of(&plan_of(&h, &second)), [vec![1], vec![2, 3], vec![4]]);
+    assert_eq!(fs::read(season_file(&h)).unwrap(), before, "the session is unchanged");
+    assert_eq!(files_under(&h.shows()).len(), 3, "{:?}", files_under(&h.shows()));
+}
+
+/// Sends `words` as a `command`, runs the words the relay gave the stand-in lazymkvctl through the real `lazymkv-dev`,
+/// requires exit 0 and gives its output as JSON with those words (as compare_job.rs's `saved`).
+fn relayed(h: &Harness, id: &str, words: &[&str]) -> (Value, Vec<String>) {
+    let mut c = Client::open(h);
+    c.snapshot();
+    let (_, reply) = c.command(words);
+    assert_eq!(reply, Reply::Ok { id: Some(1), result: json!({"exit_code": 0}) });
+    let ctl = h.spawns().into_iter().filter(|spawn| spawn.program.file_stem().is_some_and(|stem| stem == "lazymkvctl"));
+    let spawned = ctl.last().expect("a lazymkvctl spawn").args;
+    let ctx = Ctx::for_test(&h.job_dir(id));
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = lazymkv_dev::dispatch(&ctx, &spawned, &mut out, &mut err);
+    assert_eq!((code, String::from_utf8(err).unwrap()), (0, String::new()), "{spawned:?}");
+    (serde_json::from_slice(&out).unwrap(), spawned)
+}
+
+/// The words hold `--sessions` and the job folder's sessions.json (T42-R20).
+fn hands_on_the_sessions(h: &Harness, id: &str, words: &[String]) -> bool {
+    let at = words.iter().position(|word| word == "--sessions");
+    at.is_some_and(|at| words[at + 1] == h.job_dir(id).join("sessions.json").display().to_string())
+}
+
+/// T42-R10, T42-R20 (design part 12, Z4-18): the second disc's job read the first disc's session. Its relayed
+/// `plan --job` gives the plan in its state.json, and each relayed `decide --job --title` gives its decide.json
+/// without the engine's two extra keys; each relayed command was handed the job's sessions.json.
+#[test]
+fn a_tv_job_records_and_replays_with_its_sessions() {
+    let h = with_shows(&["tv-mapped-season", "tv-mapped-season-d2", "command-relay"], json!({}));
+    answer_second(&h);
+    let first = run_job(&h, DISC);
+    assert_eq!(h.state_of(&first), "Filed", "{:?}", h.record(&first).message);
+    let second = run_second(&h);
+    assert_eq!(h.state_of(&second), "Filed", "{:?}", h.record(&second).message);
+    h.restart();
+    let copy: Value = serde_json::from_str(&job_file(&h, &second, "sessions.json")).unwrap();
+    assert_eq!(copy["sessions"].as_array().map(Vec::len), Some(1), "the job read the first disc's session");
+    let state: Value = serde_json::from_str(&job_file(&h, &second, "state.json")).unwrap();
+    let (plan, words) = relayed(&h, &second, &["plan", "--job", &second]);
+    assert!(hands_on_the_sessions(&h, &second, &words), "{words:?}");
+    assert_eq!(plan["plan"], state["plan"]);
+    for key in EPISODE_KEYS {
+        let (decided, words) = relayed(&h, &second, &["decide", "--job", &second, "--title", key]);
+        assert!(hands_on_the_sessions(&h, &second, &words), "{words:?}");
+        let mut own: Value = serde_json::from_str(&job_file(&h, &second, &format!("{key}/decide.json"))).unwrap();
+        let object = own.as_object_mut().unwrap();
+        for extra in ["audio_rule_version", "lazymkv_version"] {
+            assert!(object.remove(extra).is_some(), "{key}: {extra}");
+        }
+        assert_eq!(decided, own, "{key}");
+    }
 }
