@@ -306,6 +306,10 @@ pub struct DocShow {
     pub play_from: Option<String>,
     /// What `naming::tv_path` needs for the show (T43-R21); None with no Shows folder or no show.
     pub naming: Option<DocNaming>,
+    /// Whether no Shows folder is set (`settings::configured_root` of `tv_root`), so nothing can be filed (sentence 28,
+    /// design part 8.6). Left out of the document when false. Def: phase 4 pull request 3, Task 7.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_shows_folder: bool,
 }
 
 /// Where the season of a show's sheet came from (sentence 6). Def: phase 4 pull request 3, Task 4.
@@ -1099,23 +1103,24 @@ pub fn nothing_to_review(record: &JobRecord) -> Option<String> {
 /// T32-R4): its points in spec 8.8's order of reasons (a held job's only for the reasons it carries; with `all`, or for
 /// a filed job, the identity and titles points, and every title's audio and subtitles points listing all its items),
 /// and every ripped title with its items. No reason raises a point on a filed job: the owner approved its reasons when
-/// it was filed, so its sheet has no open point (phase 3 design, part 7; ruling T33-E27), only the points that say
-/// each item can still be changed, and no collision item (ruling T33-R1). `ReviewDoc.reasons` still lists what the
-/// record carries. The identity point lists `IDENTITY_ID`, can be answered on every plan (phase 4 design, part 8.2),
-/// and its list comes from `inputs.search` (T34-R12), led by the show of the last disc filed (Z4-7). The sheet's kind
-/// is `review_tv::sheet_kind`'s (T43-R6). A film's sheet's titles point holds each title's item in plan order; a
-/// show's holds each title's episode item in the order of its line, with `review_tv::show_block`'s show block and
-/// lines (phase 4 design, parts 8.1 and 8.3). The titles point is shown when a reason raises it, with `all`, or on a
-/// held job when a title waits for an answer that nothing stands for (`review_tv::waits_for_an_answer`). A title that
-/// is not wanted has only its title item. When the decisions of two titles hold one path, the path is the titles
-/// point's (T34-R9): path_collision is one of its reasons, its sentence ends with sentence 2, and the path gives no
-/// collision item or point. A held title whose decision holds episode_unlisted adds sentence 2 of T42-R2 to the
-/// titles point's sentence. A film's sheet of a TV plan whose scan lists a film-length title that was not ripped adds
-/// sentence 16; a show's sheet adds sentences 15 and 28 (`review_tv::episodes_more`). Err is `nothing_to_review`'s
-/// refusal first, and Err for a title or stream the scan lacks. A title whose final path is in `nothing_at` (and holds
-/// no file) has its collision point without an item and says nothing is there (phase 3 design, part 6.7). A job held
-/// after its copy gets `after_copy`'s document. Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14. Changed: phase 4 pull
-/// request 3, Task 4.
+/// it was filed, so its sheet has no open point (phase 3 design, part 7; ruling T33-E27), only the points that say each
+/// item can still be changed, and no collision item (ruling T33-R1). `ReviewDoc.reasons` still lists what the record
+/// carries. The identity point lists `IDENTITY_ID`, can be answered on every plan (phase 4 design, part 8.2), and its
+/// list comes from `inputs.search` (T34-R12), led by the show of the last disc filed (Z4-7). The sheet's kind is
+/// `review_tv::sheet_kind`'s (T43-R6). A film's sheet's titles point holds each title's item in plan order; a show's
+/// holds each title's episode item in the order of its line, with `review_tv::show_block`'s show block and lines (phase
+/// 4 design, parts 8.1 and 8.3). The titles point is shown when a reason raises it, with `all`, or on a held job when a
+/// title waits for an answer that nothing stands for (`review_tv::waits_for_an_answer`) or, on a show's sheet, when no
+/// Shows folder is set (sentence 28; design part 8.6); shown for that alone, it takes no answer. A title that is not
+/// wanted has only its title item. When the decisions of two titles hold one path, the path is the titles point's
+/// (T34-R9): path_collision is one of its reasons, its sentence ends with sentence 2, and the path gives no collision
+/// item or point. A held title whose decision holds episode_unlisted adds sentence 2 of T42-R2 to the titles point's
+/// sentence. A film's sheet of a TV plan whose scan lists a film-length title that was not ripped adds sentence 16; a
+/// show's sheet adds sentences 15 and 28 (`review_tv::episodes_more`). Err is `nothing_to_review`'s refusal first, and
+/// Err for a title or stream the scan lacks. A title whose final path is in `nothing_at` (and holds no file) has its
+/// collision point without an item and says nothing is there (phase 3 design, part 6.7). A job held after its copy gets
+/// `after_copy`'s document. Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14. Changed: phase 4 pull request 3, Tasks 4 and
+/// 7.
 pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
     let record = inputs.record;
     if let Some(refusal) = nothing_to_review(record) {
@@ -1272,7 +1277,11 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
     }
     let titles_raised = sorted_unique(titles_raised);
     let waiting = !filed && titles.iter().flat_map(|title| &title.items).any(review_tv::waits_for_an_answer);
-    if !titles_raised.is_empty() || every || waiting {
+    // A held show with no Shows folder says why nothing was filed, even when no reason is raised (design part 8.6).
+    let nowhere = tv && !filed && review_tv::no_shows_folder(inputs.settings);
+    // Open only for that, the point takes no answer, with `all` too: setting the folder is not done on the sheet.
+    let only_nowhere = nowhere && titles_raised.is_empty() && !waiting;
+    if !titles_raised.is_empty() || every || waiting || nowhere {
         // A film's title items in plan order; a show's episode items in the order of their lines.
         let ids: Vec<String> = match tv {
             true => review_tv::line_order(&titles).iter().map(|title| format!("{} episode", title.key)).collect(),
@@ -1315,7 +1324,7 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
             sentence,
             reasons: titles_raised,
             title_key: None,
-            answerable: !ids.is_empty(),
+            answerable: !ids.is_empty() && !only_nowhere,
             items: ids,
             group: Vec::new(),
         });
@@ -2207,14 +2216,16 @@ pub fn render(doc: &ReviewDoc) -> String {
     let open = |later: bool| {
         let waits = |point: &Point| matches!(point.kind, PointKind::Titles | PointKind::Identity) && !point.answerable;
         // A hold after the copy's titles point is open whatever its reasons: nothing is extracted until it is answered.
-        // So is a held titles point with a title that waits for an answer nothing stands for.
+        // So is a held titles point with a title that waits for an answer nothing stands for, and a held show's
+        // episodes point when nothing can be filed for want of a Shows folder (design part 8.6).
         let is_open = |point: &Point| {
             let waits_for =
                 |id: &String| items_of(doc).any(|item| &item.id == id && review_tv::waits_for_an_answer(item));
             let waiting = || doc.held != HeldAs::Filed && point.items.iter().any(waits_for);
+            let no_folder = || doc.held != HeldAs::Filed && doc.show.as_ref().is_some_and(|show| show.no_shows_folder);
             !point.reasons.is_empty()
                 || (doc.held == HeldAs::AfterCopy && point.kind == PointKind::Titles)
-                || (point.kind == PointKind::Titles && waiting())
+                || (point.kind == PointKind::Titles && (waiting() || no_folder()))
         };
         doc.points.iter().filter(|point| is_open(point) && waits(point) == later).count()
     };

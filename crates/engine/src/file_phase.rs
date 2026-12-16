@@ -875,13 +875,17 @@ pub(crate) enum OwedCheck {
 /// PR #15 review round 1, R2 (the owner's ruling): a TV refetch that stopped at a pending season still writes both
 /// record files and installs the record with the seasons it merged; the pending season and each after it stay
 /// `Pending` with its reason (owed), each with its sentence in `owed`. When no record copy is listed and the book owes
-/// seasons (`owed_by_book` with the seasons `plan` names, `plan_seasons`, so a season the plan names that the book
-/// never asked is owed too; the book taken as `owed_check` says: with `OwedCheck::TryLock` a round that holds the
-/// book asks them itself, so the path is skipped; with `OwedCheck::Wait` the check waits for that round, Ruling
-/// RR1-R2b), those seasons alone are asked with `refetch_seasons` before anything else, each one merged spliced into
+/// seasons, those seasons alone are asked with `refetch_seasons` before anything else, each one merged spliced into
 /// `record_file` and `tmdb-record.json` written from it (its `fetched_at` stays the record's), the states set as
 /// above, each season still pending in `owed`, and the status file written; a file that cannot be written is in
-/// `failed`. `fetched` holds the listed copies written again, in `TMDB_COPIES` order. Def: T4-9. Use: T4-9.
+/// `failed`. `fetched` holds the listed copies written again, in `TMDB_COPIES` order.
+///
+/// What the book owes is `owed_by_book`'s, given the seasons `plan` names (`plan_seasons`), so a season the plan
+/// names that the book never asked is owed too. A plan that names another show than the book's record owes none of
+/// its seasons, as after an answer that named another show (phase 4 pull request 3, Task 7); a plan that names no
+/// show yet owes them. The book is taken as `owed_check` says: with `OwedCheck::TryLock` a round that holds the book
+/// asks the seasons itself, so the path is skipped; with `OwedCheck::Wait` the check waits for that round (Ruling
+/// RR1-R2b). Def: T4-9. Use: T4-9.
 pub(crate) fn refetch_stale(
     job_dir: &Path,
     plan: Option<&Plan>,
@@ -896,15 +900,25 @@ pub(crate) fn refetch_stale(
     let lock = || lookups.lock().unwrap_or_else(PoisonError::into_inner);
     let listed = |file: &str| copies.iter().any(|copy| copy.file == file);
     let record_listed = RECORD_COPIES.iter().any(|file| listed(file));
-    let named = plan.map(plan_seasons).unwrap_or_default();
+    // The plan's seasons are its show's: none are owed when the plan names another show than the book's record, as
+    // after an answer that named another (phase 4 pull request 3, Task 7). A plan with no show yet owes them.
+    let named = |book: &LookupBook| -> Vec<u32> {
+        let show = book.answers.record.as_ref().map(|record| record.identity);
+        let same_show = |plan: &&Plan| plan.identity.tmdb.map_or(true, |id| Some(id) == show);
+        plan.filter(same_show).map(plan_seasons).unwrap_or_default()
+    };
     let owed_seasons = if record_listed {
         None
     } else if owed_check == OwedCheck::Wait {
-        owed_by_book(&lock(), &named)
+        let book = lock();
+        owed_by_book(&book, &named(&book))
     } else {
         match lookups.try_lock() {
-            Ok(book) => owed_by_book(&book, &named),
-            Err(TryLockError::Poisoned(poisoned)) => owed_by_book(&poisoned.into_inner(), &named),
+            Ok(book) => owed_by_book(&book, &named(&book)),
+            Err(TryLockError::Poisoned(poisoned)) => {
+                let book = poisoned.into_inner();
+                owed_by_book(&book, &named(&book))
+            }
             Err(TryLockError::WouldBlock) => None,
         }
     };
@@ -947,9 +961,10 @@ pub(crate) fn refetch_stale(
     if record_listed {
         let identity = plan.and_then(|plan| plan.identity.tmdb).or_else(|| status_record(&status));
         let season = name.as_ref().and_then(|name| name.season);
+        let chain = Seasons::Chain { season, plan: plan.map(plan_seasons).unwrap_or_default() };
         let fetched = match identity {
             None => Err(PendingReason::Unparsed("no TMDb ID names the record".to_string())),
-            Some(id) => refetch_record(http, token, id, Seasons::Chain { season, plan: named.clone() }, today),
+            Some(id) => refetch_record(http, token, id, chain, today),
         };
         let fetched = fetched.and_then(|refetched| write_copies(job_dir, &refetched.files).map(|()| refetched));
         match fetched {
@@ -2214,6 +2229,33 @@ mod tests {
         assert_eq!(t.requests().len(), 1);
     }
 
+    /// Phase 4 pull request 3, Task 7, fix round 2: a plan that names no show yet (its `identity.tmdb` is None, as a
+    /// plan made while a lookup was pending) still owes the seasons it names that the book's record lists and the book
+    /// never asked. Only a plan that names another show than the book's owes none of its seasons.
+    #[test]
+    fn a_plan_with_no_show_still_owes_the_seasons_it_names() {
+        let s = show_named_for_season_2(None);
+        let book = rebuilt(&s);
+        let t = RecordedTransport::new();
+        t.answer(&lazymkv_clients::season_url(1437, 1), 200, season_body(1).as_bytes());
+        let mut plan = plan_of_season_1();
+        plan.identity.tmdb = None;
+        let refetched = refetch_stale(&s.0, Some(&plan), &book, &t, Some(TOKEN), TODAY, OwedCheck::TryLock);
+        assert_eq!(refetched.for_decide(), Ok(()));
+        let urls: Vec<String> = t.requests().into_iter().map(|(url, _)| url).collect();
+        assert_eq!(urls, [lazymkv_clients::season_url(1437, 1)]);
+        assert_eq!(lock(&book).states[&Lookup::Season(1)], ANSWERED_200);
+        // A plan of another show owes none of its seasons.
+        let s = show_named_for_season_2(None);
+        let book = rebuilt(&s);
+        let t = RecordedTransport::new();
+        let mut plan = plan_of_season_1();
+        plan.identity.tmdb = Some(lazymkv_core::lookup::tmdb::TmdbIdentity { id: 900208, ..SHOW });
+        let refetched = refetch_stale(&s.0, Some(&plan), &book, &t, Some(TOKEN), TODAY, OwedCheck::TryLock);
+        assert_eq!(refetched.for_decide(), Ok(()));
+        assert!(t.requests().is_empty(), "{:?}", t.requests());
+    }
+
     /// Question 1 (a), T42-R3 (Task 5 review, fix round 1): the record copies are stale at Decide, the disc's name
     /// gives season 2 and the plan names season 1. The record's refetch asks the seasons the chain would, season 2
     /// and then season 1, so season 1 is not marked 404 unasked, and the new `tmdb-record.json` holds its episodes.
@@ -2272,11 +2314,13 @@ mod tests {
         let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900001 };
         let raw = serde_json::json!({"id": 900001, "title": "Synthetic Movie", "original_title": "Synthetic Movie",
                                      "release_date": "2001-02-03", "original_language": "en", "runtime": 119});
-        let files = [
+        let files = vec![
             json_file("tmdb.json", &lazymkv_clients::slim_tmdb(&raw, TODAY)),
             json_file("tmdb-record.json", &lazymkv_clients::slim_record(&raw, film.kind, TODAY)),
         ];
-        crate::identity::take_record(&s.0, film, &files, &book, TODAY).unwrap();
+        let record = lazymkv_core::lookup::tmdb::parse_movie(&raw.to_string(), "made-up film").unwrap();
+        let fetched = crate::identity::Fetched { identity: film, files, record, seasons: Vec::new() };
+        crate::identity::take_record(&s.0, &fetched, &book, TODAY).unwrap();
         assert_eq!(lock(&book).answers.record.as_ref().map(|record| record.identity), Some(film));
         let t = RecordedTransport::new();
         t.answer(&lazymkv_clients::season_url(1437, 2), 200, season_body(2).as_bytes());

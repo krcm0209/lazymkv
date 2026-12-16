@@ -218,6 +218,7 @@ pub fn show_block(inputs: &DocInputs<'_>, plan: &Plan) -> (DocShow, BTreeMap<Str
         after: session.and_then(|session| session.assigned.iter().map(|entry| entry.episode).max()),
         play_from: play_from(inputs),
         naming: naming(inputs, plan, show),
+        no_shows_folder: no_shows_folder(inputs.settings),
     };
     let planned_of = |title: &TitleRecord| plan.titles.iter().find(|planned| planned.key == title.key);
     // The episodes taken: the session's, and those that stand on this sheet in its season.
@@ -510,10 +511,16 @@ pub(crate) fn episodes_more(plan: &Plan, not_ripped: u32, settings: &Settings) -
              again."
         ));
     }
-    if configured_root(settings.tv_root.as_deref()).is_none() {
+    if no_shows_folder(settings) {
         more.push(NO_SHOWS_FOLDER.to_string());
     }
     more
+}
+
+/// Whether no Shows folder is set, so no episode can be filed and a held show's sheet shows its episodes point with
+/// sentence 28 (design part 8.6). Def: phase 4 pull request 3, Task 7.
+pub(crate) fn no_shows_folder(settings: &Settings) -> bool {
+    configured_root(settings.tv_root.as_deref()).is_none()
 }
 
 /// The head line's words after the date on a show's sheet (sentence 1): `A TV disc that TheDiscDB does not know.`
@@ -1648,6 +1655,51 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         let why = "\n   Nothing was filed: no Shows folder is set.\n   Set tv_root and file the job again.\n";
         assert!(text.contains(why), "{text}");
         assert!(!text.contains("Files as:"), "{text}");
+    }
+
+    /// Design part 8.6: a show's job whose numbers all stand is held again only because no Shows folder is set. No
+    /// reason raises the episodes point, yet the sheet shows it, with sentence 28. Setting the folder is not an answer
+    /// on the sheet, so the point takes no answer and the head line counts it as open and not answerable yet (fix
+    /// round 1, item 2).
+    #[test]
+    fn a_held_show_with_no_shows_folder_shows_its_episodes_point() {
+        let disc = bluray(&[(0, "0:22:00", 1), (1, "0:22:00", 2), (2, "0:22:00", 3)]);
+        let ripped: Vec<(u32, PlannedRole, bool)> =
+            (0..3).map(|number| (number, suggestion(Some(3), vec![number + 1]), false)).collect();
+        let record = held(&disc, plan(&disc, Kind::Tv, &ripped, Some("MADE_UP_S3_D2")));
+        let doc = sheet(&record, &disc, &Given { settings: Settings::default(), ..Given::default() });
+        let point = doc.points.iter().find(|point| point.kind == PointKind::Titles).expect("the episodes point");
+        assert!(point.reasons.is_empty(), "{point:?}");
+        assert!(point.sentence.ends_with(NO_SHOWS_FOLDER), "{}", point.sentence);
+        assert!(!point.answerable, "{point:?}");
+        let text = render(&doc);
+        let head = text.lines().next().unwrap();
+        assert!(head.ends_with("A TV disc. One point is open and cannot be answered yet."), "{text}");
+        let with_shows_folder = sheet(&record, &disc, &Given::default());
+        let points = &with_shows_folder.points;
+        assert!(points.iter().all(|point| point.kind != PointKind::Titles), "{points:?}");
+        let head = render(&with_shows_folder).lines().next().unwrap().to_string();
+        assert!(head.ends_with("A TV disc. Nothing is open."), "{head}");
+        // Fix round 2 (a): with `all` the point open only for the missing folder is still not answerable yet.
+        let all = sheet(&record, &disc, &Given { settings: Settings::default(), all: true, ..Given::default() });
+        let point = all.points.iter().find(|point| point.kind == PointKind::Titles).expect("the episodes point");
+        assert!(!point.answerable, "{point:?}");
+        let head = render(&all).lines().next().unwrap().to_string();
+        assert!(head.ends_with("A TV disc. One point is open and cannot be answered yet."), "{head}");
+        // (b): with the folder set, a titles point shown only because of `all` is not open.
+        let all = sheet(&record, &disc, &Given { all: true, ..Given::default() });
+        let point = all.points.iter().find(|point| point.kind == PointKind::Titles).expect("the episodes point");
+        assert!(point.answerable && point.reasons.is_empty(), "{point:?}");
+        let head = render(&all).lines().next().unwrap().to_string();
+        assert!(head.ends_with("A TV disc. Nothing is open."), "{head}");
+        // (b), (c): a show not in hand gives no naming, yet with the folder set the `all` point is not open.
+        let elsewhere = TmdbIdentity { kind: TmdbKind::Tv, id: 900499 };
+        let with = ReviewWith { identity: Some(elsewhere), season: Some(3) };
+        let other = Given { all: true, tmdb: None, with, ..Given::default() };
+        let all = sheet(&record, &disc, &other);
+        assert_eq!(all.show.as_ref().and_then(|show| show.naming.as_ref()), None);
+        let head = render(&all).lines().next().unwrap().to_string();
+        assert!(head.ends_with("Nothing is open."), "{head}");
     }
 
     #[test]

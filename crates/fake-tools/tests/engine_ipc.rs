@@ -1794,18 +1794,34 @@ fn a_misspelt_key_is_refused_naming_it() {
     assert_unchanged(&h, &id, before);
 }
 
-/// A season answer is refused before anything else; a titles answer is checked against the job's sheet, so one that
-/// leaves the job's only title not wanted is refused with sentence 15 (T34-R8).
+/// T34-R11, ruling T43-E32: a film identity answer is fetched each time before it is taken, even when it names the
+/// film the job's lookups already hold. Only a show's record in hand is used without a fetch (T43-R13, T43-R14).
+#[test]
+fn a_film_identity_answer_the_job_already_holds_is_fetched_again() {
+    let (h, mut c, id, _) = held_two_subs();
+    let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900001 };
+    assert_eq!(h.record(&id).plan.and_then(|plan| plan.identity.tmdb), Some(film), "the job holds the film");
+    let url = record_url(film);
+    let asked = |h: &Harness| h.http().requests().into_iter().filter(|(sent, _)| *sent == url).count();
+    let before = asked(&h);
+    let answer = json!({"job": id, "action": "approve", "overrides": {"identity": {"kind": "movie", "id": 900001}}});
+    c.ok("review_action", answer);
+    assert_eq!(asked(&h) - before, 1, "the film's record is asked once more");
+}
+
+/// A season answer is checked against the job's sheet like any answer (phase 4 pull request 3, Task 7): a film's sheet
+/// has no season item, so it is refused naming it; a titles answer that leaves the job's only title not wanted is
+/// refused with sentence 15 (T34-R8).
 #[test]
 fn a_season_answer_is_refused_and_titles_answers_are_checked_against_the_sheet() {
     let (h, mut c, id, _) = held_two_subs();
     let before = h.transitions(&id).len();
     assert_eq!(c.err("review_action", json!({"job": id, "action": "approve", "overrides": {"season": 2}})),
-               "this version does not take season answers yet");
+               "no item \"season\" on this sheet");
     let (_, title, stream, _) = kept_subtitle(&h, &id);
     let titles = json!({"titles": [{"title": title, "role": "ignored"}], "season": 2});
     assert_eq!(c.err("review_action", json!({"job": id, "action": "approve", "overrides": titles})),
-               "this version does not take season answers yet");
+               "no item \"season\" on this sheet");
     let ignored = json!({"titles": [{"title": title, "role": "ignored"}]});
     assert_eq!(c.err("review_action", json!({"job": id, "action": "approve", "overrides": ignored})),
                "the answers leave no title to file: at least one title must be the film or a named cut");
@@ -2038,14 +2054,14 @@ fn a_second_refinalise_while_the_first_is_checked_is_refused() {
     assert_eq!(refinalised, 1);
 }
 
-/// On a filed job too: a season answer is refused, and a titles answer that leaves the job's only title not wanted is
-/// refused with sentence 15; the filed file stays as it is.
+/// On a filed job too: a season answer is refused, as a film's sheet has no season item, and a titles answer that
+/// leaves the job's only title not wanted is refused with sentence 15; the filed file stays as it is.
 #[test]
 fn on_a_filed_job_a_season_answer_is_refused_and_titles_answers_are_checked() {
     let (h, mut c, id, target) = filed_two_subs();
     let (before, bytes) = (h.transitions(&id).len(), fs::read(&target).unwrap());
     let season = json!({"job": id, "action": "refinalise", "overrides": {"season": 2}});
-    assert_eq!(c.err("review_action", season), "this version does not take season answers yet");
+    assert_eq!(c.err("review_action", season), "no item \"season\" on this sheet");
     let title = h.record(&id).titles[0].scan_title;
     let ignored = json!({"titles": [{"title": title, "role": "ignored"}]});
     let titles = json!({"job": id, "action": "refinalise", "overrides": ignored});

@@ -913,21 +913,34 @@ fn an_identity_answer_without_a_token_is_refused() {
     assert_unchanged(&h, &id, &transitions, &files);
 }
 
-/// Sentence 17 (question 1): a TV identity is refused by the checks on the owner thread, before TMDb is asked.
+/// T43-R13 (phase 4 pull request 3, Task 7; it replaces sentence 17, which refused a TV identity on the owner thread):
+/// a TV identity is taken now, so the engine asks TMDb for the show before the approval is taken. An identity alone
+/// leaves the titles with no episode number (sentence 24), so the answer gives each one. TMDb has no such show, so the
+/// approval is refused with sentence 18 and nothing is changed.
 #[test]
-fn a_tv_identity_is_refused_before_tmdb_is_asked() {
+fn a_tv_identity_is_fetched_before_the_approval_is_taken() {
     let h = harness(&["movie-direct", "movie-direct-no-identity"]);
     let (id, transitions, files) = held_with_no_identity(&h);
+    let url = lazymkv_clients::record_url(TmdbIdentity { kind: TmdbKind::Tv, id: 900013 });
+    h.http().answer(&url, 404, b"");
     let mut c = Client::open(&h);
     c.snapshot();
-    let show = json!({"identity": {"kind": "tv", "id": 900013}});
+    // Every title is given an episode, so the sheet's checks pass and the show is what is left to check.
+    let titles: Vec<serde_json::Value> = h
+        .record(&id)
+        .titles
+        .iter()
+        .enumerate()
+        .map(|(at, title)| json!({"title": title.scan_title, "role": "episodes", "season": 1, "episodes": [at + 1]}))
+        .collect();
+    let show = json!({"identity": {"kind": "tv", "id": 900013}, "titles": titles});
     assert_eq!(
         c.err("review_action", json!({"job": id, "action": "approve", "overrides": show})),
-        "lazymkv cannot file a TV show yet, so a TV identity is not taken"
+        "TMDb has no tv 900013; nothing was changed"
     );
     let shows: Vec<String> =
         h.http().requests().into_iter().map(|(url, _)| url).filter(|url| url.contains("/tv/")).collect();
-    assert!(shows.is_empty(), "{shows:?}");
+    assert_eq!(shows, [url]);
     assert_unchanged(&h, &id, &transitions, &files);
 }
 

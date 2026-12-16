@@ -176,12 +176,6 @@ pub(crate) fn nothing_to_refile(id: &str) -> String {
     format!("job {id}: no answer was given, so there is nothing to file again")
 }
 
-/// An `approve` whose answers hold an identity, season or titles answer, which arrive with a later pull request (phase
-/// 3 design, part 6.4; ruling T32-R1). Def: P3-T8. Use: P3-T12, P3-T14, P3-T16.
-pub(crate) fn not_answered_yet(key: &str) -> String {
-    format!("this version does not take {key} answers yet")
-}
-
 /// A `shutdown` without `force` while steps run names their jobs (Ruling S76, design part 3.8). Def: T26. Use: T26.
 pub(crate) fn steps_running(ids: &[String]) -> String {
     format!("a step is running for {}; stop --force cancels it (design part 3.8)", ids.join(", "))
