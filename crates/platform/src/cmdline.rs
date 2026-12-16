@@ -1,0 +1,126 @@
+//! The two pieces of text a Windows process start is given besides its program (SC-2): the command line that
+//! `CommandLineToArgvW` splits back into the program and its arguments, and the environment block of
+//! `CREATE_UNICODE_ENVIRONMENT`. Pure, so every system compiles and tests them; `win::user_start` uses them.
+
+/// The refusal of a NUL in the program or an argument: no command line can carry one.
+const NUL_IN_LINE: &str = "a NUL in the program or an argument";
+/// The refusal of a double quote in the program: its quotes are taken as they stand, with no escape.
+const QUOTE_IN_PROGRAM: &str = "a double quote in the program";
+/// The refusal of an empty variable name.
+const EMPTY_NAME: &str = "an empty variable name";
+/// The refusal of a variable name holding `=` or NUL.
+const BAD_NAME: &str = "a variable name holding = or NUL";
+/// The refusal of a variable value holding NUL.
+const NUL_IN_VALUE: &str = "a variable value holding NUL";
+
+/// The command line `CommandLineToArgvW` splits back into `program` and `args` (SC-2). The program is always quoted,
+/// since the system takes the first item up to the next quote with no escape; an argument is quoted only when it is
+/// empty or holds a space, a tab or a double quote. Inside quotes, a double quote is written as a backslash and the
+/// quote, and the backslashes just before a double quote or the closing quote are doubled; every other backslash is
+/// written as it stands. Err for a NUL anywhere, and for a double quote in the program. Def: the engine step's task 3.
+/// Use: `win::user_start`.
+pub fn windows_command_line(program: &str, args: &[String]) -> Result<String, &'static str> {
+    if program.contains('\0') || args.iter().any(|arg| arg.contains('\0')) {
+        return Err(NUL_IN_LINE);
+    }
+    if program.contains('"') {
+        return Err(QUOTE_IN_PROGRAM);
+    }
+    let mut line = format!("\"{program}\"");
+    for arg in args {
+        line.push(' ');
+        if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
+            line.push_str(arg);
+            continue;
+        }
+        line.push('"');
+        let mut backslashes = 0;
+        for c in arg.chars() {
+            match c {
+                '\\' => backslashes += 1,
+                '"' => {
+                    line.push_str(&"\\".repeat(backslashes * 2 + 1));
+                    line.push('"');
+                    backslashes = 0;
+                }
+                _ => {
+                    line.push_str(&"\\".repeat(backslashes));
+                    line.push(c);
+                    backslashes = 0;
+                }
+            }
+        }
+        line.push_str(&"\\".repeat(backslashes * 2));
+        line.push('"');
+    }
+    Ok(line)
+}
+
+/// The environment block of `pairs` (SC-2): `NAME=value` items in UTF-16, sorted by name without regard to ASCII case
+/// (the name upper-cased by ASCII rules; equal names keep the order given), each ended by one NUL, the block by one
+/// more. An empty list gives two NULs, as an empty block must end. Err for an empty name, a name holding `=` or NUL,
+/// and a value holding NUL. Def: the engine step's task 3. Use: `win::user_start`.
+pub fn windows_env_block(pairs: &[(String, String)]) -> Result<Vec<u16>, &'static str> {
+    for (name, value) in pairs {
+        if name.is_empty() {
+            return Err(EMPTY_NAME);
+        }
+        if name.contains(['=', '\0']) {
+            return Err(BAD_NAME);
+        }
+        if value.contains('\0') {
+            return Err(NUL_IN_VALUE);
+        }
+    }
+    let mut sorted: Vec<&(String, String)> = pairs.iter().collect();
+    sorted.sort_by_key(|(name, _)| name.to_ascii_uppercase());
+    let mut block = Vec::new();
+    for (name, value) in sorted {
+        block.extend(format!("{name}={value}").encode_utf16());
+        block.push(0);
+    }
+    if block.is_empty() {
+        block.push(0);
+    }
+    block.push(0);
+    Ok(block)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_line_quotes_as_the_system_splits() {
+        let line = |p: &str, a: &[&str]| windows_command_line(p, &a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(line(r"C:\bin\a.exe", &["plain"]).unwrap(), r#""C:\bin\a.exe" plain"#);
+        let two_words = r#""C:\Program Files\a\a.exe" "two words""#;
+        assert_eq!(line(r"C:\Program Files\a\a.exe", &["two words"]).unwrap(), two_words);
+        assert_eq!(line(r"C:\bin\a.exe", &[""]).unwrap(), r#""C:\bin\a.exe" """#);
+        assert_eq!(line(r"C:\bin\a.exe", &[r#"say "hi""#]).unwrap(), r#""C:\bin\a.exe" "say \"hi\"""#);
+        assert_eq!(line(r"C:\bin\a.exe", &[r"C:\dir with space\"]).unwrap(), r#""C:\bin\a.exe" "C:\dir with space\\""#);
+        assert_eq!(line(r"C:\bin\a.exe", &[r#"a\\"b"#]).unwrap(), r#""C:\bin\a.exe" "a\\\\\"b""#);
+        assert_eq!(line(r"C:\bin\a.exe", &[r"back\slash"]).unwrap(), r#""C:\bin\a.exe" back\slash"#);
+        assert!(line("C:\\bin\\a.exe", &["nul\0inside"]).is_err());
+    }
+
+    #[test]
+    fn an_environment_block_is_sorted_and_ended_twice() {
+        let block = windows_env_block(&[("b".into(), "2".into()), ("A".into(), "1".into())]).unwrap();
+        assert_eq!(String::from_utf16(&block).unwrap(), "A=1\0b=2\0\0");
+        assert!(windows_env_block(&[("".into(), "x".into())]).is_err());
+        assert!(windows_env_block(&[("A=B".into(), "x".into())]).is_err());
+        assert!(windows_env_block(&[("A".into(), "x\0y".into())]).is_err());
+    }
+
+    #[test]
+    fn equal_names_keep_their_order_and_an_empty_block_still_ends_twice() {
+        let block = windows_env_block(&[("path".into(), "2".into()), ("Path".into(), "1".into())]).unwrap();
+        assert_eq!(String::from_utf16(&block).unwrap(), "path=2\0Path=1\0\0");
+        assert_eq!(windows_env_block(&[]).unwrap(), [0, 0]);
+        assert!(windows_command_line("C:\\bin\\a\"b.exe", &[]).is_err());
+        assert_eq!(windows_command_line(r"C:\bin\a.exe", &[]).unwrap(), r#""C:\bin\a.exe""#);
+        let tab = windows_command_line(r"C:\bin\a.exe", &["tab\there".into()]).unwrap();
+        assert_eq!(tab, "\"C:\\bin\\a.exe\" \"tab\there\"");
+    }
+}

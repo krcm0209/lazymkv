@@ -5,7 +5,7 @@
 use std::ffi::OsString;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::ConnectError;
+use crate::{ConnectError, UserStartError};
 
 /// The SID (security identifier) of the LocalSystem account (design part 3.5). Def: T3-2. Use: T3-2, T3-11.
 pub const SYSTEM_SID: &str = "S-1-5-18";
@@ -82,6 +82,24 @@ pub fn token_verdict(peer: &TokenFacts, own_user_sid: &str) -> Result<(), &'stat
         Err("its user differs from this process's user")
     } else if !peer.elevated {
         Err("its token is not elevated")
+    } else {
+        Ok(())
+    }
+}
+
+/// The verdict on a process the start of SC-2 relies on, the desktop shell's or the new one: `NotTheUser` when its
+/// token's user is not `own_user_sid` or its session is not `own_session`, then `Raised` when its token is elevated.
+/// Only `user_sid` and `elevated` are read of the facts. Def: the engine step's task 3. Use: `win::user_start`.
+pub fn lowered_verdict(
+    peer: &TokenFacts,
+    peer_session: u32,
+    own_user_sid: &str,
+    own_session: u32,
+) -> Result<(), UserStartError> {
+    if peer.user_sid != own_user_sid || peer_session != own_session {
+        Err(UserStartError::NotTheUser)
+    } else if peer.elevated {
+        Err(UserStartError::Raised)
     } else {
         Ok(())
     }
@@ -247,6 +265,21 @@ mod tests {
         assert_eq!(token_verdict(&peer(OWN, true, ElevationType::Full), OWN), Ok(()));
         // An SSH session's elevated token has no linked token.
         assert_eq!(token_verdict(&peer(OWN, true, ElevationType::Default), OWN), Ok(()));
+    }
+
+    /// SC-2: a process of another user or session is refused before its elevation is read; a raised one of the same
+    /// user and session is refused as raised; an ordinary one passes.
+    #[test]
+    fn only_an_ordinary_process_of_the_same_user_and_session_passes_the_lowered_check() {
+        let verdict = |facts: TokenFacts, session| lowered_verdict(&facts, session, OWN, 1).map_err(|e| e.to_string());
+        let other_user = Err(UserStartError::NotTheUser.to_string());
+        assert_eq!(verdict(peer(OTHER, false, ElevationType::Limited), 1), other_user);
+        assert_eq!(verdict(peer(OTHER, true, ElevationType::Full), 1), other_user);
+        assert_eq!(verdict(peer(OWN, false, ElevationType::Limited), 0), other_user);
+        assert_eq!(verdict(peer(OWN, true, ElevationType::Full), 1), Err(UserStartError::Raised.to_string()));
+        assert_eq!(verdict(peer(OWN, true, ElevationType::Default), 1), Err(UserStartError::Raised.to_string()));
+        assert_eq!(verdict(peer(OWN, false, ElevationType::Limited), 1), Ok(()));
+        assert_eq!(verdict(peer(OWN, false, ElevationType::Default), 1), Ok(()));
     }
 
     #[test]
