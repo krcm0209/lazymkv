@@ -488,9 +488,10 @@ const MULTIPLE_FEATURES: &str =
     "the disc holds more than one title that looks like the film, and their contents differ. They may be different cuts.";
 const UNNAMED_CUT: &str = "one title looks like another cut of the film, but nothing on the disc names that cut.";
 const TV_UNMAPPED: &str = "this looks like a TV disc, and no database says which episodes its titles are.";
-/// Sentence 1 (T42-R2). It starts with a name, so `point_sentence` keeps its first letter.
+/// Sentence 1 (T42-R2), its third sentence changed by phase 4 pull request 3 (Task 5), since the sheet now takes an
+/// episode answer. It starts with a name, so `point_sentence` keeps its first letter.
 const EPISODE_UNLISTED: &str = "TheDiscDB gives an episode number that TMDb's season does not list. Filed under that \
-     number, a media server that reads TMDb may not find the episode. This sheet cannot change the number yet: \
+     number, a media server that reads TMDb may not find the episode. The number can be changed on this sheet, and \
      approving files it as it stands.";
 const ORIGINAL_LANGUAGE_MISSING: &str =
     "the film's original language is wanted, but no audio track on the disc is in that language.";
@@ -1534,41 +1535,44 @@ fn stream_of(item: &Item) -> Result<u32, String> {
     item.stream.ok_or_else(|| format!("item {} names no stream", item.id))
 }
 
-/// The refusal of a TV identity (sentence 17).
-const TV_IDENTITY: &str = "lazymkv cannot file a TV show yet, so a TV identity is not taken";
-
-/// The refusal of any identity answer on a job whose plan is TV (A1), in the form of the season's (T34-E12).
-const TV_PLAN_IDENTITY: &str = "which show this is cannot be answered on this sheet yet";
-
 /// The refusal of a cut with no usable name (sentence 16, first half), naming the scan title `title`.
 fn cut_needs_name(title: u32) -> String {
     format!("title {title}'s cut needs a name of 1 to {EDITION_MAX_CHARS} characters")
 }
 
-/// The refusal of a title given episodes (sentence 12).
-fn given_episodes(title: u32) -> String {
-    format!("title {title} is given episodes, and lazymkv cannot file episodes yet")
+/// The refusal of answers that name a title the job did not rip (sentence 13 of T34-R8). Def: phase 3 pull request
+/// 4, Task 6 (inline). Use: `check_titles`, `review_tv::check_episodes`.
+pub(crate) fn did_not_rip(title: u32) -> String {
+    format!("the answers name title {title}, which this job did not rip: to file it, rip the disc again (rip-again)")
 }
 
-/// The identity a word for the ID `IDENTITY_ID` gives (T34-R11, question 1): `movie <id>`, or a number of the
-/// sheet's list counted from 1, which must be a film. Err is the refusal.
+/// The refusal of answers that leave the title `number` (key `key`) of a film's sheet with no role (sentence 14 of
+/// T34-R8).
+fn unsaid(number: u32, key: &str) -> String {
+    format!("the answers do not say what title {number} ({key}) is: once one title has a role, every title needs one")
+}
+
+/// The identity a word for the ID `IDENTITY_ID` gives (T34-R11, question 1; T43-R7): `movie <id>`, `tv <id>`, or a
+/// number of the sheet's list counted from 1, a film or a show. Whether its kind is the sheet's is `check`'s. Err is
+/// the refusal.
 fn identity_of(doc: &ReviewDoc, word: &str) -> Result<TmdbIdentity, String> {
     let not_an_answer = || {
-        format!("\"{word}\" is not an answer for {IDENTITY_ID} (a number of the list, or \"movie\" and a TMDb ID)")
+        format!(
+            "\"{word}\" is not an answer for {IDENTITY_ID} (a number of the list, or \"movie\" or \"tv\" and a TMDb ID)"
+        )
+    };
+    let given = |kind: TmdbKind, id: &str| match id.parse::<i64>() {
+        Ok(id) if id > 0 => Ok(TmdbIdentity { kind, id }),
+        _ => Err(not_an_answer()),
     };
     match word.split_whitespace().collect::<Vec<&str>>().as_slice() {
-        ["movie", id] => match id.parse::<i64>() {
-            Ok(id) if id > 0 => Ok(TmdbIdentity { kind: TmdbKind::Movie, id }),
-            _ => Err(not_an_answer()),
-        },
+        ["movie", id] => given(TmdbKind::Movie, id),
+        ["tv", id] => given(TmdbKind::Tv, id),
         [number] if number.bytes().all(|byte| byte.is_ascii_digit()) => {
             let listed = &doc.identity.candidates;
             let chosen = number.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).and_then(|at| listed.get(at));
             match chosen {
-                Some(candidate) if candidate.kind == TmdbKind::Movie => {
-                    Ok(TmdbIdentity { kind: candidate.kind, id: candidate.id })
-                }
-                Some(_) => Err(TV_IDENTITY.to_string()),
+                Some(candidate) => Ok(TmdbIdentity { kind: candidate.kind, id: candidate.id }),
                 None if listed.is_empty() => Err(format!("{number} is not a number of the list (it is empty)")),
                 None => Err(format!("{number} is not a number of the list (it has {})", listed.len())),
             }
@@ -1577,12 +1581,13 @@ fn identity_of(doc: &ReviewDoc, word: &str) -> Result<TmdbIdentity, String> {
     }
 }
 
-/// The role a title item stands as, for a title the owner did not name: its `stands` word turned back into a role.
+/// The role a title item stands as, for a title the owner did not name: its `stands` word turned back into a role. A
+/// title of a film's sheet that stands as an episode has no film role to keep, so it must be named.
 fn standing_role(item: &Item) -> Result<TitleRole, String> {
     match item.stands.as_str() {
         "feature" => Ok(TitleRole::Feature),
         "not_wanted" => Ok(TitleRole::Ignored),
-        "episode" => Err(given_episodes(item.title)),
+        "episode" => Err(unsaid(item.title, title_key_of(item))),
         other => Ok(match other.strip_prefix("cut ") {
             Some(name) => TitleRole::Cut { edition: name.to_string() },
             None => TitleRole::Feature,
@@ -1598,27 +1603,41 @@ fn standing_role(item: &Item) -> Result<TitleRole, String> {
 /// has none is refused with `title <n>'s cut needs a name of 1 to 32 characters`); once one title is given a word that
 /// differs from its role, every other title of the sheet is added with its role as it stands (T34-R8), but not at a
 /// hold after the copy, where nothing stands (`naming_every_title` names them there). The ID
-/// `IDENTITY_ID` takes `movie <id>` or a number of `DocIdentity.candidates` counted from 1, which must be a film
-/// (T34-R11). A word equal to the item's `stands` gives nothing; a later pair for the same item replaces an earlier
-/// one. Err `no item "<id>" on this sheet` or `"<word>" is not an answer for <id> (<the item's words>)`. Def: P3-T4.
-/// Use: P3-T5, P3-T8, P3-T9, P3-T14, phase 3 pull request 4 Tasks 7, 12, 13.
+/// `IDENTITY_ID` takes `movie <id>`, `tv <id>` or a number of `DocIdentity.candidates` counted from 1 (T34-R11,
+/// T43-R7). On a show's sheet `SEASON_ID` takes `review_tv::season_answer`'s season into `Overrides.season`, and a
+/// title's episode item `review_tv::episode_answer`'s role, read with the answered season, else the sheet's; the
+/// other titles are named by `naming_every_title`. A word equal to the item's `stands` gives nothing, and so does an
+/// episode answer whose role is the one its line stands as; a later pair for the same item replaces an earlier one.
+/// Err `no item "<id>" on this sheet`, `"<word>" is not an answer for <id> (<the item's words>)`, or the episode or
+/// season answer's refusal. Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14, phase 3 pull request 4 Tasks 7, 12, 13.
+/// Changed: phase 4 pull request 3, Task 5.
 pub fn answers_of(doc: &ReviewDoc, words: &[(String, String)]) -> Result<Answers, String> {
     let mut chosen: BTreeMap<&str, &str> = BTreeMap::new();
     let mut identity: Option<TmdbIdentity> = None;
+    let mut season: Option<u32> = None;
     for (id, word) in words {
         if id == IDENTITY_ID {
             identity = Some(identity_of(doc, word)?);
             continue;
         }
-        offered(doc, id, word)?;
+        if id == SEASON_ID && doc.show.is_some() {
+            season = Some(review_tv::season_answer(word)?);
+            continue;
+        }
+        let item = items_of(doc).find(|item| item.id == *id).ok_or_else(|| format!("no item \"{id}\" on this sheet"))?;
+        if item.kind != ItemKind::Episode {
+            offered(doc, id, word)?;
+        }
         chosen.insert(id, word);
     }
-    let mut overrides = Overrides { identity, ..Overrides::default() };
+    // An episode answer with no season of its own is of the answered season, else of the sheet's.
+    let read_in = season.or(doc.show.as_ref().and_then(|show| show.season));
+    let mut overrides = Overrides { identity, season, ..Overrides::default() };
     let mut labels = Vec::new();
     let mut named: BTreeSet<u32> = BTreeSet::new();
-    for item in items_of(doc) {
+    for (title, item) in doc.titles.iter().flat_map(|title| title.items.iter().map(move |item| (title, item))) {
         let Some(&word) = chosen.get(item.id.as_str()) else { continue };
-        if word == item.stands {
+        if item.kind != ItemKind::Episode && word == item.stands {
             continue;
         }
         let label = |kind| ReviewLabel { title: item.title, stream: item.stream.unwrap_or_default(), kind, label: word.to_string() };
@@ -1662,8 +1681,12 @@ pub fn answers_of(doc: &ReviewDoc, words: &[(String, String)]) -> Result<Answers
                 named.insert(item.title);
                 overrides.titles.push(TitleOverrideEntry { title: item.title, role });
             }
-            // A show's episodes are read by phase 4 pull request 3's Task 5.
-            ItemKind::Episode => return Err(given_episodes(item.title)),
+            ItemKind::Episode => {
+                let role = review_tv::episode_answer(&item.id, word, read_in)?;
+                if review_tv::standing_episodes(title, item).as_ref() != Some(&role) {
+                    overrides.titles.push(TitleOverrideEntry { title: item.title, role });
+                }
+            }
             ItemKind::Collision => {
                 let action = word.parse::<Collision>()?;
                 let path = item.path.clone().ok_or_else(|| format!("item {} names no path", item.id))?;
@@ -1702,20 +1725,23 @@ enum Filed {
 }
 
 /// Ok when the title answers `entries` are ones the engine can take (T34-R8, T34-R10): refused in this order, each with
-/// its sentence, an `episodes` role (12), a title the sheet lacks (13), a title named twice, a title of the sheet with
-/// no role once one has (14), no title left to file (15), a cut without a usable name (16), and two titles that would
-/// be one file (16): two given `feature`, two cuts of one sanitised name without regard to case, or a cut named as the
-/// theatrical cut beside a title given `feature`. At a hold after the copy a title needs no role (T36-R9); in place of
-/// 14 and 15 come a role for a title the copy does not hold (pull request 6's sentence 13) and answers that want no
-/// title (its sentence 12), and a title the sheet lacks is one it does not offer. On a copy job's sheet after the
-/// extraction a role other than not wanted for a title never extracted is refused, with sentence 14 when filed and
-/// sentence 23 at a hold (T36-R21, T36-E21), after the title is known to the sheet and named once.
+/// its sentence, an `episodes` role (phase 4's sentence 22 beside a film role, else its 23's other form; not on a TV
+/// plan's sheet after its copy, which offers no title), a title the sheet lacks (13), a title named twice, a title of
+/// the sheet with no role once one has (14), no title left to file (15), a cut without a usable name (16), and two
+/// titles that would be one file (16): two given `feature`, two cuts of one sanitised name without regard to case, or
+/// a cut named as the theatrical cut beside a title given `feature`. At a hold after the copy a title needs no role
+/// (T36-R9); in place of 14 and 15 come a role for a title the copy does not hold (pull request 6's sentence 13) and
+/// answers that want no title (its sentence 12), and a title the sheet lacks is one it does not offer. On a copy job's
+/// sheet after the extraction a role other than not wanted for a title never extracted is refused, with sentence 14
+/// when filed and sentence 23 at a hold (T36-R21, T36-E21), after the title is known to the sheet and named once.
 fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), String> {
     if entries.is_empty() {
         return Ok(());
     }
-    if let Some(entry) = entries.iter().find(|entry| matches!(entry.role, TitleRole::Episodes { .. })) {
-        return Err(given_episodes(entry.title));
+    let episodic = entries.iter().any(|entry| matches!(entry.role, TitleRole::Episodes { .. }));
+    if episodic && !doc.tv {
+        let film = entries.iter().any(|entry| matches!(entry.role, TitleRole::Feature | TitleRole::Cut { .. }));
+        return Err(if film { review_tv::mixed(&doc.job) } else { review_tv::films_take_roles(&doc.job) });
     }
     let title_items = items_of(doc).filter(|item| item.kind == ItemKind::Title);
     let shown: Vec<(u32, &str)> = title_items.map(|item| (item.title, title_key_of(item))).collect();
@@ -1725,10 +1751,7 @@ fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), S
             if after_copy {
                 return Err(format!("the answers name title {}, which this sheet does not offer", entry.title));
             }
-            return Err(format!(
-                "the answers name title {}, which this job did not rip: to file it, rip the disc again (rip-again)",
-                entry.title
-            ));
+            return Err(did_not_rip(entry.title));
         }
     }
     let mut named: BTreeSet<u32> = BTreeSet::new();
@@ -1757,9 +1780,7 @@ fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), S
             return Err(NOTHING_TO_EXTRACT.to_string());
         }
     } else if let Some((number, key)) = shown.iter().find(|(number, _)| !named.contains(number)) {
-        return Err(format!(
-            "the answers do not say what title {number} ({key}) is: once one title has a role, every title needs one"
-        ));
+        return Err(unsaid(*number, key));
     }
     if entries.iter().all(|entry| entry.role == TitleRole::Ignored) {
         return Err(
@@ -1774,7 +1795,7 @@ fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), S
             TitleRole::Cut { edition } => {
                 Filed::Cut(cut_name(edition).map_err(|_| cut_needs_name(entry.title))?.to_lowercase())
             }
-            TitleRole::Episodes { .. } => unreachable!("an episodes role is refused above"),
+            TitleRole::Episodes { .. } => unreachable!("an episodes role is refused above, or its title is not shown"),
         };
         roles.push((entry.title, filed));
     }
@@ -1800,25 +1821,26 @@ fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), S
 /// Ok when every entry of `overrides` names an item of `doc` and an answer that item offers (phase 3 design, part 6.4):
 /// each audio and subtitle entry a track item and its word (`keep` or `default` for a kept audio action, `commentary`
 /// for an audio commentary, a role's word for a subtitle keep, `drop` for a drop), each collision a collision item whose
-/// path is the entry's (`settings::same_path`) and `keep_both` or `replace`. Any identity answer on a show's sheet is
-/// refused (`TV_PLAN_IDENTITY`; A1, until Task 5 of phase 4 pull request 3), and a TV identity is refused (sentence
-/// 17, question 1 of pull request 4); a season answer is not answered on this sheet yet (ruling T32-R1); the title
-/// answers are refused as `check_titles` says. Two entries for one item (the same track, or two paths of the same
-/// collision) are refused with `the answers name <item id> twice`, since the first would otherwise win silently
-/// (P3-T8), and two `default` answers for one title's audio with `the answers make both <first id> and <second id>
-/// the default; a title has one default track` (final review, K-I1). At a hold after
-/// the copy (T36-R10) a track or collision answer is refused (pull request 6's sentence 15), then answers with no
+/// path is the entry's (`settings::same_path`) and `keep_both` or `replace`. An identity whose kind is not the
+/// sheet's is refused with phase 4's sentence 23 (a show on a film's sheet, a film on a show's), and a season on a
+/// sheet that is not a show's with `no item "season" on this sheet`; the title answers are refused as
+/// `review_tv::check_episodes` says on a show's sheet (design part 8.6, with sentence 24 for no title answer while a
+/// line has no number that stands, T43-R12), else as `check_titles` says. Two entries for one item (the same track, or
+/// two paths of the same collision) are refused with `the answers name <item id> twice`, since the first would
+/// otherwise win silently (P3-T8), and two `default` answers for one title's audio with `the answers make both <first
+/// id> and <second id> the default; a title has one default track` (final review, K-I1). At a hold after the copy
+/// (T36-R10) a track or collision answer is refused (pull request 6's sentence 15), then answers with no
 /// title answer (its sentence 11), before `check_titles`. Labels are not `check`'s. Def: P3-T4. Use: P3-T5, P3-T8,
-/// P3-T9, P3-T14, phase 3 pull request 4 Tasks 7 and 11, phase 3 pull request 6 Task 9.
+/// P3-T9, P3-T14, phase 3 pull request 4 Tasks 7 and 11, phase 3 pull request 6 Task 9. Changed: phase 4 pull
+/// request 3, Task 5.
 pub fn check(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
-    if doc.tv && overrides.identity.is_some() {
-        return Err(TV_PLAN_IDENTITY.to_string());
+    match overrides.identity.map(|identity| identity.kind) {
+        Some(TmdbKind::Tv) if !doc.tv => return Err(review_tv::shows_take_episodes(&doc.job)),
+        Some(TmdbKind::Movie) if doc.tv => return Err(review_tv::films_take_roles(&doc.job)),
+        _ => {}
     }
-    if overrides.identity.is_some_and(|identity| identity.kind == TmdbKind::Tv) {
-        return Err(TV_IDENTITY.to_string());
-    }
-    if overrides.season.is_some() {
-        return Err("which season this is cannot be answered on this sheet yet".to_string());
+    if overrides.season.is_some() && doc.show.is_none() {
+        return Err(format!("no item \"{SEASON_ID}\" on this sheet"));
     }
     if doc.held == HeldAs::AfterCopy {
         let tracks = !overrides.audio.is_empty() || !overrides.subtitles.is_empty() || !overrides.collision.is_empty();
@@ -1829,7 +1851,10 @@ pub fn check(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
             return Err(no_title_after_copy(&doc.job));
         }
     }
-    check_titles(doc, &overrides.titles)?;
+    match doc.show.is_some() {
+        true => review_tv::check_episodes(doc, overrides)?,
+        false => check_titles(doc, &overrides.titles)?,
+    }
     let mut named: BTreeSet<String> = BTreeSet::new();
     let mut once = |id: &str| if named.insert(id.to_string()) { Ok(()) } else { Err(named_twice(id)) };
     // The `default` answer of each title so far: a second one for the same title is refused (final review, K-I1).
@@ -1871,9 +1896,15 @@ pub fn check(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
 }
 
 /// The answers that are saved at a hold after the copy (T36-R9): `overrides` with a not-wanted entry added for every
-/// title of `doc` they do not name, sorted by title number; on any other document, `overrides` unchanged. Def: phase
-/// 3 pull request 6, Task 4. Use: Task 9.
+/// title of `doc` they do not name, sorted by title number. On a show's sheet with one title named, every other ripped
+/// title is given the line it shows (T43-R11: not wanted, or its line's numbers in its line's season, else the
+/// answered season), and a title whose line shows nothing is left for `check` to refuse (sentence 20). On any other
+/// document, `overrides` unchanged. Def: phase 3 pull request 6, Task 4. Use: Task 9, phase 4 pull request 3 Task 7.
+/// Changed: phase 4 pull request 3, Task 5.
 pub fn naming_every_title(doc: &ReviewDoc, mut overrides: Overrides) -> Overrides {
+    if doc.show.is_some() {
+        return review_tv::named_as_shown(doc, overrides);
+    }
     if doc.held != HeldAs::AfterCopy {
         return overrides;
     }
@@ -3360,11 +3391,15 @@ mod tests {
             check(&doc_with(&colliding, &disc, false, &BTreeMap::new()).unwrap(), &discard),
             Err("\"discard\" is not an answer for t00-00801 collision (keep_both, replace)".to_string())
         );
-        // A film identity is taken now (Task 6); a season is still not answered on this sheet.
+        // A film identity is taken now (Task 6); a season is a show's sheet's (phase 4 pull request 3, Task 5).
         let identity = Overrides { identity: Some(TmdbIdentity { kind: TmdbKind::Movie, id: 2 }), ..Overrides::default() };
         assert_eq!(check(&doc, &identity), Ok(()));
         let season = Overrides { season: Some(1), ..Overrides::default() };
-        assert_eq!(check(&doc, &season), Err("which season this is cannot be answered on this sheet yet".to_string()));
+        assert_eq!(check(&doc, &season), Err("no item \"season\" on this sheet".to_string()));
+        assert_eq!(
+            answers_of(&doc, &words(&[(SEASON_ID, "1")])).map(|_| ()),
+            Err("no item \"season\" on this sheet".to_string())
+        );
     }
 
     /// An answers object naming one track or one path twice is refused: the first entry would otherwise win silently
@@ -4368,11 +4403,14 @@ Held since 15 Jan. Identified by no database (0.00). One point needs your answer
         let known = built(&record(&disc), &disc, true, &BTreeMap::new(), None);
         let answers = answers_of(&known, &words(&[(IDENTITY_ID, "movie 1")])).unwrap();
         assert_eq!(answers.overrides.identity, Some(TmdbIdentity { kind: TmdbKind::Movie, id: 1 }));
-        // Refused: 0, a number past the list, a word that is not "movie", a bad ID, and a TV show of the list.
+        // Refused: 0, a number past the list, a word that is neither "movie" nor "tv", and a bad ID.
         let not_an_answer = |word: &str| {
-            format!("\"{word}\" is not an answer for identity (a number of the list, or \"movie\" and a TMDb ID)")
+            format!(
+                "\"{word}\" is not an answer for identity (a number of the list, or \"movie\" or \"tv\" and a TMDb ID)"
+            )
         };
-        for word in ["film 9", "tv 9", "movie", "movie x", "movie 0", "movie -3", "movie 1 2", "", "one", "-1", "1.5"] {
+        let refused = ["film 9", "tv", "tv 0", "movie", "movie x", "movie 0", "movie -3", "movie 1 2", "", "one", "-1"];
+        for word in refused.into_iter().chain(["1.5"]) {
             let refused = answers_of(&doc, &words(&[(IDENTITY_ID, word)])).map(|_| ());
             assert_eq!(refused, Err(not_an_answer(word)), "{word:?}");
         }
@@ -4388,23 +4426,28 @@ Held since 15 Jan. Identified by no database (0.00). One point needs your answer
             answers_of(&known, &words(&[(IDENTITY_ID, "1")])).map(|_| ()),
             Err("1 is not a number of the list (it is empty)".to_string())
         );
-        assert_eq!(
-            answers_of(&doc, &words(&[(IDENTITY_ID, "2")])).map(|_| ()),
-            Err("lazymkv cannot file a TV show yet, so a TV identity is not taken".to_string())
-        );
+        // A TV show of the list, and one given by its ID, are taken (phase 4 pull request 3, T43-R7); `check` says
+        // whether the sheet is a show's.
+        let show = Some(TmdbIdentity { kind: TmdbKind::Tv, id: 900002 });
+        assert_eq!(answers_of(&doc, &words(&[(IDENTITY_ID, "2")])).unwrap().overrides.identity, show);
+        assert_eq!(answers_of(&doc, &words(&[(IDENTITY_ID, "tv 900002")])).unwrap().overrides.identity, show);
         // A later word for the identity replaces an earlier one.
         let later = answers_of(&doc, &words(&[(IDENTITY_ID, "1"), (IDENTITY_ID, "3")])).unwrap();
         assert_eq!(later.overrides.identity, Some(TmdbIdentity { kind: TmdbKind::Movie, id: 900003 }));
     }
 
+    /// Phase 4's sentences 22 and 23: a film's sheet takes no episode, beside a film role or alone.
     #[test]
     fn episodes_are_refused() {
         let disc = rival_disc();
         let doc = rival_sheet(&disc);
         let episodes = TitleRole::Episodes { season: 1, episodes: vec![2] };
-        let given = roles(vec![entry(SCAN_TITLE, TitleRole::Feature), entry(SECOND, episodes)]);
-        let refused = Err("title 5 is given episodes, and lazymkv cannot file episodes yet".to_string());
-        assert_eq!(check(&doc, &given), refused);
+        let given = roles(vec![entry(SCAN_TITLE, TitleRole::Feature), entry(SECOND, episodes.clone())]);
+        let mixed = "job job-1: the answers mix film roles and episodes. A disc is filed as a film or as a show.";
+        assert_eq!(check(&doc, &given), Err(mixed.to_string()));
+        let alone = roles(vec![entry(SCAN_TITLE, TitleRole::Ignored), entry(SECOND, episodes)]);
+        let films = "job job-1: a film's titles take film roles, not episode numbers.";
+        assert_eq!(check(&doc, &alone), Err(films.to_string()));
     }
 
     #[test]
@@ -4517,13 +4560,15 @@ Held since 15 Jan. Identified by no database (0.00). One point needs your answer
         assert_eq!(check(&doc, &beside), Ok(()));
     }
 
+    /// A show given on a film's sheet is refused with sentence 23 of phase 4: the sheet it is checked against offers
+    /// film roles (the engine builds the sheet for the show given, Task 7).
     #[test]
     fn a_tv_identity_is_refused() {
         let disc = rival_disc();
         let doc = rival_sheet(&disc);
         let identity = |kind| Overrides { identity: Some(TmdbIdentity { kind, id: 900002 }), ..Overrides::default() };
         let show = identity(TmdbKind::Tv);
-        let refused = Err("lazymkv cannot file a TV show yet, so a TV identity is not taken".to_string());
+        let refused = Err("job job-1: a show's titles take episode numbers, not film roles.".to_string());
         assert_eq!(check(&doc, &show), refused);
         assert_eq!(check(&doc, &identity(TmdbKind::Movie)), Ok(()));
         // It is refused before any title answer is read.
@@ -4532,8 +4577,9 @@ Held since 15 Jan. Identified by no database (0.00). One point needs your answer
         assert_eq!(check(&doc, &both), refused);
     }
 
-    /// The refusal of every answer on a TV job is lifted: its tracks are answered as a film's, its identity is
-    /// refused until Task 5 of phase 4 pull request 3 reads it, and so are its episode numbers.
+    /// A TV job's answers are checked as its sheet says (phase 4 pull request 3, Task 5): its tracks are answered as a
+    /// film's once its title has an episode, a show is taken and a film refused (sentence 23's other form), an episode
+    /// is taken, a film's role refused (sentence 23), and nothing at all while its line is a suggestion (24).
     #[test]
     fn a_tv_jobs_answers_are_checked_as_the_sheet_says() {
         let disc = film_disc();
@@ -4544,17 +4590,23 @@ Held since 15 Jan. Identified by no database (0.00). One point needs your answer
             subtitles: vec![SubtitleTrackOverride { title: SCAN_TITLE, stream: 9, action: SubtitleOverride::Drop }],
             ..Overrides::default()
         };
-        assert_eq!(check(&doc, &Overrides::default()), Ok(()));
-        assert_eq!(check(&doc, &tracks), Ok(()));
-        let identity_refused = Err("which show this is cannot be answered on this sheet yet".to_string());
-        for identity in [film, show] {
-            let given = Overrides { identity: Some(identity), ..Overrides::default() };
-            assert_eq!(check(&doc, &given), identity_refused, "{given:?}");
-        }
+        let no_number = Err("job job-1 has titles with no episode number yet. Answer them with: lazymkvctl review job-1"
+            .to_string());
+        assert_eq!(check(&doc, &Overrides::default()), no_number);
+        assert_eq!(check(&doc, &tracks), no_number);
+        let given = Overrides { identity: Some(film), ..Overrides::default() };
+        assert_eq!(check(&doc, &given), Err("job job-1: a film's titles take film roles, not episode numbers.".into()));
+        let given = Overrides { identity: Some(show), ..Overrides::default() };
+        assert_eq!(check(&doc, &given), no_number);
         let episodes = roles(vec![entry(SCAN_TITLE, TitleRole::Episodes { season: 1, episodes: vec![1] })]);
-        assert_eq!(check(&doc, &episodes), Err(given_episodes(SCAN_TITLE)));
-        // The sheet offers no title item for a film's role.
-        assert!(check(&doc, &roles(vec![entry(SCAN_TITLE, TitleRole::Feature)])).is_err());
+        assert_eq!(check(&doc, &episodes), Ok(()));
+        assert_eq!(check(&doc, &Overrides { identity: Some(show), ..tracks.clone() }), no_number);
+        assert_eq!(check(&doc, &Overrides { titles: episodes.titles.clone(), ..tracks.clone() }), Ok(()));
+        // The sheet offers no title item for a film's role: sentence 23.
+        assert_eq!(
+            check(&doc, &roles(vec![entry(SCAN_TITLE, TitleRole::Feature)])),
+            Err("job job-1: a show's titles take episode numbers, not film roles.".to_string())
+        );
         // A film's job takes the same answers.
         let held = built(&record(&disc), &disc, false, &BTreeMap::new(), None);
         assert_eq!(check(&held, &Overrides::default()), Ok(()));
@@ -4670,8 +4722,8 @@ Held since 15 Jan. Identified by no database (0.00). One point needs your answer
             point.sentence,
             "Episodes: 1 title is long enough to be an episode. TheDiscDB gives an episode number that TMDb's season \
              does not list. Filed under that number, a \
-             media server that reads TMDb may not find the episode. This sheet cannot change the number yet: approving \
-             files it as it stands. t02-00803: season 1, episode 4; TMDb lists 3 episodes in season 1."
+             media server that reads TMDb may not find the episode. The number can be changed on this sheet, and \
+             approving files it as it stands. t02-00803: season 1, episode 4; TMDb lists 3 episodes in season 1."
         );
         let text = render(&doc);
         let expected = "\
@@ -4680,7 +4732,7 @@ Held since 15 Jan. A TV disc. One point needs your answer.
 1. Episodes: 1 title is long enough to be an episode.
    TheDiscDB gives an episode number that TMDb's season does not list.
    Filed under that number, a media server that reads TMDb may not find the episode.
-   This sheet cannot change the number yet: approving files it as it stands.
+   The number can be changed on this sheet, and approving files it as it stands.
    t02-00803: season 1, episode 4; TMDb lists 3 episodes in season 1.
    TheDiscDB says season 1.
    To check one, play it from: S:/staging/job-1/rip
@@ -4692,6 +4744,22 @@ Held since 15 Jan. A TV disc. One point needs your answer.
 Files as: T:/Shows/Show (2001)/Season 01/Show (2001) - S01E04.mkv
 ";
         assert_eq!(text, expected, "\n{text}");
+    }
+
+    /// T43-R12: a job held for `episode_unlisted` alone has numbers a database gave, so `approve` as it stands files
+    /// it; an answer that changes the number is taken too.
+    #[test]
+    fn approve_as_it_stands_passes_when_every_number_stands() {
+        let disc = film_disc();
+        let held = unlisted_tv(&disc, UnlistedEpisode { season: 1, episodes: vec![4], listed: Some(3) });
+        let doc = built(&held, &disc, false, &BTreeMap::new(), None);
+        assert_eq!(check(&doc, &Overrides::default()), Ok(()));
+        let answers = answers_of(&doc, &words(&[("t02-00803 episode", "3")])).unwrap();
+        let expected = vec![entry(SCAN_TITLE, TitleRole::Episodes { season: 1, episodes: vec![3] })];
+        assert_eq!(answers.overrides.titles, expected);
+        assert_eq!(check(&doc, &answers.overrides), Ok(()));
+        // The same number as it stands gives nothing.
+        assert!(answers_of(&doc, &words(&[("t02-00803 episode", "4")])).unwrap().overrides.is_empty());
     }
 
     /// Sentence 2's other forms: several numbers, and a season the record does not list.
@@ -4738,17 +4806,26 @@ Files as: T:/Shows/Show (2001)/Season 01/Show (2001) - S01E04.mkv
         assert!(saved.get("tv").is_none(), "{saved}");
     }
 
+    /// Phase 4 pull request 3, Task 5: an identity answer on a TV plan's sheet is checked against the sheet's kind. A
+    /// film is refused (sentence 23's other form); a show is taken, and with its title's line a suggestion the
+    /// approval still needs the title's episode (sentence 24).
     #[test]
-    fn an_identity_answer_on_a_tv_plan_is_refused() {
+    fn an_identity_answer_on_a_tv_plan_is_checked_against_the_sheets_kind() {
         let disc = film_disc();
-        let refused = Err("which show this is cannot be answered on this sheet yet".to_string());
+        let films = Err("job job-1: a film's titles take film roles, not episode numbers.".to_string());
+        let no_number = "job job-1 has titles with no episode number yet. Answer them with: lazymkvctl review job-1";
+        let no_number = Err(no_number.to_string());
         for all in [false, true] {
             let doc = built(&mapped_tv_with_a_path(&disc), &disc, all, &BTreeMap::new(), None);
-            for kind in [TmdbKind::Movie, TmdbKind::Tv] {
-                let given = Overrides { identity: Some(TmdbIdentity { kind, id: 900001 }), ..Overrides::default() };
-                assert_eq!(check(&doc, &given), refused, "all {all}, {kind:?}");
-            }
-            assert_eq!(check(&doc, &Overrides::default()), Ok(()), "all {all}");
+            let given = |kind| Overrides { identity: Some(TmdbIdentity { kind, id: 900001 }), ..Overrides::default() };
+            assert_eq!(check(&doc, &given(TmdbKind::Movie)), films, "all {all}");
+            assert_eq!(check(&doc, &given(TmdbKind::Tv)), no_number, "all {all}");
+            assert_eq!(check(&doc, &Overrides::default()), no_number, "all {all}");
+            let episode = Overrides {
+                titles: vec![entry(SCAN_TITLE, TitleRole::Episodes { season: 1, episodes: vec![1] })],
+                ..given(TmdbKind::Tv)
+            };
+            assert_eq!(check(&doc, &episode), Ok(()), "all {all}");
         }
         // On a film the same answers are taken, or refused as a TV identity.
         let film = built(&record(&disc), &disc, false, &BTreeMap::new(), None);
@@ -5219,7 +5296,7 @@ Files as: T:/Shows/Show (2001)/Season 01/Show (2001) - S01E04.mkv
         let nameless = roles(vec![entry(SECOND, cut("///"))]);
         assert_eq!(check(&doc, &nameless), Err("title 5's cut needs a name of 1 to 32 characters".to_string()));
         let episodes = roles(vec![entry(SECOND, TitleRole::Episodes { season: 1, episodes: vec![1] })]);
-        let given = "title 5 is given episodes, and lazymkv cannot file episodes yet";
+        let given = "job job-1: a film's titles take film roles, not episode numbers.";
         assert_eq!(check(&doc, &episodes), Err(given.to_string()));
         // A title the copy hold does not offer.
         let elsewhere = roles(vec![entry(4, TitleRole::Feature)]);

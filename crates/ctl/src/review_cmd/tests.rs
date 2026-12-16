@@ -1591,10 +1591,10 @@ fn the_one_line_form_takes_an_identity() {
     let (code, out, _, requests) = review(&argv, &doc, vec![], "", false);
     assert_eq!((code, requests), (0, vec![review_request()]));
     assert!(out.contains("--answer \"identity=movie 33\" --yes"), "{out}");
-    // A TV row and a number off the list are refused before anything is sent, on a job with several titles too.
+    // A number off the list is refused before anything is sent, on a job with several titles too.
     let mut two = titles_doc(["feature", "feature"]);
     two.identity.candidates = three_listed();
-    let refusals = [("2", "lazymkv cannot file a TV show yet"), ("9", "9 is not a number of the list (it has 3)")];
+    let refusals = [("9", "9 is not a number of the list (it has 3)")];
     for (word, refusal) in refusals {
         let given = format!("identity={word}");
         let argv = ["review", JOB, "--answer", &given, "--yes"];
@@ -1602,6 +1602,12 @@ fn the_one_line_form_takes_an_identity() {
         assert_eq!((code, out.as_str(), requests), (2, "", vec![review_request()]), "{word}");
         assert!(err.contains(refusal) && !err.contains("several titles"), "{word}: {err}");
     }
+    // A TV row of the list is an answer since phase 4 pull request 3 (Task 5, T43-R7): it is sent, and the engine
+    // checks it against the sheet of the show (Task 7).
+    let argv = ["review", JOB, "--answer", "identity=2", "--yes"];
+    let (code, _, err, requests) = review(&argv, &two, vec![Say::Ok(Value::Null)], "", false);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(identity_in(&requests[1]), Some(TmdbIdentity { kind: TmdbKind::Tv, id: 22 }));
 }
 
 #[test]

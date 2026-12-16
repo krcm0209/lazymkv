@@ -433,8 +433,8 @@ fn an_approval_as_it_stands_holds_two_rivals_again() {
     assert!(!h.library().join("Synthetic Movie (2001) {tmdb-900001}").exists());
 }
 
-/// T34-R10: a TV job that cannot be filed refuses an approval with sentence 19 and keeps its rips; a discard is still
-/// taken.
+/// T43-R12 (phase 4 pull request 3, Task 5): an unmapped TV job whose lines are suggestions refuses an approval as
+/// it stands with sentence 24 and keeps its rips; a discard is still taken.
 #[test]
 fn an_unmapped_tv_job_refuses_an_approval_and_keeps_its_rips() {
     let h = harness(&["movie-direct", "movie-direct-no-identity", "tv-direct-unmapped"]);
@@ -444,9 +444,8 @@ fn an_unmapped_tv_job_refuses_an_approval_and_keeps_its_rips() {
     let before = h.transitions(&id);
     let mut c = Client::open(&h);
     c.snapshot();
-    let refusal = format!(
-        "job {id} is a TV disc: lazymkv cannot file episodes yet, so it can only be kept as it is or discarded"
-    );
+    let refusal =
+        format!("job {id} has titles with no episode number yet. Answer them with: lazymkvctl review {id}");
     assert_eq!(c.err("review_action", json!({"job": id, "action": "approve"})), refusal);
     h.settle();
     assert_eq!(h.state_of(&id), "NeedsReview");
