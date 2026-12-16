@@ -38,12 +38,12 @@ use lazymkv_core::profile::JOB_PROFILE_FILE;
 use lazymkv_core::record::{DriveRecord, DrivesFile, JobRecord, Transition, TuningCopy, DRIVES_FORMAT, JOB_FORMAT};
 use lazymkv_core::remembered::{overrides_from_value, Overrides};
 use lazymkv_core::review::{Note, Noted, ReviewReason};
-use lazymkv_core::review_doc::{self, DocInputs, ReviewLabel, RipCheck};
+use lazymkv_core::review_doc::{self, DocInputs, ReviewLabel, ReviewWith, RipCheck};
 use lazymkv_core::robot::parse;
 use lazymkv_core::settings::{configured_root, Settings, SettingsProblem};
 use lazymkv_core::snapshot::DiscMeta;
 use lazymkv_core::subtitle::text::READING;
-use lazymkv_dev::cmd::sheet::job_search;
+use lazymkv_dev::cmd::sheet::{job_record, job_search, job_settings as folder_settings};
 use lazymkv_platform::{
     DriveEvent, DriveWatcher, Ejector, Host, IpcStream, IpcTransport, KeepAwake, Platform, Reach, SecretStore,
     ShareConnector, Spawn,
@@ -1007,8 +1007,9 @@ fn review_answers(
     label_entries(&doc, labels, time_unix)
 }
 
-/// The refusal of a request with no answer and no label for a job that can only be kept or discarded (T34-R10):
-/// sentence 19, `check`'s refusal of every request on a document with `only_discard`. The document is built as
+/// The refusal of a request with no answer and no label: `check`'s refusal of no answer on the job's document. Since
+/// phase 4 pull request 3 (Task 4) no job is only kept or discarded, so sentence 19 is gone and a held job's
+/// document refuses nothing here. The document is built as
 /// `review_answers` builds it; one that cannot be built refuses nothing here, as such a request checks no answer
 /// against it (phase 2 took an empty approval with no document; T34-E14), and `store`'s engine.log gets the line
 /// `<id>: the review document could not be built to check the request: <error>`. Def: phase 3 pull request 4, Task 7.
@@ -1022,8 +1023,10 @@ fn kept_or_discarded(store: &Store, record: &JobRecord, job_dir: &Path) -> Resul
     }
 }
 
-/// The job's review document from local files only, as `review_answers` describes it. Def: P3-T8 (from
-/// `review_answers`). Use: phase 3 pull request 4, Task 7.
+/// The job's review document from local files only, as `review_answers` describes it, with the job folder's TMDb
+/// record (`job_record`) and the settings it started with (its `settings.json`, else the default settings). No season
+/// session is given yet (Task 7 of phase 4 pull request 3). Def: P3-T8 (from `review_answers`). Use: phase 3 pull
+/// request 4, Task 7. Changed: phase 4 pull request 3, Task 4.
 fn local_doc(record: &JobRecord, job_dir: &Path) -> Result<review_doc::ReviewDoc, String> {
     let path = job_dir.join("scan.txt");
     let bytes = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -1032,6 +1035,8 @@ fn local_doc(record: &JobRecord, job_dir: &Path) -> Result<review_doc::ReviewDoc
     let (lines, unread) = (BTreeMap::new(), BTreeMap::new());
     let nothing_at = BTreeSet::new();
     let search = job_search(job_dir);
+    let tmdb = job_record(job_dir);
+    let settings = folder_settings(job_dir);
     let inputs = DocInputs {
         record,
         disc: &scanned,
@@ -1043,6 +1048,12 @@ fn local_doc(record: &JobRecord, job_dir: &Path) -> Result<review_doc::ReviewDoc
         all: false,
         rip: RipCheck::Kept,
         search: search.as_ref(),
+        with: ReviewWith::default(),
+        tmdb: tmdb.as_ref(),
+        tmdb_missing: None,
+        sessions: &[],
+        session_order: &[],
+        settings: &settings,
     };
     review_doc::build(&inputs)
 }
@@ -4704,8 +4715,7 @@ impl Owner {
         let (answers, labels) = read_answers(overrides, labels)?;
         let job_dir = self.store.job_dir(job_id);
         if after_copy {
-            // `check` refuses a job that can only be kept or discarded first, as `kept_or_discarded` does (T36-R20),
-            // then no title answer (sentence 11), a track answer (15) and answers that want no title (12).
+            // `check` refuses no title answer (sentence 11), a track answer (15) and answers that want no title (12).
             let doc = local_doc(&job.record, &job_dir)?;
             review_doc::check(&doc, &answers)?;
             let answers = review_doc::naming_every_title(&doc, answers);
@@ -4713,7 +4723,7 @@ impl Owner {
             return Ok(Some(PendingApproval { answers, entries: Vec::new(), reasons, time_unix, after_copy }));
         }
         if answers.is_empty() && labels.is_empty() {
-            // A job that can only be kept or discarded refuses an approval with no answer too (T34-R10).
+            // `check`'s refusal of no answer, which refuses nothing on a held job's document now.
             kept_or_discarded(&self.store, &job.record, &job_dir)?;
             let approved = Event::ReviewApproved { overrides: Overrides::default(), approved_reasons: reasons };
             self.wait_for_slot(job_id, approved);
@@ -4892,7 +4902,7 @@ impl Owner {
         let (answers, labels) = read_answers(overrides, labels)?;
         let job_dir = self.store.job_dir(job_id);
         if answers.is_empty() && labels.is_empty() {
-            // A job that can only be kept or discarded refuses every request with sentence 19 (T34-R10).
+            // `check`'s refusal of no answer, which refuses nothing on a filed job's document now.
             kept_or_discarded(&self.store, &job.record, &job_dir)?;
             return Err(nothing_to_refile(job_id));
         }

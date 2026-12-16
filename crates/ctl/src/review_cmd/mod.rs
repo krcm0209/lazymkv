@@ -67,8 +67,6 @@ const TITLES_UNANSWERED: &str = "which title is the film";
 const IDENTITY_UNANSWERED: &str = "which film this is";
 /// Sentence 6: asked after `c` at a title's question, until the typed name is one a cut can have (T34-R8).
 const CUT_NAME: &str = "Name of this cut, 1 to 32 characters:";
-/// Sentence 10: the only question of a TV job, which cannot be filed yet (T34-R10). Enter is `n`.
-const DISCARD_THE_JOB: &str = "Discard the job?  x discard the job   n keep it as it is     [Enter = n]";
 /// The message of exit 4 when the engine's review document is not one this lazymkvctl reads: one of another format
 /// than `review_doc::DOC_FORMAT` (T34-R16), or one that does not read as a document.
 const UNREADABLE_DOCUMENT: &str = "lazymkvctl: the engine's review document is not one this version of lazymkvctl reads";
@@ -196,10 +194,6 @@ impl Session<'_> {
     /// No terminal and no answers: the sheet, and how to answer it.
     fn sheet_only(mut self) -> i32 {
         self.print_sheet();
-        // A sheet of a TV job ends with what can be done (sentence 4), and it cannot be answered.
-        if self.doc.only_discard.is_some() {
-            return 0;
-        }
         if self.filed() {
             // A sheet that ends with why the job cannot be filed again says nothing more.
             if self.doc.cannot_refile.is_none() {

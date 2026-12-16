@@ -152,9 +152,8 @@ fn the_review_of_two_rivals_holds_a_title_item_for_each() {
     assert!(items.clone().all(|item| item.kind != ItemKind::Collision), "{:?}", doc.titles);
     assert!(doc.points.iter().all(|point| point.kind != PointKind::Collision), "{:?}", doc.points);
     let title = "Synthetic Movie".to_string();
-    let film = IdentityCandidate { kind: TmdbKind::Movie, id: 900001, title, year: Some(2001) };
+    let film = IdentityCandidate { kind: TmdbKind::Movie, id: 900001, title, year: Some(2001), last_filed: false };
     assert_eq!(doc.identity.candidates, [film]);
-    assert_eq!(doc.only_discard, None);
 }
 
 /// The answer that makes title 0 of the rivals the film and title 1 the cut "Extended Cut".
@@ -1035,7 +1034,9 @@ fn a_job_with_two_plausible_films_is_given_the_second_and_filed() {
     let mut c = Client::open(&h);
     c.snapshot();
     let doc: ReviewDoc = serde_json::from_value(c.ok("review", json!({"job": id}))).expect("a review document");
-    let film = |id, year| IdentityCandidate { kind: TmdbKind::Movie, id, title: "Synthetic Movie".into(), year };
+    let film = |id, year| {
+        IdentityCandidate { kind: TmdbKind::Movie, id, title: "Synthetic Movie".into(), year, last_filed: false }
+    };
     assert_eq!(doc.identity.candidates, [film(900001, Some(2001)), film(900002, Some(1961))]);
     let words = [(lazymkv_core::review_doc::IDENTITY_ID.to_string(), "2".to_string())];
     let answers = lazymkv_core::review_doc::answers_of(&doc, &words).unwrap_or_else(|message| panic!("{message}"));

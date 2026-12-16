@@ -6,7 +6,7 @@ use crate::argument_error;
 use super::identity::Identified;
 use super::one_line::one_line;
 use super::{
-    Session, CUT_NAME, DISCARD_THE_JOB, FILE_IT_AGAIN, FILE_IT_NOW, NOT_A_CHOICE, NO_CHANGE_FILED, NO_PLAIN_LINE,
+    Session, CUT_NAME, FILE_IT_AGAIN, FILE_IT_NOW, NOT_A_CHOICE, NO_CHANGE_FILED, NO_PLAIN_LINE,
     NO_TITLE_ANSWERED,
 };
 
@@ -38,9 +38,6 @@ impl Session<'_> {
         self.print_sheet();
         if self.filed() && self.doc.cannot_refile.is_some() {
             return 0;
-        }
-        if self.doc.only_discard.is_some() {
-            return self.only_discard();
         }
         let mut words: Vec<(String, String)> = Vec::new();
         let mut identity: Option<String> = None;
@@ -122,26 +119,6 @@ impl Session<'_> {
             }
         }
         self.send(&answers, &unanswered)
-    }
-
-    /// A TV job cannot be filed yet, so its only question is whether to discard it (sentence 10, T34-R10). A filed job
-    /// is never discarded from here, so it is only shown.
-    fn only_discard(&mut self) -> i32 {
-        if self.filed() {
-            return 0;
-        }
-        loop {
-            let _ = writeln!(self.out, "{DISCARD_THE_JOB}");
-            let _ = self.out.flush();
-            let Some(typed) = self.read_line() else { return self.nothing_changed() };
-            match typed.to_lowercase().as_str() {
-                "x" => return self.discard(),
-                "n" | "no" | "" => return self.nothing_changed(),
-                _ => {
-                    let _ = writeln!(self.out, "{NOT_A_CHOICE}");
-                }
-            }
-        }
     }
 
     /// The items to ask about, each with its title's key, in the sheet's order: those of the points this sheet

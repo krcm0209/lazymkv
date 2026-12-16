@@ -8,20 +8,20 @@ use std::fs;
 use std::io::ErrorKind;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::UNIX_EPOCH;
 
 use lazymkv_core::disc::Disc;
 use lazymkv_core::job::{Held, State};
-use lazymkv_core::lookup::tmdb::TmdbSearch;
+use lazymkv_core::lookup::tmdb::{TmdbRecord, TmdbSearch};
 use lazymkv_core::lookup::stale::civil_date;
 use lazymkv_core::record::{JobRecord, TuningCopy};
 use lazymkv_core::recording::files::FilesEntry;
-use lazymkv_core::review_doc::{self, DocInputs, ReviewDoc, RipCheck};
+use lazymkv_core::review_doc::{self, DocInputs, ReviewDoc, ReviewWith, RipCheck};
 use lazymkv_core::settings::configured_root;
 use lazymkv_core::subtitle::text::READING;
-use lazymkv_dev::cmd::sheet::{job_scan, job_search, title_reading};
+use lazymkv_dev::cmd::sheet::{job_record, job_scan, job_search, title_reading};
 use lazymkv_dev::evidence::Ctx;
 use lazymkv_platform::{Reach, ShareConnector};
 
@@ -72,6 +72,8 @@ struct Read {
     retention_ended: Option<u64>,
     /// The job folder's saved search (`job_search`), for the identity's list.
     search: Option<TmdbSearch>,
+    /// The job's TMDb record (`tmdb_record`), for a show's season.
+    tmdb: Option<TmdbRecord>,
 }
 
 /// The document of `job` (phase 3 design, part 6.2): `review_doc::build` over the job folder's scan and what `read`
@@ -80,10 +82,20 @@ struct Read {
 fn build_review(job: &JobContext, all: bool, shares: &dyn ShareConnector, now_unix: u64) -> Result<ReviewDoc, String> {
     let scanned = job_scan(&job.job_dir, &job.record)?;
     let read = read_evidence(job, &scanned, shares, now_unix);
-    review_doc::build(&inputs(&job.record, &scanned, &read, all))
+    review_doc::build(&inputs(job, &scanned, &read, all))
 }
 
-fn inputs<'a>(record: &'a JobRecord, scanned: &'a Disc, read: &'a Read, all: bool) -> DocInputs<'a> {
+/// The job's TMDb record: the lookups' answer, else the job folder's `tmdb-record.json` (`job_record`); None when
+/// neither is there. Def: phase 4 pull request 3, Task 4.
+fn tmdb_record(job: &JobContext) -> Option<TmdbRecord> {
+    let answered = job.lookups.lock().unwrap_or_else(PoisonError::into_inner).answers.record.clone();
+    answered.or_else(|| job_record(&job.job_dir))
+}
+
+/// The document's inputs: `read` and the job's settings. No season session is given yet, so a show's suggestions
+/// start at episode 1 (Task 7 gives the engine's).
+fn inputs<'a>(job: &'a JobContext, scanned: &'a Disc, read: &'a Read, all: bool) -> DocInputs<'a> {
+    let record: &JobRecord = &job.record;
     DocInputs {
         record,
         disc: scanned,
@@ -98,6 +110,12 @@ fn inputs<'a>(record: &'a JobRecord, scanned: &'a Disc, read: &'a Read, all: boo
             None => read.rip.as_ref().map_or(RipCheck::Kept, RipState::check),
         },
         search: read.search.as_ref(),
+        with: ReviewWith::default(),
+        tmdb: read.tmdb.as_ref(),
+        tmdb_missing: None,
+        sessions: &[],
+        session_order: &[],
+        settings: &job.settings,
     }
 }
 
@@ -124,7 +142,7 @@ fn subtitle_streams(record: &JobRecord) -> Vec<(String, u32)> {
 /// saved search and each title's file to play in the copy (`clips_to_play`; none on a DVD), and no share is read: it
 /// has no staged file, no reading and no collision yet (T36-R19).
 fn read_evidence(job: &JobContext, scanned: &Disc, shares: &dyn ShareConnector, now_unix: u64) -> Read {
-    let mut read = Read { search: job_search(&job.job_dir), ..Read::default() };
+    let mut read = Read { search: job_search(&job.job_dir), tmdb: tmdb_record(job), ..Read::default() };
     let staging = configured_root(job.settings.staging_root.as_deref());
     if job.record.state == (State::NeedsReview { held: Held::AfterCopy }) {
         if let Some(root) = staging.filter(|_| !scanned.is_dvd) {

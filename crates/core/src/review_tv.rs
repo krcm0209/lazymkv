@@ -1,0 +1,1430 @@
+//! A show's review sheet (phase 4 design, parts 8.1 to 8.4; rulings T43-R6, T43-R10, T43-R21, T43-R23): the kind of
+//! the sheet, its show block with the season and where it came from, one episode line per ripped title with the
+//! suggestions made when the sheet is built (Z4-3), each line's mark (Z4-5) and file, and the sheet's words for them.
+//! The document's types stay in `review_doc` (T43-R24). Pure.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::lookup::tmdb::{TmdbEpisode, TmdbIdentity, TmdbKind, Work};
+use crate::lookup::{IdentityStep, Kind};
+use crate::naming::tv_path;
+use crate::plan::kind::{candidate_filter, groups, is_episode_length, Group, EPISODE_MAX_S, EPISODE_MIN_S};
+use crate::plan::tv::{self, Found, SeasonSession, SuggestOrder};
+use crate::plan::{Plan, PlannedRole, PlannedTitle};
+use crate::record::TitleRecord;
+use crate::review::ReviewReason;
+use crate::review_doc::{
+    identity_standing, listed_row, shown_text, DocEpisode, DocIdentity, DocInputs, DocNaming, DocShow, DocTitle,
+    EpisodeLine, Item, Point, ReviewDoc, ReviewWith, SeasonFrom,
+};
+use crate::settings::{configured_root, Settings};
+
+/// Sentence 16 (Z4-35, T43-R23): on a film's sheet of a TV plan whose scan lists a title of film length that was
+/// not ripped.
+pub(crate) const REMEMBER_THE_FILM: &str = "If the film is a title that was not ripped, discard the job and remember \
+     the film: the disc is then planned as a film when you put it in again.";
+
+/// Sentence 28's first form: a show's sheet with no Shows folder set.
+const NO_SHOWS_FOLDER: &str = "Nothing was filed: no Shows folder is set. Set tv_root and file the job again.";
+
+/// The role word, and the answer word, of a title that is not wanted.
+pub(crate) const NOT_WANTED: &str = "not_wanted";
+
+/// Sentence 12: what each episode line takes.
+const EACH_TITLE: &str =
+    "Each title:  Enter = as shown   a number, or 12-13 for two   s2e5 for another season   n not wanted";
+
+/// Sentence 11's mark (Z4-5).
+const DOES_NOT_FIT: &str = "length does not fit";
+
+/// Sentence 3's mark of the show of the last disc filed with this name (Z4-7).
+pub(crate) const LAST_FILED: &str = "<- the show of the last disc you filed with this name";
+
+/// T43-R6: the kind of the identity the sheet is built for (`with`'s, else the plan's); with no identity, the plan's
+/// kind. Def: phase 4 pull request 3, Task 4. Use: Tasks 5, 7.
+pub fn sheet_kind(plan: &Plan, with: &ReviewWith) -> Kind {
+    match with.identity.or(plan.identity.tmdb) {
+        Some(identity) => Kind::from(identity.kind),
+        None => plan.kind,
+    }
+}
+
+/// The show the sheet is built for: `with`'s identity, else the plan's, when it is a show.
+fn show_of(plan: &Plan, with: &ReviewWith) -> Option<TmdbIdentity> {
+    with.identity.or(plan.identity.tmdb).filter(|identity| identity.kind == TmdbKind::Tv)
+}
+
+/// What a planned title's role stands as on a show's sheet: nothing for a suggestion or an episode with no number.
+enum Stands {
+    /// An episode role with numbers that is not a suggestion: its season, its numbers and the plan's own name.
+    Episode { season: Option<u32>, episodes: Vec<u32>, name: Option<String> },
+    /// A title the plan does not want (planned or remembered): it gets no number and is not suggested one.
+    NotWanted,
+}
+
+/// What `planned` stands as, if anything (`Stands`).
+fn standing(planned: Option<&PlannedTitle>) -> Option<Stands> {
+    let planned = planned?;
+    match &planned.role {
+        PlannedRole::NotWanted => Some(Stands::NotWanted),
+        PlannedRole::Episode(episode) if !planned.suggested && !episode.episodes.is_empty() => {
+            let (season, episodes, name) = (episode.season, episode.episodes.clone(), episode.name.clone());
+            Some(Stands::Episode { season, episodes, name })
+        }
+        _ => None,
+    }
+}
+
+/// The sheet's season and where it came from (design part 8.1): `with`'s; else the season the plan's episodes hold
+/// (the owner's when the plan's identity is the owner's or a title is remembered, TheDiscDB's when they stand, else
+/// the name's when it says the same, else the session's the planner found); else the disc name's; else the show's
+/// single open session's (`tv::find`); else none.
+fn sheet_season(
+    plan: &Plan,
+    with: &ReviewWith,
+    show: Option<TmdbIdentity>,
+    sessions: &[SeasonSession],
+) -> (Option<u32>, SeasonFrom) {
+    if let Some(season) = with.season {
+        return (Some(season), SeasonFrom::Answer);
+    }
+    let named = plan.evidence.name.as_ref().and_then(|name| name.season);
+    let owners = matches!(plan.identity.step, IdentityStep::Reviewed | IdentityStep::Remembered);
+    let planned = plan.titles.iter().find_map(|planned| match &planned.role {
+        PlannedRole::Episode(episode) => episode.season.map(|season| (season, planned)),
+        _ => None,
+    });
+    if let Some((season, planned)) = planned {
+        let from = match planned.suggested {
+            false if owners || planned.remembered => SeasonFrom::Answer,
+            false => SeasonFrom::Discdb,
+            true if named == Some(season) => SeasonFrom::Name,
+            true => SeasonFrom::Session,
+        };
+        return (Some(season), from);
+    }
+    if let Some(season) = named {
+        return (Some(season), SeasonFrom::Name);
+    }
+    if let Some(Found::SingleOpen(session)) = show.map(|show| tv::find(sessions, show.id, None)) {
+        return (Some(session.season), SeasonFrom::Session);
+    }
+    (None, SeasonFrom::Unknown)
+}
+
+/// The folder to play the ripped titles from (sentence 9): each staged file's folder, or the folder above it when that
+/// folder is named for the title's key; None when they differ or none is staged.
+fn play_from(inputs: &DocInputs<'_>) -> Option<String> {
+    let folder = |path: &str| path.rfind(['/', '\\']).map(|at| path[..at].to_string());
+    let mut found: Option<String> = None;
+    for title in &inputs.record.titles {
+        let Some(staged) = inputs.staged.get(&title.key) else { continue };
+        let mut shown = folder(staged)?;
+        if shown.rsplit(['/', '\\']).next() == Some(title.key.as_str()) {
+            shown = folder(&shown)?;
+        }
+        match &found {
+            Some(seen) if *seen != shown => return None,
+            _ => found = Some(shown),
+        }
+    }
+    found
+}
+
+/// What `naming::tv_path` needs for `show` under the Shows folder: its title, year and TVDB ID from `record` when it is
+/// the show's (as filing takes them, `TmdbRecord::work`), else the title and year from the plan's identity when that is
+/// the show, with no TVDB ID; None with no Shows folder, no show, or neither.
+fn naming(inputs: &DocInputs<'_>, plan: &Plan, show: Option<TmdbIdentity>) -> Option<DocNaming> {
+    let root = configured_root(inputs.settings.tv_root.as_deref())?;
+    let show = show?;
+    let shows = inputs.tmdb.filter(|record| record.identity == show);
+    let from_record = shows.map(|record| {
+        let work = record.work();
+        (work.title, work.year, work.tvdb_id)
+    });
+    let from_plan = || {
+        let title = plan.identity.title.clone().filter(|_| plan.identity.tmdb == Some(show))?;
+        Some((title, plan.identity.year, None))
+    };
+    let (title, year, tvdb) = from_record.or_else(from_plan)?;
+    Some(DocNaming {
+        root: root.to_string(),
+        title,
+        year,
+        tmdb: show.id,
+        tvdb,
+        jellyfin10_compat: inputs.settings.jellyfin10_compat,
+    })
+}
+
+/// Sentence 13 for `why`.
+fn tmdb_missing(why: &str) -> String {
+    format!(
+        "TMDb did not answer ({why}), so episode names and running times are not shown. You can still type the \
+         numbers, or come back later."
+    )
+}
+
+/// The show block and one line per ripped title, keyed by title key, for a sheet whose kind is TV (design part 8.3,
+/// Z4-3). The season is `sheet_season`'s. A ripped title whose planned role is an episode that is not suggested keeps
+/// its numbers: they stand. A ripped title the plan does not want gets an empty line and no suggestion. Every other
+/// ripped title of episode length is suggested: its groups (`kind::groups` over
+/// those titles) in the order of the disc's format (`tv::suggest_order`), from the next free episode of the show's
+/// session for the season (the sessions without the disc's own entries, `tv::release`), or 1; an episode another disc
+/// or a standing line holds is skipped. A ripped title of no episode length gets an empty line. `fits` is `tv::fits`
+/// over TMDb's running times of the line's episodes of the sheet's season. `file` is what approving files
+/// (T43-E17): for numbers that stand, on a sheet built for the plan's own identity, the title's decision's path, else
+/// the path named with the plan's own episode name first (`named_path`); for a suggestion, or on a sheet built for
+/// another identity, `episode_path`'s. Def: phase 4 pull request 3, Task 4. Use: Tasks 5, 7.
+pub fn show_block(inputs: &DocInputs<'_>, plan: &Plan) -> (DocShow, BTreeMap<String, EpisodeLine>) {
+    let record = inputs.record;
+    let show = show_of(plan, &inputs.with);
+    let sessions = tv::release(inputs.sessions, &record.fingerprint);
+    let (season, season_from) = sheet_season(plan, &inputs.with, show, &sessions);
+    let session = match (show, season) {
+        (Some(show), Some(season)) => match tv::find(&sessions, show.id, Some(season)) {
+            Found::Session(session) => Some(session),
+            _ => None,
+        },
+        _ => None,
+    };
+    let episodes: Vec<TmdbEpisode> = inputs
+        .tmdb
+        .filter(|record| Some(record.identity) == show)
+        .zip(season)
+        .and_then(|(record, season)| record.season(season))
+        .map(|season| season.episodes.clone())
+        .unwrap_or_default();
+    let listed = episodes
+        .iter()
+        .map(|episode| DocEpisode {
+            number: episode.episode_number,
+            name: episode.name.as_deref().map(shown_text),
+            minutes: episode.runtime,
+        })
+        .collect();
+    let order = tv::suggest_order(tv::disc_format(inputs.disc));
+    let start = session.map_or(1, SeasonSession::next_unassigned);
+    let block = DocShow {
+        season,
+        season_from,
+        listed,
+        tmdb_missing: inputs.tmdb_missing.map(tmdb_missing),
+        order,
+        start,
+        after: session.and_then(|session| session.assigned.iter().map(|entry| entry.episode).max()),
+        play_from: play_from(inputs),
+        naming: naming(inputs, plan, show),
+    };
+    let planned_of = |title: &TitleRecord| plan.titles.iter().find(|planned| planned.key == title.key);
+    // The episodes taken: the session's, and those that stand on this sheet in its season.
+    let mut taken = session.cloned().unwrap_or_else(|| SeasonSession::new(show.map_or(0, |show| show.id), 0, None));
+    let mut to_suggest: Vec<u32> = Vec::new();
+    for title in &record.titles {
+        match standing(planned_of(title)) {
+            Some(Stands::Episode { season: stood, episodes, .. }) if stood.or(season) == season => {
+                let pairs: Vec<(u32, u32)> = episodes.iter().map(|number| (*number, title.scan_title)).collect();
+                tv::assign(&mut taken, "", &pairs);
+            }
+            Some(_) => {}
+            None => to_suggest.push(title.scan_title),
+        }
+    }
+    // The plan's own identity: the decisions' paths and the plan's episode names are for it only.
+    let own_identity = inputs.with.identity.is_none() || inputs.with.identity == plan.identity.tmdb;
+    to_suggest.sort_unstable();
+    let found: Vec<Group> = groups(inputs.disc, &to_suggest);
+    let lengthy: Vec<&Group> = found.iter().filter(|group| is_episode_length(group)).collect();
+    let ordered = tv::in_order(&lengthy, inputs.disc, order);
+    let suggested = tv::suggest_by_runtime(&ordered, &episodes, start, Some(&taken));
+    let mut lines = BTreeMap::new();
+    for title in &record.titles {
+        let suggestion = suggested.iter().find(|(number, _)| *number == title.scan_title);
+        let stands = standing(planned_of(title));
+        let (line_season, episodes, is_suggested) = match (&stands, suggestion) {
+            (Some(Stands::Episode { season: stood, episodes, .. }), _) => (stood.or(season), episodes.clone(), false),
+            (Some(Stands::NotWanted), _) | (None, None) => (season, Vec::new(), false),
+            (None, Some((_, numbers))) => (season, numbers.clone(), true),
+        };
+        let mut line = EpisodeLine { season: line_season, episodes, suggested: is_suggested, fits: None, file: None };
+        let seconds = inputs.disc.titles.get(&title.scan_title).and_then(|scanned| scanned.seconds);
+        line.fits = fits(&block, &line, seconds);
+        line.file = match &stands {
+            Some(Stands::Episode { name, .. }) if own_identity => {
+                let decided = title.decision.as_ref().and_then(|decision| decision.path.as_ref());
+                let named = || named_path(&block, line.season, &line.episodes, name.as_deref());
+                decided.map(|path| path.path.clone()).or_else(named)
+            }
+            _ => episode_path(&block, line.season, &line.episodes),
+        };
+        lines.insert(title.key.clone(), line);
+    }
+    (block, lines)
+}
+
+/// Z4-5's mark of `line`: `tv::fits` over TMDb's running times of its episodes, when they are of the sheet's season
+/// and TMDb's list is in hand; else None.
+fn fits(show: &DocShow, line: &EpisodeLine, seconds: Option<u32>) -> Option<bool> {
+    if line.season != show.season || show.listed.is_empty() {
+        return None;
+    }
+    let minutes: Vec<Option<u32>> =
+        line.episodes.iter().map(|number| listed(show, *number).and_then(|episode| episode.minutes)).collect();
+    tv::fits(seconds?, &minutes)
+}
+
+/// TMDb's episode `number` of the sheet's season.
+fn listed(show: &DocShow, number: u32) -> Option<&DocEpisode> {
+    show.listed.iter().find(|episode| episode.number == number)
+}
+
+/// The file a title would be filed as (T43-R21), through `naming::tv_path`: one episode of the sheet's season takes
+/// TMDb's name of it, as a decision names it (`decision::episode_name`); several, or another season's, take none.
+/// None with no naming, no season or no episode. Def: phase 4 pull request 3, Task 4. Use: Tasks 7, 10.
+pub fn episode_path(show: &DocShow, season: Option<u32>, episodes: &[u32]) -> Option<String> {
+    named_path(show, season, episodes, None)
+}
+
+/// The path `naming::tv_path` gives for `episodes` of `season`, named as `decision::episode_name` names a filed title:
+/// `own` (the plan's own episode name) first, else TMDb's name when the title holds one episode of the sheet's season;
+/// none otherwise. The show's TVDB ID goes into the `Work` as filing's does (T43-E18). None with no naming, no season
+/// or no episode.
+fn named_path(show: &DocShow, season: Option<u32>, episodes: &[u32], own: Option<&str>) -> Option<String> {
+    let naming = show.naming.as_ref()?;
+    let season = season?;
+    if episodes.is_empty() {
+        return None;
+    }
+    let work = Work {
+        kind: TmdbKind::Tv,
+        tmdb_id: naming.tmdb,
+        title: naming.title.clone(),
+        year: naming.year,
+        imdb_id: None,
+        tvdb_id: naming.tvdb,
+    };
+    let settings = Settings { jellyfin10_compat: naming.jellyfin10_compat, ..Settings::default() };
+    let tmdbs = || match episodes {
+        [only] if Some(season) == show.season => listed(show, *only).and_then(|episode| episode.name.clone()),
+        _ => None,
+    };
+    let name = own.map(str::to_string).or_else(tmdbs);
+    let (path, _) = tv_path(&naming.root, &work, season, episodes, name.as_deref(), None, &settings);
+    Some(path.path)
+}
+
+/// A title's length as `m:ss`, or `h:mm:ss` from an hour; `?` when the scan gives none.
+fn length(seconds: Option<u32>) -> String {
+    match seconds {
+        Some(seconds) if seconds >= 3600 => {
+            format!("{}:{:02}:{:02}", seconds / 3600, seconds % 3600 / 60, seconds % 60)
+        }
+        Some(seconds) => format!("{}:{:02}", seconds / 60, seconds % 60),
+        None => "?".to_string(),
+    }
+}
+
+/// `12`, `12-13` for a run, else the numbers joined by `, `.
+fn numbers_text(episodes: &[u32], separator: &str) -> String {
+    let run = episodes.windows(2).all(|pair| pair[1] == pair[0] + 1);
+    match episodes {
+        [first, .., last] if run => format!("{first}-{last}"),
+        _ => episodes.iter().map(u32::to_string).collect::<Vec<String>>().join(separator),
+    }
+}
+
+/// A line's numbers in words: `episode 14`, `episodes 12-13`, with `season 2 ` before them for another season than
+/// the sheet's; `no suggestion` for none (sentence 11).
+fn numbers_words(line: &EpisodeLine, show: &DocShow) -> String {
+    let words = match line.episodes.as_slice() {
+        [] => return "no suggestion".to_string(),
+        [only] => format!("episode {only}"),
+        several => format!("episodes {}", numbers_text(several, ", ")),
+    };
+    match line.season {
+        Some(season) if line.season != show.season => format!("season {season} {words}"),
+        _ => words,
+    }
+}
+
+/// The answer word of what a line stands as (T43-R7): `14`, `12-13`, `s2e5` for another season than the sheet's; ""
+/// for a suggestion or a line with nothing, which nothing stands for. Def: phase 4 pull request 3, Task 4.
+pub(crate) fn line_word(line: &EpisodeLine, season: Option<u32>) -> String {
+    if line.suggested || line.episodes.is_empty() {
+        return String::new();
+    }
+    let numbers = numbers_text(&line.episodes, ",");
+    match line.season {
+        Some(other) if line.season != season => format!("s{other}e{numbers}"),
+        _ => numbers,
+    }
+}
+
+/// The columns of a title's row (sentence 11): `title <n>`, its length, its numbers, TMDb's names in quotes, TMDb's
+/// running times, the mark. A title whose role stands as not wanted reads `not wanted` in place of its numbers.
+fn row_parts(title: &DocTitle, show: &DocShow) -> [String; 6] {
+    let empty = EpisodeLine { season: show.season, episodes: Vec::new(), suggested: false, fits: None, file: None };
+    let line = title.episode.as_ref().unwrap_or(&empty);
+    let own = line.season == show.season;
+    let found: Vec<Option<&DocEpisode>> =
+        line.episodes.iter().map(|number| listed(show, *number).filter(|_| own)).collect();
+    let names: Vec<String> =
+        found.iter().flatten().filter_map(|episode| episode.name.as_ref()).map(|name| format!("\"{name}\"")).collect();
+    let minutes: Option<Vec<String>> =
+        found.iter().map(|episode| episode.and_then(|e| e.minutes).map(|m| m.to_string())).collect();
+    let tmdb = match minutes.filter(|minutes| !minutes.is_empty()) {
+        Some(minutes) => format!("TMDb {} min", minutes.join(" + ")),
+        None => String::new(),
+    };
+    let mark = if line.fits == Some(false) { DOES_NOT_FIT.to_string() } else { String::new() };
+    let shown = format!("title {}", title.scan_title);
+    let numbers = match title.role.as_str() {
+        NOT_WANTED if line.episodes.is_empty() => "not wanted".to_string(),
+        _ => numbers_words(line, show),
+    };
+    [shown, length(title.seconds), numbers, names.join(" / "), tmdb, mark]
+}
+
+/// Sentence 11 for one title: its columns three spaces apart, the empty ones left out. Def: phase 4 pull request 3,
+/// Task 4. Use: Task 10.
+pub fn episode_row(title: &DocTitle, show: &DocShow) -> String {
+    let parts = row_parts(title, show);
+    parts.iter().filter(|part| !part.is_empty()).cloned().collect::<Vec<String>>().join("   ")
+}
+
+/// The titles of a show's sheet in the order of their lines: by season and first episode, then the titles with no
+/// episode by scan title. Def: phase 4 pull request 3, Task 4.
+pub(crate) fn line_order(titles: &[DocTitle]) -> Vec<&DocTitle> {
+    let mut ordered: Vec<&DocTitle> = titles.iter().filter(|title| title.episode.is_some()).collect();
+    ordered.sort_by_key(|title| {
+        let line = title.episode.as_ref();
+        let first = line.and_then(|line| line.episodes.iter().min().copied());
+        (first.is_none(), line.and_then(|line| line.season), first, title.scan_title)
+    });
+    ordered
+}
+
+/// Whether an item waits for an answer that nothing stands for: a show's episode line with no number that stands, or
+/// a title of a film's sheet that stands as an episode. Def: phase 4 pull request 3, Task 4.
+pub(crate) fn waits_for_an_answer(item: &Item) -> bool {
+    use crate::review_doc::ItemKind;
+    match item.kind {
+        ItemKind::Episode => item.stands.is_empty(),
+        ItemKind::Title => item.stands == "episode",
+        _ => false,
+    }
+}
+
+/// Titles of the scan that fit the sheet's kind and were not ripped (Z4-9, Z4-35, T43-R23): on a show's sheet the
+/// episode-length groups of the candidates (after `without_play_all`, which takes nothing off a DVD) none of whose
+/// titles was ripped; on a film's sheet of a TV plan the groups longer than episode length, or dropped as a play-all,
+/// none of whose titles was ripped; else 0. Def: phase 4 pull request 3, Task 4.
+pub(crate) fn not_ripped(inputs: &DocInputs<'_>, plan: &Plan, tv: bool) -> u32 {
+    let ripped: BTreeSet<u32> = inputs.record.titles.iter().map(|title| title.scan_title).collect();
+    let found = groups(inputs.disc, &candidate_filter(inputs.disc, inputs.settings));
+    let unripped = |group: &&Group| group.titles.iter().all(|title| !ripped.contains(title));
+    let (rest, dropped) = tv::without_play_all(&found, inputs.disc.is_dvd);
+    let count = if tv {
+        rest.iter().filter(|group| is_episode_length(group)).filter(unripped).count()
+    } else if plan.kind == Kind::Tv {
+        let film_like =
+            |group: &&Group| group.seconds > EPISODE_MAX_S || group.titles.iter().any(|title| dropped.contains(title));
+        found.iter().filter(film_like).filter(unripped).count()
+    } else {
+        0
+    };
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+/// `one` to `ten`, else the digits.
+fn spelled(n: usize) -> String {
+    const WORDS: [&str; 10] = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+    n.checked_sub(1).and_then(|at| WORDS.get(at)).map_or(n.to_string(), |word| word.to_string())
+}
+
+/// `text` with its first letter in upper case.
+fn capital(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or(String::new(), |first| first.to_uppercase().chain(chars).collect())
+}
+
+/// `one show`, `two shows and one film`: the list's kinds, counted.
+fn counted(identity: &DocIdentity) -> String {
+    let of = |kind: TmdbKind| identity.candidates.iter().filter(|each| each.kind == kind).count();
+    let mut parts = Vec::new();
+    for (count, one, more) in [(of(TmdbKind::Tv), "show", "shows"), (of(TmdbKind::Movie), "film", "films")] {
+        match count {
+            0 => {}
+            1 => parts.push(format!("one {one}")),
+            n => parts.push(format!("{} {more}", spelled(n))),
+        }
+    }
+    parts.join(" and ")
+}
+
+/// The identity point's sentence on a show's sheet (sentence 2): `Which show` (`Which film or show` with no identity
+/// standing), then what TMDb's list holds and the name it was searched by: the plan's title, else the first row's.
+/// With no list, that the show could not be told when a reason raised the point, else that nothing is open.
+pub(crate) fn identity_sentence(
+    identity: &DocIdentity,
+    standing: Option<TmdbIdentity>,
+    raised: &[ReviewReason],
+) -> String {
+    let label = if standing.is_some() { "Which show" } else { "Which film or show" };
+    let name = identity.title.clone().or_else(|| identity.candidates.first().map(|first| first.title.clone()));
+    match (identity.candidates.is_empty(), name) {
+        (false, Some(name)) => format!("{label}: TMDb has {} called \"{}\".", counted(identity), shown_text(&name)),
+        _ if !raised.is_empty() => format!("{label}: lazymkv could not tell which show this disc holds."),
+        _ => format!("{label}: nothing is open here, and the show can still be changed."),
+    }
+}
+
+/// The episodes point's sentence (sentence 5), then `more`.
+pub(crate) fn episodes_sentence(titles: &[DocTitle], more: &[String]) -> String {
+    let long = titles
+        .iter()
+        .filter(|title| title.seconds.is_some_and(|seconds| (EPISODE_MIN_S..=EPISODE_MAX_S).contains(&seconds)))
+        .count();
+    let first = match long {
+        0 => "Episodes: no title is long enough to be an episode.".to_string(),
+        1 => "Episodes: 1 title is long enough to be an episode.".to_string(),
+        n => format!("Episodes: {n} titles are long enough to be episodes."),
+    };
+    std::iter::once(first).chain(more.iter().cloned()).collect::<Vec<String>>().join(" ")
+}
+
+/// What the episodes point says after the unlisted lines: sentence 15 on a film plan whose scan lists `not_ripped`
+/// titles of episode length (Z4-9), and sentence 28's first form with no Shows folder set.
+pub(crate) fn episodes_more(plan: &Plan, not_ripped: u32, settings: &Settings) -> Vec<String> {
+    let mut more = Vec::new();
+    if plan.kind == Kind::Movie && not_ripped > 0 {
+        let titles = match not_ripped {
+            1 => "1 more title long enough to be an episode. It was".to_string(),
+            n => format!("{n} more titles long enough to be episodes. They were"),
+        };
+        more.push(format!(
+            "The scan lists {titles} not ripped, because the disc was planned as a film. You can file what was \
+             ripped, or discard the job and remember the show: the disc is then planned as TV when you put it in \
+             again."
+        ));
+    }
+    if configured_root(settings.tv_root.as_deref()).is_none() {
+        more.push(NO_SHOWS_FOLDER.to_string());
+    }
+    more
+}
+
+/// The head line's words after the date on a show's sheet (sentence 1): `A TV disc that TheDiscDB does not know.`
+/// unless every line's numbers stand and the job is not held for tv_unmapped, then the open points, counted in words.
+pub(crate) fn head(doc: &ReviewDoc, answerable: usize, unanswerable: usize) -> String {
+    let lines: Vec<&EpisodeLine> = doc.titles.iter().filter_map(|title| title.episode.as_ref()).collect();
+    let known = !doc.reasons.contains(&ReviewReason::TvUnmapped)
+        && lines.iter().any(|line| !line.episodes.is_empty())
+        && lines.iter().all(|line| !line.suggested);
+    let disc = if known { "A TV disc." } else { "A TV disc that TheDiscDB does not know." };
+    format!("{disc} {}", open_words(answerable, unanswerable))
+}
+
+/// How many open points this sheet can answer and how many it cannot yet, counted in words (sentence 1).
+fn open_words(answerable: usize, unanswerable: usize) -> String {
+    match (answerable, unanswerable) {
+        (0, 0) => "Nothing is open.".to_string(),
+        (0, 1) => "One point is open and cannot be answered yet.".to_string(),
+        (0, b) => format!("{} points are open and cannot be answered yet.", capital(&spelled(b))),
+        (1, 0) => "One point needs your answer.".to_string(),
+        (a, 0) => format!("{} points need your answer.", capital(&spelled(a))),
+        (a, b) => format!("{} {} more cannot be answered yet.", open_words(a, 0), capital(&spelled(b))),
+    }
+}
+
+/// The identity point's rows on a show's sheet (sentence 3): its list numbered from 1, each with its mark; with no
+/// list, the identity as it stands.
+pub(crate) fn identity_rows(out: &mut String, indent: &str, identity: &DocIdentity) {
+    for (at, found) in identity.candidates.iter().enumerate() {
+        out.push_str(&format!("{indent}{}\n", listed_row(at + 1, found)));
+    }
+    if identity.candidates.is_empty() {
+        out.push_str(&format!("{indent}As it stands: {}.\n", identity_standing(identity)));
+    }
+}
+
+/// The text of `text` as the sheet's lines: one sentence per line.
+fn sentence_lines(out: &mut String, indent: &str, text: &str) {
+    for sentence in text.split_inclusive(". ") {
+        out.push_str(&format!("{indent}{}\n", sentence.trim_end()));
+    }
+}
+
+/// The episodes point's rows on a show's sheet: where the season came from (sentence 6), what the suggestions follow
+/// and where they start (7, 8) when a line is a suggestion, where to play a title (9), TMDb's silence (13), then the
+/// season (10), each title's line in `items`' order with its columns aligned (11), and what a line takes (12) when
+/// the point can be answered.
+pub(crate) fn show_rows(out: &mut String, indent: &str, doc: &ReviewDoc, show: &DocShow, point: &Point) {
+    let season_from = match (show.season_from, show.season) {
+        (_, None) | (SeasonFrom::Unknown, _) => "The season is not known.".to_string(),
+        (SeasonFrom::Name, Some(season)) => format!("The disc's name says season {season}."),
+        (SeasonFrom::Session, Some(season)) => format!("The disc before was season {season}."),
+        (SeasonFrom::Discdb, Some(season)) => format!("TheDiscDB says season {season}."),
+        (SeasonFrom::Answer, Some(season)) => format!("You answered season {season}."),
+    };
+    out.push_str(&format!("{indent}{season_from}\n"));
+    let titles: Vec<&DocTitle> = point
+        .items
+        .iter()
+        .filter_map(|id| doc.titles.iter().find(|title| title.items.iter().any(|item| &item.id == id)))
+        .collect();
+    if titles.iter().any(|title| title.episode.as_ref().is_some_and(|line| line.suggested)) {
+        let order = match show.order {
+            SuggestOrder::Source => "The suggestions follow the order of the disc's playlists",
+            SuggestOrder::TitleNumber => "The suggestions follow MakeMKV's title order",
+        };
+        out.push_str(&format!("{indent}{order}\n"));
+        let start = match show.after {
+            Some(after) => format!("and start after episode {after}, the last one taken by the disc before."),
+            None => "and start at episode 1: no earlier disc of this season is known.".to_string(),
+        };
+        out.push_str(&format!("{indent}{start}\n"));
+    }
+    if let Some(folder) = &show.play_from {
+        out.push_str(&format!("{indent}To check one, play it from: {folder}\n"));
+    }
+    if let Some(missing) = &show.tmdb_missing {
+        sentence_lines(out, indent, missing);
+    }
+    out.push('\n');
+    match show.season {
+        Some(season) => out.push_str(&format!("{indent}Season?     [Enter = {season}]\n")),
+        None => out.push_str(&format!("{indent}Season?  Type a number, or 0 for the specials.\n")),
+    }
+    let rows: Vec<[String; 6]> = titles.iter().map(|title| row_parts(title, show)).collect();
+    // The title, length, numbers and names columns are padded to their widest; an empty column is left out.
+    let widths: Vec<usize> =
+        (0..4).map(|column| rows.iter().map(|row| row[column].chars().count()).max().unwrap_or(0)).collect();
+    for row in &rows {
+        let mut text = String::new();
+        for (column, part) in row.iter().enumerate() {
+            let width = widths.get(column).copied();
+            if width == Some(0) || (width.is_none() && part.is_empty()) {
+                continue;
+            }
+            if !text.is_empty() {
+                text.push_str("   ");
+            }
+            text.push_str(&format!("{part:<width$}", width = width.unwrap_or(0)));
+        }
+        out.push_str(&format!("{indent}{}\n", text.trim_end()));
+    }
+    if point.answerable {
+        out.push_str(&format!("{indent}{EACH_TITLE}\n"));
+    }
+}
+
+/// The `Files as:` line of a show's sheet (sentence 18): the first line's file in the lines' order, and how many more
+/// lines have one; None when no line has a file.
+pub(crate) fn files_line(doc: &ReviewDoc) -> Option<String> {
+    let files: Vec<&String> =
+        line_order(&doc.titles).iter().filter_map(|title| title.episode.as_ref()?.file.as_ref()).collect();
+    let (first, rest) = files.split_first()?;
+    Some(match rest.len() {
+        0 => format!("Files as: {first}"),
+        more => format!("Files as: {first}  and {more} more"),
+    })
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use crate::decision::{Confidences, Disposition, FileDecision};
+    use crate::disc::{disc, Disc};
+    use crate::job::{Held, State};
+    use crate::naming::NamedPath;
+    use crate::tracks::audio::AudioDecision;
+    use crate::tracks::layout::Layout;
+    use crate::tracks::subtitle::{SubtitleCase, SubtitleDecision};
+    use crate::lang::wanted_languages;
+    use crate::lookup::name::disc_name;
+    use crate::lookup::tmdb::{
+        TmdbEpisode, TmdbIdentity, TmdbKind, TmdbRecord, TmdbSearch, TmdbSearchResult, TmdbSeason,
+    };
+    use crate::lookup::{Identity, IdentityStep, Kind, RuntimeFacts};
+    use crate::plan::tv::{AssignedEpisode, Episode, SeasonSession};
+    use crate::plan::{KindSource, Mode, Plan, PlanEvidence, PlannedRole, PlannedTitle};
+    use crate::record::{JobRecord, TitleRecord, JOB_FORMAT};
+    use crate::review::ReviewReason;
+    use crate::review_doc::{build, render, DocInputs, ItemKind, PointKind, ReviewDoc, ReviewWith, RipCheck, SeasonFrom};
+    use crate::robot::parse;
+    use crate::settings::Settings;
+    use crate::testsupport::scan_text;
+
+    const SHOW: i64 = 900401;
+    const FINGERPRINT: &str = "FP-THIS";
+    const OTHER: &str = "FP-OTHER";
+    /// 14 Dec 2026, 09:00 UTC.
+    const HELD_UNIX: u64 = 1_797_238_800;
+
+    const VIDEO: &[(u32, &str)] =
+        &[(1, "Video"), (5, "V_MPEG4/ISO/AVC"), (6, "Mpeg4"), (7, "Mpeg4 AVC High@L4.1"), (19, "1920x1080")];
+    const ENG_AC3: &[(u32, &str)] =
+        &[(1, "Audio"), (3, "eng"), (5, "A_AC3"), (6, "DD"), (7, "Dolby Digital"), (14, "6")];
+
+    /// A synthetic Blu-ray of `titles`: (scan title, length, playlist number), each with video and one English track,
+    /// one chapter and its own one-clip segment map (the playlist number).
+    fn bluray(titles: &[(u32, &str, u32)]) -> Disc {
+        let streams: &[(u32, &[(u32, &str)])] = &[(0, VIDEO), (1, ENG_AC3)];
+        let attrs: Vec<(u32, Vec<(u32, String)>)> = titles
+            .iter()
+            .map(|(number, length, playlist)| {
+                let attrs = vec![
+                    (8, "1".to_string()),
+                    (9, length.to_string()),
+                    (11, "1000000000".to_string()),
+                    (16, format!("{playlist:05}.mpls")),
+                    (26, playlist.to_string()),
+                ];
+                (*number, attrs)
+            })
+            .collect();
+        let borrowed: Vec<(u32, Vec<(u32, &str)>)> = attrs
+            .iter()
+            .map(|(number, attrs)| (*number, attrs.iter().map(|(id, value)| (*id, value.as_str())).collect()))
+            .collect();
+        let titles: Vec<(u32, &[(u32, &str)], &[(u32, &[(u32, &str)])])> =
+            borrowed.iter().map(|(number, attrs)| (*number, attrs.as_slice(), streams)).collect();
+        disc(&parse(&scan_text(&[(1, "Blu-ray disc")], &titles))).unwrap()
+    }
+
+    /// The key of scan title `number` on `disc`: `t<NN>-<playlist>`.
+    fn key(disc: &Disc, number: u32) -> String {
+        let playlist = disc.titles[&number].segment_map.clone();
+        format!("t{number:02}-{:0>5}", playlist)
+    }
+
+    fn show_identity() -> TmdbIdentity {
+        TmdbIdentity { kind: TmdbKind::Tv, id: SHOW }
+    }
+
+    fn suggestion(season: Option<u32>, episodes: Vec<u32>) -> PlannedRole {
+        PlannedRole::Episode(Episode { season, episodes, name: None })
+    }
+
+    /// A plan of `kind` over `ripped` (each with its planned role and whether it is a suggestion), named `name`.
+    fn plan(disc: &Disc, kind: Kind, ripped: &[(u32, PlannedRole, bool)], name: Option<&str>) -> Plan {
+        let titles = ripped
+            .iter()
+            .map(|(number, role, suggested)| {
+                let title = &disc.titles[number];
+                PlannedTitle {
+                    key: key(disc, *number),
+                    title: *number,
+                    role: role.clone(),
+                    seconds: title.seconds,
+                    size: title.size,
+                    source_file: title.source_file.clone(),
+                    suggested: *suggested,
+                    remembered: false,
+                }
+            })
+            .collect();
+        let tmdb = match kind {
+            Kind::Tv => show_identity(),
+            Kind::Movie => TmdbIdentity { kind: TmdbKind::Movie, id: 900403 },
+        };
+        Plan {
+            identity: Identity {
+                step: IdentityStep::TmdbSeveral,
+                confidence: 0.50,
+                tmdb: Some(tmdb),
+                title: Some("Made Up".to_string()),
+                year: Some(2005),
+                original_language: Some("en".to_string()),
+                review: Some(ReviewReason::IdentityAmbiguous),
+                plausible: vec![],
+                runtime_check: None,
+                lookup_pending: false,
+                evidence: vec![],
+            },
+            kind,
+            kind_source: KindSource::Structure,
+            titles,
+            mode: Mode::Direct,
+            identity_confidence: 0.50,
+            title_confidence: 0.60,
+            reviews: vec![],
+            notes: vec![],
+            wanted: wanted_languages(Some("en")),
+            session: None,
+            evidence: PlanEvidence {
+                name: name.and_then(|name| disc_name(None, Some(name))),
+                candidates: vec![],
+                groups: vec![],
+                rivals: vec![],
+                title_rule: None,
+                labels: vec![],
+                discdb_matches: vec![],
+                runtime: RuntimeFacts::default(),
+                sentences: vec![],
+            },
+        }
+    }
+
+    /// A job held at the gate with `plan`'s titles ripped and no decision.
+    fn held(disc: &Disc, plan: Plan) -> JobRecord {
+        let titles = plan
+            .titles
+            .iter()
+            .enumerate()
+            .map(|(at, planned)| TitleRecord {
+                key: planned.key.clone(),
+                scan_title: planned.title,
+                rip_index: Some(at as u32),
+                attempts: 1,
+                verified: true,
+                verify_failures: 0,
+                read_errors: vec![],
+                rip_reviews: vec![],
+                decision: None,
+                filed: None,
+                in_library: None,
+                rip_started_ms: None,
+                copy_index: None,
+            })
+            .collect();
+        let _ = disc;
+        JobRecord {
+            format: JOB_FORMAT.to_string(),
+            id: "job-1".to_string(),
+            fingerprint: FINGERPRINT.to_string(),
+            disc_id: None,
+            drive: "drive-0".to_string(),
+            created_unix: HELD_UNIX - 900,
+            updated_unix: HELD_UNIX,
+            state: State::NeedsReview { held: Held::DispositionGate },
+            message: None,
+            rip_again: false,
+            profile: "job.mmcp.xml".to_string(),
+            plan: Some(plan),
+            titles,
+            filed_unix: None,
+            collisions: vec![],
+            notes: vec![],
+            tuning_copy: None,
+            rip_deleted_unix: None,
+            copy_read_failures: 0,
+        }
+    }
+
+    /// The English names of the episodes the design's example shows.
+    const NAMES: [(u32, &str); 8] = [
+        (12, "Twelve"),
+        (13, "Thirteen"),
+        (14, "Fourteen"),
+        (15, "Fifteen"),
+        (16, "Sixteen"),
+        (17, "Seventeen"),
+        (18, "Eighteen"),
+        (19, "Nineteen"),
+    ];
+
+    /// The show's record with `season`: 22 episodes of 22 minutes, episode 18 of 30, named `Made Up <n>` and, for 12
+    /// to 19, `Made Up Twelve` and so on.
+    fn show_record(season: u32) -> TmdbRecord {
+        let episodes = (1..=22)
+            .map(|number| {
+                let word = NAMES.iter().find(|(n, _)| *n == number).map_or(number.to_string(), |(_, w)| w.to_string());
+                TmdbEpisode {
+                    episode_number: number,
+                    name: Some(format!("Made Up {word}")),
+                    runtime: Some(if number == 18 { 30 } else { 22 }),
+                }
+            })
+            .collect();
+        TmdbRecord {
+            identity: show_identity(),
+            title: "Made Up".to_string(),
+            original_title: "Made Up".to_string(),
+            year: Some(2005),
+            original_language: Some("en".to_string()),
+            runtime: None,
+            imdb_id: None,
+            tvdb_id: None,
+            seasons: vec![TmdbSeason { season_number: season, episode_count: Some(22), episodes }],
+        }
+    }
+
+    /// A season session of the show holding `episodes` from the disc `fingerprint`.
+    fn session(season: u32, fingerprint: &str, episodes: std::ops::RangeInclusive<u32>) -> SeasonSession {
+        let mut held = SeasonSession::new(SHOW, season, Some(22));
+        held.discs.push(fingerprint.to_string());
+        held.assigned = episodes
+            .map(|episode| AssignedEpisode { episode, fingerprint: fingerprint.to_string(), title: episode })
+            .collect();
+        held
+    }
+
+    fn result(kind: TmdbKind, id: i64, title: &str, day: &str) -> TmdbSearchResult {
+        let (name, date) = (Some(title.to_string()), Some(day.to_string()));
+        let movie = kind == TmdbKind::Movie;
+        TmdbSearchResult {
+            media_type: kind.as_str().to_string(),
+            id,
+            title: if movie { name.clone() } else { None },
+            name: if movie { None } else { name.clone() },
+            original_title: if movie { name.clone() } else { None },
+            original_name: if movie { None } else { name },
+            release_date: if movie { date.clone() } else { None },
+            first_air_date: if movie { None } else { date },
+        }
+    }
+
+    /// What a test hands `build` beside the record and the scan.
+    struct Given {
+        with: ReviewWith,
+        tmdb: Option<TmdbRecord>,
+        tmdb_missing: Option<String>,
+        sessions: Vec<SeasonSession>,
+        session_order: Vec<i64>,
+        settings: Settings,
+        search: Option<TmdbSearch>,
+        all: bool,
+    }
+
+    impl Default for Given {
+        fn default() -> Given {
+            Given {
+                with: ReviewWith::default(),
+                tmdb: Some(show_record(3)),
+                tmdb_missing: None,
+                sessions: vec![],
+                session_order: vec![],
+                settings: Settings { tv_root: Some(r"M:\Shows".to_string()), ..Settings::default() },
+                search: None,
+                all: false,
+            }
+        }
+    }
+
+    /// The document of `record` over `disc`, each title staged at `S:\staging\job-1\rip\<key>\title.mkv`.
+    fn sheet(record: &JobRecord, disc: &Disc, given: &Given) -> ReviewDoc {
+        let staged: BTreeMap<String, String> = record
+            .titles
+            .iter()
+            .map(|title| (title.key.clone(), format!(r"S:\staging\job-1\rip\{}\title.mkv", title.key)))
+            .collect();
+        let none = BTreeMap::new();
+        build(&DocInputs {
+            record,
+            disc,
+            staged: &staged,
+            lines: &BTreeMap::new(),
+            unread: &BTreeMap::new(),
+            collisions: &none,
+            nothing_at: &BTreeSet::new(),
+            all: given.all,
+            rip: RipCheck::Kept,
+            search: given.search.as_ref(),
+            with: given.with.clone(),
+            tmdb: given.tmdb.as_ref(),
+            tmdb_missing: given.tmdb_missing.as_deref(),
+            sessions: &given.sessions,
+            session_order: &given.session_order,
+            settings: &given.settings,
+        })
+        .unwrap()
+    }
+
+    /// The episodes of each title's line, in the record's order.
+    fn lines(doc: &ReviewDoc) -> Vec<Vec<u32>> {
+        doc.titles.iter().map(|title| title.episode.as_ref().unwrap().episodes.clone()).collect()
+    }
+
+    /// Three 22-minute titles, 0 to 2, in playlist order, planned as unmapped suggestions of season 3, episodes 1 to 3
+    /// (stale: made before another disc took them), on a disc named for season 3.
+    fn three() -> (Disc, JobRecord) {
+        let disc = bluray(&[(0, "0:22:00", 1), (1, "0:22:00", 2), (2, "0:22:00", 3)]);
+        let ripped: Vec<(u32, PlannedRole, bool)> =
+            (0..3).map(|number| (number, suggestion(Some(3), vec![number + 1]), true)).collect();
+        let mut planned = plan(&disc, Kind::Tv, &ripped, Some("MADE_UP_S3_D2"));
+        planned.reviews = vec![ReviewReason::TvUnmapped];
+        let record = held(&disc, planned);
+        (disc, record)
+    }
+
+    /// The design's example (part 8.1): seven ripped titles in playlist order 3, 2, 1, 0, 7, 6, 5, and title 4, a
+    /// short extra that was not ripped.
+    fn example() -> (Disc, JobRecord, Given) {
+        let disc = bluray(&[
+            (0, "0:22:12", 13),
+            (1, "0:21:40", 12),
+            (2, "0:22:05", 11),
+            (3, "0:44:10", 10),
+            (4, "0:08:02", 20),
+            (5, "0:27:15", 16),
+            (6, "0:30:02", 15),
+            (7, "0:21:58", 14),
+        ]);
+        let ripped: Vec<(u32, PlannedRole, bool)> = [0, 1, 2, 3, 5, 6, 7]
+            .iter()
+            .enumerate()
+            .map(|(at, number)| (*number, suggestion(Some(3), vec![at as u32 + 1]), true))
+            .collect();
+        let mut planned = plan(&disc, Kind::Tv, &ripped, Some("MADE_UP_S3_D2"));
+        planned.reviews = vec![ReviewReason::IdentityAmbiguous, ReviewReason::TvUnmapped];
+        let shows = [TmdbIdentity { kind: TmdbKind::Tv, id: 900402 }, show_identity()];
+        planned.identity.plausible = vec![shows[1], shows[0], TmdbIdentity { kind: TmdbKind::Movie, id: 900403 }];
+        let record = held(&disc, planned);
+        let search = TmdbSearch {
+            results: vec![
+                result(TmdbKind::Tv, SHOW, "Made Up", "2005-09-01"),
+                result(TmdbKind::Tv, 900402, "Made Up", "2001-03-01"),
+                result(TmdbKind::Movie, 900403, "Made Up", "1999-06-01"),
+            ],
+        };
+        let given = Given {
+            sessions: vec![session(3, OTHER, 1..=11)],
+            session_order: vec![SHOW],
+            search: Some(search),
+            ..Given::default()
+        };
+        (disc, record, given)
+    }
+
+    #[test]
+    fn the_sheet_of_an_unknown_tv_disc_is_the_designs_example() {
+        let (disc, record, given) = example();
+        let doc = sheet(&record, &disc, &given);
+        let text = render(&doc);
+        let expected = r#"Held since 14 Dec. A TV disc that TheDiscDB does not know. Two points need your answer.
+
+1. Which show: TMDb has two shows and one film called "Made Up".
+   1. TV show   Made Up (2005)   TMDb 900401   <- the show of the last disc you filed with this name
+   2. TV show   Made Up (2001)   TMDb 900402
+   3. film   Made Up (1999)   TMDb 900403
+
+2. Episodes: 7 titles are long enough to be episodes.
+   The disc's name says season 3.
+   The suggestions follow the order of the disc's playlists
+   and start after episode 11, the last one taken by the disc before.
+   To check one, play it from: S:\staging\job-1\rip
+
+   Season?     [Enter = 3]
+   title 3   44:10   episodes 12-13   "Made Up Twelve" / "Made Up Thirteen"   TMDb 22 + 22 min
+   title 2   22:05   episode 14       "Made Up Fourteen"                      TMDb 22 min
+   title 1   21:40   episode 15       "Made Up Fifteen"                       TMDb 22 min
+   title 0   22:12   episode 16       "Made Up Sixteen"                       TMDb 22 min
+   title 7   21:58   episode 17       "Made Up Seventeen"                     TMDb 22 min
+   title 6   30:02   episode 18       "Made Up Eighteen"                      TMDb 30 min
+   title 5   27:15   episode 19       "Made Up Nineteen"                      TMDb 22 min   length does not fit
+   Each title:  Enter = as shown   a number, or 12-13 for two   s2e5 for another season   n not wanted
+
+Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E12-E13.mkv  and 6 more
+"#;
+        assert_eq!(text, expected, "\n{text}");
+        // What the sheet is made of.
+        assert!(doc.tv);
+        let show = doc.show.as_ref().unwrap();
+        assert_eq!((show.season, show.season_from, show.start, show.after), (Some(3), SeasonFrom::Name, 12, Some(11)));
+        assert_eq!(show.listed.len(), 22);
+        assert_eq!(doc.not_ripped, 0);
+        let five = doc.titles.iter().find(|title| title.scan_title == 5).unwrap().episode.clone().unwrap();
+        assert_eq!((five.episodes, five.suggested, five.fits), (vec![19], true, Some(false)));
+        let file = r"M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E14 - Made Up Fourteen.mkv";
+        let two = doc.titles.iter().find(|title| title.scan_title == 2).unwrap();
+        assert_eq!(two.episode.as_ref().unwrap().file.as_deref(), Some(file));
+        assert_eq!(episode_row(two, show), r#"title 2   22:05   episode 14   "Made Up Fourteen"   TMDb 22 min"#);
+        let items = doc.titles.iter().flat_map(|title| &title.items);
+        let episodes: Vec<&str> = items.map(|item| item.id.as_str()).collect();
+        assert_eq!(episodes.len(), 7);
+        assert!(doc.titles.iter().flat_map(|title| &title.items).all(|item| item.kind == ItemKind::Episode));
+        assert_eq!(doc.identity.default, Some(0));
+    }
+
+    #[test]
+    fn suggestions_are_made_from_the_sessions_given_not_the_plans() {
+        let (disc, record) = three();
+        let given = Given { sessions: vec![session(3, OTHER, 1..=3)], ..Given::default() };
+        let doc = sheet(&record, &disc, &given);
+        assert_eq!(lines(&doc), vec![vec![4], vec![5], vec![6]]);
+        let show = doc.show.as_ref().unwrap();
+        assert_eq!((show.start, show.after), (4, Some(3)));
+    }
+
+    #[test]
+    fn the_discs_own_entries_in_a_session_are_left_out() {
+        let (disc, record) = three();
+        let given = Given { sessions: vec![session(3, FINGERPRINT, 1..=3)], ..Given::default() };
+        let doc = sheet(&record, &disc, &given);
+        assert_eq!(lines(&doc), vec![vec![1], vec![2], vec![3]]);
+        let show = doc.show.as_ref().unwrap();
+        assert_eq!((show.start, show.after), (1, None));
+    }
+
+    #[test]
+    fn a_number_that_stands_is_kept_and_skipped_by_the_suggestions() {
+        let (disc, mut record) = three();
+        let plan = record.plan.as_mut().unwrap();
+        plan.titles[0].role = suggestion(Some(3), vec![2]);
+        plan.titles[0].suggested = false;
+        let doc = sheet(&record, &disc, &Given::default());
+        assert_eq!(lines(&doc), vec![vec![2], vec![1], vec![3]]);
+        let first = doc.titles[0].episode.as_ref().unwrap();
+        assert!(!first.suggested);
+        assert!(doc.titles[1].episode.as_ref().unwrap().suggested);
+        assert_eq!(doc.titles[0].items[0].stands, "2");
+        assert_eq!(doc.titles[1].items[0].stands, "");
+    }
+
+    #[test]
+    fn with_no_earlier_disc_the_sheet_starts_at_1_and_says_so() {
+        let (disc, record) = three();
+        let doc = sheet(&record, &disc, &Given::default());
+        let show = doc.show.as_ref().unwrap();
+        assert_eq!((show.start, show.after), (1, None));
+        let text = render(&doc);
+        assert!(text.contains("\n   and start at episode 1: no earlier disc of this season is known.\n"), "{text}");
+    }
+
+    #[test]
+    fn a_season_given_with_the_request_is_the_sheets_season() {
+        let (disc, record) = three();
+        let with = ReviewWith { identity: None, season: Some(2) };
+        let given = Given { with, tmdb: Some(show_record(2)), ..Given::default() };
+        let doc = sheet(&record, &disc, &given);
+        let show = doc.show.as_ref().unwrap();
+        assert_eq!((show.season, show.season_from), (Some(2), SeasonFrom::Answer));
+        assert!(doc.titles.iter().all(|title| title.episode.as_ref().unwrap().season == Some(2)));
+        let text = render(&doc);
+        assert!(text.contains("\n   You answered season 2.\n"), "{text}");
+        assert!(text.contains("\n   Season?     [Enter = 2]\n"), "{text}");
+    }
+
+    #[test]
+    fn the_season_says_where_it_came_from() {
+        let disc = bluray(&[(0, "0:22:00", 1), (1, "0:22:00", 2), (2, "0:22:00", 3)]);
+        let ripped = |season: Option<u32>, suggested: bool| -> Vec<(u32, PlannedRole, bool)> {
+            (0..3).map(|number| (number, suggestion(season, vec![number + 1]), suggested)).collect()
+        };
+        let case = |ripped: Vec<(u32, PlannedRole, bool)>, name: Option<&str>, sessions: Vec<SeasonSession>| {
+            let record = held(&disc, plan(&disc, Kind::Tv, &ripped, name));
+            // With `all`, the episodes point is shown when every number stands.
+            let doc = sheet(&record, &disc, &Given { sessions, tmdb: None, all: true, ..Given::default() });
+            let show = doc.show.clone().unwrap();
+            (show.season, show.season_from, render(&doc))
+        };
+        let (season, from, text) = case(ripped(Some(3), true), Some("MADE_UP_S3_D2"), vec![]);
+        assert_eq!((season, from), (Some(3), SeasonFrom::Name));
+        assert!(text.contains("\n   The disc's name says season 3.\n"), "{text}");
+        let (season, from, text) = case(ripped(None, true), None, vec![session(4, OTHER, 1..=2)]);
+        assert_eq!((season, from), (Some(4), SeasonFrom::Session));
+        assert!(text.contains("\n   The disc before was season 4.\n"), "{text}");
+        let (season, from, text) = case(ripped(Some(1), false), None, vec![]);
+        assert_eq!((season, from), (Some(1), SeasonFrom::Discdb));
+        assert!(text.contains("\n   TheDiscDB says season 1.\n"), "{text}");
+        let (season, from, text) = case(ripped(None, true), None, vec![]);
+        assert_eq!((season, from), (None, SeasonFrom::Unknown));
+        assert!(text.contains("\n   The season is not known.\n"), "{text}");
+        assert!(text.contains("\n   Season?  Type a number, or 0 for the specials.\n"), "{text}");
+    }
+
+    #[test]
+    fn without_tmdbs_season_the_lines_show_lengths_and_numbers_only() {
+        let (disc, record) = three();
+        let given = Given { tmdb: None, tmdb_missing: Some("timed out".to_string()), ..Given::default() };
+        let doc = sheet(&record, &disc, &given);
+        let show = doc.show.as_ref().unwrap();
+        assert!(show.listed.is_empty());
+        assert!(doc.titles.iter().all(|title| title.episode.as_ref().unwrap().fits.is_none()));
+        let text = render(&doc);
+        let missing = "TMDb did not answer (timed out), so episode names and running times are not shown. You can \
+                       still type the numbers, or come back later.";
+        assert_eq!(show.tmdb_missing.as_deref(), Some(missing));
+        let missing = "\n   TMDb did not answer (timed out), so episode names and running times are not shown.\n";
+        assert!(text.contains(missing), "{text}");
+        assert!(text.contains("\n   title 0   22:00   episode 1\n"), "{text}");
+    }
+
+    #[test]
+    fn a_show_with_a_stored_session_is_first_and_the_default() {
+        let (disc, record) = three();
+        let search = TmdbSearch {
+            results: vec![
+                result(TmdbKind::Movie, 900001, "Made Up", "1999-01-01"),
+                result(TmdbKind::Tv, 900402, "Made Up", "2001-01-01"),
+                result(TmdbKind::Tv, SHOW, "Made Up", "2005-01-01"),
+            ],
+        };
+        let given = Given { search: Some(search.clone()), session_order: vec![SHOW], ..Given::default() };
+        let doc = sheet(&record, &disc, &given);
+        let ids: Vec<(i64, bool)> = doc.identity.candidates.iter().map(|each| (each.id, each.last_filed)).collect();
+        assert_eq!(ids, vec![(SHOW, true), (900001, false), (900402, false)]);
+        assert_eq!(doc.identity.default, Some(0));
+        let given = Given { search: Some(search.clone()), session_order: vec![900402, SHOW], ..Given::default() };
+        let doc = sheet(&record, &disc, &given);
+        let ids: Vec<(i64, bool)> = doc.identity.candidates.iter().map(|each| (each.id, each.last_filed)).collect();
+        assert_eq!(ids, vec![(900402, true), (900001, false), (SHOW, false)]);
+        // With no stored session there is no default.
+        let doc = sheet(&record, &disc, &Given { search: Some(search), ..Given::default() });
+        assert_eq!(doc.identity.default, None);
+        assert!(doc.identity.candidates.iter().all(|each| !each.last_filed));
+    }
+
+    #[test]
+    fn a_sheet_built_for_a_film_on_a_tv_plan_offers_film_roles() {
+        let disc = bluray(&[(0, "0:22:00", 1), (1, "0:22:00", 2), (2, "0:22:00", 3), (3, "2:10:00", 4)]);
+        let ripped: Vec<(u32, PlannedRole, bool)> =
+            (0..3).map(|number| (number, suggestion(Some(3), vec![number + 1]), true)).collect();
+        let mut planned = plan(&disc, Kind::Tv, &ripped, None);
+        planned.reviews = vec![ReviewReason::TvUnmapped];
+        let record = held(&disc, planned);
+        let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900403 };
+        let given = Given { with: ReviewWith { identity: Some(film), season: None }, tmdb: None, ..Given::default() };
+        let doc = sheet(&record, &disc, &given);
+        assert!(!doc.tv);
+        assert!(doc.show.is_none());
+        let items: Vec<(ItemKind, Vec<String>)> =
+            doc.titles.iter().flat_map(|title| &title.items).map(|item| (item.kind, item.answers.clone())).collect();
+        let film_words: Vec<String> = ["feature", "cut", "not_wanted"].iter().map(|word| word.to_string()).collect();
+        assert_eq!(items, vec![(ItemKind::Title, film_words.clone()); 3]);
+        assert_eq!(doc.not_ripped, 1);
+        let text = render(&doc);
+        let remember = "If the film is a title that was not ripped, discard the job and remember the film: the disc is \
+                        then planned as a film when you put it in again.";
+        assert!(text.contains(&format!("\n   {remember}\n")), "{text}");
+        let titles = doc.points.iter().find(|point| point.kind == PointKind::Titles).unwrap();
+        assert!(titles.sentence.ends_with(remember), "{}", titles.sentence);
+        assert!(titles.answerable);
+    }
+
+    #[test]
+    fn a_sheet_built_for_a_show_on_a_film_plan_offers_episodes_and_counts_what_was_not_ripped() {
+        let disc = bluray(&[(0, "1:28:00", 1), (1, "0:44:00", 2), (2, "0:44:00", 3), (3, "0:44:00", 4)]);
+        let feature = PlannedRole::Feature { edition: None, theatrical: true };
+        let record = held(&disc, plan(&disc, Kind::Movie, &[(0, feature, false)], None));
+        let given = Given { with: ReviewWith { identity: Some(show_identity()), season: Some(1) }, ..Given::default() };
+        let doc = sheet(&record, &disc, &given);
+        assert!(doc.tv);
+        let items: Vec<ItemKind> = doc.titles.iter().flat_map(|title| &title.items).map(|item| item.kind).collect();
+        assert_eq!(items, vec![ItemKind::Episode]);
+        assert_eq!(doc.not_ripped, 3);
+        let text = render(&doc);
+        assert!(text.contains("\n   The scan lists 3 more titles long enough to be episodes.\n"), "{text}");
+        assert!(text.contains("\n   They were not ripped, because the disc was planned as a film.\n"), "{text}");
+        assert!(
+            text.contains(
+                "\n   You can file what was ripped, or discard the job and remember the show: the disc is then planned \
+                 as TV when you put it in again.\n"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_tv_job_with_no_shows_folder_has_no_file_names_and_says_why() {
+        let (disc, record) = three();
+        let doc = sheet(&record, &disc, &Given { settings: Settings::default(), ..Given::default() });
+        let show = doc.show.as_ref().unwrap();
+        assert_eq!(show.naming, None);
+        assert!(doc.titles.iter().all(|title| title.episode.as_ref().unwrap().file.is_none()));
+        let text = render(&doc);
+        let why = "\n   Nothing was filed: no Shows folder is set.\n   Set tv_root and file the job again.\n";
+        assert!(text.contains(why), "{text}");
+        assert!(!text.contains("Files as:"), "{text}");
+    }
+
+    #[test]
+    fn the_identity_point_of_a_tv_job_can_be_answered() {
+        let disc = bluray(&[(0, "0:22:00", 1), (1, "0:22:00", 2)]);
+        let ripped: Vec<(u32, PlannedRole, bool)> =
+            (0..2).map(|number| (number, suggestion(Some(1), vec![number + 1]), false)).collect();
+        let mut planned = plan(&disc, Kind::Tv, &ripped, None);
+        planned.identity.review = None;
+        let record = held(&disc, planned);
+        let doc = sheet(&record, &disc, &Given { all: true, tmdb: Some(show_record(1)), ..Given::default() });
+        let identity = doc.points.iter().find(|point| point.kind == PointKind::Identity).unwrap();
+        assert!(identity.answerable, "{identity:?}");
+        // The numbers of a mapped disc stand, and its sheet says it is known.
+        assert!(doc.titles.iter().all(|title| !title.episode.as_ref().unwrap().suggested));
+        assert!(render(&doc).starts_with("Held since 14 Dec. A TV disc. "), "{}", render(&doc));
+    }
+
+    #[test]
+    fn the_file_of_a_line_is_naming_tv_paths() {
+        let (disc, record, given) = example();
+        let doc = sheet(&record, &disc, &given);
+        let show = doc.show.as_ref().unwrap();
+        let first = r"M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E12-E13.mkv";
+        assert_eq!(episode_path(show, Some(3), &[12, 13]).as_deref(), Some(first));
+        assert_eq!(episode_path(show, None, &[12]), None);
+        assert_eq!(episode_path(show, Some(3), &[]), None);
+        // Another season's episode carries no name: the sheet holds only its own season's list.
+        let other = r"M:\Shows\Made Up (2005) {tmdb-900401}\Season 02\Made Up (2005) - S02E05.mkv";
+        assert_eq!(episode_path(show, Some(2), &[5]).as_deref(), Some(other));
+    }
+
+    /// A decision for scan title `number` of `disc` whose final path is `path`, with no track.
+    fn decided(disc: &Disc, number: u32, path: &str) -> FileDecision {
+        let audio = AudioDecision {
+            kept: vec![],
+            dropped: vec![],
+            reference: None,
+            verdict_reference: None,
+            notes: vec![],
+            reviews: vec![],
+            confidence: 1.0,
+            description_alignment: None,
+            menu: Vec::new(),
+        };
+        let subtitles = SubtitleDecision {
+            kept: vec![],
+            dropped: vec![],
+            set_aside: vec![],
+            full: vec![],
+            groups: vec![],
+            dialogue_group: None,
+            dialogue_pick: None,
+            pairs: vec![],
+            case: SubtitleCase::NoEnglish,
+            confidence: 1.0,
+            notes: vec![],
+            reviews: vec![],
+        };
+        FileDecision {
+            title_key: key(disc, number),
+            audio,
+            subtitles,
+            layout: Layout { tracks: vec![], chapters_kept: true },
+            resolution: Some("1080p".to_string()),
+            edition: None,
+            path: Some(NamedPath { root: "X:/decided".to_string(), components: vec![], path: path.to_string() }),
+            copy: None,
+            unlisted: None,
+            confidences: Confidences { identity: 1.0, title: 1.0, track: 1.0 },
+            reviews: vec![],
+            notes: vec![],
+            read_errors: vec![],
+            disposition: Disposition::NeedsReview,
+        }
+    }
+
+    /// Season 3's path of `file` under the example show's folder.
+    fn shows_path(file: &str) -> String {
+        format!(r"M:\Shows\Made Up (2005) {{tmdb-900401}}\Season 03\Made Up (2005) - {file}.mkv")
+    }
+
+    /// Fix round 1, finding 1: a title the plan does not want gets no number, the others take theirs as if it were
+    /// absent, its row reads `not wanted` (sentence 11), and it opens no point.
+    #[test]
+    fn a_title_not_wanted_is_not_suggested_a_number_and_opens_nothing() {
+        let (disc, mut record) = three();
+        record.plan.as_mut().unwrap().titles[1].role = PlannedRole::NotWanted;
+        record.plan.as_mut().unwrap().titles[1].suggested = false;
+        let doc = sheet(&record, &disc, &Given::default());
+        assert_eq!(lines(&doc), vec![vec![1], vec![], vec![2]]);
+        let show = doc.show.as_ref().unwrap();
+        assert_eq!(episode_row(&doc.titles[1], show), "title 1   22:00   not wanted");
+        let item = &doc.titles[1].items[0];
+        assert_eq!((item.kind, item.stands.as_str()), (ItemKind::Episode, "not_wanted"));
+        assert!(!waits_for_an_answer(item));
+        let text = render(&doc);
+        assert!(text.contains("\n   title 1   22:00   not wanted\n"), "{text}");
+        // With the other two titles' numbers standing and no reason, nothing opens the episodes point.
+        let plan = record.plan.as_mut().unwrap();
+        plan.reviews = vec![];
+        plan.identity.review = None;
+        for at in [0, 2] {
+            plan.titles[at].suggested = false;
+        }
+        let doc = sheet(&record, &disc, &Given::default());
+        assert!(doc.points.iter().all(|point| point.kind != PointKind::Titles), "{:?}", doc.points);
+        assert_eq!(lines(&doc), vec![vec![1], vec![], vec![3]]);
+    }
+
+    /// T43-E17: the file of numbers that stand is what approving files: the decision's path, else the path named with
+    /// the plan's own episode name first; a suggestion's is `episode_path`'s.
+    #[test]
+    fn a_standing_line_shows_the_file_approving_files() {
+        let disc = bluray(&[(0, "0:22:00", 1), (1, "0:22:00", 2), (2, "0:22:00", 3)]);
+        let own = PlannedRole::Episode(Episode { season: Some(3), episodes: vec![2], name: Some("Own Name".into()) });
+        let ripped =
+            vec![(0, suggestion(Some(3), vec![1]), false), (1, own, false), (2, suggestion(Some(3), vec![3]), false)];
+        let mut record = held(&disc, plan(&disc, Kind::Tv, &ripped, Some("MADE_UP_S3_D2")));
+        record.titles[0].decision = Some(decided(&disc, 0, "X:/decided/first.mkv"));
+        let files = |doc: &ReviewDoc| -> Vec<Option<String>> {
+            doc.titles.iter().map(|title| title.episode.as_ref().unwrap().file.clone()).collect()
+        };
+        // The decision's path; the plan's own name; TMDb's name of a single episode.
+        let expected = vec![
+            Some("X:/decided/first.mkv".to_string()),
+            Some(shows_path("S03E02 - Own Name")),
+            Some(shows_path("S03E03 - Made Up 3")),
+        ];
+        assert_eq!(files(&sheet(&record, &disc, &Given::default())), expected);
+        // A sheet built for the plan's own identity, named with the request, is the same.
+        let with = ReviewWith { identity: Some(show_identity()), season: None };
+        assert_eq!(files(&sheet(&record, &disc, &Given { with, ..Given::default() })), expected);
+        // On a sheet built for another show the decision's path and the plan's name are not that show's: the file
+        // is `episode_path`'s, here none, as the other show's naming is not in hand.
+        let other = TmdbIdentity { kind: TmdbKind::Tv, id: 900402 };
+        let with = ReviewWith { identity: Some(other), season: None };
+        assert_eq!(files(&sheet(&record, &disc, &Given { with, ..Given::default() })), vec![None, None, None]);
+        // A suggested line with a decision is `episode_path`'s, not the decision's.
+        let (disc, mut record) = three();
+        record.titles[0].decision = Some(decided(&disc, 0, "X:/decided/first.mkv"));
+        let doc = sheet(&record, &disc, &Given::default());
+        assert_eq!(files(&doc)[0], Some(shows_path("S03E01 - Made Up 1")));
+    }
+
+    /// T43-E18: with jellyfin10_compat on and a TMDb ID that reads as a year, the show's folder carries the TVDB ID
+    /// from TMDb's record, as filing's does.
+    #[test]
+    fn a_year_like_show_id_takes_the_tvdb_tag_as_filing_does() {
+        let (disc, mut record) = three();
+        let year_like = TmdbIdentity { kind: TmdbKind::Tv, id: 1999 };
+        record.plan.as_mut().unwrap().identity.tmdb = Some(year_like);
+        let mut tmdb = show_record(3);
+        tmdb.identity = year_like;
+        tmdb.tvdb_id = Some(81189);
+        let root = Some(r"M:\Shows".to_string());
+        let settings = Settings { tv_root: root, jellyfin10_compat: true, ..Settings::default() };
+        let given = Given { tmdb: Some(tmdb.clone()), settings: settings.clone(), ..Given::default() };
+        let doc = sheet(&record, &disc, &given);
+        assert_eq!(doc.show.as_ref().unwrap().naming.as_ref().unwrap().tvdb, Some(81189));
+        let file = doc.titles[0].episode.as_ref().unwrap().file.clone().unwrap();
+        let (filed, _) = tv_path(r"M:\Shows", &tmdb.work(), 3, &[1], Some("Made Up 1"), None, &settings);
+        assert_eq!(file, filed.path);
+        assert!(file.contains(" [tvdbid-81189]"), "{file}");
+    }
+
+    /// A session that holds numbers past TMDb's list: the suggestions go on from its next free number, no line has a
+    /// mark where TMDb lists no such episode, and nothing panics.
+    #[test]
+    fn a_session_past_tmdbs_list_suggests_on_with_no_mark() {
+        let (disc, record) = three();
+        let given = Given { sessions: vec![session(3, OTHER, 1..=23)], ..Given::default() };
+        let doc = sheet(&record, &disc, &given);
+        assert_eq!(lines(&doc), vec![vec![24], vec![25], vec![26]]);
+        assert!(doc.titles.iter().all(|title| title.episode.as_ref().unwrap().fits.is_none()));
+        let show = doc.show.as_ref().unwrap();
+        assert_eq!((show.start, show.after), (24, Some(23)));
+        assert_eq!(episode_row(&doc.titles[0], show), "title 0   22:00   episode 24");
+    }
+
+    /// A two-episode title at the end of TMDb's list takes its last two episodes, and fits their running times.
+    #[test]
+    fn a_two_episode_title_at_the_end_of_tmdbs_list() {
+        let disc = bluray(&[(0, "0:44:00", 1)]);
+        let ripped = vec![(0, suggestion(Some(3), vec![1]), true)];
+        let record = held(&disc, plan(&disc, Kind::Tv, &ripped, Some("MADE_UP_S3_D2")));
+        let given = Given { sessions: vec![session(3, OTHER, 1..=20)], ..Given::default() };
+        let doc = sheet(&record, &disc, &given);
+        assert_eq!(lines(&doc), vec![vec![21, 22]]);
+        let line = doc.titles[0].episode.as_ref().unwrap();
+        assert_eq!(line.fits, Some(true));
+        let show = doc.show.as_ref().unwrap();
+        let row = episode_row(&doc.titles[0], show);
+        assert_eq!(row, "title 0   44:00   episodes 21-22   \"Made Up 21\" / \"Made Up 22\"   TMDb 22 + 22 min");
+    }
+}

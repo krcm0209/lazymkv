@@ -211,24 +211,27 @@ fn decided(h: &Harness, id: &str) -> bool {
     done || h.record(id).titles.iter().any(|title| title.decision.is_some())
 }
 
-/// The sentence 1 the titles point of an `episode_unlisted` hold starts with (T42-R2).
-const UNLISTED_HEAD: &str = "Titles: TheDiscDB gives an episode number that TMDb's season does not list.";
+/// The start of the episodes point of a show's sheet with three ripped titles (sentence 5 of phase 4 pull request 3),
+/// then sentence 1 of an `episode_unlisted` hold (T42-R2).
+const UNLISTED_HEAD: &str = "Episodes: 3 titles are long enough to be episodes. TheDiscDB gives an episode number \
+                             that TMDb's season does not list.";
 /// Sentence 2 of `tv-mapped-unlisted`: the fourth episode is not among the three the season answer lists.
 const UNLISTED_LINE: &str = "t02-00803: season 1, episode 4; TMDb lists 3 episodes in season 1.";
 
-/// Asserts the job is held for `episode_unlisted` alone, that its review document is Task 2's golden shape, and that
-/// nothing was filed under the Shows folder.
+/// Asserts the job is held for `episode_unlisted` alone, that its review document is a show's sheet whose episodes
+/// point can be answered, with one episode item per title (phase 4 pull request 3, Task 4), and that nothing was filed
+/// under the Shows folder.
 fn assert_held_for_the_unlisted_episode(h: &Harness, id: &str) {
     assert_eq!(h.state_of(id), "NeedsReview", "{:?}", h.record(id).message);
     assert_eq!(review_reasons(h, id), [vec![ReviewReason::EpisodeUnlisted]]);
     let mut c = Client::open(h);
     c.snapshot();
     let doc: ReviewDoc = serde_json::from_value(c.ok("review", json!({"job": id}))).expect("a review document");
-    assert_eq!(doc.only_discard, None);
     assert_eq!(doc.points.len(), 1, "{:?}", doc.points);
     let point = &doc.points[0];
     assert_eq!((point.kind, point.reasons.clone()), (PointKind::Titles, vec![ReviewReason::EpisodeUnlisted]));
-    assert!(!point.answerable && point.items.is_empty(), "{point:?}");
+    let items = ["t00-00801 episode", "t01-00802 episode", "t02-00803 episode"];
+    assert!(point.answerable && point.items == items, "{point:?}");
     assert!(point.sentence.starts_with(UNLISTED_HEAD), "{}", point.sentence);
     assert!(point.sentence.ends_with(UNLISTED_LINE), "{}", point.sentence);
     for name in names_in(&h.shows()) {

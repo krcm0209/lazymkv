@@ -59,6 +59,7 @@ fn point(kind: PointKind, reason: ReviewReason, sentence: &str, answerable: bool
         sentence: sentence.to_string(),
         answerable,
         items: items.iter().map(|each| each.id.clone()).collect(),
+        group: Vec::new(),
     }
 }
 
@@ -76,6 +77,7 @@ fn doc_of(points: Vec<Point>, items: Vec<Item>) -> ReviewDoc {
             tmdb: Some(TmdbIdentity { kind: TmdbKind::Movie, id: 900001 }),
             candidates: Vec::new(),
             searched: false,
+            default: None,
         },
         reasons: Vec::new(),
         notes: Vec::new(),
@@ -93,10 +95,12 @@ fn doc_of(points: Vec<Point>, items: Vec<Item>) -> ReviewDoc {
             final_path: Some(FINAL.to_string()),
             role: "feature".to_string(),
             items,
+            episode: None,
         }],
         cannot_refile: None,
-        only_discard: None,
         tv: false,
+        show: None,
+        not_ripped: 0,
     }
 }
 
@@ -1066,6 +1070,7 @@ fn titles_point(items: &[&Item]) -> Point {
         sentence: "Titles: made-up sentence.".to_string(),
         answerable: true,
         items: items.iter().map(|each| each.id.clone()).collect(),
+        group: Vec::new(),
     }
 }
 
@@ -1252,32 +1257,32 @@ fn input_that_ends_in_a_title_question_sends_nothing() {
     assert!(out.contains("That is not one of the choices.\n"), "{out}");
 }
 
-/// A TV job: its titles have no item, and the sheet ends with sentence 4.
+/// A TV job whose titles point has no item and cannot be answered yet, as a TV plan held after its copy is.
 fn tv_doc() -> ReviewDoc {
     let mut doc = doc_of(Vec::new(), Vec::new());
-    doc.only_discard = Some(review_doc::ONLY_DISCARD.to_string());
+    doc.tv = true;
     let mut point = titles_point(&[]);
     point.answerable = false;
     doc.points = vec![point];
     doc
 }
 
+/// The only-discard question is gone (phase 4 pull request 3, Task 4): a TV job is asked as any job is, and a point
+/// that cannot be answered yet is shown and not asked, so the last question is the first one.
 #[test]
-fn a_tv_job_is_only_asked_whether_to_discard_it() {
+fn a_tv_job_is_asked_as_any_job_is() {
     let doc = tv_doc();
     for stdin in ["n\n", "\n", ""] {
         let (code, out, err, requests) = review(&["review", JOB], &doc, vec![], stdin, true);
         assert_eq!((code, err.as_str()), (0, ""), "{stdin:?}");
         assert_eq!(requests, vec![review_request()], "{stdin:?}");
         assert!(out.starts_with(&review_doc::render(&doc)), "{out}");
-        assert!(out.ends_with(&format!("{DISCARD_LINE}\nNothing was changed.\n")), "{stdin:?}: {out}");
-        assert_eq!(out.matches("File it now?").count(), 0, "{out}");
+        assert!(out.ends_with("Nothing was changed.\n"), "{stdin:?}: {out}");
+        assert!(!out.contains(DISCARD_LINE), "{out}");
     }
-    // A letter that is none of the choices is asked again.
-    let (_, out, _, _) = review(&["review", JOB], &doc, vec![], "q\nn\n", true);
-    assert_eq!(out.matches(DISCARD_LINE).count(), 2, "{out}");
-    assert!(out.contains("That is not one of the choices.\n"), "{out}");
-    // `x` goes on to the discard question, which wants the word `discard`.
+    let (_, out, _, _) = review(&["review", JOB], &doc, vec![], "n\n", true);
+    assert_eq!(out.matches("File it now?").count(), 1, "{out}");
+    // `x` at the last question goes on to the discard question, which wants the word `discard`.
     let preview = Say::Ok(json!({"bytes": 2_000_000_000u64, "files": 3}));
     let (code, out, err, requests) =
         review(&["review", JOB], &doc, vec![preview, Say::Ok(Value::Null)], "x\ndiscard\n", true);
@@ -1285,26 +1290,16 @@ fn a_tv_job_is_only_asked_whether_to_discard_it() {
     assert_eq!(kinds(&requests), ["review", "discard_preview", "discard"]);
     assert!(out.contains("Type discard to go on:"), "{out}");
     assert!(out.ends_with(&format!("{DISCARDED_LINE}\n")), "{out}");
-    // Anything else at that question sends nothing.
-    let preview = Say::Ok(json!({"bytes": 2_000_000_000u64, "files": 3}));
-    let (code, out, _, requests) = review(&["review", JOB], &doc, vec![preview], "x\nno\n", true);
-    assert_eq!((code, kinds(&requests)), (0, vec!["review", "discard_preview"]));
-    assert!(out.ends_with("Nothing was changed.\n"), "{out}");
 }
 
+/// Without a terminal a TV job's sheet ends with how to answer it, as any held job's does.
 #[test]
-fn a_tv_job_is_shown_and_not_asked_without_a_terminal_or_on_a_filed_job() {
+fn a_tv_job_without_a_terminal_says_how_to_answer_it() {
     let doc = tv_doc();
     let (code, out, err, requests) = review(&["review", JOB], &doc, vec![], "x\n", false);
     assert_eq!((code, err.as_str(), requests), (0, "", vec![review_request()]));
-    assert_eq!(out, format!("{}\n", review_doc::render(&doc)));
-    let mut filed = doc.clone();
-    filed.held = HeldAs::Filed;
-    for interactive in [true, false] {
-        let (code, out, _, requests) = review(&["review", JOB], &filed, vec![], "x\n", interactive);
-        assert_eq!((code, requests), (0, vec![review_request()]));
-        assert_eq!(out, format!("{}\n", review_doc::render(&filed)));
-    }
+    assert!(out.starts_with(&format!("{}\n", review_doc::render(&doc))), "{out}");
+    assert!(out.contains("To answer it, run lazymkvctl review made-up-1 at a terminal"), "{out}");
 }
 
 #[test]
@@ -1325,7 +1320,7 @@ const QUESTION_7: &str = "Which film is this? Type a number from the list, a nam
 const TV_ROW: &str = "That is a TV show. lazymkv cannot file episodes yet, so only a film can be chosen.";
 
 fn candidate(kind: TmdbKind, id: i64, title: &str, year: Option<i32>) -> IdentityCandidate {
-    IdentityCandidate { kind, id, title: title.to_string(), year }
+    IdentityCandidate { kind, id, title: title.to_string(), year, last_filed: false }
 }
 
 /// The identity point of the sheet: it is answered by the ID `identity`.
@@ -1337,6 +1332,7 @@ fn identity_point() -> Point {
         sentence: "Which film: made-up sentence.".to_string(),
         answerable: true,
         items: vec!["identity".to_string()],
+        group: Vec::new(),
     }
 }
 
