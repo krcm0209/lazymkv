@@ -1,10 +1,11 @@
 //! The runner's one job (the engine step, Task 6): on Windows the engine runs with raised rights and does not start a
 //! user's agent program itself, so it starts the runner, `lazymkv-menu-run`, with the user's ordinary rights (SC-1,
 //! SC-2), and hands it a plan file. `run_job` does the whole job in its stages: it refuses raised rights (`rights`),
-//! takes the work folder HOME's lock and makes the job's own folder `HOME/<job>` (`plan`), reads and checks the runtime
-//! and removes what earlier jobs left (`runtime`), makes the disc tree from the job's kept files (`tree`), plays one
-//! first session to see that the runtime plays at all (`first-session`, SC-13), runs the disc (`run_disc`'s stages)
-//! and removes the tree again (`clean-up`). It writes `end.json` last whenever `HOME/<job>` could be made. It only
+//! takes the work folder HOME's lock and makes the job's own folder `HOME/<job>` with the runner's mark (`plan`), reads
+//! and checks the runtime, refuses a root or a job folder inside HOME or HOME inside the root, and removes what earlier
+//! jobs left (`runtime`), makes the disc tree from the job's kept files (`tree`), plays one first session to see that
+//! the runtime plays at all (`first-session`, SC-13), runs the disc (`run_disc`'s stages) and removes the tree again
+//! (`clean-up`). It writes `end.json` last whenever `HOME/<job>` could be made. It only
 //! reads in the job folder (on Windows it has no right to write there). No line and no record holds a path, a label or
 //! anything an agent wrote: they hold stage words, counts and fixed sentences, or a sentence of the parts it calls.
 
@@ -39,6 +40,11 @@ pub const END_FORM: &str = "lazymkv menu agent job end v1";
 pub const END_FILE: &str = "end.json";
 /// The lock file in HOME, held for the whole of a job.
 pub const LOCK_FILE: &str = "run.lock";
+/// The runner's mark in `HOME/<job>`, written first when the runner makes the folder; `prune` handles only a folder
+/// that holds it.
+pub const MARK_FILE: &str = "runner.json";
+/// The `form` of the mark.
+pub const MARK_FORM: &str = "lazymkv menu agent job folder v1";
 /// The seconds of the first session (SC-13).
 pub const FIRST_SESSION_SECONDS: u32 = 60;
 /// The script of the first session (SC-13).
@@ -94,6 +100,12 @@ const JOB_EXISTS: &str = "a folder of this job exists already";
 const WORK_UNMADE: &str = "the work folder cannot be made";
 /// HOME lies inside the runtime's root.
 const HOME_INSIDE_ROOT: &str = "the work folder lies inside the runtime's root";
+/// The runtime's root is HOME or lies inside it.
+const ROOT_INSIDE_HOME: &str = "the runtime's root lies inside the work folder";
+/// The job folder is HOME or lies inside it.
+const JOB_INSIDE_HOME: &str = "the job folder lies inside the work folder";
+/// The most bytes of a mark that are read.
+const MARK_MAX_BYTES: u64 = 4 * 1024;
 /// A file of the runtime differs from its hash.
 const RUNTIME_CHANGED: &str = "the runtime's files changed";
 /// The first session did not run, or left a process (SC-13).
@@ -311,6 +323,21 @@ fn real_folder(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
 }
 
+/// The mark's bytes for the job `job`.
+fn mark(job: &str) -> Vec<u8> {
+    serde_json::to_vec(&json!({"form": MARK_FORM, "job": job})).expect("a JSON value is always written")
+}
+
+/// True when `folder` holds the runner's mark, a plain file (not a link) of `MARK_FORM` that names the job `name`.
+fn marked(folder: &Path, name: &str) -> bool {
+    let path = folder.join(MARK_FILE);
+    if !fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
+        return false;
+    }
+    let value = read_plain(&path, MARK_MAX_BYTES).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    value.is_some_and(|value| value["form"] == MARK_FORM && value["job"] == name)
+}
+
 /// The modification time of `meta` in seconds since 1970, when it has one.
 fn modified_unix(meta: &fs::Metadata) -> Option<u64> {
     meta.modified().ok()?.duration_since(UNIX_EPOCH).ok().map(|since| since.as_secs())
@@ -361,9 +388,11 @@ fn remove_leftovers(root: &Path, name: &str) -> bool {
 /// whose newest file is older than `keep_days` days. Never follows a link; never touches a name that is not a folder of
 /// HOME.
 ///
-/// A folder of HOME whose name is a plain name and that holds no end record is a job that was cut short: its disc
-/// tree, sessions and first session under `root` are removed, and once none is left it gets an end record (stage
-/// `clean-up`, `the run was cut short`), so that the next prune does not try again. A folder whose newest file is
+/// Only a folder the runner made is handled: a real folder of HOME whose name is a plain name and that holds the
+/// runner's mark, a plain file naming that job; every other entry of HOME is left alone, whatever its age. Such a
+/// folder that holds no end record is a job that was cut short: its disc tree, sessions and first session under
+/// `root` are removed, and once none is left it gets an end record (stage `clean-up`, `the run was cut short`), so
+/// that the next prune does not try again. A folder whose newest file is
 /// older than `keep_days` days at `now_unix` is removed whole, a cut-short one only once its leftovers are gone.
 /// `on_line` gets one `JOB pruned ...` line of counts when anything was done.
 pub fn prune(home: &Path, root: &Path, keep_days: u32, now_unix: u64, on_line: &mut dyn FnMut(&str)) {
@@ -385,7 +414,7 @@ fn prune_but(
     for entry in entries.flatten() {
         let Ok(name) = entry.file_name().into_string() else { continue };
         let folder = entry.path();
-        if Some(name.as_str()) == running || !plain_name(&name) || !real_folder(&folder) {
+        if Some(name.as_str()) == running || !plain_name(&name) || !real_folder(&folder) || !marked(&folder, &name) {
             continue;
         }
         let old = newest_unix(&folder).is_some_and(|newest| now_unix.saturating_sub(newest) > keep);
@@ -408,10 +437,10 @@ fn prune_but(
     }
 }
 
-/// True when HOME lies inside the runtime's root, both as the system resolves them; false when either cannot be.
-fn inside(home: &Path, root: &Path) -> bool {
-    match (fs::canonicalize(home), fs::canonicalize(root)) {
-        (Ok(home), Ok(root)) => home.starts_with(root),
+/// True when `inner` is `outer` or lies inside it, both as the system resolves them; false when either cannot be.
+fn inside(inner: &Path, outer: &Path) -> bool {
+    match (fs::canonicalize(inner), fs::canonicalize(outer)) {
+        (Ok(inner), Ok(outer)) => inner.starts_with(outer),
         _ => false,
     }
 }
@@ -490,6 +519,11 @@ fn run_job_recorded(
         }
         Err(_) => return (ended(false, "plan", WORK_UNMADE), false),
     }
+    // The mark comes first in the folder, so that only a folder the runner made is ever pruned.
+    if write_atomic(&own.join(MARK_FILE), &mark(&plan.job)).is_err() {
+        let _ = fs::remove_dir_all(&own);
+        return (ended(false, "plan", WORK_UNMADE), false);
+    }
     let (ok, stage, reason) = work(ctx, plan, &first, get_env, now_unix, on_line);
     let end = ended(ok, stage, &reason);
     let written = write_atomic(&own.join(END_FILE), &end.to_json()).is_ok();
@@ -515,6 +549,12 @@ fn work(
     };
     if inside(&plan.home, &rt.root) {
         return failed("runtime", HOME_INSIDE_ROOT);
+    }
+    if inside(&rt.root, &plan.home) {
+        return failed("runtime", ROOT_INSIDE_HOME);
+    }
+    if inside(&plan.job_dir, &plan.home) {
+        return failed("runtime", JOB_INSIDE_HOME);
     }
     // Under the lock, with the root known: what earlier jobs of this HOME left.
     prune_but(&plan.home, &rt.root, plan.keep_days, now_unix, Some(&plan.job), on_line);
@@ -673,5 +713,24 @@ mod tests {
         assert_eq!(JobEnd::from_json(value.to_string().as_bytes()), Err(END_NOT_FORM.to_string()));
         value["form"] = json!("another");
         assert_eq!(JobEnd::from_json(value.to_string().as_bytes()), Err(END_OTHER_FORM.to_string()));
+    }
+
+    #[test]
+    fn only_a_plain_mark_naming_its_folder_marks_it() {
+        use crate::testutil::link_file;
+        use lazymkv_core::testsupport::{Scratch, ScratchExt};
+        let scratch = Scratch::new("job-mark");
+        let folder = scratch.0.join("j1");
+        scratch.write("j1/runner.json", mark("j1"));
+        assert!(marked(&folder, "j1"));
+        assert!(!marked(&folder, "j2"), "a mark names one job");
+        scratch.write("j1/runner.json", serde_json::to_vec(&json!({"form": "another", "job": "j1"})).unwrap());
+        assert!(!marked(&folder, "j1"), "a mark of another form");
+        scratch.write("elsewhere.json", mark("j3"));
+        fs::create_dir_all(scratch.0.join("j3")).unwrap();
+        if link_file(&scratch.0.join("elsewhere.json"), &scratch.0.join("j3/runner.json")) {
+            assert!(!marked(&scratch.0.join("j3"), "j3"), "a link is no mark");
+        }
+        assert!(inside(&folder, &scratch.0) && inside(&scratch.0, &scratch.0) && !inside(&scratch.0, &folder));
     }
 }

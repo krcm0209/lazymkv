@@ -19,7 +19,8 @@ use lazymkv_platform::fakes::FakeHost;
 use lazymkv_platform::StdProcessGuard;
 use lazymkv_tools::menu_agent::command::AgentCommands;
 use lazymkv_tools::menu_agent::job::{
-    job_home, named_env, prune, run_folder, run_job, JobEnd, JobPlan, END_FILE, JOB_FORM, PLAN_FILE, STOP_FILE,
+    job_home, named_env, prune, run_folder, run_job, JobEnd, JobPlan, END_FILE, JOB_FORM, MARK_FILE, MARK_FORM,
+    PLAN_FILE, STOP_FILE,
 };
 use lazymkv_tools::menu_run::tree::listing_sig;
 use lazymkv_tools::{CancelToken, Limits, ToolCtx};
@@ -233,6 +234,14 @@ fn outcome(end: &JobEnd) -> (bool, &str, &str) {
     (end.ok, end.stage.as_str(), end.reason.as_str())
 }
 
+/// Makes the folder `HOME/name` with the runner's mark naming `job`.
+fn marked_folder(home: &Path, name: &str, job: &str) -> PathBuf {
+    let folder = home.join(name);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join(MARK_FILE), json!({"form": MARK_FORM, "job": job}).to_string()).unwrap();
+    folder
+}
+
 /// The newest modification time of the file `path`, in seconds since 1970.
 fn modified(path: &Path) -> u64 {
     fs::metadata(path).unwrap().modified().unwrap().duration_since(UNIX_EPOCH).unwrap().as_secs()
@@ -353,7 +362,7 @@ fn the_stop_file_ends_a_run() {
 fn a_second_job_cleans_up_after_a_cut_short_one() {
     let mut j = job("job-cut-short");
     j.explorer["fault"] = json!("no-answer");
-    fs::create_dir_all(j.home.join("old")).unwrap();
+    marked_folder(&j.home, "old", "old");
     fs::write(j.home.join("old/note.txt"), "x").unwrap();
     fs::create_dir_all(j.root().join("disc/old/BDMV")).unwrap();
     fs::create_dir_all(j.root().join("run/old/explorer-1")).unwrap();
@@ -371,10 +380,12 @@ fn a_second_job_cleans_up_after_a_cut_short_one() {
 fn an_old_run_folder_is_removed_and_a_young_one_kept() {
     let j = job("job-age");
     let ended = JobEnd { ok: true, stage: "finish".to_string(), reason: "done".to_string(), seconds: 1 };
+    marked_folder(&j.home, "aged", "aged");
     fs::create_dir_all(j.home.join("aged/run")).unwrap();
     fs::write(j.home.join("aged/run/run.json"), "{}").unwrap();
     fs::write(j.home.join("aged").join(END_FILE), ended.to_json()).unwrap();
-    let newest = modified(&j.home.join("aged").join(END_FILE)).max(modified(&j.home.join("aged/run/run.json")));
+    let files = [END_FILE, "run/run.json", MARK_FILE];
+    let newest = files.iter().map(|name| modified(&j.home.join("aged").join(name))).max().unwrap();
     prune(&j.home, j.root(), 7, newest + 6 * DAY, &mut |_| {});
     assert!(j.home.join("aged/run/run.json").is_file(), "six days old is kept");
     prune(&j.home, j.root(), 7, newest + 8 * DAY, &mut |_| {});
@@ -466,4 +477,64 @@ fn a_second_runner_or_a_job_run_before_is_refused_and_writes_nothing() {
     assert_eq!(outcome(&end), (false, "plan", "a folder of this job exists already"));
     assert!(!job_home(&j.home, JOB).join(END_FILE).exists());
     assert!(!j.tree().exists());
+}
+
+#[test]
+fn a_runtime_root_inside_the_work_folder_starts_no_agent() {
+    let mut j = job("job-root-in-home");
+    // HOME is the scratch folder, which holds the runtime's root.
+    j.home = j.m.scratch.0.clone();
+    let (end, _) = j.run();
+    assert_eq!(outcome(&end), (false, "runtime", "the runtime's root lies inside the work folder"));
+    assert_eq!(j.agent_starts(), 0);
+    assert!(!j.root().join(END_FILE).exists() && !j.root().join(MARK_FILE).exists(), "the root is untouched");
+    assert!(j.root().join("disc/d01").is_dir() && !j.tree().exists());
+}
+
+#[test]
+fn a_job_folder_inside_the_work_folder_starts_no_agent() {
+    let mut j = job("job-folder-in-home");
+    fs::create_dir_all(&j.home).unwrap();
+    let moved = j.home.join("a job folder");
+    fs::rename(&j.job_dir, &moved).unwrap();
+    j.job_dir = moved;
+    let (end, _) = j.run();
+    assert_eq!(outcome(&end), (false, "runtime", "the job folder lies inside the work folder"));
+    assert_eq!(j.agent_starts(), 0);
+    let mut names: Vec<String> =
+        fs::read_dir(&j.job_dir).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+    names.sort();
+    assert_eq!(names, ["files.json", "menu-files", "nav"], "the job folder is untouched");
+    assert!(!j.tree().exists());
+}
+
+#[test]
+fn prune_leaves_a_folder_without_the_runners_mark() {
+    let j = job("job-prune-unmarked");
+    fs::create_dir_all(j.home.join("plain")).unwrap();
+    fs::write(j.home.join("plain/old.txt"), "x").unwrap();
+    marked_folder(&j.home, "borrowed", "another");
+    fs::write(j.home.join("borrowed/old.txt"), "x").unwrap();
+    fs::create_dir_all(j.root().join("disc/plain/BDMV")).unwrap();
+    fs::create_dir_all(j.root().join("disc/borrowed/BDMV")).unwrap();
+    let mut lines = Vec::new();
+    prune(&j.home, j.root(), 7, modified(&j.home.join("plain/old.txt")) + 100 * DAY, &mut |line| {
+        lines.push(line.to_string())
+    });
+    for name in ["plain", "borrowed"] {
+        assert!(j.home.join(name).join("old.txt").is_file(), "{name} was removed");
+        assert!(!j.home.join(name).join(END_FILE).exists(), "{name} got an end record");
+        assert!(j.root().join("disc").join(name).join("BDMV").is_dir(), "{name}'s tree was removed");
+    }
+    assert!(lines.is_empty(), "{lines:?}");
+}
+
+#[test]
+fn a_job_marks_its_own_folder() {
+    let mut j = job("job-mark");
+    j.explorer["fault"] = json!("no-answer");
+    let (end, _) = j.run();
+    assert!(!end.ok);
+    let mark: Value = serde_json::from_slice(&fs::read(job_home(&j.home, JOB).join(MARK_FILE)).unwrap()).unwrap();
+    assert_eq!(mark, json!({"form": MARK_FORM, "job": JOB}));
 }
