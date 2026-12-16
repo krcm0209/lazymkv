@@ -2,8 +2,7 @@
 //! the stand-in runtime, with the stand-in agent `fake-agent` playing a made-up plan for each role, `fake-menu-command`
 //! bound as `lazymkv-menu` and the stand-in tool `fake-tool` as the text recognition worker; `prune` on made-up
 //! folders; the program `fake-menu-run` (the runner's `run_program`, told that the process is not raised) ended by its
-//! stop file. Every plan, script,
-//! label, name and reading here is made up.
+//! stop file. Every plan, script, label, name and reading here is made up.
 
 mod common;
 

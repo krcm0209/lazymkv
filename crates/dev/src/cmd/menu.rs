@@ -3,11 +3,11 @@
 //! [--runs N] [--only ID] [--apply] | bind explorer|checker DIR --runtime FILE --disc NAME --job NAME --work DIR
 //! [--program FILE] [--folder NAME] [--cap N] [--maxsec N] [--map DIR --ids ID,ID,...] | run RUN --runtime FILE
 //! --disc NAME --job NAME --agent FILE [--slug NAME] [--keep-sessions] ... | user-start PROGRAM [ARG...]` (`keep` runs
-//! a rip job's copy of the Java menu's files on any folder, see `run_keep`; `build` makes a map folder from stored answers and
-//! sessions, see `run_build`; `tree` makes a playable disc tree from a job's kept files, `replay` plays a map's
-//! scripts again and `bind` binds a role of the agent's command, see `menu_run.rs`; `run` runs one disc with the user's
-//! agent program, see `menu_agent.rs`; `user-start` starts a program with the logged-on user's own rights and prints
-//! `started` and `exit CODE`, see `run_user_start`):
+//! a rip job's copy of the Java menu's files on any folder, see `run_keep`; `build` makes a map folder from stored
+//! answers and sessions, see `run_build`; `tree` makes a playable disc tree from a job's kept files, `replay` plays a
+//! map's scripts again and `bind` binds a role of the agent's command, see `menu_run.rs`; `run` runs one disc with
+//! the user's agent program, see `menu_agent.rs`; `user-start` starts a program with the logged-on user's own rights
+//! and prints `started` and `exit CODE`, see `run_user_start`):
 //! menu maps at the command line (menu maps design 5.4 and parts 8 and 9; the format and rulings M3-1 to M3-8 are
 //! docs/menu-maps/format.md). `show` prints a map, labels as they are; `check` ties it to a scanned disc and prints
 //! ids, playlists and numbers only, never a label; `off` lists the choices that need an off-decision, each with its
