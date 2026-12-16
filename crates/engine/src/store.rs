@@ -1128,6 +1128,25 @@ mod tests {
         assert!(error.to_string().starts_with(&format!("{}: ", blocked.0.join("remembered").display())), "{error}");
     }
 
+    /// Phase 4 design, part 8.4 (T43-R17): a file that holds an identity and no title is a file like any other. It
+    /// reads back equal, its `titles` is an empty list in the file, and a second write replaces it.
+    #[test]
+    fn a_remembered_file_with_no_title_reads_back() {
+        let tmp = Temp::new("remembered-no-title");
+        let store = store_in(&tmp.0);
+        let identity = TmdbIdentity { kind: TmdbKind::Tv, id: 900401 };
+        let remembered = Remembered { fingerprint: "ABC".to_string(), tmdb: identity, titles: Vec::new() };
+        store.write_remembered(&remembered).unwrap();
+        let text = fs::read_to_string(tmp.0.join("remembered/ABC.json")).unwrap();
+        assert!(text.contains("\"titles\": []"), "{text}");
+        let (read, bytes) = store.remembered("ABC").unwrap().expect("the file reads");
+        assert_eq!(read, remembered);
+        assert_eq!(bytes, text.as_bytes());
+        let other = TmdbIdentity { kind: TmdbKind::Movie, id: 900001 };
+        store.write_remembered(&Remembered { tmdb: other, ..remembered.clone() }).unwrap();
+        assert_eq!(store.remembered("ABC").unwrap().map(|(read, _)| read.tmdb), Some(other));
+    }
+
     #[test]
     fn a_remembered_file_of_another_major_version_is_refused_by_the_store() {
         let tmp = Temp::new("remembered");

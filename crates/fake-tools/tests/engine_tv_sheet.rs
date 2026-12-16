@@ -596,3 +596,196 @@ fn a_restart_between_the_approval_and_the_decision_files_the_same_episodes() {
     let reasons: Vec<ReviewReason> = decisions.flat_map(|decision| decision.reviews.clone()).collect();
     assert!(reasons.is_empty(), "{reasons:?}");
 }
+
+/// The scenarios of the film disc that also holds three episode-length titles: `movie-direct`'s volume, the show's
+/// TMDb answers of `tv-mapped-season` and `movie-direct-episodes`' scan, which no search finds.
+const EPISODES: [&str; 3] = ["movie-direct", "tv-mapped-season", "movie-direct-episodes"];
+/// The film `movie-direct`'s TMDb answers describe.
+const FILM: TmdbIdentity = TmdbIdentity { kind: TmdbKind::Movie, id: 900001 };
+
+/// A harness with a Shows folder over `EPISODES`.
+fn episodes_harness() -> Harness {
+    Harness::with_shows(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &EPISODES, json!({}))
+}
+
+/// Waits until the job `id` is held, failed or filed, and settles.
+fn ended_once(h: &Harness, id: &str) {
+    h.wait("the job ends", |h| {
+        h.job_ids().contains(&id.to_string()) && ["Filed", "NeedsReview", "Failed"].contains(&h.state_of(id).as_str())
+    });
+    h.settle();
+}
+
+/// Puts `DISC` in again, after the job before it is gone: the new job's ID, ended.
+fn put_in_again(h: &Harness, number: u32) -> String {
+    h.remove("tok0");
+    h.insert("tok0", DISC);
+    let id = format!("{}-{number}", h.fingerprint(DISC).to_ascii_lowercase());
+    ended_once(h, &id);
+    id
+}
+
+/// The disc's remembered file as JSON, None when there is none.
+fn remembered_file(h: &Harness) -> Option<Value> {
+    let path = h.data().join("remembered").join(format!("{}.json", h.fingerprint(DISC)));
+    fs::read_to_string(path).ok().map(|text| serde_json::from_str(&text).unwrap())
+}
+
+/// The keys of the titles whose rip is on staging for the job: `<staging>/<id>/rip/<key>/title_tNN.mkv`.
+fn ripped_keys(h: &Harness, id: &str) -> Vec<String> {
+    let all = ["t00-00800", "t01-00801", "t02-00802", "t03-00803"];
+    let on_staging = |key: &str| {
+        let file = format!("title_{}.mkv", &key[..3]);
+        h.staging().join(id).join("rip").join(key).join(file).is_file()
+    };
+    all.into_iter().filter(|key| on_staging(key)).map(str::to_string).collect()
+}
+
+/// A discard with `remember` and the job's wait for `Discarded`.
+fn discard_remembering(c: &mut Client, h: &Harness, id: &str, identity: TmdbIdentity) {
+    assert_eq!(c.ok("discard", json!({"job": id, "remember": identity})), Value::Null);
+    h.wait("Discarded", |h| h.state_of(id) == "Discarded");
+    h.settle();
+}
+
+/// The remembered file `discard` writes: the disc's fingerprint, the identity and no title.
+fn identity_only(h: &Harness, identity: TmdbIdentity) -> Value {
+    json!({"format": "lazymkv remembered v1", "fingerprint": h.fingerprint(DISC), "tmdb": identity, "titles": []})
+}
+
+/// Z4-9, T43-R18 (design part 8.4): a film disc that holds three episode-length titles is planned as a film, and only
+/// the long title is ripped. Discarded with its show remembered, the same disc put in again is planned as TV by the
+/// owner's identity, and its titles, the three of 44 minutes among them, are ripped and held for their episodes.
+#[test]
+fn a_job_discarded_with_its_show_remembered_is_planned_as_tv() {
+    let h = episodes_harness();
+    h.insert("tok0", DISC);
+    let first = format!("{}-1", h.fingerprint(DISC).to_ascii_lowercase());
+    ended_once(&h, &first);
+    assert_eq!(h.state_of(&first), "NeedsReview", "{:?}", h.record(&first).message);
+    let plan = h.record(&first).plan.expect("a plan");
+    assert_eq!((plan.kind, plan.identity.tmdb), (lazymkv_core::lookup::Kind::Movie, None));
+    assert_eq!(ripped_keys(&h, &first), ["t00-00800"]);
+    answer_show(&h);
+    let count = asked(&h).len();
+    let mut c = client(&h);
+    discard_remembering(&mut c, &h, &first, SHOW);
+    assert_eq!(asked(&h).len(), count, "a discard asks TMDb nothing (T43-R18)");
+    assert_eq!(remembered_file(&h), Some(identity_only(&h, SHOW)));
+    let second = put_in_again(&h, 2);
+    assert_eq!(h.state_of(&second), "NeedsReview", "{:?}", h.record(&second).message);
+    let plan = h.record(&second).plan.expect("a plan");
+    assert_eq!(plan.kind, lazymkv_core::lookup::Kind::Tv);
+    assert_eq!(plan.kind_source, lazymkv_core::plan::KindSource::Owner);
+    assert_eq!(plan.identity.tmdb, Some(SHOW));
+    // The TV plan rips every title the planner takes for an episode: the three of 44 minutes and the long one.
+    assert_eq!(ripped_keys(&h, &second), ["t00-00800", "t01-00801", "t02-00802", "t03-00803"]);
+    let seconds: Vec<Option<u32>> = plan.titles.iter().map(|title| title.seconds).collect();
+    assert_eq!(seconds, [Some(7080), Some(2640), Some(2640), Some(2640)]);
+    let reasons: Vec<ReviewReason> =
+        h.record(&second).titles.iter().filter_map(|t| t.decision.as_ref()).flat_map(|d| d.reviews.clone()).collect();
+    assert!(reasons.contains(&ReviewReason::TvUnmapped), "{reasons:?}");
+}
+
+/// Z4-35: the unknown TV disc discarded with a film remembered is planned as that film when it is put in again.
+#[test]
+fn a_tv_job_discarded_with_a_film_remembered_is_planned_as_a_film() {
+    let h = harness();
+    let first = held(&h);
+    h.http().answer(&record_url(FILM), 200, &fs::read(h.tools().join("tmdb-movie-answer.json")).unwrap());
+    let mut c = client(&h);
+    discard_remembering(&mut c, &h, &first, FILM);
+    assert_eq!(remembered_file(&h), Some(identity_only(&h, FILM)));
+    let second = put_in_again(&h, 2);
+    let plan = h.record(&second).plan.unwrap_or_else(|| panic!("a plan: {:?}", h.record(&second).message));
+    assert_eq!(plan.kind, lazymkv_core::lookup::Kind::Movie);
+    assert_eq!(plan.kind_source, lazymkv_core::plan::KindSource::Owner);
+    assert_eq!(plan.identity.tmdb, Some(FILM));
+}
+
+/// Sentence 29's refusal: a filed job is not discarded with an identity, and nothing of it or of the disc's remembered
+/// file changes.
+#[test]
+fn a_filed_job_cannot_be_discarded_with_an_identity() {
+    let h = harness();
+    let id = held(&h);
+    let mut c = client(&h);
+    assert_eq!(approve(&mut c, &id, json!({"identity": SHOW, "titles": every_title()})), None);
+    ended(&h, &id);
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    let (remembered, folder) = (remembered_file(&h), folder_bytes(&h, &id));
+    let refusal = format!("job {id} is Filed: only a held job can be discarded with an identity to remember");
+    assert_eq!(c.err("discard", json!({"job": id, "remember": OTHER})), refusal);
+    h.settle();
+    assert_eq!(h.state_of(&id), "Filed");
+    assert_eq!((remembered_file(&h), folder_bytes(&h, &id)), (remembered, folder));
+    // A failed job is refused the same way, not discarded.
+    let missing = c.err("discard", json!({"job": "no-such-job", "remember": OTHER}));
+    assert_eq!(missing, "no job no-such-job");
+}
+
+/// A discard with no identity is as before: the job is discarded and no remembered file is written.
+#[test]
+fn a_discard_without_an_identity_is_as_before() {
+    let h = harness();
+    let id = held(&h);
+    let mut c = client(&h);
+    assert_eq!(c.ok("discard", json!({"job": id})), Value::Null);
+    h.wait("Discarded", |h| h.state_of(&id) == "Discarded");
+    h.settle();
+    assert_eq!(remembered_file(&h), None);
+    assert!(!h.data().join("remembered").exists(), "no remembered folder is made");
+}
+
+/// T43-R18: a remembered file that cannot be written refuses the discard with the write's error, and the job stays
+/// held with everything it had. Once the file can be written, the same discard goes through.
+#[test]
+fn a_remembered_file_that_cannot_be_written_refuses_the_discard() {
+    let h = harness();
+    let id = held(&h);
+    let blocker = h.data().join("remembered");
+    fs::write(&blocker, "a file").unwrap();
+    let (before, transitions) = (folder_bytes(&h, &id), h.transitions(&id).len());
+    let mut c = client(&h);
+    let refusal = c.err("discard", json!({"job": id, "remember": SHOW}));
+    assert!(refusal.starts_with(&format!("{}: ", blocker.display())), "{refusal}");
+    h.settle();
+    assert_eq!(h.state_of(&id), "NeedsReview");
+    assert_eq!((folder_bytes(&h, &id), h.transitions(&id).len()), (before, transitions));
+    fs::remove_file(&blocker).unwrap();
+    discard_remembering(&mut c, &h, &id, SHOW);
+    assert_eq!(remembered_file(&h), Some(identity_only(&h, SHOW)));
+}
+
+/// T43-R17: a discard with an identity replaces the disc's remembered file with no title, and a filed job replaces it
+/// with its own titles; a discard without an identity and a job that is only held change nothing.
+#[test]
+fn only_a_discard_with_an_identity_or_a_filed_job_replaces_a_file_with_no_title() {
+    let h = harness();
+    let first = held(&h);
+    let mut c = client(&h);
+    discard_remembering(&mut c, &h, &first, SHOW);
+    assert_eq!(remembered_file(&h), Some(identity_only(&h, SHOW)));
+    // The second job of the disc is held: the file stays as it was.
+    let second = put_in_again(&h, 2);
+    assert_eq!(h.state_of(&second), "NeedsReview", "{:?}", h.record(&second).message);
+    assert_eq!(remembered_file(&h), Some(identity_only(&h, SHOW)));
+    // A discard of that job with no identity leaves it too.
+    assert_eq!(c.ok("discard", json!({"job": second})), Value::Null);
+    h.wait("Discarded", |h| h.state_of(&second) == "Discarded");
+    h.settle();
+    assert_eq!(remembered_file(&h), Some(identity_only(&h, SHOW)));
+    // A discard with another identity replaces it.
+    let third = put_in_again(&h, 3);
+    discard_remembering(&mut c, &h, &third, OTHER);
+    assert_eq!(remembered_file(&h), Some(identity_only(&h, OTHER)));
+    // A job that is filed replaces it with its own decisions.
+    answer_other(&h);
+    let fourth = put_in_again(&h, 4);
+    assert_eq!(approve(&mut c, &fourth, json!({"identity": OTHER, "season": 1, "titles": every_title()})), None);
+    ended(&h, &fourth);
+    assert_eq!(h.state_of(&fourth), "Filed", "{:?}", h.record(&fourth).message);
+    let file = remembered_file(&h).expect("the file");
+    assert_eq!(file["tmdb"], json!(OTHER));
+    assert_eq!(file["titles"].as_array().map(Vec::len), Some(4), "{file}");
+}

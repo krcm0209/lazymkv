@@ -36,7 +36,7 @@ use lazymkv_core::plan::tv::{self, SeasonSession};
 use lazymkv_core::plan::{Kind, Plan};
 use lazymkv_core::profile::JOB_PROFILE_FILE;
 use lazymkv_core::record::{DriveRecord, DrivesFile, JobRecord, Transition, TuningCopy, DRIVES_FORMAT, JOB_FORMAT};
-use lazymkv_core::remembered::{overrides_from_value, Overrides, TitleRole};
+use lazymkv_core::remembered::{overrides_from_value, Overrides, Remembered, TitleRole};
 use lazymkv_core::review::{Note, Noted, ReviewReason};
 use lazymkv_core::review_doc::{self, DocInputs, ReviewLabel, ReviewWith, RipCheck};
 use lazymkv_core::robot::parse;
@@ -58,8 +58,9 @@ use crate::file_phase::{refreshed_plan, waiting_message, RenameFn, SlotQueue, PA
 use crate::identity::{spawn_fetch, spawn_search, take_record, Fetched};
 use crate::ipc_server::{
     already_answered, already_refiling, cancel_event, cancel_not_persisted, discard_not_persisted, discard_running,
-    failure_event, history_page, main_tag, no_discard, no_job, no_retry, no_rip_again, no_running_step, no_session,
-    not_a_review_action, not_a_secret, not_cancellable, not_filed, not_held, nothing_to_refile,
+    failure_event, history_page, main_tag, no_discard, no_identity_to_remember, no_job, no_retry, no_rip_again,
+    no_running_step, no_session,
+    not_a_review_action, not_a_secret, not_cancellable, not_filed, not_held, not_held_to_remember, nothing_to_refile,
     reviews_busy, rip_deleted, rip_deleted_early, rip_missing, rip_unchecked, secret_states, session_action_unknown,
     session_rows, settings_refused, snapshot_jobs, spawn_reader, spawn_serve, staging_unset, steps_running, Clients,
     ProgressGate, CLIENT_DRAIN,
@@ -4146,7 +4147,7 @@ impl Owner {
             Request::SecretUnset { name } => self.secret_unset(&name),
             Request::Retry { job } => return self.retry(client, id, &job),
             Request::Cancel { job } => return self.cancel(client, id, &job),
-            Request::Discard { job } => self.discard(&job),
+            Request::Discard { job, remember } => self.discard(&job, remember),
             Request::RipAgain { job } => self.rip_again(&job),
             Request::RunSelftest => return self.queue_check(client, id, CheckWork::Selftest),
             Request::History { before } => history_page(&self.records(), self.struggling.jobs(), before.as_deref())
@@ -4630,7 +4631,13 @@ impl Owner {
     /// Discarded is persisted before anything else happens, and the reply is `ok` once it is; its DeleteJobData is
     /// answered on this thread (`delete_job_data`). A transition that could not be persisted is answered with
     /// `discard_not_persisted` and the job keeps its state. Def: P3-T10. Use: P3-T15, P3-T16.
-    fn discard(&mut self, job_id: &str) -> Result<Value, String> {
+    ///
+    /// With `remember` (phase 4 design, parts 8.4 and 12; T43-R17, T43-R18) a job that is not held is refused with
+    /// `not_held_to_remember`, after the two refusals above. Otherwise the file `Remembered { fingerprint, tmdb,
+    /// titles: [] }` replaces the disc's remembered file before anything else happens, with no TMDb request, and a
+    /// write that fails refuses the discard with its error: the job stays held and nothing of it is deleted. Changed:
+    /// phase 4 pull request 3, Task 8.
+    fn discard(&mut self, job_id: &str, remember: Option<TmdbIdentity>) -> Result<Value, String> {
         let job = self.jobs.get(job_id).ok_or_else(|| no_job(job_id))?;
         let generation = job.generation;
         let running =
@@ -4638,8 +4645,19 @@ impl Owner {
         if self.workers.iter().any(running) {
             return Err(discard_running(job_id));
         }
+        if remember.is_some() && !matches!(job.record.state, State::NeedsReview { .. }) {
+            return Err(not_held_to_remember(job_id, &job.record.state));
+        }
         if reduce(&job.record.state, &Event::ReviewDiscarded).is_err() {
             return Err(no_discard(job_id, &job.record.state));
+        }
+        if let Some(tmdb) = remember {
+            let fingerprint = job.record.fingerprint.clone();
+            if fingerprint.is_empty() {
+                return Err(no_identity_to_remember(job_id));
+            }
+            let remembered = Remembered { fingerprint, tmdb, titles: Vec::new() };
+            self.store.write_remembered(&remembered).map_err(|error| error.to_string())?;
         }
         match self.feed(job_id, Event::ReviewDiscarded, None) {
             Fed::Persisted => Ok(Value::Null),
