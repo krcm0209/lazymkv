@@ -123,6 +123,14 @@ fn play(plan: &Plan, brief: &str, work: Option<&str>) -> io::Result<ExitCode> {
                 writeln!(out, "ENV {name}")?;
             }
             let first = std::env::var_os("PATH").and_then(|path| std::env::split_paths(&path).next());
+            let mut valued: Vec<String> = std::env::vars_os()
+                .filter(|(name, _)| name.to_string_lossy().starts_with("AGENT_"))
+                .map(|(name, value)| format!("{}={}", name.to_string_lossy(), value.to_string_lossy()))
+                .collect();
+            valued.sort();
+            for pair in valued {
+                writeln!(out, "{pair}")?;
+            }
             writeln!(out, "PATH0 {}", first.map(|entry| entry.display().to_string()).unwrap_or_default())?;
             out.flush()?;
         }

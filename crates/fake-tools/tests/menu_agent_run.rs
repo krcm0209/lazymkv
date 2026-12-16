@@ -233,6 +233,7 @@ impl Disc {
             worker: &self.worker,
             limits: self.limits.clone(),
             keep_sessions: self.keep_sessions,
+            env: &[],
         };
         let mut lines = Vec::new();
         let end = match clock {

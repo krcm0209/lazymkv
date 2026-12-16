@@ -67,8 +67,20 @@ impl Setup {
 
     /// Runs the role with `plan` and a time stop of `cap`.
     fn run(&self, role: BriefRole, plan: &Value, cap: Duration, bound: Option<Bound>) -> RoleReport {
+        self.run_with(role, plan, cap, bound, &[])
+    }
+
+    /// `run` with the variables `env` handed on.
+    fn run_with(
+        &self,
+        role: BriefRole,
+        plan: &Value,
+        cap: Duration,
+        bound: Option<Bound>,
+        env: &[(String, String)],
+    ) -> RoleReport {
         let command = self.command(plan);
-        let plan = RolePlan { role, dir: &self.dir, command: &command, cap, bound };
+        let plan = RolePlan { role, dir: &self.dir, command: &command, cap, bound, env };
         run_role(&self.m.rt, &*native_guard(), &|| false, &plan).unwrap()
     }
 
@@ -159,7 +171,8 @@ fn a_program_that_does_not_exist_is_not_started_and_its_state_is_closed() {
     let missing = s.m.scratch.0.join(format!("no-such-agent{EXE}"));
     let command = [missing.to_str().unwrap().to_string(), "{brief}".to_string()];
     let cap = Duration::from_secs(60);
-    let plan = RolePlan { role: BriefRole::Explorer, dir: &s.dir, command: &command, cap, bound: Some(s.explorer(3)) };
+    let bound = Some(s.explorer(3));
+    let plan = RolePlan { role: BriefRole::Explorer, dir: &s.dir, command: &command, cap, bound, env: &[] };
     let report = run_role(&s.m.rt, &*native_guard(), &|| false, &plan).unwrap();
     assert_eq!(report.end, RoleEnd::Void("not started"));
     assert_eq!((report.exit, report.seconds, report.sessions), (None, 0.0, 0));
@@ -328,6 +341,19 @@ fn a_reader_is_started_without_a_command_folder() {
     assert!(!first.starts_with(&s.dir), "{}", first.display());
     assert_eq!((report.sessions, report.used, report.checks.is_empty()), (0, None, true));
     assert_eq!(report.end, RoleEnd::Answer(s.dir.join("answer.json")));
+}
+
+#[test]
+fn a_role_gets_the_plans_variables_and_cannot_have_path_replaced() {
+    let s = setup("role-env-named", "explorer-1");
+    let env = [("AGENT_KEY".to_string(), "made-up".to_string()), ("Path".to_string(), "x".to_string())];
+    let plan = json!({"fault": "env", "answer": explorer_answer()});
+    s.run_with(BriefRole::Explorer, &plan, Duration::from_secs(60), Some(s.explorer(3)), &env);
+    let output = s.output();
+    assert!(output.lines().any(|line| line == "AGENT_KEY=made-up"), "{output}");
+    assert!(!output.lines().any(|line| line == "ENV Path"), "{output}");
+    let first = PathBuf::from(path0(&output));
+    assert_eq!(first, s.dir.join("cmd"), "{output}");
 }
 
 #[test]
