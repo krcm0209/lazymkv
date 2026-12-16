@@ -228,8 +228,9 @@ jobs:
           "LAZYMKV_TEST_FFPROBE=$ffprobe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "LAZYMKV_TEST_FFMPEG=$ffmpeg" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      # lazymkv-ocr (rten and ocrs) builds and runs on ubuntu only; macOS and Windows build and test the rest of the
-      # workspace, and the mini PC builds the Windows worker (notes call 23, F1).
+      # lazymkv-ocr (rten and ocrs) builds and runs in the test on ubuntu only; macOS and Windows build and test the rest
+      # of the workspace. The Windows job builds the worker once more, as a release build after its tests, and keeps it
+      # with the other Windows programs, so that nothing is built on the mini PC (notes call 23, F1; agent mode SA-22).
       - name: Build
         if: runner.os == 'Linux'
         run: cargo build --workspace --locked
@@ -256,8 +257,15 @@ jobs:
         if: runner.os != 'Linux'
         run: cargo test --workspace --exclude lazymkv-ocr --locked
 
-      # ST-12: the two Windows programs of agent mode's session tool, as this job built them (the test build puts every
-      # package's programs in target/debug), kept 14 days so that the Windows step can take them from here.
+      # SA-22: the Windows worker, built as a release build; the models are restored on every system, so its build script
+      # finds them.
+      - name: Build the worker (Windows, release)
+        if: runner.os == 'Windows'
+        run: cargo build --release -p lazymkv-ocr --locked
+
+      # ST-12 and SA-22: the Windows programs of agent mode, kept 14 days so that the Windows step can take them from
+      # here: the session tool's two programs and the stand-in agent, as this job's test build made them (it puts every
+      # package's programs in target/debug), and the worker's release build.
       - name: Keep the Windows menu programs
         if: matrix.os == 'windows-latest'
         uses: actions/upload-artifact@v4
@@ -266,6 +274,8 @@ jobs:
           path: |
             target/debug/lazymkv-dev.exe
             target/debug/lazymkv-menu.exe
+            target/release/lazymkv-ocr.exe
+            target/debug/fake-agent.exe
           retention-days: 14
           if-no-files-found: error
 

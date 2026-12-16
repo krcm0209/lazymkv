@@ -36,10 +36,13 @@ use lazymkv_core::menu::REPLAYS_NEEDED;
 use lazymkv_core::recording::py_repr_str;
 use lazymkv_platform::native_guard;
 use lazymkv_tools::menu_build::{apply_replays, check_entries, load_map};
-use lazymkv_tools::menu_run::command::{
-    bind_checker, bind_explorer, check_bind, check_program, check_scripts, prepare_work, work_taken, Binding, Role,
-    CHECK_RUNS_DEFAULT, COMMAND, EXPLORER_CAP_DEFAULT, LEFTOVER, STATE_FILE,
-};
+use lazymkv_tools::menu_run::bind::{bind_role, BindPlan};
+use lazymkv_tools::menu_run::command::{Binding, Role, CHECK_RUNS_DEFAULT, COMMAND, EXPLORER_CAP_DEFAULT};
+// The verb's own tests of the helpers stay as they were; the helpers now live with `bind_role`.
+#[cfg(test)]
+use lazymkv_tools::menu_run::bind::{failure, remove_made, Made};
+#[cfg(test)]
+use lazymkv_tools::menu_run::command::LEFTOVER;
 use lazymkv_tools::menu_run::replay::{replay_map, replay_runs, verdict, ReplayPlan, Verdict};
 use lazymkv_tools::menu_run::runtime::read_runtime;
 use lazymkv_tools::menu_run::tree::make_tree;
@@ -327,33 +330,6 @@ fn bind_program(ctx: &Ctx, given: Option<&str>) -> Result<PathBuf, String> {
     Ok(program)
 }
 
-/// Copies `program` to the new file `to` (never over a file) and makes the copy executable. A partial copy is
-/// removed (T8-2); when that fails too the error's text is `LEFTOVER`.
-fn copy_program_new(program: &Path, to: &Path) -> std::io::Result<()> {
-    let mut source = std::fs::File::open(program)?;
-    let mut target = std::fs::OpenOptions::new().write(true).create_new(true).open(to)?;
-    let copied = std::io::copy(&mut source, &mut target).and_then(|_| target.flush());
-    drop(target);
-    match copied.and_then(|()| make_executable(to)) {
-        Err(error) if std::fs::remove_file(to).is_ok() => Err(error),
-        Err(_) => Err(std::io::Error::other(LEFTOVER)),
-        Ok(()) => Ok(()),
-    }
-}
-
-/// Sets the mode of the copy to `rwxr-xr-x` where the system has modes, whatever the umask or the original had.
-#[cfg(unix)]
-fn make_executable(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
-}
-
-/// Windows has no such bit: a program's name ends in `.exe`.
-#[cfg(not(unix))]
-fn make_executable(_path: &Path) -> std::io::Result<()> {
-    Ok(())
-}
-
 /// `menu bind ROLE DIR ...`: see the module's comment. `rest` is what follows the word `bind`.
 pub(super) fn run_bind(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     const VERB: &str = "menu bind";
@@ -462,101 +438,23 @@ pub(super) fn run_bind(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mu
             Err(_) => return failed(out, "the map cannot be read"),
         },
     };
-    if let Err(reason) = check_bind(&dir, &binding, cap, map.as_deref()) {
-        return failed(out, &reason);
-    }
-    let scripts: Vec<&Path> = entries.iter().map(|entry| entry.script.as_path()).collect();
-    if let Err(reason) = check_scripts(&binding, &scripts) {
-        return failed(out, &reason);
-    }
-    if let Err(reason) = check_program(&binding, &program) {
-        return failed(out, &reason);
-    }
-    // FW-8: the copy has the command's own name, whatever the given program's file is called.
-    let copy = dir.join(format!("{COMMAND}{}", std::env::consts::EXE_SUFFIX));
-    let state = dir.join(STATE_FILE);
-    let dir_before = std::fs::symlink_metadata(&dir).ok();
-    if dir_before.as_ref().is_some_and(|meta| !meta.is_dir()) {
-        return failed(out, "the command folder cannot be made");
-    }
-    if [&copy, &state].iter().any(|path| std::fs::symlink_metadata(path).is_ok()) {
-        return failed(out, "the command folder holds the program or the state file already");
-    }
-    if work_taken(role, &binding.work) {
-        return failed(out, "the work folder already holds a file this bind would write");
-    }
-    // From here on, what this call makes is listed, and a failure removes it again, last made first (T8-2).
-    let mut made: Vec<Made> = Vec::new();
-    let result = (|| {
-        if dir_before.is_none() {
-            std::fs::create_dir(&dir).map_err(|_| "the command folder cannot be made".to_string())?;
-            made.push(Made::Folder(dir.clone()));
-        }
-        let entry_ids: Vec<String> = entries.iter().map(|entry| entry.id.clone()).collect();
-        match prepare_work(role, &binding.work, &entry_ids) {
-            Ok(()) => {
-                made.push(Made::File(binding.work.join("BRIEF.md")));
-                match role {
-                    Role::Explorer => made.push(Made::Folder(binding.work.join("scripts"))),
-                    Role::Checker => made.push(Made::File(binding.work.join("ids.txt"))),
-                }
-            }
-            Err(error) => return Err(failure(&error, "the work folder cannot be prepared")),
-        }
-        match copy_program_new(&program, &copy) {
-            Ok(()) => made.push(Made::File(copy.clone())),
-            Err(error) => return Err(failure(&error, "the program cannot be copied")),
-        }
-        match role {
-            Role::Explorer => bind_explorer(&state, &binding, cap),
-            Role::Checker => bind_checker(&state, &binding, cap, &entries),
-        }
-    })();
+    let plan = BindPlan {
+        role,
+        dir: &dir,
+        program: &program,
+        binding: &binding,
+        cap,
+        map: map.as_deref(),
+        entries: &entries,
+    };
+    let result = bind_role(&plan);
     match result {
         Ok(()) => {
             let _ = writeln!(out, "BIND ok");
             0
         }
-        Err(reason) => {
-            let leftover = if remove_made(&made) { "" } else { LEFTOVER };
-            // A reason that already ends in the leftover words (a step could not clean up after itself) is not doubled.
-            let said = if reason.ends_with(LEFTOVER) { String::new() } else { leftover.to_string() };
-            failed(out, &format!("{reason}{said}"))
-        }
+        Err(reason) => failed(out, &reason),
     }
-}
-
-/// What one call of `run_bind` made, to be removed again when the bind fails (T8-2).
-#[derive(Debug, PartialEq)]
-enum Made {
-    /// A folder this call made; removed only when empty.
-    Folder(PathBuf),
-    /// A file this call made with `create_new`.
-    File(PathBuf),
-}
-
-/// The reason a step's error gives: `LEFTOVER` words alone when the step could not clean up after itself, else `fixed`.
-fn failure(error: &std::io::Error, fixed: &str) -> String {
-    if error.to_string() == LEFTOVER {
-        format!("{fixed}{LEFTOVER}")
-    } else {
-        fixed.to_string()
-    }
-}
-
-/// Removes what a failed bind made, last made first: a file by `remove_file`, a folder by `remove_dir` (so only an
-/// empty one). Gives false when something could not be removed; the rest is still tried. Never touches anything not
-/// listed.
-fn remove_made(made: &[Made]) -> bool {
-    let mut all = true;
-    for item in made.iter().rev() {
-        let removed = match item {
-            Made::Folder(path) => std::fs::remove_dir(path),
-            Made::File(path) => std::fs::remove_file(path),
-        };
-        all &= removed.is_ok();
-    }
-    all
 }
 
 #[cfg(test)]

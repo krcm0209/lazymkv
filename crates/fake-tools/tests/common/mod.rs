@@ -21,7 +21,7 @@ use lazymkv_core::record::{JobRecord, TitleRecord};
 use lazymkv_core::review_doc::{answers_of, Item, ItemKind, ReviewDoc};
 use lazymkv_core::tracks::subtitle::SubtitleTrack;
 use lazymkv_core::tracks::SubtitleRole;
-use lazymkv_engine::testkit::{ci_factor, Harness};
+use lazymkv_engine::testkit::{ci_factor, retry_busy, Harness};
 use lazymkv_platform::{IpcConnector, Reach};
 use lazymkv_tools::Limits;
 use serde_json::{json, Value};
@@ -29,6 +29,25 @@ use serde_json::{json, Value};
 /// The tests' own waits: 20 s, times `ci_factor` wherever a test waits for something to happen (Rulings R29.c2,
 /// R29.c5).
 pub const WAIT: Duration = Duration::from_secs(20);
+
+/// Copies the built program `from` to `to` and starts the copy once, with no argument, through `retry_busy`. On Linux a
+/// freshly copied program can be refused as busy (ETXTBSY) while another test thread's fork still holds the copy's
+/// write handle (Rulings R29.c3, R29.c4). The copy's own handle is closed when the copy returns, so the handles left
+/// can only become fewer: once one start has got through, none is left, and no later start is refused, also one by
+/// code that has no retry of its own (the verb's guard, a role's agent). That holds for this copy: a path copied to
+/// once more is settled by its own call. It is called before anything is put beside the copy: a stand-in started
+/// alone, with no argument, ends at once and writes nothing. Where a scenario already stands beside a `fake-tool`
+/// that is copied again, the scenario must hold no response for an empty argument list, or the start would count.
+pub fn copy_settled(from: &str, to: &Path) {
+    use std::process::{Command, Stdio};
+    fs::copy(from, to).unwrap();
+    let started = retry_busy(|| {
+        let mut probe = Command::new(to);
+        probe.env_remove("LAZYMKV_FAKE_DIR").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        probe.status()
+    });
+    started.unwrap_or_else(|error| panic!("{}: {error}", to.display()));
+}
 
 /// One client over the harness's in-memory pipe: a reader thread hands each line the engine writes to `lines`; `next`
 /// is the id of the next request, and `pushes` keeps the pushes a read for a reply passed over.

@@ -1,9 +1,14 @@
 //! The launch (agent mode step 4, pull request 2, Task 3): a launcher or a driver started through the platform's
 //! process guard with no input, its two output streams kept in memory (the last `OUTPUT_MAX` bytes of each), a time
-//! limit and a way to cancel, and the reading of the Windows launcher's last line. No error text holds output.
+//! limit and a way to cancel, and the reading of the Windows launcher's last line. `launch_recorded` (agent mode step
+//! 5, Task 4) starts a program the same way but writes its two streams to new files, up to a bound. No error text
+//! holds output.
 
-use std::io::{self, Read};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
 use std::panic::resume_unwind;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -12,7 +17,7 @@ use lazymkv_platform::{ProcessGuard, Spawn};
 
 use super::OUTPUT_MAX;
 
-/// How often `launch` looks at the time limit and the cancel.
+/// How often `launch` and `launch_recorded` look at the time limit and the cancel.
 const POLL: Duration = Duration::from_millis(20);
 
 /// Why the launcher ended, the seven words of the Windows launcher's last line, and `Killed`, which is this code's
@@ -170,23 +175,151 @@ pub fn launch(
     cap: Duration,
     cancel: &dyn Fn() -> bool,
 ) -> io::Result<Launched> {
+    let kept = [(); 2].map(|()| Arc::new(Mutex::new(Vec::new())));
+    let sinks = kept.clone().map(|kept| -> Sink { Box::new(move |stream| drain(stream, OUTPUT_MAX, &kept)) });
+    let watched = watch(guard, spawn, cap, cancel, sinks, false)?;
+    let [stdout, stderr] = kept.map(|kept| tail(&kept, OUTPUT_MAX));
+    let killed = watched.stopped != Stopped::No;
+    let Watched { exit, seconds, streams_open, .. } = watched;
+    Ok(Launched { exit, killed, stdout, stderr, seconds, streams_open })
+}
+
+/// Why `launch_recorded` ended a process (SA-7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stopped {
+    /// It was not ended: the process ended by itself.
+    No,
+    /// The time stop was reached.
+    Time,
+    /// The cancel said so.
+    Cancel,
+}
+
+/// What a process started by `launch_recorded` left, beside its two output files (SA-7).
+#[derive(Debug)]
+pub struct Recorded {
+    /// The exit code, or `None` when the process ended without one.
+    pub exit: Option<i32>,
+    /// Whether, and why, the process was ended.
+    pub stopped: Stopped,
+    /// The seconds from the start to the reaping.
+    pub seconds: f64,
+    /// True when an output stream was still open after the settle time and was given up: a process that inherited
+    /// it outlived the program.
+    pub streams_open: bool,
+    /// True when a stream had more than `max_bytes`: the rest was read and dropped.
+    pub cut: bool,
+}
+
+/// Starts `spawn` through `guard` with no input, as `launch` does, but writes standard output to `out` and standard
+/// error to `err` as they arrive, up to `max_bytes` each; past that a stream is still read to its end and dropped,
+/// and `cut` is true. Both files are made new before the start: when one exists the error is returned and nothing is
+/// started (a file this call had just made is taken away again). The process is ended at `cap` (`Stopped::Time`) or
+/// when `cancel` says so (`Stopped::Cancel`) as `launch` ends one, and after it was reaped its kill handle is used
+/// once more whatever the end was, which on Windows ends what is left in its Job Object. A stream still open after
+/// `launch`'s settle time is given up and `streams_open` is true: its reader is not waited for, and its file may
+/// still grow, up to `max_bytes`, until the last writer ends. A write to a file that fails stops the writing to that
+/// file; its stream is still read to its end. Err is a file that could not be made, the guard's refusal to start (the
+/// two files are then left empty), or a wait that failed (SA-7).
+pub fn launch_recorded(
+    guard: &dyn ProcessGuard,
+    spawn: &Spawn,
+    cap: Duration,
+    cancel: &dyn Fn() -> bool,
+    out: &Path,
+    err: &Path,
+    max_bytes: u64,
+) -> io::Result<Recorded> {
+    let out_file = new_file(out)?;
+    let err_file = match new_file(err) {
+        Ok(file) => file,
+        Err(error) => {
+            drop(out_file);
+            let _ = fs::remove_file(out);
+            return Err(error);
+        }
+    };
+    let cut = Arc::new(AtomicBool::new(false));
+    let sinks = [out_file, err_file].map(|file| -> Sink {
+        let cut = Arc::clone(&cut);
+        Box::new(move |stream| record(stream, file, max_bytes, &cut))
+    });
+    let watched = watch(guard, spawn, cap, cancel, sinks, true)?;
+    let Watched { exit, stopped, seconds, streams_open } = watched;
+    Ok(Recorded { exit, stopped, seconds, streams_open, cut: cut.load(Ordering::SeqCst) })
+}
+
+/// A file made new for writing; an existing one is an error.
+fn new_file(path: &Path) -> io::Result<File> {
+    OpenOptions::new().write(true).create_new(true).open(path)
+}
+
+/// Reads `reader` to its end or its first error other than an interruption, writing the first `max_bytes` to `file`
+/// as they arrive; `cut` is set when more came. After a failed write nothing more is written, and the reading goes on.
+fn record(mut reader: impl Read, mut file: File, max_bytes: u64, cut: &AtomicBool) {
+    let mut chunk = vec![0u8; 64 * 1024];
+    let mut written: u64 = 0;
+    let mut writable = true;
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(count) => {
+                let room = usize::try_from(max_bytes.saturating_sub(written)).unwrap_or(usize::MAX);
+                let take = count.min(room);
+                if take < count {
+                    cut.store(true, Ordering::SeqCst);
+                }
+                if writable && take > 0 {
+                    writable = file.write_all(&chunk[..take]).is_ok();
+                }
+                written = written.saturating_add(take as u64);
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+}
+
+/// Where one output stream's bytes go: a function that reads the stream on its own thread.
+type Sink = Box<dyn FnOnce(Box<dyn Read + Send>) + Send>;
+
+/// What `watch` saw of a process.
+struct Watched {
+    exit: Option<i32>,
+    stopped: Stopped,
+    seconds: f64,
+    streams_open: bool,
+}
+
+/// The waiting, the polling, the ending and the settle that `launch` and `launch_recorded` share: starts `spawn`
+/// through `guard`, hands standard output to the first sink and standard error to the second, each on its own thread,
+/// ends the process tree when `cap` has passed or `cancel` says so, and does not return before the process has been
+/// reaped. With `kill_after` the kill handle is used once more after the reaping, whatever the end was. Then the
+/// streams get the settle time described at `launch`; a stream still open is left to its thread.
+fn watch(
+    guard: &dyn ProcessGuard,
+    spawn: &Spawn,
+    cap: Duration,
+    cancel: &dyn Fn() -> bool,
+    sinks: [Sink; 2],
+    kill_after: bool,
+) -> io::Result<Watched> {
     let started = Instant::now();
     let mut child = guard.spawn(spawn)?;
     let killer = child.killer();
     // The readers are not scoped threads: one whose stream stays open is left behind and must not hold the return.
     let (done_tx, done_rx) = mpsc::channel::<()>();
-    let readers = [child.take_stdout(), child.take_stderr()].map(|stream| {
-        let kept = Arc::new(Mutex::new(Vec::new()));
-        let (theirs, done) = (Arc::clone(&kept), done_tx.clone());
+    let readers = sinks.len();
+    for (stream, sink) in [child.take_stdout(), child.take_stderr()].into_iter().zip(sinks) {
+        let done = done_tx.clone();
         std::thread::spawn(move || {
-            drain(stream, OUTPUT_MAX, &theirs);
+            sink(stream);
             let _ = done.send(());
         });
-        kept
-    });
+    }
     drop(done_tx);
     let (tx, rx) = mpsc::channel();
-    let mut killed = false;
+    let mut stopped = Stopped::No;
     let waited = std::thread::scope(|scope| {
         let waiter = scope.spawn(move || {
             let waited = child.wait();
@@ -198,8 +331,14 @@ pub fn launch(
         loop {
             match rx.recv_timeout(POLL) {
                 Err(RecvTimeoutError::Timeout) => {
-                    killed = killed || started.elapsed() >= cap || cancel();
-                    if killed {
+                    if stopped == Stopped::No {
+                        if started.elapsed() >= cap {
+                            stopped = Stopped::Time;
+                        } else if cancel() {
+                            stopped = Stopped::Cancel;
+                        }
+                    }
+                    if stopped != Stopped::No {
                         let _ = killer.kill();
                     }
                 }
@@ -207,8 +346,9 @@ pub fn launch(
             }
         }
         let waited = waiter.join().unwrap_or_else(|payload| resume_unwind(payload));
-        if waited.is_err() {
+        if kill_after || waited.is_err() {
             // A wait that failed leaves the process in an unknown state: it is ended so that the streams close.
+            // With `kill_after` what the process left in its tree is ended too.
             let _ = killer.kill();
         }
         waited
@@ -217,7 +357,7 @@ pub fn launch(
     let settled = Instant::now() + SETTLE;
     let mut deadline = started.checked_add(cap.saturating_add(SETTLE)).map_or(settled, |end| end.min(settled));
     let mut finished = 0;
-    while finished < readers.len() {
+    while finished < readers {
         if cancel() {
             deadline = deadline.min(Instant::now() + CANCEL_SETTLE);
         }
@@ -228,12 +368,10 @@ pub fn launch(
             Ok(()) => finished += 1,
             Err(RecvTimeoutError::Timeout) => {}
             // Every reader has ended (one that panicked has dropped its sender too).
-            Err(RecvTimeoutError::Disconnected) => finished = readers.len(),
+            Err(RecvTimeoutError::Disconnected) => finished = readers,
         }
     }
-    let streams_open = finished < readers.len();
-    let [stdout, stderr] = readers.map(|kept| tail(&kept, OUTPUT_MAX));
-    Ok(Launched { exit: waited?, killed, stdout, stderr, seconds, streams_open })
+    Ok(Watched { exit: waited?, stopped, seconds, streams_open: finished < readers })
 }
 
 #[cfg(test)]

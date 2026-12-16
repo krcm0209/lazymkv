@@ -10,6 +10,8 @@ mod lookup;
 /// The makemkvcon drivers: the drive listing, the scan, the rip and the whole-disc copy (design parts 5.3, 5.4, 5.6;
 /// spec 6.3). Def: T13, T36-5. Use: T23, T26.
 pub mod makemkv;
+/// Starting a user's own agent program for agent mode: its command line (agent mode step 5). Def: SA-2.
+pub mod menu_agent;
 /// Building a menu map from an agent's answers (agent mode step 4). Def: MB-4.
 pub mod menu_build;
 mod menu_files;
@@ -37,13 +39,13 @@ pub use makemkv::{
 };
 pub use menu_files::{keep_menu_files, size_text, MenuFilesKept, Stop, MENU_FILES_DIR, MENU_FILES_NEW};
 pub use mkvmerge::{extract, extract_args, gui_progress, ident, ident_args, remux, remux_args};
-pub use ocr::{end_reason, ocr_args, run_worker, WorkerEnd, RTEN_NUM_THREADS};
+pub use ocr::{end_reason, frame_args, ocr_args, parse_frames, run_worker, FramesEnd, WorkerEnd, RTEN_NUM_THREADS};
 pub use record::{
     run_recorded, run_recorded_in, tee_lines, with_suffix, CancelToken, Clock, LineAction, Limits, RealClock,
     RunResult, ToolCtx,
 };
 pub use snapshot::{list_files, snapshot};
-pub use worker_limit::{run_worker_limited, WORKER_MEMORY_LIMIT};
+pub use worker_limit::{read_frames, run_worker_limited, WORKER_MEMORY_LIMIT};
 
 #[cfg(test)]
 pub(crate) mod testutil {

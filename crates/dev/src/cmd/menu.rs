@@ -1,10 +1,12 @@
 //! `lazymkv-dev menu show <map> | check <map> --scan <scan> [--evidence DIR] | off <map> | publish <map> --to ROOT |
 //! keep ROOT --out DIR | build INPUTS --out DIR | tree JOB --out DIR | replay MAP --runtime FILE --disc NAME --job NAME
 //! [--runs N] [--only ID] [--apply] | bind explorer|checker DIR --runtime FILE --disc NAME --job NAME --work DIR
-//! [--program FILE] [--folder NAME] [--cap N] [--maxsec N] [--map DIR --ids ID,ID,...]` (`keep` runs a rip job's copy
+//! [--program FILE] [--folder NAME] [--cap N] [--maxsec N] [--map DIR --ids ID,ID,...] | run RUN --runtime FILE
+//! --disc NAME --job NAME --agent FILE [--slug NAME] [--keep-sessions] ...` (`keep` runs a rip job's copy
 //! of the Java menu's files on any folder, see `run_keep`; `build` makes a map folder from stored answers and
 //! sessions, see `run_build`; `tree` makes a playable disc tree from a job's kept files, `replay` plays a map's
-//! scripts again and `bind` binds a role of the agent's command, see `menu_run.rs`):
+//! scripts again and `bind` binds a role of the agent's command, see `menu_run.rs`; `run` runs one disc with the user's
+//! agent program, see `menu_agent.rs`):
 //! menu maps at the command line (menu maps design 5.4 and parts 8 and 9; the format and rulings M3-1 to M3-8 are
 //! docs/menu-maps/format.md). `show` prints a map, labels as they are; `check` ties it to a scanned disc and prints
 //! ids, playlists and numbers only, never a label; `off` lists the choices that need an off-decision, each with its
@@ -16,6 +18,7 @@
 //! beside it with `read_off` and the recording's playlists with `read_playlists`, and its decision drops a commentary
 //! or audio description the map confirms (design 5.4a).
 
+use super::menu_agent::{run_run, RUN_HELP, RUN_USAGE};
 use super::menu_run::{
     run_bind, run_replay, run_tree, BIND_HELP, BIND_USAGE, REPLAY_HELP, REPLAY_USAGE, TREE_HELP, TREE_USAGE,
 };
@@ -41,7 +44,7 @@ use std::path::{Path, PathBuf};
 /// The command's name as typed.
 pub(super) const NAME: &str = "menu";
 /// argparse's usage lines, under the command's name.
-pub(super) const USAGE: &str = "menu [-h] {show,check,off,publish,keep,build,tree,replay,bind} ...";
+pub(super) const USAGE: &str = "menu [-h] {show,check,off,publish,keep,build,tree,replay,bind,run} ...";
 const SHOW_USAGE: &str = "menu show [-h] map";
 const CHECK_USAGE: &str = "menu check [-h] map --scan SCAN [--evidence DIR]";
 const OFF_USAGE: &str = "menu off [-h] map";
@@ -69,9 +72,10 @@ Menu maps (menu maps design 5.4): what a disc's menu calls each choice, and the 
   tree JOB --out DIR         make a playable disc tree from a job's kept files, with a stand-in for every clip
   replay MAP --runtime FILE --disc NAME --job NAME   play a map's scripts again and compare their effects
   bind ROLE DIR --runtime FILE --disc NAME --job NAME --work DIR   bind a role of the agent's command
+  run RUN --runtime FILE --disc NAME --job NAME --agent FILE   run one disc with the user's own agent program
 
 positional arguments:
-  {show,check,off,publish,keep,build,tree,replay,bind}
+  {show,check,off,publish,keep,build,tree,replay,bind,run}
 
 optional arguments:
   -h, --help  show this help message and exit
@@ -837,6 +841,7 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write)
         "tree" if help => (TREE_USAGE, TREE_HELP),
         "replay" if help => (REPLAY_USAGE, REPLAY_HELP),
         "bind" if help => (BIND_USAGE, BIND_HELP),
+        "run" if help => (RUN_USAGE, RUN_HELP),
         "show" => return run_show(ctx, rest, out, err),
         "check" => return run_check(ctx, rest, out, err),
         "off" => return run_off(ctx, rest, out, err),
@@ -846,10 +851,11 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write)
         "tree" => return run_tree(ctx, rest, out, err),
         "replay" => return run_replay(ctx, rest, out, err),
         "bind" => return run_bind(ctx, rest, out, err),
+        "run" => return run_run(ctx, rest, out, err),
         other => {
             let message = format!(
                 "argument command: invalid choice: {} \
-                 (choose from 'show', 'check', 'off', 'publish', 'keep', 'build', 'tree', 'replay', 'bind')",
+                 (choose from 'show', 'check', 'off', 'publish', 'keep', 'build', 'tree', 'replay', 'bind', 'run')",
                 py_repr_str(other)
             );
             return usage_error(err, NAME, USAGE, &message);
@@ -1556,9 +1562,9 @@ mod tests {
         assert_eq!((code, out.as_str()), (2, ""));
         assert_eq!(
             err,
-            "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree,replay,bind} ...\n\
+            "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree,replay,bind,run} ...\n\
              lazymkv-dev menu: error: argument command: invalid choice: 'frob' \
-             (choose from 'show', 'check', 'off', 'publish', 'keep', 'build', 'tree', 'replay', 'bind')\n"
+             (choose from 'show', 'check', 'off', 'publish', 'keep', 'build', 'tree', 'replay', 'bind', 'run')\n"
         );
         let (code, _, err) = menu_run(&tmp, &[]);
         assert_eq!(code, 2);
@@ -1612,13 +1618,30 @@ mod tests {
     }
 
     #[test]
+    fn menu_run_without_its_required_arguments_is_a_usage_error_with_exit_2() {
+        let tmp = Scratch::new("menu-run-usage");
+        let usage = "usage: lazymkv-dev menu run [-h] RUN --runtime FILE --disc NAME --job NAME --agent FILE \
+                     [--slug NAME] [--disc-id SHA1] [--listing-sig SIG] [--region R] [--country C] [--menu-lang L] \
+                     [--audio-lang L] [--pg-lang L] [--program FILE] [--worker FILE] [--keep-sessions]\n";
+        let (code, out, err) = menu_run(&tmp, &["run", "r", "--runtime", "x", "--disc", "d", "--job", "j"]);
+        assert_eq!((code, out.as_str()), (2, ""));
+        assert_eq!(err, format!("{usage}lazymkv-dev menu run: error: the following arguments are required: --agent\n"));
+        let (code, _, err) = menu_run(&tmp, &["run"]);
+        assert_eq!(code, 2);
+        assert!(err.ends_with("required: RUN, --runtime, --disc, --job, --agent\n"), "{err}");
+        let (code, out, err) = menu_run(&tmp, &["run", "-h"]);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert!(out.starts_with(usage), "{out}");
+    }
+
+    #[test]
     fn help_before_or_after_a_verb_prints_that_usage_and_exits_0() {
         let tmp = Scratch::new("menu-help");
         for (args, usage) in [
-            (&["-h"][..], "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree,replay,bind} ...\n"),
+            (&["-h"][..], "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree,replay,bind,run} ...\n"),
             (
                 &["--help"][..],
-                "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree,replay,bind} ...\n",
+                "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree,replay,bind,run} ...\n",
             ),
             (&["off", "-h"][..], "usage: lazymkv-dev menu off [-h] map\n"),
             (&["off", "x", "--help"][..], "usage: lazymkv-dev menu off [-h] map\n"),
@@ -2129,7 +2152,7 @@ mod tests {
         let (code, out, err) = menu_run(&tmp, &["-h"]);
         assert_eq!((code, err.as_str()), (0, ""));
         assert!(out.contains("build INPUTS --out DIR"), "{out}");
-        let all = "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree,replay,bind} ...\n";
+        let all = "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree,replay,bind,run} ...\n";
         assert!(out.starts_with(all), "{out}");
         for args in [&["build", "-h"][..], &["build", "inputs.json", "--out", "out", "--help"][..]] {
             let (code, out, err) = menu_run(&tmp, args);
