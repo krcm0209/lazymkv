@@ -2,6 +2,8 @@
 //! through the platform's process guard, writes its two output streams to new files up to a bound, and ends it at
 //! its time stop or a cancel. Every plan here is made up.
 
+mod common;
+
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -27,7 +29,7 @@ impl Agent {
     fn new(tag: &str) -> Agent {
         let scratch = Scratch::new(tag);
         let program = scratch.0.join(format!("fake-agent{EXE}"));
-        fs::copy(env!("CARGO_BIN_EXE_fake-agent"), &program).unwrap();
+        common::copy_settled(env!("CARGO_BIN_EXE_fake-agent"), &program);
         let work = scratch.0.join("work");
         fs::create_dir_all(&work).unwrap();
         fs::write(work.join("BRIEF.md"), "a made-up brief\n").unwrap();

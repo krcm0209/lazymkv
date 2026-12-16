@@ -2,6 +2,8 @@
 //! copied as `lazymkv-ocr`, and its scenario writes a canned file to the path after `--out`. The lines are made-up
 //! role words, never recognised text.
 
+mod common;
+
 use lazymkv_core::ipc::OutputStream;
 use lazymkv_core::menu::settle::GuardLines;
 use lazymkv_core::settings::Settings;
@@ -23,7 +25,7 @@ const WRITES_CANNED: &str = r#"{"responses":[{"args_contain":["frame"],"creates"
 /// The stand-in copied as `lazymkv-ocr`, answering from `lazymkv-ocr.json` beside it.
 fn stand_in(dir: &Scratch, scenario: &str) -> PathBuf {
     let tool = dir.0.join(format!("lazymkv-ocr{}", std::env::consts::EXE_SUFFIX));
-    fs::copy(env!("CARGO_BIN_EXE_fake-tool"), &tool).unwrap();
+    common::copy_settled(env!("CARGO_BIN_EXE_fake-tool"), &tool);
     dir.write("lazymkv-ocr.json", scenario);
     tool
 }

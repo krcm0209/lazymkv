@@ -2,6 +2,8 @@
 //! real agent program. It is copied into a scratch folder before it is started, as a program file is busy while it
 //! runs on Windows and a program started from the build folder would find the built `lazymkv-menu` beside itself.
 
+mod common;
+
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -21,7 +23,7 @@ impl Scratch {
         let root = std::env::temp_dir()
             .join(format!("lazymkv-fake-agent-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::SeqCst)));
         fs::create_dir_all(root.join("work")).unwrap();
-        fs::copy(env!("CARGO_BIN_EXE_fake-agent"), root.join(format!("fake-agent{EXE}"))).unwrap();
+        common::copy_settled(env!("CARGO_BIN_EXE_fake-agent"), &root.join(format!("fake-agent{EXE}")));
         fs::write(root.join("brief.md"), "a made-up brief\n").unwrap();
         Scratch { root }
     }
@@ -181,7 +183,7 @@ fn the_child_fault_writes_the_late_file_when_nothing_ends_it() {
 fn the_stand_in_command_says_it_is_not_bound_when_no_state_stands_beside_it() {
     let scratch = Scratch::new();
     let copy = scratch.root.join(format!("fake-menu-command{EXE}"));
-    fs::copy(env!("CARGO_BIN_EXE_fake-menu-command"), &copy).unwrap();
+    common::copy_settled(env!("CARGO_BIN_EXE_fake-menu-command"), &copy);
     let output = Command::new(&copy).arg("status").current_dir(scratch.work()).output().unwrap();
     assert_eq!(output.status.code(), Some(64));
     let all = format!("{}{}", text(&output), String::from_utf8_lossy(&output.stderr));

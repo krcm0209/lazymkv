@@ -31,7 +31,7 @@ struct Setup {
 fn setup(tag: &str, dir_name: &str) -> Setup {
     let m = runtime(tag, "last-line");
     let agent = m.scratch.0.join(format!("fake-agent{EXE}"));
-    fs::copy(env!("CARGO_BIN_EXE_fake-agent"), &agent).unwrap();
+    common::copy_settled(env!("CARGO_BIN_EXE_fake-agent"), &agent);
     let dir = m.scratch.0.join(dir_name);
     fs::create_dir_all(&dir).unwrap();
     Setup { m, agent, dir }

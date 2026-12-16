@@ -140,11 +140,11 @@ fn disc_faulted(tag: &str, fault: Option<&str>, fault_in: Option<&str>) -> Disc 
     let m = runtime(tag, "last-line");
     fs::write(m.root().join("disc/d01/fake-menu.json"), menu(fault, fault_in)).unwrap();
     let agent = m.scratch.0.join(format!("fake-agent{EXE}"));
-    fs::copy(env!("CARGO_BIN_EXE_fake-agent"), &agent).unwrap();
+    common::copy_settled(env!("CARGO_BIN_EXE_fake-agent"), &agent);
     let tools = m.scratch.0.join("worker");
     fs::create_dir_all(&tools).unwrap();
     let worker = tools.join(format!("lazymkv-ocr{EXE}"));
-    fs::copy(env!("CARGO_BIN_EXE_fake-tool"), &worker).unwrap();
+    common::copy_settled(env!("CARGO_BIN_EXE_fake-tool"), &worker);
     fs::write(tools.join("lazymkv-ocr.json"), WRITES_CANNED).unwrap();
     let canned = json!({"file": "x", "luma": [LABEL], "inverted": []});
     fs::write(tools.join("canned.txt"), format!("{canned}\n")).unwrap();
