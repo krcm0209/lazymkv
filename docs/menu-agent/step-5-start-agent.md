@@ -234,6 +234,14 @@ Each with its cost if wrong; none has been ruled on by the owner.
   before the builder reads it, and a recogniser that panics on one frame fails the run with `text recognition failed`
   instead of counting as nothing found. Why: each is minor and their fixes reach beyond this pull request's scope (the
   guard stage, the process tree on Unix, the worker's frame loop). Cost: see the known limits.
+- **SB-24 (a role whose state is not read keeps the session folders).** A role's report says whether a session of the
+  role may still be running: its state could not be closed or read after the wait, the lock not got in time included,
+  or the state's last fault is `process left`. The run then records `process_left: true` and keeps the job's session
+  folders, whatever sentence ended the role; before, only the sentence `a session left a process running` did so, and
+  a time stop or a cancel, which come first among the sentences, hid it. Why: the lock's holder may be a command in
+  the middle of a session, still writing its log (the point the re-review of the fix wave left open). Cost:
+  `process_left` is then `true` although no process is known to be left; the role's `end` says which case it is. Made
+  after CI's first run, with the fix of the Linux test.
 
 ## Known limits
 
@@ -261,10 +269,10 @@ Each with its cost if wrong; none has been ruled on by the owner.
 - **A failed run leaves a map folder that looks whole.** `RUN/map` may hold a map that validates although the run
   failed; only `run.json`'s `status` (and the run's end) says that it was not handed over. The engine's step must read
   `status` first and use `RUN/map` only when it is `ok`.
-- **A state whose lock is not got in time is not counted as a process left.** When the bounded wait for the state
-  file's lock gives up (`the state cannot be read`), `process_left` stays false, so the last stage removes the session
-  folders although the lock's holder may still be writing to them. Found by the re-review of the fix wave and not yet
-  fixed; it is the one residual point worth a fix before this pull request is merged.
+- **A role whose state is not read is tested by its parts only.** That such a role keeps the session folders (SB-24)
+  is held by a unit test of the report's flag and by the run's test of a role made void by a process left, which goes
+  through the same flag. No test runs a whole disc with a state whose lock is never got: its wait is the session's
+  seconds and 120 more, in real time.
 - **The time stops are real seconds, and a loaded machine uses them up.** A session's own logged seconds were the same
   in a played-back run as in the stored one, but the real time over them was 30 to 79 seconds a session with two
   proofs on the Mac at once, against about 5 alone; one playback of a 63-session explorer ended at the explorer's stop

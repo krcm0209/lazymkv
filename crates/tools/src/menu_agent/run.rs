@@ -349,7 +349,8 @@ struct Record {
     replay_sessions: u32,
     logs_kept: Option<bool>,
     sessions_removed: Option<bool>,
-    /// A session left a process running: Play's check, a replay, or a role made void by it (R10).
+    /// A session left a process running: Play's check, a replay, or a role made void by it (R10). Also a role whose
+    /// state could not be closed or read after it, so that a session of it may still be running (SB-24).
     process_left: bool,
 }
 
@@ -571,12 +572,13 @@ impl Run<'_> {
         );
         let seconds = report.seconds.max(0.0).round() as u64;
         (self.on_line)(&format!("ROLE {word} seconds={seconds} sessions={} end={short}", report.sessions));
+        // SB-24: a session of the role may still be writing its folder, whatever sentence ended the role.
+        if report.unsettled {
+            self.record.process_left = true;
+        }
         match &report.end {
             RoleEnd::Answer(answer) => Ok((answer.clone(), report)),
             RoleEnd::Void(reason) => {
-                if *reason == LEFT_RUNNING {
-                    self.record.process_left = true;
-                }
                 let cut_by_disc = report.stopped == Stopped::Time && cap < own;
                 Err(stop(stage, if cut_by_disc { DISC_TIME } else { reason }))
             }

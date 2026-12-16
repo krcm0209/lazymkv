@@ -126,6 +126,9 @@ pub struct RoleReport {
     pub used: Option<u32>,
     /// The checker: id to `FOLDER/v-ID-K`, the last run of each id.
     pub checks: BTreeMap<String, String>,
+    /// True when a session of the role may still be running and writing its folder, whatever sentence ended the role
+    /// (`unsettled_of`). The caller keeps the session folders then (SB-21, SB-24).
+    pub unsettled: bool,
     /// The accepted answer, or why the role is void.
     pub end: RoleEnd,
 }
@@ -229,6 +232,7 @@ pub fn run_role_with(
         None => accept(plan.role, &work, plan.dir)?,
     };
     let stopped = seen.stopped;
+    let unsettled = unsettled_of(seen.state);
     let used = view.flatten().map(|view| view.used);
     Ok(RoleReport {
         exit: recorded.as_ref().and_then(|recorded| recorded.exit),
@@ -240,6 +244,7 @@ pub fn run_role_with(
         sessions: listing.count,
         used,
         checks: listing.checks,
+        unsettled,
         end,
     })
 }
@@ -298,6 +303,18 @@ struct Seen<'a> {
     work_named: bool,
     /// The session folders' sentence, when they make the role void.
     sessions: Option<&'static str>,
+}
+
+/// True when a session of a bound role may still be running after the wait (SB-24): its state could not be closed or
+/// read, the lock not got in time included (the lock's holder may be a command in the middle of a session), or its
+/// last fault is `process left`. The reader has no state and no session. It does not depend on what ended the role: a
+/// time stop or a cancel comes first among the role's sentences and hides neither.
+fn unsettled_of(state: Option<Option<&StateView>>) -> bool {
+    match state {
+        None => false,
+        Some(None) => true,
+        Some(Some(view)) => view.fault.as_deref() == Some(FAULT_LEFT),
+    }
 }
 
 /// The first reason that makes the role void, in the brief's order (SA-9, SA-10, SA-11).
@@ -652,6 +669,35 @@ mod tests {
         assert_eq!(checker_name("v-c002-2", &bound), Some(("c002", 2)));
         for name in ["v-c001-3", "v-c001-0", "v-c001-01", "v-c003-1", "v-play-1", "v-c001-", "c001-1", "v-c001-1x"] {
             assert_eq!(checker_name(name, &bound), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_state_not_read_or_with_a_process_left_is_unsettled_whatever_ended_the_role() {
+        // The reader has no state.
+        assert!(!unsettled_of(None));
+        // A state that could not be closed or read, its lock not got in time included.
+        assert!(unsettled_of(Some(None)));
+        let mut view = StateView {
+            role: Role::Explorer,
+            used: 1,
+            checks: BTreeMap::new(),
+            running: false,
+            closed: true,
+            fault: None,
+        };
+        assert!(!unsettled_of(Some(Some(&view))));
+        view.fault = Some("setup 70".to_string());
+        assert!(!unsettled_of(Some(Some(&view))));
+        view.fault = Some("process left".to_string());
+        assert!(unsettled_of(Some(Some(&view))));
+        // The time stop and the cancel come first among the sentences, and hide neither.
+        for stopped in [Stopped::Time, Stopped::Cancel] {
+            for state in [Some(None), Some(Some(&view))] {
+                let cut = Seen { stopped, ..seen(state) };
+                assert!(matches!(void_of(&cut), Some("ended at the time stop" | "cancelled")));
+                assert!(unsettled_of(cut.state));
+            }
         }
     }
 

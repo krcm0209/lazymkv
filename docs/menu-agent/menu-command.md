@@ -551,6 +551,7 @@ A JSON object, rewritten whole after every stage, with exactly these keys:
 - `logs_kept`: `null` until the last stage, then whether every session's logs were copied and read back equal.
   `sessions_removed`: `null` until then, then whether the job's session folders were removed.
 - `process_left`: `true` when a session left a process running (Play's check, a replay, or a role made void by it),
+  or when a role's state could not be closed or read after the role, so that a session of it may still be running;
   else `false`. When it is `true` the session folders are kept.
 
 The record holds only ids, counts, numbers, stage words and fixed sentences.
@@ -577,10 +578,10 @@ MiB, written new, read back and compared. A run refused in its first stage made 
 folder below `RUN/sessions` is made new by the copy and looked at again before a file is written in it, so a link
 planted in the run folder is never written through: it counts as a copy that failed. Only when every copy was written
 and read back equal are the job's session folders (`ROOT/run/JOB`) removed. Nothing is removed when a copy fails, when
-a session left a process running (it may still be writing its session's log), or when `--keep-sessions` is given;
-`run.json` says which (`logs_kept`, `sessions_removed`, `process_left`). The copies of the command in the role folders
-are removed after the session folders, in any case, but only through role folders and command folders that are real
-folders, not links. The disc tree is not the run's to remove.
+a session left a process running or a role's state could not be read (a session may still be writing its log), or
+when `--keep-sessions` is given; `run.json` says which (`logs_kept`, `sessions_removed`, `process_left`). The copies
+of the command in the role folders are removed after the session folders, in any case, but only through role folders
+and command folders that are real folders, not links. The disc tree is not the run's to remove.
 
 ### Every fixed sentence a run can end with
 
