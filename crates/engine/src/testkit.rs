@@ -320,9 +320,9 @@ pub struct StepSeen {
 }
 
 /// A step runner that plays a script (design part 5.2): each call takes the first unused entry of its action's tag.
-/// With no entry left, EmptyTitleDirectory, DeletePartialFile and ExtractSubtitleEvidence return no event and no
-/// message, and any other action returns no event with the message `no scripted result for <tag>`. Def: T22. Use: T22
-/// to T29.
+/// With no entry left, the actions of `NO_EVENT_ACTIONS` (EmptyTitleDirectory, DeletePartialFile,
+/// ExtractSubtitleEvidence, EmptyCopyDirectory and MakeMenuMap) return no event and no message, and any other action
+/// returns no event with the message `no scripted result for <tag>`. Def: T22. Use: T22 to T29.
 pub struct ScriptedSteps {
     script: Mutex<Vec<(&'static str, Option<StepScript>)>>,
     calls: Mutex<Vec<String>>,

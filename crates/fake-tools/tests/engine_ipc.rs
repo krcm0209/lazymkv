@@ -49,6 +49,7 @@ fn main_line() -> Vec<(&'static str, StepScript)> {
         ("CheckSpace", step(Event::SpaceOk)), ("RipTitle", step(Event::TitleRipped)),
         ("VerifyFile", step(Event::TitleVerified { last: true })), ("Eject", step(Event::Ejected)),
         ("Probe", step(Event::ProbeDone)), ("ExtractSubtitleEvidence", none()),
+        ("MakeMenuMap", none()),
         ("Decide", step(Event::DecisionDone { disposition: Disposition::AutoFile, reasons: vec![], has_path: true })),
         ("CheckSpace", step(Event::SpaceOk)), ("Remux", step(Event::RemuxDone)),
         ("VerifyFile", step(Event::FileVerified)), ("File", step(Event::FileDone)),
@@ -828,6 +829,7 @@ fn retry_of_a_file_phase_failure_waits_for_the_slot() {
     script.extend(main_line().into_iter().take(6)); // B's disc phase
     script.push(("Probe", step(Event::ProbeFailed { failure: unknown() }))); // A
     script.extend([("Probe", step(Event::ProbeDone)), ("ExtractSubtitleEvidence", none()),
+                   ("MakeMenuMap", none()),
                    ("Decide", step(Event::DecisionDone { disposition: Disposition::AutoFile, reasons: vec![], has_path: true })),
                    ("CheckSpace", step(Event::SpaceOk)), ("Remux", StepScript::Hang)]); // B holds the slot
     script.extend([("Probe", step(Event::ProbeDone))]); // A after its retry
@@ -1205,7 +1207,7 @@ fn a_disc_pulled_during_a_cancelled_rip_frees_the_token_once_the_rip_reports() {
 /// lets the slot go to the next job and can be retried, instead of holding the slot with no step for ever.
 #[test]
 fn a_panicking_remux_fails_the_job_frees_the_slot_and_retry_resumes_it() {
-    let mut script: Vec<(&'static str, StepScript)> = main_line().into_iter().take(10).collect(); // A up to Remux
+    let mut script: Vec<(&'static str, StepScript)> = main_line().into_iter().take(11).collect(); // A up to Remux
     script.push(("Remux", StepScript::Panic("scripted remux panic")));
     script.extend(main_line().into_iter().take(6)); // B's disc phase
     script.push(("Probe", step(Event::ProbeFailed { failure: unknown() }))); // B lets the slot go
@@ -1237,7 +1239,7 @@ fn a_panicking_remux_fails_the_job_frees_the_slot_and_retry_resumes_it() {
 /// its Retry decides again.
 #[test]
 fn a_panicking_remux_space_check_fails_the_job_frees_the_slot_and_retry_resumes_it() {
-    let mut script: Vec<(&'static str, StepScript)> = main_line().into_iter().take(9).collect(); // A up to Decide
+    let mut script: Vec<(&'static str, StepScript)> = main_line().into_iter().take(10).collect(); // A up to Decide
     script.push(("CheckSpace", StepScript::Panic("scripted space check panic")));
     script.extend(main_line().into_iter().take(6)); // B's disc phase
     script.push(("Probe", step(Event::ProbeFailed { failure: unknown() }))); // B lets the slot go
@@ -1276,7 +1278,7 @@ fn a_panicking_remux_space_check_fails_the_job_frees_the_slot_and_retry_resumes_
 /// A's disc phase and file phase to its RemuxDone, B's disc phase, B's Probe failing so it lets the slot go, then A's
 /// Remux, VerifyFile and File after its retry.
 fn remux_then_b() -> Vec<(&'static str, StepScript)> {
-    let mut script: Vec<(&'static str, StepScript)> = main_line().into_iter().take(11).collect();
+    let mut script: Vec<(&'static str, StepScript)> = main_line().into_iter().take(12).collect();
     script.extend(main_line().into_iter().take(6));
     script.push(("Probe", step(Event::ProbeFailed { failure: unknown() })));
     script.extend([("Remux", step(Event::RemuxDone)), ("VerifyFile", step(Event::FileVerified)),
@@ -1637,6 +1639,7 @@ fn approve_delivers_review_approved_when_the_slot_is_free() {
     let mut script = held_script();
     script.extend(main_line().into_iter().take(6)); // B's disc phase
     script.extend([("Probe", step(Event::ProbeDone)), ("ExtractSubtitleEvidence", none()),
+                   ("MakeMenuMap", none()),
                    ("Decide", step(Event::DecisionDone { disposition: Disposition::AutoFile, reasons: vec![], has_path: true })),
                    ("CheckSpace", step(Event::SpaceOk)), ("Remux", StepScript::Hang)]);
     let h = scripted(script);
@@ -2399,7 +2402,7 @@ fn a_discard_while_the_dataset_copy_runs_keeps_the_staging_folder_until_the_copy
 /// frees the slot, and the next job in the queue gets it.
 #[test]
 fn a_job_discarded_while_it_holds_the_file_phase_slot_frees_it() {
-    let mut script: Vec<(&'static str, StepScript)> = main_line().into_iter().take(9).collect(); // A to Decided
+    let mut script: Vec<(&'static str, StepScript)> = main_line().into_iter().take(10).collect(); // A to Decided
     script.push(("CheckSpace", step(Event::ShareLost))); // A waits, holding the slot
     script.extend(main_line().into_iter().take(6)); // B's disc phase
     script.push(("Probe", StepScript::Hang)); // B, once it has the slot

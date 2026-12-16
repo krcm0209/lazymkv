@@ -1126,6 +1126,7 @@ impl StepRunner for RealSteps {
             (Action::EmptyTitleDirectory, _) => step.empty_title_directory(),
             (Action::Probe, _) => step.probe(),
             (Action::ExtractSubtitleEvidence, _) => step.extract_subtitle_evidence(),
+            (Action::MakeMenuMap, _) => step.make_menu_map(),
             (Action::Decide, _) => step.decide(),
             (Action::Remux, _) => step.remux(),
             (Action::File, _) => step.file(),
@@ -2935,6 +2936,12 @@ impl Step<'_> {
                 Err(error) => return Ok(self.unit_end(error)),
             }
         }
+        Ok(StepResult { event: None, message: None })
+    }
+
+    /// MakeMenuMap (agent mode's engine step, SC-8): has the disc's menu map made, after ExtractSubtitleEvidence and
+    /// before Decide. The body comes with the engine's step (SC-8); until then it returns no event and does nothing.
+    fn make_menu_map(&self) -> Outcome {
         Ok(StepResult { event: None, message: None })
     }
 

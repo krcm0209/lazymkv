@@ -473,6 +473,7 @@ mod refresh {
             ("CheckSpace", step(Event::SpaceOk)), ("RipTitle", step(Event::TitleRipped)),
             ("VerifyFile", step(Event::TitleVerified { last: true })), ("Eject", step(Event::Ejected)),
             ("Probe", step(Event::ProbeDone)), ("ExtractSubtitleEvidence", none()),
+            ("MakeMenuMap", none()),
             ("Decide", step(Event::DecisionDone { disposition: Disposition::AutoFile, reasons: vec![], has_path: true })),
             ("CheckSpace", step(Event::SpaceOk)), ("Remux", step(Event::RemuxDone)),
             ("VerifyFile", step(Event::FileVerified)), ("File", step(Event::FileDone)),
