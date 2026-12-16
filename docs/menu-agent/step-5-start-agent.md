@@ -134,8 +134,10 @@ wording the difference is said.
 - **SA-20 (the played-back agent in the proofs).** As written: the free proofs started `fake-agent` with plans made
   privately from stored runs of the trial, six runs in all ("The free proofs on the Mac"). The proof on Windows is to
   do the same with the first disc's plans.
-- **SA-21 (removal in the Windows proof).** To be filled in by the proof on Windows: the code under test removes its own
-  session folders after its own compared copy.
+- **SA-21 (removal in the Windows proof).** As written: the first run kept its session folders and their own logs were
+  fetched and compared before anything else; the second run, the code under test, removed its own session folders
+  after its own compared copy, and the runtime's `run` folder held no folder of its job afterwards. The proof's folder
+  was deleted only after both fetched copies had read back equal ("The proof on Windows").
 - **SA-22 (the Windows worker from CI).** As written: after its tests the Windows job builds `lazymkv-ocr` once as a
   release build (the models are restored on every system, so the build script finds them) and the step that keeps the
   Windows programs keeps the worker and the stand-in agent beside the two it kept before, for 14 days. It costs some
@@ -304,17 +306,17 @@ Each with its cost if wrong; none has been ruled on by the owner.
   Play's check, and keeps the session folders; the worker's frame form does not follow a link it is given, and its
   caller refuses a path that is not plain text and writes its list new; a replay stage with nothing checked still
   gives its count line.
-- **What only CI shows (Windows).** The code behind `cfg(windows)` cannot be compiled on the Mac, so CI compiles it
-  first. CI must show these Windows tests compile and pass: `the_time_stop_ends_the_agents_children_too`,
+- **What only CI could show (Windows), and did.** The code behind `cfg(windows)` cannot be compiled on the Mac, so CI
+  compiled it first. CI's Windows job on this branch's head of 2026-12-16 shows `ok` for
+  `the_time_stop_ends_the_agents_children_too` (the Job Object ends a helper the agent started),
   `cmd_does_not_take_a_planted_file_for_the_command`,
-  `the_agents_search_path_starts_with_the_command_folder_and_holds_no_relative_entry`,
-  `the_agent_gets_no_variable_of_lazymkvs_own` (no `LAZYMKV_` name at all), and the whole of `menu_agent_run`, with the
-  three tests of the verb. The first of them shows whether the Job Object ends a helper the agent started, the third and
-  fourth whether the search path and the environment are what `agent-harness.md` says. Since the whole-branch review CI
-  must also show: `a_search_path_entry_with_the_windows_separator_is_refused_there` (an entry with `;` refused), the
-  command's tests with programs spelled `C:\agents\...`, the bounded wait on the state's lock
-  (`a_state_whose_lock_another_holds_is_given_up_after_the_sessions_seconds_and_120` and its neighbour, through
-  `File::try_lock` on Windows), and the build of the verb with no unused import.
+  `the_agents_search_path_starts_with_the_command_folder_and_holds_no_relative_entry` and
+  `the_agent_gets_no_variable_of_lazymkvs_own` (the search path and the environment are what `agent-harness.md` says),
+  `a_search_path_entry_with_the_windows_separator_is_refused_there`, the bounded wait on the state's lock
+  (`a_state_whose_lock_another_holds_is_given_up_after_the_sessions_seconds_and_120`, through `File::try_lock` on
+  Windows) and SB-24's test. The four test files of the agent's start pass whole there (5 tests of the stand-in
+  agent, 7 of the process, 16 of the role, 30 of the run with the three of the verb), and the build gives no warning
+  of an unused import. What CI cannot show is a real session on Windows; "The proof on Windows" holds that.
 
 ## The free proofs on the Mac
 
@@ -454,7 +456,64 @@ without a role choice and the largest disc are question 4's three further discs,
 
 ## The proof on Windows
 
-To be filled in by the proof on Windows.
+The proof ran on the mini PC on 2026-12-16 with the four Windows programs that CI built from this branch's head (the
+verb, the menu program and the stand-in agent as debug builds, the worker as a release build; the downloaded archive's
+SHA-256 was equal to the digest GitHub gives, and nothing of it was run on the Mac), the launcher and the driver as
+the Windows step built them, and the installed Java 8. Nothing was built on the mini PC. The engine and its task were
+not touched and kept running; no job ran. Nothing was paid for.
+
+**What was staged.** 140 files, 61.9 MiB, into one new folder; all 140 had the same SHA-256 on both ends. Inside that
+folder the runtime's root is a folder of its own, the run folders lie beside the root and not inside it (the bind
+refuses a work folder inside the runtime's root), and the stand-in agent is alone in its folder. The disc tree was
+not copied from the Mac: `lazymkv-dev menu tree` made it there from the first disc's job folder, the files a rip job
+keeps (`tree copied=109 stand_ins=60`, `TREE ok`). The 109 files have the job's hashes, and the 60 stand-ins are
+sparse, of the listed sizes, with no allocated range. The Mac's playbacks ran on a copy of the disc's small files (195
+outside the clips), so this proof also shows the kept files alone carry a whole run on this disc.
+
+**One session first.** After the launcher's own set-up (`SBRUN setup ok`), `lazymkv-dev menu replay` played the Mac's
+map of this disc, Play only, once: `play equal`, `REPLAY ok entries=1 equal=1`, 26 seconds in the session.
+
+**The two runs.** Each is `lazymkv-dev menu run` with the stand-in agent's plans of the trial's first disc (the plans
+of the Mac's playbacks 1 and 2), started in the logged-on session by a scheduled task with the user's own rights, not
+raised ones, since the launcher starts only there.
+
+1. **With `--keep-sessions`.** 2,204 seconds. `ROLE explorer seconds=1671 sessions=30 end=answer`, `STAGE explore
+   choices=6 dropped=0`, `STAGE select ids=4 streams=2`, `ROLE checker seconds=119 sessions=3 end=answer`, `STAGE
+   confirm checked=4 kept=0 relabelled=0 split=0`, `STAGE replay replayed=4 failed=0`, `RUN ok stage=finish
+   reason=done`. The verb printed these seven lines and nothing else, and nothing on standard error. 46 sessions (30
+   of the explorer, 3 checks, Play's check, 12 replays), as on the Mac. `logs_kept` true, `sessions_removed` false,
+   `process_left` false; both roles ended with exit code 0, not stopped, and the state's own count equal to the
+   folders counted.
+2. **Under a new job name, without `--keep-sessions`.** 2,188 seconds, the same seven lines but for the seconds
+   (explorer 1,661, checker 122). `logs_kept` and `sessions_removed` true, `process_left` false. The runtime's `run`
+   folder held no folder of this job afterwards, and each command folder kept only its state file.
+
+**The map.** In both runs the map has 7 entries and no key outside `made` differs from the Mac's map of the same
+playback: every entry, the start, what is not mapped and the quirks are equal. Inside `made` only the date and the
+driver's hash differ. The map's 8 scripts and 6 label pictures are byte for byte the Mac's.
+
+**The logs step, by the owner's rule, before anything was removed.** After run 1 and before run 2: the run folder
+(419 files, 25,010,789 bytes) and the kept session folders' own `log.txt`, `script.txt` and `stdout.txt` (46 sessions,
+138 files, with the 3 of the one session played first) were packed on the mini PC, fetched and unpacked on the Mac,
+and every file was equal in size and SHA-256 on both ends. The 138 were equal to the copies the run had kept under
+`RUN/sessions`, none missing and none extra. After run 2 its run folder (419 files, 24,998,747 bytes, with its own
+138 log copies) was fetched and compared the same way, all equal.
+
+**The end.** Only then: the launcher's teardown (`SBRUN teardown ok`), the proof's folder deleted, and a last read. The
+folder, the container's profile and the task are gone, no program of the proof runs, no restart is pending, and the
+engine and its task run as before.
+
+What this proof does not show:
+
+- **One disc, and no agent that thinks.** It is the first disc's playback only, with the stand-in agent. No real agent
+  program was started on Windows, and no paid run was made there.
+- **Not the engine.** The verb was started by hand through a scheduled task in the logged-on session. With whose
+  rights the engine starts the agent is still open ("What no step holds yet").
+- **Time.** A run took 2,188 to 2,204 seconds against 1,775 on the Mac alone: the explorer's 30 sessions took 1,661 to
+  1,671 seconds, about 56 a session. The time stops were not reached and the proof says nothing about them.
+- **The scheduled task was made and deleted three times,** once for the one session played first and once for each
+  run, not twice as the plan's list says: the launcher starts only in the logged-on session, so that session needed
+  it too.
 
 ## What no step holds yet
 
