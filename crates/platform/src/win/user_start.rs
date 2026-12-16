@@ -1,8 +1,9 @@
 //! The start of a program with the logged-on user's own rights (SC-2): the desktop shell's process becomes the new
 //! process's parent, so the new process gets the shell's token, the user's ordinary logon, and not the engine's raised
 //! one. The shell's token and then the new process's own are checked to be the engine's user, in the engine's session,
-//! not raised, before the new process runs; it then runs in a Job Object of the engine's that ends it when the engine
-//! ends. A process that was created and then fails a step is ended before the error is returned.
+//! not raised, before the new process runs; the new process is put in a Job Object of the engine's, which ends it when
+//! the engine ends, before its own token is checked. A process that was created and then fails a step is ended before
+//! the error is returned: through `TerminateProcess`, and once it is in its Job Object through the Job's end too.
 
 use std::io::{self, Read};
 use std::mem::size_of;
@@ -28,11 +29,12 @@ use crate::security::{child_environment, lowered_verdict};
 use crate::{GuardedChild, KillHandle, UserSpawn, UserStartError, UserStarter};
 
 /// The Windows start of SC-2, in this order: the desktop shell's window gives its process (none is `NoDesktop`); the
-/// process is opened for creating a process and its token checked (`security::lowered_verdict`); the program is created
-/// suspended with the shell's process as its parent, no handle inherited, a console of its own with no window, the
-/// command line of `windows_command_line` and the block of `windows_env_block` over `child_environment` of the
-/// engine's own variables and `UserSpawn::env`, in `UserSpawn::cwd`; its own token is checked the same way; it is put
-/// in a Job Object of its own (`job::Job`: ended when its last handle closes, and with no fault dialog), and resumed.
+/// process is opened for creating a process (a shell the engine may not open is `NotTheUser`) and its token checked
+/// (`security::lowered_verdict`); the program is created suspended with the shell's process as its parent, no handle
+/// inherited, a console of its own with no window, the command line of `windows_command_line` and the block of
+/// `windows_env_block` over `child_environment` of the engine's own variables and `UserSpawn::env`, in
+/// `UserSpawn::cwd`; it is put in a Job Object of its own (`job::Job`: ended when its last handle closes, and with no
+/// fault dialog); its own token is checked the same way (a failed verdict is `NotLowered`); and it is resumed.
 /// The child's streams are empty readers, its `killer` ends the Job Object, and its `wait` gives the exit code.
 /// Def: the engine step's task 3. Use: `native_user_starter`.
 pub struct DesktopStarter;
@@ -54,23 +56,41 @@ impl UserStarter for DesktopStarter {
         let (process, thread) = create(&shell, &wide(&spawn.program), &mut line, &block, &wide(&spawn.cwd))?;
         drop(shell);
         // From here the process exists, suspended: every failure ends it before the error is returned.
-        let started = check(process.as_raw_handle()).and_then(|()| {
-            let job = Job::new(None).map_err(UserStartError::Os)?;
-            job.assign(&process).map_err(UserStartError::Os)?;
+        let end = |process: &OwnedHandle| {
+            // SAFETY: the process handle is open, with every right, for the whole call.
+            unsafe { TerminateProcess(process.as_raw_handle(), 1) };
+        };
+        let job = match Job::new(None).and_then(|job| job.assign(&process).map(|()| job)) {
+            Ok(job) => job,
+            Err(error) => {
+                end(&process);
+                return Err(UserStartError::Os(error));
+            }
+        };
+        // In its Job from here: a failure also ends it as the Job drops (kill on close).
+        let started = check(process.as_raw_handle()).map_err(not_lowered).and_then(|()| {
             // SAFETY: the thread handle is open, with every right, for the whole call.
             if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
                 return Err(UserStartError::Os(io::Error::last_os_error()));
             }
-            Ok(job)
+            Ok(())
         });
         match started {
-            Ok(job) => Ok(Box::new(LoweredChild { process, job: Arc::new(job) })),
+            Ok(()) => Ok(Box::new(LoweredChild { process, job: Arc::new(job) })),
             Err(error) => {
-                // SAFETY: the process handle is open, with every right, for the whole call.
-                unsafe { TerminateProcess(process.as_raw_handle(), 1) };
+                end(&process);
+                drop(job);
                 Err(error)
             }
         }
+    }
+}
+
+/// The new process's failed verdict as `NotLowered`; the shell's verdicts keep their own, and `Os` stays `Os`.
+fn not_lowered(error: UserStartError) -> UserStartError {
+    match error {
+        UserStartError::NotTheUser | UserStartError::Raised => UserStartError::NotLowered,
+        other => other,
     }
 }
 
@@ -94,7 +114,7 @@ fn environment(extra: &[(String, String)]) -> Result<Vec<(String, String)>, User
 }
 
 /// The desktop shell's process, opened for creating a process and reading its token; `NoDesktop` when no shell window
-/// is there or it names no process.
+/// is there or it names no process, `NotTheUser` when the engine may not open it (another account's shell).
 fn open_shell() -> Result<OwnedHandle, UserStartError> {
     // SAFETY: GetShellWindow takes nothing; a null result is checked below.
     let window = unsafe { GetShellWindow() };
@@ -109,7 +129,11 @@ fn open_shell() -> Result<OwnedHandle, UserStartError> {
     // SAFETY: OpenProcess takes no pointer; a null result is checked below.
     let raw = unsafe { OpenProcess(PROCESS_CREATE_PROCESS | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if raw.is_null() {
-        return Err(UserStartError::Os(io::Error::last_os_error()));
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::PermissionDenied {
+            return Err(UserStartError::NotTheUser);
+        }
+        return Err(UserStartError::Os(error));
     }
     // SAFETY: raw is an open process handle that nothing else owns; it closes as it drops.
     Ok(unsafe { OwnedHandle::from_raw_handle(raw) })

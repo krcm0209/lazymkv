@@ -235,10 +235,14 @@ pub struct UserSpawn {
 pub enum UserStartError {
     /// No desktop shell runs, so there is no logged-on user to start the program as.
     NoDesktop,
-    /// The desktop shell's process is of another user or another session than the engine's, or the new process is.
+    /// The desktop shell's process is of another user or another session than the engine's, or the engine may not open
+    /// it.
     NotTheUser,
-    /// The desktop shell's process, or the new process, has raised rights.
+    /// The desktop shell's process has raised rights.
     Raised,
+    /// The new process did not get the user's ordinary rights (another user, another session or raised rights), so it
+    /// was ended before it ran.
+    NotLowered,
     /// A call of the system failed.
     Os(io::Error),
 }
@@ -249,6 +253,9 @@ impl fmt::Display for UserStartError {
             UserStartError::NoDesktop => f.write_str("no desktop of the user was found"),
             UserStartError::NotTheUser => f.write_str("the desktop belongs to another user or session"),
             UserStartError::Raised => f.write_str("the desktop's own program has raised rights"),
+            UserStartError::NotLowered => {
+                f.write_str("the started program did not get the user's ordinary rights and was ended")
+            }
             UserStartError::Os(error) => write!(f, "the start failed: {}", error.kind()),
         }
     }
@@ -775,6 +782,8 @@ mod tests {
         assert_eq!(UserStartError::NoDesktop.to_string(), "no desktop of the user was found");
         assert_eq!(UserStartError::NotTheUser.to_string(), "the desktop belongs to another user or session");
         assert_eq!(UserStartError::Raised.to_string(), "the desktop's own program has raised rights");
+        let not_lowered = "the started program did not get the user's ordinary rights and was ended";
+        assert_eq!(UserStartError::NotLowered.to_string(), not_lowered);
         let os = UserStartError::Os(io::Error::new(io::ErrorKind::NotFound, "a private path"));
         assert_eq!(os.to_string(), format!("the start failed: {}", io::ErrorKind::NotFound));
         assert!(!os.to_string().contains("private"));

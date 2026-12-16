@@ -57,6 +57,7 @@ fn a_plain_start_can_be_ended() {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || tx.send(child.wait().map_err(|e| e.kind())).unwrap());
     let status = rx.recv_timeout(Duration::from_secs(5)).expect("the ended program did not end within 5 s");
+    assert!(status.is_ok(), "{status:?}");
     assert_ne!(status, Ok(Some(0)));
 }
 
@@ -72,6 +73,7 @@ fn the_native_start_either_starts_lowered_or_names_why_not() {
             assert_eq!(child.wait().unwrap(), Some(7));
         }
         Err(UserStartError::NoDesktop | UserStartError::NotTheUser | UserStartError::Raised) => {}
+        Err(UserStartError::NotLowered) => {}
         Err(error @ UserStartError::Os(_)) => panic!("the native start failed: {error}"),
     }
 }
