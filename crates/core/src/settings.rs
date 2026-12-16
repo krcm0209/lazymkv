@@ -67,8 +67,9 @@ pub struct ToolPaths {
     pub menu_runtime: Option<String>,
 }
 
-/// `menu_agent_command`: one command for every role, or one for each (AD-4). Serialises as it was read.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// `menu_agent_command`: one command for every role, or one for each (AD-4). Serialises as it was read. It is read by
+/// hand (`Deserialize` below), so a setting of the wrong form says which part is wrong.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(untagged)]
 pub enum AgentCommandSetting {
     /// One command, a program then its arguments, for every role; empty means agent mode is off.
@@ -99,11 +100,76 @@ pub struct AgentRoleCommands {
     pub reader: Option<Vec<String>>,
 }
 
+/// The roles of the object form, in the order a refusal names them.
+const AGENT_ROLES: [&str; 3] = ["explorer", "checker", "reader"];
+/// The longest unknown role name a refusal shows.
+const ROLE_NAME_MAX: usize = 64;
+/// A `menu_agent_command` that is neither a list nor an object.
+const AGENT_NOT_FORM: &str = "it is neither a list of text nor an object of roles";
+/// An item of the list form that is not text.
+const AGENT_ITEM_NOT_TEXT: &str = "an item of the list is not text";
+/// An object without `explorer`.
+const AGENT_NO_EXPLORER: &str = "the object has no explorer";
+
+impl<'de> serde::Deserialize<'de> for AgentCommandSetting {
+    /// Exactly what the list and the object form take (AD-4): a list of text is `One`; an object with `explorer` (a
+    /// list of text) and optionally `checker` and `reader` (a list of text, or null for none) is `Roles`. Anything else
+    /// is refused with a fixed sentence that says which part is wrong: not a list and not an object; an item of the
+    /// list, or of a role, that is not text; a role that is not a list; an object without `explorer`; an unknown role,
+    /// named only when it is printable ASCII of at most 64 characters.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<AgentCommandSetting, D::Error> {
+        use serde::de::Error;
+        use serde_json::Value;
+        let texts = |value: &Value, not_list: &str, not_text: &str| -> Result<Vec<String>, D::Error> {
+            let items = value.as_array().ok_or_else(|| D::Error::custom(not_list))?;
+            let text = |item: &Value| item.as_str().map(str::to_string).ok_or_else(|| D::Error::custom(not_text));
+            items.iter().map(text).collect()
+        };
+        // A role's command; `checker` and `reader` may be null, which is none.
+        let role = |value: Option<&Value>, name: &str| -> Result<Option<Vec<String>>, D::Error> {
+            match value {
+                None => Ok(None),
+                Some(Value::Null) if name != "explorer" => Ok(None),
+                Some(value) => {
+                    let not_text = format!("an item of {name} is not text");
+                    texts(value, &format!("{name} is not a list"), &not_text).map(Some)
+                }
+            }
+        };
+        match Value::deserialize(deserializer)? {
+            list @ Value::Array(_) => texts(&list, AGENT_NOT_FORM, AGENT_ITEM_NOT_TEXT).map(AgentCommandSetting::One),
+            Value::Object(object) => {
+                if let Some(other) = object.keys().find(|key| !AGENT_ROLES.contains(&key.as_str())) {
+                    return Err(D::Error::custom(unknown_role(other)));
+                }
+                let explorer = role(object.get("explorer"), "explorer")?;
+                let explorer = explorer.ok_or_else(|| D::Error::custom(AGENT_NO_EXPLORER))?;
+                let checker = role(object.get("checker"), "checker")?;
+                let reader = role(object.get("reader"), "reader")?;
+                Ok(AgentCommandSetting::Roles(AgentRoleCommands { explorer, checker, reader }))
+            }
+            _ => Err(D::Error::custom(AGENT_NOT_FORM)),
+        }
+    }
+}
+
+/// The refusal of an unknown role `name` of `menu_agent_command`'s object: the name shown only when it is printable
+/// ASCII of at most `ROLE_NAME_MAX` characters.
+fn unknown_role(name: &str) -> String {
+    let expected = "expected one of `explorer`, `checker`, `reader`";
+    if name.len() <= ROLE_NAME_MAX && name.bytes().all(|byte| (b' '..=b'~').contains(&byte)) {
+        format!("unknown role `{name}`, {expected}")
+    } else {
+        format!("an unknown role, {expected}")
+    }
+}
+
 impl AgentCommandSetting {
-    /// True only for `One` with an empty list. `Roles` is never off: an empty `explorer` there is a settings
-    /// problem (SC-7), not a switch.
+    /// True when no explorer command is set, in either form (the ruling of the whole-branch review's fix wave): `[]`
+    /// and an object whose `explorer` is `[]` are off, whatever its other roles hold. Nothing here is a settings
+    /// problem (SC-7): the mode is on exactly when an explorer command is set.
     pub fn is_off(&self) -> bool {
-        matches!(self, AgentCommandSetting::One(command) if command.is_empty())
+        self.explorer().is_empty()
     }
 
     /// The explorer's command: the whole list for `One`, the `explorer` item for `Roles`.
@@ -198,9 +264,11 @@ pub struct Settings {
     /// "2.0.0": the lowest supported MakeMKV (9.1); `version_triple` reads it.
     pub makemkv_min_version: String,
     /// Empty (off): the agent mode's own and only switch (KF-1, design AD-2). A list: the program, then its
-    /// arguments, for every role; or an object with `explorer`, `checker` and `reader` (AD-4). An empty list means
-    /// the mode is off. Nothing starts the command yet: until the mode's later steps ship, a set command only makes
-    /// a job keep the disc's menu files.
+    /// arguments, for every role; or an object with `explorer`, `checker` and `reader` (AD-4). The mode is on exactly
+    /// when an explorer command is set: an empty list, or an object whose `explorer` is empty, is off. With the mode
+    /// on a job keeps the disc's menu files, and the engine's step MakeMenuMap has the job's menu map made by the
+    /// runner `lazymkv-menu-run`, started with the logged-on user's ordinary rights (SC-1, SC-2), which starts this
+    /// command; the map is read back into the job folder as `menu-map.json`, which Decide reads (SC-19).
     pub menu_agent_command: AgentCommandSetting,
     /// Empty: names of environment variables handed to the agent program; names only, never values.
     pub menu_agent_env: Vec<String>,
@@ -628,10 +696,48 @@ mod tests {
     }
 
     #[test]
-    fn roles_with_an_empty_explorer_are_not_off() {
-        let command: AgentCommandSetting = serde_json::from_str(r#"{"explorer":[]}"#).unwrap();
-        assert!(!command.is_off());
+    fn roles_with_an_empty_explorer_are_off_and_no_settings_problem() {
+        for text in [r#"{"explorer":[]}"#, r#"{"explorer":[],"checker":["/opt/a/agent","{brief}"],"reader":[]}"#] {
+            let command: AgentCommandSetting = serde_json::from_str(text).unwrap();
+            assert!(command.is_off(), "{text}");
+            let file = format!(r#"{{"keep_tuning_evidence":false,"menu_agent_command":{text}}}"#);
+            assert_eq!(Settings::from_json(&file).unwrap().1, vec![], "{text}");
+        }
         assert!(AgentCommandSetting::default().is_off());
+        let set: AgentCommandSetting = serde_json::from_str(r#"{"explorer":["/opt/a/agent"]}"#).unwrap();
+        assert!(!set.is_off());
+    }
+
+    #[test]
+    fn a_malformed_menu_agent_command_says_which_part_is_wrong() {
+        let refused = |command: &str| {
+            Settings::from_json(&format!(r#"{{"menu_agent_command":{command}}}"#)).unwrap_err()
+        };
+        let cases = [
+            (r#""agent""#, "menu_agent_command: it is neither a list of text nor an object of roles"),
+            ("7", "menu_agent_command: it is neither a list of text nor an object of roles"),
+            (r#"["/opt/a/agent", 1]"#, "menu_agent_command: an item of the list is not text"),
+            (r#"{"explorer":["/opt/a/agent", null]}"#, "menu_agent_command: an item of explorer is not text"),
+            (r#"{"explorer":["a"],"checker":[1]}"#, "menu_agent_command: an item of checker is not text"),
+            (r#"{"explorer":["a"],"reader":"b"}"#, "menu_agent_command: reader is not a list"),
+            (r#"{"explorer":null}"#, "menu_agent_command: explorer is not a list"),
+            (r#"{"checker":["a"]}"#, "menu_agent_command: the object has no explorer"),
+            (
+                r#"{"explorer":["a"],"other":[]}"#,
+                "menu_agent_command: unknown role `other`, expected one of `explorer`, `checker`, `reader`",
+            ),
+            (
+                r#"{"explorer":["a"],"bad\u001bname":[]}"#,
+                "menu_agent_command: an unknown role, expected one of `explorer`, `checker`, `reader`",
+            ),
+        ];
+        for (command, sentence) in cases {
+            assert_eq!(refused(command), sentence, "{command}");
+        }
+        let nulls = r#"{"explorer":["/opt/a/agent"],"checker":null,"reader":null}"#;
+        let command: AgentCommandSetting = serde_json::from_str(nulls).unwrap();
+        assert_eq!((command.checker(), command.reader()), (None, None));
+        assert_eq!(serde_json::to_string(&command).unwrap(), r#"{"explorer":["/opt/a/agent"]}"#);
     }
 
     #[test]

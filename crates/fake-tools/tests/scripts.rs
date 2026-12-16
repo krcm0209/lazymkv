@@ -184,12 +184,20 @@ fn the_run_folders_list_is_the_data_folders_with_execute_for_the_owner() {
     assert!(!text.contains(&folder_sddl("$sid")), "the script still sets the data folder's list");
 }
 
-/// Call 18, T5-R35: the OCR worker is copied into the run folder with the other two programs, and a release tree
-/// without it refuses the deploy.
+/// Call 18, T5-R35: the OCR worker is copied into the run folder with the other programs, and a release tree without
+/// it refuses the deploy; SC-7 and SC-22: so are agent mode's runner and menu tool, which the engine's step needs
+/// beside the engine.
 #[test]
 fn the_task_script_requires_lazymkv_ocr() {
     let (_, text) = script();
-    assert!(text.contains("$required = 'lazymkv-engine.exe', 'lazymkvctl.exe', 'lazymkv-ocr.exe'"));
+    let required = "$required = 'lazymkv-engine.exe', 'lazymkvctl.exe', 'lazymkv-ocr.exe', 'lazymkv-menu-run.exe', \
+                    'lazymkv-menu.exe'";
+    assert!(text.contains(required), "the five programs");
+    let tree = "$treeFiles = 'bin\\lazymkv-engine.exe', 'bin\\lazymkvctl.exe', 'bin\\lazymkv-ocr.exe', \
+                'bin\\lazymkv-menu-run.exe', 'bin\\lazymkv-menu.exe', 'resources\\mkvmerge.exe', \
+                'resources\\ffprobe.exe', 'resources\\ffmpeg.exe'";
+    assert!(text.contains(tree), "the release tree's eight files");
+    assert!(!text.contains("three programs"), "a comment still counts three programs");
     assert!(!text.contains("$optional"), "the script still lists an optional program");
 }
 
@@ -786,7 +794,7 @@ fn the_extraction_returns_the_one_lazymkv_folder_and_replaces_an_earlier_tree() 
     assert!(!folder.exists(), "the call left {}", redacted(&folder.display().to_string()));
 }
 
-/// Pull request 7's notes, call 10: `Get-TreeProblem` passes a tree with the six files of `$treeFiles` and otherwise
+/// Pull request 7's notes, call 10: `Get-TreeProblem` passes a tree with the eight files of `$treeFiles` and otherwise
 /// names the first one missing, in their order; a folder in a file's place, or no tree at all, lacks it too. The tree
 /// is made inside the PowerShell call in a fresh temp folder that is removed afterwards.
 #[cfg(windows)]
@@ -830,7 +838,7 @@ fn the_tree_check_names_the_first_file_a_tree_lacks() {
     assert!(!folder.exists(), "the call left {}", redacted(&folder.display().to_string()));
 }
 
-/// The review of Task 4 of pull request 7 (finding 1): `Get-PlantedProblem` passes a run folder holding the three
+/// The review of Task 4 of pull request 7 (finding 1): `Get-PlantedProblem` passes a run folder holding the five
 /// programs, a real `release` folder and a `release.zip` file, and refuses one whose `release` is a junction, one with
 /// an unknown name, a `release` that is a file and a `release.zip` that is a folder; and `Remove-Earlier` refuses a
 /// junction, or a folder holding one, and removes a real folder. The junctions' target keeps its file throughout. The

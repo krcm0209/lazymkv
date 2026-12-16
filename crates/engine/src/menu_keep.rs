@@ -3,8 +3,8 @@
 //!
 //! The two callers, the new job's recording thread (`arrival::spawn_recording`) and the Fingerprint step of a restart,
 //! a return or a Retry (`steps`), do the same three things in the same order: `keep_for_job`, then `hand_over`, which
-//! writes the line to job.log and then posts the note's change. With `menu_agent_command` empty nothing here reads or
-//! writes a file, and nothing is posted.
+//! writes the line to job.log and then posts the note's change. With `menu_agent_command` off (no explorer command set)
+//! nothing here reads or writes a file, and nothing is posted.
 
 use std::fs;
 use std::panic::{self, AssertUnwindSafe};
@@ -81,7 +81,7 @@ pub(crate) fn report(kept: &MenuFilesKept) -> KeepReport {
 }
 
 /// Keeps the menu files of the disc at `root` in `job_dir` when agent mode is on (KF-1, KF-9 to KF-14), and says what
-/// to write. With `settings.menu_agent_command` empty it returns `{ log: None, note: Leave }` and touches nothing.
+/// to write. With `settings.menu_agent_command` off it returns `{ log: None, note: Leave }` and touches nothing.
 /// Otherwise the copy plans from `<job_dir>/files.json` (KF-11; unreadable, not a list, or a negative size is `Failed`
 /// with the reason `files.json: <error>`), runs inside `catch_unwind` (a panic is `Failed` with the reason `it
 /// panicked: <text>`), and is stopped as `Cancelled` once `cancel` is raised (KF-14) or as `OutOfTime` once

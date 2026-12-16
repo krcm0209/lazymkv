@@ -1,6 +1,9 @@
 //! `lazymkv-dev menu user-start PROGRAM [ARG...]` (the engine step's task 8): starts a program through
 //! `native_user_starter()` (elsewhere than Windows, a plain start) and prints `started` and `exit CODE`. The program
 //! is the stand-in `fake-agent`, which ends with the exit code its made-up plan names. Nothing here names a real disc.
+//! On Windows the start is the desktop start, which CI's machine refuses (no desktop of a user, or a raised one): there
+//! the verb either works as elsewhere or exits 2 with one of the start's refusals, as `lazymkv-platform`'s own Windows
+//! test accepts them.
 
 mod common;
 
@@ -8,6 +11,7 @@ use std::fs;
 
 use lazymkv_core::testsupport::Scratch;
 use lazymkv_dev::evidence::Ctx;
+use lazymkv_platform::UserStartError;
 
 const EXE: &str = if cfg!(windows) { ".exe" } else { "" };
 
@@ -32,6 +36,17 @@ fn menu_user_start_runs_a_program_and_prints_its_exit() {
     let (program, plan, brief) = (program.to_str().unwrap(), plan.to_str().unwrap(), brief.to_str().unwrap());
 
     let (code, out, err) = user_start(&scratch, &[program, plan, brief]);
+    if cfg!(windows) && code == 2 {
+        // The desktop start refused: a refusal's sentence after the verb's prefix, nothing printed, and the usage error
+        // below, which does not start anything, is still checked.
+        let refusals = [UserStartError::NoDesktop, UserStartError::NotTheUser, UserStartError::Raised];
+        let line = |refusal: &UserStartError| format!("lazymkv-dev menu user-start: {refusal}\n");
+        let lines: Vec<String> = refusals.iter().map(line).collect();
+        assert_eq!(out, "");
+        assert!(lines.contains(&err), "{err}");
+        no_program_is_a_usage_error(&scratch);
+        return;
+    }
     assert_eq!((code, out.as_str(), err.as_str()), (0, "started\nexit 3\n", ""));
 
     // Words after PROGRAM are passed on untouched, a dash word and -h included: the stand-in refuses a call that is
@@ -45,8 +60,12 @@ fn menu_user_start_runs_a_program_and_prints_its_exit() {
     assert_eq!((code, out.as_str()), (2, ""));
     assert!(err.starts_with("lazymkv-dev menu user-start: the start failed: "), "{err}");
 
-    // No PROGRAM at all is a usage error.
-    let (code, out, err) = user_start(&scratch, &[]);
+    no_program_is_a_usage_error(&scratch);
+}
+
+/// No PROGRAM at all is a usage error.
+fn no_program_is_a_usage_error(scratch: &Scratch) {
+    let (code, out, err) = user_start(scratch, &[]);
     assert_eq!((code, out.as_str()), (2, ""));
     let required = "lazymkv-dev menu user-start: error: the following arguments are required: PROGRAM\n";
     assert!(err.ends_with(required), "{err}");
