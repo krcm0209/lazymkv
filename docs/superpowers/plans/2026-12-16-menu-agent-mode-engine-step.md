@@ -595,7 +595,7 @@ pub env: &'a [(String, String)],
     asked to write its environment, shows `AGENT_KEY=made-up` for `env = [("AGENT_KEY","made-up"),("Path","x")]`
     and a `PATH` that is `agent_env`'s.
 - [ ] **Step 2:** Run `CARGO test -p lazymkv-tools --locked --offline listing_sig` and `CARGO test -p
-  lazymkv-fake-tools --locked --offline --test menu_agent_role`. Expected: fail.
+  fake-tools --locked --offline --test menu_agent_role`. Expected: fail.
 - [ ] **Step 3:** Implement. The case of the hex is the one `crates/core/src/menu/validate.rs` accepts for
   `listing_sig`; if it accepts both, lower case.
 - [ ] **Step 4:** The workspace run. Expected: pass.
@@ -745,7 +745,7 @@ calls `run_job` with `process_is_raised()`, and exits 0 when an end record was w
       "a \"b\"", "{brief}"]` equals itself after `to_json` and `from_json`; a file of another form is refused.
   12. `named_env_leaves_out_what_is_reserved`: for `["AGENT_KEY", "", "A=B", "LAZYMKV_X", "path", "UNSET"]` with
       `AGENT_KEY` and `path` set, the pairs are `[("AGENT_KEY", ..)]` and the names left out are the other five.
-- [ ] **Step 2:** Run `CARGO test -p lazymkv-fake-tools --locked --offline --test menu_agent_job`. Expected: fail.
+- [ ] **Step 2:** Run `CARGO test -p fake-tools --locked --offline --test menu_agent_job`. Expected: fail.
 - [ ] **Step 3:** Implement `job.rs` and the program.
 - [ ] **Step 4:** Run the test target, then the workspace run. Expected: pass.
 - [ ] **Step 5: Commit.** `menu: the runner, one job's menu map with the user's own rights`
@@ -925,7 +925,7 @@ no-event result.
      restart the job reaches Decide, `job.log` has the "cut short" line, and the stand-in agent's start count is 1.
   5. `a_replay_reads_the_jobs_map`: `lazymkvctl decide --job` for test 1's job prints the `menu` key the engine's
      file has.
-- [ ] **Step 2:** Run `CARGO test -p lazymkv-fake-tools --locked --offline --test engine_menu_map`. Expected: tests
+- [ ] **Step 2:** Run `CARGO test -p fake-tools --locked --offline --test engine_menu_map`. Expected: tests
   1, 3, 4 and 5 fail before the wiring of the test kit; pass after.
 - [ ] **Step 3:** The workspace run and the worker's own tests. Expected: pass; the count against the baseline is
   recorded in the ledger.
