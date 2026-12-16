@@ -10,14 +10,14 @@
 //! anything an agent wrote: they hold stage words, counts and fixed sentences, or a sentence of the parts it calls.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use lazymkv_core::ipc::OutputStream;
 use lazymkv_core::lookup::stale::civil_date;
 use lazymkv_core::settings::Settings;
-use lazymkv_platform::{native_guard, read_plain, write_atomic, Host};
+use lazymkv_platform::{native_guard, process_is_raised, process_session, read_plain, write_atomic, Host};
 use serde_json::{json, Map, Value};
 
 use super::command::AgentCommands;
@@ -696,6 +696,79 @@ pub fn run_job_here(plan: &JobPlan, cancel: CancelToken, raised: bool, on_line: 
     let get_env = |name: &str| std::env::var(name).ok();
     let now_unix = host.now_unix();
     run_job_recorded(&ctx, plan, raised, &get_env, now_unix, on_line).1
+}
+
+/// The program's usage line.
+const USAGE: &str = "usage: lazymkv-menu-run job PLANFILE | lazymkv-menu-run rights OUT";
+/// How often the program looks for the stop file.
+const STOP_EVERY: Duration = Duration::from_millis(500);
+
+/// The whole program `lazymkv-menu-run` (the engine step, Task 6; ruling PD-6), its arguments `args` without the
+/// program's own name, giving its exit code. The program passes `process_is_raised()` as `raised`; the stand-in
+/// `fake-menu-run` passes false, since a test machine may run its tests raised.
+///
+/// `job PLANFILE` reads the plan file, starts a thread that looks for the job folder's stop file twice a second and
+/// cancels the job when it is there, and runs the job through `run_job_here` with `raised`, printing its lines. It
+/// gives 0 when the job's end record was written, 2 otherwise (a plan file that does not read included).
+/// `rights OUT` writes one line to the file OUT and gives 0: `raised=<yes|no>`, followed on Windows by
+/// ` session=<n>`, both asked of the operating system whatever `raised` is, since it reports what is true. Anything
+/// else is a usage error (2).
+pub fn run_program(args: &[String], raised: bool) -> u8 {
+    match args {
+        [verb, plan] if verb == "job" => job_program(Path::new(plan), raised),
+        [verb, out] if verb == "rights" => rights_program(Path::new(out)),
+        _ => {
+            eprintln!("{USAGE}");
+            2
+        }
+    }
+}
+
+/// `job PLANFILE`.
+fn job_program(plan_file: &Path, raised: bool) -> u8 {
+    let plan = match read_plan(plan_file) {
+        Ok(plan) => plan,
+        Err(reason) => {
+            eprintln!("lazymkv-menu-run: {reason}");
+            return 2;
+        }
+    };
+    let cancel = CancelToken::default();
+    let stop = plan.job_dir.join(STOP_FILE);
+    let raise = cancel.clone();
+    // The thread ends with the process.
+    std::thread::spawn(move || {
+        while fs::symlink_metadata(&stop).is_err() {
+            std::thread::sleep(STOP_EVERY);
+        }
+        raise.cancel();
+    });
+    // A line that cannot be printed is dropped: the end record is what the engine reads.
+    let mut print = |line: &str| {
+        let _ = writeln!(io::stdout(), "{line}");
+    };
+    let written = run_job_here(&plan, cancel, raised, &mut print);
+    if written {
+        0
+    } else {
+        2
+    }
+}
+
+/// `rights OUT`.
+fn rights_program(out: &Path) -> u8 {
+    let mut line = format!("raised={}", if process_is_raised() { "yes" } else { "no" });
+    if cfg!(windows) {
+        let session = process_session().map_or_else(|| "unknown".to_string(), |session| session.to_string());
+        line.push_str(&format!(" session={session}"));
+    }
+    match fs::write(out, format!("{line}\n")) {
+        Ok(()) => 0,
+        Err(_) => {
+            eprintln!("lazymkv-menu-run: the file cannot be written");
+            2
+        }
+    }
 }
 
 #[cfg(test)]

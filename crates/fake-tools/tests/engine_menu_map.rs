@@ -1,12 +1,26 @@
 //! The engine's Decide over a job's own menu map (plan: agent mode step 5, Task 5): `<job folder>/menu-map.json` is
-//! read, when it is there, through the reader `lazymkv-dev decide --menu` uses.
+//! read, when it is there, through the reader `lazymkv-dev decide --menu` uses; and the whole job with agent mode on
+//! the stand-ins (the engine step, Task 9).
+
+mod common;
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use common::menu::{runtime as menu_runtime, MenuRoot};
+use common::Client;
+use lazymkv_core::ipc::Reply;
+use lazymkv_core::job::Event;
+use lazymkv_core::menu::answer::ANSWER_FORM;
 use lazymkv_core::menu::{FILE_NAME, FIXTURE};
 use lazymkv_core::review::Note;
-use lazymkv_engine::testkit::Harness;
+use lazymkv_dev::evidence::Ctx;
+use lazymkv_engine::testkit::{ci_factor, Harness};
+use lazymkv_engine::AgentSeam;
+use lazymkv_platform::{native_guard, plain_user_starter};
+use lazymkv_tools::menu_agent::job::{job_home, run_folder, END_FILE, PLAN_FILE};
 use serde_json::{json, Value};
 
 const KEY: &str = "t00-00800";
@@ -107,4 +121,440 @@ fn a_map_that_does_not_read_decides_as_today() {
     assert_eq!(noted.len(), 1, "{:?}", record.notes);
     assert_eq!(noted[0].detail, "the job's menu map does not read");
     assert!(!job_log(&without, &plain).contains("menu map:"));
+}
+
+// ---- The whole job with agent mode on the stand-ins (the engine step, Task 9) ----
+//
+// Each job below runs through the real engine with the real step and runner code: the step starts the runner
+// `fake-menu-run` with the plain starter, the runner plays the stand-in agent `fake-agent` for each role on the
+// stand-in runtime `fake-menu-runtime`, with `fake-menu-command` bound as `lazymkv-menu` and a copy of `fake-tool` as
+// the text recognition worker, as `menu_agent_job.rs` sets them up. The disc is movie-direct's with the five files of
+// step 3's Java-menu fixture (`engine_menu_files.rs`), so a job with the mode on keeps menu files; they add no clip,
+// so the disc's fingerprint and its recorded lookups do not change. Every plan, label and menu here is made up.
+
+/// The five files a Java disc adds, as `engine_menu_files.rs`' `JAVA_FILES`.
+const JAVA_FILES: [(&str, &[u8]); 5] = [
+    ("BDMV/BDJO/00000.bdjo", b"BDJO0200"),
+    ("BDMV/JAR/00000.jar", b"PK\x03\x04jar"),
+    ("BDMV/JAR/00000/a.png", b"\x89PNG"),
+    ("BDMV/CLIPINF/00001.clpi", b"HDMV0200"),
+    ("CERTIFICATE/id.bdmv", b"BDID0200"),
+];
+const EXE: &str = std::env::consts::EXE_SUFFIX;
+/// The step's mark in the job folder.
+const MARK_FILE: &str = "menu-agent.json";
+/// The step's line when the runner was started.
+const STARTED: &str = "menu map: the agent run started (it can take up to 3 hours)";
+/// The start of a line of an end that made no map.
+const NOT_MADE: &str = "menu map: not made: ";
+/// The step's line for a job whose earlier run was cut short.
+const CUT_SHORT: &str = "menu map: not made: an earlier run for this job was cut short and is not started again";
+/// The engine's line of a Decide that read its inputs back (design part 5.10).
+const READ_BACK: &str = "decide inputs read back from the job folder with lazymkv-dev's readers (design part 5.10)";
+/// The role choice's made-up label and the other choice's, and their made-up section.
+const LABEL: &str = "Zebra commentary";
+const OTHER_LABEL: &str = "Zebra stereo";
+const SECTION: &str = "Audio";
+/// The canned scenario of the worker: the file after `--out` is a copy of `canned.txt`.
+const WRITES_CANNED: &str =
+    r#"{"responses":[{"args_contain":["frame"],"creates":[{"arg_after":"--out","copy_from":"canned.txt"}]}]}"#;
+/// How long a test waits for a job or a run of the stand-ins: 60 s, times `ci_factor`.
+const JOB_WAIT: Duration = Duration::from_secs(60);
+
+/// A script of the made-up menu: the keys, then playlist 800 awaited, the picture `shot` and a state line.
+fn script(keys: &[&str], shot: &str) -> String {
+    let keys: String = keys.iter().map(|key| format!("key {key}\n")).collect();
+    format!("{keys}until PLAYLIST 800 30000\nshot {shot}\nstate\n")
+}
+
+/// The made-up menu, as `menu_agent_job.rs`' `menu`: `ENTER` plays with audio 1; `DOWN ENTER` and `DOWN DOWN ENTER`
+/// play with audio 2.
+fn made_up_menu() -> String {
+    json!({
+        "result": "last-line",
+        "effects": {
+            "": {"playlist": 1, "audio": 1, "pg": 4095, "pg_on": 0},
+            "ENTER": {"playlist": 800, "audio": 1, "pg": 4095, "pg_on": 0},
+            "DOWN ENTER": {"playlist": 800, "audio": 2, "pg": 4095, "pg_on": 0},
+            "DOWN DOWN ENTER": {"playlist": 800, "audio": 2, "pg": 4095, "pg_on": 0},
+        },
+        "clock": 4.25,
+        "frame": [16, 12],
+        "fault": null,
+    })
+    .to_string()
+}
+
+fn claim(label: &str, session: &str) -> Value {
+    json!({"section": SECTION, "label": label, "kind": "audio", "surface": "main", "applies": "at-play",
+           "session": session, "label_shot": "a1"})
+}
+
+/// The explorer's plan, as `menu_agent_job.rs`' `explorer_plan`.
+fn explorer_plan() -> Value {
+    json!({
+        "files": {
+            "scripts/s01.txt": "state\n",
+            "scripts/s02.txt": script(&["ENTER"], "a1"),
+            "scripts/s03.txt": script(&["DOWN", "ENTER"], "a1"),
+            "scripts/s04.txt": script(&["DOWN", "DOWN", "ENTER"], "a1"),
+        },
+        "commands": [
+            ["lazymkv-menu", "play", "scripts/s01.txt"], ["lazymkv-menu", "play", "scripts/s02.txt"],
+            ["lazymkv-menu", "play", "scripts/s03.txt"], ["lazymkv-menu", "play", "scripts/s04.txt"],
+        ],
+        "answer": {
+            "form": ANSWER_FORM, "role": "explorer",
+            "start": {"session": "e001", "passed": [], "seconds_to_menu": null},
+            "play": {"label": "PLAY", "session": "e002"},
+            "choices": [claim(LABEL, "e003"), claim(OTHER_LABEL, "e004")],
+            "not_mapped": [], "quirks": [], "blocker": ""
+        },
+    })
+}
+
+fn check_row(id: &str, reading: &str) -> Value {
+    json!({"id": id, "highlights": "one", "printed": "text", "heading": SECTION, "reading": reading})
+}
+
+/// The checker's plan, as `menu_agent_job.rs`' `checker_plan`.
+fn checker_plan() -> Value {
+    json!({
+        "commands": [["lazymkv-menu", "check", "c001"], ["lazymkv-menu", "check", "c002"]],
+        "answer": {"form": ANSWER_FORM, "role": "checker",
+                   "checks": [check_row("c001", LABEL), check_row("c002", OTHER_LABEL)]},
+    })
+}
+
+/// What a job with the mode on needs outside the harness: the stand-in runtime (its root and HOME both in its own
+/// scratch folder, neither inside the other, and the job folder in the harness's), a copy of `fake-agent`, the role
+/// plans beside it, which a test may write again, and the worker in its own folder.
+struct Agent {
+    m: MenuRoot,
+    home: PathBuf,
+    agent: PathBuf,
+    worker: PathBuf,
+}
+
+fn agent(tag: &str) -> Agent {
+    let m = menu_runtime(tag, "last-line");
+    let agent = m.scratch.0.join(format!("fake-agent{EXE}"));
+    common::copy_settled(env!("CARGO_BIN_EXE_fake-agent"), &agent);
+    let tools = m.scratch.0.join("worker");
+    fs::create_dir_all(&tools).unwrap();
+    let worker = tools.join(format!("lazymkv-ocr{EXE}"));
+    common::copy_settled(env!("CARGO_BIN_EXE_fake-tool"), &worker);
+    fs::write(tools.join("lazymkv-ocr.json"), WRITES_CANNED).unwrap();
+    let canned = json!({"file": "x", "luma": [LABEL], "inverted": []});
+    fs::write(tools.join("canned.txt"), format!("{canned}\n")).unwrap();
+    let home = m.scratch.0.join("a home");
+    let a = Agent { m, home, agent, worker };
+    a.plan("explorer", &explorer_plan());
+    a.plan("checker", &checker_plan());
+    a
+}
+
+impl Agent {
+    fn plan_file(&self, role: &str) -> PathBuf {
+        self.m.scratch.0.join(format!("plan-{role}.json"))
+    }
+
+    /// Writes the plan of `role`, which its next start plays.
+    fn plan(&self, role: &str, plan: &Value) {
+        fs::write(self.plan_file(role), plan.to_string()).unwrap();
+    }
+
+    /// The settings of the mode on: `fake-agent PLAN {brief} {work}` for the explorer and the checker, and the
+    /// stand-in runtime.
+    fn settings(&self) -> Value {
+        let path = |path: &Path| path.to_str().unwrap().to_string();
+        let command = |role: &str| json!([path(&self.agent), path(&self.plan_file(role)), "{brief}", "{work}"]);
+        json!({
+            "menu_agent_command": {"explorer": command("explorer"), "checker": command("checker")},
+            "tool_paths": {"menu_runtime": path(&self.m.runtime_file)},
+        })
+    }
+
+    /// The step's seam: the plain starter, HOME, the stand-in runner and menu command, the worker, a lock of its own
+    /// and no variable.
+    fn seam(&self) -> AgentSeam {
+        AgentSeam {
+            starter: plain_user_starter(native_guard()),
+            home: Some(self.home.clone()),
+            runner: Some(PathBuf::from(env!("CARGO_BIN_EXE_fake-menu-run"))),
+            menu: Some(PathBuf::from(env!("CARGO_BIN_EXE_fake-menu-command"))),
+            worker: Some(self.worker.clone()),
+            lock: Arc::default(),
+            env: Arc::new(|_: &str| None),
+        }
+    }
+
+    /// How many roles' agents started for `job`, as `menu_agent_job.rs` counts them: each started agent writes
+    /// `agent cwd=` first in its role's output.
+    fn starts(&self, job: &str) -> usize {
+        let run = run_folder(&self.home, job);
+        ["explorer", "checker", "reader"]
+            .iter()
+            .filter(|role| {
+                fs::read_to_string(run.join(role).join("output.txt")).is_ok_and(|text| text.contains("agent cwd="))
+            })
+            .count()
+    }
+}
+
+/// A harness on `scenarios` (movie-direct first) whose engine was restarted with `a`'s seam, with the mode on when
+/// `on`, and whose disc holds the Java files.
+fn harness_with(a: &Agent, scenarios: &[&str], on: bool) -> Harness {
+    let settings = if on { a.settings() } else { json!({}) };
+    let h = Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), scenarios, settings);
+    h.set_agent_seam(a.seam());
+    h.restart();
+    let root = h.volume_root("movie-direct");
+    for (path, bytes) in JAVA_FILES {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, bytes).unwrap();
+    }
+    h
+}
+
+/// Puts the made-up menu into the job's `nav` folder before the title is ripped, so before the step: the stand-in
+/// runtime reads it from the disc tree's top folder, and a recording keeps only a disc's real navigation files there.
+fn give_the_made_up_menu(h: &Harness, id: &str) {
+    let nav = h.job_dir(id).join("nav");
+    h.on_spawn(&["mkv", "disc:0", KEY], move || fs::write(nav.join("fake-menu.json"), made_up_menu()).unwrap());
+}
+
+/// Inserts the disc and gives the job its made-up menu; returns the job's id.
+fn start_job(h: &Harness) -> String {
+    let id = job_id(h);
+    give_the_made_up_menu(h, &id);
+    h.insert("tok0", "movie-direct");
+    id
+}
+
+/// Waits (`JOB_WAIT`) until `done` holds, polling every 50 ms; panics naming `what`.
+fn wait_long(h: &Harness, what: &str, done: impl Fn(&Harness) -> bool) {
+    h.deliver();
+    let cap = JOB_WAIT * ci_factor();
+    let deadline = Instant::now() + cap;
+    while !done(h) {
+        assert!(Instant::now() < deadline, "waited {cap:?} for {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn filed(h: &Harness, id: &str) -> bool {
+    h.transitions(id).iter().any(|line| line.new.as_str() == "Filed")
+}
+
+/// Waits (`JOB_WAIT`) until the job `id` is Filed; a panic shows every job's transitions and the job's job.log.
+fn wait_filed(h: &Harness, id: &str, what: &str) {
+    let cap = JOB_WAIT * ci_factor();
+    let deadline = Instant::now() + cap;
+    h.deliver();
+    while !(h.job_ids().iter().any(|known| known == id) && filed(h, id)) {
+        if Instant::now() >= deadline {
+            let jobs: Vec<String> = h.job_ids().iter().map(|job| format!("{job}: {:?}", h.transitions(job))).collect();
+            let log = fs::read_to_string(h.job_dir(id).join("job.log")).unwrap_or_default();
+            panic!("waited {cap:?} for {what}; jobs {jobs:?}; job.log:\n{log}");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Runs the job to Filed and returns its id.
+fn run_to_filed(h: &Harness) -> String {
+    let id = start_job(h);
+    wait_filed(h, &id, "Filed");
+    id
+}
+
+/// The job.log lines of the step.
+fn step_lines(h: &Harness, id: &str) -> Vec<String> {
+    job_log(h, id).lines().filter(|line| line.starts_with("menu map:")).map(str::to_string).collect()
+}
+
+fn notes_of(h: &Harness, id: &str) -> Vec<String> {
+    h.record(id).notes.iter().filter(|noted| noted.note == Note::MenuMapNotUsed).map(|n| n.detail.clone()).collect()
+}
+
+#[test]
+fn a_job_with_the_mode_on_files_with_its_map() {
+    let a = agent("whole-job-map");
+    let h = harness_with(&a, &["movie-direct"], true);
+    let id = run_to_filed(&h);
+    let lines = step_lines(&h, &id);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0], STARTED);
+    assert!(lines[1].starts_with("menu map: made in "), "{lines:?}");
+    let run_map = run_folder(&a.home, &id).join("map").join(FILE_NAME);
+    assert_eq!(fs::read(h.job_dir(&id).join(FILE_NAME)).unwrap(), fs::read(run_map).unwrap());
+    let doc: Value = serde_json::from_str(&decide_text(&h, &id)).unwrap();
+    assert!(doc["menu"]["identity"].as_str().unwrap().starts_with("disc_id matches"), "{}", doc["menu"]);
+    assert!(!has_note(&h, &id));
+    assert!(!a.m.root().join("disc").join(&id).exists(), "the job's disc tree was removed");
+    assert_eq!(a.starts(&id), 2);
+    assert_eq!(h.state_of(&id), "Filed");
+}
+
+/// The same job with the mode off. The Java-menu fixture's own tests stop at Fingerprinted and compare with no stored
+/// decide.json, so this one asserts the document has no `menu` key; the next test compares its document with this one.
+#[test]
+fn the_mode_off_is_todays_job() {
+    let a = agent("whole-job-off");
+    let h = harness_with(&a, &["movie-direct"], false);
+    let id = job_id(&h);
+    h.insert("tok0", "movie-direct");
+    wait_filed(&h, &id, "Filed");
+    assert!(!job_log(&h, &id).contains("menu map:"));
+    let dir = h.job_dir(&id);
+    for name in [MARK_FILE, FILE_NAME, "menu-files", PLAN_FILE] {
+        assert!(!dir.join(name).exists(), "{name}");
+    }
+    let doc: Value = serde_json::from_str(&decide_text(&h, &id)).unwrap();
+    assert!(doc.get("menu").is_none(), "{doc}");
+    assert!(!a.home.exists());
+    assert_eq!(h.state_of(&id), "Filed");
+}
+
+/// decide.json as JSON with the two settings of the mode, which the document shows among the job's settings, as they
+/// are with the mode off: `menu_agent_command` `[]` and `tool_paths.menu_runtime` null.
+fn with_mode_settings_off(text: &str) -> Value {
+    let mut doc: Value = serde_json::from_str(text).unwrap();
+    let settings = &mut doc["plan"]["settings"];
+    assert!(settings["menu_agent_command"]["explorer"].is_array(), "{settings}");
+    settings["menu_agent_command"] = json!([]);
+    settings["tool_paths"]["menu_runtime"] = Value::Null;
+    doc
+}
+
+/// A job whose agent leaves no answer decides as the job with the mode off, with one line and the note. The documents
+/// are compared as JSON with the two settings of the mode set as they are off, since decide.json shows the job's
+/// settings; nothing else differs.
+#[test]
+fn a_failed_agent_changes_nothing_but_the_line_and_the_note() {
+    let off = agent("whole-job-failed-off");
+    let without = harness_with(&off, &["movie-direct"], false);
+    let plain = job_id(&without);
+    without.insert("tok0", "movie-direct");
+    wait_filed(&without, &plain, "Filed with the mode off");
+    let a = agent("whole-job-failed");
+    let mut explorer = explorer_plan();
+    explorer["fault"] = json!("no-answer");
+    a.plan("explorer", &explorer);
+    let h = harness_with(&a, &["movie-direct"], true);
+    let id = run_to_filed(&h);
+    let plain_doc: Value = serde_json::from_str(&decide_text(&without, &plain)).unwrap();
+    assert_eq!(with_mode_settings_off(&decide_text(&h, &id)), plain_doc);
+    let lines = step_lines(&h, &id);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0], STARTED);
+    assert!(lines[1].starts_with(NOT_MADE), "{lines:?}");
+    assert_eq!(notes_of(&h, &id), [lines[1].clone()]);
+    assert!(!h.job_dir(&id).join(FILE_NAME).exists());
+    assert_eq!(a.starts(&id), 1);
+}
+
+/// The engine is stopped while the stand-in agent waits, as a restart stops it (`Harness::restart`: the running steps
+/// are cancelled and their results dropped, so the job stays in Inspecting; a forced `shutdown` request would fail it
+/// as a cancel does, design part 3.8). The stop returns only once the step's wait for the runner has ended. The sign
+/// that no runner is left is the runner's own: its end record is there when the stop returns and the run's lock file,
+/// which it holds while it runs, can be taken. It does not prove that the agent process itself is gone, only that the
+/// runner stopped waiting for it and ended its job.
+#[test]
+fn an_engine_stopped_in_a_run_goes_on_without_a_second_start() {
+    let a = agent("whole-job-stopped");
+    a.plan("explorer", &json!({"fault": "hang"}));
+    let h = harness_with(&a, &["movie-direct"], true);
+    let id = start_job(&h);
+    wait_long(&h, "the agent's start", |_| a.starts(&id) == 1);
+    let asked = Instant::now();
+    h.restart();
+    assert!(asked.elapsed() < Duration::from_secs(30), "the stop and start took {:?}", asked.elapsed());
+    assert!(job_home(&a.home, &id).join(END_FILE).is_file(), "the runner wrote its end record");
+    let lock = fs::OpenOptions::new().write(true).open(a.home.join("run.lock")).unwrap();
+    assert!(lock.try_lock().is_ok(), "the runner still holds its lock");
+    drop(lock);
+    wait_filed(&h, &id, "Filed after the restart");
+    let lines = step_lines(&h, &id);
+    assert_eq!(lines, [STARTED, CUT_SHORT], "{lines:?}");
+    assert_eq!(notes_of(&h, &id), [CUT_SHORT]);
+    assert_eq!(a.starts(&id), 1);
+    assert!(h.transitions(&id).iter().any(|line| matches!(line.event, Some(Event::DecisionDone { .. }))));
+}
+
+/// `lazymkvctl decide --job` for a job with a map, relayed and run as `engine_tv.rs`' `relayed` runs it, prints the
+/// `menu` key the engine's decide.json has.
+#[test]
+fn a_replay_reads_the_jobs_map() {
+    let a = agent("whole-job-replay");
+    let h = harness_with(&a, &["movie-direct", "command-relay"], true);
+    let id = run_to_filed(&h);
+    h.restart();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let (_, reply) = c.command(&["decide", "--job", &id, "--title", KEY]);
+    assert_eq!(reply, Reply::Ok { id: Some(1), result: json!({"exit_code": 0}) });
+    let ctl = h.spawns().into_iter().filter(|spawn| spawn.program.file_stem().is_some_and(|stem| stem == "lazymkvctl"));
+    let words = ctl.last().expect("a lazymkvctl spawn").args;
+    let at = words.iter().position(|word| word == "--menu").expect("the relay hands on the map");
+    assert_eq!(Path::new(&words[at + 1]), h.job_dir(&id).join(FILE_NAME));
+    let ctx = Ctx::for_test(&h.job_dir(&id));
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = lazymkv_dev::dispatch(&ctx, &words, &mut out, &mut err);
+    assert_eq!((code, String::from_utf8(err).unwrap()), (0, String::new()), "{words:?}");
+    let replayed: Value = serde_json::from_slice(&out).unwrap();
+    let own: Value = serde_json::from_str(&decide_text(&h, &id)).unwrap();
+    assert!(own["menu"].is_object(), "{own}");
+    assert_eq!(replayed["menu"], own["menu"]);
+}
+
+/// A restart after the map was made makes Decide's document again with the inputs read back; it holds the same map
+/// and no run is started again.
+#[test]
+fn a_restart_after_the_map_keeps_the_map() {
+    let a = agent("whole-job-restart");
+    let h = harness_with(&a, &["movie-direct"], true);
+    let id = start_job(&h);
+    h.run_until("Decided");
+    let first = decide_text(&h, &id);
+    assert!(serde_json::from_str::<Value>(&first).unwrap()["menu"].is_object(), "{first}");
+    h.restart();
+    wait_filed(&h, &id, "Filed after the restart");
+    assert!(job_log(&h, &id).contains(&format!("{KEY}: {READ_BACK}")), "{}", job_log(&h, &id));
+    assert_eq!(decide_text(&h, &id), first);
+    let lines = step_lines(&h, &id);
+    assert_eq!(lines.iter().filter(|line| *line == STARTED).count(), 1, "{lines:?}");
+    assert_eq!(a.starts(&id), 2);
+}
+
+/// A job cancelled while its agent waits: the runner ends, no note is posted, and the next job makes its map.
+#[test]
+fn a_cancelled_job_posts_no_note() {
+    let a = agent("whole-job-cancelled");
+    a.plan("explorer", &json!({"fault": "hang"}));
+    let h = harness_with(&a, &["movie-direct"], true);
+    let id = start_job(&h);
+    wait_long(&h, "the agent's start", |_| a.starts(&id) == 1);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("cancel", json!({"job": id}));
+    wait_long(&h, "the cancelled job's end", |h| h.state_of(&id).starts_with("Failed"));
+    let end = job_home(&a.home, &id).join(END_FILE);
+    wait_long(&h, "the runner's end record", |_| end.is_file());
+    let lock = fs::OpenOptions::new().write(true).open(a.home.join("run.lock")).unwrap();
+    assert!(lock.try_lock().is_ok(), "the runner still holds its lock");
+    drop(lock);
+    assert!(notes_of(&h, &id).is_empty(), "{:?}", h.record(&id).notes);
+    assert_eq!(step_lines(&h, &id), [STARTED]);
+    a.plan("explorer", &explorer_plan());
+    c.ok("rip_again", json!({"job": id}));
+    h.remove("tok0");
+    h.insert("tok0", "movie-direct");
+    let next = id.replace("-1", "-2");
+    give_the_made_up_menu(&h, &next);
+    wait_filed(&h, &next, "the next job filed");
+    assert!(h.job_dir(&next).join(FILE_NAME).is_file());
+    assert_eq!(a.starts(&next), 2);
 }
