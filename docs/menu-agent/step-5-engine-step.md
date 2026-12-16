@@ -179,10 +179,10 @@ another way than the ruling's text, the entry says what and why. The code is the
 - **SC-11 (the names).** As written: the slug, the disc tree's name and the run's job name are the job's ID. Addition
   from the build: the runner refuses an ID that is not a plain name, or whose first session's name (`<ID>.first`) would
   not be one, which is an ID of more than 58 characters, with `the job's name is refused` (exit code 11).
-- **SC-12 (the listing signature).** As written, in one of the plain variants: one `path|size` line for every file of
-  the job's `files.json`, the lines sorted by their bytes, each ended by a line feed, SHA-256 as lower-case hex. The
-  comparison with a key map's signature for the same listing, and the choice of another variant if it differs (stop
-  S5), is the proof on the Mac's ("The proofs on the Mac"); it has not been made.
+- **SC-12 (the listing signature).** As written, in the format's documented form: one `path|size` line for every file
+  of the job's `files.json`, the lines sorted by their bytes, each ended by a line feed, SHA-256 as lower-case hex. The
+  proof on the Mac compared it with the stored maps' signatures ("The proofs on the Mac"): it is not equal, and no
+  plain variant equals every stored map, which is stop S5. The code stays in this form until the owner chooses.
 - **SC-13 (a first session before the agent).** As written: one session of 60 seconds, `<ID>.first/s1`, with the script
   `wait 3000` then `state`; it counts when it ran and left no process, and its folder is removed whatever its end. A
   failure ends the job at stage `first-session` with `the menu runtime did not play a first session`, and no agent is
@@ -339,8 +339,8 @@ from the runner's own list).
 The note is set by the line, with the whole line as its detail, except for the lines written by Decide, where the detail
 is the sentence in the last column. Decide also removes the note when it used a map that is a match, whatever set it
 before. Nothing is written when the mode is off (no line, no note, no mark), when the job has an ended mark, and when a
-cancel ends the step (the start line, if it was written, stays; a cancel that came while the job waited for the lock
-leaves only the waiting line).
+cancel ends the step (the lines already written stay, the variables line and the start line among them, and `the run
+could not be ended` may follow; a cancel that came while the job waited for the lock leaves only the waiting line).
 
 The stage words an end record may hold are `runtime`, `tree`, `first-session`, `clean-up` and the run's own:
 `prepare`, `explore`, `select`, `check`, `third-reading`, `guard`, `confirm`, `replay` and `finish`. The reasons are the
@@ -385,7 +385,8 @@ never returned after a kill and the stale folder that was adopted are fixed and 
 - A stop that comes while the runner waits after a role is not answered until that wait ends, which takes up to 420
   seconds (a session's 300 seconds and 120 more; the wait is never cut short). The engine waits 20 seconds after it asks
   for a stop and then ends the runner, so no end record is written: the disc tree, the sessions and the run's folder
-  stay until a later runner's clean-up removes them.
+  stay until a later runner's clean-up removes the tree and the sessions; the folder is removed once it is older than
+  `retention_days`.
 - Elsewhere than Windows the engine's kill ends the runner alone, not the agent program it started. The engine runs only
   on Windows, so this concerns the tests and the proofs that use the plain start.
 - The user's command line reaches the share: each title's `decide.json` carries the settings the job started with,
@@ -422,6 +423,18 @@ never returned after a kill and the stale folder that was adopted are fixed and 
   every other job's file phase waits behind it, up to the disc's time stop; rips of other discs go on.
 - A map in the job folder that carries no disc ID of its own counts as the map of another disc (SC-19). The step never
   puts such a map in place, so only a map put there by hand meets it.
+- A runner that could not be ended (`menu map: the run could not be ended`) may still be alive when the step returns
+  and frees the one-run-at-a-time lock. A second job's runner then refuses (`plan: another agent run is going`, exit
+  code 13): no agent is started, and that job's one start is used up.
+- A `tool_paths.menu_runtime` that is not an absolute path passes the engine's gates. The runner refuses its plan (exit
+  code 16), which uses up the job's one start without an agent.
+- When the staging share is lost in the middle of a job's titles, that Decide run's change of the note is not posted;
+  the next Decide run posts it.
+- In the start with the user's rights, when the Job Object cannot be made or the new process cannot be put into it, the
+  suspended process is ended by one system call whose result is not looked at.
+- The listing signature the runner writes is not in the form the stored maps carry ("The proofs on the Mac"). Nothing
+  reads the value.
+- A map the runner makes carries no disc format (`disc.format` is null), as the first pull request's maps did.
 - The code of the start with the user's rights, of the token's session and of the programs' paths, and the lines of the
   start's new order, have been compiled by no compiler that could see them while they were written; CI's Windows build
   compiles them first and the proof on the Windows machine is the first run of them.
@@ -431,11 +444,86 @@ never returned after a kill and the stale folder that was adopted are fixed and 
 
 ## The proofs on the Mac
 
-Not run yet.
+Made on 2026-12-16 on the first pull request's proof disc, with the stand-in agent playing a stored run back, so
+nothing was paid. Counts only.
+
+- **P2, the runner on a real disc's files.** `lazymkv-menu-run job` ran twice. The first run used the code as it stood
+  before the whole-branch review's fixes and the job folder of the first pull request's proof, whose listing holds 255
+  files. The second used the fixed code (commit 11725ae) and the listing a real job has, every file of the disc, 273.
+  Both times: exit code 0; an end record `ok` at the stage `finish`, after 1832 and 1803 seconds; six printed lines and
+  nothing on the error stream; a map of 7 entries with the same ids in the same order as the first pull request's proof
+  map, 7 of 7 equal entry for entry. The maps differ from that one only in the slug, in the disc ID and the signature
+  (which that map did not carry) and in the `made` block. The disc ID equals the stored map's. Afterwards the disc
+  tree, the run's folder under the runtime's root and the first session's folder were gone. Each run's own folder (421
+  files) is kept, with the hashes of its files.
+- **P3, Decide.** `lazymkv-dev decide` on that disc's recording, once for each of its 3 rip labels, with `--menu`
+  naming P2's map: exit code 0 each time, with and without the map, and the `menu` block says the disc ID matches each
+  time. Made with both builds.
+- **P1, the listing signature: not equal (stop S5).** The signature the runner writes is in the form
+  `docs/menu-maps/format.md` gives and SC-12 fixed. The stored maps' signatures are in another form: the same
+  `path|size` lines, joined by a line feed with none after the last, SHA-256 as upper-case hex, in the order the
+  capture tool listed the files. That order compares whole paths without regard to letter case, with something more:
+  lower-case ASCII order gives the stored signature for 12 of the 13 stored maps, upper-case for 10, byte order for
+  none; the one map that neither gives has a `_` sorted before a digit, as a language-aware sort does. So no plain
+  variant of the documented form equals every stored map. Nothing reads the value (the format says it is recorded
+  and shown), and nothing else is built on it, so the code is left as built and **the owner chooses**: keep the
+  documented form and say in the format that the stored maps carry the capture tool's own; or build the stored maps'
+  form as far as it is known (it then equals 12 of 13); or leave the signature out of a map the runner makes.
+- **The tests on the final head.** The workspace's tests: 5209 passed, 0 failed, 6 ignored (before the branch: 5126
+  passed, 5 ignored). The text recognition worker's tests: 34 passed.
+
+The proof's job folder was made from the stored capture, not by an engine: a whole job with a real disc in the drive
+is the proof on the Windows machine.
 
 ## The whole-branch review
 
-Not run yet.
+Made on 2026-12-16 over the whole branch by five reviewers, each given one area's code and the plan and not the
+builders' reports: the settings, the action and Decide; the start with the user's rights; the runner; the engine's
+step and the whole-job tests; the release, the proof's verb and the documents.
+
+**Found:** one Critical and seven Important findings. None is in the start with the user's rights; its Windows calls
+were read one by one against the system library's own source, since no compiler here can see them.
+
+- Critical: the test of the proof's verb would have failed on CI's Windows machine, where the start is refused.
+- Important: a folder left in the user's own folder by an earlier job of the same name was read as this run's result;
+  an engine restart threw a finished map away, or let Decide use it while the note said "cut short"; every early
+  refusal of the runner showed as "the run left no end record"; the command line reaches the share through
+  `decide.json`, although the plan file is kept from the mirror; the task script did not know the two new programs;
+  the user's page lacked what a person needs before turning the mode on; and the plan's table of which kind of builder
+  took which task names model tiers.
+
+**Fixed** in one round of two parts, the code and tests and then the documents, each read again by a reviewer. The
+second reading found every item done and nothing Critical or Important new. What it added, and what the first reading
+found and the round left, is in "Known limits".
+
+**Decided while reviewing and fixing.** Each is the builder's ruling, for the owner to overturn:
+
+- **FR-1.** The plan's table of builders is kept. Eleven merged plans carry the same table; the rule against naming an
+  agent program or a model is taken to be about a user's agent, not about a plan's own process. *Cost if wrong:* one
+  documents commit.
+- **FR-2.** The settings echo in `decide.json` is kept, so the command line reaches the user's own share (SC-17, and a
+  known limit); the user's page says to hand a secret by a variable. *Cost if wrong:* a later change echoes a mark in
+  place of the command, in the engine and in `lazymkv-dev` together.
+- **FR-3.** An empty `explorer` in the object form is "off", like an empty list, and not a settings problem (SC-7).
+  *Cost if wrong:* a user who set a checker and no explorer gets no sign but the missing lines.
+- **FR-4.** A stop during a session's wait is left to the engine's kill (a known limit); the wait itself, merged with
+  the first pull request, is not changed. *Cost if wrong:* leftovers that stay until a later run's clean-up.
+- **FR-5.** A stale folder is met by a gate in the engine and by exit codes of the runner's own, not by a token carried
+  through the plan and the end record. *Cost if wrong:* two engines on one folder are caught only by the runner's
+  refusal.
+- **FR-6.** The fixes were made as one round in two parts by two builders, the second working from the first's report.
+- **FR-7.** What the round left is recorded in "Known limits", each either out of the engine's own reach, a matter of
+  wording, or Windows code that no compiler here can check.
+- **FR-8.** After the second reading two comments were re-wrapped by hand; its other small points went into "Known
+  limits" (the note posted one Decide run late, a runner that cannot be ended and the next job's start, the system
+  call whose result is not looked at, a runtime path that is not absolute).
+- **FR-9.** Four inexact sentences the second reading found in the documents were corrected with these sections.
+- **PV-1.** Stop S5 (the listing signature) halts only the signature's own code; the rest of the work went on, and the
+  choice is the owner's ("The proofs on the Mac").
+
+One statement of the user's page could be checked by nobody here: that the built-in Administrator account, and a
+machine with User Account Control turned off, have a desktop with raised rights. The code refuses a raised desktop;
+which set-ups have one is Windows' behaviour.
 
 ## The proof on the Windows machine
 

@@ -45,7 +45,7 @@ Read these eight points first. Each is true of the code as built.
    the agent program and written nowhere. The variable must be set in the engine's own environment when the engine
    starts, so after you set one, restart the engine.
 8. **Where to see what happened.** The job's `job.log`, in the lines that begin `menu map:` (the table below). The
-   job's note `menu_map_not_used` carries the same line when no map was made. The run's own folder is
+   job's note `menu_map_not_used` carries the line's reason when the step made no map. The run's own folder is
    `%LOCALAPPDATA%\lazymkv\menu-agent\<job>\run`: the agent program's output, the sessions' logs and pictures of the
    menus. It is kept for `retention_days` days after its newest file and removed by the next run.
 
@@ -76,7 +76,7 @@ second column.
 | `menu map: the agent run started (it can take up to 3 hours)` | The runner was started | Nothing |
 | `menu map: the run could not be ended` | The engine asked the runner to stop and then ended it, but did not see it end within 10 seconds; it went on | Check that nothing of the run is still running |
 | `menu map: not made: the run did not end in its time` | The run went past four hours and was ended | Look at the run's folder; the agent program may be too slow or stuck |
-| `menu map: not made: <stage>: <reason>` | The runner or the run failed at that stage with that fixed sentence, for example `plan: another agent run is going`, `runtime: the runtime's files changed` or `explore: cancelled`. A refusal of the runner before it made a folder shows the same way | Look at the run's folder (`output.txt` and `output.err.txt` of each role); the sentences are in `docs/menu-agent/menu-command.md` |
+| `menu map: not made: <stage>: <reason>` | The runner or the run failed at that stage with that fixed sentence, for example `plan: another agent run is going`, `runtime: the runtime's files changed` or `explore: cancelled`. A refusal of the runner before it made a folder shows the same way | Look at the run's folder (`output.txt` and `output.err.txt` of each role) when the stage is a stage of the run; a `plan` or `rights` refusal made no folder, so mend what the sentence says. The sentences are in `docs/menu-agent/menu-command.md` |
 | `menu map: not made: the run left no end record` | The runner ended without writing its end record, or the record cannot be read | Look at the run's folder and check that the runner's programs are intact |
 | `menu map: not made: the run's map does not read: <problem>` | The run ended well but its map file is missing, too large or not a map; the problem is the first the reader found | Report it with the map; no map is used |
 | `menu map: not made: the run's map names another disc` | The map reads but names another disc ID | Nothing; it is not used |
