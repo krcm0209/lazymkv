@@ -443,7 +443,8 @@ pub fn media(evidence: &dyn Tree, dir: &PathKey, typed: Option<&Disc>, settings:
     };
     let record = recorded_discdb(evidence, dir);
     let name = disc_name(None, typed.volume_label.as_deref());
-    let (kind, source) = disc_kind(record.as_ref(), &groups(typed, &candidate_filter(typed, settings)), name.as_ref());
+    let groups = groups(typed, &candidate_filter(typed, settings));
+    let (kind, source) = disc_kind(None, record.as_ref(), &groups, name.as_ref());
     let media = match kind {
         Kind::Movie => Media::Film,
         Kind::Tv => Media::Tv,

@@ -474,10 +474,11 @@ impl Overrides {
         }
     }
 
-    /// Whether the answers change the plan (T34-R6): they hold an identity or at least one title role, so the plan is
-    /// made again with the plan the titles were ripped by (`plan::PlanInputs.earlier`). Def: phase 3 pull request 4.
+    /// Whether the answers change the plan (T34-R6, T43-R16): they hold an identity, a season or at least one title
+    /// role, so the plan is made again with the plan the titles were ripped by (`plan::PlanInputs.earlier`). Def: phase
+    /// 3 pull request 4, phase 4 pull request 3.
     pub fn change_the_plan(&self) -> bool {
-        self.identity.is_some() || !self.titles.is_empty()
+        self.identity.is_some() || self.season.is_some() || !self.titles.is_empty()
     }
 
     /// Whether no answer is given (equal to `Overrides::default()`). Phase 3 design, part 6.4. Def: P3-T2. Use: P3-T7, P3-T8.
@@ -533,16 +534,23 @@ mod tests {
         assert!(Overrides::default().is_empty() && !merged.is_empty());
     }
 
-    /// T34-R6: an identity or a title role makes the plan again; a season, track or collision answer does not.
+    /// T34-R6 and T43-R16: an identity, a season or a title role makes the plan again; a track or collision answer
+    /// does not.
     #[test]
     fn an_identity_or_a_title_role_changes_the_plan() {
         let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900001 };
         let identity = Overrides { identity: Some(film), ..Overrides::default() };
         let ignored = TitleOverrideEntry { title: 0, role: TitleRole::Ignored };
         let titles = Overrides { titles: vec![ignored], ..Overrides::default() };
-        let season = Overrides { season: Some(2), ..Overrides::default() };
+        let collision = CollisionAnswer { path: "made up".to_string(), action: Collision::KeepBoth };
+        let collisions = Overrides { collision: vec![collision], ..Overrides::default() };
         assert!(identity.change_the_plan() && titles.change_the_plan());
-        assert!(!season.change_the_plan() && !Overrides::default().change_the_plan());
+        assert!(!collisions.change_the_plan() && !Overrides::default().change_the_plan());
+    }
+
+    #[test]
+    fn a_season_answer_changes_the_plan() {
+        assert!(Overrides { season: Some(3), ..Overrides::default() }.change_the_plan());
     }
 
     /// Ledger line 86: `merged` takes the later identity and season when it has them and keeps the earlier ones when it
