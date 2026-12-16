@@ -13,6 +13,79 @@ own set-up of the program must hold, and what lazymkv cannot hold. It describes 
 > service leaves this machine, and lazymkv neither sees nor limits it. The program runs with your own rights and can do
 > what you can do on this machine. Agent mode is off until you name a command in `menu_agent_command`.
 
+## Before you turn it on
+
+Read these eight points first. Each is true of the code as built.
+
+1. **It can cost money.** A disc's run starts your agent program for up to three roles (the explorer, the checker and
+   the reader), and the service behind the program may charge for each of them. lazymkv makes one try for each job: it
+   never starts a second run for the same job, not after a failure and not after a restart of the engine.
+2. **It takes time, and other discs wait.** A run can take up to three hours (the disc's time stop, 10,800 seconds); the
+   engine lets the runner go on for up to four hours (14,400 seconds) before it ends it. While it runs, the job stays
+   in its inspecting step, and with `file_phase_concurrency` at its default of 1 the file phase of every other job
+   waits behind it. Rips of other discs go on. Only one agent run goes at a time, so a second job waits for the first
+   one's run.
+3. **It runs as you, in your session.** lazymkv starts the agent program with the logged-on user's ordinary rights on
+   purpose, so that the engine's raised rights never reach it. Your files, your logins and your network are open to it,
+   and the rules under "What the user's set-up must hold" are the only limit on it.
+4. **What it needs to start.** A menu runtime file named in `tool_paths.menu_runtime`: lazymkv ships none, and without
+   one no map is made (the file is described in `docs/menu-agent/menu-command.md`, "The runtime file"). A user signed in
+   at the desktop. The engine running as that same account, in that same sign-in session. And a desktop that does not
+   itself run with raised rights: where the desktop's own program has them (the built-in Administrator account, or a
+   machine with User Account Control turned off), the start is refused every time.
+5. **How to turn it off.** Set `"menu_agent_command": []`. An object whose `explorer` is empty (`{"explorer": []}`) is
+   off too, whatever its other roles hold.
+6. **Changing one role.** `lazymkvctl settings set` merges one level deep, so an object you give is merged key by key
+   with the object already set. If `menu_agent_command` already holds an `explorer` and a `checker`, giving only a new
+   `explorer` leaves the old `checker` in place. To drop a role, give it as `null` (`"checker": null`), or give the
+   whole setting in the list form, which replaces the object.
+7. **Secrets go in a variable, never in the command line.** The command line is written into the job folder (the plan
+   file `menu-agent-plan.json`) and into each title's `decide.json`, which keeps the settings the job started with and
+   which the tuning copy puts on the share when tuning evidence is kept. A value named in `menu_agent_env` is handed to
+   the agent program and written nowhere. The variable must be set in the engine's own environment when the engine
+   starts, so after you set one, restart the engine.
+8. **Where to see what happened.** The job's `job.log`, in the lines that begin `menu map:` (the table below). The
+   job's note `menu_map_not_used` carries the same line when no map was made. The run's own folder is
+   `%LOCALAPPDATA%\lazymkv\menu-agent\<job>\run`: the agent program's output, the sessions' logs and pictures of the
+   menus. It is kept for `retention_days` days after its newest file and removed by the next run.
+
+### The `menu map:` lines
+
+Every line the engine writes for this mode begins `menu map: `. `<n>` is a number and `<...>` a fixed part named in the
+second column.
+
+| Line | What it means | What you can do |
+|---|---|---|
+| `menu map: not made: the job kept no menu files` | The job has no `menu-files` folder: the disc has no Java menu to play, or the mode was off when it arrived. No note | Nothing |
+| `menu map: not made: the disc has no disc ID, so no map could act` | A map can act only on a disc that has an ID; a DVD, or a disc whose key file cannot be read, has none | Nothing |
+| `menu map: not made: an earlier run for this job was cut short and is not started again` | A run for this job was started before and its end was not seen (the engine stopped, or the run was cut short), and no map was found | Nothing starts it again for this job; look at the lines before it |
+| `menu map: not made: no menu runtime is named (tool_paths.menu_runtime)` | The setting is empty | Name your runtime file in `tool_paths.menu_runtime` |
+| `menu map: not made: <program> is not beside the engine`, with `lazymkv-menu-run`, `lazymkv-menu` or `lazymkv-ocr` | That program's file is not in the engine's folder | Put the five programs of a release (or of a source build) in the engine's folder |
+| `menu map: not made: <program> can be changed without administrator rights`, with the same three names | An ordinary user can write the file or its folder, so a program started for you could be swapped | Make the engine's folder writable only by administrators (`scripts/engine-task.ps1` shows the access list) |
+| `menu map: not made: the agent command is refused: <sentence>` | `menu_agent_command` fails its check; the sentence says how | Mend the command; the sentences are in `docs/menu-agent/menu-command.md` ("Every fixed sentence a run can end with") |
+| `menu map: not made: the user's own folder is not known (LOCALAPPDATA is not set where the engine runs)` | The engine has no usable `LOCALAPPDATA`, so it cannot place the run's folder | Run the engine as the signed-in user's own account |
+| `menu map: not made: the user's folder already holds a run for this job` | `%LOCALAPPDATA%\lazymkv\menu-agent\<job>` is there without the engine's mark of it; nothing was started | Look at the folder and remove it by hand; the job's next try goes through the checks again |
+| `menu map: not made: the job folder cannot be written` | The mark, the plan file or the map could not be written into the job's folder | Check the disk and the folder's access |
+| `menu map: waiting for another job's agent run` | Another job's run is going; this job waits for it. Written once | Nothing |
+| `menu map: variables not handed on: <names>` | Names of `menu_agent_env` that were left out, names only: empty, with `=` or a NUL, starting with `LAZYMKV_`, `PATH` or `NoDefaultCurrentDirectoryInExePath`, repeated, not set in the engine's environment, or past the 32nd | Set the variable where the engine runs and restart the engine, or mend the name |
+| `menu map: not made: no desktop of the user was found` | No desktop shell is running, so no user is signed in at the desktop | Sign in at the machine |
+| `menu map: not made: the desktop belongs to another user or session` | The desktop is another account's or another session's, or the engine may not open it | Run the engine as the signed-in account, in its session |
+| `menu map: not made: the desktop's own program has raised rights` | The signed-in desktop itself runs with raised rights | Use an ordinary account; the mode cannot work on that desktop |
+| `menu map: not made: the started program did not get the user's ordinary rights and was ended` | The runner was created but its own rights were another user's, another session's or raised; it was ended before it ran | The same as the three lines above |
+| `menu map: not made: the start failed: <kind>` | A call of the system failed. The kind `invalid input parameter` means an input was refused: a variable of the engine that is not Unicode, or a double quote in the runner's path | Mend that input |
+| `menu map: the agent run started (it can take up to 3 hours)` | The runner was started | Nothing |
+| `menu map: the run could not be ended` | The engine asked the runner to stop and then ended it, but did not see it end within 10 seconds; it went on | Check that nothing of the run is still running |
+| `menu map: not made: the run did not end in its time` | The run went past four hours and was ended | Look at the run's folder; the agent program may be too slow or stuck |
+| `menu map: not made: <stage>: <reason>` | The runner or the run failed at that stage with that fixed sentence, for example `plan: another agent run is going`, `runtime: the runtime's files changed` or `explore: cancelled`. A refusal of the runner before it made a folder shows the same way | Look at the run's folder (`output.txt` and `output.err.txt` of each role); the sentences are in `docs/menu-agent/menu-command.md` |
+| `menu map: not made: the run left no end record` | The runner ended without writing its end record, or the record cannot be read | Look at the run's folder and check that the runner's programs are intact |
+| `menu map: not made: the run's map does not read: <problem>` | The run ended well but its map file is missing, too large or not a map; the problem is the first the reader found | Report it with the map; no map is used |
+| `menu map: not made: the run's map names another disc` | The map reads but names another disc ID | Nothing; it is not used |
+| `menu map: made in <n> s` | A map was put into the job folder and Decide will use it | Nothing |
+| `menu map: made (found after the engine stopped)` | The engine had stopped during the run, and when it came back it found the finished map and put it in place | Nothing |
+| `menu map: not used: <problem>`, once for each problem | Decide found a map in the job folder that does not read, and decides without it | The map file in the job folder was changed or damaged: remove it or put a good one there |
+| `menu map: not used: the job's menu map is for another disc` | Decide read a map in the job folder that names another disc; it decides without the map. Written once for each Decide run | The map file was put there by hand: remove it |
+| `menu map: not used: the job has no disc ID, so its menu map cannot act` | Decide read a map but the job has no disc ID; it decides without the map. Written once for each Decide run | Nothing |
+
 ## Who starts the agent program
 
 When a rip job has the mode on, the engine does not start the agent program itself. On Windows the engine runs with

@@ -658,13 +658,35 @@ object with `explorer` and the roles that have their own command), `env` (names 
 (the program bound as `lazymkv-menu`), `worker` (the text recognition worker), `keep_days` and `profile`. A plan that
 cannot be read, is not of its form or is of another form prints `lazymkv-menu-run: ` and one of the sentences
 `the job plan cannot be read`, `the job plan is not of its form`, `the job plan is of another form` on standard error
-and exits 2.
+and exits 15.
 
 The program reads the plan, then looks for the **stop file** `menu-agent.stop` in the job folder twice a second on a
-thread of its own and, when it is there, cancels the job (a cancel is what ends a role, a session or a wait at once).
+thread of its own and, when it is there, cancels the job. A cancel ends a role and a session at once, but never the
+wait after a role (see "The time stops and the limits"), which can last up to 420 seconds (a session's 300 seconds and
+120 more). A stop that comes while that wait is running is not answered until it ends, so the engine, which waits 20
+seconds after it asks the runner to stop, ends the runner first. Then no end record is written: the disc tree
+`ROOT/disc/<job>`, the sessions `ROOT/run/<job>` and the run's folder `HOME/<job>` (which has no end record) stay until
+a later runner's clean-up removes what a cut-short job left (below).
+
 It runs the job and prints its lines, each starting with `JOB ` or one of the run's own (`ROLE`, `STAGE`, `RUN`), on
-standard output; nobody reads them, since the engine gets no stream from a program started with the user's rights. It
-exits 0 when the job's **end record** was written and 2 when it was not.
+standard output; nobody reads them, since the engine gets no stream from a program started with the user's rights.
+Its exit code says how the job ended:
+
+| Exit code | Stage | When, and the sentence |
+|---|---|---|
+| 0 | any | The job's **end record** was written, whatever the job's own end (its `ok`, `stage` and `reason` are in the record) |
+| 10 | `rights` | This process has raised rights: `the runner has raised rights` |
+| 11 | `plan` | `the job's name is refused` |
+| 12 | `plan` | `the work folder cannot be made` |
+| 13 | `plan` | `another agent run is going` |
+| 14 | `plan` | `a folder of this job exists already` |
+| 15 | `plan` | The plan file does not read, is not of its form or is of another form: `the job plan cannot be read` (the code stands for all three sentences above) |
+| 16 | `plan` | The plan is refused whole before anything is made: `the job plan is refused` |
+| 2 | none | Any other ending without an end record (the end record could not be written), and a usage error |
+
+None of 10 to 16 writes an end record, since each ends the job before `HOME/<job>` is this run's own; the engine reads
+the code and writes the stage and the sentence of the row into `job.log`. The stage `plan` also checks the plan whole
+(below).
 
 HOME, the plan's `home`, is the runner's work folder: `%LOCALAPPDATA%\lazymkv\menu-agent` on Windows and
 `<data folder>/menu-agent` where the engine is not raised. The job runs in these stages, and a refusal in any of them
@@ -672,13 +694,21 @@ ends the job there with a fixed sentence:
 
 | Stage | What | Sentences |
 |---|---|---|
-| `rights` | Refuses to work when this process has raised rights. No end record: nothing was made, so `end.json` never holds `rights` | `the runner has raised rights` |
-| `plan` | The job's name must be a plain name, and so must `<job>.first`. HOME is made. `HOME/run.lock` is locked without waiting. `HOME/<job>` is made and, first of all in it, the runner's mark `runner.json`. No end record is written for a refusal in this stage, so `end.json` never holds `plan` | `the job's name is refused`, `the work folder cannot be made`, `another agent run is going`, `a folder of this job exists already` |
+| `rights` | Refuses to work when this process has raised rights. No end record: nothing was made, so `end.json` never holds `rights`. Exit code 10 | `the runner has raised rights` |
+| `plan` | The job's name must be a plain name, and so must `<job>.first`. The plan is checked whole (below), before anything is made. HOME is made. `HOME/run.lock` is locked without waiting. `HOME/<job>` is made and, first of all in it, the runner's mark `runner.json`. No end record is written for a refusal in this stage, so `end.json` never holds `plan`. Exit codes 11 to 14 and 16 | `the job's name is refused`, `the job plan is refused`, `the work folder cannot be made`, `another agent run is going`, `a folder of this job exists already` |
 | `runtime` | Reads the runtime file; refuses a HOME inside the runtime's root, a root inside HOME and a job folder inside HOME; removes what earlier jobs of this HOME left (below); checks the runtime's files against their hashes | the runtime file's refusals, `the work folder lies inside the runtime's root`, `the runtime's root lies inside the work folder`, `the job folder lies inside the work folder`, `the runtime's files changed` |
 | `tree` | Makes `ROOT/disc/<job>` from the job folder's `nav` and `menu-files` and `files.json` (the same tree `menu tree` makes), and computes the listing signature | the tree's sentences |
 | `first-session` | Plays one session of 60 seconds, `<job>.first/s1`, with the script `wait 3000` then `state`. It counts when it ran and left no process. No agent is started unless it counts | `the menu runtime did not play a first session` |
 | the run's stages | `run_disc` as the verb `menu run` runs it, with the plan's commands, the player's profile (region `A`, country `us`, `eng` for the menu, audio and subtitles) and the variables the plan names that are set in the runner's own environment, the disc ID and the listing signature in the map, and no `--keep-sessions` | the sentences of "Every fixed sentence a run can end with" |
 | `clean-up` | Removes the disc tree, whatever the end. Also the stage of the record that prunes a cut-short job | `the run was cut short` |
+
+The **check of the plan** in stage `plan` runs after the name check and before HOME is made, in this order, and the
+first that fails ends the job: `home`, `job_dir` and `runtime` are full paths; the commands pass the same check as the
+verb `run`'s (`AgentCommands::check`, whose fixed sentences are in "Every fixed sentence a run can end with"); `date` is
+of the form `YYYY-MM-DD`; `menu` and `worker` are existing regular files. The runner prints one line `JOB plan refused:
+<which>`, where `<which>` is one of the words `home`, `job_dir`, `runtime`, `date`, `menu` and `worker` (the plan's key)
+or the fixed sentence of the command's check, and ends with the stage `plan`, the sentence `the job plan is refused` and
+exit code 16. It makes nothing (no HOME, no lock, no tree) and starts no agent.
 
 The **listing signature** is the SHA-256, as lower-case hex, of one line `path|size` for every file of the job's
 `files.json`, the paths as the listing spells them, the lines sorted by their bytes, each ended by a line feed.
@@ -695,12 +725,20 @@ anything an agent wrote. The run folder is `HOME/<job>/run`, laid out as in "The
 - The disc tree `ROOT/disc/<job>`, at every end it reaches after the tree was made.
 - The run's session folders, after their logs are copied (the verb `run`'s rule).
 - The first session's folder, whatever its end.
-- Under the lock, after the runtime file is read and before its files are checked: for each folder of HOME that the
+- Under the lock, after the runtime file is read and before its files are checked, for each folder of HOME that the
   runner marked (a real folder with a plain-file `runner.json` of form `lazymkv menu agent job folder v1` naming that
-  folder; a link, a file or an unmarked folder is never touched): if it has no end record, the disc tree, the session
-  folders and the first session's folder it left under the root, and then an end record `clean-up`, `the run was cut
-  short`; if its newest file is older than `keep_days` days, the whole folder once nothing is left under the root. It
-  prints `JOB pruned cut-short=N old=M` when it did anything. The running job's own folder is never touched.
+  folder; a link, a file or an unmarked folder is never touched, whatever its age; the running job's own folder is
+  skipped):
+  - A folder with **no end record** is a job that was cut short. Its leftovers are removed by name: the disc tree
+    `ROOT/disc/<job>`, the part folder of a tree whose making was cut short `ROOT/disc/<job>.lazymkv-new`, the session
+    folders `ROOT/run/<job>` and the first session's folder `ROOT/run/<job>.first`. Once none of them is left, the
+    folder gets the end record `clean-up`, `the run was cut short`, so that the next clean-up does not look again.
+  - A folder **with an end record** is not looked at for leftovers: a job that ended removed its own, and what it could
+    not remove (the disc tree that `JOB the disc tree cannot be removed` names, sessions kept on purpose) stays.
+  - A folder whose newest file is older than `keep_days` days is removed whole. A cut-short folder is removed only once
+    its leftovers are gone; a folder with an end record is removed even when its tree or sessions are still there.
+  It prints `JOB pruned cut-short=N old=M` when it did anything (`N` counts the folders with no end record, `M` those
+  removed by age). The caller holds HOME's lock: the clean-up takes none.
 
 It prints `JOB variables-left-out=N` when names of `env` were left out, `JOB the disc tree cannot be removed` and `JOB
 the end record cannot be written` for those two failures.
@@ -720,11 +758,15 @@ lazymkv-dev menu user-start [-h] PROGRAM [ARG ...]
 
 Starts `PROGRAM` the way the engine starts the runner, with the logged-on user's own rights (on Windows with the
 desktop shell's process as the parent; elsewhere as a plain child), in `PROGRAM`'s own folder, with no variable beyond
-what that start gives, and waits for it. `PROGRAM` is made a full path against the current folder. Every word after
-it is the program's, words that start with a dash too; only `-h` or `--help` directly after `user-start` is the
-verb's own.
+what that start gives, and waits for it. `PROGRAM` is the program's file, `.exe` included on Windows, and must be a
+program file, never a `.bat` or `.cmd`; it is made a full path against the current folder. Every word after it is the
+program's, words that start with a dash too; only `-h` or `--help` directly after `user-start` is the verb's own.
 It prints `started` as soon as the program runs, then `exit CODE` when it ends (`exit none` when it ended without a
 code); the program's own output is not shown. It exits 0 when the program was started and waited for, whatever its code,
-and 2 for a missing `PROGRAM` (a usage error), a failed start (the sentence of `UserStartError` after
-`lazymkv-dev menu user-start: ` on standard error) or a failed wait (`the wait failed: <kind>`). It is for the proof of
-that start on a Windows machine, with `lazymkv-menu-run rights OUT` as the program, and for nobody's daily use.
+and 2 for a missing `PROGRAM` (a usage error), a failed start (the sentence of `UserStartError` after `lazymkv-dev menu
+user-start: ` on standard error) or a failed wait (`the wait failed: <kind>`). The sentences of a failed start are `no
+desktop of the user was found`, `the desktop belongs to another user or session`, `the desktop's own program has raised
+rights`, `the started program did not get the user's ordinary rights and was ended` (the new process was created, but
+its own token showed another user, another session or raised rights, so it was ended before it ran) and `the start
+failed: <kind>`. It is for the proof of that start on a Windows machine, with `lazymkv-menu-run rights OUT` as the
+program, and for nobody's daily use.

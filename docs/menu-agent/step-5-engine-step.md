@@ -29,20 +29,26 @@ command, and to have Decide use the map. It is the first time the mode reaches a
   (SC-2), and `process_is_raised`. Elsewhere it is a plain start through the process guard.
 - **The runner** (`lazymkv-tools`, program `lazymkv-menu-run`): makes one job's disc tree, plays a first session,
   has the map made by `run_disc`, removes what it made and leaves an end record (SC-1, SC-13, SC-20). It refuses to
-  work when its own rights are raised.
+  work when its own rights are raised, checks its plan whole before it makes anything, and says each refusal that
+  leaves no end record by its exit code (10 to 16; `menu-command.md`).
 - **The engine's step** (`lazymkv-engine::menu_map`): the gates, the mark, the plan file, the start, the wait, the
   stop, the read-back of the end record and the map, the `job.log` lines and the note (SC-5 to SC-9, SC-14, SC-15).
-- **Decide reads the job's map** (`file_phase::job_menu`, `title_doc`) on both of its input builders, and the relay
-  hands a relayed `decide` the job's map as `--menu` (SC-19).
+  A made map is kept over a restart of the engine, and the step always returns.
+- **Decide reads the job's map** (`file_phase::job_menu`, `title_doc`) on both of its input builders, sets and removes
+  the note `menu_map_not_used` from the map it used, and the relay hands a relayed `decide` the job's map as `--menu`
+  when it reads (SC-19).
 - **The listing signature** from a job's `files.json` (`menu_run::tree::listing_sig`, SC-12) and the named variables
   (`job::named_env`, question 2).
 - **The verb `lazymkv-dev menu user-start`**, which starts a program the way the engine starts the runner, for the proof
   on the Windows machine, and a release that holds the menu tool and the runner (SC-22).
+- **The task script and the build line**: `scripts/engine-task.ps1` requires, checks and copies the five programs and
+  the release tree's eight files, and `CONTRIBUTING.md` builds the five from source (SC-22).
 - **The tests with the stand-ins** (`fake-tools`): a whole job with the mode on, from the disc's arrival to filing,
   with a stand-in runtime, `fake-agent`, `fake-menu-command` and `fake-menu-run` (the runner's body started as a
   program that always counts its rights as not raised).
-- **The documents**: these notes, `agent-harness.md`, `menu-command.md`, and dated amendments to the design (8.3, 8.6,
-  8.8, 9), the settings' part 14 and the phase 2 engine design's table of a job folder's files.
+- **The documents**: these notes, `agent-harness.md` (with "Before you turn it on" and the table of the `menu map:`
+  lines), `menu-command.md`, `CONTRIBUTING.md`, and dated amendments to the design (8.3, 8.6, 8.8, 9, 11), the
+  settings' part 14 and the phase 2 engine design's table of a job folder's files.
 
 ## The owner's six answers
 
@@ -70,7 +76,8 @@ request, download and step on the Windows machine at its own stop.
 
 - **The runtime in a release** (question 4): nothing is built, pinned or shipped; the two versions a map's `made`
   block lacks (SA-18 of the first pull request) come with it.
-- **A second try for a job** (SC-6). A run cut short, or failed by a passing fault, costs that job's map.
+- **A second start of the runner for a job** (SC-6). A run that did not finish, or failed by a passing fault, costs
+  that job's map. What a run did finish is kept: a map the runner finished is read back after a restart.
 - **A setting for the player's profile or the time stops** (SC-10, SC-15).
 - **A self-test of the mode**, and anything in `status` or on the review sheet that shows a run's progress. The job's
   state stays as it is for up to three hours; `job.log` has the start line.
@@ -89,27 +96,37 @@ another way than the ruling's text, the entry says what and why. The code is the
 
 - **SC-1 (the runner).** As written. `lazymkv-menu-run` does the tree, the first session, `run_disc` and the removal,
   and the engine starts only it. Started with raised rights it ends at once at stage `rights` with `the runner has
-  raised rights` and writes no end record, since it has made no folder. The program is a few lines around one library
-  function (SD-6). If wrong: one more program to ship and keep in step with the engine; both are built from one commit
-  and the plan file carries a form name that both check (`lazymkv menu agent job v1`).
+  raised rights` and writes no end record, since it has made no folder. Every refusal that writes no end record has its
+  own exit code, so that the engine can say why: 10 for `rights`, 11 to 14 and 16 for the refusals of stage `plan` (the
+  job's name, the work folder, another run, a folder of this job that exists already, a plan that is refused) and 15 for
+  a plan file that does not read; 0 means the end record was written and 2 any other end without one (the table is in
+  `menu-command.md`). The plan is checked whole in stage `plan`, after the name check and before HOME is made: `home`,
+  `job_dir` and `runtime` are full paths, the commands pass `AgentCommands::check`, `date` is a date, `menu` and
+  `worker` are existing files; a failure prints `JOB plan refused: <which>` and ends with code 16 and the sentence `the
+  job plan is refused`, with nothing made. The program is a few lines around one library function (SD-6). If wrong: one
+  more program to ship and keep in step with the engine; both are built from one commit and the plan file carries a form
+  name that both check (`lazymkv menu agent job v1`).
 - **SC-2 (how the runner is started lowered).** As written, with details the ruling did not give. The desktop shell's
-  window gives its process; the engine opens that process with the right to create a child and read its token, reads the
-  token from the opened handle (not by looking the process up again, which could meet a reused process number), and
-  refuses unless it is the engine's own user, in the engine's session and not raised (`no desktop of the user was
-  found`, `the desktop belongs to another user or session`, `the desktop's own program has raised rights`, or `the
-  start failed: <kind>` for a failing call of the system). The runner is created suspended with that parent, no
-  inherited handle, no window, the program's folder as its current folder and an environment block made of the
-  engine's own variables that the process guard's list of system names keeps, plus the named variables (SC-16). Its own
-  token is checked the same way, then it is put into a Job Object of the engine's that ends it when the engine's last
-  handle closes (and that shows no fault dialog), and resumed. A failure after the process exists ends it before the
-  error is returned. The program path must be Unicode and a double quote in it is refused. `process_is_raised` counts
-  an unreadable token as raised. The code of this start was written on a Mac and compiled by no compiler that could see
-  it (see the known limits); the proof on the Windows machine is the first test of it. If wrong: the next ways are the
-  shell's token with `CreateProcessWithTokenW` (needs the Secondary Logon service) and a task of the Task Scheduler.
+  window gives its process; the engine opens that process with the right to create a child and read its token (a shell
+  it may not open is `the desktop belongs to another user or session`), reads the token from the opened handle (not by
+  looking the process up again, which could meet a reused process number), and refuses unless it is the engine's own
+  user, in the engine's session and not raised (`no desktop of the user was found`, `the desktop belongs to another user
+  or session`, `the desktop's own program has raised rights`, or `the start failed: <kind>` for a failing call of the
+  system). The runner is created suspended with that parent, no inherited handle, no window, the program's folder as its
+  current folder and an environment block made of the engine's own variables that the process guard's list of system
+  names keeps, plus the named variables (SC-16). It is then put into a Job Object of the engine's that ends it when the
+  engine's last handle closes (and that shows no fault dialog), its own token is checked the same way and, only then, it
+  is resumed. A new process that fails that check is ended before it runs and the line is `the started program did not
+  get the user's ordinary rights and was ended`. A failure after the process exists ends it before the error is returned
+  (`TerminateProcess`, and once it is in its Job the Job's end too). The program path must be Unicode, a double quote in
+  it is refused, and so is a kept variable that is not Unicode. `process_is_raised` counts an unreadable token as
+  raised. The code of this start was written on a Mac and compiled by no compiler that could see it (see the known
+  limits); the proof on the Windows machine is the first test of it. If wrong: the next ways are the shell's token with
+  `CreateProcessWithTokenW` (needs the Secondary Logon service) and a task of the Task Scheduler.
 - **SC-3 (files, not pipes).** As written. The engine writes the plan file `menu-agent-plan.json` and, to end a run,
   the stop file `menu-agent.stop`, both in the job folder; the runner writes `end.json` in its own folder. The runner
   looks for the stop file every 500 milliseconds; the engine looks at the runner, its cancel and the clock every 250.
-  The runner's printed lines are read by nobody.
+  The runner's printed lines are read by nobody; its exit code is read (SC-1).
 - **SC-4 (where the work is).** As written. HOME is `%LOCALAPPDATA%\lazymkv\menu-agent` on Windows (from the engine's
   own `LOCALAPPDATA`; unset, empty or not a full path means HOME is not known) and `<data folder>/menu-agent`
   elsewhere. The job's folder is `HOME/<job>` and its run folder `HOME/<job>/run`. A HOME inside the runtime's root is
@@ -120,27 +137,40 @@ another way than the ruling's text, the entry says what and why. The code is the
   with the system's own metadata and must be a real folder, with no `..`; the file is read by the plain-file read, which
   refuses a link, a file with a second link and a file over its limit, and stops at the limit. The end record must be of
   its form with a known stage. The map must be UTF-8, must pass the format's reader and must name the job's own disc ID
-  (`Identity::Matches`). An end record whose stage is not a stage word the runner or the run knows is refused by the
-  reader, so it counts as no end record. What reaches `job.log` from these files is only the stage word and a sentence
-  of printable ASCII of at most 200 characters (else `(a reason that cannot be shown)`); the map's first problem goes
-  through the same filter (SD-10). If wrong: see the known limits
-  on a swap between the check and the read.
-- **SC-6 (one start for a job, ever).** As written. The mark `menu-agent.json` is written before the runner is started
-  and rewritten, ended, with the outcome `map` or `no_map`, at every end the step reaches. A job whose mark is `ended`
-  does nothing and writes no line; a job whose mark is `started`, or does not read (SD-10), gets the line `an earlier
-  run for this job was cut short and is not started again`, its mark is ended as `no_map` and the note is set. A gate
-  that fails writes no mark, so a job that is run again after the setting was mended can still be started. A cancel
-  leaves the mark `started`, so a retry of that job says `cut short`. If wrong: a restart of the machine in the middle
-  of a run loses the map for that disc.
-- **SC-7 (the gates).** As written, in this order: the mode is on; the job has no mark; the job kept its menu files;
-  the job has a disc ID (a blank one is none); a runtime is named; the runner, the menu tool and the worker are files
-  beside the engine and not writable by the user (SD-2); the command passes `AgentCommands::check`; HOME is known. Then
-  the one-run-at-a-time lock is taken. A gate's line is one sentence of the table below. No gate becomes a settings
-  problem. If wrong: a mistyped setting shows only at the next disc, as a line and the note.
-- **SC-8 (what the job says).** As written, with two additions. Every line starts `menu map: `. A run writes the start
-  line and one line for its end; a gate writes one. The note `menu_map_not_used` carries the whole line as its detail
-  (SD-5). The additions are the line of the variables not handed on (SD-4) and the lines Decide writes when it cannot
-  read a map (SD-8 and the table).
+  (`Identity::Matches`); these checks are one function that the read-back after a restart (SC-6) uses too. An end record
+  whose stage is not a stage word the runner or the run knows is refused by the reader, so it counts as no end record.
+  What reaches `job.log` from these files is only the stage word and a sentence of printable ASCII of at most 200
+  characters (else `(a reason that cannot be shown)`); the map's first problem goes through the same filter (SD-10). If
+  wrong: see the known limits on a swap between the check and the read.
+- **SC-6 (one start for a job, ever).** As written for the start; what the engine does at a mark that is not ended was
+  changed by the whole-branch review. The mark `menu-agent.json` is written before the runner is started and rewritten,
+  ended, with the outcome `map` or `no_map`, at every end the step reaches. A job whose mark is `ended` does nothing and
+  writes no line. A job whose mark is `started`, or does not read (SD-10), starts nothing and takes no lock, and gets
+  one of three cases. (a) A `menu-map.json` already in the job folder reads and names the job's disc ID: the line is
+  `menu map: made (found after the engine stopped)`, the mark is ended `map` and the note is removed. (b) Else, with
+  HOME and a disc ID known, the end record and the map are read back once as SC-5 reads them: a map that passes is put
+  into the job folder with the same line (a failed write gives `the job folder cannot be written`); an end record that
+  says why no map was made gives `menu map: not made: <stage>: <reason>`, and any other fault of the read-back its own
+  sentence, the mark ended `no_map` and the note set. (c) Else (no end record, or HOME or the disc ID not known) the
+  line `an earlier run for this job was cut short and is not started again`, the mark ended `no_map` and the note set.
+  So an engine that stops while the agent waits ends, after its restart, with the runner's own reason (for example
+  `explore: cancelled`) and not the cut-short line, and a map the runner finished is not lost to a restart. A gate that
+  fails writes no mark, so a job that is run again after the setting was mended can still be started. A cancel leaves
+  the mark `started`, so a retry of that job reads it back as above. If wrong: a run the runner did not finish costs
+  that job's map, and nothing starts it again.
+- **SC-7 (the gates).** As written, in this order: the mode is on (an explorer command is set); the job has no mark; the
+  job kept its menu files; the job has a disc ID (a blank one is none); a runtime is named; the runner, the menu tool
+  and the worker are files beside the engine and not writable by the user (SD-2); the command passes
+  `AgentCommands::check`; HOME is known. Then the one-run-at-a-time lock is taken, and then one last gate: the user's
+  folder holds no `HOME/<job>` (`the user's folder already holds a run for this job`; the runner would refuse it at
+  stage `plan` in any case), which writes no mark and starts nothing. A gate's line is one sentence of the table below.
+  No gate becomes a settings problem. If wrong: a mistyped setting shows only at the next disc, as a line and the note.
+- **SC-8 (what the job says).** As written, with additions. Every line starts `menu map: `. A run writes the start line
+  and one line for its end; a gate writes one. The note `menu_map_not_used` carries the whole line as its detail (SD-5).
+  The additions are the line of the variables not handed on (SD-4), the line a waiting job writes (SC-14), the line of a
+  run the engine could not end (SC-15), the line of a map found after a stop (SC-6) and the lines Decide writes when it
+  cannot use a map (SC-19, SD-8 and the table). Decide sets and removes the note from the map it used (SC-19), as the
+  step does from its own end.
 - **SC-9 (no note without menu files).** As written: a job without a `menu-files` folder gets the line `menu map: not
   made: the job kept no menu files` and no note and no mark.
 - **SC-10 (the profile).** As written: region `A`, country `us` and `eng` for the menu, the audio and the subtitles, as
@@ -148,7 +178,7 @@ another way than the ruling's text, the entry says what and why. The code is the
   American English player sees it.
 - **SC-11 (the names).** As written: the slug, the disc tree's name and the run's job name are the job's ID. Addition
   from the build: the runner refuses an ID that is not a plain name, or whose first session's name (`<ID>.first`) would
-  not be one, which is an ID of more than 58 characters, with `the job's name is refused`.
+  not be one, which is an ID of more than 58 characters, with `the job's name is refused` (exit code 11).
 - **SC-12 (the listing signature).** As written, in one of the plain variants: one `path|size` line for every file of
   the job's `files.json`, the lines sorted by their bytes, each ended by a line feed, SHA-256 as lower-case hex. The
   comparison with a key map's signature for the same listing, and the choice of another variant if it differs (stop
@@ -158,33 +188,65 @@ another way than the ruling's text, the entry says what and why. The code is the
   failure ends the job at stage `first-session` with `the menu runtime did not play a first session`, and no agent is
   started. A stop during the first session ends it the same way (see the known limits).
 - **SC-14 (one agent run at a time).** As written. The engine's lock is part of the seam and is shared by every job of
-  the engine; a job waiting for it looks at its cancel twice a second and writes nothing when cancelled. A lock that
-  was poisoned by a panic is taken as free. The runner also holds `HOME/run.lock` for the whole job; a second runner
-  ends at stage `plan` with `another agent run is going` and writes no end record.
-- **SC-15 (the time stops).** As written. The first pull request's constants stand; the engine gives the runner
-  14,400 seconds, then writes the stop file, waits 20 seconds and ends the runner's Job Object. A cancel does the same
-  at once. The step then ends with the line `the run did not end in its time` (limit) or nothing (cancel).
-- **SC-16 (the settings).** As written. `menu_agent_command` as a list or an object (`explorer` required; `checker`
-  and `reader` optional; another key is refused). The settings' own check covers the explorer's first item; the other
-  roles' commands are checked by `AgentCommands::check` at the gate. `menu_agent_env` is not checked by the settings
-  (SD-1); its names are filtered when the run starts (SD-4).
-- **SC-17 (the mirror).** As written: the tuning mirror skips `menu-agent-plan.json` and `menu-agent.stop` and copies
-  `menu-agent.json` and `menu-map.json` like any other file of the job.
+  the engine; a job waiting for it writes `menu map: waiting for another job's agent run` once, when its first try fails
+  (no note), looks at its cancel twice a second and writes nothing more when cancelled. A lock that was poisoned by a
+  panic is taken as free. The runner also holds `HOME/run.lock` for the whole job; a second runner ends at stage `plan`
+  with `another agent run is going` (exit code 13) and writes no end record.
+- **SC-15 (the time stops).** As written. The first pull request's constants stand; the engine gives the runner 14,400
+  seconds, then writes the stop file, waits 20 seconds and ends the runner (on Windows its Job Object, so its whole
+  tree). A cancel does the same at once. After the end it waits at most 10 seconds (`KILL_WAIT_SECONDS`) for the
+  runner's end; when it does not see it, it writes `menu map: the run could not be ended`, leaves the waiting thread and
+  goes on, so the step always returns and never holds the lock for ever. The step then ends with the line `the run did
+  not end in its time` (limit, the mark ended) or nothing more (cancel, the mark left `started`). A stop that comes
+  while the runner is in the wait after a role is not answered until that wait ends, which can take up to 420 seconds,
+  so the 20 seconds pass and the engine ends the runner: no end record is then written (see the known limits). The
+  function the tests use to shorten the waits, `make_for_job_within`, is test-only and takes one wait that serves as
+  both the stop wait and the kill wait.
+- **SC-16 (the settings).** As written. `menu_agent_command` as a list or an object (`explorer` required; `checker` and
+  `reader` optional; another key is refused). The mode is on exactly when an explorer command is set: `[]` and an object
+  whose `explorer` is empty, with or without the other roles, are off, and neither is a settings problem. A command of
+  the wrong form is refused when the settings file is read, with `menu_agent_command: ` and one of `it is neither a list
+  of text nor an object of roles`, `an item of the list is not text`, `an item of explorer is not text` (also `checker`,
+  `reader`), `explorer is not a list` (also `checker`, `reader`; those two may be null), `the object has no explorer`,
+  ``unknown role `NAME`, expected one of `explorer`, `checker`, `reader` `` (NAME shown only when it is printable ASCII
+  of at most 64 characters, else `an unknown role, ...`). A key repeated in the object is read with its last value. The
+  settings' own check covers the explorer's first item; the other roles' commands are checked by `AgentCommands::check`
+  at the gate. `menu_agent_env` is not checked by the settings (SD-1); its names are filtered when the run starts
+  (SD-4).
+- **SC-17 (the mirror), corrected.** The tuning mirror skips `menu-agent-plan.json` and `menu-agent.stop` and copies
+  `menu-agent.json` and `menu-map.json` like any other file of the job. But that does not keep the command line off the
+  share: each title's `decide.json` carries the settings the job started with in its plan section, `menu_agent_command`
+  among them, and the mirror copies `decide.json` like any other file. `agent-harness.md` ("Before you turn it on",
+  point 7) tells people to keep secrets out of the command line and in a variable named in `menu_agent_env`. If wrong: a
+  secret typed into the command line reaches the share.
 - **SC-18 (the example).** As written: a made-up example in `agent-harness.md`.
-- **SC-19 (Decide).** As written, with the particulars of SD-8. `title_doc` reads `<job folder>/menu-map.json` once its
-  inputs are built, on the engine's own path and on the read-back path after a restart, so every re-render of a title
-  uses the same map. A map that does not read leaves the menu out, writes one `menu map: not used: ` line for each
-  problem line and sets the note with `the job's menu map does not read`. A map that reads leaves the note as it is. No
-  file: no line, no note.
+- **SC-19 (Decide).** As written, with the particulars of SD-8 and the changes of the whole-branch review. `title_doc`
+  reads `<job folder>/menu-map.json` once its inputs are built, on the engine's own path and on the read-back path after
+  a restart, so every re-render of a title uses the same map. The note's change is gathered over the whole Decide run
+  and posted once, after the last title (or before a title's failure returns); the first change that sets the note
+  stands (a removal never replaces it). No file: no line, the note is left. A map that does not read leaves the menu
+  out, writes one `menu map: not used: ` line for each problem line (for each title) and sets the note with `the job's
+  menu map does not read`. A map that reads is used, and its identity against the job's disc ID gives the note: a match
+  removes it (a stale note of an earlier Decide run goes), and no line is written. If the job has no disc ID, or the
+  identity is anything else but a match (another disc, or a map that carries no disc ID of its own, which counts as
+  another disc's), the note is set with `the job has no disc ID, so its menu map cannot act` or `the job's menu map is
+  for another disc` and one line `menu map: not used: <sentence>` is written for the whole Decide run, not for each
+  title. The decision itself skips a map of another disc (SD-8).
 - **SC-20 (what is kept).** As written. The run copies its sessions' logs into its run folder and removes its session
   folders (the first pull request's rule). The runner removes the disc tree at every end it reaches after the tree was
   made, removes what an earlier runner of this HOME left under the runtime's root, and removes the run folders of jobs
   older than `retention_days` (a job's age is its newest file's age). Only a folder the runner marked is handled (SD-7).
+  What it removes, exactly: of a folder with no end record (a job that was cut short) the disc tree, its part folder
+  `ROOT/disc/<job>.lazymkv-new`, the sessions and the first session's folder, and then it gives the folder an end
+  record; of a folder with an end record it looks for no leftovers; a folder older than `retention_days` is removed
+  whole, a cut-short one only once its leftovers are gone.
 - **SC-21 (other systems).** As written: where the engine is not raised, the runner is started through the process guard
   with the engine's environment and the named variables added, and it reads its streams to nowhere (SD-3). The agent
   inherits the runner's environment as it does today (SB-8 of the first pull request).
 - **SC-22 (the release).** As written: `lazymkv-menu.exe` and `lazymkv-menu-run.exe` join the release's `bin` folder,
-  which now holds five programs, and CI keeps the runner's build with the others it keeps.
+  which now holds five programs, and CI keeps the runner's build with the others it keeps. `scripts/engine-task.ps1`
+  requires the five programs and the release tree's eight files (the five and the three tools), and `CONTRIBUTING.md`
+  builds the five from source with `-p lazymkv-tools` beside the three it built.
 
 ### Found while building (SD-1 to SD-12)
 
@@ -222,15 +284,16 @@ Each is the builder's, as built, with its reason. None is ruled on by the owner.
   could have written into and later removed a folder the runner did not make.
 - **SD-8 (Decide and the relay).** A job map made for another disc shows in the decision document as `menu.skipped` with
   the reader's sentence, as `lazymkv-dev decide --menu` shows it, and the decision is the one without a map. The relay
-  adds `--menu <job folder>/menu-map.json` only to `decide` words, only when the file exists and only when the caller
-  named no `--menu`; `plan` takes no `--menu` and gets none.
+  adds `--menu <job folder>/menu-map.json` only to `decide` words, only when the file exists and reads (the same reader
+  Decide's first read uses, the map and its off-decisions beside it) and only when the caller named no `--menu`; `plan`
+  takes no `--menu` and gets none. A map that does not read adds nothing.
 - **SD-9 (the runtime changed).** A changed runtime file ends the job with the fixed sentence `the runtime's files
   changed` (no file name in the record). The clean-up of older runs happens after the runtime file is read (it needs the
   root), under the lock and before the runtime's files are checked; a runtime file that does not read prunes nothing.
-- **SD-10 (the mark that does not read).** A mark that is present but does not read counts as started: the "cut short"
-  line, no second start. The first problem of a map that does not read goes through the same filter as the end record's
-  reason before it reaches `job.log`. The engine's configuration gained the two programs' paths (`menu_run`, `menu`), so
-  the step finds them beside the engine.
+- **SD-10 (the mark that does not read).** A mark that is present but does not read counts as started: no second start,
+  and the three cases of SC-6, with its `started` time taken as now. The first problem of a map that does not read goes
+  through the same filter as the end record's reason before it reaches `job.log`. The engine's configuration gained the
+  two programs' paths (`menu_run`, `menu`), so the step finds them beside the engine.
 - **SD-11 (the verb's failed wait).** `lazymkv-dev menu user-start`: a wait that fails prints `the wait failed: <kind>`
   after the verb's own prefix and exits 2.
 - **SD-12 (plan corrections).** The stand-ins' package is `fake-tools`, not `lazymkv-fake-tools`; and no formatter or
@@ -247,33 +310,43 @@ from the runner's own list).
 | Line | When | Note |
 |---|---|---|
 | `menu map: not made: the job kept no menu files` | the job has no `menu-files` folder | none |
-| `menu map: not made: an earlier run for this job was cut short and is not started again` | the job has a mark that is not `ended` (or does not read) | set |
+| `menu map: not made: an earlier run for this job was cut short and is not started again` | the job has a mark that is not `ended` (or does not read) and the read-back of SC-6 found neither a map nor the runner's reason | set |
 | `menu map: not made: the disc has no disc ID, so no map could act` | no disc ID, or a blank one | set |
 | `menu map: not made: no menu runtime is named (tool_paths.menu_runtime)` | `tool_paths.menu_runtime` is empty or blank | set |
 | `menu map: not made: lazymkv-menu-run is not beside the engine` (also `lazymkv-menu`, `lazymkv-ocr`) | the first of the three that is not a file | set |
 | `menu map: not made: lazymkv-menu-run can be changed without administrator rights` (also `lazymkv-menu`, `lazymkv-ocr`) | the first of the three whose file or folder the user can write | set |
-| `menu map: not made: the agent command is refused: <sentence>` | `AgentCommands::check` refuses the command; the sentence is its own | set |
-| `menu map: not made: the user's own folder is not known` | HOME is not known | set |
+| `menu map: not made: the agent command is refused: <sentence>` | `AgentCommands::check` refuses the command; the sentence is its own and does not name the role | set |
+| `menu map: not made: the user's own folder is not known (LOCALAPPDATA is not set where the engine runs)` | HOME is not known | set |
+| `menu map: waiting for another job's agent run` | the first try for the one-run-at-a-time lock failed (SC-14); written once, before everything below | none |
+| `menu map: not made: the user's folder already holds a run for this job` | `HOME/<job>` exists although the job has no mark; no mark is written and nothing is started | set |
 | `menu map: not made: the job folder cannot be written` | the mark, the plan file or the map cannot be written into the job folder | set |
 | `menu map: variables not handed on: <names>` | names of `menu_agent_env` were left out (SD-4); written once, before the start | none |
-| `menu map: not made: <the start's sentence>` | the runner could not be started: `no desktop of the user was found`, `the desktop belongs to another user or session`, `the desktop's own program has raised rights`, or `the start failed: <kind>` | set |
+| `menu map: not made: <the start's sentence>` | the runner could not be started: `no desktop of the user was found`, `the desktop belongs to another user or session`, `the desktop's own program has raised rights`, `the started program did not get the user's ordinary rights and was ended`, or `the start failed: <kind>` (kind `invalid input parameter` for a refused input) | set |
 | `menu map: the agent run started (it can take up to 3 hours)` | the runner was started | none |
+| `menu map: the run could not be ended` | the runner's end was not seen within 10 seconds of the engine's ending it; written before the line of the stop's reason | none |
 | `menu map: not made: the run did not end in its time` | the runner did not end within 14,400 seconds | set |
+| `menu map: not made: <stage>: <sentence>` | the runner ended with an exit code of its refusal table (10 to 16); `<stage>` is `rights` or `plan` and `<sentence>` the fixed sentence of the code; nothing is read back | set |
 | `menu map: not made: the run left no end record` | `end.json` is missing, not a plain file below HOME, over 64 KiB or not of its form | set |
 | `menu map: not made: <stage>: <reason>` | the end record says the run failed; `<stage>` is one of the stage words below (a record with another stage counts as no end record); `<reason>` is the record's sentence, else `(a reason that cannot be shown)` | set |
 | `menu map: not made: the run's map does not read: <problem>` | the map is missing, over its limit, not a plain file, not UTF-8 or refused by the format's reader (its first problem) | set |
 | `menu map: not made: the run's map names another disc` | the map reads but names another disc ID | set |
 | `menu map: made in <n> s` | the map was put into the job folder; `<n>` is the seconds the wait took | removed |
-| `menu map: not used: <line>` | written by Decide, once for each problem line of a job map that does not read | set, with `the job's menu map does not read` |
+| `menu map: made (found after the engine stopped)` | a job whose mark was `started` (or did not read) has a map: in its job folder, or left by the runner and put there now (SC-6) | removed |
+| `menu map: not used: <line>` | written by Decide, once for each problem line of a job map that does not read, for each title | set, with `the job's menu map does not read` |
+| `menu map: not used: the job's menu map is for another disc` | written by Decide, once a run: the map reads and its identity is not a match (another disc, or no disc ID of its own) | set, with the sentence |
+| `menu map: not used: the job has no disc ID, so its menu map cannot act` | written by Decide, once a run: the map reads and the job has no disc ID | set, with the sentence |
 
-The note is set by the line, with the whole line as its detail, except for the two lines written by Decide, where the
-detail is the sentence in the last row. Nothing is written when the mode is off (no line, no note, no mark), when the
-job has an ended mark, and when a cancel ends the step (the start line, if it was written, stays).
+The note is set by the line, with the whole line as its detail, except for the lines written by Decide, where the detail
+is the sentence in the last column. Decide also removes the note when it used a map that is a match, whatever set it
+before. Nothing is written when the mode is off (no line, no note, no mark), when the job has an ended mark, and when a
+cancel ends the step (the start line, if it was written, stays; a cancel that came while the job waited for the lock
+leaves only the waiting line).
 
 The stage words an end record may hold are `runtime`, `tree`, `first-session`, `clean-up` and the run's own:
 `prepare`, `explore`, `select`, `check`, `third-reading`, `guard`, `confirm`, `replay` and `finish`. The reasons are the
 fixed sentences of `menu-command.md` and of the runner's section there. The stages `rights` and `plan` never write an
-end record (the runner ends with exit code 2 and nothing in `end.json`), so `end.json` never holds them.
+end record (the runner ends with the exit code of its refusal, 10 to 16, and nothing in `end.json`, which is why the
+engine reads the code), so `end.json` never holds them.
 
 ### The files
 
@@ -297,39 +370,64 @@ is not raised), written by the runner with the user's rights:
 | `<job>/run/` | The run folder of the first pull request (`menu-command.md`, "The run folder"): `run.json`, `map/`, the roles' folders, `guard/` and `sessions/`. It is kept `retention_days` after its newest file and then removed by the next runner |
 
 Under the runtime's root, made and removed by the runner: `disc/<job>` (the disc tree, removed at every end it reaches),
-`disc/<job>.lazymkv-new` (the tree while it is made), `run/<job>.first` (the first session, removed whatever its end)
+`disc/<job>.lazymkv-new` (the tree while it is made; a runner cut short leaves it and a later runner's clean-up removes
+it), `run/<job>.first` (the first session, removed whatever its end)
 and `run/<job>` (the sessions, removed after their logs are copied unless a process was left, as in the first pull
 request).
 
 ## Known limits
 
-Each is true of the code as built; some may be closed by the fixes that follow the whole-branch review, which then edits
-this list.
+Each is true of the code as built, after the whole-branch review's fixes. The restart windows, the wait that
+never returned after a kill and the stale folder that was adopted are fixed and no longer listed.
 
 - A stop during the first session is recorded as a runtime fault (`the menu runtime did not play a first session`), not
   as a stop.
-- A runner killed while it makes the tree leaves the part folder `ROOT/disc/<job>.lazymkv-new`; no clean-up removes it.
-- Sessions a run keeps on purpose (a process was left running) stay under `ROOT/run/<job>` after the job's folder in
-  HOME has aged out.
-- If the runner cannot be ended (the kill fails or the wait never returns), the step waits for ever and holds the
-  one-run-at-a-time lock.
-- Restart windows. An engine that dies after it copied the map but before it ended its mark says "not made" while the
-  map is used. One that dies after the runner left its end record but before the read-back says "cut short" and the map
-  is never read.
-- The engine looks at the folders on the way to the end record and the map and opens the file afterwards. In between,
-  the user's own account could swap a folder for a link. What that gains is small: a plain file's bytes go only through
-  the end record's or the map's reader, and at most 200 printable characters of a sentence reach `job.log`.
+- A stop that comes while the runner waits after a role is not answered until that wait ends, which takes up to 420
+  seconds (a session's 300 seconds and 120 more; the wait is never cut short). The engine waits 20 seconds after it asks
+  for a stop and then ends the runner, so no end record is written: the disc tree, the sessions and the run's folder
+  stay until a later runner's clean-up removes them.
+- Elsewhere than Windows the engine's kill ends the runner alone, not the agent program it started. The engine runs only
+  on Windows, so this concerns the tests and the proofs that use the plain start.
+- The user's command line reaches the share: each title's `decide.json` carries the settings the job started with,
+  `menu_agent_command` among them, and the tuning mirror copies it (SC-17). The plan file, which holds the command line
+  too, is kept out of the mirror and stays in the job folder, which the user's own account can read but not write.
+  `agent-harness.md` tells people to keep secrets out of the command line.
+- The read-back's checks are looked at on the way to the end record and the map and the file is opened afterwards. The
+  folder HOME itself and what lies above it are not checked. A link placed between a check and the open could send the
+  raised read to another file. What can leave such a read is at most 200 printable characters of a reader's problem in
+  `job.log`, and a foreign file is never adopted: it would have to be a valid map of this disc. The engine's account is
+  an administrator's, so this crosses User Account Control only.
+- Leftovers of a cut-short run are removed by name: `ROOT/disc/<job>`, its part folder, `ROOT/run/<job>`, the first
+  session's folder. A job named like something else under the root could remove it. The engine's job names cannot
+  collide.
+- Sessions a run keeps on purpose (a process was left running) and a disc tree that could not be removed stay under
+  `ROOT` when their job's folder in HOME has an end record: such a folder is removed by age without them, and no
+  clean-up looks for them after that.
+- A refusal of the start for an input (a kept variable that is not Unicode, a double quote in the program's path) shows
+  as `the start failed: invalid input parameter` without its cause, and one kept variable that is not Unicode stops the
+  start.
+- The verb `rights` reports whether the process is raised and its session, not its user. The proof on the Windows
+  machine reads the user from the owner of the file the verb wrote.
+- An end record `ok` that the runner wrote while the engine was already ending it (a cancel or the time limit) is not
+  read then. After a cancel the mark stays `started`, so the next run of the step for that job reads it (SC-6, case b);
+  after the time limit the mark is ended and the map is not read.
+- An agent command that is refused does not say which role's it is.
 - A crash between making a job's folder in HOME and writing its mark leaves an empty unmarked folder that blocks that
-  job's name for the runner (`a folder of this job exists already`).
+  job's name for the runner (`a folder of this job exists already`, exit code 14) and, for a job the engine has no mark
+  of, for the engine's gate `the user's folder already holds a run for this job`. No clean-up removes an unmarked
+  folder.
 - The test for a repeated name of `menu_agent_env` ignores ASCII case, so on a system whose variables are
   case-sensitive, of two names that differ only in case the second is left out.
 - A job that waits for its agent holds its place in the file phase. With `file_phase_concurrency` at its default of 1,
   every other job's file phase waits behind it, up to the disc's time stop; rips of other discs go on.
-- The plan file, which holds the user's command line, stays in the job folder, which the user's own account can read but
-  not write; it is kept out of the tuning mirror only.
-- The Windows code of the start with the user's rights, of the token's session and of the programs' paths has been
-  compiled by no compiler that could see it while it was written; CI's Windows build compiles it first and the proof on
-  the Windows machine is the first run of it.
+- A map in the job folder that carries no disc ID of its own counts as the map of another disc (SC-19). The step never
+  puts such a map in place, so only a map put there by hand meets it.
+- The code of the start with the user's rights, of the token's session and of the programs' paths, and the lines of the
+  start's new order, have been compiled by no compiler that could see them while they were written; CI's Windows build
+  compiles them first and the proof on the Windows machine is the first run of them.
+- What no test covers: a map that is not UTF-8 text; the variables line in a whole job; two jobs at
+  `file_phase_concurrency` 2 through a whole engine; the environment block's and the command line's building on Windows;
+  and the start with the user's rights itself, which is the proof on the Windows machine.
 
 ## The proofs on the Mac
 

@@ -63,12 +63,12 @@ which mode, and anything it would ask about. `lazymkv-dev --help` lists the othe
 On Windows:
 
 ```powershell
-cargo build --locked --release -p lazymkv-engine -p lazymkv-ocr -p lazymkv-ctl
+cargo build --locked --release -p lazymkv-engine -p lazymkv-ocr -p lazymkv-ctl -p lazymkv-tools
 ```
 
-That gives `lazymkv-engine.exe`, `lazymkv-ocr.exe` and `lazymkvctl.exe` in `target\release`. The engine starts the OCR
-worker from its own folder. A source build has no bundled tools, so the engine looks for mkvmerge, ffprobe and ffmpeg
-in this order:
+That gives `lazymkv-engine.exe`, `lazymkv-ocr.exe`, `lazymkvctl.exe`, `lazymkv-menu-run.exe` and `lazymkv-menu.exe` in
+`target\release`. The engine starts the OCR worker from its own folder. A source build has no bundled tools, so the
+engine looks for mkvmerge, ffprobe and ffmpeg in this order:
 
 1. the paths in the `tool_paths` setting (`mkvmerge`, `ffprobe`, `ffmpeg`, `makemkvcon`, `java`);
 2. a `resources` folder beside the folder that holds the engine, which is where the release zip puts them;
@@ -83,7 +83,7 @@ the README's [Getting started](README.md#getting-started) from step 3.
 
 ### Build the release zip
 
-The **Release** workflow (`.github/workflows/release.yml`) builds the zip a user installs: the three programs, a
+The **Release** workflow (`.github/workflows/release.yml`) builds the zip a user installs: the five programs, a
 minimal FFmpeg built from source, mkvmerge, and every licence. It runs on pull requests that touch the code or the
 packaging and can be started by hand, and uploads the artifact `lazymkv-release-dry-run`. It creates a draft release
 only for a pushed `v<version>` tag, and refuses while the workspace version is `0.0.0`.
