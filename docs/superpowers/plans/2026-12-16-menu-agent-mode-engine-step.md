@@ -195,7 +195,8 @@ steps. Then each paid run is asked by name, with its disc.
   LAZYMKV_OCRS_MODELS="$HOME/.cargo/lazymkv-ocrs-models" cargo`, always with `--locked --offline`.
   The workspace run: `CARGO test --workspace --exclude lazymkv-ocr --locked --offline --no-fail-fast -- --skip
   real_mkvmerge`. The worker's own tests: `CARGO test -p lazymkv-ocr --locked --offline`. When other sessions load
-  the Mac, add `--test-threads=2`. The Mac has no clippy and no rustfmt: CI is their first run.
+  the Mac, add `--test-threads=2`. No formatter and no linter runs for the repository, on the Mac or in CI: the layout follows the neighbouring
+  code by hand, and a compiler warning is a defect.
 - **`cfg(windows)` code is first compiled by CI.** Whatever can be a plain function compiled everywhere is one, so
   the Mac tests it.
 - **The mode off changes nothing.** With `menu_agent_command` empty, no line, file, process or wait is added to any
