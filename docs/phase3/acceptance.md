@@ -727,6 +727,10 @@ From the design (part 17) and the spec (section 16, row 4):
 - naming cuts automatically, and cuts as editions;
 - A2's TV half.
 
+2026-12-16: phase 4's pull request 2 (krcm0209/lazymkv#72) built TheDiscDB-mapped TV filing, season sessions and A2's
+TV half; its notes are `docs/phase4/known-tv.md`. Season answers, episode roles on the sheet and which show a TV job is
+are phase 4's pull request 3.
+
 Not tied to a phase: the five pieces of later work the owner ruled on 2026-12-14, none built in this pull request: the
 share login after a restart (OR-3), the task's sign-in trigger (OR-4), the waiting rip's sentence (OR-5), the engine
 started with no window (OR-10) and the words for a title never extracted (OR-11). Also not tied to a phase: a second

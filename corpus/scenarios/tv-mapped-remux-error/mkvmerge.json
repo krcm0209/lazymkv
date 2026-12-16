@@ -1,0 +1,6 @@
+{"responses":[
+ {"args_contain":["-J","title_t00.mkv"],"stdout":"ident-44.json"},
+ {"args_contain":["-J","title_t01.mkv"],"stdout":"ident-88.json"},
+ {"args_contain":["-J","title_t02.mkv"],"stdout":"ident-44.json"},
+ {"args_contain":["--gui-mode","-o"],"stdout":"remux-mkvmerge.txt","exit_code":2},
+ {"args_contain":["--version"],"stdout":"mkvmerge-version.txt"}]}

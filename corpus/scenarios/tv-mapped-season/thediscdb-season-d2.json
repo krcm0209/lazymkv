@@ -1,0 +1,4 @@
+{"format":"Blu-ray","media":{"title":"Stand-in Show","full_title":"Stand-in Show","year":2011,"type":"Series","external_ids":{"tmdb":"900201"}},"titles":[
+ {"index":0,"source_file":"00801.mpls","segment_map":"1","duration":"0:44:00","size":5632,"item":{"title":"Fifth","type":"Episode","season":"1","episode":"5"}},
+ {"index":1,"source_file":"00802.mpls","segment_map":"2","duration":"1:28:00","size":11264,"item":{"title":"Sixth and Seventh","type":"Episode","season":"1","episode":"6-7"}},
+ {"index":2,"source_file":"00803.mpls","segment_map":"3","duration":"0:44:00","size":5632,"item":{"title":"Eighth","type":"Episode","season":"1","episode":"8"}}]}

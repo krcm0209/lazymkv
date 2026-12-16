@@ -1,0 +1,5 @@
+{"format":"Blu-ray","media":{"title":"Stand-in Show","full_title":"Stand-in Show","year":2011,"type":"Series","external_ids":{"tmdb":"900201"}},"titles":[
+ {"index":0,"source_file":"00801.mpls","segment_map":"1","duration":"0:44:00","size":5632,"item":{"title":"First","type":"Episode","season":"1","episode":"1"}},
+ {"index":1,"source_file":"00802.mpls","segment_map":"2","duration":"1:28:00","size":11264,"item":{"title":"Second and Third","type":"Episode","season":"1","episode":"2-3"}},
+ {"index":2,"source_file":"00803.mpls","segment_map":"3","duration":"0:44:00","size":5632,"item":{"title":"Fourth","type":"Episode","season":"1","episode":"4"}},
+ {"index":3,"source_file":"00810.mpls","segment_map":"4","duration":"0:27:00","size":3328,"item":{"title":"Making the Stand-ins","type":"Extra"}}]}

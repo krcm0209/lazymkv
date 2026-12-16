@@ -719,3 +719,39 @@ fn a_title_extracted_then_not_wanted_whose_file_is_gone_cannot_be_given_a_role_a
     assert_eq!(h.state_of(&id), "Filed");
     assert_eq!(h.transitions(&id).len(), lines, "no ReFinalise was fed");
 }
+
+/// T42-R8, Z4-1 (design part 7.3): a fix-after is a way through the gate, so it writes the session too. The session
+/// file of a filed TV job is deleted by hand; a `refinalise` that changes nothing (its one answer keeps an audio
+/// stream the job kept) is accepted, and the file is there again.
+#[test]
+fn a_refinalise_of_a_filed_tv_job_writes_its_session_again() {
+    let h = Harness::with_shows(
+        Path::new(env!("CARGO_BIN_EXE_fake-tool")),
+        &["movie-direct", "tv-mapped-season"],
+        json!({"keep_tuning_evidence": false}),
+    );
+    h.insert("tok0", "movie-direct");
+    let id = format!("{}-1", h.fingerprint("movie-direct").to_ascii_lowercase());
+    filed(&h, &id);
+    h.settle();
+    let session = h.data().join("sessions").join("900201-s01.json");
+    assert!(session.is_file(), "the first filing wrote the session");
+    fs::remove_file(&session).unwrap();
+    let mut c = client(&h);
+    let doc = document(&mut c, &id);
+    let kept = h.record(&id).titles[0].decision.clone().unwrap().audio.kept[0].stream;
+    let items = doc.titles.iter().flat_map(|title| &title.items);
+    let audio = items.filter(|item| item.kind == ItemKind::Audio).find(|item| item.stream == Some(kept)).unwrap();
+    let answers = answers_of(&doc, &[(audio.id.clone(), "keep".to_string())]).unwrap();
+    let overrides = serde_json::to_value(&answers.overrides).unwrap();
+    c.ok("review_action", json!({"job": id, "action": "refinalise", "overrides": overrides}));
+    assert_eq!(refiling_end(&h, &id, 1), "Filed", "{:?}", h.record(&id).message);
+    h.settle();
+    let text = fs::read_to_string(&session).unwrap_or_else(|error| panic!("the session is written again: {error}"));
+    let value: Value = serde_json::from_str(&text).unwrap();
+    let assigned = value["assigned"].as_array().unwrap();
+    let episodes: Vec<u64> = assigned.iter().map(|entry| entry["episode"].as_u64().unwrap()).collect();
+    assert_eq!(episodes, [1, 2, 3, 4]);
+    let line = "sessions: 900201-s01 holds this disc's episodes 1 to 4";
+    assert_eq!(job_log(&h, &id).lines().filter(|found| *found == line).count(), 2, "{}", job_log(&h, &id));
+}

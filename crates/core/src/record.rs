@@ -17,6 +17,10 @@ pub const JOB_FORMAT: &str = "lazymkv job v1";
 pub const DRIVES_FORMAT: &str = "lazymkv drives v1";
 /// A remembered decision's format (design part 7.4). Def: T6. Use: T21, T23.
 pub const REMEMBERED_FORMAT: &str = "lazymkv remembered v1";
+/// A season session file's format (phase 4 design part 7.3, T42-R10). Def: phase 4 pull request 2.
+pub const SESSION_FORMAT: &str = "lazymkv session v1";
+/// The job folder's `sessions.json` format (phase 4 design part 7.3, T42-R10). Def: phase 4 pull request 2.
+pub const SESSIONS_FILE_FORMAT: &str = "lazymkv sessions v1";
 
 /// Ok when `document["format"]` is `expected` or a minor version of it (`<name> v<major>[.<minor>]`, same name and
 /// major); Err naming both strings otherwise (design part 7.4: refused, reported, never overwritten). Def: T6. Use: T21.

@@ -165,6 +165,10 @@ pub struct FileDecision {
     /// `n`, phase 3 design, part 6.7); None otherwise, and then no key is written (T33-R8).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<u32>,
+    /// What held the title for `episode_unlisted` (T42-R1): `Some` exactly when `reviews` holds it; None otherwise, and
+    /// then no key is written, so a record written before the key existed reads and writes byte-identical.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unlisted: Option<UnlistedEpisode>,
     pub confidences: Confidences,
     /// Sorted and unique (`review::sorted_unique`).
     pub reviews: Vec<ReviewReason>,
@@ -173,6 +177,18 @@ pub struct FileDecision {
     /// The rip's read errors, carried unchanged (6.2 step 7).
     pub read_errors: Vec<ReadError>,
     pub disposition: Disposition,
+}
+
+/// A mapped episode TMDb's season does not list (phase 4 design part 6, Z4-6; T42-R1), as the sheet's sentence 2
+/// says it. Def: phase 4 pull request 2, Task 2.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct UnlistedEpisode {
+    /// The title's season as planned.
+    pub season: u32,
+    /// Every episode number of the title as planned, ascending (not only those TMDb does not list).
+    pub episodes: Vec<u32>,
+    /// How many episodes the season answer in hand lists; None when the show's record does not list the season.
+    pub listed: Option<u32>,
 }
 
 /// Spec 11's Resolve collision "keep both": the first distinguishing label (`- 2160p 2`); phase 3 design, part 6.7
@@ -193,7 +209,8 @@ pub const COPY_LABEL_MAX: u32 = 99;
 /// whole as in a re-plan (Err for a planned title it ignores or does not name), else the planned role; no path when the
 /// record's kind does not match the role (a movie record for a feature, a show record for an episode); resolution from
 /// title.video_height, the edition through edition_names and edition_label; a planned Episode with season None builds no
-/// path (path None) and adds tv_unmapped;
+/// path (path None) and adds tv_unmapped; a mapped episode TMDb's season does not list adds episode_unlisted and
+/// sets `unlisted`, its path and title confidence unchanged (T42-R1, `episode_unlisted`);
 /// a Resolve collision answer (`overrides.collision`) for the decision's own plain final path, KeepBoth (copy
 /// Some(2 + library.copy_labels_taken) while the collision exists: the next free copy label, phase 3 design, part 6.7)
 /// or Replace, leaves path_collision unraised, and an answer for any other path resolves
@@ -329,6 +346,10 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
     if unmapped {
         reasons.push(ReviewReason::TvUnmapped);
     }
+    let unlisted = episode_unlisted(planned, &role, record, titles_reviewed);
+    if unlisted.is_some() {
+        reasons.push(ReviewReason::EpisodeUnlisted);
+    }
     if inputs.remembered_differs {
         reasons.push(ReviewReason::RememberedStreamsDiffer);
     }
@@ -355,6 +376,7 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
         edition,
         path,
         copy,
+        unlisted,
         confidences,
         reviews,
         notes,
@@ -403,11 +425,48 @@ struct Filing {
     unmapped: bool,
 }
 
+/// T42-R1 (Z4-6): what holds a wanted title for `episode_unlisted`, or None. Only a title TheDiscDB mapped is checked:
+/// its planned role an episode with a season and at least one number, not a suggestion and not remembered, in a job
+/// whose answers give no title roles (`titles_reviewed` false; then `role`, the role it is filed under, is the
+/// plan's own). With the show's record: a season the record does not list holds it (`listed` None); a season whose
+/// answer holds no episode (not fetched, or TMDb answered 404) is not in hand and raises nothing; otherwise any number
+/// not among the answer's episodes holds it. A record that lists no season raises nothing. Season 0 is like any other.
+fn episode_unlisted(
+    planned: &PlannedTitle,
+    role: &PlannedRole,
+    record: Option<&TmdbRecord>,
+    titles_reviewed: bool,
+) -> Option<UnlistedEpisode> {
+    if titles_reviewed || planned.suggested || planned.remembered {
+        return None;
+    }
+    let (PlannedRole::Episode(mapped), PlannedRole::Episode(filed)) = (&planned.role, role) else {
+        return None;
+    };
+    let season = mapped.season.filter(|_| !mapped.episodes.is_empty() && filed == mapped)?;
+    let record = record.filter(|record| record.identity.kind == TmdbKind::Tv && !record.seasons.is_empty())?;
+    let mut episodes = mapped.episodes.clone();
+    episodes.sort_unstable();
+    let listed = match record.season(season) {
+        None => None,
+        Some(answer) if answer.episodes.is_empty() => return None,
+        Some(answer) => {
+            let numbers: Vec<u32> = answer.episodes.iter().map(|episode| episode.episode_number).collect();
+            if episodes.iter().all(|number| numbers.contains(number)) {
+                return None;
+            }
+            Some(u32::try_from(answer.episodes.len()).unwrap_or(u32::MAX))
+        }
+    };
+    Some(UnlistedEpisode { season, episodes, listed })
+}
+
 /// The role the planned title is filed under (Open point 32). The owner's Assign titles, when it names any title, wins
 /// whole, as Task 7's re-plan applies it (`assigned_roles`): the title's assignment, with Err for a title it ignores and
 /// for a planned title it does not name (nothing is filed for either). Without it, the plan's role. A planned episode
-/// without a season takes the owner's season (8.5 "review asks for it").
-fn filed_role(planned: &PlannedTitle, overrides: Option<&Overrides>) -> Result<PlannedRole, String> {
+/// without a season takes the owner's season (8.5 "review asks for it"). Public for the engine's library read, which
+/// reads an episode's final path alone (T42-R17). Changed: phase 4 pull request 2 (public).
+pub fn filed_role(planned: &PlannedTitle, overrides: Option<&Overrides>) -> Result<PlannedRole, String> {
     let assigned = overrides.filter(|given| !given.titles.is_empty());
     let mut role = match assigned {
         None => planned.role.clone(),
@@ -2211,6 +2270,191 @@ mod tests {
         );
         assert_eq!(decision.reviews, vec![ReviewReason::TvUnmapped]);
         assert_eq!(decision.confidences.title, 0.98);
+    }
+
+    // ---- episode_unlisted (phase 4 pull request 2, Task 2; T42-R1) ----
+
+    /// A season of the show's record: `count` as `/tv/{id}` gives it, and the episodes of its season answer.
+    fn season(number: u32, count: Option<u32>, episodes: &[u32]) -> TmdbSeason {
+        TmdbSeason {
+            season_number: number,
+            episode_count: count,
+            episodes: episodes
+                .iter()
+                .map(|episode| TmdbEpisode { episode_number: *episode, name: None, runtime: Some(22) })
+                .collect(),
+        }
+    }
+
+    /// The show's record with the given seasons.
+    fn show_with(seasons: Vec<TmdbSeason>) -> TmdbRecord {
+        TmdbRecord { seasons, ..office_record() }
+    }
+
+    /// The show's record whose season 1 answer lists episodes 1 to 3.
+    fn season_1_of_3() -> TmdbRecord {
+        show_with(vec![season(1, Some(3), &[1, 2, 3])])
+    }
+
+    /// Title 0 of the TV disc, mapped as `role`, decided with `record` and the given overrides.
+    fn decided_episode(role: PlannedRole, record: &TmdbRecord, overrides: Option<&Overrides>) -> FileDecision {
+        decided_planned(role, record, overrides, |_| {})
+    }
+
+    /// As `decided_episode`, with the planned title changed by `change` first.
+    fn decided_planned(
+        role: PlannedRole,
+        record: &TmdbRecord,
+        overrides: Option<&Overrides>,
+        change: impl Fn(&mut PlannedTitle),
+    ) -> FileDecision {
+        let disc = office_disc();
+        let mut plan = plan_of(&disc, Kind::Tv, Some(OFFICE), &[(0, role)]);
+        change(&mut plan.titles[0]);
+        let library = LibraryFacts::default();
+        let settings = settings();
+        let mut input = inputs(&plan, &disc, 0, Some(record), &library, &settings);
+        input.overrides = overrides;
+        decide(&input).unwrap()
+    }
+
+    #[test]
+    fn an_episode_the_season_answer_does_not_list_is_held() {
+        let decision = decided_episode(episode_role(Some(1), &[4], Some("Example Four")), &season_1_of_3(), None);
+        assert_eq!(decision.reviews, vec![ReviewReason::EpisodeUnlisted]);
+        assert_eq!(decision.disposition, Disposition::NeedsReview);
+        assert_eq!(decision.confidences.title, 0.98);
+        assert_eq!(
+            path_of(&decision),
+            r"\\nas\media\Shows\The Office (2005) {tmdb-2316}\Season 01\The Office (2005) - S01E04 - Example Four.mkv"
+        );
+        assert!(decision.notes.is_empty(), "{:?}", decision.notes);
+        assert_eq!(decision.unlisted, Some(UnlistedEpisode { season: 1, episodes: vec![4], listed: Some(3) }));
+    }
+
+    #[test]
+    fn an_episode_the_season_answer_lists_raises_nothing() {
+        let decision = decided_episode(episode_role(Some(1), &[3], None), &season_1_of_3(), None);
+        assert!(decision.reviews.is_empty(), "{:?}", decision.reviews);
+        assert_eq!(decision.disposition, Disposition::AutoFile);
+        assert_eq!(decision.unlisted, None);
+    }
+
+    #[test]
+    fn a_two_episode_title_with_one_number_unlisted_is_held() {
+        let decision = decided_episode(episode_role(Some(1), &[3, 4], None), &season_1_of_3(), None);
+        assert_eq!(decision.reviews, vec![ReviewReason::EpisodeUnlisted]);
+        assert!(decision.path.is_some());
+        assert_eq!(decision.unlisted, Some(UnlistedEpisode { season: 1, episodes: vec![3, 4], listed: Some(3) }));
+        // Both listed: nothing.
+        let decision = decided_episode(episode_role(Some(1), &[2, 3], None), &season_1_of_3(), None);
+        assert!(decision.reviews.is_empty(), "{:?}", decision.reviews);
+    }
+
+    #[test]
+    fn a_season_the_record_does_not_list_is_held() {
+        let decision = decided_episode(episode_role(Some(2), &[1], None), &season_1_of_3(), None);
+        assert_eq!(decision.reviews, vec![ReviewReason::EpisodeUnlisted]);
+        assert_eq!(decision.disposition, Disposition::NeedsReview);
+        assert_eq!(decision.unlisted, Some(UnlistedEpisode { season: 2, episodes: vec![1], listed: None }));
+    }
+
+    #[test]
+    fn a_season_whose_answer_is_not_in_hand_raises_nothing() {
+        let record = show_with(vec![season(1, Some(3), &[])]);
+        let decision = decided_episode(episode_role(Some(1), &[4], None), &record, None);
+        assert!(decision.reviews.is_empty(), "{:?}", decision.reviews);
+        assert_eq!(decision.unlisted, None);
+    }
+
+    #[test]
+    fn a_record_that_lists_no_season_raises_nothing() {
+        let decision = decided_episode(episode_role(Some(1), &[4], None), &show_with(vec![]), None);
+        assert!(decision.reviews.is_empty(), "{:?}", decision.reviews);
+        assert_eq!(decision.unlisted, None);
+    }
+
+    #[test]
+    fn season_0_is_checked_like_any_season() {
+        let record = show_with(vec![season(0, Some(2), &[1, 2]), season(1, Some(3), &[1, 2, 3])]);
+        let decision = decided_episode(episode_role(Some(0), &[3], None), &record, None);
+        assert_eq!(decision.reviews, vec![ReviewReason::EpisodeUnlisted]);
+        assert_eq!(decision.unlisted, Some(UnlistedEpisode { season: 0, episodes: vec![3], listed: Some(2) }));
+        let decision = decided_episode(episode_role(Some(0), &[2], None), &record, None);
+        assert!(decision.reviews.is_empty(), "{:?}", decision.reviews);
+        // A record that lists season 1 only does not list the specials.
+        let decision = decided_episode(episode_role(Some(0), &[1], None), &season_1_of_3(), None);
+        assert_eq!(decision.reviews, vec![ReviewReason::EpisodeUnlisted]);
+    }
+
+    #[test]
+    fn a_suggested_or_remembered_episode_is_not_checked() {
+        let role = episode_role(Some(1), &[4], None);
+        let suggested = decided_planned(role.clone(), &season_1_of_3(), None, |planned| planned.suggested = true);
+        assert!(!suggested.reviews.contains(&ReviewReason::EpisodeUnlisted), "{:?}", suggested.reviews);
+        assert_eq!(suggested.unlisted, None);
+        let remembered = decided_planned(role, &season_1_of_3(), None, |planned| planned.remembered = true);
+        assert!(!remembered.reviews.contains(&ReviewReason::EpisodeUnlisted), "{:?}", remembered.reviews);
+        assert_eq!(remembered.unlisted, None);
+    }
+
+    #[test]
+    fn an_episode_the_owner_assigned_is_not_checked() {
+        let overrides = Overrides {
+            titles: vec![TitleOverrideEntry { title: 0, role: TitleRole::Episodes { season: 1, episodes: vec![4] } }],
+            ..Overrides::default()
+        };
+        let decision = decided_episode(episode_role(Some(1), &[4], None), &season_1_of_3(), Some(&overrides));
+        assert!(decision.reviews.is_empty(), "{:?}", decision.reviews);
+        assert_eq!(decision.unlisted, None);
+        assert_eq!(decision.confidences.title, 1.00);
+    }
+
+    #[test]
+    fn a_film_is_never_checked() {
+        let disc = film_disc();
+        let plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(0, feature_role(None))]);
+        let mut record = film_record(12345, "Film", 2010, Some("tt0012345"));
+        record.seasons = vec![season(1, Some(3), &[1, 2, 3])];
+        let library = LibraryFacts::default();
+        let settings = settings();
+        let decision = decide(&inputs(&plan, &disc, 0, Some(&record), &library, &settings)).unwrap();
+        assert!(!decision.reviews.contains(&ReviewReason::EpisodeUnlisted), "{:?}", decision.reviews);
+        assert_eq!(decision.unlisted, None);
+    }
+
+    #[test]
+    fn unlisted_is_set_exactly_when_episode_unlisted_is_raised() {
+        let cases = [
+            (episode_role(Some(1), &[4], None), season_1_of_3()),
+            (episode_role(Some(1), &[1], None), season_1_of_3()),
+            (episode_role(Some(2), &[1], None), season_1_of_3()),
+            (episode_role(Some(1), &[4], None), show_with(vec![])),
+            (episode_role(None, &[4], None), season_1_of_3()),
+            (episode_role(Some(1), &[], None), season_1_of_3()),
+        ];
+        for (role, record) in cases {
+            let decision = decided_episode(role.clone(), &record, None);
+            assert_eq!(
+                decision.unlisted.is_some(),
+                decision.reviews.contains(&ReviewReason::EpisodeUnlisted),
+                "{role:?}: {decision:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_decision_without_unlisted_writes_no_key_and_one_without_the_key_reads() {
+        let decision = decided_episode(episode_role(Some(1), &[1], None), &season_1_of_3(), None);
+        let written = serde_json::to_value(&decision).unwrap();
+        assert!(written.get("unlisted").is_none(), "{written}");
+        let read: FileDecision = serde_json::from_value(written).unwrap();
+        assert_eq!(read, decision);
+        // A held one writes the key and reads back the same.
+        let held = decided_episode(episode_role(Some(2), &[1, 2], None), &season_1_of_3(), None);
+        let written = serde_json::to_value(&held).unwrap();
+        assert_eq!(written["unlisted"], json!({"season": 2, "episodes": [1, 2], "listed": null}));
+        assert_eq!(serde_json::from_value::<FileDecision>(written).unwrap(), held);
     }
 
     #[test]

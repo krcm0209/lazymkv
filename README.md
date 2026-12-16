@@ -14,7 +14,8 @@ through, and the disc comes out by itself when it is done.
 
 > [!NOTE]
 > **lazymkv is pre-release software.** Films on UHD and Blu-ray discs work from start to finish today, driven from the
-> command line on Windows. TV episodes, a desktop app and a ready-made download are still to come. See
+> command line on Windows. TV episodes are only partly built, and a desktop app and a ready-made download are still
+> to come. See
 > [What works today](#what-works-today).
 
 ## Why lazymkv
@@ -128,7 +129,7 @@ tried on a Plex server yet. lazymkv never overwrites a file it did not write its
 |---|---|
 | Films on UHD and Blu-ray | **Working.** Proven on real discs from insertion to a filed film, including a disc with two cuts, a disc TheDiscDB did not know and a network cable pulled mid-rip. |
 | DVD films | **Built, less proven.** DVDs go through the same steps, but none has been through a full acceptance run yet. |
-| TV discs | **Not yet.** A TV disc is recognised and ripped, but episodes cannot be filed, so the job can only be kept or discarded. |
+| TV discs | **Partly built, not yet proven.** A TV disc that TheDiscDB knows is filed episode by episode into `tv_root`; this is tested on stand-in discs only, not yet on a real one. Any other TV disc is recognised and ripped, but its episodes cannot be filed, so the job can only be kept or discarded. |
 | Desktop app | **Not yet.** Everything is done with `lazymkvctl`. |
 | Download | **Not yet.** No release has been published; you build the release zip yourself (below). |
 | Start at sign-in | **Not yet**, except through `scripts/engine-task.ps1`, which is written for the maintainer's machine ([Scripts you can ignore](CONTRIBUTING.md#scripts-you-can-ignore)). You start the engine after signing in. |
@@ -167,9 +168,12 @@ Then:
    {
      "staging_root": "\\\\nas\\media\\lazymkv-staging",
      "movies_root": "\\\\nas\\media\\Movies",
+     "tv_root": "\\\\nas\\media\\Shows",
      "keep_tuning_evidence": false
    }
    ```
+
+   `tv_root` is where TV episodes go. Leave it out and a TV disc is held until it is set.
 
    ```powershell
    .\lazymkvctl.exe settings set my-settings.json
@@ -204,6 +208,9 @@ Then:
 | `lazymkvctl discard JOB` | Give up on a job and delete its rip; a filed film is never touched |
 | `lazymkvctl rip-again JOB` | Let a disc that was already ripped be ripped again |
 | `lazymkvctl history` | Older finished jobs |
+| `lazymkvctl sessions` | The seasons started from TV discs, with the episodes each has so far |
+| `lazymkvctl sessions close ID` | Mark a season as complete |
+| `lazymkvctl sessions forget ID` | Delete a season's record; no job and no file of the library is touched |
 | `lazymkvctl settings get` | Show the settings |
 | `lazymkvctl stop` | Shut the engine down |
 

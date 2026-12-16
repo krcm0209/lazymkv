@@ -141,21 +141,25 @@ pub fn refetch_seasons(
 
 /// Which seasons of a TV record a refetch asks (design part 8.4; Ruling T4-R4): `None` asks no season (a refresh of
 /// `tmdb.json` alone, which holds none), `One(n)` asks season `n` (a parsed season), `Listed` every season the record
-/// lists. A movie record asks none whichever is given. Def: T4-8 (PR #15 review round 1, R3). Use: T4-9, T4-10.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// lists, and `Chain` the seasons the chain's round would ask (`chain::seasons_for`: the name's season `season` and
+/// then each of `plan` the record lists, else every listed season; T42-R3). A movie record asks none whichever is
+/// given. Def: T4-8 (PR #15 review round 1, R3), phase 4 pull request 2. Use: T4-9, T4-10.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Seasons {
     None,
     One(u32),
     Listed,
+    Chain { season: Option<u32>, plan: Vec<u32> },
 }
 
 /// TMDb's record `id` fetched again (design part 8.4; Ruling T4-R4): a `RecordRefetch` with the parsed record and the
 /// slim `tmdb.json` and `tmdb-record.json` dated `today`; for a TV record, the seasons `seasons` names (Ruling T4-R4:
 /// `One(n)` for a parsed season `n`, `Listed` for every season the record lists, `None` for none; PR #15 review round
-/// 1, R3) fetched too with `refetch_seasons`, its `seasons` saying
-/// which were merged, which TMDb answered 404, and the first pending one and those after it, not asked: the files
-/// then hold the record and the seasons merged before it (PR #15 review round 1, R2). Err `Status(404)` when TMDb has
-/// no such record, else the record's own pending reason (`NoToken` asks nothing). Def: T4-8. Use: T4-9, T4-10, T4-11.
+/// 1, R3; `Chain` for the seasons the chain's round would ask, T42-R3) fetched too with `refetch_seasons`, its
+/// `seasons` saying which were merged, which TMDb answered 404, and the first pending one and those after it, not
+/// asked: the files then hold the record and the seasons merged before it (PR #15 review round 1, R2). Err
+/// `Status(404)` when TMDb has no such record, else the record's own pending reason (`NoToken` asks nothing). Def:
+/// T4-8. Use: T4-9, T4-10, T4-11.
 pub fn refetch_record(
     t: &dyn HttpTransport,
     token: Option<&str>,
@@ -177,6 +181,7 @@ pub fn refetch_record(
             Seasons::None => Vec::new(),
             Seasons::One(n) => vec![n],
             Seasons::Listed => record.seasons.iter().map(|listed| listed.season_number).collect(),
+            Seasons::Chain { season, plan } => crate::chain::seasons_for(&record, season, &plan),
         };
         fetched_seasons = refetch_seasons(t, token, &mut record, &mut file, &asked);
     }
@@ -280,6 +285,21 @@ mod tests {
         assert_eq!(status_record("dischash 404\ntmdb tv/1437 200\n"), Some(SHOW));
         assert_eq!(status_record("tmdb movie/x 200\n"), None);
         assert_eq!(status_record("search 200\n"), None);
+    }
+
+    /// T42-R15: the kept film's line is not the record line, so the show's record is the one fetched again, and only
+    /// its line makes a deleted record copy stale. The status file's lines are sorted, so the replaced line comes last.
+    #[test]
+    fn the_status_files_record_is_the_tmdb_line_not_the_replaced_one() {
+        let status = "dischash 404\nseason-1 200\ntmdb tv/1437 200\ntmdb-replaced movie/900001 200\n";
+        assert_eq!(status_record(status), Some(SHOW));
+        assert_eq!(status_record("tmdb-replaced movie/900001 200\ntmdb tv/1437 200\n"), Some(SHOW));
+        assert_eq!(status_record("dischash 404\ntmdb-replaced movie/900001 200\n"), None);
+        let deleted = StaleCopy { file: "tmdb.json", fetched_at: None };
+        let record = StaleCopy { file: "tmdb-record.json", fetched_at: None };
+        assert_eq!(stale_copies(status, &files(&[]), true, TODAY), vec![deleted, record]);
+        let status = "tmdb tv/1437 000\ntmdb-replaced movie/900001 200\n";
+        assert_eq!(stale_copies(status, &files(&[]), true, TODAY), vec![]);
     }
 
     #[test]

@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use lazymkv_core::lookup::discdb::DiscDbRecord;
 use lazymkv_core::lookup::name::DiscName;
 use lazymkv_core::lookup::tmdb::{merge_parsed_season, TmdbIdentity, TmdbKind, TmdbRecord, TmdbSearch};
-use lazymkv_core::lookup::{entry_search_title, record_to_fetch, LookupInputs};
+use lazymkv_core::lookup::{entry_search_title, record_to_fetch, Kind, LookupInputs};
 use serde_json::Value;
 
 use crate::lookups::{
@@ -70,6 +70,9 @@ pub struct LookupBook {
     pub answers: Answers,
     /// The `tmdb-record.json` last saved, as JSON, for `splice_season` (Ruling T4-R4). Def: T4-4. Use: T4-4, T4-9.
     pub record_file: Option<Value>,
+    /// The answered record a round set aside for one of another identity, such as a film's for the show of the same
+    /// name (T42-R15). `status_file` writes it as `tmdb-replaced <kind>/<id> 200`. Def: phase 4 pull request 2.
+    pub replaced: Option<TmdbIdentity>,
 }
 
 /// What the chain asks with (design part 8.2). Def: T16. Use: T23.
@@ -84,6 +87,12 @@ pub struct ChainInputs {
     /// The TMDb identity the owner chose, from the job's saved answers: `record_to_fetch` takes it before the
     /// remembered one, so a round keeps the chosen film's record (T34-R14). Def: T34-9. Use: T34-9.
     pub reviewed: Option<TmdbIdentity>,
+    /// The kind of the plan in the job's state.json, None before the first plan: `wanted` gives it to
+    /// `record_to_fetch` (T42-R14). Def: phase 4 pull request 2.
+    pub kind: Option<Kind>,
+    /// The seasons the plan's wanted episodes name (`plan::season::plan_seasons`), empty before the first plan:
+    /// `seasons_to_fetch` asks each one the record lists (T42-R3). Def: phase 4 pull request 2.
+    pub plan_seasons: Vec<u32>,
 }
 
 impl LookupBook {
@@ -191,19 +200,22 @@ fn status_word(state: &LookupState) -> Option<String> {
 }
 
 /// The record the chain wants: `record_to_fetch` over the book with the reviewed and the remembered identity, which it
-/// takes before any answer, the reviewed one first (Rulings T4-R6, T34-R14).
+/// takes before any answer, the reviewed one first (Rulings T4-R6, T34-R14), and the plan's kind. Before the first
+/// plan the kind is None, so the choice is the one made before the plan; after it, a TV plan's round takes the show of
+/// a name a film shares (T42-R14).
 fn wanted(book: &LookupBook, inputs: &ChainInputs) -> Option<TmdbIdentity> {
     let mut lookup = book.lookup_inputs(inputs.name.as_ref());
     lookup.remembered = inputs.remembered;
     lookup.reviewed = inputs.reviewed;
-    record_to_fetch(&lookup)
+    record_to_fetch(&lookup, inputs.kind)
 }
 
 /// `lookup-status.txt` for the book as it stands: one line per lookup asked. The record's key is `tmdb <kind>/<id>`,
 /// named by the record in hand while `Record` is answered with one, else by `wanted` (PF-18, Ruling T4-R6); when that
-/// names nothing there is no record line, as step 3 of the round then drops `Record`. Design part 8.4; the engine's
-/// refetch writes it too once it installed a record, so the per-season answers persist (PR #15 review round 1, R4).
-/// Def: T16. Use: T16, T4-9.
+/// names nothing there is no record line, as step 3 of the round then drops `Record`. The book's `replaced` record is
+/// the line `tmdb-replaced <kind>/<id> 200` (sentence 16, T42-R15), whose first word is not `tmdb`, so every reader
+/// of the record line still finds one. Design part 8.4; the engine's refetch writes it too once it installed a
+/// record, so the per-season answers persist (PR #15 review round 1, R4). Def: T16. Use: T16, T4-9.
 pub fn status_file(book: &LookupBook, inputs: &ChainInputs) -> SavedFile {
     let mut lines = BTreeMap::new();
     for (lookup, state) in &book.states {
@@ -225,6 +237,9 @@ pub fn status_file(book: &LookupBook, inputs: &ChainInputs) -> SavedFile {
             Lookup::Season(n) => format!("season-{n}"),
         };
         lines.insert(key, word);
+    }
+    if let Some(replaced) = book.replaced {
+        lines.insert(format!("tmdb-replaced {}/{}", replaced.kind.as_str(), replaced.id), "200".to_string());
     }
     SavedFile { name: "lookup-status.txt".to_string(), bytes: status_text(&lines).into_bytes() }
 }
@@ -383,8 +398,12 @@ pub fn run_round(
             let answered = matches!(book.states.get(&Lookup::Record), Some(LookupState::Answered { .. }));
             let in_hand = book.answers.record.as_ref().map(|record| record.identity);
             if !answered || in_hand != Some(want) {
-                // Seasons and the saved record file belong to the record in hand (Ruling T4-R4).
+                // Seasons and the saved record file belong to the record in hand (Ruling T4-R4). An answered record
+                // set aside is kept as the replaced one (T42-R15), while the wanted one is asked for.
                 if in_hand != Some(want) {
+                    if let Some(set_aside) = in_hand.filter(|_| answered) {
+                        book.replaced = Some(set_aside);
+                    }
                     book.states.retain(|lookup, _| !matches!(lookup, Lookup::Season(_)));
                     book.record_file = None;
                 }
@@ -408,7 +427,7 @@ pub fn run_round(
     // into tmdb-record.json as it comes.
     let show = match (book.states.get(&Lookup::Record), &book.answers.record) {
         (Some(LookupState::Answered { .. }), Some(record)) if record.identity.kind == TmdbKind::Tv => {
-            Some((record.identity.id, seasons_to_fetch(record, name)))
+            Some((record.identity.id, seasons_to_fetch(record, name, &inputs.plan_seasons)))
         }
         _ => None,
     };
@@ -420,14 +439,8 @@ pub fn run_round(
     for n in &seasons {
         book.states.entry(Lookup::Season(*n)).or_insert(LookupState::NotAsked);
     }
-    let asked: Vec<u32> = book
-        .states
-        .keys()
-        .filter_map(|lookup| match lookup {
-            Lookup::Season(n) if book.asks(*lookup) => Some(*n),
-            _ => None,
-        })
-        .collect();
+    // Asked in `seasons_to_fetch`'s order: the name's season first (T42-R3).
+    let asked: Vec<u32> = seasons.iter().copied().filter(|n| book.asks(Lookup::Season(*n))).collect();
     for n in asked {
         start(book, Lookup::Season(n), inputs, save);
         let (settled, fetched) = settle(book, Lookup::Season(n), tmdb_season(t, token, show, n));
@@ -446,16 +459,31 @@ pub fn run_round(
     }
 }
 
-/// The seasons the chain asks for a TV record (design part 8.2 item 5, Ruling T4-R4): `[n]` for a name with a parsed
-/// season `n`, listed or not; else every season the record lists, season 0 included, in the record's order (spec
-/// 8.1's runtime check still reads `episode_runtimes(None)`, which leaves season 0 out). Empty for a movie record.
-/// Def: T4-4. Use: T4-4, T4-8.
-pub fn seasons_to_fetch(record: &TmdbRecord, name: Option<&DiscName>) -> Vec<u32> {
+/// The seasons the chain asks for a TV record (design part 8.2 item 5, Rulings T4-R4 and T42-R3): for a name with a
+/// parsed season `n`, `n` (listed or not) and then each of `plan_seasons` the record lists, in their order, once each;
+/// else every season the record lists, season 0 included, in the record's order (spec 8.1's runtime check still reads
+/// `episode_runtimes(None)`, which leaves season 0 out). Empty for a movie record. `plan_seasons` is the seasons the
+/// plan's wanted episodes name, empty before the first plan. Def: T4-4. Use: T4-4, T4-8, phase 4 pull request 2.
+pub fn seasons_to_fetch(record: &TmdbRecord, name: Option<&DiscName>, plan_seasons: &[u32]) -> Vec<u32> {
+    seasons_for(record, name.and_then(|name| name.season), plan_seasons)
+}
+
+/// `seasons_to_fetch` given the name's parsed season `season` rather than the name, so Decide's record refetch
+/// (`refetch::Seasons::Chain`) asks what the round asks (T42-R3). Def: phase 4 pull request 2.
+pub(crate) fn seasons_for(record: &TmdbRecord, season: Option<u32>, plan_seasons: &[u32]) -> Vec<u32> {
     if record.identity.kind != TmdbKind::Tv {
         return Vec::new();
     }
-    match name.and_then(|name| name.season) {
-        Some(n) => vec![n],
+    match season {
+        Some(n) => {
+            let mut seasons = vec![n];
+            for &season in plan_seasons {
+                if record.season(season).is_some() && !seasons.contains(&season) {
+                    seasons.push(season);
+                }
+            }
+            seasons
+        }
         None => record.seasons.iter().map(|season| season.season_number).collect(),
     }
 }
@@ -471,6 +499,7 @@ mod tests {
     use lazymkv_core::lookup::discdb::{parse_discid, DiscDbRecord};
     use lazymkv_core::lookup::name::disc_name;
     use lazymkv_core::lookup::tmdb::{parse_movie, parse_search, parse_tv, TmdbIdentity, TmdbKind};
+    use lazymkv_core::lookup::Kind;
     use serde_json::{json, Value};
 
     use crate::{
@@ -524,6 +553,8 @@ mod tests {
             name: label.and_then(|label| disc_name(None, Some(label))),
             remembered: None,
             reviewed: None,
+            kind: None,
+            plan_seasons: Vec::new(),
         }
     }
 
@@ -737,7 +768,12 @@ mod tests {
         assert_eq!(urls(&t)[4..], [dischash_url(FP), record_url(JOHN_WICK)]);
         assert_eq!(book.answers.record.as_ref().map(|record| record.identity), Some(JOHN_WICK));
         assert_eq!(book.pending(), (false, false));
-        assert_eq!(last_status(&saved), ["dischash 200", "discid 404", "search 200", "tmdb movie/245891 200"]);
+        // T42-R15: the answered record set aside is kept as the replaced one.
+        assert_eq!(book.replaced, Some(movie(900004)));
+        assert_eq!(
+            last_status(&saved),
+            ["dischash 200", "discid 404", "search 200", "tmdb movie/245891 200", "tmdb-replaced movie/900004 200"]
+        );
     }
 
     #[test]
@@ -751,6 +787,7 @@ mod tests {
             ]),
             answers: Answers { record: Some(parse_movie(&earlier, "movie.json").unwrap()), ..Answers::default() },
             record_file: None,
+            replaced: None,
         };
         // TheDiscDB misses and the name search leaves two plausible results: no record is to be fetched.
         let t = RecordedTransport::new();
@@ -758,7 +795,7 @@ mod tests {
         misses(&t);
         t.answer(&search_of(&inputs), 200, &search_body(&[(245891, "John Wick", "2014-10-22"), (900003, "John Wick", "1990-01-01")]));
         let saved = round(&t, &mut book, &inputs);
-        assert_eq!(record_to_fetch(&book.lookup_inputs(inputs.name.as_ref())), None);
+        assert_eq!(record_to_fetch(&book.lookup_inputs(inputs.name.as_ref()), None), None);
         assert_eq!(urls(&t), [dischash_url(FP), discid_url(DISC_ID), search_url("JOHN WICK")]);
         for file in saved.iter().filter(|file| file.name == "lookup-status.txt") {
             let text = String::from_utf8(file.bytes.clone()).unwrap();
@@ -820,6 +857,7 @@ mod tests {
             states: states.iter().cloned().collect(),
             answers: Answers::default(),
             record_file: None,
+            replaced: None,
         };
         let timeout = LookupState::Pending { reason: PendingReason::Timeout };
         assert_eq!(LookupBook::default().pending(), (true, true));
@@ -852,6 +890,7 @@ mod tests {
             states: BTreeMap::from([(Lookup::Dischash, answered(404)), (Lookup::Discid, answered(200))]),
             answers: Answers { by_disc_id: vec![empty, known.clone()], ..Answers::default() },
             record_file: None,
+            replaced: None,
         };
         assert_eq!(book.lookup_inputs(None).discdb_by_disc_id, Some(&known));
         assert_eq!(book.lookup_inputs(None).discdb_by_fingerprint, None);
@@ -1080,6 +1119,7 @@ mod tests {
             ]),
             answers: Answers { by_disc_id: vec![record], entry: Some(entry_page), ..Answers::default() },
             record_file: None,
+            replaced: None,
         };
         // The fingerprint's record now names John Wick's TMDb ID, so no entry title is named.
         let t = RecordedTransport::new();
@@ -1399,6 +1439,153 @@ mod tests {
         };
         let text = String::from_utf8(status_file(&book, &inputs).bytes).unwrap();
         assert_eq!(text, "dischash 404\ntmdb movie/8 000\n");
+    }
+
+    /// A show and a film of one name (all made up), and the label that searches it.
+    const SHARED_LABEL: &str = "EXAMPLE_NAME";
+    const SHARED_SHOW: i64 = 900301;
+    const SHARED_FILM: i64 = 900302;
+
+    /// The name's search page: the show and the film of one name.
+    fn shared_page() -> Value {
+        let show = json!({"media_type": "tv", "id": SHARED_SHOW, "name": "Example Name",
+            "original_name": "Example Name", "first_air_date": "2011-09-14"});
+        let film = json!({"media_type": "movie", "id": SHARED_FILM, "title": "Example Name",
+            "original_title": "Example Name", "release_date": "2004-05-06"});
+        json!({"page": 1, "total_pages": 1, "total_results": 2, "results": [show, film]})
+    }
+
+    /// TheDiscDB misses; the name's search gives the show and the film of one name; the film's record, the show's
+    /// record listing season 1 and that season's answer.
+    fn show_and_film(t: &RecordedTransport, inputs: &ChainInputs) {
+        misses(t);
+        let page = shared_page();
+        t.answer(&search_of(inputs), 200, page.to_string().as_bytes());
+        t.answer(&record_url(movie(SHARED_FILM)), 200, &movie_body(SHARED_FILM, "Example Name", "2004-05-06"));
+        t.answer(&record_url(tv(SHARED_SHOW)), 200, &tv_body(SHARED_SHOW, &[(1, 3)]));
+        t.answer(&season_url(SHARED_SHOW, 1), 200, &season_body(1, &[44, 44, 44]));
+    }
+
+    /// T42-R14, T42-R15: the first round, before any plan, takes the film; a round told the kind is TV takes the show,
+    /// keeps the film as the replaced record, and asks the show's season. No season state of the film is kept.
+    #[test]
+    fn a_round_told_the_kind_is_tv_replaces_the_films_record_with_the_shows() {
+        let t = RecordedTransport::new();
+        let before_plan = chain(Some(DISC_ID), Some(SHARED_LABEL));
+        show_and_film(&t, &before_plan);
+        let mut book = LookupBook::default();
+        round(&t, &mut book, &before_plan);
+        assert_eq!(book.answers.record.as_ref().map(|record| record.identity), Some(movie(SHARED_FILM)));
+        assert_eq!(book.replaced, None);
+        book.states.insert(Lookup::Season(7), answered(404));
+        let asked = t.requests().len();
+        let planned = ChainInputs { kind: Some(Kind::Tv), ..before_plan };
+        let saved = round(&t, &mut book, &planned);
+        assert_eq!(urls(&t)[asked..], [record_url(tv(SHARED_SHOW)), season_url(SHARED_SHOW, 1)]);
+        assert_eq!(book.answers.record.as_ref().map(|record| record.identity), Some(tv(SHARED_SHOW)));
+        assert_eq!(book.replaced, Some(movie(SHARED_FILM)));
+        assert!(!book.states.contains_key(&Lookup::Season(7)), "{:?}", book.states);
+        assert_eq!(book.pending(), (false, false));
+        assert_eq!(
+            last_status(&saved),
+            [
+                "dischash 404",
+                "discid 404",
+                "search 200",
+                "season-1 200",
+                "tmdb tv/900301 200",
+                "tmdb-replaced movie/900302 200"
+            ]
+        );
+        let file = saved.iter().rev().find(|file| file.name == "tmdb-record.json").expect("a record file");
+        assert_eq!(serde_json::from_slice::<Value>(&file.bytes).unwrap()["id"], json!(SHARED_SHOW));
+    }
+
+    #[test]
+    fn a_round_with_no_kind_keeps_the_film() {
+        let t = RecordedTransport::new();
+        let inputs = chain(Some(DISC_ID), Some(SHARED_LABEL));
+        show_and_film(&t, &inputs);
+        let mut book = LookupBook::default();
+        round(&t, &mut book, &inputs);
+        let asked = t.requests().len();
+        let saved = round(&t, &mut book, &ChainInputs { kind: Some(Kind::Movie), ..inputs.clone() });
+        let saved_again = round(&t, &mut book, &inputs);
+        assert_eq!(t.requests().len(), asked, "nothing is asked again");
+        assert!(saved.is_empty() && saved_again.is_empty());
+        assert_eq!(book.answers.record.as_ref().map(|record| record.identity), Some(movie(SHARED_FILM)));
+        assert_eq!(book.replaced, None);
+        let text = String::from_utf8(status_file(&book, &inputs).bytes).unwrap();
+        assert_eq!(text, "dischash 404\ndiscid 404\nsearch 200\ntmdb movie/900302 200\n");
+    }
+
+    /// T42-R3: the name's season first, then each season the plan names that the record lists, once each.
+    #[test]
+    fn a_round_asks_the_plans_season_beside_the_names() {
+        let t = RecordedTransport::new();
+        let inputs = ChainInputs { plan_seasons: vec![1, 3], ..chain(None, Some("SHOW_S03")) };
+        t.answer(&dischash_url(FP), 200, &series_dischash(SHOW));
+        empty_searches(&t, &inputs);
+        t.answer(&record_url(tv(SHOW)), 200, &tv_body(SHOW, &[(1, 2), (2, 2), (3, 2)]));
+        t.answer(&season_url(SHOW, 3), 200, &season_body(3, &[44, 43]));
+        t.answer(&season_url(SHOW, 1), 200, &season_body(1, &[42, 41]));
+        let mut book = LookupBook::default();
+        let saved = round(&t, &mut book, &inputs);
+        assert_eq!(season_urls(&t), [season_url(SHOW, 3), season_url(SHOW, 1)]);
+        assert_eq!(book.answers.record.as_ref().unwrap().episode_runtimes(Some(1)), vec![42, 41]);
+        assert!(last_status(&saved).contains(&"season-1 200".to_string()));
+        assert_eq!(book.pending(), (false, false));
+        let record = book.answers.record.as_ref().unwrap();
+        assert_eq!(seasons_to_fetch(record, inputs.name.as_ref(), &[1, 3]), [3, 1]);
+        assert_eq!(seasons_to_fetch(record, None, &[1]), [1, 2, 3], "without the name's season, every listed one");
+    }
+
+    #[test]
+    fn a_plan_season_the_record_does_not_list_is_not_asked() {
+        let t = RecordedTransport::new();
+        let inputs = ChainInputs { plan_seasons: vec![5], ..chain(None, Some("SHOW_S03")) };
+        t.answer(&dischash_url(FP), 200, &series_dischash(SHOW));
+        empty_searches(&t, &inputs);
+        t.answer(&record_url(tv(SHOW)), 200, &tv_body(SHOW, &[(1, 2), (3, 2)]));
+        t.answer(&season_url(SHOW, 3), 200, &season_body(3, &[44, 43]));
+        let mut book = LookupBook::default();
+        round(&t, &mut book, &inputs);
+        assert_eq!(season_urls(&t), [season_url(SHOW, 3)]);
+        assert!(!book.states.contains_key(&Lookup::Season(5)));
+        assert_eq!(t.unrecorded(), Vec::<String>::new());
+    }
+
+    /// Review Focus 5: TMDb down for the show's record. The film's record stays in hand but is not the one wanted,
+    /// the book stays pending, and the status file names the show's record as pending beside the replaced film.
+    #[test]
+    fn the_shows_record_pending_keeps_the_film_in_hand_and_the_book_pending() {
+        let t = RecordedTransport::new();
+        let before_plan = chain(Some(DISC_ID), Some(SHARED_LABEL));
+        misses(&t);
+        let page = shared_page();
+        t.answer(&search_of(&before_plan), 200, page.to_string().as_bytes());
+        t.answer(&record_url(movie(SHARED_FILM)), 200, &movie_body(SHARED_FILM, "Example Name", "2004-05-06"));
+        t.fail(&record_url(tv(SHARED_SHOW)), TransportError::Timeout);
+        let mut book = LookupBook::default();
+        round(&t, &mut book, &before_plan);
+        let planned = ChainInputs { kind: Some(Kind::Tv), ..before_plan };
+        let saved = round(&t, &mut book, &planned);
+        assert_eq!(book.answers.record.as_ref().map(|record| record.identity), Some(movie(SHARED_FILM)));
+        assert_eq!(book.states[&Lookup::Record], LookupState::Pending { reason: PendingReason::Timeout });
+        assert_eq!(book.replaced, Some(movie(SHARED_FILM)));
+        assert_eq!(book.pending(), (false, true));
+        assert_eq!(
+            last_status(&saved),
+            ["dischash 404", "discid 404", "search 200", "tmdb tv/900301 000", "tmdb-replaced movie/900302 200"]
+        );
+        // The next round asks the show's record again; once it answers, the film stays the replaced record.
+        t.answer(&record_url(tv(SHARED_SHOW)), 200, &tv_body(SHARED_SHOW, &[(1, 3)]));
+        t.answer(&season_url(SHARED_SHOW, 1), 200, &season_body(1, &[44, 44, 44]));
+        let saved = round(&t, &mut book, &planned);
+        assert_eq!(book.answers.record.as_ref().map(|record| record.identity), Some(tv(SHARED_SHOW)));
+        assert_eq!(book.replaced, Some(movie(SHARED_FILM)));
+        assert_eq!(book.pending(), (false, false));
+        assert!(last_status(&saved).contains(&"tmdb-replaced movie/900302 200".to_string()));
     }
 
     #[test]

@@ -1191,6 +1191,7 @@ fn a_held_job_approved_after_a_restart_reads_the_staged_text_and_the_unread_stre
         remembered: None,
         overrides: None,
         again: None,
+        sessions: None,
     };
     let read = read_decide_inputs(&ctx, &rec, &label, Some(&staged), None, &options).unwrap_or_else(|r| panic!("{}", r.line));
     assert_eq!(read.file.unread, Ok(vec![(1, "lazymkv-ocr exited with code 101".to_string())]));
@@ -1740,4 +1741,84 @@ fn a_restart_during_an_extraction_empties_the_title_and_extracts_it_again() {
     });
     assert_eq!(extractions.count(), 2);
     assert_eq!(fs::read(&copied).unwrap(), copy, "the copy was not kept");
+}
+
+/// T42-R15 (design part 7.4, Review Focus 5): a TV disc whose name a film shares waits in `AwaitingLookup` for the
+/// show's record. Its `lookup-status.txt` keeps the film's line as `tmdb-replaced`, so the engine that starts again
+/// reads the show's record as still owed and asks for it, not the film's; once TMDb answers, the job ends held for
+/// `tv_unmapped` with the show's record (`tv-name-show-and-film`, made-up show 900301 and film 900302).
+#[test]
+fn a_restart_while_the_shows_record_is_pending_asks_for_it_again() {
+    use lazymkv_clients::{record_url, season_url};
+    use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+    let show = TmdbIdentity { kind: TmdbKind::Tv, id: 900301 };
+    let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900302 };
+    let h = Harness::with_shows(
+        Path::new(env!("CARGO_BIN_EXE_fake-tool")),
+        &["movie-direct", "tv-direct-unmapped", "tv-name-show-and-film"],
+        settings(),
+    );
+    h.insert("tok0", DISC);
+    let id = first_job(&h);
+    h.wait("AwaitingLookup", |h| h.state_of(&id) == "AwaitingLookup");
+    h.settle();
+    let status = fs::read_to_string(h.job_dir(&id).join("lookup-status.txt")).unwrap();
+    assert!(status.contains("tmdb tv/900301 000\ntmdb-replaced movie/900302 200\n"), "{status}");
+    let asked = |h: &Harness, url: &str| h.http().requests().iter().filter(|(found, _)| found == url).count();
+    let before = asked(&h, &record_url(show));
+    h.restart();
+    // The engine that starts again arms the job's hourly timer (T3-20-b); its round asks for the show's record.
+    h.fire_timers();
+    h.wait("the show's record is asked again", |h| asked(h, &record_url(show)) > before);
+    h.settle();
+    assert_eq!(h.state_of(&id), "AwaitingLookup", "{:?}", h.record(&id).message);
+    assert_eq!(asked(&h, &record_url(film)), 1, "the film's record is not asked again");
+    let record = fs::read(h.tools().join("tmdb-tv-answer.json")).unwrap();
+    let season = fs::read(h.tools().join("tmdb-season-answer.json")).unwrap();
+    h.http().answer(&record_url(show), 200, &record);
+    h.http().answer(&season_url(show.id, 1), 200, &season);
+    h.fire_timers();
+    h.wait("the job ends", |h| ["Filed", "NeedsReview", "Failed"].contains(&h.state_of(&id).as_str()));
+    h.settle();
+    assert_eq!(h.state_of(&id), "NeedsReview", "{:?}", h.record(&id).message);
+    let held = h.notifications().into_iter().filter(|n| n.job_id.as_deref() == Some(id.as_str()));
+    let reasons: Vec<Vec<ReviewReason>> = held
+        .filter_map(|n| match n.event {
+            NotifyEvent::NeedsReview { reasons } => Some(reasons),
+            _ => None,
+        })
+        .collect();
+    assert!(reasons.last().is_some_and(|last| last.contains(&ReviewReason::TvUnmapped)), "{reasons:?}");
+    let plan = h.record(&id).plan.expect("a plan");
+    assert_eq!(plan.identity.tmdb, Some(show));
+    let status = fs::read_to_string(h.job_dir(&id).join("lookup-status.txt")).unwrap();
+    for line in ["tmdb tv/900301 200", "tmdb-replaced movie/900302 200", "season-1 200"] {
+        assert!(status.lines().any(|found| found == line), "{line}: {status}");
+    }
+    assert_eq!(asked(&h, &record_url(film)), 1);
+}
+
+/// Review Focus 3, T42-R8: the engine stops right after the gate's `Decided` transition is persisted, and the session
+/// file is removed, as if the engine had stopped before writing it. The re-decide after the restart is a way through
+/// the gate, so the job files and the session is written.
+#[test]
+fn a_restart_after_the_gate_and_before_the_space_check_still_writes_the_session() {
+    let h = Harness::with_shows(
+        Path::new(env!("CARGO_BIN_EXE_fake-tool")),
+        &["movie-direct", "tv-mapped-season"],
+        settings(),
+    );
+    h.insert("tok0", DISC);
+    h.run_until("Decided");
+    let id = only_job(&h);
+    let session = h.data().join("sessions").join("900201-s01.json");
+    fs::remove_file(&session).unwrap();
+    h.restart();
+    h.wait("the job ends", |h| ["Filed", "NeedsReview", "Failed"].contains(&h.state_of(&id).as_str()));
+    h.settle();
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    let text = fs::read_to_string(&session).unwrap_or_else(|error| panic!("the session is written: {error}"));
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(value["discs"], json!([h.fingerprint(DISC)]));
+    assert_eq!(value["assigned"].as_array().map(Vec::len), Some(4), "{text}");
 }

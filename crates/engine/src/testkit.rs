@@ -30,12 +30,16 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use lazymkv_clients::{search_url, HttpTransport, OfflineTransport, RecordedTransport, DISCDB, TMDB};
+use lazymkv_clients::{
+    dischash_url, discid_url, search_url, HttpTransport, OfflineTransport, RecordedTransport, DISCDB, TMDB,
+};
 use lazymkv_core::disc::bdmt_name;
 use lazymkv_core::fingerprint::content_hash;
 use lazymkv_core::ipc::Notification;
 use lazymkv_core::job::{Action, Event, Tool};
+use lazymkv_core::lookup::discdb::parse_dischash;
 use lazymkv_core::lookup::name::disc_name;
+use lazymkv_core::lookup::tmdb::TmdbKind;
 use lazymkv_core::record::{JobRecord, Transition, TuningCopy};
 use lazymkv_core::snapshot::{disc_meta, unit_key_file};
 use lazymkv_core::testsupport::{default_profile_xml, ustar_build};
@@ -446,6 +450,8 @@ pub struct Harness {
     data: PathBuf,
     staging: PathBuf,
     library: PathBuf,
+    /// `<root>/library/shows`, the `tv_root` of `with_shows`, which alone makes it (phase 4 design part 7.1).
+    shows: PathBuf,
     /// `<root>/tuning`, every engine's `tuning_root` (spec 7, design part 7.5).
     tuning: PathBuf,
     volumes: PathBuf,
@@ -455,6 +461,8 @@ pub struct Harness {
     disc: Option<(String, Value)>,
     /// Whether a scan waits for the recorded lookups' files (R23.2), shared with the `TestGuard`.
     lookups_wait: Arc<AtomicBool>,
+    /// The lookup URLs a scan waits for, shared with the `TestGuard`; `answer_disc` adds a disc's own.
+    lookup_urls: SharedUrls,
     /// `on_spawn`'s actions, shared with the `TestGuard`.
     spawn_hooks: SpawnHooks,
     /// Every `Spawn` the `TestGuard` saw, in order; empty for `new_scripted`.
@@ -576,14 +584,23 @@ impl Harness {
     ///
     /// Everything else is as `new_scripted`. Def: T23. Use: T23 to T29.
     pub fn new(fake_tool: &Path, scenarios: &[&str], settings: Value) -> Harness {
-        let harness = Harness::prepared(fake_tool, scenarios, settings);
+        let harness = Harness::prepared(fake_tool, scenarios, settings, false);
+        harness.start();
+        harness
+    }
+
+    /// As `new`, with the Shows folder `shows()` made and set as `tv_root` among the harness defaults, so a key
+    /// `tv_root` of `settings` still replaces it (phase 4 design part 7.1, T42-R19). Def: phase 4 pull request 2.
+    pub fn with_shows(fake_tool: &Path, scenarios: &[&str], settings: Value) -> Harness {
+        let harness = Harness::prepared(fake_tool, scenarios, settings, true);
         harness.start();
         harness
     }
 
     /// `new`'s harness before its engine starts: the scratch folders, the scenario and stand-in copies, the recorded
-    /// transport and the `TestGuard` (`new`, `new_native`).
-    fn prepared(fake_tool: &Path, scenarios: &[&str], settings: Value) -> Harness {
+    /// transport and the `TestGuard` (`new`, `with_shows`, `new_native`); with `shows`, the Shows folder made and set
+    /// as `tv_root` among the defaults.
+    fn prepared(fake_tool: &Path, scenarios: &[&str], settings: Value, shows: bool) -> Harness {
         let folders = Folders::make();
         let tools = folders.root.join("tools");
         let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("corpus").join("scenarios");
@@ -628,12 +645,17 @@ impl Harness {
         };
         let mut defaults = folders.defaults();
         defaults["tool_paths"] = Value::Object(tool_paths);
+        if shows {
+            fs::create_dir_all(&folders.shows).expect("the harness makes its Shows folder");
+            defaults["tv_root"] = Value::String(folders.shows.display().to_string());
+        }
         let lookups_wait = Arc::new(AtomicBool::new(true));
+        let lookup_urls: SharedUrls = Arc::new(Mutex::new(WaitedUrls { scenario: urls, discs: BTreeMap::new() }));
         let spawn_hooks = SpawnHooks::default();
         let spawns = Arc::new(Mutex::new(Vec::new()));
         let guard = TestGuard {
             wait: Arc::clone(&lookups_wait),
-            urls,
+            urls: Arc::clone(&lookup_urls),
             hooks: Arc::clone(&spawn_hooks),
             spawns: Arc::clone(&spawns),
             inner: native_guard(),
@@ -646,6 +668,7 @@ impl Harness {
             tools,
             disc,
             lookups_wait,
+            lookup_urls,
             spawn_hooks,
             spawns,
             ctl,
@@ -964,6 +987,58 @@ impl Harness {
         content_hash(&files).expect("a synthetic volume has a fingerprint")
     }
 
+    /// Records the lookup answers of `disc`, built as `insert` builds it (T42-R19): its fingerprint URL answers
+    /// `discdb_body` with 200, its disc ID URL 404, and each search of its name (the cleaned name, and the tagged one
+    /// when the two differ once folded) the merged scenarios' `tmdb-search-empty.json` with 200. A synthetic disc's
+    /// lookups are otherwise unrecorded, so this is how a test gives the season's second disc its own TheDiscDB answer.
+    /// A scan of `disc` then waits for the status lines of these lookups in place of the scenarios' (Ruling T4-R1):
+    /// `dischash`, `discid` when the disc has an ID, its searches, the record `discdb_body` names, and for a show the
+    /// season of the disc's name, or the scenarios' seasons when the name gives none. The record and its seasons are
+    /// for the test to answer. Def: phase 4 pull request 2.
+    pub fn answer_disc(&self, disc: &str, discdb_body: &str) {
+        self.deliver();
+        let root = self.volume(disc);
+        let files = list_files(&root).expect("the harness lists its volume");
+        let unit_key = unit_key_file(&files).and_then(|key| fs::read(root.join(&key.path)).ok());
+        let label = match self.disc.as_ref().filter(|(name, _)| name == disc) {
+            Some((_, spec)) => label_of(spec),
+            None => disc.to_ascii_uppercase(),
+        };
+        let meta = disc_meta(&files, &label, unit_key.as_deref(), 0);
+        let bdmt = fs::read_to_string(root.join("BDMV/META/DL/bdmt_eng.xml")).ok().and_then(|text| bdmt_name(&text));
+        let name = disc_name(bdmt.as_deref(), Some(&label)).expect("the disc has a name");
+        let fingerprint = meta.fingerprint.expect("the disc has a fingerprint");
+        self.http.answer(&dischash_url(&fingerprint), 200, discdb_body.as_bytes());
+        if let Some(disc_id) = &meta.disc_id {
+            self.http.answer(&discid_url(disc_id), 404, b"");
+        }
+        let empty = self.tools.join("tmdb-search-empty.json");
+        let empty = fs::read(&empty).unwrap_or_else(|error| panic!("{}: {error}", empty.display()));
+        self.http.answer(&search_url(&name.cleaned), 200, &empty);
+        if name.has_tagged_form() {
+            self.http.answer(&search_url(&name.tagged), 200, &empty);
+        }
+        let mut waited = lock(&self.lookup_urls);
+        let mut keys = BTreeSet::from(["dischash".to_string()]);
+        if meta.disc_id.is_some() {
+            keys.insert("discid".to_string());
+        }
+        let record = parse_dischash(discdb_body, disc).ok().flatten().and_then(|record| record.tmdb_identity());
+        if let Some(record) = record {
+            keys.insert(format!("tmdb {}/{}", record.kind.as_str(), record.id));
+            if record.kind == TmdbKind::Tv {
+                match name.season {
+                    Some(n) => {
+                        keys.insert(format!("season-{n}"));
+                    }
+                    None => keys.extend(waited.scenario.keys.iter().filter(|key| key.starts_with("season-")).cloned()),
+                }
+            }
+        }
+        let searches = if name.has_tagged_form() { 2 } else { 1 };
+        waited.discs.insert(fingerprint, LookupUrls { keys, searches });
+    }
+
     /// The job folders holding a state.json, sorted (design part 7.3). Def: T22. Use: T22 to T29.
     pub fn job_ids(&self) -> Vec<String> {
         self.deliver();
@@ -1117,6 +1192,13 @@ impl Harness {
     pub fn library(&self) -> &Path {
         self.deliver();
         &self.library
+    }
+
+    /// The Shows folder, `<root>/library/shows`: `tv_root` and made for a harness of `with_shows`, never made
+    /// otherwise (phase 4 design part 7.1, T42-R19). Def: phase 4 pull request 2.
+    pub fn shows(&self) -> PathBuf {
+        self.deliver();
+        self.shows.clone()
     }
 
     /// `<data>/jobs/<id>` (design part 7.1). Def: T22. Use: T22 to T29.
@@ -1491,7 +1573,7 @@ impl Harness {
     /// `new_native`'s body; `webhook_sink` leaves `NativeOptions.notify` None (`new_native_with_webhook_sink`).
     fn native_with(fake_tool: &Path, scenarios: &[&str], settings: Value, pipe: &str, webhook_sink: bool) -> Harness {
         let slot = NativeSlot::take();
-        let mut harness = Harness::prepared(fake_tool, scenarios, settings);
+        let mut harness = Harness::prepared(fake_tool, scenarios, settings, false);
         harness.native_slot = Some(slot);
         let name = pipe.strip_prefix(r"\\.\pipe\").unwrap_or_else(|| panic!("{pipe} is not a pipe's name"));
         let mutex = format!(r"Global\{name}");
@@ -1669,12 +1751,13 @@ impl Drop for Harness {
 }
 
 /// The harness's scratch folders, `<temp>/engine-harness-<pid>-<n>/{data, staging, library/Movies, tuning, volumes}`,
-/// made empty (PF-2 names the root).
+/// made empty (PF-2 names the root), and the path of the Shows folder `library/shows`, made only by `with_shows`.
 struct Folders {
     root: PathBuf,
     data: PathBuf,
     staging: PathBuf,
     library: PathBuf,
+    shows: PathBuf,
     tuning: PathBuf,
     volumes: PathBuf,
 }
@@ -1689,6 +1772,7 @@ impl Folders {
             data: root.join("data"),
             staging: root.join("staging"),
             library: root.join("library").join("Movies"),
+            shows: root.join("library").join("shows"),
             tuning: root.join("tuning"),
             volumes: root.join("volumes"),
             root,
@@ -1722,11 +1806,13 @@ impl Folders {
             data: self.data,
             staging: self.staging,
             library: self.library,
+            shows: self.shows,
             tuning: self.tuning,
             volumes: self.volumes,
             tools: runner.tools,
             disc: runner.disc,
             lookups_wait: runner.lookups_wait,
+            lookup_urls: runner.lookup_urls,
             spawn_hooks: runner.spawn_hooks,
             spawns: runner.spawns,
             ctl: runner.ctl,
@@ -1793,6 +1879,8 @@ struct Runner {
     tools: PathBuf,
     disc: Option<(String, Value)>,
     lookups_wait: Arc<AtomicBool>,
+    /// The `TestGuard`'s lookup URLs.
+    lookup_urls: SharedUrls,
     spawn_hooks: SpawnHooks,
     /// The `TestGuard`'s list of spawns.
     spawns: Arc<Mutex<Vec<Spawn>>>,
@@ -1816,6 +1904,7 @@ impl Runner {
             tools,
             disc: None,
             lookups_wait: Arc::new(AtomicBool::new(true)),
+            lookup_urls: SharedUrls::default(),
             spawn_hooks: SpawnHooks::default(),
             spawns: Arc::default(),
             ctl: None,
@@ -1844,8 +1933,8 @@ impl Runner {
 struct TestGuard {
     /// `scan_waits_for_lookups`.
     wait: Arc<AtomicBool>,
-    /// The lookup URLs of the merged `http.json` by kind; empty waits for nothing.
-    urls: LookupUrls,
+    /// The lookup URLs of the merged `http.json` by kind, and those `answer_disc` gave a disc; empty waits for nothing.
+    urls: SharedUrls,
     /// `Harness::on_spawn`'s actions.
     hooks: SpawnHooks,
     /// Every spawn asked for, in order (`Harness::spawns`).
@@ -1869,10 +1958,12 @@ impl ProcessGuard for TestGuard {
         }
         let scan = spawn.args.iter().any(|arg| arg == "info");
         let profile = spawn.args.iter().find_map(|arg| arg.strip_prefix("--profile="));
-        if let (true, Some(profile)) = (scan && !self.urls.is_empty() && self.wait.load(Ordering::SeqCst), profile) {
-            let status = Path::new(profile).parent().map(|folder| folder.join("lookup-status.txt"));
+        let folder = profile.and_then(|profile| Path::new(profile).parent());
+        if let (true, Some(folder)) = (scan && self.wait.load(Ordering::SeqCst), folder) {
+            let urls = lock(&self.urls).of_job(folder);
+            let status = folder.join("lookup-status.txt");
             let deadline = Instant::now() + LOOKUP_WAIT_CAP;
-            while !status.as_deref().is_some_and(|status| answered(status, &self.urls)) && Instant::now() < deadline {
+            while !urls.is_empty() && !answered(&status, &urls) && Instant::now() < deadline {
                 thread::sleep(POLL);
             }
         }
@@ -1880,9 +1971,33 @@ impl ProcessGuard for TestGuard {
     }
 }
 
+/// The lookup URLs a scan waits for (Ruling T4-R1): the merged `http.json`'s, and, by fingerprint, those
+/// `Harness::answer_disc` gave a disc, which a scan of that disc waits for instead.
+#[derive(Debug, Default)]
+struct WaitedUrls {
+    /// The merged `http.json`'s.
+    scenario: LookupUrls,
+    /// A disc's own, by its fingerprint.
+    discs: BTreeMap<String, LookupUrls>,
+}
+
+/// The `WaitedUrls` the harness and its `TestGuard` share.
+type SharedUrls = Arc<Mutex<WaitedUrls>>;
+
+impl WaitedUrls {
+    /// The URLs a scan in the job folder `folder` waits for: the disc's own when its `meta.json` names a fingerprint
+    /// `answer_disc` gave, else the scenarios'.
+    fn of_job(&self, folder: &Path) -> LookupUrls {
+        let meta = fs::read(folder.join("meta.json")).ok();
+        let meta: Option<Value> = meta.and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        let fingerprint = meta.as_ref().and_then(|meta| meta["fingerprint"].as_str());
+        fingerprint.and_then(|fingerprint| self.discs.get(fingerprint)).unwrap_or(&self.scenario).clone()
+    }
+}
+
 /// The lookup URLs of a merged `http.json` by the status line each needs (Ruling T4-R1): the keys that need a line
 /// of their own, and the number of distinct search URLs, each needing one line of the search family.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct LookupUrls {
     /// `dischash`, `discid`, `tmdb <kind>/<id>` and `season-<n>`.
     keys: BTreeSet<String>,

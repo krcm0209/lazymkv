@@ -15,6 +15,7 @@ use lazymkv_core::ipc::{read_reply, Reply, CANCELLED, MAX_LINE_BYTES};
 use lazymkv_core::job::{Action, Event, Failure, FailureClass, Held, NotifyEvent, State, WaitReason};
 use lazymkv_core::lookup::name::disc_name;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+use lazymkv_core::plan::tv::{AssignedEpisode, SeasonSession};
 use lazymkv_core::plan::Mode;
 use lazymkv_core::record::{JobRecord, TuningCopy, JOB_FORMAT};
 use lazymkv_core::review::ReviewReason;
@@ -2587,7 +2588,7 @@ fn the_engine_runs_the_makemkv_check_at_start_into_the_snapshot() {
     assert_eq!(makemkv["busy"], json!(false));
     let names: Vec<&str> = snapshot["selftest"]["checks"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
     assert_eq!(names, ["makemkvcon", "mkvmerge", "ffprobe", "ffmpeg", "java", "staging_root", "tuning_root",
-                       "movies_root", "tmdb_token", "ha_webhook_url", "webhook_url"]);
+                       "movies_root", "tv_root", "tmdb_token", "ha_webhook_url", "webhook_url"]);
     assert!(h.http().connects().is_empty(), "a start opens no connection (S80)");
 }
 
@@ -2992,6 +2993,21 @@ fn a_selftest_probes_each_library_root_inside_lazymkv_partial() {
     for name in ["staging_root", "tuning_root", "movies_root"] { assert_eq!(check(&result, name)["ok"], json!(true), "{name}"); }
     assert!(h.library().join(".lazymkv-partial").is_dir());
     let left: Vec<_> = fs::read_dir(h.library()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left, vec![std::ffi::OsString::from(".lazymkv-partial")]);
+}
+
+/// T42-R16: a set `tv_root` is probed inside its `.lazymkv-partial`, and nothing else is left in the Shows folder.
+#[test]
+fn a_selftest_probes_the_shows_folder_when_it_is_set() {
+    let h = Harness::with_shows(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &["movie-direct"], settings());
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let result = c.ok("run_selftest", Value::Null);
+    let found = check(&result, "tv_root");
+    assert_eq!(found["ok"], json!(true), "{found}");
+    assert_eq!(found["path"], json!(h.shows().to_str().unwrap()));
+    assert!(h.shows().join(".lazymkv-partial").is_dir());
+    let left: Vec<_> = fs::read_dir(h.shows()).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(left, vec![std::ffi::OsString::from(".lazymkv-partial")]);
 }
 
@@ -3667,4 +3683,140 @@ fn a_new_token_reaches_the_next_round_without_a_restart() {
         let text = fs::read_to_string(&path).unwrap();
         assert!(!text.contains("token-sentinel-5d2e") && !text.contains("token-sentinel-2b9c"), "{}", path.display());
     }
+}
+
+// ---- Season sessions: `sessions` and `session_action` (phase 4 design, part 12; T42-R11 to T42-R13) ----
+
+/// A session of `show` and season 1 holding `episodes` of a made-up disc.
+fn made_up_session(show: i64, episodes: &[u32]) -> SeasonSession {
+    let mut session = SeasonSession::new(show, 1, Some(8));
+    session.discs.push("STANDIN-SESSION-DISC".to_string());
+    for (title, &episode) in (1..).zip(episodes) {
+        session.assigned.push(AssignedEpisode { episode, fingerprint: "STANDIN-SESSION-DISC".to_string(), title });
+    }
+    session
+}
+
+/// Writes `session` to `<data>/sessions/` as the engine's store does; the file's path.
+fn store_made_up(h: &Harness, session: &SeasonSession) -> std::path::PathBuf {
+    let mut value = json!({"format": "lazymkv session v1"});
+    value.as_object_mut().unwrap().extend(serde_json::to_value(session).unwrap().as_object().unwrap().clone());
+    let dir = h.data().join("sessions");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(session.file_name());
+    fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+    path
+}
+
+#[test]
+fn sessions_lists_every_stored_session() {
+    let h = scripted(vec![]);
+    store_made_up(&h, &made_up_session(900202, &[1]));
+    store_made_up(&h, &made_up_session(900201, &[1, 2, 4]));
+    fs::write(h.data().join("sessions").join("900300-s01.json"), "{ not JSON").unwrap();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let rows = c.ok("sessions", Value::Null);
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert_eq!(rows[0], json!({
+        "id": "900201-s01", "show_id": 900201, "show": null, "season": 1, "episodes": [1, 2, 4], "count": 8,
+        "discs": 1, "closed": false
+    }));
+    assert_eq!(rows[1]["id"], json!("900202-s01"));
+    assert_eq!((rows[2]["id"].clone(), rows[2].as_object().unwrap().len()), (json!("900300-s01"), 2));
+    assert!(!rows[2]["error"].as_str().unwrap().is_empty(), "{rows:?}");
+    assert!(!Value::Array(rows.clone()).to_string().contains("STANDIN-SESSION-DISC"));
+}
+
+#[test]
+fn session_action_close_closes_and_is_ok_twice() {
+    let h = scripted(vec![]);
+    let path = store_made_up(&h, &made_up_session(900201, &[1, 2]));
+    let mut c = Client::open(&h);
+    c.snapshot();
+    assert_eq!(c.ok("session_action", json!({"id": "900201-s01", "action": "close"})), Value::Null);
+    let closed = fs::read(&path).unwrap();
+    let stored: Value = serde_json::from_slice(&closed).unwrap();
+    assert_eq!((&stored["closed"], &stored["assigned"].as_array().unwrap().len()), (&json!(true), &2));
+    assert_eq!(c.ok("session_action", json!({"id": "900201-s01", "action": "close"})), Value::Null);
+    assert_eq!(fs::read(&path).unwrap(), closed, "closing a closed session writes nothing");
+    assert_eq!(c.ok("sessions", Value::Null)[0]["closed"], json!(true));
+}
+
+#[test]
+fn session_action_forget_deletes_the_file_and_touches_no_job() {
+    let h = scripted(vec![]);
+    let job = seed_filed(&h, 4, 1_792_800_000);
+    h.restart();
+    let before = fs::read(h.job_dir(&job).join("state.json")).unwrap();
+    let kept = store_made_up(&h, &made_up_session(900202, &[1]));
+    let path = store_made_up(&h, &made_up_session(900201, &[1, 2]));
+    let mut c = Client::open(&h);
+    c.snapshot();
+    assert_eq!(c.ok("session_action", json!({"id": "900201-s01", "action": "forget"})), Value::Null);
+    assert!(!path.exists() && kept.exists());
+    assert_eq!(c.err("session_action", json!({"id": "900201-s01", "action": "forget"})), "no session 900201-s01");
+    h.settle();
+    assert_eq!(fs::read(h.job_dir(&job).join("state.json")).unwrap(), before);
+    assert_eq!(h.record(&job).state, State::Filed);
+}
+
+/// Review Focus 2: an ID that is not a stored session is refused with sentence 8, and nothing outside `sessions\`
+/// is touched.
+#[test]
+fn session_action_refuses_an_id_that_is_not_stored() {
+    let h = scripted(vec![]);
+    let stored = store_made_up(&h, &made_up_session(900201, &[1]));
+    let outside = h.data().join("900201-s01.json");
+    fs::write(&outside, "outside").unwrap();
+    fs::write(h.data().join("x"), "outside").unwrap();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let ids = [
+        r"..\x", "../x", "../900201-s01", r"..\900201-s01", r"C:\Windows\x", "/etc/x", "", "900201-s01.json",
+        "900201-s1", "900201-S01", "900201", "900999-s01", "99999999999999999999999-s01", "900201-s01 ", "*",
+    ];
+    for id in ids {
+        for action in ["close", "forget"] {
+            let answer = c.err("session_action", json!({"id": id, "action": action}));
+            assert_eq!(answer, format!("no session {id}"), "{action} {id:?}");
+        }
+    }
+    assert!(stored.exists(), "the stored session is still there");
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "outside");
+    assert_eq!(fs::read_to_string(h.data().join("x")).unwrap(), "outside");
+    assert_eq!(c.ok("sessions", Value::Null).as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn session_action_refuses_another_action() {
+    let h = scripted(vec![]);
+    let path = store_made_up(&h, &made_up_session(900201, &[1]));
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let words = "session_action takes close or forget, not";
+    assert_eq!(c.err("session_action", json!({"id": "900201-s01", "action": "frob"})), format!("{words} frob"));
+    assert_eq!(c.err("session_action", json!({"id": "900201-s01", "action": "Close"})), format!("{words} Close"));
+    assert_eq!(c.err("session_action", json!({"id": "no-such", "action": ""})), format!("{words} "));
+    assert!(path.exists());
+    assert_eq!(c.ok("sessions", Value::Null)[0]["closed"], json!(false));
+}
+
+/// T42-R11: a file that does not read is listed, cannot be closed, and `forget` removes it. No job is touched.
+#[test]
+fn forget_removes_a_file_that_does_not_read() {
+    let h = scripted(vec![]);
+    let dir = h.data().join("sessions");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("900201-s01.json");
+    fs::write(&path, "{ not JSON").unwrap();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    assert_eq!(c.ok("sessions", Value::Null)[0]["id"], json!("900201-s01"));
+    assert_eq!(c.err("session_action", json!({"id": "900201-s01", "action": "close"})), "no session 900201-s01");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "{ not JSON", "close never overwrites it");
+    assert_eq!(c.ok("session_action", json!({"id": "900201-s01", "action": "forget"})), Value::Null);
+    assert!(!path.exists());
+    assert!(c.ok("sessions", Value::Null).as_array().unwrap().is_empty());
 }

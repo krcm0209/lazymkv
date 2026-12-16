@@ -731,15 +731,15 @@ fn record_to_fetch_prefers_the_entry_kind_and_year() {
         ("tv", 1003, "Example Film", "Example Film", "2020-01-24"),
     ]);
     let inputs = LookupInputs { discdb_by_fingerprint: Some(&fingerprint), search: Some(&results), ..LookupInputs::default() };
-    assert_eq!(record_to_fetch(&inputs), Some(movie(1001)));
-    assert_eq!(record_to_fetch(&inputs), identify(&inputs, Kind::Tv, &RuntimeFacts::default(), &Settings::default()).tmdb);
+    assert_eq!(record_to_fetch(&inputs, None), Some(movie(1001)));
+    assert_eq!(record_to_fetch(&inputs, None), identify(&inputs, Kind::Tv, &RuntimeFacts::default(), &Settings::default()).tmdb);
     // Two results of TheDiscDB's kind and year stay ambiguous: no record is fetched.
     let several = search(&[
         ("movie", 1001, "Example Film", "Example Film", "1986-05-09"),
         ("movie", 1004, "Example Film", "Example Film", "1986-11-01"),
     ]);
     let inputs = LookupInputs { discdb_by_fingerprint: Some(&fingerprint), search: Some(&several), ..LookupInputs::default() };
-    assert_eq!(record_to_fetch(&inputs), None);
+    assert_eq!(record_to_fetch(&inputs, None), None);
 }
 
 #[test]
@@ -754,7 +754,7 @@ fn record_to_fetch_takes_thediscdbs_tmdb_id_before_any_search() {
         search: Some(&results),
         ..LookupInputs::default()
     };
-    assert_eq!(record_to_fetch(&inputs), Some(movie(245891)));
+    assert_eq!(record_to_fetch(&inputs, None), Some(movie(245891)));
 }
 
 #[test]
@@ -766,8 +766,8 @@ fn record_to_fetch_names_the_reviewed_identity_then_the_remembered_one() {
         remembered: Some(movie(8)),
         ..LookupInputs::default()
     };
-    assert_eq!(record_to_fetch(&both), Some(movie(7)));
-    assert_eq!(record_to_fetch(&LookupInputs { reviewed: None, ..both }), Some(movie(8)));
+    assert_eq!(record_to_fetch(&both, None), Some(movie(7)));
+    assert_eq!(record_to_fetch(&LookupInputs { reviewed: None, ..both }, None), Some(movie(8)));
 }
 
 #[test]
@@ -775,8 +775,8 @@ fn record_to_fetch_takes_the_one_plausible_result_of_the_name_search() {
     let name = label("JOHN_WICK_UHD");
     let results = search(&JOHN_WICK_RESULTS);
     let inputs = LookupInputs { name: Some(&name), search: Some(&results), ..LookupInputs::default() };
-    assert_eq!(record_to_fetch(&inputs), Some(movie(245891)));
-    assert_eq!(record_to_fetch(&inputs), identify(&inputs, Kind::Movie, &RuntimeFacts::default(), &Settings::default()).tmdb);
+    assert_eq!(record_to_fetch(&inputs, None), Some(movie(245891)));
+    assert_eq!(record_to_fetch(&inputs, None), identify(&inputs, Kind::Movie, &RuntimeFacts::default(), &Settings::default()).tmdb);
 }
 
 #[test]
@@ -787,10 +787,10 @@ fn record_to_fetch_fetches_nothing_for_several_plausible_results_a_generic_name_
         ("movie", 1002, "Example Film", "Example Film", "2021-03-01"),
     ]);
     // Two films of the name: no result is the one film among TV entries (ruling A2), so nothing is fetched.
-    assert_eq!(record_to_fetch(&LookupInputs { name: Some(&name), search: Some(&both), ..LookupInputs::default() }), None);
+    assert_eq!(record_to_fetch(&LookupInputs { name: Some(&name), search: Some(&both), ..LookupInputs::default() }, None), None);
     let generic = label("LOGICAL_VOLUME_ID");
-    assert_eq!(record_to_fetch(&LookupInputs { name: Some(&generic), search: Some(&both), ..LookupInputs::default() }), None);
-    assert_eq!(record_to_fetch(&LookupInputs { name: Some(&name), ..LookupInputs::default() }), None);
+    assert_eq!(record_to_fetch(&LookupInputs { name: Some(&generic), search: Some(&both), ..LookupInputs::default() }, None), None);
+    assert_eq!(record_to_fetch(&LookupInputs { name: Some(&name), ..LookupInputs::default() }, None), None);
 }
 
 #[test]
@@ -804,7 +804,7 @@ fn record_to_fetch_takes_the_one_film_among_tv_entries_and_nothing_else_of_sever
     let show_b = ("tv", 1004, "Example Film", "Example Film", "1999-09-09");
     let fetched = |results: &[(&str, i64, &str, &str, &str)]| {
         let answer = search(results);
-        record_to_fetch(&LookupInputs { name: Some(&name), search: Some(&answer), ..LookupInputs::default() })
+        record_to_fetch(&LookupInputs { name: Some(&name), search: Some(&answer), ..LookupInputs::default() }, None)
     };
     assert_eq!(fetched(&[film_a, show_a]), Some(movie(1001)));
     assert_eq!(fetched(&[show_a, film_a, show_b]), Some(movie(1001)));
@@ -813,6 +813,61 @@ fn record_to_fetch_takes_the_one_film_among_tv_entries_and_nothing_else_of_sever
     assert_eq!(fetched(&[film_a, film_b, show_a]), None);
     assert_eq!(fetched(&[film_a]), Some(movie(1001)));
     assert_eq!(fetched(&[show_a]), Some(tv(1003)));
+}
+
+/// `record_to_fetch` over a name search with these results (made up), for `kind`.
+fn fetched_with(kind: Option<Kind>, results: &[(&str, i64, &str, &str, &str)]) -> Option<TmdbIdentity> {
+    let name = label("EXAMPLE_FILM");
+    let answer = search(results);
+    record_to_fetch(&LookupInputs { name: Some(&name), search: Some(&answer), ..LookupInputs::default() }, kind)
+}
+
+const FILM_A: (&str, i64, &str, &str, &str) = ("movie", 1001, "Example Film", "Example Film", "1986-05-09");
+const FILM_B: (&str, i64, &str, &str, &str) = ("movie", 1002, "Example Film", "Example Film", "2021-03-01");
+const SHOW_A: (&str, i64, &str, &str, &str) = ("tv", 1003, "Example Film", "Example Film", "2020-01-24");
+const SHOW_B: (&str, i64, &str, &str, &str) = ("tv", 1004, "Example Film", "Example Film", "1999-09-09");
+
+#[test]
+fn a_tv_kind_takes_the_one_show_among_films() {
+    // T42-R14: once the plan gives the kind TV, the one show among films is the record to fetch.
+    assert_eq!(fetched_with(Some(Kind::Tv), &[FILM_A, SHOW_A]), Some(tv(1003)));
+    assert_eq!(fetched_with(Some(Kind::Tv), &[FILM_A, SHOW_A, FILM_B]), Some(tv(1003)));
+}
+
+#[test]
+fn a_tv_kind_with_two_shows_keeps_todays_choice() {
+    assert_eq!(fetched_with(Some(Kind::Tv), &[SHOW_A, FILM_A, SHOW_B]), Some(movie(1001)));
+    assert_eq!(fetched_with(Some(Kind::Tv), &[SHOW_A, SHOW_B]), None);
+}
+
+#[test]
+fn a_movie_kind_and_no_kind_keep_todays_choice() {
+    assert_eq!(fetched_with(Some(Kind::Movie), &[FILM_A, SHOW_A]), Some(movie(1001)));
+    assert_eq!(fetched_with(None, &[FILM_A, SHOW_A]), Some(movie(1001)));
+}
+
+#[test]
+fn one_plausible_result_is_taken_whatever_the_kind() {
+    for kind in [None, Some(Kind::Movie), Some(Kind::Tv)] {
+        assert_eq!(fetched_with(kind, &[FILM_A]), Some(movie(1001)), "{kind:?}");
+        assert_eq!(fetched_with(kind, &[SHOW_A]), Some(tv(1003)), "{kind:?}");
+    }
+}
+
+#[test]
+fn a_reviewed_a_remembered_and_a_discdb_identity_win_whatever_the_kind() {
+    let name = label("EXAMPLE_FILM");
+    let results = search(&[FILM_A, SHOW_A]);
+    let fingerprint = by_fingerprint(JOHN_WICK_UHD_BY_FINGERPRINT);
+    let searched = LookupInputs { name: Some(&name), search: Some(&results), ..LookupInputs::default() };
+    let reviewed = LookupInputs { reviewed: Some(movie(7)), ..searched.clone() };
+    let remembered = LookupInputs { remembered: Some(movie(8)), ..searched.clone() };
+    let discdb = LookupInputs { discdb_by_fingerprint: Some(&fingerprint), ..searched.clone() };
+    for kind in [None, Some(Kind::Movie), Some(Kind::Tv)] {
+        assert_eq!(record_to_fetch(&reviewed, kind), Some(movie(7)), "{kind:?}");
+        assert_eq!(record_to_fetch(&remembered, kind), Some(movie(8)), "{kind:?}");
+        assert_eq!(record_to_fetch(&discdb, kind), Some(movie(245891)), "{kind:?}");
+    }
 }
 
 #[test]
@@ -1183,8 +1238,8 @@ fn two_films_and_a_tv_entry_stay_step_5_on_a_film_disc() {
 
 #[test]
 fn a_tv_disc_whose_name_a_film_shares_stays_step_5_with_only_the_films_record() {
-    // The chain fetched the film's record (record_to_fetch is film-only); the structure says TV, so the TV entry is
-    // picked, and no record of it is in hand for its runtime check.
+    // The chain fetched the film's record (record_to_fetch without a kind is film-only); the structure says TV, so the
+    // TV entry is picked, and no record of it is in hand for its runtime check.
     let name = label("EXAMPLE_FILM");
     let results = film_and_show();
     let record = movie_record(1001, "Example Film", "1986-05-09", Some(100));
@@ -1237,7 +1292,7 @@ fn record_to_fetch_and_identify_agree_on_a_film_whose_name_a_tv_entry_shares() {
     let name = label("EXAMPLE_FILM");
     let results = film_and_show();
     let inputs = LookupInputs { name: Some(&name), search: Some(&results), ..LookupInputs::default() };
-    assert_eq!(record_to_fetch(&inputs), identify(&inputs, Kind::Movie, &features(&[6000]), &Settings::default()).tmdb);
+    assert_eq!(record_to_fetch(&inputs, None), identify(&inputs, Kind::Movie, &features(&[6000]), &Settings::default()).tmdb);
 }
 
 #[test]

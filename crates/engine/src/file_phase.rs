@@ -19,6 +19,7 @@ use lazymkv_core::lookup::{search_queries, LookupInputs};
 use lazymkv_core::lookup::tmdb::TmdbRecord;
 use lazymkv_core::naming::{edition_label, NamedPath};
 use lazymkv_core::plan::movie::{LibraryFacts, THEATRICAL_CUT};
+use lazymkv_core::plan::season::plan_seasons;
 use lazymkv_core::plan::{refresh_identity, Plan};
 use lazymkv_core::recording::files::{FfprobeStreams, MkvmergeIdent, Selection};
 use lazymkv_core::recording::{read_text, text_mode, Encoding, Errors, Tree};
@@ -32,14 +33,14 @@ use lazymkv_dev::cmd::decide::{
     audio_section, read_decide_inputs, read_level_md5, read_subs, read_unread, rec_folder, replay_answers,
     replay_remembered, subtitle_section, DecideInputs, FileFacts, PlanEntry, RipLogText,
 };
-use lazymkv_dev::cmd::plan::{plan_doc, replay_overrides, PlanOptions, PlanSource};
+use lazymkv_dev::cmd::plan::{plan_doc, read_sessions, replay_overrides, PlanOptions, PlanSource};
 use lazymkv_dev::evidence::{resolve_recording, Ctx};
 use lazymkv_platform::{write_atomic, ShareConnector};
 use serde_json::Value;
 
 use crate::arrival::{chain_inputs, reviewed_identity};
 use crate::owner::JobContext;
-use crate::steps::{bounded_listing, Unlisted};
+use crate::steps::{bounded_listing, Unlisted, SESSIONS_COPY};
 use crate::staged::tuning_dir;
 use crate::store::STATE_FILE;
 
@@ -295,11 +296,13 @@ pub(crate) fn put_back_with(
 
 /// The replay files of a job folder as `lazymkv-dev plan` and `decide` take them (design part 7.1):
 /// `settings.json`, `tmdb-search.json`, `tmdb-record.json`, `remembered.json`, the owner's answers `review.json`
-/// (`REVIEW_FILE`, as `--overrides`; phase 3 design, part 6.4) and the job's record `state.json` (as `--again`, whose
-/// plan is the earlier plan when the answers change the plan; T34-R6), each its absolute path in the job folder, given
-/// only when the file exists. The `command` relay gives the child the same files (design part 9.5), `state.json` only
-/// once phase 3 pull request 4's Task 14 hands it on. Def: T24, P3-T7. Use: T24, T3-22, P3-T8, P3-T12, P3-T16.
-/// Changed: phase 3 pull request 4, Task 7 (`again`).
+/// (`REVIEW_FILE`, as `--overrides`; phase 3 design, part 6.4), the job's record `state.json` (as `--again`, whose
+/// plan is the earlier plan when the answers change the plan; T34-R6) and `sessions.json` (as `--sessions`; T42-R20),
+/// each its absolute path in the job folder, given only when the file exists. A `sessions.json` that does not read
+/// (`read_sessions`) is left out, as a session is advice only (Z4-2): no job fails for it. The `command` relay gives
+/// the child the same files (design part 9.5), `state.json` only once phase 3 pull request 4's Task 14 hands it on.
+/// Def: T24, P3-T7. Use: T24, T3-22, P3-T8, P3-T12, P3-T16.
+/// Changed: phase 3 pull request 4, Task 7 (`again`); phase 4 pull request 2 (`sessions`).
 pub(crate) fn replay_options(job_dir: &Path) -> PlanOptions {
     let given = |name: &str| Some(job_dir.join(name)).filter(|path| path.is_file());
     PlanOptions {
@@ -309,6 +312,7 @@ pub(crate) fn replay_options(job_dir: &Path) -> PlanOptions {
         remembered: given("remembered.json"),
         overrides: given(REVIEW_FILE),
         again: given(STATE_FILE),
+        sessions: given(SESSIONS_COPY).filter(|path| read_sessions(&Ctx::from_process(), path).is_ok()),
     }
 }
 
@@ -521,19 +525,31 @@ pub(crate) fn library_unread(path: &NamedPath, error: &io::Error) -> String {
 /// share that does not answer is Err(`<folder> did not answer within <n> s`) after the limit, `<folder>` being the
 /// same film's folder, with `timed_out` set: Decide then waits for the share (T35-E28). Every other error has
 /// `timed_out` unset.
-/// Def: T24, its errors T3-18, its bound T35-6. Use: T24, T35-6. Changed: whole-branch review B1.
+///
+/// Changed (T42-R17, Z4-19): with `episode`, the title is filed as an episode, and only `path_collision` is read: the
+/// final path's metadata (and `is_own`'s of the same path). No folder is listed, since an episode has no edition, and
+/// every other fact is its default. A film's read (`episode` false) is as before.
+/// Def: T24, its errors T3-18, its bound T35-6. Use: T24, T35-6. Changed: whole-branch review B1; phase 4 pull
+/// request 2 (`episode`).
 pub(crate) fn library_facts(
     shares: &Arc<dyn ShareConnector>,
     path: &NamedPath,
     style: EditionStyle,
     own: &[FiledFile],
+    episode: bool,
 ) -> Result<LibraryFacts, Unlisted> {
     let (read, owned, folder) = (path.clone(), own.to_vec(), film_folder(path));
-    bounded_listing(shares, &folder, &folder.display().to_string(), move || read_library_facts(&read, style, &owned))
+    let facts = move || read_library_facts(&read, style, &owned, episode);
+    bounded_listing(shares, &folder, &folder.display().to_string(), facts)
 }
 
-/// `library_facts`' reads, with no bound.
-fn read_library_facts(path: &NamedPath, style: EditionStyle, own: &[FiledFile]) -> Result<LibraryFacts, String> {
+/// `library_facts`' reads, with no bound; with `episode`, the final path's alone.
+fn read_library_facts(
+    path: &NamedPath,
+    style: EditionStyle,
+    own: &[FiledFile],
+    episode: bool,
+) -> Result<LibraryFacts, String> {
     let folder = film_folder(path);
     let unread = |error: io::Error| library_unread(path, &error);
     // Read without following a link, so anything at the path is seen, a dangling link included.
@@ -543,7 +559,7 @@ fn read_library_facts(path: &NamedPath, style: EditionStyle, own: &[FiledFile]) 
         Err(error) => return Err(unread(error)),
     };
     let mut facts = LibraryFacts { path_collision, ..LibraryFacts::default() };
-    let Some(film) = path.components.first() else {
+    let Some(film) = path.components.first().filter(|_| !episode) else {
         return Ok(facts);
     };
     let entries = match fs::read_dir(&folder) {
@@ -735,12 +751,14 @@ fn owed_sentences(seasons: &SeasonsFetched) -> Vec<String> {
 }
 
 /// What the book owes of an answered TV record whose copies are fresh (PR #15 review round 1, R2): when `Record` is
-/// `Answered { status: 200 }` with a record and `record_file` in hand and one or more `Season(n)` are `Pending` (any
-/// reason, so a restart that read `000` or `429` back still owes it), a copy of the record and its file and those
-/// seasons in order; else None.
-fn owed_by_book(book: &LookupBook) -> Option<(TmdbRecord, Value, Vec<u32>)> {
+/// `Answered { status: 200 }` with a record and `record_file` in hand, and one or more `Season(n)` are `Pending` (any
+/// reason, so a restart that read `000` or `429` back still owes it) or one of `plan_seasons` the record lists has no
+/// `Season(n)` state or one not asked yet (question 1 (a), T42-R3: the season answer of every season the plan names
+/// is in hand before Decide), a copy of the record and its file and those seasons in order; else None. A season
+/// answered 404 is not owed again.
+fn owed_by_book(book: &LookupBook, plan_seasons: &[u32]) -> Option<(TmdbRecord, Value, Vec<u32>)> {
     let answered = matches!(book.states.get(&Lookup::Record), Some(LookupState::Answered { status: 200 }));
-    let seasons: Vec<u32> = book
+    let mut seasons: Vec<u32> = book
         .states
         .iter()
         .filter_map(|(lookup, state)| match (lookup, state) {
@@ -748,6 +766,15 @@ fn owed_by_book(book: &LookupBook) -> Option<(TmdbRecord, Value, Vec<u32>)> {
             _ => None,
         })
         .collect();
+    if let Some(record) = &book.answers.record {
+        let never_asked = |n: &&u32| {
+            let state = book.states.get(&Lookup::Season(**n));
+            record.season(**n).is_some() && matches!(state, None | Some(LookupState::NotAsked))
+        };
+        seasons.extend(plan_seasons.iter().filter(never_asked));
+        seasons.sort_unstable();
+        seasons.dedup();
+    }
     match (&book.answers.record, &book.record_file) {
         (Some(record), Some(file)) if answered && !seasons.is_empty() => Some((record.clone(), file.clone(), seasons)),
         _ => None,
@@ -757,8 +784,15 @@ fn owed_by_book(book: &LookupBook) -> Option<(TmdbRecord, Value, Vec<u32>)> {
 /// `lookup-status.txt` written from the book with the round's writer (`status_file`; S46's words), so the states a
 /// refetch set persist across a restart (PR #15 review round 1, R4). Err is the sentence of a write that failed.
 fn write_status(job_dir: &Path, book: &LookupBook, inputs: Option<&ChainInputs>) -> Result<(), String> {
-    let fallback =
-        ChainInputs { fingerprint: String::new(), disc_id: None, name: None, remembered: None, reviewed: None };
+    let fallback = ChainInputs {
+        fingerprint: String::new(),
+        disc_id: None,
+        name: None,
+        remembered: None,
+        reviewed: None,
+        kind: None,
+        plan_seasons: Vec::new(),
+    };
     let file = status_file(book, inputs.unwrap_or(&fallback));
     let path = job_dir.join(&file.name);
     write_atomic(&path, &file.bytes)
@@ -822,9 +856,10 @@ pub(crate) enum OwedCheck {
 /// and the relay's child read them. The copies are `stale_copies` over `lookup-status.txt` (empty when absent) in a job
 /// folder on `today`; none asks nothing and gives the empty `Refetched`. A listed `tmdb.json` or `tmdb-record.json` is
 /// fetched once for both with `refetch_record`, by the plan's TMDb identity, else the status file's record
-/// (`status_record`), asking the season of `chain_inputs`' disc name when that reads (`Seasons::One`), else every
-/// season the record lists (`Seasons::Listed`; PR #15 review round 1, R3); no identity fails both with `no TMDb ID
-/// names the record`. A listed `tmdb-search.json` is fetched with `refetch_search` over the file's `queries`, else
+/// (`status_record`), asking the seasons the chain's round would (`Seasons::Chain`, T42-R3): the season of
+/// `chain_inputs`' disc name when that reads, then each season the plan names that the record lists, else every
+/// season the record lists (PR #15 review round 1, R3); no identity fails both with `no TMDb ID names the record`.
+/// A listed `tmdb-search.json` is fetched with `refetch_search` over the file's `queries`, else
 /// `search_queries` over the book. Each fetched file is written with `write_atomic` (a record fetch writes both of its
 /// files, and one that cannot be written fails the copies of its fetch). The book is locked only to read the queries
 /// and to install an answer, never across a request: the record and `record_file`, or the page into `answers.entry`
@@ -840,7 +875,8 @@ pub(crate) enum OwedCheck {
 /// PR #15 review round 1, R2 (the owner's ruling): a TV refetch that stopped at a pending season still writes both
 /// record files and installs the record with the seasons it merged; the pending season and each after it stay
 /// `Pending` with its reason (owed), each with its sentence in `owed`. When no record copy is listed and the book owes
-/// seasons (`owed_by_book`, the book taken as `owed_check` says: with `OwedCheck::TryLock` a round that holds the
+/// seasons (`owed_by_book` with the seasons `plan` names, `plan_seasons`, so a season the plan names that the book
+/// never asked is owed too; the book taken as `owed_check` says: with `OwedCheck::TryLock` a round that holds the
 /// book asks them itself, so the path is skipped; with `OwedCheck::Wait` the check waits for that round, Ruling
 /// RR1-R2b), those seasons alone are asked with `refetch_seasons` before anything else, each one merged spliced into
 /// `record_file` and `tmdb-record.json` written from it (its `fetched_at` stays the record's), the states set as
@@ -860,14 +896,15 @@ pub(crate) fn refetch_stale(
     let lock = || lookups.lock().unwrap_or_else(PoisonError::into_inner);
     let listed = |file: &str| copies.iter().any(|copy| copy.file == file);
     let record_listed = RECORD_COPIES.iter().any(|file| listed(file));
+    let named = plan.map(plan_seasons).unwrap_or_default();
     let owed_seasons = if record_listed {
         None
     } else if owed_check == OwedCheck::Wait {
-        owed_by_book(&lock())
+        owed_by_book(&lock(), &named)
     } else {
         match lookups.try_lock() {
-            Ok(book) => owed_by_book(&book),
-            Err(TryLockError::Poisoned(poisoned)) => owed_by_book(&poisoned.into_inner()),
+            Ok(book) => owed_by_book(&book, &named),
+            Err(TryLockError::Poisoned(poisoned)) => owed_by_book(&poisoned.into_inner(), &named),
             Err(TryLockError::WouldBlock) => None,
         }
     };
@@ -912,7 +949,7 @@ pub(crate) fn refetch_stale(
         let season = name.as_ref().and_then(|name| name.season);
         let fetched = match identity {
             None => Err(PendingReason::Unparsed("no TMDb ID names the record".to_string())),
-            Some(id) => refetch_record(http, token, id, season.map_or(Seasons::Listed, Seasons::One), today),
+            Some(id) => refetch_record(http, token, id, Seasons::Chain { season, plan: named.clone() }, today),
         };
         let fetched = fetched.and_then(|refetched| write_copies(job_dir, &refetched.files).map(|()| refetched));
         match fetched {
@@ -1144,6 +1181,21 @@ mod tests {
     use lazymkv_core::record::{JobRecord, TitleRecord, JOB_FORMAT};
     use lazymkv_core::testsupport::{Scratch, ScratchExt};
 
+    /// Z4-2, T42-R20: a job folder's sessions.json that does not read is left out of the replay, so no job fails.
+    #[test]
+    fn a_damaged_job_sessions_file_is_left_out_of_the_replay() {
+        let s = Scratch::new("replay-sessions");
+        let given = |name: &str, text: &str| {
+            s.write(&format!("{name}/sessions.json"), text);
+            replay_options(&s.0.join(name)).sessions
+        };
+        assert_eq!(given("not-json", "not json"), None);
+        assert_eq!(given("other", r#"{"format": "lazymkv sessions v2", "sessions": []}"#), None);
+        assert_eq!(replay_options(&s.0.join("absent")).sessions, None);
+        let good = given("good", r#"{"format": "lazymkv sessions v1", "sessions": []}"#);
+        assert_eq!(good, Some(s.0.join("good").join("sessions.json")));
+    }
+
     #[test]
     fn the_slot_is_granted_to_the_oldest_ejected_job() {
         let mut slots = SlotQueue::new(1);
@@ -1257,7 +1309,7 @@ mod tests {
     /// `library_facts` over shares that answer at once, its Err as its sentence.
     fn facts(path: &NamedPath, style: EditionStyle, own: &[FiledFile]) -> Result<LibraryFacts, String> {
         let shares: Arc<dyn ShareConnector> = Arc::new(lazymkv_platform::fakes::FakeShares::new());
-        library_facts(&shares, path, style, own).map_err(|error| {
+        library_facts(&shares, path, style, own, false).map_err(|error| {
             assert!(!error.timed_out, "{error:?}");
             error.message
         })
@@ -1273,7 +1325,7 @@ mod tests {
         let limit = std::time::Duration::from_millis(100);
         let shares: Arc<dyn ShareConnector> = Arc::new(lazymkv_platform::Bounded::new(Arc::clone(&fake) as _, limit));
         let gate = fake.stall_listings(&path.root);
-        let error = library_facts(&shares, &path, EditionStyle::Jellyfin, &[]).unwrap_err();
+        let error = library_facts(&shares, &path, EditionStyle::Jellyfin, &[], false).unwrap_err();
         gate.release();
         let message = format!("{} did not answer within 0.1 s", s.0.join(&path.components[0]).display());
         assert_eq!(error, Unlisted { message, timed_out: true });
@@ -1334,6 +1386,59 @@ mod tests {
         std::fs::write(&folder, b"").unwrap();
         let error = facts(&path, EditionStyle::Jellyfin, &[]).unwrap_err();
         assert!(error.starts_with(&format!("the library folder {} could not be read: ", folder.display())), "{error}");
+    }
+
+    /// An episode's final path under `root`: `<show>/Season 01/<show stem> - S01E01 - First.mkv` (all made up).
+    fn episode_path(root: &std::path::Path) -> NamedPath {
+        let show = "Stand-in Show (2011) {tmdb-900201}".to_string();
+        let components = vec![show, "Season 01".to_string(), "Stand-in Show (2011) - S01E01 - First.mkv".to_string()];
+        let root = root.to_str().unwrap().to_string();
+        NamedPath { path: join(&root, &components), root, components }
+    }
+
+    /// The show folder of `path` holding a loose file with a cut's name (an edition, as a film folder's would be) and a
+    /// season folder holding another episode.
+    fn show_folder_with_a_cut(s: &Scratch, path: &NamedPath) {
+        let show = &path.components[0];
+        s.write(&format!("{show}/{show} - 2160p Extended Cut.mkv"), "x");
+        s.write(&format!("{show}/Season 01/Stand-in Show (2011) - S01E02 - Second.mkv"), "x");
+    }
+
+    /// T42-R17 (Z4-19): an episode's library read asks only whether its final path exists. The show folder is not
+    /// listed, so a cut-named file in it gives no edition fact, and every fact but `path_collision` is its default.
+    #[test]
+    fn an_episode_reads_only_its_final_path() {
+        let s = Scratch::new("episode-facts");
+        let path = episode_path(&s.0);
+        show_folder_with_a_cut(&s, &path);
+        let shares: Arc<dyn ShareConnector> = Arc::new(lazymkv_platform::fakes::FakeShares::new());
+        let read = |path: &NamedPath| library_facts(&shares, path, EditionStyle::Jellyfin, &[], true).unwrap();
+        assert_eq!(read(&path), LibraryFacts::default());
+        s.write(&path.components.join("/"), "x");
+        assert_eq!(read(&path), LibraryFacts { path_collision: true, ..LibraryFacts::default() });
+        assert_eq!(read_library_facts(&path, EditionStyle::Jellyfin, &[], true).unwrap(), read(&path));
+    }
+
+    /// T42-R17: a film's read is unchanged: it still lists the film's folder for the edition facts.
+    #[test]
+    fn a_films_library_read_is_unchanged() {
+        let s = Scratch::new("film-facts-unchanged");
+        let path = film_path(&s.0);
+        let folder = path.components[0].clone();
+        s.write(&format!("{folder}/{}", path.components[1]), "x");
+        s.write(&format!("{folder}/{folder} - 2160p Extended Cut.mkv"), "x");
+        let expected = LibraryFacts {
+            folder_has_edition_named_file: true,
+            earlier_edition_names: [
+                ("extended cut".to_string(), "Extended Cut".to_string()),
+                ("theatrical".to_string(), String::new()),
+            ]
+            .into(),
+            path_collision: true,
+            copy_labels_taken: 0,
+        };
+        assert_eq!(facts(&path, EditionStyle::Jellyfin, &[]).unwrap(), expected);
+        assert_eq!(read_library_facts(&path, EditionStyle::Jellyfin, &[], false).unwrap(), expected);
     }
 
     /// The record of the file at `path` as File writes it (ruling T33-R4), its size `size_off` bytes larger.
@@ -2042,6 +2147,111 @@ mod tests {
         let saved: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(saved["seasons"][1]["episodes"].as_array().map(Vec::len), Some(2));
         assert_eq!(status_of(&s), "dischash 404\nseason-1 200\nseason-2 200\ntmdb tv/1437 200\n");
+    }
+
+    /// A job folder of show 1437, listing seasons 1 and 2, whose disc name gives season 2: the status says the record
+    /// and season 2 answered 200 (season 1 `season_1`, or no line when None), and both record copies are fresh.
+    fn show_named_for_season_2(season_1: Option<&str>) -> Scratch {
+        let s = Scratch::new("plan-season");
+        let meta = serde_json::json!({"fingerprint": "ABCDEF0123456789ABCDEF0123456789", "disc_id": null,
+            "volume_label": "SHOW_S02"});
+        s.write("meta.json", &meta.to_string());
+        let line = season_1.map(|word| format!("season-1 {word}\n")).unwrap_or_default();
+        s.write("lookup-status.txt", format!("dischash 404\n{line}season-2 200\ntmdb tv/1437 200\n"));
+        let raw: Value = serde_json::from_str(&show_body(&[1, 2])).unwrap();
+        let mut file = lazymkv_clients::slim_record(&raw, lazymkv_core::lookup::tmdb::TmdbKind::Tv, "2026-10-01");
+        lazymkv_clients::splice_season(&mut file, &serde_json::from_str(&season_body(2)).unwrap());
+        s.write("tmdb-record.json", format!("{}\n", serde_json::to_string_pretty(&file).unwrap()));
+        s.write("tmdb.json", r#"{"id": 1437, "fetched_at": "2026-10-01"}"#);
+        s
+    }
+
+    /// A TV plan of show 1437 whose one wanted title is season 1, episode 1 (made from movie-direct's scan).
+    fn plan_of_season_1() -> Plan {
+        use lazymkv_core::disc::disc;
+        use lazymkv_core::lookup::Kind;
+        use lazymkv_core::plan::tv::Episode;
+        use lazymkv_core::plan::{plan as make_plan, PlanInputs, PlannedRole};
+        let scan = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct/scan.txt");
+        let typed = disc(&lazymkv_core::robot::parse(&std::fs::read_to_string(scan).unwrap())).unwrap();
+        let mut plan = make_plan(&PlanInputs {
+            disc: &typed, fingerprint: Some("AAA"), disc_id: None, lookups: LookupInputs::default(), remembered: None,
+            overrides: None, earlier: None, sessions: &[], library: &LibraryFacts::default(),
+            settings: &Settings::default(),
+        })
+        .unwrap();
+        plan.kind = Kind::Tv;
+        plan.identity.tmdb = Some(SHOW);
+        plan.titles[0].role = PlannedRole::Episode(Episode { season: Some(1), episodes: vec![1], name: None });
+        assert_eq!(plan_seasons(&plan), [1]);
+        plan
+    }
+
+    /// Question 1 (a), T42-R3: a season the plan names, which the record lists and the book never asked (the disc's
+    /// name gave season 2), is owed: Decide's refetch asks it alone, merges it and writes its status line.
+    #[test]
+    fn a_plan_season_the_book_never_asked_is_owed_and_fetched_before_decide() {
+        let s = show_named_for_season_2(None);
+        let book = rebuilt(&s);
+        assert!(!lock(&book).states.contains_key(&Lookup::Season(1)), "{:?}", lock(&book).states);
+        let t = RecordedTransport::new();
+        t.answer(&lazymkv_clients::season_url(1437, 1), 200, season_body(1).as_bytes());
+        assert_eq!(decided(&s.0, None, &book, &t, Some(TOKEN), TODAY), Ok(vec![]), "no plan names it");
+        assert!(t.requests().is_empty());
+        let plan = plan_of_season_1();
+        let refetched = refetch_stale(&s.0, Some(&plan), &book, &t, Some(TOKEN), TODAY, OwedCheck::TryLock);
+        assert_eq!(refetched.for_decide(), Ok(()));
+        assert_eq!(refetched.log_lines(), ["season 1 of the TMDb copy tmdb-record.json was fetched again"]);
+        let urls: Vec<String> = t.requests().into_iter().map(|(url, _)| url).collect();
+        assert_eq!(urls, [lazymkv_clients::season_url(1437, 1)]);
+        assert_eq!(lock(&book).states[&Lookup::Season(1)], ANSWERED_200);
+        assert_eq!(lock(&book).answers.record.as_ref().unwrap().season(1).unwrap().episodes.len(), 2);
+        let saved: Value = serde_json::from_slice(&std::fs::read(s.0.join("tmdb-record.json")).unwrap()).unwrap();
+        assert_eq!(saved["seasons"][0]["episodes"].as_array().map(Vec::len), Some(2));
+        assert_eq!(status_of(&s), "dischash 404\nseason-1 200\nseason-2 200\ntmdb tv/1437 200\n");
+        // Asked once: the next Decide owes nothing.
+        assert_eq!(decided(&s.0, Some(&plan), &book, &t, Some(TOKEN), TODAY), Ok(vec![]));
+        assert_eq!(t.requests().len(), 1);
+    }
+
+    /// Question 1 (a), T42-R3 (Task 5 review, fix round 1): the record copies are stale at Decide, the disc's name
+    /// gives season 2 and the plan names season 1. The record's refetch asks the seasons the chain would, season 2
+    /// and then season 1, so season 1 is not marked 404 unasked, and the new `tmdb-record.json` holds its episodes.
+    #[test]
+    fn a_stale_tv_record_at_decide_asks_the_plans_season_too() {
+        let s = show_named_for_season_2(Some("200"));
+        s.write("tmdb.json", r#"{"id": 1437, "fetched_at": "2026-03-01"}"#);
+        let book = rebuilt(&s);
+        let t = RecordedTransport::new();
+        t.answer(&lazymkv_clients::record_url(SHOW), 200, show_body(&[1, 2]).as_bytes());
+        t.answer(&lazymkv_clients::season_url(1437, 2), 200, season_body(2).as_bytes());
+        t.answer(&lazymkv_clients::season_url(1437, 1), 200, season_body(1).as_bytes());
+        let plan = plan_of_season_1();
+        let refetched = refetch_stale(&s.0, Some(&plan), &book, &t, Some(TOKEN), TODAY, OwedCheck::TryLock);
+        assert_eq!(refetched.for_decide(), Ok(()));
+        let urls: Vec<String> = t.requests().into_iter().map(|(url, _)| url).collect();
+        let seasons: Vec<&String> = urls.iter().filter(|url| url.contains("/season/")).collect();
+        assert_eq!(seasons, [&lazymkv_clients::season_url(1437, 2), &lazymkv_clients::season_url(1437, 1)]);
+        assert_eq!(lock(&book).states[&Lookup::Season(1)], ANSWERED_200);
+        assert_eq!(lock(&book).states[&Lookup::Season(2)], ANSWERED_200);
+        assert_eq!(lock(&book).answers.record.as_ref().unwrap().season(1).unwrap().episodes.len(), 2);
+        let saved: Value = serde_json::from_slice(&std::fs::read(s.0.join("tmdb-record.json")).unwrap()).unwrap();
+        let season_1 = saved["seasons"].as_array().unwrap().iter().find(|season| season["season_number"] == 1);
+        assert_eq!(season_1.and_then(|season| season["episodes"].as_array()).map(Vec::len), Some(2), "{saved}");
+        assert_eq!(status_of(&s), "dischash 404\nseason-1 200\nseason-2 200\ntmdb tv/1437 200\n");
+    }
+
+    /// T42-R1: a plan season TMDb answered 404 for is answered, so it is not owed again and Decide goes on.
+    #[test]
+    fn a_plan_season_that_answered_404_is_not_owed_again() {
+        let s = show_named_for_season_2(Some("404"));
+        let book = rebuilt(&s);
+        assert_eq!(lock(&book).states[&Lookup::Season(1)], ANSWERED_404);
+        let t = RecordedTransport::new();
+        let plan = plan_of_season_1();
+        assert_eq!(decided(&s.0, Some(&plan), &book, &t, Some(TOKEN), TODAY), Ok(vec![]));
+        assert!(t.requests().is_empty(), "{:?}", t.requests());
+        assert_eq!(status_of(&s), "dischash 404\nseason-1 404\nseason-2 200\ntmdb tv/1437 200\n");
     }
 
     /// T34-E22 (Task 11, fix round 1): a held TV job with a season still owed is answered with a film. Once the film's

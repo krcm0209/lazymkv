@@ -17,13 +17,14 @@ use crate::{argument_error, relayed_paths, retune_spec, Env, NOT_ELEVATED, NOT_R
 
 /// Design part 9.6's engine commands as (name, synopsis after "usage: lazymkvctl "), in its table order.
 /// Def: T28. Use: T28.
-pub(crate) const ENGINE_COMMANDS: [(&str, &str); 13] = [
+pub(crate) const ENGINE_COMMANDS: [(&str, &str); 14] = [
     ("status", "status"), ("watch", "watch"), ("history", "history [--before JOB]"),
     ("settings", "settings get | settings set FILE"), ("secret", "secret set NAME | secret unset NAME"),
     ("selftest", "selftest"),
     ("retry", "retry JOB"), ("cancel", "cancel JOB"), ("rip-again", "rip-again JOB"), ("approve", "approve JOB"),
     ("stop", "stop [--force]"), ("review", "review JOB [--all] [--json] [--answer ID=WORD ...] [--yes]"),
     ("discard", "discard JOB [--yes]"),
+    ("sessions", "sessions | sessions close ID | sessions forget ID"),
 ];
 
 /// The argument error of a request whose line, newline excluded, is longer than MAX_LINE_BYTES (engine.md "Pull
@@ -178,6 +179,7 @@ fn exchange_of(name: &str, words: &[String], ctx: &Ctx, stdin: &mut dyn Read) ->
             nothing_left(args)?;
             Ok(Exchange::ask("shutdown", json!({ "force": force }), Answer::Nothing))
         }
+        "sessions" => sessions(words),
         _ => Err(format!("{name} is not an engine command")),
     }
 }
@@ -205,6 +207,22 @@ fn one_job(words: &[String]) -> Result<String, String> {
     let job = left.remove(0);
     unrecognized(&left)?;
     Ok(job)
+}
+
+/// `sessions` asks for the stored season sessions and prints the rows as `history` does. `sessions close ID` and
+/// `sessions forget ID` send `session_action` and print nothing (phase 4 design, part 12; Z4-17). The action is checked
+/// here, so a word other than `close` or `forget` never reaches the engine (sentence 10).
+fn sessions(words: &[String]) -> Result<Exchange, String> {
+    let words = Args::new(words, &[]).positionals()?;
+    let Some((action, rest)) = words.split_first() else {
+        return Ok(Exchange::ask("sessions", Value::Null, Answer::Result));
+    };
+    if action != "close" && action != "forget" {
+        return Err(format!("invalid choice: '{action}' (choose from 'close', 'forget')"));
+    }
+    let (id, rest) = rest.split_first().ok_or("the following arguments are required: ID")?;
+    unrecognized(rest)?;
+    Ok(Exchange::ask("session_action", json!({ "id": id, "action": action }), Answer::Nothing))
 }
 
 /// `settings get` waits for the snapshot's `settings`; `settings set FILE` sends FILE's object as `settings_set`.
@@ -598,6 +616,11 @@ mod tests {
             (vec!["cancel", "a-1", "b-1"], b"", "cancel"),
             (vec!["approve"], b"", "approve"),
             (vec!["stop", "--now"], b"", "stop"),
+            (vec!["sessions", "close"], b"", "sessions"),
+            (vec!["sessions", "forget"], b"", "sessions"),
+            (vec!["sessions", "frob", "X"], b"", "sessions"),
+            (vec!["sessions", "close", "A", "B"], b"", "sessions"),
+            (vec!["sessions", "x"], b"", "sessions"),
         ];
         for (argv, stdin, name) in cases {
             let (code, out, err) = call(&argv, Some(&connector), stdin, &scratch.0);
@@ -659,6 +682,11 @@ mod tests {
             (vec!["approve", "a-1"], "review_action", json!({"job": "a-1", "action": "approve"}), ""),
             (vec!["stop"], "shutdown", json!({"force": false}), ""),
             (vec!["stop", "--force"], "shutdown", json!({"force": true}), ""),
+            (vec!["sessions"], "sessions", Value::Null, "[]\n"),
+            (vec!["sessions", "close", "900201-s01"], "session_action",
+                json!({"id": "900201-s01", "action": "close"}), ""),
+            (vec!["sessions", "forget", "900201-s01"], "session_action",
+                json!({"id": "900201-s01", "action": "forget"}), ""),
         ];
         for (argv, kind, payload, printed) in cases {
             let (ipc, connector) = MemoryIpc::new();
@@ -668,6 +696,23 @@ mod tests {
             let request = request_of(&finish(server, connector));
             assert_eq!(request, json!({"v": 1, "type": kind, "id": 1, "payload": payload}), "{argv:?}");
             assert_eq!((code, out.as_str(), err.as_str()), (0, printed, ""), "{argv:?}");
+        }
+    }
+
+    /// Sentence 10: the words of the two argument errors of `sessions`.
+    #[test]
+    fn the_sessions_argument_errors_use_sentence_10() {
+        let scratch = Scratch::new("ctl-sessions-args");
+        let connector = MemoryConnector::failing(ConnectError::NotRunning);
+        let usage = "usage: lazymkvctl sessions | sessions close ID | sessions forget ID";
+        for (argv, last) in [
+            (vec!["sessions", "frob", "X"], "invalid choice: 'frob' (choose from 'close', 'forget')"),
+            (vec!["sessions", "close"], "the following arguments are required: ID"),
+            (vec!["sessions", "close", "A", "B"], "unrecognized arguments: B"),
+        ] {
+            let (code, out, err) = call(&argv, Some(&connector), b"", &scratch.0);
+            assert_eq!((code, out.as_str()), (2, ""), "{argv:?}");
+            assert_eq!(err, format!("{usage}\nlazymkvctl sessions: error: {last}\n"), "{argv:?}");
         }
     }
 
@@ -834,6 +879,27 @@ mod tests {
             "--settings".to_string(), under(&scratch, "alt.json"),
             "--tmdb-search".to_string(), under(&scratch, "s.json"),
             "--remembered".to_string(), under(&scratch, "r.json"),
+        ]);
+        assert_eq!(relayed_words(&argv, &scratch), (json!(expected), 5));
+    }
+
+    /// T42-R20: `--sessions`, a job's sessions.json, is a path of plan and of decide, so a relative one goes again made
+    /// absolute, after the other path flags of each.
+    #[test]
+    fn a_relayed_plan_sends_its_relative_sessions_path_made_absolute() {
+        let scratch = Scratch::new("ctl-relay-sessions");
+        let argv = ["plan", "--job", "a-1", "--sessions", "s.json", "--again", "a.json"];
+        let mut expected: Vec<String> = argv.iter().map(|word| word.to_string()).collect();
+        expected.extend([
+            "--again".to_string(), under(&scratch, "a.json"),
+            "--sessions".to_string(), under(&scratch, "s.json"),
+        ]);
+        assert_eq!(relayed_words(&argv, &scratch), (json!(expected), 5));
+        let argv = ["decide", "--job", "a-1", "--title", "t00-00800", "--sessions", "s.json", "--menu", "m"];
+        let mut expected: Vec<String> = argv.iter().map(|word| word.to_string()).collect();
+        expected.extend([
+            "--menu".to_string(), under(&scratch, "m"),
+            "--sessions".to_string(), under(&scratch, "s.json"),
         ]);
         assert_eq!(relayed_words(&argv, &scratch), (json!(expected), 5));
     }

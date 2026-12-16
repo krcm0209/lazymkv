@@ -1,0 +1,13 @@
+{"label":"STANDIN_SHOW","files":[
+ {"path":"BDMV/index.bdmv","text":"INDX0200"},
+ {"path":"BDMV/PLAYLIST/00800.mpls","text":"MPLS0200"},
+ {"path":"BDMV/PLAYLIST/00801.mpls","text":"MPLS0200"},
+ {"path":"BDMV/PLAYLIST/00802.mpls","text":"MPLS0200"},
+ {"path":"BDMV/PLAYLIST/00803.mpls","text":"MPLS0200"},
+ {"path":"BDMV/PLAYLIST/00810.mpls","text":"MPLS0200"},
+ {"path":"BDMV/META/DL/bdmt_eng.xml","text":"<?xml version=\"1.0\" encoding=\"utf-8\"?><disclib><di:discinfo><di:title><di:name>Stand-in Show</di:name></di:title></di:discinfo></disclib>"},
+ {"path":"AACS/Unit_Key_RO.inf","hex":"5a1d0c7e93b2f4486e0a17c5d9e2b36f"},
+ {"path":"BDMV/STREAM/00001.m2ts","size":5632},
+ {"path":"BDMV/STREAM/00002.m2ts","size":11264},
+ {"path":"BDMV/STREAM/00003.m2ts","size":5632},
+ {"path":"BDMV/STREAM/00004.m2ts","size":3328}]}

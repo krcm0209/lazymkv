@@ -31,6 +31,9 @@ pub enum ReviewReason {
     UnnamedCut,
     /// Spec 8.5: a TV disc no database maps to episodes.
     TvUnmapped,
+    /// Phase 4 design part 6 (Z4-6) and ruling T42-R1: a TheDiscDB-mapped episode whose number TMDb's season answer
+    /// does not list, or whose season the show's record does not list.
+    EpisodeUnlisted,
     /// Spec 8.6 step 6: the original language is wanted but no stream carries it.
     OriginalLanguageMissing,
     /// Spec 8.6 step 6: no stream in a wanted language and none without a language.
@@ -59,13 +62,14 @@ pub enum ReviewReason {
 impl ReviewReason {
     /// Every review reason: spec 8.8's table in its order, with commentary_detected (8.6 "Content") after
     /// audio_reference_unclear. Spec 8.8.
-    pub const ALL: [ReviewReason; 16] = [
+    pub const ALL: [ReviewReason; 17] = [
         ReviewReason::IdentityUnknown,
         ReviewReason::IdentityAmbiguous,
         ReviewReason::TitleAmbiguous,
         ReviewReason::MultipleFeatures,
         ReviewReason::UnnamedCut,
         ReviewReason::TvUnmapped,
+        ReviewReason::EpisodeUnlisted,
         ReviewReason::OriginalLanguageMissing,
         ReviewReason::NoWantedAudio,
         ReviewReason::AudioReferenceUnclear,
@@ -87,6 +91,7 @@ impl ReviewReason {
             ReviewReason::MultipleFeatures => "multiple_features",
             ReviewReason::UnnamedCut => "unnamed_cut",
             ReviewReason::TvUnmapped => "tv_unmapped",
+            ReviewReason::EpisodeUnlisted => "episode_unlisted",
             ReviewReason::OriginalLanguageMissing => "original_language_missing",
             ReviewReason::NoWantedAudio => "no_wanted_audio",
             ReviewReason::AudioReferenceUnclear => "audio_reference_unclear",
@@ -292,6 +297,7 @@ mod tests {
         review_reason_multiple_features_round_trips: ReviewReason::MultipleFeatures => "multiple_features",
         review_reason_unnamed_cut_round_trips: ReviewReason::UnnamedCut => "unnamed_cut",
         review_reason_tv_unmapped_round_trips: ReviewReason::TvUnmapped => "tv_unmapped",
+        review_reason_episode_unlisted_round_trips: ReviewReason::EpisodeUnlisted => "episode_unlisted",
         review_reason_original_language_missing_round_trips: ReviewReason::OriginalLanguageMissing => "original_language_missing",
         review_reason_no_wanted_audio_round_trips: ReviewReason::NoWantedAudio => "no_wanted_audio",
         review_reason_audio_reference_unclear_round_trips: ReviewReason::AudioReferenceUnclear => "audio_reference_unclear",
@@ -336,6 +342,7 @@ mod tests {
                 "multiple_features",
                 "unnamed_cut",
                 "tv_unmapped",
+                "episode_unlisted",
                 "original_language_missing",
                 "no_wanted_audio",
                 "audio_reference_unclear",
@@ -349,6 +356,23 @@ mod tests {
             ]
         );
         assert!(ReviewReason::ALL.windows(2).all(|pair| pair[0] < pair[1]), "ALL is in the enum's order");
+    }
+
+    #[test]
+    fn episode_unlisted_reads_and_writes_as_its_word_and_sorts_after_tv_unmapped() {
+        reason_round_trips(ReviewReason::EpisodeUnlisted, "episode_unlisted");
+        let at = ReviewReason::ALL.iter().position(|reason| *reason == ReviewReason::EpisodeUnlisted).unwrap();
+        assert_eq!(ReviewReason::ALL[at - 1], ReviewReason::TvUnmapped);
+        assert_eq!(ReviewReason::ALL.len(), 17);
+        let mixed = vec![
+            ReviewReason::OriginalLanguageMissing,
+            ReviewReason::EpisodeUnlisted,
+            ReviewReason::TvUnmapped,
+        ];
+        assert_eq!(
+            sorted_unique(mixed),
+            vec![ReviewReason::TvUnmapped, ReviewReason::EpisodeUnlisted, ReviewReason::OriginalLanguageMissing]
+        );
     }
 
     #[test]

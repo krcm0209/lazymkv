@@ -1,0 +1,9 @@
+{"season_number":1,"episodes":[
+ {"episode_number":1,"name":"First","runtime":44},
+ {"episode_number":2,"name":"Second","runtime":44},
+ {"episode_number":3,"name":"Third","runtime":44},
+ {"episode_number":4,"name":"Fourth","runtime":44},
+ {"episode_number":5,"name":"Fifth","runtime":44},
+ {"episode_number":6,"name":"Sixth","runtime":44},
+ {"episode_number":7,"name":"Seventh","runtime":44},
+ {"episode_number":8,"name":"Eighth","runtime":44}]}

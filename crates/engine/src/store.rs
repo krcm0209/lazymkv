@@ -10,8 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use lazymkv_core::plan::tv::SeasonSession;
 use lazymkv_core::record::{
-    check_format, DrivesFile, JobRecord, Transition, DRIVES_FORMAT, JOB_FORMAT, REMEMBERED_FORMAT,
+    check_format, DrivesFile, JobRecord, Transition, DRIVES_FORMAT, JOB_FORMAT, REMEMBERED_FORMAT, SESSION_FORMAT,
 };
 use lazymkv_core::remembered::Remembered;
 use lazymkv_core::settings::{Settings, SettingsProblem};
@@ -31,6 +32,8 @@ const DRIVES_FILE: &str = "drives.json";
 const SETTINGS_FILE: &str = "settings.json";
 /// The remembered decisions, one file per fingerprint (design part 7.4).
 const REMEMBERED_DIR: &str = "remembered";
+/// The season sessions, one file per show and season, `<show>-s<NN>.json` (phase 4 design, part 7.3; T42-R10).
+const SESSIONS_DIR: &str = "sessions";
 /// The engine's own log (design part 3.5).
 const ENGINE_LOG: &str = "engine.log";
 /// A job's own log (design part 7.1).
@@ -74,10 +77,20 @@ pub(crate) enum PersistFault {
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) type PersistFaults = Arc<dyn Fn(&JobRecord, &Transition) -> Option<PersistFault> + Send + Sync>;
 
+/// What `Store::sessions` read (phase 4 design, part 7.3; T42-R11). Def: phase 4 pull request 2, Task 7.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct StoredSessions {
+    /// The sessions that read, sorted by show and season.
+    pub sessions: Vec<SeasonSession>,
+    /// Each file that did not read, sorted by name: its ID (the file name without `.json`) and the error.
+    pub unreadable: Vec<(String, String)>,
+}
+
 /// The data folder's persisted files (design parts 3.5, 7.3, 7.4): `<data>/jobs/<id>/state.json` and
-/// `transitions.jsonl`, `<data>/drives.json`, `<data>/remembered/<fingerprint>.json`, `<data>/settings.json` and
-/// `<data>/engine.log`. It is the one writer of each path, as `write_atomic` assumes: its writes take one lock, so two
-/// threads never write one file at once. It holds no record in memory. Def: T21. Use: T22 to T26.
+/// `transitions.jsonl`, `<data>/drives.json`, `<data>/remembered/<fingerprint>.json`, `<data>/settings.json`,
+/// `<data>/sessions/<show>-s<NN>.json` (phase 4) and `<data>/engine.log`. It is the one writer of each path, as
+/// `write_atomic` assumes: its writes take one lock, so two threads never write one file at once. It holds no record
+/// in memory. Def: T21. Use: T22 to T26.
 pub(crate) struct Store {
     /// The data folder.
     data: PathBuf,
@@ -275,6 +288,118 @@ impl Store {
         }
         let bytes = pretty(&Written { format: REMEMBERED_FORMAT, remembered }).map_err(named)?;
         write_atomic(&path, &bytes).map_err(named)
+    }
+
+    /// Every `<data>/sessions/*.json` (phase 4 design, part 7.3; T42-R11), each read with `session_file`: the sessions
+    /// that read, sorted by show and season, and each file that did not, as its ID and the error. A file whose name is
+    /// not `<show>-s<NN>.json`, or whose content names another show or season, is one that did not read. Another file,
+    /// such as `write_atomic`'s temporary file, is not looked at. An absent folder gives both lists empty; a folder
+    /// that cannot be listed gives the one entry `*` with `<path>: <error>`. A session is advice only (Z4-2), so
+    /// nothing here is an Err. Def: phase 4 pull request 2, Task 7. Use: `Step::plan`.
+    pub(crate) fn sessions(&self) -> StoredSessions {
+        let dir = self.data.join(SESSIONS_DIR);
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return StoredSessions::default(),
+            Err(error) => {
+                return StoredSessions { sessions: Vec::new(), unreadable: vec![("*".to_string(), at(&dir, error))] };
+            }
+        };
+        // `.json` in any case: on Windows and macOS `<id>.JSON` is the file a session's `<id>.json` would write over.
+        let is_json = |name: &String| {
+            name.len() > 5 && name.get(name.len() - 5..).is_some_and(|end| end.eq_ignore_ascii_case(".json"))
+        };
+        let mut names: Vec<String> = entries
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.path().is_file())
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(is_json)
+            .collect();
+        names.sort();
+        let mut read = StoredSessions::default();
+        for name in names {
+            match session_file(&dir.join(&name), &name) {
+                Ok(session) => read.sessions.push(session),
+                Err(error) => read.unreadable.push((name[..name.len() - 5].to_string(), error)),
+            }
+        }
+        read.sessions.sort_by_key(|session| (session.show_id, session.season));
+        read
+    }
+
+    /// Changes the stored sessions (phase 4 design, part 7.3; T42-R10, T42-R11). Under the `writing` lock it reads
+    /// them as `sessions` does and gives `change` the ones that read. Each session of its answer that is new or differs
+    /// is written as `write_remembered` writes (the key `format`, "lazymkv session v1", first, `write_atomic`), and the
+    /// file of each session that read and that the answer left out is deleted. The Ok is the answer, sorted by show and
+    /// season. It is all or nothing for a file that did not read: when the answer would write over one, the Err names
+    /// it and nothing is written or deleted. Otherwise the Err is the first write or delete that failed,
+    /// `<path>: <error>`, after the ones before it were made. `change` runs under the `writing` lock, so it must not
+    /// call the store. Def: phase 4 pull request 2, Task 7. Use: `Owner::change_sessions`.
+    pub(crate) fn update_sessions(
+        &self,
+        change: &dyn Fn(&[SeasonSession]) -> Vec<SeasonSession>,
+    ) -> Result<Vec<SeasonSession>, String> {
+        /// A session with its format key, which the type itself does not hold.
+        #[derive(Serialize)]
+        struct Written<'a> {
+            format: &'static str,
+            #[serde(flatten)]
+            session: &'a SeasonSession,
+        }
+        let _writing = self.writing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let dir = self.data.join(SESSIONS_DIR);
+        let stored = self.sessions();
+        if let Some((_, error)) = stored.unreadable.iter().find(|(id, _)| id == "*") {
+            return Err(error.clone());
+        }
+        let mut after = change(&stored.sessions);
+        after.sort_by_key(|session| (session.show_id, session.season));
+        // ASCII case ignored: on Windows and macOS `900201-S01.json` is the file `900201-s01.json`.
+        let unreadable = |session: &SeasonSession| {
+            stored.unreadable.iter().find(|(id, _)| format!("{id}.json").eq_ignore_ascii_case(&session.file_name()))
+        };
+        if let Some((id, error)) = after.iter().find_map(unreadable) {
+            let path = dir.join(format!("{id}.json"));
+            return Err(at(&path, format!("the file is not read, so it is not written over: {error}")));
+        }
+        // A change that writes nothing, such as a film job's at the gate, leaves no empty folder behind.
+        if after.iter().any(|session| !stored.sessions.contains(session)) {
+            fs::create_dir_all(&dir).map_err(|error| at(&dir, error))?;
+        }
+        for session in &after {
+            if stored.sessions.contains(session) {
+                continue;
+            }
+            let path = dir.join(session.file_name());
+            let bytes = pretty(&Written { format: SESSION_FORMAT, session }).map_err(|error| at(&path, error))?;
+            write_atomic(&path, &bytes).map_err(|error| at(&path, error))?;
+        }
+        let same_file = |a: &SeasonSession, b: &SeasonSession| a.file_name() == b.file_name();
+        for left_out in stored.sessions.iter().filter(|old| !after.iter().any(|new| same_file(old, new))) {
+            let path = dir.join(left_out.file_name());
+            match fs::remove_file(&path) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(at(&path, error)),
+                _ => {}
+            }
+        }
+        Ok(after)
+    }
+
+    /// Deletes `<data>/sessions/<id>.json` whether it reads or not (phase 4 design, part 7.3; T42-R13). `id` must be
+    /// `<digits>-s<two or more digits>`, each number in its type's range (`session_id_shaped`), so no path is built
+    /// from other text: false when it is not, or when no such file is there. Def: phase 4 pull request 2, Task 7.
+    /// Use: `Owner::session_action`.
+    pub(crate) fn forget_session(&self, id: &str) -> Result<bool, String> {
+        if !session_id_shaped(id) {
+            return Ok(false);
+        }
+        let _writing = self.writing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let path = self.data.join(SESSIONS_DIR).join(format!("{id}.json"));
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(at(&path, error)),
+        }
     }
 
     /// `<data>/settings.json` through `Settings::from_json` (design parts 3.5, 7.4). Absent gives
@@ -534,6 +659,36 @@ fn append_line(path: &Path, transition: &Transition) -> io::Result<()> {
     log.sync_data()
 }
 
+/// The session in the file `name` at `path` (phase 4 design, part 7.3; T42-R11): `name` must be
+/// `<show>-s<NN>.json` (`session_id_shaped`), the file JSON that passes `check_format(SESSION_FORMAT)` and reads as
+/// a `SeasonSession`, and `name` that session's own `file_name()`. The Err is the reason alone; the caller names the
+/// file.
+fn session_file(path: &Path, name: &str) -> Result<SeasonSession, String> {
+    if !name.strip_suffix(".json").is_some_and(session_id_shaped) {
+        return Err("the name is not <show>-s<NN>.json".to_string());
+    }
+    let bytes = fs::read(path).map_err(|error| error.to_string())?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    check_format(&value, SESSION_FORMAT)?;
+    let session: SeasonSession = serde_json::from_value(value).map_err(|error| error.to_string())?;
+    if session.file_name() != name {
+        let (show, season, own) = (session.show_id, session.season, session.file_name());
+        return Err(format!("it holds show {show}, season {season}, whose file is {own}"));
+    }
+    Ok(session)
+}
+
+/// Whether `id` is a session's ID, `<digits>-s<two or more digits>` (T42-R11, T42-R13): ASCII digits only, the show a
+/// number an i64 holds and the season one a u32 holds, so no other text, a path or a name with `.json` among them, is
+/// ever joined to the sessions folder.
+fn session_id_shaped(id: &str) -> bool {
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let Some((show, season)) = id.split_once("-s") else {
+        return false;
+    };
+    digits(show) && digits(season) && season.len() >= 2 && show.parse::<i64>().is_ok() && season.parse::<u32>().is_ok()
+}
+
 /// "<path>: <reason>", the form of every error the store reports.
 fn at(path: &Path, reason: impl std::fmt::Display) -> String {
     format!("{}: {reason}", path.display())
@@ -624,6 +779,7 @@ mod tests {
 
     use lazymkv_core::job::{Action, Event, State};
     use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+    use lazymkv_core::plan::tv::AssignedEpisode;
     use lazymkv_core::record::{DriveRecord, DrivesFile, JobRecord, TitleRecord, Transition, DRIVES_FORMAT, JOB_FORMAT};
     use lazymkv_core::remembered::Remembered;
     use lazymkv_core::review::{Note, Noted};
@@ -1181,5 +1337,163 @@ mod tests {
             format!("{}: it remembers the disc FFFF, not this disc (ABC)", path.display()));
         tmp.write("remembered/ABC.json", &text("abc"));
         assert_eq!(store.remembered("ABC").unwrap().unwrap().0.tmdb.id, 2);
+    }
+
+    /// A made-up session of `show` and `season` holding `episodes` of the disc `disc`, its titles numbered from 0.
+    fn session(show: i64, season: u32, disc: &str, episodes: &[u32]) -> SeasonSession {
+        let mut session = SeasonSession::new(show, season, Some(10));
+        session.discs.push(disc.to_string());
+        for (title, &episode) in episodes.iter().enumerate() {
+            let title = u32::try_from(title).unwrap();
+            session.assigned.push(AssignedEpisode { episode, fingerprint: disc.to_string(), title });
+        }
+        session
+    }
+
+    /// `sessions` as the store's tests write it into `sessions/` by hand: the format key, then the session's own keys.
+    fn session_text(session: &SeasonSession) -> String {
+        let mut value = json!({"format": "lazymkv session v1"});
+        value.as_object_mut().unwrap().extend(serde_json::to_value(session).unwrap().as_object().unwrap().clone());
+        serde_json::to_string(&value).unwrap()
+    }
+
+    /// T42-R10, T42-R11: a session written by `update_sessions` starts with its format key and reads back.
+    #[test]
+    fn a_session_is_written_with_its_format_first_and_read_back() {
+        let tmp = Scratch::new("session-write");
+        let store = store_in(&tmp.0);
+        let empty = store.sessions();
+        assert_eq!((empty.sessions, empty.unreadable), (vec![], vec![]), "no folder gives both lists empty");
+        let first = session(900201, 1, "DISC-A", &[1, 2, 3]);
+        let after = store.update_sessions(&|_| vec![first.clone()]).unwrap();
+        assert_eq!(after, vec![first.clone()]);
+        let text = fs::read_to_string(tmp.0.join("sessions").join("900201-s01.json")).unwrap();
+        assert!(text.starts_with("{\n  \"format\": \"lazymkv session v1\",\n  \"show_id\": 900201,"), "{text}");
+        assert!(text.ends_with("}\n"), "{text}");
+        let read = store.sessions();
+        assert_eq!((read.sessions, read.unreadable), (vec![first], vec![]));
+    }
+
+    /// T42-R10: `update_sessions` writes a session that is new or changed, leaves an equal one as it is, deletes the
+    /// file of a session the change left out, and gives the list after the change, sorted by show and season.
+    #[test]
+    fn update_sessions_writes_what_changed_and_deletes_what_was_left_out() {
+        let tmp = Scratch::new("session-update");
+        let store = store_in(&tmp.0);
+        let kept = session(900201, 2, "DISC-A", &[1]);
+        let changed = session(900201, 1, "DISC-A", &[1]);
+        let dropped = session(900202, 1, "DISC-B", &[1]);
+        let start = vec![kept.clone(), changed.clone(), dropped.clone()];
+        store.update_sessions(&|_| start.clone()).unwrap();
+        let sessions = tmp.0.join("sessions");
+        // A kept file is not written again: its text stays the hand-written one.
+        let kept_text = session_text(&kept);
+        fs::write(sessions.join("900201-s02.json"), &kept_text).unwrap();
+        let grown = session(900201, 1, "DISC-A", &[1, 2]);
+        let added = session(900203, 0, "DISC-C", &[1]);
+        let given = Mutex::new(Vec::new());
+        let after = store
+            .update_sessions(&|read| {
+                *given.lock().unwrap() = read.to_vec();
+                vec![added.clone(), kept.clone(), grown.clone()]
+            })
+            .unwrap();
+        assert_eq!(*given.lock().unwrap(), vec![changed, kept.clone(), dropped], "read in show and season order");
+        assert_eq!(after, vec![grown.clone(), kept.clone(), added.clone()]);
+        assert_eq!(fs::read_to_string(sessions.join("900201-s02.json")).unwrap(), kept_text);
+        assert!(!sessions.join("900202-s01.json").exists());
+        let mut names: Vec<String> =
+            fs::read_dir(&sessions).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        assert_eq!(names, ["900201-s01.json", "900201-s02.json", "900203-s00.json"]);
+        assert_eq!(store.sessions().sessions, vec![grown, kept, added]);
+    }
+
+    /// T42-R11, Review Focus 1: a file that is not JSON, half written or of another format is skipped and named with
+    /// its error; the files that read are still given.
+    #[test]
+    fn a_damaged_session_file_is_skipped_and_named() {
+        let tmp = Scratch::new("session-damaged");
+        let store = store_in(&tmp.0);
+        let good = session(900201, 1, "DISC-A", &[1]);
+        tmp.write("sessions/900201-s01.json", &session_text(&good));
+        tmp.write("sessions/900202-s01.json", "{\"format\": \"lazymkv session v1\", \"show_id\": 9");
+        let other = session_text(&session(900203, 1, "DISC-B", &[1])).replace("session v1", "session v2");
+        tmp.write("sessions/900203-s01.json", &other);
+        tmp.write("sessions/notes.txt", "not a session");
+        let read = store.sessions();
+        assert_eq!(read.sessions, vec![good]);
+        let ids: Vec<&str> = read.unreadable.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, ["900202-s01", "900203-s01"]);
+        assert!(read.unreadable[0].1.contains("EOF"), "{:?}", read.unreadable);
+        assert!(read.unreadable[1].1.contains("lazymkv session v2"), "{:?}", read.unreadable);
+    }
+
+    /// T42-R11: a file whose name is not `<digits>-s<two or more digits>.json`, or whose content names another show or
+    /// season than its name, is unreadable.
+    #[test]
+    fn a_file_named_unlike_its_content_is_unreadable() {
+        let tmp = Scratch::new("session-misnamed");
+        let store = store_in(&tmp.0);
+        let text = session_text(&session(900201, 1, "DISC-A", &[1]));
+        for name in ["900201-s02", "900999-s01", "0900201-s01", "900201-s1", "first-season"] {
+            tmp.write(&format!("sessions/{name}.json"), &text);
+        }
+        let read = store.sessions();
+        assert_eq!(read.sessions, vec![]);
+        let ids: Vec<&str> = read.unreadable.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, ["0900201-s01", "900201-s02", "900201-s1", "900999-s01", "first-season"]);
+        assert!(read.unreadable[1].1.contains("show 900201, season 1"), "{:?}", read.unreadable);
+        assert!(read.unreadable[2].1.contains("not <show>-s<NN>.json"), "{:?}", read.unreadable);
+    }
+
+    /// T42-R11, Review Focus 1: `update_sessions` never writes over a file that does not read; that is the Err, naming
+    /// the file, and nothing else of the call is written or deleted.
+    #[test]
+    fn a_foreign_file_under_sessions_is_never_written_over() {
+        let tmp = Scratch::new("session-foreign");
+        let store = store_in(&tmp.0);
+        let left = session(900202, 1, "DISC-B", &[1]);
+        store.update_sessions(&|_| vec![left.clone()]).unwrap();
+        tmp.write("sessions/900201-s01.json", "another program's file");
+        let error = store
+            .update_sessions(&|_| vec![session(900201, 1, "DISC-A", &[1]), session(900203, 1, "DISC-C", &[1])])
+            .unwrap_err();
+        assert!(error.contains("900201-s01.json"), "{error}");
+        let sessions = tmp.0.join("sessions");
+        assert_eq!(fs::read_to_string(sessions.join("900201-s01.json")).unwrap(), "another program's file");
+        assert!(!sessions.join("900203-s01.json").exists(), "all or nothing: no other session was written");
+        assert!(sessions.join("900202-s01.json").exists(), "all or nothing: no session was deleted");
+        assert_eq!(store.sessions().sessions, vec![left]);
+    }
+
+    /// T42-R11, T42-R13: `forget_session` deletes the file of a well-formed ID whether it reads or not.
+    #[test]
+    fn forget_deletes_a_file_that_does_not_read() {
+        let tmp = Scratch::new("session-forget");
+        let store = store_in(&tmp.0);
+        tmp.write("sessions/900201-s01.json", "not JSON");
+        store.update_sessions(&|_| vec![session(900202, 1, "DISC-B", &[1])]).unwrap();
+        assert_eq!(store.forget_session("900201-s01"), Ok(true));
+        assert_eq!(store.forget_session("900202-s01"), Ok(true));
+        assert_eq!(store.forget_session("900202-s01"), Ok(false), "no such file is there now");
+        let read = store.sessions();
+        assert_eq!((read.sessions, read.unreadable), (vec![], vec![]));
+    }
+
+    /// T42-R13, Review Focus 2: an ID that is not of the form is refused and nothing beside `sessions/` is touched.
+    #[test]
+    fn forget_refuses_an_id_that_is_not_of_the_form() {
+        let tmp = Scratch::new("session-forget-form");
+        let store = store_in(&tmp.0);
+        tmp.write("x.json", "beside the sessions folder");
+        tmp.write("x", "beside the sessions folder");
+        tmp.write("sessions/900201-s01.json.json", "{}");
+        let twenty = format!("{}-s01", "9".repeat(20));
+        for id in ["..\\x", "../x", "C:\\x", "", "900201-s01.json", twenty.as_str(), "900201-s1", "-s01", "900201-s"] {
+            assert_eq!(store.forget_session(id), Ok(false), "{id:?}");
+        }
+        assert!(tmp.0.join("x.json").exists() && tmp.0.join("x").exists());
+        assert!(tmp.0.join("sessions").join("900201-s01.json.json").exists());
     }
 }

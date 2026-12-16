@@ -9,7 +9,7 @@ use lazymkv_clients::{seasons_to_fetch, stale_copies, Answers, Lookup, LookupBoo
 use lazymkv_core::job::State;
 use lazymkv_core::lookup::discdb::{parse_dischash, parse_discid};
 use lazymkv_core::lookup::entry_search_title;
-use lazymkv_core::lookup::tmdb::{parse_movie, parse_search, parse_tv, TmdbKind};
+use lazymkv_core::lookup::tmdb::{parse_movie, parse_search, parse_tv, TmdbIdentity, TmdbKind};
 use lazymkv_core::record::{DrivesFile, JobRecord};
 
 use crate::arrival::chain_inputs;
@@ -192,7 +192,9 @@ pub(crate) fn held_promise(state: &State) -> Option<PromisedStep> {
 /// Design part 8.2 item 5 (Ruling T4-R4): a `season-<n>` line is `Lookup::Season(n)`, whose `200` reads no file (its
 /// episodes are in tmdb-record.json). A `tmdb` line whose second word starts `tv/` reads tmdb-record.json with
 /// `parse_tv`, else with `parse_movie`, and its `200` puts the file's JSON in `record_file`. An answered TV record's
-/// seasons of `seasons_to_fetch` with no line are `NotAsked`, so a restart before a season's answer asks it again.
+/// seasons of `seasons_to_fetch` (with the plan's seasons of `chain_inputs`) with no line are `NotAsked`, so a restart
+/// before a season's answer asks it again. A `tmdb-replaced <kind>/<id>` line (sentence 16, T42-R15) is the book's
+/// `replaced` record, and reads no file.
 ///
 /// Ruling T4-R8: the stale TMDb copies of the folder on `today` (`stale_copies` in a job folder) are read once; a
 /// `200` line whose lookup's copy is listed (`tmdb.json` or `tmdb-record.json` for the record and its seasons,
@@ -219,6 +221,10 @@ pub(crate) fn rebuild_book(job_dir: &Path, today: &str) -> LookupBook {
         let (Some(first), Some(last)) = (words.first(), words.last()) else {
             continue;
         };
+        if *first == "tmdb-replaced" {
+            book.replaced = words.get(1).and_then(|word| identity_word(word));
+            continue;
+        }
         let lookup = match *first {
             "dischash" => Lookup::Dischash,
             "discid" => Lookup::Discid,
@@ -298,11 +304,18 @@ pub(crate) fn rebuild_book(job_dir: &Path, today: &str) -> LookupBook {
     let tv_record = book.answers.record.as_ref().filter(|record| answered && record.identity.kind == TmdbKind::Tv);
     if let Some(record) = tv_record {
         let name = inputs.as_ref().and_then(|inputs| inputs.name.as_ref());
-        for n in seasons_to_fetch(record, name) {
+        let named = inputs.as_ref().map(|inputs| inputs.plan_seasons.as_slice()).unwrap_or_default();
+        for n in seasons_to_fetch(record, name, named) {
             book.states.entry(Lookup::Season(n)).or_insert(LookupState::NotAsked);
         }
     }
     book
+}
+
+/// A status line's `<kind>/<id>` word as a TMDb identity, or None when it does not read.
+fn identity_word(word: &str) -> Option<TmdbIdentity> {
+    let (kind, id) = word.split_once('/')?;
+    Some(TmdbIdentity { kind: kind.parse().ok()?, id: id.parse().ok()? })
 }
 
 /// A saved answer's text as JSON (after one byte order mark), or None when it is not JSON.
@@ -760,6 +773,43 @@ mod tests {
         assert!(matches!(book.states.get(&Lookup::Season(2)), Some(LookupState::Pending { .. })));
         assert_eq!(book.record_file.as_ref().unwrap()["seasons"][1]["episodes"][1]["runtime"], serde_json::json!(43));
         assert_eq!(book.pending(), (false, true));
+    }
+
+    /// T42-R15: the kept film's line (sentence 16) comes back as the book's replaced record, beside a show's record
+    /// answered or still pending, and the status file written from the book keeps it.
+    #[test]
+    fn a_replaced_record_line_is_read_back_into_the_book() {
+        let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900001 };
+        let job = Scratch::new("tv-record-replaced");
+        job.write("tmdb.json", SHOW_TMDB);
+        job.write("tmdb-record.json", SHOW_RECORD);
+        let answered = "dischash 404\nseason-1 200\ntmdb tv/900002 200\ntmdb-replaced movie/900001 200\n";
+        job.write("lookup-status.txt", answered);
+        let book = rebuild_book(&job.0, "2026-10-23");
+        assert_eq!(book.replaced, Some(film));
+        assert_eq!(book.answers.record.as_ref().map(|record| record.identity.id), Some(900002));
+        assert_eq!(book.states.get(&Lookup::Record), Some(&LookupState::Answered { status: 200 }));
+        let inputs = lazymkv_clients::ChainInputs {
+            fingerprint: String::new(),
+            disc_id: None,
+            name: None,
+            remembered: None,
+            reviewed: None,
+            kind: None,
+            plan_seasons: Vec::new(),
+        };
+        let written = String::from_utf8(lazymkv_clients::status_file(&book, &inputs).bytes).unwrap();
+        assert!(written.ends_with("tmdb tv/900002 200\ntmdb-replaced movie/900001 200\n"), "{written}");
+        // The show's record still pending: the replaced line is read all the same, and no record is in hand.
+        job.write("lookup-status.txt", "dischash 404\ntmdb tv/900002 000\ntmdb-replaced movie/900001 200\n");
+        let book = rebuild_book(&job.0, "2026-10-23");
+        assert_eq!(book.replaced, Some(film));
+        assert!(book.answers.record.is_none());
+        assert!(matches!(book.states.get(&Lookup::Record), Some(LookupState::Pending { .. })));
+        assert_eq!(waiting_message(&book), "tmdb record: no answer before the restart");
+        // A line that does not read sets nothing.
+        job.write("lookup-status.txt", "dischash 404\ntmdb-replaced movie 200\n");
+        assert_eq!(rebuild_book(&job.0, "2026-10-23").replaced, None);
     }
 
     #[test]

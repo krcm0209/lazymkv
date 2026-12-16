@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::decision::FileDecision;
+use crate::decision::{FileDecision, UnlistedEpisode};
 use crate::disc::{Disc, Stream, Title};
 use crate::ipc::job_summary;
 use crate::job::{Held, State};
@@ -16,6 +16,7 @@ use crate::lookup::{DescriptionKind, Kind};
 use crate::menu::AudioRole;
 use crate::naming::{cut_name, edition_label, is_hiding_mark, EDITION_MAX_CHARS};
 use crate::plan::movie::is_theatrical;
+use crate::plan::season::episode_numbers_text;
 use crate::plan::{Mode, Plan, PlannedRole, PlannedTitle};
 use crate::record::{JobRecord, TitleRecord};
 use crate::remembered::{
@@ -356,6 +357,10 @@ const MULTIPLE_FEATURES: &str =
 const UNNAMED_CUT: &str = "one title looks like another cut of the film, but nothing on the disc names that cut.";
 const TV_UNMAPPED: &str = "this looks like a TV disc, and no database says which episodes its titles are. lazymkv \
      cannot file episodes yet.";
+/// Sentence 1 (T42-R2). It starts with a name, so `point_sentence` keeps its first letter.
+const EPISODE_UNLISTED: &str = "TheDiscDB gives an episode number that TMDb's season does not list. Filed under that \
+     number, a media server that reads TMDb may not find the episode. This sheet cannot change the number yet: \
+     approving files it as it stands.";
 const ORIGINAL_LANGUAGE_MISSING: &str =
     "the film's original language is wanted, but no audio track on the disc is in that language.";
 const NO_WANTED_AUDIO: &str = "no audio track is in a language you want, and none is without a language.";
@@ -434,6 +439,7 @@ fn sentence(reason: ReviewReason) -> &'static str {
         ReviewReason::MultipleFeatures => MULTIPLE_FEATURES,
         ReviewReason::UnnamedCut => UNNAMED_CUT,
         ReviewReason::TvUnmapped => TV_UNMAPPED,
+        ReviewReason::EpisodeUnlisted => EPISODE_UNLISTED,
         ReviewReason::OriginalLanguageMissing => ORIGINAL_LANGUAGE_MISSING,
         ReviewReason::NoWantedAudio => NO_WANTED_AUDIO,
         ReviewReason::AudioReferenceUnclear => AUDIO_REFERENCE_UNCLEAR,
@@ -456,7 +462,8 @@ fn kind_of(reason: ReviewReason) -> PointKind {
         ReviewReason::TitleAmbiguous
         | ReviewReason::MultipleFeatures
         | ReviewReason::UnnamedCut
-        | ReviewReason::TvUnmapped => PointKind::Titles,
+        | ReviewReason::TvUnmapped
+        | ReviewReason::EpisodeUnlisted => PointKind::Titles,
         ReviewReason::OriginalLanguageMissing
         | ReviewReason::NoWantedAudio
         | ReviewReason::AudioReferenceUnclear
@@ -476,8 +483,10 @@ fn raises(reason: ReviewReason, kind: PointKind, has_items: bool) -> bool {
         || (reason == ReviewReason::RememberedStreamsDiffer && kind == PointKind::Subtitles && has_items)
 }
 
-/// The point's label, its reasons' sentences, then `more`, the first in lower case and each after it capitalised, and
-/// its closing sentence. A titles point's path_collision is said by `more` (sentence 2), not by its own sentence.
+/// The point's label, its reasons' sentences, then `more`, the first in lower case (unless it starts with a name,
+/// `lower_first`) and each reason's after it capitalised, and its closing sentence; a line of `more` after the first
+/// is kept as given, so a title key stays in lower case (T42-R2's sentence 2). A titles point's path_collision is said
+/// by `more` (sentence 2 of T34-R9), not by its own sentence.
 fn point_sentence(kind: PointKind, reasons: &[ReviewReason], more: &[String]) -> String {
     let label = match kind {
         PointKind::Identity => "Which film",
@@ -490,10 +499,14 @@ fn point_sentence(kind: PointKind, reasons: &[ReviewReason], more: &[String]) ->
     let said = reasons
         .iter()
         .filter(|reason| !(kind == PointKind::Titles && **reason == ReviewReason::PathCollision))
-        .map(|reason| sentence(*reason).to_string());
+        .map(|reason| (sentence(*reason).to_string(), true));
     let mut parts: Vec<String> = Vec::new();
-    for (at, text) in said.chain(more.iter().cloned()).enumerate() {
-        parts.push(if at == 0 { lower_first(&text) } else { capitalised(&text) });
+    for (at, (text, reason)) in said.chain(more.iter().map(|text| (text.clone(), false))).enumerate() {
+        parts.push(match (at, reason) {
+            (0, _) => lower_first(&text),
+            (_, true) => capitalised(&text),
+            (_, false) => text,
+        });
     }
     if parts.is_empty() {
         let not_open = match kind {
@@ -521,8 +534,31 @@ fn one_file(keys: &[String]) -> String {
     )
 }
 
-/// `text` with its first letter in lower case, for a sentence that follows a point's label.
+/// The names a sentence may start with, which keep their case after a point's label.
+const NAMES: [&str; 2] = ["TheDiscDB", "TMDb"];
+
+/// Sentence 2 (T42-R2): one line for the title `key` held for `episode_unlisted`, with its season, its numbers (one,
+/// or sentence 3's words for several) and what TMDb lists for the season.
+fn unlisted_line(key: &str, unlisted: &UnlistedEpisode) -> String {
+    let season = unlisted.season;
+    let numbers = match unlisted.episodes.as_slice() {
+        [] => "no episode".to_string(),
+        some => episode_numbers_text(some),
+    };
+    let listed = match unlisted.listed {
+        None => format!("TMDb lists no season {season}."),
+        Some(1) => format!("TMDb lists 1 episode in season {season}."),
+        Some(count) => format!("TMDb lists {count} episodes in season {season}."),
+    };
+    format!("{key}: season {season}, {numbers}; {listed}")
+}
+
+/// `text` with its first letter in lower case, for a sentence that follows a point's label; a text that starts with
+/// one of `NAMES` is kept as it is.
 fn lower_first(text: &str) -> String {
+    if NAMES.iter().any(|name| text.starts_with(name)) {
+        return text.to_string();
+    }
     let mut chars = text.chars();
     match chars.next() {
         Some(first) => first.to_lowercase().chain(chars).collect(),
@@ -939,11 +975,13 @@ pub fn nothing_to_review(record: &JobRecord) -> Option<String> {
 /// (T34-R12). A film's titles point holds each title's item in plan order; a TV job's holds none and cannot be
 /// answered. A title that is not wanted has only its title item. When the decisions of two titles hold one path, the
 /// path is the titles point's (T34-R9): path_collision is one of its reasons, its sentence ends with sentence 2, and
-/// the path gives no collision item or point. A TV job with tv_unmapped or a wanted title with no path gets
-/// `only_discard`, and none of its points can be answered (T34-R10). Err is `nothing_to_review`'s refusal first, and
-/// Err for a title or stream the scan lacks. A title whose final path is in `nothing_at` (and holds no file) has its
-/// collision point without an item and says nothing is there (phase 3 design, part 6.7). A job held after its copy
-/// gets `after_copy`'s document. Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14.
+/// the path gives no collision item or point. A held title whose decision holds episode_unlisted adds sentence 2 of
+/// T42-R2 to the titles point's sentence, which a TV job still cannot answer (T42-R2). A TV job with tv_unmapped or a
+/// wanted title with no path gets `only_discard`, and none of its points can be answered (T34-R10). Err is
+/// `nothing_to_review`'s refusal first, and Err for a title or stream the scan lacks. A title whose final path is in
+/// `nothing_at` (and holds no file) has its collision point without an item and says nothing is there (phase 3
+/// design, part 6.7). A job held after its copy gets `after_copy`'s document. Def: P3-T4. Use: P3-T5, P3-T8, P3-T9,
+/// P3-T14.
 pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
     let record = inputs.record;
     if let Some(refusal) = nothing_to_review(record) {
@@ -1082,7 +1120,14 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
             .filter(|planned| !tv && titles.iter().any(|shown| shown.key == planned.key))
             .map(|planned| format!("{} title", planned.key))
             .collect();
-        let more: Vec<String> = shared.iter().map(|(_, keys)| one_file(keys)).collect();
+        // Sentence 2 of T42-R2 for each held title, in plan order, then sentence 2 of T34-R9 for each shared path.
+        let unlisted = plan.titles.iter().filter(|_| !filed).filter_map(|planned| {
+            let title = record.titles.iter().find(|title| title.key == planned.key)?;
+            let decision = title.decision.as_ref()?;
+            let raised = decision.reviews.contains(&ReviewReason::EpisodeUnlisted);
+            Some(unlisted_line(&title.key, decision.unlisted.as_ref().filter(|_| raised)?))
+        });
+        let more: Vec<String> = unlisted.chain(shared.iter().map(|(_, keys)| one_file(keys))).collect();
         points.push(Point {
             kind: PointKind::Titles,
             sentence: point_sentence(PointKind::Titles, &titles_raised, &more),
@@ -2175,6 +2220,7 @@ mod tests {
                 path: FINAL.to_string(),
             }),
             copy: None,
+            unlisted: None,
             confidences: Confidences { identity: 0.90, title: 0.98, track: 0.60 },
             reviews: vec![ReviewReason::SubtitleAmbiguous],
             notes: vec![commentary],
@@ -4243,6 +4289,90 @@ Held since 15 Jan. Identified by TMDb (0.90). One point is open and cannot be an
         let text = render(&doc);
         let head = text.lines().next().unwrap();
         assert_eq!(head, "Held since 15 Jan. Identified by TMDb (0.90). One point is open and cannot be answered yet.");
+    }
+
+    /// The fixture's job as a mapped TV disc whose title, key `t02-00803`, is season 1's episode 4 with its path, held
+    /// for `episode_unlisted` with `unlisted`.
+    fn unlisted_tv(disc: &Disc, unlisted: UnlistedEpisode) -> JobRecord {
+        const UNLISTED_KEY: &str = "t02-00803";
+        let mut held = mapped_tv_with_a_path(disc);
+        let planned = &mut held.plan.as_mut().unwrap().titles[0];
+        planned.key = UNLISTED_KEY.to_string();
+        let mapped = crate::plan::tv::Episode { season: Some(1), episodes: vec![4], name: None };
+        planned.role = PlannedRole::Episode(mapped);
+        held.titles[0].key = UNLISTED_KEY.to_string();
+        let decision = decided(&mut held);
+        decision.title_key = UNLISTED_KEY.to_string();
+        decision.path = Some(NamedPath {
+            root: "T:/Shows".to_string(),
+            components: vec![
+                "Show (2001)".to_string(),
+                "Season 01".to_string(),
+                "Show (2001) - S01E04.mkv".to_string(),
+            ],
+            path: "T:/Shows/Show (2001)/Season 01/Show (2001) - S01E04.mkv".to_string(),
+        });
+        decision.reviews = vec![ReviewReason::EpisodeUnlisted];
+        decision.unlisted = Some(unlisted);
+        held
+    }
+
+    /// T42-R2, sentences 1 and 2: the titles point of a mapped TV job held for an unlisted episode.
+    #[test]
+    fn a_mapped_tv_job_held_for_an_unlisted_episode() {
+        let disc = film_disc();
+        let held = unlisted_tv(&disc, UnlistedEpisode { season: 1, episodes: vec![4], listed: Some(3) });
+        let doc = built(&held, &disc, false, &BTreeMap::new(), None);
+        assert_eq!(doc.only_discard, None);
+        assert_eq!(doc.points.len(), 1, "{:?}", doc.points);
+        let point = &doc.points[0];
+        assert_eq!(point.kind, PointKind::Titles);
+        assert_eq!(point.reasons, vec![ReviewReason::EpisodeUnlisted]);
+        assert!(!point.answerable && point.items.is_empty(), "{point:?}");
+        assert_eq!(
+            point.sentence,
+            "Titles: TheDiscDB gives an episode number that TMDb's season does not list. Filed under that number, a \
+             media server that reads TMDb may not find the episode. This sheet cannot change the number yet: approving \
+             files it as it stands. t02-00803: season 1, episode 4; TMDb lists 3 episodes in season 1."
+        );
+        let text = render(&doc);
+        let expected = "\
+Held since 15 Jan. Identified by TMDb (0.90). One point is open and cannot be answered yet.
+
+1. Titles: TheDiscDB gives an episode number that TMDb's season does not list.
+   Filed under that number, a media server that reads TMDb may not find the episode.
+   This sheet cannot change the number yet: approving files it as it stands.
+   t02-00803: season 1, episode 4; TMDb lists 3 episodes in season 1.
+
+Files as: T:/Shows/Show (2001)/Season 01/Show (2001) - S01E04.mkv
+";
+        assert_eq!(text, expected, "\n{text}");
+    }
+
+    /// Sentence 2's other forms: several numbers, and a season the record does not list.
+    #[test]
+    fn an_unlisted_line_names_a_range_or_a_season_the_record_lacks() {
+        let disc = film_disc();
+        let line = |unlisted: UnlistedEpisode| {
+            let doc = built(&unlisted_tv(&disc, unlisted), &disc, false, &BTreeMap::new(), None);
+            doc.points[0].sentence.rsplit_once("as it stands. ").unwrap().1.to_string()
+        };
+        assert_eq!(
+            line(UnlistedEpisode { season: 1, episodes: vec![3, 4], listed: Some(3) }),
+            "t02-00803: season 1, episodes 3 to 4; TMDb lists 3 episodes in season 1."
+        );
+        assert_eq!(
+            line(UnlistedEpisode { season: 1, episodes: vec![1, 3], listed: Some(3) }),
+            "t02-00803: season 1, episodes 1 and 3; TMDb lists 3 episodes in season 1."
+        );
+        assert_eq!(
+            line(UnlistedEpisode { season: 2, episodes: vec![1], listed: None }),
+            "t02-00803: season 2, episode 1; TMDb lists no season 2."
+        );
+        assert_eq!(
+            line(UnlistedEpisode { season: 0, episodes: vec![5], listed: Some(1) }),
+            "t02-00803: season 0, episode 5; TMDb lists 1 episode in season 0."
+        );
     }
 
     #[test]
