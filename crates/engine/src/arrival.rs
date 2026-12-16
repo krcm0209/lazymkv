@@ -95,7 +95,7 @@ pub(crate) fn read_arrival(drive: &str, root: &Path, number: u64, host: &dyn Hos
 /// What the new job's recording needs to keep the disc's menu files (plan: agent mode step 3, KF-10, KF-14): the job's
 /// own settings, the cancel token of the job's `Worker`, the store for job.log and the outbox for the note.
 pub(crate) struct MenuKeeping {
-    /// The settings the job started with; an empty `menu_agent_command` keeps nothing.
+    /// The settings the job started with; an off `menu_agent_command` keeps nothing.
     pub settings: Settings,
     /// The token `start_recording` put on the job's `Worker`; only the menu copy reads it (KF-14).
     pub cancel: CancelToken,

@@ -88,7 +88,7 @@ pub(crate) fn report(kept: &MenuFilesKept) -> KeepReport {
 /// `MENU_FILES_SECONDS` have passed since the call (KF-5). A folder already kept is left as it is, and
 /// `keep_menu_files` removes a leftover `menu-files.lazymkv-new` beside it (KF-9, KF-E3).
 pub(crate) fn keep_for_job(root: &Path, job_dir: &Path, settings: &Settings, cancel: &CancelToken) -> KeepReport {
-    if settings.menu_agent_command.is_empty() {
+    if settings.menu_agent_command.is_off() {
         return KeepReport { log: None, note: NoteChange::Leave };
     }
     let kept = match listing(job_dir) {
@@ -172,6 +172,7 @@ mod tests {
     use super::*;
     use lazymkv_core::job::State;
     use lazymkv_core::review::{Note, Noted};
+    use lazymkv_core::settings::AgentCommandSetting;
     use lazymkv_core::testsupport::{Scratch, ScratchExt};
     use lazymkv_tools::{MENU_FILES_DIR, MENU_FILES_NEW};
     use std::fs;
@@ -207,7 +208,10 @@ mod tests {
     }
 
     fn on() -> Settings {
-        Settings { menu_agent_command: vec!["agent".to_string()], ..Settings::default() }
+        Settings {
+            menu_agent_command: AgentCommandSetting::One(vec!["agent".to_string()]),
+            ..Settings::default()
+        }
     }
 
     /// A Java disc under `<scratch>/disc` and its job folder `<scratch>/job` holding the disc's files.json.
