@@ -27,7 +27,7 @@ use lazymkv_core::reconcile::{reconcile, RipLog, RIP_LOG_NAMES};
 use lazymkv_core::review_doc::REVIEW_FILE;
 use lazymkv_core::robot::parse;
 use lazymkv_core::record::{FiledFile, JobRecord};
-use lazymkv_core::settings::{same_path, EditionStyle, Settings};
+use lazymkv_core::settings::{path_inside, same_path, EditionStyle, Settings};
 use lazymkv_core::subtitle::text::READING;
 use lazymkv_dev::cmd::decide::{
     audio_section, read_decide_inputs, read_level_md5, read_subs, read_unread, rec_folder, replay_answers,
@@ -1141,8 +1141,9 @@ pub(crate) enum Earlier {
 /// error's text).
 ///
 /// Ruling T33-R6 and T33-E20 (it amends T33-E4): a file that is gone is `Gone`, read once before `is_own`, which reads
-/// the file again immediately before the delete. A folder the delete leaves empty stays: spec 7 names only the file.
-/// The caller asks `reach` of the file's library root first, so a NotFound here is a file gone. Def: T33-10.
+/// the file again immediately before the delete. The folder the delete leaves empty is not touched here: the caller
+/// removes it with `remove_emptied` (Z4-16, T43-R20). The caller asks `reach` of the file's library root first, so a
+/// NotFound here is a file gone. Def: T33-10. Changed: phase 4 pull request 3, Task 9.
 pub(crate) fn settle_earlier(earlier: &FiledFile, filed_path: &str) -> Earlier {
     if same_path(&earlier.path, filed_path) {
         return Earlier::Same;
@@ -1170,7 +1171,8 @@ pub(crate) fn settle_unless_filed_there(
 /// `Kept(why)` when it no longer matches its record (`it no longer matches the job's record`; a link there never
 /// does) or could not be read or removed (the error's text). Never `Same`. The file is read once before `is_own`,
 /// which reads it again immediately before the delete. The caller asks `reach` of the file's library root first, so a
-/// NotFound here is a file gone. A folder the delete leaves empty stays. Def: phase 3 pull request 4, Task 8.
+/// NotFound here is a file gone. The folder the delete leaves empty is not touched here: the caller removes it with
+/// `remove_emptied` (Z4-16, T43-R20). Def: phase 3 pull request 4, Task 8. Changed: phase 4 pull request 3, Task 9.
 pub(crate) fn settle_unwanted(earlier: &FiledFile) -> Earlier {
     let path = Path::new(&earlier.path);
     match fs::symlink_metadata(path) {
@@ -1186,6 +1188,39 @@ pub(crate) fn settle_unwanted(earlier: &FiledFile) -> Earlier {
         Ok(false) => Earlier::Kept("it no longer matches the job's record".to_string()),
         Err(error) => Earlier::Kept(error.to_string()),
     }
+}
+
+/// Z4-16, T43-R20: after the job's own file `old` was deleted, removes `old`'s folder and then the folder above it
+/// with `fs::remove_dir`, each only while it is strictly below `root`. Stops at the first folder that is not removed.
+/// Returns the folders removed and, for an error other than a folder that holds something or is gone, its text.
+///
+/// Nothing is listed: the call itself refuses a folder that holds anything, a media server's own files included, and
+/// such a folder, or one that is gone, ends the walk with no error (`io::ErrorKind`, never the error's text). "Below
+/// `root`" is `settings::path_inside` and not `same_path`, so a root written in another letter case or with a trailing
+/// separator is still the root. Def: phase 4 pull request 3, Task 9.
+pub(crate) fn remove_emptied(old: &Path, root: &Path) -> (Vec<PathBuf>, Option<String>) {
+    let root = root.to_string_lossy();
+    let mut removed = Vec::new();
+    let mut folder = old.parent();
+    while let Some(dir) = folder.filter(|_| removed.len() < 2) {
+        let shown = dir.to_string_lossy();
+        if !path_inside(&shown, &root) || same_path(&shown, &root) {
+            break;
+        }
+        match fs::remove_dir(dir) {
+            Ok(()) => removed.push(dir.to_path_buf()),
+            Err(error) if left_quietly(error.kind()) => break,
+            Err(error) => return (removed, Some(error.to_string())),
+        }
+        folder = dir.parent();
+    }
+    (removed, None)
+}
+
+/// Whether `remove_dir`'s error is a folder that holds something or is gone: `DirectoryNotEmpty`, `AlreadyExists`
+/// (POSIX allows EEXIST for a folder that holds something) or `NotFound`.
+fn left_quietly(kind: io::ErrorKind) -> bool {
+    matches!(kind, io::ErrorKind::DirectoryNotEmpty | io::ErrorKind::AlreadyExists | io::ErrorKind::NotFound)
 }
 
 #[cfg(test)]
@@ -2469,7 +2504,7 @@ mod tests {
     }
 
     /// Ruling T33-R6: the earlier file, still the job's own, is deleted once the title is filed at another path. The
-    /// folder it leaves empty stays.
+    /// folder it leaves empty is the caller's to remove (`remove_emptied`), so it is still here.
     #[test]
     fn an_earlier_file_that_is_still_the_jobs_own_is_deleted() {
         let s = Scratch::new("earlier-own");
@@ -2513,7 +2548,7 @@ mod tests {
     }
 
     /// T34-R15: the filed file of a title that is no longer wanted is deleted while it is still the job's own. The
-    /// folder it leaves empty stays.
+    /// folder it leaves empty is the caller's to remove (`remove_emptied`), so it is still here.
     #[test]
     fn a_file_of_a_title_no_longer_wanted_is_deleted_while_it_matches() {
         let s = Scratch::new("unwanted-own");
@@ -2579,5 +2614,114 @@ mod tests {
         // A path no wanted title files at is settled as the rule says.
         assert_eq!(settle_unless_filed_there(&recorded, &finals[..1], settle_unwanted), Ok(Earlier::Deleted));
         assert!(!old.exists());
+    }
+
+    /// The made-up path of a deleted episode file under `<scratch>/Shows`: its folders are made, the file is not.
+    fn deleted_episode(s: &Scratch, folders: &str) -> PathBuf {
+        let folder = s.0.join("Shows").join(folders);
+        fs::create_dir_all(&folder).unwrap();
+        folder.join("Made Up (2005) - S01E01.mkv")
+    }
+
+    /// Z4-16, T43-R20: the season folder the deletion left empty goes, then the show folder it was the last of.
+    #[test]
+    fn a_season_folder_left_empty_is_removed_and_the_show_folder_after_it() {
+        let s = Scratch::new("emptied-season");
+        let old = deleted_episode(&s, "Made Up (2005) {tmdb-900401}/Season 01");
+        let (season, show) = (old.parent().unwrap().to_path_buf(), s.0.join("Shows/Made Up (2005) {tmdb-900401}"));
+        assert_eq!(remove_emptied(&old, &s.0.join("Shows")), (vec![season.clone(), show.clone()], None));
+        assert!(!season.exists() && !show.exists());
+        assert!(s.0.join("Shows").is_dir());
+        // A folder that is gone is no error.
+        assert_eq!(remove_emptied(&old, &s.0.join("Shows")), (Vec::new(), None));
+    }
+
+    /// Review Focus 4: a season folder that holds another episode is not removed, and that is no error.
+    #[test]
+    fn a_folder_that_holds_another_file_stays() {
+        let s = Scratch::new("emptied-holds-file");
+        let old = deleted_episode(&s, "Made Up (2005) {tmdb-900401}/Season 01");
+        let other = s.write_path("Shows/Made Up (2005) {tmdb-900401}/Season 01/Made Up (2005) - S01E02.mkv", "two");
+        assert_eq!(remove_emptied(&old, &s.0.join("Shows")), (Vec::new(), None));
+        assert_eq!(fs::read_to_string(&other).unwrap(), "two");
+    }
+
+    /// Review Focus 4: the season folder goes, and the show folder that holds another season stays.
+    #[test]
+    fn a_show_folder_that_holds_another_season_stays() {
+        let s = Scratch::new("emptied-holds-season");
+        let old = deleted_episode(&s, "Made Up (2005) {tmdb-900401}/Season 01");
+        fs::create_dir_all(s.0.join("Shows/Made Up (2005) {tmdb-900401}/Season 02")).unwrap();
+        let season = old.parent().unwrap().to_path_buf();
+        assert_eq!(remove_emptied(&old, &s.0.join("Shows")), (vec![season.clone()], None));
+        assert!(!season.exists());
+        assert!(s.0.join("Shows/Made Up (2005) {tmdb-900401}/Season 02").is_dir());
+    }
+
+    /// Review Focus 4: the library root is never removed, empty or not.
+    #[test]
+    fn the_library_root_is_never_removed() {
+        let s = Scratch::new("emptied-root");
+        let root = s.0.join("Shows");
+        fs::create_dir_all(&root).unwrap();
+        // A file directly under the root: its folder is the root.
+        assert_eq!(remove_emptied(&root.join("Made Up (2005).mkv"), &root), (Vec::new(), None));
+        assert!(root.is_dir());
+        // A file one folder below an empty root: that folder goes, the root stays.
+        let old = deleted_episode(&s, "Made Up (2005) {tmdb-900401}");
+        let show = old.parent().unwrap().to_path_buf();
+        assert_eq!(remove_emptied(&old, &root), (vec![show], None));
+        assert!(root.is_dir());
+    }
+
+    /// Review Focus 4: a root written in another letter case, or with a trailing separator, is still the root.
+    /// `settings::same_path` compares paths ignoring ASCII case on every system, so the result is the same on a file
+    /// system that tells case apart and on one that does not.
+    #[test]
+    fn a_root_written_in_another_case_is_still_the_root() {
+        let s = Scratch::new("emptied-root-case");
+        let root = s.0.join("Shows");
+        let upper = PathBuf::from(root.to_str().unwrap().to_ascii_uppercase());
+        let trailing = PathBuf::from(format!("{}{}", root.display(), std::path::MAIN_SEPARATOR));
+        for written in [upper, trailing] {
+            let old = deleted_episode(&s, "Made Up (2005) {tmdb-900401}");
+            let show = old.parent().unwrap().to_path_buf();
+            assert_eq!(remove_emptied(&old, &written), (vec![show], None), "{}", written.display());
+            assert!(root.is_dir(), "{}", written.display());
+        }
+    }
+
+    /// A file that is not below the root removes nothing.
+    #[test]
+    fn a_path_that_is_not_below_the_root_removes_nothing() {
+        let s = Scratch::new("emptied-elsewhere");
+        let old = deleted_episode(&s, "Made Up (2005) {tmdb-900401}/Season 01");
+        fs::create_dir_all(s.0.join("Movies")).unwrap();
+        assert_eq!(remove_emptied(&old, &s.0.join("Movies")), (Vec::new(), None));
+        assert!(old.parent().unwrap().is_dir());
+    }
+
+    /// Sentence 30's second form: an error other than a folder that holds something or is gone ends the walk with the
+    /// error's text. Here `old`'s "folder" is a regular file, which `remove_dir` refuses as not a folder on every
+    /// system. The text is the system's and is not pinned.
+    #[test]
+    fn another_error_ends_the_walk_with_its_text() {
+        let s = Scratch::new("emptied-loud");
+        let not_a_folder = s.write_path("Shows/x", "a file");
+        let (removed, error) = remove_emptied(&not_a_folder.join("f.mkv"), &s.0.join("Shows"));
+        assert_eq!(removed, Vec::<PathBuf>::new());
+        assert!(error.is_some_and(|text| !text.is_empty()));
+        assert_eq!(fs::read_to_string(&not_a_folder).unwrap(), "a file");
+    }
+
+    /// T43-R20: at most two folders are removed, though the one above them is empty too.
+    #[test]
+    fn at_most_two_folders_are_removed() {
+        let s = Scratch::new("emptied-two");
+        let old = deleted_episode(&s, "a/b/c");
+        let (a, b, c) = (s.0.join("Shows/a"), s.0.join("Shows/a/b"), s.0.join("Shows/a/b/c"));
+        assert_eq!(remove_emptied(&old, &s.0.join("Shows")), (vec![c.clone(), b.clone()], None));
+        assert!(!c.exists() && !b.exists());
+        assert!(a.is_dir());
     }
 }

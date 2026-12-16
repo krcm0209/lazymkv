@@ -789,3 +789,259 @@ fn only_a_discard_with_an_identity_or_a_filed_job_replaces_a_file_with_no_title(
     assert_eq!(file["tmdb"], json!(OTHER));
     assert_eq!(file["titles"].as_array().map(Vec::len), Some(4), "{file}");
 }
+
+/// `SHOW`'s season 2: four episodes of 44 minutes, with made-up names.
+const SEASON_TWO: &str = r#"{"season_number":2,"episodes":[
+    {"episode_number":1,"name":"Later One","runtime":44},{"episode_number":2,"name":"Later Two","runtime":44},
+    {"episode_number":3,"name":"Later Three","runtime":44},{"episode_number":4,"name":"Later Four","runtime":44}]}"#;
+
+/// The keys of the four titles `held` rips.
+const KEYS: [&str; 4] = ["t00-00801", "t01-00802", "t02-00803", "t03-00810"];
+
+/// The bytes each title's remux writes once `remux_by_title` has run: `lazymkv-remux <key>`.
+fn remux_bytes(key: &str) -> Vec<u8> {
+    format!("lazymkv-remux {key}").into_bytes()
+}
+
+/// The stand-in mkvmerge's remux made to write each title's own bytes (`remux_bytes`) in place of the one placeholder
+/// file, so a test can tell which title's file is at a path. Every other answer of the scenario stays.
+fn remux_by_title(h: &Harness) {
+    let path = h.tools().join("mkvmerge.json");
+    let mut scenario: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let responses = scenario["responses"].as_array_mut().unwrap();
+    let remux = |response: &Value| response["args_contain"] == json!(["--gui-mode", "-o"]);
+    let at = responses.iter().position(remux).expect("the scenario's remux answer");
+    let generic = responses.remove(at);
+    for (n, key) in KEYS.iter().enumerate() {
+        let file = format!("remux-{key}.mkv");
+        fs::write(h.tools().join(&file), remux_bytes(key)).unwrap();
+        let mut answer = generic.clone();
+        answer["args_contain"] = json!(["--gui-mode", "-o", key]);
+        answer["creates"] = json!([{"arg_after": "-o", "copy_from": file}]);
+        responses.insert(at + n, answer);
+    }
+    fs::write(&path, scenario.to_string()).unwrap();
+}
+
+/// Task 7's filed job: the held disc approved with every title's answer and filed as `mapped_files`, each file holding
+/// its title's own bytes. The job's ID and a client.
+fn filed_tv(h: &Harness) -> (String, Client) {
+    remux_by_title(h);
+    let id = held(h);
+    let mut c = client(h);
+    assert_eq!(approve(&mut c, &id, json!({"identity": SHOW, "titles": every_title()})), None);
+    ended(h, &id);
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(files_under(&h.shows()), mapped_files());
+    (id, c)
+}
+
+/// Sends `refinalise` with `overrides`, which must be taken, and waits for the re-filing's end: the job's state.
+fn refile(h: &Harness, c: &mut Client, id: &str, overrides: Value) -> String {
+    let request = json!({"job": id, "action": "refinalise", "overrides": overrides});
+    match c.request("review_action", request) {
+        lazymkv_core::ipc::Reply::Ok { .. } => {}
+        other => panic!("refinalise was refused: {other:?}"),
+    }
+    common::refiling_end(h, id, 1)
+}
+
+/// The folders job.log says `key` removed (sentence 30's first form), as paths.
+fn removed_by(h: &Harness, id: &str, key: &str) -> Vec<std::path::PathBuf> {
+    let head = format!("{key}: removed the empty folder ");
+    let log = job_file(h, id, "job.log");
+    log.lines().filter_map(|line| line.strip_prefix(&head)).map(std::path::PathBuf::from).collect()
+}
+
+/// The bytes of the file `name` under the Shows folder.
+fn shows_bytes(h: &Harness, name: &str) -> Vec<u8> {
+    fs::read(h.shows().join(name)).unwrap_or_else(|error| panic!("{name}: {error}"))
+}
+
+/// Design part 8.7: a fix-after gives title 2 episode 5 in place of 4. The new file is filed and the job's old one is
+/// deleted, job.log names it, and the stored session holds the disc's episodes 1, 2, 3 and 5. The season folder holds
+/// other files, so it stays and no folder is named.
+#[test]
+fn a_fix_after_changes_an_episode_number_and_the_file_moves() {
+    let h = harness();
+    let (id, mut c) = filed_tv(&h);
+    let old = h.shows().join(episode_file("S01E04", Some("Fourth")));
+    assert_eq!(refile(&h, &mut c, &id, json!({"titles": [episodes(2, 1, &[5])]})), "Filed", "{:?}", h.record(&id));
+    let mut filed = mapped_files();
+    filed.remove(&episode_file("S01E04", Some("Fourth")));
+    filed.insert(episode_file("S01E05", Some("Fifth")));
+    assert_eq!(files_under(&h.shows()), filed);
+    assert_eq!(shows_bytes(&h, &episode_file("S01E05", Some("Fifth"))), remux_bytes("t02-00803"));
+    let head = format!("t02-00803: deleted the job's earlier file {}; ", old.display());
+    let log = job_file(&h, &id, "job.log");
+    assert_eq!(log.lines().filter(|line| line.starts_with(&head)).count(), 1, "{log}");
+    assert!(KEYS.iter().all(|key| removed_by(&h, &id, key).is_empty()), "{log}");
+    let session = stored_session(&h, SHOW.id, 1);
+    let entries = entries_of(&session, &h.fingerprint(DISC));
+    let episodes: Vec<u32> = entries.into_iter().map(|(episode, _)| episode).collect();
+    assert_eq!(episodes, [1, 2, 3, 5]);
+}
+
+/// Z4-16 (sentence 30): a fix-after moves every episode to season 2. The last old file's delete leaves "Season 01"
+/// empty, so it is removed and job.log says so; the show folder holds "Season 02" and stays.
+#[test]
+fn a_fix_after_that_moves_every_episode_to_another_season_removes_the_empty_season_folder() {
+    let h = harness();
+    let (id, mut c) = filed_tv(&h);
+    h.http().answer(&season_url(SHOW.id, 2), 200, SEASON_TWO.as_bytes());
+    let titles = json!([episodes(0, 2, &[1]), episodes(1, 2, &[2, 3]), episodes(2, 2, &[4])]);
+    let state = refile(&h, &mut c, &id, json!({"season": 2, "titles": titles}));
+    assert_eq!(state, "Filed", "{:?}", h.record(&id).message);
+    let in_two = |code: &str| format!("{SHOW_FOLDER}/Season 02/{STEM} - {code}.mkv");
+    let filed: BTreeSet<String> =
+        [in_two("S02E01 - Later One"), in_two("S02E02-E03"), in_two("S02E04 - Later Four")].into();
+    assert_eq!(files_under(&h.shows()), filed);
+    let season_one = h.shows().join(SHOW_FOLDER).join("Season 01");
+    assert!(!season_one.exists());
+    assert!(h.shows().join(SHOW_FOLDER).is_dir());
+    let removed: Vec<_> = KEYS.iter().flat_map(|key| removed_by(&h, &id, key)).collect();
+    assert_eq!(removed, [season_one], "{}", job_file(&h, &id, "job.log"));
+}
+
+/// Z4-16: a fix-after gives the job another show. The old show's season folder and then its show folder are removed,
+/// and the files are under the new show's folder.
+#[test]
+fn a_fix_after_that_gives_the_job_another_show_removes_the_old_show_folder() {
+    let h = harness();
+    let (id, mut c) = filed_tv(&h);
+    answer_other(&h);
+    let state = refile(&h, &mut c, &id, json!({"identity": OTHER, "titles": every_title()}));
+    assert_eq!(state, "Filed", "{:?}", h.record(&id).message);
+    let folder = "Stand-in Again (2012) {tmdb-900208}/Season 01/Stand-in Again (2012)";
+    let filed: BTreeSet<String> =
+        ["S01E01 - Alpha", "S01E02-E03", "S01E04 - Delta"].map(|code| format!("{folder} - {code}.mkv")).into();
+    assert_eq!(files_under(&h.shows()), filed);
+    let old_show = h.shows().join(SHOW_FOLDER);
+    assert!(!old_show.exists());
+    let removed: Vec<_> = KEYS.iter().flat_map(|key| removed_by(&h, &id, key)).collect();
+    assert_eq!(removed, [old_show.join("Season 01"), old_show], "{}", job_file(&h, &id, "job.log"));
+    assert!(h.shows().is_dir(), "the Shows folder is a library root");
+}
+
+/// Review Focus 5: titles 0 and 2 trade episodes 1 and 4 in one fix-after. Each new path is the other title's old path,
+/// so no old file is deleted: both files are there afterwards, and each holds the other title's bytes.
+#[test]
+fn two_episodes_trade_numbers_and_no_file_is_lost() {
+    let h = harness();
+    let (id, mut c) = filed_tv(&h);
+    let (first, fourth) = (episode_file("S01E01", Some("First")), episode_file("S01E04", Some("Fourth")));
+    assert_eq!(shows_bytes(&h, &first), remux_bytes("t00-00801"));
+    assert_eq!(shows_bytes(&h, &fourth), remux_bytes("t02-00803"));
+    let titles = json!([episodes(0, 1, &[4]), episodes(2, 1, &[1])]);
+    assert_eq!(refile(&h, &mut c, &id, json!({"titles": titles})), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(files_under(&h.shows()), mapped_files());
+    assert_eq!(shows_bytes(&h, &first), remux_bytes("t02-00803"));
+    assert_eq!(shows_bytes(&h, &fourth), remux_bytes("t00-00801"));
+    let log = job_file(&h, &id, "job.log");
+    assert!(!log.contains("deleted the job's earlier file"), "{log}");
+    let session = stored_session(&h, SHOW.id, 1);
+    assert_eq!(entries_of(&session, &h.fingerprint(DISC)), [(1, 2), (2, 1), (3, 1), (4, 0)]);
+}
+
+/// T34-R15 for an episode: a filed episode answered not wanted has its file deleted (sentence 23); the season folder
+/// holds the other two files and stays.
+#[test]
+fn a_filed_episode_marked_not_wanted_has_its_file_deleted() {
+    let h = harness();
+    let (id, mut c) = filed_tv(&h);
+    let old = h.shows().join(episode_file("S01E04", Some("Fourth")));
+    assert_eq!(refile(&h, &mut c, &id, json!({"titles": [not_wanted(2)]})), "Filed", "{:?}", h.record(&id).message);
+    let mut filed = mapped_files();
+    filed.remove(&episode_file("S01E04", Some("Fourth")));
+    assert_eq!(files_under(&h.shows()), filed);
+    let deleted = "the title is no longer wanted; deleted the file the job had filed for it";
+    let line = format!("t02-00803: {deleted}, {}", old.display());
+    let log = job_file(&h, &id, "job.log");
+    assert_eq!(log.lines().filter(|found| *found == line).count(), 1, "{log}");
+    assert!(removed_by(&h, &id, "t02-00803").is_empty(), "{log}");
+}
+
+/// Design part 8.7: a filed TV job is given a film, title 0 its feature and the others not wanted. One file is under
+/// the Movies folder; every episode file is deleted, and the season and show folders they leave empty are removed.
+#[test]
+fn a_filed_tv_job_is_given_a_film_and_its_file_moves_to_the_films_folder() {
+    let h = harness();
+    let (id, mut c) = filed_tv(&h);
+    h.http().answer(&record_url(FILM), 200, &fs::read(h.tools().join("tmdb-movie-answer.json")).unwrap());
+    let titles = json!([{"title": 0, "role": "feature"}, not_wanted(1), not_wanted(2), not_wanted(4)]);
+    let state = refile(&h, &mut c, &id, json!({"identity": FILM, "titles": titles}));
+    assert_eq!(state, "Filed", "{:?}", h.record(&id).message);
+    assert!(files_under(&h.shows()).is_empty(), "{:?}", files_under(&h.shows()));
+    let films: Vec<String> = files_under(h.library()).into_iter().collect();
+    assert_eq!(films.len(), 1, "{films:?}");
+    assert!(films[0].starts_with("Synthetic Movie (2001) {tmdb-900001}/"), "{films:?}");
+    assert_eq!(fs::read(h.library().join(&films[0])).unwrap(), remux_bytes("t00-00801"));
+    let old_show = h.shows().join(SHOW_FOLDER);
+    assert!(!old_show.exists());
+    let removed: Vec<_> = KEYS.iter().flat_map(|key| removed_by(&h, &id, key)).collect();
+    assert_eq!(removed, [old_show.join("Season 01"), old_show], "{}", job_file(&h, &id, "job.log"));
+    assert!(h.shows().is_dir(), "the Shows folder is a library root");
+}
+
+/// Design part 8.7: a filed film is given a show, its title episode 1. The file moves under the Shows folder, and the
+/// film's folder it leaves empty is removed; the Movies folder stays.
+#[test]
+fn a_filed_film_is_given_a_show_and_its_file_moves_to_the_shows_folder() {
+    let h = Harness::with_shows(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &["movie-direct"], json!({}));
+    h.insert("tok0", "movie-direct");
+    let id = format!("{}-1", h.fingerprint("movie-direct").to_ascii_lowercase());
+    h.wait("the job ends", |h| ["Filed", "NeedsReview", "Failed"].contains(&h.state_of(&id).as_str()));
+    h.settle();
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    let film = h.library().join("Synthetic Movie (2001) {tmdb-900001}");
+    assert!(film.is_dir());
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/tv-mapped-season");
+    h.http().answer(&record_url(SHOW), 200, &fs::read(corpus.join("tmdb-tv-answer.json")).unwrap());
+    h.http().answer(&season_url(SHOW.id, 1), 200, &fs::read(corpus.join("tmdb-season-answer.json")).unwrap());
+    let mut c = client(&h);
+    let state = refile(&h, &mut c, &id, json!({"identity": SHOW, "titles": [episodes(0, 1, &[1])]}));
+    assert_eq!(state, "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(files_under(&h.shows()), BTreeSet::from([episode_file("S01E01", Some("First"))]));
+    assert!(!film.exists());
+    assert_eq!(removed_by(&h, &id, "t00-00800"), [film], "{}", job_file(&h, &id, "job.log"));
+    assert!(h.library().is_dir(), "the Movies folder is a library root");
+}
+
+/// The end of the job.log line of a title whose file the re-filing replaced at the same path.
+const REPLACED: &str = " held the job's earlier file, which was replaced";
+
+/// T43-R19 with design part 8.7: titles 0 and 2 have the same tracks, so the sheet shows one track point for both.
+/// A pair given for title 2's own item is that title's alone (`review_tv::expand_groups`), so the fix-after's answer
+/// names title 2 only: the saved answers hold one audio entry, of title 2, and every file stays at its path. The
+/// engine still files every wanted title again (design part 8.6), which the test pins too.
+#[test]
+fn a_track_answer_on_one_filed_episode_names_that_title_only() {
+    let h = harness();
+    let (id, mut c) = filed_tv(&h);
+    let doc = sheet(&mut c, &id, json!({}));
+    let audio_of = |key: &str| {
+        let title = doc.titles.iter().find(|title| title.key == key).expect("the title on the sheet");
+        let item = title.items.iter().find(|item| item.kind == lazymkv_core::review_doc::ItemKind::Audio);
+        item.expect("an audio item").id.clone()
+    };
+    let answers = lazymkv_core::review_doc::answers_of(&doc, &[(audio_of("t02-00803"), "keep".to_string())]).unwrap();
+    let titles: Vec<u32> = answers.overrides.audio.iter().map(|entry| entry.title).collect();
+    assert_eq!(titles, [2], "{:?}", answers.overrides);
+    let overrides = serde_json::to_value(&answers.overrides).unwrap();
+    assert_eq!(refile(&h, &mut c, &id, overrides), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(files_under(&h.shows()), mapped_files());
+    let review: Value = serde_json::from_str(&job_file(&h, &id, "review.json")).unwrap();
+    let saved: Vec<u64> =
+        review["overrides"]["audio"].as_array().unwrap().iter().map(|entry| entry["title"].as_u64().unwrap()).collect();
+    assert_eq!(saved, [2], "{review}");
+    assert_eq!(review["overrides"]["titles"], every_title());
+    let log = job_file(&h, &id, "job.log");
+    assert!(!log.contains("deleted the job's earlier file"), "{log}");
+    // Design part 8.6: the fix-after decides and files every wanted title again, not only the answered one. Each of
+    // titles 0, 1 and 2 is remuxed a second time and replaces its own file at the same path; title 4 is never remuxed.
+    assert_eq!(KEYS.map(|key| common::remuxes_of(&h, key)), [2, 2, 2, 0]);
+    for key in &KEYS[..3] {
+        let replaced = |line: &&str| line.starts_with(&format!("{key}: ")) && line.ends_with(REPLACED);
+        assert_eq!(log.lines().filter(replaced).count(), 1, "{key}: {log}");
+    }
+}
