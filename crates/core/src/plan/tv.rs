@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::disc::{Disc, Title, TitleSource};
 use crate::lookup::discdb::{DiscDbItem, DiscDbRecord, ItemType};
 use crate::lookup::tmdb::{TmdbEpisode, TmdbSeason};
 use crate::lookup::{within, TV_RUNTIME_TOLERANCE};
@@ -272,6 +273,85 @@ pub fn suggest_by_runtime(
     out
 }
 
+/// The order in which episode suggestions follow a disc's titles (phase 4 design part 8, T43-R3): `TitleNumber` is
+/// MakeMKV's title number, `Source` the playlist's file name on a Blu-ray or UHD and the DVD's own title number on a
+/// DVD.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SuggestOrder {
+    TitleNumber,
+    Source,
+}
+
+/// A disc's format as the scan shows it (T43-R5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscFormat {
+    Dvd,
+    BluRay,
+    Uhd,
+}
+
+/// The video height from which a Blu-ray counts as UHD.
+const UHD_HEIGHT: u32 = 2000;
+
+/// The disc's format from its scan (T43-R5): the rule `census` used for its column. A DVD is a DVD; a Blu-ray whose
+/// main title (the longest, the lower number on a tie) has a video height of 2000 or more is UHD; any other is Blu-ray.
+pub fn disc_format(disc: &Disc) -> DiscFormat {
+    if disc.is_dvd {
+        return DiscFormat::Dvd;
+    }
+    let mut main: Option<&Title> = None;
+    // The titles come in number order, so a later title replaces the one kept only when it is strictly longer.
+    for title in disc.titles.values() {
+        if main.map_or(true, |kept| title.seconds > kept.seconds) {
+            main = Some(title);
+        }
+    }
+    match main.and_then(Title::video_height) {
+        Some(height) if height >= UHD_HEIGHT => DiscFormat::Uhd,
+        _ => DiscFormat::BluRay,
+    }
+}
+
+/// The sort key of a group under `Source`: a title with a playlist file name first, then one with a DVD title number,
+/// then one with neither; ties by title number.
+fn source_key(group: &Group, disc: &Disc) -> (u8, String, u32, u32) {
+    let first = group.titles.first().copied().unwrap_or(u32::MAX);
+    match disc.titles.get(&first).map(Title::source) {
+        Some(TitleSource::File { name }) => (0, name, 0, first),
+        Some(TitleSource::DvdTitle { number }) => (1, String::new(), number, first),
+        _ => (2, String::new(), 0, first),
+    }
+}
+
+/// `groups` in `order` (T43-R3). A group is placed by its first title; a title without the value `Source` needs sorts
+/// after the others, by title number.
+pub fn in_order<'a>(groups: &[&'a Group], disc: &Disc, order: SuggestOrder) -> Vec<&'a Group> {
+    let mut ordered: Vec<&'a Group> = groups.to_vec();
+    match order {
+        SuggestOrder::TitleNumber => ordered.sort_by_key(|group| group.titles.first().copied().unwrap_or(u32::MAX)),
+        SuggestOrder::Source => ordered.sort_by_cached_key(|group| source_key(group, disc)),
+    }
+    ordered
+}
+
+/// The order per format, set from the measurement of `lazymkv-dev episode-order` (T43-R4). On DVDs the two orders
+/// were right equally often, and a tie keeps the title number. The counts are in `docs/phase4/tv-on-the-sheet.md`.
+pub const SUGGEST_ORDER: [(DiscFormat, SuggestOrder); 3] = [
+    (DiscFormat::Dvd, SuggestOrder::TitleNumber),
+    (DiscFormat::BluRay, SuggestOrder::Source),
+    (DiscFormat::Uhd, SuggestOrder::Source),
+];
+
+/// The order of suggestions for a disc of `format`.
+pub fn suggest_order(format: DiscFormat) -> SuggestOrder {
+    SUGGEST_ORDER
+        .iter()
+        .find(|(of, _)| *of == format)
+        .map_or(SuggestOrder::TitleNumber, |(_, order)| *order)
+}
+
 /// The first episode at or after `episode` that `session` has not assigned (`episode` itself without a session); None
 /// when every one up to u32::MAX is assigned. The one copy of 8.5's skip, which `suggest` and `suggest_by_runtime` share.
 fn free_from(session: Option<&SeasonSession>, episode: u32) -> Option<u32> {
@@ -504,7 +584,7 @@ mod tests {
 
     use serde_json::{json, Value};
 
-    use crate::disc::{disc, Disc};
+    use crate::disc::disc;
     use crate::lookup::discdb::{match_titles, parse_dischash};
     use crate::lookup::tmdb::parse_tv;
     use crate::plan::fixtures::{
@@ -627,6 +707,88 @@ mod tests {
             SHOW_TITLES.iter().zip(&attrs).map(|(row, attrs)| (row.0, attrs.as_slice(), streams)).collect();
         let text = scan_text(&[(1, "Blu-ray disc"), (2, "EXAMPLE SHOW S2D3"), (32, "EXAMPLE SHOW S2D3")], &titles);
         disc(&parse(&text)).unwrap()
+    }
+
+    /// A made-up disc whose titles are (number, playlist file, DVD title number); each has a video stream.
+    fn sourced_disc(rows: &[(u32, Option<&str>, Option<&str>)], height: &str) -> Disc {
+        let owned: Vec<Vec<(u32, &str)>> = rows
+            .iter()
+            .map(|(_, file, dvd)| {
+                let mut attrs = vec![(9, "0:43:00")];
+                if let Some(file) = file {
+                    attrs.push((16, *file));
+                }
+                if let Some(dvd) = dvd {
+                    attrs.push((24, *dvd));
+                }
+                attrs
+            })
+            .collect();
+        let video: &[(u32, &[(u32, &str)])] = &[(0, &[(1, "Video"), (5, "V_MPEG2"), (19, height)])];
+        let titles: Vec<(u32, &[(u32, &str)], &[(u32, &[(u32, &str)])])> =
+            rows.iter().zip(&owned).map(|(row, attrs)| (row.0, attrs.as_slice(), video)).collect();
+        let cinfo: &[(u32, &str)] = if rows.iter().any(|row| row.1.is_some()) { &[(1, "Blu-ray disc")] } else { &[] };
+        disc(&parse(&scan_text(cinfo, &titles))).unwrap()
+    }
+
+    /// The first titles of `in_order`'s groups.
+    fn firsts(groups: &[&Group]) -> Vec<u32> {
+        groups.iter().map(|group| group.titles[0]).collect()
+    }
+
+    #[test]
+    fn title_number_order_is_by_the_first_title() {
+        let scanned = sourced_disc(&[(0, Some("00801.mpls"), None)], "1920x1080");
+        let (three, zero, two) = (group(3, &[3], 2600), group(0, &[0], 2600), group(2, &[2], 2600));
+        let ordered = in_order(&[&three, &zero, &two], &scanned, SuggestOrder::TitleNumber);
+        assert_eq!(firsts(&ordered), [0, 2, 3]);
+    }
+
+    #[test]
+    fn source_order_on_a_blu_ray_is_by_the_playlists_file_name() {
+        let scanned = sourced_disc(
+            &[(0, Some("00803.mpls"), None), (1, Some("00801.mpls"), None), (2, Some("00802.mpls"), None)],
+            "1920x1080",
+        );
+        let groups = [group(0, &[0], 2600), group(1, &[1], 2600), group(2, &[2], 2600)];
+        let refs: Vec<&Group> = groups.iter().collect();
+        assert_eq!(firsts(&in_order(&refs, &scanned, SuggestOrder::Source)), [1, 2, 0]);
+    }
+
+    #[test]
+    fn source_order_on_a_dvd_is_by_the_dvds_own_title_number() {
+        let scanned = sourced_disc(&[(0, None, Some("03")), (1, None, Some("01")), (2, None, Some("02"))], "720x480");
+        let groups = [group(0, &[0], 2600), group(1, &[1], 2600), group(2, &[2], 2600)];
+        let refs: Vec<&Group> = groups.iter().collect();
+        assert_eq!(firsts(&in_order(&refs, &scanned, SuggestOrder::Source)), [1, 2, 0]);
+    }
+
+    #[test]
+    fn a_title_without_a_source_sorts_after_the_others_by_title_number() {
+        let scanned = sourced_disc(
+            &[(0, None, None), (1, Some("00802.mpls"), None), (2, None, None), (3, Some("00801.mpls"), None)],
+            "1920x1080",
+        );
+        let groups = [group(0, &[0], 2600), group(1, &[1], 2600), group(2, &[2], 2600), group(3, &[3], 2600)];
+        let refs: Vec<&Group> = groups.iter().collect();
+        assert_eq!(firsts(&in_order(&refs, &scanned, SuggestOrder::Source)), [3, 1, 0, 2]);
+    }
+
+    #[test]
+    fn every_format_has_one_order() {
+        for format in [DiscFormat::Dvd, DiscFormat::BluRay, DiscFormat::Uhd] {
+            assert_eq!(SUGGEST_ORDER.iter().filter(|(of, _)| *of == format).count(), 1);
+            assert_eq!(suggest_order(format), SUGGEST_ORDER.iter().find(|(of, _)| *of == format).unwrap().1);
+        }
+    }
+
+    #[test]
+    fn the_format_is_a_dvd_a_uhd_by_its_main_titles_height_or_a_blu_ray() {
+        let dvd = sourced_disc(&[(0, None, Some("01"))], "720x480");
+        let blu_ray = sourced_disc(&[(0, Some("00801.mpls"), None)], "1920x1080");
+        let uhd = sourced_disc(&[(0, Some("00801.mpls"), None)], "3840x2160");
+        let formats = [disc_format(&dvd), disc_format(&blu_ray), disc_format(&uhd)];
+        assert_eq!(formats, [DiscFormat::Dvd, DiscFormat::BluRay, DiscFormat::Uhd]);
     }
 
     fn entry(episode: u32, fingerprint: &str, title: u32) -> AssignedEpisode {

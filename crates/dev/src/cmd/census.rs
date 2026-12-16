@@ -9,6 +9,7 @@ use lazymkv_core::codec::ObjectAudio;
 use lazymkv_core::disc::{Disc, StreamKind, Title};
 use lazymkv_core::lookup::tmdb::parse_recorded;
 use lazymkv_core::lookup::Kind;
+use lazymkv_core::plan::tv::{disc_format, DiscFormat};
 use lazymkv_core::recording::files::Meta;
 use lazymkv_core::recording::{read_json, read_text, text_mode, Encoding, Errors, PathKey, Tree};
 use lazymkv_core::robot::parse;
@@ -137,10 +138,10 @@ pub fn census_row(tree: &dyn Tree, disc: &PathKey) -> Result<CensusRow, String> 
     let object_audio = [ObjectAudio::Atmos, ObjectAudio::DtsX].into_iter().filter(|object| objects.contains(object)).collect();
     let disc_type = match meta.format.as_deref() {
         Some("dvd") => Some(DiscType::Dvd),
-        Some("bluray") if typed.is_some() => {
-            let height = main.and_then(Title::video_height);
-            Some(if height.map_or(false, |height| height >= 2000) { DiscType::Uhd } else { DiscType::BluRay })
-        }
+        Some("bluray") => typed.as_ref().map(|scanned| match disc_format(scanned) {
+            DiscFormat::Uhd => DiscType::Uhd,
+            DiscFormat::BluRay | DiscFormat::Dvd => DiscType::BluRay,
+        }),
         _ => None,
     };
     Ok(CensusRow {
@@ -373,12 +374,14 @@ mod tests {
     fn census_is_reached_through_its_row_of_the_command_table() {
         let row = crate::COMMANDS.iter().find(|(name, _, _)| *name == "census").map(|(_, _, synopsis)| *synopsis);
         assert_eq!(row, Some("[--evidence DIR]"));
-        // The rows after census are menu, compare-job and sheet, the last default rows (ocr-trial's, behind its feature, comes after).
+        // The rows after census are menu, compare-job, sheet and episode-order, the last default rows (ocr-trial's,
+        // behind its feature, comes after).
         let at = crate::COMMANDS.iter().position(|(name, _, _)| *name == "census").unwrap();
         assert_eq!(crate::COMMANDS.get(at + 1).map(|(name, _, _)| *name), Some("menu"));
         assert_eq!(crate::COMMANDS.get(at + 2).map(|(name, _, _)| *name), Some("compare-job"));
         assert_eq!(crate::COMMANDS.get(at + 3).map(|(name, _, _)| *name), Some("sheet"));
-        assert_eq!(crate::COMMANDS.len(), at + 4 + usize::from(cfg!(feature = "ocr-trial")));
+        assert_eq!(crate::COMMANDS.get(at + 4).map(|(name, _, _)| *name), Some("episode-order"));
+        assert_eq!(crate::COMMANDS.len(), at + 5 + usize::from(cfg!(feature = "ocr-trial")));
         let tmp = Scratch::new("census-dispatch");
         public_recordings(&tmp);
         let argv: Vec<String> = ["census", "--evidence", &tmp.0.to_string_lossy()].iter().map(|w| w.to_string()).collect();

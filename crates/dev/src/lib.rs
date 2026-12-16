@@ -46,6 +46,7 @@ pub const COMMANDS: &[(&str, Command, &str)] = &[
     ("menu", cmd::menu::run as Command, "show <map> | check <map> --scan <slug|recording dir|scan file> [--evidence DIR] | off <map> | publish <map> --to ROOT | keep ROOT --out DIR | build INPUTS --out DIR | tree JOB --out DIR | replay MAP --runtime FILE --disc NAME --job NAME [--runs N] [--only ID] [--apply] | bind explorer|checker DIR --runtime FILE --disc NAME --job NAME --work DIR [--program FILE] [--folder NAME] [--cap N] [--maxsec N] [--map DIR --ids ID,ID,...]"),
     ("compare-job", cmd::compare_job::run as Command, "<job folder> --plan FILE [--decide KEY=FILE ...] [--plan-and-audio]"),
     ("sheet", cmd::sheet::run as Command, "<job folder> [--text DIR (one title's reading: a job with one title)] [--held] [--all]"),
+    ("episode-order", cmd::episode_order::run as Command, "<dir>"),
     #[cfg(feature = "ocr-trial")]
     ("ocr-trial", cmd::ocr_trial::run as Command, cmd::ocr_trial::SYNOPSIS),
 ];
