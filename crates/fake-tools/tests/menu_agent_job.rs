@@ -1,0 +1,469 @@
+//! The runner (the engine step, Task 6): `run_job` on a made-up job folder whose kept files hold the made-up menu of
+//! the stand-in runtime, with the stand-in agent `fake-agent` playing a made-up plan for each role, `fake-menu-command`
+//! bound as `lazymkv-menu` and the stand-in tool `fake-tool` as the text recognition worker; `prune` on made-up
+//! folders; the program `fake-menu-run` (the real `lazymkv-menu-run`) ended by its stop file. Every plan, script,
+//! label, name and reading here is made up.
+
+mod common;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+use common::menu::{profile, runtime, MenuRoot};
+use lazymkv_core::ipc::OutputStream;
+use lazymkv_core::menu::answer::ANSWER_FORM;
+use lazymkv_core::settings::Settings;
+use lazymkv_platform::fakes::FakeHost;
+use lazymkv_platform::StdProcessGuard;
+use lazymkv_tools::menu_agent::command::AgentCommands;
+use lazymkv_tools::menu_agent::job::{
+    job_home, named_env, prune, run_folder, run_job, JobEnd, JobPlan, END_FILE, JOB_FORM, PLAN_FILE, STOP_FILE,
+};
+use lazymkv_tools::menu_run::tree::listing_sig;
+use lazymkv_tools::{CancelToken, Limits, ToolCtx};
+use serde_json::{json, Value};
+
+const EXE: &str = if cfg!(windows) { ".exe" } else { "" };
+const NOW: u64 = 1_790_000_000;
+const DAY: u64 = 86_400;
+/// The made-up job's ID.
+const JOB: &str = "made-up-1";
+/// A made-up disc ID hash.
+const DISC_ID: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// The role choice's made-up label and the other choice's.
+const LABEL: &str = "Zebra commentary";
+const OTHER_LABEL: &str = "Zebra stereo";
+/// The made-up section of both choices.
+const SECTION: &str = "Audio";
+
+/// The canned scenario of the worker: the file after `--out` is a copy of `canned.txt`.
+const WRITES_CANNED: &str =
+    r#"{"responses":[{"args_contain":["frame"],"creates":[{"arg_after":"--out","copy_from":"canned.txt"}]}]}"#;
+
+/// A script of the made-up menu: the keys, then playlist 800 awaited, the picture `shot` and a state line.
+fn script(keys: &[&str], shot: &str) -> String {
+    let keys: String = keys.iter().map(|key| format!("key {key}\n")).collect();
+    format!("{keys}until PLAYLIST 800 30000\nshot {shot}\nstate\n")
+}
+
+/// The made-up menu: `ENTER` plays with audio 1; `DOWN ENTER` and `DOWN DOWN ENTER` play with audio 2. `fault` goes
+/// wrong in every session.
+fn menu(fault: Option<&str>) -> String {
+    json!({
+        "result": "last-line",
+        "effects": {
+            "": {"playlist": 1, "audio": 1, "pg": 4095, "pg_on": 0},
+            "ENTER": {"playlist": 800, "audio": 1, "pg": 4095, "pg_on": 0},
+            "DOWN ENTER": {"playlist": 800, "audio": 2, "pg": 4095, "pg_on": 0},
+            "DOWN DOWN ENTER": {"playlist": 800, "audio": 2, "pg": 4095, "pg_on": 0},
+        },
+        "clock": 4.25,
+        "frame": [16, 12],
+        "fault": fault,
+    })
+    .to_string()
+}
+
+fn claim(label: &str, session: &str) -> Value {
+    json!({"section": SECTION, "label": label, "kind": "audio", "surface": "main", "applies": "at-play",
+           "session": session, "label_shot": "a1"})
+}
+
+/// The explorer's plan: the start, Play and the two choices, each its own session, then the answer.
+fn explorer_plan() -> Value {
+    json!({
+        "files": {
+            "scripts/s01.txt": "state\n",
+            "scripts/s02.txt": script(&["ENTER"], "a1"),
+            "scripts/s03.txt": script(&["DOWN", "ENTER"], "a1"),
+            "scripts/s04.txt": script(&["DOWN", "DOWN", "ENTER"], "a1"),
+        },
+        "commands": [
+            ["lazymkv-menu", "play", "scripts/s01.txt"], ["lazymkv-menu", "play", "scripts/s02.txt"],
+            ["lazymkv-menu", "play", "scripts/s03.txt"], ["lazymkv-menu", "play", "scripts/s04.txt"],
+        ],
+        "answer": {
+            "form": ANSWER_FORM, "role": "explorer",
+            "start": {"session": "e001", "passed": [], "seconds_to_menu": null},
+            "play": {"label": "PLAY", "session": "e002"},
+            "choices": [claim(LABEL, "e003"), claim(OTHER_LABEL, "e004")],
+            "not_mapped": [], "quirks": [], "blocker": ""
+        },
+    })
+}
+
+fn check_row(id: &str, reading: &str) -> Value {
+    json!({"id": id, "highlights": "one", "printed": "text", "heading": SECTION, "reading": reading})
+}
+
+/// The checker's plan: one check of each choice, then the answer.
+fn checker_plan() -> Value {
+    json!({
+        "commands": [["lazymkv-menu", "check", "c001"], ["lazymkv-menu", "check", "c002"]],
+        "answer": {"form": ANSWER_FORM, "role": "checker",
+                   "checks": [check_row("c001", LABEL), check_row("c002", OTHER_LABEL)]},
+    })
+}
+
+/// A made-up job: the runtime (its root's `disc` folder holds only the runtime's own `d01`), a job folder whose kept
+/// files hold the made-up menu and whose listing names two clips, a copy of `fake-agent`, the worker in its own folder,
+/// HOME (not made) and the plans of the roles.
+struct Job {
+    m: MenuRoot,
+    job_dir: PathBuf,
+    home: PathBuf,
+    agent: PathBuf,
+    worker: PathBuf,
+    explorer: Value,
+    checker: Value,
+}
+
+fn job(tag: &str) -> Job {
+    job_with(tag, None)
+}
+
+fn job_with(tag: &str, fault: Option<&str>) -> Job {
+    let m = runtime(tag, "last-line");
+    let job_dir = m.scratch.0.join("a job folder");
+    fs::create_dir_all(job_dir.join("nav/BDMV")).unwrap();
+    fs::create_dir_all(job_dir.join("menu-files/BDMV/JAR")).unwrap();
+    fs::write(job_dir.join("nav/fake-menu.json"), menu(fault)).unwrap();
+    fs::write(job_dir.join("nav/BDMV/index.bdmv"), "i").unwrap();
+    fs::write(job_dir.join("menu-files/BDMV/JAR/00000.jar"), "j").unwrap();
+    let listing = json!([
+        {"path": "BDMV/index.bdmv", "size": 1},
+        {"path": "BDMV/JAR/00000.jar", "size": 1},
+        {"path": "BDMV/STREAM/00001.m2ts", "size": 3_000_000},
+        {"path": "BDMV/STREAM/00002.m2ts", "size": 0},
+    ]);
+    fs::write(job_dir.join("files.json"), listing.to_string()).unwrap();
+    let agent = m.scratch.0.join(format!("fake-agent{EXE}"));
+    common::copy_settled(env!("CARGO_BIN_EXE_fake-agent"), &agent);
+    let tools = m.scratch.0.join("worker");
+    fs::create_dir_all(&tools).unwrap();
+    let worker = tools.join(format!("lazymkv-ocr{EXE}"));
+    common::copy_settled(env!("CARGO_BIN_EXE_fake-tool"), &worker);
+    fs::write(tools.join("lazymkv-ocr.json"), WRITES_CANNED).unwrap();
+    let canned = json!({"file": "x", "luma": [LABEL], "inverted": []});
+    fs::write(tools.join("canned.txt"), format!("{canned}\n")).unwrap();
+    let home = m.scratch.0.join("a home");
+    Job { m, job_dir, home, agent, worker, explorer: explorer_plan(), checker: checker_plan() }
+}
+
+impl Job {
+    /// The command `fake-agent PLAN {brief} {work}` of each role, its plan written beside the agent.
+    fn commands(&self) -> AgentCommands {
+        let command = |name: &str, plan: &Value| {
+            let file = self.m.scratch.0.join(format!("plan-{name}.json"));
+            fs::write(&file, plan.to_string()).unwrap();
+            let path = |path: &Path| path.to_str().unwrap().to_string();
+            vec![path(&self.agent), path(&file), "{brief}".to_string(), "{work}".to_string()]
+        };
+        let checker = Some(command("checker", &self.checker));
+        AgentCommands { explorer: command("explorer", &self.explorer), checker, reader: None }
+    }
+
+    fn plan(&self) -> JobPlan {
+        JobPlan {
+            job: JOB.to_string(),
+            job_dir: self.job_dir.clone(),
+            home: self.home.clone(),
+            runtime: self.m.runtime_file.clone(),
+            disc_id_sha1: DISC_ID.to_string(),
+            date: "2026-12-16".to_string(),
+            commands: self.commands(),
+            env: Vec::new(),
+            menu: PathBuf::from(env!("CARGO_BIN_EXE_fake-menu-command")),
+            worker: self.worker.clone(),
+            keep_days: 7,
+            profile: profile(),
+        }
+    }
+
+    /// Runs the job with `raised` and the cancel `cancel`.
+    fn run_as(&self, raised: bool, cancel: CancelToken) -> (JobEnd, Vec<String>) {
+        let host = FakeHost::new("2026-12-16", NOW);
+        let limits = Limits::from_settings(&Settings::default());
+        let ctx = ToolCtx {
+            guard: &StdProcessGuard,
+            host: &host,
+            limits: &limits,
+            cancel,
+            on_output: &|_: OutputStream, _: &str| {},
+            on_progress: &|_: f64| {},
+        };
+        let mut lines = Vec::new();
+        let end = run_job(&ctx, &self.plan(), raised, &|_: &str| None, NOW, &mut |line| lines.push(line.to_string()));
+        (end, lines)
+    }
+
+    fn run(&self) -> (JobEnd, Vec<String>) {
+        self.run_as(false, CancelToken::default())
+    }
+
+    fn root(&self) -> &Path {
+        self.m.root()
+    }
+
+    /// The disc tree of the job under the runtime's root.
+    fn tree(&self) -> PathBuf {
+        self.root().join("disc").join(JOB)
+    }
+
+    /// How many roles' agents started: each started agent writes `agent cwd=` first in its role's output.
+    fn agent_starts(&self) -> usize {
+        let run = run_folder(&self.home, JOB);
+        ["explorer", "checker", "reader"]
+            .iter()
+            .filter(|role| {
+                fs::read_to_string(run.join(role).join("output.txt")).is_ok_and(|text| text.contains("agent cwd="))
+            })
+            .count()
+    }
+
+    fn end_record(&self) -> JobEnd {
+        JobEnd::from_json(&fs::read(job_home(&self.home, JOB).join(END_FILE)).unwrap()).unwrap()
+    }
+}
+
+fn outcome(end: &JobEnd) -> (bool, &str, &str) {
+    (end.ok, end.stage.as_str(), end.reason.as_str())
+}
+
+/// The newest modification time of the file `path`, in seconds since 1970.
+fn modified(path: &Path) -> u64 {
+    fs::metadata(path).unwrap().modified().unwrap().duration_since(UNIX_EPOCH).unwrap().as_secs()
+}
+
+#[test]
+fn a_job_makes_its_map_and_removes_its_tree() {
+    let j = job("job-whole");
+    let (end, lines) = j.run();
+    assert!(end.ok, "{end:?} {lines:?}");
+    assert_eq!((end.stage.as_str(), end.reason.as_str()), ("finish", "done"));
+    let map_file = run_folder(&j.home, JOB).join("map/menu-map.json");
+    let map = lazymkv_core::menu::read(&fs::read_to_string(map_file).unwrap()).unwrap();
+    assert_eq!(map.disc.slug, JOB);
+    assert_eq!(map.disc.disc_id_sha1.as_deref(), Some(DISC_ID));
+    assert_eq!(map.disc.listing_sig, Some(listing_sig(&j.job_dir).unwrap()));
+    assert!(!j.tree().exists(), "the tree was removed");
+    assert!(!j.root().join("run").join(format!("{JOB}.first")).exists(), "the first session was removed");
+    assert!(!j.root().join("run").join(JOB).exists(), "the run's sessions were removed");
+    assert_eq!(j.end_record(), end);
+    assert_eq!(j.agent_starts(), 2);
+    // Nothing was written into the job folder.
+    let mut names: Vec<String> =
+        fs::read_dir(&j.job_dir).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+    names.sort();
+    assert_eq!(names, ["files.json", "menu-files", "nav"]);
+}
+
+#[test]
+fn a_raised_runner_does_nothing() {
+    let j = job("job-raised");
+    let (end, _) = j.run_as(true, CancelToken::default());
+    assert_eq!(outcome(&end), (false, "rights", "the runner has raised rights"));
+    assert!(!j.home.exists());
+    assert!(!j.tree().exists());
+}
+
+#[test]
+fn a_missing_runtime_file_starts_no_agent() {
+    let j = job("job-no-runtime");
+    fs::remove_file(&j.m.runtime_file).unwrap();
+    let (end, _) = j.run();
+    assert_eq!(outcome(&end), (false, "runtime", "the runtime file cannot be read"));
+    assert_eq!(j.agent_starts(), 0);
+    assert!(!j.tree().exists());
+    assert_eq!(j.end_record(), end);
+}
+
+#[test]
+fn a_changed_runtime_file_starts_no_agent() {
+    let j = job("job-changed-runtime");
+    let driver = j.root().join(common::menu::DRIVER_NAME);
+    fs::write(&driver, b"x").unwrap();
+    let (end, _) = j.run();
+    assert_eq!(outcome(&end), (false, "runtime", "the runtime's files changed"));
+    assert_eq!(j.agent_starts(), 0);
+    assert!(!j.tree().exists());
+}
+
+#[test]
+fn a_runtime_that_does_not_play_starts_no_agent() {
+    let j = job_with("job-no-java", Some("jvm"));
+    let (end, _) = j.run();
+    assert_eq!(outcome(&end), (false, "first-session", "the menu runtime did not play a first session"));
+    assert_eq!(j.agent_starts(), 0);
+    assert!(!j.tree().exists(), "the tree was removed");
+    assert!(!j.root().join("run").join(format!("{JOB}.first")).exists());
+    assert!(!run_folder(&j.home, JOB).exists());
+}
+
+#[test]
+fn a_failed_run_hands_over_no_ok() {
+    let mut j = job("job-failed");
+    j.explorer["fault"] = json!("no-answer");
+    let (end, lines) = j.run();
+    assert!(!end.ok, "{end:?}");
+    assert_eq!(end.stage, "explore", "{lines:?}");
+    assert_eq!(j.agent_starts(), 1);
+    assert!(!j.tree().exists(), "the tree was removed");
+    assert_eq!(j.end_record(), end);
+}
+
+#[test]
+fn the_stop_file_ends_a_run() {
+    let mut j = job("job-stop");
+    j.explorer = json!({"fault": "hang"});
+    let plan_file = j.job_dir.join(PLAN_FILE);
+    fs::write(&plan_file, j.plan().to_json()).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_fake-menu-run"))
+        .arg("job")
+        .arg(&plan_file)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    std::thread::sleep(Duration::from_secs(1));
+    fs::write(j.job_dir.join(STOP_FILE), "").unwrap();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if started.elapsed() > Duration::from_secs(15) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the runner did not end within 15 seconds");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(status.code(), Some(0));
+    let end = j.end_record();
+    assert!(!end.ok, "{end:?}");
+    assert!(!j.tree().exists(), "the tree was removed");
+}
+
+#[test]
+fn a_second_job_cleans_up_after_a_cut_short_one() {
+    let mut j = job("job-cut-short");
+    j.explorer["fault"] = json!("no-answer");
+    fs::create_dir_all(j.home.join("old")).unwrap();
+    fs::write(j.home.join("old/note.txt"), "x").unwrap();
+    fs::create_dir_all(j.root().join("disc/old/BDMV")).unwrap();
+    fs::create_dir_all(j.root().join("run/old/explorer-1")).unwrap();
+    let (end, _) = j.run();
+    assert_eq!(end.stage, "explore", "{end:?}");
+    assert!(!j.root().join("disc/old").exists());
+    assert!(!j.root().join("run/old").exists());
+    assert!(j.home.join("old").is_dir(), "a young folder stays");
+    let old = JobEnd::from_json(&fs::read(j.home.join("old").join(END_FILE)).unwrap()).unwrap();
+    assert_eq!(outcome(&old), (false, "clean-up", "the run was cut short"));
+    assert!(j.root().join("disc/d01").is_dir(), "the runtime's own disc stays");
+}
+
+#[test]
+fn an_old_run_folder_is_removed_and_a_young_one_kept() {
+    let j = job("job-age");
+    let ended = JobEnd { ok: true, stage: "finish".to_string(), reason: "done".to_string(), seconds: 1 };
+    fs::create_dir_all(j.home.join("aged/run")).unwrap();
+    fs::write(j.home.join("aged/run/run.json"), "{}").unwrap();
+    fs::write(j.home.join("aged").join(END_FILE), ended.to_json()).unwrap();
+    let newest = modified(&j.home.join("aged").join(END_FILE)).max(modified(&j.home.join("aged/run/run.json")));
+    prune(&j.home, j.root(), 7, newest + 6 * DAY, &mut |_| {});
+    assert!(j.home.join("aged/run/run.json").is_file(), "six days old is kept");
+    prune(&j.home, j.root(), 7, newest + 8 * DAY, &mut |_| {});
+    assert!(!j.home.join("aged").exists(), "eight days old is removed");
+}
+
+#[test]
+fn prune_leaves_what_it_did_not_make() {
+    let j = job("job-prune-other");
+    fs::create_dir_all(&j.home).unwrap();
+    fs::create_dir_all(j.root().join("disc/other/BDMV")).unwrap();
+    prune(&j.home, j.root(), 7, NOW, &mut |_| {});
+    assert!(j.root().join("disc/other/BDMV").is_dir(), "a tree with no folder in HOME stays");
+    if !cfg!(unix) {
+        println!("skipped: no link can be made here");
+        return;
+    }
+    #[cfg(unix)]
+    {
+        let elsewhere = j.m.scratch.0.join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::write(elsewhere.join("keep.txt"), "kept").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, j.home.join("linked")).unwrap();
+        fs::create_dir_all(j.root().join("disc/linked")).unwrap();
+        prune(&j.home, j.root(), 7, modified(&elsewhere.join("keep.txt")) + 100 * DAY, &mut |_| {});
+        assert!(fs::symlink_metadata(j.home.join("linked")).unwrap().file_type().is_symlink());
+        assert!(elsewhere.join("keep.txt").is_file(), "nothing old was removed through the link");
+        assert!(!elsewhere.join(END_FILE).exists(), "nothing was written through the link");
+        assert!(j.root().join("disc/linked").is_dir(), "a link in HOME names no job");
+    }
+}
+
+#[test]
+fn the_plan_file_round_trips() {
+    let j = job("job-plan-file");
+    let mut plan = j.plan();
+    plan.commands = AgentCommands {
+        explorer: ["C:\\Program Files\\agent\\agent.exe", "--say", "a \"b\"", "{brief}"].map(String::from).to_vec(),
+        checker: None,
+        reader: None,
+    };
+    plan.env = vec!["AGENT_KEY".to_string()];
+    assert_eq!(JobPlan::from_json(&plan.to_json()), Ok(plan.clone()));
+    let mut value: Value = serde_json::from_slice(&plan.to_json()).unwrap();
+    assert_eq!(value["form"], JOB_FORM);
+    value["form"] = json!("lazymkv menu agent job v0");
+    assert!(JobPlan::from_json(value.to_string().as_bytes()).is_err());
+    let mut extra: Value = serde_json::from_slice(&plan.to_json()).unwrap();
+    extra["more"] = json!(1);
+    assert!(JobPlan::from_json(extra.to_string().as_bytes()).is_err());
+    let reason = "the listing names no clip".to_string();
+    let end = JobEnd { ok: false, stage: "tree".to_string(), reason, seconds: 3 };
+    assert_eq!(JobEnd::from_json(&end.to_json()), Ok(end));
+    assert!(JobEnd::from_json(&plan.to_json()).is_err());
+}
+
+#[test]
+fn named_env_leaves_out_what_is_reserved() {
+    let names = ["AGENT_KEY", "", "A=B", "LAZYMKV_X", "path", "UNSET"].map(String::from);
+    let get = |name: &str| match name {
+        "AGENT_KEY" => Some("made-up value".to_string()),
+        "path" => Some("/made/up".to_string()),
+        _ => None,
+    };
+    let (pairs, left) = named_env(&names, &get);
+    assert_eq!(pairs, [("AGENT_KEY".to_string(), "made-up value".to_string())]);
+    assert_eq!(left, ["", "A=B", "LAZYMKV_X", "path", "UNSET"]);
+    let many: Vec<String> = (0..40).map(|at| format!("AGENT_{at}")).collect();
+    let all = |_: &str| Some("x".to_string());
+    let (pairs, left) = named_env(&many, &all);
+    assert_eq!((pairs.len(), left.len()), (32, 8));
+    let twice = ["AGENT_KEY", "agent_key"].map(String::from);
+    let (pairs, left) = named_env(&twice, &all);
+    assert_eq!((pairs.len(), left), (1, vec!["agent_key".to_string()]));
+}
+
+#[test]
+fn a_second_runner_or_a_job_run_before_is_refused_and_writes_nothing() {
+    let j = job("job-locked");
+    fs::create_dir_all(&j.home).unwrap();
+    let held = fs::OpenOptions::new().write(true).create(true).truncate(false).open(j.home.join("run.lock")).unwrap();
+    held.lock().unwrap();
+    let (end, _) = j.run();
+    assert_eq!(outcome(&end), (false, "plan", "another agent run is going"));
+    assert!(!job_home(&j.home, JOB).exists());
+    drop(held);
+    fs::create_dir_all(job_home(&j.home, JOB)).unwrap();
+    let (end, _) = j.run();
+    assert_eq!(outcome(&end), (false, "plan", "a folder of this job exists already"));
+    assert!(!job_home(&j.home, JOB).join(END_FILE).exists());
+    assert!(!j.tree().exists());
+}

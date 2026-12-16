@@ -22,6 +22,12 @@ path = "src/agent.rs"
 name = "fake-menu-command"
 path = "../tools/src/bin/lazymkv-menu.rs"
 
+# The real `lazymkv-menu-run` source file under another name, so that a test of this package can start the runner
+# (the engine step, Task 6).
+[[bin]]
+name = "fake-menu-run"
+path = "../tools/src/bin/lazymkv-menu-run.rs"
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true

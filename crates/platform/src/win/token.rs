@@ -43,6 +43,14 @@ pub fn own_token() -> io::Result<TokenFacts> {
     facts_of_process(unsafe { GetCurrentProcess() })
 }
 
+/// This process's session (`TokenSessionId`), from its token, opened with `TOKEN_QUERY` and closed on every path.
+/// Def: the engine step's task 6. Use: `process_session`.
+pub(crate) fn own_session() -> io::Result<u32> {
+    // SAFETY: GetCurrentProcess takes nothing and returns a pseudo handle that needs no closing.
+    let token = open_token(unsafe { GetCurrentProcess() })?;
+    fixed(token.as_raw_handle(), TokenSessionId)
+}
+
 /// The facts of `token`, opened with `TOKEN_QUERY` (design parts 3.2, 3.4). Def: T3-2. Use: T3-2.
 pub(crate) fn token_facts(token: HANDLE) -> io::Result<TokenFacts> {
     let user = variable(token, TokenUser)?;

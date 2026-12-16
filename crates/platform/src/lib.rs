@@ -336,6 +336,19 @@ pub fn process_is_raised() -> bool {
     }
 }
 
+/// This process's session number (SC-2): on Windows, its token's session; `None` when the token cannot be read, and
+/// elsewhere than Windows. Def: the engine step's task 6. Use: `lazymkv-menu-run rights`.
+pub fn process_session() -> Option<u32> {
+    #[cfg(windows)]
+    {
+        win::own_session().ok()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// Keeps the machine from sleeping while a job runs (spec 4.3, design part 4.2). Calls nest: the machine may sleep
 /// again once every `acquire` has had its `release`. Def: T8. Use: T22.
 pub trait KeepAwake: Send + Sync {

@@ -1,0 +1,677 @@
+//! The runner's one job (the engine step, Task 6): on Windows the engine runs with raised rights and does not start a
+//! user's agent program itself, so it starts the runner, `lazymkv-menu-run`, with the user's ordinary rights (SC-1,
+//! SC-2), and hands it a plan file. `run_job` does the whole job in its stages: it refuses raised rights (`rights`),
+//! takes the work folder HOME's lock and makes the job's own folder `HOME/<job>` (`plan`), reads and checks the runtime
+//! and removes what earlier jobs left (`runtime`), makes the disc tree from the job's kept files (`tree`), plays one
+//! first session to see that the runtime plays at all (`first-session`, SC-13), runs the disc (`run_disc`'s stages)
+//! and removes the tree again (`clean-up`). It writes `end.json` last whenever `HOME/<job>` could be made. It only
+//! reads in the job folder (on Windows it has no right to write there). No line and no record holds a path, a label or
+//! anything an agent wrote: they hold stage words, counts and fixed sentences, or a sentence of the parts it calls.
+
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use lazymkv_core::ipc::OutputStream;
+use lazymkv_core::lookup::stale::civil_date;
+use lazymkv_core::settings::Settings;
+use lazymkv_platform::{native_guard, read_plain, write_atomic, Host};
+use serde_json::{json, Map, Value};
+
+use super::command::AgentCommands;
+use super::run::{run_disc, RunLimits, RunPlan, STAGES};
+use crate::menu_run::runtime::{check_files, read_runtime, Runtime};
+use crate::menu_run::session::{run_session, Pictures, SessionRequest};
+use crate::menu_run::tree::{listing_sig, make_tree};
+use crate::menu_run::{plain_name, Profile, DISCS_DIR, SESSIONS_DIR};
+use crate::record::{CancelToken, Limits, ToolCtx};
+
+/// The `form` of the plan file.
+pub const JOB_FORM: &str = "lazymkv menu agent job v1";
+/// The plan file in the job folder, written by the engine.
+pub const PLAN_FILE: &str = "menu-agent-plan.json";
+/// The stop file in the job folder, written by the engine to end a run.
+pub const STOP_FILE: &str = "menu-agent.stop";
+/// The `form` of the end record.
+pub const END_FORM: &str = "lazymkv menu agent job end v1";
+/// The end record in `HOME/<job>`, written last by the runner.
+pub const END_FILE: &str = "end.json";
+/// The lock file in HOME, held for the whole of a job.
+pub const LOCK_FILE: &str = "run.lock";
+/// The seconds of the first session (SC-13).
+pub const FIRST_SESSION_SECONDS: u32 = 60;
+/// The script of the first session (SC-13).
+pub const FIRST_SESSION_SCRIPT: &[u8] = b"wait 3000\nstate\n";
+/// The stages a job can end in before or after the run's own (`run::STAGES`).
+pub const JOB_STAGES: [&str; 6] = ["rights", "plan", "runtime", "tree", "first-session", "clean-up"];
+
+/// The run folder in `HOME/<job>`.
+const RUN_DIR: &str = "run";
+/// What is appended to the job's ID for the first session's job folder below `ROOT/run` (SC-13).
+const FIRST_SUFFIX: &str = ".first";
+/// The first session's name in its job folder.
+const FIRST_SESSION: &str = "s1";
+/// The most bytes of a plan file that are read: 1 MiB.
+const PLAN_MAX_BYTES: u64 = 1024 * 1024;
+/// The most variables handed to the agent.
+const ENV_MAX: usize = 32;
+/// The names, ASCII letters in capitals, that are never handed to the agent by name.
+const ENV_RESERVED: [&str; 2] = ["PATH", "NODEFAULTCURRENTDIRECTORYINEXEPATH"];
+/// The start of the names of lazymkv's own variables, ASCII letters in capitals.
+const ENV_OWN_PREFIX: &str = "LAZYMKV_";
+/// The seconds of a day.
+const DAY_SECONDS: u64 = 86_400;
+
+/// The keys of a plan file.
+const PLAN_KEYS: [&str; 13] = [
+    "form",
+    "job",
+    "job_dir",
+    "home",
+    "runtime",
+    "disc_id_sha1",
+    "date",
+    "commands",
+    "env",
+    "menu",
+    "worker",
+    "keep_days",
+    "profile",
+];
+/// The keys of an end record.
+const END_KEYS: [&str; 5] = ["form", "ok", "stage", "reason", "seconds"];
+
+/// The runner was started with raised rights (SC-1).
+const RAISED: &str = "the runner has raised rights";
+/// The job's ID is not a plain name, or its first session's folder would not be.
+const NAME_REFUSED: &str = "the job's name is refused";
+/// Another runner holds HOME's lock.
+const ANOTHER_RUN: &str = "another agent run is going";
+/// `HOME/<job>` exists already.
+const JOB_EXISTS: &str = "a folder of this job exists already";
+/// HOME, its lock file or `HOME/<job>` cannot be made.
+const WORK_UNMADE: &str = "the work folder cannot be made";
+/// HOME lies inside the runtime's root.
+const HOME_INSIDE_ROOT: &str = "the work folder lies inside the runtime's root";
+/// A file of the runtime differs from its hash.
+const RUNTIME_CHANGED: &str = "the runtime's files changed";
+/// The first session did not run, or left a process (SC-13).
+const NO_FIRST_SESSION: &str = "the menu runtime did not play a first session";
+/// The reason of the end record `prune` writes for a job that has none.
+const CUT_SHORT: &str = "the run was cut short";
+/// A plan file that cannot be read.
+const PLAN_UNREAD: &str = "the job plan cannot be read";
+/// A plan file that is not JSON, lacks a key, has another or holds a value of the wrong kind.
+const PLAN_NOT_FORM: &str = "the job plan is not of its form";
+/// A plan file of another form.
+const PLAN_OTHER_FORM: &str = "the job plan is of another form";
+/// An end record that is not JSON, lacks a key, has another, holds a value of the wrong kind or an unknown stage.
+const END_NOT_FORM: &str = "the end record is not of its form";
+/// An end record of another form.
+const END_OTHER_FORM: &str = "the end record is of another form";
+
+/// One job of the runner, as the engine writes it in the plan file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobPlan {
+    /// The job's ID: the slug, the disc tree's name and the run's job name.
+    pub job: String,
+    /// The job folder, which holds `files.json`, `nav`, `menu-files`, the plan file and the stop file.
+    pub job_dir: PathBuf,
+    /// HOME, the runner's work folder, a full path.
+    pub home: PathBuf,
+    /// The runtime file.
+    pub runtime: PathBuf,
+    /// The disc's ID hash for the map.
+    pub disc_id_sha1: String,
+    /// `YYYY-MM-DD`, into the map's `made`.
+    pub date: String,
+    /// The user's agent command of each role.
+    pub commands: AgentCommands,
+    /// The names of the variables handed to the agent; their values are this process's own.
+    pub env: Vec<String>,
+    /// The program bound as `lazymkv-menu`.
+    pub menu: PathBuf,
+    /// The text recognition worker, `lazymkv-ocr`.
+    pub worker: PathBuf,
+    /// The days a finished job's folder in HOME is kept.
+    pub keep_days: u32,
+    /// The player's profile of every session and of the map.
+    pub profile: Profile,
+}
+
+/// The object of `value` when it is of `form` and holds exactly `keys`: else `not_form`, or `other_form` for an object
+/// whose `form` is another text.
+fn keyed<'v>(
+    value: &'v Value,
+    keys: &[&str],
+    form: &str,
+    not_form: &str,
+    other_form: &str,
+) -> Result<&'v Map<String, Value>, String> {
+    let object = value.as_object().ok_or(not_form)?;
+    match object.get("form").and_then(Value::as_str) {
+        Some(text) if text == form => {}
+        Some(_) => return Err(other_form.to_string()),
+        None => return Err(not_form.to_string()),
+    }
+    if object.len() != keys.len() || keys.iter().any(|key| !object.contains_key(*key)) {
+        return Err(not_form.to_string());
+    }
+    Ok(object)
+}
+
+/// The text of a path for a file another program reads.
+fn path_text(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+impl JobPlan {
+    /// The plan a plan file holds: one object with `form` (`JOB_FORM`) and one key for each field, `commands` as
+    /// `AgentCommands::from_json` reads it and `profile` as `Profile::from_value` does. Err is a fixed sentence.
+    pub fn from_json(bytes: &[u8]) -> Result<JobPlan, String> {
+        let value: Value = serde_json::from_slice(bytes).map_err(|_| PLAN_NOT_FORM.to_string())?;
+        let object = keyed(&value, &PLAN_KEYS, JOB_FORM, PLAN_NOT_FORM, PLAN_OTHER_FORM)?;
+        let text = |key: &str| object[key].as_str().map(str::to_string).ok_or_else(|| PLAN_NOT_FORM.to_string());
+        let path = |key: &str| text(key).map(PathBuf::from);
+        let env = object["env"]
+            .as_array()
+            .and_then(|names| names.iter().map(|name| name.as_str().map(str::to_string)).collect::<Option<Vec<_>>>())
+            .ok_or_else(|| PLAN_NOT_FORM.to_string())?;
+        let keep_days = object["keep_days"].as_u64().and_then(|days| u32::try_from(days).ok());
+        Ok(JobPlan {
+            job: text("job")?,
+            job_dir: path("job_dir")?,
+            home: path("home")?,
+            runtime: path("runtime")?,
+            disc_id_sha1: text("disc_id_sha1")?,
+            date: text("date")?,
+            commands: AgentCommands::from_json(object["commands"].to_string().as_bytes())?,
+            env,
+            menu: path("menu")?,
+            worker: path("worker")?,
+            keep_days: keep_days.ok_or_else(|| PLAN_NOT_FORM.to_string())?,
+            profile: Profile::from_value(&object["profile"])?,
+        })
+    }
+
+    /// The plan file's bytes; `commands` is an object with `explorer` and the roles that have their own command.
+    pub fn to_json(&self) -> Vec<u8> {
+        let mut commands = Map::new();
+        commands.insert("explorer".to_string(), json!(self.commands.explorer));
+        if let Some(checker) = &self.commands.checker {
+            commands.insert("checker".to_string(), json!(checker));
+        }
+        if let Some(reader) = &self.commands.reader {
+            commands.insert("reader".to_string(), json!(reader));
+        }
+        let value = json!({
+            "form": JOB_FORM,
+            "job": self.job,
+            "job_dir": path_text(&self.job_dir),
+            "home": path_text(&self.home),
+            "runtime": path_text(&self.runtime),
+            "disc_id_sha1": self.disc_id_sha1,
+            "date": self.date,
+            "commands": commands,
+            "env": self.env,
+            "menu": path_text(&self.menu),
+            "worker": path_text(&self.worker),
+            "keep_days": self.keep_days,
+            "profile": self.profile.to_value(),
+        });
+        serde_json::to_vec_pretty(&value).expect("a JSON value is always written")
+    }
+}
+
+/// How a job ended: `ok`, the stage it ended at (one of `JOB_STAGES` or `run::STAGES`), the reason in fixed words and
+/// the whole seconds the job took.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobEnd {
+    /// True when the run ended well.
+    pub ok: bool,
+    /// The stage the job ended at.
+    pub stage: String,
+    /// Why, in fixed words.
+    pub reason: String,
+    /// The whole seconds from the start of `run_job` to its end.
+    pub seconds: u64,
+}
+
+impl JobEnd {
+    /// The end an end record holds: one object with `form` (`END_FORM`), `ok`, `stage` (a known stage), `reason` and
+    /// `seconds`. Err is a fixed sentence.
+    pub fn from_json(bytes: &[u8]) -> Result<JobEnd, String> {
+        let value: Value = serde_json::from_slice(bytes).map_err(|_| END_NOT_FORM.to_string())?;
+        let object = keyed(&value, &END_KEYS, END_FORM, END_NOT_FORM, END_OTHER_FORM)?;
+        let stage = object["stage"].as_str().filter(|stage| JOB_STAGES.contains(stage) || STAGES.contains(stage));
+        match (object["ok"].as_bool(), stage, object["reason"].as_str(), object["seconds"].as_u64()) {
+            (Some(ok), Some(stage), Some(reason), Some(seconds)) => {
+                Ok(JobEnd { ok, stage: stage.to_string(), reason: reason.to_string(), seconds })
+            }
+            _ => Err(END_NOT_FORM.to_string()),
+        }
+    }
+
+    /// The end record's bytes.
+    pub fn to_json(&self) -> Vec<u8> {
+        let value = json!({
+            "form": END_FORM,
+            "ok": self.ok,
+            "stage": self.stage,
+            "reason": self.reason,
+            "seconds": self.seconds,
+        });
+        serde_json::to_vec_pretty(&value).expect("a JSON value is always written")
+    }
+}
+
+/// The job's own folder, `HOME/<job>`.
+pub fn job_home(home: &Path, job: &str) -> PathBuf {
+    home.join(job)
+}
+
+/// The job's run folder, `HOME/<job>/run`.
+pub fn run_folder(home: &Path, job: &str) -> PathBuf {
+    job_home(home, job).join(RUN_DIR)
+}
+
+/// The plan in the plan file at `path`, read as a plain file of at most 1 MiB. Err is a fixed sentence.
+pub fn read_plan(path: &Path) -> Result<JobPlan, String> {
+    let bytes = read_plain(path, PLAN_MAX_BYTES).map_err(|_| PLAN_UNREAD.to_string())?;
+    JobPlan::from_json(&bytes)
+}
+
+/// The names of `names` that are allowed (question 2) and set, with their values, and the names left out, each in
+/// the order given. A name is left out when it is empty, holds `=` or NUL, starts with `LAZYMKV_`, is `PATH` or
+/// `NoDefaultCurrentDirectoryInExePath`, repeats an earlier name (ASCII case ignored in all four) or is not set; at
+/// most 32 names are taken, the rest left out. `get` is asked only for an allowed name.
+pub fn named_env(names: &[String], get: &dyn Fn(&str) -> Option<String>) -> (Vec<(String, String)>, Vec<String>) {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    let mut left = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for name in names {
+        let folded = name.to_ascii_uppercase();
+        let allowed = !name.is_empty()
+            && !name.contains(['=', '\0'])
+            && !folded.starts_with(ENV_OWN_PREFIX)
+            && !ENV_RESERVED.contains(&folded.as_str())
+            && !seen.contains(&folded);
+        seen.push(folded);
+        match (allowed && pairs.len() < ENV_MAX).then(|| get(name)).flatten() {
+            Some(value) => pairs.push((name.clone(), value)),
+            None => left.push(name.clone()),
+        }
+    }
+    (pairs, left)
+}
+
+/// True when `path` is a folder and not a link.
+fn real_folder(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+}
+
+/// The modification time of `meta` in seconds since 1970, when it has one.
+fn modified_unix(meta: &fs::Metadata) -> Option<u64> {
+    meta.modified().ok()?.duration_since(UNIX_EPOCH).ok().map(|since| since.as_secs())
+}
+
+/// The newest modification time of the files below `folder`, links not followed (a link counts with its own time),
+/// or the folder's own when it holds no file.
+fn newest_unix(folder: &Path) -> Option<u64> {
+    let mut newest = None;
+    newest_below(folder, &mut newest);
+    newest.or_else(|| modified_unix(&fs::symlink_metadata(folder).ok()?))
+}
+
+fn newest_below(folder: &Path, newest: &mut Option<u64>) {
+    let Ok(entries) = fs::read_dir(folder) else { return };
+    for entry in entries.flatten() {
+        let Ok(meta) = fs::symlink_metadata(entry.path()) else { continue };
+        if meta.is_dir() {
+            newest_below(&entry.path(), newest);
+        } else if let Some(time) = modified_unix(&meta) {
+            *newest = Some(newest.map_or(time, |before| before.max(time)));
+        }
+    }
+}
+
+/// Removes the real folder at `path`: true when nothing is left there. A link or a file is left alone (false).
+fn remove_real_folder(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(path).is_ok(),
+        Ok(_) => false,
+    }
+}
+
+/// Removes what the job `name` left under the runtime's root `root`: its disc tree, its sessions and its first
+/// session. True when none of them is left.
+fn remove_leftovers(root: &Path, name: &str) -> bool {
+    let sessions = root.join(SESSIONS_DIR);
+    let mut paths = vec![root.join(DISCS_DIR).join(name), sessions.join(name)];
+    let first = format!("{name}{FIRST_SUFFIX}");
+    if plain_name(&first) {
+        paths.push(sessions.join(first));
+    }
+    paths.iter().map(|path| remove_real_folder(path)).fold(true, |all, gone| all && gone)
+}
+
+/// Removes, under the lock: what an earlier job of this HOME left under the runtime's root, and each HOME/<job>
+/// whose newest file is older than `keep_days` days. Never follows a link; never touches a name that is not a folder of
+/// HOME.
+///
+/// A folder of HOME whose name is a plain name and that holds no end record is a job that was cut short: its disc
+/// tree, sessions and first session under `root` are removed, and once none is left it gets an end record (stage
+/// `clean-up`, `the run was cut short`), so that the next prune does not try again. A folder whose newest file is
+/// older than `keep_days` days at `now_unix` is removed whole, a cut-short one only once its leftovers are gone.
+/// `on_line` gets one `JOB pruned ...` line of counts when anything was done.
+pub fn prune(home: &Path, root: &Path, keep_days: u32, now_unix: u64, on_line: &mut dyn FnMut(&str)) {
+    prune_but(home, root, keep_days, now_unix, None, on_line);
+}
+
+/// `prune`, leaving alone the folder of the job `running`, when given.
+fn prune_but(
+    home: &Path,
+    root: &Path,
+    keep_days: u32,
+    now_unix: u64,
+    running: Option<&str>,
+    on_line: &mut dyn FnMut(&str),
+) {
+    let Ok(entries) = fs::read_dir(home) else { return };
+    let (mut cut_short, mut old_removed) = (0u32, 0u32);
+    let keep = u64::from(keep_days).saturating_mul(DAY_SECONDS);
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        let folder = entry.path();
+        if Some(name.as_str()) == running || !plain_name(&name) || !real_folder(&folder) {
+            continue;
+        }
+        let old = newest_unix(&folder).is_some_and(|newest| now_unix.saturating_sub(newest) > keep);
+        let mut leftovers = false;
+        if fs::symlink_metadata(folder.join(END_FILE)).is_err() {
+            cut_short += 1;
+            leftovers = !remove_leftovers(root, &name);
+            if !leftovers && !old {
+                let reason = CUT_SHORT.to_string();
+                let end = JobEnd { ok: false, stage: "clean-up".to_string(), reason, seconds: 0 };
+                let _ = write_atomic(&folder.join(END_FILE), &end.to_json());
+            }
+        }
+        if old && !leftovers && fs::remove_dir_all(&folder).is_ok() {
+            old_removed += 1;
+        }
+    }
+    if cut_short + old_removed > 0 {
+        on_line(&format!("JOB pruned cut-short={cut_short} old={old_removed}"));
+    }
+}
+
+/// True when HOME lies inside the runtime's root, both as the system resolves them; false when either cannot be.
+fn inside(home: &Path, root: &Path) -> bool {
+    match (fs::canonicalize(home), fs::canonicalize(root)) {
+        (Ok(home), Ok(root)) => home.starts_with(root),
+        _ => false,
+    }
+}
+
+/// HOME's lock file, opened and locked without waiting; held until it is dropped.
+fn take_lock(home: &Path) -> Result<File, &'static str> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(home.join(LOCK_FILE))
+        .map_err(|_| WORK_UNMADE)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(ANOTHER_RUN),
+        Err(TryLockError::Error(_)) => Err(WORK_UNMADE),
+    }
+}
+
+/// How the stages after `plan` ended: `ok`, the stage and the reason.
+type Outcome = (bool, &'static str, String);
+
+fn failed(stage: &'static str, reason: &str) -> Outcome {
+    (false, stage, reason.to_string())
+}
+
+/// One job's whole work (see the module's comment). Writes END_FILE whenever HOME/<job> could be made.
+pub fn run_job(
+    ctx: &ToolCtx,
+    plan: &JobPlan,
+    raised: bool,
+    get_env: &dyn Fn(&str) -> Option<String>,
+    now_unix: u64,
+    on_line: &mut dyn FnMut(&str),
+) -> JobEnd {
+    run_job_recorded(ctx, plan, raised, get_env, now_unix, on_line).0
+}
+
+/// `run_job`, and whether the end record was written.
+fn run_job_recorded(
+    ctx: &ToolCtx,
+    plan: &JobPlan,
+    raised: bool,
+    get_env: &dyn Fn(&str) -> Option<String>,
+    now_unix: u64,
+    on_line: &mut dyn FnMut(&str),
+) -> (JobEnd, bool) {
+    let start = Instant::now();
+    let ended = |ok: bool, stage: &str, reason: &str| JobEnd {
+        ok,
+        stage: stage.to_string(),
+        reason: reason.to_string(),
+        seconds: start.elapsed().as_secs(),
+    };
+    if raised {
+        return (ended(false, "rights", RAISED), false);
+    }
+    let first = format!("{}{FIRST_SUFFIX}", plan.job);
+    if !plain_name(&plan.job) || !plain_name(&first) {
+        return (ended(false, "plan", NAME_REFUSED), false);
+    }
+    if fs::create_dir_all(&plan.home).is_err() {
+        return (ended(false, "plan", WORK_UNMADE), false);
+    }
+    // Held until this function returns, after the end record is written.
+    let _lock = match take_lock(&plan.home) {
+        Ok(lock) => lock,
+        Err(reason) => return (ended(false, "plan", reason), false),
+    };
+    let own = job_home(&plan.home, &plan.job);
+    match fs::create_dir(&own) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            return (ended(false, "plan", JOB_EXISTS), false);
+        }
+        Err(_) => return (ended(false, "plan", WORK_UNMADE), false),
+    }
+    let (ok, stage, reason) = work(ctx, plan, &first, get_env, now_unix, on_line);
+    let end = ended(ok, stage, &reason);
+    let written = write_atomic(&own.join(END_FILE), &end.to_json()).is_ok();
+    if !written {
+        on_line("JOB the end record cannot be written");
+    }
+    (end, written)
+}
+
+/// The stages from `runtime` on. The disc tree, once made, is removed whatever the end; a tree that cannot be removed
+/// adds a line and changes nothing of the end.
+fn work(
+    ctx: &ToolCtx,
+    plan: &JobPlan,
+    first: &str,
+    get_env: &dyn Fn(&str) -> Option<String>,
+    now_unix: u64,
+    on_line: &mut dyn FnMut(&str),
+) -> Outcome {
+    let rt = match read_runtime(&plan.runtime) {
+        Ok(rt) => rt,
+        Err(reason) => return (false, "runtime", reason),
+    };
+    if inside(&plan.home, &rt.root) {
+        return failed("runtime", HOME_INSIDE_ROOT);
+    }
+    // Under the lock, with the root known: what earlier jobs of this HOME left.
+    prune_but(&plan.home, &rt.root, plan.keep_days, now_unix, Some(&plan.job), on_line);
+    if check_files(&rt).is_err() {
+        return failed("runtime", RUNTIME_CHANGED);
+    }
+    let tree = rt.root.join(DISCS_DIR).join(&plan.job);
+    if let Err(reason) = make_tree(&plan.job_dir, &tree) {
+        return (false, "tree", reason);
+    }
+    let outcome = with_tree(ctx, plan, &rt, first, get_env, on_line);
+    if !remove_real_folder(&tree) {
+        on_line("JOB the disc tree cannot be removed");
+    }
+    outcome
+}
+
+/// The stages with the disc tree in place: the listing signature, the first session and the run.
+fn with_tree(
+    ctx: &ToolCtx,
+    plan: &JobPlan,
+    rt: &Runtime,
+    first: &str,
+    get_env: &dyn Fn(&str) -> Option<String>,
+    on_line: &mut dyn FnMut(&str),
+) -> Outcome {
+    let sig = match listing_sig(&plan.job_dir) {
+        Ok(sig) => sig,
+        Err(reason) => return (false, "tree", reason),
+    };
+    if !first_session(ctx, plan, rt, first) {
+        return failed("first-session", NO_FIRST_SESSION);
+    }
+    let (env, left_out) = named_env(&plan.env, get_env);
+    if !left_out.is_empty() {
+        on_line(&format!("JOB variables-left-out={}", left_out.len()));
+    }
+    let run = run_folder(&plan.home, &plan.job);
+    let run_plan = RunPlan {
+        run: &run,
+        runtime: &plan.runtime,
+        disc: &plan.job,
+        job: &plan.job,
+        slug: &plan.job,
+        disc_id_sha1: Some(&plan.disc_id_sha1),
+        listing_sig: Some(&sig),
+        date: &plan.date,
+        profile: plan.profile.clone(),
+        commands: &plan.commands,
+        program: &plan.menu,
+        worker: &plan.worker,
+        limits: RunLimits::default(),
+        keep_sessions: false,
+        env: &env,
+    };
+    let end = run_disc(ctx, &run_plan, on_line);
+    (end.ok, end.stage, end.reason)
+}
+
+/// Plays the first session `<job>.first/s1` (SC-13): true when it ran and left no process. Its job folder below
+/// `ROOT/run` is removed afterwards, whatever its end.
+fn first_session(ctx: &ToolCtx, plan: &JobPlan, rt: &Runtime, first: &str) -> bool {
+    let session = format!("{first}/{FIRST_SESSION}");
+    let req = SessionRequest {
+        disc: &plan.job,
+        session: &session,
+        script: FIRST_SESSION_SCRIPT,
+        profile: &plan.profile,
+        maxsec: FIRST_SESSION_SECONDS,
+        pictures: Pictures::Drop,
+    };
+    let cancel = || ctx.cancel.is_cancelled();
+    let played = run_session(rt, ctx.guard, &cancel, &req).is_ok_and(|end| end.ran && end.left == 0);
+    remove_real_folder(&rt.root.join(SESSIONS_DIR).join(first));
+    played
+}
+
+/// A host with the system clock only: the run needs the time and nothing else of a host.
+struct ClockHost;
+
+impl Host for ClockHost {
+    fn now_unix(&self) -> u64 {
+        self.now_ms() / 1000
+    }
+
+    fn now_ms(&self) -> u64 {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        now.map(|elapsed| elapsed.as_millis() as u64).unwrap_or(0)
+    }
+
+    fn local_date(&self) -> String {
+        let (year, month, day) = civil_date(self.now_unix());
+        format!("{year:04}-{month:02}-{day:02}")
+    }
+
+    fn local_time(&self, unix_ms: u64) -> String {
+        lazymkv_platform::localtime::format_local_time(unix_ms, 0)
+    }
+
+    fn makemkv_app_key(&self) -> Option<String> {
+        None
+    }
+
+    fn makemkv_debug_log(&self) -> Option<PathBuf> {
+        None
+    }
+
+    fn running_processes(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn volume_label(&self, _root: &Path) -> Option<String> {
+        None
+    }
+
+    fn default_install_path(&self, _tool: lazymkv_core::job::Tool) -> Option<PathBuf> {
+        None
+    }
+
+    fn user_writable(&self, _path: &Path) -> bool {
+        true
+    }
+}
+
+/// `run_job` as the program runs it: the system's process guard, the system clock, the default limits, this process's
+/// own variables and the time now, with the cancel `cancel`. True when the end record was written.
+pub fn run_job_here(plan: &JobPlan, cancel: CancelToken, raised: bool, on_line: &mut dyn FnMut(&str)) -> bool {
+    let host = ClockHost;
+    let limits = Limits::from_settings(&Settings::default());
+    let guard = native_guard();
+    let ctx = ToolCtx {
+        guard: &*guard,
+        host: &host,
+        limits: &limits,
+        cancel,
+        on_output: &|_: OutputStream, _: &str| {},
+        on_progress: &|_: f64| {},
+    };
+    let get_env = |name: &str| std::env::var(name).ok();
+    let now_unix = host.now_unix();
+    run_job_recorded(&ctx, plan, raised, &get_env, now_unix, on_line).1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plan_or_end_that_is_not_of_its_form_is_refused_with_its_sentence() {
+        assert_eq!(JobPlan::from_json(b"not json"), Err(PLAN_NOT_FORM.to_string()));
+        assert_eq!(JobPlan::from_json(br#"{"form": "another"}"#), Err(PLAN_OTHER_FORM.to_string()));
+        assert_eq!(JobPlan::from_json(br#"{"form": "lazymkv menu agent job v1"}"#), Err(PLAN_NOT_FORM.to_string()));
+        let end = JobEnd { ok: true, stage: "finish".to_string(), reason: "done".to_string(), seconds: 9 };
+        let mut value: Value = serde_json::from_slice(&end.to_json()).unwrap();
+        value["stage"] = json!("somewhere");
+        assert_eq!(JobEnd::from_json(value.to_string().as_bytes()), Err(END_NOT_FORM.to_string()));
+        value["form"] = json!("another");
+        assert_eq!(JobEnd::from_json(value.to_string().as_bytes()), Err(END_OTHER_FORM.to_string()));
+    }
+}
