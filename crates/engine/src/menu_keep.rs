@@ -152,8 +152,8 @@ pub(crate) fn hand_over(
     }));
 }
 
-/// Applies `change` to the record's one `note` (KF-13: the menu files' note, or the menu map's), keeping the notes sorted by
-/// note. `Leave` changes nothing.
+/// Applies `change` to the record's one `note` (KF-13: the menu files' note, or the menu map's), keeping the notes
+/// sorted by note. `Leave` changes nothing.
 pub(crate) fn apply_note(record: &mut JobRecord, note: Note, change: NoteChange) {
     let ours = |noted: &Noted| noted.note == note;
     match change {

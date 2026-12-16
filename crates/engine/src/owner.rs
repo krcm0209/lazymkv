@@ -110,8 +110,8 @@ const WEBHOOK_VALUE_SHAPE: &str = "the value must be an http or https URL with a
 pub(crate) const REVIEW_WORKERS_MOST: usize = 8;
 
 /// The actions whose step returns no event, so their result writes no `returned no event` line (design part 5.2, PF-6:
-/// `ExtractSubtitleEvidence` and `MakeMenuMap` run with `Decide` as one unit; `EmptyCopyDirectory` runs before `CopyDisc`). Def: T22;
-/// T36-7 adds `EmptyCopyDirectory`; SC-8 adds `MakeMenuMap`. Use: T22, T24.
+/// `ExtractSubtitleEvidence` and `MakeMenuMap` run with `Decide` as one unit; `EmptyCopyDirectory` runs before
+/// `CopyDisc`). Def: T22; T36-7 adds `EmptyCopyDirectory`; SC-8 adds `MakeMenuMap`. Use: T22, T24.
 pub(crate) const NO_EVENT_ACTIONS: [&str; 5] =
     ["EmptyTitleDirectory", "DeletePartialFile", "ExtractSubtitleEvidence", "EmptyCopyDirectory", "MakeMenuMap"];
 

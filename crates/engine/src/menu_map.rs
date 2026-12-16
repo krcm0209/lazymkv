@@ -317,8 +317,8 @@ fn not_made(reason: &str) -> String {
     format!("{NOT_MADE}{reason}")
 }
 
-/// The job's disc ID, when it has one that is not blank.
-fn disc_id_of(record: &JobRecord) -> Option<&str> {
+/// The job's disc ID, when it has one that is not blank: the one the step and Decide test a map's identity with.
+pub(crate) fn disc_id_of(record: &JobRecord) -> Option<&str> {
     record.disc_id.as_deref().map(str::trim).filter(|id| !id.is_empty())
 }
 

@@ -104,7 +104,31 @@ fn a_map_of_another_disc_is_shown_and_does_not_act() {
     let skipped = doc["menu"]["skipped"].as_str().unwrap().to_string();
     assert!(skipped.starts_with("the map is for another disc: disc_id differs"), "{skipped}");
     assert_eq!(doc["decision"], decision_of(&decide_text(&without, &plain)));
-    assert!(!has_note(&h, &id));
+    let record = h.record(&id);
+    let noted: Vec<_> = record.notes.iter().filter(|noted| noted.note == Note::MenuMapNotUsed).collect();
+    assert_eq!(noted.len(), 1, "{:?}", record.notes);
+    assert_eq!(noted[0].detail, "the job's menu map is for another disc");
+    let log = job_log(&h, &id);
+    assert_eq!(log.matches("menu map: not used: the job's menu map is for another disc").count(), 1, "{log}");
+}
+
+/// SC-8: a Decide run that uses a map removes a note set before (here by a Decide over a map that did not read).
+#[test]
+fn a_decide_that_uses_a_map_removes_a_stale_note() {
+    let h = harness();
+    let id = job_id(&h);
+    let dir = h.job_dir(&id);
+    h.on_spawn(&["mkv", "disc:0", KEY], move || fs::write(dir.join(FILE_NAME), "{").unwrap());
+    h.insert("tok0", "movie-direct");
+    h.run_until("Decided");
+    assert!(has_note(&h, &id), "{:?}", h.record(&id).notes);
+    let dir = h.job_dir(&id);
+    fs::write(dir.join(FILE_NAME), map_for(&disc_id_of(&dir))).unwrap();
+    h.restart();
+    h.wait("Filed", |h| h.transitions(&id).iter().any(|line| line.new.as_str() == "Filed"));
+    let doc: Value = serde_json::from_str(&decide_text(&h, &id)).unwrap();
+    assert!(doc["menu"]["identity"].as_str().unwrap().starts_with("disc_id matches"), "{}", doc["menu"]);
+    assert!(!has_note(&h, &id), "{:?}", h.record(&id).notes);
 }
 
 #[test]
