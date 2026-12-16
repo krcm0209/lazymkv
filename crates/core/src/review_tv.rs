@@ -5,18 +5,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::disc::{Disc, StreamKind};
 use crate::lookup::tmdb::{TmdbEpisode, TmdbIdentity, TmdbKind, Work};
 use crate::lookup::{IdentityStep, Kind};
 use crate::naming::tv_path;
+use crate::plan::season::episode_numbers_text;
 use crate::plan::kind::{candidate_filter, groups, is_episode_length, Group, EPISODE_MAX_S, EPISODE_MIN_S};
 use crate::plan::tv::{self, Found, SeasonSession, SuggestOrder};
 use crate::plan::{Plan, PlannedRole, PlannedTitle};
 use crate::record::TitleRecord;
-use crate::remembered::{Overrides, TitleOverrideEntry, TitleRole};
+use crate::remembered::{signature, Overrides, StreamSignature, TitleOverrideEntry, TitleRole};
 use crate::review::ReviewReason;
 use crate::review_doc::{
     did_not_rip, identity_standing, listed_row, named_twice, shown_text, DocEpisode, DocIdentity, DocInputs, DocNaming,
-    DocShow, DocTitle, EpisodeLine, Item, ItemKind, Point, ReviewDoc, ReviewWith, SeasonFrom,
+    DocShow, DocTitle, EpisodeLine, Item, ItemKind, Point, PointKind, ReviewDoc, ReviewWith, SeasonFrom,
 };
 use crate::settings::{configured_root, Settings};
 
@@ -631,6 +633,174 @@ pub(crate) fn files_line(doc: &ReviewDoc) -> Option<String> {
     })
 }
 
+/// The letter a grouped track point's question offers to answer each title of the group by itself (sentence 19).
+/// Def: phase 4 pull request 3, Task 6. Use: Task 10.
+pub const EACH_LETTER: &str = "e";
+
+/// What makes the track points of two titles one group (T43-R19): the point's kind, its reasons and whether it can be
+/// answered; the signatures of the title's streams of the point's kind, in order; and for each item, in order, its
+/// stream's place among those streams, what stands, the answers it allows and its verdict.
+#[derive(PartialEq)]
+struct Likeness {
+    kind: PointKind,
+    reasons: Vec<ReviewReason>,
+    answerable: bool,
+    signatures: Vec<StreamSignature>,
+    tracks: Vec<(usize, String, Vec<String>, Vec<String>)>,
+}
+
+/// The likeness of a title's audio or subtitles point; None for any other point, or one whose title or stream the
+/// sheet or the scan lacks, which is then never grouped.
+fn likeness(point: &Point, titles: &[DocTitle], disc: &Disc) -> Option<Likeness> {
+    let kind = match point.kind {
+        PointKind::Audio => StreamKind::Audio,
+        PointKind::Subtitles => StreamKind::Subtitles,
+        _ => return None,
+    };
+    let key = point.title_key.as_ref()?;
+    let title = titles.iter().find(|title| &title.key == key)?;
+    let streams = &disc.title(title.scan_title).ok()?.streams;
+    let of_kind: Vec<usize> = (0..streams.len()).filter(|&at| streams[at].kind == kind).collect();
+    let mut tracks = Vec::new();
+    for id in &point.items {
+        let item = title.items.iter().find(|item| &item.id == id)?;
+        let place = of_kind.iter().position(|&at| Some(streams[at].number) == item.stream)?;
+        let verdict = item.evidence.iter().filter(|each| each.kind == "verdict").map(|each| each.text.clone());
+        tracks.push((place, item.stands.clone(), item.answers.clone(), verdict.collect()));
+    }
+    Some(Likeness {
+        kind: point.kind,
+        reasons: point.reasons.clone(),
+        answerable: point.answerable,
+        signatures: of_kind.iter().map(|&at| signature(streams, at)).collect(),
+        tracks,
+    })
+}
+
+/// What a grouped point covers (sentence 19): its titles' episodes as their lines show them (`episodes 12 to 19`,
+/// `episodes 1, 3 and 5 to 6`), when every line shows numbers of one season; else the titles by their scan numbers
+/// (`titles 2, 3 and 5`).
+fn covered(titles: &[&DocTitle]) -> String {
+    let lines: Option<Vec<&EpisodeLine>> =
+        titles.iter().map(|title| title.episode.as_ref().filter(|line| !line.episodes.is_empty())).collect();
+    match lines {
+        Some(lines) if lines.windows(2).all(|pair| pair[0].season == pair[1].season) => {
+            let numbers: Vec<u32> = lines.iter().flat_map(|line| line.episodes.iter().copied()).collect();
+            episode_numbers_text(&numbers)
+        }
+        _ => {
+            let numbers: Vec<String> = titles.iter().map(|title| title.scan_title.to_string()).collect();
+            match numbers.as_slice() {
+                [rest @ .., last] if !rest.is_empty() => format!("titles {} and {last}", rest.join(", ")),
+                _ => format!("title {}", numbers.join("")),
+            }
+        }
+    }
+}
+
+/// T43-R19: the audio and subtitle points of a show's sheet folded into groups. Not called when `all`. The titles of
+/// one group have equal `Likeness`; a group of two or more becomes one point that keeps its first title's
+/// `title_key`, `items`, reasons and evidence, lists every title's key in `group` (first title first, in the order of
+/// the sheet's episode lines, then the titles with no line by key), and says sentence 19. A group of one title keeps
+/// its point as it was, and every other point is kept as it is. The points are returned unsorted. Def: phase 4 pull
+/// request 3, Task 6. Use: `review_doc::build`.
+pub fn group_tracks(points: Vec<Point>, titles: &[DocTitle], disc: &Disc) -> Vec<Point> {
+    let mut order: Vec<&DocTitle> = line_order(titles);
+    let lined = |title: &&DocTitle| order.iter().any(|in_order| in_order.key == title.key);
+    let mut rest: Vec<&DocTitle> = titles.iter().filter(|title| !lined(title)).collect();
+    rest.sort_by(|a, b| a.key.cmp(&b.key));
+    order.extend(rest);
+    let rank = |point: &Point| order.iter().position(|title| point.title_key.as_deref() == Some(title.key.as_str()));
+    let (mut tracked, mut out): (Vec<(Point, Likeness)>, Vec<Point>) = (Vec::new(), Vec::new());
+    for point in points {
+        match likeness(&point, titles, disc) {
+            Some(like) => tracked.push((point, like)),
+            None => out.push(point),
+        }
+    }
+    tracked.sort_by_key(|(point, _)| rank(point));
+    let mut groups: Vec<(Likeness, Vec<Point>)> = Vec::new();
+    for (point, like) in tracked {
+        match groups.iter_mut().find(|(other, _)| *other == like) {
+            Some((_, members)) => members.push(point),
+            None => groups.push((like, vec![point])),
+        }
+    }
+    for (_, members) in groups {
+        let mut members = members.into_iter();
+        let Some(mut first) = members.next() else { continue };
+        let others: Vec<Point> = members.collect();
+        if !others.is_empty() {
+            first.group = std::iter::once(&first).chain(&others).filter_map(|point| point.title_key.clone()).collect();
+            let shown: Vec<&DocTitle> =
+                first.group.iter().filter_map(|key| titles.iter().find(|title| &title.key == key)).collect();
+            let (label, said) = first.sentence.split_once(": ").unwrap_or((first.sentence.as_str(), ""));
+            let (covers, count) = (covered(&shown), shown.len());
+            first.sentence = format!("{label}, {covers} ({count} titles with the same tracks): {said}");
+        }
+        out.push(first);
+    }
+    out
+}
+
+/// The item kind a track point's items are; None for any other point.
+fn track_kind(point: &Point) -> Option<ItemKind> {
+    match point.kind {
+        PointKind::Audio => Some(ItemKind::Audio),
+        PointKind::Subtitles => Some(ItemKind::Subtitle),
+        _ => None,
+    }
+}
+
+/// The items of `key` that stand at the positions of `point`'s items: (the first title's item ID, this title's), one
+/// pair per item of `point` in its order. An item's position is its place among its title's items of the point's kind,
+/// which is its stream's place among the title's streams of that kind, since the titles of a group have the same
+/// streams and the same items (T43-R19). Empty when `key` is not a title of the point's group. Def: phase 4 pull
+/// request 3, Task 6. Use: `expand_groups`, Task 10.
+pub fn group_items(doc: &ReviewDoc, point: &Point, key: &str) -> Vec<(String, String)> {
+    let (Some(kind), Some(first)) = (track_kind(point), point.group.first()) else { return Vec::new() };
+    if !point.group.iter().any(|each| each == key) {
+        return Vec::new();
+    }
+    let of = |title_key: &str| -> Vec<&Item> {
+        let title = doc.titles.iter().find(|title| title.key == title_key);
+        title.map(|title| title.items.iter().filter(|item| item.kind == kind).collect()).unwrap_or_default()
+    };
+    let (firsts, these) = (of(first), of(key));
+    point
+        .items
+        .iter()
+        .filter_map(|id| {
+            let at = firsts.iter().position(|item| &item.id == id)?;
+            Some((id.clone(), these.get(at)?.id.clone()))
+        })
+        .collect()
+}
+
+/// T43-R19 for the one-line form: an answer to an item of a group's first title, repeated for every other title of
+/// the group that has no answer of its own at that position. An answer to an item of the group's first title is the
+/// group's. A pair for another title of the group is that title's own, wherever it stands in `words`, and blocks the
+/// repeat for that position, also when its word is what stands (which `answers_of` then turns into no override). So a
+/// caller that asks each title by itself must give each title its pair, its standing word included (T43-E27). Each
+/// repeat follows the answer it repeats, so a later answer to the same item still wins. Every other pair is kept as it
+/// is, in its order. Def: phase 4 pull request 3, Task 6. Use: `review_doc::answers_of`, Task 10.
+pub fn expand_groups(doc: &ReviewDoc, words: &[(String, String)]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (id, word) in words {
+        out.push((id.clone(), word.clone()));
+        for point in doc.points.iter().filter(|point| point.group.len() > 1 && point.items.contains(id)) {
+            for key in &point.group[1..] {
+                for (first, theirs) in group_items(doc, point, key) {
+                    if &first == id && !words.iter().any(|(other, _)| *other == theirs) {
+                        out.push((theirs, word.clone()));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The most episodes one range answer holds. T43-R7 sets no upper size for the files' sake, but a mistyped range of
 /// billions would fill the memory before the `Files as:` line could show it.
 const RANGE_MAX: u32 = 1000;
@@ -869,12 +1039,13 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use crate::decision::{Confidences, Disposition, FileDecision};
-    use crate::disc::{disc, Disc};
+    use crate::disc::{disc, Disc, StreamKind};
     use crate::job::{Held, State};
     use crate::naming::NamedPath;
-    use crate::tracks::audio::AudioDecision;
+    use crate::tracks::audio::{AudioDecision, AudioTrack, LangGroup};
     use crate::tracks::layout::Layout;
-    use crate::tracks::subtitle::{SubtitleCase, SubtitleDecision};
+    use crate::tracks::subtitle::{SubtitleCase, SubtitleDecision, SubtitleDrop, SubtitleTrack};
+    use crate::tracks::SubtitleRole;
     use crate::lang::wanted_languages;
     use crate::lookup::name::disc_name;
     use crate::lookup::tmdb::{
@@ -887,9 +1058,10 @@ mod tests {
     use crate::review::ReviewReason;
     use crate::remembered::{Overrides, TitleOverrideEntry, TitleRole};
     use crate::review_doc::{
-        answers_of, build, check, naming_every_title, render, DocInputs, ItemKind, PointKind, ReviewDoc, ReviewWith,
-        RipCheck, SeasonFrom, IDENTITY_ID, SEASON_ID,
+        answers_of, build, check, group_question, letter_word, naming_every_title, question, render, DocInputs,
+        ItemKind, PointKind, ReviewDoc, ReviewWith, RipCheck, SeasonFrom, IDENTITY_ID, SEASON_ID,
     };
+    use crate::remembered::SubtitleOverride;
     use crate::robot::parse;
     use crate::settings::Settings;
     use crate::testsupport::scan_text;
@@ -1143,6 +1315,16 @@ mod tests {
 
     /// The document of `record` over `disc`, each title staged at `S:\staging\job-1\rip\<key>\title.mkv`.
     fn sheet(record: &JobRecord, disc: &Disc, given: &Given) -> ReviewDoc {
+        sheet_with_lines(record, disc, given, &BTreeMap::new())
+    }
+
+    /// `sheet`'s document with the subtitle lines `lines` read for its tracks.
+    fn sheet_with_lines(
+        record: &JobRecord,
+        disc: &Disc,
+        given: &Given,
+        lines: &BTreeMap<(String, u32), Vec<String>>,
+    ) -> ReviewDoc {
         let staged: BTreeMap<String, String> = record
             .titles
             .iter()
@@ -1153,7 +1335,7 @@ mod tests {
             record,
             disc,
             staged: &staged,
-            lines: &BTreeMap::new(),
+            lines,
             unread: &BTreeMap::new(),
             collisions: &none,
             nothing_at: &BTreeSet::new(),
@@ -2029,5 +2211,362 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         // With TMDb's list not in hand nothing is said.
         let doc = sheet(&record, &disc, &Given { tmdb: None, ..given_example });
         assert!(unlisted_notes(doc.show.as_ref().unwrap(), &answers.titles).is_empty());
+    }
+
+    const ENG_PGS: &[(u32, &str)] =
+        &[(1, "Subtitles"), (3, "eng"), (5, "S_HDMV/PGS"), (6, "PGS"), (7, "HDMV PGS Subtitles")];
+
+    /// A Blu-ray of 22-minute titles 0, 1 and so on (playlists 1, 2 and so on), each with video 0, English Dolby
+    /// Digital 1 and English PGS at the stream numbers `subs` gives it.
+    fn subtitled(subs: &[&[u32]]) -> Disc {
+        let streams: Vec<Vec<(u32, &[(u32, &str)])>> = subs
+            .iter()
+            .map(|numbers| {
+                let mut streams: Vec<(u32, &[(u32, &str)])> = vec![(0, VIDEO), (1, ENG_AC3)];
+                streams.extend(numbers.iter().map(|number| (*number, ENG_PGS)));
+                streams
+            })
+            .collect();
+        let attrs: Vec<Vec<(u32, String)>> = (1..=subs.len())
+            .map(|playlist| {
+                vec![
+                    (8, "1".to_string()),
+                    (9, "0:22:00".to_string()),
+                    (11, "1000000000".to_string()),
+                    (16, format!("{playlist:05}.mpls")),
+                    (26, playlist.to_string()),
+                ]
+            })
+            .collect();
+        let borrowed: Vec<Vec<(u32, &str)>> =
+            attrs.iter().map(|attrs| attrs.iter().map(|(id, value)| (*id, value.as_str())).collect()).collect();
+        let titles: Vec<(u32, &[(u32, &str)], &[(u32, &[(u32, &str)])])> = borrowed
+            .iter()
+            .zip(&streams)
+            .enumerate()
+            .map(|(at, (attrs, streams))| (at as u32, attrs.as_slice(), streams.as_slice()))
+            .collect();
+        disc(&parse(&scan_text(&[(1, "Blu-ray disc")], &titles))).unwrap()
+    }
+
+    /// A subtitle track kept as regular English from the timing of its lines.
+    fn regular(stream: u32) -> SubtitleTrack {
+        SubtitleTrack {
+            stream,
+            role: SubtitleRole::Regular,
+            name: "English".to_string(),
+            forced: false,
+            hearing_impaired: false,
+            default: false,
+            events: Some(900),
+            closed_captions: false,
+            parent: None,
+            decided_by: "alignment".to_string(),
+        }
+    }
+
+    /// Scan title `number`'s audio stream 1, kept and played by default.
+    fn default_audio(disc: &Disc, number: u32) -> AudioTrack {
+        let scanned = disc.titles[&number].streams.iter().find(|stream| stream.number == 1).unwrap();
+        AudioTrack {
+            stream: 1,
+            language: scanned.language.clone(),
+            group: LangGroup::English,
+            codec: scanned.codec.clone(),
+            file_codec: scanned.file_codec.clone(),
+            channels: scanned.channels.unwrap_or(0),
+            tier: None,
+            object: scanned.codec.object,
+            sample_size: None,
+            sample_rate: None,
+            bitrate_kbps: None,
+            first_of_language: true,
+            name: "Dolby Digital 5.1".to_string(),
+            default: true,
+            original: true,
+        }
+    }
+
+    /// A show's job over every title of `disc`, planned as unmapped suggestions of season 3 from episode 1, each title
+    /// decided with its subtitle streams kept as regular English and held for `reasons`; a title held for
+    /// commentary_detected keeps its audio stream 1.
+    fn tracked(disc: &Disc, reasons: &[ReviewReason]) -> JobRecord {
+        let count = disc.titles.len() as u32;
+        let ripped: Vec<(u32, PlannedRole, bool)> =
+            (0..count).map(|number| (number, suggestion(Some(3), vec![number + 1]), true)).collect();
+        let mut planned = plan(disc, Kind::Tv, &ripped, Some("MADE_UP_S3_D2"));
+        planned.reviews = vec![ReviewReason::TvUnmapped];
+        let mut record = held(disc, planned);
+        for title in &mut record.titles {
+            let number = title.scan_title;
+            let mut decision = decided(disc, number, &format!(r"M:\Shows\Made Up\{number}.mkv"));
+            let streams = disc.titles[&number].streams.iter().filter(|stream| stream.kind == StreamKind::Subtitles);
+            decision.subtitles.kept = streams.map(|stream| regular(stream.number)).collect();
+            if reasons.contains(&ReviewReason::CommentaryDetected) {
+                decision.audio.kept = vec![default_audio(disc, number)];
+            }
+            decision.reviews = reasons.to_vec();
+            title.decision = Some(decision);
+        }
+        record
+    }
+
+    /// The document's points of `kind`.
+    fn points_of(doc: &ReviewDoc, kind: PointKind) -> Vec<&Point> {
+        doc.points.iter().filter(|point| point.kind == kind).collect()
+    }
+
+    const SUBTITLES_SAID: &str = "two full English tracks that do not match each other. lazymkv cannot tell which one \
+         carries the film's dialogue.";
+
+    /// T43-R19, sentence 19: three episode titles with the same two English subtitle tracks, each held for
+    /// subtitle_ambiguous, are one point that covers the three, with the first title's items and its three lines.
+    #[test]
+    fn titles_with_the_same_tracks_and_verdicts_are_one_group() {
+        let disc = subtitled(&[&[2, 3], &[2, 3], &[2, 3]]);
+        let record = tracked(&disc, &[ReviewReason::SubtitleAmbiguous]);
+        let keys: Vec<String> = (0..3).map(|number| key(&disc, number)).collect();
+        let said = |line: &str| vec![format!("{line} one"), format!("{line} two"), format!("{line} three")];
+        let mut lines: BTreeMap<(String, u32), Vec<String>> = BTreeMap::new();
+        for title in &keys {
+            lines.insert((title.clone(), 2), said("Where is it"));
+            lines.insert((title.clone(), 3), said("He went home"));
+        }
+        let doc = sheet_with_lines(&record, &disc, &Given::default(), &lines);
+        let subtitles = points_of(&doc, PointKind::Subtitles);
+        assert_eq!(subtitles.len(), 1, "{:?}", doc.points);
+        let point = subtitles[0];
+        assert_eq!(point.group, keys);
+        assert_eq!(point.title_key.as_deref(), Some(keys[0].as_str()));
+        assert_eq!(point.items, vec![format!("{} sub 2", keys[0]), format!("{} sub 3", keys[0])]);
+        assert_eq!(point.reasons, vec![ReviewReason::SubtitleAmbiguous]);
+        let grouped = format!("Subtitles, episodes 1 to 3 (3 titles with the same tracks): {SUBTITLES_SAID}");
+        assert_eq!(point.sentence, grouped);
+        let text = render(&doc);
+        let expected = r#"
+2. Subtitles, episodes 1 to 3 (3 titles with the same tracks): two full English tracks that do not match each other.
+   lazymkv cannot tell which one carries the film's dialogue.
+
+   track 2  English  900 lines   "Where is it one" / "Where is it two" / "Where is it three"
+   track 3  English  900 lines   "He went home one" / "He went home two" / "He went home three"
+   To watch first: S:\staging\job-1\rip\t00-00001\title.mkv
+
+   As it stands: track 2 regular, track 3 regular.
+"#;
+        assert!(text.contains(expected), "\n{text}");
+        // The first title's lines only: each line is on the sheet once.
+        assert_eq!(text.matches("He went home two").count(), 1, "\n{text}");
+    }
+
+    /// T43-R19: a title whose subtitle streams are not the others' is its own point.
+    #[test]
+    fn a_title_with_another_track_is_its_own_group() {
+        let disc = subtitled(&[&[2, 3], &[2, 3], &[2, 3, 4]]);
+        let record = tracked(&disc, &[ReviewReason::SubtitleAmbiguous]);
+        let doc = sheet(&record, &disc, &Given::default());
+        let subtitles = points_of(&doc, PointKind::Subtitles);
+        assert_eq!(subtitles.len(), 2, "{:?}", doc.points);
+        assert_eq!(subtitles[0].group, vec![key(&disc, 0), key(&disc, 1)]);
+        let grouped = format!("Subtitles, episodes 1 to 2 (2 titles with the same tracks): {SUBTITLES_SAID}");
+        assert_eq!(subtitles[0].sentence, grouped);
+        assert_eq!(subtitles[1].title_key, Some(key(&disc, 2)));
+        assert!(subtitles[1].group.is_empty());
+        assert_eq!(subtitles[1].sentence, format!("Subtitles: {SUBTITLES_SAID}"));
+    }
+
+    /// T43-R19: the same streams with another verdict on one title (its second track dropped as the disc's
+    /// commentary) are another group.
+    #[test]
+    fn a_title_with_another_verdict_is_its_own_group() {
+        let disc = subtitled(&[&[2, 3], &[2, 3], &[2, 3]]);
+        let mut record = tracked(&disc, &[ReviewReason::SubtitleAmbiguous]);
+        let decision = record.titles[1].decision.as_mut().unwrap();
+        decision.subtitles.kept.truncate(1);
+        decision.subtitles.dropped = vec![(3, SubtitleDrop::DirectorsComments)];
+        let doc = sheet(&record, &disc, &Given::default());
+        let subtitles = points_of(&doc, PointKind::Subtitles);
+        assert_eq!(subtitles.len(), 2, "{:?}", doc.points);
+        assert_eq!(subtitles[0].group, vec![key(&disc, 0), key(&disc, 2)]);
+        // Episodes 1 and 3 are no run.
+        assert!(subtitles[0].sentence.starts_with("Subtitles, episodes 1 and 3 (2 titles with the same tracks): "));
+        assert_eq!(subtitles[1].title_key, Some(key(&disc, 1)));
+        assert!(subtitles[1].group.is_empty());
+    }
+
+    /// T43-R19: a title's audio point and its subtitles point are grouped each with its own kind.
+    #[test]
+    fn audio_and_subtitle_points_are_grouped_apart() {
+        let disc = subtitled(&[&[2, 3], &[2, 3], &[2, 3]]);
+        let record = tracked(&disc, &[ReviewReason::CommentaryDetected, ReviewReason::SubtitleAmbiguous]);
+        let doc = sheet(&record, &disc, &Given::default());
+        let keys: Vec<String> = (0..3).map(|number| key(&disc, number)).collect();
+        let (audio, subtitles) = (points_of(&doc, PointKind::Audio), points_of(&doc, PointKind::Subtitles));
+        assert_eq!((audio.len(), subtitles.len()), (1, 1), "{:?}", doc.points);
+        assert_eq!(audio[0].group, keys);
+        assert_eq!(audio[0].items, vec![format!("{} audio 1", keys[0])]);
+        assert!(audio[0].sentence.starts_with("Audio, episodes 1 to 3 (3 titles with the same tracks): "));
+        assert_eq!(subtitles[0].group, keys);
+        assert_eq!(subtitles[0].items, vec![format!("{} sub 2", keys[0]), format!("{} sub 3", keys[0])]);
+    }
+
+    /// A film's sheet, and a group of one title, are as before: no group, the reason's own sentence, and no `group`
+    /// key in the JSON.
+    #[test]
+    fn a_films_points_and_a_one_title_group_have_no_group() {
+        let disc = subtitled(&[&[2, 3], &[2, 3]]);
+        let mut record = tracked(&disc, &[ReviewReason::SubtitleAmbiguous]);
+        let plan = record.plan.as_mut().unwrap();
+        plan.kind = Kind::Movie;
+        plan.identity.tmdb = Some(TmdbIdentity { kind: TmdbKind::Movie, id: 900403 });
+        plan.reviews = vec![];
+        for (at, planned) in plan.titles.iter_mut().enumerate() {
+            planned.role = PlannedRole::Feature { edition: None, theatrical: at == 0 };
+            planned.suggested = false;
+        }
+        let doc = sheet(&record, &disc, &Given::default());
+        assert!(!doc.tv);
+        let subtitles = points_of(&doc, PointKind::Subtitles);
+        assert_eq!(subtitles.len(), 2, "{:?}", doc.points);
+        for point in subtitles {
+            assert!(point.group.is_empty());
+            assert_eq!(point.sentence, format!("Subtitles: {SUBTITLES_SAID}"));
+            let json = serde_json::to_string(point).unwrap();
+            assert!(!json.contains("\"group\""), "{json}");
+        }
+        // A show's title whose tracks no other title has: its point alone, as before.
+        let disc = subtitled(&[&[2, 3]]);
+        let record = tracked(&disc, &[ReviewReason::SubtitleAmbiguous]);
+        let doc = sheet(&record, &disc, &Given::default());
+        let subtitles = points_of(&doc, PointKind::Subtitles);
+        assert_eq!(subtitles.len(), 1);
+        assert!(subtitles[0].group.is_empty());
+        assert_eq!(subtitles[0].sentence, format!("Subtitles: {SUBTITLES_SAID}"));
+        assert!(!serde_json::to_string(subtitles[0]).unwrap().contains("\"group\""));
+    }
+
+    /// T43-R19: `--all` builds no groups.
+    #[test]
+    fn with_all_nothing_is_grouped() {
+        let disc = subtitled(&[&[2, 3], &[2, 3], &[2, 3]]);
+        let record = tracked(&disc, &[ReviewReason::SubtitleAmbiguous]);
+        let doc = sheet(&record, &disc, &Given { all: true, ..Given::default() });
+        let subtitles = points_of(&doc, PointKind::Subtitles);
+        assert_eq!(subtitles.len(), 3, "{:?}", doc.points);
+        assert!(doc.points.iter().all(|point| point.group.is_empty()));
+        assert!(subtitles.iter().all(|point| point.sentence == format!("Subtitles: {SUBTITLES_SAID}")));
+    }
+
+    /// T43-R19: the group's answer reaches each title's stream at the same position, not the same number.
+    #[test]
+    fn a_groups_answer_reaches_each_title_by_position_when_stream_numbers_differ() {
+        let disc = subtitled(&[&[4, 5], &[6, 7]]);
+        let record = tracked(&disc, &[ReviewReason::SubtitleAmbiguous]);
+        let doc = sheet(&record, &disc, &Given::default());
+        let (a, b) = (key(&disc, 0), key(&disc, 1));
+        let point = points_of(&doc, PointKind::Subtitles)[0];
+        assert_eq!(point.group, vec![a.clone(), b.clone()]);
+        assert_eq!(
+            group_items(&doc, point, &b),
+            vec![(format!("{a} sub 4"), format!("{b} sub 6")), (format!("{a} sub 5"), format!("{b} sub 7"))]
+        );
+        assert_eq!(group_items(&doc, point, "t09-00010"), vec![]);
+        let given = words(&[("t00-00001 sub 5", "sdh")]);
+        assert_eq!(expand_groups(&doc, &given), words(&[("t00-00001 sub 5", "sdh"), ("t01-00002 sub 7", "sdh")]));
+        let answers = answers_of(&doc, &given).unwrap();
+        let entries: Vec<(u32, u32)> =
+            answers.overrides.subtitles.iter().map(|entry| (entry.title, entry.stream)).collect();
+        assert_eq!(entries, vec![(0, 5), (1, 7)]);
+        assert_eq!(answers.labels.len(), 2);
+        // `check` takes the repeated answer as the title's own, once the episodes are given.
+        let given = words(&[("t00-00001 sub 5", "sdh"), ("t00-00001 episode", "1"), ("t01-00002 episode", "2")]);
+        let answers = answers_of(&doc, &given).unwrap();
+        assert_eq!(answers.overrides.subtitles.len(), 2);
+        assert_eq!(check(&doc, &answers.overrides), Ok(()));
+    }
+
+    /// T43-R19: an answer to another title of the group is that title's alone, and it outranks the group's.
+    #[test]
+    fn an_answer_to_another_title_of_the_group_is_that_titles_alone() {
+        let disc = subtitled(&[&[4, 5], &[6, 7]]);
+        let record = tracked(&disc, &[ReviewReason::SubtitleAmbiguous]);
+        let doc = sheet(&record, &disc, &Given::default());
+        let given = words(&[("t00-00001 sub 5", "sdh"), ("t01-00002 sub 7", "drop")]);
+        assert_eq!(expand_groups(&doc, &given), given);
+        let alone = words(&[("t01-00002 sub 7", "drop")]);
+        assert_eq!(expand_groups(&doc, &alone), alone);
+        let answers = answers_of(&doc, &given).unwrap();
+        let actions: Vec<(u32, u32, SubtitleOverride)> =
+            answers.overrides.subtitles.iter().map(|entry| (entry.title, entry.stream, entry.action.clone())).collect();
+        assert_eq!(
+            actions,
+            vec![(0, 5, SubtitleOverride::Keep { role: SubtitleRole::Sdh }), (1, 7, SubtitleOverride::Drop)]
+        );
+    }
+
+    /// Sentence 19: a grouped item's question offers `e` to answer each title by itself.
+    #[test]
+    fn the_question_of_a_grouped_item_offers_each_title_by_itself() {
+        let disc = subtitled(&[&[2, 3], &[2, 3]]);
+        let record = tracked(&disc, &[ReviewReason::SubtitleAmbiguous]);
+        let doc = sheet(&record, &disc, &Given::default());
+        let item = doc.titles[0].items.iter().find(|item| item.id == "t00-00001 sub 2").unwrap();
+        assert_eq!(
+            group_question(item),
+            "track 2 is:  r regular   s SDH   f forced   c commentary (dropped)   d drop   e each title by itself     \
+             [Enter = r]"
+        );
+        assert!(!question(item).contains("each title"));
+        assert_eq!(EACH_LETTER, "e");
+        assert_eq!(letter_word(item, EACH_LETTER), None);
+    }
+
+    /// T43-E27: a title answered by itself with its standing word keeps it: no repeat, and no override for it.
+    #[test]
+    fn a_standing_word_given_to_another_title_blocks_the_groups_answer() {
+        let disc = subtitled(&[&[4, 5], &[6, 7]]);
+        let record = tracked(&disc, &[ReviewReason::SubtitleAmbiguous]);
+        let doc = sheet(&record, &disc, &Given::default());
+        let b = doc.titles[1].items.iter().find(|item| item.id == "t01-00002 sub 7").unwrap();
+        assert_eq!(b.stands, "regular");
+        let given = words(&[("t00-00001 sub 5", "sdh"), ("t01-00002 sub 7", "regular")]);
+        assert_eq!(expand_groups(&doc, &given), given);
+        let answers = answers_of(&doc, &given).unwrap();
+        let entries: Vec<(u32, u32)> =
+            answers.overrides.subtitles.iter().map(|entry| (entry.title, entry.stream)).collect();
+        assert_eq!(entries, vec![(0, 5)]);
+        assert_eq!(answers.labels.len(), 1);
+    }
+
+    /// T43-R19: another title's own answer wins when it comes before the first title's in `words`.
+    #[test]
+    fn another_titles_own_answer_wins_when_it_comes_first() {
+        let disc = subtitled(&[&[4, 5], &[6, 7]]);
+        let record = tracked(&disc, &[ReviewReason::SubtitleAmbiguous]);
+        let doc = sheet(&record, &disc, &Given::default());
+        let given = words(&[("t01-00002 sub 7", "drop"), ("t00-00001 sub 5", "sdh")]);
+        assert_eq!(expand_groups(&doc, &given), given);
+        let answers = answers_of(&doc, &given).unwrap();
+        let actions: Vec<(u32, u32, SubtitleOverride)> =
+            answers.overrides.subtitles.iter().map(|entry| (entry.title, entry.stream, entry.action.clone())).collect();
+        assert_eq!(
+            actions,
+            vec![(0, 5, SubtitleOverride::Keep { role: SubtitleRole::Sdh }), (1, 7, SubtitleOverride::Drop)]
+        );
+    }
+
+    /// T43-R19: the same streams and the same `stands`, with another verdict alone on one title (its track kept as
+    /// regular from how many lines it has, not from their timing), are two points.
+    #[test]
+    fn another_verdict_text_alone_is_another_group() {
+        let disc = subtitled(&[&[2, 3], &[2, 3]]);
+        let mut record = tracked(&disc, &[ReviewReason::SubtitleAmbiguous]);
+        record.titles[1].decision.as_mut().unwrap().subtitles.kept[1].decided_by = "count".to_string();
+        let doc = sheet(&record, &disc, &Given::default());
+        let stands =
+            |at: usize| -> Vec<&str> { doc.titles[at].items.iter().map(|item| item.stands.as_str()).collect() };
+        assert_eq!(stands(0), stands(1));
+        let subtitles = points_of(&doc, PointKind::Subtitles);
+        assert_eq!(subtitles.len(), 2, "{:?}", doc.points);
+        assert!(subtitles.iter().all(|point| point.group.is_empty()));
     }
 }

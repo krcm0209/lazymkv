@@ -1236,6 +1236,10 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
             episode: line,
         });
     }
+    // T43-R19: on a show's sheet the track points of titles with the same tracks and verdicts are one point each.
+    if tv && !inputs.all {
+        points = review_tv::group_tracks(points, &titles, inputs.disc);
+    }
     let not_ripped = review_tv::not_ripped(inputs, plan, tv);
     let identity_shown = doc_identity(plan, inputs.search, inputs.session_order);
     let job_reasons = sorted_unique(job_reasons);
@@ -1609,9 +1613,13 @@ fn standing_role(item: &Item) -> Result<TitleRole, String> {
 /// other titles are named by `naming_every_title`. A word equal to the item's `stands` gives nothing, and so does an
 /// episode answer whose role is the one its line stands as; a later pair for the same item replaces an earlier one.
 /// Err `no item "<id>" on this sheet`, `"<word>" is not an answer for <id> (<the item's words>)`, or the episode or
-/// season answer's refusal. Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14, phase 3 pull request 4 Tasks 7, 12, 13.
-/// Changed: phase 4 pull request 3, Task 5.
+/// season answer's refusal. An answer to an item of a grouped track point's first title is first repeated for the
+/// group's other titles (`review_tv::expand_groups`, T43-R19), and everything above runs over the repeated answers.
+/// Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14, phase 3 pull request 4 Tasks 7, 12, 13. Changed: phase 4 pull
+/// request 3, Tasks 5 and 6.
 pub fn answers_of(doc: &ReviewDoc, words: &[(String, String)]) -> Result<Answers, String> {
+    let expanded = review_tv::expand_groups(doc, words);
+    let words = expanded.as_slice();
     let mut chosen: BTreeMap<&str, &str> = BTreeMap::new();
     let mut identity: Option<TmdbIdentity> = None;
     let mut season: Option<u32> = None;
@@ -2044,6 +2052,17 @@ fn standing_word(item: &Item) -> &str {
 /// that Enter stands for; `leave unanswered` for an item with no standing answer. A title's is sentence 5. Def: P3-T5.
 /// Use: P3-T9, P3-T13, P3-T14, phase 3 pull request 4 Task 12.
 pub fn question(item: &Item) -> String {
+    asked(item, None)
+}
+
+/// The question of an item of a grouped track point (sentence 19): `question`'s line with `e each title by itself`
+/// as its last choice, before Enter's. Def: phase 4 pull request 3, Task 6. Use: Task 10.
+pub fn group_question(item: &Item) -> String {
+    asked(item, Some(&format!("{} each title by itself", review_tv::EACH_LETTER)))
+}
+
+/// An item's question line, with `more` after its choices when given.
+fn asked(item: &Item, more: Option<&str>) -> String {
     let subject = match (item.kind, item.stream) {
         (ItemKind::Collision, _) | (_, None) if !matches!(item.kind, ItemKind::Title | ItemKind::Episode) => {
             format!("{}:", item_name(item))
@@ -2052,7 +2071,8 @@ pub fn question(item: &Item) -> String {
     };
     let offered: Vec<&Choice> =
         choices(item.kind).iter().filter(|(_, word, _)| item.answers.iter().any(|answer| answer == word)).collect();
-    let options: Vec<String> = offered.iter().map(|(letter, _, label)| format!("{letter} {label}")).collect();
+    let mut options: Vec<String> = offered.iter().map(|(letter, _, label)| format!("{letter} {label}")).collect();
+    options.extend(more.map(str::to_string));
     let standing = offered.iter().find(|(_, word, _)| *word == standing_word(item)).map(|(letter, _, _)| *letter);
     let enter = standing.unwrap_or("leave unanswered");
     format!("{subject}  {}     [Enter = {enter}]", options.join("   "))
