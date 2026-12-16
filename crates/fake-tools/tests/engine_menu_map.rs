@@ -147,8 +147,9 @@ const MARK_FILE: &str = "menu-agent.json";
 const STARTED: &str = "menu map: the agent run started (it can take up to 3 hours)";
 /// The start of a line of an end that made no map.
 const NOT_MADE: &str = "menu map: not made: ";
-/// The step's line for a job whose earlier run was cut short.
-const CUT_SHORT: &str = "menu map: not made: an earlier run for this job was cut short and is not started again";
+/// The step's line, after a restart, for a job whose runner was stopped while its explorer ran: the runner's end
+/// record, read back once.
+const STOPPED_IN_EXPLORE: &str = "menu map: not made: explore: cancelled";
 /// The engine's line of a Decide that read its inputs back (design part 5.10).
 const READ_BACK: &str = "decide inputs read back from the job folder with lazymkv-dev's readers (design part 5.10)";
 /// The role choice's made-up label and the other choice's, and their made-up section.
@@ -461,7 +462,8 @@ fn a_failed_agent_changes_nothing_but_the_line_and_the_note() {
 /// as a cancel does, design part 3.8). The stop returns only once the step's wait for the runner has ended. The sign
 /// that no runner is left is the runner's own: its end record is there when the stop returns and the run's lock file,
 /// which it holds while it runs, can be taken. It does not prove that the agent process itself is gone, only that the
-/// runner stopped waiting for it and ended its job.
+/// runner stopped waiting for it and ended its job. After the restart the step starts nothing and reads that end
+/// record back once, so its line gives the runner's stage and reason.
 #[test]
 fn an_engine_stopped_in_a_run_goes_on_without_a_second_start() {
     let a = agent("whole-job-stopped");
@@ -471,15 +473,16 @@ fn an_engine_stopped_in_a_run_goes_on_without_a_second_start() {
     wait_long(&h, "the agent's start", |_| a.starts(&id) == 1);
     let asked = Instant::now();
     h.restart();
-    assert!(asked.elapsed() < Duration::from_secs(30), "the stop and start took {:?}", asked.elapsed());
+    let cap = Duration::from_secs(30) * ci_factor();
+    assert!(asked.elapsed() < cap, "the stop and start took {:?}", asked.elapsed());
     assert!(job_home(&a.home, &id).join(END_FILE).is_file(), "the runner wrote its end record");
     let lock = fs::OpenOptions::new().write(true).open(a.home.join("run.lock")).unwrap();
     assert!(lock.try_lock().is_ok(), "the runner still holds its lock");
     drop(lock);
     wait_filed(&h, &id, "Filed after the restart");
     let lines = step_lines(&h, &id);
-    assert_eq!(lines, [STARTED, CUT_SHORT], "{lines:?}");
-    assert_eq!(notes_of(&h, &id), [CUT_SHORT]);
+    assert_eq!(lines, [STARTED, STOPPED_IN_EXPLORE], "{lines:?}");
+    assert_eq!(notes_of(&h, &id), [STOPPED_IN_EXPLORE]);
     assert_eq!(a.starts(&id), 1);
     assert!(h.transitions(&id).iter().any(|line| matches!(line.event, Some(Event::DecisionDone { .. }))));
 }
@@ -551,9 +554,9 @@ fn a_cancelled_job_posts_no_note() {
     a.plan("explorer", &explorer_plan());
     c.ok("rip_again", json!({"job": id}));
     h.remove("tok0");
-    h.insert("tok0", "movie-direct");
     let next = id.replace("-1", "-2");
     give_the_made_up_menu(&h, &next);
+    h.insert("tok0", "movie-direct");
     wait_filed(&h, &next, "the next job filed");
     assert!(h.job_dir(&next).join(FILE_NAME).is_file());
     assert_eq!(a.starts(&next), 2);

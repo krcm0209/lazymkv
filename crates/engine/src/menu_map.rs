@@ -5,9 +5,11 @@
 //! The step goes through its gates in order (SC-7), writes its mark `menu-agent.json` and the plan file into the job
 //! folder, starts the runner once for the job, ever (SC-6), waits for it (SC-15), and reads back its end record and
 //! its map as files of a folder the user can write (SC-5). Every line starts `menu map: ` (SC-8); a gate or an end
-//! writes one, a run two. The note `menu_map_not_used` is set with the line, removed when a map is put in place, and
-//! left as it is when the mode is off, when the job kept no menu files (SC-9) and when a cancel ends the step. The
-//! step never fails and never holds a job: every end goes on to Decide.
+//! writes one, a run two, and a job that waits for another job's run one more before them. The note
+//! `menu_map_not_used` is set with the line, removed when a map is put in place, and left as it is when the mode is
+//! off, when the job kept no menu files (SC-9) and when a cancel ends the step. A job whose mark says a run was started
+//! and not ended keeps a map that was made all the same. The step never fails and never holds a job, and it always
+//! returns: every end goes on to Decide.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -26,9 +28,8 @@ use lazymkv_platform::{
 };
 use lazymkv_tools::menu_agent::command::AgentCommands;
 use lazymkv_tools::menu_agent::job::{
-    job_home, named_env, run_folder, JobEnd, JobPlan, END_FILE, JOB_STAGES, PLAN_FILE, STOP_FILE,
+    job_home, named_env, refusal_of, run_folder, JobEnd, JobPlan, END_FILE, PLAN_FILE, STOP_FILE,
 };
-use lazymkv_tools::menu_agent::run::STAGES;
 use lazymkv_tools::menu_run::Profile;
 use lazymkv_tools::{CancelToken, MENU_FILES_DIR};
 use serde_json::{json, Value};
@@ -41,8 +42,10 @@ pub const MARK_FILE: &str = "menu-agent.json";
 pub const MARK_FORM: &str = "lazymkv menu agent step v1";
 /// The seconds the runner is given in all before it is asked to stop (SC-15).
 pub const RUNNER_SECONDS: u64 = 14_400;
-/// The seconds the engine waits for the runner after it asked it to stop, before it ends its whole tree (SC-15).
+/// The seconds the engine waits for the runner after it asked it to stop, before it ends it (SC-15).
 pub const STOP_WAIT_SECONDS: u64 = 20;
+/// The seconds the engine waits for the runner's end after it ended it; then it goes on without it.
+pub const KILL_WAIT_SECONDS: u64 = 10;
 /// The most bytes of the end record that are read (SC-5).
 pub const END_MAX_BYTES: u64 = 64 * 1024;
 /// The most characters of a sentence of the end record that go into job.log (SC-5).
@@ -54,6 +57,15 @@ const NOT_MADE: &str = "menu map: not made: ";
 const STARTED_LINE: &str = "menu map: the agent run started (it can take up to 3 hours)";
 /// A job whose mark says a run was started and not ended (SC-6).
 const CUT_SHORT: &str = "an earlier run for this job was cut short and is not started again";
+/// The line of a job whose mark says a run was started and whose map was made all the same: in the job folder, or
+/// left by the runner and put there now.
+const FOUND_AFTER: &str = "menu map: made (found after the engine stopped)";
+/// A job without a mark whose folder in HOME is there already.
+const HOME_TAKEN: &str = "the user's folder already holds a run for this job";
+/// The line, written once, of a job that waits for another job's run (SC-14).
+const WAITING_LINE: &str = "menu map: waiting for another job's agent run";
+/// The line of a runner that did not end within `KILL_WAIT_SECONDS` of being ended.
+const NOT_ENDED_LINE: &str = "menu map: the run could not be ended";
 /// A job without a `menu-files` folder (SC-9).
 const NO_MENU_FILES: &str = "the job kept no menu files";
 /// A job without a disc ID.
@@ -67,7 +79,7 @@ const CHANGEABLE: &str = "can be changed without administrator rights";
 /// Before `AgentCommands::check`'s sentence.
 const REFUSED: &str = "the agent command is refused: ";
 /// HOME is not known (SC-4).
-const NO_HOME: &str = "the user's own folder is not known";
+const NO_HOME: &str = "the user's own folder is not known (LOCALAPPDATA is not set where the engine runs)";
 /// The mark, the plan file or the map cannot be written into the job folder.
 const UNWRITABLE: &str = "the job folder cannot be written";
 /// The runner did not end within its time (SC-15).
@@ -78,8 +90,6 @@ const NO_END: &str = "the run left no end record";
 const MAP_NOT_READ: &str = "the run's map does not read: ";
 /// A map whose disc ID is not the job's (SC-5).
 const OTHER_DISC: &str = "the run's map names another disc";
-/// In place of an end record's stage that is none of the runner's or the run's.
-const SOME_STAGE: &str = "the run";
 /// In place of a sentence that may not go into job.log (SC-5).
 const NOT_SHOWN: &str = "(a reason that cannot be shown)";
 /// Before the names `named_env` left out (ruling PD-4).
@@ -269,12 +279,14 @@ pub fn make_for_job(
     cancel: &CancelToken,
     log: &mut dyn FnMut(&str),
 ) -> NoteChange {
-    let waits = (Duration::from_secs(RUNNER_SECONDS), Duration::from_secs(STOP_WAIT_SECONDS));
-    make_for_job_within(seam, host, job_dir, record, settings, cancel, log, waits.0, waits.1)
+    let secs = Duration::from_secs;
+    let waits = Waits { runner: secs(RUNNER_SECONDS), stop: secs(STOP_WAIT_SECONDS), kill: secs(KILL_WAIT_SECONDS) };
+    make_with(seam, host, job_dir, record, settings, cancel, log, waits)
 }
 
-/// `make_for_job` with the runner's time `runner_limit` and the wait after a stop `stop_wait` given, for tests.
-#[doc(hidden)]
+/// `make_for_job` with the runner's time `runner_limit` and the wait after a stop `stop_wait` given, for tests;
+/// `stop_wait` is also the wait after the runner was ended.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn make_for_job_within(
     seam: &AgentSeam,
@@ -287,26 +299,58 @@ pub fn make_for_job_within(
     runner_limit: Duration,
     stop_wait: Duration,
 ) -> NoteChange {
+    let waits = Waits { runner: runner_limit, stop: stop_wait, kill: stop_wait };
+    make_with(seam, host, job_dir, record, settings, cancel, log, waits)
+}
+
+/// The step's three waits (SC-15): the runner's time, the wait after a stop is asked and the wait after the runner
+/// was ended.
+#[derive(Clone, Copy)]
+struct Waits {
+    runner: Duration,
+    stop: Duration,
+    kill: Duration,
+}
+
+/// The line of a gate or an end that made no map, for `reason`.
+fn not_made(reason: &str) -> String {
+    format!("{NOT_MADE}{reason}")
+}
+
+/// The job's disc ID, when it has one that is not blank.
+fn disc_id_of(record: &JobRecord) -> Option<&str> {
+    record.disc_id.as_deref().map(str::trim).filter(|id| !id.is_empty())
+}
+
+/// The whole step with `waits`.
+#[allow(clippy::too_many_arguments)]
+fn make_with(
+    seam: &AgentSeam,
+    host: &dyn Host,
+    job_dir: &Path,
+    record: &JobRecord,
+    settings: &Settings,
+    cancel: &CancelToken,
+    log: &mut dyn FnMut(&str),
+    waits: Waits,
+) -> NoteChange {
     if settings.menu_agent_command.is_off() {
         return NoteChange::Leave;
     }
-    let not_made = |reason: &str| format!("{NOT_MADE}{reason}");
     // SC-6: a job with a mark never starts a runner again. A mark that does not read is taken as a started one.
     if fs::symlink_metadata(job_dir.join(MARK_FILE)).is_ok() {
         let earlier = read_mark(job_dir);
         if earlier.as_ref().is_some_and(|mark| mark.state == MarkState::Ended) {
             return NoteChange::Leave;
         }
-        let line = not_made(CUT_SHORT);
         let started = earlier.map_or_else(|| host.now_unix(), |mark| mark.started);
-        let _ = write_mark(job_dir, &ended(&line, Outcome::NoMap, started, host));
-        return said(log, line);
+        return after_a_stop(seam, host, job_dir, record, started, log);
     }
     if !job_dir.join(MENU_FILES_DIR).is_dir() {
         log(&not_made(NO_MENU_FILES));
         return NoteChange::Leave;
     }
-    let Some(disc_id) = record.disc_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) else {
+    let Some(disc_id) = disc_id_of(record) else {
         return said(log, not_made(NO_DISC_ID));
     };
     let Some(runtime) = settings.tool_paths.menu_runtime.as_deref().filter(|runtime| !runtime.trim().is_empty()) else {
@@ -331,10 +375,14 @@ pub fn make_for_job_within(
     let Some(home) = &seam.home else {
         return said(log, not_made(NO_HOME));
     };
-    // SC-14: one run at a time; a job that waits answers a cancel with nothing written.
-    let Some(_held) = take_lock(&seam.lock, cancel) else {
+    // SC-14: one run at a time; a job that waits says so once and answers a cancel with nothing more written.
+    let Some(_held) = take_lock(&seam.lock, cancel, log) else {
         return NoteChange::Leave;
     };
+    // A folder of this job in HOME is a run the engine did not mark (its mark lost): the runner would refuse it.
+    if fs::symlink_metadata(job_home(home, &record.id)).is_ok() {
+        return said(log, not_made(HOME_TAKEN));
+    }
     let started_unix = host.now_unix();
     let line = STARTED_LINE.to_string();
     let mark = Mark { state: MarkState::Started, outcome: None, line, started: started_unix, ended: None };
@@ -379,10 +427,21 @@ pub fn make_for_job_within(
     };
     log(STARTED_LINE);
     let clock = Instant::now();
-    match wait_for(child, cancel, runner_limit, stop_wait, &stop_file) {
-        Waited::Cancelled => return NoteChange::Leave,
-        Waited::OutOfTime => return said(log, end(not_made(OUT_OF_TIME), Outcome::NoMap)),
-        Waited::Ended => {}
+    let code = match wait_for(child, cancel, waits, &stop_file) {
+        Waited::Ended(code) => code,
+        Waited::Stopped { why, ended } => {
+            if !ended {
+                log(NOT_ENDED_LINE);
+            }
+            return match why {
+                Stop::Cancelled => NoteChange::Leave,
+                Stop::OutOfTime => said(log, end(not_made(OUT_OF_TIME), Outcome::NoMap)),
+            };
+        }
+    };
+    // A refusal of the runner's that writes no end record says why by its exit code; nothing is read back.
+    if let Some((stage, sentence)) = code.and_then(refusal_of) {
+        return said(log, end(not_made(&format!("{stage}: {sentence}")), Outcome::NoMap));
     }
     let line = match read_back(home, &record.id, disc_id) {
         Err(reason) => not_made(&reason),
@@ -394,6 +453,45 @@ pub fn make_for_job_within(
         }
     };
     said(log, end(line, Outcome::NoMap))
+}
+
+/// The step for a job whose mark says a run was started and not ended, first at `started` (SC-6): nothing is started.
+/// A map in the job folder that reads and names the job's disc ends the mark as `map`. Else, with HOME and the disc
+/// ID known, what the runner left is read back once: a map is put into the job folder; an end record that says why
+/// no map was made gives that reason. Anything else is the cut-short line.
+fn after_a_stop(
+    seam: &AgentSeam,
+    host: &dyn Host,
+    job_dir: &Path,
+    record: &JobRecord,
+    started: u64,
+    log: &mut dyn FnMut(&str),
+) -> NoteChange {
+    let end = |line: String, outcome: Outcome| {
+        let _ = write_mark(job_dir, &ended(&line, outcome, started, host));
+        line
+    };
+    if let Some(disc_id) = disc_id_of(record) {
+        let in_place = read_plain(&job_dir.join(FILE_NAME), MAP_MAX_BYTES).ok();
+        if in_place.is_some_and(|bytes| map_of_disc(&bytes, disc_id).is_ok()) {
+            log(&end(FOUND_AFTER.to_string(), Outcome::Map));
+            return NoteChange::Remove;
+        }
+        if let Some(home) = &seam.home {
+            match read_back(home, &record.id, disc_id) {
+                Ok(bytes) if write_atomic(&job_dir.join(FILE_NAME), &bytes).is_err() => {
+                    return said(log, end(not_made(UNWRITABLE), Outcome::NoMap));
+                }
+                Ok(_) => {
+                    log(&end(FOUND_AFTER.to_string(), Outcome::Map));
+                    return NoteChange::Remove;
+                }
+                Err(reason) if reason != NO_END => return said(log, end(not_made(&reason), Outcome::NoMap)),
+                Err(_) => {}
+            }
+        }
+    }
+    said(log, end(not_made(CUT_SHORT), Outcome::NoMap))
 }
 
 /// Writes `line` with `log` and gives the note's change that sets the note with it (SC-8).
@@ -421,8 +519,13 @@ fn ended(line: &str, outcome: Outcome, started: u64, host: &dyn Host) -> Mark {
 }
 
 /// The lock of SC-14, looked for about twice a second until it is free or `cancel` is raised (None). A poisoned lock
-/// is taken as free.
-fn take_lock<'a>(lock: &'a Mutex<()>, cancel: &CancelToken) -> Option<MutexGuard<'a, ()>> {
+/// is taken as free. When the first try does not get it, `log` gets `WAITING_LINE` once.
+fn take_lock<'a>(
+    lock: &'a Mutex<()>,
+    cancel: &CancelToken,
+    log: &mut dyn FnMut(&str),
+) -> Option<MutexGuard<'a, ()>> {
+    let mut said_waiting = false;
     loop {
         if cancel.is_cancelled() {
             return None;
@@ -430,62 +533,80 @@ fn take_lock<'a>(lock: &'a Mutex<()>, cancel: &CancelToken) -> Option<MutexGuard
         match lock.try_lock() {
             Ok(held) => return Some(held),
             Err(TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
-            Err(TryLockError::WouldBlock) => thread::sleep(LOCK_TICK),
+            Err(TryLockError::WouldBlock) => {
+                if !said_waiting {
+                    log(WAITING_LINE);
+                    said_waiting = true;
+                }
+                thread::sleep(LOCK_TICK);
+            }
         }
     }
 }
 
-/// How the wait for the runner ended.
-enum Waited {
-    /// The runner ended by itself.
-    Ended,
-    /// A cancel came; the runner was asked to stop and is ended.
+/// Why the engine asked the runner to stop.
+#[derive(Clone, Copy)]
+enum Stop {
+    /// A cancel came.
     Cancelled,
-    /// Its time passed; the runner was asked to stop and is ended.
+    /// Its time passed.
     OutOfTime,
 }
 
+/// How the wait for the runner ended.
+enum Waited {
+    /// The runner ended by itself, with its exit code when it has one.
+    Ended(Option<i32>),
+    /// The runner was asked to stop and, when it did not, ended; `ended` is false when its end was not seen within
+    /// the wait after the kill.
+    Stopped { why: Stop, ended: bool },
+}
+
 /// Waits for `child` on a thread of its own, looking at its end, `cancel` and the clock every `TICK` (SC-15). On a
-/// cancel or once `limit` has passed it writes the stop file `stop_file`, waits up to `stop_wait` for the child to end
-/// and then ends its whole tree with its `killer`; it returns only once the waiting thread has ended.
-fn wait_for(
-    child: Box<dyn GuardedChild>,
-    cancel: &CancelToken,
-    limit: Duration,
-    stop_wait: Duration,
-    stop_file: &Path,
-) -> Waited {
+/// cancel or once `waits.runner` has passed it writes the stop file `stop_file`, waits up to `waits.stop` for the
+/// child to end and then ends it with its `killer` (on Windows the killer ends the runner's whole tree through its Job
+/// Object; elsewhere the plain starter's kill ends the runner alone). After a kill it waits up to `waits.kill` for the
+/// waiting thread; when that does not end, the thread is left behind and the wait returns all the same.
+fn wait_for(child: Box<dyn GuardedChild>, cancel: &CancelToken, waits: Waits, stop_file: &Path) -> Waited {
     let killer = child.killer();
-    let (done, ends) = channel::<()>();
+    let (done, ends) = channel::<Option<i32>>();
     let waiter = thread::spawn(move || {
         let mut child = child;
-        let _ = child.wait();
-        let _ = done.send(());
+        let code = child.wait().ok().flatten();
+        let _ = done.send(code);
     });
     let started = Instant::now();
     let why = loop {
         match ends.recv_timeout(TICK) {
             Err(RecvTimeoutError::Timeout) => {}
-            // Ended, or the waiting thread is gone, which it is only once its wait returned or panicked.
-            _ => {
+            Ok(code) => {
                 let _ = waiter.join();
-                return Waited::Ended;
+                return Waited::Ended(code);
+            }
+            // The waiting thread is gone, which it is only once its wait returned or panicked.
+            Err(RecvTimeoutError::Disconnected) => {
+                let _ = waiter.join();
+                return Waited::Ended(None);
             }
         }
         if cancel.is_cancelled() {
-            break Waited::Cancelled;
+            break Stop::Cancelled;
         }
-        if started.elapsed() >= limit {
-            break Waited::OutOfTime;
+        if started.elapsed() >= waits.runner {
+            break Stop::OutOfTime;
         }
     };
     let _ = write_atomic(stop_file, b"stop\n");
-    if let Err(RecvTimeoutError::Timeout) = ends.recv_timeout(stop_wait) {
+    let mut seen = !matches!(ends.recv_timeout(waits.stop), Err(RecvTimeoutError::Timeout));
+    if !seen {
         let _ = killer.kill();
+        seen = !matches!(ends.recv_timeout(waits.kill), Err(RecvTimeoutError::Timeout));
     }
-    // After the kill the child's wait returns, so the thread ends.
-    let _ = waiter.join();
-    why
+    if seen {
+        let _ = waiter.join();
+    }
+    // Else the waiting thread is dropped, not joined: a wait that never returns must not hold the step.
+    Waited::Stopped { why, ended: seen }
 }
 
 /// The map the runner left for the job `job` under `home`, as its bytes (SC-5): the end record and the map read as
@@ -498,17 +619,27 @@ fn read_back(home: &Path, job: &str, disc_id: &str) -> Result<Vec<u8>, String> {
         .and_then(|bytes| JobEnd::from_json(&bytes).ok())
         .ok_or_else(|| NO_END.to_string())?;
     if !end.ok {
-        let known = JOB_STAGES.contains(&end.stage.as_str()) || STAGES.contains(&end.stage.as_str());
-        let stage = if known { end.stage.as_str() } else { SOME_STAGE };
-        return Err(format!("{stage}: {}", shown_sentence(&end.reason)));
+        // `JobEnd::from_json` takes only a stage of the runner's or the run's.
+        return Err(format!("{}: {}", end.stage, shown_sentence(&end.reason)));
     }
-    let not_read = |problem: &str| format!("{MAP_NOT_READ}{}", shown_sentence(problem));
     let path = run_folder(home, job).join(MAP_DIR).join(FILE_NAME);
     let bytes = read_user_file(home, &path, MAP_MAX_BYTES).map_err(not_read)?;
-    let text = std::str::from_utf8(&bytes).map_err(|_| not_read(NOT_TEXT))?;
+    map_of_disc(&bytes, disc_id)?;
+    Ok(bytes)
+}
+
+/// The reason of a map that does not read for its first problem `problem`.
+fn not_read(problem: &str) -> String {
+    format!("{MAP_NOT_READ}{}", shown_sentence(problem))
+}
+
+/// Ok when `bytes` are a map that passes the format's reader and names the disc `disc_id` (SC-5); Err is the reason
+/// the line gives after `menu map: not made: `.
+fn map_of_disc(bytes: &[u8], disc_id: &str) -> Result<(), String> {
+    let text = std::str::from_utf8(bytes).map_err(|_| not_read(NOT_TEXT))?;
     let map = read(text).map_err(|problems| not_read(problems.first().map_or("", String::as_str)))?;
     match identity(&map, &DiscId::Known(disc_id.to_string())) {
-        Identity::Matches(_) => Ok(bytes),
+        Identity::Matches(_) => Ok(()),
         _ => Err(OTHER_DISC.to_string()),
     }
 }
@@ -562,7 +693,7 @@ fn shown_name(name: &str) -> &str {
 mod tests {
     use super::*;
     use std::io::Read;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
     use std::thread::JoinHandle;
 
     use lazymkv_core::job::State;
@@ -590,6 +721,8 @@ mod tests {
         spawns: Mutex<Vec<UserSpawn>>,
         run: Option<RunFn>,
         killed: Arc<AtomicBool>,
+        /// The exit code the child's wait gives.
+        code: AtomicI32,
     }
 
     impl Starter {
@@ -609,14 +742,16 @@ mod tests {
             let Some(run) = self.run.clone() else { return Err(UserStartError::NoDesktop) };
             let (spawn, killed) = (spawn.clone(), Arc::clone(&self.killed));
             let thread = thread::spawn(move || run(&spawn, &killed));
-            Ok(Box::new(Child { thread: Some(thread), killed: Arc::clone(&self.killed) }))
+            let code = self.code.load(Ordering::SeqCst);
+            Ok(Box::new(Child { thread: Some(thread), killed: Arc::clone(&self.killed), code }))
         }
     }
 
-    /// The child `Starter` gives: its wait joins the thread, its killer raises the flag.
+    /// The child `Starter` gives: its wait joins the thread and gives `code`, its killer raises the flag.
     struct Child {
         thread: Option<JoinHandle<()>>,
         killed: Arc<AtomicBool>,
+        code: i32,
     }
 
     impl GuardedChild for Child {
@@ -640,7 +775,7 @@ mod tests {
             if let Some(thread) = self.thread.take() {
                 let _ = thread.join();
             }
-            Ok(Some(0))
+            Ok(Some(self.code))
         }
     }
 
@@ -663,7 +798,7 @@ mod tests {
         let bin = |name: &str| scratch.write_path(&format!("bin/{name}"), "program");
         let (runner, menu, worker) = (bin(RUNNER_NAME), bin(MENU_NAME), bin(WORKER_NAME));
         let (calls, killed) = (AtomicUsize::new(0), Arc::default());
-        let starter = Arc::new(Starter { calls, spawns: Mutex::default(), run, killed });
+        let starter = Arc::new(Starter { calls, spawns: Mutex::default(), run, killed, code: AtomicI32::new(0) });
         let home = scratch.0.join("home");
         let seam = AgentSeam {
             starter: Arc::clone(&starter) as _,
@@ -790,8 +925,8 @@ mod tests {
         let not_made = |reason: &str| format!("menu map: not made: {reason}");
         // An ended mark: nothing more.
         let ended = case("menu-map-gate-ended", None);
-        let earlier = Mark { state: MarkState::Ended, outcome: Some(Outcome::Map), line: "x".to_string(), started: 5,
-            ended: Some(6) };
+        let line = "x".to_string();
+        let earlier = Mark { state: MarkState::Ended, outcome: Some(Outcome::Map), line, started: 5, ended: Some(6) };
         write_mark(&ended.job_dir, &earlier).unwrap();
         assert_eq!(step(&ended), (NoteChange::Leave, Vec::new()));
         assert_eq!(mark_of(&ended), earlier);
@@ -802,8 +937,8 @@ mod tests {
         write_mark(&started.job_dir, &mark).unwrap();
         let line = not_made("an earlier run for this job was cut short and is not started again");
         assert_eq!(step(&started), (set(&line), vec![line.clone()]));
-        assert_eq!(mark_of(&started), Mark { state: MarkState::Ended, outcome: Some(Outcome::NoMap), line, started: 5,
-            ended: Some(1_800_000_000) });
+        let (outcome, ended) = (Some(Outcome::NoMap), Some(1_800_000_000));
+        assert_eq!(mark_of(&started), Mark { state: MarkState::Ended, outcome, line, started: 5, ended });
         assert_eq!(started.starter.calls(), 0);
         // The gates after the mark: each its line, its note change, no start and no mark.
         let gates: Vec<(&str, Box<dyn Fn(&mut Case)>, String, bool)> = vec![
@@ -830,7 +965,12 @@ mod tests {
                 case.settings.menu_agent_command = AgentCommandSetting::One(vec!["agent".to_string()]);
             }), not_made(&format!("the agent command is refused: {}", refused_sentence())), true),
             ("home", Box::new(|case: &mut Case| case.seam.home = None),
-                not_made("the user's own folder is not known"), true),
+                not_made("the user's own folder is not known (LOCALAPPDATA is not set where the engine runs)"), true),
+            ("home-taken", Box::new(|case: &mut Case| {
+                let own = job_home(&case.home, JOB);
+                write(&own.join(END_FILE), end_of(true, "finish", "done"));
+                write(&run_folder(&case.home, JOB).join(MAP_DIR).join(FILE_NAME), map_of(DISC));
+            }), not_made("the user's folder already holds a run for this job"), true),
         ];
         for (tag, arrange, line, noted) in gates {
             let mut gate = case(&format!("menu-map-gate-{tag}"), Some(never_ends()));
@@ -840,6 +980,7 @@ mod tests {
             assert_eq!(gate.starter.calls(), 0, "{tag}");
             assert!(no_mark(&gate), "{tag}");
             assert!(!gate.job_dir.join(PLAN_FILE).exists(), "{tag}");
+            assert!(!gate.job_dir.join(FILE_NAME).exists(), "{tag}");
         }
     }
 
@@ -1094,9 +1235,109 @@ mod tests {
         let answer = answers.recv_timeout(Duration::from_secs(3)).expect("the job answers the cancel within 3 s");
         waiting.join().unwrap();
         drop(held);
-        assert_eq!(answer, (NoteChange::Leave, Vec::new()));
+        assert_eq!(answer, (NoteChange::Leave, vec!["menu map: waiting for another job's agent run".to_string()]));
         assert!(no_mark(&case));
         assert_eq!(case.starter.calls(), 0);
+    }
+
+    #[test]
+    fn a_runner_that_refuses_by_its_exit_code_is_not_read_back() {
+        let case = case("menu-map-refused", Some(leaves(end_of(true, "finish", "done"), Some(map_of(DISC)))));
+        case.starter.code.store(14, Ordering::SeqCst);
+        let line = "menu map: not made: plan: a folder of this job exists already";
+        assert_eq!(step(&case), (set(line), vec![STARTED.to_string(), line.to_string()]));
+        assert!(!case.job_dir.join(FILE_NAME).exists());
+        let mark = mark_of(&case);
+        assert_eq!((mark.state, mark.outcome, mark.line.as_str()), (MarkState::Ended, Some(Outcome::NoMap), line));
+    }
+
+    #[test]
+    fn a_map_that_cannot_be_put_into_the_job_folder_gives_its_line() {
+        let case = case("menu-map-copy-fails", Some(leaves(end_of(true, "finish", "done"), Some(map_of(DISC)))));
+        fs::create_dir_all(case.job_dir.join(FILE_NAME).join("in-the-way")).unwrap();
+        let line = "menu map: not made: the job folder cannot be written";
+        assert_eq!(step(&case), (set(line), vec![STARTED.to_string(), line.to_string()]));
+        let mark = mark_of(&case);
+        assert_eq!((mark.state, mark.outcome), (MarkState::Ended, Some(Outcome::NoMap)));
+    }
+
+    /// A case whose mark says a run was started at 5 and not ended.
+    fn stopped(tag: &str) -> Case {
+        let case = case(tag, None);
+        let line = STARTED.to_string();
+        let mark = Mark { state: MarkState::Started, outcome: None, line, started: 5, ended: None };
+        write_mark(&case.job_dir, &mark).unwrap();
+        case
+    }
+
+    const FOUND: &str = "menu map: made (found after the engine stopped)";
+
+    #[test]
+    fn a_map_in_the_job_folder_after_a_stop_is_kept() {
+        let case = stopped("menu-map-found-in-place");
+        write(&case.job_dir.join(FILE_NAME), map_of(DISC));
+        assert_eq!(step(&case), (NoteChange::Remove, vec![FOUND.to_string()]));
+        assert_eq!(case.starter.calls(), 0);
+        let mark = mark_of(&case);
+        let seen = (mark.state, mark.outcome, mark.line.as_str(), mark.started);
+        assert_eq!(seen, (MarkState::Ended, Some(Outcome::Map), FOUND, 5));
+    }
+
+    #[test]
+    fn a_map_the_runner_left_after_a_stop_is_put_in_place() {
+        let case = stopped("menu-map-found-in-home");
+        write(&job_home(&case.home, JOB).join(END_FILE), end_of(true, "finish", "done"));
+        write(&run_folder(&case.home, JOB).join(MAP_DIR).join(FILE_NAME), map_of(DISC));
+        assert_eq!(step(&case), (NoteChange::Remove, vec![FOUND.to_string()]));
+        assert_eq!(case.starter.calls(), 0);
+        assert_eq!(fs::read(case.job_dir.join(FILE_NAME)).unwrap(), map_of(DISC));
+        assert_eq!(mark_of(&case).outcome, Some(Outcome::Map));
+    }
+
+    #[test]
+    fn a_failed_run_found_after_a_stop_says_its_reason() {
+        let case = stopped("menu-map-found-failed");
+        write(&job_home(&case.home, JOB).join(END_FILE), end_of(false, "explore", "cancelled"));
+        let line = "menu map: not made: explore: cancelled";
+        assert_eq!(step(&case), (set(line), vec![line.to_string()]));
+        assert_eq!(case.starter.calls(), 0);
+        assert!(!case.job_dir.join(FILE_NAME).exists());
+        let mark = mark_of(&case);
+        assert_eq!((mark.state, mark.outcome, mark.line.as_str()), (MarkState::Ended, Some(Outcome::NoMap), line));
+    }
+
+    /// Ruling SD-10: a mark that does not read counts as a started one.
+    #[test]
+    fn a_mark_that_does_not_read_with_nothing_in_home_is_cut_short() {
+        let case = case("menu-map-mark-unread", Some(never_ends()));
+        write(&case.job_dir.join(MARK_FILE), b"not a mark".to_vec());
+        let line = "menu map: not made: an earlier run for this job was cut short and is not started again";
+        assert_eq!(step(&case), (set(line), vec![line.to_string()]));
+        assert_eq!(case.starter.calls(), 0);
+        let mark = mark_of(&case);
+        assert_eq!((mark.state, mark.outcome, mark.started), (MarkState::Ended, Some(Outcome::NoMap), 1_800_000_000));
+    }
+
+    #[test]
+    fn a_runner_that_cannot_be_ended_does_not_hold_the_step() {
+        let release = Arc::new(AtomicBool::new(false));
+        let held = Arc::clone(&release);
+        // The wait never returns while the test runs and the killer changes nothing.
+        let runner: RunFn = Arc::new(move |_: &UserSpawn, _: &AtomicBool| {
+            while !held.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let case = case("menu-map-unended", Some(runner));
+        let (limit, stop_wait) = (Duration::from_millis(300), Duration::from_millis(300));
+        let clock = Instant::now();
+        let (change, lines) = step_within(&case, &CancelToken::default(), limit, stop_wait);
+        assert!(clock.elapsed() < Duration::from_secs(10), "{:?}", clock.elapsed());
+        release.store(true, Ordering::SeqCst);
+        let line = "menu map: not made: the run did not end in its time";
+        let expected = vec![STARTED.to_string(), "menu map: the run could not be ended".to_string(), line.to_string()];
+        assert_eq!((change, lines), (set(line), expected));
+        assert!(case.starter.killed());
     }
 
     #[test]
