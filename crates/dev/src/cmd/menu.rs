@@ -2,11 +2,12 @@
 //! keep ROOT --out DIR | build INPUTS --out DIR | tree JOB --out DIR | replay MAP --runtime FILE --disc NAME --job NAME
 //! [--runs N] [--only ID] [--apply] | bind explorer|checker DIR --runtime FILE --disc NAME --job NAME --work DIR
 //! [--program FILE] [--folder NAME] [--cap N] [--maxsec N] [--map DIR --ids ID,ID,...] | run RUN --runtime FILE
-//! --disc NAME --job NAME --agent FILE [--slug NAME] [--keep-sessions] ...` (`keep` runs a rip job's copy
+//! --disc NAME --job NAME --agent FILE [--slug NAME] [--keep-sessions] ... | user-start PROGRAM [ARG...]` (`keep` runs a rip job's copy
 //! of the Java menu's files on any folder, see `run_keep`; `build` makes a map folder from stored answers and
 //! sessions, see `run_build`; `tree` makes a playable disc tree from a job's kept files, `replay` plays a map's
 //! scripts again and `bind` binds a role of the agent's command, see `menu_run.rs`; `run` runs one disc with the user's
-//! agent program, see `menu_agent.rs`):
+//! agent program, see `menu_agent.rs`; `user-start` starts a program with the logged-on user's own rights and prints
+//! `started` and `exit CODE`, see `run_user_start`):
 //! menu maps at the command line (menu maps design 5.4 and parts 8 and 9; the format and rulings M3-1 to M3-8 are
 //! docs/menu-maps/format.md). `show` prints a map, labels as they are; `check` ties it to a scanned disc and prints
 //! ids, playlists and numbers only, never a label; `off` lists the choices that need an off-decision, each with its
@@ -36,6 +37,7 @@ use lazymkv_core::recording::{
 };
 use lazymkv_core::robot::parse;
 use lazymkv_core::snapshot::{MENU_FILES_MAX_BYTES, MENU_FILES_MAX_FILES};
+use lazymkv_platform::{native_user_starter, UserSpawn};
 use lazymkv_tools::MenuFilesKept;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -44,13 +46,14 @@ use std::path::{Path, PathBuf};
 /// The command's name as typed.
 pub(super) const NAME: &str = "menu";
 /// argparse's usage lines, under the command's name.
-pub(super) const USAGE: &str = "menu [-h] {show,check,off,publish,keep,build,tree,replay,bind,run} ...";
+pub(super) const USAGE: &str = "menu [-h] {show,check,off,publish,keep,build,tree,replay,bind,run,user-start} ...";
 const SHOW_USAGE: &str = "menu show [-h] map";
 const CHECK_USAGE: &str = "menu check [-h] map --scan SCAN [--evidence DIR]";
 const OFF_USAGE: &str = "menu off [-h] map";
 const PUBLISH_USAGE: &str = "menu publish [-h] map --to ROOT";
 const KEEP_USAGE: &str = "menu keep [-h] ROOT --out DIR";
 const BUILD_USAGE: &str = "menu build [-h] INPUTS --out DIR";
+const USER_START_USAGE: &str = "menu user-start [-h] PROGRAM [ARG ...]";
 /// A recording folder's files this command reads.
 const SCAN_FILE: &str = "scan.txt";
 const META_FILE: &str = "meta.json";
@@ -73,12 +76,32 @@ Menu maps (menu maps design 5.4): what a disc's menu calls each choice, and the 
   replay MAP --runtime FILE --disc NAME --job NAME   play a map's scripts again and compare their effects
   bind ROLE DIR --runtime FILE --disc NAME --job NAME --work DIR   bind a role of the agent's command
   run RUN --runtime FILE --disc NAME --job NAME --agent FILE   run one disc with the user's own agent program
+  user-start PROGRAM [ARG ...]   start a program with the logged-on user's own rights and wait for it
 
 positional arguments:
-  {show,check,off,publish,keep,build,tree,replay,bind,run}
+  {show,check,off,publish,keep,build,tree,replay,bind,run,user-start}
 
 optional arguments:
   -h, --help  show this help message and exit
+";
+/// What `user-start -h` prints after the usage line.
+const USER_START_HELP: &str = "
+Starts PROGRAM through the engine's start with the logged-on user's own rights (agent mode step 5, the engine step's
+task 8), in PROGRAM's own folder and with no extra variable, and waits for it. Every word after PROGRAM is passed on
+untouched, words that start with a dash too; only -h or --help directly after user-start is this verb's own. It is for
+the proof of that start on a Windows machine and for nobody's daily use. Prints `started` as soon as the program is
+running, then `exit CODE` when it ends (`exit none` when it ended without a code). The program's own output is not
+shown.
+
+positional arguments:
+  PROGRAM     the program to start
+  ARG         its arguments
+
+optional arguments:
+  -h, --help  show this help message and exit
+
+exit status: 0 when the program was started and waited for, whatever its own code; 2 for an argument error, when the
+start fails (the reason is printed on standard error) or when the wait fails.
 ";
 /// What `show -h` prints after the usage line.
 const SHOW_HELP: &str = "
@@ -821,6 +844,43 @@ fn run_check(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mut dyn Writ
     i32::from(report.failed != 0)
 }
 
+/// `menu user-start PROGRAM [ARG...]` (the engine step's task 8): starts PROGRAM with `native_user_starter()` in
+/// PROGRAM's own folder and with no extra variable, prints `started`, waits and prints `exit CODE` (`exit none` for a
+/// child that ended without a code). Every word after PROGRAM is the program's. Exit 0 when the program was started
+/// and waited for, whatever its code; 2 for a missing PROGRAM, a failed start (the `UserStartError`'s sentence on
+/// standard error) or a failed wait.
+fn run_user_start(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    let Some((program, args)) = rest.split_first() else {
+        let message = "the following arguments are required: PROGRAM";
+        return usage_error(err, "menu user-start", USER_START_USAGE, message);
+    };
+    let program = ctx.abs(program);
+    let cwd = program.parent().map(Path::to_path_buf).unwrap_or_else(|| ctx.cwd.clone());
+    let spawn = UserSpawn { program, args: args.to_vec(), env: Vec::new(), cwd };
+    let mut child = match native_user_starter().start(&spawn) {
+        Ok(child) => child,
+        Err(error) => {
+            let _ = writeln!(err, "lazymkv-dev menu user-start: {error}");
+            return 2;
+        }
+    };
+    let _ = writeln!(out, "started");
+    let _ = out.flush();
+    match child.wait() {
+        Ok(Some(code)) => {
+            let _ = writeln!(out, "exit {code}");
+        }
+        Ok(None) => {
+            let _ = writeln!(out, "exit none");
+        }
+        Err(error) => {
+            let _ = writeln!(err, "lazymkv-dev menu user-start: the wait failed: {}", error.kind());
+            return 2;
+        }
+    }
+    0
+}
+
 /// `lazymkv-dev menu`: `show <map>`, `check <map> --scan <scan> [--evidence DIR]`, `off <map>` and
 /// `publish <map> --to ROOT` and `keep ROOT --out DIR`. `-h` before or after a verb
 /// prints that usage and exits 0; an unknown verb is argparse's invalid-choice line, exit 2.
@@ -832,6 +892,10 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write)
     let help = rest.iter().take_while(|word| word.as_str() != "--").any(|word| word == "-h" || word == "--help");
     let (usage, text) = match command.as_str() {
         "-h" | "--help" => (USAGE, HELP),
+        "user-start" if matches!(rest.first().map(String::as_str), Some("-h" | "--help")) => {
+            (USER_START_USAGE, USER_START_HELP)
+        }
+        "user-start" => return run_user_start(ctx, rest, out, err),
         "show" if help => (SHOW_USAGE, SHOW_HELP),
         "check" if help => (CHECK_USAGE, CHECK_HELP),
         "off" if help => (OFF_USAGE, OFF_HELP),
@@ -855,7 +919,7 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write)
         other => {
             let message = format!(
                 "argument command: invalid choice: {} \
-                 (choose from 'show', 'check', 'off', 'publish', 'keep', 'build', 'tree', 'replay', 'bind', 'run')",
+                 (choose from 'show', 'check', 'off', 'publish', 'keep', 'build', 'tree', 'replay', 'bind', 'run', 'user-start')",
                 py_repr_str(other)
             );
             return usage_error(err, NAME, USAGE, &message);
@@ -1562,9 +1626,9 @@ mod tests {
         assert_eq!((code, out.as_str()), (2, ""));
         assert_eq!(
             err,
-            "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree,replay,bind,run} ...\n\
+            "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree,replay,bind,run,user-start} ...\n\
              lazymkv-dev menu: error: argument command: invalid choice: 'frob' \
-             (choose from 'show', 'check', 'off', 'publish', 'keep', 'build', 'tree', 'replay', 'bind', 'run')\n"
+             (choose from 'show', 'check', 'off', 'publish', 'keep', 'build', 'tree', 'replay', 'bind', 'run', 'user-start')\n"
         );
         let (code, _, err) = menu_run(&tmp, &[]);
         assert_eq!(code, 2);
@@ -1638,10 +1702,10 @@ mod tests {
     fn help_before_or_after_a_verb_prints_that_usage_and_exits_0() {
         let tmp = Scratch::new("menu-help");
         for (args, usage) in [
-            (&["-h"][..], "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree,replay,bind,run} ...\n"),
+            (&["-h"][..], "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree,replay,bind,run,user-start} ...\n"),
             (
                 &["--help"][..],
-                "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree,replay,bind,run} ...\n",
+                "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree,replay,bind,run,user-start} ...\n",
             ),
             (&["off", "-h"][..], "usage: lazymkv-dev menu off [-h] map\n"),
             (&["off", "x", "--help"][..], "usage: lazymkv-dev menu off [-h] map\n"),
@@ -1649,6 +1713,8 @@ mod tests {
             (&["publish", "x", "--to", "y", "-h"][..], "usage: lazymkv-dev menu publish [-h] map --to ROOT\n"),
             (&["keep", "-h"][..], "usage: lazymkv-dev menu keep [-h] ROOT --out DIR\n"),
             (&["keep", "x", "--out", "y", "-h"][..], "usage: lazymkv-dev menu keep [-h] ROOT --out DIR\n"),
+            (&["user-start", "-h"][..], "usage: lazymkv-dev menu user-start [-h] PROGRAM [ARG ...]\n"),
+            (&["user-start", "--help"][..], "usage: lazymkv-dev menu user-start [-h] PROGRAM [ARG ...]\n"),
             (&["show", "-h"][..], "usage: lazymkv-dev menu show [-h] map\n"),
             (&["show", "x", "--help"][..], "usage: lazymkv-dev menu show [-h] map\n"),
             (&["check", "-h"][..], "usage: lazymkv-dev menu check [-h] map --scan SCAN [--evidence DIR]\n"),
@@ -2152,7 +2218,7 @@ mod tests {
         let (code, out, err) = menu_run(&tmp, &["-h"]);
         assert_eq!((code, err.as_str()), (0, ""));
         assert!(out.contains("build INPUTS --out DIR"), "{out}");
-        let all = "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree,replay,bind,run} ...\n";
+        let all = "usage: lazymkv-dev menu [-h] {show,check,off,publish,keep,build,tree,replay,bind,run,user-start} ...\n";
         assert!(out.starts_with(all), "{out}");
         for args in [&["build", "-h"][..], &["build", "inputs.json", "--out", "out", "--help"][..]] {
             let (code, out, err) = menu_run(&tmp, args);

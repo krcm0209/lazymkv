@@ -264,8 +264,8 @@ jobs:
         run: cargo build --release -p lazymkv-ocr --locked
 
       # ST-12 and SA-22: the Windows programs of agent mode, kept 14 days so that the Windows step can take them from
-      # here: the session tool's two programs and the stand-in agent, as this job's test build made them (it puts every
-      # package's programs in target/debug), and the worker's release build.
+      # here: the session tool's two programs, the runner and the stand-in agent, as this job's test build made them (it
+      # puts every package's programs in target/debug), and the worker's release build.
       - name: Keep the Windows menu programs
         if: matrix.os == 'windows-latest'
         uses: actions/upload-artifact@v4
@@ -274,6 +274,7 @@ jobs:
           path: |
             target/debug/lazymkv-dev.exe
             target/debug/lazymkv-menu.exe
+            target/debug/lazymkv-menu-run.exe
             target/release/lazymkv-ocr.exe
             target/debug/fake-agent.exe
           retention-days: 14
