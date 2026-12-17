@@ -553,11 +553,11 @@ pub fn left_out_by_picture(groups: &[&Group], disc: &Disc, rule: LeaveOut) -> Ve
 
 /// The form of the picture rule per format, set from the measurement of `lazymkv-dev episode-order` by plan ruling
 /// LO-R3: the form that makes the most discs wholly right, if the discs it loses are at most a tenth of those it
-/// gains, a tie taking the earlier of `None`, `Height`, `Rate`, `HeightOrRate`. On DVDs no form marks any title, so
-/// the form is `None`. On Blu-rays `HeightOrRate` made 1263 of 1839 discs wholly right against 1111 with no rule
-/// (154 gained, 2 lost). On UHDs `Height` and `HeightOrRate` tied at 150 of 182 against 124 (26 gained, 0 lost), and
-/// the tie takes `Height`. The counts are in `docs/phase4/titles-left-out.md`; a test of `lazymkv-dev` pins this
-/// table against them.
+/// gains, a tie taking the earlier of `None`, `Height`, `Rate`, `HeightOrRate`. On DVDs no form changes the count of
+/// wholly right discs (464 of 601 with every form, none gained, none lost), so the form is `None`. On Blu-rays
+/// `HeightOrRate` made 1263 of 1839 discs wholly right against 1111 with no rule (154 gained, 2 lost). On UHDs
+/// `Height` and `HeightOrRate` tied at 150 of 182 against 124 (26 gained, 0 lost), and the tie takes `Height`. The
+/// counts are in `docs/phase4/titles-left-out.md`; a test of `lazymkv-dev` pins this table against them.
 pub const LEAVE_OUT: [(DiscFormat, LeaveOut); 3] = [
     (DiscFormat::Dvd, LeaveOut::None),
     (DiscFormat::BluRay, LeaveOut::HeightOrRate),

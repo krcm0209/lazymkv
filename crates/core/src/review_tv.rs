@@ -404,6 +404,8 @@ fn row_parts(title: &DocTitle, show: &DocShow) -> [String; 6] {
     let mark = if line.fits == Some(false) { DOES_NOT_FIT.to_string() } else { String::new() };
     let shown = format!("title {}", title.scan_title);
     let (numbers, names) = match (line.left_out, title.role.as_str()) {
+        // `show_block` sets `left_out` only on a line whose role does not stand, so this arm cannot shadow a standing
+        // not wanted.
         (Some(why), _) => ("not wanted?".to_string(), tv::left_out_words(why).to_string()),
         (None, NOT_WANTED) if line.episodes.is_empty() => ("not wanted".to_string(), names.join(" / ")),
         (None, _) => (numbers_words(line, show), names.join(" / ")),
@@ -1485,7 +1487,7 @@ mod tests {
     /// The design's example (part 8.1): seven ripped titles in playlist order 3, 2, 1, 0, 7, 6, 5, and title 4, a
     /// short extra that was not ripped.
     fn example() -> (Disc, JobRecord, Given) {
-        let disc = bluray(&[
+        let mut disc = bluray(&[
             (0, "0:22:12", 13),
             (1, "0:21:40", 12),
             (2, "0:22:05", 11),
@@ -1495,6 +1497,9 @@ mod tests {
             (6, "0:30:02", 15),
             (7, "0:21:58", 14),
         ]);
+        // The two-episode title holds twice the data, as a real one does: `bluray`'s one size for every title would
+        // give it about half the others' data per minute, and the picture rule would sit on the edge of leaving it out.
+        disc.titles.get_mut(&3).unwrap().size = Some(2_000_000_000);
         let ripped: Vec<(u32, PlannedRole, bool)> = [0, 1, 2, 3, 5, 6, 7]
             .iter()
             .enumerate()

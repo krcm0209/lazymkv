@@ -345,7 +345,8 @@ pub fn leave_out_table(rows: &[Result<DiscOrder, Skipped>]) -> Vec<String> {
 
 /// The form LO-R3 sets for a row: the form with the most wholly right discs, if the discs it loses are at most a
 /// tenth of those it gains (`lost * 10 <= gained`); a tie takes the earlier of `None`, `Height`, `Rate`,
-/// `HeightOrRate`. Def: P4-LO-T1.
+/// `HeightOrRate`. It reads the rule as: among the forms whose lost discs are at most a tenth of their gained ones,
+/// the one with the most wholly right discs. Def: P4-LO-T1.
 pub fn chosen_form(row: &LeaveOutRow) -> LeaveOut {
     let mut best = (LeaveOut::None, row.none_right);
     for (form, counts) in

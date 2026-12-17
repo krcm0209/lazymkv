@@ -1537,8 +1537,8 @@ fn rows_of(h: &Harness, id: &str) -> (Value, Option<Value>) {
 
 /// Review Focus 1 (LO-R1, LO-R7): the feature, an episode role with no numbers in the plan, is ripped and inspected
 /// with the three episodes, and the job is held for `tv_unmapped` alone. `status`, `history` and the held
-/// notification read as for any held TV job: the episodes they name are the three suggested, and no `episode ` stands
-/// with nothing after it. The sheet asked for the show and season 1 has the feature's line `left_out: picture` and
+/// notification name no episode while every episode is a suggestion (T42-E20), and no `episode ` stands with nothing
+/// after it. The sheet asked for the show and season 1 has the feature's line `left_out: picture` and
 /// episodes 1, 2 and 3, and the guided questions ask the feature first.
 #[test]
 fn a_feature_on_an_unknown_tv_disc_is_ripped_held_and_suggested_as_not_wanted() {
