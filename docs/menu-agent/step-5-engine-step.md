@@ -599,8 +599,43 @@ machine was not touched in these steps.
   equal in size and SHA-256 on both ends, the sessions' 138 log files among them; the same 421 relative names as the
   Mac's run folder holds.
 
-**Not run yet:** the engine itself on that machine with a disc in the drive, and the work folder in the user's own
-application data folder, which only that step uses. The proof's folder is still on that machine; nothing was removed.
+**The engine itself, with the disc in the drive** (the same day, on the owner's word for each step). Still the stand-in
+agent, so nothing was paid.
+
+- **The build.** The package the release workflow assembled for the merge commit e9d69f5 (its digest equal to the one
+  GitHub gives, its own checksums 8 of 8) was installed with `scripts/engine-task.ps1 -Zip`, after `lazymkvctl stop`
+  had ended the engine that ran main's build while no job was going. The script's last line was `status=ok`; the
+  self-test passed 12 of 12; the engine's jobs were the same before and after. Three settings were then set:
+  `menu_agent_command` with the stand-in agent's command for each role, `menu_agent_env` empty and
+  `tool_paths.menu_runtime` at the staged runtime file. Nothing else in the settings changed.
+- **What the plan had not foreseen.** The engine already held two filed jobs for this disc, so the first time the disc
+  went in it sent `already_ripped` and ejected it, as the design says. With the owner's word, `lazymkvctl rip-again`
+  armed the later of the two, and the disc went in again. A paid run at the next stop meets the same rule for any disc
+  that machine has filed.
+- **The job.** The engine started a new job at once. Its `job.log` begins `menu files: kept 86 files, 7.8 MiB`, the
+  count and size of the stored job folder's menu files. After the rip (about 52 minutes) and the subtitle evidence, one
+  transition ran `ExtractSubtitleEvidence`, `MakeMenuMap` and `Decide` in that order, and `job.log` got `menu map: the
+  agent run started (it can take up to 3 hours)` and `menu map: made in 1733 s`. The mark says `ended` with the outcome
+  `map` and that last line. The job carries no note.
+- **The plan file the engine wrote** has exactly the form's keys: the job's own name and folder, a work folder in the
+  user's application data folder, the staged runtime file, the menu tool and the worker beside the engine, the commands
+  as set, no variable, 30 days, and the same disc ID and the same player profile as the Mac's plan for this disc.
+- **The run.** The end record says `ok` at the stage `finish` after 1733 seconds; the explorer used 30 sessions in 1235
+  seconds and the checker 3 in 91 (the runner and the menu tool were the package's release builds here, and CI's debug
+  builds in the step before). The map has 7 entries. Outside its `made` block it differs from the Mac's map of P2 and
+  from the map of the step before only in the slug; inside it, from the Mac's in the date and the driver's hash and
+  from the step before's in nothing. The map in the job folder is byte for byte the one in the run folder.
+- **Decide used it.** The title's `decide.json` has the `menu` block: the identity says the disc ID matches, the map
+  it names is the job's own, and its roles act. The job was then held with `path_collision`, since the film was
+  already in the test library from the earlier jobs; nothing is replaced unless the owner answers so.
+- **Afterwards** no program of the run was left, the disc tree and the run's sessions were gone, no stop file lay in
+  the job folder, and the engine reported no problem.
+- **The fetch.** The job folder (168 files) and the job's work folder (421 files, the sessions' 138 log files among
+  them) were packed there and fetched before anything was removed; every file is equal in size and SHA-256 on both
+  ends. The work folder holds the same 421 relative names as the step before's.
+
+**Not run yet:** one reading with the mode off on that build. The proof's folder, the build and the three settings are
+still on that machine; nothing was removed.
 
 ## A real agent program
 
