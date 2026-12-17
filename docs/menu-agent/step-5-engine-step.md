@@ -569,7 +569,33 @@ packages and the engine's other test files were among them, so every new test of
 
 ## The proof on the Windows machine
 
-Not run yet.
+Begun on 2026-12-17 with the programs CI built from commit c5b344b, on the first pull request's proof disc's files,
+with the stand-in agent playing the stored run back, so nothing was paid. Counts and seconds only. The engine on that
+machine was not touched in these steps.
+
+- **The staging.** 127 files (69.6 MiB) went into one new folder: the launcher and the driver of the Windows step,
+  the Java files, CI's programs, the runtime file, the stand-in agent's plans and the job folder of the Mac's second
+  P2 run with a plan file of Windows paths. 127 of 127 SHA-256 values were equal on both ends. The launcher's own
+  set-up reported `ok`.
+- **The lowered start alone, the one item first.** A one-off scheduled task with the run level Highest, as the
+  engine's own task has, ran `lazymkv-dev menu user-start` with the runner's `rights` verb as the program. The verb
+  printed `started` and `exit 0` and nothing on the error stream; the file the runner wrote says `raised=no` and the
+  number of the logged-on session; the file's owner is the logged-on user. A control beside it, the same `rights`
+  verb started plainly by the raised task itself, says `raised=yes`, and its file belongs to the Administrators group:
+  so the reading does tell the two apart on that machine. Run twice, read the same twice. Stop S1 does not apply.
+- **The runner through the same start.** `lazymkv-menu-run job` ran once, started by `menu user-start` from the same
+  kind of raised task, with a work folder inside the proof's own folder. The verb printed `started` and `exit 0`; the
+  end record says `ok` at the stage `finish` after 2215 seconds; the explorer used 30 sessions in 1680 seconds and the
+  checker 3 in 119; the map has 7 entries, and nothing outside its `made` block differs from the Mac's map of P2 but
+  the slug (the job's name), nothing inside it but the date and the driver's hash. The map's 8 scripts and 6 label
+  pictures are byte for byte the Mac's. Afterwards no program of the run was left, the disc tree, the run's sessions
+  and the first session's folder were gone, and no task was registered.
+- **The fetch.** The run's own folder was packed there and fetched before anything was removed: 421 files, 421 of 421
+  equal in size and SHA-256 on both ends, the sessions' 138 log files among them; the same 421 relative names as the
+  Mac's run folder holds.
+
+**Not run yet:** the engine itself on that machine with a disc in the drive, and the work folder in the user's own
+application data folder, which only that step uses. The proof's folder is still on that machine; nothing was removed.
 
 ## A real agent program
 
