@@ -352,6 +352,94 @@ pub fn suggest_order(format: DiscFormat) -> SuggestOrder {
         .map_or(SuggestOrder::TitleNumber, |(_, order)| *order)
 }
 
+/// How the picture rule picks the titles of a TV disc that are not episodes (phase 4 design part 8.3, plan ruling
+/// LO-R2): `None` picks none; `Height` a title whose video height is lower than the greatest among the titles being
+/// suggested; `Rate` a title whose bytes per second are below half the median of those titles; `HeightOrRate` a title
+/// either one picks. A title without the value a form needs is never picked by that form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LeaveOut {
+    None,
+    Height,
+    Rate,
+    HeightOrRate,
+}
+
+/// Why a title is suggested as not wanted (plan ruling LO-R7): its picture is smaller than the other titles' (also
+/// when its data rate is far lower too), its data rate alone is far lower, or the other titles fit TMDb's running
+/// times without it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LeftOut {
+    Picture,
+    Rate,
+    Lengths,
+}
+
+/// The data rate of a group in bytes per second: its first title's scan size over the group's seconds (PF-3); None
+/// when the title is not on the disc, has no size, or the group has no length.
+fn bytes_per_second(group: &Group, disc: &Disc) -> Option<u64> {
+    let title = disc.titles.get(group.titles.first()?)?;
+    title.size?.checked_div(u64::from(group.seconds))
+}
+
+/// The groups' first titles that `rule` picks as not episodes, with the reason, in the order of `groups` (plan
+/// rulings LO-R2 and LO-R7). A title that both forms of `HeightOrRate` pick reads `Picture`. No form picks every
+/// title: `Height` and `Rate` keep the greatest, and `HeightOrRate` picks none when its two kinds together would pick
+/// them all, so that a disc keeps its episode.
+pub fn left_out_by_picture(groups: &[&Group], disc: &Disc, rule: LeaveOut) -> Vec<(u32, LeftOut)> {
+    let by_height = matches!(rule, LeaveOut::Height | LeaveOut::HeightOrRate);
+    let by_rate = matches!(rule, LeaveOut::Rate | LeaveOut::HeightOrRate);
+    let heights: Vec<Option<u32>> = groups
+        .iter()
+        .map(|group| group.titles.first().and_then(|first| disc.titles.get(first)).and_then(Title::video_height))
+        .collect();
+    let greatest = heights.iter().flatten().max().copied();
+    let rates: Vec<Option<u64>> = groups.iter().map(|group| bytes_per_second(group, disc)).collect();
+    let mut known: Vec<u64> = rates.iter().flatten().copied().collect();
+    known.sort_unstable();
+    // Twice the median, so that the mean of two middle rates stays an integer.
+    let twice_median: u128 = match known.len() {
+        0 => 0,
+        count if count % 2 == 1 => 2 * u128::from(known[count / 2]),
+        count => u128::from(known[count / 2 - 1]) + u128::from(known[count / 2]),
+    };
+    let mut marked = Vec::new();
+    for (index, group) in groups.iter().enumerate() {
+        let Some(&first) = group.titles.first() else { continue };
+        let low_picture = by_height && matches!((heights[index], greatest), (Some(height), Some(top)) if height < top);
+        // Below half the median: four times the rate under twice the median.
+        let low_rate = by_rate && rates[index].is_some_and(|rate| 4 * u128::from(rate) < twice_median);
+        if low_picture {
+            marked.push((first, LeftOut::Picture));
+        } else if low_rate {
+            marked.push((first, LeftOut::Rate));
+        }
+    }
+    if marked.len() == groups.len() {
+        marked.clear();
+    }
+    marked
+}
+
+/// The form of the picture rule per format, set from the measurement of `lazymkv-dev episode-order` by plan ruling
+/// LO-R3: the form that makes the most discs wholly right, if the discs it loses are at most a tenth of those it
+/// gains, a tie taking the earlier of `None`, `Height`, `Rate`, `HeightOrRate`. On DVDs no form marks any title, so
+/// the form is `None`. On Blu-rays `HeightOrRate` made 1263 of 1839 discs wholly right against 1111 with no rule
+/// (154 gained, 2 lost). On UHDs `Height` and `HeightOrRate` tied at 150 of 182 against 124 (26 gained, 0 lost), and
+/// the tie takes `Height`. The counts are in `docs/phase4/titles-left-out.md`; a test of `lazymkv-dev` pins this
+/// table against them.
+pub const LEAVE_OUT: [(DiscFormat, LeaveOut); 3] = [
+    (DiscFormat::Dvd, LeaveOut::None),
+    (DiscFormat::BluRay, LeaveOut::HeightOrRate),
+    (DiscFormat::Uhd, LeaveOut::Height),
+];
+
+/// The form of the picture rule for a disc of `format`.
+pub fn leave_out(format: DiscFormat) -> LeaveOut {
+    LEAVE_OUT.iter().find(|(of, _)| *of == format).map_or(LeaveOut::None, |(_, form)| *form)
+}
+
 /// The first episode at or after `episode` that `session` has not assigned (`episode` itself without a session); None
 /// when every one up to u32::MAX is assigned. The one copy of 8.5's skip, which `suggest` and `suggest_by_runtime` share.
 fn free_from(session: Option<&SeasonSession>, episode: u32) -> Option<u32> {
@@ -807,6 +895,185 @@ mod tests {
         let uhd = sourced_disc(&[(0, Some("00801.mpls"), None)], "3840x2160");
         let formats = [disc_format(&dvd), disc_format(&blu_ray), disc_format(&uhd)];
         assert_eq!(formats, [DiscFormat::Dvd, DiscFormat::BluRay, DiscFormat::Uhd]);
+    }
+
+    /// A made-up disc whose title `n` has the given video height in lines (None: no video stream) and scan size in
+    /// bytes (None: no size); every title lasts 2600 seconds. Returns it with one group per title, in title order.
+    fn shaped(rows: &[(Option<u32>, Option<u64>)]) -> (Disc, Vec<Group>) {
+        let sizes: Vec<String> =
+            rows.iter().map(|(_, size)| size.map(|size| size.to_string()).unwrap_or_default()).collect();
+        let attrs: Vec<Vec<(u32, &str)>> = rows
+            .iter()
+            .zip(&sizes)
+            .map(|((_, size), text)| {
+                let mut attrs = vec![(9, "0:43:20")];
+                if size.is_some() {
+                    attrs.push((11, text.as_str()));
+                }
+                attrs
+            })
+            .collect();
+        let pictures: Vec<String> = rows
+            .iter()
+            .map(|(height, _)| height.map(|height| format!("{}x{height}", height / 9 * 16)).unwrap_or_default())
+            .collect();
+        let video: Vec<Vec<(u32, &str)>> = rows
+            .iter()
+            .zip(&pictures)
+            .map(|((height, _), picture)| match height {
+                Some(_) => vec![(1, "Video"), (5, "V_MPEG2"), (19, picture.as_str())],
+                None => Vec::new(),
+            })
+            .collect();
+        let streams: Vec<Vec<(u32, &[(u32, &str)])>> =
+            video.iter().map(|row| if row.is_empty() { Vec::new() } else { vec![(0, row.as_slice())] }).collect();
+        let titles: Vec<(u32, &[(u32, &str)], &[(u32, &[(u32, &str)])])> = (0u32..)
+            .zip(attrs.iter().zip(&streams))
+            .map(|(number, (attrs, streams))| (number, attrs.as_slice(), streams.as_slice()))
+            .collect();
+        let scanned = disc(&parse(&scan_text(&[(1, "Blu-ray disc")], &titles))).unwrap();
+        let groups = (0u32..).zip(rows).map(|(number, _)| group(number, &[i64::from(number)], 2600)).collect();
+        (scanned, groups)
+    }
+
+    /// The rows of titles of 1080 lines that run at these rates in megabytes per second.
+    fn at_rates(megabytes: &[u64]) -> Vec<(Option<u32>, Option<u64>)> {
+        megabytes.iter().map(|rate| (Some(1080), Some(rate * 1_000_000 * 2600))).collect()
+    }
+
+    /// Rows of titles with these heights and no size.
+    fn heights(lines: &[u32]) -> Vec<(Option<u32>, Option<u64>)> {
+        lines.iter().map(|height| (Some(*height), None)).collect()
+    }
+
+    /// What `left_out_by_picture` gives for every group of `groups` under `rule`.
+    fn left_out(scanned: &Disc, groups: &[Group], rule: LeaveOut) -> Vec<(u32, LeftOut)> {
+        let refs: Vec<&Group> = groups.iter().collect();
+        left_out_by_picture(&refs, scanned, rule)
+    }
+
+    #[test]
+    fn height_leaves_out_a_title_lower_than_the_greatest() {
+        let (scanned, groups) = shaped(&heights(&[1080, 2160, 2160, 2160]));
+        assert_eq!(left_out(&scanned, &groups, LeaveOut::Height), [(0, LeftOut::Picture)]);
+    }
+
+    #[test]
+    fn height_leaves_out_nothing_when_every_title_has_the_same_height() {
+        let (scanned, groups) = shaped(&heights(&[1080; 4]));
+        assert!(left_out(&scanned, &groups, LeaveOut::Height).is_empty());
+    }
+
+    #[test]
+    fn height_keeps_the_one_greatest_and_leaves_out_the_others() {
+        let (scanned, groups) = shaped(&heights(&[1080, 1080, 2160, 1080]));
+        let marked = left_out(&scanned, &groups, LeaveOut::Height);
+        assert_eq!(marked, [(0, LeftOut::Picture), (1, LeftOut::Picture), (3, LeftOut::Picture)]);
+    }
+
+    #[test]
+    fn rate_leaves_out_a_title_below_half_the_median() {
+        let (scanned, groups) = shaped(&at_rates(&[2, 10, 11, 12]));
+        assert_eq!(left_out(&scanned, &groups, LeaveOut::Rate), [(0, LeftOut::Rate)]);
+    }
+
+    #[test]
+    fn rate_leaves_a_title_at_or_above_half_the_median() {
+        let (scanned, groups) = shaped(&at_rates(&[6, 10, 11, 12]));
+        assert!(left_out(&scanned, &groups, LeaveOut::Rate).is_empty());
+        // Exactly half of the median (5 of 10) is not below it.
+        let (scanned, groups) = shaped(&at_rates(&[5, 10, 10, 10]));
+        assert!(left_out(&scanned, &groups, LeaveOut::Rate).is_empty());
+    }
+
+    #[test]
+    fn the_median_of_two_titles_is_their_mean() {
+        let (scanned, groups) = shaped(&at_rates(&[2, 12]));
+        assert_eq!(left_out(&scanned, &groups, LeaveOut::Rate), [(0, LeftOut::Rate)]);
+        let (scanned, groups) = shaped(&at_rates(&[4, 12]));
+        assert!(left_out(&scanned, &groups, LeaveOut::Rate).is_empty());
+    }
+
+    #[test]
+    fn the_median_of_an_odd_count_is_the_middle_rate() {
+        let (scanned, groups) = shaped(&at_rates(&[4, 10, 100]));
+        assert_eq!(left_out(&scanned, &groups, LeaveOut::Rate), [(0, LeftOut::Rate)]);
+    }
+
+    #[test]
+    fn a_title_without_a_size_or_a_height_is_never_left_out_by_the_form_that_needs_it() {
+        let mut rows = at_rates(&[10, 10, 10]);
+        rows.push((Some(1080), None));
+        let (scanned, groups) = shaped(&rows);
+        assert!(left_out(&scanned, &groups, LeaveOut::Rate).is_empty());
+        let (scanned, groups) = shaped(&[(Some(2160), None), (Some(2160), None), (None, None)]);
+        assert!(left_out(&scanned, &groups, LeaveOut::Height).is_empty());
+    }
+
+    #[test]
+    fn a_group_without_a_length_is_never_left_out_by_rate() {
+        let (scanned, mut groups) = shaped(&at_rates(&[10, 10, 10, 1]));
+        groups[3].seconds = 0;
+        assert!(left_out(&scanned, &groups, LeaveOut::Rate).is_empty());
+    }
+
+    #[test]
+    fn height_or_rate_leaves_out_a_title_either_one_marks_and_names_both_as_the_picture() {
+        // Title 0 is low by picture and by rate, title 1 only by rate, title 2 only by picture.
+        let rows = [
+            (Some(1080), Some(1_000_000 * 2600)),
+            (Some(2160), Some(2_000_000 * 2600)),
+            (Some(1080), Some(40_000_000 * 2600)),
+            (Some(2160), Some(40_000_000 * 2600)),
+            (Some(2160), Some(40_000_000 * 2600)),
+        ];
+        let (scanned, groups) = shaped(&rows);
+        assert_eq!(
+            left_out(&scanned, &groups, LeaveOut::HeightOrRate),
+            [(0, LeftOut::Picture), (1, LeftOut::Rate), (2, LeftOut::Picture)]
+        );
+    }
+
+    #[test]
+    fn no_form_leaves_out_every_title() {
+        // One title is greatest by picture but slow, the others fast but lower: together they would mark all.
+        let rows = [
+            (Some(2160), Some(1_000_000 * 2600)),
+            (Some(1080), Some(40_000_000 * 2600)),
+            (Some(1080), Some(40_000_000 * 2600)),
+        ];
+        let (scanned, groups) = shaped(&rows);
+        for rule in [LeaveOut::Height, LeaveOut::Rate, LeaveOut::HeightOrRate] {
+            assert!(left_out(&scanned, &groups, rule).len() < groups.len(), "{rule:?}");
+        }
+        assert!(left_out(&scanned, &groups, LeaveOut::HeightOrRate).is_empty());
+        // One real episode with three features: the episode stays.
+        let (scanned, groups) = shaped(&heights(&[1080, 2160, 1080, 1080]));
+        assert!(!left_out(&scanned, &groups, LeaveOut::Height).iter().any(|(title, _)| *title == 1));
+    }
+
+    #[test]
+    fn the_form_none_leaves_out_nothing() {
+        let (scanned, groups) = shaped(&[(Some(1080), Some(1)), (Some(2160), Some(1_000_000 * 2600))]);
+        assert!(left_out(&scanned, &groups, LeaveOut::None).is_empty());
+    }
+
+    #[test]
+    fn a_group_is_read_by_its_first_title_and_the_results_follow_the_order_of_the_groups() {
+        let (scanned, groups) = shaped(&heights(&[1080, 2160, 1080]));
+        let refs = [&groups[2], &groups[1], &groups[0]];
+        let marked = left_out_by_picture(&refs, &scanned, LeaveOut::Height);
+        assert_eq!(marked, [(2, LeftOut::Picture), (0, LeftOut::Picture)]);
+        let none: [&Group; 0] = [];
+        assert!(left_out_by_picture(&none, &scanned, LeaveOut::HeightOrRate).is_empty());
+    }
+
+    #[test]
+    fn every_format_has_one_form_of_the_picture_rule() {
+        for format in [DiscFormat::Dvd, DiscFormat::BluRay, DiscFormat::Uhd] {
+            assert_eq!(LEAVE_OUT.iter().filter(|(of, _)| *of == format).count(), 1);
+            assert_eq!(leave_out(format), LEAVE_OUT.iter().find(|(of, _)| *of == format).unwrap().1);
+        }
     }
 
     fn entry(episode: u32, fingerprint: &str, title: u32) -> AssignedEpisode {
