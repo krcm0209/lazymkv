@@ -567,6 +567,11 @@ packages and the engine's other test files were among them, so every new test of
   works or refuses, since CI's machine has no user's desktop to start into. That start itself is still unproven, and
   the proof on the Windows machine is for it.
 
+**The fourth run** (2026-12-17, on commit e9d69f5, the merge with main's "TV on the review sheet") passed every job on
+all three systems. It was the merged code's first run on Windows: 88 test files, 5507 tests passed, none failed and 15
+were ignored. The release workflow's dry run passed on the same commit, and its package is the build of this branch
+that also holds main's TV code.
+
 ## The proof on the Windows machine
 
 Begun on 2026-12-17 with the programs CI built from commit c5b344b, on the first pull request's proof disc's files,
