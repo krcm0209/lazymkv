@@ -7,7 +7,7 @@ mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use common::Client;
 use lazymkv_clients::{record_url, season_url, TransportError};
@@ -174,6 +174,13 @@ fn episode_file(code: &str, name: Option<&str>) -> String {
         Some(name) => format!("{SHOW_FOLDER}/Season 01/{STEM} - {code} - {name}.mkv"),
         None => format!("{SHOW_FOLDER}/Season 01/{STEM} - {code}.mkv"),
     }
+}
+
+/// A file below the Shows folder as the engine names it in job.log. `name` is one of `episode_file`'s, whose parts are
+/// joined with '/'. Each part is joined by itself, so the path prints with '\\' between them on Windows, as the
+/// engine's own path does; joined as one string it would print with '/' there and equal no line of the log.
+fn in_shows(h: &Harness, name: &str) -> PathBuf {
+    name.split('/').fold(h.shows(), |path, part| path.join(part))
 }
 
 /// The three files every title's answer files: episodes 1, 2 to 3 and 4.
@@ -933,7 +940,7 @@ fn shows_bytes(h: &Harness, name: &str) -> Vec<u8> {
 fn a_fix_after_changes_an_episode_number_and_the_file_moves() {
     let h = harness();
     let (id, mut c) = filed_tv(&h);
-    let old = h.shows().join(episode_file("S01E04", Some("Fourth")));
+    let old = in_shows(&h, &episode_file("S01E04", Some("Fourth")));
     assert_eq!(refile(&h, &mut c, &id, json!({"titles": [episodes(2, 1, &[5])]})), "Filed", "{:?}", h.record(&id));
     let mut filed = mapped_files();
     filed.remove(&episode_file("S01E04", Some("Fourth")));
@@ -1070,7 +1077,7 @@ fn two_episodes_trade_numbers_and_no_file_is_lost() {
 fn a_filed_episode_marked_not_wanted_has_its_file_deleted() {
     let h = harness();
     let (id, mut c) = filed_tv(&h);
-    let old = h.shows().join(episode_file("S01E04", Some("Fourth")));
+    let old = in_shows(&h, &episode_file("S01E04", Some("Fourth")));
     assert_eq!(refile(&h, &mut c, &id, json!({"titles": [not_wanted(2)]})), "Filed", "{:?}", h.record(&id).message);
     let mut filed = mapped_files();
     filed.remove(&episode_file("S01E04", Some("Fourth")));
