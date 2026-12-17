@@ -634,8 +634,22 @@ agent, so nothing was paid.
   them) were packed there and fetched before anything was removed; every file is equal in size and SHA-256 on both
   ends. The work folder holds the same 421 relative names as the step before's.
 
-**Not run yet:** one reading with the mode off on that build. The proof's folder, the build and the three settings are
-still on that machine; nothing was removed.
+**One reading with the mode off, on the same build and the same disc.** `menu_agent_command` was set back to an empty
+list and nothing else was changed (`tool_paths.menu_runtime` stayed set), Rip again was armed on the held job, and the
+disc went in once more.
+
+- The new job's `job.log` (27 lines) holds no line with the word `menu`. Its folder holds no `menu-files` folder, no
+  mark, no plan file and no map, and the user's work folder got nothing new. The title's `decide.json` has no `menu`
+  block, and the settings it records carry an empty command.
+- **What the map changed, on the same disc and the same build.** With the map, Decide dropped one audio stream with
+  the reason `menu` and the role `commentary`, planned three tracks and raised no review of its own, so the job was
+  held for `path_collision` alone. Without the map it kept that stream, planned four tracks and raised
+  `commentary_detected`, so the job was held for both. Everything else in the two decisions' audio and subtitle
+  evidence is equal.
+- The job folder (79 files) was fetched and is equal on both ends.
+
+**Still on that machine:** the proof's folder, the merged build, the runtime setting, and the two held jobs, which are
+the owner's to answer. Nothing was removed.
 
 ## A real agent program
 
