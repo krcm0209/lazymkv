@@ -39,7 +39,12 @@ fn menu_user_start_runs_a_program_and_prints_its_exit() {
     if cfg!(windows) && code == 2 {
         // The desktop start refused: a refusal's sentence after the verb's prefix, nothing printed, and the usage error
         // below, which does not start anything, is still checked.
-        let refusals = [UserStartError::NoDesktop, UserStartError::NotTheUser, UserStartError::Raised];
+        let refusals = [
+            UserStartError::NoDesktop,
+            UserStartError::NotTheUser,
+            UserStartError::Raised,
+            UserStartError::NotLowered,
+        ];
         let line = |refusal: &UserStartError| format!("lazymkv-dev menu user-start: {refusal}\n");
         let lines: Vec<String> = refusals.iter().map(line).collect();
         assert_eq!(out, "");

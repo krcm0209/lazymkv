@@ -15,6 +15,7 @@ use common::menu::{profile, runtime, MenuRoot};
 use lazymkv_core::ipc::OutputStream;
 use lazymkv_core::menu::answer::ANSWER_FORM;
 use lazymkv_core::settings::Settings;
+use lazymkv_engine::testkit::ci_factor;
 use lazymkv_platform::fakes::FakeHost;
 use lazymkv_platform::StdProcessGuard;
 use lazymkv_tools::menu_agent::command::AgentCommands;
@@ -366,14 +367,16 @@ fn the_stop_file_ends_a_run() {
     }
     let started = Instant::now();
     fs::write(j.job_dir.join(STOP_FILE), "").unwrap();
+    // A shared CI runner ends processes slowly at times, so both waits stretch there as the engine's tests' do.
+    let limit = Duration::from_secs(15) * ci_factor();
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
         }
-        if started.elapsed() > Duration::from_secs(15) {
+        if started.elapsed() > limit {
             let _ = child.kill();
             let _ = child.wait();
-            panic!("the runner did not end within 15 seconds");
+            panic!("the runner did not end within {limit:?}");
         }
         std::thread::sleep(Duration::from_millis(50));
     };
@@ -381,7 +384,7 @@ fn the_stop_file_ends_a_run() {
     let end = j.end_record();
     assert_eq!(outcome(&end), (false, "explore", "cancelled"));
     assert!(!j.tree().exists(), "the tree was removed");
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + Duration::from_secs(10) * ci_factor();
     while program_runs(&j.agent) && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(100));
     }

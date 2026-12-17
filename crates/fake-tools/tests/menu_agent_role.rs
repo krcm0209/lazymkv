@@ -351,7 +351,9 @@ fn a_role_gets_the_plans_variables_and_cannot_have_path_replaced() {
     s.run_with(BriefRole::Explorer, &plan, Duration::from_secs(60), Some(s.explorer(3)), &env);
     let output = s.output();
     assert!(output.lines().any(|line| line == "AGENT_KEY=made-up"), "{output}");
-    assert!(!output.lines().any(|line| line == "ENV Path"), "{output}");
+    // One search path variable, whatever its spelling: Windows spells its own `Path`, and its names have no case.
+    let is_path = |line: &&str| line.strip_prefix("ENV ").is_some_and(|name| name.eq_ignore_ascii_case("PATH"));
+    assert_eq!(output.lines().filter(is_path).count(), 1, "{output}");
     let first = PathBuf::from(path0(&output));
     assert_eq!(first, s.dir.join("cmd"), "{output}");
 }
