@@ -2712,7 +2712,7 @@ fn a_tv_disc_identified_through_its_seasons_is_held_with_no_path() {
     let status = fs::read_to_string(h.job_dir(&id).join("lookup-status.txt")).unwrap();
     assert!(status.contains("tmdb tv/900101 200") && status.contains("season-1 200"), "{status}");
     let record = json_of(&h.job_dir(&id).join("tmdb-record.json"));
-    assert_eq!(record["seasons"][0]["episodes"], json!([{"episode_number": 1, "runtime": 119}]));
+    assert_eq!(record["seasons"][0]["episodes"], json!([{"episode_number": 1, "name": "Pilot", "runtime": 119}]));
     assert!(h.record(&id).titles.iter().all(|t| t.filed.is_none()));
     assert!(files_under(h.library()).is_empty(), "nothing is written under movies_root (A5, design part 6.6)");
 }

@@ -307,7 +307,13 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
         disc.titles.len(),
         groups.len()
     ));
-    let (mut planned_kind, mut kind_source) = kind::disc_kind(discdb, &groups, name);
+    // Phase 4 design part 10, source 1: the kind of the identity the owner gave in review, else of a remembered one.
+    let owner = inputs
+        .overrides
+        .and_then(|overrides| overrides.identity)
+        .or(inputs.remembered.map(|remembered| remembered.tmdb))
+        .map(|tmdb| tmdb.kind);
+    let (mut planned_kind, mut kind_source) = kind::disc_kind(owner, discdb, &groups, name);
     sentences.push(format!("the disc is {}: {}", kind_words(planned_kind), kind_source_words(kind_source)));
     // 8.5 "play all titles are dropped" (OR15: any parts): no play-all group is an episode, so each is left out until none is.
     let (episode_groups, play_all_titles) = tv::without_play_all(&groups, disc.is_dvd);
@@ -320,20 +326,7 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
         match movie::movie_plan(disc, discdb, &matches, &groups, &english, settings) {
             StructureOutcome::Plan(mut found) => {
                 label_rule_reached = found.rule != TitleRule::Database;
-                // G1: rule 3's only feature is itself 8.5's play-all shape (a play-all of short parts, or extras longer
-                // than the film), so filing it alone may file the wrong content; the plan is held for review. The mode
-                // rule then rips it directly (T34-R3). A disc TheDiscDB knows as a movie keeps such a feature as an
-                // ordinary rival (F4).
-                if kind_source != KindSource::Discdb
-                    && found.rule == TitleRule::Structure
-                    && matches!(found.features.as_slice(), [feature] if play_all_titles.contains(&feature.title))
-                {
-                    let title = found.features[0].title;
-                    found.hold_ambiguous(format!(
-                        "8.3 rule 3.5: the only feature, title {title}, is a play-all of other titles (8.5), so the plan \
-                         is held at 0.60 for review"
-                    ));
-                }
+                hold_a_play_all_feature(&mut found, kind_source, &play_all_titles);
                 found_movie = Some(found);
             }
             StructureOutcome::PlayAll { group } => {
@@ -348,6 +341,16 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
                          rule 3 runs without 3.1"
                     ));
                     found_movie = Some(movie::by_structure_as_movie(disc, &groups, settings));
+                } else if kind_source == KindSource::Owner {
+                    // Z4-34: rule 3.1 applies only to a kind from structure and the name, so the owner's film stands
+                    // and rule 3 runs without 3.1 as for TheDiscDB's movie. Rule 3.5's hold still applies.
+                    sentences.push(format!(
+                        "8.3 rule 3.1: group {key} is play-all shaped, but the owner's identity is a film (phase 4 \
+                         design, part 10), so rule 3 runs without 3.1"
+                    ));
+                    let mut found = movie::by_structure_as_movie(disc, &groups, settings);
+                    hold_a_play_all_feature(&mut found, kind_source, &play_all_titles);
+                    found_movie = Some(found);
                 } else {
                     planned_kind = Kind::Tv;
                     kind_source = KindSource::PlayAll;
@@ -449,7 +452,9 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
                 }
             }
             let episodes = record.and_then(|record| season.and_then(|season| record.season(season)));
-            Planned::Tv(tv::unmapped(&episode_groups, season, start, episodes, found))
+            // T43-R4: the suggestions follow the order measured for the disc's format.
+            let order = tv::suggest_order(tv::disc_format(disc));
+            Planned::Tv(tv::unmapped(&episode_groups, disc, order, season, start, episodes, found))
         }
     };
     if let Planned::Tv(found) = &mut planned {
@@ -586,6 +591,23 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
     }
 }
 
+/// G1, 8.3 rule 3.5: rule 3's only feature is itself 8.5's play-all shape (a play-all of short parts, or extras longer
+/// than the film), so filing it alone may file the wrong content; the plan is held for review. The mode rule then rips
+/// it directly (T34-R3). A disc TheDiscDB knows as a movie keeps such a feature as an ordinary rival (F4); the owner's
+/// film does not (phase 4 design, part 10).
+fn hold_a_play_all_feature(found: &mut MoviePlan, kind_source: KindSource, play_all_titles: &[u32]) {
+    if kind_source != KindSource::Discdb
+        && found.rule == TitleRule::Structure
+        && matches!(found.features.as_slice(), [feature] if play_all_titles.contains(&feature.title))
+    {
+        let title = found.features[0].title;
+        found.hold_ambiguous(format!(
+            "8.3 rule 3.5: the only feature, title {title}, is a play-all of other titles (8.5), so the plan is held \
+             at 0.60 for review"
+        ));
+    }
+}
+
 /// The evidence sentence (phase 4 design 8.5) for a season session whose entries of the disc being planned were
 /// released: they do not count as taken, so the suggestions start where they began. Def: phase 4 pull request 2.
 pub fn own_entries_do_not_count(session_file: &str) -> String {
@@ -598,18 +620,21 @@ pub const MADE_AGAIN: &str =
 
 /// Ruling T34-R6: the plan made again from `fresh`, the usual work with the owner's answers, and `earlier`, the plan
 /// the titles were ripped by. Kept from `earlier`: every title with its key, order, length, size and source file; the
-/// mode, the kind and its source, the notes and the season session. From `fresh`: the identity, its confidence, its
-/// review reasons (identity_unknown and identity_ambiguous) and the wanted languages, and the evidence, to which
-/// `MADE_AGAIN` is added. With title roles in `answers`: each title's role from them, with the edition name `fresh`
-/// gave it, and `NotWanted` for a title they ignore; the title confidence is 1.00 and the title reasons are gone; a
+/// mode and the notes. From `fresh`: the identity, its confidence, its review reasons (identity_unknown and
+/// identity_ambiguous) and the wanted languages, and the evidence, to which `MADE_AGAIN` is added. With title roles in
+/// `answers`: each title's role from them, with the edition name `fresh` gave it (an episode role gives its season and
+/// numbers), and `NotWanted` for a title they ignore; the title confidence is 1.00 and the title reasons are gone; a
 /// ripped title they do not name is an Err. Without them: the roles, the title confidence and the title reasons
-/// (`earlier`'s reviews less its identity reasons, as `refresh_identity` takes them) stay. Since only `earlier`'s kept
-/// parts and the usual work go in, making it again from its own result gives the same plan.
+/// (`earlier`'s reviews less its identity reasons, as `refresh_identity` takes them) stay, and with a season answer
+/// each episode with no season takes it. The kind (T43-R16) is `answered_kind`'s, with source `Owner`, else
+/// `earlier`'s with its source. The season session is `fresh`'s when the answers hold an identity or a season, else
+/// `earlier`'s. Since only `earlier`'s kept parts and the usual work go in, making it again from its own result gives
+/// the same plan.
 fn made_again(fresh: Plan, earlier: &Plan, answers: Option<&Overrides>) -> Result<Plan, String> {
     let identity_reason = |reason: &ReviewReason| {
         matches!(reason, ReviewReason::IdentityUnknown | ReviewReason::IdentityAmbiguous)
     };
-    let (titles, title_confidence, title_reviews) = match answers.filter(|answers| !answers.titles.is_empty()) {
+    let (mut titles, title_confidence, title_reviews) = match answers.filter(|answers| !answers.titles.is_empty()) {
         Some(answers) => {
             let titles = earlier
                 .titles
@@ -624,14 +649,31 @@ fn made_again(fresh: Plan, earlier: &Plan, answers: Option<&Overrides>) -> Resul
             earlier.reviews.iter().copied().filter(|reason| !identity_reason(reason)).collect(),
         ),
     };
+    // T43-R16: a season answer with no title role fills each episode that has no season.
+    if let Some(season) = answers.filter(|answers| answers.titles.is_empty()).and_then(|answers| answers.season) {
+        for title in &mut titles {
+            if let PlannedRole::Episode(episode) = &mut title.role {
+                episode.season = episode.season.or(Some(season));
+            }
+        }
+    }
+    let (kind, kind_source) = match answers.and_then(answered_kind) {
+        Some(kind) => (kind, KindSource::Owner),
+        None => (earlier.kind, earlier.kind_source),
+    };
+    let session = if answers.is_some_and(|answers| answers.identity.is_some() || answers.season.is_some()) {
+        fresh.session
+    } else {
+        earlier.session.clone()
+    };
     let identity_reviews = fresh.reviews.iter().copied().filter(|reason| identity_reason(reason));
     let reviews = sorted_unique(identity_reviews.chain(title_reviews).collect());
     let mut evidence = fresh.evidence;
     evidence.sentences.push(MADE_AGAIN.to_string());
     Ok(Plan {
         identity: fresh.identity,
-        kind: earlier.kind,
-        kind_source: earlier.kind_source,
+        kind,
+        kind_source,
         titles,
         mode: earlier.mode,
         identity_confidence: fresh.identity_confidence,
@@ -639,9 +681,27 @@ fn made_again(fresh: Plan, earlier: &Plan, answers: Option<&Overrides>) -> Resul
         reviews,
         notes: earlier.notes.clone(),
         wanted: fresh.wanted,
-        session: earlier.session.clone(),
+        session,
         evidence,
     })
+}
+
+/// T43-R16, the kind the owner's answers give a plan made again: TV when every title role but `Ignored` is
+/// `Episodes`, a film when every one is `Feature` or `Cut`, and the kind of the identity answer when they give no such
+/// role; None when they mix the two or give neither, and the earlier plan's kind stays.
+fn answered_kind(answers: &Overrides) -> Option<Kind> {
+    let roles: Vec<&TitleRole> =
+        answers.titles.iter().map(|entry| &entry.role).filter(|role| !matches!(role, TitleRole::Ignored)).collect();
+    if roles.is_empty() {
+        return answers.identity.map(|tmdb| Kind::from(tmdb.kind));
+    }
+    if roles.iter().all(|role| matches!(role, TitleRole::Episodes { .. })) {
+        Some(Kind::Tv)
+    } else if roles.iter().all(|role| matches!(role, TitleRole::Feature | TitleRole::Cut { .. })) {
+        Some(Kind::Movie)
+    } else {
+        None
+    }
 }
 
 /// Ruling T36-R15, the fallback of a plan in copy mode: the plan with mode Direct and its first `max` titles (the
@@ -767,15 +827,26 @@ pub fn refresh_identity(plan: &Plan, lookups: &LookupInputs<'_>, settings: &Sett
     }
 }
 
+/// The evidence sentence of a remembered decision that names no title (a show or a film remembered on a discard,
+/// phase 4 design part 8.4): it gives the identity and the kind, and the titles are planned. Def: phase 4 pull
+/// request 3.
+pub const REMEMBERED_IDENTITY_ONLY: &str = "the remembered decision names the show only: the titles are planned";
+
 /// The roles that replace the planned titles: the owner's Assign titles when it names any title, else the remembered
 /// decision's titles the scan matches (`remembered::apply_titles`) when it matches every one of them that is not
-/// Ignored; None when neither applies. Spec 5, 11.
+/// Ignored; None when neither applies, and None with `REMEMBERED_IDENTITY_ONLY` for a remembered decision that names
+/// no title. Spec 5, 11.
 fn assigned_roles(inputs: &PlanInputs<'_>, sentences: &mut Vec<String>) -> Option<BTreeMap<u32, TitleRole>> {
     if let Some(overrides) = inputs.overrides.filter(|overrides| !overrides.titles.is_empty()) {
         sentences.push("the titles are the owner's Assign titles (spec 11): title confidence 1.00".to_string());
         return Some(overrides.titles.iter().map(|entry| (entry.title, entry.role.clone())).collect());
     }
     let remembered = inputs.remembered?;
+    // Phase 4 design part 8.4: a remembered decision with no title gives the identity and the kind only.
+    if remembered.titles.is_empty() {
+        sentences.push(REMEMBERED_IDENTITY_ONLY.to_string());
+        return None;
+    }
     let roles = crate::remembered::apply_titles(remembered, inputs.disc);
     if roles.is_empty() {
         sentences.push("the remembered decision matches no title of this scan: the titles are planned".to_string());
@@ -1054,9 +1125,10 @@ fn kind_words(kind: Kind) -> &'static str {
     }
 }
 
-/// Why the kind is what it is (8.2, 8.3 rule 3.1).
+/// Why the kind is what it is (phase 4 design part 10, 8.2, 8.3 rule 3.1).
 fn kind_source_words(source: KindSource) -> &'static str {
     match source {
+        KindSource::Owner => "the owner's identity gives the kind (phase 4 design, part 10)",
         KindSource::Discdb => "TheDiscDB states the kind",
         KindSource::Structure => "three or more episode-length groups within 15% of each other",
         KindSource::SeasonMarker => "the disc's name has a season marker",
@@ -2192,6 +2264,45 @@ mod tests {
         assert_eq!(plan.evidence.title_rule, None);
         // TV by its season marker: 8.3 rule 2 is never reached, so no label-rule note (10.2).
         assert_eq!(plan.notes, Vec::<Noted>::new());
+    }
+
+    #[test]
+    fn the_plan_suggests_in_the_order_of_the_discs_format() {
+        // A Blu-ray with no TheDiscDB record whose playlists are not in title order: title 2 plays from 00001.mpls.
+        let disc = made_disc(
+            false,
+            "SHOW_S2_D1",
+            &[
+                made(1, "0:22:00", "5", "00003.mpls", "1", "4000000000", "", ENG),
+                made(2, "0:22:30", "5", "00001.mpls", "2", "4100000000", "", ENG),
+                made(3, "0:23:00", "5", "00002.mpls", "3", "4200000000", "", ENG),
+            ],
+        );
+        let name = disc_name(None, disc.volume_label.as_deref());
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let lookups = LookupInputs { name: name.as_ref(), ..LookupInputs::default() };
+        let plan = run(&inputs(&disc, lookups, &settings, &library));
+        let mut planned: Vec<(u32, Vec<u32>)> = plan
+            .titles
+            .iter()
+            .filter_map(|title| match &title.role {
+                PlannedRole::Episode(episode) => Some((title.title, episode.episodes.clone())),
+                _ => None,
+            })
+            .collect();
+        planned.sort();
+        let groups = kind::groups(&disc, &kind::candidate_filter(&disc, &settings));
+        let order = tv::suggest_order(tv::disc_format(&disc));
+        let mut expected: Vec<(u32, Vec<u32>)> = tv::unmapped(&groups, &disc, order, Some(2), 1, None, None)
+            .episodes
+            .into_iter()
+            .map(|item| (item.title, item.episode.episodes))
+            .collect();
+        expected.sort();
+        assert_eq!(planned, expected);
+        // A Blu-ray's suggestions follow its playlists (T43-R4's table).
+        assert_eq!(order, tv::SuggestOrder::Source);
+        assert_eq!(planned, vec![(1, vec![3]), (2, vec![1]), (3, vec![2])]);
     }
 
     #[test]
@@ -3335,9 +3446,20 @@ mod tests {
         planned_inputs.overrides = Some(&overrides);
         planned_inputs.fingerprint = Some("FP");
         let plan = run(&planned_inputs);
-        assert_eq!(plan.kind, Kind::Tv);
-        // two_rivals is a movie by the 8.2 default; the assigned episodes change the kind, and a sentence says so.
-        assert!(plan.evidence.sentences.contains(&"the assigned titles make the disc TV".to_string()));
+        // two_rivals is a movie by the 8.2 default; the owner's show identity makes it TV first (phase 4 design, part
+        // 10), so the assigned episodes do not change the kind.
+        assert_eq!((plan.kind, plan.kind_source), (Kind::Tv, KindSource::Owner));
+        let owner_sentence = "the disc is TV: the owner's identity gives the kind (phase 4 design, part 10)";
+        let owner_sentence = owner_sentence.to_string();
+        assert!(plan.evidence.sentences.contains(&owner_sentence), "{:?}", plan.evidence.sentences);
+        assert!(!plan.evidence.sentences.contains(&"the assigned titles make the disc TV".to_string()));
+        // Without the identity, the assigned episodes change the kind, and a sentence says so.
+        let roles_only = Overrides { identity: None, ..overrides.clone() };
+        let mut without_identity = inputs(&disc, LookupInputs::default(), &settings, &library);
+        without_identity.overrides = Some(&roles_only);
+        let unnamed = run(&without_identity);
+        assert_eq!((unnamed.kind, unnamed.kind_source), (Kind::Tv, KindSource::Default));
+        assert!(unnamed.evidence.sentences.contains(&"the assigned titles make the disc TV".to_string()));
         assert_eq!(
             plan.titles,
             vec![
@@ -3842,7 +3964,7 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_made_again_keeps_the_mode_the_kind_and_the_notes() {
+    fn a_plan_made_again_keeps_the_mode_and_the_notes_and_takes_the_owners_kind() {
         let disc = two_rival_cuts();
         // An earlier plan whose mode, kind, notes and season session the usual work would not give.
         let mut earlier = two_cuts_first_plan(&disc);
@@ -3853,11 +3975,20 @@ mod tests {
         earlier.session = Some(SeasonSession::new(99, 1, None));
         let identity = Overrides { identity: Some(movie_id(6537)), ..Overrides::default() };
         let roles = title_roles(&[(1, TitleRole::Feature), (2, extended_cut())]);
-        for answers in [identity, roles] {
+        let mixed = title_roles(&[(1, TitleRole::Feature), (2, TitleRole::Episodes { season: 1, episodes: vec![1] })]);
+        // T43-R16: an identity answer with no title role, or film roles, make the plan a film, from the owner; a mix
+        // of film and episode roles keeps the earlier kind. The session is the fresh plan's only with an identity
+        // or a season answer.
+        let cases = [
+            (identity, Kind::Movie, KindSource::Owner, None),
+            (roles, Kind::Movie, KindSource::Owner, earlier.session.clone()),
+            (mixed, Kind::Tv, KindSource::SeasonMarker, earlier.session.clone()),
+        ];
+        for (answers, kind, source, session) in cases {
             let again = made_again(&disc, &earlier, &answers).unwrap();
-            assert_eq!((again.mode, again.kind, again.kind_source), (Mode::Copy, Kind::Tv, KindSource::SeasonMarker));
+            assert_eq!((again.mode, again.kind, again.kind_source), (Mode::Copy, kind, source));
             assert_eq!(again.notes, earlier.notes);
-            assert_eq!(again.session, earlier.session);
+            assert_eq!(again.session, session);
         }
     }
 
@@ -3943,6 +4074,175 @@ mod tests {
         assert_eq!(again.reviews, Vec::<ReviewReason>::new());
         let twice = made_again(&disc, &again, &answers).unwrap();
         assert_eq!(twice, again);
+    }
+
+    /// A made-up Blu-ray without Java named `label`, title `n` (from 1) lasting `minutes[n - 1].0` minutes on playlist
+    /// `0000n.mpls` with the segment map `minutes[n - 1].1`.
+    fn minutes_disc(label: &str, minutes: &[(u32, &str)]) -> Disc {
+        let facts: Vec<(String, String, String)> = minutes
+            .iter()
+            .enumerate()
+            .map(|(at, (length, _))| {
+                let number = at + 1;
+                let duration = format!("{}:{:02}:00", length / 60, length % 60);
+                (duration, format!("{number:05}.mpls"), format!("{number}0000000000"))
+            })
+            .collect();
+        let titles: Vec<Made<'_>> = facts
+            .iter()
+            .zip(minutes)
+            .enumerate()
+            .map(|(at, ((duration, playlist, size), (_, segments)))| {
+                made(at as u32 + 1, duration, "8", playlist, segments, size, "", ENG)
+            })
+            .collect();
+        made_disc(false, label, &titles)
+    }
+
+    /// The plan of `disc` with a remembered decision for `tmdb` that names no title.
+    fn with_identity_only(disc: &Disc, tmdb: TmdbIdentity) -> Plan {
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let remembered = Remembered { fingerprint: "FP".to_string(), tmdb, titles: Vec::new() };
+        let mut planned_inputs = inputs(disc, LookupInputs::default(), &settings, &library);
+        planned_inputs.remembered = Some(&remembered);
+        run(&planned_inputs)
+    }
+
+    #[test]
+    fn a_play_all_group_does_not_make_an_owners_film_tv() {
+        // Groups of 44 and 44 minutes and title 3, the play-all of the two (8.3 rule 3.1's shape).
+        let disc = minutes_disc("MADE_UP", &[(44, "1"), (44, "2"), (88, "1,2")]);
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let before = run(&inputs(&disc, LookupInputs::default(), &settings, &library));
+        assert_eq!((before.kind, before.kind_source), (Kind::Tv, KindSource::PlayAll));
+        // Z4-34: rule 3.1 applies only to a kind from structure and the name; the owner's film stands.
+        let plan = with_identity_only(&disc, movie_id(900402));
+        assert_eq!((plan.kind, plan.kind_source), (Kind::Movie, KindSource::Owner));
+        assert_eq!(plan.identity.tmdb, Some(movie_id(900402)));
+        let identity_only = REMEMBERED_IDENTITY_ONLY.to_string();
+        assert!(plan.evidence.sentences.contains(&identity_only), "{:?}", plan.evidence.sentences);
+        assert!(plan.titles.iter().all(|title| matches!(title.role, PlannedRole::Feature { .. })), "{:?}", plan.titles);
+        // Rule 3.5 is unchanged: the only feature is a play-all of other titles, so the plan is held for review.
+        assert_eq!(plan.title_confidence, 0.60);
+        assert!(plan.reviews.contains(&ReviewReason::TitleAmbiguous), "{:?}", plan.reviews);
+    }
+
+    #[test]
+    fn a_remembered_show_with_no_title_gives_an_unmapped_tv_plan() {
+        // A 125-minute title (longer than an episode, 8.2) and three of 44 minutes.
+        let disc = minutes_disc("MADE_UP", &[(125, "1"), (44, "2"), (44, "3"), (44, "4")]);
+        let plan = with_identity_only(&disc, show_id(900401));
+        assert_eq!((plan.kind, plan.kind_source), (Kind::Tv, KindSource::Owner));
+        assert_eq!(plan.identity.tmdb, Some(show_id(900401)));
+        assert_eq!((plan.identity.step, plan.identity_confidence), (IdentityStep::Remembered, 1.00));
+        assert_eq!(plan.titles.iter().map(|title| title.title).collect::<Vec<_>>(), vec![2, 3, 4]);
+        assert!(plan.titles.iter().all(|title| title.suggested && !title.remembered), "{:?}", plan.titles);
+        assert!(plan.reviews.contains(&ReviewReason::TvUnmapped), "{:?}", plan.reviews);
+        let identity_only = REMEMBERED_IDENTITY_ONLY.to_string();
+        assert!(plan.evidence.sentences.contains(&identity_only), "{:?}", plan.evidence.sentences);
+    }
+
+    #[test]
+    fn a_remembered_film_with_no_title_plans_a_film() {
+        // Three near-equal feature-length groups: TV by structure (8.2) without the owner.
+        let disc = minutes_disc("MADE_UP", &[(100, "1"), (101, "2"), (102, "3")]);
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let before = run(&inputs(&disc, LookupInputs::default(), &settings, &library));
+        assert_eq!((before.kind, before.kind_source), (Kind::Tv, KindSource::Structure));
+        let plan = with_identity_only(&disc, movie_id(900402));
+        assert_eq!((plan.kind, plan.kind_source), (Kind::Movie, KindSource::Owner));
+        assert!(!plan.titles.is_empty());
+        assert!(plan.titles.iter().all(|title| matches!(title.role, PlannedRole::Feature { .. })), "{:?}", plan.titles);
+    }
+
+    #[test]
+    fn the_owners_set_identity_gives_the_kind_of_a_fresh_plan() {
+        let disc = minutes_disc("MADE_UP", &[(100, "1"), (101, "2"), (102, "3")]);
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let answers = Overrides { identity: Some(movie_id(900402)), ..Overrides::default() };
+        let mut planned_inputs = inputs(&disc, LookupInputs::default(), &settings, &library);
+        planned_inputs.overrides = Some(&answers);
+        let plan = run(&planned_inputs);
+        assert_eq!((plan.kind, plan.kind_source), (Kind::Movie, KindSource::Owner));
+        assert_eq!((plan.identity.step, plan.identity.tmdb), (IdentityStep::Reviewed, Some(movie_id(900402))));
+    }
+
+    #[test]
+    fn a_plan_made_again_with_episode_roles_is_tv() {
+        let disc = two_rival_cuts();
+        let first = two_cuts_first_plan(&disc);
+        assert_eq!(first.kind, Kind::Movie);
+        let roles = title_roles(&[
+            (1, TitleRole::Episodes { season: 3, episodes: vec![1] }),
+            (2, TitleRole::Episodes { season: 3, episodes: vec![2] }),
+        ]);
+        let answers = Overrides { identity: Some(show_id(900401)), ..roles };
+        let again = made_again(&disc, &first, &answers).unwrap();
+        assert_eq!((again.kind, again.kind_source), (Kind::Tv, KindSource::Owner));
+        assert_eq!(again.mode, first.mode);
+        assert_eq!(ripped_facts(&again), ripped_facts(&first));
+        assert_eq!(
+            again.titles.iter().map(|title| title.role.clone()).collect::<Vec<_>>(),
+            vec![episode(Some(3), &[1], None), episode(Some(3), &[2], None)]
+        );
+        assert!(again.titles.iter().all(|title| !title.suggested && title.remembered), "{:?}", again.titles);
+        let twice = made_again(&disc, &again, &answers).unwrap();
+        assert_eq!(twice, again);
+    }
+
+    /// The first plan of an unmapped TV scan with no season (`episodes_disc` named "SHOW_D2"): TV by structure.
+    fn unmapped_first_plan(disc: &Disc) -> Plan {
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let plan = run(&inputs(disc, LookupInputs::default(), &settings, &library));
+        assert_eq!((plan.kind, plan.kind_source), (Kind::Tv, KindSource::Structure));
+        plan
+    }
+
+    #[test]
+    fn a_plan_made_again_with_film_roles_is_a_film() {
+        let disc = episodes_disc("SHOW_D2", false);
+        let first = unmapped_first_plan(&disc);
+        let answers = title_roles(&[(1, TitleRole::Feature), (2, TitleRole::Ignored), (3, TitleRole::Ignored)]);
+        let again = made_again(&disc, &first, &answers).unwrap();
+        assert_eq!((again.kind, again.kind_source), (Kind::Movie, KindSource::Owner));
+        assert_eq!(again.mode, first.mode);
+        assert_eq!(
+            again.titles.iter().map(|title| title.role.clone()).collect::<Vec<_>>(),
+            vec![feature(None), PlannedRole::NotWanted, PlannedRole::NotWanted]
+        );
+    }
+
+    #[test]
+    fn a_plan_made_again_with_only_a_season_fills_the_titles_that_have_none() {
+        let disc = episodes_disc("SHOW_D2", false);
+        let first = unmapped_first_plan(&disc);
+        let no_season =
+            |title: &PlannedTitle| matches!(&title.role, PlannedRole::Episode(found) if found.season.is_none());
+        assert!(first.titles.iter().all(no_season));
+        let answers = Overrides { season: Some(2), ..Overrides::default() };
+        let again = made_again(&disc, &first, &answers).unwrap();
+        assert_eq!((again.kind, again.kind_source), (Kind::Tv, KindSource::Structure));
+        assert_eq!(
+            again.titles.iter().map(|title| title.role.clone()).collect::<Vec<_>>(),
+            vec![episode(Some(2), &[1], None), episode(Some(2), &[2], None), episode(Some(2), &[3], None)]
+        );
+        // Still suggestions: only the season was answered.
+        assert!(again.titles.iter().all(|title| title.suggested), "{:?}", again.titles);
+        assert_eq!(ripped_facts(&again), ripped_facts(&first));
+    }
+
+    #[test]
+    fn a_plan_made_again_with_only_not_wanted_keeps_its_kind() {
+        let disc = episodes_disc("SHOW_D2", false);
+        let first = unmapped_first_plan(&disc);
+        let answers = title_roles(&[(1, TitleRole::Ignored), (2, TitleRole::Ignored), (3, TitleRole::Ignored)]);
+        let again = made_again(&disc, &first, &answers).unwrap();
+        assert_eq!((again.kind, again.kind_source), (Kind::Tv, KindSource::Structure));
+        assert!(again.titles.iter().all(|title| title.role == PlannedRole::NotWanted), "{:?}", again.titles);
+        // With an identity as well, the identity's kind decides.
+        let answers = Overrides { identity: Some(movie_id(900402)), ..answers };
+        let again = made_again(&disc, &first, &answers).unwrap();
+        assert_eq!((again.kind, again.kind_source), (Kind::Movie, KindSource::Owner));
     }
 
     #[test]

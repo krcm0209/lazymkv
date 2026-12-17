@@ -1,36 +1,67 @@
 use std::io::{BufRead, BufReader, Write};
 
+use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_dev::Args;
 use serde_json::{json, Value};
 
 use crate::engine_cmds::ENGINE_COMMANDS;
 use crate::{argument_error, Env};
 
+use super::identity::{kind_word, typed_identity};
 use super::peer::Peer;
 use super::{discarded, Session, NOTHING_CHANGED};
 
 impl Session<'_> {
     /// `x`: asks the engine what a discard deletes, asks the owner to type `discard`, and only then sends it.
     pub(super) fn discard(&mut self) -> i32 {
-        discard_job(&mut self.peer, &self.job, Some(&mut self.input), &mut *self.out, &mut *self.err)
+        discard_job(&mut self.peer, &self.job, None, Some(&mut self.input), &mut *self.out, &mut *self.err)
+    }
+
+    /// `r`, confirmed (T43-R23, T43-E46): as `x`, the engine's preview and the typed word, and only then `discard`
+    /// with the identity to remember; it says the first half of sentence 29. A word that is not `discard` sends
+    /// nothing, as at `x`; the engine's refusal (sentence 29's second half) is printed as any refusal is.
+    pub(super) fn discard_remembering(&mut self) -> i32 {
+        let remember = self.remembers();
+        discard_job(&mut self.peer, &self.job, remember, Some(&mut self.input), &mut *self.out, &mut *self.err)
+    }
+
+    /// The identity `r` remembers (T43-R23): the one the owner picked in this run, else the one the sheet is built
+    /// for, on a held job whose scan lists a title of the sheet's kind that was not ripped (`ReviewDoc.not_ripped`);
+    /// None where `r` is not offered.
+    pub(super) fn remembers(&self) -> Option<TmdbIdentity> {
+        let identity = self.picked.or(self.built.identity);
+        identity.filter(|_| !self.filed() && !self.after_copy() && self.doc.not_ripped > 0)
     }
 }
 
-/// `lazymkvctl discard JOB [--yes]` (`argv[0]` is `discard`): frees a job's data. At a terminal it asks the engine
-/// what a discard deletes, asks the owner to type `discard`, and only then sends it; with `--yes` it sends only
+/// The argument error of a `--remember` that is not an identity.
+fn not_an_identity(given: &str) -> String {
+    format!("--remember takes \"movie\" or \"tv\" and a TMDb ID, as in \"tv 900401\", not \"{given}\"")
+}
+
+/// `lazymkvctl discard JOB [--yes] [--remember "KIND ID"]` (`argv[0]` is `discard`): frees a job's data, and with
+/// `--remember` stores the identity for the job's disc (phase 4 design, parts 8.4 and 12). At a terminal it asks the
+/// engine what a discard deletes, asks the owner to type `discard`, and only then sends it; with `--yes` it sends only
 /// `discard`. Without a terminal and without `--yes` nothing is sent. Exits 0 when the engine accepted or the owner
-/// did not type the word; 1 when the engine refused; 2 for an argument error; 4 when no engine answered.
+/// did not type the word; 1 when the engine refused; 2 for an argument error, a `--remember` that is not `movie` or
+/// `tv` and a TMDb ID included; 4 when no engine answered.
 pub(crate) fn discard(argv: &[String], env: Env) -> i32 {
     let Env { connector, stdin, out, err, interactive, .. } = env;
-    let mut args = Args::new(&argv[1..], &["--yes"]);
+    let mut args = Args::new(&argv[1..], &["--yes", "--remember"]);
     let yes = args.switch("--yes");
-    let parsed = args.positionals().and_then(|mut left| match left.len() {
-        0 => Err("the following arguments are required: JOB".to_string()),
-        1 => Ok(left.remove(0)),
-        _ => Err(format!("unrecognized arguments: {}", left[1..].join(" "))),
+    let remember = args.flag("--remember").and_then(|given| match given {
+        Some(given) => typed_identity(&given).map(Some).ok_or_else(|| not_an_identity(&given)),
+        None => Ok(None),
     });
-    let job = match parsed {
-        Ok(job) if yes || interactive => job,
+    let parsed = remember.and_then(|remember| {
+        args.positionals().and_then(|mut left| match left.len() {
+            0 => Err("the following arguments are required: JOB".to_string()),
+            1 => Ok((left.remove(0), remember)),
+            _ => Err(format!("unrecognized arguments: {}", left[1..].join(" "))),
+        })
+    });
+    let (job, remember) = match parsed {
+        Ok(given) if yes || interactive => given,
         Ok(_) => {
             let message = "discard asks you to type the word discard, which needs a terminal; to discard without \
                            asking, add --yes";
@@ -50,12 +81,19 @@ pub(crate) fn discard(argv: &[String], env: Env) -> i32 {
         }
     };
     let mut input = BufReader::new(stdin);
-    discard_job(&mut peer, &job, if yes { None } else { Some(&mut input) }, out, err)
+    discard_job(&mut peer, &job, remember, if yes { None } else { Some(&mut input) }, out, err)
 }
 
-/// The discard of `job` on `peer`: with `input`, the preview and the question first, and nothing is sent unless the
-/// owner types the word; without it (`--yes`), `discard` alone.
-fn discard_job(peer: &mut Peer, job: &str, input: Option<&mut dyn BufRead>, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+/// The discard of `job` on `peer`, remembering `remember` when given: with `input`, the preview and the question
+/// first, and nothing is sent unless the owner types the word; without it (`--yes`), `discard` alone.
+fn discard_job(
+    peer: &mut Peer,
+    job: &str,
+    remember: Option<TmdbIdentity>,
+    input: Option<&mut dyn BufRead>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
     if let Some(input) = input {
         let preview = match peer.ask("discard_preview", json!({"job": job})) {
             Ok(preview) => preview,
@@ -66,13 +104,40 @@ fn discard_job(peer: &mut Peer, job: &str, input: Option<&mut dyn BufRead>, out:
             return 0;
         }
     }
-    match peer.ask("discard", json!({"job": job})) {
+    send_discard(peer, job, remember, out, err)
+}
+
+/// Sends `discard` for `job`, with `remember` when given, and says what the engine's `ok` means: the rip is deleted,
+/// or with an identity the first half of sentence 29.
+fn send_discard(
+    peer: &mut Peer,
+    job: &str,
+    remember: Option<TmdbIdentity>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    let mut payload = json!({"job": job});
+    if let Some(identity) = remember {
+        payload["remember"] = serde_json::to_value(identity).expect("an identity serialises");
+    }
+    match peer.ask("discard", payload) {
         Ok(_) => {
-            let _ = writeln!(out, "{}", discarded(job));
+            let said = remember.map_or_else(|| discarded(job), remembered);
+            let _ = writeln!(out, "{said}");
             0
         }
         Err(failure) => failure.report(err),
     }
+}
+
+/// Sentence 29's first half: the disc is remembered as `identity`, and is planned as its kind when put in again.
+fn remembered(identity: TmdbIdentity) -> String {
+    let planned = if identity.kind == TmdbKind::Tv { "a show" } else { "a film" };
+    format!(
+        "Discarded. The disc is remembered as {} {}: put it in again and it is planned as {planned}.",
+        kind_word(identity.kind),
+        identity.id
+    )
 }
 
 /// A size in decimal gigabytes with one decimal, as `41.3 GB`.

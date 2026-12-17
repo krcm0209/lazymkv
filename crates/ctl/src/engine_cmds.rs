@@ -23,7 +23,7 @@ pub(crate) const ENGINE_COMMANDS: [(&str, &str); 14] = [
     ("selftest", "selftest"),
     ("retry", "retry JOB"), ("cancel", "cancel JOB"), ("rip-again", "rip-again JOB"), ("approve", "approve JOB"),
     ("stop", "stop [--force]"), ("review", "review JOB [--all] [--json] [--answer ID=WORD ...] [--yes]"),
-    ("discard", "discard JOB [--yes]"),
+    ("discard", "discard JOB [--yes] [--remember \"KIND ID\"]"),
     ("sessions", "sessions | sessions close ID | sessions forget ID"),
 ];
 

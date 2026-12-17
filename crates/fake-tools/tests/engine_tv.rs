@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 
 use common::Client;
 use lazymkv_clients::{record_url, season_url};
-use lazymkv_core::ipc::Reply;
 use lazymkv_core::job::{Event, NotifyEvent};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::lookup::IdentityStep;
@@ -211,24 +210,27 @@ fn decided(h: &Harness, id: &str) -> bool {
     done || h.record(id).titles.iter().any(|title| title.decision.is_some())
 }
 
-/// The sentence 1 the titles point of an `episode_unlisted` hold starts with (T42-R2).
-const UNLISTED_HEAD: &str = "Titles: TheDiscDB gives an episode number that TMDb's season does not list.";
+/// The start of the episodes point of a show's sheet with three ripped titles (sentence 5 of phase 4 pull request 3),
+/// then sentence 1 of an `episode_unlisted` hold (T42-R2).
+const UNLISTED_HEAD: &str = "Episodes: 3 titles are long enough to be episodes. TheDiscDB gives an episode number \
+                             that TMDb's season does not list.";
 /// Sentence 2 of `tv-mapped-unlisted`: the fourth episode is not among the three the season answer lists.
 const UNLISTED_LINE: &str = "t02-00803: season 1, episode 4; TMDb lists 3 episodes in season 1.";
 
-/// Asserts the job is held for `episode_unlisted` alone, that its review document is Task 2's golden shape, and that
-/// nothing was filed under the Shows folder.
+/// Asserts the job is held for `episode_unlisted` alone, that its review document is a show's sheet whose episodes
+/// point can be answered, with one episode item per title (phase 4 pull request 3, Task 4), and that nothing was filed
+/// under the Shows folder.
 fn assert_held_for_the_unlisted_episode(h: &Harness, id: &str) {
     assert_eq!(h.state_of(id), "NeedsReview", "{:?}", h.record(id).message);
     assert_eq!(review_reasons(h, id), [vec![ReviewReason::EpisodeUnlisted]]);
     let mut c = Client::open(h);
     c.snapshot();
     let doc: ReviewDoc = serde_json::from_value(c.ok("review", json!({"job": id}))).expect("a review document");
-    assert_eq!(doc.only_discard, None);
     assert_eq!(doc.points.len(), 1, "{:?}", doc.points);
     let point = &doc.points[0];
     assert_eq!((point.kind, point.reasons.clone()), (PointKind::Titles, vec![ReviewReason::EpisodeUnlisted]));
-    assert!(!point.answerable && point.items.is_empty(), "{point:?}");
+    let items = ["t00-00801 episode", "t01-00802 episode", "t02-00803 episode"];
+    assert!(point.answerable && point.items == items, "{point:?}");
     assert!(point.sentence.starts_with(UNLISTED_HEAD), "{}", point.sentence);
     assert!(point.sentence.ends_with(UNLISTED_LINE), "{}", point.sentence);
     for name in names_in(&h.shows()) {
@@ -697,6 +699,21 @@ fn the_second_discs_scan_differs_from_the_first_in_its_volume_name_only() {
     assert!(from.starts_with("CINFO:32,") && to.starts_with("CINFO:32,"), "{differ:?}");
 }
 
+/// `tv-unknown-season-d2`'s `scan-d2-named.txt` is `tv-mapped-season-d2`'s `scan-d2.txt` with the volume name
+/// (`CINFO:32`) changed, and nothing else, so the unknown second disc keeps the first disc's titles.
+#[test]
+fn the_unknown_second_discs_scan_differs_from_the_mapped_ones_in_its_volume_name_only() {
+    let scenarios = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios");
+    let mapped = fs::read_to_string(scenarios.join("tv-mapped-season-d2/scan-d2.txt")).unwrap();
+    let named = fs::read_to_string(scenarios.join("tv-unknown-season-d2/scan-d2-named.txt")).unwrap();
+    let (mapped, named): (Vec<&str>, Vec<&str>) = (mapped.lines().collect(), named.lines().collect());
+    assert_eq!(mapped.len(), named.len());
+    let differ: Vec<(&str, &str)> = mapped.iter().zip(&named).filter(|(a, b)| a != b).map(|(a, b)| (*a, *b)).collect();
+    assert_eq!(differ.len(), 1, "{differ:?}");
+    let (from, to) = differ[0];
+    assert!(from.starts_with("CINFO:32,") && to.starts_with("CINFO:32,"), "{differ:?}");
+}
+
 /// Inserts `SECOND` in tok1, waits until its job ends (Filed, NeedsReview or Failed) and settles: the job's ID.
 fn run_second(h: &Harness) -> String {
     h.insert("tok1", SECOND);
@@ -861,28 +878,6 @@ fn a_filed_tv_disc_ripped_again_collides_and_keeps_its_session() {
     assert_eq!(files_under(&h.shows()).len(), 3, "{:?}", files_under(&h.shows()));
 }
 
-/// Sends `words` as a `command`, runs the words the relay gave the stand-in lazymkvctl through the real `lazymkv-dev`,
-/// requires exit 0 and gives its output as JSON with those words (as compare_job.rs's `saved`).
-fn relayed(h: &Harness, id: &str, words: &[&str]) -> (Value, Vec<String>) {
-    let mut c = Client::open(h);
-    c.snapshot();
-    let (_, reply) = c.command(words);
-    assert_eq!(reply, Reply::Ok { id: Some(1), result: json!({"exit_code": 0}) });
-    let ctl = h.spawns().into_iter().filter(|spawn| spawn.program.file_stem().is_some_and(|stem| stem == "lazymkvctl"));
-    let spawned = ctl.last().expect("a lazymkvctl spawn").args;
-    let ctx = Ctx::for_test(&h.job_dir(id));
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    let code = lazymkv_dev::dispatch(&ctx, &spawned, &mut out, &mut err);
-    assert_eq!((code, String::from_utf8(err).unwrap()), (0, String::new()), "{spawned:?}");
-    (serde_json::from_slice(&out).unwrap(), spawned)
-}
-
-/// The words hold `--sessions` and the job folder's sessions.json (T42-R20).
-fn hands_on_the_sessions(h: &Harness, id: &str, words: &[String]) -> bool {
-    let at = words.iter().position(|word| word == "--sessions");
-    at.is_some_and(|at| words[at + 1] == h.job_dir(id).join("sessions.json").display().to_string())
-}
-
 /// T42-R10, T42-R20 (design part 12, Z4-18): the second disc's job read the first disc's session. Its relayed
 /// `plan --job` gives the plan in its state.json, and each relayed `decide --job --title` gives its decide.json
 /// without the engine's two extra keys; each relayed command was handed the job's sessions.json.
@@ -898,12 +893,12 @@ fn a_tv_job_records_and_replays_with_its_sessions() {
     let copy: Value = serde_json::from_str(&job_file(&h, &second, "sessions.json")).unwrap();
     assert_eq!(copy["sessions"].as_array().map(Vec::len), Some(1), "the job read the first disc's session");
     let state: Value = serde_json::from_str(&job_file(&h, &second, "state.json")).unwrap();
-    let (plan, words) = relayed(&h, &second, &["plan", "--job", &second]);
-    assert!(hands_on_the_sessions(&h, &second, &words), "{words:?}");
+    let (plan, words) = common::relayed(&h, &second, &["plan", "--job", &second]);
+    assert!(common::hands_on_the_sessions(&h, &second, &words), "{words:?}");
     assert_eq!(plan["plan"], state["plan"]);
     for key in EPISODE_KEYS {
-        let (decided, words) = relayed(&h, &second, &["decide", "--job", &second, "--title", key]);
-        assert!(hands_on_the_sessions(&h, &second, &words), "{words:?}");
+        let (decided, words) = common::relayed(&h, &second, &["decide", "--job", &second, "--title", key]);
+        assert!(common::hands_on_the_sessions(&h, &second, &words), "{words:?}");
         let mut own: Value = serde_json::from_str(&job_file(&h, &second, &format!("{key}/decide.json"))).unwrap();
         let object = own.as_object_mut().unwrap();
         for extra in ["audio_rule_version", "lazymkv_version"] {

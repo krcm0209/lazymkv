@@ -70,8 +70,8 @@ use crate::arrival::{chain_inputs, round_inputs};
 use crate::file_phase::{
     engine_decide_inputs, is_own, job_menu, library_facts, library_unread, lookup_word, move_aside, own_files,
     partial_path, place_with, planned_again, put_back_landing, put_back_with, read_back_inputs, refetch_stale,
-    refreshed_plan, replaced_dir, settle_earlier, settle_unless_filed_there, settle_unwanted, staged_text, Earlier,
-    NotPlaced, OwedCheck, Placed, Refetched, RenameFn,
+    refreshed_plan, remove_emptied, replaced_dir, settle_earlier, settle_unless_filed_there, settle_unwanted,
+    staged_text, Earlier, NotPlaced, OwedCheck, Placed, Refetched, RenameFn,
 };
 use crate::menu_keep::{apply_note, hand_over, keep_for_job, NoteChange};
 use crate::menu_map::{disc_id_of, make_for_job, AgentSeam};
@@ -3887,10 +3887,11 @@ impl Step<'_> {
     /// the title is filed at `filed`. None, or the same path (`settings::same_path`), does nothing. Otherwise `reach`
     /// of the earlier file's library root (`root_holding`) is asked first, so a share that does not answer is never
     /// read as a file gone; then `file_phase::settle_earlier`. `Deleted` writes the job.log line `<key>: deleted the
-    /// job's earlier file <old path>; the title is now filed as <new path>`. `Kept(why)` and a root that does not
-    /// answer write `<key>: the earlier file <old path> was left where it is: <why>` and post the note `old_file_kept`
-    /// with that sentence as its detail. None of these fails the step; Err is only the cancelled result.
-    /// Def: T33-10.
+    /// job's earlier file <old path>; the title is now filed as <new path>`, and the folders that delete left empty are
+    /// removed (`remove_emptied_folders`, Z4-16). `Kept(why)` and a root that does not answer write `<key>: the earlier
+    /// file <old path> was left where it is: <why>` and post the note `old_file_kept` with that sentence as its
+    /// detail. None of these fails the step; Err is only the cancelled result. Def: T33-10. Changed: phase 4 pull
+    /// request 3, Task 9.
     ///
     /// T34-R15: an earlier path that is the final path of another wanted title in this run, one of `finals`, is never
     /// read or deleted, and no share is asked: `filed_there_line` is written in job.log and no note is posted.
@@ -3922,6 +3923,7 @@ impl Step<'_> {
             Earlier::Deleted => {
                 let new = &filed.path;
                 self.log(&format!("{key}: deleted the job's earlier file {old}; the title is now filed as {new}"));
+                self.remove_emptied_folders(key, old);
             }
             // Ruling T33-E20: a file that is gone gets no note, which could name a file this job itself deleted.
             Earlier::Gone => {
@@ -3943,12 +3945,13 @@ impl Step<'_> {
     /// at the final path of a wanted title in this run, one of `finals` (`filed_there_line` in job.log, no note, no
     /// share asked). Otherwise `reach` of the library root holding it (`root_holding`, else `job_root`) is asked, then
     /// `settle_unwanted`: `Deleted` writes sentence 23, `<key>: the title is no longer wanted; deleted the file the job
-    /// had filed for it, <path>`; `Gone` writes `<key>: the title is no longer wanted; the file the job had filed for
-    /// it, <path>, is no longer there` and no note; `Kept(why)` and a root that does not answer write sentence 23's
-    /// second form, `<key>: the title is no longer wanted; its filed file <path> was left where it is: <why>`, and post
-    /// the note `old_file_kept` with it. A title filed before `in_library` existed has `filed` and no `in_library`:
-    /// its file is left and job.log gets `<key>: the title is no longer wanted; its filed file <path> was left where it
-    /// is: <FILED_BEFORE>`, with no note (the whole-branch review's B4). Then the title's `filed` and `in_library` are
+    /// had filed for it, <path>`, and removes the folders that delete left empty (`remove_emptied_folders`, Z4-16);
+    /// `Gone` writes `<key>: the title is no longer wanted; the file the job had filed for it, <path>, is no longer
+    /// there` and no note; `Kept(why)` and a root that does not answer write sentence 23's second form, `<key>: the
+    /// title is no longer wanted; its filed file <path> was left where it is: <why>`, and post the note
+    /// `old_file_kept` with it. A title filed before `in_library` existed has `filed` and no `in_library`: its file is
+    /// left and job.log gets `<key>: the title is no longer wanted; its filed file <path> was left where it is:
+    /// <FILED_BEFORE>`, with no note (the whole-branch review's B4). Then the title's `filed` and `in_library` are
     /// cleared, in every case.
     ///
     /// The controller's second resolution of Task 8: T34-R5 gives such a title no partial file, but a hold at filing
@@ -3958,7 +3961,8 @@ impl Step<'_> {
     /// job.log line `<key>: the title is no longer wanted; deleted its partial file <path>`. A share that does not
     /// answer, or a delete that fails, is one job.log line and leaves it.
     ///
-    /// None of these fails the step; Err is only the cancelled result. Def: phase 3 pull request 4, Task 8.
+    /// None of these fails the step; Err is only the cancelled result. Def: phase 3 pull request 4, Task 8. Changed:
+    /// phase 4 pull request 3, Task 9.
     fn settle_not_wanted(&self, key: &str, job_root: &str, finals: &[(String, String)]) -> Result<(), StepResult> {
         let title = self.job.record.titles.iter().find(|title| title.key == key);
         let recorded = title.and_then(|title| title.in_library.clone());
@@ -3973,6 +3977,7 @@ impl Step<'_> {
                 Err(other) => self.log(&filed_there_line(key, old, &other)),
                 Ok(Earlier::Deleted) => {
                     self.log(&format!("{key}: {NO_LONGER_WANTED}; deleted the file the job had filed for it, {old}"));
+                    self.remove_emptied_folders(key, old);
                 }
                 // Ruling T33-E20: a file that is gone gets no note, which could name a file this job itself deleted.
                 Ok(Earlier::Gone) => {
@@ -4045,12 +4050,37 @@ impl Step<'_> {
     /// The library root that holds `path`: the configured `movies_root` or `tv_root` it is inside (`path_inside`),
     /// else `fallback` (ruling T33-E14). Def: T33-10.
     fn root_holding<'a>(&'a self, path: &str, fallback: &'a str) -> &'a str {
+        self.library_roots().find(|root| path_inside(path, root)).unwrap_or(fallback)
+    }
+
+    /// The job's configured library roots (`configured_root`), `movies_root` first, then `tv_root`: the one list
+    /// `root_holding` and `remove_emptied_folders` read. Def: phase 4 pull request 3, Task 9.
+    fn library_roots(&self) -> impl Iterator<Item = &str> {
         let settings = &self.job.settings;
         [settings.movies_root.as_deref(), settings.tv_root.as_deref()]
             .into_iter()
             .flatten()
-            .find(|root| configured_root(Some(root)).is_some() && path_inside(path, root))
-            .unwrap_or(fallback)
+            .filter(|root| configured_root(Some(root)).is_some())
+    }
+
+    /// Z4-16, T43-R20: the folders the deletion of the job's own file `old` left empty, removed by
+    /// `file_phase::remove_emptied` below the library root that holds it, whatever the job's kind is now. That root is
+    /// the deepest configured `movies_root` or `tv_root` that `old` is inside, so a Shows folder set inside the Movies
+    /// folder is a root too and is never removed. A file inside neither removes nothing. Each removed folder is the
+    /// job.log line `<key>: removed the empty folder <folder>` (sentence 30); an error other than a folder that holds
+    /// something or is gone is `<key>: the folder <folder> was left: <error>` and fails nothing. It runs on the file
+    /// phase's worker, right after the delete. Def: phase 4 pull request 3, Task 9.
+    fn remove_emptied_folders(&self, key: &str, old: &str) {
+        let Some(root) = deepest_root(self.library_roots(), old) else { return };
+        let old = Path::new(old);
+        let (removed, error) = remove_emptied(old, Path::new(root));
+        for folder in &removed {
+            self.log(&format!("{key}: removed the empty folder {}", folder.display()));
+        }
+        let left = removed.last().map_or(old.parent(), |folder| folder.parent());
+        if let (Some(error), Some(left)) = (error, left) {
+            self.log(&format!("{key}: the folder {} was left: {error}", left.display()));
+        }
     }
 
     /// Records the file at `named`'s path as the title `key`'s filed file: its path, size and modification time (design
@@ -4185,10 +4215,31 @@ fn staging_health_of(shares: &dyn ShareConnector, staging: &str) -> StagingHealt
     StagingHealth { unanswered, out_of_space }
 }
 
+/// The deepest of `roots` that `path` is inside (`path_inside`): the one inside every other root that holds `path`,
+/// so a Shows folder set inside the Movies folder is the root of a file under it (T43-E45). None when no root holds
+/// `path`. Def: the final review's fix wave (from `remove_emptied_folders`).
+fn deepest_root<'a>(roots: impl Iterator<Item = &'a str>, path: &str) -> Option<&'a str> {
+    let holding: Vec<&str> = roots.filter(|root| path_inside(path, root)).collect();
+    holding.iter().copied().find(|root| holding.iter().all(|other| path_inside(root, other)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use lazymkv_core::testsupport::{default_profile_xml, ustar_build, Scratch, ScratchExt};
+
+    /// Engine M8 (T43-E45): with the Shows folder set inside the Movies folder, a file under the Shows folder has the
+    /// Shows folder as its root, in either order of the two, so the Shows folder is never removed as a film's folder.
+    #[test]
+    fn the_deepest_root_holding_a_path_is_its_root() {
+        let (movies, shows) = ("M:/Media", "M:/Media/Shows");
+        let episode = "M:/Media/Shows/Made Up (2005)/Season 01/Made Up (2005) - S01E01.mkv";
+        assert_eq!(deepest_root([movies, shows].into_iter(), episode), Some(shows));
+        assert_eq!(deepest_root([shows, movies].into_iter(), episode), Some(shows));
+        let film = "M:/Media/Made Up (2001)/Made Up (2001).mkv";
+        assert_eq!(deepest_root([movies, shows].into_iter(), film), Some(movies));
+        assert_eq!(deepest_root([movies, shows].into_iter(), "N:/Elsewhere/f.mkv"), None);
+    }
 
     /// A staging share's health for these tests: answering, or not answering with sentence 13 for `S` (gone).
     fn health(share_healthy: bool, out_of_space: bool) -> StagingHealth {

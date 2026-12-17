@@ -826,7 +826,14 @@ fn a_request_whose_document_cannot_be_built_is_taken_and_engine_log_says_why() {
         captured_unix: 7,
     };
     let record = new_record("abc-1", &meta, "tok0", 7);
-    assert_eq!(kept_or_discarded(&store, &record, &job.0), Ok(()));
+    let facts = DocFacts {
+        settings: Settings::default(),
+        with: ReviewWith::default(),
+        tmdb: None,
+        sessions: Vec::new(),
+        session_order: Vec::new(),
+    };
+    assert_eq!(kept_or_discarded(&store, &record, &job.0, &facts), Ok(()));
     let missing = fs::read(job.0.join("scan.txt")).unwrap_err();
     let line = format!(
         "abc-1: the review document could not be built to check the request: {}: {missing}",

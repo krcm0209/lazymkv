@@ -152,9 +152,8 @@ fn the_review_of_two_rivals_holds_a_title_item_for_each() {
     assert!(items.clone().all(|item| item.kind != ItemKind::Collision), "{:?}", doc.titles);
     assert!(doc.points.iter().all(|point| point.kind != PointKind::Collision), "{:?}", doc.points);
     let title = "Synthetic Movie".to_string();
-    let film = IdentityCandidate { kind: TmdbKind::Movie, id: 900001, title, year: Some(2001) };
+    let film = IdentityCandidate { kind: TmdbKind::Movie, id: 900001, title, year: Some(2001), last_filed: false };
     assert_eq!(doc.identity.candidates, [film]);
-    assert_eq!(doc.only_discard, None);
 }
 
 /// The answer that makes title 0 of the rivals the film and title 1 the cut "Extended Cut".
@@ -434,8 +433,8 @@ fn an_approval_as_it_stands_holds_two_rivals_again() {
     assert!(!h.library().join("Synthetic Movie (2001) {tmdb-900001}").exists());
 }
 
-/// T34-R10: a TV job that cannot be filed refuses an approval with sentence 19 and keeps its rips; a discard is still
-/// taken.
+/// T43-R12 (phase 4 pull request 3, Task 5): an unmapped TV job whose lines are suggestions refuses an approval as
+/// it stands with sentence 24 and keeps its rips; a discard is still taken.
 #[test]
 fn an_unmapped_tv_job_refuses_an_approval_and_keeps_its_rips() {
     let h = harness(&["movie-direct", "movie-direct-no-identity", "tv-direct-unmapped"]);
@@ -445,9 +444,8 @@ fn an_unmapped_tv_job_refuses_an_approval_and_keeps_its_rips() {
     let before = h.transitions(&id);
     let mut c = Client::open(&h);
     c.snapshot();
-    let refusal = format!(
-        "job {id} is a TV disc: lazymkv cannot file episodes yet, so it can only be kept as it is or discarded"
-    );
+    let refusal =
+        format!("job {id} has titles with no episode number yet. Answer them with: lazymkvctl review {id}");
     assert_eq!(c.err("review_action", json!({"job": id, "action": "approve"})), refusal);
     h.settle();
     assert_eq!(h.state_of(&id), "NeedsReview");
@@ -915,21 +913,34 @@ fn an_identity_answer_without_a_token_is_refused() {
     assert_unchanged(&h, &id, &transitions, &files);
 }
 
-/// Sentence 17 (question 1): a TV identity is refused by the checks on the owner thread, before TMDb is asked.
+/// T43-R13 (phase 4 pull request 3, Task 7; it replaces sentence 17, which refused a TV identity on the owner thread):
+/// a TV identity is taken now, so the engine asks TMDb for the show before the approval is taken. An identity alone
+/// leaves the titles with no episode number (sentence 24), so the answer gives each one. TMDb has no such show, so the
+/// approval is refused with sentence 18 and nothing is changed.
 #[test]
-fn a_tv_identity_is_refused_before_tmdb_is_asked() {
+fn a_tv_identity_is_fetched_before_the_approval_is_taken() {
     let h = harness(&["movie-direct", "movie-direct-no-identity"]);
     let (id, transitions, files) = held_with_no_identity(&h);
+    let url = lazymkv_clients::record_url(TmdbIdentity { kind: TmdbKind::Tv, id: 900013 });
+    h.http().answer(&url, 404, b"");
     let mut c = Client::open(&h);
     c.snapshot();
-    let show = json!({"identity": {"kind": "tv", "id": 900013}});
+    // Every title is given an episode, so the sheet's checks pass and the show is what is left to check.
+    let titles: Vec<serde_json::Value> = h
+        .record(&id)
+        .titles
+        .iter()
+        .enumerate()
+        .map(|(at, title)| json!({"title": title.scan_title, "role": "episodes", "season": 1, "episodes": [at + 1]}))
+        .collect();
+    let show = json!({"identity": {"kind": "tv", "id": 900013}, "titles": titles});
     assert_eq!(
         c.err("review_action", json!({"job": id, "action": "approve", "overrides": show})),
-        "lazymkv cannot file a TV show yet, so a TV identity is not taken"
+        "TMDb has no tv 900013; nothing was changed"
     );
     let shows: Vec<String> =
         h.http().requests().into_iter().map(|(url, _)| url).filter(|url| url.contains("/tv/")).collect();
-    assert!(shows.is_empty(), "{shows:?}");
+    assert_eq!(shows, [url]);
     assert_unchanged(&h, &id, &transitions, &files);
 }
 
@@ -1035,7 +1046,9 @@ fn a_job_with_two_plausible_films_is_given_the_second_and_filed() {
     let mut c = Client::open(&h);
     c.snapshot();
     let doc: ReviewDoc = serde_json::from_value(c.ok("review", json!({"job": id}))).expect("a review document");
-    let film = |id, year| IdentityCandidate { kind: TmdbKind::Movie, id, title: "Synthetic Movie".into(), year };
+    let film = |id, year| {
+        IdentityCandidate { kind: TmdbKind::Movie, id, title: "Synthetic Movie".into(), year, last_filed: false }
+    };
     assert_eq!(doc.identity.candidates, [film(900001, Some(2001)), film(900002, Some(1961))]);
     let words = [(lazymkv_core::review_doc::IDENTITY_ID.to_string(), "2".to_string())];
     let answers = lazymkv_core::review_doc::answers_of(&doc, &words).unwrap_or_else(|message| panic!("{message}"));

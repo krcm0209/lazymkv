@@ -7,7 +7,9 @@
 //! `state.json` and `scan.txt`, builds the document with `review_doc::build` and prints `review_doc::render` of it to
 //! standard output. It looks at no share and writes nothing: no staged file, no collision and no library file is
 //! known to it (`staged`, `collisions` and `nothing_at` are empty). The folder's `tmdb-search.json`, when it reads,
-//! gives the identity's list (`job_search`). `--text DIR` is one title's OCR reading,
+//! gives the identity's list (`job_search`); its `tmdb-record.json` gives a show's season (`job_record`), and its
+//! `settings.json` the settings the job started with (`job_settings`). No season session is known to it, so a show's
+//! suggestions start at episode 1. `--text DIR` is one title's OCR reading,
 //! `DIR/sub-<n>.ocr.jsonl`, and is for a job with one title: it is read for every title of the job, so a job with
 //! several would show the first title's lines on the others. It gives each subtitle stream its lines (`subtitle_lines`
 //! over the title's label folder of the job folder), with the streams the label's `subs-ocr/summary.json` records as
@@ -23,18 +25,20 @@ use std::path::Path;
 
 use lazymkv_core::disc::{disc, Disc};
 use lazymkv_core::job::{Held, State};
-use lazymkv_core::lookup::tmdb::{parse_search, TmdbSearch};
+use lazymkv_core::lookup::tmdb::{parse_search, TmdbRecord, TmdbSearch};
 use lazymkv_core::record::{check_format, JobRecord, JOB_FORMAT};
-use lazymkv_core::review_doc::{self, DocInputs, RipCheck};
+use lazymkv_core::review_doc::{self, DocInputs, ReviewWith, RipCheck};
 use lazymkv_core::robot::parse;
 use lazymkv_core::recording::files::{read_jsonl, rip_label, MkvmergeIdent};
 use lazymkv_core::recording::{read_text, text_mode, Encoding, Errors, Tree};
 use lazymkv_core::reconcile::RIP_LOG_NAMES;
+use lazymkv_core::settings::Settings;
 use lazymkv_core::review_doc::sample_lines;
 use lazymkv_core::subtitle::text::ocr_records;
 use lazymkv_core::verify::{by_scan_stream, selected_streams, subs_index, subs_streams, verify_rip};
 
 use crate::cmd::decide::{read_unread, rec_folder};
+use crate::cmd::plan::parse_record;
 use crate::evidence::{read_scan_in, Ctx, Recording};
 use crate::{usage_error, Args};
 
@@ -47,6 +51,8 @@ struct Read {
     lines: BTreeMap<(String, u32), Vec<String>>,
     unread: BTreeMap<(String, u32), String>,
     search: Option<TmdbSearch>,
+    tmdb: Option<TmdbRecord>,
+    settings: Settings,
 }
 
 /// `lazymkv-dev sheet`: the arguments, the job folder, the sheet on `out`, the exit code. An error line goes to `err`
@@ -97,7 +103,12 @@ fn sheet(ctx: &Ctx, job: &str, text: Option<&str>, held: bool, all: bool) -> Res
         record.state = State::NeedsReview { held: Held::DispositionGate };
     }
     let scanned = job_scan(&job_dir, &record)?;
-    let mut read = Read { search: job_search(&job_dir), ..Read::default() };
+    let mut read = Read {
+        search: job_search(&job_dir),
+        tmdb: job_record(&job_dir),
+        settings: job_settings(&job_dir),
+        ..Read::default()
+    };
     if let Some(text) = text {
         read_lines(ctx, &job_dir, &record, &scanned, &ctx.abs(text), &mut read);
     }
@@ -121,7 +132,28 @@ fn inputs<'a>(record: &'a JobRecord, scanned: &'a Disc, read: &'a Read, all: boo
         all,
         rip: RipCheck::Kept,
         search: read.search.as_ref(),
+        with: ReviewWith::default(),
+        tmdb: read.tmdb.as_ref(),
+        tmdb_missing: None,
+        sessions: &[],
+        session_order: &[],
+        settings: &read.settings,
     }
+}
+
+/// The job folder's saved TMDb record, `tmdb-record.json`, for a show's season on the review document; None when it
+/// is absent or cannot be read. Def: phase 4 pull request 3, Task 4.
+pub fn job_record(job_dir: &Path) -> Option<TmdbRecord> {
+    let path = job_dir.join("tmdb-record.json");
+    let text = fs::read_to_string(&path).ok()?;
+    parse_record(&text, &path.display().to_string()).ok()
+}
+
+/// The settings the job started with, its folder's `settings.json`; the default settings when it is absent or cannot
+/// be read. Def: phase 4 pull request 3, Task 4.
+pub fn job_settings(job_dir: &Path) -> Settings {
+    let text = fs::read_to_string(job_dir.join("settings.json")).ok();
+    text.and_then(|text| Settings::from_json(&text).ok()).map(|(settings, _)| settings).unwrap_or_default()
 }
 
 /// The job folder's saved TMDb search, `tmdb-search.json`, for the identity's list of the review document (T34-R12);
@@ -390,7 +422,8 @@ SINFO:0,3,6,0,"PGS"
     use lazymkv_core::plan::{KindSource, Mode, Plan, PlanEvidence, PlannedRole, PlannedTitle};
     use lazymkv_core::record::{JobRecord, TitleRecord, JOB_FORMAT};
     use lazymkv_core::review::{Noted, ReviewReason};
-    use lazymkv_core::review_doc::{build, render, DocInputs, RipCheck};
+    use lazymkv_core::review_doc::{build, render, DocInputs, ReviewWith, RipCheck};
+    use lazymkv_core::settings::Settings;
     use lazymkv_core::tracks::audio::{AudioDecision, AudioTrack, LangGroup};
     use lazymkv_core::tracks::layout::layout;
     use lazymkv_core::tracks::subtitle::{SubtitleCase, SubtitleDecision, SubtitleDrop, SubtitleTrack};
@@ -607,6 +640,12 @@ SINFO:0,3,6,0,"PGS"
             all,
             rip: RipCheck::Kept,
             search: None,
+            with: ReviewWith::default(),
+            tmdb: None,
+            tmdb_missing: None,
+            sessions: &[],
+            session_order: &[],
+            settings: &Settings::default(),
         })
         .unwrap();
         render(&doc)

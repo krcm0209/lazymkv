@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::disc::{Disc, Title, TitleSource};
 use crate::lookup::discdb::{DiscDbItem, DiscDbRecord, ItemType};
 use crate::lookup::tmdb::{TmdbEpisode, TmdbSeason};
 use crate::lookup::{within, TV_RUNTIME_TOLERANCE};
@@ -87,7 +88,8 @@ pub const UNMAPPED_TV_CONFIDENCE: f64 = 0.60;
 pub struct TvPlan {
     /// True when TheDiscDB's Episode items gave the titles (`by_discdb`); false for suggestions (`unmapped`).
     pub mapped: bool,
-    /// `by_discdb`: in database index order; `unmapped`: in title order. plan::plan orders the planned titles.
+    /// `by_discdb`: in database index order; `unmapped`: in the order of its suggestions. plan::plan orders the planned
+    /// titles.
     pub episodes: Vec<EpisodeTitle>,
     /// MAPPED_TV_CONFIDENCE or UNMAPPED_TV_CONFIDENCE.
     pub confidence: f64,
@@ -97,7 +99,7 @@ pub struct TvPlan {
     pub dropped_play_all: Vec<u32>,
     /// The plan's sentences: by_discdb one per mapped title in database index order, then one per dropped play-all title;
     /// unmapped the confidence and suggestion-method sentences, "season unknown" when it is, then one per suggested title
-    /// in title order.
+    /// in the order of its suggestions.
     pub evidence: Vec<String>,
 }
 
@@ -224,14 +226,14 @@ pub fn without_play_all(groups: &[Group], dvd: bool) -> (Vec<Group>, Vec<u32>) {
     (rest, dropped)
 }
 
-/// Spec 8.5 "pre-assigned to episodes by runtime as a suggestion": the groups' representatives in title order, assigned
-/// from episode `start`: each takes the next episode, or the next two when its duration is within TV_RUNTIME_TOLERANCE of
-/// the sum of the next two episodes' runtimes and not within it of the next one's; an episode without a runtime takes one
-/// title. Returns (title, episode numbers) pairs. An episode is looked up in `episodes` by its `episode_number`; one TMDb
-/// does not list counts as an episode without a runtime. The episodes `session` already assigned are skipped, as
-/// `suggest` skips them (8.5 "Suggestions start at the session's next unassigned episode"): a title takes the next
-/// free episode, and two only when the episode after it is free too (a two-episode title holds two episodes in a
-/// row). Def: T6. Use: T6.
+/// Spec 8.5 "pre-assigned to episodes by runtime as a suggestion": the groups' representatives in the order given (the
+/// caller orders them, `in_order`), assigned from episode `start`: each takes the next episode, or the next two when
+/// its duration is within TV_RUNTIME_TOLERANCE of the sum of the next two episodes' runtimes and not within it of the
+/// next one's; an episode without a runtime takes one title. Returns (title, episode numbers) pairs. An episode is
+/// looked up in `episodes` by its `episode_number`; one TMDb does not list counts as an episode without a runtime. The
+/// episodes `session` already assigned are skipped, as `suggest` skips them (8.5 "Suggestions start at the session's
+/// next unassigned episode"): a title takes the next free episode, and two only when the episode after it is free too
+/// (a two-episode title holds two episodes in a row). Def: T6. Use: T6.
 pub fn suggest_by_runtime(
     groups: &[&Group],
     episodes: &[TmdbEpisode],
@@ -245,8 +247,7 @@ pub fn suggest_by_runtime(
             .and_then(|episode| episode.runtime)
             .map(|minutes| f64::from(minutes) * 60.0)
     };
-    let mut ordered: Vec<&Group> = groups.iter().copied().filter(|group| !group.titles.is_empty()).collect();
-    ordered.sort_by_key(|group| group.titles[0]);
+    let ordered: Vec<&Group> = groups.iter().copied().filter(|group| !group.titles.is_empty()).collect();
     // The first free episode at or after a number (u32::MAX when none is: the numbers saturate).
     let free = |episode: u32| free_from(session, episode).unwrap_or(u32::MAX);
     let mut next = free(start);
@@ -272,24 +273,105 @@ pub fn suggest_by_runtime(
     out
 }
 
+/// The order in which episode suggestions follow a disc's titles (phase 4 design part 8, T43-R3): `TitleNumber` is
+/// MakeMKV's title number, `Source` the playlist's file name on a Blu-ray or UHD and the DVD's own title number on a
+/// DVD.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SuggestOrder {
+    TitleNumber,
+    Source,
+}
+
+/// A disc's format as the scan shows it (T43-R5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscFormat {
+    Dvd,
+    BluRay,
+    Uhd,
+}
+
+/// The video height from which a Blu-ray counts as UHD.
+const UHD_HEIGHT: u32 = 2000;
+
+/// The disc's format from its scan (T43-R5): the rule `census` used for its column. A DVD is a DVD; a Blu-ray whose
+/// main title (the longest, the lower number on a tie) has a video height of 2000 or more is UHD; any other is Blu-ray.
+pub fn disc_format(disc: &Disc) -> DiscFormat {
+    if disc.is_dvd {
+        return DiscFormat::Dvd;
+    }
+    let mut main: Option<&Title> = None;
+    // The titles come in number order, so a later title replaces the one kept only when it is strictly longer.
+    for title in disc.titles.values() {
+        if main.map_or(true, |kept| title.seconds > kept.seconds) {
+            main = Some(title);
+        }
+    }
+    match main.and_then(Title::video_height) {
+        Some(height) if height >= UHD_HEIGHT => DiscFormat::Uhd,
+        _ => DiscFormat::BluRay,
+    }
+}
+
+/// The sort key of a group under `Source`: a title with a playlist file name first, then one with a DVD title number,
+/// then one with neither; ties by title number.
+fn source_key(group: &Group, disc: &Disc) -> (u8, String, u32, u32) {
+    let first = group.titles.first().copied().unwrap_or(u32::MAX);
+    match disc.titles.get(&first).map(Title::source) {
+        Some(TitleSource::File { name }) => (0, name, 0, first),
+        Some(TitleSource::DvdTitle { number }) => (1, String::new(), number, first),
+        _ => (2, String::new(), 0, first),
+    }
+}
+
+/// `groups` in `order` (T43-R3). A group is placed by its first title; a title without the value `Source` needs sorts
+/// after the others, by title number.
+pub fn in_order<'a>(groups: &[&'a Group], disc: &Disc, order: SuggestOrder) -> Vec<&'a Group> {
+    let mut ordered: Vec<&'a Group> = groups.to_vec();
+    match order {
+        SuggestOrder::TitleNumber => ordered.sort_by_key(|group| group.titles.first().copied().unwrap_or(u32::MAX)),
+        SuggestOrder::Source => ordered.sort_by_cached_key(|group| source_key(group, disc)),
+    }
+    ordered
+}
+
+/// The order per format, set from the measurement of `lazymkv-dev episode-order` (T43-R4). On DVDs the two orders
+/// were right equally often, and a tie keeps the title number. The counts are in `docs/phase4/tv-on-the-sheet.md`.
+pub const SUGGEST_ORDER: [(DiscFormat, SuggestOrder); 3] = [
+    (DiscFormat::Dvd, SuggestOrder::TitleNumber),
+    (DiscFormat::BluRay, SuggestOrder::Source),
+    (DiscFormat::Uhd, SuggestOrder::Source),
+];
+
+/// The order of suggestions for a disc of `format`.
+pub fn suggest_order(format: DiscFormat) -> SuggestOrder {
+    SUGGEST_ORDER
+        .iter()
+        .find(|(of, _)| *of == format)
+        .map_or(SuggestOrder::TitleNumber, |(_, order)| *order)
+}
+
 /// The first episode at or after `episode` that `session` has not assigned (`episode` itself without a session); None
 /// when every one up to u32::MAX is assigned. The one copy of 8.5's skip, which `suggest` and `suggest_by_runtime` share.
 fn free_from(session: Option<&SeasonSession>, episode: u32) -> Option<u32> {
     (episode..=u32::MAX).find(|&candidate| !session.is_some_and(|session| session.get(candidate).is_some()))
 }
 
-/// 8.5 second bullet: 0.60 with tv_unmapped; the episode-length groups' representatives are suggested from `start` (the
-/// session's next unassigned episode, or 1), through `suggest_by_runtime` when `episodes` (the season's TMDb episodes) are
-/// given, else one episode each in title order; `suggested: true`; in `season` (None when no season was parsed and no
-/// session was found). Episode numbers run on from `start`, skipping the episodes `session` (the season session found
-/// for the disc, or None) already assigned, as `suggest` does (8.5 "Suggestions start at the session's next unassigned
-/// episode"), so a suggestion never names an episode another disc holds; review confirms every suggestion (0.60,
-/// tv_unmapped). A suggestion's name is TMDb's episode name, a
-/// two-episode suggestion's names joined with " / ".
+/// 8.5 second bullet: 0.60 with tv_unmapped; the episode-length groups' representatives, taken in `order` over `disc`
+/// (`in_order`, T43-R3), are suggested from `start` (the session's next unassigned episode, or 1), through
+/// `suggest_by_runtime` when `episodes` (the season's TMDb episodes) are given, else one episode each; `suggested:
+/// true`; in `season` (None when no season was parsed and no session was found). Episode numbers run on from `start`,
+/// skipping the episodes `session` (the season session found for the disc, or None) already assigned, as `suggest`
+/// does (8.5 "Suggestions start at the session's next unassigned episode"), so a suggestion never names an episode
+/// another disc holds; review confirms every suggestion (0.60, tv_unmapped). A suggestion's name is TMDb's episode
+/// name, a two-episode suggestion's names joined with " / ".
 /// The caller passes the groups to suggest: a play-all group (8.5, OR15: `kind::play_all`, parts of any length) is left
-/// out by plan::plan, since this function has no DVD flag to find one. Def: T6. Use: T7.
+/// out by plan::plan (`without_play_all`) before this is called. Def: T6. Use: T7.
 pub fn unmapped(
     groups: &[Group],
+    disc: &Disc,
+    order: SuggestOrder,
     season: Option<u32>,
     start: u32,
     episodes: Option<&TmdbSeason>,
@@ -299,15 +381,20 @@ pub fn unmapped(
         Some(listed) => &listed.episodes,
         None => &[],
     };
-    let pairs = suggest_by_runtime(&episode_length_groups(groups), tmdb, start, session);
+    let ordered = in_order(&episode_length_groups(groups), disc, order);
+    let pairs = suggest_by_runtime(&ordered, tmdb, start, session);
     let how = if tmdb.is_empty() {
-        "one episode each in title order (no TMDb episodes for the season)"
+        "one episode each (no TMDb episodes for the season)"
     } else {
         "by TMDb's episode runtimes"
     };
+    let order_words = match order {
+        SuggestOrder::TitleNumber => "title order",
+        SuggestOrder::Source => "source order",
+    };
     let mut evidence = vec![
         "no TheDiscDB episode map: title confidence 0.60 with tv_unmapped (8.5)".to_string(),
-        format!("episode-length titles suggested from episode {start}: {}, {how}", pairs.len()),
+        format!("episode-length titles suggested from episode {start} in {order_words}: {}, {how}", pairs.len()),
     ];
     if season.is_none() {
         evidence.push("season unknown: review asks for it (8.5)".to_string());
@@ -333,6 +420,17 @@ pub fn unmapped(
         dropped_play_all: Vec::new(),
         evidence,
     }
+}
+
+/// Z4-5: whether `seconds` is within TV_RUNTIME_TOLERANCE of the sum of `minutes` (TMDb's runtimes of the episodes a
+/// title is suggested as); None when one is not known, or when no episode is given. A mark only: no title is left out
+/// of the suggestions for it.
+pub fn fits(seconds: u32, minutes: &[Option<u32>]) -> Option<bool> {
+    if minutes.is_empty() {
+        return None;
+    }
+    let total = minutes.iter().try_fold(0u32, |sum, runtime| runtime.map(|runtime| sum.saturating_add(runtime)))?;
+    Some(within(f64::from(seconds), f64::from(total) * 60.0, TV_RUNTIME_TOLERANCE))
 }
 
 /// One assigned episode of a season session: the episode number and the disc fingerprint and scan title it was assigned
@@ -504,7 +602,7 @@ mod tests {
 
     use serde_json::{json, Value};
 
-    use crate::disc::{disc, Disc};
+    use crate::disc::disc;
     use crate::lookup::discdb::{match_titles, parse_dischash};
     use crate::lookup::tmdb::parse_tv;
     use crate::plan::fixtures::{
@@ -627,6 +725,88 @@ mod tests {
             SHOW_TITLES.iter().zip(&attrs).map(|(row, attrs)| (row.0, attrs.as_slice(), streams)).collect();
         let text = scan_text(&[(1, "Blu-ray disc"), (2, "EXAMPLE SHOW S2D3"), (32, "EXAMPLE SHOW S2D3")], &titles);
         disc(&parse(&text)).unwrap()
+    }
+
+    /// A made-up disc whose titles are (number, playlist file, DVD title number); each has a video stream.
+    fn sourced_disc(rows: &[(u32, Option<&str>, Option<&str>)], height: &str) -> Disc {
+        let owned: Vec<Vec<(u32, &str)>> = rows
+            .iter()
+            .map(|(_, file, dvd)| {
+                let mut attrs = vec![(9, "0:43:00")];
+                if let Some(file) = file {
+                    attrs.push((16, *file));
+                }
+                if let Some(dvd) = dvd {
+                    attrs.push((24, *dvd));
+                }
+                attrs
+            })
+            .collect();
+        let video: &[(u32, &[(u32, &str)])] = &[(0, &[(1, "Video"), (5, "V_MPEG2"), (19, height)])];
+        let titles: Vec<(u32, &[(u32, &str)], &[(u32, &[(u32, &str)])])> =
+            rows.iter().zip(&owned).map(|(row, attrs)| (row.0, attrs.as_slice(), video)).collect();
+        let cinfo: &[(u32, &str)] = if rows.iter().any(|row| row.1.is_some()) { &[(1, "Blu-ray disc")] } else { &[] };
+        disc(&parse(&scan_text(cinfo, &titles))).unwrap()
+    }
+
+    /// The first titles of `in_order`'s groups.
+    fn firsts(groups: &[&Group]) -> Vec<u32> {
+        groups.iter().map(|group| group.titles[0]).collect()
+    }
+
+    #[test]
+    fn title_number_order_is_by_the_first_title() {
+        let scanned = sourced_disc(&[(0, Some("00801.mpls"), None)], "1920x1080");
+        let (three, zero, two) = (group(3, &[3], 2600), group(0, &[0], 2600), group(2, &[2], 2600));
+        let ordered = in_order(&[&three, &zero, &two], &scanned, SuggestOrder::TitleNumber);
+        assert_eq!(firsts(&ordered), [0, 2, 3]);
+    }
+
+    #[test]
+    fn source_order_on_a_blu_ray_is_by_the_playlists_file_name() {
+        let scanned = sourced_disc(
+            &[(0, Some("00803.mpls"), None), (1, Some("00801.mpls"), None), (2, Some("00802.mpls"), None)],
+            "1920x1080",
+        );
+        let groups = [group(0, &[0], 2600), group(1, &[1], 2600), group(2, &[2], 2600)];
+        let refs: Vec<&Group> = groups.iter().collect();
+        assert_eq!(firsts(&in_order(&refs, &scanned, SuggestOrder::Source)), [1, 2, 0]);
+    }
+
+    #[test]
+    fn source_order_on_a_dvd_is_by_the_dvds_own_title_number() {
+        let scanned = sourced_disc(&[(0, None, Some("03")), (1, None, Some("01")), (2, None, Some("02"))], "720x480");
+        let groups = [group(0, &[0], 2600), group(1, &[1], 2600), group(2, &[2], 2600)];
+        let refs: Vec<&Group> = groups.iter().collect();
+        assert_eq!(firsts(&in_order(&refs, &scanned, SuggestOrder::Source)), [1, 2, 0]);
+    }
+
+    #[test]
+    fn a_title_without_a_source_sorts_after_the_others_by_title_number() {
+        let scanned = sourced_disc(
+            &[(0, None, None), (1, Some("00802.mpls"), None), (2, None, None), (3, Some("00801.mpls"), None)],
+            "1920x1080",
+        );
+        let groups = [group(0, &[0], 2600), group(1, &[1], 2600), group(2, &[2], 2600), group(3, &[3], 2600)];
+        let refs: Vec<&Group> = groups.iter().collect();
+        assert_eq!(firsts(&in_order(&refs, &scanned, SuggestOrder::Source)), [3, 1, 0, 2]);
+    }
+
+    #[test]
+    fn every_format_has_one_order() {
+        for format in [DiscFormat::Dvd, DiscFormat::BluRay, DiscFormat::Uhd] {
+            assert_eq!(SUGGEST_ORDER.iter().filter(|(of, _)| *of == format).count(), 1);
+            assert_eq!(suggest_order(format), SUGGEST_ORDER.iter().find(|(of, _)| *of == format).unwrap().1);
+        }
+    }
+
+    #[test]
+    fn the_format_is_a_dvd_a_uhd_by_its_main_titles_height_or_a_blu_ray() {
+        let dvd = sourced_disc(&[(0, None, Some("01"))], "720x480");
+        let blu_ray = sourced_disc(&[(0, Some("00801.mpls"), None)], "1920x1080");
+        let uhd = sourced_disc(&[(0, Some("00801.mpls"), None)], "3840x2160");
+        let formats = [disc_format(&dvd), disc_format(&blu_ray), disc_format(&uhd)];
+        assert_eq!(formats, [DiscFormat::Dvd, DiscFormat::BluRay, DiscFormat::Uhd]);
     }
 
     fn entry(episode: u32, fingerprint: &str, title: u32) -> AssignedEpisode {
@@ -1116,10 +1296,82 @@ mod tests {
     }
 
     #[test]
-    fn suggestions_follow_title_order_from_the_start_episode() {
-        let groups = [group(5, &[5], 1320), group(2, &[2], 1320)];
-        let refs: Vec<&Group> = groups.iter().collect();
-        assert_eq!(suggest_by_runtime(&refs, &[], 5, None), vec![(2, vec![5]), (5, vec![6])]);
+    fn suggestions_follow_the_order_given() {
+        let (two, zero, one) = (group(2, &[2], 1320), group(0, &[0], 1320), group(1, &[1], 1320));
+        assert_eq!(
+            suggest_by_runtime(&[&two, &zero, &one], &[], 5, None),
+            vec![(2, vec![5]), (0, vec![6]), (1, vec![7])]
+        );
+    }
+
+    /// A made-up Blu-ray whose titles 0, 1 and 2 play from 00803, 00801 and 00802.mpls.
+    fn shuffled_blu_ray() -> Disc {
+        sourced_disc(
+            &[(0, Some("00803.mpls"), None), (1, Some("00801.mpls"), None), (2, Some("00802.mpls"), None)],
+            "1920x1080",
+        )
+    }
+
+    /// A season TMDb lists with `count` episodes of `minutes` each.
+    fn season_of(count: u32, minutes: u32) -> TmdbSeason {
+        let episodes = (1..=count).map(|number| tmdb_episode(number, Some(minutes))).collect();
+        TmdbSeason { season_number: 1, episode_count: Some(count), episodes }
+    }
+
+    /// The (title, episodes) pairs of a plan's suggestions, in the plan's order.
+    fn pairs(plan: &TvPlan) -> Vec<(u32, Vec<u32>)> {
+        plan.episodes.iter().map(|item| (item.title, item.episode.episodes.clone())).collect()
+    }
+
+    /// `unmapped` in title order, which reads nothing of the disc.
+    fn by_number(
+        groups: &[Group],
+        season: Option<u32>,
+        start: u32,
+        episodes: Option<&TmdbSeason>,
+        session: Option<&SeasonSession>,
+    ) -> TvPlan {
+        unmapped(groups, &shuffled_blu_ray(), SuggestOrder::TitleNumber, season, start, episodes, session)
+    }
+
+    #[test]
+    fn unmapped_suggests_in_the_order_it_is_told() {
+        let scanned = shuffled_blu_ray();
+        let groups = vec![group(0, &[0], 2640), group(1, &[1], 2640), group(2, &[2], 2640)];
+        let season = season_of(3, 44);
+        let source = unmapped(&groups, &scanned, SuggestOrder::Source, Some(1), 1, Some(&season), None);
+        assert_eq!(pairs(&source), vec![(1, vec![1]), (2, vec![2]), (0, vec![3])]);
+        assert_eq!(
+            source.evidence[1],
+            "episode-length titles suggested from episode 1 in source order: 3, by TMDb's episode runtimes"
+        );
+        let numbered = unmapped(&groups, &scanned, SuggestOrder::TitleNumber, Some(1), 1, Some(&season), None);
+        assert_eq!(pairs(&numbered), vec![(0, vec![1]), (1, vec![2]), (2, vec![3])]);
+        assert_eq!(
+            numbered.evidence[1],
+            "episode-length titles suggested from episode 1 in title order: 3, by TMDb's episode runtimes"
+        );
+    }
+
+    #[test]
+    fn a_two_episode_title_takes_two_in_either_order() {
+        // Title 1 lasts 88 minutes, between two of 44; TMDb gives every episode 44 minutes.
+        let scanned = shuffled_blu_ray();
+        let groups = vec![group(0, &[0], 2640), group(1, &[1], 5280), group(2, &[2], 2640)];
+        let season = season_of(4, 44);
+        let numbered = unmapped(&groups, &scanned, SuggestOrder::TitleNumber, Some(1), 1, Some(&season), None);
+        assert_eq!(pairs(&numbered), vec![(0, vec![1]), (1, vec![2, 3]), (2, vec![4])]);
+        let source = unmapped(&groups, &scanned, SuggestOrder::Source, Some(1), 1, Some(&season), None);
+        assert_eq!(pairs(&source), vec![(1, vec![1, 2]), (2, vec![3]), (0, vec![4])]);
+    }
+
+    #[test]
+    fn a_length_outside_15_percent_does_not_fit() {
+        assert_eq!(fits(27 * 60 + 15, &[Some(22)]), Some(false));
+        assert_eq!(fits(22 * 60 + 5, &[Some(22)]), Some(true));
+        assert_eq!(fits(44 * 60 + 10, &[Some(22), Some(22)]), Some(true));
+        assert_eq!(fits(44 * 60, &[Some(22), None]), None);
+        assert_eq!(fits(44 * 60, &[]), None);
     }
 
     #[test]
@@ -1132,7 +1384,7 @@ mod tests {
         // Title 3 lasts 5 minutes: not episode length.
         let groups = vec![group(0, &[1], 1320), group(1, &[2], 2640), group(2, &[3], 1300), group(3, &[4], 300)];
         assert_eq!(
-            unmapped(&groups, Some(1), 1, record.season(1), None),
+            by_number(&groups, Some(1), 1, record.season(1), None),
             TvPlan {
                 mapped: false,
                 episodes: vec![
@@ -1145,7 +1397,8 @@ mod tests {
                 dropped_play_all: vec![],
                 evidence: vec![
                     "no TheDiscDB episode map: title confidence 0.60 with tv_unmapped (8.5)".to_string(),
-                    "episode-length titles suggested from episode 1: 3, by TMDb's episode runtimes".to_string(),
+                    "episode-length titles suggested from episode 1 in title order: 3, by TMDb's episode runtimes"
+                        .to_string(),
                     "title 0 suggested as S01E01 \"First\"".to_string(),
                     "title 1 suggested as S01E02-E03 \"Second / Third\"".to_string(),
                     "title 2 suggested as S01E04 \"Fourth\"".to_string(),
@@ -1159,7 +1412,7 @@ mod tests {
     #[test]
     fn without_tmdb_episodes_each_episode_length_title_takes_one_episode_in_title_order() {
         let groups = vec![group(2, &[3], 1300), group(0, &[1], 1320), group(1, &[2], 2640)];
-        let plan = unmapped(&groups, Some(2), 1, None, None);
+        let plan = by_number(&groups, Some(2), 1, None, None);
         assert_eq!(
             plan.episodes,
             vec![
@@ -1170,26 +1423,32 @@ mod tests {
         );
         assert_eq!(
             plan.evidence[1],
-            "episode-length titles suggested from episode 1: 3, one episode each in title order (no TMDb episodes for the season)"
+            concat!(
+                "episode-length titles suggested from episode 1 in title order: 3, ",
+                "one episode each (no TMDb episodes for the season)"
+            )
         );
         assert_eq!(plan.evidence[2], "title 0 suggested as S02E01");
         // A season TMDb lists without its episodes gives the same plan.
         let listed = TmdbSeason { season_number: 2, episode_count: Some(10), episodes: vec![] };
-        assert_eq!(unmapped(&groups, Some(2), 1, Some(&listed), None), plan);
+        assert_eq!(by_number(&groups, Some(2), 1, Some(&listed), None), plan);
     }
 
     #[test]
     fn an_unknown_season_stays_none_and_review_asks_for_it() {
         let groups = vec![group(0, &[1], 1320), group(1, &[2], 1320)];
-        let plan = unmapped(&groups, None, 1, None, None);
+        let plan = by_number(&groups, None, 1, None, None);
         assert_eq!(plan.episodes, vec![episode_title(0, None, &[1], None, true), episode_title(1, None, &[2], None, true)]);
         assert_eq!(plan.reviews, vec![ReviewReason::TvUnmapped]);
         assert_eq!(
             plan.evidence,
             vec![
                 "no TheDiscDB episode map: title confidence 0.60 with tv_unmapped (8.5)".to_string(),
-                "episode-length titles suggested from episode 1: 2, one episode each in title order (no TMDb episodes for the season)"
-                    .to_string(),
+                concat!(
+                    "episode-length titles suggested from episode 1 in title order: 2, ",
+                    "one episode each (no TMDb episodes for the season)"
+                )
+                .to_string(),
                 "season unknown: review asks for it (8.5)".to_string(),
                 "title 0 suggested as E01 (season unknown)".to_string(),
                 "title 1 suggested as E02 (season unknown)".to_string(),
@@ -1202,7 +1461,7 @@ mod tests {
         // 10 and 130 minutes are outside 8.2's band of 15 to 120 minutes; 15 and 120 minutes are inside it.
         let groups =
             vec![group(0, &[1], 600), group(1, &[2], 1320), group(2, &[3], 7800), group(3, &[4], 900), group(4, &[5], 7200)];
-        let plan = unmapped(&groups, Some(1), 1, None, None);
+        let plan = by_number(&groups, Some(1), 1, None, None);
         assert_eq!(
             plan.episodes.iter().map(|e| (e.title, e.episode.episodes.clone())).collect::<Vec<_>>(),
             vec![(1, vec![1]), (3, vec![2]), (4, vec![3])]
@@ -1211,7 +1470,7 @@ mod tests {
 
     #[test]
     fn a_tv_plan_round_trips_through_json_with_a_null_season() {
-        let plan = unmapped(&[group(0, &[1], 1320)], None, 1, None, None);
+        let plan = by_number(&[group(0, &[1], 1320)], None, 1, None, None);
         let text = serde_json::to_string(&plan).unwrap();
         assert!(text.contains(r#""episode":{"season":null,"episodes":[1],"name":null},"suggested":true"#), "{text}");
         assert_eq!(serde_json::from_str::<TvPlan>(&text).unwrap(), plan);
@@ -1368,11 +1627,14 @@ mod tests {
         let mut session = SeasonSession::new(1437, 1, Some(14));
         assign(&mut session, FIREFLY_1_API, &[(1, 0), (2, 1), (3, 2)]);
         let groups = vec![group(0, &[1], 2631), group(1, &[2], 2559)];
-        let plan = unmapped(&groups, Some(1), session.next_unassigned(), None, Some(&session));
+        let plan = by_number(&groups, Some(1), session.next_unassigned(), None, Some(&session));
         assert_eq!(plan.episodes, vec![episode_title(0, Some(1), &[4], None, true), episode_title(1, Some(1), &[5], None, true)]);
         assert_eq!(
             plan.evidence[1],
-            "episode-length titles suggested from episode 4: 2, one episode each in title order (no TMDb episodes for the season)"
+            concat!(
+                "episode-length titles suggested from episode 4 in title order: 2, ",
+                "one episode each (no TMDb episodes for the season)"
+            )
         );
     }
 
@@ -1384,7 +1646,7 @@ mod tests {
         assign(&mut session, FIREFLY_1_API, &[(1, 0), (2, 1), (3, 2), (4, 3), (7, 4), (8, 5)]);
         assert_eq!(suggest(Some(&session), 4), vec![5, 6, 9, 10]);
         let groups = vec![group(0, &[1], 1320), group(1, &[2], 1320), group(2, &[3], 1320), group(3, &[4], 1320)];
-        let plan = unmapped(&groups, Some(1), session.next_unassigned(), None, Some(&session));
+        let plan = by_number(&groups, Some(1), session.next_unassigned(), None, Some(&session));
         assert_eq!(
             plan.episodes.iter().map(|e| (e.title, e.episode.episodes.clone())).collect::<Vec<_>>(),
             vec![(0, vec![5]), (1, vec![6]), (2, vec![9]), (3, vec![10])]

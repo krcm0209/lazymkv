@@ -8,24 +8,28 @@ use std::fs;
 use std::io::ErrorKind;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::UNIX_EPOCH;
 
 use lazymkv_core::disc::Disc;
 use lazymkv_core::job::{Held, State};
-use lazymkv_core::lookup::tmdb::TmdbSearch;
+use lazymkv_clients::{HttpTransport, Lookup, LookupState, Seasons};
+use lazymkv_core::lookup::tmdb::{TmdbKind, TmdbRecord, TmdbSearch};
 use lazymkv_core::lookup::stale::civil_date;
+use lazymkv_core::plan::season::plan_seasons;
+use lazymkv_core::plan::tv::SeasonSession;
 use lazymkv_core::record::{JobRecord, TuningCopy};
 use lazymkv_core::recording::files::FilesEntry;
-use lazymkv_core::review_doc::{self, DocInputs, ReviewDoc, RipCheck};
+use lazymkv_core::review_doc::{self, DocInputs, ReviewDoc, ReviewWith, RipCheck};
 use lazymkv_core::settings::configured_root;
 use lazymkv_core::subtitle::text::READING;
-use lazymkv_dev::cmd::sheet::{job_scan, job_search, title_reading};
+use lazymkv_dev::cmd::sheet::{job_record, job_scan, job_search, title_reading};
 use lazymkv_dev::evidence::Ctx;
 use lazymkv_platform::{Reach, ShareConnector};
 
 use crate::file_phase::staged_text;
+use crate::identity::{fetch_or_missed, Fetched};
 use crate::owner::{panic_text, JobContext};
 use crate::refile::{retention_ended, rip_state, RipState};
 use crate::steps::{copy_dir, has_staged_file, mkv_files, staged_dir_of};
@@ -35,24 +39,53 @@ use crate::tuning::DATASET;
 /// P3-T14, P3-T16.
 pub(crate) const REVIEW_PANICKED: &str = "the review could not be built: ";
 
+/// A `review` request's work, handed to `spawn_review` by the owner thread (phase 3 design, part 6.2; phase 4 design,
+/// part 8.2): the job, the identity and season the sheet is built for (`with`, Z4-31), whether every item is listed,
+/// the stored season sessions and the show order read from the engine's own data folder, the record the owner holds
+/// for the job from an earlier sheet (`held`, T43-R14), and what a fetch of TMDb needs. Def: phase 4 pull request 3,
+/// Task 7.
+pub(crate) struct ReviewJob {
+    pub context: JobContext,
+    pub with: ReviewWith,
+    pub all: bool,
+    pub sessions: Vec<SeasonSession>,
+    pub session_order: Vec<i64>,
+    pub held: Option<Fetched>,
+    pub http: Arc<dyn HttpTransport>,
+    pub token: Option<String>,
+    pub today: String,
+}
+
+/// What a `review` worker built: the document or the refusal, and the record it fetched from TMDb for the sheet, if
+/// it fetched one, which the owner keeps in memory for the approval that follows and never saves (Z4-31, T43-R14).
+/// Def: phase 4 pull request 3, Task 7.
+pub(crate) struct Built {
+    pub doc: Result<ReviewDoc, String>,
+    pub fetched: Option<Fetched>,
+}
+
 /// Builds `job`'s review document on a thread of its own and hands it to `reply` (phase 3 design, part 6.2): the owner
 /// thread starts it, keeps the handle (a stop does not wait for it: it only reads, and a share can stall a read) and
 /// sends the answer to the asking client. The worker reads `scan.txt`, the saved search `tmdb-search.json` (absent or
 /// unreadable gives no list, T34-R12) and each title's files from the job folder, the staged file's path and the OCR
 /// reading's lines from the staging share (else the reading of `<tuning_root>\dataset\`), and the colliding library
 /// files, asking each share with `shares.reach` first: a share that does not answer gives `unread` evidence or no
-/// entry, never an error. A filed job's rip is checked at `now_unix` (`refile::rip_state`). A panic is answered as
-/// `REVIEW_PANICKED` and its text. Def: P3-T9, `now_unix` T33-12. Use: P3-T13, P3-T14, P3-T16.
+/// entry, never an error. A filed job's rip is checked at `now_unix` (`refile::rip_state`). With an identity or a
+/// season in `with`, the record the sheet needs is found or fetched first (`sheet_record`). A panic is answered as
+/// `REVIEW_PANICKED` and its text, with nothing fetched. Def: P3-T9, `now_unix` T33-12. Use: P3-T13, P3-T14, P3-T16.
+/// Changed: phase 4 pull request 3, Task 7.
 pub(crate) fn spawn_review(
-    job: JobContext,
-    all: bool,
+    job: ReviewJob,
     shares: Arc<dyn ShareConnector>,
     now_unix: u64,
-    reply: impl FnOnce(Result<ReviewDoc, String>) + Send + 'static,
+    reply: impl FnOnce(Built) + Send + 'static,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
-        let built = panic::catch_unwind(AssertUnwindSafe(|| build_review(&job, all, shares.as_ref(), now_unix)));
-        reply(built.unwrap_or_else(|payload| Err(format!("{REVIEW_PANICKED}{}", panic_text(&*payload)))));
+        let built = panic::catch_unwind(AssertUnwindSafe(|| build_review(&job, shares.as_ref(), now_unix)));
+        reply(built.unwrap_or_else(|payload| Built {
+            doc: Err(format!("{REVIEW_PANICKED}{}", panic_text(&*payload))),
+            fetched: None,
+        }));
     })
 }
 
@@ -72,18 +105,101 @@ struct Read {
     retention_ended: Option<u64>,
     /// The job folder's saved search (`job_search`), for the identity's list.
     search: Option<TmdbSearch>,
+    /// The job's TMDb record (`tmdb_record`), for a show's season.
+    tmdb: Option<TmdbRecord>,
 }
 
-/// The document of `job` (phase 3 design, part 6.2): `review_doc::build` over the job folder's scan and what `read`
-/// found. A job folder whose `scan.txt` cannot be read gives `review_doc::nothing_to_review`'s refusal first (such a
-/// job may have no scan), else the read error naming the file (`job_scan`).
-fn build_review(job: &JobContext, all: bool, shares: &dyn ShareConnector, now_unix: u64) -> Result<ReviewDoc, String> {
-    let scanned = job_scan(&job.job_dir, &job.record)?;
-    let read = read_evidence(job, &scanned, shares, now_unix);
-    review_doc::build(&inputs(&job.record, &scanned, &read, all))
+/// The record a sheet is built with and why TMDb gave none, and what was fetched for it.
+struct SheetRecord {
+    tmdb: Option<TmdbRecord>,
+    missing: Option<String>,
+    fetched: Option<Fetched>,
 }
 
-fn inputs<'a>(record: &'a JobRecord, scanned: &'a Disc, read: &'a Read, all: bool) -> DocInputs<'a> {
+/// The document of `job` (phase 3 design, part 6.2): `review_doc::build` over the job folder's scan, what `read`
+/// found and the record `sheet_record` gives. A job folder whose `scan.txt` cannot be read gives
+/// `review_doc::nothing_to_review`'s refusal first (such a job may have no scan), else the read error naming the file
+/// (`job_scan`). Changed: phase 4 pull request 3, Task 7.
+fn build_review(job: &ReviewJob, shares: &dyn ShareConnector, now_unix: u64) -> Built {
+    let scanned = match job_scan(&job.context.job_dir, &job.context.record) {
+        Ok(scanned) => scanned,
+        Err(refusal) => return Built { doc: Err(refusal), fetched: None },
+    };
+    let read = read_evidence(&job.context, &scanned, shares, now_unix);
+    let sheet = sheet_record(job, &scanned, &read);
+    let inputs = DocInputs {
+        tmdb: sheet.tmdb.as_ref(),
+        tmdb_missing: sheet.missing.as_deref(),
+        ..inputs(job, &scanned, &read)
+    };
+    Built { doc: review_doc::build(&inputs), fetched: sheet.fetched }
+}
+
+/// The record the sheet is built with (phase 4 design, part 8.2; Z4-31, T43-R14, T43-R22). With neither an identity
+/// nor a season in `with`, the job's own (`read.tmdb`) and nothing is fetched. Otherwise the identity is `with`'s,
+/// else the plan's; with none, the job's own. The season is `with`'s, else the one the sheet finds (`show_block`'s,
+/// from a first build with what is in hand); a film has none. The record is the job's lookup book's when the book
+/// holds that identity's record and that season, else `held`'s when it does, else it is fetched (`fetch_or_missed`,
+/// with `Seasons::Chain` of the season and, when the identity is the plan's show, the plan's seasons, or
+/// `Seasons::None` for a film or a show whose season is not known). A fetch that fails gives the reason for sentence
+/// 13 and the book's record when it is the identity's.
+fn sheet_record(job: &ReviewJob, scanned: &Disc, read: &Read) -> SheetRecord {
+    let own = SheetRecord { tmdb: read.tmdb.clone(), missing: None, fetched: None };
+    if job.with == ReviewWith::default() {
+        return own;
+    }
+    let plan = job.context.record.plan.as_ref();
+    let Some(identity) = job.with.identity.or_else(|| plan.and_then(|plan| plan.identity.tmdb)) else {
+        return own;
+    };
+    let booked = read.tmdb.clone().filter(|record| record.identity == identity);
+    let held = job.held.as_ref().filter(|held| held.identity == identity).map(|held| held.record.clone());
+    let in_hand = booked.clone().or(held);
+    let season = match (identity.kind, job.with.season) {
+        (TmdbKind::Movie, _) => None,
+        (TmdbKind::Tv, Some(season)) => Some(season),
+        (TmdbKind::Tv, None) => {
+            let first = DocInputs { tmdb: in_hand.as_ref(), ..inputs(job, scanned, read) };
+            review_doc::build(&first).ok().and_then(|doc| doc.show).and_then(|show| show.season)
+        }
+    };
+    let seasons: Vec<u32> = season.into_iter().collect();
+    let book_holds = booked.is_some() && {
+        let book = job.context.lookups.lock().unwrap_or_else(PoisonError::into_inner);
+        let answered = |n: &u32| matches!(book.states.get(&Lookup::Season(*n)), Some(LookupState::Answered { .. }));
+        seasons.iter().all(answered)
+    };
+    if book_holds {
+        return SheetRecord { tmdb: booked, missing: None, fetched: None };
+    }
+    if let Some(held) = job.held.as_ref().filter(|held| held.holds(identity, &seasons)) {
+        return SheetRecord { tmdb: Some(held.record.clone()), missing: None, fetched: None };
+    }
+    // The plan's seasons are the plan's show's: asked only when the sheet is for that show (fix round 1, item 3).
+    let plans_show = plan.filter(|plan| plan.identity.tmdb == Some(identity));
+    let asked = match season {
+        Some(season) => {
+            Seasons::Chain { season: Some(season), plan: plans_show.map(plan_seasons).unwrap_or_default() }
+        }
+        None => Seasons::None,
+    };
+    match fetch_or_missed(job.http.as_ref(), job.token.as_deref(), identity, asked, &job.today) {
+        Ok(fetched) => SheetRecord { tmdb: Some(fetched.record.clone()), missing: None, fetched: Some(fetched) },
+        Err(missed) => SheetRecord { tmdb: in_hand, missing: Some(missed.why), fetched: None },
+    }
+}
+
+/// The job's TMDb record: the lookups' answer, else the job folder's `tmdb-record.json` (`job_record`); None when
+/// neither is there. Def: phase 4 pull request 3, Task 4.
+fn tmdb_record(job: &JobContext) -> Option<TmdbRecord> {
+    let answered = job.lookups.lock().unwrap_or_else(PoisonError::into_inner).answers.record.clone();
+    answered.or_else(|| job_record(&job.job_dir))
+}
+
+/// The document's inputs: `read`, the request's identity and season, the stored sessions and the job's settings, with
+/// the job's own record (`build_review` gives the sheet's).
+fn inputs<'a>(job: &'a ReviewJob, scanned: &'a Disc, read: &'a Read) -> DocInputs<'a> {
+    let record: &JobRecord = &job.context.record;
     DocInputs {
         record,
         disc: scanned,
@@ -92,12 +208,18 @@ fn inputs<'a>(record: &'a JobRecord, scanned: &'a Disc, read: &'a Read, all: boo
         unread: &read.unread,
         collisions: &read.collisions,
         nothing_at: &read.nothing_at,
-        all,
+        all: job.all,
         rip: match read.retention_ended {
             Some(until) => RipCheck::Gone { kept_until_unix: Some(until) },
             None => read.rip.as_ref().map_or(RipCheck::Kept, RipState::check),
         },
         search: read.search.as_ref(),
+        with: job.with.clone(),
+        tmdb: read.tmdb.as_ref(),
+        tmdb_missing: None,
+        sessions: &job.sessions,
+        session_order: &job.session_order,
+        settings: &job.context.settings,
     }
 }
 
@@ -124,7 +246,7 @@ fn subtitle_streams(record: &JobRecord) -> Vec<(String, u32)> {
 /// saved search and each title's file to play in the copy (`clips_to_play`; none on a DVD), and no share is read: it
 /// has no staged file, no reading and no collision yet (T36-R19).
 fn read_evidence(job: &JobContext, scanned: &Disc, shares: &dyn ShareConnector, now_unix: u64) -> Read {
-    let mut read = Read { search: job_search(&job.job_dir), ..Read::default() };
+    let mut read = Read { search: job_search(&job.job_dir), tmdb: tmdb_record(job), ..Read::default() };
     let staging = configured_root(job.settings.staging_root.as_deref());
     if job.record.state == (State::NeedsReview { held: Held::AfterCopy }) {
         if let Some(root) = staging.filter(|_| !scanned.is_dvd) {

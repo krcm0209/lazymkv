@@ -1,0 +1,7 @@
+{"responses":[
+ {"args_contain":["info","disc:9999"],"stdout":"drive-list.txt"},
+ {"args_contain":["info","disc:0"],"stdout":"scan.txt","timing":"scan.txt.timing.jsonl"},
+ {"args_contain":["mkv","disc:0","t00-00801"],"stdout":"rip-t00.txt","creates":[{"dir_arg_from_end":1,"name":"title_t00.mkv","copy_from":"placeholder.mkv"}]},
+ {"args_contain":["mkv","disc:0","t01-00802"],"stdout":"rip-t01.txt","creates":[{"dir_arg_from_end":1,"name":"title_t01.mkv","copy_from":"placeholder.mkv"}]},
+ {"args_contain":["mkv","disc:0","t02-00803"],"stdout":"rip-t02.txt","creates":[{"dir_arg_from_end":1,"name":"title_t02.mkv","copy_from":"placeholder.mkv"}]},
+ {"args_contain":["mkv","disc:0","t03-00810"],"stdout":"rip-t03.txt","creates":[{"dir_arg_from_end":1,"name":"title_t03.mkv","copy_from":"placeholder.mkv"}]}]}

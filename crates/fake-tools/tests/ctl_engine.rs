@@ -527,3 +527,114 @@ fn status_and_watch_show_struggling_over_the_test_pipe() {
         assert!(shown.iter().all(|job| job["state"] == json!({"state": "Ripping"})), "{shown:?}");
     });
 }
+
+/// The show `tv-unknown-season`'s disc is held for, and its folder under the Shows folder.
+const STAND_IN_SHOW: TmdbIdentity = TmdbIdentity { kind: TmdbKind::Tv, id: 900201 };
+const STAND_IN_FOLDER: &str = "Stand-in Show (2011) {tmdb-900201}/Season 01";
+
+/// Every file under `dir`, relative to it with '/' separators, sorted.
+fn files_below(dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(at) = dirs.pop() {
+        let Ok(entries) = fs::read_dir(&at) else { continue };
+        for path in entries.map(|entry| entry.unwrap().path()) {
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                found.push(path.strip_prefix(dir).unwrap().to_str().unwrap().replace('\\', "/"));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Design parts 8.1 to 8.3 and T43-R21 over the test pipe: `lazymkvctl review JOB` at a terminal on an unknown TV disc
+/// (`tv-unknown-season`: three titles of 44 minutes and one of 27). Its season is not known, so `1` is typed at the
+/// season, which asks the sheet again for season 1 (design part 8.2); then Enter at the first three lines and `n` at
+/// the fourth, then `y`. The job files the three files of `an_unknown_tv_disc_is_held_answered_and_filed`,
+/// and each `Files as:` line printed before the last question is the path the engine filed. The saved answers hold
+/// one role per ripped title: `lazymkvctl` sends each Enter as an explicit episode answer (T43-R11, design part 8.3).
+#[test]
+fn review_over_the_test_pipe_answers_a_tv_job() {
+    let all = ["movie-direct", "tv-mapped-season", "tv-unknown-season"];
+    let harness = Harness::with_shows(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &all, json!({}));
+    let record = fs::read(harness.tools().join("tmdb-tv-answer.json")).unwrap();
+    let season = fs::read(harness.tools().join("tmdb-season-answer.json")).unwrap();
+    harness.http().answer(&lazymkv_clients::record_url(STAND_IN_SHOW), 200, &record);
+    harness.http().answer(&lazymkv_clients::season_url(STAND_IN_SHOW.id, 1), 200, &season);
+    let id = common::held(&harness, "movie-direct");
+    harness.settle();
+    let (code, out, err) = ctl_as(&harness, &["review", id.as_str()], b"1\n\n\n\nn\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.ends_with("Accepted. The job is queued to file; watch it with: lazymkvctl watch\n"), "{out}");
+    filed(&harness, &id);
+    let shows = harness.shows();
+    let wanted = [
+        format!("{STAND_IN_FOLDER}/Stand-in Show (2011) - S01E01 - First.mkv"),
+        format!("{STAND_IN_FOLDER}/Stand-in Show (2011) - S01E02-E03.mkv"),
+        format!("{STAND_IN_FOLDER}/Stand-in Show (2011) - S01E04 - Fourth.mkv"),
+    ];
+    assert_eq!(files_below(&shows), wanted);
+    let review = json_of(&fs::read_to_string(harness.job_dir(&id).join("review.json")).unwrap());
+    let episodes =
+        |title: u32, numbers: &[u32]| json!({"title": title, "role": "episodes", "season": 1, "episodes": numbers});
+    let every = json!([episodes(0, &[1]), episodes(1, &[2, 3]), episodes(2, &[4]), {"title": 4, "role": "ignored"}]);
+    assert_eq!(review["overrides"]["titles"], every, "{review}");
+    // T43-R21: each file said before the last question (after the lines asked) is one that was filed.
+    let asked = out.rsplit("Each title:").next().and_then(|rest| rest.split("File it now?").next()).unwrap_or("");
+    let said: Vec<&str> = asked.lines().filter_map(|line| line.strip_prefix("Files as: ")).collect();
+    let titles = harness.record(&id).titles;
+    let filed: Vec<String> = titles.iter().filter_map(|title| title.filed.clone()).map(|at| at.path).collect();
+    assert_eq!(said.len(), 3, "{out}");
+    for path in said {
+        assert!(filed.iter().any(|at| Path::new(at) == Path::new(path)), "{path} is not among {filed:?}");
+    }
+}
+
+/// Design part 14 item 3 and part 7.3 over the test pipe: the first disc of `tv-unknown-season` is answered as
+/// `review_over_the_test_pipe_answers_a_tv_job` answers it. The season's second disc, which TheDiscDB does not know and
+/// whose name finds the same show, is then answered with Enter at the season (the open session's 1) and at the lines of
+/// episodes 5, 6-7 and 8, `n` at the 27-minute title, then `y`.
+/// The season's eight episodes are filed in six files, and the stored session holds all eight and is closed.
+#[test]
+fn the_second_disc_answered_with_enter_files_and_closes_the_session() {
+    let all = ["movie-direct", "tv-mapped-season", "tv-mapped-season-d2", "tv-unknown-season", "tv-unknown-season-d2"];
+    let harness = Harness::with_shows(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &all, json!({}));
+    let record = fs::read(harness.tools().join("tmdb-tv-answer.json")).unwrap();
+    let season = fs::read(harness.tools().join("tmdb-season-answer.json")).unwrap();
+    harness.http().answer(&lazymkv_clients::record_url(STAND_IN_SHOW), 200, &record);
+    harness.http().answer(&lazymkv_clients::season_url(STAND_IN_SHOW.id, 1), 200, &season);
+    let search = fs::read_to_string(harness.tools().join("tmdb-search-show.json")).unwrap();
+    harness.miss_disc("stand-in_show_d2", &search);
+    let first = common::held(&harness, "movie-direct");
+    harness.settle();
+    let (code, out, err) = ctl_as(&harness, &["review", first.as_str()], b"1\n\n\n\nn\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    filed(&harness, &first);
+    harness.insert("tok1", "stand-in_show_d2");
+    let second = format!("{}-1", harness.fingerprint("stand-in_show_d2").to_ascii_lowercase());
+    harness.wait("the second job is held", |h| h.state_of(&second) == "NeedsReview");
+    harness.settle();
+    let (code, out, err) = ctl_as(&harness, &["review", second.as_str()], b"\n\n\n\nn\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.contains("Season?     [Enter = 1]"), "{out}");
+    assert!(out.ends_with("Accepted. The job is queued to file; watch it with: lazymkvctl watch\n"), "{out}");
+    filed(&harness, &second);
+    let named = |code: &str| format!("{STAND_IN_FOLDER}/Stand-in Show (2011) - {code}.mkv");
+    let wanted = [
+        named("S01E01 - First"),
+        named("S01E02-E03"),
+        named("S01E04 - Fourth"),
+        named("S01E05 - Fifth"),
+        named("S01E06-E07"),
+        named("S01E08 - Eighth"),
+    ];
+    assert_eq!(files_below(&harness.shows()), wanted);
+    let stored = json_of(&fs::read_to_string(harness.data().join("sessions/900201-s01.json")).unwrap());
+    let assigned = stored["assigned"].as_array().unwrap();
+    let numbers: Vec<u64> = assigned.iter().map(|entry| entry["episode"].as_u64().unwrap()).collect();
+    assert_eq!(numbers, (1..=8).collect::<Vec<u64>>(), "{stored}");
+    assert_eq!(stored["closed"], json!(true), "{stored}");
+}

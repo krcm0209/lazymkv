@@ -30,5 +30,7 @@ mod menu_agent;
 pub mod compare_job;
 /// The review sheet's reader of subtitle lines (phase 3 design, part 6.2). Def: P3-T9. Use: P3-T13, P3-T14, P3-T16.
 pub mod sheet;
+/// The measurement of the order of episode suggestions over TheDiscDB's series (phase 4 pull request 3, Task 1).
+pub mod episode_order;
 #[cfg(feature = "ocr-trial")]
 pub mod ocr_trial;
