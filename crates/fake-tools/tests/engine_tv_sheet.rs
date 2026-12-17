@@ -1472,3 +1472,195 @@ fn a_filed_jobs_sheet_does_not_default_to_the_show_filed_last() {
     assert_eq!(doc.identity.default, None, "{:?}", doc.identity);
     assert!(doc.identity.candidates.iter().all(|row| !row.last_filed), "{:?}", doc.identity);
 }
+
+// Titles suggested as not wanted (phase 4, titles left out, Task 4): whole jobs on `tv-unknown-feature`, a UHD
+// stand-in whose first title in playlist order has a 1080-line picture and whose three other titles, 2160 lines high,
+// are episodes 1 to 3 of `SHOW`'s season 1. All four are of episode length.
+
+/// `tv-unknown-season` with `tv-unknown-feature`'s disc in its place.
+const FEATURE: [&str; 4] = ["movie-direct", "tv-mapped-season", "tv-unknown-season", "tv-unknown-feature"];
+/// `FEATURE` with the season's next disc in tok1: `tv-unknown-feature-d2` holds both discs' scans and rips.
+const FEATURE_DISCS: [&str; 6] = [
+    "movie-direct",
+    "tv-mapped-season",
+    "tv-mapped-season-d2",
+    "tv-unknown-season",
+    "tv-unknown-feature",
+    "tv-unknown-feature-d2",
+];
+/// The four ripped titles of `tv-unknown-feature`: the feature (scan title 0) first.
+const FEATURE_KEYS: [&str; 4] = ["t00-00801", "t01-00802", "t02-00803", "t03-00804"];
+
+/// A harness with a Shows folder over `scenarios` and `SHOW` answered.
+fn feature_harness(scenarios: &[&str]) -> Harness {
+    let h = Harness::with_shows(Path::new(env!("CARGO_BIN_EXE_fake-tool")), scenarios, json!({}));
+    answer_show(&h);
+    h
+}
+
+/// Inserts the feature disc and waits until its job is held: the job's ID. Its four titles are ripped.
+fn feature_held(h: &Harness) -> String {
+    h.insert("tok0", DISC);
+    let id = format!("{}-1", h.fingerprint(DISC).to_ascii_lowercase());
+    ended_once(h, &id);
+    assert_eq!(h.state_of(&id), "NeedsReview", "{:?}", h.record(&id).message);
+    let record = h.record(&id);
+    let keys: Vec<&str> = record.titles.iter().map(|title| title.key.as_str()).collect();
+    assert_eq!(keys, FEATURE_KEYS);
+    id
+}
+
+/// The answers Enter gives on every line of the feature disc's sheet (LO-R8): episodes 1 to 3 and the feature not
+/// wanted, with the show and season 1.
+fn as_entered() -> Value {
+    let titles = json!([not_wanted(0), episodes(1, 1, &[1]), episodes(2, 1, &[2]), episodes(3, 1, &[3])]);
+    json!({"identity": SHOW, "season": 1, "titles": titles})
+}
+
+/// The three files Enter's answers file.
+fn three_episodes() -> BTreeSet<String> {
+    let names = [("S01E01", "First"), ("S01E02", "Second"), ("S01E03", "Third")];
+    names.into_iter().map(|(code, name)| episode_file(code, Some(name))).collect()
+}
+
+/// The job's row in the engine's snapshot (what `lazymkvctl status` prints) and in its history (`lazymkvctl
+/// history`), which lists finished jobs only: None there for a held job.
+fn rows_of(h: &Harness, id: &str) -> (Value, Option<Value>) {
+    let mut c = Client::open(h);
+    let snapshot = c.snapshot();
+    let history = c.ok("history", json!({}));
+    let find = |rows: &Value| {
+        rows.as_array().unwrap_or_else(|| panic!("{rows}")).iter().find(|row| row["id"] == id).cloned()
+    };
+    (find(&snapshot["jobs"]).unwrap_or_else(|| panic!("{id}: {snapshot}")), find(&history))
+}
+
+/// Review Focus 1 (LO-R1, LO-R7): the feature, an episode role with no numbers in the plan, is ripped and inspected
+/// with the three episodes, and the job is held for `tv_unmapped` alone. `status`, `history` and the held
+/// notification read as for any held TV job: the episodes they name are the three suggested, and no `episode ` stands
+/// with nothing after it. The sheet asked for the show and season 1 has the feature's line `left_out: picture` and
+/// episodes 1, 2 and 3, and the guided questions ask the feature first.
+#[test]
+fn a_feature_on_an_unknown_tv_disc_is_ripped_held_and_suggested_as_not_wanted() {
+    let h = feature_harness(&FEATURE);
+    let id = feature_held(&h);
+    let record = h.record(&id);
+    assert!(record.titles.iter().all(|title| title.verified), "{:?}", record.titles);
+    let plan = record.plan.clone().expect("a plan");
+    let feature = plan.titles.iter().find(|title| title.title == 0).expect("the feature in the plan");
+    let lazymkv_core::plan::PlannedRole::Episode(episode) = &feature.role else { panic!("{feature:?}") };
+    assert!(episode.episodes.is_empty() && feature.suggested, "{feature:?}");
+    let evidence = serde_json::to_string(&plan.evidence).unwrap();
+    assert!(evidence.contains("title 0 suggested as not wanted: smaller picture than the other titles"), "{evidence}");
+    // Every episode of the plan is a suggestion, so the row names none (T42-E20), as for any held unknown TV disc.
+    let (row, history) = rows_of(&h, &id);
+    assert_eq!(row["state"]["state"], "NeedsReview", "{row}");
+    assert_eq!(row["review_reasons"], json!(["tv_unmapped"]), "{row}");
+    assert_eq!(row["title"], "Stand-in Show", "{row}");
+    assert_eq!(row.get("episodes"), None, "{row}");
+    assert_eq!(history, None, "a held job is not in the history");
+    let held: Vec<String> = h
+        .notifications()
+        .into_iter()
+        .filter(|sent| matches!(sent.event, lazymkv_core::job::NotifyEvent::NeedsReview { .. }))
+        .map(|sent| sent.message)
+        .collect();
+    assert_eq!(held, ["held for review: tv_unmapped"]);
+    let log = job_file(&h, &id, "job.log");
+    let empty = |line: &&str| line.trim_end().ends_with(" episode") || line.trim_end().ends_with(" episodes");
+    assert_eq!(log.lines().find(empty), None, "{log}");
+    let mut c = client(&h);
+    let doc = sheet(&mut c, &id, json!({"identity": SHOW, "season": 1}));
+    let left_out = |key: &str| doc.titles.iter().find(|title| title.key == key).and_then(|title| title.episode.clone());
+    let line = left_out("t00-00801").expect("the feature's line");
+    assert_eq!((line.episodes.is_empty(), line.left_out), (true, Some(lazymkv_core::plan::tv::LeftOut::Picture)));
+    assert_eq!(serde_json::to_value(line.left_out).unwrap(), "picture");
+    assert_eq!(numbers_on(&doc), [(0, vec![]), (1, vec![1]), (2, vec![2]), (3, vec![3])]);
+    let titles = doc.points.iter().find(|point| point.kind == PointKind::Titles).expect("the episodes point");
+    assert_eq!(titles.items.first().map(String::as_str), Some("t00-00801 episode"), "{:?}", titles.items);
+}
+
+/// LO-R8 on the real engine: the answers Enter gives file three episodes as `S01E01` to `S01E03` under the Shows
+/// folder and no fourth file; the feature is not filed, and the stored session holds episodes 1 to 3. The filed job's
+/// `status` and `history` rows name the three episodes.
+#[test]
+fn enter_on_every_line_files_three_episodes_and_no_feature() {
+    let h = feature_harness(&FEATURE);
+    let id = feature_held(&h);
+    let mut c = client(&h);
+    approve_and_file(&h, &mut c, &id, as_entered());
+    assert_eq!(files_under(&h.shows()), three_episodes());
+    let feature = h.record(&id).titles.into_iter().find(|title| title.scan_title == 0).expect("the feature");
+    assert_eq!(feature.filed, None);
+    let session = stored_session(&h, SHOW.id, 1);
+    assert_eq!(entries_of(&session, &h.fingerprint(DISC)), [(1, 1), (2, 2), (3, 3)]);
+    let (row, history) = rows_of(&h, &id);
+    let history = history.expect("the filed job's history row");
+    for row in [row, history] {
+        assert_eq!(row["state"], json!({"state": "Filed"}), "{row}");
+        assert_eq!(row["episodes"], "Stand-in Show (2011), season 1, episodes 1 to 3", "{row}");
+    }
+    let sent = h.notifications().into_iter().find(|sent| sent.event == lazymkv_core::job::NotifyEvent::Filed);
+    let sent = sent.expect("the filed notification").message;
+    let under = format!("under {}", h.shows().join(SHOW_FOLDER).display());
+    assert_eq!(sent, format!("filed Stand-in Show (2011), season 1, episodes 1 to 3 as 3 files {under}"));
+    let filed = in_shows(&h, &episode_file("S01E01", Some("First")));
+    let titles = h.record(&id).titles;
+    let paths: Vec<String> = titles.iter().filter_map(|title| title.filed.clone()).map(|at| at.path).collect();
+    assert!(paths.iter().any(|path| Path::new(path) == filed), "{paths:?}");
+}
+
+/// LO-R1: a number typed on the feature's line files it as that episode: `4` files a fourth file, `S01E04`.
+#[test]
+fn a_number_typed_on_the_features_line_files_it_as_that_episode() {
+    let h = feature_harness(&FEATURE);
+    let id = feature_held(&h);
+    let mut c = client(&h);
+    let titles = json!([episodes(0, 1, &[4]), episodes(1, 1, &[1]), episodes(2, 1, &[2]), episodes(3, 1, &[3])]);
+    approve_and_file(&h, &mut c, &id, json!({"identity": SHOW, "season": 1, "titles": titles}));
+    let mut wanted = three_episodes();
+    wanted.insert(episode_file("S01E04", Some("Fourth")));
+    assert_eq!(files_under(&h.shows()), wanted);
+    let feature = h.record(&id).titles.into_iter().find(|title| title.scan_title == 0).expect("the feature");
+    let filed = feature.filed.expect("the feature is filed").path;
+    assert_eq!(Path::new(&filed), in_shows(&h, &episode_file("S01E04", Some("Fourth"))));
+}
+
+/// The season's next disc, of the same shape, after the first is filed with Enter's answers: its sheet, asked with
+/// nothing, starts at episode 4 (season 1 from the open session), its feature again suggested as not wanted.
+#[test]
+fn the_next_disc_after_a_feature_starts_at_episode_4() {
+    let h = feature_harness(&FEATURE_DISCS);
+    let search = fs::read_to_string(h.tools().join("tmdb-search-show.json")).unwrap();
+    h.miss_disc(SECOND, &search);
+    let first = feature_held(&h);
+    let mut c = client(&h);
+    approve_and_file(&h, &mut c, &first, as_entered());
+    let second = second_ended(&h);
+    assert_eq!(h.state_of(&second), "NeedsReview", "{:?}", h.record(&second).message);
+    // Review Focus 1 with a season: the plan, in season 1 from the open session, holds the feature with no numbers
+    // (last, `plan::episode_order`). `status` names no episode while every one is a suggestion (T42-E20), and the
+    // held notification is as for any held TV job.
+    let plan = h.record(&second).plan.expect("a plan");
+    let last = plan.titles.last().expect("the plan's titles");
+    assert_eq!((last.key.as_str(), last.title), ("t03-00801", 0));
+    let (row, _) = rows_of(&h, &second);
+    assert_eq!((row["review_reasons"].clone(), row.get("episodes")), (json!(["tv_unmapped"]), None), "{row}");
+    let held = h.notifications().into_iter().filter(|sent| sent.job_id.as_deref() == Some(second.as_str()));
+    let held: Vec<String> = held
+        .filter(|sent| matches!(sent.event, lazymkv_core::job::NotifyEvent::NeedsReview { .. }))
+        .map(|sent| sent.message)
+        .collect();
+    assert_eq!(held, ["held for review: tv_unmapped"]);
+    let doc = sheet(&mut c, &second, json!({}));
+    let show = doc.show.as_ref().expect("a show block");
+    assert_eq!((show.season, show.after, show.start), (Some(1), Some(3), 4));
+    let mut numbers = numbers_on(&doc);
+    numbers.sort();
+    assert_eq!(numbers, [(0, vec![]), (1, vec![4]), (2, vec![5]), (3, vec![6])]);
+    let feature = doc.titles.iter().find(|title| title.scan_title == 0).and_then(|title| title.episode.clone());
+    assert_eq!(feature.and_then(|line| line.left_out), Some(lazymkv_core::plan::tv::LeftOut::Picture));
+    // The guided questions ask the feature first (`review_tv::line_order`).
+    let titles = doc.points.iter().find(|point| point.kind == PointKind::Titles).expect("the episodes point");
+    assert_eq!(titles.items.first().map(String::as_str), Some("t03-00801 episode"), "{:?}", titles.items);
+}

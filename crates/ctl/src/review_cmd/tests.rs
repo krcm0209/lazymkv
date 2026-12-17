@@ -2656,3 +2656,90 @@ fn a_groups_answer_skips_a_title_answered_not_wanted() {
         assert_eq!(requests[1], guided[1], "{line}");
     }
 }
+
+/// `grouped_doc` with its first line (title 3, the group's first title) suggested as not wanted: no numbers and
+/// `left_out` picture, as the engine builds it for a feature with a smaller picture (LO-R7).
+fn left_out_doc() -> ReviewDoc {
+    let mut doc = grouped_doc();
+    let line = doc.titles[0].episode.as_mut().unwrap();
+    (line.episodes, line.fits, line.file) = (Vec::new(), None, None);
+    line.left_out = Some(lazymkv_core::plan::tv::LeftOut::Picture);
+    doc
+}
+
+/// The line `review` printed to give the answers again, after its heading.
+fn printed_line(out: &str) -> String {
+    let heading = "To give these answers again without the questions:\n";
+    let line = out.split(heading).nth(1).and_then(|rest| rest.lines().next());
+    line.unwrap_or_else(|| panic!("{out}")).to_string()
+}
+
+/// LO-R8: Enter on a line suggested as not wanted sends what a typed `n` sends, in the request and in the line printed
+/// to give the answers again; the line is asked with its row, and Enter is not refused with sentence 11's last form.
+#[test]
+fn enter_on_a_line_suggested_as_not_wanted_sends_what_n_sends() {
+    use lazymkv_core::remembered::TitleRole;
+    let doc = left_out_doc();
+    let row = lazymkv_core::review_tv::episode_row(&doc.titles[0], doc.show.as_ref().unwrap());
+    assert!(row.contains("not wanted?"), "{row}");
+    let (code, out, err, entered) =
+        review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\n\n\n\n\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(!out.contains("This title has no suggestion."), "{out}");
+    assert!(out.contains(&format!("{EACH_TITLE_LINE}\n{row}\n")), "{out}");
+    let (code, typed_out, err, typed) =
+        review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\nn\n\n\n\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{typed_out}");
+    assert_eq!(entered[1], typed[1]);
+    assert_eq!(printed_line(&out), printed_line(&typed_out));
+    assert!(printed_line(&out).contains("--answer \"t00-00801 episode=not_wanted\""), "{out}");
+    let roles = vec![(1, episodes_of(3, &[15])), (2, episodes_of(3, &[14])), (3, TitleRole::Ignored)];
+    assert_eq!(episodes_in(&entered[1]), (Some(SHOW), Some(3), roles));
+    // No file is shown for it before the last question (the sheet's own line ends `and 1 more`).
+    let files = out.lines().filter(|line| line.starts_with("Files as: ") && !line.ends_with(" more"));
+    assert_eq!(files.count(), 2, "{out}");
+}
+
+/// LO-R8: a number typed on a line suggested as not wanted is sent as that episode, as on any line.
+#[test]
+fn a_number_typed_on_a_line_suggested_as_not_wanted_is_sent() {
+    let doc = left_out_doc();
+    let (code, out, err, requests) =
+        review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\n1\n\n\n\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let roles = vec![(1, episodes_of(3, &[15])), (2, episodes_of(3, &[14])), (3, episodes_of(3, &[1]))];
+    assert_eq!(episodes_in(&requests[1]).2, roles);
+    assert!(printed_line(&out).contains("--answer \"t00-00801 episode=1\""), "{out}");
+}
+
+/// A line with neither numbers nor `left_out` still has no Enter (sentence 11's last form), beside a line suggested
+/// as not wanted.
+#[test]
+fn a_line_with_no_suggestion_beside_one_suggested_as_not_wanted_has_no_enter() {
+    use lazymkv_core::remembered::TitleRole;
+    let mut doc = left_out_doc();
+    let line = doc.titles[2].episode.as_mut().unwrap();
+    (line.episodes, line.suggested, line.fits, line.file) = (Vec::new(), false, None, None);
+    let (code, out, err, requests) =
+        review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\n\n\n\nn\n\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(out.matches("This title has no suggestion. Type a number, or n.\n").count(), 1, "{out}");
+    let roles = vec![(1, TitleRole::Ignored), (2, episodes_of(3, &[14])), (3, TitleRole::Ignored)];
+    assert_eq!(episodes_in(&requests[1]).2, roles);
+}
+
+/// The tracks of a title answered not wanted with Enter on its suggestion are not asked: the group is asked with the
+/// next wanted title's track, and its answer is sent for the wanted titles only.
+#[test]
+fn the_tracks_of_a_title_left_out_with_enter_are_not_asked() {
+    let doc = left_out_doc();
+    let (code, out, err, requests) =
+        review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\n\n\n\ns\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let sdh = SubtitleOverride::Keep { role: SubtitleRole::Sdh };
+    assert_eq!(subtitles_in(&requests[1]), vec![(1, 4, sdh.clone()), (2, 4, sdh)]);
+    assert_eq!(out.matches(&review_doc::group_question(&doc.titles[1].items[1])).count(), 1, "{out}");
+    assert!(!out.contains("Title t00-00801:"), "{out}");
+    assert!(out.contains("Your answers:\nTitle t01-00802:\n  track 4: SDH\nTitle t02-00803:\n  track 4: SDH\n"),
+            "{out}");
+}

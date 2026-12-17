@@ -245,9 +245,9 @@ impl Session<'_> {
     }
 
     /// One title's line (sentence 11) until the owner types an answer `review_tv::episode_answer` reads, or Enter on a
-    /// line that shows numbers or stands as not wanted; Enter on a line with nothing says `NO_SUGGESTION`, and a wrong
-    /// answer its sentence, and the line is asked again. Some(None) for Enter on a line no word can write. None when
-    /// the input ended.
+    /// line that shows numbers or stands or is suggested as not wanted; Enter on a line with nothing says
+    /// `NO_SUGGESTION`, and a wrong answer its sentence, and the line is asked again. Some(None) for Enter on a line no
+    /// word can write. None when the input ended.
     fn ask_episode(&mut self, title: &DocTitle, item: &Item, show: &DocShow) -> Option<Option<String>> {
         loop {
             let _ = writeln!(self.out, "{}", review_tv::episode_row(title, show));
@@ -446,7 +446,7 @@ impl Session<'_> {
 /// What Enter on a title's line gives.
 enum Shown {
     /// The answer word of the line as shown: its numbers (`14`, `12-13`, `s2e5` for another season than the sheet's),
-    /// or `not_wanted`.
+    /// or `not_wanted` for a line that stands or is suggested as not wanted.
     Word(String),
     /// Numbers that no answer word writes (not one run): nothing is sent for the line, which then stands as shown.
     Unwritten,
@@ -454,11 +454,14 @@ enum Shown {
     Nothing,
 }
 
-/// Enter on `title`'s line (T43-R11): the line as shown.
+/// Enter on `title`'s line (T43-R11): the line as shown. A line suggested as not wanted (`left_out`) gives what a
+/// typed `n` gives (LO-R8).
 fn as_shown(title: &DocTitle, item: &Item, show: &DocShow) -> Shown {
     let numbers = title.episode.as_ref().map(|line| line.episodes.as_slice()).unwrap_or_default();
     if numbers.is_empty() {
-        return if item.stands == NOT_WANTED { Shown::Word(NOT_WANTED.to_string()) } else { Shown::Nothing };
+        let left_out = title.episode.as_ref().is_some_and(|line| line.left_out.is_some());
+        let not_wanted = item.stands == NOT_WANTED || left_out;
+        return if not_wanted { Shown::Word(NOT_WANTED.to_string()) } else { Shown::Nothing };
     }
     let run = numbers.windows(2).all(|pair| pair[1] == pair[0] + 1);
     let written = match numbers {

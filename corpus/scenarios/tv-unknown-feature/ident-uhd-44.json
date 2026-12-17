@@ -1,0 +1,3 @@
+{"container":{"properties":{"duration":2640000000000}},"chapters":[{"num_entries":5}],"tracks":[
+ {"id":0,"type":"video","codec":"HEVC/H.265/MPEG-H","properties":{"language":"eng"}},
+ {"id":1,"type":"audio","codec":"DTS-HD Master Audio","properties":{"language":"eng","audio_channels":6}}]}
