@@ -1,9 +1,10 @@
 # Phase 4, pull request 3: TV on the review sheet
 
-These are the notes of pull request 3 of phase 4, branch `claude/phase-4-tv-on-the-sheet`. The branch is not yet pushed
-and has no pull request number. It was cut at `69b6925` (the plan, on main `0b27b92`) and its code head is `d3858ee`,
-the fix wave and its correction round that followed the whole-branch review (`bfe9a1a`, Task 11's commit, is the one
-before it). The design is `docs/superpowers/specs/2026-12-15-phase-4-design.md` ("the design"), part 8 with part 10's
+These are the notes of pull request 3 of phase 4, branch `claude/phase-4-tv-on-the-sheet`, pull request
+krcm0209/lazymkv#74 (pushed and opened on 2026-12-17 on the owner's word). It was cut at `69b6925` (the plan, on main
+`0b27b92`) and its code head is `d3858ee`, the fix wave and its correction round that followed the whole-branch review
+(`bfe9a1a`, Task 11's commit, is the one before it). `3fadb39` after it changes two tests only, for Windows (see
+"Tests"). The design is `docs/superpowers/specs/2026-12-15-phase-4-design.md` ("the design"), part 8 with part 10's
 source 1, parts 12, 13, 14 item 3 and 15.1, and the plan is
 `docs/superpowers/plans/2026-12-16-phase-4-pr3-tv-on-the-sheet.md` ("the plan"). These notes are written for the owner
 and for whoever builds pull requests 4 and 5. "Ruling" below means a decision with its reason and its cost if it is
@@ -876,7 +877,7 @@ The other items of the wave:
 
 - **E (engine M1, T43-E57).** `remove_emptied` could remove a folder that is a link. It ends the walk quietly at a
   symbolic link and, on Windows, at any reparse point. A Unix test pins it. The Windows branch uses only std calls; it
-  was not built on the Mac, so CI's Windows job is its first build.
+  was not built on the Mac, and CI's Windows job built it in its first run (2026-12-17).
 - **F (engine M4, T43-E58).** `approve` with no answer on a job held for `tv_unmapped`, whose sheet could not be built,
   filed the plan's suggestions. It is refused with the build's error.
 - **G (core Minor 3, T43-E61).** A film given alone on a TV plan's titles was accepted and the job held again with
@@ -1103,7 +1104,8 @@ discs are pull request 5's (design part 15.2). The scans captured for the menu w
   its first write; that job's filing would fail and no file is lost.
 - **A folder that is a link is never removed** (T43-E57), so an empty linked folder stays. The engine makes no links.
   The Windows branch (any reparse point, tested with `file_attributes() & 0x400`) uses std calls only; it was not built
-  on the Mac, so CI's Windows job is its first build.
+  on the Mac. CI's Windows job built it in its first run; the engine's unit tests had not yet run there when that run
+  stopped (see "Tests").
 - **A fix-after of a filed show after a restart needs TMDb (engine M2).** A filed job's lookup book is empty after a
   restart, so a fix-after that changes an episode number or the season always fetches TMDb again, and is refused with
   sentence 27 while TMDb is down, though the job folder's saved record holds the show and its season.
@@ -1311,5 +1313,31 @@ New tests were also added to `crates/core/src/review_doc.rs`, `plan/tv.rs`, `pla
 `remembered.rs` and `ipc.rs`; to `engine_ipc.rs` and `engine_unsure.rs` under `crates/fake-tools/tests/`; and to the
 unit tests of `file_phase.rs`, `identity.rs`, `store.rs`, `saved.rs` and `refetch.rs`.
 
-CI has not run on this branch: it is not pushed. After the push CI must be green on the three systems; a push cancels a
-running CI, so nothing more is pushed until it ends. These notes change documents only.
+### CI's first run (2026-12-17, on `1e15863`)
+
+CI ran on the pull request's merge with main `d6cfba0`, so its counts include main's newer tests.
+
+| System | Passed | Failed | Ignored |
+|---|---|---|---|
+| ubuntu-24.04 | 5366 | 0 | 5 |
+| macos-latest | 5316 | 0 | 5 |
+| windows-latest (stopped at its first failing file) | 709 | 2 | 0 |
+
+The other jobs passed: the layer-2 smoke job on Windows, the Windows package dry run, the minimal FFmpeg build, the
+repository guards, the crate notices, the OCR models and CodeQL.
+
+The Windows job built every crate and then failed two tests of `engine_tv_sheet.rs`,
+`a_fix_after_changes_an_episode_number_and_the_file_moves` and `a_filed_episode_marked_not_wanted_has_its_file_deleted`,
+both for one fault of the tests. Each built the job.log line it expects from the Shows folder joined with a name that
+has `/` between its parts; Windows prints such a path with `/` there, while the engine's own path has `\`. The engine's
+two lines were right, and the other 43 tests of the file passed. `3fadb39` joins each part by itself (`in_shows`), so
+the expected path prints as the engine's does on every system; the file's 45 tests pass on the Mac after it.
+
+The Windows job stops at its first failing file, so the files after `engine_tv_sheet.rs` and the unit tests of
+`lazymkv-core`, `lazymkv-clients`, `lazymkv-ctl`, `lazymkv-dev` and `lazymkv-engine` did not run there. Before the next
+push the branch's new tests in that set were read once for faults that only Windows shows (a path compared as text, an
+operating system's error text, links, names Windows refuses, line endings, the Windows branch of `remove_emptied`).
+Nothing certain or likely was found. One thing is possible: `remove_emptied`'s unit tests expect `remove_dir` to
+succeed at once, which a scanner holding a fresh folder open could make fail by chance.
+
+A push cancels a running CI, so nothing is pushed while one runs.
