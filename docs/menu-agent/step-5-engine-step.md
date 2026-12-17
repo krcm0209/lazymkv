@@ -528,10 +528,10 @@ One statement of the user's page could be checked by nobody here: that the built
 machine with User Account Control turned off, have a desktop with raised rights. The code refuses a raised desktop;
 which set-ups have one is Windows' behaviour.
 
-## The first CI run
+## The CI runs
 
-The pull request's first CI run (2026-12-16, on commit aeea19a) was the first compile of the Windows code. Every job
-passed but the Windows test job: the Windows code compiled, the release was assembled as a dry run, and three tests of
+**The first run** (2026-12-16, on commit aeea19a) was the first compile of the Windows code. Every job passed but the
+Windows test job: the Windows code compiled, the release was assembled as a dry run, and three tests of
 `engine_menu_map.rs` failed.
 
 - **The cause was in the tests.** Their helper hid a harness's own folder in `decide.json` in one written form; on
@@ -545,6 +545,19 @@ passed but the Windows test job: the Windows code compiled, the release was asse
   the stop file's test, whose two waits now stretch on CI as the engine's tests' do.
 - The four changed test files pass on the Mac (12, 20, 16 and 1 tests). The whole workspace was not run again for a
   change to tests only.
+
+**The second run** (on commit 51cbcd5) passed every test of the stand-ins' package on Windows, the four changed files
+among them, and went on to the engine's unit tests, where one of 480 failed, and this one was the product's:
+
+- `read_user_file`, which reads the end record and the map out of the user's own folder, said "the file cannot be
+  read" for a folder where the file should be, and "the file is not a plain file" on the other systems. Windows
+  refuses to open a folder as a file, so the platform's `read_plain` (merged before, and not changed here) fails there
+  before its own check of what it opened. The file was refused either way; only the sentence differed.
+- `read_user_file` now looks at the file before it is opened, so a folder or a link gets the one sentence on every
+  system. What is opened is still checked by `read_plain` on its own handle. The engine's unit tests pass on the Mac
+  (488).
+- The tests of the platform's and the tools' packages had still not run on Windows when that run stopped. Their new
+  tests were read again for the same kind of difference, and none was found.
 
 ## The proof on the Windows machine
 
