@@ -27,7 +27,7 @@ use lazymkv_core::reconcile::{reconcile, RipLog, RIP_LOG_NAMES};
 use lazymkv_core::review_doc::REVIEW_FILE;
 use lazymkv_core::robot::parse;
 use lazymkv_core::record::{FiledFile, JobRecord};
-use lazymkv_core::settings::{same_path, EditionStyle, Settings};
+use lazymkv_core::settings::{path_inside, same_path, EditionStyle, Settings};
 use lazymkv_core::subtitle::text::READING;
 use lazymkv_dev::cmd::decide::{
     audio_section, read_decide_inputs, read_level_md5, read_subs, read_unread, rec_folder, replay_answers,
@@ -317,11 +317,11 @@ pub(crate) fn replay_options(job_dir: &Path) -> PlanOptions {
 }
 
 /// The plan made again from the job's saved answers (phase 3 design, part 6.5; T34-R6), when they change the plan
-/// (`Overrides::change_the_plan`: an identity or a title role): the plan of `plan_doc` over the job folder with
-/// `replay_options`, the readers the relay's child uses, whose `again` hands the job's `state.json`, so the plan the
-/// titles were ripped by (or its result, which gives the same plan) is the earlier plan and every ripped title keeps
-/// its key. None when the job has no answers or they do not change the plan. Err is the refusal line of a file that
-/// could not be read, or of the plan. It reads only the local job folder. Def: phase 3 pull request 4, Task 7.
+/// (`Overrides::change_the_plan`: an identity, a season or a title role): the plan of `plan_doc` over the job folder
+/// with `replay_options`, the readers the relay's child uses, whose `again` hands the job's `state.json`, so the plan
+/// the titles were ripped by (or its result, which gives the same plan) is the earlier plan and every ripped title
+/// keeps its key. None when the job has no answers or they do not change the plan. Err is the refusal line of a file
+/// that could not be read, or of the plan. It reads only the local job folder. Def: phase 3 pull request 4, Task 7.
 pub(crate) fn planned_again(ctx: &Ctx, job_dir: &Path) -> Result<Option<Plan>, String> {
     let options = replay_options(job_dir);
     let answers = replay_overrides(ctx, &options).map_err(|refused| refused.line)?;
@@ -875,13 +875,17 @@ pub(crate) enum OwedCheck {
 /// PR #15 review round 1, R2 (the owner's ruling): a TV refetch that stopped at a pending season still writes both
 /// record files and installs the record with the seasons it merged; the pending season and each after it stay
 /// `Pending` with its reason (owed), each with its sentence in `owed`. When no record copy is listed and the book owes
-/// seasons (`owed_by_book` with the seasons `plan` names, `plan_seasons`, so a season the plan names that the book
-/// never asked is owed too; the book taken as `owed_check` says: with `OwedCheck::TryLock` a round that holds the
-/// book asks them itself, so the path is skipped; with `OwedCheck::Wait` the check waits for that round, Ruling
-/// RR1-R2b), those seasons alone are asked with `refetch_seasons` before anything else, each one merged spliced into
+/// seasons, those seasons alone are asked with `refetch_seasons` before anything else, each one merged spliced into
 /// `record_file` and `tmdb-record.json` written from it (its `fetched_at` stays the record's), the states set as
 /// above, each season still pending in `owed`, and the status file written; a file that cannot be written is in
-/// `failed`. `fetched` holds the listed copies written again, in `TMDB_COPIES` order. Def: T4-9. Use: T4-9.
+/// `failed`. `fetched` holds the listed copies written again, in `TMDB_COPIES` order.
+///
+/// What the book owes is `owed_by_book`'s, given the seasons `plan` names (`plan_seasons`), so a season the plan
+/// names that the book never asked is owed too. A plan that names another show than the book's record owes none of
+/// its seasons, as after an answer that named another show (phase 4 pull request 3, Task 7); a plan that names no
+/// show yet owes them. The book is taken as `owed_check` says: with `OwedCheck::TryLock` a round that holds the book
+/// asks the seasons itself, so the path is skipped; with `OwedCheck::Wait` the check waits for that round (Ruling
+/// RR1-R2b). Def: T4-9. Use: T4-9.
 pub(crate) fn refetch_stale(
     job_dir: &Path,
     plan: Option<&Plan>,
@@ -896,15 +900,25 @@ pub(crate) fn refetch_stale(
     let lock = || lookups.lock().unwrap_or_else(PoisonError::into_inner);
     let listed = |file: &str| copies.iter().any(|copy| copy.file == file);
     let record_listed = RECORD_COPIES.iter().any(|file| listed(file));
-    let named = plan.map(plan_seasons).unwrap_or_default();
+    // The plan's seasons are its show's: none are owed when the plan names another show than the book's record, as
+    // after an answer that named another (phase 4 pull request 3, Task 7). A plan with no show yet owes them.
+    let named = |book: &LookupBook| -> Vec<u32> {
+        let show = book.answers.record.as_ref().map(|record| record.identity);
+        let same_show = |plan: &&Plan| plan.identity.tmdb.map_or(true, |id| Some(id) == show);
+        plan.filter(same_show).map(plan_seasons).unwrap_or_default()
+    };
     let owed_seasons = if record_listed {
         None
     } else if owed_check == OwedCheck::Wait {
-        owed_by_book(&lock(), &named)
+        let book = lock();
+        owed_by_book(&book, &named(&book))
     } else {
         match lookups.try_lock() {
-            Ok(book) => owed_by_book(&book, &named),
-            Err(TryLockError::Poisoned(poisoned)) => owed_by_book(&poisoned.into_inner(), &named),
+            Ok(book) => owed_by_book(&book, &named(&book)),
+            Err(TryLockError::Poisoned(poisoned)) => {
+                let book = poisoned.into_inner();
+                owed_by_book(&book, &named(&book))
+            }
             Err(TryLockError::WouldBlock) => None,
         }
     };
@@ -947,9 +961,10 @@ pub(crate) fn refetch_stale(
     if record_listed {
         let identity = plan.and_then(|plan| plan.identity.tmdb).or_else(|| status_record(&status));
         let season = name.as_ref().and_then(|name| name.season);
+        let chain = Seasons::Chain { season, plan: plan.map(plan_seasons).unwrap_or_default() };
         let fetched = match identity {
             None => Err(PendingReason::Unparsed("no TMDb ID names the record".to_string())),
-            Some(id) => refetch_record(http, token, id, Seasons::Chain { season, plan: named.clone() }, today),
+            Some(id) => refetch_record(http, token, id, chain, today),
         };
         let fetched = fetched.and_then(|refetched| write_copies(job_dir, &refetched.files).map(|()| refetched));
         match fetched {
@@ -1126,8 +1141,9 @@ pub(crate) enum Earlier {
 /// error's text).
 ///
 /// Ruling T33-R6 and T33-E20 (it amends T33-E4): a file that is gone is `Gone`, read once before `is_own`, which reads
-/// the file again immediately before the delete. A folder the delete leaves empty stays: spec 7 names only the file.
-/// The caller asks `reach` of the file's library root first, so a NotFound here is a file gone. Def: T33-10.
+/// the file again immediately before the delete. The folder the delete leaves empty is not touched here: the caller
+/// removes it with `remove_emptied` (Z4-16, T43-R20). The caller asks `reach` of the file's library root first, so a
+/// NotFound here is a file gone. Def: T33-10. Changed: phase 4 pull request 3, Task 9.
 pub(crate) fn settle_earlier(earlier: &FiledFile, filed_path: &str) -> Earlier {
     if same_path(&earlier.path, filed_path) {
         return Earlier::Same;
@@ -1155,7 +1171,8 @@ pub(crate) fn settle_unless_filed_there(
 /// `Kept(why)` when it no longer matches its record (`it no longer matches the job's record`; a link there never
 /// does) or could not be read or removed (the error's text). Never `Same`. The file is read once before `is_own`,
 /// which reads it again immediately before the delete. The caller asks `reach` of the file's library root first, so a
-/// NotFound here is a file gone. A folder the delete leaves empty stays. Def: phase 3 pull request 4, Task 8.
+/// NotFound here is a file gone. The folder the delete leaves empty is not touched here: the caller removes it with
+/// `remove_emptied` (Z4-16, T43-R20). Def: phase 3 pull request 4, Task 8. Changed: phase 4 pull request 3, Task 9.
 pub(crate) fn settle_unwanted(earlier: &FiledFile) -> Earlier {
     let path = Path::new(&earlier.path);
     match fs::symlink_metadata(path) {
@@ -1171,6 +1188,64 @@ pub(crate) fn settle_unwanted(earlier: &FiledFile) -> Earlier {
         Ok(false) => Earlier::Kept("it no longer matches the job's record".to_string()),
         Err(error) => Earlier::Kept(error.to_string()),
     }
+}
+
+/// Z4-16, T43-R20: after the job's own file `old` was deleted, removes `old`'s folder and then the folder above it
+/// with `fs::remove_dir`, each only while it is strictly below `root`. Stops at the first folder that is not removed.
+/// Returns the folders removed and, for an error other than a folder that holds something or is gone, its text.
+///
+/// Nothing is listed: the call itself refuses a folder that holds anything, a media server's own files included, and
+/// such a folder, or one that is gone, ends the walk with no error (`io::ErrorKind`, never the error's text). "Below
+/// `root`" is `settings::path_inside` and not `same_path`, so a root written in another letter case or with a trailing
+/// separator is still the root. A folder that is a symbolic link, or on Windows any reparse point, ends the walk
+/// quietly too, and is not removed (T43-E57). Def: phase 4 pull request 3, Task 9. Changed: the final review's fix
+/// wave.
+pub(crate) fn remove_emptied(old: &Path, root: &Path) -> (Vec<PathBuf>, Option<String>) {
+    let root = root.to_string_lossy();
+    let mut removed = Vec::new();
+    let mut folder = old.parent();
+    while let Some(dir) = folder.filter(|_| removed.len() < 2) {
+        let shown = dir.to_string_lossy();
+        if !path_inside(&shown, &root) || same_path(&shown, &root) {
+            break;
+        }
+        // A link is never removed, whatever it points at (T43-E57): it ends the walk as a folder that holds
+        // something does. An error reading it ends the walk as `remove_dir`'s would.
+        match fs::symlink_metadata(dir) {
+            Ok(found) if is_link(&found) => break,
+            Ok(_) => {}
+            Err(error) if left_quietly(error.kind()) => break,
+            Err(error) => return (removed, Some(error.to_string())),
+        }
+        match fs::remove_dir(dir) {
+            Ok(()) => removed.push(dir.to_path_buf()),
+            Err(error) if left_quietly(error.kind()) => break,
+            Err(error) => return (removed, Some(error.to_string())),
+        }
+        folder = dir.parent();
+    }
+    (removed, None)
+}
+
+/// Whether `found` is a symbolic link, or on Windows any reparse point (a junction or a directory link): the folder
+/// it stands for may hold files elsewhere, and `remove_dir` would remove the link itself.
+fn is_link(found: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        /// `FILE_ATTRIBUTE_REPARSE_POINT`.
+        const REPARSE_POINT: u32 = 0x400;
+        if found.file_attributes() & REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    found.file_type().is_symlink()
+}
+
+/// Whether `remove_dir`'s error is a folder that holds something or is gone: `DirectoryNotEmpty`, `AlreadyExists`
+/// (POSIX allows EEXIST for a folder that holds something) or `NotFound`.
+fn left_quietly(kind: io::ErrorKind) -> bool {
+    matches!(kind, io::ErrorKind::DirectoryNotEmpty | io::ErrorKind::AlreadyExists | io::ErrorKind::NotFound)
 }
 
 #[cfg(test)]
@@ -2214,6 +2289,33 @@ mod tests {
         assert_eq!(t.requests().len(), 1);
     }
 
+    /// Phase 4 pull request 3, Task 7, fix round 2: a plan that names no show yet (its `identity.tmdb` is None, as a
+    /// plan made while a lookup was pending) still owes the seasons it names that the book's record lists and the book
+    /// never asked. Only a plan that names another show than the book's owes none of its seasons.
+    #[test]
+    fn a_plan_with_no_show_still_owes_the_seasons_it_names() {
+        let s = show_named_for_season_2(None);
+        let book = rebuilt(&s);
+        let t = RecordedTransport::new();
+        t.answer(&lazymkv_clients::season_url(1437, 1), 200, season_body(1).as_bytes());
+        let mut plan = plan_of_season_1();
+        plan.identity.tmdb = None;
+        let refetched = refetch_stale(&s.0, Some(&plan), &book, &t, Some(TOKEN), TODAY, OwedCheck::TryLock);
+        assert_eq!(refetched.for_decide(), Ok(()));
+        let urls: Vec<String> = t.requests().into_iter().map(|(url, _)| url).collect();
+        assert_eq!(urls, [lazymkv_clients::season_url(1437, 1)]);
+        assert_eq!(lock(&book).states[&Lookup::Season(1)], ANSWERED_200);
+        // A plan of another show owes none of its seasons.
+        let s = show_named_for_season_2(None);
+        let book = rebuilt(&s);
+        let t = RecordedTransport::new();
+        let mut plan = plan_of_season_1();
+        plan.identity.tmdb = Some(lazymkv_core::lookup::tmdb::TmdbIdentity { id: 900208, ..SHOW });
+        let refetched = refetch_stale(&s.0, Some(&plan), &book, &t, Some(TOKEN), TODAY, OwedCheck::TryLock);
+        assert_eq!(refetched.for_decide(), Ok(()));
+        assert!(t.requests().is_empty(), "{:?}", t.requests());
+    }
+
     /// Question 1 (a), T42-R3 (Task 5 review, fix round 1): the record copies are stale at Decide, the disc's name
     /// gives season 2 and the plan names season 1. The record's refetch asks the seasons the chain would, season 2
     /// and then season 1, so season 1 is not marked 404 unasked, and the new `tmdb-record.json` holds its episodes.
@@ -2272,11 +2374,13 @@ mod tests {
         let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900001 };
         let raw = serde_json::json!({"id": 900001, "title": "Synthetic Movie", "original_title": "Synthetic Movie",
                                      "release_date": "2001-02-03", "original_language": "en", "runtime": 119});
-        let files = [
+        let files = vec![
             json_file("tmdb.json", &lazymkv_clients::slim_tmdb(&raw, TODAY)),
             json_file("tmdb-record.json", &lazymkv_clients::slim_record(&raw, film.kind, TODAY)),
         ];
-        crate::identity::take_record(&s.0, film, &files, &book, TODAY).unwrap();
+        let record = lazymkv_core::lookup::tmdb::parse_movie(&raw.to_string(), "made-up film").unwrap();
+        let fetched = crate::identity::Fetched { identity: film, files, record, seasons: Vec::new() };
+        crate::identity::take_record(&s.0, &fetched, &book, TODAY).unwrap();
         assert_eq!(lock(&book).answers.record.as_ref().map(|record| record.identity), Some(film));
         let t = RecordedTransport::new();
         t.answer(&lazymkv_clients::season_url(1437, 2), 200, season_body(2).as_bytes());
@@ -2425,7 +2529,7 @@ mod tests {
     }
 
     /// Ruling T33-R6: the earlier file, still the job's own, is deleted once the title is filed at another path. The
-    /// folder it leaves empty stays.
+    /// folder it leaves empty is the caller's to remove (`remove_emptied`), so it is still here.
     #[test]
     fn an_earlier_file_that_is_still_the_jobs_own_is_deleted() {
         let s = Scratch::new("earlier-own");
@@ -2469,7 +2573,7 @@ mod tests {
     }
 
     /// T34-R15: the filed file of a title that is no longer wanted is deleted while it is still the job's own. The
-    /// folder it leaves empty stays.
+    /// folder it leaves empty is the caller's to remove (`remove_emptied`), so it is still here.
     #[test]
     fn a_file_of_a_title_no_longer_wanted_is_deleted_while_it_matches() {
         let s = Scratch::new("unwanted-own");
@@ -2535,5 +2639,132 @@ mod tests {
         // A path no wanted title files at is settled as the rule says.
         assert_eq!(settle_unless_filed_there(&recorded, &finals[..1], settle_unwanted), Ok(Earlier::Deleted));
         assert!(!old.exists());
+    }
+
+    /// The made-up path of a deleted episode file under `<scratch>/Shows`: its folders are made, the file is not.
+    fn deleted_episode(s: &Scratch, folders: &str) -> PathBuf {
+        let folder = s.0.join("Shows").join(folders);
+        fs::create_dir_all(&folder).unwrap();
+        folder.join("Made Up (2005) - S01E01.mkv")
+    }
+
+    /// Z4-16, T43-R20: the season folder the deletion left empty goes, then the show folder it was the last of.
+    #[test]
+    fn a_season_folder_left_empty_is_removed_and_the_show_folder_after_it() {
+        let s = Scratch::new("emptied-season");
+        let old = deleted_episode(&s, "Made Up (2005) {tmdb-900401}/Season 01");
+        let (season, show) = (old.parent().unwrap().to_path_buf(), s.0.join("Shows/Made Up (2005) {tmdb-900401}"));
+        assert_eq!(remove_emptied(&old, &s.0.join("Shows")), (vec![season.clone(), show.clone()], None));
+        assert!(!season.exists() && !show.exists());
+        assert!(s.0.join("Shows").is_dir());
+        // A folder that is gone is no error.
+        assert_eq!(remove_emptied(&old, &s.0.join("Shows")), (Vec::new(), None));
+    }
+
+    /// Review Focus 4: a season folder that holds another episode is not removed, and that is no error.
+    #[test]
+    fn a_folder_that_holds_another_file_stays() {
+        let s = Scratch::new("emptied-holds-file");
+        let old = deleted_episode(&s, "Made Up (2005) {tmdb-900401}/Season 01");
+        let other = s.write_path("Shows/Made Up (2005) {tmdb-900401}/Season 01/Made Up (2005) - S01E02.mkv", "two");
+        assert_eq!(remove_emptied(&old, &s.0.join("Shows")), (Vec::new(), None));
+        assert_eq!(fs::read_to_string(&other).unwrap(), "two");
+    }
+
+    /// Review Focus 4: the season folder goes, and the show folder that holds another season stays.
+    #[test]
+    fn a_show_folder_that_holds_another_season_stays() {
+        let s = Scratch::new("emptied-holds-season");
+        let old = deleted_episode(&s, "Made Up (2005) {tmdb-900401}/Season 01");
+        fs::create_dir_all(s.0.join("Shows/Made Up (2005) {tmdb-900401}/Season 02")).unwrap();
+        let season = old.parent().unwrap().to_path_buf();
+        assert_eq!(remove_emptied(&old, &s.0.join("Shows")), (vec![season.clone()], None));
+        assert!(!season.exists());
+        assert!(s.0.join("Shows/Made Up (2005) {tmdb-900401}/Season 02").is_dir());
+    }
+
+    /// Review Focus 4: the library root is never removed, empty or not.
+    #[test]
+    fn the_library_root_is_never_removed() {
+        let s = Scratch::new("emptied-root");
+        let root = s.0.join("Shows");
+        fs::create_dir_all(&root).unwrap();
+        // A file directly under the root: its folder is the root.
+        assert_eq!(remove_emptied(&root.join("Made Up (2005).mkv"), &root), (Vec::new(), None));
+        assert!(root.is_dir());
+        // A file one folder below an empty root: that folder goes, the root stays.
+        let old = deleted_episode(&s, "Made Up (2005) {tmdb-900401}");
+        let show = old.parent().unwrap().to_path_buf();
+        assert_eq!(remove_emptied(&old, &root), (vec![show], None));
+        assert!(root.is_dir());
+    }
+
+    /// Review Focus 4: a root written in another letter case, or with a trailing separator, is still the root.
+    /// `settings::same_path` compares paths ignoring ASCII case on every system, so the result is the same on a file
+    /// system that tells case apart and on one that does not.
+    #[test]
+    fn a_root_written_in_another_case_is_still_the_root() {
+        let s = Scratch::new("emptied-root-case");
+        let root = s.0.join("Shows");
+        let upper = PathBuf::from(root.to_str().unwrap().to_ascii_uppercase());
+        let trailing = PathBuf::from(format!("{}{}", root.display(), std::path::MAIN_SEPARATOR));
+        for written in [upper, trailing] {
+            let old = deleted_episode(&s, "Made Up (2005) {tmdb-900401}");
+            let show = old.parent().unwrap().to_path_buf();
+            assert_eq!(remove_emptied(&old, &written), (vec![show], None), "{}", written.display());
+            assert!(root.is_dir(), "{}", written.display());
+        }
+    }
+
+    /// A file that is not below the root removes nothing.
+    #[test]
+    fn a_path_that_is_not_below_the_root_removes_nothing() {
+        let s = Scratch::new("emptied-elsewhere");
+        let old = deleted_episode(&s, "Made Up (2005) {tmdb-900401}/Season 01");
+        fs::create_dir_all(s.0.join("Movies")).unwrap();
+        assert_eq!(remove_emptied(&old, &s.0.join("Movies")), (Vec::new(), None));
+        assert!(old.parent().unwrap().is_dir());
+    }
+
+    /// Sentence 30's second form: an error other than a folder that holds something or is gone ends the walk with the
+    /// error's text. Here `old`'s "folder" is a regular file, which `remove_dir` refuses as not a folder on every
+    /// system. The text is the system's and is not pinned.
+    #[test]
+    fn another_error_ends_the_walk_with_its_text() {
+        let s = Scratch::new("emptied-loud");
+        let not_a_folder = s.write_path("Shows/x", "a file");
+        let (removed, error) = remove_emptied(&not_a_folder.join("f.mkv"), &s.0.join("Shows"));
+        assert_eq!(removed, Vec::<PathBuf>::new());
+        assert!(error.is_some_and(|text| !text.is_empty()));
+        assert_eq!(fs::read_to_string(&not_a_folder).unwrap(), "a file");
+    }
+
+    /// T43-E57 (engine M1): a season folder that is a symbolic link is never removed, nor its target, and that is no
+    /// error. The Windows branch (a junction or any reparse point) is built first by CI's Windows job.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_season_folder_and_its_target_stay() {
+        let s = Scratch::new("emptied-link");
+        let target = s.0.join("Elsewhere/Season 01");
+        fs::create_dir_all(&target).unwrap();
+        let show = s.0.join("Shows/Made Up (2005) {tmdb-900401}");
+        fs::create_dir_all(&show).unwrap();
+        let link = show.join("Season 01");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let old = link.join("Made Up (2005) - S01E01.mkv");
+        assert_eq!(remove_emptied(&old, &s.0.join("Shows")), (Vec::new(), None));
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert!(target.is_dir() && show.is_dir());
+    }
+
+    /// T43-R20: at most two folders are removed, though the one above them is empty too.
+    #[test]
+    fn at_most_two_folders_are_removed() {
+        let s = Scratch::new("emptied-two");
+        let old = deleted_episode(&s, "a/b/c");
+        let (a, b, c) = (s.0.join("Shows/a"), s.0.join("Shows/a/b"), s.0.join("Shows/a/b/c"));
+        assert_eq!(remove_emptied(&old, &s.0.join("Shows")), (vec![c.clone(), b.clone()], None));
+        assert!(!c.exists() && !b.exists());
+        assert!(a.is_dir());
     }
 }

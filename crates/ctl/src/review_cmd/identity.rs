@@ -1,4 +1,4 @@
-use lazymkv_core::lookup::tmdb::TmdbKind;
+use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::review_doc::{self, IdentityCandidate, PointKind, IDENTITY_ID};
 use serde_json::json;
 
@@ -8,16 +8,15 @@ use super::{Session, NOT_A_CHOICE, NUMBER_NAME, UNREADABLE_REPLY};
 
 /// The most rows of a search that are printed, and that a number can pick (T34-R13).
 const SEARCH_ROWS: usize = 10;
-/// A TV row was picked (sentence 9).
-const TV_ROW: &str = "That is a TV show. lazymkv cannot file episodes yet, so only a film can be chosen.";
 /// How the engine's refusal of a search that TMDb did not answer starts (sentence 8 gives it back with a full stop).
 const TMDB_SILENT: &str = "TMDb did not answer (";
 
 /// What the owner typed at the identity question.
 pub(super) enum Identified {
-    /// The answer word for the ID `identity` (`movie <id>`), and how the list of answers names the film.
-    Word(String, String),
-    /// Enter, or a line of spaces: the identity stays as it is.
+    /// The answer word for the ID `identity` (`movie <id>` or `tv <id>`), how the list of answers names it, and the
+    /// identity itself.
+    Word(String, String, TmdbIdentity),
+    /// Enter, or a line of spaces, where the list has no default: the identity stays as it is.
     Enter,
     /// The input ended.
     Ended,
@@ -26,49 +25,51 @@ pub(super) enum Identified {
 }
 
 impl Session<'_> {
-    /// Whether the sheet asks which film this is: it has an identity point that takes answers (a held job's open
-    /// point, or any filed job's or `--all`'s). A TV job's has none that does.
+    /// Whether the sheet asks which film or show this is: it has an identity point that takes answers (a held job's
+    /// open point, or any filed job's or `--all`'s). A TV plan's held after its copy has none that does.
     pub(super) fn asks_identity(&self) -> bool {
         self.doc.points.iter().any(|point| {
             point.kind == PointKind::Identity && point.answerable && point.items.iter().any(|id| id == IDENTITY_ID)
         })
     }
 
-    /// The identity question (sentence 7), asked until the owner types Enter, a film, or the input ends. A number picks
-    /// from the list last shown: the sheet's, then the latest search's first ten rows; a TV row is refused (sentence 9)
-    /// and a number off the list is no choice. `movie <id>` is taken as typed, and the engine asks TMDb about it when
-    /// it takes the answer. Any other text is searched, and the question is asked again.
+    /// The identity question (phase 4's sentence 4), asked until the owner types Enter, a film or a show, or the input
+    /// ends. A number picks from the list last shown: the sheet's, then the latest search's first ten rows; a number
+    /// off the list is no choice. `movie <id>` and `tv <id>` are taken as typed, and the engine asks TMDb about them.
+    /// Any other text is searched, and the question is asked again. Enter takes the sheet's default (Z4-7) while the
+    /// sheet's list is the one shown; after a search, and on a list with no default, Enter leaves the identity as it
+    /// is.
     pub(super) fn ask_identity(&mut self) -> Identified {
         let mut listed: Vec<IdentityCandidate> = self.doc.identity.candidates.clone();
+        let mut default = self.doc.identity.default.filter(|at| *at < listed.len());
         loop {
-            let _ = writeln!(self.out, "{}", review_doc::identity_question());
+            let _ = writeln!(self.out, "{}", review_doc::identity_question(default));
             let _ = self.out.flush();
             let Some(typed) = self.read_line() else { return Identified::Ended };
             if typed.is_empty() {
-                return Identified::Enter;
+                return match default.and_then(|at| listed.get(at)) {
+                    Some(found) => picked(found),
+                    None => Identified::Enter,
+                };
             }
-            if let Some(id) = movie_id(&typed) {
-                return Identified::Word(format!("movie {id}"), format!("TMDb {id}"));
+            if let Some(identity) = typed_identity(&typed) {
+                let word = format!("{} {}", kind_word(identity.kind), identity.id);
+                return Identified::Word(word, format!("TMDb {}", identity.id), identity);
             }
             if typed.bytes().all(|byte| byte.is_ascii_digit()) {
-                let picked = typed.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).and_then(|at| listed.get(at));
-                match picked {
-                    Some(found) if found.kind == TmdbKind::Movie => {
-                        let film = format!("{}, TMDb {}", titled(found), found.id);
-                        return Identified::Word(format!("movie {}", found.id), film);
-                    }
-                    Some(_) => {
-                        let _ = writeln!(self.out, "{TV_ROW}");
-                    }
-                    None => {
-                        let _ = writeln!(self.out, "{NOT_A_CHOICE}");
-                        let _ = writeln!(self.out, "{NUMBER_NAME}");
-                    }
+                let at = typed.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+                if let Some(found) = at.and_then(|at| listed.get(at)) {
+                    return picked(found);
                 }
+                let _ = writeln!(self.out, "{NOT_A_CHOICE}");
+                let _ = writeln!(self.out, "{NUMBER_NAME}");
                 continue;
             }
             match self.search(&typed) {
-                Ok(Some(rows)) => listed = rows,
+                Ok(Some(rows)) => {
+                    listed = rows;
+                    default = None;
+                }
                 Ok(None) => {}
                 Err(code) => return Identified::Failed(code),
             }
@@ -105,13 +106,32 @@ impl Session<'_> {
     }
 }
 
-/// `movie <id>` as typed: the word `movie` in any case and a whole TMDb ID above 0, with white space between. Any other
-/// text, `movie night` too, is a name to search for.
-fn movie_id(typed: &str) -> Option<i64> {
-    match typed.split_whitespace().collect::<Vec<&str>>().as_slice() {
-        [word, id] if word.eq_ignore_ascii_case("movie") && id.bytes().all(|byte| byte.is_ascii_digit()) => {
-            id.parse::<i64>().ok().filter(|id| *id > 0)
-        }
-        _ => None,
+/// A listed film or show as the identity question's answer.
+fn picked(found: &IdentityCandidate) -> Identified {
+    let identity = TmdbIdentity { kind: found.kind, id: found.id };
+    let word = format!("{} {}", kind_word(found.kind), found.id);
+    Identified::Word(word, format!("{}, TMDb {}", titled(found), found.id), identity)
+}
+
+/// The word an identity answer starts with: `movie` or `tv`.
+pub(super) fn kind_word(kind: TmdbKind) -> &'static str {
+    match kind {
+        TmdbKind::Movie => "movie",
+        TmdbKind::Tv => "tv",
     }
+}
+
+/// `movie <id>` or `tv <id>` as typed: the word in any case and a whole TMDb ID above 0, with white space between. Any
+/// other text, `movie night` too, is a name to search for.
+pub(super) fn typed_identity(typed: &str) -> Option<TmdbIdentity> {
+    let (word, id) = match typed.split_whitespace().collect::<Vec<&str>>().as_slice() {
+        [word, id] if id.bytes().all(|byte| byte.is_ascii_digit()) => (word.to_ascii_lowercase(), *id),
+        _ => return None,
+    };
+    let kind = match word.as_str() {
+        "movie" => TmdbKind::Movie,
+        "tv" => TmdbKind::Tv,
+        _ => return None,
+    };
+    id.parse::<i64>().ok().filter(|id| *id > 0).map(|id| TmdbIdentity { kind, id })
 }

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use lazymkv_core::plan::tv::SeasonSession;
 use lazymkv_core::record::{
@@ -325,6 +325,32 @@ impl Store {
         }
         read.sessions.sort_by_key(|session| (session.show_id, session.season));
         read
+    }
+
+    /// Show IDs by the modified time of their newest session file, newest first; ties by file name (T43-R10). Only a
+    /// file named as a session's ID (`session_id_shaped`) counts, whatever it holds: the time it was written last is
+    /// the question. A file whose time cannot be read is left out, and an absent folder or one that cannot be listed
+    /// gives an empty list. A session is advice only (Z4-2), so nothing here is an Err. Def: phase 4 pull request 3,
+    /// Task 7. Use: `Owner::review`, `Owner::approval`.
+    pub(crate) fn session_order(&self) -> Vec<i64> {
+        let Ok(entries) = fs::read_dir(self.data.join(SESSIONS_DIR)) else {
+            return Vec::new();
+        };
+        let mut newest: BTreeMap<i64, (SystemTime, String)> = BTreeMap::new();
+        for entry in entries.filter_map(|entry| entry.ok()) {
+            let Ok(name) = entry.file_name().into_string() else { continue };
+            let Some(id) = name.strip_suffix(".json").filter(|id| session_id_shaped(id)) else { continue };
+            let Some(show) = id.split_once("-s").and_then(|(show, _)| show.parse::<i64>().ok()) else { continue };
+            let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) else { continue };
+            let later = |(time, file): &(SystemTime, String)| modified > *time || (modified == *time && name < *file);
+            if newest.get(&show).is_none_or(later) {
+                newest.insert(show, (modified, name));
+            }
+        }
+        let mut order: Vec<(i64, SystemTime, String)> =
+            newest.into_iter().map(|(show, (time, name))| (show, time, name)).collect();
+        order.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.2.cmp(&b.2)));
+        order.into_iter().map(|(show, _, _)| show).collect()
     }
 
     /// Changes the stored sessions (phase 4 design, part 7.3; T42-R10, T42-R11). Under the `writing` lock it reads
@@ -1102,6 +1128,25 @@ mod tests {
         assert!(error.to_string().starts_with(&format!("{}: ", blocked.0.join("remembered").display())), "{error}");
     }
 
+    /// Phase 4 design, part 8.4 (T43-R17): a file that holds an identity and no title is a file like any other. It
+    /// reads back equal, its `titles` is an empty list in the file, and a second write replaces it.
+    #[test]
+    fn a_remembered_file_with_no_title_reads_back() {
+        let tmp = Temp::new("remembered-no-title");
+        let store = store_in(&tmp.0);
+        let identity = TmdbIdentity { kind: TmdbKind::Tv, id: 900401 };
+        let remembered = Remembered { fingerprint: "ABC".to_string(), tmdb: identity, titles: Vec::new() };
+        store.write_remembered(&remembered).unwrap();
+        let text = fs::read_to_string(tmp.0.join("remembered/ABC.json")).unwrap();
+        assert!(text.contains("\"titles\": []"), "{text}");
+        let (read, bytes) = store.remembered("ABC").unwrap().expect("the file reads");
+        assert_eq!(read, remembered);
+        assert_eq!(bytes, text.as_bytes());
+        let other = TmdbIdentity { kind: TmdbKind::Movie, id: 900001 };
+        store.write_remembered(&Remembered { tmdb: other, ..remembered.clone() }).unwrap();
+        assert_eq!(store.remembered("ABC").unwrap().map(|(read, _)| read.tmdb), Some(other));
+    }
+
     #[test]
     fn a_remembered_file_of_another_major_version_is_refused_by_the_store() {
         let tmp = Temp::new("remembered");
@@ -1407,6 +1452,29 @@ mod tests {
         names.sort();
         assert_eq!(names, ["900201-s01.json", "900201-s02.json", "900203-s00.json"]);
         assert_eq!(store.sessions().sessions, vec![grown, kept, added]);
+    }
+
+    /// T43-R10: shows are ordered by the modified time of their newest session file, newest first, and two shows whose
+    /// newest files have one time by the file name. A file that is no session's ID does not count; no folder is no
+    /// show.
+    #[test]
+    fn shows_are_ordered_by_their_newest_session_file() {
+        let tmp = Scratch::new("session-order");
+        let store = store_in(&tmp.0);
+        assert_eq!(store.session_order(), Vec::<i64>::new(), "no folder gives no show");
+        let at = |name: &str, secs: u64| {
+            tmp.write(&format!("sessions/{name}"), "{}");
+            let file = fs::File::options().write(true).open(tmp.0.join("sessions").join(name)).unwrap();
+            file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(secs)).unwrap();
+        };
+        at("900201-s01.json", 1_000);
+        at("900201-s02.json", 5_000);
+        at("900202-s01.json", 3_000);
+        at("900203-s01.json", 5_000);
+        at("900204-s01.json", 4_000);
+        at("900205-s01.txt", 9_000);
+        at("notes.json", 9_000);
+        assert_eq!(store.session_order(), vec![900201, 900203, 900204, 900202]);
     }
 
     /// T42-R11, Review Focus 1: a file that is not JSON, half written or of another format is skipped and named with

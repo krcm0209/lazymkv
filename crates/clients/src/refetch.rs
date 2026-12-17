@@ -142,14 +142,17 @@ pub fn refetch_seasons(
 /// Which seasons of a TV record a refetch asks (design part 8.4; Ruling T4-R4): `None` asks no season (a refresh of
 /// `tmdb.json` alone, which holds none), `One(n)` asks season `n` (a parsed season), `Listed` every season the record
 /// lists, and `Chain` the seasons the chain's round would ask (`chain::seasons_for`: the name's season `season` and
-/// then each of `plan` the record lists, else every listed season; T42-R3). A movie record asks none whichever is
-/// given. Def: T4-8 (PR #15 review round 1, R3), phase 4 pull request 2. Use: T4-9, T4-10.
+/// then each of `plan` the record lists, else every listed season; T42-R3), and `Named` each season given, in order,
+/// whether the record lists it or not (an approval's seasons, T43-R13). A movie record asks none whichever is given.
+/// Def: T4-8 (PR #15 review round 1, R3), phase 4 pull request 2. Use: T4-9, T4-10. Changed: phase 4 pull request 3,
+/// Task 7.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Seasons {
     None,
     One(u32),
     Listed,
     Chain { season: Option<u32>, plan: Vec<u32> },
+    Named(Vec<u32>),
 }
 
 /// TMDb's record `id` fetched again (design part 8.4; Ruling T4-R4): a `RecordRefetch` with the parsed record and the
@@ -182,6 +185,7 @@ pub fn refetch_record(
             Seasons::One(n) => vec![n],
             Seasons::Listed => record.seasons.iter().map(|listed| listed.season_number).collect(),
             Seasons::Chain { season, plan } => crate::chain::seasons_for(&record, season, &plan),
+            Seasons::Named(named) => named,
         };
         fetched_seasons = refetch_seasons(t, token, &mut record, &mut file, &asked);
     }
@@ -327,12 +331,27 @@ mod tests {
         assert_eq!(seasons, SeasonsFetched { merged: vec![0, 1, 2], ..SeasonsFetched::default() });
         assert_eq!(record.season(2).unwrap().episodes.len(), 2);
         let file: Value = serde_json::from_slice(&saved[1].bytes).unwrap();
-        assert_eq!(file["seasons"][2]["episodes"], json!([{"episode_number": 1, "runtime": 44}, {"episode_number": 2, "runtime": 43}]));
+        assert_eq!(file["seasons"][2]["episodes"], json!([{"episode_number": 1, "name": "One", "runtime": 44},
+                                                             {"episode_number": 2, "name": "Two", "runtime": 43}]));
         let parsed = RecordedTransport::new();
         parsed.answer(&record_url(SHOW), 200, SHOW_BODY);
         parsed.answer(&season_url(1437, 2), 200, season_body(2).as_bytes());
         refetch_record(&parsed, Some(TOKEN), SHOW, Seasons::One(2), TODAY).unwrap();
         assert_eq!(parsed.requests().len(), 2, "a parsed season asks that season only");
+    }
+
+    /// T43-R13: `Seasons::Named` asks each season given, in order, whether the record lists it or not; a season TMDb
+    /// does not have is reported missing.
+    #[test]
+    fn named_seasons_are_asked_whether_the_record_lists_them_or_not() {
+        let t = RecordedTransport::new();
+        t.answer(&record_url(SHOW), 200, SHOW_BODY);
+        t.answer(&season_url(SHOW.id, 5), 404, b"");
+        t.answer(&season_url(SHOW.id, 1), 200, season_body(1).as_bytes());
+        let refetched = refetch_record(&t, Some(TOKEN), SHOW, Seasons::Named(vec![5, 1]), TODAY).unwrap();
+        assert_eq!((refetched.seasons.merged, refetched.seasons.missing), (vec![1], vec![5]));
+        let asked: Vec<String> = t.requests().into_iter().map(|(url, _)| url).collect();
+        assert_eq!(asked, [record_url(SHOW), season_url(SHOW.id, 5), season_url(SHOW.id, 1)]);
     }
 
     /// PR #15 review round 1, R3: `Seasons::None` asks the TV record alone; its tmdb-record.json lists the seasons

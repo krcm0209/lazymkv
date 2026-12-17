@@ -1,0 +1,496 @@
+//! A show's sheet in `lazymkvctl review` (phase 4 design, parts 8.2 to 8.5; rulings T43-R11, T43-R19, T43-R21,
+//! T43-R23): the sheet asked for again when the owner gives another show or season, the season question, one
+//! question per title's episode line, the grouped track points with the letter `e`, and each title's file before the
+//! last question.
+
+use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+use lazymkv_core::remembered::{TitleOverrideEntry, TitleRole};
+use lazymkv_core::review_doc::{self, DocShow, DocTitle, Item, ItemKind, Point, PointKind, IDENTITY_ID, SEASON_ID};
+use lazymkv_core::review_tv;
+use serde_json::json;
+
+use crate::argument_error;
+
+use super::guided::{Asked, Verdict};
+use super::identity::kind_word;
+use super::one_line::{answer_text, one_line};
+use super::{readable, Built, Session, NO_CHANGE_FILED, NO_PLAIN_LINE, UNREADABLE_DOCUMENT};
+
+/// Sentence 12, said once before the first title's line is asked: what each line takes.
+const EACH_TITLE: &str =
+    "Each title:  Enter = as shown   a number, or 12-13 for two   s2e5 for another season   n not wanted";
+/// Sentence 11's last form: Enter on a line with no suggestion.
+const NO_SUGGESTION: &str = "This title has no suggestion. Type a number, or n.";
+/// The word an episode answer of `n` is sent as.
+const NOT_WANTED: &str = "not_wanted";
+
+/// Why the two steps before the episodes stopped.
+pub(super) enum Stop {
+    /// The input ended: nothing was sent.
+    Ended,
+    /// The `review` asked again was refused or not read: the exit code, after the failure was printed.
+    Failed(i32),
+}
+
+impl Session<'_> {
+    /// Design part 8.2's two steps, after the identity question (`picked` is its answer, None for Enter): when the
+    /// sheet is, or with `picked` becomes, a show's whose episodes point is open, the season is asked; then, when the
+    /// show or the season differs from what the document was built for, `review` is asked again with them and the new
+    /// sheet is printed. A film picked on a film's sheet asks nothing more, as in phase 3, and so does a job held after
+    /// its copy, whose document has no show (`review_doc::build`'s `after_copy`; a TV plan's copy is design part 11,
+    /// pull request 4). Ok(true) when the sheet was asked for again.
+    pub(super) fn settle_the_sheet(&mut self, picked: Option<TmdbIdentity>) -> Result<bool, Stop> {
+        self.picked = picked;
+        if self.after_copy() {
+            return Ok(false);
+        }
+        let identity = picked.or(self.built.identity);
+        let mut season = None;
+        if self.asks_season(identity) {
+            season = Some(self.ask_season().ok_or(Stop::Ended)?);
+        }
+        self.season_given = season;
+        if !self.needs_sheet_again(identity, season) {
+            return Ok(false);
+        }
+        self.sheet_again(identity, season).map_err(Stop::Failed)?;
+        let _ = writeln!(self.out);
+        self.print_sheet();
+        Ok(true)
+    }
+
+    /// Whether the season is asked: `identity` is not a film, and the sheet is a show's with an episodes point that
+    /// takes answers, or `identity` is a show given on a film's sheet, whose episodes point is not known yet. A film
+    /// picked on a show's sheet (design part 8.4) is asked no season.
+    fn asks_season(&self, identity: Option<TmdbIdentity>) -> bool {
+        let episodes_open = self.doc.points.iter().any(|point| point.kind == PointKind::Titles && point.answerable);
+        let film = identity.is_some_and(|identity| identity.kind == TmdbKind::Movie);
+        match &self.doc.show {
+            Some(_) => !film && episodes_open,
+            None => identity.is_some_and(|identity| identity.kind == TmdbKind::Tv),
+        }
+    }
+
+    /// Sentence 10 until the owner types a season: Enter takes the sheet's; with none, Enter is no answer, since every
+    /// episode needs a season. A wrong answer says sentence 10's third form and asks again. None when the input ended.
+    fn ask_season(&mut self) -> Option<u32> {
+        let standing = self.doc.show.as_ref().and_then(|show| show.season);
+        let asked = match standing {
+            Some(season) => format!("Season?     [Enter = {season}]"),
+            None => "Season?  Type a number, or 0 for the specials.".to_string(),
+        };
+        loop {
+            let _ = writeln!(self.out, "{asked}");
+            let _ = self.out.flush();
+            let typed = self.read_line()?;
+            if typed.is_empty() {
+                if let Some(season) = standing {
+                    return Some(season);
+                }
+            }
+            match review_tv::season_answer(&typed) {
+                Ok(season) => return Some(season),
+                Err(refusal) => {
+                    let _ = writeln!(self.out, "{refusal}");
+                }
+            }
+        }
+    }
+
+    /// Whether the sheet must be asked for again for `identity` and `season` (None: not answered): a show is involved
+    /// (the sheet is a show's, or `identity` is a show) and the identity or the answered season differs from what the
+    /// document was built for. A film for a film's sheet is sent with the approval, as in phase 3.
+    pub(super) fn needs_sheet_again(&self, identity: Option<TmdbIdentity>, season: Option<u32>) -> bool {
+        let shows = self.doc.tv || identity.is_some_and(|identity| identity.kind == TmdbKind::Tv);
+        let other_identity = identity != self.built.identity;
+        let other_season = season.is_some() && season != self.built.season;
+        shows && (other_identity || other_season)
+    }
+
+    /// Asks `review` again with `identity` and `season` (each only when given) and `--all` as given, and takes its
+    /// document in place of the one in hand (design part 8.2). Err is the exit code: 1 for the engine's refusal, 4 for
+    /// a document this lazymkvctl does not read or a closed connection, each printed.
+    pub(super) fn sheet_again(&mut self, identity: Option<TmdbIdentity>, season: Option<u32>) -> Result<(), i32> {
+        let mut payload = json!({"job": self.job, "all": self.all});
+        if let Some(identity) = identity {
+            payload["identity"] = serde_json::to_value(identity).expect("an identity serialises");
+        }
+        if let Some(season) = season {
+            payload["season"] = json!(season);
+        }
+        let document = self.peer.ask("review", payload).map_err(|failure| failure.report(self.err))?;
+        let Some(doc) = readable(document) else {
+            let _ = writeln!(self.err, "{UNREADABLE_DOCUMENT}");
+            return Err(4);
+        };
+        let identity = identity.or(doc.identity.tmdb);
+        self.built = Built { identity, season: doc.show.as_ref().and_then(|show| show.season) };
+        self.doc = doc;
+        Ok(())
+    }
+
+    /// The guided questions of a show's sheet after its two steps: each title's episode line, then the track points
+    /// (a group once, or each title by itself after `e`), then each title's file and the unlisted episodes, then the
+    /// last question. `y` sends the identity and the season the owner answered in this run (T43-E47), every title's
+    /// line once the episodes point was asked (T43-R11), and the track answers; a filed job whose answers change
+    /// nothing sends nothing (T33-R13). `asked_again` says the sheet was asked for another show or season, which is a
+    /// change. A job held after its copy never comes here: its document has no show (`settle_the_sheet`).
+    pub(super) fn guided_show(mut self, asked_again: bool) -> i32 {
+        let Some(episodes) = self.ask_episodes() else { return self.nothing_changed() };
+        let not_wanted: Vec<String> = episodes
+            .iter()
+            .filter(|(_, word)| word == NOT_WANTED)
+            .filter_map(|(id, _)| id.strip_suffix(" episode").map(str::to_string))
+            .collect();
+        let Some(tracks) = self.ask_tracks(&not_wanted) else { return self.nothing_changed() };
+        let mut words = self.sheet_words();
+        words.extend(episodes.iter().chain(&tracks).cloned());
+        if self.filed() && !asked_again && self.changes_nothing(&words) {
+            let _ = writeln!(self.out, "{NO_CHANGE_FILED}");
+            return 0;
+        }
+        let answers = match self.answers_for(&words) {
+            Ok(answers) => answers,
+            Err(message) => return argument_error(self.err, "review", &message),
+        };
+        // Under `e` a title's standing word is sent too (T43-E27), but only an answer that changes a track is listed.
+        let changed: Vec<(String, String)> =
+            tracks.iter().filter(|(id, word)| self.changes(id, word)).cloned().collect();
+        if !changed.is_empty() {
+            self.print_track_answers(&changed);
+        }
+        self.print_files(&answers.overrides.titles);
+        let unanswered: Vec<String> =
+            self.unanswered_collisions(&words).iter().map(|path| format!("the file at {path}")).collect();
+        for what in &unanswered {
+            let _ = writeln!(self.out, "Not answered: {what}. Filing now would hold the job again.");
+        }
+        match self.ask_file_it() {
+            Verdict::File => {}
+            Verdict::NotYet | Verdict::Ended => return self.nothing_changed(),
+            Verdict::Discard => return self.discard(),
+            Verdict::Remember => return self.discard_remembering(),
+        }
+        match one_line(&self.job, &self.in_document_order(words)) {
+            Some(line) => {
+                let _ = writeln!(self.out, "To give these answers again without the questions:");
+                let _ = writeln!(self.out, "{line}");
+            }
+            None => {
+                let _ = writeln!(self.out, "{NO_PLAIN_LINE}");
+            }
+        }
+        self.send(&answers, &unanswered)
+    }
+
+    /// The identity and the season the owner answered in this run, as answers (T43-E47): `identity=tv <id>` and
+    /// `season=<n>`, each only when asked and answered (Enter on a default counts) or given. A show's sheet held for a
+    /// track point alone sends its track answers only, as a film's does.
+    fn sheet_words(&self) -> Vec<(String, String)> {
+        let identity = self.picked.map(|identity| format!("{} {}", kind_word(identity.kind), identity.id));
+        let identity = identity.map(|word| (IDENTITY_ID.to_string(), word));
+        let season = self.season_given.map(|season| (SEASON_ID.to_string(), season.to_string()));
+        identity.into_iter().chain(season).collect()
+    }
+
+    /// Whether `words` leave the job as it stands (T33-R13): with the identity and the season the sheet is built for,
+    /// each title's episode line as shown, and each track's standing word set aside, the rest gives no answer.
+    pub(super) fn changes_nothing(&self, words: &[(String, String)]) -> bool {
+        let show = self.doc.show.as_ref();
+        let stands = |id: &str, word: &str| {
+            let built = |identity: TmdbIdentity| format!("{} {}", kind_word(identity.kind), identity.id);
+            if id == IDENTITY_ID {
+                return self.built.identity.map(built).is_some_and(|built| built.eq_ignore_ascii_case(word));
+            }
+            if id == SEASON_ID {
+                return self.built.season.is_some_and(|season| season.to_string() == word);
+            }
+            let found = self.doc.titles.iter().find_map(|title| {
+                title.items.iter().find(|item| item.id == id).map(|item| (title, item))
+            });
+            let Some((title, item)) = found else { return false };
+            match (item.kind, show) {
+                (ItemKind::Episode, Some(show)) => {
+                    matches!(as_shown(title, item, show), Shown::Word(shown) if shown == word)
+                }
+                _ => item.stands == word,
+            }
+        };
+        let changing: Vec<(String, String)> =
+            words.iter().filter(|(id, word)| !stands(id, word)).cloned().collect();
+        changing.is_empty()
+            || review_doc::answers_of(&self.doc, &changing)
+                .is_ok_and(|answers| answers.overrides.is_empty() && answers.labels.is_empty())
+    }
+
+    /// Each title's line asked in the sheet's order, after sentence 12, when the episodes point takes answers: one
+    /// (`<key> episode`, word) per title, explicit for Enter too, but for a line whose numbers no answer word can
+    /// write, which is left to stand as shown. Empty when the point is not asked. None when the input ended.
+    fn ask_episodes(&mut self) -> Option<Vec<(String, String)>> {
+        let point = self.doc.points.iter().find(|point| point.kind == PointKind::Titles && point.answerable);
+        let Some(ids) = point.map(|point| point.items.clone()) else { return Some(Vec::new()) };
+        let Some(show) = self.doc.show.clone() else { return Some(Vec::new()) };
+        let _ = writeln!(self.out, "{EACH_TITLE}");
+        let mut words = Vec::new();
+        for id in ids {
+            let found = self.doc.titles.iter().find_map(|title| {
+                title.items.iter().find(|item| item.id == id).map(|item| (title.clone(), item.clone()))
+            });
+            let Some((title, item)) = found else { continue };
+            if let Some(word) = self.ask_episode(&title, &item, &show)? {
+                words.push((item.id.clone(), word));
+            }
+        }
+        Some(words)
+    }
+
+    /// One title's line (sentence 11) until the owner types an answer `review_tv::episode_answer` reads, or Enter on a
+    /// line that shows numbers or stands as not wanted; Enter on a line with nothing says `NO_SUGGESTION`, and a wrong
+    /// answer its sentence, and the line is asked again. Some(None) for Enter on a line no word can write. None when
+    /// the input ended.
+    fn ask_episode(&mut self, title: &DocTitle, item: &Item, show: &DocShow) -> Option<Option<String>> {
+        loop {
+            let _ = writeln!(self.out, "{}", review_tv::episode_row(title, show));
+            let _ = self.out.flush();
+            let typed = self.read_line()?;
+            if typed.is_empty() {
+                match as_shown(title, item, show) {
+                    Shown::Word(word) => return Some(Some(word)),
+                    Shown::Unwritten => return Some(None),
+                    Shown::Nothing => {
+                        let _ = writeln!(self.out, "{NO_SUGGESTION}");
+                    }
+                }
+                continue;
+            }
+            match review_tv::episode_answer(&item.id, &typed, show.season) {
+                Ok(TitleRole::Ignored) => return Some(Some(NOT_WANTED.to_string())),
+                Ok(_) => return Some(Some(typed.to_ascii_lowercase())),
+                Err(refusal) => {
+                    let _ = writeln!(self.out, "{refusal}");
+                }
+            }
+        }
+    }
+
+    /// The track and collision points that take answers, in the sheet's order, but those of titles answered not wanted
+    /// (a group's only when every title of it is): each changed answer as (item ID, word). A grouped point is asked
+    /// once (`ask_group`). None when the input ended.
+    fn ask_tracks(&mut self, not_wanted: &[String]) -> Option<Vec<(String, String)>> {
+        let tracks = |point: &&Point| {
+            point.answerable && matches!(point.kind, PointKind::Audio | PointKind::Subtitles | PointKind::Collision)
+        };
+        let points: Vec<Point> = self.doc.points.iter().filter(tracks).cloned().collect();
+        let mut words = Vec::new();
+        let mut named: Option<String> = None;
+        for point in points {
+            if point.group.len() > 1 {
+                if !point.group.iter().all(|key| not_wanted.contains(key)) {
+                    words.extend(self.ask_group(&point, not_wanted)?);
+                    named = None;
+                }
+                continue;
+            }
+            let Some(key) = point.title_key.clone().filter(|key| !not_wanted.contains(key)) else { continue };
+            for item in self.items_of(&key, &point.items) {
+                if self.doc.titles.len() > 1 && named.as_deref() != Some(key.as_str()) {
+                    let _ = writeln!(self.out, "{}", self.title_line(&key));
+                    named = Some(key.clone());
+                }
+                words.extend(self.answered(&item)?);
+            }
+        }
+        Some(words)
+    }
+
+    /// A grouped point (sentence 19), headed by its sentence: the items of its first wanted title, the first with
+    /// `review_doc::group_question`. A changed answer is the group's: given for the group's first title, which
+    /// `review_tv::expand_groups` repeats; when that title was answered not wanted, written out for each wanted title
+    /// of the group, so that the not-wanted one gets none. `e` at the first question asks each title by itself instead
+    /// (`ask_each_title`). None when the input ended.
+    fn ask_group(&mut self, point: &Point, not_wanted: &[String]) -> Option<Vec<(String, String)>> {
+        let _ = writeln!(self.out, "{}", point.sentence);
+        let wanted: Vec<String> = point.group.iter().filter(|key| !not_wanted.contains(key)).cloned().collect();
+        let Some(asked) = wanted.first().cloned() else { return Some(Vec::new()) };
+        // The asked title's items, each with the group's first title's item at its position.
+        let pairs = review_tv::group_items(&self.doc, point, &asked);
+        let theirs: Vec<String> = pairs.iter().map(|(_, id)| id.clone()).collect();
+        let first_wanted = point.group.first() == Some(&asked);
+        let mut words = Vec::new();
+        for (at, item) in self.items_of(&asked, &theirs).into_iter().enumerate() {
+            let line = if at == 0 { review_doc::group_question(&item) } else { review_doc::question(&item) };
+            let word = match self.ask_item_as(&item, &line, at == 0) {
+                Asked::Each => return self.ask_each_title(point, not_wanted),
+                Asked::Word(word) if word != item.stands => word,
+                Asked::Word(_) | Asked::Enter => continue,
+                Asked::Ended => return None,
+            };
+            if first_wanted {
+                words.push((item.id.clone(), word));
+                continue;
+            }
+            let first_id = pairs.iter().find(|(_, id)| *id == item.id).map(|(first, _)| first.clone());
+            for key in &wanted {
+                let at_key = review_tv::group_items(&self.doc, point, key);
+                let id = at_key.into_iter().find(|(first, _)| Some(first) == first_id.as_ref()).map(|(_, id)| id);
+                words.extend(id.map(|id| (id, word.clone())));
+            }
+        }
+        Some(words)
+    }
+
+    /// `e` (T43-R19, T43-E27): each wanted title of the group by itself, under its own line, each item shown with its
+    /// own evidence and asked. Every title gets an explicit answer at every position, its standing word for Enter
+    /// included, so that no title's answer is repeated onto another. None when the input ended.
+    fn ask_each_title(&mut self, point: &Point, not_wanted: &[String]) -> Option<Vec<(String, String)>> {
+        let mut words = Vec::new();
+        for key in point.group.iter().filter(|key| !not_wanted.contains(key)) {
+            let _ = writeln!(self.out, "{}", self.title_line(key));
+            let pairs = review_tv::group_items(&self.doc, point, key);
+            let theirs: Vec<String> = pairs.into_iter().map(|(_, id)| id).collect();
+            for item in self.items_of(key, &theirs) {
+                let _ = writeln!(self.out, "{}", track_row(&item));
+                match self.ask_item_as(&item, &review_doc::question(&item), false) {
+                    Asked::Word(word) => words.push((item.id.clone(), word)),
+                    Asked::Enter | Asked::Each => words.push((item.id.clone(), item.stands.clone())),
+                    Asked::Ended => return None,
+                }
+            }
+        }
+        Some(words)
+    }
+
+    /// `item`'s question: the (item ID, word) of an answer that changes it; Some(None) for Enter or its standing word;
+    /// None when the input ended.
+    fn answered(&mut self, item: &Item) -> Option<Option<(String, String)>> {
+        match self.ask_item_as(item, &review_doc::question(item), false) {
+            Asked::Word(word) if word != item.stands => Some(Some((item.id.clone(), word))),
+            Asked::Word(_) | Asked::Enter | Asked::Each => Some(None),
+            Asked::Ended => None,
+        }
+    }
+
+    /// Whether `word` changes the item `id`: it is not what the item stands as.
+    fn changes(&self, id: &str, word: &str) -> bool {
+        self.doc.titles.iter().flat_map(|title| &title.items).any(|item| item.id == id && item.stands != word)
+    }
+
+    /// The items of title `key` named by `ids`, in `ids`' order.
+    fn items_of(&self, key: &str, ids: &[String]) -> Vec<Item> {
+        let title = self.doc.titles.iter().find(|title| title.key == key);
+        let items = title.map(|title| title.items.as_slice()).unwrap_or_default();
+        ids.iter().filter_map(|id| items.iter().find(|item| &item.id == id).cloned()).collect()
+    }
+
+    /// The track answers `changed` before the last question (ruling T32-E27): `Your answers:` and each answer under
+    /// its title's line, the titles and their items in the sheet's order. A track of any title of a group is found,
+    /// not only of the group's first title, whose items alone are the point's. Called only with a change, so
+    /// `NO_CHANGE` is not said here.
+    fn print_track_answers(&mut self, changed: &[(String, String)]) {
+        let _ = writeln!(self.out, "Your answers:");
+        let several = self.doc.titles.len() > 1;
+        let mut lines = Vec::new();
+        for title in &self.doc.titles {
+            let mut named = false;
+            for item in &title.items {
+                let Some((_, word)) = changed.iter().find(|(id, _)| *id == item.id) else { continue };
+                if several && !named {
+                    lines.push(self.title_line(&title.key));
+                    named = true;
+                }
+                lines.push(format!("  {}", answer_text(item, word)));
+            }
+        }
+        for line in lines {
+            let _ = writeln!(self.out, "{line}");
+        }
+    }
+
+    /// Before the last question (design part 8.1, T43-R21): `Files as: <path>` for each wanted title in the order of
+    /// the sheet's lines, from `titles` (the roles the answers send) else the line as shown, and sentence 14 for each
+    /// episode TMDb's season does not list (Z4-27). A title whose role is its line's keeps the line's file, which is
+    /// the one approving files; any other takes `review_tv::episode_path`'s.
+    fn print_files(&mut self, titles: &[TitleOverrideEntry]) {
+        let Some(show) = self.doc.show.clone() else { return };
+        // The episodes point lists the lines in the sheet's order.
+        let episodes = self.doc.points.iter().filter(|point| point.kind == PointKind::Titles);
+        let order: Vec<String> = episodes.flat_map(|point| point.items.clone()).collect();
+        let mut ordered: Vec<&DocTitle> = self.doc.titles.iter().filter(|title| title.episode.is_some()).collect();
+        ordered.sort_by_key(|title| order.iter().position(|id| *id == format!("{} episode", title.key)));
+        let mut roles = Vec::new();
+        let mut files = Vec::new();
+        for title in ordered {
+            let line = title.episode.as_ref();
+            let shown = line.filter(|line| !line.episodes.is_empty()).and_then(|line| {
+                Some(TitleRole::Episodes { season: line.season.or(show.season)?, episodes: line.episodes.clone() })
+            });
+            let given = titles.iter().find(|entry| entry.title == title.scan_title).map(|entry| entry.role.clone());
+            let Some(role) = given.or(shown.clone()) else { continue };
+            let TitleRole::Episodes { season, episodes } = &role else { continue };
+            let file = match (Some(&role) == shown.as_ref(), line.and_then(|line| line.file.clone())) {
+                (true, Some(file)) => Some(file),
+                _ => review_tv::episode_path(&show, Some(*season), episodes),
+            };
+            files.extend(file);
+            roles.push(TitleOverrideEntry { title: title.scan_title, role });
+        }
+        for file in files {
+            let _ = writeln!(self.out, "Files as: {file}");
+        }
+        for note in review_tv::unlisted_notes(&show, &roles) {
+            let _ = writeln!(self.out, "{note}");
+        }
+    }
+}
+
+/// What Enter on a title's line gives.
+enum Shown {
+    /// The answer word of the line as shown: its numbers (`14`, `12-13`, `s2e5` for another season than the sheet's),
+    /// or `not_wanted`.
+    Word(String),
+    /// Numbers that no answer word writes (not one run): nothing is sent for the line, which then stands as shown.
+    Unwritten,
+    /// No numbers: Enter is no answer.
+    Nothing,
+}
+
+/// Enter on `title`'s line (T43-R11): the line as shown.
+fn as_shown(title: &DocTitle, item: &Item, show: &DocShow) -> Shown {
+    let numbers = title.episode.as_ref().map(|line| line.episodes.as_slice()).unwrap_or_default();
+    if numbers.is_empty() {
+        return if item.stands == NOT_WANTED { Shown::Word(NOT_WANTED.to_string()) } else { Shown::Nothing };
+    }
+    let run = numbers.windows(2).all(|pair| pair[1] == pair[0] + 1);
+    let written = match numbers {
+        [only] => only.to_string(),
+        [first, .., last] if run => format!("{first}-{last}"),
+        _ => return Shown::Unwritten,
+    };
+    let season = title.episode.as_ref().and_then(|line| line.season);
+    match season {
+        Some(season) if Some(season) != show.season => Shown::Word(format!("s{season}e{written}")),
+        _ => Shown::Word(written),
+    }
+}
+
+/// A track's row as the sheet shows it, before its own question under `e`: `track <n>`, what it is, and its
+/// evidence (its lines in double quotes, or why it has none).
+fn track_row(item: &Item) -> String {
+    let lines: Vec<String> =
+        item.evidence.iter().filter(|each| each.kind == "lines").map(|each| format!("\"{}\"", each.text)).collect();
+    let unread = item.evidence.iter().find(|each| each.kind == "unread");
+    let unread = unread.map(|each| format!("(not read: {})", each.text));
+    let evidence = match lines.is_empty() {
+        false => Some(lines.join(" / ")),
+        true => unread,
+    };
+    let name = match (item.kind, item.stream) {
+        (ItemKind::Collision, _) | (_, None) => item.path.clone().unwrap_or_else(|| item.describe.clone()),
+        (_, Some(stream)) => format!("track {stream}"),
+    };
+    let row = format!("{name}  {}", item.describe);
+    match evidence {
+        Some(evidence) => format!("{row}   {evidence}"),
+        None => row,
+    }
+}

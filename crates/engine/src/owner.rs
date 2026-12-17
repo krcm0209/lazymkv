@@ -19,7 +19,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use lazymkv_clients::{
-    reason_text, webhook_target, HttpTransport, LookupBook, LookupState, PendingReason, SavedFile,
+    reason_text, webhook_target, HttpTransport, Lookup, LookupBook, LookupState, PendingReason, Seasons,
 };
 use lazymkv_core::disc::disc;
 use lazymkv_core::ipc::{
@@ -30,20 +30,20 @@ use lazymkv_core::ipc::{
 use lazymkv_core::job::{
     job_id, job_lookup, new_job, reduce, Action, Event, FailureClass, Held, JobLookup, NotifyEvent, State, Tool,
 };
-use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
-use lazymkv_core::plan::season::{episode_numbers_text, sessions_in_force};
+use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord};
+use lazymkv_core::plan::season::{episode_numbers_text, plan_seasons, sessions_in_force};
 use lazymkv_core::plan::tv::{self, SeasonSession};
-use lazymkv_core::plan::Kind;
+use lazymkv_core::plan::{Kind, Plan};
 use lazymkv_core::profile::JOB_PROFILE_FILE;
 use lazymkv_core::record::{DriveRecord, DrivesFile, JobRecord, Transition, TuningCopy, DRIVES_FORMAT, JOB_FORMAT};
-use lazymkv_core::remembered::{overrides_from_value, Overrides};
+use lazymkv_core::remembered::{overrides_from_value, Overrides, Remembered, TitleRole};
 use lazymkv_core::review::{Note, Noted, ReviewReason};
-use lazymkv_core::review_doc::{self, DocInputs, ReviewLabel, RipCheck};
+use lazymkv_core::review_doc::{self, DocInputs, ReviewLabel, ReviewWith, RipCheck};
 use lazymkv_core::robot::parse;
 use lazymkv_core::settings::{configured_root, Settings, SettingsProblem};
 use lazymkv_core::snapshot::DiscMeta;
 use lazymkv_core::subtitle::text::READING;
-use lazymkv_dev::cmd::sheet::job_search;
+use lazymkv_dev::cmd::sheet::{job_record, job_search};
 use lazymkv_platform::{
     DriveEvent, DriveWatcher, Ejector, Host, IpcStream, IpcTransport, KeepAwake, Platform, Reach, SecretStore,
     ShareConnector, Spawn,
@@ -55,11 +55,12 @@ use crate::arrival::{read_arrival, spawn_arrival, spawn_recording, Arrival, Menu
 use crate::cleanup::{job_id_shaped, run_pass, without_roots, CleanupJob};
 use crate::discard::spawn_preview;
 use crate::file_phase::{refreshed_plan, waiting_message, RenameFn, SlotQueue, PARTIAL_FOLDER};
-use crate::identity::{spawn_fetch, spawn_search, take_record};
+use crate::identity::{spawn_fetch, spawn_search, take_record, Fetched};
 use crate::ipc_server::{
     already_answered, already_refiling, cancel_event, cancel_not_persisted, discard_not_persisted, discard_running,
-    failure_event, history_page, main_tag, no_discard, no_job, no_retry, no_rip_again, no_running_step, no_session,
-    not_a_review_action, not_a_secret, not_answered_yet, not_cancellable, not_filed, not_held, nothing_to_refile,
+    failure_event, history_page, main_tag, no_discard, no_identity_to_remember, no_job, no_retry, no_rip_again,
+    no_running_step, no_session,
+    not_a_review_action, not_a_secret, not_cancellable, not_filed, not_held, not_held_to_remember, nothing_to_refile,
     reviews_busy, rip_deleted, rip_deleted_early, rip_missing, rip_unchecked, secret_states, session_action_unknown,
     session_rows, settings_refused, snapshot_jobs, spawn_reader, spawn_serve, staging_unset, steps_running, Clients,
     ProgressGate, CLIENT_DRAIN,
@@ -73,7 +74,7 @@ use crate::relay::{
 };
 use crate::refile::{checked_rip, retention_ended, spawn_check, RipState};
 use crate::restart::{holds_slot, plan_restart, reads_drive, rebuild_book};
-use crate::review_build::spawn_review;
+use crate::review_build::{spawn_review, Built, ReviewJob};
 use crate::review_store::{self, label_entries, LabelEntry, Reviewed};
 use crate::room::{deleted_early, Ask, EngineDesk, RoomDesk, RoomEnd, RoomGrant};
 use crate::selftest::{
@@ -300,23 +301,25 @@ pub(crate) enum Msg {
     Refreshed { job: String, failed: bool },
     /// A `review` worker ended (phase 3 design, part 6.2): the answer to the `review` request `id` of `client`, the
     /// serialised document or the refusal. It holds subtitle lines, so it goes to that client only, never to a log.
-    /// Def: P3-T9. Use: P3-T13, P3-T14, P3-T16.
-    ReviewBuilt { client: u64, id: Option<u64>, answer: Result<Value, String> },
+    /// `fetched` is the record the worker fetched for `job`'s sheet, kept in memory for the approval that follows
+    /// (T43-R14). Def: P3-T9. Use: P3-T13, P3-T14, P3-T16. Changed: phase 4 pull request 3, Task 7.
+    ReviewBuilt { client: u64, id: Option<u64>, job: String, answer: Result<Value, String>, fetched: Option<Fetched> },
     /// A `discard_preview` worker ended (phase 3 design, part 6.8; ruling T32-R7): the answer to the request `id` of
     /// `client`, `{"bytes": n, "files": n}` or `{"unknown": "<reason>"}`. Def: P3-T10. Use: P3-T15, P3-T16.
     DiscardPreviewed { client: u64, id: Option<u64>, answer: Value },
     /// A `refinalise`'s check of the rip ended (phase 3 design, part 7; ruling T33-R3): what `rip_state` found of
     /// `job`'s rip, for the `review_action` request `id` of `client`, which is answered only now. With an identity
-    /// answer the worker fetched the record first (ruling T34-R11): Ok holds the rip's state and the record's two
-    /// files, none without an identity; Err is the fetch's refusal, and the rip was not checked. Def: T33-12.
-    /// Changed: phase 3 pull request 4, Task 11.
-    RefileChecked { client: u64, id: Option<u64>, job: String, checked: Result<(RipState, Vec<SavedFile>), String> },
+    /// answer the worker fetched the record first when it was not in hand (ruling T34-R11, T43-R13): Ok holds the
+    /// rip's state and the record to save, none when nothing is to be saved; Err is the fetch's refusal, and the rip
+    /// was not checked. Def: T33-12. Changed: phase 3 pull request 4, Task 11; phase 4 pull request 3, Task 7.
+    RefileChecked { client: u64, id: Option<u64>, job: String, checked: Result<(RipState, Option<Fetched>), String> },
     /// An `identity_search` worker ended (ruling T34-R13): the answer to the request `id` of `client`,
     /// `{"results": [..]}` or the refusal. Def: phase 3 pull request 4, Task 10.
     IdentitySearched { client: u64, id: Option<u64>, answer: Result<Value, String> },
-    /// An approval's fetch of its identity's record ended (ruling T34-R11): the record's two files or the refusal, for
-    /// the `review_action` request `id` of `client`, which is answered only now. Def: phase 3 pull request 4, Task 11.
-    IdentityFetched { client: u64, id: Option<u64>, job: String, fetched: Result<Vec<SavedFile>, String> },
+    /// An approval's fetch of its identity's record and seasons ended (ruling T34-R11, T43-R13): the record or the
+    /// refusal, for the `review_action` request `id` of `client`, which is answered only now. Def: phase 3 pull request
+    /// 4, Task 11. Changed: phase 4 pull request 3, Task 7.
+    IdentityFetched { client: u64, id: Option<u64>, job: String, fetched: Result<Fetched, String> },
     /// A job short of room on `volume` asks for a filed job's rip (design part 9.5; T35-R22, T35-R23): `reply` gets the
     /// job whose record now says its rip went early, or None. `ask` is the handshake the owner claims before it writes
     /// a mark, so no mark is written for an asker that gave up. `free` is the free room of the short check that made
@@ -988,33 +991,50 @@ fn is_empty_value(value: Option<&Value>) -> bool {
     }
 }
 
+/// What the owner thread hands `local_doc` besides the job's local files (phase 4 design, parts 8.2, 8.6): the
+/// settings the job started with, the identity and season the document is built for, the record in hand for that
+/// identity (`Owner::record_in_hand`), and the stored season sessions and show order, read from the engine's own data
+/// folder. Def: phase 4 pull request 3, Task 7.
+struct DocFacts {
+    settings: Settings,
+    with: ReviewWith,
+    tmdb: Option<TmdbRecord>,
+    sessions: Vec<SeasonSession>,
+    session_order: Vec<i64>,
+}
+
 /// An approval's answers and labels checked against the held job's review document (phase 3 design, parts 6.2, 6.4,
 /// 6.6), giving the labels' entries at `time_unix`. It is also the check of a `refinalise` on a filed job. The
-/// document is built from local files only: the record and the job folder's `scan.txt` (read as `Step::planned_scan`
-/// reads it), with no staged paths, subtitle lines, unread reasons, colliding files or empty paths, since the owner
-/// thread never reads a share; a collision item needs only the decision's path and its `path_collision` reason. The
-/// job folder's saved search is handed in as the review worker hands it in (`job_search`; T34-R12). Err is `build`'s,
-/// `check`'s or `label_entries`' refusal, or `<scan.txt>: <reason>`. Def: P3-T8. Use: P3-T12, P3-T14, P3-T16.
+/// document is built from local files only (`local_doc`) with `facts`, which the caller builds for the answers'
+/// identity and season (phase 4 design, part 8.6), so a show's answers are checked against that show's sheet. Err is
+/// `build`'s, `check`'s or `label_entries`' refusal, or `<scan.txt>: <reason>`. Def: P3-T8. Use: P3-T12, P3-T14,
+/// P3-T16. Changed: phase 4 pull request 3, Task 7.
 fn review_answers(
     record: &JobRecord,
     job_dir: &Path,
+    facts: &DocFacts,
     answers: &Overrides,
     labels: &[ReviewLabel],
     time_unix: u64,
 ) -> Result<Vec<LabelEntry>, String> {
-    let doc = local_doc(record, job_dir)?;
+    let doc = local_doc(record, job_dir, facts)?;
     review_doc::check(&doc, answers)?;
     label_entries(&doc, labels, time_unix)
 }
 
-/// The refusal of a request with no answer and no label for a job that can only be kept or discarded (T34-R10):
-/// sentence 19, `check`'s refusal of every request on a document with `only_discard`. The document is built as
-/// `review_answers` builds it; one that cannot be built refuses nothing here, as such a request checks no answer
-/// against it (phase 2 took an empty approval with no document; T34-E14), and `store`'s engine.log gets the line
-/// `<id>: the review document could not be built to check the request: <error>`. Def: phase 3 pull request 4, Task 7.
-fn kept_or_discarded(store: &Store, record: &JobRecord, job_dir: &Path) -> Result<(), String> {
-    match local_doc(record, job_dir) {
+/// The refusal of a request with no answer and no label: `check`'s refusal of no answer on the job's document, which
+/// on a show's sheet with an episode still waiting for a number is sentence 24 (T43-R12). The document is built as
+/// `review_answers` builds it, with `facts`; one that cannot be built refuses nothing here, as such a request checks
+/// no answer against it (phase 2 took an empty approval with no document; T34-E14), and `store`'s engine.log gets the
+/// line `<id>: the review document could not be built to check the request: <error>`. But a plan held for
+/// `tv_unmapped` holds suggested numbers, which approving as it stands would file with no word from the owner (design
+/// part 8.3): while the job is held, its request is refused with the build's error (T43-E58); a filed job's is not, so
+/// `refinalise` still says `nothing_to_refile` (T43-E62). Def: phase 3 pull request 4, Task 7. Changed: phase 4 pull
+/// request 3, Task 7, and the final review's fix wave and its correction round.
+fn kept_or_discarded(store: &Store, record: &JobRecord, job_dir: &Path, facts: &DocFacts) -> Result<(), String> {
+    match local_doc(record, job_dir, facts) {
         Ok(doc) => review_doc::check(&doc, &Overrides::default()),
+        Err(error) if unmapped_and_held(record) => Err(error),
         Err(error) => {
             store.log(&format!("{}: the review document could not be built to check the request: {error}", record.id));
             Ok(())
@@ -1022,9 +1042,18 @@ fn kept_or_discarded(store: &Store, record: &JobRecord, job_dir: &Path) -> Resul
     }
 }
 
-/// The job's review document from local files only, as `review_answers` describes it. Def: P3-T8 (from
-/// `review_answers`). Use: phase 3 pull request 4, Task 7.
-fn local_doc(record: &JobRecord, job_dir: &Path) -> Result<review_doc::ReviewDoc, String> {
+/// Whether `record` is held for review with a plan held for `tv_unmapped` (T43-E58, T43-E62).
+fn unmapped_and_held(record: &JobRecord) -> bool {
+    let unmapped = record.plan.as_ref().is_some_and(|plan| plan.reviews.contains(&ReviewReason::TvUnmapped));
+    unmapped && matches!(record.state, State::NeedsReview { .. })
+}
+
+/// The job's review document from local files only: the record and the job folder's `scan.txt` (read as
+/// `Step::planned_scan` reads it) and saved search (`job_search`; T34-R12), with `facts`, and no staged paths,
+/// subtitle lines, unread reasons, colliding files or empty paths, since the owner thread never reads a share; a
+/// collision item needs only the decision's path and its `path_collision` reason. Def: P3-T8 (from `review_answers`).
+/// Use: phase 3 pull request 4, Task 7. Changed: phase 4 pull request 3, Tasks 4 and 7.
+fn local_doc(record: &JobRecord, job_dir: &Path, facts: &DocFacts) -> Result<review_doc::ReviewDoc, String> {
     let path = job_dir.join("scan.txt");
     let bytes = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     let scanned = disc(&parse(&String::from_utf8_lossy(&bytes))).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -1043,20 +1072,76 @@ fn local_doc(record: &JobRecord, job_dir: &Path) -> Result<review_doc::ReviewDoc
         all: false,
         rip: RipCheck::Kept,
         search: search.as_ref(),
+        with: facts.with.clone(),
+        tmdb: facts.tmdb.as_ref(),
+        tmdb_missing: None,
+        sessions: &facts.sessions,
+        session_order: &facts.session_order,
+        settings: &facts.settings,
     };
     review_doc::build(&inputs)
 }
 
+/// The identity and season a document checked against `answers` is built for (phase 4 design, part 8.6): the
+/// answers' own, each None standing as the job has it. Def: phase 4 pull request 3, Task 7.
+fn answered_with(answers: &Overrides) -> ReviewWith {
+    ReviewWith { identity: answers.identity, season: answers.season }
+}
+
+/// The show or film an approval's answers need the record of, with the seasons they name (T43-R13): the answered
+/// identity, else, when the answers name a season, the plan's show. The seasons are the answered season first, then
+/// each season an episode answer names, sorted and once each; none for a film. None when there is no such identity.
+/// Def: phase 4 pull request 3, Task 7.
+fn answers_need(plan: Option<&Plan>, answers: &Overrides) -> Option<(TmdbIdentity, Vec<u32>)> {
+    let mut named: Vec<u32> = answers
+        .titles
+        .iter()
+        .filter_map(|entry| match &entry.role {
+            TitleRole::Episodes { season, .. } => Some(*season),
+            _ => None,
+        })
+        .collect();
+    named.sort_unstable();
+    named.dedup();
+    let mut seasons: Vec<u32> = answers.season.into_iter().collect();
+    seasons.extend(named.into_iter().filter(|season| Some(*season) != answers.season));
+    let plans_show = || plan.and_then(|plan| plan.identity.tmdb).filter(|identity| identity.kind == TmdbKind::Tv);
+    let identity = match answers.identity {
+        Some(identity) => identity,
+        None if !seasons.is_empty() => plans_show()?,
+        None => return None,
+    };
+    if identity.kind == TmdbKind::Movie {
+        seasons.clear();
+    }
+    Some((identity, seasons))
+}
+
+/// The seasons a fetch for an approval asks (T43-R13): none for a film; for a show, each season the answers name and,
+/// when the show is the plan's, then each of the plan's (`plan_seasons`), once each, whether the record lists it or
+/// not (`Seasons::Named`), or none when there is none. Another show's approval never asks the plan's season numbers,
+/// which are not its own. Def: phase 4 pull request 3, Task 7.
+fn seasons_to_ask(identity: TmdbIdentity, seasons: &[u32], plan: Option<&Plan>) -> Seasons {
+    if identity.kind == TmdbKind::Movie {
+        return Seasons::None;
+    }
+    let mut asked: Vec<u32> = seasons.to_vec();
+    let plans_show = plan.filter(|plan| plan.identity.tmdb == Some(identity));
+    for season in plans_show.map(plan_seasons).unwrap_or_default() {
+        if !asked.contains(&season) {
+            asked.push(season);
+        }
+    }
+    if asked.is_empty() { Seasons::None } else { Seasons::Named(asked) }
+}
+
 /// A `review_action`'s answers and labels (phase 3 design, parts 6.4, 6.6; ruling T32-R1, and T33-R1 for
-/// `refinalise`): each absent, null or empty field gives nothing; otherwise the answers are read strictly, a season
-/// answer is refused (`not_answered_yet`), and the labels are read. A titles or identity answer is taken here and
-/// checked against the job's document (`review_answers`; T34-R8, T34-R11). Def: T33-12, from P3-T8's `review_action`.
-/// Changed: phase 3 pull request 4, Tasks 7 and 11.
+/// `refinalise`): each absent, null or empty field gives nothing; otherwise the answers are read strictly and the
+/// labels are read. A titles, identity or season answer is taken here and checked against the job's document
+/// (`review_answers`; T34-R8, T34-R11, design part 8.6). Def: T33-12, from P3-T8's `review_action`. Changed: phase 3
+/// pull request 4, Tasks 7 and 11; phase 4 pull request 3, Task 7.
 fn read_answers(overrides: Option<&Value>, labels: Option<&Value>) -> Result<(Overrides, Vec<ReviewLabel>), String> {
     let answers = if is_empty_value(overrides) { None } else { overrides.map(overrides_from_value).transpose()? };
-    if answers.as_ref().is_some_and(|answers| answers.season.is_some()) {
-        return Err(not_answered_yet("season"));
-    }
     let labels: Vec<ReviewLabel> = match labels {
         Some(given) if !is_empty_value(Some(given)) => {
             serde_json::from_value(given.clone()).map_err(|error| format!("labels: {error}"))?
@@ -1543,10 +1628,20 @@ struct PendingRefile {
     entries: Vec<LabelEntry>,
     reasons: Vec<ReviewReason>,
     time_unix: u64,
-    /// The fetched record's two files when the answers hold an identity (ruling T34-R11), set once the check found the
-    /// rip kept and written at the grant before the labels and `review.json`; none otherwise. Def: phase 3 pull request
-    /// 4, Task 11.
-    files: Vec<SavedFile>,
+    /// The record to save when the answers need one that is not saved yet (ruling T34-R11, T43-R13): fetched, or the
+    /// one an earlier sheet fetched; set once the check found the rip kept and written at the grant before the labels
+    /// and `review.json`; None otherwise. Def: phase 3 pull request 4, Task 11.
+    /// Changed: phase 4 pull request 3, Task 7.
+    fetched: Option<Fetched>,
+}
+
+/// Where the record an approval's answers need comes from (T43-R13, T43-R14): the job's lookup book, which holds it
+/// and is saved already; the record an earlier sheet of the job fetched, saved when the approval is taken; or TMDb,
+/// asked for the identity with these seasons. Def: phase 4 pull request 3, Task 7.
+enum RecordSource {
+    Saved,
+    Held(Box<Fetched>),
+    Fetch(TmdbIdentity, Seasons),
 }
 
 /// An approval with an identity answer that waits while TMDb is asked for the film's record (ruling T34-R11): its
@@ -1688,6 +1783,10 @@ struct Owner {
     /// The approvals whose identity's record is being fetched, by job (ruling T34-R11), each taken by its
     /// `Msg::IdentityFetched`. While one waits, another `review_action` for the job is refused (`already_answered`).
     answering: BTreeMap<String, PendingApproval>,
+    /// The record each job's last sheet fetched from TMDb (Z4-31, T43-R14), by job: kept in memory only until an
+    /// approval or a re-filing of the job is saved, the job is discarded or the engine restarts; never saved by itself.
+    /// Named apart from `shown`, which holds the job records the snapshot shows. Def: phase 4 pull request 3, Task 7.
+    sheet_records: BTreeMap<String, Fetched>,
     /// The accepted `refinalise` requests that wait for the file-phase slot with ReFinalise, by job (ruling T33-E19):
     /// each is saved and taken at its grant (`grant_next`), or taken when the wait ends otherwise. Kept in memory
     /// only: a restart or a forced shutdown loses the queue and the answers together, and nothing of them was saved.
@@ -1814,6 +1913,7 @@ impl Owner {
             reviews: Vec::new(),
             refiles: BTreeMap::new(),
             answering: BTreeMap::new(),
+            sheet_records: BTreeMap::new(),
             refile_saves: BTreeMap::new(),
         };
         owner.restart(present);
@@ -2062,7 +2162,9 @@ impl Owner {
             Msg::TuningCopied { job, retry, end } => self.copy_ended(&job, retry, end),
             Msg::Refresh { job } => self.request_refresh(&job),
             Msg::Refreshed { job, failed } => self.refresh_ended(&job, failed),
-            Msg::ReviewBuilt { client, id, answer } => self.reply(client, id, answer),
+            Msg::ReviewBuilt { client, id, job, answer, fetched } => {
+                self.review_built(client, id, &job, answer, fetched)
+            }
             Msg::DiscardPreviewed { client, id, answer } => self.reply(client, id, Ok(answer)),
             Msg::RefileChecked { client, id, job, checked } => self.refile_checked(client, id, &job, checked),
             Msg::IdentitySearched { client, id, answer } => self.reply(client, id, answer),
@@ -2111,7 +2213,7 @@ impl Owner {
             Msg::TuningCopied { job, retry, end } => self.copy_ended(&job, retry, end),
             Msg::Refreshed { job, failed } => self.refresh_ended(&job, failed),
             // A document built before the shutdown began still answers its request (phase 3 design, part 6.2).
-            Msg::ReviewBuilt { client, id, answer } => self.reply(client, id, answer),
+            Msg::ReviewBuilt { client, id, answer, .. } => self.reply(client, id, answer),
             // A preview counted before the shutdown began still answers its request, as a review does.
             Msg::DiscardPreviewed { client, id, answer } => self.reply(client, id, Ok(answer)),
             // A search sent before the shutdown began still answers its request, as a review does: it saved nothing.
@@ -3454,12 +3556,15 @@ impl Owner {
         })
     }
 
-    /// `review` (phase 3 design, parts 6.2, 11): `no_job` for a job the owner does not hold; otherwise the job's
-    /// document is built by `spawn_review` on a thread of its own, since its reads touch shares the owner thread never
-    /// reads, kept in `reviews`, which a stop does not wait for; its answer, serialised there, comes back as
-    /// `Msg::ReviewBuilt` and goes to `client` only (a client that has gone gets nothing). A job with nothing to review
-    /// gets `review_doc::build`'s refusal. Def: P3-T9. Use: P3-T13, P3-T14, P3-T16.
-    fn review(&mut self, client: u64, id: Option<u64>, job_id: &str, all: bool) {
+    /// `review` (phase 3 design, parts 6.2, 11; phase 4 design, part 8.2): `no_job` for a job the owner does not hold;
+    /// otherwise the job's document is built by `spawn_review` on a thread of its own, since its reads touch shares the
+    /// owner thread never reads and it may ask TMDb, kept in `reviews`, which a stop does not wait for. The worker is
+    /// given the identity and season the sheet is built for (`with`, Z4-31), the stored season sessions and show order
+    /// read here from the engine's own data folder (a folder that cannot be read gives none), and the record the job's
+    /// last sheet fetched (`sheet_records`). Its answer, serialised there, comes back as `Msg::ReviewBuilt` and goes to
+    /// `client` only (a client that has gone gets nothing). A job with nothing to review gets `review_doc::build`'s
+    /// refusal. Def: P3-T9. Use: P3-T13, P3-T14, P3-T16. Changed: phase 4 pull request 3, Task 7.
+    fn review(&mut self, client: u64, id: Option<u64>, job_id: &str, all: bool, with: ReviewWith) {
         let Some(context) = self.context(job_id) else {
             return self.reply(client, id, Err(no_job(job_id)));
         };
@@ -3467,12 +3572,107 @@ impl Owner {
             return self.reply(client, id, Err(busy));
         }
         let sender = self.sender.clone();
-        let answer = move |built: Result<review_doc::ReviewDoc, String>| {
-            let answer = built.and_then(|doc| serde_json::to_value(doc).map_err(|error| error.to_string()));
-            let _ = sender.send(Msg::ReviewBuilt { client, id, answer });
+        let job = job_id.to_string();
+        let answer = move |built: Built| {
+            let answer = built.doc.and_then(|doc| serde_json::to_value(doc).map_err(|error| error.to_string()));
+            let _ = sender.send(Msg::ReviewBuilt { client, id, job, answer, fetched: built.fetched });
+        };
+        let work = ReviewJob {
+            context,
+            with,
+            all,
+            sessions: self.store.sessions().sessions,
+            session_order: self.store.session_order(),
+            held: self.sheet_records.get(job_id).cloned(),
+            http: Arc::clone(&self.parts.http),
+            token: self.parts.secrets.get("tmdb_token"),
+            today: self.parts.host.local_date(),
         };
         let now = self.parts.host.now_unix();
-        self.reviews.push(spawn_review(context, all, Arc::clone(&self.parts.shares), now, answer));
+        self.reviews.push(spawn_review(work, Arc::clone(&self.parts.shares), now, answer));
+    }
+
+    /// `Msg::ReviewBuilt`: the answer goes to `client`, and a record the worker fetched for the sheet replaces the
+    /// job's earlier one in `sheet_records` while the job is still held or filed and no approval or re-filing of it
+    /// waits for the slot or holds its place (`slot_events`, `placed`; T43-R14): a job whose approval or `refinalise`
+    /// was taken while the worker ran keeps no entry. Nothing is written. Def: phase 4 pull request 3, Task 7.
+    fn review_built(
+        &mut self,
+        client: u64,
+        id: Option<u64>,
+        job_id: &str,
+        answer: Result<Value, String>,
+        fetched: Option<Fetched>,
+    ) {
+        let open = |job: &Job| matches!(job.record.state, State::NeedsReview { .. } | State::Filed);
+        let taken = self.slot_events.contains_key(job_id) || self.placed.contains(job_id);
+        let kept = !taken && self.jobs.get(job_id).is_some_and(open);
+        if let Some(fetched) = fetched.filter(|_| kept) {
+            self.sheet_records.insert(job_id.to_string(), fetched);
+        }
+        self.reply(client, id, answer);
+    }
+
+    /// The record in hand for `identity` of the job `job_id` (T43-R14): of its lookup book's record, the record its
+    /// last sheet fetched and its folder's `tmdb-record.json`, the first that is `identity`'s; with no identity, the
+    /// book's, else the folder's. Only the job folder, which is local, is read. Def: phase 4 pull request 3, Task 7.
+    fn record_in_hand(&self, job_id: &str, identity: Option<TmdbIdentity>) -> Option<TmdbRecord> {
+        let job = self.jobs.get(job_id)?;
+        let booked = lock(&job.lookups).answers.record.clone();
+        let folder = || job_record(&self.store.job_dir(job_id));
+        let Some(identity) = identity else {
+            return booked.or_else(folder);
+        };
+        let held = self.sheet_records.get(job_id).map(|fetched| fetched.record.clone());
+        let mine = |record: &TmdbRecord| record.identity == identity;
+        booked.filter(mine).or_else(|| held.filter(mine)).or_else(|| folder().filter(mine))
+    }
+
+    /// What `local_doc` is given for the job `job_id` with `with` (phase 4 design, parts 8.2, 8.6): the job's
+    /// settings, the record in hand for the sheet's identity (`with`'s, else the plan's; `record_in_hand`), or `tmdb`
+    /// when given, and the stored sessions and show order of the engine's own data folder. None for a job the owner
+    /// does not hold. Def: phase 4 pull request 3, Task 7.
+    fn doc_facts(&self, job_id: &str, with: ReviewWith, tmdb: Option<TmdbRecord>) -> Option<DocFacts> {
+        let job = self.jobs.get(job_id)?;
+        let identity = with.identity.or_else(|| job.record.plan.as_ref().and_then(|plan| plan.identity.tmdb));
+        let tmdb = tmdb.or_else(|| self.record_in_hand(job_id, identity));
+        Some(DocFacts {
+            settings: job.settings.clone(),
+            with,
+            tmdb,
+            sessions: self.store.sessions().sessions,
+            session_order: self.store.session_order(),
+        })
+    }
+
+    /// Where the record `answers` need comes from (`answers_need`; T43-R13, T43-R14): nothing for answers that need
+    /// none; a fetch for a film identity, each time (T34-R11, ruling T43-E32); for a show, the job's lookup book when
+    /// it holds the show's record and every named season, answered or not there (`Saved`), else the record of the
+    /// job's last sheet when it holds them (`Held`), else a fetch of the show with `seasons_to_ask`. Def: phase 4 pull
+    /// request 3, Task 7.
+    fn record_source(&self, job_id: &str, answers: &Overrides) -> Option<RecordSource> {
+        let job = self.jobs.get(job_id)?;
+        let plan = job.record.plan.as_ref();
+        let (identity, seasons) = answers_need(plan, answers)?;
+        // A film identity answer is fetched each time before it is taken (T34-R11, ruling T43-E32); only a show's
+        // record in hand is used without a fetch (T43-R13, T43-R14).
+        if identity.kind == TmdbKind::Movie {
+            return Some(RecordSource::Fetch(identity, Seasons::None));
+        }
+        let book_holds = {
+            let book = lock(&job.lookups);
+            let answered =
+                |n: &u32| matches!(book.states.get(&Lookup::Season(*n)), Some(LookupState::Answered { .. }));
+            let shown = book.answers.record.as_ref().is_some_and(|record| record.identity == identity);
+            shown && seasons.iter().all(answered)
+        };
+        if book_holds {
+            return Some(RecordSource::Saved);
+        }
+        if let Some(held) = self.sheet_records.get(job_id).filter(|held| held.holds(identity, &seasons)) {
+            return Some(RecordSource::Held(Box::new(held.clone())));
+        }
+        Some(RecordSource::Fetch(identity, seasons_to_ask(identity, &seasons, plan)))
     }
 
     /// `identity_search` (ruling T34-R13): `no_job` for a job the owner does not hold, and `SEARCH_NEEDS_A_NAME` for
@@ -3957,7 +4157,7 @@ impl Owner {
             Request::SecretUnset { name } => self.secret_unset(&name),
             Request::Retry { job } => return self.retry(client, id, &job),
             Request::Cancel { job } => return self.cancel(client, id, &job),
-            Request::Discard { job } => self.discard(&job),
+            Request::Discard { job, remember } => self.discard(&job, remember),
             Request::RipAgain { job } => self.rip_again(&job),
             Request::RunSelftest => return self.queue_check(client, id, CheckWork::Selftest),
             Request::History { before } => history_page(&self.records(), self.struggling.jobs(), before.as_deref())
@@ -3974,7 +4174,7 @@ impl Owner {
             Request::ReviewAction { job, action, overrides, labels } => {
                 return self.review_action(client, id, &job, &action, overrides.as_ref(), labels.as_ref());
             }
-            Request::Review { job, all } => return self.review(client, id, &job, all),
+            Request::Review { job, all, with } => return self.review(client, id, &job, all, with),
             Request::DiscardPreview { job } => return self.discard_preview(client, id, &job),
             Request::IdentitySearch { job, query } => return self.identity_search(client, id, &job, query),
             Request::Sessions => self.sessions(),
@@ -4441,7 +4641,15 @@ impl Owner {
     /// Discarded is persisted before anything else happens, and the reply is `ok` once it is; its DeleteJobData is
     /// answered on this thread (`delete_job_data`). A transition that could not be persisted is answered with
     /// `discard_not_persisted` and the job keeps its state. Def: P3-T10. Use: P3-T15, P3-T16.
-    fn discard(&mut self, job_id: &str) -> Result<Value, String> {
+    ///
+    /// With `remember` (phase 4 design, parts 8.4 and 12; T43-R17, T43-R18) a job that is not held is refused with
+    /// `not_held_to_remember`, after the two refusals above. Otherwise the file `Remembered { fingerprint, tmdb,
+    /// titles: [] }` replaces the disc's remembered file before anything else happens, with no TMDb request, and a
+    /// write that fails refuses the discard with its error: the job stays held and nothing of it is deleted. Since the
+    /// file is written first, a transition that is then not persisted (`discard_not_persisted`, or a stop between the
+    /// two) leaves the job held with the disc's remembered file already replaced by the identity alone; a retry writes
+    /// the same file, and a later filing of the disc replaces it again. Changed: phase 4 pull request 3, Task 8.
+    fn discard(&mut self, job_id: &str, remember: Option<TmdbIdentity>) -> Result<Value, String> {
         let job = self.jobs.get(job_id).ok_or_else(|| no_job(job_id))?;
         let generation = job.generation;
         let running =
@@ -4449,8 +4657,19 @@ impl Owner {
         if self.workers.iter().any(running) {
             return Err(discard_running(job_id));
         }
+        if remember.is_some() && !matches!(job.record.state, State::NeedsReview { .. }) {
+            return Err(not_held_to_remember(job_id, &job.record.state));
+        }
         if reduce(&job.record.state, &Event::ReviewDiscarded).is_err() {
             return Err(no_discard(job_id, &job.record.state));
+        }
+        if let Some(tmdb) = remember {
+            let fingerprint = job.record.fingerprint.clone();
+            if fingerprint.is_empty() {
+                return Err(no_identity_to_remember(job_id));
+            }
+            let remembered = Remembered { fingerprint, tmdb, titles: Vec::new() };
+            self.store.write_remembered(&remembered).map_err(|error| error.to_string())?;
         }
         match self.feed(job_id, Event::ReviewDiscarded, None) {
             Fed::Persisted => Ok(Value::Null),
@@ -4459,14 +4678,16 @@ impl Owner {
     }
 
     /// DeleteJobData (phase 3 design, part 6.8), on the owner thread with no share read: the discarded job leaves the
-    /// disc-phase token's queue (`DiscToken::forget`), the pending slot events and `placed`, so no queued Retry, return
-    /// or approval of it is delivered later; its space promises are released; and a cleanup pass, which deletes its
-    /// staging folder and partial files, starts at once (`cleanup_for_discard`). Its place in the file-phase slot, held
-    /// or queued, is freed by `file_slot`, which the transition's `commit` runs next: Discarded leaves the slot
-    /// (`SlotQueue::after`) and the slot is granted again. A pending dataset copy was dropped in the transition's own
-    /// write (`persist_transition`). Def: P3-T10. Use: P3-T15, P3-T16.
+    /// disc-phase token's queue (`DiscToken::forget`), the show record its sheet fetched (`sheet_records`), the pending
+    /// slot events and `placed`, so no queued Retry, return or approval of it is delivered later; its space promises
+    /// are released; and a cleanup pass, which deletes its staging folder and partial files, starts at once
+    /// (`cleanup_for_discard`). Its place in the file-phase slot, held or queued, is freed by `file_slot`, which the
+    /// transition's `commit` runs next: Discarded leaves the slot (`SlotQueue::after`) and the slot is granted again. A
+    /// pending dataset copy was dropped in the transition's own write (`persist_transition`). Def: P3-T10. Use: P3-T15,
+    /// P3-T16. Changed: phase 4 pull request 3, Task 7.
     fn delete_job_data(&mut self, id: &str) {
         self.token.forget(id);
+        self.sheet_records.remove(id);
         self.slot_events.remove(id);
         self.placed.remove(id);
         self.refile_saves.remove(id);
@@ -4637,14 +4858,16 @@ impl Owner {
         Ok(Value::Null)
     }
 
-    /// `review_action` (design part 9.4, P25, S82; phase 3 design, parts 6.4 to 6.6; rulings T32-R1, T34-R11):
-    /// `approve` here, `refinalise` in `refinalise` (`on_request`, which first refuses a job whose approval waits for
-    /// TMDb with `already_answered`), any other action refused (`not_a_review_action`). The checks run on the owner
-    /// thread (`approval`). An approval with no answers and no labels waits for the slot at once and is answered `ok`.
-    /// An approval whose answers hold an identity waits in `answering` while `spawn_fetch` asks TMDb for the film's
-    /// record on a thread of its own, kept in `reviews`, which a stop does not wait for; the request is answered when
-    /// the fetch ends (`identity_fetched`). Any other approval is taken at once (`take_approval`). Def: T26, P3-T8.
-    /// Use: P3-T12, P3-T14, P3-T16. Changed: phase 3 pull request 4, Task 11.
+    /// `review_action` (design part 9.4, P25, S82; phase 3 design, parts 6.4 to 6.6; rulings T32-R1, T34-R11;
+    /// phase 4 design, part 8.6): `approve` here, `refinalise` in `refinalise` (`on_request`, which first refuses a job
+    /// whose approval waits for TMDb with `already_answered`), any other action refused (`not_a_review_action`). The
+    /// checks run on the owner thread (`approval`). An approval with no answers and no labels waits for the slot at
+    /// once and is answered `ok`. An approval whose answers need a record that is not in hand (`record_source`: the
+    /// identity's record, or a season the answers name, T43-R13) waits in `answering` while `spawn_fetch` asks TMDb on
+    /// a thread of its own, kept in `reviews`, which a stop does not wait for; the request is answered when the fetch
+    /// ends (`identity_fetched`). Any other approval is taken at once (`take_approval`), with the record of the job's
+    /// last sheet when that is the one it needs. Def: T26, P3-T8. Use: P3-T12, P3-T14, P3-T16. Changed: phase 3 pull
+    /// request 4, Task 11; phase 4 pull request 3, Task 7.
     fn review_action(
         &mut self,
         client: u64,
@@ -4657,9 +4880,12 @@ impl Owner {
         let answer = match self.approval(job_id, action, overrides, labels) {
             Err(refusal) => Err(refusal),
             Ok(None) => Ok(Value::Null),
-            Ok(Some(pending)) => match pending.answers.identity {
-                Some(identity) => return self.fetch_identity(client, id, job_id, identity, pending),
-                None => self.take_approval(job_id, pending, Vec::new()),
+            Ok(Some(pending)) => match self.record_source(job_id, &pending.answers) {
+                Some(RecordSource::Fetch(identity, seasons)) => {
+                    return self.fetch_identity(client, id, job_id, identity, seasons, pending);
+                }
+                Some(RecordSource::Held(held)) => self.take_approval(job_id, pending, Some(*held)),
+                Some(RecordSource::Saved) | None => self.take_approval(job_id, pending, None),
             },
         };
         self.reply(client, id, answer);
@@ -4667,19 +4893,19 @@ impl Owner {
 
     /// An approval's checks on the owner thread, in this order, before anything is asked or written: the action
     /// (`not_a_review_action`); a job the owner does not hold (`no_job`); a job not held at the disposition gate or
-    /// after its copy (`not_held`); the answers read strictly, a season answer refused (T32-R1), and the labels read
-    /// (`read_answers`). With no answers and no labels (each absent, null or empty) a job that can only be kept or
-    /// discarded refuses the approval (`kept_or_discarded`, T34-R10, sentence 19); otherwise it waits for the slot with
+    /// after its copy (`not_held`); the answers read strictly and the labels read (`read_answers`). With no answers and
+    /// no labels (each absent, null or empty) `check`'s refusal of no answer is given (`kept_or_discarded`: on a show's
+    /// sheet with an episode still waiting for a number, sentence 24, T43-R12); otherwise it waits for the slot with
     /// `ReviewApproved`, default overrides and the job's summary's review reasons, no file is written, as in phase 2,
-    /// and the answer is None. Answers or labels are checked against the job's review document (`review_answers`, which
-    /// refuses a TV identity with sentence 17), and a labels file that does not read is refused; then the approval is
-    /// Some, to be taken. A job held after its copy is held too (T36-R10): right after the hold, a label is refused
-    /// with sentence 15; then the answers are read as above and checked by `review_doc::check` against the job's
-    /// document, which refuses a job that can only be kept or discarded (T36-R20), no title answer (sentence 11), a
-    /// track answer (sentence 15), answers that want no title (sentence 12) and every refusal of a title answer; the
-    /// answers kept are `naming_every_title`'s, every title they do not name not wanted (T36-R9), and the approval is
-    /// Some, with no label entry. Def: phase 3 pull request 4, Task 11 (from `review_action`, T26, P3-T8). Changed:
-    /// phase 3 pull request 6, Task 9.
+    /// and the answer is None. Answers or labels are checked against the job's review document built for the answers'
+    /// identity and season with the record in hand (`review_answers`, `doc_facts`; design part 8.6), and a labels file
+    /// that does not read is refused; then the approval is Some, to be taken. A job held after its copy is held too
+    /// (T36-R10): right after the hold, a label is refused with sentence 15; then the answers are read as above and
+    /// checked by `review_doc::check` against the job's document, which refuses no title answer (sentence 11), a track
+    /// answer (sentence 15), answers that want no title (sentence 12) and every refusal of a title answer, and the
+    /// approval is Some, with no label entry. The answers kept are named for every title by `take_approval`
+    /// (`named_answers`). Def: phase 3 pull request 4, Task 11 (from `review_action`, T26, P3-T8). Changed: phase 3
+    /// pull request 6, Task 9; phase 4 pull request 3, Task 7.
     fn approval(
         &mut self,
         job_id: &str,
@@ -4701,40 +4927,41 @@ impl Owner {
             return Err(review_doc::tracks_after_copy(job_id));
         }
         let reasons = job_summary(&job.record).review_reasons;
+        let record = job.record.clone();
         let (answers, labels) = read_answers(overrides, labels)?;
         let job_dir = self.store.job_dir(job_id);
+        let facts = self.doc_facts(job_id, answered_with(&answers), None).ok_or_else(|| no_job(job_id))?;
         if after_copy {
-            // `check` refuses a job that can only be kept or discarded first, as `kept_or_discarded` does (T36-R20),
-            // then no title answer (sentence 11), a track answer (15) and answers that want no title (12).
-            let doc = local_doc(&job.record, &job_dir)?;
+            // `check` refuses no title answer (sentence 11), a track answer (15) and answers that want no title (12).
+            let doc = local_doc(&record, &job_dir, &facts)?;
             review_doc::check(&doc, &answers)?;
-            let answers = review_doc::naming_every_title(&doc, answers);
             let time_unix = self.parts.host.now_unix();
             return Ok(Some(PendingApproval { answers, entries: Vec::new(), reasons, time_unix, after_copy }));
         }
         if answers.is_empty() && labels.is_empty() {
-            // A job that can only be kept or discarded refuses an approval with no answer too (T34-R10).
-            kept_or_discarded(&self.store, &job.record, &job_dir)?;
+            // `check`'s refusal of no answer: sentence 24 while an episode waits for a number.
+            kept_or_discarded(&self.store, &record, &job_dir, &facts)?;
             let approved = Event::ReviewApproved { overrides: Overrides::default(), approved_reasons: reasons };
             self.wait_for_slot(job_id, approved);
             return Ok(None);
         }
         let time_unix = self.parts.host.now_unix();
-        let entries = review_answers(&job.record, &job_dir, &answers, &labels, time_unix)?;
+        let entries = review_answers(&record, &job_dir, &facts, &answers, &labels, time_unix)?;
         // A labels file that does not read is refused before TMDb is asked or anything is written.
         review_store::read_labels(&job_dir)?;
         Ok(Some(PendingApproval { answers, entries, reasons, time_unix, after_copy }))
     }
 
-    /// An approval with an identity answer waits in `answering` while `spawn_fetch` fetches the film's record, dated
-    /// today, on a thread of its own (ruling T34-R11); its end comes back as `Msg::IdentityFetched`. Def: phase 3 pull
-    /// request 4, Task 11.
+    /// An approval whose answers need a record that is not in hand waits in `answering` while `spawn_fetch` fetches the
+    /// identity's record and `seasons`, dated today, on a thread of its own (ruling T34-R11, T43-R13); its end comes
+    /// back as `Msg::IdentityFetched`. Def: phase 3 pull request 4, Task 11. Changed: phase 4 pull request 3, Task 7.
     fn fetch_identity(
         &mut self,
         client: u64,
         id: Option<u64>,
         job_id: &str,
         identity: TmdbIdentity,
+        seasons: Seasons,
         pending: PendingApproval,
     ) {
         if let Err(busy) = self.review_room() {
@@ -4743,63 +4970,79 @@ impl Owner {
         self.answering.insert(job_id.to_string(), pending);
         let sender = self.sender.clone();
         let job = job_id.to_string();
-        let reply = move |fetched: Result<Vec<SavedFile>, String>| {
+        let reply = move |fetched: Result<Fetched, String>| {
             let _ = sender.send(Msg::IdentityFetched { client, id, job, fetched });
         };
         let (http, token) = (Arc::clone(&self.parts.http), self.parts.secrets.get("tmdb_token"));
         let today = self.parts.host.local_date();
-        self.reviews.push(spawn_fetch(http, token, identity, today, reply));
+        self.reviews.push(spawn_fetch(http, token, identity, seasons, today, reply));
     }
 
-    /// `Msg::IdentityFetched` (ruling T34-R11): the waiting approval is taken out of `answering` and the request
-    /// answered. A fetch that was refused (sentence 18) refuses the request; a fetched record is taken with the
-    /// approval (`take_approval`). Def: phase 3 pull request 4, Task 11.
-    fn identity_fetched(
-        &mut self,
-        client: u64,
-        id: Option<u64>,
-        job_id: &str,
-        fetched: Result<Vec<SavedFile>, String>,
-    ) {
+    /// `Msg::IdentityFetched` (ruling T34-R11, T43-R13): the waiting approval is taken out of `answering` and the
+    /// request answered. A fetch that was refused (sentence 18, or 27 for a season) refuses the request and nothing is
+    /// saved; a fetched record is taken with the approval (`take_approval`). Def: phase 3 pull request 4, Task 11.
+    /// Changed: phase 4 pull request 3, Task 7.
+    fn identity_fetched(&mut self, client: u64, id: Option<u64>, job_id: &str, fetched: Result<Fetched, String>) {
         let answer = match (self.answering.remove(job_id), fetched) {
             (None, _) => Err(no_job(job_id)),
             (Some(_), Err(refusal)) => Err(refusal),
-            (Some(pending), Ok(files)) => self.take_approval(job_id, pending, files),
+            (Some(pending), Ok(fetched)) => self.take_approval(job_id, pending, Some(fetched)),
         };
         self.reply(client, id, answer);
     }
 
-    /// An approval taken (phase 3 design, part 6.4; ruling T34-R11). Everything that can still refuse runs first: a job
-    /// the owner no longer holds (`no_job`), a job no longer held at the disposition gate (`not_held`, a job discarded
-    /// while TMDb was asked among them), and a labels file that does not read. Then, with an identity's fetched record,
-    /// its two files and its line in `lookup-status.txt` are written and the job's lookup book is made again from the
-    /// job folder (`take_record`, T34-E22); then the review is recorded in `review.json` (`review_store::record`), the
-    /// labels appended to `review-labels.json`, and the job waits for the slot with `ReviewApproved`, the merged
+    /// `answers` as they are saved (phase 4 design, part 8.6; T43-R11): checked again against the job's document built
+    /// for their identity and season with `tmdb` (a record fetched for them) or the record in hand, then named for
+    /// every title (`review_doc::naming_every_title`): on a show's sheet, every ripped title they leave out takes the
+    /// line the sheet shows; at a hold after the copy, every title they leave out is not wanted (T36-R9). On a film's
+    /// sheet held at the gate they are kept as given. Err is `local_doc`'s or `check`'s refusal. Def: phase 4 pull
+    /// request 3, Task 7 (from phase 3 pull request 6, Task 9's `approval`).
+    fn named_answers(&self, job_id: &str, answers: Overrides, tmdb: Option<TmdbRecord>) -> Result<Overrides, String> {
+        let job = self.jobs.get(job_id).ok_or_else(|| no_job(job_id))?;
+        let facts = self.doc_facts(job_id, answered_with(&answers), tmdb).ok_or_else(|| no_job(job_id))?;
+        let doc = local_doc(&job.record, &self.store.job_dir(job_id), &facts)?;
+        review_doc::check(&doc, &answers)?;
+        Ok(review_doc::naming_every_title(&doc, answers))
+    }
+
+    /// An approval taken (phase 3 design, part 6.4; ruling T34-R11; phase 4 design, part 8.6). Everything that can
+    /// still refuse runs first: a job the owner no longer holds (`no_job`), a job no longer held at the disposition
+    /// gate (`not_held`, a job discarded while TMDb was asked among them), a labels file that does not read, and the
+    /// answers checked again and named for every title with the record they need (`named_answers`), so an approval
+    /// that answers one title of a show's sheet files every wanted title. Then a record to save (`fetched`: one TMDb
+    /// was asked for now, or the one the job's last sheet fetched) is saved, its files and its lines in
+    /// `lookup-status.txt` written and the job's lookup book made again from the job folder (`take_record`, T34-E22),
+    /// and the job's sheet record is dropped; then the review is recorded in `review.json` (`review_store::record`),
+    /// the labels appended to `review-labels.json`, and the job waits for the slot with `ReviewApproved`, the merged
     /// answers and the approved reasons. A write that fails refuses the request.
     /// One window stays (the notes' known limits): when `review.json` cannot be written after the record's files were,
-    /// those files name a film the plan does not until an identity is answered again. An approval after the copy needs
-    /// the job still held after its copy, reads no labels file, appends no label, and its ReviewApproved carries no
-    /// approved reason (T36-R10), so a decision that still has a reason is held at the gate. Def: phase 3 pull request
-    /// 4, Task 11 (from `review_action`, T26, P3-T8). Changed: phase 3 pull request 6, Task 9.
+    /// those files name an identity the plan does not until an identity is answered again. An approval after the copy
+    /// needs the job still held after its copy, reads no labels file, appends no label, and its ReviewApproved carries
+    /// no approved reason (T36-R10), so a decision that still has a reason is held at the gate. Def: phase 3 pull
+    /// request 4, Task 11 (from `review_action`, T26, P3-T8). Changed: phase 3 pull request 6, Task 9; phase 4 pull
+    /// request 3, Task 7.
     fn take_approval(
         &mut self,
         job_id: &str,
         pending: PendingApproval,
-        files: Vec<SavedFile>,
+        fetched: Option<Fetched>,
     ) -> Result<Value, String> {
         let job = self.jobs.get(job_id).ok_or_else(|| no_job(job_id))?;
         let held = if pending.after_copy { Held::AfterCopy } else { Held::DispositionGate };
         if job.record.state != (State::NeedsReview { held }) {
             return Err(not_held(job_id, &job.record.state));
         }
+        let lookups = Arc::clone(&job.lookups);
         let job_dir = self.store.job_dir(job_id);
         if !pending.after_copy {
             review_store::read_labels(&job_dir)?;
         }
         let PendingApproval { answers, entries, reasons, time_unix, after_copy } = pending;
-        if let (Some(identity), false) = (answers.identity, files.is_empty()) {
-            take_record(&job_dir, identity, &files, &job.lookups, &self.parts.host.local_date())?;
+        let answers = self.named_answers(job_id, answers, fetched.as_ref().map(|fetched| fetched.record.clone()))?;
+        if let Some(fetched) = &fetched {
+            take_record(&job_dir, fetched, &lookups, &self.parts.host.local_date())?;
         }
+        self.sheet_records.remove(job_id);
         let reviewed = Reviewed { time_unix, action: "approve".to_string(), reasons: reasons.clone() };
         let file = review_store::record(&job_dir, &answers, reviewed)?;
         if !entries.is_empty() {
@@ -4844,24 +5087,31 @@ impl Owner {
         if let Err(busy) = self.review_room() {
             return self.reply(client, id, Err(busy));
         }
-        let identity = pending.answers.identity;
+        let source = self.record_source(job_id, &pending.answers);
         self.refiles.insert(job_id.to_string(), pending);
         let sender = self.sender.clone();
         let job = job_id.to_string();
         let shares = Arc::clone(&self.parts.shares);
-        let Some(identity) = identity else {
-            let reply = move |rip: RipState| {
-                let _ = sender.send(Msg::RefileChecked { client, id, job, checked: Ok((rip, Vec::new())) });
-            };
-            return self.reviews.push(spawn_check(context, shares, now, reply));
+        let (identity, seasons) = match source {
+            Some(RecordSource::Fetch(identity, seasons)) => (identity, seasons),
+            other => {
+                let held = match other {
+                    Some(RecordSource::Held(held)) => Some(*held),
+                    _ => None,
+                };
+                let reply = move |rip: RipState| {
+                    let _ = sender.send(Msg::RefileChecked { client, id, job, checked: Ok((rip, held)) });
+                };
+                return self.reviews.push(spawn_check(context, shares, now, reply));
+            }
         };
-        let reply = move |fetched: Result<Vec<SavedFile>, String>| {
-            let checked = fetched.map(|files| (checked_rip(&context, shares.as_ref(), now), files));
+        let reply = move |fetched: Result<Fetched, String>| {
+            let checked = fetched.map(|fetched| (checked_rip(&context, shares.as_ref(), now), Some(fetched)));
             let _ = sender.send(Msg::RefileChecked { client, id, job, checked });
         };
         let (http, token) = (Arc::clone(&self.parts.http), self.parts.secrets.get("tmdb_token"));
         let today = self.parts.host.local_date();
-        self.reviews.push(spawn_fetch(http, token, identity, today, reply));
+        self.reviews.push(spawn_fetch(http, token, identity, seasons, today, reply));
     }
 
     /// `refinalise`'s refusals on the owner thread, in its order, else the pending re-filing and the job's context for
@@ -4891,17 +5141,18 @@ impl Owner {
         }
         let (answers, labels) = read_answers(overrides, labels)?;
         let job_dir = self.store.job_dir(job_id);
+        let facts = self.doc_facts(job_id, answered_with(&answers), None).ok_or_else(|| no_job(job_id))?;
         if answers.is_empty() && labels.is_empty() {
-            // A job that can only be kept or discarded refuses every request with sentence 19 (T34-R10).
-            kept_or_discarded(&self.store, &job.record, &job_dir)?;
+            // `check`'s refusal of no answer, which refuses nothing on a filed job's document now.
+            kept_or_discarded(&self.store, &job.record, &job_dir, &facts)?;
             return Err(nothing_to_refile(job_id));
         }
-        let entries = review_answers(&job.record, &job_dir, &answers, &labels, now)?;
+        let entries = review_answers(&job.record, &job_dir, &facts, &answers, &labels, now)?;
         // A labels file that does not read is refused before anything is checked or written.
         review_store::read_labels(&job_dir)?;
         let reasons = job_summary(&job.record).review_reasons;
         let context = self.context(job_id).ok_or_else(|| no_job(job_id))?;
-        Ok((PendingRefile { answers, entries, reasons, time_unix: now, files: Vec::new() }, context))
+        Ok((PendingRefile { answers, entries, reasons, time_unix: now, fetched: None }, context))
     }
 
     /// `Msg::RefileChecked` (rulings T33-R3, T33-R15): the pending re-filing is taken and the request answered. A job
@@ -4918,7 +5169,7 @@ impl Owner {
         client: u64,
         id: Option<u64>,
         job_id: &str,
-        checked: Result<(RipState, Vec<SavedFile>), String>,
+        checked: Result<(RipState, Option<Fetched>), String>,
     ) {
         let answer = self.refile_kept(job_id, checked);
         self.reply(client, id, answer);
@@ -4929,7 +5180,7 @@ impl Owner {
     fn refile_kept(
         &mut self,
         job_id: &str,
-        checked: Result<(RipState, Vec<SavedFile>), String>,
+        checked: Result<(RipState, Option<Fetched>), String>,
     ) -> Result<Value, String> {
         let pending = self.refiles.remove(job_id);
         let job = self.jobs.get(job_id).ok_or_else(|| no_job(job_id))?;
@@ -4937,7 +5188,7 @@ impl Owner {
         if job.record.state != State::Filed {
             return Err(not_filed(job_id, &job.record.state));
         }
-        let (rip, files) = checked?;
+        let (rip, fetched) = checked?;
         match rip {
             RipState::Unanswered(why) => return Err(rip_unchecked(job_id, &why)),
             RipState::Gone { kept_until_unix: Some(until), .. } => return Err(rip_deleted(job_id, until)),
@@ -4945,7 +5196,7 @@ impl Owner {
             RipState::DeletedEarly { on_unix } => return Err(rip_deleted_early(job_id, on_unix)),
             RipState::Kept => {}
         }
-        pending.files = files;
+        pending.fetched = fetched;
         let approved_reasons = pending.reasons.clone();
         self.refile_saves.insert(job_id.to_string(), pending);
         self.wait_for_slot(job_id, Event::ReFinalise { approved_reasons });
@@ -4954,17 +5205,19 @@ impl Owner {
 
     /// An accepted `refinalise` saved at its grant, just before ReFinalise is fed (ruling T33-E19): an identity's
     /// fetched record first, its two files and its line in `lookup-status.txt`, the job's lookup book then made again
-    /// from the job folder (`take_record`, ruling T34-R11, T34-E22), then
-    /// its labels appended to `review-labels.json`, then its review recorded in `review.json` with the action
-    /// `refinalise` and the filed decision's reasons (`review_store::record`). Every file is in the engine's local job
-    /// folder. Def: T33-E19. Changed: phase 3 pull request 4, Task 11.
-    fn save_refile(&self, id: &str, pending: PendingRefile) -> Result<(), String> {
+    /// from the job folder (`take_record`, ruling T34-R11, T34-E22), and the job's sheet record dropped in any case
+    /// (T43-R14), then its labels appended to `review-labels.json`, then its review recorded in `review.json` with the
+    /// action `refinalise` and the filed decision's reasons (`review_store::record`). Every file is in the engine's
+    /// local job folder. Def: T33-E19. Changed: phase 3 pull request 4, Task 11; phase 4 pull request 3, Task 7.
+    fn save_refile(&mut self, id: &str, pending: PendingRefile) -> Result<(), String> {
         let job_dir = self.store.job_dir(id);
-        let PendingRefile { answers, entries, reasons, time_unix, files } = pending;
-        if let (Some(identity), false) = (answers.identity, files.is_empty()) {
+        let PendingRefile { answers, entries, reasons, time_unix, fetched } = pending;
+        if let Some(fetched) = &fetched {
             let job = self.jobs.get(id).ok_or_else(|| no_job(id))?;
-            take_record(&job_dir, identity, &files, &job.lookups, &self.parts.host.local_date())?;
+            take_record(&job_dir, fetched, &job.lookups, &self.parts.host.local_date())?;
         }
+        // The re-filing is taken, so the job's sheet record is dropped whether or not one was saved (T43-R14).
+        self.sheet_records.remove(id);
         if !entries.is_empty() {
             review_store::append_labels(&job_dir, &entries)?;
         }

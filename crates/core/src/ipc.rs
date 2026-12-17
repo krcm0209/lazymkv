@@ -9,10 +9,12 @@ use std::collections::BTreeMap;
 use serde_json::{json, Map, Value};
 
 use crate::job::{FailureClass, NotifyEvent, State};
+use crate::lookup::tmdb::TmdbIdentity;
 use crate::plan::season::episodes_sentence;
 use crate::plan::Plan;
 use crate::record::JobRecord;
 use crate::review::{sorted_unique, Noted, ReviewReason};
+use crate::review_doc::ReviewWith;
 use crate::settings::{Settings, SettingsProblem};
 
 /// The protocol version every envelope carries in `v` (design part 9.1). Def: T7. Use: T26, T28.
@@ -114,10 +116,15 @@ pub enum Request {
         /// The job's ID.
         job: String,
     },
-    /// `discard`: discard a job.
+    /// `discard`: discard a job. With `remember`, the identity is stored for the job's disc with no title, so that
+    /// the disc is planned as that show or film when it is put in again (phase 4 design, parts 8.4 and 12; Z4-9,
+    /// Z4-35, T43-R18). Changed: phase 4 pull request 3, Task 8.
     Discard {
         /// The job's ID.
         job: String,
+        /// The identity to remember for the job's disc, from the optional payload key `remember`; None for a
+        /// discard as before.
+        remember: Option<TmdbIdentity>,
     },
     /// `rip_again`: arm Rip again on a job.
     RipAgain {
@@ -159,6 +166,10 @@ pub enum Request {
         job: String,
         /// Whether the document lists every item, not only those awaiting an answer (phase 3 design, part 11).
         all: bool,
+        /// The identity and the season to build the sheet for, from the optional payload keys `identity` and
+        /// `season` (phase 4 design, part 8.2, Z4-31); each absent stands as the job has it. Def: phase 4 pull
+        /// request 3, Task 7.
+        with: ReviewWith,
     },
     /// `discard_preview`: asks how much data a discard would delete (phase 3 design, part 11). Def: P3-T6. Use:
     /// P3-T8, P3-T9, P3-T10, P3-T14.
@@ -187,10 +198,18 @@ pub enum Request {
     UiQuit,
 }
 
-/// The payload of `retry`, `cancel`, `discard` and `rip_again`.
+/// The payload of `retry`, `cancel`, `discard_preview` and `rip_again`.
 #[derive(serde::Deserialize)]
 struct JobPayload {
     job: String,
+}
+
+/// The payload of `discard`: `remember` is optional (phase 4 design, part 12).
+#[derive(serde::Deserialize)]
+struct DiscardPayload {
+    job: String,
+    #[serde(default)]
+    remember: Option<TmdbIdentity>,
 }
 
 /// The payload of `session_action`.
@@ -243,12 +262,15 @@ struct ReviewPayload {
     labels: Option<Value>,
 }
 
-/// The payload of `review`: `all` is optional and reads as false (phase 3 design, part 11).
+/// The payload of `review`: `all` is optional and reads as false (phase 3 design, part 11); `identity` and `season`
+/// are optional (phase 4 design, part 8.2).
 #[derive(serde::Deserialize)]
 struct ReviewDocPayload {
     job: String,
     #[serde(default)]
     all: bool,
+    #[serde(flatten)]
+    with: ReviewWith,
 }
 
 /// The payload of `identity_search`: both keys are required.
@@ -325,7 +347,10 @@ fn decode_request(kind: &str, payload: Value) -> Result<Request, String> {
         "secret_unset" => Request::SecretUnset { name: decode::<SecretNamePayload>(kind, payload)?.name },
         "retry" => Request::Retry { job: decode::<JobPayload>(kind, payload)?.job },
         "cancel" => Request::Cancel { job: decode::<JobPayload>(kind, payload)?.job },
-        "discard" => Request::Discard { job: decode::<JobPayload>(kind, payload)?.job },
+        "discard" => {
+            let DiscardPayload { job, remember } = decode(kind, payload)?;
+            Request::Discard { job, remember }
+        }
         "rip_again" => Request::RipAgain { job: decode::<JobPayload>(kind, payload)?.job },
         "history" => Request::History { before: decode::<HistoryPayload>(kind, payload)?.before },
         "shutdown" => Request::Shutdown { force: decode::<ShutdownPayload>(kind, payload)?.force },
@@ -335,8 +360,8 @@ fn decode_request(kind: &str, payload: Value) -> Result<Request, String> {
             Request::ReviewAction { job, action, overrides, labels }
         }
         "review" => {
-            let ReviewDocPayload { job, all } = decode(kind, payload)?;
-            Request::Review { job, all }
+            let ReviewDocPayload { job, all, with } = decode(kind, payload)?;
+            Request::Review { job, all, with }
         }
         "discard_preview" => Request::DiscardPreview { job: decode::<JobPayload>(kind, payload)?.job },
         "identity_search" => {
@@ -794,7 +819,8 @@ mod tests {
                 Request::SecretUnset { name: "tmdb_token".to_string() }),
             (r#"{"v":1,"type":"retry","id":2,"payload":{"job":"a-1"}}"#, Request::Retry { job: job() }),
             (r#"{"v":1,"type":"cancel","id":2,"payload":{"job":"a-1"}}"#, Request::Cancel { job: job() }),
-            (r#"{"v":1,"type":"discard","id":2,"payload":{"job":"a-1"}}"#, Request::Discard { job: job() }),
+            (r#"{"v":1,"type":"discard","id":2,"payload":{"job":"a-1"}}"#,
+                Request::Discard { job: job(), remember: None }),
             (r#"{"v":1,"type":"rip_again","id":2,"payload":{"job":"a-1"}}"#, Request::RipAgain { job: job() }),
             (r#"{"v":1,"type":"run_selftest","id":2,"payload":null}"#, Request::RunSelftest),
             (r#"{"v":1,"type":"history","id":2,"payload":{"before":"a-1"}}"#, Request::History { before: Some(job()) }),
@@ -806,8 +832,10 @@ mod tests {
                 Request::ReviewAction { job: job(), action: "approve".to_string(), overrides: None, labels: None }),
             (r#"{"v":1,"type":"review_action","id":2,"payload":{"job":"a-1","action":"approve","overrides":{}}}"#,
                 Request::ReviewAction { job: job(), action: "approve".to_string(), overrides: Some(json!({})), labels: None }),
-            (r#"{"v":1,"type":"review","id":2,"payload":{"job":"a-1"}}"#, Request::Review { job: job(), all: false }),
-            (r#"{"v":1,"type":"review","id":2,"payload":{"job":"a-1","all":true}}"#, Request::Review { job: job(), all: true }),
+            (r#"{"v":1,"type":"review","id":2,"payload":{"job":"a-1"}}"#,
+                Request::Review { job: job(), all: false, with: ReviewWith::default() }),
+            (r#"{"v":1,"type":"review","id":2,"payload":{"job":"a-1","all":true}}"#,
+                Request::Review { job: job(), all: true, with: ReviewWith::default() }),
             (r#"{"v":1,"type":"discard_preview","id":2,"payload":{"job":"a-1"}}"#, Request::DiscardPreview { job: job() }),
             (r#"{"v":1,"type":"review_action","id":2,"payload":{"job":"a-1","action":"approve","labels":[]}}"#,
                 Request::ReviewAction { job: job(), action: "approve".to_string(), overrides: None, labels: Some(json!([])) }),
@@ -820,6 +848,38 @@ mod tests {
             assert_eq!(parse_request(line), Ok((Some(2), expected)), "{line}");
         }
         assert_eq!(parse_request(r#"{"v":1,"type":"ui_quit"}"#), Ok((None, Request::UiQuit)));
+    }
+
+    /// Phase 4 design, part 8.2 (Z4-31): `review` takes an optional identity and season to build the sheet for.
+    #[test]
+    fn review_takes_an_identity_and_a_season() {
+        use crate::lookup::tmdb::TmdbKind;
+        let line =
+            r#"{"v":1,"type":"review","id":2,"payload":{"job":"j","identity":{"kind":"tv","id":900401},"season":3}}"#;
+        let show = TmdbIdentity { kind: TmdbKind::Tv, id: 900401 };
+        let with = ReviewWith { identity: Some(show), season: Some(3) };
+        assert_eq!(parse_request(line), Ok((Some(2), Request::Review { job: "j".to_string(), all: false, with })));
+        let line = r#"{"v":1,"type":"review","id":2,"payload":{"job":"j"}}"#;
+        let with = ReviewWith::default();
+        assert_eq!(parse_request(line), Ok((Some(2), Request::Review { job: "j".to_string(), all: false, with })));
+        let line = r#"{"v":1,"type":"review","id":2,"payload":{"job":"j","identity":"x"}}"#;
+        let refused = parse_request(line).unwrap_err();
+        assert!(refused.contains("the review payload does not fit: "), "{refused}");
+    }
+
+    /// Phase 4 design, part 12 (T43-R18): `discard` takes an optional identity to remember; without it, it reads as
+    /// before, and an identity that is not an object is refused.
+    #[test]
+    fn discard_takes_an_identity_to_remember() {
+        use crate::lookup::tmdb::TmdbKind;
+        let line = r#"{"v":1,"type":"discard","id":2,"payload":{"job":"j","remember":{"kind":"tv","id":900401}}}"#;
+        let show = TmdbIdentity { kind: TmdbKind::Tv, id: 900401 };
+        assert_eq!(parse_request(line), Ok((Some(2), Request::Discard { job: "j".to_string(), remember: Some(show) })));
+        let line = r#"{"v":1,"type":"discard","id":2,"payload":{"job":"j","remember":null}}"#;
+        assert_eq!(parse_request(line), Ok((Some(2), Request::Discard { job: "j".to_string(), remember: None })));
+        let line = r#"{"v":1,"type":"discard","id":2,"payload":{"job":"j","remember":"tv 900401"}}"#;
+        let refused = parse_request(line).unwrap_err();
+        assert!(refused.contains("the discard payload does not fit: "), "{refused}");
     }
 
     #[test]

@@ -103,6 +103,18 @@ pub(crate) fn no_discard(id: &str, state: &State) -> String {
     format!("job {id} is {}: only a held, failed or waiting job can be discarded", state.as_str())
 }
 
+/// Sentence 29's refusal: a `discard` with an identity to remember, of a job that is not held (phase 4 design, part
+/// 12; T43-R17). It names the job's state as `no_discard` does. Def: phase 4 pull request 3, Task 8.
+pub(crate) fn not_held_to_remember(id: &str, state: &State) -> String {
+    format!("job {id} is {}: only a held job can be discarded with an identity to remember", state.as_str())
+}
+
+/// A `discard` with an identity to remember, of a held job that has no disc fingerprint to name the remembered file
+/// by. Not a numbered sentence of the plan. Def: phase 4 pull request 3, Task 8.
+pub(crate) fn no_identity_to_remember(id: &str) -> String {
+    format!("job {id} has no disc fingerprint, so nothing can be remembered for it")
+}
+
 /// A `cancel` during CheckSpace or Eject is refused (Ruling S76, design part 9.4). Def: T26. Use: T26.
 pub(crate) fn not_cancellable(id: &str, tag: &str) -> String {
     format!("job {id} is running {tag}, which cancel does not stop (design part 9.4)")
@@ -174,12 +186,6 @@ pub(crate) fn rip_unchecked(id: &str, why: &str) -> String {
 /// A `refinalise` with no answer and no label (ruling T33-R2). Def: T33-12.
 pub(crate) fn nothing_to_refile(id: &str) -> String {
     format!("job {id}: no answer was given, so there is nothing to file again")
-}
-
-/// An `approve` whose answers hold an identity, season or titles answer, which arrive with a later pull request (phase
-/// 3 design, part 6.4; ruling T32-R1). Def: P3-T8. Use: P3-T12, P3-T14, P3-T16.
-pub(crate) fn not_answered_yet(key: &str) -> String {
-    format!("this version does not take {key} answers yet")
 }
 
 /// A `shutdown` without `force` while steps run names their jobs (Ruling S76, design part 3.8). Def: T26. Use: T26.

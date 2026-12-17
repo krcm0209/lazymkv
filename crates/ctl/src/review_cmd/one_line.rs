@@ -1,20 +1,45 @@
-use lazymkv_core::review_doc::{self, Answers, IdentityCandidate, Item, ItemKind, IDENTITY_ID};
+use lazymkv_core::lookup::tmdb::TmdbIdentity;
+use lazymkv_core::review_doc::{self, Answers, IdentityCandidate, Item, ItemKind, IDENTITY_ID, SEASON_ID};
+use lazymkv_core::review_tv;
 use serde_json::{json, Value};
 
 use crate::argument_error;
 
+use super::identity::kind_word;
 use super::{Options, Session, NO_CHANGE, NO_CHANGE_FILED, NO_PLAIN_LINE};
 
 impl Session<'_> {
-    /// `--answer` words, or `--yes`: no questions. Without `--yes` the answers are shown, with the one line that sends
-    /// them, and nothing is sent.
+    /// `--answer` words, or `--yes`: no questions. When an identity or a season among them needs another sheet
+    /// (`needs_sheet_again`), `review` is asked again with them first, and without `--yes` that sheet is printed
+    /// (design part 8.2). Without `--yes` the answers are then shown, with the one line that sends them, and nothing is
+    /// sent.
     pub(super) fn on_the_command_line(mut self, options: &Options) -> i32 {
+        let (identity, season) = match self.sheet_given(&options.answers) {
+            Ok(given) => given,
+            Err(message) => return argument_error(self.err, "review", &message),
+        };
+        (self.picked, self.season_given) = (identity, season);
+        let identity = identity.or(self.built.identity);
+        let asked_again = self.needs_sheet_again(identity, season);
+        if asked_again {
+            if let Err(code) = self.sheet_again(identity, season) {
+                return code;
+            }
+            if !options.yes {
+                self.print_sheet();
+            }
+        }
+        // An identity given as a number of the list is sent as the film or show it named on the first sheet.
+        let named = |id: &str, word: &str| match (id == IDENTITY_ID, identity) {
+            (true, Some(identity)) => format!("{} {}", kind_word(identity.kind), identity.id),
+            _ => word.to_string(),
+        };
         let words: Vec<(String, String)> =
-            options.answers.iter().map(|(id, word)| (self.full_id(id), word.clone())).collect();
+            options.answers.iter().map(|(id, word)| (self.full_id(id), named(id, word))).collect();
         if let Err(message) = self.refuse_given(&words) {
             return argument_error(self.err, "review", &message);
         }
-        let answers = match review_doc::answers_of(&self.doc, &words) {
+        let answers = match self.answers_for(&words) {
             Ok(answers) => answers,
             Err(message) => return argument_error(self.err, "review", &message),
         };
@@ -31,13 +56,26 @@ impl Session<'_> {
             }
             return 0;
         }
-        if self.filed() && answers.overrides.is_empty() && answers.labels.is_empty() {
+        let unchanged = answers.overrides.is_empty() && answers.labels.is_empty();
+        if self.filed() && !asked_again && (unchanged || self.changes_nothing(&words)) {
             let _ = writeln!(self.out, "{NO_CHANGE_FILED}");
             return 0;
         }
         let mut unanswered = self.unanswered_points(&words);
         unanswered.extend(self.unanswered_collisions(&words).iter().map(|path| format!("the file at {path}")));
         self.send(&answers, &unanswered)
+    }
+
+    /// The identity and the season `given` names, each read as `answers_of` reads it; None for one not given. Err is
+    /// the refusal of a word that is neither.
+    fn sheet_given(&self, given: &[(String, String)]) -> Result<(Option<TmdbIdentity>, Option<u32>), String> {
+        let word = |wanted: &str| given.iter().rev().find(|(id, _)| id == wanted).map(|(_, word)| word.clone());
+        let identity = match word(IDENTITY_ID) {
+            Some(word) => review_doc::answers_of(&self.doc, &[(IDENTITY_ID.to_string(), word)])?.overrides.identity,
+            None => None,
+        };
+        let season = word(SEASON_ID).map(|word| review_tv::season_answer(&word)).transpose()?;
+        Ok((identity, season))
     }
 
     /// The `--answer` words refused before anything is sent: a second answer for one item (its full and its short id
@@ -51,8 +89,9 @@ impl Session<'_> {
                 return Err(review_doc::named_twice(id));
             }
             seen.push(id);
-            // The film belongs to no title: core refuses a word that is no answer, and a title key would not help.
-            if id == IDENTITY_ID {
+            // The film or show and its season belong to no title: core refuses a word that is no answer, and a title
+            // key would not help.
+            if id == IDENTITY_ID || id == SEASON_ID {
                 continue;
             }
             let keyed = self.doc.titles.iter().any(|title| id.starts_with(&format!("{} ", title.key)));
@@ -105,7 +144,7 @@ impl Session<'_> {
 
 /// One answer as the list before `File it now?` shows it: `answer_line`'s, but a cut reads as the sheet reads it,
 /// `the cut "<name>"`, and not as the raw word `cut <name>`.
-fn answer_text(item: &Item, word: &str) -> String {
+pub(super) fn answer_text(item: &Item, word: &str) -> String {
     match (item.kind, word.strip_prefix("cut ")) {
         (ItemKind::Title, Some(name)) => {
             format!("title {}: the cut \"{name}\"", item.id.strip_suffix(" title").unwrap_or(&item.id))

@@ -152,6 +152,7 @@ fn a_filed_job_is_changed_and_its_file_replaced() {
         ItemKind::Subtitle => "subtitle",
         ItemKind::Collision => "collision",
         ItemKind::Title => "title",
+        ItemKind::Episode => "episode",
     };
     let items = doc.titles.iter().flat_map(|title| &title.items);
     let shown: BTreeSet<(&str, u32)> = items.map(|item| (kind(item), item.stream.unwrap_or(u32::MAX))).collect();

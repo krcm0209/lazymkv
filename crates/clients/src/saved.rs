@@ -92,6 +92,17 @@ pub fn slim_tmdb(raw: &Value, today: &str) -> Value {
     dated(phase_0_fields(raw), today)
 }
 
+/// One episode of a slim season: `episode_number`, `name` and `runtime`, in that order, each when present and not
+/// null. The name is kept so a one-episode file is named with TMDb's name of the episode (design part 8.9, ruling
+/// T43-E31); a record saved before it has no names, and an episode with no name files with none.
+fn slim_episode(episode: &Value) -> Value {
+    let mut slim = Map::new();
+    keep(&mut slim, episode, "episode_number");
+    keep(&mut slim, episode, "name");
+    keep(&mut slim, episode, "runtime");
+    Value::Object(slim)
+}
+
 fn slim_season(season: &Value) -> Value {
     let mut slim = Map::new();
     keep(&mut slim, season, "season_number");
@@ -99,12 +110,7 @@ fn slim_season(season: &Value) -> Value {
     if let Some(episodes) = season.get("episodes").and_then(Value::as_array) {
         let episodes = episodes
             .iter()
-            .map(|episode| {
-                let mut slim = Map::new();
-                keep(&mut slim, episode, "episode_number");
-                keep(&mut slim, episode, "runtime");
-                Value::Object(slim)
-            })
+            .map(slim_episode)
             .collect();
         slim.insert("episodes".to_string(), Value::Array(episodes));
     }
@@ -113,8 +119,8 @@ fn slim_season(season: &Value) -> Value {
 
 /// The slim `tmdb-record.json`: `slim_tmdb`'s keys, then `kind`, then `runtime` when present and not null. A tv record
 /// then gets `seasons`: each season's `season_number`, its `episode_count` when present and, when the raw season has
-/// `episodes`, each episode's `episode_number` and `runtime`. `fetched_at` comes last. Design parts 7.1 and 8.4 (S68,
-/// P29). Def: T15. Use: T16.
+/// `episodes`, each episode's `episode_number`, `name` and `runtime` (`slim_episode`). `fetched_at` comes last. Design
+/// parts 7.1 and 8.4 (S68, P29). Def: T15. Use: T16. Changed: phase 4 pull request 3 (ruling T43-E31).
 pub fn slim_record(raw: &Value, kind: TmdbKind, today: &str) -> Value {
     let mut slim = phase_0_fields(raw);
     slim.insert("kind".to_string(), Value::String(kind.as_str().to_string()));
@@ -129,9 +135,10 @@ pub fn slim_record(raw: &Value, kind: TmdbKind, today: &str) -> Value {
 /// A raw season answer spliced into a slim `tmdb-record.json` (design part 7.1: "for a TV record, its seasons and
 /// episodes"; Ruling T4-R4; no season file is saved). The season whose `season_number` matches is rebuilt in place as
 /// `season_number`, `episode_count` (kept when present, else the number of episodes), `episodes` (each
-/// `episode_number` and `runtime` when present and not null, as `slim_record` keeps them); a season the file lacks is
-/// inserted before the first season with a higher number. A file without a `seasons` array, or an answer without a
-/// number, is left as it is. `fetched_at` stays last. Def: T4-4. Use: T4-4, T4-8.
+/// `episode_number`, `name` and `runtime` when present and not null, as `slim_record` keeps them); a season the file
+/// lacks is inserted before the first season with a higher number. A file without a `seasons` array, or an answer
+/// without a number, is left as it is. `fetched_at` stays last. Def: T4-4. Use: T4-4, T4-8. Changed: phase 4 pull
+/// request 3 (ruling T43-E31).
 pub fn splice_season(record_file: &mut Value, season_raw: &Value) {
     let Some(number) = season_raw.get("season_number").and_then(Value::as_u64) else { return };
     let Some(seasons) = record_file.get_mut("seasons").and_then(Value::as_array_mut) else { return };
@@ -146,12 +153,7 @@ pub fn splice_season(record_file: &mut Value, season_raw: &Value) {
     slim.insert("episode_count".to_string(), count);
     let episodes = episodes
         .iter()
-        .map(|episode| {
-            let mut slim = Map::new();
-            keep(&mut slim, episode, "episode_number");
-            keep(&mut slim, episode, "runtime");
-            Value::Object(slim)
-        })
+        .map(slim_episode)
         .collect();
     slim.insert("episodes".to_string(), Value::Array(episodes));
     match listed {
@@ -350,8 +352,24 @@ mod tests {
             {"episode_number": 1, "name": "Pilot", "runtime": 44, "still_path": "/x.jpg"}, {"episode_number": 2, "runtime": null}]}));
         splice_season(&mut file, &json!({"season_number": 2, "episodes": [{"episode_number": 1, "runtime": 0}]}));
         let text = serde_json::to_string(&file).unwrap();
-        assert_eq!(text, r#"{"id":5,"name":"Show","original_name":"Show","first_air_date":"2002-01-01","original_language":"en","kind":"tv","seasons":[{"season_number":0,"episode_count":1},{"season_number":1,"episode_count":2,"episodes":[{"episode_number":1,"runtime":44},{"episode_number":2}]},{"season_number":2,"episode_count":1,"episodes":[{"episode_number":1,"runtime":0}]},{"season_number":3,"episode_count":2}],"fetched_at":"2026-10-23"}"#);
-        assert_eq!(parse_tv(&text, "tmdb-record.json").unwrap().episode_runtimes(None), vec![44]);
+        assert_eq!(text, r#"{"id":5,"name":"Show","original_name":"Show","first_air_date":"2002-01-01","original_language":"en","kind":"tv","seasons":[{"season_number":0,"episode_count":1},{"season_number":1,"episode_count":2,"episodes":[{"episode_number":1,"name":"Pilot","runtime":44},{"episode_number":2}]},{"season_number":2,"episode_count":1,"episodes":[{"episode_number":1,"runtime":0}]},{"season_number":3,"episode_count":2}],"fetched_at":"2026-10-23"}"#);
+        let parsed = parse_tv(&text, "tmdb-record.json").unwrap();
+        assert_eq!(parsed.episode_runtimes(None), vec![44]);
+        let names: Vec<Option<&str>> =
+            parsed.season(1).unwrap().episodes.iter().map(|episode| episode.name.as_deref()).collect();
+        assert_eq!(names, [Some("Pilot"), None]);
+    }
+
+    /// Ruling T43-E31: a tmdb-record.json saved before episode names were kept still parses, its episodes with no
+    /// name.
+    #[test]
+    fn a_record_saved_without_episode_names_still_parses() {
+        let text = r#"{"id":5,"name":"Show","original_name":"Show","first_air_date":"2002-01-01","original_language":"en","kind":"tv","seasons":[{"season_number":1,"episode_count":2,"episodes":[{"episode_number":1,"runtime":44},{"episode_number":2}]}],"fetched_at":"2026-10-23"}"#;
+        let parsed = parse_tv(text, "tmdb-record.json").unwrap();
+        let season = parsed.season(1).unwrap();
+        assert_eq!(season.episodes.len(), 2);
+        assert!(season.episodes.iter().all(|episode| episode.name.is_none()));
+        assert_eq!(parsed.episode_runtimes(None), vec![44]);
     }
 
     #[test]
