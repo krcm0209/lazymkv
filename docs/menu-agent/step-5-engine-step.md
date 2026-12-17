@@ -528,6 +528,24 @@ One statement of the user's page could be checked by nobody here: that the built
 machine with User Account Control turned off, have a desktop with raised rights. The code refuses a raised desktop;
 which set-ups have one is Windows' behaviour.
 
+## The first CI run
+
+The pull request's first CI run (2026-12-16, on commit aeea19a) was the first compile of the Windows code. Every job
+passed but the Windows test job: the Windows code compiled, the release was assembled as a dry run, and three tests of
+`engine_menu_map.rs` failed.
+
+- **The cause was in the tests.** Their helper hid a harness's own folder in `decide.json` in one written form; on
+  Windows the file holds the folder with forward slashes and with JSON's doubled backslashes. The compared documents
+  were equal once the folder was hidden. The helper now hides all three forms, as two neighbouring test files do; a
+  test of the helper showed the same failure on the Mac before the change.
+- **The Windows job stops at its first failing test file**, and that file is early in its order, so most of the
+  workspace's tests had not run on Windows. The branch's new and changed tests were therefore read once more for what
+  only Windows does, and three were changed: a test that counted on the search path variable being spelled `PATH`
+  (Windows spells its own `Path`); the proof verb's test, which now accepts each of the start's four refusals; and
+  the stop file's test, whose two waits now stretch on CI as the engine's tests' do.
+- The four changed test files pass on the Mac (12, 20, 16 and 1 tests). The whole workspace was not run again for a
+  change to tests only.
+
 ## The proof on the Windows machine
 
 Not run yet.
