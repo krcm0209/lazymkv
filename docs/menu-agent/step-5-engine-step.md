@@ -670,7 +670,43 @@ the owner's to answer. Nothing was removed.
 
 ## A real agent program
 
-Not run yet.
+**The set-up on the Windows machine, proven before the paid run (2026-12-17).** The owner installed their agent program
+there, and the shell that program uses on Windows (the bash of Git for Windows), and signed the program in with a
+subscription plan. Reads came first and cost nothing: the program is one program file, its sign-in is valid, and its
+help names 15 of the 16 switches of the Mac's command lines. The sixteenth is in its documentation and was taken at the
+first start. The version there is newer than the one of the Mac's paid run.
+
+The Mac's command lines and its permission profile were carried over with three changes:
+
+- **The program** is named by its full path, as the setting asks.
+- **The file rules** are written for the current folder (`./**`), not for one job's path. A role is started in its work
+  folder, and a set-up must hold for a job whose id nobody knows beforehand.
+- **The variables** the Mac's run had in its environment (two time limits of the program's shell tool and three
+  switches) are in the profile's own block of variables, with the shell program's path beside them, so
+  `menu_agent_env` stays empty. The shell's path is there because the engine hands on its own search path, and an
+  engine that was started before the shell was installed does not have the shell's folder in it.
+
+Then three very small paid starts, each on the owner's word. Each went through the lowered start
+(`lazymkv-dev menu user-start` from a raised task) with the environment a role's agent gets: the 31 named variables, a
+search path with the command's folder first and without the shell's folder, `NoDefaultCurrentDirectoryInExePath`, and
+standard input closed. Each ran in a scratch folder laid out like a role's, with a short brief of numbered steps and a
+copy of `lazymkv-menu` that is bound to no job. They were judged from the files left and from the program's own stream
+of records, not from the agent's answer.
+
+| Start | Command line | What the records show |
+|---|---|---|
+| 1 | the explorer's | not raised, in the user's session; tools: the shell, read and write; `lazymkv-menu status` ran by its bare name and the copy answered `lazymkv-menu: not bound to a job` (exit 64); a read and a write inside the work folder done; a read and a write one folder above it refused; `ls ..` and `cat` of the file above refused; 10 turns |
+| 2 | the reader's | tools: read and write, no shell; the read and the write inside done, the two above refused; 7 turns |
+| 3 | the checker's | the checker's model; the command ran and the read was done; 5 turns |
+
+Every switch was taken. The mark written into the file above the work folder is in no record of any start, and no
+file was left outside a work folder. The three starts came to 0.16 USD by the program's own count; with a plan's
+sign-in that is drawn from the plan's allowance and not charged by itself. Two things these starts do not show: that
+the two time limits in the profile's block are applied (no call ran long enough), and whether the shell was found by
+the path in the block or by the program's own search of the usual place. The scratch folders and the profiles stay in
+the proof's folder on that machine until the teardown.
+
+**The paid run with a disc in the drive:** not run yet.
 
 ## What no step holds yet
 
