@@ -62,10 +62,29 @@ fn run(h: &Harness, map: Option<Box<dyn Fn(&str) -> String + Send + Sync>>) -> S
     id
 }
 
+/// `text` with the folder `root` written as `<harness>`, in each form decide.json writes a folder of Windows: with
+/// JSON's doubled backslashes, with forward slashes, and as `Path::display` gives it.
+fn masked(text: &str, root: &str) -> String {
+    text.replace(&root.replace('\\', "\\\\"), "<harness>")
+        .replace(&root.replace('\\', "/"), "<harness>")
+        .replace(root, "<harness>")
+}
+
 /// decide.json with the harness's own folder (which differs from one harness to the next) written as `<harness>`.
 fn decide_text(h: &Harness, id: &str) -> String {
     let text = fs::read_to_string(h.job_dir(id).join(KEY).join("decide.json")).unwrap();
-    text.replace(&h.data().parent().unwrap().display().to_string(), "<harness>")
+    masked(&text, &h.data().parent().unwrap().display().to_string())
+}
+
+/// decide.json writes a Windows folder with forward slashes in one place and as JSON's doubled backslashes in
+/// another, and neither is the form `Path::display` gives.
+#[test]
+fn a_folder_is_masked_in_each_form_decide_json_writes() {
+    let text = r#"{"a": "C:/Users/x/engine-harness-1-2/data", "b": "C:\\Users\\x\\engine-harness-1-2\\data"}"#;
+    let root = r"C:\Users\x\engine-harness-1-2";
+    assert_eq!(masked(text, root), r#"{"a": "<harness>/data", "b": "<harness>\\data"}"#);
+    let text = r#"{"a": "/tmp/engine-harness-1-2/data"}"#;
+    assert_eq!(masked(text, "/tmp/engine-harness-1-2"), r#"{"a": "<harness>/data"}"#);
 }
 
 fn decision_of(text: &str) -> Value {
