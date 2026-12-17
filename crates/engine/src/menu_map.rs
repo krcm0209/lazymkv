@@ -645,7 +645,9 @@ fn map_of_disc(bytes: &[u8], disc_id: &str) -> Result<(), String> {
 }
 
 /// A file of a folder the user can write (SC-5): every part of `path` below `below` a real folder, the file a regular
-/// file and no link, at most `max` bytes read. Err is a fixed sentence.
+/// file and no link, at most `max` bytes read. Err is a fixed sentence. The file is looked at before `read_plain`
+/// opens it only for the sentence's sake: Windows refuses to open a folder at all, which would read as "cannot be
+/// read"; what is opened is still checked by `read_plain` on its own handle.
 pub fn read_user_file(below: &Path, path: &Path, max: u64) -> Result<Vec<u8>, &'static str> {
     let rest = path.strip_prefix(below).map_err(|_| NOT_BELOW)?;
     let parts: Vec<Component> = rest.components().collect();
@@ -661,6 +663,12 @@ pub fn read_user_file(below: &Path, path: &Path, max: u64) -> Result<Vec<u8>, &'
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(NOT_THERE),
             Err(_) => return Err(UNREADABLE),
         }
+    }
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_file() => {}
+        Ok(_) => return Err(NOT_PLAIN),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(NOT_THERE),
+        Err(_) => return Err(UNREADABLE),
     }
     read_plain(path, max).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => NOT_THERE,
