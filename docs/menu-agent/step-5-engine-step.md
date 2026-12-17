@@ -72,6 +72,11 @@ request, download and step on the Windows machine at its own stop.
 6. **The documentation's worked example.** Answer: a made-up example with the rules an agent program must meet beside
    it (SC-18); it is in `agent-harness.md`.
 
+**A request of 2026-12-17.** The owner asked that the mode's own words make clear that an agent program signed in with
+a subscription plan can be used, which for someone who rips many discs is generally much cheaper than paying by use.
+Point 1 of "Before you turn it on" in `agent-harness.md` now names both ways of paying and says where each sign-in
+comes from. It names no agent program and no plan.
+
 ## What this pull request does not hold
 
 - **The runtime in a release** (question 4): nothing is built, pinned or shipped; the two versions a map's `made`

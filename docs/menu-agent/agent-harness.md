@@ -17,9 +17,22 @@ own set-up of the program must hold, and what lazymkv cannot hold. It describes 
 
 Read these eight points first. Each is true of the code as built.
 
-1. **It can cost money.** A disc's run starts your agent program for up to three roles (the explorer, the checker and
-   the reader), and the service behind the program may charge for each of them. lazymkv makes one try for each job: it
-   never starts a second run for the same job, not after a failure and not after a restart of the engine.
+1. **It can cost money, and how much depends on how your agent program is signed in.** A disc's run starts your agent
+   program for up to three roles (the explorer, the checker and the reader), and the service behind the program counts
+   the work of each. lazymkv does not sign in for the program and never sees how it pays: the program uses the sign-in
+   it already has.
+   - **A subscription plan.** An agent program that is signed in with a plan of its maker's can be used as it is. A
+     run is then counted against the plan's allowance and is not charged by itself. For someone who rips many discs
+     this is generally much cheaper than paying by use; what a plan allows is its maker's to say. Such a sign-in needs
+     no setting here: the program runs as you, in your session, and is handed the variables that name your own
+     folders, so it can find the sign-in it keeps for your account.
+   - **A key that is billed by use.** Each role is charged at the service's prices. By the agent program's own count
+     at such prices, the one run recorded in `docs/menu-agent/step-5-start-agent.md` came to 3.45 USD for one disc. A
+     key that the program takes from a variable reaches it on Windows only when the variable's name is in
+     `menu_agent_env` (see "The variables" below).
+
+   Either way lazymkv makes one try for each job: it never starts a second run for the same job, not after a failure
+   and not after a restart of the engine.
 2. **It takes time, and other discs wait.** A run can take up to three hours (the disc's time stop, 10,800 seconds); the
    engine lets the runner go on for up to four hours (14,400 seconds) before it ends it. While it runs, the job stays
    in its inspecting step, and with `file_phase_concurrency` at its default of 1 the file phase of every other job
