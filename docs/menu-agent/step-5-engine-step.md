@@ -559,6 +559,14 @@ among them, and went on to the engine's unit tests, where one of 480 failed, and
 - The tests of the platform's and the tools' packages had still not run on Windows when that run stopped. Their new
   tests were read again for the same kind of difference, and none was found.
 
+**The third run** (2026-12-17, on commit c5b344b) passed every job. Its Windows test job ran the whole workspace for
+the first time: 86 test files, 5321 tests passed, none failed and 15 were ignored. The platform's and the tools'
+packages and the engine's other test files were among them, so every new test of this branch has now run on Windows.
+
+- **What that run does not show.** The proof verb's test passes on Windows whether the start with the user's rights
+  works or refuses, since CI's machine has no user's desktop to start into. That start itself is still unproven, and
+  the proof on the Windows machine is for it.
+
 ## The proof on the Windows machine
 
 Not run yet.
