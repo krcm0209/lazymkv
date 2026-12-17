@@ -572,6 +572,18 @@ all three systems. It was the merged code's first run on Windows: 88 test files,
 were ignored. The release workflow's dry run passed on the same commit, and its package is the build of this branch
 that also holds main's TV code.
 
+**The fifth run** (2026-12-17, on commit 1e380b9, a change of this document only) failed its Linux test job on one test
+this branch had not changed: `a_hard_link_binds_nothing_through_either_name` in `crates/tools/tests/menu_program.rs`
+ended with `ExecutableFileBusy` at the start of a copy of the built program. It is the fault the engine's
+`testkit::retry_busy` exists for (Rulings R29.c3 and R29.c4 of the whole-disc copy): the test copies the program and
+runs the copy at once, and while the copy's write handle is open another test's thread can fork for its own run. That
+file's runs did not go through a retry, so the test could fail on Linux at any run, on main as well. They go through
+one now: a helper of the file's own with the engine's numbers (20 tries 50 ms apart), because the engine depends on
+the tools crate and its helper cannot be used there, and a test of the helper. The run's two other test jobs had not
+ended when the fix was made. One place of the same kind is left as it is, because it has not failed: the made-up
+runtime's launcher in `crates/fake-tools/tests/common/menu.rs` is copied without the settling start that
+`copy_settled` gives the other stand-ins.
+
 ## The proof on the Windows machine
 
 Begun on 2026-12-17 with the programs CI built from commit c5b344b, on the first pull request's proof disc's files,
