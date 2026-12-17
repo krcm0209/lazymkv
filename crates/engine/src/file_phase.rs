@@ -317,11 +317,11 @@ pub(crate) fn replay_options(job_dir: &Path) -> PlanOptions {
 }
 
 /// The plan made again from the job's saved answers (phase 3 design, part 6.5; T34-R6), when they change the plan
-/// (`Overrides::change_the_plan`: an identity or a title role): the plan of `plan_doc` over the job folder with
-/// `replay_options`, the readers the relay's child uses, whose `again` hands the job's `state.json`, so the plan the
-/// titles were ripped by (or its result, which gives the same plan) is the earlier plan and every ripped title keeps
-/// its key. None when the job has no answers or they do not change the plan. Err is the refusal line of a file that
-/// could not be read, or of the plan. It reads only the local job folder. Def: phase 3 pull request 4, Task 7.
+/// (`Overrides::change_the_plan`: an identity, a season or a title role): the plan of `plan_doc` over the job folder
+/// with `replay_options`, the readers the relay's child uses, whose `again` hands the job's `state.json`, so the plan
+/// the titles were ripped by (or its result, which gives the same plan) is the earlier plan and every ripped title
+/// keeps its key. None when the job has no answers or they do not change the plan. Err is the refusal line of a file
+/// that could not be read, or of the plan. It reads only the local job folder. Def: phase 3 pull request 4, Task 7.
 pub(crate) fn planned_again(ctx: &Ctx, job_dir: &Path) -> Result<Option<Plan>, String> {
     let options = replay_options(job_dir);
     let answers = replay_overrides(ctx, &options).map_err(|refused| refused.line)?;
@@ -1197,7 +1197,9 @@ pub(crate) fn settle_unwanted(earlier: &FiledFile) -> Earlier {
 /// Nothing is listed: the call itself refuses a folder that holds anything, a media server's own files included, and
 /// such a folder, or one that is gone, ends the walk with no error (`io::ErrorKind`, never the error's text). "Below
 /// `root`" is `settings::path_inside` and not `same_path`, so a root written in another letter case or with a trailing
-/// separator is still the root. Def: phase 4 pull request 3, Task 9.
+/// separator is still the root. A folder that is a symbolic link, or on Windows any reparse point, ends the walk
+/// quietly too, and is not removed (T43-E57). Def: phase 4 pull request 3, Task 9. Changed: the final review's fix
+/// wave.
 pub(crate) fn remove_emptied(old: &Path, root: &Path) -> (Vec<PathBuf>, Option<String>) {
     let root = root.to_string_lossy();
     let mut removed = Vec::new();
@@ -1207,6 +1209,14 @@ pub(crate) fn remove_emptied(old: &Path, root: &Path) -> (Vec<PathBuf>, Option<S
         if !path_inside(&shown, &root) || same_path(&shown, &root) {
             break;
         }
+        // A link is never removed, whatever it points at (T43-E57): it ends the walk as a folder that holds
+        // something does. An error reading it ends the walk as `remove_dir`'s would.
+        match fs::symlink_metadata(dir) {
+            Ok(found) if is_link(&found) => break,
+            Ok(_) => {}
+            Err(error) if left_quietly(error.kind()) => break,
+            Err(error) => return (removed, Some(error.to_string())),
+        }
         match fs::remove_dir(dir) {
             Ok(()) => removed.push(dir.to_path_buf()),
             Err(error) if left_quietly(error.kind()) => break,
@@ -1215,6 +1225,21 @@ pub(crate) fn remove_emptied(old: &Path, root: &Path) -> (Vec<PathBuf>, Option<S
         folder = dir.parent();
     }
     (removed, None)
+}
+
+/// Whether `found` is a symbolic link, or on Windows any reparse point (a junction or a directory link): the folder
+/// it stands for may hold files elsewhere, and `remove_dir` would remove the link itself.
+fn is_link(found: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        /// `FILE_ATTRIBUTE_REPARSE_POINT`.
+        const REPARSE_POINT: u32 = 0x400;
+        if found.file_attributes() & REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    found.file_type().is_symlink()
 }
 
 /// Whether `remove_dir`'s error is a folder that holds something or is gone: `DirectoryNotEmpty`, `AlreadyExists`
@@ -2712,6 +2737,24 @@ mod tests {
         assert_eq!(removed, Vec::<PathBuf>::new());
         assert!(error.is_some_and(|text| !text.is_empty()));
         assert_eq!(fs::read_to_string(&not_a_folder).unwrap(), "a file");
+    }
+
+    /// T43-E57 (engine M1): a season folder that is a symbolic link is never removed, nor its target, and that is no
+    /// error. The Windows branch (a junction or any reparse point) is built first by CI's Windows job.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_season_folder_and_its_target_stay() {
+        let s = Scratch::new("emptied-link");
+        let target = s.0.join("Elsewhere/Season 01");
+        fs::create_dir_all(&target).unwrap();
+        let show = s.0.join("Shows/Made Up (2005) {tmdb-900401}");
+        fs::create_dir_all(&show).unwrap();
+        let link = show.join("Season 01");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let old = link.join("Made Up (2005) - S01E01.mkv");
+        assert_eq!(remove_emptied(&old, &s.0.join("Shows")), (Vec::new(), None));
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert!(target.is_dir() && show.is_dir());
     }
 
     /// T43-R20: at most two folders are removed, though the one above them is empty too.

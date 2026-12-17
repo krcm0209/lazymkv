@@ -699,6 +699,21 @@ fn the_second_discs_scan_differs_from_the_first_in_its_volume_name_only() {
     assert!(from.starts_with("CINFO:32,") && to.starts_with("CINFO:32,"), "{differ:?}");
 }
 
+/// `tv-unknown-season-d2`'s `scan-d2-named.txt` is `tv-mapped-season-d2`'s `scan-d2.txt` with the volume name
+/// (`CINFO:32`) changed, and nothing else, so the unknown second disc keeps the first disc's titles.
+#[test]
+fn the_unknown_second_discs_scan_differs_from_the_mapped_ones_in_its_volume_name_only() {
+    let scenarios = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios");
+    let mapped = fs::read_to_string(scenarios.join("tv-mapped-season-d2/scan-d2.txt")).unwrap();
+    let named = fs::read_to_string(scenarios.join("tv-unknown-season-d2/scan-d2-named.txt")).unwrap();
+    let (mapped, named): (Vec<&str>, Vec<&str>) = (mapped.lines().collect(), named.lines().collect());
+    assert_eq!(mapped.len(), named.len());
+    let differ: Vec<(&str, &str)> = mapped.iter().zip(&named).filter(|(a, b)| a != b).map(|(a, b)| (*a, *b)).collect();
+    assert_eq!(differ.len(), 1, "{differ:?}");
+    let (from, to) = differ[0];
+    assert!(from.starts_with("CINFO:32,") && to.starts_with("CINFO:32,"), "{differ:?}");
+}
+
 /// Inserts `SECOND` in tok1, waits until its job ends (Filed, NeedsReview or Failed) and settles: the job's ID.
 fn run_second(h: &Harness) -> String {
     h.insert("tok1", SECOND);

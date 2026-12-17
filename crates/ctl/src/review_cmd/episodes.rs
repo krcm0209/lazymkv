@@ -13,7 +13,7 @@ use crate::argument_error;
 
 use super::guided::{Asked, Verdict};
 use super::identity::kind_word;
-use super::one_line::one_line;
+use super::one_line::{answer_text, one_line};
 use super::{readable, Built, Session, NO_CHANGE_FILED, NO_PLAIN_LINE, UNREADABLE_DOCUMENT};
 
 /// Sentence 12, said once before the first title's line is asked: what each line takes.
@@ -157,7 +157,7 @@ impl Session<'_> {
         let changed: Vec<(String, String)> =
             tracks.iter().filter(|(id, word)| self.changes(id, word)).cloned().collect();
         if !changed.is_empty() {
-            self.print_answers(&changed, None);
+            self.print_track_answers(&changed);
         }
         self.print_files(&answers.overrides.titles);
         let unanswered: Vec<String> =
@@ -380,6 +380,30 @@ impl Session<'_> {
         let title = self.doc.titles.iter().find(|title| title.key == key);
         let items = title.map(|title| title.items.as_slice()).unwrap_or_default();
         ids.iter().filter_map(|id| items.iter().find(|item| &item.id == id).cloned()).collect()
+    }
+
+    /// The track answers `changed` before the last question (ruling T32-E27): `Your answers:` and each answer under
+    /// its title's line, the titles and their items in the sheet's order. A track of any title of a group is found,
+    /// not only of the group's first title, whose items alone are the point's. Called only with a change, so
+    /// `NO_CHANGE` is not said here.
+    fn print_track_answers(&mut self, changed: &[(String, String)]) {
+        let _ = writeln!(self.out, "Your answers:");
+        let several = self.doc.titles.len() > 1;
+        let mut lines = Vec::new();
+        for title in &self.doc.titles {
+            let mut named = false;
+            for item in &title.items {
+                let Some((_, word)) = changed.iter().find(|(id, _)| *id == item.id) else { continue };
+                if several && !named {
+                    lines.push(self.title_line(&title.key));
+                    named = true;
+                }
+                lines.push(format!("  {}", answer_text(item, word)));
+            }
+        }
+        for line in lines {
+            let _ = writeln!(self.out, "{line}");
+        }
     }
 
     /// Before the last question (design part 8.1, T43-R21): `Files as: <path>` for each wanted title in the order of

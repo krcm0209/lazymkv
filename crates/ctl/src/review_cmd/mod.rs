@@ -19,6 +19,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use lazymkv_core::lookup::tmdb::TmdbIdentity;
 use lazymkv_core::remembered::TitleRole;
 use lazymkv_core::review_doc::{self, Answers, DocTitle, HeldAs, Item, ItemKind, PointKind, ReviewDoc, IDENTITY_ID};
+use lazymkv_core::review_tv;
 use lazymkv_dev::Args;
 use serde_json::json;
 
@@ -316,11 +317,13 @@ impl Session<'_> {
     }
 
     /// The answers `words` give on this sheet (`review_doc::answers_of`); on a show's sheet with every other title
-    /// named as its line shows it (`review_doc::naming_every_title`, T43-R11), so the guided and the one-line forms
-    /// send one role per ripped title once one is named.
+    /// named as it stands (`review_doc::naming_every_title`, T43-R11), so the guided and the one-line forms send one
+    /// role per ripped title once one is named. A title whose line is a suggestion or shows nothing and that `words`
+    /// leave out is refused here, before anything is sent (`review_tv::every_title_named`: sentence 20, T43-E55).
     fn answers_for(&self, words: &[(String, String)]) -> Result<Answers, String> {
         let mut answers = review_doc::answers_of(&self.doc, words)?;
         if self.doc.show.is_some() {
+            review_tv::every_title_named(&self.doc, &answers.overrides)?;
             let mut overrides = review_doc::naming_every_title(&self.doc, answers.overrides);
             // A title answered not wanted gets no track answer, also one a group's answer repeated onto it.
             let ignored: Vec<u32> = overrides

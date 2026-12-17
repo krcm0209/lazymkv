@@ -282,8 +282,7 @@ fn a_sheet_asked_with_nothing_fetches_nothing() {
 }
 
 /// Design part 14 item 3: an unknown TV disc is held, answered with its show and every title's episodes, and filed
-/// under the Shows folder. review.json holds the answers, lookup-status.txt the season, and the stored session the
-/// disc's episodes 1 to 4.
+/// under the Shows folder. review.json holds the answers, and the stored session the disc's episodes 1 to 4.
 #[test]
 fn an_unknown_tv_disc_is_held_answered_and_filed() {
     let h = harness();
@@ -304,44 +303,42 @@ fn an_unknown_tv_disc_is_held_answered_and_filed() {
     let review: Value = serde_json::from_str(&job_file(&h, &id, "review.json")).unwrap();
     assert_eq!(review["overrides"]["identity"], json!(SHOW));
     assert_eq!(review["overrides"]["titles"], every_title());
-    assert!(job_file(&h, &id, "lookup-status.txt").lines().any(|line| line == "season-1 200"));
     let session = stored_session(&h, SHOW.id, 1);
     let entries = entries_of(&session, &h.fingerprint(DISC));
     let episodes: Vec<u32> = entries.into_iter().map(|(episode, _)| episode).collect();
     assert_eq!(episodes, [1, 2, 3, 4]);
 }
 
-/// T43-R11, design part 8.6: an approval that answers one title of a show's sheet files every wanted title, the
-/// answered one as answered and the others as their lines show. The extra's line shows episode 5, so it is filed too.
+/// T43-E55 (design part 8.3): the engine files only numbers it was sent. An approval that answers one title of a
+/// show's sheet whose other lines are suggestions is refused with sentence 20, naming the first title left out;
+/// nothing is saved and the job stays held.
 #[test]
-fn an_approval_answering_one_title_files_the_others_as_their_lines_show() {
+fn an_approval_answering_one_title_beside_suggestions_is_refused() {
     let h = harness();
     let id = held(&h);
+    let (before, transitions) = (folder_bytes(&h, &id), h.transitions(&id).len());
     let mut c = client(&h);
     let overrides = json!({"season": 1, "titles": [episodes(0, 1, &[1])]});
-    assert_eq!(approve(&mut c, &id, overrides), None);
-    ended(&h, &id);
-    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
-    let mut filed = mapped_files();
-    filed.insert(episode_file("S01E05", Some("Fifth")));
-    assert_eq!(files_under(&h.shows()), filed);
-    let review: Value = serde_json::from_str(&job_file(&h, &id, "review.json")).unwrap();
-    let saved = json!([episodes(0, 1, &[1]), episodes(1, 1, &[2, 3]), episodes(2, 1, &[4]), episodes(4, 1, &[5])]);
-    assert_eq!(review["overrides"]["titles"], saved);
+    let sentence =
+        format!("job {id}: title 1 has no episode. Give every title an episode number, or mark it not wanted.");
+    assert_eq!(approve(&mut c, &id, overrides), Some(sentence));
+    h.settle();
+    assert_eq!(h.state_of(&id), "NeedsReview");
+    assert_eq!((folder_bytes(&h, &id), h.transitions(&id).len()), (before, transitions));
+    assert!(files_under(&h.shows()).is_empty(), "{:?}", files_under(&h.shows()));
 }
 
 /// Review point 4 (T43-R15): an identity and a season answered together, both other than the plan's (the plan's show
-/// is `SHOW` and its season unknown), make the plan again under the answered show. Only the extra title is answered,
-/// so the season answer is what gives the three other titles their season. The files are under `OTHER`'s folder, the
-/// stored session of `OTHER`'s season 1 holds the episodes the titles were filed with, and `SHOW`'s season 1 holds no
-/// entry of this disc.
+/// is `SHOW` and its season unknown), make the plan again under the answered show, with every title answered (T43-E55).
+/// The files are under `OTHER`'s folder, the stored session of `OTHER`'s season 1 holds the episodes the titles were
+/// filed with, and `SHOW`'s season 1 holds no entry of this disc.
 #[test]
 fn an_identity_and_a_season_answered_together_store_what_was_filed() {
     let h = harness();
     let id = held(&h);
     answer_other(&h);
     let mut c = client(&h);
-    let overrides = json!({"identity": OTHER, "season": 1, "titles": [not_wanted(4)]});
+    let overrides = json!({"identity": OTHER, "season": 1, "titles": every_title()});
     assert_eq!(approve(&mut c, &id, overrides), None);
     ended(&h, &id);
     assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
@@ -509,6 +506,42 @@ fn approve_is_refused_while_an_episode_has_no_number() {
     assert!(!h.job_dir(&id).join("review.json").exists());
 }
 
+/// T43-E58 (design part 8.3): `approve` with no answer on a job held for `tv_unmapped` whose document cannot be built
+/// (its scan.txt is gone) is refused with the build's error: the plan's suggestions are not filed, nothing is saved,
+/// and the job stays held.
+#[test]
+fn approve_with_no_sheet_does_not_file_suggestions() {
+    let h = harness();
+    let id = held(&h);
+    let scan = h.job_dir(&id).join("scan.txt");
+    fs::remove_file(&scan).unwrap();
+    let (before, transitions) = (folder_bytes(&h, &id), h.transitions(&id).len());
+    let mut c = client(&h);
+    let refused = c.err("review_action", json!({"job": id, "action": "approve"}));
+    assert!(refused.starts_with(&format!("{}: ", scan.display())), "{refused}");
+    h.settle();
+    assert_eq!(h.state_of(&id), "NeedsReview");
+    assert_eq!((folder_bytes(&h, &id), h.transitions(&id).len()), (before, transitions));
+    assert!(files_under(&h.shows()).is_empty(), "{:?}", files_under(&h.shows()));
+}
+
+/// T43-E61: the unknown TV disc answered with a film alone, no title given the film, is refused; the job stays held
+/// and nothing is saved.
+#[test]
+fn a_film_given_alone_on_a_tv_disc_is_refused() {
+    let h = harness();
+    let id = held(&h);
+    h.http().answer(&record_url(FILM), 200, &fs::read(h.tools().join("tmdb-movie-answer.json")).unwrap());
+    let (before, transitions) = (folder_bytes(&h, &id), h.transitions(&id).len());
+    let mut c = client(&h);
+    let sentence =
+        format!("job {id} has no title that is the film yet. Answer the titles with: lazymkvctl review {id}");
+    assert_eq!(approve(&mut c, &id, json!({"identity": FILM})), Some(sentence));
+    h.settle();
+    assert_eq!(h.state_of(&id), "NeedsReview");
+    assert_eq!((folder_bytes(&h, &id), h.transitions(&id).len()), (before, transitions));
+}
+
 /// Design part 8.6 (T34-E12 lifted): a disc TheDiscDB maps with episode numbers and no season is held; a season answer
 /// alone fills the titles' season, and the job files.
 #[test]
@@ -550,7 +583,8 @@ fn two_titles_given_one_episode_are_refused_by_the_engine() {
     assert_eq!(folder_bytes(&h, &id), before);
 }
 
-/// Design part 8.6, sentence 28: with no Shows folder set, a TV job answered in full is held again, and its sheet's
+/// Design part 8.6, sentence 28: with no Shows folder set, a TV job answered in full is held again: the approval is
+/// persisted, the job is held after it, review.json holds the answers, and the sheet's lines stand as answered. Its
 /// episodes point says why nothing was filed.
 #[test]
 fn a_tv_job_with_no_shows_folder_is_held_again_and_says_so() {
@@ -558,10 +592,31 @@ fn a_tv_job_with_no_shows_folder_is_held_again_and_says_so() {
     let h = Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &all, json!({}));
     let id = held(&h);
     let mut c = client(&h);
+    let first = h.transitions(&id).len();
     assert_eq!(approve(&mut c, &id, json!({"identity": SHOW, "titles": every_title()})), None);
-    ended(&h, &id);
+    let held_again = |h: &Harness| {
+        let after: Vec<_> = h.transitions(&id).into_iter().skip(first).collect();
+        let approved = after.iter().position(|line| matches!(line.event, Some(Event::ReviewApproved { .. })));
+        approved.is_some_and(|at| after[at + 1..].iter().any(|line| line.new.as_str() == "NeedsReview"))
+    };
+    h.wait("the job is held again", |h| held_again(h) || h.state_of(&id) == "Filed" || h.state_of(&id) == "Failed");
+    h.settle();
+    assert!(held_again(&h), "{:?}", h.transitions(&id));
     assert_eq!(h.state_of(&id), "NeedsReview", "{:?}", h.record(&id).message);
+    let review: Value = serde_json::from_str(&job_file(&h, &id, "review.json")).unwrap();
+    assert_eq!(review["overrides"]["titles"], every_title());
     let doc = sheet(&mut c, &id, json!({}));
+    let stand: Vec<(u32, String, bool)> = doc
+        .titles
+        .iter()
+        .map(|title| {
+            let item = title.items.iter().find(|item| item.kind == lazymkv_core::review_doc::ItemKind::Episode);
+            let suggested = title.episode.as_ref().is_some_and(|line| line.suggested);
+            (title.scan_title, item.map(|item| item.stands.clone()).unwrap_or_default(), suggested)
+        })
+        .collect();
+    let answered = [(0, "1", false), (1, "2-3", false), (2, "4", false), (4, "not_wanted", false)];
+    assert_eq!(stand, answered.map(|(title, word, suggested)| (title, word.to_string(), suggested)));
     let point = doc.points.iter().find(|point| point.kind == PointKind::Titles);
     let point = point.unwrap_or_else(|| panic!("the episodes point: {}", serde_json::to_string_pretty(&doc).unwrap()));
     let why = "Nothing was filed: no Shows folder is set. Set tv_root and file the job again.";
@@ -631,14 +686,18 @@ fn remembered_file(h: &Harness) -> Option<Value> {
     fs::read_to_string(path).ok().map(|text| serde_json::from_str(&text).unwrap())
 }
 
-/// The keys of the titles whose rip is on staging for the job: `<staging>/<id>/rip/<key>/title_tNN.mkv`.
+/// The keys of `movie-direct-episodes`' titles whose rip is on staging for the job (`on_staging`).
 fn ripped_keys(h: &Harness, id: &str) -> Vec<String> {
-    let all = ["t00-00800", "t01-00801", "t02-00802", "t03-00803"];
-    let on_staging = |key: &str| {
+    on_staging(h, id, &["t00-00800", "t01-00801", "t02-00802", "t03-00803"])
+}
+
+/// Those of `keys` whose rip is on staging for the job: `<staging>/<id>/rip/<key>/title_tNN.mkv`.
+fn on_staging(h: &Harness, id: &str, keys: &[&str]) -> Vec<String> {
+    let there = |key: &str| {
         let file = format!("title_{}.mkv", &key[..3]);
         h.staging().join(id).join("rip").join(key).join(file).is_file()
     };
-    all.into_iter().filter(|key| on_staging(key)).map(str::to_string).collect()
+    keys.iter().filter(|key| there(key)).map(|key| key.to_string()).collect()
 }
 
 /// A discard with `remember` and the job's wait for `Discarded`.
@@ -685,6 +744,10 @@ fn a_job_discarded_with_its_show_remembered_is_planned_as_tv() {
     let reasons: Vec<ReviewReason> =
         h.record(&second).titles.iter().filter_map(|t| t.decision.as_ref()).flat_map(|d| d.reviews.clone()).collect();
     assert!(reasons.contains(&ReviewReason::TvUnmapped), "{reasons:?}");
+    // Design part 8.4: its sheet has the show in place.
+    let doc = sheet(&mut c, &second, json!({}));
+    assert!(doc.tv && doc.show.is_some());
+    assert_eq!(doc.identity.tmdb, Some(SHOW));
 }
 
 /// Z4-35: the unknown TV disc discarded with a film remembered is planned as that film when it is put in again.
@@ -714,12 +777,15 @@ fn a_filed_job_cannot_be_discarded_with_an_identity() {
     ended(&h, &id);
     assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
     let (remembered, folder) = (remembered_file(&h), folder_bytes(&h, &id));
+    let rips = on_staging(&h, &id, &KEYS);
+    assert_eq!(rips, KEYS, "every rip is kept after filing");
     let refusal = format!("job {id} is Filed: only a held job can be discarded with an identity to remember");
     assert_eq!(c.err("discard", json!({"job": id, "remember": OTHER})), refusal);
     h.settle();
     assert_eq!(h.state_of(&id), "Filed");
     assert_eq!((remembered_file(&h), folder_bytes(&h, &id)), (remembered, folder));
-    // A failed job is refused the same way, not discarded.
+    assert_eq!(on_staging(&h, &id, &KEYS), rips, "no rip is deleted");
+    // A job that does not exist is refused as no job.
     let missing = c.err("discard", json!({"job": "no-such-job", "remember": OTHER}));
     assert_eq!(missing, "no job no-such-job");
 }
@@ -746,12 +812,14 @@ fn a_remembered_file_that_cannot_be_written_refuses_the_discard() {
     let blocker = h.data().join("remembered");
     fs::write(&blocker, "a file").unwrap();
     let (before, transitions) = (folder_bytes(&h, &id), h.transitions(&id).len());
+    assert_eq!(on_staging(&h, &id, &KEYS), KEYS);
     let mut c = client(&h);
     let refusal = c.err("discard", json!({"job": id, "remember": SHOW}));
     assert!(refusal.starts_with(&format!("{}: ", blocker.display())), "{refusal}");
     h.settle();
     assert_eq!(h.state_of(&id), "NeedsReview");
     assert_eq!((folder_bytes(&h, &id), h.transitions(&id).len()), (before, transitions));
+    assert_eq!(on_staging(&h, &id, &KEYS), KEYS, "no rip is deleted");
     fs::remove_file(&blocker).unwrap();
     discard_remembering(&mut c, &h, &id, SHOW);
     assert_eq!(remembered_file(&h), Some(identity_only(&h, SHOW)));
@@ -901,6 +969,55 @@ fn a_fix_after_that_moves_every_episode_to_another_season_removes_the_empty_seas
     assert!(h.shows().join(SHOW_FOLDER).is_dir());
     let removed: Vec<_> = KEYS.iter().flat_map(|key| removed_by(&h, &id, key)).collect();
     assert_eq!(removed, [season_one], "{}", job_file(&h, &id, "job.log"));
+    // Design part 7.3: a disc moved to another season leaves nothing behind in the season it left.
+    let fingerprint = h.fingerprint(DISC);
+    assert_eq!(sessions_holding(&h, &fingerprint), [format!("{}-s02.json", SHOW.id)]);
+    assert_eq!(entries_of(&stored_session(&h, SHOW.id, 2), &fingerprint), [(1, 0), (2, 1), (3, 1), (4, 2)]);
+}
+
+/// T43-E56: a season answer alone on a filed show whose numbers stand in season 1 is refused, naming the first title,
+/// and nothing changes: no file, no stored session, no job file.
+#[test]
+fn a_season_answer_alone_on_a_filed_show_is_refused_and_nothing_changes() {
+    let h = harness();
+    let (id, mut c) = filed_tv(&h);
+    let (before, files) = (folder_bytes(&h, &id), files_under(&h.shows()));
+    let session = stored_session(&h, SHOW.id, 1);
+    let request = json!({"job": id, "action": "refinalise", "overrides": {"season": 2}});
+    let sentence = format!(
+        "job {id}: title 0 already has season 1 episode 1. To move it, answer the title itself, as in s2e1."
+    );
+    assert_eq!(c.err("review_action", request), sentence);
+    h.settle();
+    assert_eq!(h.state_of(&id), "Filed");
+    assert_eq!((folder_bytes(&h, &id), files_under(&h.shows())), (before, files));
+    assert_eq!(stored_session(&h, SHOW.id, 1), session);
+    assert!(!h.data().join("sessions").join(format!("{}-s02.json", SHOW.id)).exists());
+}
+
+/// T43-E62: `refinalise` with no answer on a filed show whose plan lists `tv_unmapped` and whose scan.txt is gone
+/// still says there is nothing to file again: the build's error is a held job's refusal only (T43-E58). A filed job's
+/// plan lists no review reason once approved, so state.json is given `tv_unmapped` while the engine runs, as an earlier
+/// version could have left it, and the engine is restarted to read it.
+#[test]
+fn refinalise_with_no_answer_and_no_sheet_on_a_filed_show_has_nothing_to_file_again() {
+    let h = harness();
+    let (id, _) = filed_tv(&h);
+    let path = h.job_dir(&id).join("state.json");
+    let mut record: lazymkv_core::record::JobRecord = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    record.plan.as_mut().expect("a plan").reviews = vec![ReviewReason::TvUnmapped];
+    fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+    fs::remove_file(h.job_dir(&id).join("scan.txt")).unwrap();
+    h.restart();
+    assert_eq!(h.record(&id).plan.expect("a plan").reviews, [ReviewReason::TvUnmapped]);
+    let files = files_under(&h.shows());
+    let mut c = client(&h);
+    let request = json!({"job": id, "action": "refinalise"});
+    let sentence = format!("job {id}: no answer was given, so there is nothing to file again");
+    assert_eq!(c.err("review_action", request), sentence);
+    h.settle();
+    assert_eq!(h.state_of(&id), "Filed");
+    assert_eq!(files_under(&h.shows()), files);
 }
 
 /// Z4-16: a fix-after gives the job another show. The old show's season folder and then its show folder are removed,
@@ -921,6 +1038,10 @@ fn a_fix_after_that_gives_the_job_another_show_removes_the_old_show_folder() {
     let removed: Vec<_> = KEYS.iter().flat_map(|key| removed_by(&h, &id, key)).collect();
     assert_eq!(removed, [old_show.join("Season 01"), old_show], "{}", job_file(&h, &id, "job.log"));
     assert!(h.shows().is_dir(), "the Shows folder is a library root");
+    // Design part 7.3: the old show's season holds nothing of the disc, the new show's its four entries.
+    let fingerprint = h.fingerprint(DISC);
+    assert_eq!(sessions_holding(&h, &fingerprint), [format!("{}-s01.json", OTHER.id)]);
+    assert_eq!(entries_of(&stored_session(&h, OTHER.id, 1), &fingerprint), [(1, 0), (2, 1), (3, 1), (4, 2)]);
 }
 
 /// Review Focus 5: titles 0 and 2 trade episodes 1 and 4 in one fix-after. Each new path is the other title's old path,
@@ -1048,9 +1169,10 @@ fn a_track_answer_on_one_filed_episode_names_that_title_only() {
 
 // Task 11: whole jobs on stand-ins (design part 14 item 3, Review Focus 1 and 2).
 
-/// The season's second disc: a synthetic disc in tok1, whose scan is `tv-mapped-season-d2`'s `scan-d2.txt` (the first
-/// disc's titles under another volume name). TheDiscDB does not know it (`Harness::miss_disc`). Its label names the
-/// show and a disc number but no season, so its name's search finds `SHOW`, as the first disc's does.
+/// The season's second disc: a synthetic disc in tok1, whose scan is `tv-unknown-season-d2`'s `scan-d2-named.txt`
+/// (the first disc's titles under another volume name, pinned by engine_tv.rs). TheDiscDB does not know it
+/// (`Harness::miss_disc`). Its label names the show and a disc number but no season, so its name's search finds
+/// `SHOW`, as the first disc's does.
 const SECOND: &str = "stand-in_show_d2";
 
 /// `tv-unknown-season` with the second disc in tok1: `tv-unknown-season-d2` holds both discs' scans and rips.
@@ -1147,7 +1269,10 @@ fn two_unknown_discs_ripped_before_either_is_reviewed_get_numbers_that_follow() 
     approve_and_file(&h, &mut c, &first, json!({"identity": SHOW, "titles": every_title()}));
     let doc = sheet(&mut c, &second, with);
     assert_eq!(doc.show.as_ref().map(|show| (show.after, show.start)), Some((Some(4), 5)));
-    assert_eq!(numbers_on(&doc), [(0, vec![5]), (1, vec![6, 7]), (2, vec![8]), (4, vec![9])]);
+    let next = [(0, vec![5]), (1, vec![6, 7]), (2, vec![8]), (4, vec![9])];
+    assert_eq!(numbers_on(&doc), next);
+    // The sheet the guided flow asks first, with nothing, is the one the owner presses Enter on: the same lines.
+    assert_eq!(numbers_on(&sheet(&mut c, &second, json!({}))), next);
 }
 
 /// A made-up fingerprint of another disc of `SHOW`'s season 1.

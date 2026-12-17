@@ -95,7 +95,8 @@ impl Session<'_> {
                 not_wanted.push(key);
             }
         }
-        if self.filed() && words.is_empty() {
+        // The one-line form's test (T33-R13): the job's own film typed again is no change either.
+        if self.filed() && self.changes_nothing(&words) {
             let _ = writeln!(self.out, "{NO_CHANGE_FILED}");
             return 0;
         }

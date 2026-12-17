@@ -144,7 +144,7 @@ impl Session<'_> {
 
 /// One answer as the list before `File it now?` shows it: `answer_line`'s, but a cut reads as the sheet reads it,
 /// `the cut "<name>"`, and not as the raw word `cut <name>`.
-fn answer_text(item: &Item, word: &str) -> String {
+pub(super) fn answer_text(item: &Item, word: &str) -> String {
     match (item.kind, word.strip_prefix("cut ")) {
         (ItemKind::Title, Some(name)) => {
             format!("title {}: the cut \"{name}\"", item.id.strip_suffix(" title").unwrap_or(&item.id))

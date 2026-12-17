@@ -1026,16 +1026,26 @@ fn review_answers(
 /// on a show's sheet with an episode still waiting for a number is sentence 24 (T43-R12). The document is built as
 /// `review_answers` builds it, with `facts`; one that cannot be built refuses nothing here, as such a request checks
 /// no answer against it (phase 2 took an empty approval with no document; T34-E14), and `store`'s engine.log gets the
-/// line `<id>: the review document could not be built to check the request: <error>`. Def: phase 3 pull request 4,
-/// Task 7. Changed: phase 4 pull request 3, Task 7.
+/// line `<id>: the review document could not be built to check the request: <error>`. But a plan held for
+/// `tv_unmapped` holds suggested numbers, which approving as it stands would file with no word from the owner (design
+/// part 8.3): while the job is held, its request is refused with the build's error (T43-E58); a filed job's is not, so
+/// `refinalise` still says `nothing_to_refile` (T43-E62). Def: phase 3 pull request 4, Task 7. Changed: phase 4 pull
+/// request 3, Task 7, and the final review's fix wave and its correction round.
 fn kept_or_discarded(store: &Store, record: &JobRecord, job_dir: &Path, facts: &DocFacts) -> Result<(), String> {
     match local_doc(record, job_dir, facts) {
         Ok(doc) => review_doc::check(&doc, &Overrides::default()),
+        Err(error) if unmapped_and_held(record) => Err(error),
         Err(error) => {
             store.log(&format!("{}: the review document could not be built to check the request: {error}", record.id));
             Ok(())
         }
     }
+}
+
+/// Whether `record` is held for review with a plan held for `tv_unmapped` (T43-E58, T43-E62).
+fn unmapped_and_held(record: &JobRecord) -> bool {
+    let unmapped = record.plan.as_ref().is_some_and(|plan| plan.reviews.contains(&ReviewReason::TvUnmapped));
+    unmapped && matches!(record.state, State::NeedsReview { .. })
 }
 
 /// The job's review document from local files only: the record and the job folder's `scan.txt` (read as
@@ -4635,8 +4645,10 @@ impl Owner {
     /// With `remember` (phase 4 design, parts 8.4 and 12; T43-R17, T43-R18) a job that is not held is refused with
     /// `not_held_to_remember`, after the two refusals above. Otherwise the file `Remembered { fingerprint, tmdb,
     /// titles: [] }` replaces the disc's remembered file before anything else happens, with no TMDb request, and a
-    /// write that fails refuses the discard with its error: the job stays held and nothing of it is deleted. Changed:
-    /// phase 4 pull request 3, Task 8.
+    /// write that fails refuses the discard with its error: the job stays held and nothing of it is deleted. Since the
+    /// file is written first, a transition that is then not persisted (`discard_not_persisted`, or a stop between the
+    /// two) leaves the job held with the disc's remembered file already replaced by the identity alone; a retry writes
+    /// the same file, and a later filing of the disc replaces it again. Changed: phase 4 pull request 3, Task 8.
     fn discard(&mut self, job_id: &str, remember: Option<TmdbIdentity>) -> Result<Value, String> {
         let job = self.jobs.get(job_id).ok_or_else(|| no_job(job_id))?;
         let generation = job.generation;

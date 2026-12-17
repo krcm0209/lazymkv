@@ -22,8 +22,8 @@
 //! flag names that is missing, is not JSON, has another format or a misspelt answer key exits 2 naming the file.
 //!
 //! Pull request 4 of phase 3 (ruling T34-R6) adds `--again FILE`: a job folder's state.json. When the answers of
-//! `--overrides` hold an identity or a title role, the plan is made again from the job's plan (`read_earlier`), so
-//! every ripped title keeps its key; otherwise the file is not read.
+//! `--overrides` hold an identity, a season (phase 4, T43-R15) or a title role, the plan is made again from the job's
+//! plan (`read_earlier`), so every ripped title keeps its key; otherwise the file is not read.
 //!
 //! Phase 4 (design part 7.3; Z4-18, T42-R10 and T42-R20) adds `--sessions FILE`: a job folder's sessions.json, the
 //! season sessions the job was planned with, handed to the planner as `PlanInputs.sessions` (`read_sessions`). It is
@@ -732,8 +732,8 @@ arguments:
   --tmdb-record FILE    a TMDb /movie/{id} or /tv/{id} answer (replaces the recording's tmdb.json)
   --remembered FILE     a remembered decision for the disc's fingerprint (spec 5)
   --overrides FILE      a job's review.json: the owner's answers the plan is made with (phase 3 design, 6.4)
-  --again FILE          a job's state.json: when the answers give an identity or a title role, the plan is made
-                        again from its plan, and every ripped title keeps its key (phase 3 design, 6.5)
+  --again FILE          a job's state.json: when the answers give an identity, a season or a title role, the plan
+                        is made again from its plan, and every ripped title keeps its key (phase 3 design, 6.5)
   --sessions FILE       a job's sessions.json: the season sessions the plan is made with (phase 4 design, 7.3)
 
 exit status: 0 when the plan is printed, with or without review reasons or settings problems; 2 for an argument

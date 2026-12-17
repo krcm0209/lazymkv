@@ -3968,10 +3968,7 @@ impl Step<'_> {
     /// something or is gone is `<key>: the folder <folder> was left: <error>` and fails nothing. It runs on the file
     /// phase's worker, right after the delete. Def: phase 4 pull request 3, Task 9.
     fn remove_emptied_folders(&self, key: &str, old: &str) {
-        let roots: Vec<&str> = self.library_roots().filter(|root| path_inside(old, root)).collect();
-        let Some(root) = roots.iter().find(|root| roots.iter().all(|other| path_inside(root, other))) else {
-            return;
-        };
+        let Some(root) = deepest_root(self.library_roots(), old) else { return };
         let old = Path::new(old);
         let (removed, error) = remove_emptied(old, Path::new(root));
         for folder in &removed {
@@ -4115,10 +4112,31 @@ fn staging_health_of(shares: &dyn ShareConnector, staging: &str) -> StagingHealt
     StagingHealth { unanswered, out_of_space }
 }
 
+/// The deepest of `roots` that `path` is inside (`path_inside`): the one inside every other root that holds `path`,
+/// so a Shows folder set inside the Movies folder is the root of a file under it (T43-E45). None when no root holds
+/// `path`. Def: the final review's fix wave (from `remove_emptied_folders`).
+fn deepest_root<'a>(roots: impl Iterator<Item = &'a str>, path: &str) -> Option<&'a str> {
+    let holding: Vec<&str> = roots.filter(|root| path_inside(path, root)).collect();
+    holding.iter().copied().find(|root| holding.iter().all(|other| path_inside(root, other)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use lazymkv_core::testsupport::{default_profile_xml, ustar_build, Scratch, ScratchExt};
+
+    /// Engine M8 (T43-E45): with the Shows folder set inside the Movies folder, a file under the Shows folder has the
+    /// Shows folder as its root, in either order of the two, so the Shows folder is never removed as a film's folder.
+    #[test]
+    fn the_deepest_root_holding_a_path_is_its_root() {
+        let (movies, shows) = ("M:/Media", "M:/Media/Shows");
+        let episode = "M:/Media/Shows/Made Up (2005)/Season 01/Made Up (2005) - S01E01.mkv";
+        assert_eq!(deepest_root([movies, shows].into_iter(), episode), Some(shows));
+        assert_eq!(deepest_root([shows, movies].into_iter(), episode), Some(shows));
+        let film = "M:/Media/Made Up (2001)/Made Up (2001).mkv";
+        assert_eq!(deepest_root([movies, shows].into_iter(), film), Some(movies));
+        assert_eq!(deepest_root([movies, shows].into_iter(), "N:/Elsewhere/f.mkv"), None);
+    }
 
     /// A staging share's health for these tests: answering, or not answering with sentence 13 for `S` (gone).
     fn health(share_healthy: bool, out_of_space: bool) -> StagingHealth {

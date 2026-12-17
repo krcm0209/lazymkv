@@ -554,7 +554,8 @@ fn files_below(dir: &Path) -> Vec<String> {
 /// (`tv-unknown-season`: three titles of 44 minutes and one of 27). Its season is not known, so `1` is typed at the
 /// season, which asks the sheet again for season 1 (design part 8.2); then Enter at the first three lines and `n` at
 /// the fourth, then `y`. The job files the three files of `an_unknown_tv_disc_is_held_answered_and_filed`,
-/// and each `Files as:` line printed before the last question is the path the engine filed.
+/// and each `Files as:` line printed before the last question is the path the engine filed. The saved answers hold
+/// one role per ripped title: `lazymkvctl` sends each Enter as an explicit episode answer (T43-R11, design part 8.3).
 #[test]
 fn review_over_the_test_pipe_answers_a_tv_job() {
     let all = ["movie-direct", "tv-mapped-season", "tv-unknown-season"];
@@ -576,6 +577,11 @@ fn review_over_the_test_pipe_answers_a_tv_job() {
         format!("{STAND_IN_FOLDER}/Stand-in Show (2011) - S01E04 - Fourth.mkv"),
     ];
     assert_eq!(files_below(&shows), wanted);
+    let review = json_of(&fs::read_to_string(harness.job_dir(&id).join("review.json")).unwrap());
+    let episodes =
+        |title: u32, numbers: &[u32]| json!({"title": title, "role": "episodes", "season": 1, "episodes": numbers});
+    let every = json!([episodes(0, &[1]), episodes(1, &[2, 3]), episodes(2, &[4]), {"title": 4, "role": "ignored"}]);
+    assert_eq!(review["overrides"]["titles"], every, "{review}");
     // T43-R21: each file said before the last question (after the lines asked) is one that was filed.
     let asked = out.rsplit("Each title:").next().and_then(|rest| rest.split("File it now?").next()).unwrap_or("");
     let said: Vec<&str> = asked.lines().filter_map(|line| line.strip_prefix("Files as: ")).collect();
@@ -587,7 +593,7 @@ fn review_over_the_test_pipe_answers_a_tv_job() {
     }
 }
 
-/// Design part 14 item 3 and part 8.2 (Z4-7) over the test pipe: the first disc of `tv-unknown-season` is answered as
+/// Design part 14 item 3 and part 7.3 over the test pipe: the first disc of `tv-unknown-season` is answered as
 /// `review_over_the_test_pipe_answers_a_tv_job` answers it. The season's second disc, which TheDiscDB does not know and
 /// whose name finds the same show, is then answered with Enter at the season (the open session's 1) and at the lines of
 /// episodes 5, 6-7 and 8, `n` at the 27-minute title, then `y`.

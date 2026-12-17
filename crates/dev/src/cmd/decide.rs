@@ -52,9 +52,9 @@
 //! `overrides`, the owner's answers, read strictly by `cmd::plan::replay_overrides`, reach the plan section and the
 //! decision (`DecideInputs.overrides`). A file the flag names that cannot be read or that the strict reader refuses
 //! exits 2 naming it; without the flag every key is what it was. Pull request 4 of phase 3 (ruling T34-R6) adds
-//! `--again FILE`, a job folder's state.json: with answers that hold an identity or a title role, the plan section is
-//! the plan made again from the job's plan (`cmd::plan::PlanOptions.again`), and a title that is not wanted is
-//! skipped with decide's sentence.
+//! `--again FILE`, a job folder's state.json: with answers that hold an identity, a season (phase 4, T43-R15) or a
+//! title role, the plan section is the plan made again from the job's plan (`cmd::plan::PlanOptions.again`), and a
+//! title that is not wanted is skipped with decide's sentence.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -139,8 +139,9 @@ arguments:
                         decision's track overrides (spec 5)
   --overrides FILE      a job's review.json: the owner's answers, for the plan section and the decision (phase 3
                         design, 6.4)
-  --again FILE          a job's state.json: when the answers give an identity or a title role, the plan section
-                        is made again from its plan, and every ripped title keeps its key (phase 3 design, 6.5)
+  --again FILE          a job's state.json: when the answers give an identity, a season or a title role, the plan
+                        section is made again from its plan, and every ripped title keeps its key (phase 3 design,
+                        6.5)
   --menu MAP            a menu map, its folder or its menu-map.json: adds the menu key, and a commentary or
                         audio description it confirms is dropped (docs/menu-maps/format.md)
   --sessions FILE       a job's sessions.json: the season sessions the plan section is made with (as plan's)

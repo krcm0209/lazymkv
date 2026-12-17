@@ -2239,6 +2239,48 @@ fn the_letter_e_asks_each_title() {
     let (code, _, err, requests) = review(&argv, &doc, vec![Say::Ok(Value::Null)], "", false);
     assert_eq!((code, err.as_str()), (0, ""), "{line}");
     assert_eq!(requests[1], guided[1]);
+    assert!(out.contains("Your answers:\nTitle t00-00801:\n  track 4: SDH\nFiles as: "), "{out}");
+    // A change to a title other than the group's first is listed under that title too (ctl Important 1).
+    let stdin = "\n\n\n\n\ne\ns\n\n\ns\n\n\ny\n";
+    let (code, out, err, guided) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], stdin, true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let sdh = SubtitleOverride::Keep { role: SubtitleRole::Sdh };
+    assert_eq!(subtitles_in(&guided[1]), vec![(2, 5, sdh.clone()), (3, 4, sdh)]);
+    let listed = "Your answers:\nTitle t00-00801:\n  track 4: SDH\nTitle t01-00802:\n  track 5: SDH\nFiles as: ";
+    assert!(out.contains(listed), "{out}");
+    assert!(!out.contains(super::NO_CHANGE), "{out}");
+}
+
+/// T43-E55: the one-line form that names some titles of a sheet whose other lines are suggestions is refused with
+/// sentence 20 before anything is sent; the engine files only numbers it was sent.
+#[test]
+fn the_one_line_form_naming_some_titles_beside_suggestions_is_refused() {
+    let doc = show_doc();
+    for yes in [true, false] {
+        let mut argv = vec!["review", JOB, "--answer", "t00-00801 episode=12-13"];
+        if yes {
+            argv.push("--yes");
+        }
+        let (code, out, err, requests) = review(&argv, &doc, vec![], "", false);
+        assert_eq!((code, out.as_str(), requests), (2, "", vec![review_request()]), "{yes}");
+        let refused = format!(
+            "lazymkvctl review: error: job {JOB}: title 1 has no episode. Give every title an episode number, or mark \
+             it not wanted.\n"
+        );
+        assert_eq!(err, refused, "{yes}");
+    }
+}
+
+/// T33-R13 in the guided film flow, as in the one-line form: a filed film whose own film is typed at the identity
+/// question changes nothing, so nothing is sent (ctl Minor 2).
+#[test]
+fn a_filed_films_own_film_typed_again_sends_nothing() {
+    let mut doc = identity_doc(three_listed());
+    (doc.held, doc.identity.tmdb) = (HeldAs::Filed, the_film(33));
+    let (code, out, err, requests) = review(&["review", JOB], &doc, vec![], "3\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(kinds(&requests), ["review"]);
+    assert!(out.ends_with(&format!("{NO_CHANGE_FILED}\n")), "{out}");
 }
 
 /// Design part 15.1: the line the guided run prints, run with `--yes` against the same sheet, sends the same request.
@@ -2272,9 +2314,13 @@ fn an_identity_answer_without_yes_prints_the_sheet_for_that_show() {
                                               "season": 3}));
     assert!(out.starts_with(&format!("{}\n", review_doc::render(&again))), "{out}");
     assert!(out.contains("Nothing was sent. To send these answers, add --yes:\n"), "{out}");
-    // With --yes and a line: the sheet for the show, then the answers read on it.
+    // With --yes and every title's line: the sheet for the show, then the answers read on it.
     let mut argv = argv.to_vec();
-    argv.extend(["--answer", "t02-00803 episode=n", "--yes"]);
+    let lines = ["t00-00801 episode=12-13", "t01-00802 episode=14", "t02-00803 episode=n"];
+    for line in lines {
+        argv.extend(["--answer", line]);
+    }
+    argv.push("--yes");
     let then = vec![Say::Ok(value_of(&again)), Say::Ok(Value::Null)];
     let (code, out, _, requests) = review(&argv, &doc, then, "", false);
     assert_eq!((code, out), (0, format!("{ACCEPTED}\n")));
@@ -2442,6 +2488,110 @@ fn enter_everywhere_on_a_filed_shows_sheet_sends_nothing() {
     assert!(!out.contains(NO_CHANGE_FILED), "{out}");
 }
 
+/// `grouped_doc` filed, built for season `sheet`: each line stands as filed in season 3, but title 1's (`t02-00803`),
+/// which stands as season `other`'s episode 5 when given. Each episode item stands as the engine writes it.
+fn filed_show_doc(sheet: u32, other: Option<u32>) -> ReviewDoc {
+    let mut doc = grouped_doc();
+    doc.held = HeldAs::Filed;
+    let show = doc.show.as_mut().unwrap();
+    show.season = Some(sheet);
+    let show = show.clone();
+    for title in &mut doc.titles {
+        let line = title.episode.as_mut().unwrap();
+        line.suggested = false;
+        if let Some(season) = other.filter(|_| title.key == "t02-00803") {
+            (line.season, line.episodes) = (Some(season), vec![5]);
+            line.file = lazymkv_core::review_tv::episode_path(&show, Some(season), &[5]);
+        }
+        let numbers = match line.episodes.as_slice() {
+            [first, .., last] => format!("{first}-{last}"),
+            numbers => numbers.iter().map(u32::to_string).collect(),
+        };
+        title.items[0].stands = match line.season {
+            Some(own) if own != sheet => format!("s{own}e{numbers}"),
+            _ => numbers,
+        };
+    }
+    doc
+}
+
+/// The copied line of a guided run's `out`, run again on `doc` with the engine's replies `then`: its last request.
+fn copied_line_request(out: &str, doc: &ReviewDoc, then: Vec<Say>) -> Value {
+    let heading = "To give these answers again without the questions:\n";
+    let line = out.split(heading).nth(1).and_then(|rest| rest.lines().next()).unwrap_or_else(|| panic!("{out}"));
+    let words = shell_words(line);
+    let argv: Vec<&str> = words[1..].iter().map(String::as_str).collect();
+    let (code, _, err, requests) = review(&argv, doc, then, "", false);
+    assert_eq!((code, err.as_str()), (0, ""), "{line}");
+    requests.last().cloned().unwrap()
+}
+
+/// T43-E62 (a): a filed show whose lines stand in one season, or in two, answered with Enter everywhere (the season
+/// too) changes nothing and sends nothing.
+#[test]
+fn enter_everywhere_on_a_filed_shows_standing_lines_sends_nothing() {
+    for other in [None, Some(2)] {
+        let doc = filed_show_doc(3, other);
+        let (code, out, err, requests) = review(&["review", JOB], &doc, vec![], "\n\n\n\n\n\n\n", true);
+        assert_eq!((code, err.as_str()), (0, ""), "{other:?}: {out}");
+        assert_eq!(requests, vec![review_request()], "{other:?}");
+        assert!(out.ends_with(&format!("{NO_CHANGE_FILED}\n")), "{other:?}: {out}");
+    }
+}
+
+/// T43-E62: on a filed show with title 1 standing in season 2 and the others in season 3, Enter on every line and a
+/// track answer send the season, every title as it stands (title 1 in season 2) and the track: the engine's check
+/// takes it, as no title is left out. The copied line sends the same request.
+#[test]
+fn a_track_answer_on_a_filed_show_with_a_title_in_another_season_is_sent_and_not_refused() {
+    let doc = filed_show_doc(3, Some(2));
+    let (code, out, err, guided) =
+        review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\n\n\n\ns\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(kinds(&guided), ["review", "review_action"]);
+    let (overrides, _) = answers_in_action(&guided[1], "refinalise");
+    let titles: Vec<_> = overrides.titles.iter().map(|entry| (entry.title, entry.role.clone())).collect();
+    assert_eq!(overrides.season, Some(3));
+    assert_eq!(titles, [(1, episodes_of(2, &[5])), (2, episodes_of(3, &[14])), (3, episodes_of(3, &[12, 13]))]);
+    assert_eq!(overrides.subtitles.len(), 3, "{overrides:?}");
+    assert_eq!(review_doc::check(&doc, &overrides), Ok(()));
+    // (d): the copied line holds each line's own word in the sheet's order, title 1's `s2e5` with them.
+    assert!(out.contains("--answer \"season=3\" --answer \"t00-00801 episode=12-13\""), "{out}");
+    assert!(out.contains("--answer \"t02-00803 episode=s2e5\""), "{out}");
+    assert_eq!(copied_line_request(&out, &doc, vec![Say::Ok(Value::Null)]), guided[1]);
+}
+
+/// T43-E62 (b): a filed show's season changed at the season question asks the sheet again for it; Enter on every line
+/// then sends each line explicitly in its own season, so nothing moves and nothing is refused. The sheet was asked
+/// again, so "File it again?" is asked, and the request names the new season beside lines that keep season 3.
+#[test]
+fn another_season_with_enter_on_every_line_sends_every_line_in_its_own_season() {
+    let doc = filed_show_doc(3, None);
+    let again = filed_show_doc(2, None);
+    let then = vec![Say::Ok(value_of(&again)), Say::Ok(Value::Null)];
+    let (code, out, err, guided) = review(&["review", JOB], &doc, then, "\n2\n\n\n\n\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(kinds(&guided), ["review", "review", "review_action"]);
+    let asked = json!({"job": JOB, "all": false, "identity": {"kind": "tv", "id": SHOW.id}, "season": 2});
+    assert_eq!(guided[1]["payload"], asked);
+    let (overrides, _) = answers_in_action(&guided[2], "refinalise");
+    let titles: Vec<_> = overrides.titles.iter().map(|entry| (entry.title, entry.role.clone())).collect();
+    assert_eq!(overrides.season, Some(2));
+    assert_eq!(titles, [(1, episodes_of(3, &[15])), (2, episodes_of(3, &[14])), (3, episodes_of(3, &[12, 13]))]);
+    assert!(overrides.subtitles.is_empty() && overrides.audio.is_empty(), "{overrides:?}");
+    assert_eq!(review_doc::check(&again, &overrides), Ok(()));
+    // Each title is said to file where it is filed now, and the owner is asked to file it again.
+    for title in &again.titles {
+        let file = title.episode.as_ref().and_then(|line| line.file.clone()).unwrap();
+        assert!(out.contains(&format!("Files as: {file}\n")), "{out}");
+    }
+    assert!(out.contains(FILE_AGAIN_LINE) && !out.contains(NO_CHANGE_FILED), "{out}");
+    assert!(out.contains("--answer \"t00-00801 episode=s3e12-13\""), "{out}");
+    // (d): run again, the line asks the sheet for season 2 as the guided run did, and sends the same request.
+    let then = vec![Say::Ok(value_of(&again)), Say::Ok(Value::Null)];
+    assert_eq!(copied_line_request(&out, &doc, then), guided[2]);
+}
+
 /// T43-E47: a show's sheet held for a track point alone sends that track's answer, and no identity, no season and no
 /// title role; its copied line sends the same request.
 #[test]
@@ -2490,6 +2640,13 @@ fn a_groups_answer_skips_a_title_answered_not_wanted() {
         wanted.sort_by_key(|(title, ..)| *title);
         assert_eq!(subtitles_in(&guided[1]), wanted, "{stdin:?}");
         assert!(episodes_in(&guided[1]).2.contains(&(ignored, TitleRole::Ignored)), "{stdin:?}");
+        // The list before the last question names the answer under each title it reaches (ctl Important 1).
+        let listed = match ignored {
+            3 => "Title t01-00802:\n  track 4: SDH\nTitle t02-00803:\n  track 4: SDH\n",
+            _ => "Title t00-00801:\n  track 4: SDH\n",
+        };
+        assert!(out.contains(&format!("Your answers:\n{listed}Files as: ")), "{stdin:?}: {out}");
+        assert!(!out.contains(super::NO_CHANGE), "{stdin:?}: {out}");
         let heading = "To give these answers again without the questions:\n";
         let line = out.split(heading).nth(1).and_then(|rest| rest.lines().next()).unwrap_or_else(|| panic!("{out}"));
         let words = shell_words(line);

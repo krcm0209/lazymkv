@@ -1622,12 +1622,14 @@ fn standing_role(item: &Item) -> Result<TitleRole, String> {
 /// T43-R7). On a show's sheet `SEASON_ID` takes `review_tv::season_answer`'s season into `Overrides.season`, and a
 /// title's episode item `review_tv::episode_answer`'s role, read with the answered season, else the sheet's; the
 /// other titles are named by `naming_every_title`. A word equal to the item's `stands` gives nothing, and so does an
-/// episode answer whose role is the one its line stands as; a later pair for the same item replaces an earlier one.
+/// episode answer whose role is the one its line stands as, but beside a season answer of another season, where it
+/// is kept so that `review_tv::check_episodes` does not take the title as left out (T43-E62); a later pair for the
+/// same item replaces an earlier one.
 /// Err `no item "<id>" on this sheet`, `"<word>" is not an answer for <id> (<the item's words>)`, or the episode or
 /// season answer's refusal. An answer to an item of a grouped track point's first title is first repeated for the
 /// group's other titles (`review_tv::expand_groups`, T43-R19), and everything above runs over the repeated answers.
 /// Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14, phase 3 pull request 4 Tasks 7, 12, 13. Changed: phase 4 pull
-/// request 3, Tasks 5 and 6.
+/// request 3, Tasks 5 and 6, and its final review's correction round.
 pub fn answers_of(doc: &ReviewDoc, words: &[(String, String)]) -> Result<Answers, String> {
     let expanded = review_tv::expand_groups(doc, words);
     let words = expanded.as_slice();
@@ -1702,7 +1704,10 @@ pub fn answers_of(doc: &ReviewDoc, words: &[(String, String)]) -> Result<Answers
             }
             ItemKind::Episode => {
                 let role = review_tv::episode_answer(&item.id, word, read_in)?;
-                if review_tv::standing_episodes(title, item).as_ref() != Some(&role) {
+                // Beside a season answer, a line kept in another season is sent, so it is not left out (T43-E62).
+                let elsewhere = matches!(&role, TitleRole::Episodes { season: own, .. }
+                    if season.is_some_and(|answered| answered != *own));
+                if elsewhere || review_tv::standing_episodes(title, item).as_ref() != Some(&role) {
                     overrides.titles.push(TitleOverrideEntry { title: item.title, role });
                 }
             }
@@ -1844,7 +1849,9 @@ fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), S
 /// sheet's is refused with phase 4's sentence 23 (a show on a film's sheet, a film on a show's), and a season on a
 /// sheet that is not a show's with `no item "season" on this sheet`; the title answers are refused as
 /// `review_tv::check_episodes` says on a show's sheet (design part 8.6, with sentence 24 for no title answer while a
-/// line has no number that stands, T43-R12), else as `check_titles` says. Two entries for one item (the same track, or
+/// line has no number that stands, T43-R12), else, with no title answer while a title stands as an episode (a TV
+/// plan answered as a film, T43-E61), with `job <job> has no title that is the film yet. Answer the titles with:
+/// lazymkvctl review <job>`, else as `check_titles` says. Two entries for one item (the same track, or
 /// two paths of the same collision) are refused with `the answers name <item id> twice`, since the first would
 /// otherwise win silently (P3-T8), and two `default` answers for one title's audio with `the answers make both <first
 /// id> and <second id> the default; a title has one default track` (final review, K-I1). At a hold after the copy
@@ -1872,6 +1879,11 @@ pub fn check(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
     }
     match doc.show.is_some() {
         true => review_tv::check_episodes(doc, overrides)?,
+        // A film's sheet of a TV plan whose titles still stand as episodes (T43-E61): approving them as they stand
+        // would file nothing.
+        false if overrides.titles.is_empty() && items_of(doc).any(review_tv::waits_for_an_answer) => {
+            return Err(no_film_yet(&doc.job));
+        }
         false => check_titles(doc, &overrides.titles)?,
     }
     let mut named: BTreeSet<String> = BTreeSet::new();
@@ -1914,10 +1926,15 @@ pub fn check(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
     Ok(())
 }
 
+/// The refusal of a film's sheet answered with no title while a title still stands as an episode (T43-E61).
+fn no_film_yet(job: &str) -> String {
+    format!("job {job} has no title that is the film yet. Answer the titles with: lazymkvctl review {job}")
+}
+
 /// The answers that are saved at a hold after the copy (T36-R9): `overrides` with a not-wanted entry added for every
 /// title of `doc` they do not name, sorted by title number. On a show's sheet with one title named, every other ripped
-/// title is given the line it shows (T43-R11: not wanted, or its line's numbers in its line's season, else the
-/// answered season), and a title whose line shows nothing is left for `check` to refuse (sentence 20). On any other
+/// title is named as it stands (`review_tv::named_as_shown`: not wanted, or numbers that stand), and a title whose
+/// line is a suggestion or shows nothing is left for `check` to refuse (sentence 20, T43-E55). On any other
 /// document, `overrides` unchanged. Def: phase 3 pull request 6, Task 4. Use: Task 9, phase 4 pull request 3 Task 7.
 /// Changed: phase 4 pull request 3, Task 5.
 pub fn naming_every_title(doc: &ReviewDoc, mut overrides: Overrides) -> Overrides {

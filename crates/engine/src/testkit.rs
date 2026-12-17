@@ -1021,8 +1021,9 @@ impl Harness {
     /// Records a TheDiscDB miss for a synthetic disc, built as `insert` builds it: its fingerprint and disc ID URLs
     /// answer 404 and each search of its name (the cleaned name, and the tagged one when the two differ once folded)
     /// answers `search_body` with 200. A scan of `disc` then waits for the status lines of these lookups in place of
-    /// the scenarios' (Ruling T4-R1). The record and seasons of what the search finds are for the test to answer. Def:
-    /// phase 4 pull request 3.
+    /// the scenarios' (Ruling T4-R1). The record and seasons of what the search finds are for the test to answer, and
+    /// unlike `answer_disc`'s the scan does not wait for their status lines (`tmdb <kind>/<id>`, `season-<n>`): a test
+    /// that reads a part of the plan made from them must wait for it itself. Def: phase 4 pull request 3.
     pub fn miss_disc(&self, disc: &str, search_body: &str) {
         let (fingerprint, urls, _) = self.record_disc(disc, (404, b""), search_body.as_bytes());
         lock(&self.lookup_urls).discs.insert(fingerprint, urls);
