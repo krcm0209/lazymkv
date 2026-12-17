@@ -1938,6 +1938,7 @@ fn show_title(show: &lazymkv_core::review_doc::DocShow, (key, scan, seconds, epi
         suggested: true,
         fits: Some(true),
         file,
+        left_out: None,
     };
     DocTitle {
         key: key.to_string(),

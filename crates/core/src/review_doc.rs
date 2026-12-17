@@ -17,7 +17,7 @@ use crate::menu::AudioRole;
 use crate::naming::{cut_name, edition_label, is_hiding_mark, EDITION_MAX_CHARS};
 use crate::plan::movie::is_theatrical;
 use crate::plan::season::episode_numbers_text;
-use crate::plan::tv::{SeasonSession, SuggestOrder};
+use crate::plan::tv::{LeftOut, SeasonSession, SuggestOrder};
 use crate::plan::{Mode, Plan, PlannedRole, PlannedTitle};
 use crate::record::{JobRecord, TitleRecord};
 use crate::remembered::{
@@ -364,6 +364,10 @@ pub struct EpisodeLine {
     pub fits: Option<bool>,
     /// The file the title would be filed as (T43-R21); None with no naming, no season or no episode.
     pub file: Option<String>,
+    /// Why the sheet suggests the title as not wanted (plan ruling LO-R7), with no numbers; None for any other line.
+    /// Left out of the document when None, so a document without it reads as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_out: Option<LeftOut>,
 }
 
 /// One thing the owner can answer: a title, a track or a collision (phase 3 design, part 6.2; rulings T32-R2, T32-R3,
