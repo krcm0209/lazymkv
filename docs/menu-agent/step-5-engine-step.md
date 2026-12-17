@@ -182,7 +182,8 @@ another way than the ruling's text, the entry says what and why. The code is the
 - **SC-12 (the listing signature).** As written, in the format's documented form: one `path|size` line for every file
   of the job's `files.json`, the lines sorted by their bytes, each ended by a line feed, SHA-256 as lower-case hex. The
   proof on the Mac compared it with the stored maps' signatures ("The proofs on the Mac"): it is not equal, and no
-  plain variant equals every stored map, which is stop S5. The code stays in this form until the owner chooses.
+  plain variant equals every stored map, which is stop S5. **The owner ruled on 2026-12-16** ("Keep documented form"):
+  the code stays in this form, and `docs/menu-maps/format.md` gives both forms under Identity.
 - **SC-13 (a first session before the agent).** As written: one session of 60 seconds, `<ID>.first/s1`, with the script
   `wait 3000` then `state`; it counts when it ran and left no process, and its folder is removed whatever its end. A
   failure ends the job at stage `first-session` with `the menu runtime did not play a first session`, and no agent is
@@ -432,8 +433,8 @@ never returned after a kill and the stale folder that was adopted are fixed and 
   the next Decide run posts it.
 - In the start with the user's rights, when the Job Object cannot be made or the new process cannot be put into it, the
   suspended process is ended by one system call whose result is not looked at.
-- The listing signature the runner writes is not in the form the stored maps carry ("The proofs on the Mac"). Nothing
-  reads the value.
+- The listing signature the runner writes is not in the form the stored maps carry ("The proofs on the Mac"), and by
+  the owner's ruling of 2026-12-16 it stays so. Nothing reads the value.
 - A map the runner makes carries no disc format (`disc.format` is null), as the first pull request's maps did.
 - The code of the start with the user's rights, of the token's session and of the programs' paths, and the lines of the
   start's new order, have been compiled by no compiler that could see them while they were written; CI's Windows build
@@ -466,9 +467,11 @@ nothing was paid. Counts only.
   lower-case ASCII order gives the stored signature for 12 of the 13 stored maps, upper-case for 10, byte order for
   none; the one map that neither gives has a `_` sorted before a digit, as a language-aware sort does. So no plain
   variant of the documented form equals every stored map. Nothing reads the value (the format says it is recorded
-  and shown), and nothing else is built on it, so the code is left as built and **the owner chooses**: keep the
-  documented form and say in the format that the stored maps carry the capture tool's own; or build the stored maps'
-  form as far as it is known (it then equals 12 of 13); or leave the signature out of a map the runner makes.
+  and shown), and nothing else is built on it, so the code was left as built and three ways were put to the owner:
+  keep the documented form and say in the format that the stored maps carry the capture tool's own; or build the
+  stored maps' form as far as it is known (it then equals 12 of 13); or leave the signature out of a map the runner
+  makes. **The owner chose the first on 2026-12-16** ("Keep documented form"), and the format's Identity section now
+  gives both forms.
 - **The tests on the final head.** The workspace's tests: 5209 passed, 0 failed, 6 ignored (before the branch: 5126
   passed, 5 ignored). The text recognition worker's tests: 34 passed.
 
@@ -519,7 +522,7 @@ found and the round left, is in "Known limits".
   call whose result is not looked at, a runtime path that is not absolute).
 - **FR-9.** Four inexact sentences the second reading found in the documents were corrected with these sections.
 - **PV-1.** Stop S5 (the listing signature) halts only the signature's own code; the rest of the work went on, and the
-  choice is the owner's ("The proofs on the Mac").
+  choice is the owner's ("The proofs on the Mac"). The owner made it on 2026-12-16: the documented form is kept.
 
 One statement of the user's page could be checked by nobody here: that the built-in Administrator account, and a
 machine with User Account Control turned off, have a desktop with raised rights. The code refuses a raised desktop;

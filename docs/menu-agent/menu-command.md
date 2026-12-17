@@ -711,7 +711,9 @@ or the fixed sentence of the command's check, and ends with the stage `plan`, th
 exit code 16. It makes nothing (no HOME, no lock, no tree) and starts no agent.
 
 The **listing signature** is the SHA-256, as lower-case hex, of one line `path|size` for every file of the job's
-`files.json`, the paths as the listing spells them, the lines sorted by their bytes, each ended by a line feed.
+`files.json`, the paths as the listing spells them, the lines sorted by their bytes, each ended by a line feed. A map
+made from a capture carries the capture tool's own form of it (`docs/menu-maps/format.md`, Identity); the two forms
+give different values for one disc.
 
 The **end record** `HOME/<job>/end.json` is written last, with the lock still held, whenever `HOME/<job>` could be made:
 `{"form": "lazymkv menu agent job end v1", "ok", "stage", "reason", "seconds"}`, where `stage` is `runtime`, `tree`,
