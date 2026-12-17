@@ -1,7 +1,8 @@
 # Phase 4, pull request 3: TV on the review sheet
 
 These are the notes of pull request 3 of phase 4, branch `claude/phase-4-tv-on-the-sheet`, pull request
-krcm0209/lazymkv#74 (pushed and opened on 2026-12-17 on the owner's word). It was cut at `69b6925` (the plan, on main
+krcm0209/lazymkv#74 (pushed and opened on 2026-12-17 on the owner's word, and squash-merged by the owner the same day
+as main `617fa57`). It was cut at `69b6925` (the plan, on main
 `0b27b92`) and its code head is `d3858ee`, the fix wave and its correction round that followed the whole-branch review
 (`bfe9a1a`, Task 11's commit, is the one before it). `3fadb39` after it changes two tests only, for Windows (see
 "Tests"). The design is `docs/superpowers/specs/2026-12-15-phase-4-design.md` ("the design"), part 8 with part 10's
@@ -58,12 +59,13 @@ In more detail:
   (`an_unknown_tv_disc_is_held_answered_and_filed`); the next disc's sheet starts at the next episode
   (`the_next_discs_sheet_starts_at_the_next_episode`); a fix-after changes an episode number and the file moves
   (`a_fix_after_changes_an_episode_number_and_the_file_moves`); a disc planned as TV is answered as a film and filed
-  (`a_disc_planned_as_tv_is_answered_as_a_film_and_filed`). The fifth part, the owner's reading of one real sheet, is
-  still to come.
+  (`a_disc_planned_as_tv_is_answered_as_a_film_and_filed`). The fifth part, the owner's reading of one real sheet, was
+  made on 2026-12-17, after the merge (see "The owner's reading of one real sheet" below).
 
 What it does not deliver is under "What pull requests 4 and 5 take from this one": part 9's proposals on a film's
 sheet for a TV plan, the kind's TMDb source (part 10), a TV plan in whole-disc copy mode (part 11), and acceptance on
-real discs (part 15.2). The owner's reading of one real TV sheet (question 3) is still to come.
+real discs (part 15.2). The owner's reading of one real TV sheet (question 3) was made on 2026-12-17, after the merge,
+and led to an extra pull request (see below).
 
 ### Task by task
 
@@ -466,7 +468,9 @@ T43-R3). This pull request measured both on public data and set the order per di
 Skipped: 1 record with no scan log, 6 whose record or log could not be read, 0 with no title matched. TheDiscDB names
 another format than the scan on 16 discs. On 657 of the discs with one or more episodes (109 DVD, 499 Blu-ray, 49
 UHD) a title that would get a suggestion is one TheDiscDB does not mark as an episode; such a title pushes the
-numbers after it by one under either order, and the owner corrects it on the sheet.
+numbers after it by one under either order, and the owner corrects it on the sheet. The owner's reading of one real
+sheet found exactly this, and the extra pull request that followed it now suggests such a title as not wanted
+(`docs/phase4/titles-left-out.md`).
 
 ### The table that was set (T43-R4)
 
@@ -500,13 +504,24 @@ The controller asked "Start the build with the three recommended answers?" and t
 3. **How will you read the sheet of one real TV job?** On the mini PC after the whole-job tests. On the owner's word the
    controller builds this branch there and installs it beside the running version; the owner puts in one TV disc that
    TheDiscDB does not know and runs `lazymkvctl review` on the held job; the wording is corrected from what the owner
-   says; the job is then filed or discarded as the owner chooses and the earlier version is put back. This is still to
-   come. It needs the push and the owner's word for the build on the mini PC. Until then the stand-in sheets printed
-   above are what has been read. Had it been no, the real reading would move to acceptance (pull request 5), and the
-   notes would say that this departs from the design's "before pull request 3 is done".
+   says; the job is then filed or discarded as the owner chooses and the earlier version is put back. This was done
+   after the merge, on 2026-12-17, on main `617fa57`'s release build; the owner answered that the reading comes before
+   pull request 4 is built. See "The owner's reading of one real sheet" below. Had it been no, the real reading would
+   move to acceptance (pull request 5), and the notes would say that this departs from the design's "before pull
+   request 3 is done".
 
 None of the rulings T43-R1 to T43-R25 and T43-E1 to T43-E63 has been ruled on by the owner in words. They stand as the
 plan's and the builders'.
+
+## The owner's reading of one real sheet (2026-12-17)
+
+The reading was made after the merge, on the mini PC, on main `617fa57`'s release build (see
+`docs/phase4/titles-left-out.md`, "Why", for how, and for what the sheet showed, by its shape only). The owner answered
+on 2026-12-17 that this reading comes before pull request 4 is built. It found one fault: a special feature of episode
+length, first in the playlists' order, took episode 1 and moved every real episode by one, so all four suggestions
+were off by one. No other sentence of the sheet was named as wrong, so the sentences of this pull request stand as
+built. The fault is the one that "The order of episode suggestions, measured" counted (657 of the discs) and Z4-5 left
+to the owner. The correction is the extra pull request whose notes are `docs/phase4/titles-left-out.md`.
 
 ## Rulings
 
@@ -1048,8 +1063,9 @@ discs are pull request 5's (design part 15.2). The scans captured for the menu w
 11. **A season question before the sheet is asked again.** With a disc whose name finds no show, the client asks the
     season before it asks the engine for the sheet again, so a number must be typed where the sheet for that show would
     have offered one. Should the sheet be asked again right after the show? (Task 11's finding, T43-E50.)
-12. **The reading of one real TV sheet** (question 3) is still to come, after the push, with the owner's word. Its
-    corrections will be their own commit, with tests.
+12. **The reading of one real TV sheet** (question 3) was made on 2026-12-17, after the merge, with the owner's word. It
+    found one fault, a title that is not an episode taking an episode number; the correction is its own pull request
+    (`docs/phase4/titles-left-out.md`), with tests.
 13. **T43-E55.** An answer that names only some titles of a sheet with suggestions is refused with sentence 20, by
     `lazymkvctl` before anything is sent and by the engine for any other client. Before the fix wave the engine filled
     the rest with the suggestions. If wrong: one more answer to type per suggested title in the one-line form.
@@ -1091,8 +1107,13 @@ discs are pull request 5's (design part 15.2). The scans captured for the menu w
 
 ## Known limits
 
-- **No real disc was read.** Every whole job is on stand-ins, and the clone holds no unmapped TV recording. The owner's
-  reading of one real sheet, the mini PC and the release are still to come (question 3; pull request 5).
+- **No real disc was read when the pull request was built.** Every whole job is on stand-ins, and the clone holds no
+  unmapped TV recording. The owner's reading of one real sheet was made on 2026-12-17, after the merge (see "The
+  owner's reading of one real sheet"). The release and acceptance on real discs are still to come (pull request 5).
+- **A title that is not an episode takes an episode number and moves the others.** This was the known limit of the order
+  measurement above, and the owner's reading met it on a real disc. The extra pull request after this one suggests such
+  a title as not wanted, by its picture and data rate or by TMDb's running times, and says where it falls short
+  (`docs/phase4/titles-left-out.md`, "Known limits").
 - **Only the first form of sentence 28 is built.** A held show with no `tv_root` says so. The plan's other forms (`title
   2 has no season`, `no show is known`) are not produced; the approval's own refusals (T43-E23) say it (T43-E60). The
   first form also shows on a first hold, though filing was never tried (plan-mandated).
@@ -1105,7 +1126,7 @@ discs are pull request 5's (design part 15.2). The scans captured for the menu w
 - **A folder that is a link is never removed** (T43-E57), so an empty linked folder stays. The engine makes no links.
   The Windows branch (any reparse point, tested with `file_attributes() & 0x400`) uses std calls only; it was not built
   on the Mac. CI's Windows job built it in its first run; the engine's unit tests had not yet run there when that run
-  stopped (see "Tests").
+  stopped (see "Tests"); the second run ran them (see "CI's second run").
 - **A fix-after of a filed show after a restart needs TMDb (engine M2).** A filed job's lookup book is empty after a
   restart, so a fix-after that changes an episode number or the season always fetches TMDb again, and is refused with
   sentence 27 while TMDb is down, though the job folder's saved record holds the show and its season.
@@ -1134,7 +1155,8 @@ discs are pull request 5's (design part 15.2). The scans captured for the menu w
 - **The refusal of T43-E61 reaches the guided flow after the owner's `y`**, from the engine (exit code 1), not before
   the last question. The refusal of T43-E56 is met by the one-line form; the guided flow sends every line (T43-E62).
 - **`print_files` prints a `Files as:` line also when no episodes point was asked** (a mapped disc held for a track
-  reason), which is informational only (`lazymkvctl` Minor 4). The owner's reading of a real sheet should look at it.
+  reason), which is informational only (`lazymkvctl` Minor 4). The owner's reading of 2026-12-17 named no sentence of
+  it as wrong.
 - **Gaps of the stand-ins (tests Minor 1, 6, 7, 8).** `a_sheet_asked_with_nothing_fetches_nothing` cannot fail on its
   stand-in, because the job's lookups already hold the show and season, so T43-R22 is unpinned end to end; no whole-job
   test shows a grouped track point on a real document, since the stand-in's titles carry one audio track each; the
@@ -1142,7 +1164,7 @@ discs are pull request 5's (design part 15.2). The scans captured for the menu w
   `makemkvcon64.json` copies of `tv-unknown-season-d2` and `tv-unknown-season` repeat earlier folders' answers and
   nothing keeps them in step.
 - **A job answered on this version cannot be read by the version before.** Its plan has `kind_source` `owner`, which the
-  earlier engine cannot read. For the owner's reading on the mini PC: such a job is discarded before the earlier version
+  earlier engine cannot read. For a reading on the mini PC: such a job is discarded before the earlier version
   is put back, or this version stays.
 - **A test-kit gap.** The lookup guard waits for `tmdb movie/<id>` while the engine writes `tmdb-replaced movie/<id>`
   (pull request 2's T42-E9), so a film's TMDb record can be recorded only inside the one test that needs it (T43-E52).
@@ -1197,8 +1219,8 @@ Pull request 4 (design part 14 item 4: cuts and leftovers):
   has no show, and `lazymkvctl` asks such a job no season and no second sheet.
 
 Pull request 5 (design part 15.2, acceptance on real discs): what this pull request could not show on stand-ins. The
-measured order on a real unknown disc, the reading of one real TV sheet (question 3) if it has not been made by then,
-and a fix-after on a filed TV job with Jellyfin checked.
+measured order on a real unknown disc (the reading of one real TV sheet, question 3, was made on 2026-12-17), and a
+fix-after on a filed TV job with Jellyfin checked.
 
 Not in this pull request, by the plan's "Not in this plan": a show's number of seasons on the identity list (T43-R9),
 editing a stored session by hand, and reading subtitle dialogue to tell episodes apart.
@@ -1341,3 +1363,16 @@ Nothing certain or likely was found. One thing is possible: `remove_emptied`'s u
 succeed at once, which a scanner holding a fresh folder open could make fail by chance.
 
 A push cancels a running CI, so nothing is pushed while one runs.
+
+### CI's second run (2026-12-17, on `e6cff3a`)
+
+CI's second run was on the pull request's head `e6cff3a`, after `3fadb39` had fixed the two Windows tests.
+
+| System | Passed | Failed | Ignored |
+|---|---|---|---|
+| windows-latest | 5425 | 0 | 14 |
+| ubuntu-24.04 | 5366 | 0 | 5 |
+| macos-latest | cancelled, no runner took the job | | |
+
+The macOS job was cancelled because no runner took it. No step ran, so it is not a test failure. Pull request 74 was
+squash-merged by the owner on 2026-12-17 as main `617fa57`.
