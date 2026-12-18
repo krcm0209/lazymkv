@@ -1,14 +1,15 @@
 # Phase 4, an extra pull request: a title that is not an episode is suggested as not wanted
 
 These are the notes of the extra pull request that sits between pull requests 3 and 4 of phase 4, branch
-`claude/phase-4-tv-extra-suggestion`. It was cut from main `617fa57` (pull request 3, krcm0209/lazymkv#74, squash merged
-on 2026-12-17). The plan is `docs/superpowers/plans/2026-12-17-phase-4-tv-titles-left-out.md` ("the plan"), commit
-`1ed8c40`, and the four task commits end at `a7c4c09`. The fix wave after the whole-branch review is `77184e5`. The
-design is `docs/superpowers/specs/2026-12-15-phase-4-design.md` ("the design"), part 8.3 and its call Z4-5, which this
-pull request amends. The notes of the pull request before are `docs/phase4/tv-on-the-sheet.md`. These notes are written
-for the owner and for whoever builds pull request 4. "Ruling" below means a decision with its reason and its cost if it
-is wrong. The plan's rulings are named LO-R1 to LO-R9, the pre-flight rulings PF-1 to PF-3, and the rulings made while
-the work ran LO-E1 to LO-E22. The work was recorded in a build ledger in the git-ignored folder
+`claude/phase-4-tv-extra-suggestion`, pull request krcm0209/lazymkv#75 (opened as a draft on 2026-12-17). It was cut
+from main `617fa57` (pull request 3, krcm0209/lazymkv#74, squash merged on 2026-12-17). The plan is
+`docs/superpowers/plans/2026-12-17-phase-4-tv-titles-left-out.md` ("the plan"), commit `1ed8c40`, and the four task
+commits end at `a7c4c09`. The fix wave after the whole-branch review is `77184e5`. The design is
+`docs/superpowers/specs/2026-12-15-phase-4-design.md` ("the design"), part 8.3 and its call Z4-5, which this pull
+request amends. The notes of the pull request before are `docs/phase4/tv-on-the-sheet.md`. These notes are written for
+the owner and for whoever builds pull request 4. "Ruling" below means a decision with its reason and its cost if it is
+wrong. The plan's rulings are named LO-R1 to LO-R9, the pre-flight rulings PF-1 to PF-3, and the rulings made while the
+work ran LO-E1 to LO-E22. The work was recorded in a build ledger in the git-ignored folder
 `.superpowers/sdd/2026-12-17-phase-4-tv-titles-left-out/`; these notes carry everything of it that matters.
 
 The owner said "Yes, plan it" on 2026-12-17, and "Yes, as recommended" to the plan's six questions the same day (they
@@ -18,8 +19,10 @@ The plan's "Review Focus" list names five points the build had to pin: a plan ti
 inspection and hold (1); a job held by the earlier build (2); a disc where every title would be left out (3); no TMDb,
 or a season TMDb does not list (4); and a filed job answered again (5).
 
-CI: not yet run. Nothing of this branch is pushed as these notes are written; the counts are added here once the
-pull request's CI has ended.
+CI: the pull request's first run, on `1c53224` (2026-12-17), ended green on all three systems. Windows: 5478 passed, 0
+failed, 14 ignored. Ubuntu: 5419 passed, 0 failed, 5 ignored. macOS: 5369 passed, 0 failed, 5 ignored (it got a runner
+this time). Windows and Ubuntu each count 53 more than pull request 74's second run did, the 53 tests this pull request
+adds. The Release workflow and the repository's guards passed too.
 
 ## The whole-branch review
 
@@ -104,6 +107,15 @@ episode. A picture lower than the disc's highest marked a non-episode 332 times 
 below half the median marked a non-episode 342 times and an episode 11 times. A differing count of audio tracks marked
 467 and 953, and of subtitle tracks 392 and 422. The track counts were wrong more often than right, so they were no
 candidate.
+
+### The same sheet on this pull request's code (2026-12-18)
+
+The held job's folder had been fetched to a private folder on 2026-12-17. `lazymkv-dev sheet` built the job's sheet
+again from that folder on the Mac, on this branch at `1c53224`, with no install and nothing written to the mini PC. The
+feature's row reads `not wanted?` with `smaller picture than the other titles`. The three episodes are suggested as
+episodes 1, 2 and 3, and none carries `length does not fit`. The count line reads `1 title looks like a special feature
+and is suggested as not wanted.` The command knows no staged file, so this sheet has no `To check one, play it from:`
+line; the engine's own sheet has it. The sheet's text is kept private.
 
 ## The two rules in plain words
 
