@@ -390,6 +390,32 @@ fn review_over_the_test_pipe_files_two_editions() {
     assert_eq!(review["overrides"]["titles"], titles, "{review}");
 }
 
+/// Phase 4 design part 9 (T44-R7) over the test pipe: `lazymkvctl review JOB` at a terminal on two unnamed rivals of
+/// which title 0 fits TMDb's 119 minutes and title 1 runs 9 minutes longer. Enter takes the proposed film, Enter takes
+/// the proposed cut and asks its name at once, `Extended Cut` is typed, then `y`; the job files the two editions.
+#[test]
+fn review_over_the_test_pipe_takes_the_proposed_film_and_cut() {
+    let harness = engine_over(&["movie-direct", "movie-direct-rivals", "movie-direct-rivals-longer"]);
+    let id = common::held(&harness, "movie-direct");
+    harness.settle();
+    let (code, out, err) = ctl_as(&harness, &["review", id.as_str()], b"\n\nExtended Cut\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.contains("One point needs your answer."), "{out}");
+    assert!(out.contains("title t00-00800 is:  f the film   c a named cut   n not wanted     [Enter = f]"), "{out}");
+    assert!(out.contains("title t01-00801 is:  f the film   c a named cut   n not wanted     [Enter = c]"), "{out}");
+    let asked = out.split("[Enter = c]").nth(1).unwrap_or("");
+    assert!(asked.trim_start().starts_with("Name of this cut, 1 to 32 characters"), "the name is asked at once: {out}");
+    assert!(out.ends_with("Accepted. The job is queued to file; watch it with: lazymkvctl watch\n"), "{out}");
+    filed(&harness, &id);
+    assert_eq!(
+        library_folder(&harness, RIVALS),
+        [format!("{RIVALS} - 1080p Extended Cut.mkv"), format!("{RIVALS} - 1080p Theatrical Cut.mkv")]
+    );
+    let review = json_of(&fs::read_to_string(harness.job_dir(&id).join("review.json")).unwrap());
+    let titles = json!([{"title": 0, "role": "feature"}, {"title": 1, "role": "cut", "edition": "Extended Cut"}]);
+    assert_eq!(review["overrides"]["titles"], titles, "{review}");
+}
+
 /// The name the identity test searches TMDb for, and TMDb's made-up answer: one film and one TV show.
 const SEARCHED: &str = "made up film";
 const SEARCH_ANSWER: &str = r#"{"page": 1, "results": [

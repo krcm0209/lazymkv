@@ -14,6 +14,7 @@ use lazymkv_core::lookup::{IdentityStep, Kind};
 use lazymkv_core::plan::{Mode, Plan, PlannedRole, PlannedTitle};
 use lazymkv_core::record::{FiledFile, JobRecord};
 use lazymkv_core::review::{Note, ReviewReason};
+use lazymkv_core::review_cuts::TmdbDiff;
 use lazymkv_core::review_doc::{IdentityCandidate, ItemKind, PointKind, ReviewDoc};
 use lazymkv_engine::testkit::Harness;
 use lazymkv_platform::Reach;
@@ -431,6 +432,45 @@ fn an_approval_as_it_stands_holds_two_rivals_again() {
     assert!(again.contains(&ReviewReason::PathCollision), "{again:?}");
     assert!(film_folder(&h).is_empty());
     assert!(!h.library().join("Synthetic Movie (2001) {tmdb-900001}").exists());
+}
+
+/// `movie-direct-rivals` with its second title 2:08:00: two rivals of which only title 0 (1:59:10) fits the film's
+/// 119 minutes on TMDb.
+const LONGER_RIVALS: [&str; 3] = ["movie-direct", "movie-direct-rivals", "movie-direct-rivals-longer"];
+
+/// Phase 4 design part 9 (T44-R1 to R6): two unnamed rivals, one of which fits TMDb's running time, are both ripped
+/// and the job is held once. The review proposes title 0 as the film (0 minutes from TMDb's 119) and title 1 as a
+/// named cut (9 minutes longer); the approval naming the film and the cut Extended Cut files two editions under one
+/// film folder, and the remembered file holds both roles.
+#[test]
+fn two_unnamed_rivals_are_proposed_named_and_filed() {
+    let h = harness(&LONGER_RIVALS);
+    let id = held(&h, "movie-direct");
+    assert_eq!(keys(&plan_of(&h, &id)), ["t00-00800", "t01-00801"]);
+    assert!(ripped(&h, &id, "t00-00800", "title_t00.mkv"));
+    assert!(ripped(&h, &id, "t01-00801", "title_t01.mkv"));
+    let rips = h.spawns().into_iter().filter(|spawn| {
+        let makemkvcon = spawn.program.file_stem().is_some_and(|stem| stem == "makemkvcon64");
+        makemkvcon && spawn.args.iter().any(|arg| arg == "mkv")
+    });
+    assert_eq!(rips.count(), 2, "the disc is ripped twice, once per title");
+    let reasons = held_once_for(&h, &id);
+    assert!(reasons.contains(&ReviewReason::TitleAmbiguous), "{reasons:?}");
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let doc: ReviewDoc = serde_json::from_value(c.ok("review", json!({"job": id}))).expect("a review document");
+    let item = |key: &str| {
+        let shown = doc.titles.iter().find(|shown| shown.key == key).unwrap_or_else(|| panic!("{key}: {doc:?}"));
+        let item = shown.items.iter().find(|item| item.kind == ItemKind::Title).expect("a title item");
+        (item.proposed.clone(), item.tmdb_diff.clone())
+    };
+    let diff = |minutes| Some(TmdbDiff { minutes, tmdb_minutes: 119 });
+    assert_eq!(item("t00-00800"), (Some("feature".to_string()), diff(0)));
+    assert_eq!(item("t01-00801"), (Some("cut".to_string()), diff(9)));
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": film_and_cut()}));
+    filed(&h, &id);
+    assert_two_editions(&h, &id);
+    assert_eq!(review_reasons(&h, &id).len(), 1, "the job was held once");
 }
 
 /// T43-R12 (phase 4 pull request 3, Task 5): an unmapped TV job whose lines are suggestions refuses an approval as
