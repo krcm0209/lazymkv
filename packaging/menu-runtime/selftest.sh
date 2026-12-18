@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# The menu runtime's self-test: checks the menu_runtime block of the tool manifest, the pins from which CI builds
+# the menu driver and the two Java archives of libbluray. The block must name each source's version, address and
+# SHA-256 (Secure Hash Algorithm 256) value consistently, pin the build machine and its packages, and record the
+# built files either all or not at all. The four cross-compiler packages (the C compiler, the linker tools and the
+# two Windows header and runtime packages) must be pinned to exactly the versions the FFmpeg build pins, so that
+# both builds use one compiler; the self-test fails when the two blocks disagree on any of them.
+# Each case is one jq program over the manifest that prints nothing when the case holds and one line naming what is
+# wrong, with the value found, when it does not. The self-test stops at the first failing case. It needs only bash
+# and jq.
+# MANIFEST names the manifest (default packaging/tools.json, found from this script's own folder).
+# Prints "menu-runtime self-test: 5 passed" and exits 0 when every case passes; else prints
+# "menu-runtime self-test: case <n> failed: <what is wrong>" on stderr and exits 1.
+# Usage: bash packaging/menu-runtime/selftest.sh
+set -euo pipefail
+[ "$#" -eq 0 ] || { echo "usage: bash packaging/menu-runtime/selftest.sh" >&2; exit 2; }
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+manifest="${MANIFEST:-$here/../tools.json}"
+
+command -v jq >/dev/null 2>&1 || { echo "menu-runtime self-test: jq is not on PATH" >&2; exit 2; }
+[ -f "$manifest" ] || { echo "menu-runtime self-test: the manifest $manifest is not a file" >&2; exit 2; }
+
+passed=0
+# check <jq program>: the program prints nothing when the case holds, else one line saying what is wrong.
+check() {
+  local problem
+  # A missing menu_runtime block makes the programs below fail with a null error; say that plainly.
+  if ! jq -e '.menu_runtime | type == "object"' "$manifest" >/dev/null 2>&1; then
+    problem="the manifest has no menu_runtime block"
+  else
+    problem="$(jq -r "$1" "$manifest" | tr -d '\r')"
+  fi
+  if [ -n "$problem" ]; then
+    echo "menu-runtime self-test: case $((passed + 1)) failed: $problem" >&2
+    exit 1
+  fi
+  passed=$((passed + 1))
+}
+
+# 1. Each source's address ends with its name and version; each SHA-256 value is 64 lower-case hex digits.
+check '
+  .menu_runtime as $m
+  | ( ($m.libbluray.url | endswith("libbluray-" + $m.libbluray.version + ".tar.xz")) as $a
+    | ($m.freetype.url | endswith("freetype-" + $m.freetype.version + ".tar.xz")) as $b
+    | if $a | not then "libbluray.url is \($m.libbluray.url), which does not end with libbluray-\($m.libbluray.version).tar.xz"
+      elif $b | not then "freetype.url is \($m.freetype.url), which does not end with freetype-\($m.freetype.version).tar.xz"
+      else empty end ),
+    ( ["libbluray", "freetype"][] as $k
+      | $m[$k].sha256
+      | select((type == "string" and test("^[0-9a-f]{64}$")) | not)
+      | "\($k).sha256 is \(tojson), not 64 lower-case hex digits" )'
+
+# 2. The runner is the one the FFmpeg build uses; every package entry is name=version and no package is listed twice.
+check '
+  .menu_runtime as $m
+  | ( if $m.runner == "ubuntu-24.04" then empty else "runner is \($m.runner | tojson), not \"ubuntu-24.04\"" end ),
+    ( $m.apt[] | select((type == "string" and test("^[^=[:space:]]+=[^=[:space:]]+$")) | not)
+      | "the apt entry \(tojson) is not of the form name=version" ),
+    ( [$m.apt[] | strings | split("=")[0]] | group_by(.)[] | select(length > 1)
+      | "the apt package \(.[0]) is listed \(length) times" )'
+
+# 3. The four cross-compiler pins are the FFmpeg build's own, string for string.
+check '
+  .ffmpeg.apt as $f | .menu_runtime.apt as $m
+  | ["gcc-mingw-w64-x86-64-win32", "binutils-mingw-w64-x86-64", "mingw-w64-x86-64-dev", "mingw-w64-common"][] as $n
+  | ([$f[] | select(startswith($n + "="))] | first) as $want
+  | ([$m[] | select(startswith($n + "="))] | first) as $got
+  | select($got != $want)
+  | "the cross-compiler pin for \($n) is \($got | tojson) in menu_runtime.apt but \($want | tojson) in ffmpeg.apt"'
+
+# 4. The two OpenJDK packages are pinned to the same version.
+check '
+  [.menu_runtime.apt[] | select(startswith("openjdk-17-jdk-headless=") or startswith("openjdk-17-jre-headless="))]
+  | if length != 2 then "expected the entries openjdk-17-jdk-headless and openjdk-17-jre-headless, found \(tojson)"
+    elif (map(split("=")[1]) | unique | length) != 1 then "the openjdk-17 entries differ in version: \(tojson)"
+    else empty end'
+
+# 5. built.files names exactly the three built files, each null or a SHA-256 value, and all three null or none.
+check '
+  .menu_runtime as $m
+  | ["menu-drive.exe", "java/libbluray-j2se-\($m.libbluray.version).jar",
+     "java/libbluray-awt-j2se-\($m.libbluray.version).jar"] as $want
+  | ($m.built.files // {}) as $files
+  | if ($files | keys | sort) != ($want | sort)
+    then "built.files has the keys \($files | keys | tojson), expected \($want | sort | tojson)"
+    elif [$files[] | select(. != null and ((type == "string" and test("^[0-9a-f]{64}$")) | not))] | length > 0
+    then "built.files holds a value that is neither null nor 64 lower-case hex digits: \($files | tojson)"
+    elif ([$files[] | select(. == null)] | length) as $n | $n != 0 and $n != 3
+    then "built.files has \([$files[] | select(. == null)] | length) of 3 values null; all or none must be: \($files | tojson)"
+    else empty end'
+
+echo "menu-runtime self-test: $passed passed"
