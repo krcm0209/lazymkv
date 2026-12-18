@@ -17,6 +17,7 @@ use common::{
 use lazymkv_core::ipc::Reply;
 use lazymkv_core::job::{Event, Held, State};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+use lazymkv_core::plan::KindSource;
 use lazymkv_core::record::TuningCopy;
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::{answers_of, ReviewDoc};
@@ -186,6 +187,49 @@ fn a_lookup_pending_job_compares_its_identity_only_through_the_relays_words() {
     h.scan_waits_for_lookups(false);
     let (h, id) = settled(h, "Filed");
     let (plan, decided) = outputs(&h, &id, &[KEY]);
+    let pending = "the job was planned with a lookup pending: only the plan's identity is compared (design part 12.7)";
+    assert_eq!(
+        compared(&h, &id, &plan, &decided, &[KEY]),
+        (0, format!("{pending}\ncompare-job: no difference\n"), String::new())
+    );
+}
+
+/// T44-R15 (Z4-33): the kind of `movie-direct`'s one-title disc comes from structure and the one fitting TMDb match.
+/// Planned with nothing pending the match gives it (`tmdb_match`, no mark), and the relay's words hold `--planned`,
+/// which changes nothing. Planned while TheDiscDB's answer is late the match could not be read: the job's plan has
+/// structure's source and the mark, and the replay, told so by `--planned`, reads no match either though the late
+/// answers are now in the folder, so the saved plan has the same source and mark and `compare-job` finds no
+/// difference.
+#[test]
+fn a_replay_follows_the_plans_record_of_a_kind_lookup_that_was_pending() {
+    let kind_of = |plan: &Value| {
+        let evidence = &plan["evidence"]["kind_lookup_pending"];
+        (plan["kind_source"].clone(), evidence.as_bool().unwrap_or(false))
+    };
+    let planned_words = |h: &Harness, id: &str, words: &[String]| {
+        let state = h.job_dir(id).join("state.json").display().to_string();
+        let at = words.iter().position(|word| word == "--planned");
+        assert_eq!(at.map(|at| &words[at + 1]), Some(&state), "{words:?}");
+    };
+    let (h, id) = filed_with_copy(&[], "Filed");
+    let record = h.record(&id).plan.expect("a plan");
+    assert_eq!((record.kind_source, record.evidence.kind_lookup_pending), (KindSource::TmdbMatch, false));
+    let (plan, decided) = outputs(&h, &id, &[KEY]);
+    let (saved_plan, _) = saved(&h, &id, &["plan", "--job", &id], "again-plan.json");
+    let value: Value = serde_json::from_slice(&fs::read(&saved_plan).unwrap()).unwrap();
+    assert_eq!(kind_of(&value["plan"]), (json!("tmdb_match"), false));
+    planned_words(&h, &id, &last_words(&h));
+    assert_eq!(compared(&h, &id, &plan, &decided, &[KEY]), no_difference());
+
+    let h = harness(&["movie-direct-lookup-late"]);
+    h.scan_waits_for_lookups(false);
+    let (h, id) = settled(h, "Filed");
+    let record = h.record(&id).plan.expect("a plan");
+    assert_eq!((record.kind_source, record.evidence.kind_lookup_pending), (KindSource::Default, true));
+    let (plan, decided) = outputs(&h, &id, &[KEY]);
+    let value: Value = serde_json::from_slice(&fs::read(&plan).unwrap()).unwrap();
+    assert_eq!(kind_of(&value["plan"]), (json!("default"), true), "the replay reads no match the plan could not");
+    planned_words(&h, &id, &only_words(&decided).to_vec());
     let pending = "the job was planned with a lookup pending: only the plan's identity is compared (design part 12.7)";
     assert_eq!(
         compared(&h, &id, &plan, &decided, &[KEY]),

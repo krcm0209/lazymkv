@@ -300,10 +300,13 @@ pub(crate) fn put_back_with(
 /// (`REVIEW_FILE`, as `--overrides`; phase 3 design, part 6.4), the job's record `state.json` (as `--again`, whose
 /// plan is the earlier plan when the answers change the plan; T34-R6) and `sessions.json` (as `--sessions`; T42-R20),
 /// each its absolute path in the job folder, given only when the file exists. A `sessions.json` that does not read
-/// (`read_sessions`) is left out, as a session is advice only (Z4-2): no job fails for it. The `command` relay gives
+/// (`read_sessions`) is left out, as a session is advice only (Z4-2): no job fails for it. The same `state.json` is
+/// also `planned` (as `--planned`; T44-R15) when it holds a plan, so a replay follows the plan's record of a kind
+/// lookup that was pending, with or without answers. The `command` relay gives
 /// the child the same files (design part 9.5), `state.json` only once phase 3 pull request 4's Task 14 hands it on.
 /// Def: T24, P3-T7. Use: T24, T3-22, P3-T8, P3-T12, P3-T16.
-/// Changed: phase 3 pull request 4, Task 7 (`again`); phase 4 pull request 2 (`sessions`).
+/// Changed: phase 3 pull request 4, Task 7 (`again`); phase 4 pull request 2 (`sessions`); phase 4 pull request 4
+/// (`planned`).
 pub(crate) fn replay_options(job_dir: &Path) -> PlanOptions {
     let given = |name: &str| Some(job_dir.join(name)).filter(|path| path.is_file());
     PlanOptions {
@@ -314,7 +317,15 @@ pub(crate) fn replay_options(job_dir: &Path) -> PlanOptions {
         overrides: given(REVIEW_FILE),
         again: given(STATE_FILE),
         sessions: given(SESSIONS_COPY).filter(|path| read_sessions(&Ctx::from_process(), path).is_ok()),
+        planned: given(STATE_FILE).filter(|path| holds_a_plan(path)),
     }
+}
+
+/// Whether the state file `path` holds a plan (a `plan` key that is not null). A file that does not read or parse holds
+/// none, so no replay is given a file `--planned` would refuse. Def: phase 4 pull request 4. Use: `replay_options`.
+fn holds_a_plan(path: &Path) -> bool {
+    let value: Option<serde_json::Value> = fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    value.and_then(|value| value.get("plan").map(|plan| !plan.is_null())).unwrap_or(false)
 }
 
 /// The plan made again from the job's saved answers (phase 3 design, part 6.5; T34-R6), when they change the plan
@@ -1281,6 +1292,24 @@ mod tests {
     use lazymkv_core::naming::join;
     use lazymkv_core::record::{JobRecord, TitleRecord, JOB_FORMAT};
     use lazymkv_core::testsupport::{Scratch, ScratchExt};
+
+    /// T44-R15: the job's state.json is `planned` when it holds a plan, and `again` as before.
+    #[test]
+    fn a_job_state_file_is_planned_only_when_it_holds_a_plan() {
+        let s = Scratch::new("replay-planned");
+        let given = |name: &str, text: &str| {
+            s.write(&format!("{name}/state.json"), text);
+            replay_options(&s.0.join(name))
+        };
+        let state = |name: &str| s.0.join(name).join("state.json");
+        let with_plan = given("plan", r#"{"plan": {}}"#);
+        assert_eq!((with_plan.planned, with_plan.again), (Some(state("plan")), Some(state("plan"))));
+        for (name, text) in [("null", r#"{"plan": null}"#), ("none", "{}"), ("junk", "not json")] {
+            let options = given(name, text);
+            assert_eq!((options.planned, options.again), (None, Some(state(name))), "{name}");
+        }
+        assert_eq!(replay_options(&s.0.join("absent")).planned, None);
+    }
 
     /// Z4-2, T42-R20: a job folder's sessions.json that does not read is left out of the replay, so no job fails.
     #[test]

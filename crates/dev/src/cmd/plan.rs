@@ -1,7 +1,7 @@
 //! `lazymkv-dev plan <slug|recording dir|scan file> [--evidence DIR] [--settings FILE] [--tmdb-search FILE]
-//! [--tmdb-record FILE] [--remembered FILE] [--overrides FILE] [--again FILE] [--sessions FILE]` (ruling RP14 of the
-//! phase 1 plan; port spec 3.4): the disc phase of the design spec's 6.1 step 5 for one recording or one pinned
-//! TheDiscDB scan log, printed as one JSON document, `PlanDoc`: the slug or path, the inputs found, the settings in
+//! [--tmdb-record FILE] [--remembered FILE] [--overrides FILE] [--again FILE] [--sessions FILE] [--planned FILE]`
+//! (ruling RP14 of the phase 1 plan; port spec 3.4): the disc phase of the design spec's 6.1 step 5 for one recording
+//! or one pinned TheDiscDB scan log, printed as one JSON document, `PlanDoc`: the slug or path, the inputs found, the settings in
 //! force (spec 14) with their problems, and the `Plan` of `lazymkv_core::plan::plan` (the identity of 8.1, the kind of
 //! 8.2, the titles of 8.3 to 8.5, the mode of 6.2 and 6.3, the identity and title confidences and the review reasons of
 //! 8.8). A recording is read from its scan.txt, meta.json, nav/BDMV/META/DL/bdmt_*.xml, thediscdb-hash.json,
@@ -29,6 +29,10 @@
 //! season sessions the job was planned with, handed to the planner as `PlanInputs.sessions` (`read_sessions`). It is
 //! read strictly, and a file that is missing, has another format or holds anything that is not a session exits 2
 //! naming the file.
+//!
+//! Phase 4 pull request 4 (T44-R15, Z4-33) adds `--planned FILE`: a job's state.json, from which the plan's mark of a
+//! kind lookup that was pending (`PlanEvidence.kind_lookup_pending`) is read (`read_planned_mark`) and handed to the
+//! planner as `LookupInputs.kind_match_closed`, so a replay reads no TMDb match the job's plan could not read.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -152,6 +156,11 @@ pub struct PlanOptions {
     /// A job folder's sessions.json: the season sessions the plan is made with (phase 4 design, part 7.3; T42-R10,
     /// T42-R20), read by `read_sessions`. Without it the planner is given no session. Def: phase 4 pull request 2.
     pub sessions: Option<PathBuf>,
+    /// A job's state.json: when its plan carries the mark of a kind lookup that was pending (`PlanEvidence.
+    /// kind_lookup_pending`, T44-R12), the plan reads no TMDb match for the disc's kind and sets the mark again
+    /// (`LookupInputs.kind_match_closed`), so a replay follows what the job's plan could not read (T44-R15, Z4-33).
+    /// A state.json without a plan, or whose plan has no mark, changes nothing. Def: phase 4 pull request 4.
+    pub planned: Option<PathBuf>,
 }
 
 /// What a recording or a pinned log gives before the option files: the document's inputs and the parsed answers.
@@ -246,6 +255,10 @@ pub fn plan_doc(ctx: &Ctx, source: &PlanSource<'_>, options: &PlanOptions) -> Re
         Some(path) => read_sessions(ctx, path)?,
         None => Vec::new(),
     };
+    let kind_match_closed = match &options.planned {
+        Some(path) => read_planned_mark(ctx, path)?,
+        None => false,
+    };
     let name = disc_name(found.bdmt_name.as_deref(), found.disc.volume_label.as_deref());
     let record = given_record.as_ref().map(|(_, record)| record).or(found.recorded.as_ref());
     let library = LibraryFacts::default();
@@ -267,7 +280,7 @@ pub fn plan_doc(ctx: &Ctx, source: &PlanSource<'_>, options: &PlanOptions) -> Re
             tmdb_pending: (found.tmdb_pending && given_record.is_none()) || found.other_tmdb_pending,
             remembered: None,
             reviewed: None,
-            kind_match_closed: false,
+            kind_match_closed,
         },
         remembered: remembered.as_ref().map(|(_, remembered)| remembered),
         overrides: overrides.as_ref(),
@@ -629,6 +642,17 @@ fn read_earlier(ctx: &Ctx, path: &Path) -> Result<Plan, Refused> {
     }
 }
 
+/// `--planned FILE` (T44-R15): whether the plan of a job's state.json carries the mark of a kind lookup that was
+/// pending (`PlanEvidence.kind_lookup_pending`, T44-R12). A state.json without a plan, or whose plan has no mark, is
+/// false; a file that is missing or does not parse exits 2 naming it, as `--again`'s does. Def: phase 4 pull request 4.
+fn read_planned_mark(ctx: &Ctx, path: &Path) -> Result<bool, Refused> {
+    let (shown, text) = option_text(ctx, path)?;
+    let value: serde_json::Value = serde_json::from_str(&text).map_err(|error| refused(format!("{shown}: {error}")))?;
+    let evidence = value.get("plan").and_then(|plan| plan.get("evidence"));
+    let mark = evidence.and_then(|evidence| evidence.get("kind_lookup_pending"));
+    Ok(mark == Some(&serde_json::Value::Bool(true)))
+}
+
 /// A TMDb record answer (8.1): `/movie/{id}` when the object has a non-null `title`, else `/tv/{id}`. Err is the
 /// parser's sentence, prefixed by `shown`. Def: T15. Use: T15, T20.
 pub(crate) fn parse_record(text: &str, shown: &str) -> Result<TmdbRecord, String> {
@@ -710,13 +734,14 @@ const NAME: &str = "plan";
 /// command takes (port spec 3.4).
 const USAGE: &str = "plan <slug|recording dir|scan file> [--evidence DIR] [--settings FILE] [--tmdb-search FILE] \
                      [--tmdb-record FILE] [--remembered FILE] [--overrides FILE] [--again FILE] \
-                     [--sessions FILE]";
+                     [--sessions FILE] [--planned FILE]";
 /// plan's long flags, as parse_args declares them; lazymkvctl reads a relayed plan's words with them (V10's ruling).
 /// `--overrides` is phase 3's (phase 3 design, part 6.4), `--again` pull request 4's (T34-R6) and `--sessions` phase
-/// 4's (T42-R20). Def: T15, PR #14 review round 1 (V10), P3-T7. Use: T15, PR #14 review round 1 (V10), P3-T8, P3-T12,
-/// P3-T16.
-pub const FLAGS: [&str; 8] = [
+/// 4's (T42-R20), `--planned` phase 4 pull request 4's (T44-R15). Def: T15, PR #14 review round 1 (V10), P3-T7. Use:
+/// T15, PR #14 review round 1 (V10), P3-T8, P3-T12, P3-T16.
+pub const FLAGS: [&str; 9] = [
     "--evidence", "--settings", "--tmdb-search", "--tmdb-record", "--remembered", "--overrides", "--again", "--sessions",
+    "--planned",
 ];
 /// What -h prints after the usage line.
 const HELP: &str = "
@@ -736,10 +761,13 @@ arguments:
   --again FILE          a job's state.json: when the answers give an identity, a season or a title role, the plan
                         is made again from its plan, and every ripped title keeps its key (phase 3 design, 6.5)
   --sessions FILE       a job's sessions.json: the season sessions the plan is made with (phase 4 design, 7.3)
+  --planned FILE        a job's state.json: when its plan was made with a kind lookup pending, this plan reads no
+                        TMDb match for the kind either and records the same (phase 4 design, 17)
 
 exit status: 0 when the plan is printed, with or without review reasons or settings problems; 2 for an argument
 error, a scan that cannot be read, typed or planned, a lookup, settings, TMDb, remembered or review file that
-cannot be read or does not parse (or is a review file of another format), a sessions file that is missing, of
+cannot be read or does not parse (or is a review file of another format), a planned file that cannot be read
+or does not parse, a sessions file that is missing, of
 another format or holds anything but sessions, or a remembered decision for another disc; 3 when a TMDb copy of
 the folder is more than six months old and cannot be fetched again (TMDB_TOKEN unset, or the fetch failed;
 design part 8.4, K15); an engine job folder is read as it is; 3 when a slug is given and the evidence clone is
@@ -764,13 +792,16 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
     let overrides = parsed.flag("--overrides")?.map(PathBuf::from);
     let again = parsed.flag("--again")?.map(PathBuf::from);
     let sessions = parsed.flag("--sessions")?.map(PathBuf::from);
+    let planned = parsed.flag("--planned")?.map(PathBuf::from);
     let words = parsed.positionals()?;
     match words.as_slice() {
         [] => Err("the following arguments are required: source".to_string()),
         [source] => Ok(Parsed {
             source: source.clone(),
             evidence,
-            options: PlanOptions { settings, tmdb_search, tmdb_record, remembered, overrides, again, sessions },
+            options: PlanOptions {
+                settings, tmdb_search, tmdb_record, remembered, overrides, again, sessions, planned,
+            },
         }),
         [_, rest @ ..] => Err(format!("unrecognized arguments: {}", rest.join(" "))),
     }
@@ -1688,6 +1719,78 @@ mod tests {
         assert_eq!(doc.plan.reviews, vec![ReviewReason::IdentityAmbiguous]);
     }
 
+    /// The search and record of the made-up film, as the lookups answer, beside a scan only recording `rec`.
+    fn film_with_its_match(tmp: &Scratch) -> PlanOptions {
+        scan_only(tmp, "rec");
+        tmp.write("search.json", search_json(&[("movie", 6537, "Made Up Film", "Pelicula Inventada", "2007-05-20")]));
+        let film = tmdb_movie_json(6537, "Made Up Film", "Pelicula Inventada", "2007-05-20", "es", Some(100));
+        tmp.write("movie.json", film);
+        PlanOptions {
+            tmdb_search: Some(PathBuf::from("search.json")),
+            tmdb_record: Some(PathBuf::from("movie.json")),
+            ..PlanOptions::default()
+        }
+    }
+
+    /// A state.json whose plan is the recording's plan with the mark of a kind lookup that was pending, or without it.
+    fn state_with_plan(tmp: &Scratch, name: &str, marked: bool) {
+        let mut plan = planned(tmp, &PlanOptions::default()).plan;
+        plan.evidence.kind_lookup_pending = marked;
+        tmp.write(name, serde_json::json!({"plan": plan}).to_string());
+    }
+
+    /// T44-R15 (Z4-33): `--planned` of a state.json whose plan has the mark closes the kind's match, so the plan has
+    /// structure's kind and the mark again; without the flag, with a plan without the mark, or with no plan at all the
+    /// match gives the kind.
+    #[test]
+    fn planned_closes_the_kinds_match_when_the_plan_has_the_mark() {
+        let tmp = Scratch::new("plan-planned");
+        let options = film_with_its_match(&tmp);
+        state_with_plan(&tmp, "marked.json", true);
+        state_with_plan(&tmp, "unmarked.json", false);
+        tmp.write("empty.json", "{}");
+        tmp.write("null.json", "{\"plan\": null}");
+        let open = planned(&tmp, &options).plan;
+        assert_eq!((open.kind_source, open.evidence.kind_lookup_pending), (KindSource::TmdbMatch, false));
+        let with = |file: &str| {
+            planned(&tmp, &PlanOptions { planned: Some(PathBuf::from(file)), ..options.clone() }).plan
+        };
+        let closed = with("marked.json");
+        assert_eq!((closed.kind, closed.kind_source), (Kind::Movie, KindSource::Default));
+        assert!(closed.evidence.kind_lookup_pending);
+        assert!(closed.evidence.sentences.contains(&lazymkv_core::plan::KIND_LOOKUP_PENDING.to_string()));
+        for file in ["unmarked.json", "empty.json", "null.json"] {
+            assert_eq!(with(file), open, "{file}");
+        }
+    }
+
+    /// T44-R15: a `--planned` file that cannot be read or parsed is refused with exit 2, as `--again`'s is.
+    #[test]
+    fn a_planned_file_that_does_not_read_exits_2() {
+        let tmp = Scratch::new("plan-planned-bad");
+        let options = film_with_its_match(&tmp);
+        let with = |file: &str| PlanOptions { planned: Some(PathBuf::from(file)), ..options.clone() };
+        assert_eq!(
+            refusal(&tmp, &with("missing.json")),
+            Refused { code: 2, line: "[Errno 2] No such file or directory: 'missing.json'".to_string() }
+        );
+        tmp.write("bad.json", "not json");
+        let refused = refusal(&tmp, &with("bad.json"));
+        assert_eq!(refused.code, 2);
+        assert!(refused.line.starts_with("bad.json: "), "{}", refused.line);
+        // As the command: the usage text names the option, and the refusal is printed under the command's name.
+        let ctx = Ctx::for_test(&tmp.0);
+        let (code, out, err) = crate::testutil::call(run, &ctx, &["rec", "--planned", "missing.json"]);
+        assert_eq!(
+            (code, out.as_str(), err.as_str()),
+            (2, "", "lazymkv-dev plan: error: [Errno 2] No such file or directory: 'missing.json'\n")
+        );
+        let (code, out, _) = crate::testutil::call(run, &ctx, &["--help"]);
+        assert_eq!(code, 0);
+        assert!(out.contains("--planned FILE"), "{out}");
+        assert!(USAGE.contains("[--planned FILE]") && FLAGS.contains(&"--planned"));
+    }
+
     #[test]
     fn a_film_whose_name_a_tv_entry_shares_is_identified_at_step_4_by_its_record() {
         // Ruling A2 of 2026-11-23: the search holds the film and a TV entry of the disc's name; the structure says
@@ -2176,7 +2279,7 @@ mod tests {
         assert_eq!(
             synopsis,
             "<slug|recording dir|scan file> [--evidence DIR] [--settings FILE] [--tmdb-search FILE] [--tmdb-record FILE] \
-             [--remembered FILE] [--overrides FILE] [--again FILE] [--sessions FILE]"
+             [--remembered FILE] [--overrides FILE] [--again FILE] [--sessions FILE] [--planned FILE]"
         );
         assert_eq!(USAGE.strip_prefix("plan "), Some(synopsis));
         // dispatch reaches the command by its name.
