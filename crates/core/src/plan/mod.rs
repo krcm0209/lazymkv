@@ -26,7 +26,7 @@ use crate::lookup::{
     identify, kind_match, record_to_fetch, Identity, IdentityStep, KindMatch, LookupInputs, RuntimeFacts,
     REMEMBERED_CONFIDENCE,
 };
-pub use crate::lookup::KIND_LOOKUP_PENDING;
+pub use crate::lookup::{KindMatchRecord, KIND_LOOKUP_PENDING};
 use crate::plan::movie::{is_theatrical, Feature, LibraryFacts, MoviePlan, StructureOutcome, TitleRule};
 use crate::plan::tv::{Episode, EpisodeTitle, Found, SeasonSession, TvPlan};
 use crate::remembered::{Overrides, Remembered, TitleRole};
@@ -183,11 +183,31 @@ pub struct PlanEvidence {
     pub runtime: RuntimeFacts,
     /// One plain sentence per step, in the order the planner took them.
     pub sentences: Vec<String>,
-    /// The kind's TMDb match could not be read (T44-R12, Z4-33): the owner gave no kind, no TheDiscDB record was in
-    /// hand and a lookup was pending, or the match was closed (`LookupInputs.kind_match_closed`, or an earlier plan
-    /// with the mark). Not written when false, so a plan without it reads and writes as before.
+    /// The kind's TMDb match could not be read (T44-R12, Z4-33, T44-E2): the owner gave no kind, no TheDiscDB record
+    /// was in hand and a lookup was pending, or the record followed (an earlier plan's, or
+    /// `LookupInputs.kind_match_record`) is `Pending`. Not written when false, so a plan without it reads and writes
+    /// as before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub kind_lookup_pending: bool,
+    /// The kind's TMDb match was read and fit: this plan's pass took its kind from it (T44-E2), whatever a plan made
+    /// again then does to the source (the owner's answers). Never true with `kind_lookup_pending`. Not written when
+    /// false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kind_match_fit: bool,
+}
+
+impl PlanEvidence {
+    /// The record of the kind's TMDb match this evidence holds (T44-E2): `Pending` with the mark, `Fit` with
+    /// `kind_match_fit`, else `No`. Def: phase 4 pull request 4. Use: `plan`, `lazymkv-dev plan --planned`.
+    pub fn kind_match_record(&self) -> KindMatchRecord {
+        if self.kind_lookup_pending {
+            KindMatchRecord::Pending
+        } else if self.kind_match_fit {
+            KindMatchRecord::Fit
+        } else {
+            KindMatchRecord::No
+        }
+    }
 }
 
 /// The plan document of 6.1 step 5. Def: T7. Use: T13, T15, T16.
@@ -240,9 +260,9 @@ pub struct PlanInputs<'a> {
 }
 
 /// 6.1 step 5 in order: candidates and groups (8.2); the kind (phase 4 design part 10's sources, `kind::disc_kind`;
-/// source 3, `lookup::kind_match`, is read only without the owner's kind, and in a plan made again only when the
-/// earlier plan's kind came from it, the mark then being the earlier plan's (T44-E1); the plan records it as
-/// `PlanEvidence.kind_lookup_pending` when the match could not be read, T44-R10 to R12; a
+/// source 3, `lookup::kind_match`, is read only without the owner's kind, following the record of the earlier plan,
+/// else of `inputs.lookups.kind_match_record`, when there is one (T44-E2); the plan records what its pass did as
+/// `PlanEvidence.kind_lookup_pending` or `kind_match_fit`, T44-R10 to R12; a
 /// film only the match made a film, on a disc that structure, the name or rule 3.1 would have made TV, is held at
 /// 0.60 with title_ambiguous after rule 4, `HELD_BY_TMDB_MATCH`, T44-R13, and rule 3.1 does not turn it to TV); the
 /// structural pass (8.3 rules 1 to 3, or 8.5) to fill
@@ -330,33 +350,25 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
     let (episode_groups, play_all_titles) = tv::without_play_all(&groups, disc.is_dvd);
     let episode_seconds: Vec<u32> =
         kind::episode_length_groups(&episode_groups).iter().map(|group| group.seconds).collect();
-    // Phase 4 design part 10, source 3 (T44-R10 to R12): the one fitting TMDb match, read only without the owner's
-    // kind. A plan made again (T44-E1) reads it only when the earlier plan's kind came from it, and its mark and the
-    // mark's sentence are exactly the earlier plan's, so its evidence is made under the kind it keeps.
+    // Phase 4 design part 10, source 3 (T44-R10 to R12, T44-E2): the one fitting TMDb match, read only without the
+    // owner's kind. A plan made again follows the earlier plan's record of it, a replay the record it is given, so
+    // making a plan again from its own result gives the same plan.
     let group_seconds: Vec<u32> = groups.iter().map(|group| group.seconds).collect();
-    let (tmdb_match, kind_lookup_pending) = match (owner, inputs.earlier) {
-        (Some(_), _) => (None, false),
-        (None, None) => match kind_match(&inputs.lookups, &group_seconds, &episode_seconds, &mut sentences) {
-            KindMatch::Fits(kind) => (Some(kind), false),
-            KindMatch::Pending => (None, true),
-            KindMatch::No => (None, false),
-        },
-        (None, Some(earlier)) => {
-            let marked = earlier.evidence.kind_lookup_pending;
-            if marked {
-                sentences.push(KIND_LOOKUP_PENDING.to_string());
+    let (tmdb_match, kind_lookup_pending) = match owner {
+        Some(_) => (None, false),
+        None => {
+            let mut lookups = inputs.lookups.clone();
+            if let Some(earlier) = inputs.earlier {
+                lookups.kind_match_record = Some(earlier.evidence.kind_match_record());
             }
-            let found = if !marked && earlier.kind_source == KindSource::TmdbMatch {
-                match kind_match(&inputs.lookups, &group_seconds, &episode_seconds, &mut Vec::new()) {
-                    KindMatch::Fits(kind) => Some(kind),
-                    KindMatch::Pending | KindMatch::No => None,
-                }
-            } else {
-                None
-            };
-            (found, marked)
+            match kind_match(&lookups, &group_seconds, &episode_seconds, &mut sentences) {
+                KindMatch::Fits(kind) => (Some(kind), false),
+                KindMatch::Pending => (None, true),
+                KindMatch::No => (None, false),
+            }
         }
     };
+    let kind_match_fit = tmdb_match.is_some();
     let (mut planned_kind, mut kind_source) = kind::disc_kind(owner, discdb, tmdb_match, &groups, name);
     sentences.push(format!("the disc is {}: {}", kind_words(planned_kind), kind_source_words(kind_source)));
     // Z4-34 (T44-R13): a film only the match made a film, where structure or the name would have made the disc TV (or,
@@ -641,6 +653,7 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
             runtime,
             sentences,
             kind_lookup_pending,
+            kind_match_fit,
         },
     };
     match inputs.earlier {
@@ -733,8 +746,6 @@ fn made_again(fresh: Plan, earlier: &Plan, answers: Option<&Overrides>) -> Resul
     let reviews = sorted_unique(identity_reviews.chain(title_reviews).collect());
     let mut evidence = fresh.evidence;
     evidence.sentences.push(MADE_AGAIN.to_string());
-    // T44-R12: the mark is the earlier plan's.
-    evidence.kind_lookup_pending = earlier.evidence.kind_lookup_pending;
     Ok(Plan {
         identity: fresh.identity,
         kind,
@@ -4521,36 +4532,35 @@ mod tests {
     }
 
     #[test]
-    fn a_film_the_match_only_names_changes_in_its_source_and_one_sentence() {
-        // T44-R9: one title of 119 minutes is a film by structure too; the match names itself as the source and
-        // nothing but the kind's sentence changes. The plan with the match closed is the plan as before, with the mark.
+    fn a_film_the_match_only_names_changes_in_its_source_one_sentence_and_the_one_key() {
+        // T44-R9, T44-E2: one title of 119 minutes is a film by structure too; the match names itself as the source,
+        // and nothing but the kind's sentence and `kind_match_fit` changes. The plan told the match gave nothing
+        // (record `No`) is the plan as before.
         let disc = plain_disc("MADE_UP_FILM", &[119]);
         let name = disc_name(None, disc.volume_label.as_deref());
         let (search, record) = (made_up_film_search(), made_up_film(Some(119)));
         let open = plan_with(&disc, searched(name.as_ref(), &search, Some(&record)));
-        let closed = plan_with(
+        let before = plan_with(
             &disc,
-            LookupInputs { kind_match_closed: true, ..searched(name.as_ref(), &search, Some(&record)) },
+            LookupInputs {
+                kind_match_record: Some(KindMatchRecord::No),
+                ..searched(name.as_ref(), &search, Some(&record))
+            },
         );
         assert_eq!((open.kind, open.kind_source), (Kind::Movie, KindSource::TmdbMatch));
-        assert_eq!((closed.kind, closed.kind_source), (Kind::Movie, KindSource::Default));
-        assert_eq!(open.titles, closed.titles);
-        assert_eq!(
-            (open.title_confidence, open.identity_confidence, &open.reviews, open.mode),
-            (closed.title_confidence, closed.identity_confidence, &closed.reviews, closed.mode)
-        );
+        assert_eq!((before.kind, before.kind_source), (Kind::Movie, KindSource::Default));
         assert_eq!((open.title_confidence, open.mode), (0.85, Mode::Direct));
-        assert_eq!((open.evidence.kind_lookup_pending, closed.evidence.kind_lookup_pending), (false, true));
-        let default_sentence = "the disc is a movie: no TV evidence".to_string();
-        let as_before: Vec<String> = open
-            .evidence
-            .sentences
-            .iter()
-            .map(|sentence| if *sentence == matched("a movie") { default_sentence.clone() } else { sentence.clone() })
-            .collect();
-        let without_mark: Vec<String> =
-            closed.evidence.sentences.iter().filter(|sentence| *sentence != KIND_LOOKUP_PENDING).cloned().collect();
-        assert_eq!(as_before, without_mark);
+        assert_eq!((open.evidence.kind_match_fit, open.evidence.kind_lookup_pending), (true, false));
+        assert_eq!((before.evidence.kind_match_fit, before.evidence.kind_lookup_pending), (false, false));
+        let mut as_before = open.clone();
+        as_before.kind_source = KindSource::Default;
+        as_before.evidence.kind_match_fit = false;
+        for sentence in &mut as_before.evidence.sentences {
+            if *sentence == matched("a movie") {
+                *sentence = "the disc is a movie: no TV evidence".to_string();
+            }
+        }
+        assert_eq!(as_before, before);
     }
 
     #[test]
@@ -4569,10 +4579,13 @@ mod tests {
                            part 10), so rule 3 runs without 3.1";
         assert!(plan.evidence.sentences.contains(&without_3_1.to_string()), "{:?}", plan.evidence.sentences);
         assert!(plan.evidence.sentences.contains(&HELD_BY_TMDB_MATCH.to_string()));
-        // With the match closed, rule 3.1 makes the disc TV as before.
+        // Told the match gave nothing, rule 3.1 makes the disc TV as before.
         let closed = plan_with(
             &disc,
-            LookupInputs { kind_match_closed: true, ..searched(name.as_ref(), &search, Some(&record)) },
+            LookupInputs {
+                kind_match_record: Some(KindMatchRecord::No),
+                ..searched(name.as_ref(), &search, Some(&record))
+            },
         );
         assert_eq!((closed.kind, closed.kind_source), (Kind::Tv, KindSource::PlayAll));
     }
@@ -4706,7 +4719,8 @@ mod tests {
         let (search, record) = (made_up_film_search(), made_up_film(Some(101)));
         let tmdb_pending = LookupInputs { tmdb_pending: true, ..searched(name.as_ref(), &search, None) };
         let discdb_pending = LookupInputs { discdb_pending: true, ..searched(name.as_ref(), &search, Some(&record)) };
-        let closed = LookupInputs { kind_match_closed: true, ..searched(name.as_ref(), &search, Some(&record)) };
+        let in_hand = searched(name.as_ref(), &search, Some(&record));
+        let closed = LookupInputs { kind_match_record: Some(KindMatchRecord::Pending), ..in_hand };
         let mut plans = Vec::new();
         for lookups in [tmdb_pending, discdb_pending, closed] {
             let plan = plan_with(&disc, lookups);
@@ -4728,13 +4742,13 @@ mod tests {
         let refreshed = refresh_identity(&plans[0], &answered, &settings);
         assert_eq!((refreshed.kind, refreshed.kind_source), (Kind::Tv, KindSource::Structure));
         assert!(refreshed.evidence.kind_lookup_pending);
+        assert!(!refreshed.evidence.kind_match_fit);
         assert_eq!(refreshed.titles, plans[0].titles);
     }
 
     #[test]
     fn a_plan_made_again_follows_the_earlier_plans_mark() {
-        // T44-R12, Review Focus 4, T44-E1: a plan made again reads the match only when the earlier plan's kind came
-        // from it, and its mark and the mark's sentence are exactly the earlier plan's.
+        // T44-R12, Review Focus 4, T44-E2: a plan made again follows the earlier plan's record of the kind's match.
         let disc = plain_disc("MADE_UP_FILM", &[100, 101, 102]);
         let name = disc_name(None, disc.volume_label.as_deref());
         let (search, record) = (made_up_film_search(), made_up_film(Some(101)));
@@ -4758,6 +4772,7 @@ mod tests {
         assert!(again.evidence.kind_lookup_pending);
         assert_eq!(count(&again, KIND_LOOKUP_PENDING), 1, "{:?}", again.evidence.sentences);
         assert!(!again.evidence.sentences.contains(&matched("a movie")), "{:?}", again.evidence.sentences);
+        assert!(!again.evidence.kind_match_fit);
 
         // An earlier plan as the earlier build wrote it: no mark, source structure, kind TV. The answers have since
         // arrived; the match is not read, so the evidence and the identity's reviews are made under TV, and the film
@@ -4769,7 +4784,7 @@ mod tests {
         let earlier_build: Plan = serde_json::from_value(value).unwrap();
         let again = again_with(&earlier_build, in_hand());
         assert_eq!((again.kind, again.kind_source), (Kind::Tv, KindSource::Structure));
-        assert!(!again.evidence.kind_lookup_pending);
+        assert_eq!((again.evidence.kind_lookup_pending, again.evidence.kind_match_fit), (false, false));
         assert_eq!(count(&again, &matched("a movie")), 0, "{:?}", again.evidence.sentences);
         assert_eq!(count(&again, HELD_BY_TMDB_MATCH), 0, "{:?}", again.evidence.sentences);
         assert_eq!(count(&again, KIND_LOOKUP_PENDING), 0, "{:?}", again.evidence.sentences);
@@ -4790,11 +4805,85 @@ mod tests {
         assert_eq!((again.kind, again.kind_source), (Kind::Movie, KindSource::TmdbMatch));
         assert_eq!(count(&again, &matched("a movie")), 1, "{:?}", again.evidence.sentences);
         assert!(!again.reviews.contains(&ReviewReason::IdentityAmbiguous), "{:?}", again.reviews);
-        assert!(!again.evidence.kind_lookup_pending);
-        // Made again while a lookup is pending, it still gets no mark and no sentence.
-        let again = again_with(&matched_first, pending());
-        assert!(!again.evidence.kind_lookup_pending);
+        assert_eq!((again.evidence.kind_lookup_pending, again.evidence.kind_match_fit), (false, true));
+        // Made again while a lookup is pending, the record `Fit` still reads the match: no mark and no sentence.
+        let pending_in_hand = LookupInputs { tmdb_pending: true, ..in_hand() };
+        let again = again_with(&matched_first, pending_in_hand);
+        assert_eq!((again.kind, again.kind_source), (Kind::Movie, KindSource::TmdbMatch));
+        assert_eq!((again.evidence.kind_lookup_pending, again.evidence.kind_match_fit), (false, true));
         assert_eq!(count(&again, KIND_LOOKUP_PENDING), 0, "{:?}", again.evidence.sentences);
+    }
+
+    /// Answers that give titles 1 to 3 these roles.
+    fn three_roles(roles: [TitleRole; 3]) -> Overrides {
+        let [first, second, third] = roles;
+        title_roles(&[(1, first), (2, second), (3, third)])
+    }
+
+    #[test]
+    fn a_plan_made_again_from_its_own_result_is_the_same_plan() {
+        // T44-E2 (made_again's invariant): the plan the match decided, answered with title roles, keeps the fresh
+        // pass's `kind_match_fit` under the owner's source, and making it again with the same answers gives it again.
+        let disc = plain_disc("MADE_UP_FILM", &[100, 101, 102]);
+        let name = disc_name(None, disc.volume_label.as_deref());
+        let (search, record) = (made_up_film_search(), made_up_film(Some(101)));
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let first = plan_with(&disc, searched(name.as_ref(), &search, Some(&record)));
+        assert_eq!((first.kind, first.kind_source), (Kind::Movie, KindSource::TmdbMatch));
+        let again_with = |earlier: &Plan, answers: &Overrides| {
+            let mut again = inputs(&disc, searched(name.as_ref(), &search, Some(&record)), &settings, &library);
+            again.overrides = Some(answers);
+            again.earlier = Some(earlier);
+            run(&again)
+        };
+        let cuts = three_roles([
+            TitleRole::Feature,
+            extended_cut(),
+            TitleRole::Cut { edition: "Director's Cut".to_string() },
+        ]);
+        let once = again_with(&first, &cuts);
+        assert_eq!((once.kind, once.kind_source), (Kind::Movie, KindSource::Owner));
+        assert!(once.evidence.kind_match_fit);
+        assert_eq!(again_with(&once, &cuts), once);
+
+        // Answered with episode roles and no identity, the disc is the owner's TV, and that too is stable.
+        let episodes = |number: u32| TitleRole::Episodes { season: 1, episodes: vec![number] };
+        let shows = three_roles([episodes(1), episodes(2), episodes(3)]);
+        let once = again_with(&first, &shows);
+        assert_eq!((once.kind, once.kind_source), (Kind::Tv, KindSource::Owner));
+        assert_eq!(again_with(&once, &shows), once);
+    }
+
+    #[test]
+    fn the_record_given_in_the_lookups_is_followed_without_an_earlier_plan() {
+        // T44-E2: `kind_match_record` is followed instead of deciding afresh.
+        let disc = plain_disc("MADE_UP_FILM", &[100, 101, 102]);
+        let name = disc_name(None, disc.volume_label.as_deref());
+        let (search, record) = (made_up_film_search(), made_up_film(Some(101)));
+        let count = |plan: &Plan| plan.evidence.sentences.iter().filter(|s| *s == KIND_LOOKUP_PENDING).count();
+        let with = |given: KindMatchRecord, tmdb_pending: bool| {
+            let lookups = searched(name.as_ref(), &search, Some(&record));
+            plan_with(&disc, LookupInputs { kind_match_record: Some(given), tmdb_pending, ..lookups })
+        };
+        let summary = |plan: &Plan| {
+            (plan.kind, plan.kind_source, plan.evidence.kind_lookup_pending, plan.evidence.kind_match_fit, count(plan))
+        };
+        // Fit: the match is read whatever is pending.
+        for pending in [false, true] {
+            let fit = with(KindMatchRecord::Fit, pending);
+            assert_eq!(summary(&fit), (Kind::Movie, KindSource::TmdbMatch, false, true, 0));
+        }
+        // Pending: no match, the mark and its sentence once.
+        assert_eq!(summary(&with(KindMatchRecord::Pending, false)), (Kind::Tv, KindSource::Structure, true, false, 1));
+        // No: no match, no mark, no sentence, though the inputs would fit, also with a lookup pending.
+        for pending in [false, true] {
+            let none = with(KindMatchRecord::No, pending);
+            assert_eq!(summary(&none), (Kind::Tv, KindSource::Structure, false, false, 0));
+        }
+        // Fit where the inputs no longer fit (no record in hand): no match, no mark, no sentence.
+        let no_record = searched(name.as_ref(), &search, None);
+        let lookups = LookupInputs { kind_match_record: Some(KindMatchRecord::Fit), ..no_record };
+        assert_eq!(summary(&plan_with(&disc, lookups)), (Kind::Tv, KindSource::Structure, false, false, 0));
     }
 
     #[test]
@@ -4814,7 +4903,20 @@ mod tests {
         let marked = plan_with(&disc, LookupInputs { tmdb_pending: true, ..searched(name.as_ref(), &search, None) });
         let value = serde_json::to_value(&marked).unwrap();
         assert_eq!(value["evidence"]["kind_lookup_pending"], json!(true));
+        assert!(value["evidence"].get("kind_match_fit").is_none());
         assert_eq!(serde_json::from_value::<Plan>(value).unwrap(), marked);
+        // T44-E2: a first plan the match decided has `kind_match_fit` true, and only that key.
+        let record = made_up_film(Some(101));
+        let fit = plan_with(&disc, searched(name.as_ref(), &search, Some(&record)));
+        let value = serde_json::to_value(&fit).unwrap();
+        assert_eq!(value["evidence"]["kind_match_fit"], json!(true));
+        assert!(value["evidence"].get("kind_lookup_pending").is_none());
+        assert_eq!(serde_json::from_value::<Plan>(value).unwrap(), fit);
+        // The record each plan carries.
+        assert_eq!(
+            [&unmarked, &marked, &fit].map(|plan| plan.evidence.kind_match_record()),
+            [KindMatchRecord::No, KindMatchRecord::Pending, KindMatchRecord::Fit]
+        );
     }
 
     #[test]

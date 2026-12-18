@@ -2642,6 +2642,7 @@ mod tests {
                 runtime: RuntimeFacts::default(),
                 sentences: vec![],
                 kind_lookup_pending: false,
+                kind_match_fit: false,
             },
         }
     }

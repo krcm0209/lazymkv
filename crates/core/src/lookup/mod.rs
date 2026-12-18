@@ -375,10 +375,21 @@ pub struct LookupInputs<'a> {
     pub remembered: Option<tmdb::TmdbIdentity>,
     /// The owner's Set identity (spec 11), before step 1; plan::plan fills it from PlanInputs.overrides.
     pub reviewed: Option<tmdb::TmdbIdentity>,
-    /// The kind's TMDb match (phase 4 design part 10, source 3) is not read, as when a lookup was pending: set for a
-    /// replay of a plan made with the match closed (`PlanEvidence.kind_lookup_pending`, T44-R12, Z4-33), so the replay
-    /// gives the kind the plan had whatever answers arrived since. Def: phase 4 pull request 4.
-    pub kind_match_closed: bool,
+    /// The record of the kind's TMDb match (phase 4 design part 10, source 3) of a plan to follow, as a replay is
+    /// told it (`--planned`, T44-R15 as amended by T44-E2, Z4-33): `kind_match` then follows it instead of deciding
+    /// afresh, so the replay gives the kind the plan had whatever answers arrived or failed since. None: no plan to
+    /// follow. `plan::plan` puts an earlier plan's record here. Def: phase 4 pull request 4.
+    pub kind_match_record: Option<KindMatchRecord>,
+}
+
+/// What a plan's pass did with the kind's TMDb match, as the plan records it (`PlanEvidence.kind_lookup_pending` and
+/// `kind_match_fit`; T44-E2): the match could not be read (a lookup was pending), it was read and fit (the pass took
+/// its kind from it), or neither. Def: phase 4 pull request 4. Use: `kind_match`, `plan::plan`, `lazymkv-dev plan`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KindMatchRecord {
+    Pending,
+    Fit,
+    No,
 }
 
 /// The evidence sentence of a plan whose kind's TMDb match could not be read (T44-R12, Z4-33). Def: phase 4 pull
@@ -391,15 +402,18 @@ pub const KIND_LOOKUP_PENDING: &str =
 pub enum KindMatch {
     /// The one plausible result fits the disc: the disc's kind is its kind.
     Fits(tmdb::TmdbKind),
-    /// No TheDiscDB record is in hand and a lookup is pending, or the match is closed: it could not be read.
+    /// No TheDiscDB record is in hand and a lookup is pending, or the record followed is `Pending`: it could not be
+    /// read.
     Pending,
     /// The match gives no kind.
     No,
 }
 
-/// Phase 4 design part 10's source 3, the kind's TMDb match (T44-R10, R11, R12). `Pending`, with the sentence
-/// `KIND_LOOKUP_PENDING`, when no TheDiscDB record is in hand and a lookup is pending (`discdb_pending` or
-/// `tmdb_pending`) or `kind_match_closed` is set. `Fits` with the result's kind when TheDiscDB answered and has no
+/// Phase 4 design part 10's source 3, the kind's TMDb match (T44-R10, R11, R12, as amended by T44-E2). With a record
+/// to follow (`inputs.kind_match_record`): `Pending` gives `Pending` with the sentence `KIND_LOOKUP_PENDING`; `No`
+/// gives `No`; `Fit` reads the match as below with the pending check left out (the inputs' pending flags are ignored).
+/// With none: `Pending`, with the sentence, when no TheDiscDB record is in hand and a lookup is pending
+/// (`discdb_pending` or `tmdb_pending`). `Fits` with the result's kind when TheDiscDB answered and has no
 /// record, the disc's name is not generic, its search leaves exactly one plausible result (`plausible_by_name`, ruling
 /// H1's tagged name included), that result's record is in hand and it fits: a film when one of `group_seconds` (every
 /// candidate group) is within 3% of the record's running time (`movie_runtime_ok`), a show when `tv_runtime_ok` passes
@@ -413,12 +427,19 @@ pub fn kind_match(
     episode_seconds: &[u32],
     evidence: &mut Vec<String>,
 ) -> KindMatch {
-    if inputs.discdb_by_disc_id.is_some() || inputs.discdb_by_fingerprint.is_some() {
-        return KindMatch::No;
-    }
-    if inputs.discdb_pending || inputs.tmdb_pending || inputs.kind_match_closed {
+    let in_hand = inputs.discdb_by_disc_id.is_some() || inputs.discdb_by_fingerprint.is_some();
+    let pending = match inputs.kind_match_record {
+        Some(KindMatchRecord::No) => return KindMatch::No,
+        Some(KindMatchRecord::Pending) => true,
+        Some(KindMatchRecord::Fit) => false,
+        None => !in_hand && (inputs.discdb_pending || inputs.tmdb_pending),
+    };
+    if pending {
         evidence.push(KIND_LOOKUP_PENDING.to_string());
         return KindMatch::Pending;
+    }
+    if in_hand {
+        return KindMatch::No;
     }
     let Some(disc_name) = inputs.name.filter(|disc_name| !disc_name.generic) else { return KindMatch::No };
     let Some(search) = inputs.search else { return KindMatch::No };

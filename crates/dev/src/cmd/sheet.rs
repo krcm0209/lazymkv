@@ -569,6 +569,7 @@ SINFO:0,3,6,0,"PGS"
                 runtime: RuntimeFacts::default(),
                 sentences: vec![],
                 kind_lookup_pending: false,
+                kind_match_fit: false,
             },
         };
         JobRecord {

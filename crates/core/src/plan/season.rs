@@ -202,6 +202,7 @@ pub(crate) mod tests {
                 runtime: RuntimeFacts::default(),
                 sentences: Vec::new(),
                 kind_lookup_pending: false,
+                kind_match_fit: false,
             },
         }
     }
