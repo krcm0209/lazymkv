@@ -36,8 +36,9 @@ else
   fail "neither sha256sum nor shasum is on PATH"
 fi
 
-# Every input must be present: a missing key would make jq print null and hash a manifest that names no build.
-jq -e '.menu_runtime | has("libbluray") and has("freetype") and has("runner") and has("apt")' \
+# Every input must be present and not null: a missing or null value would make jq print null and hash a manifest
+# that names no build.
+jq -e '.menu_runtime | [.libbluray, .freetype, .runner, .apt] | all(. != null)' \
   "$manifest" >/dev/null 2>&1 \
   || fail "the manifest $manifest lacks one of menu_runtime.libbluray, freetype, runner or apt"
 

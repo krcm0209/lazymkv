@@ -191,11 +191,15 @@ case "$digest_out" in
 esac
 passed=$((passed + 1))
 
-# 12. A manifest without menu_runtime.freetype makes the script exit 1.
+# 12. A manifest without menu_runtime.freetype, or with that value null, makes the script exit 1.
 fresh_inputs
 edit_manifest 'del(.menu_runtime.freetype)'
 run_digest
 [ "$digest_status" -eq 1 ] || fail_case "without menu_runtime.freetype the script exited $digest_status, not 1: $digest_out"
+fresh_inputs
+edit_manifest '.menu_runtime.freetype = null'
+run_digest
+[ "$digest_status" -eq 1 ] || fail_case "with menu_runtime.freetype null the script exited $digest_status, not 1: $digest_out"
 passed=$((passed + 1))
 
 echo "menu-runtime self-test: $passed passed"
