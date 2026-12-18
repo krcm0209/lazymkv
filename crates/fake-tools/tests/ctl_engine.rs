@@ -593,6 +593,51 @@ fn review_over_the_test_pipe_answers_a_tv_job() {
     }
 }
 
+/// LO-R8 over the test pipe: `lazymkvctl review JOB` at a terminal on `tv-unknown-feature`, a UHD stand-in whose
+/// first title has a 1080-line picture and whose three others are episodes. `1` is typed at the season (the disc's
+/// name gives none), then Enter on every line and `y`. The feature's line is asked first, as `not wanted?` with its
+/// reason, and Enter on it sends what `n` sends: the job files three episodes and no fourth file, review.json holds
+/// the feature as not wanted, and `lazymkvctl status` names the three episodes filed.
+#[test]
+fn review_over_the_test_pipe_leaves_out_a_feature_with_enter() {
+    let all = ["movie-direct", "tv-mapped-season", "tv-unknown-season", "tv-unknown-feature"];
+    let harness = Harness::with_shows(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &all, json!({}));
+    let record = fs::read(harness.tools().join("tmdb-tv-answer.json")).unwrap();
+    let season = fs::read(harness.tools().join("tmdb-season-answer.json")).unwrap();
+    harness.http().answer(&lazymkv_clients::record_url(STAND_IN_SHOW), 200, &record);
+    harness.http().answer(&lazymkv_clients::season_url(STAND_IN_SHOW.id, 1), 200, &season);
+    let id = common::held(&harness, "movie-direct");
+    harness.settle();
+    let (code, out, err) = ctl_as(&harness, &["review", id.as_str()], b"1\n\n\n\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.ends_with("Accepted. The job is queued to file; watch it with: lazymkvctl watch\n"), "{out}");
+    let asked = out.rsplit("Each title:").next().unwrap_or("");
+    let first = asked.lines().nth(1).unwrap_or("");
+    assert!(first.starts_with("title 0 ") && first.ends_with("not wanted?   smaller picture than the other titles"),
+            "{out}");
+    assert!(!out.contains("This title has no suggestion."), "{out}");
+    assert!(out.contains("--answer \"t00-00801 episode=not_wanted\""), "{out}");
+    filed(&harness, &id);
+    let wanted = [
+        format!("{STAND_IN_FOLDER}/Stand-in Show (2011) - S01E01 - First.mkv"),
+        format!("{STAND_IN_FOLDER}/Stand-in Show (2011) - S01E02 - Second.mkv"),
+        format!("{STAND_IN_FOLDER}/Stand-in Show (2011) - S01E03 - Third.mkv"),
+    ];
+    assert_eq!(files_below(&harness.shows()), wanted);
+    let review = json_of(&fs::read_to_string(harness.job_dir(&id).join("review.json")).unwrap());
+    let titles = review["overrides"]["titles"].as_array().cloned().unwrap_or_default();
+    assert!(titles.contains(&json!({"title": 0, "role": "ignored"})), "{review}");
+    for (title, number) in [(1, 1), (2, 2), (3, 3)] {
+        let episode = json!({"title": title, "role": "episodes", "season": 1, "episodes": [number]});
+        assert!(titles.contains(&episode), "{title}: {review}");
+    }
+    let (code, status, err) = ctl(&harness, &["status"], b"");
+    assert_eq!((code, err.as_str()), (0, ""));
+    let status = json_of(&status);
+    let row = status["jobs"].as_array().unwrap().iter().find(|row| row["id"] == id.as_str()).expect("the job's row");
+    assert_eq!(row["episodes"], "Stand-in Show (2011), season 1, episodes 1 to 3", "{row}");
+}
+
 /// Design part 14 item 3 and part 7.3 over the test pipe: the first disc of `tv-unknown-season` is answered as
 /// `review_over_the_test_pipe_answers_a_tv_job` answers it. The season's second disc, which TheDiscDB does not know and
 /// whose name finds the same show, is then answered with Enter at the season (the open session's 1) and at the lines of

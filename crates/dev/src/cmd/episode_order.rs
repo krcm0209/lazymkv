@@ -1,7 +1,9 @@
 //! `lazymkv-dev episode-order <dir>`: over TheDiscDB's disc records (`discNN.json`, each with its scan log `discNN.txt`
 //! beside it) it counts, per disc format, how often a disc's episodes fall in order when suggestions follow the titles
-//! by title number and when they follow the source (phase 4 design part 8; plan rulings T43-R1 to T43-R5). A report
-//! only. Exit 0; 2 for a usage error or a folder that cannot be read.
+//! by title number and when they follow the source (phase 4 design part 8; plan rulings T43-R1 to T43-R5), and then
+//! how often a disc is wholly right under each form of the picture rule that suggests titles as not wanted (phase 4
+//! design part 8.3; plan rulings LO-R2 and LO-R3). A report only. Exit 0; 2 for a usage error or a folder that cannot
+//! be read.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -10,7 +12,10 @@ use std::path::{Path, PathBuf};
 use lazymkv_core::disc::disc;
 use lazymkv_core::lookup::discdb::{match_titles, parse_dischash, ItemType};
 use lazymkv_core::plan::kind::{candidate_filter, episode_length_groups, groups};
-use lazymkv_core::plan::tv::{disc_format, in_order, parse_episode_numbers, without_play_all, DiscFormat, SuggestOrder};
+use lazymkv_core::plan::tv::{
+    disc_format, in_order, left_out_by_picture, parse_episode_numbers, suggest_order, without_play_all, DiscFormat,
+    LeaveOut, SuggestOrder,
+};
 use lazymkv_core::recording::{decode_text, text_mode, Encoding, Errors};
 use lazymkv_core::robot::parse;
 use lazymkv_core::settings::Settings;
@@ -20,6 +25,21 @@ use crate::{usage_error, Args};
 
 /// The synopsis after "usage: lazymkv-dev ". Def: P4-PR3-T1.
 pub const USAGE: &str = "episode-order <dir>";
+
+/// Whether a disc is wholly right under each form of the picture rule (plan ruling LO-R3): no group the form leaves
+/// out is an episode in TheDiscDB's record, every group it keeps is an episode with a number, and the kept groups'
+/// (season, first number) pairs rise strictly in the order `suggest_order` gives the disc's format. Def: P4-LO-T1.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Wholly {
+    /// Under `LeaveOut::None`: nothing is left out.
+    pub none: bool,
+    /// Under `LeaveOut::Height`.
+    pub height: bool,
+    /// Under `LeaveOut::Rate`.
+    pub rate: bool,
+    /// Under `LeaveOut::HeightOrRate`.
+    pub height_or_rate: bool,
+}
 
 /// What one disc says about the two orders. Def: P4-PR3-T1.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,6 +56,8 @@ pub struct DiscOrder {
     pub other_titles: usize,
     /// TheDiscDB's `Format` names another format than `format`.
     pub format_differs: bool,
+    /// Whether the disc is wholly right under each form of the picture rule, in the order of its format.
+    pub wholly: Wholly,
 }
 
 /// Why a record is left out of the counts. Def: P4-PR3-T1.
@@ -99,6 +121,27 @@ pub fn disc_order(log: &str, json: &str, shown: &str) -> Result<DiscOrder, Skipp
             .filter_map(|group| group.titles.first().and_then(|first| episode_of(*first)))
             .collect()
     };
+    // Wholly right under a form: the groups the form leaves out are no episodes, the others are episodes with numbers
+    // that rise in the order of the disc's format.
+    let right_under = |rule: LeaveOut| -> bool {
+        let left: Vec<u32> = left_out_by_picture(&suggested, &scanned, rule).iter().map(|(title, _)| *title).collect();
+        let mut kept = Vec::new();
+        for group in in_order(&suggested, &scanned, suggest_order(format)) {
+            let Some(&first) = group.titles.first() else { continue };
+            match (left.contains(&first), episode_of(first)) {
+                (true, None) => {}
+                (false, Some(pair)) => kept.push(pair),
+                _ => return false,
+            }
+        }
+        rising(&kept)
+    };
+    let wholly = Wholly {
+        none: right_under(LeaveOut::None),
+        height: right_under(LeaveOut::Height),
+        rate: right_under(LeaveOut::Rate),
+        height_or_rate: right_under(LeaveOut::HeightOrRate),
+    };
     let by_title_pairs = counted(SuggestOrder::TitleNumber);
     let by_source_pairs = counted(SuggestOrder::Source);
     let episodes = by_title_pairs.len();
@@ -110,6 +153,7 @@ pub fn disc_order(log: &str, json: &str, shown: &str) -> Result<DiscOrder, Skipp
         by_source: rising(&by_source_pairs),
         other_titles: suggested.len() - episodes,
         format_differs,
+        wholly,
     })
 }
 
@@ -197,7 +241,122 @@ pub fn report(rows: &[Result<DiscOrder, Skipped>]) -> Vec<String> {
         skipped[0], skipped[1], skipped[2]
     ));
     lines.push(format!("TheDiscDB names another format than the scan on {differing} discs"));
+    lines.push(String::new());
+    lines.extend(leave_out_table(rows));
     lines
+}
+
+/// The counts of one form of the picture rule over the discs with episodes: discs wholly right, the discs right
+/// under the form and not without a rule (gained) and right without a rule and not under the form (lost).
+/// Def: P4-LO-T1.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FormCounts {
+    pub right: usize,
+    pub gained: usize,
+    pub lost: usize,
+}
+
+impl FormCounts {
+    fn add(&mut self, none: bool, form: bool) {
+        self.right += usize::from(form);
+        self.gained += usize::from(form && !none);
+        self.lost += usize::from(none && !form);
+    }
+}
+
+/// One row of the second table: the discs with one or more episodes among the suggested groups, those wholly right
+/// without a rule, and the counts of each form. Def: P4-LO-T1.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LeaveOutRow {
+    pub discs: usize,
+    pub none_right: usize,
+    pub height: FormCounts,
+    pub rate: FormCounts,
+    pub height_or_rate: FormCounts,
+}
+
+impl LeaveOutRow {
+    fn add(&mut self, disc: &DiscOrder) {
+        if disc.episodes == 0 {
+            return;
+        }
+        let wholly = disc.wholly;
+        self.discs += 1;
+        self.none_right += usize::from(wholly.none);
+        self.height.add(wholly.none, wholly.height);
+        self.rate.add(wholly.none, wholly.rate);
+        self.height_or_rate.add(wholly.none, wholly.height_or_rate);
+    }
+
+    fn line(&self, name: &str) -> String {
+        let form = |counts: &FormCounts| format!("{:>9} {:>6} {:>5}", counts.right, counts.gained, counts.lost);
+        format!(
+            "{:<8} {:>5} {:>8}  {}  {}  {}",
+            name,
+            self.discs,
+            self.none_right,
+            form(&self.height),
+            form(&self.rate),
+            form(&self.height_or_rate)
+        )
+    }
+}
+
+/// The counts of the second table per format and over all discs, from the rows of the report. Def: P4-LO-T1.
+pub fn leave_out_rows(rows: &[Result<DiscOrder, Skipped>]) -> (BTreeMap<DiscFormat, LeaveOutRow>, LeaveOutRow) {
+    let mut per_format: BTreeMap<DiscFormat, LeaveOutRow> = BTreeMap::new();
+    for format in [DiscFormat::Dvd, DiscFormat::BluRay, DiscFormat::Uhd] {
+        per_format.insert(format, LeaveOutRow::default());
+    }
+    let mut all = LeaveOutRow::default();
+    for disc in rows.iter().flatten() {
+        all.add(disc);
+        per_format.entry(disc.format).or_default().add(disc);
+    }
+    (per_format, all)
+}
+
+/// The second table: a heading and one row per format and one for all of them. Each row gives the discs with one or
+/// more episodes among the suggested groups, those wholly right with no rule, and for the forms height, rate and
+/// height or rate the discs wholly right, gained and lost. Counts only. Def: P4-LO-T1.
+pub fn leave_out_table(rows: &[Result<DiscOrder, Skipped>]) -> Vec<String> {
+    let (per_format, all) = leave_out_rows(rows);
+    let form = |name: &str| format!("{:>9} {:>6} {:>5}", format!("{name}-ok"), "gained", "lost");
+    let mut lines = vec![format!(
+        "{:<8} {:>5} {:>8}  {}  {}  {}",
+        "format",
+        "discs",
+        "no-rule",
+        form("height"),
+        form("rate"),
+        form("both")
+    )];
+    for (format, row) in &per_format {
+        let name = match format {
+            DiscFormat::Dvd => "dvd",
+            DiscFormat::BluRay => "blu-ray",
+            DiscFormat::Uhd => "uhd",
+        };
+        lines.push(row.line(name));
+    }
+    lines.push(all.line("all"));
+    lines
+}
+
+/// The form LO-R3 sets for a row: the form with the most wholly right discs, if the discs it loses are at most a
+/// tenth of those it gains (`lost * 10 <= gained`); a tie takes the earlier of `None`, `Height`, `Rate`,
+/// `HeightOrRate`. It reads the rule as: among the forms whose lost discs are at most a tenth of their gained ones,
+/// the one with the most wholly right discs. Def: P4-LO-T1.
+pub fn chosen_form(row: &LeaveOutRow) -> LeaveOut {
+    let mut best = (LeaveOut::None, row.none_right);
+    for (form, counts) in
+        [(LeaveOut::Height, &row.height), (LeaveOut::Rate, &row.rate), (LeaveOut::HeightOrRate, &row.height_or_rate)]
+    {
+        if counts.lost * 10 <= counts.gained && counts.right > best.1 {
+            best = (form, counts.right);
+        }
+    }
+    best.0
 }
 
 /// What a folder holds: each entry's path and whether it is a folder; Err when the folder cannot be listed.

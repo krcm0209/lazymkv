@@ -174,7 +174,9 @@ fn tmdb_missing(why: &str) -> String {
 /// ripped title of episode length is suggested: its groups (`kind::groups` over
 /// those titles) in the order of the disc's format (`tv::suggest_order`), from the next free episode of the show's
 /// session for the season (the sessions without the disc's own entries, `tv::release`), or 1; an episode another disc
-/// or a standing line holds is skipped. A ripped title of no episode length gets an empty line. `fits` is `tv::fits`
+/// or a standing line holds is skipped. The suggestions are `tv::suggest_titles`'s with the picture rule of the disc's
+/// format (`tv::leave_out`, LO-R6): a title it leaves out gets no numbers and `left_out`, its reason (LO-R7). A ripped
+/// title of no episode length gets an empty line. `fits` is `tv::fits`
 /// over TMDb's running times of the line's episodes of the sheet's season. `file` is what approving files
 /// (T43-E17): for numbers that stand, on a sheet built for the plan's own identity, the title's decision's path, else
 /// the path named with the plan's own episode name first (`named_path`); for a suggestion, or on a sheet built for
@@ -240,17 +242,21 @@ pub fn show_block(inputs: &DocInputs<'_>, plan: &Plan) -> (DocShow, BTreeMap<Str
     let found: Vec<Group> = groups(inputs.disc, &to_suggest);
     let lengthy: Vec<&Group> = found.iter().filter(|group| is_episode_length(group)).collect();
     let ordered = tv::in_order(&lengthy, inputs.disc, order);
-    let suggested = tv::suggest_by_runtime(&ordered, &episodes, start, Some(&taken));
+    let rule = tv::leave_out(tv::disc_format(inputs.disc));
+    let suggested = tv::suggest_titles(&ordered, inputs.disc, rule, &episodes, start, Some(&taken));
     let mut lines = BTreeMap::new();
     for title in &record.titles {
-        let suggestion = suggested.iter().find(|(number, _)| *number == title.scan_title);
+        let suggestion = suggested.iter().find(|suggested| suggested.title == title.scan_title);
         let stands = standing(planned_of(title));
-        let (line_season, episodes, is_suggested) = match (&stands, suggestion) {
-            (Some(Stands::Episode { season: stood, episodes, .. }), _) => (stood.or(season), episodes.clone(), false),
-            (Some(Stands::NotWanted), _) | (None, None) => (season, Vec::new(), false),
-            (None, Some((_, numbers))) => (season, numbers.clone(), true),
+        let (line_season, episodes, is_suggested, left_out) = match (&stands, suggestion) {
+            (Some(Stands::Episode { season: stood, episodes, .. }), _) => {
+                (stood.or(season), episodes.clone(), false, None)
+            }
+            (Some(Stands::NotWanted), _) | (None, None) => (season, Vec::new(), false, None),
+            (None, Some(suggested)) => (season, suggested.episodes.clone(), true, suggested.left_out),
         };
-        let mut line = EpisodeLine { season: line_season, episodes, suggested: is_suggested, fits: None, file: None };
+        let mut line =
+            EpisodeLine { season: line_season, episodes, suggested: is_suggested, fits: None, file: None, left_out };
         let seconds = inputs.disc.titles.get(&title.scan_title).and_then(|scanned| scanned.seconds);
         line.fits = fits(&block, &line, seconds);
         line.file = match &stands {
@@ -372,9 +378,17 @@ pub(crate) fn line_word(line: &EpisodeLine, season: Option<u32>) -> String {
 }
 
 /// The columns of a title's row (sentence 11): `title <n>`, its length, its numbers, TMDb's names in quotes, TMDb's
-/// running times, the mark. A title whose role stands as not wanted reads `not wanted` in place of its numbers.
+/// running times, the mark. A title whose role stands as not wanted reads `not wanted` in place of its numbers; a title
+/// the suggestions leave out reads `not wanted?` and its reason (`left_out_words`) in place of TMDb's names (LO-R7).
 fn row_parts(title: &DocTitle, show: &DocShow) -> [String; 6] {
-    let empty = EpisodeLine { season: show.season, episodes: Vec::new(), suggested: false, fits: None, file: None };
+    let empty = EpisodeLine {
+        season: show.season,
+        episodes: Vec::new(),
+        suggested: false,
+        fits: None,
+        file: None,
+        left_out: None,
+    };
     let line = title.episode.as_ref().unwrap_or(&empty);
     let own = line.season == show.season;
     let found: Vec<Option<&DocEpisode>> =
@@ -389,11 +403,14 @@ fn row_parts(title: &DocTitle, show: &DocShow) -> [String; 6] {
     };
     let mark = if line.fits == Some(false) { DOES_NOT_FIT.to_string() } else { String::new() };
     let shown = format!("title {}", title.scan_title);
-    let numbers = match title.role.as_str() {
-        NOT_WANTED if line.episodes.is_empty() => "not wanted".to_string(),
-        _ => numbers_words(line, show),
+    let (numbers, names) = match (line.left_out, title.role.as_str()) {
+        // `show_block` sets `left_out` only on a line whose role does not stand, so this arm cannot shadow a standing
+        // not wanted.
+        (Some(why), _) => ("not wanted?".to_string(), tv::left_out_words(why).to_string()),
+        (None, NOT_WANTED) if line.episodes.is_empty() => ("not wanted".to_string(), names.join(" / ")),
+        (None, _) => (numbers_words(line, show), names.join(" / ")),
     };
-    [shown, length(title.seconds), numbers, names.join(" / "), tmdb, mark]
+    [shown, length(title.seconds), numbers, names, tmdb, mark]
 }
 
 /// Sentence 11 for one title: its columns three spaces apart, the empty ones left out. Def: phase 4 pull request 3,
@@ -403,14 +420,16 @@ pub fn episode_row(title: &DocTitle, show: &DocShow) -> String {
     parts.iter().filter(|part| !part.is_empty()).cloned().collect::<Vec<String>>().join("   ")
 }
 
-/// The titles of a show's sheet in the order of their lines: by season and first episode, then the titles with no
-/// episode by scan title. Def: phase 4 pull request 3, Task 4.
+/// The titles of a show's sheet in the order of their lines: first the titles suggested as not wanted, by scan title
+/// (the plan's "New sentences" sheet), then by season and first episode, then the titles with no episode by scan
+/// title. Def: phase 4 pull request 3, Task 4.
 pub(crate) fn line_order(titles: &[DocTitle]) -> Vec<&DocTitle> {
     let mut ordered: Vec<&DocTitle> = titles.iter().filter(|title| title.episode.is_some()).collect();
     ordered.sort_by_key(|title| {
         let line = title.episode.as_ref();
         let first = line.and_then(|line| line.episodes.iter().min().copied());
-        (first.is_none(), line.and_then(|line| line.season), first, title.scan_title)
+        let kept = line.is_none_or(|line| line.left_out.is_none());
+        (kept, first.is_none(), line.and_then(|line| line.season), first, title.scan_title)
     });
     ordered
 }
@@ -593,6 +612,9 @@ pub(crate) fn show_rows(out: &mut String, indent: &str, doc: &ReviewDoc, show: &
         .iter()
         .filter_map(|id| doc.titles.iter().find(|title| title.items.iter().any(|item| &item.id == id)))
         .collect();
+    // Whether each title is suggested as not wanted (LO-R7).
+    let reasons: Vec<bool> =
+        titles.iter().map(|title| title.episode.as_ref().is_some_and(|line| line.left_out.is_some())).collect();
     if titles.iter().any(|title| title.episode.as_ref().is_some_and(|line| line.suggested)) {
         let order = match show.order {
             SuggestOrder::Source => "The suggestions follow the order of the disc's playlists",
@@ -604,6 +626,14 @@ pub(crate) fn show_rows(out: &mut String, indent: &str, doc: &ReviewDoc, show: &
             None => "and start at episode 1: no earlier disc of this season is known.".to_string(),
         };
         out.push_str(&format!("{indent}{start}\n"));
+        let count = match reasons.iter().filter(|reason| **reason).count() {
+            0 => None,
+            1 => Some("1 title looks like a special feature and is suggested as not wanted.".to_string()),
+            n => Some(format!("{n} titles look like special features and are suggested as not wanted.")),
+        };
+        if let Some(count) = count {
+            out.push_str(&format!("{indent}{count}\n"));
+        }
     }
     if let Some(folder) = &show.play_from {
         out.push_str(&format!("{indent}To check one, play it from: {folder}\n"));
@@ -617,14 +647,19 @@ pub(crate) fn show_rows(out: &mut String, indent: &str, doc: &ReviewDoc, show: &
         None => out.push_str(&format!("{indent}Season?  Type a number, or 0 for the specials.\n")),
     }
     let rows: Vec<[String; 6]> = titles.iter().map(|title| row_parts(title, show)).collect();
-    // The title, length, numbers and names columns are padded to their widest; an empty column is left out.
-    let widths: Vec<usize> =
-        (0..4).map(|column| rows.iter().map(|row| row[column].chars().count()).max().unwrap_or(0)).collect();
+    // The title, length, numbers and names columns are padded to their widest; an empty column is left out. The
+    // reason of a title left out stands in the names column but does not widen it: it ends its row.
+    let widths: Vec<usize> = (0..4)
+        .map(|column| {
+            let shown = rows.iter().zip(&reasons).filter(|(_, reason)| column != 3 || !**reason);
+            shown.map(|(row, _)| row[column].chars().count()).max().unwrap_or(0)
+        })
+        .collect();
     for row in &rows {
         let mut text = String::new();
         for (column, part) in row.iter().enumerate() {
             let width = widths.get(column).copied();
-            if width == Some(0) || (width.is_none() && part.is_empty()) {
+            if part.is_empty() && width.unwrap_or(0) == 0 {
                 continue;
             }
             if !text.is_empty() {
@@ -1112,7 +1147,7 @@ mod tests {
         TmdbEpisode, TmdbIdentity, TmdbKind, TmdbRecord, TmdbSearch, TmdbSearchResult, TmdbSeason,
     };
     use crate::lookup::{Identity, IdentityStep, Kind, RuntimeFacts};
-    use crate::plan::tv::{AssignedEpisode, Episode, SeasonSession};
+    use crate::plan::tv::{AssignedEpisode, Episode, LeftOut, SeasonSession};
     use crate::plan::{KindSource, Mode, Plan, PlanEvidence, PlannedRole, PlannedTitle};
     use crate::record::{JobRecord, TitleRecord, JOB_FORMAT};
     use crate::review::ReviewReason;
@@ -1134,20 +1169,35 @@ mod tests {
 
     const VIDEO: &[(u32, &str)] =
         &[(1, "Video"), (5, "V_MPEG4/ISO/AVC"), (6, "Mpeg4"), (7, "Mpeg4 AVC High@L4.1"), (19, "1920x1080")];
+    /// `VIDEO` at 2160 lines: the picture of a UHD's episodes.
+    const VIDEO_UHD: &[(u32, &str)] =
+        &[(1, "Video"), (5, "V_MPEG4/ISO/AVC"), (6, "Mpeg4"), (7, "Mpeg4 AVC High@L4.1"), (19, "3840x2160")];
     const ENG_AC3: &[(u32, &str)] =
         &[(1, "Audio"), (3, "eng"), (5, "A_AC3"), (6, "DD"), (7, "Dolby Digital"), (14, "6")];
 
     /// A synthetic Blu-ray of `titles`: (scan title, length, playlist number), each with video and one English track,
     /// one chapter and its own one-clip segment map (the playlist number).
     fn bluray(titles: &[(u32, &str, u32)]) -> Disc {
-        let streams: &[(u32, &[(u32, &str)])] = &[(0, VIDEO), (1, ENG_AC3)];
+        let looks: Vec<Look> = titles
+            .iter()
+            .map(|(number, length, playlist)| (*number, *length, *playlist, VIDEO, "1000000000"))
+            .collect();
+        pictured(&looks)
+    }
+
+    /// One title of `pictured`: its scan title number, its length, its playlist number, its video stream's attributes
+    /// and its size in bytes.
+    type Look<'a> = (u32, &'a str, u32, &'a [(u32, &'a str)], &'a str);
+
+    /// `bluray`'s disc with each title's own picture and size, for the picture rules.
+    fn pictured(titles: &[Look]) -> Disc {
         let attrs: Vec<(u32, Vec<(u32, String)>)> = titles
             .iter()
-            .map(|(number, length, playlist)| {
+            .map(|(number, length, playlist, _, size)| {
                 let attrs = vec![
                     (8, "1".to_string()),
                     (9, length.to_string()),
-                    (11, "1000000000".to_string()),
+                    (11, size.to_string()),
                     (16, format!("{playlist:05}.mpls")),
                     (26, playlist.to_string()),
                 ];
@@ -1158,8 +1208,13 @@ mod tests {
             .iter()
             .map(|(number, attrs)| (*number, attrs.iter().map(|(id, value)| (*id, value.as_str())).collect()))
             .collect();
-        let titles: Vec<(u32, &[(u32, &str)], &[(u32, &[(u32, &str)])])> =
-            borrowed.iter().map(|(number, attrs)| (*number, attrs.as_slice(), streams)).collect();
+        let streams: Vec<[(u32, &[(u32, &str)]); 2]> =
+            titles.iter().map(|(_, _, _, video, _)| [(0, *video), (1, ENG_AC3)]).collect();
+        let titles: Vec<(u32, &[(u32, &str)], &[(u32, &[(u32, &str)])])> = borrowed
+            .iter()
+            .zip(&streams)
+            .map(|((number, attrs), streams)| (*number, attrs.as_slice(), streams.as_slice()))
+            .collect();
         disc(&parse(&scan_text(&[(1, "Blu-ray disc")], &titles))).unwrap()
     }
 
@@ -1432,7 +1487,7 @@ mod tests {
     /// The design's example (part 8.1): seven ripped titles in playlist order 3, 2, 1, 0, 7, 6, 5, and title 4, a
     /// short extra that was not ripped.
     fn example() -> (Disc, JobRecord, Given) {
-        let disc = bluray(&[
+        let mut disc = bluray(&[
             (0, "0:22:12", 13),
             (1, "0:21:40", 12),
             (2, "0:22:05", 11),
@@ -1442,6 +1497,9 @@ mod tests {
             (6, "0:30:02", 15),
             (7, "0:21:58", 14),
         ]);
+        // The two-episode title holds twice the data, as a real one does: `bluray`'s one size for every title would
+        // give it about half the others' data per minute, and the picture rule would sit on the edge of leaving it out.
+        disc.titles.get_mut(&3).unwrap().size = Some(2_000_000_000);
         let ripped: Vec<(u32, PlannedRole, bool)> = [0, 1, 2, 3, 5, 6, 7]
             .iter()
             .enumerate()
@@ -1516,6 +1574,256 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         assert_eq!(episodes.len(), 7);
         assert!(doc.titles.iter().flat_map(|title| &title.items).all(|item| item.kind == ItemKind::Episode));
         assert_eq!(doc.identity.default, Some(0));
+    }
+
+    /// The read disc's shape on a Blu-ray of season 1: a feature of 35 minutes first in playlist order, then three
+    /// episodes, held by the build before this one with its suggestions, episodes 1 to 4. TMDb lists six episodes.
+    fn read_disc() -> (Disc, JobRecord, Given) {
+        let disc = bluray(&[(0, "0:35:00", 1), (1, "0:42:00", 2), (2, "0:33:20", 3), (3, "0:31:00", 4)]);
+        let ripped: Vec<(u32, PlannedRole, bool)> =
+            (0..4).map(|number| (number, suggestion(Some(1), vec![number + 1]), true)).collect();
+        let mut planned = plan(&disc, Kind::Tv, &ripped, Some("MADE_UP_S1_D1"));
+        planned.reviews = vec![ReviewReason::TvUnmapped];
+        let record = held(&disc, planned);
+        let mut tmdb = show_record(1);
+        for (episode, minutes) in tmdb.seasons[0].episodes.iter_mut().zip([42, 33, 31, 34, 37, 31]) {
+            episode.runtime = Some(minutes);
+        }
+        tmdb.seasons[0].episodes.truncate(6);
+        (disc, record, Given { tmdb: Some(tmdb), ..Given::default() })
+    }
+
+    /// Review Focus 2: a job held by the earlier build keeps its stored plan; its sheet, built again, suggests the
+    /// feature as not wanted and the episodes 1, 2 and 3.
+    #[test]
+    fn a_sheet_built_again_for_a_job_held_by_the_earlier_build_suggest_titles_anew() {
+        let (disc, record, given) = read_disc();
+        let stored = record.plan.clone();
+        let doc = sheet(&record, &disc, &given);
+        assert_eq!(lines(&doc), vec![vec![], vec![1], vec![2], vec![3]]);
+        let feature = doc.titles[0].episode.as_ref().unwrap();
+        let shown = (feature.suggested, feature.left_out, feature.fits, feature.file.as_deref());
+        assert_eq!(shown, (true, Some(LeftOut::Lengths), None, None));
+        assert!(doc.titles[1..].iter().all(|title| title.episode.as_ref().unwrap().left_out.is_none()));
+        assert_eq!(doc.titles[0].items[0].stands, "");
+        assert_eq!(record.plan, stored);
+    }
+
+    /// Review Focus 5: a title whose role stands, as an episode or as not wanted, is not suggested again.
+    #[test]
+    fn a_title_that_stands_is_not_suggest_titles_again() {
+        let (disc, mut record, given) = read_disc();
+        let plan = record.plan.as_mut().unwrap();
+        plan.titles[0].role = PlannedRole::NotWanted;
+        plan.titles[0].suggested = false;
+        plan.titles[1].role = suggestion(Some(1), vec![1]);
+        plan.titles[1].suggested = false;
+        let doc = sheet(&record, &disc, &given);
+        assert_eq!(lines(&doc), vec![vec![], vec![1], vec![2], vec![3]]);
+        let line = |at: usize| doc.titles[at].episode.clone().unwrap();
+        assert_eq!((line(0).suggested, line(0).left_out), (false, None));
+        assert_eq!((line(1).suggested, line(1).left_out), (false, None));
+        assert!(line(2).suggested && line(3).suggested);
+        // The feature standing as episode 1 keeps it, with its mark, and is not left out.
+        let plan = record.plan.as_mut().unwrap();
+        plan.titles[0].role = suggestion(Some(1), vec![1]);
+        plan.titles[1].role = suggestion(Some(1), vec![2]);
+        let doc = sheet(&record, &disc, &given);
+        assert_eq!(lines(&doc), vec![vec![1], vec![2], vec![3], vec![4]]);
+        let feature = doc.titles[0].episode.clone().unwrap();
+        assert_eq!((feature.suggested, feature.left_out, feature.fits), (false, None, Some(false)));
+    }
+
+    /// A document written without `left_out` reads as one with None, and the key is written only when it is set.
+    #[test]
+    fn a_line_without_left_out_reads_as_none_and_suggest_titles_reason_is_written() {
+        let (disc, record) = three();
+        let doc = sheet(&record, &disc, &Given::default());
+        let text = serde_json::to_string(&doc).unwrap();
+        assert!(!text.contains("left_out"), "{text}");
+        assert_eq!(serde_json::from_str::<ReviewDoc>(&text).unwrap(), doc);
+        let old = r#"{"season":3,"episodes":[1],"suggested":true,"fits":null,"file":null}"#;
+        let line: EpisodeLine = serde_json::from_str(old).unwrap();
+        assert_eq!(line.left_out, None);
+        let (disc, record, given) = read_disc();
+        let doc = sheet(&record, &disc, &given);
+        let feature = doc.titles[0].episode.as_ref().unwrap();
+        let written = serde_json::to_string(feature).unwrap();
+        assert!(written.ends_with(r#","left_out":"lengths"}"#), "{written}");
+        assert_eq!(&serde_json::from_str::<EpisodeLine>(&written).unwrap(), feature);
+        assert_eq!(serde_json::from_str::<ReviewDoc>(&serde_json::to_string(&doc).unwrap()).unwrap(), doc);
+    }
+
+    /// A show's season 1 held by the earlier build, over the disc of `looks` in playlist order: each title planned as
+    /// the next episode, and TMDb listing the first three episodes as `Made Up One` to `Three` of 42, 33 and 31
+    /// minutes.
+    fn held_pictured(looks: &[Look]) -> (Disc, JobRecord, Given) {
+        let disc = pictured(looks);
+        let ripped: Vec<(u32, PlannedRole, bool)> = looks
+            .iter()
+            .enumerate()
+            .map(|(at, look)| (look.0, suggestion(Some(1), vec![at as u32 + 1]), true))
+            .collect();
+        let mut planned = plan(&disc, Kind::Tv, &ripped, Some("MADE_UP_S1_D1"));
+        planned.reviews = vec![ReviewReason::TvUnmapped];
+        let record = held(&disc, planned);
+        let mut tmdb = show_record(1);
+        let listed = ["One", "Two", "Three"].into_iter().zip([42, 33, 31]);
+        for (episode, (word, minutes)) in tmdb.seasons[0].episodes.iter_mut().zip(listed) {
+            (episode.name, episode.runtime) = (Some(format!("Made Up {word}")), Some(minutes));
+        }
+        (disc, record, Given { tmdb: Some(tmdb), ..Given::default() })
+    }
+
+    /// The episodes point of a sheet's text: from its `Episodes:` line to the blank line before `Files as:`.
+    fn episodes_point(text: &str) -> &str {
+        let from = text.find("Episodes: ").expect("an episodes point");
+        let rest = &text[from..];
+        &rest[..rest.find("\n\nFiles as:").unwrap_or(rest.len())]
+    }
+
+    /// The made-up UHD of the plan's "New sentences": a feature of 35 minutes with the lower picture, first in the
+    /// order of the playlists, then three episodes.
+    fn feature_and_three_episodes() -> [Look<'static>; 4] {
+        [
+            (7, "0:35:00", 1, VIDEO, "1000000000"),
+            (1, "0:42:00", 2, VIDEO_UHD, "1000000000"),
+            (2, "0:33:20", 3, VIDEO_UHD, "1000000000"),
+            (3, "0:31:00", 4, VIDEO_UHD, "1000000000"),
+        ]
+    }
+
+    /// The sheet of "New sentences": the count line after the sentence about the start, and the row of the title
+    /// left out, with `not wanted?` where the numbers are and its reason after it.
+    #[test]
+    fn the_sheet_of_a_disc_with_a_title_left_out_says_so() {
+        let (disc, record, given) = held_pictured(&feature_and_three_episodes());
+        let text = render(&sheet(&record, &disc, &given));
+        let expected = r#"Episodes: 4 titles are long enough to be episodes.
+   The disc's name says season 1.
+   The suggestions follow the order of the disc's playlists
+   and start at episode 1: no earlier disc of this season is known.
+   1 title looks like a special feature and is suggested as not wanted.
+   To check one, play it from: S:\staging\job-1\rip
+
+   Season?     [Enter = 1]
+   title 7   35:00   not wanted?   smaller picture than the other titles
+   title 1   42:00   episode 1     "Made Up One"     TMDb 42 min
+   title 2   33:20   episode 2     "Made Up Two"     TMDb 33 min
+   title 3   31:00   episode 3     "Made Up Three"   TMDb 31 min
+   Each title:  Enter = as shown   a number, or 12-13 for two   s2e5 for another season   n not wanted"#;
+        assert_eq!(episodes_point(&text), expected, "\n{text}");
+        // The row alone, as `episode_row` joins it.
+        let doc = sheet(&record, &disc, &given);
+        let feature = doc.titles.iter().find(|title| title.scan_title == 7).unwrap();
+        let shown = episode_row(feature, doc.show.as_ref().unwrap());
+        assert_eq!(shown, "title 7   35:00   not wanted?   smaller picture than the other titles");
+    }
+
+    /// Two titles left out: the plural count line, and each row's own words for its reason.
+    #[test]
+    fn two_titles_left_out_are_counted_in_the_plural() {
+        let looks = [
+            (8, "0:36:00", 1, VIDEO, "1000000000"),
+            (7, "0:35:00", 2, VIDEO, "1000000000"),
+            (1, "0:42:00", 3, VIDEO_UHD, "1000000000"),
+            (2, "0:33:20", 4, VIDEO_UHD, "1000000000"),
+        ];
+        let (disc, record, given) = held_pictured(&looks);
+        let text = render(&sheet(&record, &disc, &given));
+        let point = episodes_point(&text);
+        let after_start = "   and start at episode 1: no earlier disc of this season is known.\n";
+        let count = "   2 titles look like special features and are suggested as not wanted.\n   To check one";
+        assert!(point.contains(&format!("{after_start}{count}")), "{point}");
+        assert!(!point.contains("1 title looks like"), "{point}");
+        let rows = |word: &str| point.lines().filter(|line| line.contains(word)).count();
+        assert_eq!(rows("not wanted?   smaller picture than the other titles"), 2, "{point}");
+    }
+
+    /// The reason `rate`: a Blu-ray whose title has far less data per minute than the others.
+    #[test]
+    fn a_title_with_far_less_data_reads_its_rate_reason() {
+        let looks = [
+            (0, "0:35:00", 1, VIDEO, "100000000"),
+            (1, "0:42:00", 2, VIDEO, "4000000000"),
+            (2, "0:33:20", 3, VIDEO, "4000000000"),
+        ];
+        let (disc, record, given) = held_pictured(&looks);
+        let text = render(&sheet(&record, &disc, &given));
+        let point = episodes_point(&text);
+        let row = "   title 0   35:00   not wanted?   far less data per minute than the other titles\n";
+        assert!(point.contains(row), "{point}");
+        assert!(point.contains("   1 title looks like a special feature and is suggested as not wanted.\n"), "{point}");
+    }
+
+    /// The reason `lengths`: the other titles fit TMDb's running times without it.
+    #[test]
+    fn a_title_the_other_titles_fit_without_reads_its_lengths_reason() {
+        let (disc, record, given) = read_disc();
+        let text = render(&sheet(&record, &disc, &given));
+        let point = episodes_point(&text);
+        let row = "   title 0   35:00   not wanted?   the other titles fit TMDb's running times without it\n";
+        assert!(point.contains(row), "{point}");
+        assert!(point.contains("   1 title looks like a special feature and is suggested as not wanted.\n"), "{point}");
+    }
+
+    /// Nothing left out: no count line, and no row with a reason (the design's example is pinned byte for byte by its
+    /// own test).
+    #[test]
+    fn a_sheet_with_nothing_left_out_has_no_count_line() {
+        let (disc, record) = three();
+        let text = render(&sheet(&record, &disc, &Given::default()));
+        assert!(!text.contains("special feature"), "{text}");
+        assert!(!text.contains("not wanted?"), "{text}");
+    }
+
+    /// A title whose role stands as not wanted reads `not wanted` with no question mark and no reason, and is not
+    /// counted: it is not suggested as anything.
+    #[test]
+    fn a_title_that_stands_as_not_wanted_reads_not_wanted_and_is_not_counted() {
+        let (disc, mut record, given) = read_disc();
+        let planned = record.plan.as_mut().unwrap();
+        planned.titles[0].role = PlannedRole::NotWanted;
+        planned.titles[0].suggested = false;
+        let text = render(&sheet(&record, &disc, &given));
+        let point = episodes_point(&text);
+        assert!(point.contains("\n   title 0   35:00   not wanted\n"), "{point}");
+        assert!(!point.contains("special feature") && !point.contains("not wanted?"), "{point}");
+    }
+
+    /// `Files as:` names the first wanted line and counts the others; the title left out has no file and is not one.
+    #[test]
+    fn files_as_counts_the_wanted_lines_and_not_a_title_left_out() {
+        let (disc, record, given) = held_pictured(&feature_and_three_episodes());
+        let doc = sheet(&record, &disc, &given);
+        let feature = doc.titles.iter().find(|title| title.scan_title == 7).unwrap();
+        assert_eq!(feature.episode.as_ref().unwrap().file, None);
+        let text = render(&doc);
+        let files = text.lines().find(|line| line.starts_with("Files as:")).expect("a Files as line");
+        assert!(files.ends_with(r"\Season 01\Made Up (2005) - S01E01 - Made Up One.mkv  and 2 more"), "{files}");
+    }
+
+    /// Review Focus 5: on a filed job's sheet a title that stands, as an episode or as not wanted, is not suggested
+    /// again, so it is not in the count and no row asks about it.
+    #[test]
+    fn a_filed_jobs_sheet_does_not_count_a_title_that_stands() {
+        let (disc, mut record, given) = held_pictured(&feature_and_three_episodes());
+        record.state = State::Filed;
+        let planned = record.plan.as_mut().unwrap();
+        planned.titles[0].role = PlannedRole::NotWanted;
+        planned.titles[0].suggested = false;
+        for (at, episode) in [(1, 1), (2, 2), (3, 3)] {
+            planned.titles[at].role = suggestion(Some(1), vec![episode]);
+            planned.titles[at].suggested = false;
+        }
+        let text = render(&sheet(&record, &disc, &given));
+        assert!(!text.contains("special feature") && !text.contains("not wanted?"), "{text}");
+        assert!(text.contains("title 7   35:00   not wanted\n"), "{text}");
+        // Standing as an episode, the feature keeps its number and is not left out either.
+        let planned = record.plan.as_mut().unwrap();
+        planned.titles[0].role = suggestion(Some(1), vec![4]);
+        let text = render(&sheet(&record, &disc, &given));
+        assert!(!text.contains("special feature") && !text.contains("not wanted?"), "{text}");
     }
 
     #[test]
@@ -1994,7 +2302,10 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
     /// Three titles of 44, 22 and 22 minutes on a disc named for season 3, after another disc took episodes 1 to 11:
     /// their lines are 12-13, 14 and 15, all suggested.
     fn after_eleven() -> (Disc, ReviewDoc) {
-        let disc = bluray(&[(0, "0:44:10", 1), (1, "0:22:00", 2), (2, "0:22:00", 3)]);
+        let mut disc = bluray(&[(0, "0:44:10", 1), (1, "0:22:00", 2), (2, "0:22:00", 3)]);
+        // The two-episode title holds twice the data, as a real one does: `bluray`'s one size for every title would
+        // give it half the others' data per minute, and the picture rule would leave it out.
+        disc.titles.get_mut(&0).unwrap().size = Some(2_000_000_000);
         let ripped: Vec<(u32, PlannedRole, bool)> =
             (0..3).map(|number| (number, suggestion(Some(3), vec![number + 1]), true)).collect();
         let mut planned = plan(&disc, Kind::Tv, &ripped, Some("MADE_UP_S3_D2"));
