@@ -77,22 +77,39 @@ The plan asked eight questions and went ahead on the recommended answer of each.
 "Yes, as recommended", to all eight. Questions 1 and 2 were the two stops the design sets before anything is built,
 so that answer passed both. Every push, pull request and download is still asked by name at its own stop.
 
-1. **May the driver's C source become public?** Answer: yes. The three files (1,245 lines) are in
-   `packaging/menu-runtime/`.
-2. **May the runner install these packages?** Answer: yes, the list in the table above, on the hosted Linux runner
-   only.
-3. **Which version of the Java compiler is pinned?** Answer: Ubuntu 24.04's release version, `17.0.11+9-1`, which
-   stays in Ubuntu's index for the life of 24.04.
-4. **May the two Java archives be repacked after libbluray's build?** Answer: yes, by one small Java program of
+1. **May the driver's C source become public?** Recommended: yes, since libbluray's licence asks for it (the design,
+   part 9) and the code is what the trial's 317 entries were replayed with. The other answer: no, and then the driver
+   cannot ship, and this step and the four after it stop. Answer: yes. The three files were 1,245 lines as read for
+   the plan, before their comments were rewritten (MR1-R2); as committed in `packaging/menu-runtime/` they are 1,253
+   lines (`menu-drive.c` 1,067, `jvmprep.c` 172, `jvmprep.h` 14).
+2. **May the runner install these packages?** On the hosted Linux runner only, never on a machine of the owner's.
+   Recommended: yes; the plan put no other answer. Answer: yes, the list in the table above.
+3. **Which version of the Java compiler is pinned?** Recommended: Ubuntu 24.04's release version, `17.0.11+9-1`,
+   which stays in Ubuntu's index for the life of 24.04. The other answer: the update of the day,
+   `17.0.21.1+2-1~24.04.1`, which is replaced about every three months; each time the build would fail until the pin
+   moves, and a moved pin empties `verified`, which needs the check on the Windows machine again. Answer: the
+   release version.
+4. **May the two Java archives be repacked after libbluray's build?** Recommended: yes, by one small Java program of
    lazymkv's, run on the pinned compiler's own Java: the same entries, byte for byte, in a fixed order with a fixed
-   date, stored without compression.
-5. **FreeType's four other notices: collected, or built out?** Answer: collected into one file,
-   `freetype-other-notices.txt`, with FreeType built with all its default modules, as the trial did.
-6. **May CI start the driver once on a Windows runner?** Answer: yes, with no argument, so that no Java is started
-   and no disc's code is read.
-7. **How much does the release gate learn in this step?** Answer: one check, the three built files against the
-   manifest. `gate.sh publish` is not changed in this step.
-8. **How is this plan built?** Answer: one task at a time, each reviewed, then a review of the whole branch.
+   date, stored without compression, the program checking that every entry's bytes are unchanged. Its cost: the
+   archives are about 1.5 MiB on disk in place of 0.9 MiB (the release's zip compresses them again), and their bytes
+   can never equal the trial's. The other answers: a patch to libbluray's build file (against building libbluray
+   unchanged), or archives that are not held to byte identity (against twice, byte-identical). Answer: the repack.
+5. **FreeType's four other notices: collected, or built out?** Recommended: collect them into one file,
+   `freetype-other-notices.txt`, and build FreeType with all its default modules, as the trial did. The other answer:
+   build FreeType without those modules, by a patch to its module list; that FreeType was never run with a disc.
+   Answer: collected.
+6. **May CI start the driver once on a Windows runner?** With no argument, so that no Java is started and no disc's
+   code is read. Recommended: yes, since the design's rule that CI plays no menu holds: this plays none. The plan put
+   no other answer. Answer: yes.
+7. **How much does the release gate learn in this step?** Recommended: one check, the three built files against the
+   manifest; `gate.sh publish` is not changed until step 4, when a release holds the runtime. The other answer:
+   teach `publish` now, and then no release could be published before steps 2 to 5 are done, though it would not
+   hold the runtime. Answer: the one check.
+8. **How is this plan built?** Recommended: one fresh worker and one fresh reviewer for each task, then a review of
+   the whole branch, since the plan has eleven tasks and the build script's first real run is in CI, so a mistake
+   found late costs a push each. The other answer: one session that builds everything, with one review at the end.
+   Answer: the recommended one.
 
 ## The plan's rulings (MR1-R1 to MR1-R17)
 
@@ -160,8 +177,9 @@ the built values are not inputs, and both runs' logs print it.
 | The smoke job on `windows-latest` | status 64; `JHOST prober ok`, `JHOST winsock ok`, `JHOST iftable ok`, the usage line | the same |
 
 Run 1 made the three values; they were copied from its log into the manifest by hand, in one commit (MR1-E11). Run
-2, on another machine, built the same bytes again, and the gate said nothing, which is the check that the values
-hold on more than one machine.
+2, on a second hosted runner of the same image version, built the same bytes again, and the gate said nothing. That
+shows the build gives the same bytes again on a fresh machine of the same kind; it does not show it on another
+toolchain or another image.
 
 The FFmpeg workflow ran on `b251172` too, because the manifest changed
 ([50396220004](https://github.com/krcm0209/lazymkv/actions/runs/50396220004)), and passed with its recorded hashes
@@ -193,11 +211,12 @@ library is linked into `ffmpeg.exe` and `ffprobe.exe`, so the new file covers th
   `a531fc2b68c906d3cafbc4d9a478a670cb1e8cb7a254e139c020c4a75b611f33`.
 
 **The one difference.** The trial's tree holds one file that the archive does not: `contrib/.wraplock`, an empty
-file (0 bytes) that meson leaves in the folder of subprojects when it runs; the trial's build made it. Without that
+file (0 bytes). Its name is that of the lock file of meson's handling of subprojects, so it was most likely left by
+the trial's own meson run (a newer meson than the pinned 1.3.2); this is not confirmed. Without that
 one file the trial's list gives 950 files and the digest
 `698d1fc6effc37455a9dd18d14bd7c330c111ce086dc14e430e3de2477f95791`, which is CI's. So every file of the trial's
 libbluray source is byte for byte the pinned archive's, and the one extra file is empty and not libbluray's. CI's tree
-has no such file after its build either: the build takes the tree's digest again at the end, and it was unchanged.
+does not hold it after its build: the build takes the tree's digest again at the end, and it was unchanged.
 The plan sends any difference to the owner; this one was judged equal while building (MR1-E12) and is not yet ruled on.
 
 ## The Java archives against the trial's
@@ -299,9 +318,11 @@ Each is the builder's, as built, with its reason. The owner has not ruled on any
   self-test does not tell its two output streams apart, as its older cases do not; the gate's name check refuses
   `/...` and `..` but not a backslash or a drive letter, and the self-test holds the manifest to exactly three names.
 - **MR1-E11 (the values copied by hand).** The three recorded values were copied from run 1's log into the manifest
-  by hand, in one commit. Run 2's gate, on a fresh runner, is the check, and it was silent.
+  by hand, in one commit. Run 2's gate, on a second hosted runner of the same image version, is the check, and it
+  was silent.
 - **MR1-E12 (the lock file).** The trial's libbluray tree holds one file more than the archive, the empty
-  `contrib/.wraplock`; judged equal (see the second open point above).
+  `contrib/.wraplock`, most likely left by the trial's own meson run; judged equal (see the second open point
+  above).
 - **MR1-E13 (the quotation waits).** The quotation of the copyright file's lines needs the artifact, because the log
   does not print them (see the first open point above).
 
