@@ -25,6 +25,7 @@ use crate::remembered::{
     TitleOverrideEntry, TitleRole,
 };
 use crate::review::{sorted_unique, Noted, ReviewReason};
+use crate::review_cuts::{self, TmdbDiff};
 use crate::review_tv;
 use crate::settings::{same_path, Settings};
 use crate::tracks::audio::AudioDrop;
@@ -392,6 +393,13 @@ pub struct Item {
     /// The answer words the item offers.
     pub answers: Vec<String>,
     pub evidence: Vec<Evidence>,
+    /// A held film's title proposed as `feature` or `cut` from TMDb's running time (phase 4 design, part 9; T44-R5,
+    /// T44-R6): what Enter gives on its question. Left out when None; `check` never reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposed: Option<String>,
+    /// A held film's unsettled title's difference from TMDb's running time (T44-R4, T44-R6). Left out when None.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tmdb_diff: Option<TmdbDiff>,
 }
 
 /// One piece of evidence for an item: `lines`, `unread`, `events`, `note`, `verdict` or `file` (phase 3 design, part
@@ -860,6 +868,8 @@ fn track_item(key: &str, kind: ItemKind, title: u32, stream: u32) -> Item {
         order_if_kept: None,
         answers: answers.iter().map(|answer| answer.to_string()).collect(),
         evidence: Vec::new(),
+        proposed: None,
+        tmdb_diff: None,
     }
 }
 
@@ -958,6 +968,8 @@ fn collision_item(inputs: &DocInputs<'_>, key: &str, title: u32, path: &str, cop
             .map(|answer| answer.to_string())
             .collect(),
         evidence: file.map(|file| evidence("file", file.clone())).into_iter().collect(),
+        proposed: None,
+        tmdb_diff: None,
     }
 }
 
@@ -1028,6 +1040,8 @@ fn title_item(key: &str, scanned: &Title, staged: Option<&String>, role: &str) -
         order_if_kept: None,
         answers: TITLE_ANSWERS.iter().map(|answer| answer.to_string()).collect(),
         evidence: Vec::new(),
+        proposed: None,
+        tmdb_diff: None,
     }
 }
 
@@ -1123,8 +1137,11 @@ pub fn nothing_to_review(record: &JobRecord) -> Option<String> {
 /// show's sheet adds sentences 15 and 28 (`review_tv::episodes_more`). Err is `nothing_to_review`'s refusal first, and
 /// Err for a title or stream the scan lacks. A title whose final path is in `nothing_at` (and holds no file) has its
 /// collision point without an item and says nothing is there (phase 3 design, part 6.7). A job held after its copy gets
-/// `after_copy`'s document. The identity's list on a filed job's sheet has no session default (Z4-7). Def: P3-T4. Use:
-/// P3-T5, P3-T8, P3-T9, P3-T14. Changed: phase 4 pull request 3, Tasks 4, 7 and 11.
+/// `after_copy`'s document. The identity's list on a filed job's sheet has no session default (Z4-7). On a held film's
+/// sheet whose titles point takes answers, `inputs.tmdb`'s running time, when it is the sheet's film's, gives each
+/// unsettled title its difference and maybe a proposal, and the point its sentence (`review_cuts::propose`; phase 4
+/// design, part 9). Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14. Changed: phase 4 pull request 3, Tasks 4, 7 and 11;
+/// pull request 4, Task 1.
 pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
     let record = inputs.record;
     if let Some(refusal) = nothing_to_review(record) {
@@ -1322,6 +1339,10 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
                 if plan.kind == Kind::Tv && not_ripped > 0 && !filed {
                     more.push(review_tv::REMEMBER_THE_FILM.to_string());
                 }
+                // Phase 4 design, part 9 (T44-R1, T44-R3): a held film's unsettled titles against TMDb's running time.
+                let film = inputs.with.identity.or(plan.identity.tmdb);
+                let runtime = review_cuts::film_runtime(inputs.tmdb, film).filter(|_| !filed && !ids.is_empty());
+                more.extend(runtime.and_then(|minutes| review_cuts::propose(&mut titles, minutes)));
                 point_sentence(PointKind::Titles, &titles_raised, &more)
             }
         };
@@ -1384,6 +1405,8 @@ fn episode_item(
         order_if_kept: None,
         answers: EPISODE_ANSWERS.iter().map(|answer| answer.to_string()).collect(),
         evidence: Vec::new(),
+        proposed: None,
+        tmdb_diff: None,
     }
 }
 
@@ -2071,9 +2094,12 @@ pub fn named_twice(id: &str) -> String {
     format!("the answers name {id} twice")
 }
 
-/// The answer word an item's standing role is: its `stands`, but `cut` for a title that stands as a named cut.
+/// The answer word Enter gives on an item's question: a title's proposal when it has one (T44-R7), else its `stands`,
+/// but `cut` for a title that stands as a named cut.
 fn standing_word(item: &Item) -> &str {
-    if item.kind == ItemKind::Title && item.stands.starts_with("cut ") {
+    if let Some(proposed) = item.proposed.as_deref().filter(|_| item.kind == ItemKind::Title) {
+        proposed
+    } else if item.kind == ItemKind::Title && item.stands.starts_with("cut ") {
         "cut"
     } else {
         &item.stands
@@ -2371,9 +2397,10 @@ fn identity_rows(out: &mut String, indent: &str, identity: &DocIdentity) {
     out.push_str(&format!("{indent}As it stands: {}.\n", identity_standing(identity)));
 }
 
-/// A titles point's rows (sentence 1): each title's key, facts and role, and its path to watch; then the roles as
-/// they stand. A point with no title item has none. At a hold after the copy, where nothing stands, a title's row
-/// gives its segment map and sentence 17 where it applies in place of its role, then its file of the copy to play.
+/// A titles point's rows (sentence 1): each title's key, facts and role (`the film?` or `a named cut?` for a proposal),
+/// TMDb's difference when it has one, and its path to watch; then the roles as they stand. A point with no title item
+/// has none. At a hold after the copy, where nothing stands, a title's row gives its segment map and sentence 17 where
+/// it applies in place of its role, then its file of the copy to play.
 fn title_rows(out: &mut String, indent: &str, items: &[&Item], doc: &ReviewDoc) {
     if items.is_empty() {
         return;
@@ -2398,9 +2425,17 @@ fn title_rows(out: &mut String, indent: &str, items: &[&Item], doc: &ReviewDoc) 
         }
         return;
     }
+    // A proposal's words in place of the role, and TMDb's difference after the roles, in one column (T44-R6).
+    let shown =
+        |item: &Item| review_cuts::proposal_words(item).map_or_else(|| role_words(&item.stands), str::to_string);
+    let width = items.iter().filter(|item| item.tmdb_diff.is_some()).map(|item| shown(item).chars().count()).max();
     for item in items {
-        let (key, role) = (title_key_of(item), role_words(&item.stands));
-        out.push_str(&format!("{indent}title {key}   {}   {role}\n", item.describe));
+        let (key, role) = (title_key_of(item), shown(item));
+        let row = match (&item.tmdb_diff, width) {
+            (Some(diff), Some(width)) => format!("{role:<width$}    {}", review_cuts::diff_words(diff)),
+            _ => role,
+        };
+        out.push_str(&format!("{indent}title {key}   {}   {row}\n", item.describe));
         if let Some(path) = &item.path {
             out.push_str(&format!("{indent}To watch: {path}\n"));
         }
@@ -4967,6 +5002,303 @@ Files as: T:/Shows/Show (2001)/Season 01/Show (2001) - S01E04.mkv
             "Titles t00-00801, t01-00805 and t02-00806 would be filed as one file. Say which is the film, name the \
              other as a cut, or mark it not wanted."
         );
+    }
+
+    // ---- The proposal of a held film's rival titles (phase 4 pull request 4, Task 1; T44-R1 to T44-R8) ----
+
+    /// The pretty JSON of the document of `rivals` with TMDb's 119 minutes, which proposes the film and a cut.
+    const PROPOSAL_GOLDEN: &str = include_str!("../tests/fixtures/review-doc-proposal.json");
+
+    /// A made-up TMDb record of `kind` and `id` with `runtime` minutes.
+    fn tmdb_of(kind: TmdbKind, id: i64, runtime: Option<u32>) -> TmdbRecord {
+        TmdbRecord {
+            identity: TmdbIdentity { kind, id },
+            title: "F".to_string(),
+            original_title: "F".to_string(),
+            year: Some(2000),
+            original_language: Some("en".to_string()),
+            runtime,
+            imdb_id: None,
+            tvdb_id: None,
+            seasons: vec![],
+        }
+    }
+
+    /// The fixture's film's record (TMDb movie 1) with `minutes`.
+    fn film_of(minutes: u32) -> TmdbRecord {
+        tmdb_of(TmdbKind::Movie, 1, Some(minutes))
+    }
+
+    /// `built`'s document of `record` with no collision and no search, for `with` and with `tmdb` in hand.
+    fn built_for(record: &JobRecord, disc: &Disc, with: ReviewWith, tmdb: Option<&TmdbRecord>) -> ReviewDoc {
+        let staged: BTreeMap<String, String> = record
+            .titles
+            .iter()
+            .map(|title| (title.key.clone(), format!("S:/staging/job-1/rip/{}/title.mkv", title.key)))
+            .collect();
+        let none = BTreeMap::new();
+        build(&DocInputs {
+            record,
+            disc,
+            staged: &staged,
+            lines: &BTreeMap::new(),
+            unread: &BTreeMap::new(),
+            collisions: &none,
+            nothing_at: &BTreeSet::new(),
+            all: false,
+            rip: RipCheck::Kept,
+            search: None,
+            with,
+            tmdb,
+            tmdb_missing: None,
+            sessions: &[],
+            session_order: &[],
+            settings: &shows_folder(),
+        })
+        .unwrap()
+    }
+
+    /// The document of `rivals` over `rival_disc` with TMDb's `minutes` for the film.
+    fn rivals_with(minutes: u32) -> ReviewDoc {
+        let disc = rival_disc();
+        built_for(&rivals(&disc), &disc, ReviewWith::default(), Some(&film_of(minutes)))
+    }
+
+    /// Each title item's proposal and difference, in title order.
+    fn proposals(doc: &ReviewDoc) -> Vec<(Option<&str>, Option<TmdbDiff>)> {
+        let items = doc.titles.iter().flat_map(|title| &title.items).filter(|item| item.kind == ItemKind::Title);
+        items.map(|item| (item.proposed.as_deref(), item.tmdb_diff.clone())).collect()
+    }
+
+    fn tmdb_diff(minutes: i64, tmdb_minutes: u32) -> Option<TmdbDiff> {
+        Some(TmdbDiff { minutes, tmdb_minutes })
+    }
+
+    fn titles_point(doc: &ReviewDoc) -> &Point {
+        doc.points.iter().find(|point| point.kind == PointKind::Titles).unwrap()
+    }
+
+    /// `copy_disc`'s three titles (1:58:42, 1:40:00 and 0:45:00) held at the gate, ripped, with no decision, planned
+    /// with `roles`.
+    fn three_at_gate(disc: &Disc, roles: [PlannedRole; 3]) -> JobRecord {
+        let mut held = copy_hold(disc);
+        held.state = State::NeedsReview { held: Held::DispositionGate };
+        let plan = held.plan.as_mut().unwrap();
+        plan.mode = Mode::Direct;
+        for (planned, role) in plan.titles.iter_mut().zip(roles) {
+            planned.role = role;
+        }
+        for (at, title) in held.titles.iter_mut().enumerate() {
+            (title.rip_index, title.copy_index) = (Some(at as u32), None);
+        }
+        held
+    }
+
+    const ONE_FITS: &str = "TMDb gives this film 119 min. Title t00-00801 fits it and is suggested as the film; each \
+                            other title is suggested as a named cut, and you type its name.";
+
+    #[test]
+    fn one_rival_that_fits_tmdb_is_proposed_as_the_film_and_the_other_as_a_cut() {
+        let doc = rivals_with(119);
+        let wanted = vec![(Some("feature"), tmdb_diff(0, 119)), (Some("cut"), tmdb_diff(-19, 119))];
+        assert_eq!(proposals(&doc), wanted);
+        let point = titles_point(&doc);
+        assert!(point.sentence.ends_with(&format!("mark it not wanted. {ONE_FITS}")), "{}", point.sentence);
+        // What stands is unchanged: both titles still stand as the film.
+        assert!(doc.titles.iter().all(|title| title.items[0].stands == "feature" && title.role == "feature"));
+        let text = serde_json::to_string_pretty(&doc).unwrap();
+        assert_eq!(text, PROPOSAL_GOLDEN.replace("\r\n", "\n").trim_end(), "\n{text}");
+    }
+
+    #[test]
+    fn no_rival_that_fits_tmdb_proposes_nothing_but_shows_the_differences() {
+        let doc = rivals_with(109);
+        assert_eq!(proposals(&doc), vec![(None, tmdb_diff(10, 109)), (None, tmdb_diff(-9, 109))]);
+        let said = "TMDb gives this film 109 min. No title fits it, so nothing is suggested.";
+        assert!(titles_point(&doc).sentence.ends_with(said), "{}", titles_point(&doc).sentence);
+        let text = render(&doc);
+        assert!(text.contains("40.0 GB   the film    10 min longer than TMDb's 109 min\n"), "{text}");
+        assert!(text.contains("30.0 GB   the film    9 min shorter than TMDb's 109 min\n"), "{text}");
+    }
+
+    /// `rival_disc` with scan title 5 of `length`, or of no length.
+    fn rival_disc_of(length: Option<&str>) -> Disc {
+        let other: &[(u32, &[(u32, &str)])] = &[(0, UHD_VIDEO), (1, ENG_TRUEHD_ATMOS), (8, ENG_AC3_2CH), (9, ENG_PGS)];
+        let first: &[(u32, &[(u32, &str)])] = &[
+            (0, UHD_VIDEO),
+            (1, ENG_TRUEHD_ATMOS),
+            (8, ENG_AC3_2CH),
+            (9, ENG_PGS),
+            (10, ENG_PGS),
+            (11, FRA_PGS),
+            (33, ENG_PGS),
+        ];
+        let attrs: &[(u32, &str)] =
+            &[(8, "24"), (9, "1:58:42"), (11, "40000000000"), (16, "00801.mpls"), (26, "1,2,3")];
+        let mut attrs_5: Vec<(u32, &str)> = vec![(8, "20"), (11, "30000000000"), (16, "00805.mpls"), (26, "4")];
+        attrs_5.extend(length.map(|length| (9, length)));
+        let titles = [(SCAN_TITLE, attrs, first), (5, &attrs_5[..], other)];
+        disc(&parse(&scan_text(&[(1, "Blu-ray disc")], &titles))).unwrap()
+    }
+
+    #[test]
+    fn two_rivals_that_fit_tmdb_propose_nothing() {
+        let disc = rival_disc_of(Some("1:59:30"));
+        let doc = built_for(&rivals(&disc), &disc, ReviewWith::default(), Some(&film_of(119)));
+        assert_eq!(proposals(&doc), vec![(None, tmdb_diff(0, 119)), (None, tmdb_diff(1, 119))]);
+        let said = "TMDb gives this film 119 min. 2 titles fit it, so nothing is suggested.";
+        assert!(titles_point(&doc).sentence.ends_with(said), "{}", titles_point(&doc).sentence);
+    }
+
+    /// Review Focus 2.
+    #[test]
+    fn a_rival_with_no_length_proposes_nothing() {
+        let disc = rival_disc_of(None);
+        let doc = built_for(&rivals(&disc), &disc, ReviewWith::default(), Some(&film_of(119)));
+        assert_eq!(proposals(&doc), vec![(None, tmdb_diff(0, 119)), (None, None)]);
+        let said = "TMDb gives this film 119 min. A title has no length, so nothing is suggested.";
+        assert!(titles_point(&doc).sentence.ends_with(said), "{}", titles_point(&doc).sentence);
+        let text = render(&doc);
+        assert!(text.contains("40.0 GB   the film    the length TMDb gives\n"), "{text}");
+        assert!(text.contains("20 chapters   30.0 GB   the film\n"), "{text}");
+    }
+
+    /// Review Focus 1: a record that is not the sheet's film, or has no running time, changes nothing.
+    #[test]
+    fn a_record_that_is_not_the_sheets_film_changes_nothing() {
+        let disc = rival_disc();
+        let held = rivals(&disc);
+        let today = built_for(&held, &disc, ReviewWith::default(), None);
+        let records = [
+            tmdb_of(TmdbKind::Tv, 1, Some(119)),
+            tmdb_of(TmdbKind::Movie, 2, Some(119)),
+            tmdb_of(TmdbKind::Movie, 1, None),
+        ];
+        for record in &records {
+            let doc = built_for(&held, &disc, ReviewWith::default(), Some(record));
+            assert_eq!(serde_json::to_string(&doc).unwrap(), serde_json::to_string(&today).unwrap(), "{record:?}");
+            assert_eq!(render(&doc), render(&today), "{record:?}");
+        }
+        // The sheet built for another film does not take the plan's film's record.
+        let other = ReviewWith { identity: Some(TmdbIdentity { kind: TmdbKind::Movie, id: 2 }), season: None };
+        let doc = built_for(&held, &disc, other.clone(), Some(&film_of(119)));
+        assert_eq!(proposals(&doc), vec![(None, None); 2]);
+        // But it takes its own.
+        let doc = built_for(&held, &disc, other, Some(&tmdb_of(TmdbKind::Movie, 2, Some(119))));
+        assert_eq!(proposals(&doc)[0], (Some("feature"), tmdb_diff(0, 119)));
+    }
+
+    #[test]
+    fn one_film_beside_a_named_cut_and_a_title_not_wanted_proposes_nothing() {
+        let disc = copy_disc();
+        let roles = [
+            PlannedRole::Feature { edition: None, theatrical: true },
+            PlannedRole::Feature { edition: Some("Extended".to_string()), theatrical: false },
+            PlannedRole::NotWanted,
+        ];
+        let held = three_at_gate(&disc, roles);
+        let doc = built_for(&held, &disc, ReviewWith::default(), Some(&film_of(119)));
+        let stands: Vec<&str> = doc.titles.iter().map(|title| title.items[0].stands.as_str()).collect();
+        assert_eq!(stands, vec!["feature", "cut Extended", "not_wanted"]);
+        assert_eq!(proposals(&doc), vec![(None, None); 3]);
+        assert!(!titles_point(&doc).sentence.contains("TMDb"), "{}", titles_point(&doc).sentence);
+    }
+
+    /// A TV plan answered as a film (design part 8.4): its titles stand as episodes, and are unsettled.
+    #[test]
+    fn a_tv_plans_sheet_built_for_a_film_proposes_from_the_films_record() {
+        let disc = copy_disc();
+        let episode = || PlannedRole::Episode(crate::plan::tv::Episode { season: None, episodes: vec![], name: None });
+        let mut held = three_at_gate(&disc, [episode(), episode(), episode()]);
+        let plan = held.plan.as_mut().unwrap();
+        plan.kind = Kind::Tv;
+        plan.identity.tmdb = Some(TmdbIdentity { kind: TmdbKind::Tv, id: 900002 });
+        plan.reviews = vec![ReviewReason::TvUnmapped];
+        let film = ReviewWith { identity: Some(TmdbIdentity { kind: TmdbKind::Movie, id: 1 }), season: None };
+        let doc = built_for(&held, &disc, film, Some(&film_of(119)));
+        assert!(!doc.tv);
+        let wanted = vec![
+            (Some("feature"), tmdb_diff(0, 119)),
+            (Some("cut"), tmdb_diff(-19, 119)),
+            (Some("cut"), tmdb_diff(-74, 119)),
+        ];
+        assert_eq!(proposals(&doc), wanted);
+        assert!(titles_point(&doc).sentence.ends_with(ONE_FITS), "{}", titles_point(&doc).sentence);
+    }
+
+    /// T44-R1: nothing is proposed at a hold after the copy, where nothing is ripped, nor on a filed job.
+    #[test]
+    fn a_hold_after_the_copy_and_a_filed_job_propose_nothing() {
+        let disc = copy_disc();
+        let doc = built_for(&copy_hold(&disc), &disc, ReviewWith::default(), Some(&film_of(119)));
+        assert!(proposals(&doc).iter().all(|each| *each == (None, None)), "{:?}", proposals(&doc));
+        assert!(doc.points.iter().all(|point| !point.sentence.contains("TMDb")));
+        let disc = rival_disc();
+        let mut filed = rivals(&disc);
+        (filed.state, filed.filed_unix) = (State::Filed, Some(1_800_001_000));
+        let doc = built_for(&filed, &disc, ReviewWith::default(), Some(&film_of(119)));
+        assert_eq!(proposals(&doc), vec![(None, None); 2]);
+        assert!(doc.points.iter().all(|point| !point.sentence.contains("TMDb")));
+    }
+
+    #[test]
+    fn enter_on_a_proposed_title_gives_the_proposal() {
+        let doc = rivals_with(119);
+        assert_eq!(
+            question(item(&doc, "t01-00805 title")),
+            "title t01-00805 is:  f the film   c a named cut   n not wanted     [Enter = c]"
+        );
+        assert_eq!(
+            question(item(&doc, "t00-00801 title")),
+            "title t00-00801 is:  f the film   c a named cut   n not wanted     [Enter = f]"
+        );
+        // With no proposal, Enter stays what stands.
+        let doc = rivals_with(109);
+        assert!(question(item(&doc, "t01-00805 title")).ends_with("[Enter = f]"));
+    }
+
+    #[test]
+    fn the_sheet_of_a_proposal_says_it_on_each_row() {
+        let text = render(&rivals_with(119));
+        let expected = "\
+Held since 15 Jan. Identified by TMDb (0.90). One point needs your answer.
+
+1. Titles: lazymkv cannot tell which title on the disc is the film.
+   Several titles look alike, or the likeliest one runs far from the film's length.
+   Titles t00-00801 and t01-00805 would be filed as one file.
+   Say which is the film, name the other as a cut, or mark it not wanted.
+   TMDb gives this film 119 min.
+   Title t00-00801 fits it and is suggested as the film; each other title is suggested as a named \
+cut, and you type its name.
+
+   title t00-00801   1:58:42   24 chapters   40.0 GB   the film?       the length TMDb gives
+   To watch: S:/staging/job-1/rip/t00-00801/title.mkv
+   title t01-00805   1:40:00   20 chapters   30.0 GB   a named cut?    19 min shorter than TMDb's 119 min
+   To watch: S:/staging/job-1/rip/t01-00805/title.mkv
+
+   As it stands: title t00-00801 the film, title t01-00805 the film.
+
+Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
+Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
+";
+        assert_eq!(text, expected, "\n{text}");
+    }
+
+    /// T44-R6: a document saved before the two keys reads, with no proposal and no difference.
+    #[test]
+    fn a_document_without_the_proposal_keys_reads() {
+        let doc = rivals_with(119);
+        let mut saved = serde_json::to_value(&doc).unwrap();
+        for title in saved["titles"].as_array_mut().unwrap() {
+            for item in title["items"].as_array_mut().unwrap() {
+                let item = item.as_object_mut().unwrap();
+                assert!(item.contains_key("proposed") == item.contains_key("tmdb_diff"));
+                item.remove("proposed");
+                item.remove("tmdb_diff");
+            }
+        }
+        let read: ReviewDoc = serde_json::from_value(saved).unwrap();
+        assert_eq!(proposals(&read), vec![(None, None); 2]);
     }
 
     // ---- The hold after the copy (phase 3 pull request 6, Task 4; rulings T36-R8 to T36-R10, T36-R13, T36-R19) ----

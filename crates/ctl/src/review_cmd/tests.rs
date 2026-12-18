@@ -43,6 +43,8 @@ fn item(kind: ItemKind, id: String, stream: Option<u32>, stands: &str, order: Op
         order_if_kept: order,
         answers: answers.iter().map(|word| word.to_string()).collect(),
         evidence: Vec::new(),
+        proposed: None,
+        tmdb_diff: None,
     }
 }
 
