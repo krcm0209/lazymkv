@@ -236,9 +236,9 @@ pub struct Point {
     pub title_key: Option<String>,
     /// One plain sentence: what is open, then why lazymkv cannot settle it.
     pub sentence: String,
-    /// Whether this sheet takes answers for it: false for a rip point (ruling T32-R4), a point with no item, and the
-    /// titles and identity points of a TV plan held after its copy (pull request 4's, T36-R20). A show's episodes
-    /// point and every identity point of a held or filed job can be answered (phase 4 design, part 8.2).
+    /// Whether this sheet takes answers for it: false for a rip point (ruling T32-R4) and a point with no item. A
+    /// show's episodes point and every identity point of a held or filed job can be answered (phase 4 design, part
+    /// 8.2), at a hold after the copy too (T44-R16).
     pub answerable: bool,
     /// The ids of the items that answer it, as `DocTitle.items` lists them; the identity point's is `IDENTITY_ID`.
     pub items: Vec<String>,
@@ -545,7 +545,7 @@ const TITLES_NOT_OPEN: &str = "nothing is open here, and each title can still be
 const COPIED_WHOLE: &str = "The disc was copied whole. Say which title is the film. Nothing is extracted until you do. \
      Each title names a file of the copy to play.";
 /// A title of a hold after the copy that the copy's scan does not list, on the sheet (sentence 17).
-const NOT_IN_COPY: &str = "not in the copy's scan";
+pub(crate) const NOT_IN_COPY: &str = "not in the copy's scan";
 
 /// The refusal of answers at a hold after the copy that give no title answer (sentence 11).
 fn no_title_after_copy(job: &str) -> String {
@@ -553,12 +553,17 @@ fn no_title_after_copy(job: &str) -> String {
 }
 
 /// The refusal of answers at a hold after the copy that leave no title wanted (sentence 12).
-const NOTHING_TO_EXTRACT: &str =
+pub(crate) const NOTHING_TO_EXTRACT: &str =
     "the answers leave no title to extract: give at least one title a role, or discard the job";
 
 /// The refusal of a role for a title the copy's scan does not list (sentence 13).
-fn not_in_copy(title: u32) -> String {
+pub(crate) fn not_in_copy(title: u32) -> String {
     format!("title {title} is not in the copy's scan, so it cannot be extracted")
+}
+
+/// The refusal of answers at a hold after the copy that name a title the sheet does not offer (sentence 21).
+pub(crate) fn not_offered(title: u32) -> String {
+    format!("the answers name title {title}, which this sheet does not offer")
 }
 
 /// The refusal of a role for a title of a filed copy job that was never extracted (sentence 14, T36-R21).
@@ -1427,16 +1432,25 @@ fn doc_identity(plan: &Plan, search: Option<&TmdbSearch>, session_order: &[i64])
 }
 
 /// The document of a job held after its copy (T36-R19): every title of the record (the titles the plan offers,
-/// T36-R8) with its scan's length, chapters, size and segment map, `inputs.staged`'s file of the copy to play, and a
-/// title item that stands as nothing, since the plan's roles are not answers (T36-R28). A title whose record has no
-/// `copy_index` is `missing_from_copy`, and its item carries sentence 17 as a note. The points: the identity point when
-/// the plan has an identity reason (or with `all`), and always the titles point, whose reasons are the job's titles
-/// reasons and copy_hash_errors when a title carries it (T36-R13), and whose sentence ends with sentence 16. No track,
-/// collision or rip point: nothing is extracted yet. A TV plan's titles have no item and neither of its points can be
-/// answered: a TV plan in copy mode is pull request 4's (phase 4 design, part 11; T36-R20).
+/// T36-R8) with its scan's length, chapters, size and segment map, `inputs.staged`'s file of the copy to play, and an
+/// item that stands as nothing, since the plan's roles are not answers (T36-R28, T44-R17). A title whose record has no
+/// `copy_index` is `missing_from_copy`, and its item carries sentence 17 as a note. The sheet's kind is
+/// `review_tv::sheet_kind`'s (T44-R16): a film's sheet gives each title a title item; a show's gives each an episode
+/// item and its line, with `review_tv::show_block_after_copy`'s block. The points: the identity point when the plan
+/// has an identity reason (or with `all`), answerable on either sheet (phase 4 design, part 8.2), and always the
+/// titles point, whose reasons are the job's titles reasons and copy_hash_errors when a title carries it (T36-R13),
+/// and whose sentence ends with sentence 16 (on a show's sheet, its show form after sentence 5, `COPIED_WHOLE_SHOW`).
+/// No track, collision or rip point: nothing is extracted yet. Changed: phase 4 pull request 4, Task 7.
 fn after_copy(inputs: &DocInputs<'_>, plan: &Plan) -> Result<ReviewDoc, String> {
     let record = inputs.record;
-    let tv = plan.kind == Kind::Tv;
+    let tv = review_tv::sheet_kind(plan, &inputs.with) == Kind::Tv;
+    let (show, mut lines) = match tv {
+        true => {
+            let (show, lines) = review_tv::show_block_after_copy(inputs, plan);
+            (Some(show), lines)
+        }
+        false => (None, BTreeMap::new()),
+    };
     let mut ordered: Vec<&TitleRecord> = record.titles.iter().collect();
     ordered.sort_by(|a, b| a.key.cmp(&b.key));
     let mut job_reasons = plan.reviews.clone();
@@ -1446,13 +1460,13 @@ fn after_copy(inputs: &DocInputs<'_>, plan: &Plan) -> Result<ReviewDoc, String> 
         let scanned = inputs.disc.title(title.scan_title)?;
         let staged = inputs.staged.get(&title.key);
         let missing = title.copy_index.is_none();
-        let mut items = Vec::new();
-        if !tv {
-            let mut item = title_item(&title.key, scanned, staged, "");
-            if missing {
-                item.evidence.push(evidence("note", NOT_IN_COPY));
-            }
-            items.push(item);
+        let line = lines.remove(&title.key);
+        let mut item = match (&show, &line) {
+            (Some(show), Some(line)) => episode_item(&title.key, scanned, staged, line, show, ""),
+            _ => title_item(&title.key, scanned, staged, ""),
+        };
+        if missing {
+            item.evidence.push(evidence("note", NOT_IN_COPY));
         }
         titles.push(DocTitle {
             key: title.key.clone(),
@@ -1466,21 +1480,29 @@ fn after_copy(inputs: &DocInputs<'_>, plan: &Plan) -> Result<ReviewDoc, String> 
             not_extracted: false,
             final_path: None,
             role: String::new(),
-            items,
-            episode: None,
+            items: vec![item],
+            episode: line,
         });
     }
     let job_reasons = sorted_unique(job_reasons);
+    let identity_shown = doc_identity(plan, inputs.search, inputs.session_order);
     let mut points = Vec::new();
     let identity: Vec<ReviewReason> =
         job_reasons.iter().copied().filter(|reason| kind_of(*reason) == PointKind::Identity).collect();
     if !identity.is_empty() || inputs.all {
+        let sentence = match tv {
+            true => {
+                let standing = inputs.with.identity.or(plan.identity.tmdb);
+                review_tv::identity_sentence(&identity_shown, standing, &identity)
+            }
+            false => point_sentence(PointKind::Identity, &identity, &[]),
+        };
         points.push(Point {
             kind: PointKind::Identity,
-            sentence: point_sentence(PointKind::Identity, &identity, &[]),
+            sentence,
             reasons: identity,
             title_key: None,
-            answerable: !tv,
+            answerable: true,
             items: vec![IDENTITY_ID.to_string()],
             group: Vec::new(),
         });
@@ -1490,15 +1512,31 @@ fn after_copy(inputs: &DocInputs<'_>, plan: &Plan) -> Result<ReviewDoc, String> 
         .copied()
         .filter(|reason| kind_of(*reason) == PointKind::Titles || *reason == ReviewReason::CopyHashErrors)
         .collect();
-    let ids: Vec<String> = plan
-        .titles
-        .iter()
-        .filter(|planned| !tv && titles.iter().any(|shown| shown.key == planned.key))
-        .map(|planned| format!("{} title", planned.key))
-        .collect();
+    let (ids, sentence): (Vec<String>, String) = match tv {
+        // A show's episode items in the order of their lines; the reasons' sentences but tv_unmapped's, which the
+        // head line says, after sentence 5.
+        true => {
+            let ids = review_tv::line_order(&titles).iter().map(|title| format!("{} episode", title.key)).collect();
+            let said = titles_raised
+                .iter()
+                .filter(|reason| **reason != ReviewReason::TvUnmapped)
+                .map(|reason| capitalised(sentence(*reason)));
+            let more: Vec<String> = said.chain([review_tv::COPIED_WHOLE_SHOW.to_string()]).collect();
+            (ids, review_tv::episodes_sentence(&titles, &more))
+        }
+        false => {
+            let ids = plan
+                .titles
+                .iter()
+                .filter(|planned| titles.iter().any(|shown| shown.key == planned.key))
+                .map(|planned| format!("{} title", planned.key))
+                .collect();
+            (ids, point_sentence(PointKind::Titles, &titles_raised, &[COPIED_WHOLE.to_string()]))
+        }
+    };
     points.push(Point {
         kind: PointKind::Titles,
-        sentence: point_sentence(PointKind::Titles, &titles_raised, &[COPIED_WHOLE.to_string()]),
+        sentence,
         reasons: titles_raised,
         title_key: None,
         answerable: !ids.is_empty(),
@@ -1510,14 +1548,14 @@ fn after_copy(inputs: &DocInputs<'_>, plan: &Plan) -> Result<ReviewDoc, String> 
         job: record.id.clone(),
         held: HeldAs::AfterCopy,
         since_unix: record.updated_unix,
-        identity: doc_identity(plan, inputs.search, inputs.session_order),
+        identity: identity_shown,
         reasons: job_summary(record).review_reasons,
         notes: record.notes.clone(),
         points,
         titles,
         cannot_refile: None,
         tv,
-        show: None,
+        show,
         not_ripped: 0,
     })
 }
@@ -1776,8 +1814,8 @@ enum Filed {
 }
 
 /// Ok when the title answers `entries` are ones the engine can take (T34-R8, T34-R10): refused in this order, each with
-/// its sentence, an `episodes` role (phase 4's sentence 22 beside a film role, else its 23's other form; not on a TV
-/// plan's sheet after its copy, which offers no title), a title the sheet lacks (13), a title named twice, a title of
+/// its sentence, an `episodes` role (phase 4's sentence 22 beside a film role, else its 23's other form), a title the
+/// sheet lacks (13), a title named twice, a title of
 /// the sheet with no role once one has (14), no title left to file (15), a cut without a usable name (16), and two
 /// titles that would be one file (16): two given `feature`, two cuts of one sanitised name without regard to case, or
 /// a cut named as the theatrical cut beside a title given `feature`. At a hold after the copy a title needs no role
@@ -1800,7 +1838,7 @@ fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), S
     for entry in entries {
         if !shown.iter().any(|(number, _)| *number == entry.title) {
             if after_copy {
-                return Err(format!("the answers name title {}, which this sheet does not offer", entry.title));
+                return Err(not_offered(entry.title));
             }
             return Err(did_not_rip(entry.title));
         }
@@ -1883,10 +1921,16 @@ fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), S
 /// otherwise win silently (P3-T8), and two `default` answers for one title's audio with `the answers make both <first
 /// id> and <second id> the default; a title has one default track` (final review, K-I1). At a hold after the copy
 /// (T36-R10) a track or collision answer is refused (pull request 6's sentence 15), then answers with no
-/// title answer (its sentence 11), before `check_titles`. Labels are not `check`'s. Def: P3-T4. Use: P3-T5, P3-T8,
-/// P3-T9, P3-T14, phase 3 pull request 4 Tasks 7 and 11, phase 3 pull request 6 Task 9. Changed: phase 4 pull
-/// request 3, Task 5.
+/// title answer (its sentence 11), before `check_titles`; on a show's sheet there they are refused before anything
+/// else, and then as `review_tv::check_episodes` says for a hold after the copy (T44-R20). Labels are not `check`'s.
+/// Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14, phase 3 pull request 4 Tasks 7 and 11, phase 3 pull request 6 Task
+/// 9. Changed: phase 4 pull request 3, Task 5; pull request 4, Task 7.
 pub fn check(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
+    // A show's sheet after the copy refuses a track answer and no title answer first (T44-R20).
+    let copied_show = doc.held == HeldAs::AfterCopy && doc.show.is_some();
+    if copied_show {
+        copy_refusals(doc, overrides)?;
+    }
     match overrides.identity.map(|identity| identity.kind) {
         Some(TmdbKind::Tv) if !doc.tv => return Err(review_tv::shows_take_episodes(&doc.job)),
         Some(TmdbKind::Movie) if doc.tv => return Err(review_tv::films_take_roles(&doc.job)),
@@ -1895,14 +1939,8 @@ pub fn check(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
     if overrides.season.is_some() && doc.show.is_none() {
         return Err(format!("no item \"{SEASON_ID}\" on this sheet"));
     }
-    if doc.held == HeldAs::AfterCopy {
-        let tracks = !overrides.audio.is_empty() || !overrides.subtitles.is_empty() || !overrides.collision.is_empty();
-        if tracks {
-            return Err(tracks_after_copy(&doc.job));
-        }
-        if overrides.titles.is_empty() {
-            return Err(no_title_after_copy(&doc.job));
-        }
+    if doc.held == HeldAs::AfterCopy && !copied_show {
+        copy_refusals(doc, overrides)?;
     }
     match doc.show.is_some() {
         true => review_tv::check_episodes(doc, overrides)?,
@@ -1953,23 +1991,37 @@ pub fn check(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
     Ok(())
 }
 
+/// The refusals of answers at a hold after the copy before their titles are read (T36-R10, T44-R20): a track or
+/// collision answer (sentence 15), then no title answer (sentence 11).
+fn copy_refusals(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
+    let tracks = !overrides.audio.is_empty() || !overrides.subtitles.is_empty() || !overrides.collision.is_empty();
+    if tracks {
+        return Err(tracks_after_copy(&doc.job));
+    }
+    if overrides.titles.is_empty() {
+        return Err(no_title_after_copy(&doc.job));
+    }
+    Ok(())
+}
+
 /// The refusal of a film's sheet answered with no title while a title still stands as an episode (T43-E61).
 fn no_film_yet(job: &str) -> String {
     format!("job {job} has no title that is the film yet. Answer the titles with: lazymkvctl review {job}")
 }
 
-/// The answers that are saved at a hold after the copy (T36-R9): `overrides` with a not-wanted entry added for every
-/// title of `doc` they do not name, sorted by title number. On a show's sheet with one title named, every other ripped
-/// title is named as it stands (`review_tv::named_as_shown`: not wanted, or numbers that stand), and a title whose
-/// line is a suggestion or shows nothing is left for `check` to refuse (sentence 20, T43-E55). On any other
-/// document, `overrides` unchanged. Def: phase 3 pull request 6, Task 4. Use: Task 9, phase 4 pull request 3 Task 7.
-/// Changed: phase 4 pull request 3, Task 5.
+/// The answers that are saved at a hold after the copy (T36-R9), on a film's sheet and a show's alike (T44-R19):
+/// `overrides` with a not-wanted entry added for every title of `doc` they do not name, sorted by title number. On a
+/// show's sheet elsewhere with one title named, every other ripped title is named as it stands
+/// (`review_tv::named_as_shown`: not wanted, or numbers that stand), and a title whose line is a suggestion or shows
+/// nothing is left for `check` to refuse (sentence 20, T43-E55). On any other document, `overrides` unchanged. Def:
+/// phase 3 pull request 6, Task 4. Use: Task 9, phase 4 pull request 3 Task 7. Changed: phase 4 pull request 3, Task
+/// 5; pull request 4, Task 7.
 pub fn naming_every_title(doc: &ReviewDoc, mut overrides: Overrides) -> Overrides {
-    if doc.show.is_some() {
-        return review_tv::named_as_shown(doc, overrides);
-    }
     if doc.held != HeldAs::AfterCopy {
-        return overrides;
+        return match doc.show.is_some() {
+            true => review_tv::named_as_shown(doc, overrides),
+            false => overrides,
+        };
     }
     for title in &doc.titles {
         if !overrides.titles.iter().any(|entry| entry.title == title.scan_title) {
@@ -5780,13 +5832,28 @@ Held since 15 Jan. Identified by TMDb (0.90). One point needs your answer.
         assert_eq!(text, expected, "\n{text}");
     }
 
+    /// T44-R16: a TV plan held after its copy has the sheet of its identity's kind, and either can be answered.
     #[test]
-    fn a_tv_plan_held_after_its_copy_cannot_be_answered_yet() {
+    fn a_tv_plan_held_after_its_copy_can_be_answered() {
         let disc = copy_disc();
         let mut held = copy_hold(&disc);
         held.plan.as_mut().unwrap().kind = Kind::Tv;
+        // Its identity is a film: the film's copy sheet.
         let doc = copy_doc(&held, &disc);
-        assert!(doc.points.iter().all(|point| !point.answerable), "{:?}", doc.points);
+        assert!(!doc.tv && doc.show.is_none());
+        assert!(doc.points.iter().all(|point| point.answerable), "{:?}", doc.points);
+        assert_eq!(check(&doc, &roles(vec![entry(SECOND, TitleRole::Feature)])), Ok(()));
+        // With no identity: a show's sheet, one episode item per offered title.
+        let plan = held.plan.as_mut().unwrap();
+        plan.identity.tmdb = None;
+        plan.reviews.push(ReviewReason::IdentityUnknown);
+        let doc = copy_doc(&held, &disc);
+        assert!(doc.tv && doc.show.is_some());
+        let points: Vec<(PointKind, bool)> = doc.points.iter().map(|point| (point.kind, point.answerable)).collect();
+        assert_eq!(points, vec![(PointKind::Identity, true), (PointKind::Titles, true)]);
+        assert!(doc.titles.iter().all(|title| title.items.len() == 1 && title.items[0].kind == ItemKind::Episode));
+        let episode = |title: u32| TitleRole::Episodes { season: 1, episodes: vec![title] };
+        assert_eq!(check(&doc, &roles(vec![entry(SECOND, episode(1))])), Ok(()));
         assert!(check(&doc, &roles(vec![entry(SECOND, TitleRole::Feature)])).is_err());
     }
 }

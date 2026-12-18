@@ -17,8 +17,9 @@ use crate::record::TitleRecord;
 use crate::remembered::{signature, Overrides, StreamSignature, TitleOverrideEntry, TitleRole};
 use crate::review::ReviewReason;
 use crate::review_doc::{
-    did_not_rip, identity_standing, listed_row, named_twice, shown_text, DocEpisode, DocIdentity, DocInputs, DocNaming,
-    DocShow, DocTitle, EpisodeLine, Item, ItemKind, Point, PointKind, ReviewDoc, ReviewWith, SeasonFrom,
+    did_not_rip, identity_standing, listed_row, named_twice, not_in_copy, not_offered, shown_text, DocEpisode,
+    DocIdentity, DocInputs, DocNaming, DocShow, DocTitle, EpisodeLine, HeldAs, Item, ItemKind, Point, PointKind,
+    ReviewDoc, ReviewWith, SeasonFrom, NOTHING_TO_EXTRACT, NOT_IN_COPY,
 };
 use crate::settings::{configured_root, Settings};
 
@@ -36,6 +37,16 @@ pub(crate) const NOT_WANTED: &str = "not_wanted";
 /// Sentence 12: what each episode line takes.
 const EACH_TITLE: &str =
     "Each title:  Enter = as shown   a number, or 12-13 for two   s2e5 for another season   n not wanted";
+
+/// What each episode line takes at a hold after the copy, where a title the answers do not name is not wanted (T44-R19;
+/// the plan's "New sentences").
+const EACH_TITLE_AFTER_COPY: &str = "Each title:  Enter = as shown, or not wanted where nothing is shown   a number, \
+     or 12-13 for two   s2e5 for another season   n not wanted";
+
+/// Sentence 16 for a show (the plan's "New sentences"): the titles point of a show held after its copy, after its
+/// reasons. Def: phase 4 pull request 4, Task 7. Use: Tasks 8 and 9.
+pub const COPIED_WHOLE_SHOW: &str = "The disc was copied whole. Say which titles are episodes. Nothing is extracted \
+     until you do. Each title names a file of the copy to play.";
 
 /// Sentence 11's mark (Z4-5).
 const DOES_NOT_FIT: &str = "length does not fit";
@@ -168,27 +179,17 @@ fn tmdb_missing(why: &str) -> String {
     )
 }
 
-/// The show block and one line per ripped title, keyed by title key, for a sheet whose kind is TV (design part 8.3,
-/// Z4-3). The season is `sheet_season`'s. A ripped title whose planned role is an episode that is not suggested keeps
-/// its numbers: they stand. A ripped title the plan does not want gets an empty line and no suggestion. Every other
-/// ripped title of episode length is suggested: its groups (`kind::groups` over
-/// those titles) in the order of the disc's format (`tv::suggest_order`), from the next free episode of the show's
-/// session for the season (the sessions without the disc's own entries, `tv::release`), or 1; an episode another disc
-/// or a standing line holds is skipped. The suggestions are `tv::suggest_titles`'s with the picture rule of the disc's
-/// format (`tv::leave_out`, LO-R6): a title it leaves out gets no numbers and `left_out`, its reason (LO-R7). A ripped
-/// title of no episode length gets an empty line. `fits` is `tv::fits`
-/// over TMDb's running times of the line's episodes of the sheet's season. `file` is what approving files
-/// (T43-E17): for numbers that stand, on a sheet built for the plan's own identity, the title's decision's path, else
-/// the path named with the plan's own episode name first (`named_path`); for a suggestion, or on a sheet built for
-/// another identity, `episode_path`'s. Def: phase 4 pull request 3, Task 4. Use: Tasks 5, 7.
-pub fn show_block(inputs: &DocInputs<'_>, plan: &Plan) -> (DocShow, BTreeMap<String, EpisodeLine>) {
-    let record = inputs.record;
+/// The show block both sheets share (design part 8.1), with no folder to play from, TMDb's episodes of its season
+/// when the show's record is in hand, and the session of the show's season (the sessions without the disc's own
+/// entries, `tv::release`), when one is stored. The season is `sheet_season`'s; the suggestions start at the
+/// session's next free episode, or 1, in the order of the disc's format (`tv::suggest_order`).
+fn block_of(inputs: &DocInputs<'_>, plan: &Plan) -> (DocShow, Vec<TmdbEpisode>, Option<SeasonSession>) {
     let show = show_of(plan, &inputs.with);
-    let sessions = tv::release(inputs.sessions, &record.fingerprint);
+    let sessions = tv::release(inputs.sessions, &inputs.record.fingerprint);
     let (season, season_from) = sheet_season(plan, &inputs.with, show, &sessions);
     let session = match (show, season) {
         (Some(show), Some(season)) => match tv::find(&sessions, show.id, Some(season)) {
-            Found::Session(session) => Some(session),
+            Found::Session(session) => Some(session.clone()),
             _ => None,
         },
         _ => None,
@@ -208,23 +209,78 @@ pub fn show_block(inputs: &DocInputs<'_>, plan: &Plan) -> (DocShow, BTreeMap<Str
             minutes: episode.runtime,
         })
         .collect();
-    let order = tv::suggest_order(tv::disc_format(inputs.disc));
-    let start = session.map_or(1, SeasonSession::next_unassigned);
     let block = DocShow {
         season,
         season_from,
         listed,
         tmdb_missing: inputs.tmdb_missing.map(tmdb_missing),
-        order,
-        start,
-        after: session.and_then(|session| session.assigned.iter().map(|entry| entry.episode).max()),
-        play_from: play_from(inputs),
+        order: tv::suggest_order(tv::disc_format(inputs.disc)),
+        start: session.as_ref().map_or(1, SeasonSession::next_unassigned),
+        after: session.as_ref().and_then(|session| session.assigned.iter().map(|entry| entry.episode).max()),
+        play_from: None,
         naming: naming(inputs, plan, show),
         no_shows_folder: no_shows_folder(inputs.settings),
     };
+    (block, episodes, session)
+}
+
+/// The suggestions for the scan titles `numbers` (design part 8.3): their groups (`kind::groups`) of episode length in
+/// the order of `block`, from its start, skipping the episodes `taken` holds, through `tv::suggest_titles` with the
+/// picture rule of the disc's format (`tv::leave_out`, LO-R6) and TMDb's `episodes` for the running-time rule.
+fn suggestions(
+    inputs: &DocInputs<'_>,
+    block: &DocShow,
+    episodes: &[TmdbEpisode],
+    mut numbers: Vec<u32>,
+    taken: &SeasonSession,
+) -> Vec<tv::Suggested> {
+    numbers.sort_unstable();
+    let found: Vec<Group> = groups(inputs.disc, &numbers);
+    let lengthy: Vec<&Group> = found.iter().filter(|group| is_episode_length(group)).collect();
+    let ordered = tv::in_order(&lengthy, inputs.disc, block.order);
+    let rule = tv::leave_out(tv::disc_format(inputs.disc));
+    tv::suggest_titles(&ordered, inputs.disc, rule, episodes, block.start, Some(taken))
+}
+
+/// The episodes taken before any line of the sheet stands: the session's, else none of the sheet's show.
+fn taken_of(session: Option<SeasonSession>, plan: &Plan, with: &ReviewWith) -> SeasonSession {
+    let show = show_of(plan, with);
+    session.unwrap_or_else(|| SeasonSession::new(show.map_or(0, |show| show.id), 0, None))
+}
+
+/// The line of a title whose numbers do not stand, in the sheet's season: `suggestion`'s numbers, or its reason to be
+/// left out, or nothing; its mark (`fits`) and its file (`episode_path`).
+fn open_line(block: &DocShow, suggestion: Option<&tv::Suggested>, seconds: Option<u32>) -> EpisodeLine {
+    let (episodes, suggested, left_out) = match suggestion {
+        Some(suggestion) => (suggestion.episodes.clone(), true, suggestion.left_out),
+        None => (Vec::new(), false, None),
+    };
+    let mut line = EpisodeLine { season: block.season, episodes, suggested, fits: None, file: None, left_out };
+    line.fits = fits(block, &line, seconds);
+    line.file = episode_path(block, line.season, &line.episodes);
+    line
+}
+
+/// The show block and one line per ripped title, keyed by title key, for a sheet whose kind is TV (design part 8.3,
+/// Z4-3). The season is `sheet_season`'s. A ripped title whose planned role is an episode that is not suggested keeps
+/// its numbers: they stand. A ripped title the plan does not want gets an empty line and no suggestion. Every other
+/// ripped title of episode length is suggested (`suggestions`): an episode another disc or a standing line holds is
+/// skipped, and a title the picture rule leaves out gets no numbers and `left_out`, its reason (LO-R7). A ripped
+/// title of no episode length gets an empty line. `fits` is `tv::fits`
+/// over TMDb's running times of the line's episodes of the sheet's season. `file` is what approving files
+/// (T43-E17): for numbers that stand, on a sheet built for the plan's own identity, the title's decision's path, else
+/// the path named with the plan's own episode name first (`named_path`); for a suggestion, or on a sheet built for
+/// another identity, `episode_path`'s. The folder to play from is the staged files' (`play_from`). Def: phase 4 pull
+/// request 3, Task 4. Use: Tasks 5, 7. Changed: pull request 4, Task 7 (its parts shared with
+/// `show_block_after_copy`).
+pub fn show_block(inputs: &DocInputs<'_>, plan: &Plan) -> (DocShow, BTreeMap<String, EpisodeLine>) {
+    let record = inputs.record;
+    let (mut block, episodes, session) = block_of(inputs, plan);
+    block.play_from = play_from(inputs);
+    let season = block.season;
     let planned_of = |title: &TitleRecord| plan.titles.iter().find(|planned| planned.key == title.key);
     // The episodes taken: the session's, and those that stand on this sheet in its season.
-    let mut taken = session.cloned().unwrap_or_else(|| SeasonSession::new(show.map_or(0, |show| show.id), 0, None));
+    let mut taken = taken_of(session, plan, &inputs.with);
     let mut to_suggest: Vec<u32> = Vec::new();
     for title in &record.titles {
         match standing(planned_of(title)) {
@@ -238,36 +294,59 @@ pub fn show_block(inputs: &DocInputs<'_>, plan: &Plan) -> (DocShow, BTreeMap<Str
     }
     // The plan's own identity: the decisions' paths and the plan's episode names are for it only.
     let own_identity = inputs.with.identity.is_none() || inputs.with.identity == plan.identity.tmdb;
-    to_suggest.sort_unstable();
-    let found: Vec<Group> = groups(inputs.disc, &to_suggest);
-    let lengthy: Vec<&Group> = found.iter().filter(|group| is_episode_length(group)).collect();
-    let ordered = tv::in_order(&lengthy, inputs.disc, order);
-    let rule = tv::leave_out(tv::disc_format(inputs.disc));
-    let suggested = tv::suggest_titles(&ordered, inputs.disc, rule, &episodes, start, Some(&taken));
+    let suggested = suggestions(inputs, &block, &episodes, to_suggest, &taken);
     let mut lines = BTreeMap::new();
     for title in &record.titles {
         let suggestion = suggested.iter().find(|suggested| suggested.title == title.scan_title);
-        let stands = standing(planned_of(title));
-        let (line_season, episodes, is_suggested, left_out) = match (&stands, suggestion) {
-            (Some(Stands::Episode { season: stood, episodes, .. }), _) => {
-                (stood.or(season), episodes.clone(), false, None)
-            }
-            (Some(Stands::NotWanted), _) | (None, None) => (season, Vec::new(), false, None),
-            (None, Some(suggested)) => (season, suggested.episodes.clone(), true, suggested.left_out),
-        };
-        let mut line =
-            EpisodeLine { season: line_season, episodes, suggested: is_suggested, fits: None, file: None, left_out };
         let seconds = inputs.disc.titles.get(&title.scan_title).and_then(|scanned| scanned.seconds);
-        line.fits = fits(&block, &line, seconds);
-        line.file = match &stands {
-            Some(Stands::Episode { name, .. }) if own_identity => {
-                let decided = title.decision.as_ref().and_then(|decision| decision.path.as_ref());
-                let named = || named_path(&block, line.season, &line.episodes, name.as_deref());
-                decided.map(|path| path.path.clone()).or_else(named)
+        let line = match standing(planned_of(title)) {
+            Some(Stands::Episode { season: stood, episodes, name }) => {
+                let season = stood.or(season);
+                let mut line =
+                    EpisodeLine { season, episodes, suggested: false, fits: None, file: None, left_out: None };
+                line.fits = fits(&block, &line, seconds);
+                line.file = match own_identity {
+                    true => {
+                        let decided = title.decision.as_ref().and_then(|decision| decision.path.as_ref());
+                        let named = || named_path(&block, line.season, &line.episodes, name.as_deref());
+                        decided.map(|path| path.path.clone()).or_else(named)
+                    }
+                    false => episode_path(&block, line.season, &line.episodes),
+                };
+                line
             }
-            _ => episode_path(&block, line.season, &line.episodes),
+            Some(Stands::NotWanted) => open_line(&block, None, seconds),
+            None => open_line(&block, suggestion, seconds),
         };
         lines.insert(title.key.clone(), line);
+    }
+    (block, lines)
+}
+
+/// The show block and one line per offered title, keyed by title key, of a show held after its copy (T44-R16 to
+/// T44-R18, T44-R22): `show_block`'s block with no folder to play from, since each title names its own file of the
+/// copy. Nothing stands (T44-R17): the plan's roles are no answers, so every offered title's line is open. The titles
+/// suggested are those the copy's scan holds (a `copy_index`), that pass spec 8.2's candidate filter
+/// (`kind::candidate_filter`), and whose group is of episode length (`suggestions`); no play-all is dropped, since a
+/// TV plan has no title exactly when each episode-length group was dropped as one (T44-R18). Every other offered
+/// title gets an empty line. Def: phase 4 pull request 4, Task 7. Use: Task 8.
+pub(crate) fn show_block_after_copy(inputs: &DocInputs<'_>, plan: &Plan) -> (DocShow, BTreeMap<String, EpisodeLine>) {
+    let record = inputs.record;
+    let (block, episodes, session) = block_of(inputs, plan);
+    let taken = taken_of(session, plan, &inputs.with);
+    let passing = candidate_filter(inputs.disc, inputs.settings);
+    let to_suggest: Vec<u32> = record
+        .titles
+        .iter()
+        .filter(|title| title.copy_index.is_some() && passing.contains(&title.scan_title))
+        .map(|title| title.scan_title)
+        .collect();
+    let suggested = suggestions(inputs, &block, &episodes, to_suggest, &taken);
+    let mut lines = BTreeMap::new();
+    for title in &record.titles {
+        let suggestion = suggested.iter().find(|suggested| suggested.title == title.scan_title);
+        let seconds = inputs.disc.titles.get(&title.scan_title).and_then(|scanned| scanned.seconds);
+        lines.insert(title.key.clone(), open_line(&block, suggestion, seconds));
     }
     (block, lines)
 }
@@ -379,7 +458,8 @@ pub(crate) fn line_word(line: &EpisodeLine, season: Option<u32>) -> String {
 
 /// The columns of a title's row (sentence 11): `title <n>`, its length, its numbers, TMDb's names in quotes, TMDb's
 /// running times, the mark. A title whose role stands as not wanted reads `not wanted` in place of its numbers; a title
-/// the suggestions leave out reads `not wanted?` and its reason (`left_out_words`) in place of TMDb's names (LO-R7).
+/// the suggestions leave out reads `not wanted?` and its reason (`left_out_words`) in place of TMDb's names (LO-R7). At
+/// a hold after the copy a title the copy's scan lacks has sentence 17 for its mark.
 fn row_parts(title: &DocTitle, show: &DocShow) -> [String; 6] {
     let empty = EpisodeLine {
         season: show.season,
@@ -401,7 +481,12 @@ fn row_parts(title: &DocTitle, show: &DocShow) -> [String; 6] {
         Some(minutes) => format!("TMDb {} min", minutes.join(" + ")),
         None => String::new(),
     };
-    let mark = if line.fits == Some(false) { DOES_NOT_FIT.to_string() } else { String::new() };
+    // A title the copy's scan lacks is never suggested, so it has no fit to mark: it says why it takes no episode.
+    let mark = match (title.missing_from_copy, line.fits) {
+        (true, _) => NOT_IN_COPY.to_string(),
+        (false, Some(false)) => DOES_NOT_FIT.to_string(),
+        (false, _) => String::new(),
+    };
     let shown = format!("title {}", title.scan_title);
     let (numbers, names) = match (line.left_out, title.role.as_str()) {
         // `show_block` sets `left_out` only on a line whose role does not stand, so this arm cannot shadow a standing
@@ -413,11 +498,22 @@ fn row_parts(title: &DocTitle, show: &DocShow) -> [String; 6] {
     [shown, length(title.seconds), numbers, names, tmdb, mark]
 }
 
-/// Sentence 11 for one title: its columns three spaces apart, the empty ones left out. Def: phase 4 pull request 3,
-/// Task 4. Use: Task 10.
+/// Sentence 11 for one title: its columns three spaces apart, the empty ones left out; for a title offered at a hold
+/// after the copy, a second line with its file of the copy to play, `To play: <path>`, when it has one (T44-R22). Def:
+/// phase 4 pull request 3, Task 4. Use: Task 10. Changed: pull request 4, Task 7.
 pub fn episode_row(title: &DocTitle, show: &DocShow) -> String {
     let parts = row_parts(title, show);
-    parts.iter().filter(|part| !part.is_empty()).cloned().collect::<Vec<String>>().join("   ")
+    let row = parts.iter().filter(|part| !part.is_empty()).cloned().collect::<Vec<String>>().join("   ");
+    match to_play(title) {
+        Some(path) => format!("{row}\nTo play: {path}"),
+        None => row,
+    }
+}
+
+/// The file of the copy to play of a title offered at a hold after the copy (T44-R22): its `staged_path`; None on any
+/// other sheet. Only such a title has an empty role (`DocTitle.role`: nothing stands until the owner answers).
+fn to_play(title: &DocTitle) -> Option<&String> {
+    title.staged_path.as_ref().filter(|_| title.role.is_empty())
 }
 
 /// The titles of a show's sheet in the order of their lines: first the titles suggested as not wanted, by scan title
@@ -597,7 +693,8 @@ fn sentence_lines(out: &mut String, indent: &str, text: &str) {
 /// The episodes point's rows on a show's sheet: where the season came from (sentence 6), what the suggestions follow
 /// and where they start (7, 8) when a line is a suggestion, where to play a title (9), TMDb's silence (13), then the
 /// season (10), each title's line in `items`' order with its columns aligned (11), and what a line takes (12) when
-/// the point can be answered.
+/// the point can be answered; at a hold after the copy, each row followed by its file of the copy to play (T44-R22) and
+/// what a line takes there (T44-R19).
 pub(crate) fn show_rows(out: &mut String, indent: &str, doc: &ReviewDoc, show: &DocShow, point: &Point) {
     let season_from = match (show.season_from, show.season) {
         (_, None) | (SeasonFrom::Unknown, _) => "The season is not known.".to_string(),
@@ -655,7 +752,7 @@ pub(crate) fn show_rows(out: &mut String, indent: &str, doc: &ReviewDoc, show: &
             shown.map(|(row, _)| row[column].chars().count()).max().unwrap_or(0)
         })
         .collect();
-    for row in &rows {
+    for (row, title) in rows.iter().zip(&titles) {
         let mut text = String::new();
         for (column, part) in row.iter().enumerate() {
             let width = widths.get(column).copied();
@@ -668,9 +765,13 @@ pub(crate) fn show_rows(out: &mut String, indent: &str, doc: &ReviewDoc, show: &
             text.push_str(&format!("{part:<width$}", width = width.unwrap_or(0)));
         }
         out.push_str(&format!("{indent}{}\n", text.trim_end()));
+        if let Some(path) = to_play(title).filter(|_| doc.held == HeldAs::AfterCopy) {
+            out.push_str(&format!("{indent}To play: {path}\n"));
+        }
     }
     if point.answerable {
-        out.push_str(&format!("{indent}{EACH_TITLE}\n"));
+        let each = if doc.held == HeldAs::AfterCopy { EACH_TITLE_AFTER_COPY } else { EACH_TITLE };
+        out.push_str(&format!("{indent}{each}\n"));
     }
 }
 
@@ -1041,9 +1142,11 @@ fn stands_in_another_season(job: &str, title: u32, standing: u32, episodes: &[u3
 /// Ok when every title of a show's sheet has a role once one title is named (T43-R11, design part 8.3): the
 /// answers with every other title named as it stands (`named_as_shown`); else a title with numbers that stand and no
 /// season is refused with the season's sentence, and any other with sentence 20, the first in title order. Ok with
-/// no title answered. Def: the final review's fix wave (T43-E55). Use: `check_episodes`, `lazymkvctl review`.
+/// no title answered, and at a hold after the copy, where a title the answers do not name is not wanted (T44-R19).
+/// Def: the final review's fix wave (T43-E55). Use: `check_episodes`, `lazymkvctl review`. Changed: phase 4 pull
+/// request 4, Task 7.
 pub fn every_title_named(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
-    if overrides.titles.is_empty() {
+    if overrides.titles.is_empty() || doc.held == HeldAs::AfterCopy {
         return Ok(());
     }
     let every = named_as_shown(doc, overrides.clone()).titles;
@@ -1069,9 +1172,14 @@ pub fn every_title_named(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), S
 /// line has no number that stands (24, T43-R12); else, with every other title named as it stands
 /// (`every_title_named`), a title with no episode (20) or with numbers and no season, answers that want no title, and
 /// two titles that name one episode of one season (21): the first such pair in title order, at its lowest shared
-/// episode. Def: phase 4 pull request 3, Task 5. Use: Task 7. Changed: the final review's fix wave.
+/// episode. At a hold after the copy (T44-R20), where a title the answers do not name is not wanted (T44-R19), a title
+/// the sheet does not offer is refused with pull request 6's sentence 21 in place of the title the job did not rip,
+/// and in place of a title with no episode and of answers that leave nothing to file come a role for a title the copy
+/// does not hold (its sentence 13) and answers that want no title (its sentence 12). Def: phase 4 pull request 3,
+/// Task 5. Use: Task 7. Changed: the final review's fix wave; pull request 4, Task 7.
 pub fn check_episodes(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
     let job = doc.job.as_str();
+    let after_copy = doc.held == HeldAs::AfterCopy;
     if overrides.identity.is_some_and(|identity| identity.kind == TmdbKind::Movie) {
         return Err(films_take_roles(job));
     }
@@ -1085,7 +1193,7 @@ pub fn check_episodes(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), Stri
     let mut named: BTreeSet<u32> = BTreeSet::new();
     for entry in &overrides.titles {
         let Some(title) = shown.iter().find(|title| title.scan_title == entry.title) else {
-            return Err(did_not_rip(entry.title));
+            return Err(if after_copy { not_offered(entry.title) } else { did_not_rip(entry.title) });
         };
         if !named.insert(entry.title) {
             return Err(named_twice(&format!("{} episode", title.key)));
@@ -1105,7 +1213,18 @@ pub fn check_episodes(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), Stri
         let waiting = doc.titles.iter().flat_map(|title| &title.items).any(waits_for_an_answer);
         return if waiting { Err(no_number_yet(job)) } else { Ok(()) };
     }
+    if after_copy {
+        let missing = |number: u32| shown.iter().any(|title| title.scan_title == number && title.missing_from_copy);
+        let wanted = |entry: &&TitleOverrideEntry| entry.role != TitleRole::Ignored;
+        if let Some(entry) = overrides.titles.iter().filter(wanted).find(|entry| missing(entry.title)) {
+            return Err(not_in_copy(entry.title));
+        }
+        if !overrides.titles.iter().any(|entry| wanted(&entry)) {
+            return Err(NOTHING_TO_EXTRACT.to_string());
+        }
+    }
     every_title_named(doc, overrides)?;
+    // Nothing stands after the copy, so there the answers are what is named.
     let every = named_as_shown(doc, overrides.clone()).titles;
     if every.iter().all(|entry| entry.role == TitleRole::Ignored) {
         return Err(nothing_to_file(job));
@@ -3153,5 +3272,380 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         let subtitles = points_of(&doc, PointKind::Subtitles);
         assert_eq!(subtitles.len(), 2, "{:?}", doc.points);
         assert!(subtitles.iter().all(|point| point.group.is_empty()));
+    }
+
+    // Phase 4 pull request 4, Task 7: a show held after its copy (T44-R16 to T44-R20, T44-R22).
+
+    /// One title of `copied_disc`: its scan title number, length, playlist number and segment map.
+    type Copied<'a> = (u32, &'a str, u32, &'a str);
+
+    /// A TV disc whose plan has no title: three titles of 22:00, each two clips, whose playlists put title 1 first,
+    /// title 2 second and title 0 last; and the six clips of 11:00 on their own.
+    const COPIED: [Copied<'static>; 9] = [
+        (0, "0:22:00", 803, "1,2"),
+        (1, "0:22:00", 801, "3,4"),
+        (2, "0:22:00", 802, "5,6"),
+        (3, "0:11:00", 11, "1"),
+        (4, "0:11:00", 12, "2"),
+        (5, "0:11:00", 13, "3"),
+        (6, "0:11:00", 14, "4"),
+        (7, "0:11:00", 15, "5"),
+        (8, "0:11:00", 16, "6"),
+    ];
+    /// A menu loop of 20 minutes, one clip played twice: spec 8.2's candidate filter takes it out.
+    const MENU_LOOP: Copied<'static> = (9, "0:20:00", 20, "7,7");
+    /// The clip the copy's scan does not list.
+    const LACKING: u32 = 8;
+
+    /// A Blu-ray of `titles`, each with video, one English track, one chapter, 1 GB and its own segment map.
+    fn copied_disc(titles: &[Copied]) -> Disc {
+        let attrs: Vec<(u32, Vec<(u32, String)>)> = titles
+            .iter()
+            .map(|(number, length, playlist, segments)| {
+                let attrs = vec![
+                    (8, "1".to_string()),
+                    (9, length.to_string()),
+                    (11, "1000000000".to_string()),
+                    (16, format!("{playlist:05}.mpls")),
+                    (26, segments.to_string()),
+                ];
+                (*number, attrs)
+            })
+            .collect();
+        let borrowed: Vec<(u32, Vec<(u32, &str)>)> = attrs
+            .iter()
+            .map(|(number, attrs)| (*number, attrs.iter().map(|(id, value)| (*id, value.as_str())).collect()))
+            .collect();
+        let streams: [(u32, &[(u32, &str)]); 2] = [(0, VIDEO), (1, ENG_AC3)];
+        let titles: Vec<(u32, &[(u32, &str)], &[(u32, &[(u32, &str)])])> =
+            borrowed.iter().map(|(number, attrs)| (*number, attrs.as_slice(), &streams[..])).collect();
+        disc(&parse(&scan_text(&[(1, "Blu-ray disc")], &titles))).unwrap()
+    }
+
+    /// A TV plan with no title and no identity, held after its copy (T36-R8): every title of `disc` offered as not
+    /// wanted by `plan::offering`, each with its index in the copy's scan but `lacking`, which that scan does not list.
+    fn copy_hold(disc: &Disc, lacking: &[u32]) -> JobRecord {
+        let mut planned = plan(disc, Kind::Tv, &[], None);
+        planned.identity = Identity {
+            step: IdentityStep::Nothing,
+            confidence: 0.0,
+            tmdb: None,
+            title: None,
+            year: None,
+            original_language: None,
+            review: Some(ReviewReason::IdentityUnknown),
+            plausible: vec![],
+            runtime_check: None,
+            lookup_pending: false,
+            evidence: vec![],
+        };
+        planned.identity_confidence = 0.0;
+        planned.mode = Mode::Copy;
+        planned.reviews = vec![ReviewReason::IdentityUnknown, ReviewReason::TvUnmapped];
+        let numbers: Vec<u32> = disc.titles.keys().copied().collect();
+        let mut record = held(disc, crate::plan::offering(&planned, disc, &numbers, false));
+        record.state = State::NeedsReview { held: Held::AfterCopy };
+        for (at, title) in record.titles.iter_mut().enumerate() {
+            (title.rip_index, title.attempts, title.verified) = (None, 0, false);
+            title.copy_index = (!lacking.contains(&title.scan_title)).then_some(at as u32);
+        }
+        record
+    }
+
+    /// The document of a hold after the copy, each title the copy holds to play from its own clip file.
+    fn copy_sheet(record: &JobRecord, given: &Given, disc: &Disc) -> ReviewDoc {
+        let staged: BTreeMap<String, String> = record
+            .titles
+            .iter()
+            .filter(|title| title.copy_index.is_some())
+            .map(|title| (title.key.clone(), stream_file(title.scan_title)))
+            .collect();
+        let none = BTreeMap::new();
+        build(&DocInputs {
+            record,
+            disc,
+            staged: &staged,
+            lines: &BTreeMap::new(),
+            unread: &BTreeMap::new(),
+            collisions: &none,
+            nothing_at: &BTreeSet::new(),
+            all: given.all,
+            rip: RipCheck::Kept,
+            search: given.search.as_ref(),
+            with: given.with.clone(),
+            tmdb: given.tmdb.as_ref(),
+            tmdb_missing: given.tmdb_missing.as_deref(),
+            sessions: &given.sessions,
+            session_order: &given.session_order,
+            settings: &given.settings,
+        })
+        .unwrap()
+    }
+
+    /// The file of the copy that the title `number` plays from.
+    fn stream_file(number: u32) -> String {
+        format!(r"S:\staging\job-1\backup\BDMV\STREAM\{number:05}.m2ts")
+    }
+
+    /// What the sheet is built for: the show, its season 1 and its record.
+    fn season_1() -> Given {
+        let with = ReviewWith { identity: Some(show_identity()), season: Some(1) };
+        Given { with, tmdb: Some(show_record(1)), ..Given::default() }
+    }
+
+    /// The id of the episode item of the scan title `number` on `doc`.
+    fn episode_id(doc: &ReviewDoc, number: u32) -> String {
+        let title = doc.titles.iter().find(|title| title.scan_title == number).unwrap();
+        format!("{} episode", title.key)
+    }
+
+    /// Each line's episodes by scan title, for the titles that have any.
+    fn suggested(doc: &ReviewDoc) -> Vec<(u32, Vec<u32>)> {
+        let mut found: Vec<(u32, Vec<u32>)> = doc
+            .titles
+            .iter()
+            .filter_map(|title| {
+                let line = title.episode.as_ref()?;
+                (!line.episodes.is_empty()).then(|| (title.scan_title, line.episodes.clone()))
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    /// Sentence 16 for a show, exact (the plan's "New sentences").
+    const COPIED_WHOLE_SHOW_WORDS: &str = "The disc was copied whole. Say which titles are episodes. Nothing is \
+         extracted until you do. Each title names a file of the copy to play.";
+
+    #[test]
+    fn a_show_held_after_its_copy_has_a_show_and_one_episode_line_per_offered_title() {
+        let disc = copied_disc(&COPIED);
+        let record = copy_hold(&disc, &[LACKING]);
+        let doc = copy_sheet(&record, &Given { tmdb: None, ..Given::default() }, &disc);
+        assert_eq!((doc.held, doc.tv), (crate::review_doc::HeldAs::AfterCopy, true));
+        let show = doc.show.as_ref().expect("a show block");
+        // The show block names no folder: each title names its own file of the copy (T44-R22).
+        assert_eq!(show.play_from, None);
+        let points: Vec<(PointKind, bool)> = doc.points.iter().map(|point| (point.kind, point.answerable)).collect();
+        assert_eq!(points, vec![(PointKind::Identity, true), (PointKind::Titles, true)]);
+        assert_eq!(doc.points[0].items, vec![IDENTITY_ID]);
+        let titles = &doc.points[1];
+        assert!(titles.sentence.ends_with(COPIED_WHOLE_SHOW_WORDS), "{}", titles.sentence);
+        assert_eq!(COPIED_WHOLE_SHOW, COPIED_WHOLE_SHOW_WORDS);
+        assert_eq!(titles.items.len(), COPIED.len(), "{:?}", titles.items);
+        for title in &doc.titles {
+            // One episode item each, standing as nothing: the plan's not wanted is no answer (T44-R17).
+            assert_eq!(title.items.len(), 1, "{:?}", title.items);
+            let only = &title.items[0];
+            assert_eq!((only.kind, only.stands.as_str(), title.role.as_str()), (ItemKind::Episode, "", ""));
+            assert!(titles.items.contains(&only.id), "{}", only.id);
+            assert!(title.episode.is_some());
+        }
+        let lacking = doc.titles.iter().find(|title| title.scan_title == LACKING).unwrap();
+        assert!(lacking.missing_from_copy);
+        assert_eq!(lacking.items[0].evidence[0].text, "not in the copy's scan");
+        // With no identity: the episode-length titles are suggested in the playlists' order, with no TMDb names,
+        // running times or marks; the clips have empty lines.
+        assert_eq!(suggested(&doc), vec![(0, vec![3]), (1, vec![1]), (2, vec![2])]);
+        assert!(show.listed.is_empty() && show.season.is_none());
+        let rows: Vec<String> = doc.titles.iter().map(|title| episode_row(title, show)).collect();
+        assert_eq!(rows[1], format!("title 1   22:00   episode 1\nTo play: {}", stream_file(1)));
+        assert_eq!(rows[3], format!("title 3   11:00   no suggestion\nTo play: {}", stream_file(3)));
+        assert_eq!(rows[8], "title 8   11:00   no suggestion   not in the copy's scan");
+        assert!(rows.iter().all(|row| !row.contains("TMDb")), "{rows:?}");
+        // The document reads back as it was written.
+        let text = serde_json::to_string(&doc).unwrap();
+        assert_eq!(serde_json::from_str::<ReviewDoc>(&text).unwrap(), doc);
+    }
+
+    #[test]
+    fn with_the_shows_record_the_titles_of_episode_length_are_suggested_in_the_formats_order() {
+        let disc = copied_disc(&COPIED);
+        let doc = copy_sheet(&copy_hold(&disc, &[LACKING]), &season_1(), &disc);
+        let show = doc.show.as_ref().unwrap();
+        assert_eq!((show.season, show.start, show.after, show.play_from.as_deref()), (Some(1), 1, None, None));
+        // A Blu-ray follows its playlists: 00801 (title 1), 00802 (title 2), 00803 (title 0).
+        assert_eq!(suggested(&doc), vec![(0, vec![3]), (1, vec![1]), (2, vec![2])]);
+        for title in &doc.titles {
+            let line = title.episode.as_ref().unwrap();
+            let long = title.seconds == Some(1320);
+            assert_eq!((line.suggested, line.fits, line.season), (long, long.then_some(true), Some(1)), "{title:?}");
+        }
+        // A menu loop of 20 minutes among the offered titles is offered but never suggested (Review Focus 6).
+        let mut with_loop = COPIED.to_vec();
+        with_loop.push(MENU_LOOP);
+        let looped = copied_disc(&with_loop);
+        let doc = copy_sheet(&copy_hold(&looped, &[LACKING]), &season_1(), &looped);
+        assert_eq!(doc.titles.len(), 10);
+        assert_eq!(suggested(&doc), vec![(0, vec![3]), (1, vec![1]), (2, vec![2])]);
+        let menu = doc.titles.iter().find(|title| title.scan_title == MENU_LOOP.0).unwrap();
+        assert!(!menu.episode.as_ref().unwrap().suggested);
+        // A title the copy's scan lacks takes no episode, and the others move up.
+        let doc = copy_sheet(&copy_hold(&disc, &[1]), &season_1(), &disc);
+        assert_eq!(suggested(&doc), vec![(0, vec![2]), (2, vec![1])]);
+        // A session of another disc that holds episodes 1 to 3 starts them at 4.
+        let given = Given { sessions: vec![session(1, OTHER, 1..=3)], ..season_1() };
+        let doc = copy_sheet(&copy_hold(&disc, &[LACKING]), &given, &disc);
+        let show = doc.show.as_ref().unwrap();
+        assert_eq!((show.start, show.after), (4, Some(3)));
+        assert_eq!(suggested(&doc), vec![(0, vec![6]), (1, vec![4]), (2, vec![5])]);
+    }
+
+    #[test]
+    fn a_copy_hold_built_for_a_film_is_the_films_copy_sheet_and_one_built_for_a_show_a_shows() {
+        let disc = copied_disc(&COPIED);
+        let record = copy_hold(&disc, &[LACKING]);
+        let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900403 };
+        let given = Given { with: ReviewWith { identity: Some(film), season: None }, tmdb: None, ..Given::default() };
+        let doc = copy_sheet(&record, &given, &disc);
+        assert!(!doc.tv && doc.show.is_none());
+        // The film's copy sheet of pull request 6 of phase 3: what a film's plan of the same titles gives.
+        let mut as_film = record.clone();
+        as_film.plan.as_mut().unwrap().kind = Kind::Movie;
+        let today = copy_sheet(&as_film, &Given { tmdb: None, ..Given::default() }, &disc);
+        assert!(!today.tv && today.show.is_none());
+        assert_eq!((&doc.points, &doc.titles), (&today.points, &today.titles));
+        assert!(doc.titles.iter().all(|title| title.items[0].kind == ItemKind::Title && title.episode.is_none()));
+        assert!(doc.points.iter().all(|point| point.answerable), "{:?}", doc.points);
+        // A film's copy plan built for a show: a show's sheet over the plan's offered titles, none of whose roles
+        // stands.
+        let mut film_plan = copy_hold(&disc, &[LACKING]);
+        let planned = film_plan.plan.as_mut().unwrap();
+        planned.kind = Kind::Movie;
+        for title in &mut planned.titles {
+            title.role = PlannedRole::Feature { edition: None, theatrical: true };
+        }
+        let doc = copy_sheet(&film_plan, &season_1(), &disc);
+        assert!(doc.tv && doc.show.is_some());
+        assert_eq!(doc.titles.len(), COPIED.len());
+        let open = |title: &DocTitle| title.items[0].kind == ItemKind::Episode && title.items[0].stands.is_empty();
+        assert!(doc.titles.iter().all(open));
+        assert_eq!(suggested(&doc), vec![(0, vec![3]), (1, vec![1]), (2, vec![2])]);
+    }
+
+    #[test]
+    fn the_answers_at_a_shows_copy_hold_are_refused_in_the_rulings_order() {
+        let disc = copied_disc(&COPIED);
+        let doc = copy_sheet(&copy_hold(&disc, &[LACKING]), &season_1(), &disc);
+        let (first, second) = (episode_id(&doc, 1), episode_id(&doc, 2));
+        // Episode answers for two titles pass, as they are and with every other title named not wanted.
+        let answers = answers_of(&doc, &words(&[(&first, "1"), (&second, "2")])).unwrap();
+        assert_eq!(named_entries(&answers.overrides), vec![(1, episodes(1, &[1])), (2, episodes(1, &[2]))]);
+        assert_eq!(check(&doc, &answers.overrides), Ok(()));
+        assert_eq!(check(&doc, &naming_every_title(&doc, answers.overrides.clone())), Ok(()));
+        let job = "job-1";
+        // A track answer (sentence 15), before anything else, a film given as the show included.
+        let tracks = format!("job {job} is held after its copy: its tracks are answered once its titles are extracted");
+        let audio = vec![crate::remembered::AudioTrackOverride {
+            title: 1,
+            stream: 1,
+            action: crate::remembered::AudioOverride::Drop,
+        }];
+        let with_audio = Overrides { audio, ..answers.overrides.clone() };
+        assert_eq!(check(&doc, &with_audio), Err(tracks.clone()));
+        let film = Some(TmdbIdentity { kind: TmdbKind::Movie, id: 900403 });
+        assert_eq!(check(&doc, &Overrides { identity: film, titles: vec![], ..with_audio.clone() }), Err(tracks));
+        // No title answer (sentence 11), a season or a show alone included.
+        let no_title = format!("job {job} is held after its copy: say which titles to extract (review {job})");
+        assert_eq!(check(&doc, &Overrides::default()), Err(no_title.clone()));
+        let season_only = Overrides { season: Some(1), identity: Some(show_identity()), ..Overrides::default() };
+        assert_eq!(check(&doc, &season_only), Err(no_title));
+        // A film role beside an episode role (sentence 22).
+        let mixed = given(&[(1, episodes(1, &[1])), (2, TitleRole::Feature)]);
+        let said = format!("job {job}: the answers mix film roles and episodes. A disc is filed as a film or as a \
+             show.");
+        assert_eq!(check(&doc, &mixed), Err(said));
+        // A title the sheet does not offer (sentence 21).
+        let elsewhere = given(&[(1, episodes(1, &[1])), (40, episodes(1, &[2]))]);
+        let not_offered = "the answers name title 40, which this sheet does not offer";
+        assert_eq!(check(&doc, &elsewhere), Err(not_offered.to_string()));
+        // The title the copy lacks (sentence 13); not wanted is an answer it takes.
+        let lacking = given(&[(1, episodes(1, &[1])), (LACKING, episodes(1, &[7]))]);
+        let not_in_copy = format!("title {LACKING} is not in the copy's scan, so it cannot be extracted");
+        assert_eq!(check(&doc, &lacking), Err(not_in_copy));
+        assert_eq!(check(&doc, &given(&[(1, episodes(1, &[1])), (LACKING, TitleRole::Ignored)])), Ok(()));
+        // Every title not wanted (sentence 12): those named, and with them those left unnamed.
+        let nothing = "the answers leave no title to extract: give at least one title a role, or discard the job";
+        assert_eq!(check(&doc, &given(&[(1, TitleRole::Ignored)])), Err(nothing.to_string()));
+        let all_not: Vec<(u32, TitleRole)> =
+            doc.titles.iter().map(|title| (title.scan_title, TitleRole::Ignored)).collect();
+        assert_eq!(check(&doc, &given(&all_not)), Err(nothing.to_string()));
+        // Two titles for one episode (the gate's refusal).
+        let twice = given(&[(1, episodes(1, &[1])), (2, episodes(1, &[1]))]);
+        let one_file = format!("job {job}: titles 1 and 2 both name season 1 episode 1. One episode is one file.");
+        assert_eq!(check(&doc, &twice), Err(one_file));
+        // A wanted title with no season: a sheet with no season takes a plain number with one only.
+        let unknown = copy_sheet(&copy_hold(&disc, &[LACKING]), &Given { tmdb: None, ..Given::default() }, &disc);
+        let id = episode_id(&unknown, 1);
+        let refused = answers_of(&unknown, &words(&[(&id, "1")]));
+        assert_eq!(refused, Err(format!("\"{id}=1\" needs a season. Add --answer season=N, or write sNe1.")));
+        let answers = answers_of(&unknown, &words(&[(SEASON_ID, "1"), (&id, "1")])).unwrap();
+        assert_eq!(check(&unknown, &answers.overrides), Ok(()));
+        // One title named beside suggestions is enough here: the others are not wanted (T44-R19).
+        assert_eq!(every_title_named(&doc, &given(&[(1, episodes(1, &[1]))])), Ok(()));
+    }
+
+    #[test]
+    fn the_titles_a_shows_copy_hold_does_not_name_are_not_wanted() {
+        let disc = copied_disc(&COPIED);
+        let doc = copy_sheet(&copy_hold(&disc, &[LACKING]), &season_1(), &disc);
+        let named = naming_every_title(&doc, given(&[(2, episodes(1, &[2])), (1, episodes(1, &[1]))]));
+        let mut expected: Vec<(u32, TitleRole)> = (0..9).map(|number| (number, TitleRole::Ignored)).collect();
+        expected[1].1 = episodes(1, &[1]);
+        expected[2].1 = episodes(1, &[2]);
+        assert_eq!(named_entries(&named), expected);
+        assert_eq!(check(&doc, &named), Ok(()));
+    }
+
+    #[test]
+    fn the_sheet_of_a_show_held_after_its_copy_shows_each_rows_file_to_play() {
+        let disc = copied_disc(&COPIED);
+        let doc = copy_sheet(&copy_hold(&disc, &[LACKING]), &season_1(), &disc);
+        let text = render(&doc);
+        let stream = |number: u32| format!("   To play: {}", stream_file(number));
+        let expected = [
+            "Held since 14 Dec. A TV disc that TheDiscDB does not know. Two points need your answer.".to_string(),
+            String::new(),
+            "1. Which show: lazymkv could not tell which show this disc holds.".to_string(),
+            "   As it stands: not known.".to_string(),
+            String::new(),
+            "2. Episodes: 3 titles are long enough to be episodes.".to_string(),
+            "   The disc was copied whole.".to_string(),
+            "   Say which titles are episodes.".to_string(),
+            "   Nothing is extracted until you do.".to_string(),
+            "   Each title names a file of the copy to play.".to_string(),
+            "   You answered season 1.".to_string(),
+            "   The suggestions follow the order of the disc's playlists".to_string(),
+            "   and start at episode 1: no earlier disc of this season is known.".to_string(),
+            String::new(),
+            "   Season?     [Enter = 1]".to_string(),
+            "   title 1   22:00   episode 1       \"Made Up 1\"   TMDb 22 min".to_string(),
+            stream(1),
+            "   title 2   22:00   episode 2       \"Made Up 2\"   TMDb 22 min".to_string(),
+            stream(2),
+            "   title 0   22:00   episode 3       \"Made Up 3\"   TMDb 22 min".to_string(),
+            stream(0),
+            "   title 3   11:00   no suggestion".to_string(),
+            stream(3),
+            "   title 4   11:00   no suggestion".to_string(),
+            stream(4),
+            "   title 5   11:00   no suggestion".to_string(),
+            stream(5),
+            "   title 6   11:00   no suggestion".to_string(),
+            stream(6),
+            "   title 7   11:00   no suggestion".to_string(),
+            stream(7),
+            "   title 8   11:00   no suggestion                 not in the copy's scan".to_string(),
+            "   Each title:  Enter = as shown, or not wanted where nothing is shown   a number, or 12-13 for two   \
+             s2e5 for another season   n not wanted"
+                .to_string(),
+        ];
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[..expected.len()], expected.iter().map(String::as_str).collect::<Vec<&str>>()[..], "\n{text}");
+    }
+
+    /// The title answers of `overrides` as (title, role) pairs.
+    fn named_entries(overrides: &Overrides) -> Vec<(u32, TitleRole)> {
+        overrides.titles.iter().map(|entry| (entry.title, entry.role.clone())).collect()
     }
 }
