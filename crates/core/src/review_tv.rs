@@ -1173,9 +1173,10 @@ pub fn every_title_named(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), S
 /// (`every_title_named`), a title with no episode (20) or with numbers and no season, answers that want no title, and
 /// two titles that name one episode of one season (21): the first such pair in title order, at its lowest shared
 /// episode. At a hold after the copy (T44-R20), where a title the answers do not name is not wanted (T44-R19), a title
-/// the sheet does not offer is refused with pull request 6's sentence 21 in place of the title the job did not rip,
-/// and in place of a title with no episode and of answers that leave nothing to file come a role for a title the copy
-/// does not hold (its sentence 13) and answers that want no title (its sentence 12). Def: phase 4 pull request 3,
+/// the sheet does not offer is refused with pull request 6's sentence 21 in place of the title the job did not rip; a
+/// title the answers leave out is not wanted, but an episodes answer with no number is still refused with sentence
+/// 20; and in place of answers that leave nothing to file come a role for a title the copy does not hold (its
+/// sentence 13) and answers that want no title (its sentence 12). Def: phase 4 pull request 3,
 /// Task 5. Use: Task 7. Changed: the final review's fix wave; pull request 4, Task 7.
 pub fn check_episodes(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
     let job = doc.job.as_str();
@@ -1214,6 +1215,18 @@ pub fn check_episodes(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), Stri
         return if waiting { Err(no_number_yet(job)) } else { Ok(()) };
     }
     if after_copy {
+        // An episodes answer with no number is malformed, not an unnamed title: sentence 20, as `every_title_named`
+        // gives it at the gate, the first in title order.
+        let mut numberless: Vec<u32> = overrides
+            .titles
+            .iter()
+            .filter(|entry| matches!(&entry.role, TitleRole::Episodes { episodes, .. } if episodes.is_empty()))
+            .map(|entry| entry.title)
+            .collect();
+        numberless.sort_unstable();
+        if let Some(title) = numberless.first() {
+            return Err(no_episode(job, *title));
+        }
         let missing = |number: u32| shown.iter().any(|title| title.scan_title == number && title.missing_from_copy);
         let wanted = |entry: &&TitleOverrideEntry| entry.role != TitleRole::Ignored;
         if let Some(entry) = overrides.titles.iter().filter(wanted).find(|entry| missing(entry.title)) {
@@ -3583,6 +3596,19 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         assert_eq!(check(&unknown, &answers.overrides), Ok(()));
         // One title named beside suggestions is enough here: the others are not wanted (T44-R19).
         assert_eq!(every_title_named(&doc, &given(&[(1, episodes(1, &[1]))])), Ok(()));
+    }
+
+    /// Sentence 20 at a show's copy hold: an episodes answer with no number is refused for the title it names, as at
+    /// the gate, and is not taken as not wanted.
+    #[test]
+    fn an_episodes_answer_with_no_number_at_a_shows_copy_hold_is_refused() {
+        let disc = copied_disc(&COPIED);
+        let doc = copy_sheet(&copy_hold(&disc, &[LACKING]), &season_1(), &disc);
+        let no_episode =
+            "job job-1: title 2 has no episode. Give every title an episode number, or mark it not wanted.";
+        let beside = given(&[(1, episodes(1, &[1])), (2, episodes(1, &[]))]);
+        assert_eq!(check(&doc, &beside), Err(no_episode.to_string()));
+        assert_eq!(check(&doc, &given(&[(2, episodes(1, &[]))])), Err(no_episode.to_string()));
     }
 
     #[test]
