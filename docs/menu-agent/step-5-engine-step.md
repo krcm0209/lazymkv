@@ -785,6 +785,21 @@ the two before it.
 **What this run does not show.** One disc, the one of the Mac's paid run, with no reader and no failed role. The
 reader's command line has run on that machine only in the small start.
 
+**The teardown on the Windows machine (2026-12-18), on the owner's word,** after every fetched copy had read back
+clean:
+
+- `tool_paths.menu_runtime` was set back to null. All 31 keys of the settings are then equal to the ones kept before
+  the proof.
+- The launcher's own teardown removed its container profile.
+- The proof's folder was deleted (662 files, no link in it), and so were the work folders of the two jobs that had
+  one, in the user's application data folder. The runner's lock file there was left.
+- Afterwards the engine and its task run, with the same 17 jobs and no problem, and the folder above the proof's
+  holds what it held before step B1.
+
+Kept, by the owner's choice: the build of the merge commit, which with the mode off does what main does. Left as they
+are: the owner's own installs of the agent program and its shell, and the three held jobs of this disc, which are the
+owner's to answer.
+
 ## What no step holds yet
 
 - **The release's runtime**, its design and its licences.
