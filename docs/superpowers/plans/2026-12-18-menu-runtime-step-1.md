@@ -31,6 +31,9 @@ The plan goes ahead on the recommended answer of each; an answer in review chang
 stops the design sets before anything is built, so each needs its own yes. Every push, pull request and download
 is still asked by name at its own stop (Tasks 7 to 10).
 
+**The owner's answers, 2026-12-18:** "Yes, as recommended", to all eight. That holds the yes to question 1 (the
+driver's source becomes public) and to question 2 (the runner's packages), so both stops of Task 0 are passed.
+
 1. **May the driver's C source become public?** Three files, 1,245 lines: the driver (1,063), the prep code (170)
    and its header (12). All three were read whole for this plan: they hold no disc title, no person's name, no
    host, share or user name, and no agent program or model name. What does change is listed in MR1-R2: comments
@@ -225,8 +228,8 @@ Not touched: `packaging/ffmpeg/`, `packaging/release/assemble.ps1`, `.github/wor
 
 Nothing is written before both are answered.
 
-- [ ] **Step 1:** The owner's yes to question 1, the driver's source becoming public.
-- [ ] **Step 2:** The owner's yes to question 2, the list of the runner's packages.
+- [x] **Step 1:** The owner's yes to question 1, the driver's source becoming public. Given 2026-12-18.
+- [x] **Step 2:** The owner's yes to question 2, the list of the runner's packages. Given 2026-12-18.
 
 ### Task 1: The driver's source moves
 
