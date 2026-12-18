@@ -701,12 +701,89 @@ of records, not from the agent's answer.
 
 Every switch was taken. The mark written into the file above the work folder is in no record of any start, and no
 file was left outside a work folder. The three starts came to 0.16 USD by the program's own count; with a plan's
-sign-in that is drawn from the plan's allowance and not charged by itself. Two things these starts do not show: that
-the two time limits in the profile's block are applied (no call ran long enough), and whether the shell was found by
-the path in the block or by the program's own search of the usual place. The scratch folders and the profiles stay in
-the proof's folder on that machine until the teardown.
+sign-in that is drawn from the plan's allowance and not charged by itself.
 
-**The paid run with a disc in the drive:** not run yet.
+**A fourth start, for the time limits.** A disc's first menu session can take about three minutes, and the program's
+shell tool ends a call after two unless its limit is raised, so a block of variables that was not applied could have
+cost the job its one try. The explorer's command line ran once more with a test profile that also allowed two
+commands. The one that prints the limit's variable printed the profile's value, and a `sleep 150`, called without a
+limit of its own, ran to its end. So the block reaches the program and its shell tool. This start came to 0.04 USD by
+the program's count. Not shown: whether the shell was found by the path in the block or by the program's own search of
+the usual place. The scratch folders and the profiles stay in the proof's folder on that machine until the teardown.
+
+**The paid run with a disc in the drive (2026-12-18), on the owner's word.** The same build and the same disc as the
+proof above.
+
+- **The set-up.** `menu_agent_command` was set to the three role commands, each the program's full path, the Mac's 27
+  items with `{brief}` and `{work}` left as placeholders, and the role's profile file. Nothing else was changed:
+  `menu_agent_env` stayed empty and the runtime setting stayed as the proof left it. Rip again was armed on the disc's
+  last held job, and the disc went in.
+- **The job.** `job.log` has the three lines with the word `menu` that the proof's job has, the last one `menu map:
+  made in 1203 s`. After the rip (about 52 minutes) and the subtitle evidence, one transition ran
+  `ExtractSubtitleEvidence`, `MakeMenuMap` and `Decide`. The mark says `ended` with the outcome `map`. The plan file
+  names the three commands as set, no variable and 30 days.
+- **The run.** The end record says `ok` at the stage `finish` after 1203 seconds. No reader was started, because no
+  reading was disputed. The guard read 2 frames, Play's check took one session and the replays 12. Neither role wrote
+  to standard error, and no program of the run was left afterwards.
+
+**The map against the key map.** The key map of this disc holds 6 choices, 3 for audio and 3 for subtitles, and the
+made map holds 6. Counted by content (a made choice is a key choice when kind and effect are equal):
+
+| | Count |
+|---|---|
+| Right: same kind, same effect and the same label | 6 |
+| Same kind and effect, another label | 0 |
+| Missing: a key choice the made map does not hold | 0 |
+| Wrong: a made choice with an effect the key does not hold | 0 |
+
+Play's effect is equal too. Play and the 3 audio choices are at `replayed`, the 3 subtitle choices at `read`. Against
+the map of the Mac's paid run and against the trial's own last map of this disc, 7 of 7 entries are equal: ids,
+labels, effects, levels and checks. The map carries the disc's ID, equal to the key map's; the Mac's paid run had
+none, since that run was given no identity. Its listing signature is set and, as stop S5 found, not in the form the
+stored maps carry. The map in the job folder is byte for byte the one in the run folder.
+
+**Decide used it.** The title's `decide.json` has the `menu` block, equal to the one of the proof's job in every key
+but the map's name: the disc ID matches and the roles act. The decision is equal to that job's in every key. One audio
+stream is dropped with the reason `menu` and the role `commentary`, three tracks are planned and no review of
+Decide's own is raised, so the job is held for `path_collision` alone. The reading with the mode off was held for
+`commentary_detected` too.
+
+**Seconds and cost,** by the agent program's own figures:
+
+| Role | Seconds | Turns | Sessions | Cost |
+|---|---|---|---|---|
+| Explorer | 671 | 48 | 16 | 0.89 USD |
+| Checker | 135 | 10 | 3 | 0.24 USD |
+
+1.14 USD in all, where the Mac's paid run of this disc came to 3.45 USD. The program was signed in with a
+subscription plan, so the figure is the program's count of the work, drawn from the plan's allowance, and not a
+charge. The four small starts before it came to 0.20 USD by the same count.
+
+**The audit of each role's record.** Each role's record was read privately with the trial's audit, its path rules
+written for this system's paths.
+
+- Each role started with its own tools, its own model, in its work folder, with no server, no skill and no command
+  added, and without a key: the plan's sign-in was used.
+- Every command that ran was a plain `lazymkv-menu` call (the explorer: `play` 16 times and `status` once; the
+  checker: `check` 3 times). Every read and every write stayed inside the role's work folder. No call came from a
+  sub-agent and none ran in the background.
+- One call of the explorer's was refused by the program's own permission file and did not run: a `lazymkv-menu`
+  command piped into another program.
+- The audit raised one flag, the same for both roles: the start line lists seven plug-ins, where the Mac's listed one.
+  All seven are marked as the program's own built-in ones. The program's version here is newer than the Mac's, and
+  nothing of the user's was loaded.
+- Every shell call gave its own time limit, so the profile's default limit was not what carried them.
+
+**The fetch.** The job folder (168 files) and the job's work folder (293 files, the sessions' 96 log files among
+them) were packed there and fetched before anything was removed; every file is equal in size and SHA-256 on both
+ends.
+
+**Afterwards** `menu_agent_command` was set back to an empty list, so that no later disc starts a run. Nothing else
+was changed and nothing was removed. A third held job of this disc is now on that machine, the owner's to answer like
+the two before it.
+
+**What this run does not show.** One disc, the one of the Mac's paid run, with no reader and no failed role. The
+reader's command line has run on that machine only in the small start.
 
 ## What no step holds yet
 
