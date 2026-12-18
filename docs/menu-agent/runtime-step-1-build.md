@@ -1,0 +1,326 @@
+# The menu runtime in a release, step 1: the driver and the Java archives, built in CI
+
+These are the notes of step 1 of shipping agent mode's menu runtime in a release. The plan is
+`docs/superpowers/plans/2026-12-18-menu-runtime-step-1.md` ("the plan"). The design is
+`docs/superpowers/specs/2026-12-18-menu-runtime-release-design.md` ("the design"). The notes are written for the
+owner and for whoever builds step 2. "The menu runtime" is what plays a disc's Java menu for agent mode: a small C
+program, the driver `menu-drive.exe`, with libbluray, libudfread and FreeType linked into it, and libbluray's two
+Java archives (the design, part 7). "The earlier Windows trial" ("the trial") is agent mode's Windows step, which
+built the driver by hand on the development machine and replayed 317 of 317 entries with it on the Windows machine;
+its code is on a branch that was never published. "Ruling" below means a decision with its reason. The plan's
+rulings are named MR1-R1 to MR1-R17; the rulings made while building are named MR1-E1 to MR1-E13 in their own place
+below.
+
+Nothing of this step reaches a release. It ends, as the design's part 15 says, with two equal builds, their hashes,
+and the answer to the design's two open points (part 9).
+
+## What was built, and from what
+
+**The pins** are a new block, `menu_runtime`, in `packaging/tools.json`:
+
+| Pin | Value |
+|---|---|
+| libbluray 1.5.0 | `https://download.videolan.org/pub/videolan/libbluray/1.5.0/libbluray-1.5.0.tar.xz`, SHA-256 `f676408e91a5d321abf8b8d4dfdae36205c297dab5c54c3ec519639025f474a2` |
+| FreeType 2.15.0 | `https://download.savannah.gnu.org/releases/freetype/freetype-2.15.0.tar.xz`, SHA-256 `93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5` |
+| The runner | `ubuntu-24.04` |
+| The cross-compiler (the FFmpeg job's four pins) | `gcc-mingw-w64-x86-64-win32=13.2.0-6ubuntu1+26.1`, `binutils-mingw-w64-x86-64=2.41.90.20240122-1ubuntu1+11.4`, `mingw-w64-x86-64-dev=11.0.1-3build1`, `mingw-w64-common=11.0.1-3build1` |
+| The other packages | `meson=1.3.2-1ubuntu1`, `ninja-build=1.11.1-2`, `pkg-config=1.8.1-2build1`, `pkgconf-bin=1.8.1-2build1`, `openjdk-17-jdk-headless=17.0.11+9-1`, `openjdk-17-jre-headless=17.0.11+9-1`, `ant=1.10.14-1` |
+| `built.files` | the three values below; `verified` is empty, as the design wants until step 2's check on the Windows machine |
+
+**The build** is `packaging/menu-runtime/build.sh`, the authority for every option, run on the hosted Linux runner
+only. It installs the pinned packages and checks their versions, fetches the two source archives and checks each
+against its pin before unpacking, builds FreeType static with its own zlib and nothing else, then builds libbluray
+static with its own libudfread and with FreeType, and its Java part with it, by libbluray's own Ant target and the
+pinned Java compiler. It compiles the driver from `packaging/menu-runtime/` (`menu-drive.c`, `jvmprep.c`,
+`jvmprep.h`) and links it statically against both, then repacks the two Java archives with
+`packaging/menu-runtime/RepackJar.java` into a fixed order with a fixed date, stored without compression. It
+collects the licence files and writes a notice and a settings file that records the build as run.
+`SOURCE_DATE_EPOCH` is the modification time of libbluray's `ChangeLog`, 1784282151.
+
+**The workflow**, `.github/workflows/menu-runtime.yml`, runs the build twice in the same fixed folder, compares the
+two out folders file by file, holds the three shipped files to the manifest with `gate.sh menu-runtime-hashes`, and
+uploads the first build as the artifact `menu-runtime-windows-x64` (kept 14 days), with a `SHA256SUMS` file added. A
+second job starts the driver once on a `windows-latest` runner, with no argument, no disc and no Java. The workflow
+can also be called by another workflow, for step 4's release job.
+
+**The out folder** holds 14 files, 3,174,950 bytes:
+
+| File | Bytes |
+|---|---|
+| `menu-drive.exe` | 1,195,008 |
+| `java/libbluray-j2se-1.5.0.jar` | 1,476,231 |
+| `java/libbluray-awt-j2se-1.5.0.jar` | 155,350 |
+| `java-entries.txt` | 121,248 |
+| `libbluray-COPYING.txt` | 24,478 |
+| `asm-LICENSE.txt` | 1,598 |
+| `freetype-LICENSE.TXT` | 2,149 |
+| `freetype-FTL.TXT` | 6,743 |
+| `freetype-other-notices.txt` | 13,453 |
+| `mingw-w64-runtime-copyright.txt` | 37,808 |
+| `gcc-runtime-copyright.txt` | 75,729 |
+| `menu-runtime-notice.txt` | 1,676 |
+| `menu-runtime-build-settings.txt` | 63,414 |
+| `inputs-sha256.txt` | 65 |
+
+`java-entries.txt` lists every entry of the two archives with the SHA-256 of its bytes. `inputs-sha256.txt` holds
+the inputs' digest (below).
+
+The tools the settings file records: `x86_64-w64-mingw32-gcc (GCC) 13-win32`, GNU ld 2.41.90.20240122, meson 1.3.2,
+ninja 1.11.1, `javac 17.0.11`, Apache Ant 1.10.14. libbluray's `config.h` defines exactly the eight names the build
+expects. FreeType's summary: zlib internal; Bzip2, Png, HarfBuzz, Brotli and HVF off; `mmap` at `auto`.
+libbluray's summary: the Java archive built, `javac` 17.0.11, Java binary version 1.7, font support on, libxml2 off,
+libudfread from its own subproject.
+
+## The owner's answers to the eight questions
+
+The plan asked eight questions and went ahead on the recommended answer of each. On 2026-12-18 the owner answered
+"Yes, as recommended", to all eight. Questions 1 and 2 were the two stops the design sets before anything is built,
+so that answer passed both. Every push, pull request and download is still asked by name at its own stop.
+
+1. **May the driver's C source become public?** Answer: yes. The three files (1,245 lines) are in
+   `packaging/menu-runtime/`.
+2. **May the runner install these packages?** Answer: yes, the list in the table above, on the hosted Linux runner
+   only.
+3. **Which version of the Java compiler is pinned?** Answer: Ubuntu 24.04's release version, `17.0.11+9-1`, which
+   stays in Ubuntu's index for the life of 24.04.
+4. **May the two Java archives be repacked after libbluray's build?** Answer: yes, by one small Java program of
+   lazymkv's, run on the pinned compiler's own Java: the same entries, byte for byte, in a fixed order with a fixed
+   date, stored without compression.
+5. **FreeType's four other notices: collected, or built out?** Answer: collected into one file,
+   `freetype-other-notices.txt`, with FreeType built with all its default modules, as the trial did.
+6. **May CI start the driver once on a Windows runner?** Answer: yes, with no argument, so that no Java is started
+   and no disc's code is read.
+7. **How much does the release gate learn in this step?** Answer: one check, the three built files against the
+   manifest. `gate.sh publish` is not changed in this step.
+8. **How is this plan built?** Answer: one task at a time, each reviewed, then a review of the whole branch.
+
+## The plan's rulings (MR1-R1 to MR1-R17)
+
+Each is given as the plan states it. None is the owner's beyond the answers above. Where the build went another way,
+the rulings made while building say so (MR1-E7 is the one such case).
+
+- **MR1-R1 (what moves).** The trial's driver and prep code move into `packaging/menu-runtime/` as `menu-drive.c`,
+  `jvmprep.c` and `jvmprep.h`, with their code unchanged by one token. The program still prints `menu_drive` in its
+  usage line and its first log line, which lazymkv's menu tool reads.
+- **MR1-R2 (what is taken out).** Only comments: the names of the trial's earlier programs, its paths, the name of
+  the development machine, the trial plan's ruling and task numbers, the trial's host program, and an example path.
+  The comments now say what the code does and point at the design and at `build.sh`.
+- **MR1-R3 (what does not move).** The trial's launcher, probe, two tables, Java host program, clip maker and test
+  class stay on the trial's branch. Step 2 writes its own.
+- **MR1-R4 (the manifest block).** Its key is `menu_runtime`; `built.files` uses the names of the v2 runtime file
+  (the design, part 7), so step 4 can copy the three values.
+- **MR1-R5 (one compiler pin, not two).** The four cross-compiler pins are written in both blocks, FFmpeg's and this
+  one, and the self-test fails when the two disagree.
+- **MR1-R6 (one build of libbluray).** The Java part is built in the same cross setup as the library, by libbluray's
+  own Ant target, with the pinned compiler named in the cross file.
+- **MR1-R7 (the repack).** Question 4. The date is the build's `SOURCE_DATE_EPOCH`.
+- **MR1-R8 (threads).** The pinned compiler is the variant with Windows' own thread model, so the driver is linked
+  with `-lpthread`, which `-static` resolves to the static winpthreads library. The build checks that the mingw-w64
+  copyright file names winpthreads.
+- **MR1-R9 (what is held fixed).** The build folder `/tmp/lazymkv-menu-runtime`, removed first; the driver's source
+  copied into it; `SOURCE_DATE_EPOCH` from libbluray's `ChangeLog`; the link with `-Wl,--no-insert-timestamp` and
+  `-s`; `LC_ALL=C`, `TZ=UTC`, `umask 022`.
+- **MR1-R10 (the build type).** libbluray is built with `--buildtype release`, where the trial took the default
+  `debugoptimized`. Both compile at optimisation 3; the difference is debug information, which `-s` removes anyway.
+- **MR1-R11 (nothing else is fetched).** Both meson setups get `--wrap-mode nodownload`; libudfread comes from
+  libbluray's archive; pkg-config sees only the build's own prefix.
+- **MR1-R12 (the pinned tools are the ones used).** meson, ninja, ant and pkg-config are called by path, and Java is
+  the pinned one; each archive's manifest must say `Created-By: 17.0.11`.
+- **MR1-R13 (the inputs' digest).** The SHA-256 of the pins' line followed by the bytes of `build.sh`,
+  `RepackJar.java`, `menu-drive.c`, `jvmprep.c` and `jvmprep.h`. A change to any pin, to the script, to the repack
+  program or to the driver's code moves it.
+- **MR1-R14 (the gate).** Question 7.
+- **MR1-R15 (the two builds are compared whole).** Every file of the two out folders must be equal, the settings
+  file included, since step 4 ships it.
+- **MR1-R16 (the smoke run).** Question 6.
+- **MR1-R17 (the notes).** This file. No other document changes in this step.
+
+## The recorded values and the two runs
+
+The three values in `menu_runtime.built.files`:
+
+| File | SHA-256 |
+|---|---|
+| `menu-drive.exe` | `ec415f70ac2e1c1463adaf5d64159594f0676d21204f061e7cd35165d18bdf9e` |
+| `java/libbluray-j2se-1.5.0.jar` | `2d1d7246d9701044036d7bc8a053282b6849f73c476572df3ba50922feb18b9c` |
+| `java/libbluray-awt-j2se-1.5.0.jar` | `1846b443f04ac9afe75dbc4ec2ce0a95b3394fe973db58ceb6e2d0da4f3bd53f` |
+
+The inputs' digest (`packaging/menu-runtime/inputs-digest.sh`, MR1-R13) is
+`b3904f2f2acab0343ef6e93e30cc26886de6035a0124e488256b509dfc255d8a`. It is the same on both commits below, because
+the built values are not inputs, and both runs' logs print it.
+
+| | Run 1 | Run 2 |
+|---|---|---|
+| Workflow run | [50396220376](https://github.com/krcm0209/lazymkv/actions/runs/50396220376) | [50398003445](https://github.com/krcm0209/lazymkv/actions/runs/50398003445) |
+| Commit | `b251172`, the first push | `4594873`, which records the three values in the manifest |
+| Runner image | `ubuntu-24.04`, image version 20261129.29.1 | a fresh hosted runner, the same image version |
+| The build job | 83 seconds | 103 seconds |
+| The two builds | byte-identical | byte-identical |
+| `gate.sh menu-runtime-hashes` | printed the three values and `not recorded yet`, exit 0 | silent, exit 0: this machine built the recorded bytes |
+| The smoke job on `windows-latest` | status 64; `JHOST prober ok`, `JHOST winsock ok`, `JHOST iftable ok`, the usage line | the same |
+
+Run 1 made the three values; they were copied from its log into the manifest by hand, in one commit (MR1-E11). Run
+2, on another machine, built the same bytes again, and the gate said nothing, which is the check that the values
+hold on more than one machine.
+
+The FFmpeg workflow ran on `b251172` too, because the manifest changed
+([50396220004](https://github.com/krcm0209/lazymkv/actions/runs/50396220004)), and passed with its recorded hashes
+unchanged. Its run on `4594873` and the draft pull request's CI had not ended when these notes were written.
+
+## The compiler support library's notice (the design's first open point)
+
+The design's part 9 left open whether the cross-compiler's support library, which the driver links, carries the
+notice of the GCC Runtime Library Exception in the runner's package. The build copies the copyright file of the
+cross-compiler's package into the out folder as `gcc-runtime-copyright.txt` (75,729 bytes) and fails unless that
+file names "GCC Runtime Library Exception", matched with case and line breaks ignored (MR1-E6). The check passed in
+both runs, so the package's own copyright file names the exception.
+
+The file's lines are not quoted here: the run's log does not print them, and they can only be read from the
+artifact, which has not been downloaded.
+
+`gcc-runtime-copyright.txt` is not the file `licenses\` holds today. That one is the mingw-w64 runtime's, which this
+build also collects as `mingw-w64-runtime-copyright.txt`. **For step 4**, which fills `licenses\`: the same support
+library is linked into `ffmpeg.exe` and `ffprobe.exe`, so the new file covers them as well.
+
+## The source archives against the trial's (the design's second open point)
+
+- **FreeType.** The pin is the SHA-256 of the trial's own copy of the archive, and the build checked the archive
+  against it, so CI's archive is the trial's, byte for byte. CI's unpacked tree: 886 files, digest
+  `aadefb4e8c8dec5044e0e144a4ac3baf6af37b47deda74854e44a0395ed88f38`, in both runs.
+- **libbluray.** The trial kept an unpacked tree, not the archive, so the comparison is of trees, by the same list of
+  files with their SHA-256 on both sides. CI's tree, in both runs: 950 files, digest
+  `698d1fc6effc37455a9dd18d14bd7c330c111ce086dc14e430e3de2477f95791`. The trial's tree: 951 files, digest
+  `a531fc2b68c906d3cafbc4d9a478a670cb1e8cb7a254e139c020c4a75b611f33`.
+
+**The one difference.** The trial's tree holds one file that the archive does not: `contrib/.wraplock`, an empty
+file (0 bytes) that meson leaves in the folder of subprojects when it runs; the trial's build made it. Without that
+one file the trial's list gives 950 files and the digest
+`698d1fc6effc37455a9dd18d14bd7c330c111ce086dc14e430e3de2477f95791`, which is CI's. So every file of the trial's
+libbluray source is byte for byte the pinned archive's, and the one extra file is empty and not libbluray's. CI's tree
+has no such file after its build either: the build takes the tree's digest again at the end, and it was unchanged.
+The plan sends any difference to the owner; this one was judged equal while building (MR1-E12) and is not yet ruled on.
+
+## The Java archives against the trial's
+
+CI's `java-entries.txt` (900 lines, from run 1's log) was compared with the same list made from the trial's two
+archives (one SHA-256 for every entry's bytes).
+
+| Archive | Entries in CI's | Entries in the trial's | In both | Equal bytes | Differ |
+|---|---|---|---|---|---|
+| `libbluray-j2se-1.5.0.jar` | 856 (96 folders, 759 class files) | 856 | 856 | 855 | 1: `META-INF/MANIFEST.MF` |
+| `libbluray-awt-j2se-1.5.0.jar` | 44 (10 folders, 33 class files) | 44 | 44 | 43 | 1: `META-INF/MANIFEST.MF` |
+
+No entry is in one and not in the other, and all 792 class files are byte-equal. The two manifests differ by design:
+the trial's name Ant 1.10.18 and a Java 17.0.21 build; CI's are made by Ant 1.10.14 and the pinned Java 17.0.11, and
+the build checks both lines. The archives' own bytes differ, as question 4 said they must: the trial's are compressed
+(806,693 and 73,936 bytes), CI's are stored, with a fixed order and date (1,476,231 and 155,350 bytes). So the Java
+part is, class for class, what the trial's 317 entries were replayed with.
+
+## The C runtime
+
+| | CI's driver | The trial's driver |
+|---|---|---|
+| Size | 1,195,008 bytes, stripped | 3,226,493 bytes, not stripped |
+| Compiler | GCC 13, the package with Windows' own thread model; binutils 2.41.90.20240122 | GCC 16.2.0 with the POSIX thread model |
+| C runtime | the older one, `msvcrt.dll` (the settings file: `C runtime: msvcrt`) | the newer one (`api-ms-win-crt-*.dll`) |
+| Other imported libraries | `ADVAPI32.dll`, `GDI32.dll`, `KERNEL32.dll`, `SHELL32.dll`, `USER32.dll` | the same five |
+
+So the imported Windows libraries are the same five, and the runner's packages link the older C runtime where the
+trial had the newer. The link line names `-lws2_32` and `-liphlpapi`, but neither is imported: `jvmprep.c` loads
+those two libraries at run time (`LoadLibraryExW`, from the system folder only), so the linker keeps no import. The
+smoke job's lines `JHOST winsock ok` and `JHOST iftable ok` show that both were reached on the hosted Windows runner.
+
+**What follows for step 2.** The driver's own printing goes through mingw-w64's functions either way, since it is
+compiled with `__USE_MINGW_ANSI_STDIO`. Whether the driver's behaviour differs from the trial's is decided by step
+2's replays, as the design's part 8 says.
+
+## The sizes against the design's part 14
+
+Part 14 expected, from the trial: the driver 3.1 MiB and the two archives 0.8 and 0.07 MiB, about 4 MiB in the tree
+before compression; and `licenses\` gaining six small files or a few more.
+
+- **The driver** is 1,195,008 bytes, stripped, against the trial's 3,226,493, not stripped and built by another
+  compiler (see the C runtime above).
+- **The two archives** are 1,476,231 and 155,350 bytes, larger than the trial's 806,693 and 73,936, because they are
+  stored without compression (question 4 foresaw about 1.5 MiB in place of 0.9 MiB; the release's zip compresses them
+  again).
+- **The notices and licences** collected are `libbluray-COPYING.txt`, `asm-LICENSE.txt`, `freetype-LICENSE.TXT`,
+  `freetype-FTL.TXT`, `freetype-other-notices.txt`, `gcc-runtime-copyright.txt`, `menu-runtime-notice.txt` and
+  `menu-runtime-build-settings.txt`, besides `mingw-w64-runtime-copyright.txt`, which the release ships already.
+  Which of them step 4 puts into `licenses\` is step 4's.
+- **The whole out folder** is 3,174,950 bytes, `java-entries.txt` and `inputs-sha256.txt` included.
+
+## What the first run showed that the plan did not expect
+
+- **It passed at the first try.** The plan had a table of seven likely failures (its Task 7); none of them happened,
+  in either run.
+- **A build takes under two minutes.** Run 1's first build, by its log's group times: installing the pinned packages
+  21 s, fetching and unpacking 2 s, FreeType 8 s, libbluray with its Java part 10 s, the driver 1 s, the repack 3 s;
+  the whole first build 45 s, and the second 26 s, since the packages are installed already. The job's limit is 60
+  minutes.
+- **The log does not hold the copyright file's lines**, which the plan had assumed (see the first open point above).
+- **The trial's libbluray tree holds meson's lock file**, `contrib/.wraplock` (see the second open point above).
+- **The Winsock and network-interface libraries are not imports** of the driver (see the C runtime above).
+- **The Java archives' classes are all byte-equal to the trial's**, although the trial's were built by another Java
+  update and another Ant. The plan had left this open.
+
+## Rulings made while building (MR1-E1 to MR1-E13), not yet ruled on by the owner
+
+Each is the builder's, as built, with its reason. The owner has not ruled on any of them.
+
+- **MR1-E1 (the comment check).** The check that the driver's code did not change (MR1-R1) compares the three files
+  with the trial's after comments and blank lines are removed, so the code's tokens are compared. If wrong: a
+  difference of blank lines alone would not show.
+- **MR1-E2 (no test of `build.sh` off the runner).** The script refuses any system but the pinned runner, as
+  planned, so CI's run is its test.
+- **MR1-E3 (the repack program's limits).** `RepackJar.java` refuses a date outside 1980-01-01 to 2107-12-31, since
+  outside it Java writes a time field that depends on the machine's time zone. It writes with `ZipOutputStream`, not
+  `JarOutputStream`, which adds a field to the first entry.
+- **MR1-E4 (the helpers twice).** The small helpers (`fail`, the pin reader, the fetch, the runner and package checks)
+  exist in both build scripts, FFmpeg's and this one: `packaging/ffmpeg/` is not touched, and each script is hashed
+  whole into its own inputs' digest.
+- **MR1-E5 (meson's summary).** The settings file keeps meson's output from the last "Build targets in project:" line
+  on, since a subproject's summary can come before the main heading.
+- **MR1-E6 (the exception's check).** The check for the GCC Runtime Library Exception ignores case and line breaks,
+  since such files write headings in capitals and wrap lines.
+- **MR1-E7 (a defect of the plan, corrected).** Found by the review of the whole branch before the first push: the
+  plan named FreeType's option `mmap` as `disabled`, but the trial had left it at its default `auto`, which on a
+  Windows host compiles FreeType's own Windows file layer (`builds/windows/ftsystem.c`), where `disabled` compiles
+  the plain one (`src/base/ftsystem.c`). The script now passes `auto` and checks which file the build names; the
+  plan's Task 5 step 4 carries the correction. Run 1's settings file shows `mmap : auto`, and the check found
+  `builds/windows/ftsystem.c`.
+- **MR1-E8 (how a failing command is reported).** A failing command that has no check of its own is reported by a
+  trap at the script's exit, not by an error trap: a function does not inherit an error trap, and making it inherit
+  would fire inside checked command substitutions.
+- **MR1-E9 (one round of fixes).** The review's small findings marked "before merge" were fixed together with those
+  marked "before the first push", in one round, since no hash was recorded yet.
+- **MR1-E10 (left as built).** Four small findings of a review: the out folder is made before the runner check (as
+  FFmpeg's script does); the ASM version in the notice is fixed text, a point for the next pin change; the gate's
+  self-test does not tell its two output streams apart, as its older cases do not; the gate's name check refuses
+  `/...` and `..` but not a backslash or a drive letter, and the self-test holds the manifest to exactly three names.
+- **MR1-E11 (the values copied by hand).** The three recorded values were copied from run 1's log into the manifest
+  by hand, in one commit. Run 2's gate, on a fresh runner, is the check, and it was silent.
+- **MR1-E12 (the lock file).** The trial's libbluray tree holds one file more than the archive, the empty
+  `contrib/.wraplock`; judged equal (see the second open point above).
+- **MR1-E13 (the quotation waits).** The quotation of the copyright file's lines needs the artifact, because the log
+  does not print them (see the first open point above).
+
+### Open small points
+
+Left for the review before the merge, not fixed yet:
+
+- Seven reads of the manifest in `build.sh` (`x="$(pin ...)"`) have no check of their own, so a manifest without a
+  pin gives two lines where the script's header promises one.
+- The package check words a package held only as configuration files as "installed at another version".
+- `build.sh`'s second line and the settings file's heading cite the design's parts 8 and 9 without part 14.
+
+## What step 2 takes from this one
+
+- The artifact `menu-runtime-windows-x64` of the run on main after the merge: the driver, the two archives, their
+  SHA-256 values in the manifest, and `inputs-sha256.txt`. Step 2's proof on the Windows machine is tied to those
+  values.
+- The answers this step found: the driver's C runtime is the older one, `msvcrt.dll`, where the trial's was the newer;
+  and every class file of the two Java archives equals the trial's, so only the manifests differ.
+- The workflow can be called by another workflow, for step 4's release job.
+- Not done here, by design: `verified`, the release tree, `assemble.ps1`, `SOURCES.txt`, the launcher, the runtime
+  file, any run of a disc.
