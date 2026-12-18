@@ -117,6 +117,12 @@ episodes 1, 2 and 3, and none carries `length does not fit`. The count line read
 and is suggested as not wanted.` The command knows no staged file, so this sheet has no `To check one, play it from:`
 line; the engine's own sheet has it. The sheet's text is kept private.
 
+The owner was sent that sheet and was asked whether reading it counts as the second reading of question 4. The owner
+said "Yes, read here" on 2026-12-18 and named no correction. The build was not installed on the mini PC for it: the mini
+PC ran another pull request's build that day, for that pull request's proof, and an install would have replaced it. The
+job stays held. The owner answers it once a build with this change runs on the mini PC. Until then, what Enter sends on
+a `not wanted?` line is proven on stand-in discs only.
+
 ## The two rules in plain words
 
 The picture rule runs first, then the running-time rule over the titles that remain (LO-R4).
@@ -247,7 +253,9 @@ recommended".
 4. **The owner's second reading.** When CI is green, this pull request's build is installed on the mini PC and the
    owner opens the held job's sheet again with the same helper, before the merge. That install needs the owner's word,
    and the mini PC is shared with the agent-mode session, which is asked first. A correction from that reading is its
-   own commit with tests; the sheet's text stays private. Still to come when these notes were written.
+   own commit with tests; the sheet's text stays private. As it went: the owner read the sheet as this pull request's
+   code builds it on the Mac, with no install, and took that as the second reading on 2026-12-18 ("The same sheet on
+   this pull request's code").
 5. **Suggestions that move up after a typed `n`** (so the lines after it need no typing) are left for later, not in
    this pull request.
 6. **The records still owed from pull request 3** go into these notes and into `docs/phase4/tv-on-the-sheet.md`, not
@@ -391,13 +399,15 @@ Left as they are:
   stored changes (Review Focus 2, pinned by a test with a record made by the old plan).
 - **`status` names no episode for a held unknown disc,** a suggestion never being listed there (T42-E20, as before).
   `history` has no row for a held job, and the held notification reads `held for review: tv_unmapped`.
-- **No real disc was read on this pull request's build yet.** The second reading (question 4) is still to come.
+- **No real job was answered on this pull request's build yet.** The owner read the held job's sheet as this code
+  builds it (question 4), but the job is still held on the mini PC, which runs a build without this change.
 
 ## What pull request 4 takes from this one
 
 - Pull request 4 (cuts and leftovers) keeps its own list in `docs/phase4/tv-on-the-sheet.md`, "What pull requests 4 and
   5 take from this one". This pull request adds to it:
-  - the owner's second reading of the held job's sheet, if it has not been made by then (question 4);
+  - the held job on the mini PC, still to be answered by the owner on a build with this change (the first real job
+    where Enter on a `not wanted?` line is sent to the engine);
   - suggestions that move up after a typed `n` (question 5), a change to the guided questions of its own;
   - a rule for DVDs, only if a later measurement sets one;
   - the running-time rule's measurement, when a source of TMDb running times is at hand.
