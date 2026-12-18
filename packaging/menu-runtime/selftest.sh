@@ -6,13 +6,19 @@
 # two Windows header and runtime packages) must be pinned to exactly the versions the FFmpeg build pins, so that
 # both builds use one compiler; the self-test fails when the two blocks disagree on any of them.
 # Each case is one jq program over the manifest that prints nothing when the case holds and one line naming what is
-# wrong, with the value found, when it does not. The last seven cases run inputs-digest.sh over a temporary folder
+# wrong, with the value found, when it does not. The next seven cases run inputs-digest.sh over a temporary folder
 # of five made-up files and a copy of the manifest: the digest is stable, moves when any of the five files or the
 # apt pins change, stays put when the recorded built hashes or the FFmpeg version change, and the script fails when a
-# file or a pinned value is missing. The self-test stops at the first failing case. It needs only bash, jq and a
-# SHA-256 tool (sha256sum or shasum), the last of which the digest script uses.
+# file or a pinned value is missing. The last six cases run RepackJar.java, the program that repacks a Java archive
+# so that its bytes depend on its entries and one date alone: two archives made from the same files in another order
+# and at other times repack to the same bytes, a date two seconds later gives other bytes, the entries come out in the
+# fixed order, every file's bytes are kept, and an archive without a manifest or an output file that exists already
+# is refused with the output file absent or untouched. Those six cases need a Java of version 11 or later: JAVA_HOME
+# must name one that has bin/java and bin/jar, and the self-test fails with one line saying so when it does not (it
+# looks for no Java elsewhere). The self-test stops at the first failing case. Besides bash and jq it needs a
+# SHA-256 tool (sha256sum or shasum), which the digest script uses, and unzip, cmp and sort.
 # MANIFEST names the manifest (default packaging/tools.json, found from this script's own folder).
-# Prints "menu-runtime self-test: 12 passed" and exits 0 when every case passes; else prints
+# Prints "menu-runtime self-test: 18 passed" and exits 0 when every case passes; else prints
 # "menu-runtime self-test: case <n> failed: <what is wrong>" on stderr and exits 1.
 # Usage: bash packaging/menu-runtime/selftest.sh
 set -euo pipefail
@@ -200,6 +206,115 @@ fresh_inputs
 edit_manifest '.menu_runtime.freetype = null'
 run_digest
 [ "$digest_status" -eq 1 ] || fail_case "with menu_runtime.freetype null the script exited $digest_status, not 1: $digest_out"
+passed=$((passed + 1))
+
+# The repack cases. They need a Java of version 11 or later, named by JAVA_HOME; without one they fail here.
+java_ok=1
+if [ -z "${JAVA_HOME:-}" ]; then
+  java_ok=0; java_found="JAVA_HOME is not set"
+elif [ ! -x "$JAVA_HOME/bin/java" ] || [ ! -x "$JAVA_HOME/bin/jar" ]; then
+  java_ok=0; java_found="JAVA_HOME is $JAVA_HOME, which has no bin/java and bin/jar"
+else
+  java_major="$("$JAVA_HOME/bin/java" -version 2>&1 | sed -n '1s/^[^"]*"\([0-9]*\)[^0-9].*$/\1/p;1s/^[^"]*"\([0-9]*\)"$/\1/p')"
+  case "$java_major" in
+    ''|*[!0-9]*) java_ok=0; java_found="the version of $JAVA_HOME/bin/java could not be read" ;;
+    *) if [ "$java_major" -lt 11 ]; then java_ok=0; java_found="$JAVA_HOME/bin/java is version $java_major"; fi ;;
+  esac
+fi
+[ "$java_ok" -eq 1 ] || fail_case "the repack cases need JAVA_HOME to name a Java of version 11 or later with bin/java and bin/jar, but $java_found"
+java="$JAVA_HOME/bin/java"
+jar="$JAVA_HOME/bin/jar"
+repack="$here/RepackJar.java"
+epoch=1700000000
+
+# The archive's folder: a manifest outside the tree, and a tree of three files in two folders.
+jt="$work/jtree"
+rm -rf "$jt"
+mkdir -p "$jt/a" "$jt/b"
+printf 'Manifest-Version: 1.0\nCreated-By: self-test\n' > "$work/manifest.txt"
+printf 'first file\n' > "$jt/a/one.txt"
+printf 'second file, a little longer than the first\n' > "$jt/a/two.txt"
+printf '\000\001\002 three bytes and more\377\n' > "$jt/b/three.bin"
+touch -t 202001010101 "$jt" "$jt/a" "$jt/b" "$jt/a/one.txt" "$jt/a/two.txt" "$jt/b/three.bin"
+"$jar" --create --file "$work/in1.jar" --manifest "$work/manifest.txt" -C "$jt" a -C "$jt" b
+# The second archive: every file and folder at another time, and the folders named in the other order.
+touch -t 202106151230 "$jt" "$jt/a" "$jt/b" "$jt/a/one.txt" "$jt/a/two.txt" "$jt/b/three.bin"
+"$jar" --create --file "$work/in2.jar" --manifest "$work/manifest.txt" -C "$jt" b -C "$jt" a
+
+# run_repack <in> <out> <epoch>: runs the program; its stdout and stderr are in $repack_out and $repack_err, its exit
+# status in $repack_status.
+run_repack() {
+  repack_status=0
+  "$java" "$repack" "$1" "$2" "$3" >"$work/rout" 2>"$work/rerr" || repack_status=$?
+  repack_out="$(tr -d '\r' < "$work/rout")"
+  repack_err="$(tr -d '\r' < "$work/rerr")"
+}
+
+# repack_ok <in> <out> <epoch>: requires exit 0 and the line "repacked <n> entries" on stdout.
+repack_ok() {
+  run_repack "$@"
+  [ "$repack_status" -eq 0 ] || fail_case "RepackJar.java exited $repack_status for $1: $repack_err"
+  case "$repack_out" in
+    "repacked "*" entries") ;;
+    *) fail_case "RepackJar.java printed '$repack_out', not 'repacked <n> entries'" ;;
+  esac
+}
+
+# refused <in> <out> <what>: requires exit 1, no stdout, and exactly one stderr line that starts with "RepackJar: ".
+refused() {
+  run_repack "$1" "$2" "$epoch"
+  [ "$repack_status" -eq 1 ] || fail_case "$3: RepackJar.java exited $repack_status, not 1: $repack_err"
+  [ -z "$repack_out" ] || fail_case "$3: RepackJar.java printed '$repack_out' on stdout"
+  case "$repack_err" in
+    "RepackJar: "*) ;;
+    *) fail_case "$3: the message '$repack_err' does not start with 'RepackJar: '" ;;
+  esac
+  case "$repack_err" in
+    *"
+"*) fail_case "$3: the message is more than one line: $repack_err" ;;
+  esac
+}
+
+# 13. The two archives differ in times and entry order; repacked with the same date they are equal.
+repack_ok "$work/in1.jar" "$work/r1.jar" "$epoch"
+repack_ok "$work/in2.jar" "$work/r2.jar" "$epoch"
+cmp -s "$work/in1.jar" "$work/in2.jar" && fail_case "the two input archives are equal, so the case proves nothing"
+cmp -s "$work/r1.jar" "$work/r2.jar" || fail_case "the repacked archives differ though the date is the same ($(cmp "$work/r1.jar" "$work/r2.jar" 2>&1 | head -n 1))"
+passed=$((passed + 1))
+
+# 14. A date two seconds later gives other bytes.
+repack_ok "$work/in1.jar" "$work/r3.jar" "$((epoch + 2))"
+cmp -s "$work/r1.jar" "$work/r3.jar" && fail_case "a date two seconds later left the archive unchanged"
+passed=$((passed + 1))
+
+# 15. The names come out as META-INF/, META-INF/MANIFEST.MF, then every other name sorted.
+{
+  printf 'META-INF/\nMETA-INF/MANIFEST.MF\n'
+  unzip -Z1 "$work/r1.jar" | grep -v -x -e 'META-INF/' -e 'META-INF/MANIFEST.MF' | LC_ALL=C sort
+} > "$work/names.want"
+unzip -Z1 "$work/r1.jar" > "$work/names.got"
+cmp -s "$work/names.want" "$work/names.got" || fail_case "the names are $(tr '\n' ' ' < "$work/names.got")but should be $(tr '\n' ' ' < "$work/names.want")"
+passed=$((passed + 1))
+
+# 16. Every file's bytes in the result equal the folder's, and the manifest's equal the input's.
+for f in a/one.txt a/two.txt b/three.bin; do
+  unzip -p "$work/r1.jar" "$f" | cmp -s - "$jt/$f" || fail_case "the bytes of $f in the result differ from the file's"
+done
+unzip -p "$work/in1.jar" META-INF/MANIFEST.MF > "$work/mf.want"
+unzip -p "$work/r1.jar" META-INF/MANIFEST.MF | cmp -s - "$work/mf.want" || fail_case "the bytes of META-INF/MANIFEST.MF in the result differ from the input's"
+passed=$((passed + 1))
+
+# 17. An archive without a manifest is refused and no output file is left.
+"$jar" --create --file "$work/nomf.jar" --no-manifest -C "$jt" a
+unzip -Z1 "$work/nomf.jar" | grep -q 'META-INF/MANIFEST.MF' && fail_case "jar --no-manifest still wrote a manifest, so the case proves nothing"
+refused "$work/nomf.jar" "$work/nomf-out.jar" "an archive without a manifest"
+[ ! -e "$work/nomf-out.jar" ] || fail_case "an archive without a manifest was refused but the output file exists"
+passed=$((passed + 1))
+
+# 18. An output file that exists is refused and is left as it was.
+printf 'keep this\n' > "$work/keep.jar"
+refused "$work/in1.jar" "$work/keep.jar" "an output file that exists"
+[ "$(cat "$work/keep.jar")" = "keep this" ] || fail_case "the existing output file was changed to '$(cat "$work/keep.jar")'"
 passed=$((passed + 1))
 
 echo "menu-runtime self-test: $passed passed"
