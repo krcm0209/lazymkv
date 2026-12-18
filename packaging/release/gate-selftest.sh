@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The release gate's self-test (notes call 4, T6-R6, T6-R11): runs packaging/release/gate.sh over the six fixture
-# manifests of packaging/release/fixtures with INPUTS_SHA256 set to 64 a digits, and stops at the first call whose
+# The release gate's self-test (notes call 4, T6-R6, T6-R11): runs packaging/release/gate.sh over the made-up
+# manifests in packaging/release/fixtures with INPUTS_SHA256 set to 64 a digits, and stops at the first call whose
 # output (stdout and stderr together) or exit status differs from the expected one, printing both. The fixtures
 # hold made-up hashes only. The hashes cases use two made-up programs this script writes into a temporary folder
 # with fixed text; unverified.json records those two files' SHA-256 (Secure Hash Algorithm 256) values, so no

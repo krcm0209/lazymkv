@@ -1,12 +1,12 @@
 name: Menu runtime
 
-# Builds lazymkv's menu runtime for Windows and starts its driver once (the menu runtime release design, parts 8 and
-# 9; K4). The runtime is menu-drive.exe, the menu driver, linked statically with libbluray and FreeType, and libbluray's
-# two Java archives. packaging/menu-runtime/build.sh is the authority for every option of the build and reads every
-# pin from the menu_runtime block of packaging/tools.json: libbluray's and FreeType's source archives by URL and
-# SHA-256 (Secure Hash Algorithm 256), checked before unpacking, and the runner's apt packages at their pinned versions,
-# among them the Java and Ant that build the archives, which the script installs itself. The build runs on the fixed
-# label ubuntu-24.04, never ubuntu-latest.
+# Builds lazymkv's menu runtime for Windows and starts its driver once (the menu runtime release design, parts 8, 9 and
+# 14; K4). The runtime is menu-drive.exe, the menu driver, linked statically with libbluray and FreeType, and
+# libbluray's two Java archives. packaging/menu-runtime/build.sh is the authority for every option of the build and
+# reads every pin from the menu_runtime block of packaging/tools.json: libbluray's and FreeType's source archives by URL
+# and SHA-256 (Secure Hash Algorithm 256), checked before unpacking, and the runner's apt packages at their pinned
+# versions, among them the Java and Ant that build the archives, which the script installs itself. The build runs on the
+# fixed label ubuntu-24.04, never ubuntu-latest.
 #
 # The build job first runs the release gate's self-test and the menu runtime's own self-test, then builds twice from
 # clean and fails unless the two out folders are byte-identical, every file of them, the build settings included, since
