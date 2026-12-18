@@ -7,11 +7,15 @@
 #
 # It reads every pin from the menu_runtime block of packaging/tools.json with jq: installs the apt packages at their
 # pinned versions, fetches libbluray's and FreeType's source archives and checks each SHA-256 (Secure Hash Algorithm
-# 256) before unpacking, builds FreeType as a static library with its own copy of zlib, builds libbluray unchanged
-# (RD-18) as a static library with the libudfread inside its archive, with FreeType and with its Java part, compiles
-# the driver from packaging/menu-runtime/ against both, and repacks the two Java archives with RepackJar.java. Each
-# step is checked, and a failed check ends the build with one line "build.sh: <what is wrong>". It writes into
-# <out dir>, which must not exist or be empty, exactly these files:
+# 256) before unpacking, builds FreeType as a static library with its own copy of zlib and its own Windows file
+# layer, builds libbluray unchanged (RD-18) as a static library with the libudfread inside its archive, with FreeType
+# and with its Java part, compiles the driver from packaging/menu-runtime/ against both, and repacks the two Java
+# archives with RepackJar.java. Each step is checked, and a failed check ends the build with one line "build.sh: <what
+# is wrong>". When FreeType's or libbluray's build or the driver's compile fails, the last 80 lines of its output are
+# printed before that line, outside the log's folded groups. A command that has no check of its own and fails ends the
+# build with the tool's own message and then one line "build.sh: a command failed without a check of its own ...",
+# which names that command.
+# It writes into <out dir>, which must not exist or be empty, exactly these files:
 #   menu-drive.exe                       the driver
 #   java/libbluray-j2se-<version>.jar,   libbluray's Java part, repacked; the first, the larger, also holds the ASM
 #   java/libbluray-awt-j2se-<version>.jar  bytecode library
@@ -53,7 +57,8 @@
 #     and Ant 1.10.14, so an archive made by another Java or Ant fails the build.
 #   - Nothing else is fetched. Both meson setups run with --wrap-mode nodownload, libudfread is built from libbluray's
 #     archive, pkg-config sees only this build's own prefix, and the environment variables that would add compiler
-#     flags, classes or Java options are unset. libbluray's config.h must define exactly the eight names expected.
+#     flags, include or library folders, classes or Java options are unset. libbluray's config.h must define exactly
+#     the eight names expected.
 #   - The static link. The pinned compiler is the variant with Windows' own thread model, which links no POSIX thread
 #     library by itself; the driver uses pthread.h, so it is linked with -lpthread, which -static resolves to the
 #     static winpthreads library. The driver must import no library that is not Windows' own.
@@ -67,6 +72,9 @@ set -euo pipefail
 # The name of the log group that is open, if any. GitHub Actions folds the lines between "::group::<name>" and
 # "::endgroup::"; outside Actions they are plain lines.
 group_open=
+# Set by fail just before it exits, so that the trap on exit below knows that the build's last line is already printed.
+# A fail inside a command substitution sets it only in that subshell.
+fail_printed=
 
 # Ends the build with one line on standard error, printed outside any log group so that it stays visible.
 fail() {
@@ -75,6 +83,7 @@ fail() {
     group_open=
   fi
   echo "build.sh: $*" >&2
+  fail_printed=1
   exit 1
 }
 
@@ -93,6 +102,24 @@ if [ "$#" -ne 1 ] || [ -z "$1" ]; then
   exit 2
 fi
 
+# on_exit <exit status> <command>: runs when the script ends, from the trap below, which passes the status the script
+# ends with and the command that was running then. A command that fails without a check of its own ends the build
+# through set -e with only the tool's own message, perhaps inside a folded log group; for that case this closes the
+# group and prints one line that names the command. After fail, which has printed the build's last line already, and
+# after a normal end it prints nothing. It does not change the exit status. The usage error above ends before the trap
+# is set. A fail inside a command substitution whose caller has no check of its own prints its line in the subshell,
+# and this line then follows it and names the caller.
+on_exit() {
+  if [ "$1" -ne 0 ] && [ -z "$fail_printed" ]; then
+    if [ -n "$group_open" ]; then
+      echo "::endgroup::"
+    fi
+    echo "build.sh: a command failed without a check of its own (exit status $1): ${2//$'\n'/ }; its own message is" \
+      "above" >&2
+  fi
+}
+trap 'on_exit "$?" "$BASH_COMMAND"' EXIT
+
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 script="$here/build.sh"
 repack="$here/RepackJar.java"
@@ -102,10 +129,11 @@ prefix="$root/prefix"
 cross=x86_64-w64-mingw32-
 jdk=/usr/lib/jvm/java-17-openjdk-amd64
 
-# Variables that would add compiler flags, libraries, classes or Java and Ant options from outside this script, or
-# point git at another repository.
-unset CFLAGS CPPFLAGS LDFLAGS PKG_CONFIG_PATH CLASSPATH JAVA_TOOL_OPTIONS _JAVA_OPTIONS ANT_OPTS ANT_ARGS \
-  GIT_DIR GIT_WORK_TREE
+# Variables that would add compiler flags, include or library folders, libraries, classes or Java and Ant options from
+# outside this script, or point git at another repository. The java launcher reads JDK_JAVA_OPTIONS, and the cross GCC
+# reads CPATH, C_INCLUDE_PATH, LIBRARY_PATH and COMPILER_PATH.
+unset CFLAGS CPPFLAGS LDFLAGS PKG_CONFIG_PATH CLASSPATH JAVA_TOOL_OPTIONS _JAVA_OPTIONS JDK_JAVA_OPTIONS ANT_OPTS \
+  ANT_ARGS CPATH C_INCLUDE_PATH LIBRARY_PATH COMPILER_PATH GIT_DIR GIT_WORK_TREE
 
 command -v jq >/dev/null 2>&1 || fail "jq is not on PATH"
 [ -f "$manifest" ] || fail "the manifest $manifest is not a file"
@@ -302,8 +330,19 @@ if ! "${sudo[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
       missing+=("$spec")
     fi
   done
+  # Name the pins installed already at another version: apt does not go back from a newer version the runner image
+  # holds, and the pin is then offered but not installed.
+  other=
+  for spec in "${apt_pins[@]}"; do
+    # dpkg-query's format strings are literal; the single quotes are meant.
+    # shellcheck disable=SC2016
+    installed="$(dpkg-query -W -f='${Version}' "${spec%%=*}" 2>/dev/null || true)"
+    if [ -n "$installed" ] && [ "$installed" != "${spec#*=}" ]; then
+      other+="${other:+, }${spec%%=*}=$installed (pinned ${spec#*=})"
+    fi
+  done
   fail "apt-get could not install the pinned packages ${apt_pins[*]}; the index does not offer:" \
-    "${missing[*]:-(each is offered)}"
+    "${missing[*]:-(each is offered)}${other:+; installed at another version: $other}"
 fi
 for spec in "${apt_pins[@]}"; do
   name="${spec%%=*}"
@@ -354,11 +393,14 @@ echo "== preparing $root"
 rm -rf "$root"
 mkdir -p "$root/downloads"
 
-# fetch <url> <sha256> <file>: downloads, then checks the SHA-256 before anything unpacks it.
+# fetch <url> <sha256> <file>: downloads, then checks the SHA-256 before anything unpacks it. A download is tried
+# again after any error, a missing file too: an address may send each request on to another mirror, and one mirror
+# may lack the file.
 fetch() {
   local got
   echo "== fetching $1"
-  curl --fail --location --silent --show-error --retry 3 --output "$3" "$1" || fail "could not download $1"
+  curl --fail --location --silent --show-error --retry 3 --retry-all-errors --output "$3" "$1" \
+    || fail "could not download $1"
   got="$(sha256sum "$3")" || fail "cannot hash $3"
   got="${got%% *}"
   [ "$got" = "$2" ] || fail "$1 has SHA-256 $got, not the pinned $2"
@@ -440,17 +482,53 @@ run_meson_setup() {
   cat "$root/$name-setup.txt" "$root/$name-setup-errors.txt"
 }
 
+# run_logged <log file> <what failed> <command>...: runs the command with its output, standard error included, shown
+# as it runs and kept in <log file>. When the command fails it closes the log group, so that what follows is not
+# folded away, prints the last 80 lines of the log, where the tool's own error is, and fails with <what failed>. Each
+# side of the pipe has its own status, so a failure to write the log is not taken for the command's.
+run_logged() {
+  local log="$1" what="$2" statuses="0 0" command_status tee_status
+  shift 2
+  "$@" 2>&1 | tee "$log" || statuses="${PIPESTATUS[0]} ${PIPESTATUS[1]}"
+  command_status="${statuses%% *}"
+  tee_status="${statuses##* }"
+  if [ "$command_status" -ne 0 ]; then
+    endgroup
+    echo "== the last 80 lines of $log"
+    tail -n 80 "$log" || true
+    fail "$what"
+  fi
+  [ "$tee_status" -eq 0 ] || fail "cannot keep the output of $1 in $log"
+}
+
+# Two of FreeType's options below. hvf does something on Apple systems only, and is off. mmap is left at auto, its
+# default, as in the trial build this build repeats: on a Windows host auto selects FreeType's own Windows file layer,
+# builds/windows/ftsystem.c, where disabled would select the plain stdio one, src/base/ftsystem.c.
+#
+# check_file_layer <build.ninja>: the setup chose FreeType's Windows file layer and not the stdio one. meson writes
+# each source's path into build.ninja relative to the build folder, so the paths are matched by their tails.
+check_file_layer() {
+  local found
+  [ -f "$1" ] || fail "FreeType's meson setup wrote no $1"
+  if ! grep -Fq /builds/windows/ftsystem.c "$1" || grep -Fq /src/base/ftsystem.c "$1"; then
+    found="$(grep -oE '[^[:space:]]*/[a-z]+/[a-z]+/ftsystem\.c' "$1" | LC_ALL=C sort -u | paste -s -d ' ' -)" || true
+    fail "FreeType's build.ninja names the file layer ${found:-(no ftsystem.c at all)}, not" \
+      "builds/windows/ftsystem.c alone"
+  fi
+}
+
 group "building FreeType $freetype_version"
 freetype_build="$root/freetype-build"
 freetype_setup=(
   /usr/bin/meson setup --cross-file "$root/cross.ini" --prefix "$prefix" --libdir lib
   --default-library static --buildtype release --wrap-mode nodownload
   -Dzlib=internal -Dbzip2=disabled -Dpng=disabled -Dharfbuzz=disabled -Dbrotli=disabled
-  -Dhvf=disabled -Dmmap=disabled
+  -Dhvf=disabled -Dmmap=auto
   "$freetype_build" "$freetype_src"
 )
 run_meson_setup freetype "$freetype_build" "${freetype_setup[@]}"
-/usr/bin/ninja -C "$freetype_build" install || fail "the FreeType build failed"
+check_file_layer "$freetype_build/build.ninja"
+run_logged "$root/freetype-install.txt" "the FreeType build failed" /usr/bin/ninja -C "$freetype_build" install
 [ -f "$prefix/lib/libfreetype.a" ] || fail "the FreeType build installed no $prefix/lib/libfreetype.a"
 [ -f "$prefix/lib/pkgconfig/freetype2.pc" ] || fail "the FreeType build installed no $prefix/lib/pkgconfig/freetype2.pc"
 endgroup
@@ -467,7 +545,7 @@ libbluray_setup=(
   "$libbluray_build" "$libbluray_src"
 )
 run_meson_setup libbluray "$libbluray_build" "${libbluray_setup[@]}"
-/usr/bin/ninja -C "$libbluray_build" install || fail "the libbluray build failed"
+run_logged "$root/libbluray-install.txt" "the libbluray build failed" /usr/bin/ninja -C "$libbluray_build" install
 
 # config.h defines exactly what this configuration should: a ninth name would mean that something found on the
 # runner was taken in, and a missing one that a part asked for was left out.
@@ -506,7 +584,7 @@ driver_compile=(
   -Wl,--no-insert-timestamp -s
 )
 command_text "${driver_compile[@]}"
-"${driver_compile[@]}" || fail "the driver's compile failed"
+run_logged "$root/driver-compile.txt" "the driver's compile failed" "${driver_compile[@]}"
 [ -f menu-drive.exe ] || fail "the compile made no menu-drive.exe"
 magic="$(head -c 2 menu-drive.exe)" || fail "cannot read menu-drive.exe"
 [ "$magic" = MZ ] || fail "menu-drive.exe starts with '$magic', not MZ, so it is not a Windows program"
@@ -540,6 +618,9 @@ for jar in "$larger" "$smaller"; do
   "$jdk/bin/java" "$repack" "$prefix/share/java/$jar" "$out/java/$jar" "$SOURCE_DATE_EPOCH" \
     || fail "RepackJar.java could not repack $jar"
   file="$out/java/$jar"
+  # The repacked archive is a temporary file moved into place, which only its owner may read; it is shipped, so it
+  # gets the mode of every other file of the out folder.
+  chmod 0644 "$file" || fail "cannot set the mode of $file"
   # The manifest names the Java and the Ant that made the archive; manifest lines end with CR LF.
   unzip -p "$file" META-INF/MANIFEST.MF > "$check/$jar.manifest" || fail "$jar has no META-INF/MANIFEST.MF"
   tr -d '\r' < "$check/$jar.manifest" > "$check/$jar.manifest.lf" || fail "cannot read $jar's manifest"
