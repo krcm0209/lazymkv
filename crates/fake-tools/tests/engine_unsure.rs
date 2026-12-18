@@ -11,7 +11,7 @@ use lazymkv_core::ipc::Notification;
 use lazymkv_core::job::{Event, FailureClass, Held, NotifyEvent, State};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::lookup::{IdentityStep, Kind};
-use lazymkv_core::plan::{Mode, Plan, PlannedRole, PlannedTitle};
+use lazymkv_core::plan::{KindSource, Mode, Plan, PlannedRole, PlannedTitle};
 use lazymkv_core::record::{FiledFile, JobRecord};
 use lazymkv_core::review::{Note, ReviewReason};
 use lazymkv_core::review_cuts::TmdbDiff;
@@ -438,6 +438,15 @@ fn an_approval_as_it_stands_holds_two_rivals_again() {
 /// 119 minutes on TMDb.
 const LONGER_RIVALS: [&str; 3] = ["movie-direct", "movie-direct-rivals", "movie-direct-rivals-longer"];
 
+/// How many times MakeMKV was asked to rip (`makemkvcon64 mkv ...`).
+fn rips(h: &Harness) -> usize {
+    let rips = h.spawns().into_iter().filter(|spawn| {
+        let makemkvcon = spawn.program.file_stem().is_some_and(|stem| stem == "makemkvcon64");
+        makemkvcon && spawn.args.iter().any(|arg| arg == "mkv")
+    });
+    rips.count()
+}
+
 /// Phase 4 design part 9 (T44-R1 to R6): two unnamed rivals, one of which fits TMDb's running time, are both ripped
 /// and the job is held once. The review proposes title 0 as the film (0 minutes from TMDb's 119) and title 1 as a
 /// named cut (9 minutes longer); the approval naming the film and the cut Extended Cut files two editions under one
@@ -449,11 +458,7 @@ fn two_unnamed_rivals_are_proposed_named_and_filed() {
     assert_eq!(keys(&plan_of(&h, &id)), ["t00-00800", "t01-00801"]);
     assert!(ripped(&h, &id, "t00-00800", "title_t00.mkv"));
     assert!(ripped(&h, &id, "t01-00801", "title_t01.mkv"));
-    let rips = h.spawns().into_iter().filter(|spawn| {
-        let makemkvcon = spawn.program.file_stem().is_some_and(|stem| stem == "makemkvcon64");
-        makemkvcon && spawn.args.iter().any(|arg| arg == "mkv")
-    });
-    assert_eq!(rips.count(), 2, "the disc is ripped twice, once per title");
+    assert_eq!(rips(&h), 2, "the disc is ripped twice, once per title");
     let reasons = held_once_for(&h, &id);
     assert!(reasons.contains(&ReviewReason::TitleAmbiguous), "{reasons:?}");
     let mut c = Client::open(&h);
@@ -1309,7 +1314,12 @@ fn a_title_filed_before_in_library_existed_keeps_its_file_and_job_log_names_it()
 
 /// The sorted file names of the library folder `name`.
 fn library_folder(h: &Harness, name: &str) -> Vec<String> {
-    let entries = fs::read_dir(h.library().join(name)).unwrap_or_else(|error| panic!("{name}: {error}"));
+    names_in(&h.library().join(name))
+}
+
+/// The sorted names of the files and folders in `dir`.
+fn names_in(dir: &Path) -> Vec<String> {
+    let entries = fs::read_dir(dir).unwrap_or_else(|error| panic!("{}: {error}", dir.display()));
     let names = entries.map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned());
     let mut names: Vec<String> = names.collect();
     names.sort();
@@ -1397,4 +1407,99 @@ fn a_title_no_longer_wanted_whose_library_root_does_not_answer_keeps_its_file() 
     assert_eq!(logged(&h, &id, &line), 1, "{}", job_log(&h, &id));
     let second = title(&record, "t01-00801");
     assert_eq!((&second.filed, &second.in_library), (&None, &None));
+}
+
+/// `movie-direct-three-alike` over `movie-direct`: three titles of 1:57:10, 1:58:10 and 1:59:10 with segment maps of
+/// their own, three episode-length groups within 15% of each other, so structure alone says TV; each lasts within 3%
+/// of the film's 119 minutes on TMDb, the one plausible result of the name's search.
+const THREE_ALIKE: [&str; 2] = ["movie-direct", "movie-direct-three-alike"];
+
+/// The three alike titles' keys, in title order.
+const ALIKE_KEYS: [&str; 3] = ["t00-00800", "t01-00801", "t02-00802"];
+
+/// The answers that make title 1 of the three alike the film and leave titles 0 and 2 not wanted.
+fn second_is_the_film() -> serde_json::Value {
+    json!({"titles": [{"title": 0, "role": "ignored"}, {"title": 1, "role": "feature"},
+                      {"title": 2, "role": "ignored"}]})
+}
+
+/// A harness with a Shows folder over `scenarios`.
+fn with_shows(scenarios: &[&str]) -> Harness {
+    Harness::with_shows(Path::new(env!("CARGO_BIN_EXE_fake-tool")), scenarios, json!({}))
+}
+
+/// The three alike titles answered with `overrides` and filed: the film's plain file is the only file under the
+/// Movies folder (its folder for partial files left empty), and the Shows folder holds nothing.
+fn filed_as_the_one_film(h: &Harness, id: &str, overrides: serde_json::Value) {
+    let mut c = Client::open(h);
+    c.snapshot();
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": overrides}));
+    filed(h, id);
+    assert_eq!(names_in(h.library()), [".lazymkv-partial", "Synthetic Movie (2001) {tmdb-900001}"]);
+    assert_eq!(names_in(&h.library().join(".lazymkv-partial")), Vec::<String>::new());
+    assert_eq!(film_folder(h), [PLAIN]);
+    assert_eq!(names_in(&h.shows()), Vec::<String>::new());
+}
+
+/// Phase 4 design part 10 (T44-R9 to R13): three alike titles that structure takes for TV, each fitting the one TMDb
+/// match, a film. The plan is the match's film (`tmdb_match`), held at 0.60 with `title_ambiguous` since structure
+/// would have said TV, and all three titles are ripped. The sheet is a film's: each title shows its difference from
+/// TMDb's 119 minutes and none is proposed, since all three fit. The approval naming title 1 the film and the others
+/// not wanted files one film under the Movies folder and nothing under the Shows folder.
+#[test]
+fn three_alike_titles_that_fit_one_film_are_planned_as_the_film_held_and_filed() {
+    let h = with_shows(&THREE_ALIKE);
+    let id = held(&h, "movie-direct");
+    let plan = plan_of(&h, &id);
+    assert_eq!((plan.kind, plan.kind_source, plan.mode), (Kind::Movie, KindSource::TmdbMatch, Mode::Direct));
+    assert_eq!((plan.evidence.kind_match_fit, plan.evidence.kind_lookup_pending), (true, false));
+    assert_eq!(plan.title_confidence, 0.60);
+    assert!(plan.reviews.contains(&ReviewReason::TitleAmbiguous), "{:?}", plan.reviews);
+    assert_eq!(keys(&plan), ALIKE_KEYS);
+    for (key, file) in ALIKE_KEYS.into_iter().zip(["title_t00.mkv", "title_t01.mkv", "title_t02.mkv"]) {
+        assert!(ripped(&h, &id, key, file), "{key} is on staging");
+    }
+    assert_eq!(rips(&h), 3, "the disc is ripped three times, once per title");
+    let reasons = held_once_for(&h, &id);
+    assert!(reasons.contains(&ReviewReason::TitleAmbiguous), "{reasons:?}");
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let doc: ReviewDoc = serde_json::from_value(c.ok("review", json!({"job": id}))).expect("a review document");
+    assert!(!doc.tv, "a film's sheet");
+    let item = |key: &str| {
+        let shown = doc.titles.iter().find(|shown| shown.key == key).unwrap_or_else(|| panic!("{key}: {doc:?}"));
+        let item = shown.items.iter().find(|item| item.kind == ItemKind::Title).expect("a title item");
+        (item.proposed.clone(), item.tmdb_diff.clone())
+    };
+    let diff = |minutes| Some(TmdbDiff { minutes, tmdb_minutes: 119 });
+    assert_eq!(item("t00-00800"), (None, diff(-2)));
+    assert_eq!(item("t01-00801"), (None, diff(-1)));
+    assert_eq!(item("t02-00802"), (None, diff(0)));
+    filed_as_the_one_film(&h, &id, second_is_the_film());
+    assert_eq!(review_reasons(&h, &id).len(), 1, "the job was held once");
+}
+
+/// Phase 4 design parts 10 and 8.4 (T44-R12, Z4-33): the same disc, with TMDb's record of the film late at plan time
+/// (`movie-direct-record-late`), cannot read the match: the plan is TV by structure with the mark of a pending
+/// lookup, and the job is held with `tv_unmapped`. Answered as a film, title 1 the film and the others not wanted,
+/// it files the same film as the first test, and the plan made again is the owner's film with neither mark.
+#[test]
+fn three_alike_titles_planned_while_the_record_was_late_are_answered_as_the_film() {
+    let h = with_shows(&["movie-direct", "movie-direct-three-alike", "movie-direct-record-late"]);
+    h.scan_waits_for_lookups(false);
+    let id = held(&h, "movie-direct");
+    let plan = plan_of(&h, &id);
+    assert_eq!((plan.kind, plan.kind_source, plan.mode), (Kind::Tv, KindSource::Structure, Mode::Direct));
+    assert_eq!((plan.evidence.kind_lookup_pending, plan.evidence.kind_match_fit), (true, false));
+    assert_eq!(keys(&plan), ALIKE_KEYS);
+    assert_eq!(rips(&h), 3, "the disc is ripped three times, once per title");
+    let reasons = held_once_for(&h, &id);
+    assert!(reasons.contains(&ReviewReason::TvUnmapped), "{reasons:?}");
+    let mut answers = second_is_the_film();
+    answers["identity"] = json!({"kind": "movie", "id": 900001});
+    filed_as_the_one_film(&h, &id, answers);
+    // The plan made again takes the owner's kind (T44-R12: the mark is for a plan whose owner gave no kind).
+    let again = plan_of(&h, &id);
+    assert_eq!((again.kind, again.kind_source), (Kind::Movie, KindSource::Owner));
+    assert_eq!((again.evidence.kind_lookup_pending, again.evidence.kind_match_fit), (false, false));
 }
