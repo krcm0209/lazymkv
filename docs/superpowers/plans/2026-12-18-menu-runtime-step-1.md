@@ -462,18 +462,25 @@ made absolute, outside the build folder and empty, the runner check, the apt ins
   ```
 
   (`pkg-config` and `pkgconfig` are the entry's new and old names; meson 1.3 reads either.)
-- [ ] **Step 4: FreeType.** The trial's options, with the two it left to detection named, and MR1-R11:
+- [ ] **Step 4: FreeType.** The trial's options, with the two it left to detection named, and MR1-R11.
+  Corrected while building (the whole-branch review found it, and FreeType 2.15.0's `meson.build` confirms it):
+  this step first said `-Dmmap=disabled`, which is not the trial's build. `mmap` is a feature option with the
+  default `auto`; `disabled` compiles `src/base/ftsystem.c` (plain stdio), while `auto` on a Windows host compiles
+  FreeType's own Windows file layer, `builds/windows/ftsystem.c`, which is what the trial built. So the option is
+  `auto`, and the script checks which of the two files the build names. `hvf` only does something on Apple
+  systems, so `disabled` is what the trial's `auto` came to.
 
   ```bash
   /usr/bin/meson setup --cross-file "$root/cross.ini" --prefix "$prefix" --libdir lib \
     --default-library static --buildtype release --wrap-mode nodownload \
     -Dzlib=internal -Dbzip2=disabled -Dpng=disabled -Dharfbuzz=disabled -Dbrotli=disabled \
-    -Dhvf=disabled -Dmmap=disabled \
+    -Dhvf=disabled -Dmmap=auto \
     "$root/freetype-build" "$root/freetype-$freetype_version"
   /usr/bin/ninja -C "$root/freetype-build" install
   ```
 
-  Check: `$prefix/lib/libfreetype.a` and `$prefix/lib/pkgconfig/freetype2.pc` exist.
+  Check: `$prefix/lib/libfreetype.a` and `$prefix/lib/pkgconfig/freetype2.pc` exist, and
+  `freetype-build/build.ninja` names `builds/windows/ftsystem.c` and not `src/base/ftsystem.c`.
 - [ ] **Step 5: libbluray, with its Java part.** The trial's options, with the Java part on (MR1-R6), the build
   type of MR1-R10, the three defaults named, and MR1-R11:
 
