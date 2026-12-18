@@ -31,8 +31,9 @@
 // On success it prints "repacked <n> entries" (every entry written, folders included) and exits 0. It refuses, with
 // one line on standard error that starts "RepackJar: " and exit status 1, when: the number of arguments is not three;
 // the date is not valid; <in.jar> cannot be read as an archive or holds no entries; it has no META-INF/MANIFEST.MF;
-// a name is there twice; a name is empty or holds a character outside 0x20 to 0x7e; <out.jar> exists; or the
-// read-back check fails.
+// a name is there twice; a name is empty or holds a character outside 0x20 to 0x7e; a folder's entry (a name that
+// ends with /) holds bytes; <out.jar> exists; <out.jar> cannot be written; or the read-back check fails. A failure to
+// read names <in.jar>, and a failure to write or to read back names <out.jar>.
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -103,7 +104,12 @@ public class RepackJar {
             throw new Refusal("the input " + in + " is not a file");
         }
 
-        Map<String, byte[]> entries = readEntries(in);
+        Map<String, byte[]> entries;
+        try {
+            entries = readEntries(in);
+        } catch (IOException e) {
+            throw new Refusal("cannot read the input " + in + ": " + e);
+        }
         if (entries.isEmpty()) {
             throw new Refusal("the input " + in + " is not an archive or holds no entries");
         }
@@ -123,11 +129,18 @@ public class RepackJar {
         }
 
         Path parent = out.toAbsolutePath().getParent();
-        Path temp = Files.createTempFile(parent, ".repack-", ".tmp");
+        Path temp;
+        try {
+            temp = Files.createTempFile(parent, ".repack-", ".tmp");
+        } catch (IOException e) {
+            throw new Refusal("cannot write the output " + out + ": " + e);
+        }
         try {
             write(temp, order, entries, time);
             verify(temp, entries);
             Files.move(temp, out);
+        } catch (IOException e) {
+            throw new Refusal("cannot write the output " + out + ": " + e);
         } finally {
             Files.deleteIfExists(temp);
         }
@@ -161,7 +174,12 @@ public class RepackJar {
                 if (entries.containsKey(name)) {
                     throw new Refusal("the input " + in + " has the name " + name + " twice");
                 }
-                entries.put(name, name.endsWith("/") ? new byte[0] : readAll(zin));
+                byte[] bytes = readAll(zin);
+                if (name.endsWith("/") && bytes.length > 0) {
+                    throw new Refusal("the input " + in + " has the folder entry " + name + ", which holds "
+                            + bytes.length + " bytes");
+                }
+                entries.put(name, bytes);
             }
         }
         return entries;

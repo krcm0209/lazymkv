@@ -4,7 +4,8 @@
 # SHA-256 (Secure Hash Algorithm 256) value consistently, pin the build machine and its packages, and record the
 # built files either all or not at all. The four cross-compiler packages (the C compiler, the linker tools and the
 # two Windows header and runtime packages) must be pinned to exactly the versions the FFmpeg build pins, so that
-# both builds use one compiler; the self-test fails when the two blocks disagree on any of them.
+# both builds use one compiler; the self-test fails when the two blocks disagree on any of them or when the FFmpeg
+# block does not pin one of them.
 # Each case is one jq program over the manifest that prints nothing when the case holds and one line naming what is
 # wrong, with the value found, when it does not. The next seven cases run inputs-digest.sh over a temporary folder
 # of five made-up files and a copy of the manifest: the digest is stable, moves when any of the five files or the
@@ -31,14 +32,19 @@ command -v jq >/dev/null 2>&1 || { echo "menu-runtime self-test: jq is not on PA
 [ -f "$manifest" ] || { echo "menu-runtime self-test: the manifest $manifest is not a file" >&2; exit 2; }
 
 passed=0
-# check <jq program>: the program prints nothing when the case holds, else one line saying what is wrong.
+# check <jq program>: the program prints nothing when the case holds, else one line saying what is wrong. The programs
+# below are in single quotes on purpose: their $names are jq's, not the shell's, so each call tells shellcheck so.
 check() {
   local problem
   # A missing menu_runtime block makes the programs below fail with a null error; say that plainly.
   if ! jq -e '.menu_runtime | type == "object"' "$manifest" >/dev/null 2>&1; then
     problem="the manifest has no menu_runtime block"
   else
-    problem="$(jq -r "$1" "$manifest" | tr -d '\r')"
+    # jq's own message, if any, stays above the line below.
+    problem="$(jq -r "$1" "$manifest" | tr -d '\r')" || {
+      echo "menu-runtime self-test: case $((passed + 1)) failed: jq could not run this case's program" >&2
+      exit 1
+    }
   fi
   if [ -n "$problem" ]; then
     echo "menu-runtime self-test: case $((passed + 1)) failed: $problem" >&2
@@ -48,6 +54,7 @@ check() {
 }
 
 # 1. Each source's address ends with its name and version; each SHA-256 value is 64 lower-case hex digits.
+# shellcheck disable=SC2016
 check '
   .menu_runtime as $m
   | ( ($m.libbluray.url | endswith("libbluray-" + $m.libbluray.version + ".tar.xz")) as $a
@@ -60,7 +67,8 @@ check '
       | select((type == "string" and test("^[0-9a-f]{64}$")) | not)
       | "\($k).sha256 is \(tojson), not 64 lower-case hex digits" )'
 
-# 2. The runner is the one the FFmpeg build uses; every package entry is name=version and no package is listed twice.
+# 2. The runner is the label ubuntu-24.04; every package entry is name=version and no package is listed twice.
+# shellcheck disable=SC2016
 check '
   .menu_runtime as $m
   | ( if $m.runner == "ubuntu-24.04" then empty else "runner is \($m.runner | tojson), not \"ubuntu-24.04\"" end ),
@@ -69,16 +77,20 @@ check '
     ( [$m.apt[] | strings | split("=")[0]] | group_by(.)[] | select(length > 1)
       | "the apt package \(.[0]) is listed \(length) times" )'
 
-# 3. The four cross-compiler pins are the FFmpeg build's own, string for string.
+# 3. The four cross-compiler pins are the FFmpeg build's own, string for string, and ffmpeg.apt pins each of them.
+# shellcheck disable=SC2016
 check '
   .ffmpeg.apt as $f | .menu_runtime.apt as $m
   | ["gcc-mingw-w64-x86-64-win32", "binutils-mingw-w64-x86-64", "mingw-w64-x86-64-dev", "mingw-w64-common"][] as $n
   | ([$f[] | select(startswith($n + "="))] | first) as $want
   | ([$m[] | select(startswith($n + "="))] | first) as $got
-  | select($got != $want)
-  | "the cross-compiler pin for \($n) is \($got | tojson) in menu_runtime.apt but \($want | tojson) in ffmpeg.apt"'
+  | if $want == null then "ffmpeg.apt has no \($n) pin"
+    elif $got != $want
+    then "the cross-compiler pin for \($n) is \($got | tojson) in menu_runtime.apt but \($want | tojson) in ffmpeg.apt"
+    else empty end'
 
 # 4. The two OpenJDK packages are pinned to the same version.
+# shellcheck disable=SC2016
 check '
   [.menu_runtime.apt[] | select(startswith("openjdk-17-jdk-headless=") or startswith("openjdk-17-jre-headless="))]
   | if length != 2 then "expected the entries openjdk-17-jdk-headless and openjdk-17-jre-headless, found \(tojson)"
@@ -86,6 +98,7 @@ check '
     else empty end'
 
 # 5. built.files names exactly the three built files, each null or a SHA-256 value, and all three null or none.
+# shellcheck disable=SC2016
 check '
   .menu_runtime as $m
   | ["menu-drive.exe", "java/libbluray-j2se-\($m.libbluray.version).jar",
@@ -208,14 +221,21 @@ run_digest
 [ "$digest_status" -eq 1 ] || fail_case "with menu_runtime.freetype null the script exited $digest_status, not 1: $digest_out"
 passed=$((passed + 1))
 
-# The repack cases. They need a Java of version 11 or later, named by JAVA_HOME; without one they fail here.
+# The repack cases. They need a Java of version 11 or later, named by JAVA_HOME; without one they fail here. The
+# variables through which the java launcher takes options from outside are unset: with one set, java prints a line
+# "Picked up ..." on standard error before anything else, which would move the version line and add a line to every
+# refusal.
+unset JAVA_TOOL_OPTIONS _JAVA_OPTIONS JDK_JAVA_OPTIONS
 java_ok=1
 if [ -z "${JAVA_HOME:-}" ]; then
   java_ok=0; java_found="JAVA_HOME is not set"
 elif [ ! -x "$JAVA_HOME/bin/java" ] || [ ! -x "$JAVA_HOME/bin/jar" ]; then
   java_ok=0; java_found="JAVA_HOME is $JAVA_HOME, which has no bin/java and bin/jar"
 else
-  java_major="$("$JAVA_HOME/bin/java" -version 2>&1 | sed -n '1s/^[^"]*"\([0-9]*\)[^0-9].*$/\1/p;1s/^[^"]*"\([0-9]*\)"$/\1/p')"
+  # The version is read from the line that holds ' version "', wherever it is.
+  java_says="$("$JAVA_HOME/bin/java" -version 2>&1)" || java_says=
+  java_major="$(printf '%s\n' "$java_says" \
+    | sed -n '/ version "/{s/^[^"]*"\([0-9]*\)[^0-9].*$/\1/p;s/^[^"]*"\([0-9]*\)"$/\1/p;}')"
   case "$java_major" in
     ''|*[!0-9]*) java_ok=0; java_found="the version of $JAVA_HOME/bin/java could not be read" ;;
     *) if [ "$java_major" -lt 11 ]; then java_ok=0; java_found="$JAVA_HOME/bin/java is version $java_major"; fi ;;
@@ -306,7 +326,10 @@ passed=$((passed + 1))
 
 # 17. An archive without a manifest is refused and no output file is left.
 "$jar" --create --file "$work/nomf.jar" --no-manifest -C "$jt" a
-unzip -Z1 "$work/nomf.jar" | grep -q 'META-INF/MANIFEST.MF' && fail_case "jar --no-manifest still wrote a manifest, so the case proves nothing"
+# The listing is kept in a file first: grep -q stops reading at the first match, and under pipefail the broken pipe
+# that unzip may then meet would fail the pipeline, so that the guard was skipped though the name was there.
+unzip -Z1 "$work/nomf.jar" > "$work/nomf.names"
+grep -q 'META-INF/MANIFEST.MF' "$work/nomf.names" && fail_case "jar --no-manifest still wrote a manifest, so the case proves nothing"
 refused "$work/nomf.jar" "$work/nomf-out.jar" "an archive without a manifest"
 [ ! -e "$work/nomf-out.jar" ] || fail_case "an archive without a manifest was refused but the output file exists"
 passed=$((passed + 1))

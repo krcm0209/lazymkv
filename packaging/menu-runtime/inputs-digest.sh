@@ -37,9 +37,9 @@ else
 fi
 
 # Every input must be present and not null: a missing or null value would make jq print null and hash a manifest
-# that names no build.
+# that names no build. jq's own message, for a manifest that is not JSON, stays above the line of fail.
 jq -e '.menu_runtime | [.libbluray, .freetype, .runner, .apt] | all(. != null)' \
-  "$manifest" >/dev/null 2>&1 \
+  "$manifest" >/dev/null \
   || fail "the manifest $manifest lacks one of menu_runtime.libbluray, freetype, runner or apt"
 
 inputs="$(jq -cS '[.menu_runtime.libbluray, .menu_runtime.freetype, .menu_runtime.runner, .menu_runtime.apt]' \
