@@ -79,7 +79,8 @@ use crate::space::volume_of;
 use crate::store::{PersistFault, PersistFaults};
 use crate::tuning::CopyFn;
 use crate::{
-    EngineConfig, JobContext, NotifySink, Services, ShutdownHandle, StepResult, StepRunner, Timers, WebhookSink,
+    AgentSeam, EngineConfig, JobContext, NotifySink, Services, ShutdownHandle, StepResult, StepRunner, Timers,
+    WebhookSink,
 };
 
 /// A rename `Harness::file_rename_with` or `Harness::file_replace_with` armed: Some is the rename's result, None leaves
@@ -320,9 +321,9 @@ pub struct StepSeen {
 }
 
 /// A step runner that plays a script (design part 5.2): each call takes the first unused entry of its action's tag.
-/// With no entry left, EmptyTitleDirectory, DeletePartialFile and ExtractSubtitleEvidence return no event and no
-/// message, and any other action returns no event with the message `no scripted result for <tag>`. Def: T22. Use: T22
-/// to T29.
+/// With no entry left, the actions of `NO_EVENT_ACTIONS` (EmptyTitleDirectory, DeletePartialFile,
+/// ExtractSubtitleEvidence, EmptyCopyDirectory and MakeMenuMap) return no event and no message, and any other action
+/// returns no event with the message `no scripted result for <tag>`. Def: T22. Use: T22 to T29.
 pub struct ScriptedSteps {
     script: Mutex<Vec<(&'static str, Option<StepScript>)>>,
     calls: Mutex<Vec<String>>,
@@ -531,6 +532,9 @@ pub struct Harness {
     rename_fault: Arc<Mutex<Option<ArmedRename>>>,
     /// The replace `file_replace_with` armed, shared with every engine the harness starts (ruling T33-R5).
     replace_fault: Arc<Mutex<Option<ArmedRename>>>,
+    /// The seam MakeMenuMap uses in every engine the next `start` makes (`set_agent_seam`); None leaves the native
+    /// seam, whose programs the harness does not give, so with the mode off nothing of the step shows.
+    agent_seam: Mutex<Option<AgentSeam>>,
     /// The native run's thread, which returns `run_with`'s exit code (`new_native`); None for every other harness and
     /// once `native_exit`, `stop` or the drop took it.
     #[cfg(windows)]
@@ -722,6 +726,8 @@ impl Harness {
             cleanup_minutes: *lock(&self.cleanup_minutes),
             ocr: self.ocr.clone(),
             ocr_cap_override: self.ocr_cap,
+            menu_run: None,
+            menu: None,
         };
         let hook = Arc::clone(&self.hook);
         let stop_after: StopAfter = Arc::new(move |transition: &Transition| {
@@ -776,6 +782,7 @@ impl Harness {
             file_rename: Some(file_rename),
             file_replace: Some(file_replace),
             refresh_done: Some(refresh_done),
+            agent_seam: lock(&self.agent_seam).clone(),
         };
         let engine = start_until(config, services, hooks).expect("the harness's engine starts");
         *lock(&self.engine) = Some(engine);
@@ -1418,6 +1425,13 @@ impl Harness {
         *lock(&self.limits) = limits;
     }
 
+    /// The seam the next `start` gives MakeMenuMap in place of the native one (agent mode's engine step), so a test
+    /// calls it and then `restart()` before it inserts a disc; for example `plain_user_starter` with stand-in programs
+    /// and a HOME under the test's own folder. Def: the engine step's task 7.
+    pub fn set_agent_seam(&self, seam: AgentSeam) {
+        *lock(&self.agent_seam) = Some(seam);
+    }
+
     /// Makes the next `start` wrap the fake shares in `Bounded::new(.., limit)`, as the native engine wraps its
     /// connector with `SHARE_CALL_LIMIT`, so a test calls it and then `restart()` before it inserts a disc. A test
     /// gives a short limit, never the real 30 s. `shares` still gives the fake (T35-R16). Def: T35-6. Use: T35-6.
@@ -1878,6 +1892,7 @@ impl Folders {
             copy_fault: Arc::default(),
             rename_fault: Arc::default(),
             replace_fault: Arc::default(),
+            agent_seam: Mutex::default(),
             #[cfg(windows)]
             native: Mutex::default(),
             #[cfg(windows)]

@@ -9,6 +9,11 @@ publish.workspace = true
 name = "lazymkv-menu"
 path = "src/bin/lazymkv-menu.rs"
 
+# The runner: one job's menu map with the user's own rights (the engine step, Task 6).
+[[bin]]
+name = "lazymkv-menu-run"
+path = "src/bin/lazymkv-menu-run.rs"
+
 [dependencies]
 lazymkv-core = { path = "../core" }
 lazymkv-platform = { path = "../platform" }

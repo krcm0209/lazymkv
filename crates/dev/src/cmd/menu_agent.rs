@@ -264,6 +264,7 @@ pub(super) fn run_run(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mut
         worker: &worker,
         limits: RunLimits::default(),
         keep_sessions,
+        env: &[],
     };
     let host = system_host();
     let limits = Limits::from_settings(&Settings::default());

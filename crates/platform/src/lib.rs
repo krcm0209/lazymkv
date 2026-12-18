@@ -2,6 +2,7 @@
 //! implementations in `win` on `windows-sys` (`cfg(windows)`), the pure helpers they use, which every system tests, and
 //! in-memory fakes behind the `fakes` feature (and in this crate's own tests).
 
+use std::fmt;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -37,6 +38,11 @@ pub mod eject;
 /// the scan's filter, whether a volume answers, and the queue of arrivals and removals. `win::drives` makes the
 /// Windows calls. Def: T3-16. Use: T3-16.
 pub mod drives;
+
+/// The command line and the environment block of a Windows process start, compiled and tested on every system (SC-2).
+/// `win::user_start` passes them to `CreateProcessW`. Def: the engine step's task 3.
+pub mod cmdline;
+pub use cmdline::{windows_command_line, windows_env_block};
 
 mod plain;
 pub use plain::{is_plain_single, read_plain, PLAIN_MORE_THAN_ONE_LINK, PLAIN_NOT_A_PLAIN_FILE, PLAIN_TOO_LARGE};
@@ -205,6 +211,148 @@ impl KillHandle {
     /// Kills the child it was made for (spec 4.3, design part 4.2). Def: T8. Use: T11.
     pub fn kill(&self) -> io::Result<()> {
         (self.0)()
+    }
+}
+
+/// One start with the logged-on user's own rights (SC-2): the program, its arguments, the variables added to what the
+/// start keeps of the engine's own (`security::child_environment`), and the folder it starts in. No stream of the new
+/// process is given back. Def: the engine step's task 3. Use: the engine's menu map step.
+#[derive(Clone, Debug)]
+pub struct UserSpawn {
+    /// The program to run, as a full path.
+    pub program: PathBuf,
+    /// The arguments, one string each.
+    pub args: Vec<String>,
+    /// Variables added after the kept ones.
+    pub env: Vec<(String, String)>,
+    /// The folder the program starts in.
+    pub cwd: PathBuf,
+}
+
+/// Why a start with the user's own rights did not happen (SC-2). `Display` gives the sentence the engine writes to
+/// `job.log`; `Os` names only the error's kind, never the system's own words. Def: the engine step's task 3.
+#[derive(Debug)]
+pub enum UserStartError {
+    /// No desktop shell runs, so there is no logged-on user to start the program as.
+    NoDesktop,
+    /// The desktop shell's process is of another user or another session than the engine's, or the engine may not open
+    /// it.
+    NotTheUser,
+    /// The desktop shell's process has raised rights.
+    Raised,
+    /// The new process did not get the user's ordinary rights (another user, another session or raised rights), so it
+    /// was ended before it ran.
+    NotLowered,
+    /// A call of the system failed.
+    Os(io::Error),
+}
+
+impl fmt::Display for UserStartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            UserStartError::NoDesktop => f.write_str("no desktop of the user was found"),
+            UserStartError::NotTheUser => f.write_str("the desktop belongs to another user or session"),
+            UserStartError::Raised => f.write_str("the desktop's own program has raised rights"),
+            UserStartError::NotLowered => {
+                f.write_str("the started program did not get the user's ordinary rights and was ended")
+            }
+            UserStartError::Os(error) => write!(f, "the start failed: {}", error.kind()),
+        }
+    }
+}
+
+/// Starts a program with the logged-on user's own rights (SC-2). Def: the engine step's task 3. Use: the engine's menu
+/// map step.
+pub trait UserStarter: Send + Sync {
+    /// Starts `spawn`. The child's `take_stdout` and `take_stderr` give empty readers; `killer` and `wait` are its own.
+    fn start(&self, spawn: &UserSpawn) -> Result<Box<dyn GuardedChild>, UserStartError>;
+}
+
+/// The start of SC-2 on Windows: `win::DesktopStarter`, with the desktop shell's process as the parent. Elsewhere,
+/// where the engine is not raised, `plain_user_starter(native_guard())`. Def: the engine step's task 3. Use: the
+/// engine's menu map step.
+pub fn native_user_starter() -> Arc<dyn UserStarter> {
+    #[cfg(windows)]
+    {
+        Arc::new(win::DesktopStarter)
+    }
+    #[cfg(not(windows))]
+    {
+        plain_user_starter(native_guard())
+    }
+}
+
+/// A start through `guard` with the caller's own rights (SC-2): for systems where the engine is not raised, and for
+/// tests. The spawn has the same program, arguments, variables and folder, normal priority, no memory limit and the
+/// inherited environment. The starter takes the child's two streams and reads them to nowhere on threads of its own,
+/// so a program that prints is neither held on a full pipe nor broken by a closed one. Def: the engine step's task 3.
+/// Use: the engine's tests, `native_user_starter` elsewhere than Windows.
+pub fn plain_user_starter(guard: Arc<dyn ProcessGuard>) -> Arc<dyn UserStarter> {
+    Arc::new(PlainUserStarter(guard))
+}
+
+/// The starter `plain_user_starter` gives.
+struct PlainUserStarter(Arc<dyn ProcessGuard>);
+
+impl UserStarter for PlainUserStarter {
+    fn start(&self, spawn: &UserSpawn) -> Result<Box<dyn GuardedChild>, UserStartError> {
+        let spawn = Spawn { program: spawn.program.clone(), args: spawn.args.clone(), env: spawn.env.clone(),
+            below_normal: false, cwd: Some(spawn.cwd.clone()), memory_limit: None, bare_env: false };
+        let mut child = self.0.spawn(&spawn).map_err(UserStartError::Os)?;
+        for mut stream in [child.take_stdout(), child.take_stderr()] {
+            std::thread::spawn(move || {
+                let _ = io::copy(&mut stream, &mut io::sink());
+            });
+        }
+        Ok(Box::new(Unread(child)))
+    }
+}
+
+/// A child whose streams its starter reads to nowhere: it hands out empty readers.
+struct Unread(Box<dyn GuardedChild>);
+
+impl GuardedChild for Unread {
+    fn take_stdout(&mut self) -> Box<dyn Read + Send> {
+        Box::new(io::empty())
+    }
+
+    fn take_stderr(&mut self) -> Box<dyn Read + Send> {
+        Box::new(io::empty())
+    }
+
+    fn killer(&self) -> KillHandle {
+        self.0.killer()
+    }
+
+    fn wait(&mut self) -> io::Result<Option<i32>> {
+        self.0.wait()
+    }
+}
+
+/// Whether this process has raised rights (SC-1, SC-2): on Windows, whether its token is elevated, the check the
+/// engine's start makes; true when the token cannot be read, so a caller never takes an unknown for ordinary rights.
+/// Elsewhere false. Def: the engine step's task 3. Use: `lazymkv-menu-run`.
+pub fn process_is_raised() -> bool {
+    #[cfg(windows)]
+    {
+        win::own_token().map_or(true, |token| token.elevated)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// This process's session number (SC-2): on Windows, its token's session; `None` when the token cannot be read, and
+/// elsewhere than Windows. Def: the engine step's task 6. Use: `lazymkv-menu-run rights`.
+pub fn process_session() -> Option<u32> {
+    #[cfg(windows)]
+    {
+        win::own_session().ok()
+    }
+    #[cfg(not(windows))]
+    {
+        None
     }
 }
 
@@ -626,6 +774,26 @@ mod tests {
             let got = seen.0.lock().unwrap().remove(0);
             assert_eq!(got.memory_limit, Some(passed), "a spawn carrying {own:?} through a 4096 wrapper");
         }
+    }
+
+    /// SC-2: each refusal reads as its fixed sentence, and a failed call names only its kind, never the system's words.
+    #[test]
+    fn a_user_start_error_reads_as_its_sentence() {
+        assert_eq!(UserStartError::NoDesktop.to_string(), "no desktop of the user was found");
+        assert_eq!(UserStartError::NotTheUser.to_string(), "the desktop belongs to another user or session");
+        assert_eq!(UserStartError::Raised.to_string(), "the desktop's own program has raised rights");
+        let not_lowered = "the started program did not get the user's ordinary rights and was ended";
+        assert_eq!(UserStartError::NotLowered.to_string(), not_lowered);
+        let os = UserStartError::Os(io::Error::new(io::ErrorKind::NotFound, "a private path"));
+        assert_eq!(os.to_string(), format!("the start failed: {}", io::ErrorKind::NotFound));
+        assert!(!os.to_string().contains("private"));
+    }
+
+    /// SC-1: elsewhere than Windows the engine is never raised.
+    #[cfg(not(windows))]
+    #[test]
+    fn this_process_is_not_raised_elsewhere_than_windows() {
+        assert!(!process_is_raised());
     }
 
     /// T5-R54: a literal that ends with `..Spawn::default()` adds nothing of its own.

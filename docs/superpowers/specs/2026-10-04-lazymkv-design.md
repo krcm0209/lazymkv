@@ -703,8 +703,17 @@ Progress is updated at most once a second.
 | `read_error_rate` | 20 | read errors per minute that mark a drive as struggling |
 | `exit_wait_min` | 30 | wait for a stuck `makemkvcon` to exit, and the silence after which a rip or copy is killed (10.4; phase 3 design, Z14) |
 | `makemkv_min_version` | 2.0.0 | lowest supported MakeMKV |
-| `menu_agent_command` | empty (off) | the agent mode's only switch: a program and its arguments; empty means off; until the mode's later steps ship, a set command only makes a job keep the disc's menu files |
+| `menu_agent_command` | empty (off) | the agent mode's only switch: one command (a program and its arguments) for every role, or an object with `explorer`, `checker`, `reader`; empty means off |
+| `menu_agent_env` | empty | names of environment variables handed to the agent program; names only, never values |
 | tool paths | auto | overrides for the programs in 4.4 |
+| `tool_paths.menu_runtime` | none | the runtime file agent mode plays menus with; without it no map is made |
+
+> **Read this before you switch agent mode on.** The agent program is given a brief, a work folder and the menu tool,
+> and through the tool it sees pictures and text from the disc's menus. Whatever that program sends to its maker's
+> service leaves this machine, and lazymkv neither sees nor limits it. The program runs with your own rights and can do
+> what you can do on this machine. Agent mode is off until you name a command in `menu_agent_command`.
+
+How the three agent mode settings are used, with a made-up worked example, is in `docs/menu-agent/agent-harness.md`.
 
 Fixed values, not settings: the 3% and 15% runtime checks, the 2-second duration match, the 10% and 150-event subtitle limits, the 256 kb/s guard, the space margins, the OCR time cap (2.03 s per event, at least 60 s per stream; P26).
 

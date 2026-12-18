@@ -66,6 +66,7 @@ use crate::ipc_server::{
     ProgressGate, CLIENT_DRAIN,
     NO_CLIENT, SEARCH_NEEDS_A_NAME, STOPPING, UI_QUIT_REFUSED,
 };
+use crate::menu_map::AgentSeam;
 use crate::notify::{self, spawn_notifier, NotifySink, NOTIFY_DRAIN_S};
 use crate::relay::{
     child_words, command_answer, command_job, not_started, spawn_command_refetch, spawn_relay, spawn_retune_refetch,
@@ -110,10 +111,10 @@ const WEBHOOK_VALUE_SHAPE: &str = "the value must be an http or https URL with a
 pub(crate) const REVIEW_WORKERS_MOST: usize = 8;
 
 /// The actions whose step returns no event, so their result writes no `returned no event` line (design part 5.2, PF-6:
-/// `ExtractSubtitleEvidence` runs with `Decide` as one unit; `EmptyCopyDirectory` runs before `CopyDisc`). Def: T22;
-/// T36-7 adds `EmptyCopyDirectory`. Use: T22, T24.
-pub(crate) const NO_EVENT_ACTIONS: [&str; 4] =
-    ["EmptyTitleDirectory", "DeletePartialFile", "ExtractSubtitleEvidence", "EmptyCopyDirectory"];
+/// `ExtractSubtitleEvidence` and `MakeMenuMap` run with `Decide` as one unit; `EmptyCopyDirectory` runs before
+/// `CopyDisc`). Def: T22; T36-7 adds `EmptyCopyDirectory`; SC-8 adds `MakeMenuMap`. Use: T22, T24.
+pub(crate) const NO_EVENT_ACTIONS: [&str; 5] =
+    ["EmptyTitleDirectory", "DeletePartialFile", "ExtractSubtitleEvidence", "EmptyCopyDirectory", "MakeMenuMap"];
 
 /// The disc-phase token's holder while a MakeMKV check's listing runs (Ruling R26.c1, design part 3.7): it is never a
 /// job ID, which is a lower-case fingerprint, a dash and a number (K3). Def: T26. Use: T26.
@@ -227,6 +228,9 @@ pub(crate) struct TestHooks {
     /// Sent the job's id once at the end of each refresh of its tuning recordings, whatever its end (design part 7.5).
     /// Def: T5-20. Use: T5-20.
     pub(crate) refresh_done: Option<Sender<String>>,
+    /// The seam MakeMenuMap uses in place of the native one (`RealSteps::with_agent_seam`). Def: the engine step's
+    /// task 7.
+    pub(crate) agent_seam: Option<AgentSeam>,
 }
 
 /// Everything that reaches the owner thread, on its one channel (design part 4.4). Def: T22. Use: T22, T24, T26.
@@ -387,6 +391,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
     let (copy_done, copy_with) = (hooks.copy_done, hooks.copy_with);
     let refresh_done = hooks.refresh_done;
     let (file_rename, file_replace) = (hooks.file_rename, hooks.file_replace);
+    let agent_seam = hooks.agent_seam;
     store.log(&format!("engine started (lazymkv {})", env!("CARGO_PKG_VERSION")));
     remove_work_folder(&store, &config.data);
     let outbox = Outbox::default();
@@ -434,6 +439,10 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
             let _ = marks.send(Msg::Struggling { job: job.to_string(), generation });
         };
         let real = real.with_file_rename(file_rename).with_file_replace(file_replace);
+        let real = match agent_seam {
+            Some(seam) => real.with_agent_seam(seam),
+            None => real,
+        };
         Arc::new(real.with_struggling(Arc::new(struggling)))
     });
     let Platform { drives, ejector, awake, host, secrets, shares, ipc, .. } = platform;

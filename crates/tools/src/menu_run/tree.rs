@@ -12,10 +12,12 @@ use lazymkv_core::recording::files::FilesEntry;
 use lazymkv_core::snapshot::menu_file_name_refused;
 use lazymkv_platform::{make_sparse_file, read_plain};
 
+use super::runtime::sha256_hex;
+
 /// The most bytes of `files.json` that are read: 64 MiB.
 const LISTING_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// What is appended to the target's name to make the part folder's (PF-4).
-const PART_SUFFIX: &str = ".lazymkv-new";
+pub(crate) const PART_SUFFIX: &str = ".lazymkv-new";
 /// The folders of a job whose files are copied.
 const KEPT_FOLDERS: [&str; 2] = ["nav", "menu-files"];
 /// A listing path under this folder, ASCII letters folded, is a clip.
@@ -57,6 +59,16 @@ fn read_listing(job_dir: &Path) -> Result<Vec<(String, u64)>, String> {
             Err(_) => Err("files.json holds a negative size".to_string()),
         })
         .collect()
+}
+
+/// The listing signature of a job's `files.json` (SC-12): one line `path|size` per file, the path as the listing
+/// spells it, the lines sorted by their bytes, each ended by one line feed, and the SHA-256 of those bytes as
+/// lower-case hex. Err is `make_tree`'s sentence for a listing that does not read.
+pub fn listing_sig(job_dir: &Path) -> Result<String, String> {
+    let listing = read_listing(job_dir)?;
+    let mut lines: Vec<String> = listing.into_iter().map(|(path, size)| format!("{path}|{size}\n")).collect();
+    lines.sort();
+    Ok(sha256_hex(lines.concat().as_bytes()))
 }
 
 /// The words of an io error, without a path: the fixed text of a `read_plain` refusal, or the error's kind.
@@ -244,6 +256,21 @@ mod tests {
             .map(|(path, size)| serde_json::json!({ "path": path, "size": size }))
             .collect();
         scratch.write("job/files.json", serde_json::to_vec_pretty(&entries).unwrap());
+    }
+
+    #[test]
+    fn listing_sig_is_the_sha256_of_the_sorted_path_size_lines() {
+        use sha2::{Digest, Sha256};
+        let scratch = Scratch::new("tree-sig");
+        let write = |text: &str| scratch.write("job/files.json", text);
+        write(r#"[{"path":"BDMV/index.bdmv","size":280},{"path":"BDMV/BDJO/00000.bdjo","size":1024}]"#);
+        let digest = Sha256::digest(b"BDMV/BDJO/00000.bdjo|1024\nBDMV/index.bdmv|280\n");
+        let expected: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(listing_sig(&scratch.0.join("job")), Ok(expected.clone()));
+        write(r#"[{"path":"BDMV/BDJO/00000.bdjo","size":1024},{"path":"BDMV/index.bdmv","size":280}]"#);
+        assert_eq!(listing_sig(&scratch.0.join("job")), Ok(expected));
+        write("not json");
+        assert_eq!(listing_sig(&scratch.0.join("job")), Err("files.json is not a listing".to_string()));
     }
 
     fn out_of(scratch: &Scratch) -> PathBuf {

@@ -616,6 +616,8 @@ pub enum Action {
     Probe,
     /// 6.4 step 10 and 10a.
     ExtractSubtitleEvidence,
+    /// Agent mode's engine step (SC-8): has the disc's menu map made, between the evidence and the decision.
+    MakeMenuMap,
     /// 6.4 step 11.
     Decide,
     /// 6.4 step 13.
@@ -827,7 +829,7 @@ fn direct_line(state: &State, event: &Event) -> Option<(State, Vec<Action>)> {
         }
         (State::Ejected { after_copy: false }, Event::FilePhaseSlot) => (State::Inspecting, vec![Action::Probe]),
         (State::Inspecting, Event::ProbeDone) => {
-            (State::Inspecting, vec![Action::ExtractSubtitleEvidence, Action::Decide])
+            (State::Inspecting, vec![Action::ExtractSubtitleEvidence, Action::MakeMenuMap, Action::Decide])
         }
         (State::Inspecting, Event::DecisionDone { disposition: Disposition::AutoFile, has_path: true, .. }) => {
             (State::Decided { approved: None }, vec![Action::CheckSpace])

@@ -172,12 +172,15 @@ pub enum Note {
     /// could not be copied. The detail is the sentence that says which. It names no stream and the job goes on as it
     /// does today.
     MenuFilesNotKept,
+    /// Agent mode's engine step (SC-8): agent mode is on and the disc's menu map was not used, so the decision was made
+    /// without it. The detail is the sentence that says why. It names no stream and the job goes on as it does today.
+    MenuMapNotUsed,
 }
 
 impl Note {
     /// Every note, in the order of the enum. Spec 8.6, 8.7, 8.9, 7, 8.3 rule 1 (OR5, OR16), design part 10.8, engine
     /// menu maps design part 12.
-    pub const ALL: [Note; 17] = [
+    pub const ALL: [Note; 18] = [
         Note::PossibleCommentary,
         Note::PossibleAudioDescription,
         Note::LosslessOriginalAvailable,
@@ -195,6 +198,7 @@ impl Note {
         Note::MenuDropped,
         Note::MenuReferenceConflict,
         Note::MenuFilesNotKept,
+        Note::MenuMapNotUsed,
     ];
 
     /// The snake_case spelling, the same string serde writes. Spec 8.6, 8.7, 8.9, 7.
@@ -217,6 +221,7 @@ impl Note {
             Note::MenuDropped => "menu_dropped",
             Note::MenuReferenceConflict => "menu_reference_conflict",
             Note::MenuFilesNotKept => "menu_files_not_kept",
+            Note::MenuMapNotUsed => "menu_map_not_used",
         }
     }
 }
@@ -328,6 +333,7 @@ mod tests {
         note_menu_dropped_round_trips: Note::MenuDropped => "menu_dropped",
         note_menu_reference_conflict_round_trips: Note::MenuReferenceConflict => "menu_reference_conflict",
         note_menu_files_not_kept_round_trips: Note::MenuFilesNotKept => "menu_files_not_kept",
+        note_menu_map_not_used_round_trips: Note::MenuMapNotUsed => "menu_map_not_used",
     });
 
     #[test]
@@ -387,7 +393,7 @@ mod tests {
     }
 
     #[test]
-    fn note_all_holds_seventeen_notes_with_subtitle_text_unread_after_subtitle_text_disagrees() {
+    fn note_all_holds_eighteen_notes_with_subtitle_text_unread_after_subtitle_text_disagrees() {
         let spellings: Vec<&str> = Note::ALL.iter().map(|note| note.as_str()).collect();
         assert_eq!(
             spellings,
@@ -409,6 +415,7 @@ mod tests {
                 "menu_dropped",
                 "menu_reference_conflict",
                 "menu_files_not_kept",
+                "menu_map_not_used",
             ]
         );
         assert!(Note::ALL.windows(2).all(|pair| pair[0] < pair[1]), "ALL is in the enum's order");

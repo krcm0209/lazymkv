@@ -26,6 +26,7 @@ use lazymkv_core::disc::{disc, equal_titles, match_in_copy, same_scan_title, Dis
 use lazymkv_core::ipc::{job_summary, OutputStream, CANCELLED};
 use lazymkv_core::job::{decision_done, Action, Event, Failure, FailureClass, OutputCause, State, Tool};
 use lazymkv_core::lookup::tmdb::TmdbKind;
+use lazymkv_core::menu::{identity, DiscId, Identity};
 use lazymkv_core::naming::NamedPath;
 use lazymkv_core::plan::movie::LibraryFacts;
 use lazymkv_core::plan::tv::SeasonSession;
@@ -67,12 +68,13 @@ use serde_json::{json, Value};
 
 use crate::arrival::{chain_inputs, round_inputs};
 use crate::file_phase::{
-    engine_decide_inputs, is_own, library_facts, library_unread, lookup_word, move_aside, own_files, partial_path,
-    place_with, planned_again, put_back_landing, put_back_with, read_back_inputs, refetch_stale, refreshed_plan,
-    remove_emptied, replaced_dir, settle_earlier, settle_unless_filed_there, settle_unwanted, staged_text, Earlier,
-    NotPlaced, OwedCheck, Placed, Refetched, RenameFn,
+    engine_decide_inputs, is_own, job_menu, library_facts, library_unread, lookup_word, move_aside, own_files,
+    partial_path, place_with, planned_again, put_back_landing, put_back_with, read_back_inputs, refetch_stale,
+    refreshed_plan, remove_emptied, replaced_dir, settle_earlier, settle_unless_filed_there, settle_unwanted,
+    staged_text, Earlier, NotPlaced, OwedCheck, Placed, Refetched, RenameFn,
 };
-use crate::menu_keep::{hand_over, keep_for_job};
+use crate::menu_keep::{apply_note, hand_over, keep_for_job, NoteChange};
+use crate::menu_map::{disc_id_of, make_for_job, AgentSeam};
 use crate::owner::{action_tag, panic_text, JobContext, Outbox, StepResult, StepRunner};
 use crate::restart::READ_BACK_LINE;
 use crate::review_store;
@@ -91,6 +93,20 @@ use crate::step10::{read_streams, stream_cap, OCR_MISSING};
 use crate::step10a::{has_audio, run_pass, PassEnd, PassInputs, NO_AUDIO, WORK_KIND};
 use crate::store::{remembered_file, Store};
 use crate::EngineConfig;
+
+/// What job.log says before each problem line of a job's menu map that does not read (`Step::read_job_menu`).
+const MENU_MAP_NOT_USED_LINE: &str = "menu map: not used: ";
+
+/// The detail of the job's `menu_map_not_used` note: its menu map does not read.
+const MENU_MAP_NOT_READ: &str = "the job's menu map does not read";
+
+/// The detail of the job's `menu_map_not_used` note, and of its job.log line after `menu map: not used: `: its menu
+/// map names another disc (SC-8).
+const MENU_MAP_OTHER_DISC: &str = "the job's menu map is for another disc";
+
+/// The detail of the job's `menu_map_not_used` note, and of its job.log line after `menu map: not used: `: the job
+/// has no disc ID, so its menu map cannot act (SC-8).
+const MENU_MAP_NO_DISC_ID: &str = "the job has no disc ID, so its menu map cannot act";
 
 /// Ruling R23.6: a failed rip's staging is out of space below 1 MiB free, because design part 5.6 gives no number.
 const OUT_OF_SPACE: u64 = 1_048_576;
@@ -1006,6 +1022,9 @@ pub(crate) struct RealSteps {
     /// Tells the owner thread that the drive of a job's step is struggling, with the job's ID and the step's
     /// generation (`Msg::Struggling`; T35-R12, T35-E9); None tells nobody. Def: T35-9. Use: T35-9.
     struggling: Option<StruggleFn>,
+    /// What MakeMenuMap needs from outside the job (SC-2, SC-4, SC-14): `AgentSeam::native` over the configuration's
+    /// programs, or a test's own (`with_agent_seam`). Def: the engine step's task 7.
+    agent: AgentSeam,
 }
 
 /// What `RealSteps` tells of a struggling drive: the job's ID and the generation its step was handed at. Def: T35-9.
@@ -1056,7 +1075,15 @@ impl RealSteps {
             file_rename: None,
             file_replace: None,
             struggling: None,
+            agent: AgentSeam::native(&config.data, config.menu_run.clone(), config.menu.clone(), config.ocr.clone()),
         }
+    }
+
+    /// The runner with `seam` in place of the native seam for MakeMenuMap, for tests (`Harness::set_agent_seam`).
+    /// Def: the engine step's task 7.
+    pub(crate) fn with_agent_seam(mut self, seam: AgentSeam) -> RealSteps {
+        self.agent = seam;
+        self
     }
 
     /// The runner with `struggling` told of each struggling drive (T35-R12). Def: T35-9. Use: T35-9.
@@ -1126,6 +1153,7 @@ impl StepRunner for RealSteps {
             (Action::EmptyTitleDirectory, _) => step.empty_title_directory(),
             (Action::Probe, _) => step.probe(),
             (Action::ExtractSubtitleEvidence, _) => step.extract_subtitle_evidence(),
+            (Action::MakeMenuMap, _) => step.make_menu_map(),
             (Action::Decide, _) => step.decide(),
             (Action::Remux, _) => step.remux(),
             (Action::File, _) => step.file(),
@@ -2938,6 +2966,22 @@ impl Step<'_> {
         Ok(StepResult { event: None, message: None })
     }
 
+    /// MakeMenuMap (agent mode's engine step, SC-6 to SC-8): has the disc's menu map made, after
+    /// ExtractSubtitleEvidence and before Decide, through `menu_map::make_for_job` with this step's job.log, and posts
+    /// the change of the note `menu_map_not_used` unless the step was cancelled. It never fails and never holds the
+    /// job: it always returns no event.
+    fn make_menu_map(&self) -> Outcome {
+        let (steps, job) = (self.steps, self.job);
+        let mut log = |line: &str| self.log(line);
+        let host = steps.host.as_ref();
+        let change =
+            make_for_job(&steps.agent, host, &job.job_dir, &job.record, &job.settings, &self.cancel, &mut log);
+        if change != NoteChange::Leave {
+            self.post_edit(move |record| apply_note(record, Note::MenuMapNotUsed, change));
+        }
+        Ok(StepResult { event: None, message: None })
+    }
+
     /// Whether step 10 runs for the planned title (design part 5.7 step 10): `step10_runs` over the scan title narrowed
     /// to `Selection::All`'s streams, less the streams the rip log's MSG:4047 lines removed (the rip's or the
     /// extraction's, `title_log`).
@@ -2961,7 +3005,8 @@ impl Step<'_> {
     /// Ruling W22, or `free_copy`'s) or the decision could not be made; only a library listing that did not answer
     /// within the share limit is an Err with `timed_out` set (T35-E28). The library read is an episode's, of its final
     /// path alone, when the title is filed as an episode (`filed_role`, the owner's Assign titles counted; T42-R17).
-    fn title_doc(&self, ctx: &Ctx, plan: &Plan, key: &str) -> Result<DecideDoc, Unlisted> {
+    /// `menu_note` gathers the change of the note `menu_map_not_used` (`read_job_menu`).
+    fn title_doc(&self, ctx: &Ctx, plan: &Plan, key: &str, menu_note: &mut NoteChange) -> Result<DecideDoc, Unlisted> {
         let own = own_files(&self.job.record);
         let probes = lock(&self.steps.probes).get(&(self.id.to_string(), key.to_string())).cloned();
         let mut inputs = match &probes {
@@ -2974,6 +3019,7 @@ impl Step<'_> {
                 inputs
             }
         };
+        self.read_job_menu(ctx, key, &mut inputs, menu_note);
         let planned = plan.titles.iter().find(|title| title.key == key);
         let filed = planned.map(|planned| filed_role(planned, inputs.overrides.as_ref()));
         let episode = matches!(filed, Some(Ok(PlannedRole::Episode(_))));
@@ -3007,6 +3053,57 @@ impl Step<'_> {
             }
             seen.push(facts.clone());
             inputs.library = facts;
+        }
+    }
+
+    /// Sets `inputs.menu` from the job folder's `menu-map.json`, in the one place every document of the title goes
+    /// through (`title_doc`, so `plain_path_of` and `free_copy` too), and gathers into `note` the change of the note
+    /// `menu_map_not_used` from the map Decide used (SC-8): No file: nothing changes, no line, the note is left. A map
+    /// that does not read leaves `inputs.menu` None, writes `menu map: not used: <line>` to job.log for each problem
+    /// line and sets the note with `MENU_MAP_NOT_READ`. A map that reads is used, and its identity against the job's
+    /// disc ID (as the step reads it) gives the note: it matches, the note is removed; it names another disc, or the
+    /// job has no disc ID, the note is set with `MENU_MAP_OTHER_DISC` or `MENU_MAP_NO_DISC_ID`, written once a run as
+    /// `menu map: not used: <sentence>`. A set note is not changed by a later title's removal.
+    fn read_job_menu(&self, ctx: &Ctx, key: &str, inputs: &mut DecideInputs, note: &mut NoteChange) {
+        let set = |note: &mut NoteChange, sentence: &str| {
+            let first = !matches!(note, NoteChange::Set(_));
+            if first {
+                *note = NoteChange::Set(sentence.to_string());
+            }
+            first
+        };
+        match job_menu(ctx, &self.job.job_dir, key, inputs) {
+            None => {}
+            Some(Ok(menu)) => {
+                let sentence = match disc_id_of(&self.job.record) {
+                    None => Some(MENU_MAP_NO_DISC_ID),
+                    Some(id) => match identity(&menu.map, &DiscId::Known(id.to_string())) {
+                        Identity::Matches(_) => None,
+                        _ => Some(MENU_MAP_OTHER_DISC),
+                    },
+                };
+                match sentence {
+                    Some(sentence) if set(note, sentence) => self.log(&format!("{MENU_MAP_NOT_USED_LINE}{sentence}")),
+                    Some(_) => {}
+                    None if *note == NoteChange::Leave => *note = NoteChange::Remove,
+                    None => {}
+                }
+                inputs.menu = Some(menu);
+            }
+            Some(Err(problems)) => {
+                for line in &problems {
+                    self.log(&format!("{MENU_MAP_NOT_USED_LINE}{line}"));
+                }
+                set(note, MENU_MAP_NOT_READ);
+            }
+        }
+    }
+
+    /// Posts the gathered change of the note `menu_map_not_used` (`read_job_menu`) once, and leaves `note` as Leave.
+    fn post_menu_note(&self, note: &mut NoteChange) {
+        let change = std::mem::replace(note, NoteChange::Leave);
+        if change != NoteChange::Leave {
+            self.post_edit(move |record| apply_note(record, Note::MenuMapNotUsed, change));
         }
     }
 
@@ -3130,6 +3227,8 @@ impl Step<'_> {
             return Ok(unknown(failed, error));
         }
         let mut docs = Vec::new();
+        // SC-8: one post of the note `menu_map_not_used` for the whole Decide run, from the map it used.
+        let mut menu_note = NoteChange::Leave;
         for planned in plan.wanted_titles() {
             let key = planned.key.as_str();
             let ran = self.job.job_dir.join(key).join(READING).join("summary.json").is_file();
@@ -3140,9 +3239,13 @@ impl Step<'_> {
                     return Ok(self.unit_end(error));
                 }
             }
-            let doc = self.title_doc(&ctx, &plan, &planned.key);
+            let doc = self.title_doc(&ctx, &plan, &planned.key, &mut menu_note);
+            if doc.is_err() {
+                self.post_menu_note(&mut menu_note);
+            }
             docs.push(doc.map_err(|error| self.unlisted(failed, &[library], error))?);
         }
+        self.post_menu_note(&mut menu_note);
         if let Some(root) = library {
             if let Reach::Unreachable(why) = self.steps.shares.reach(root) {
                 let head = library_unanswered(root, &why);

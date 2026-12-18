@@ -3,8 +3,11 @@
 //! state, or without a verb, it ends as the command does.
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::thread;
+use std::time::Duration;
 
 use lazymkv_core::testsupport::Scratch;
 use lazymkv_tools::menu_run::command::{
@@ -56,8 +59,28 @@ fn plant_state(bound: &Path, at: &Path) {
     fs::write(at.parent().unwrap().join(STATE_FILE), serde_json::to_vec(&value).unwrap()).unwrap();
 }
 
+/// Runs `attempt` again while it fails with `ExecutableFileBusy`, up to 20 tries 50 ms apart, and then returns its last
+/// result. It is the engine's `testkit::retry_busy` (Rulings R29.c3, R29.c4), written again here because the engine
+/// depends on this crate. On Linux a copy of the built program that is run at once can be refused with ETXTBSY: while
+/// the copy's write handle was open, another test's thread may have forked for its own run, and that child holds the
+/// handle until its own exec closes it.
+fn retry_busy<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let mut tries = 1;
+    loop {
+        match attempt() {
+            Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy && tries < 20 => {
+                tries += 1;
+                thread::sleep(Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+}
+
+/// `program status`, run to its end. Every run of a copy or of a link to one goes through here, and so through
+/// `retry_busy`.
 fn status(program: &Path) -> Output {
-    Command::new(program).arg("status").output().unwrap()
+    retry_busy(|| Command::new(program).arg("status").output()).unwrap()
 }
 
 /// Writes a visible skip line and gives false when `made` failed.
@@ -138,6 +161,31 @@ fn a_hard_link_binds_nothing_through_either_name() {
         assert_eq!(ran.status.code(), Some(EXIT_REFUSED), "{}", program.display());
         assert_eq!(String::from_utf8(ran.stderr).unwrap(), NOT_BOUND);
     }
+}
+
+/// The helper of this file's own runs: a start refused as busy is tried again, the error is kept after twenty tries,
+/// and another error is given at once.
+#[test]
+fn a_start_refused_as_busy_is_retried_and_the_error_kept_after_twenty_tries() {
+    let busy = || io::Error::from(io::ErrorKind::ExecutableFileBusy);
+    let mut calls = 0;
+    let answered = retry_busy(|| {
+        calls += 1;
+        if calls < 3 { Err(busy()) } else { Ok(calls) }
+    });
+    assert_eq!(answered.unwrap(), 3);
+    let mut calls = 0;
+    let refused: io::Result<()> = retry_busy(|| {
+        calls += 1;
+        Err(busy())
+    });
+    assert_eq!((refused.unwrap_err().kind(), calls), (io::ErrorKind::ExecutableFileBusy, 20));
+    let mut calls = 0;
+    let missing: io::Result<()> = retry_busy(|| {
+        calls += 1;
+        Err(io::Error::from(io::ErrorKind::NotFound))
+    });
+    assert_eq!((missing.unwrap_err().kind(), calls), (io::ErrorKind::NotFound, 1));
 }
 
 #[cfg(unix)]

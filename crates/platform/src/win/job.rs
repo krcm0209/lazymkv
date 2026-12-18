@@ -103,8 +103,9 @@ impl ProcessGuard for JobProcessGuard {
     }
 }
 
-/// One Job Object; dropping the last `Arc` of it closes the handle and so kills what the job still holds.
-struct Job(OwnedHandle);
+/// One Job Object; dropping the last `Arc` of it closes the handle and so kills what the job still holds. `user_start`
+/// uses it too, for the process it starts with the user's own rights (SC-2).
+pub(super) struct Job(OwnedHandle);
 
 impl Job {
     /// A new, unnamed job whose handle no child inherits, with two limits: `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, so
@@ -118,7 +119,7 @@ impl Job {
     /// processes may commit together, so an allocation past it fails (design part 5.3; T6-R1). A limit above
     /// `usize::MAX`, which only a 32-bit target can have, is set as `usize::MAX` instead of cut short (the review of
     /// pull request #21 (X6)).
-    fn new(memory_limit: Option<u64>) -> io::Result<Job> {
+    pub(super) fn new(memory_limit: Option<u64>) -> io::Result<Job> {
         // SAFETY: both pointers may be null: default security, so the handle is not inherited, and no name.
         let raw = unsafe { CreateJobObjectW(null(), null()) };
         if raw.is_null() {
@@ -150,17 +151,17 @@ impl Job {
         Ok(job)
     }
 
-    /// Puts `child`, still suspended, in this job.
-    fn assign(&self, child: &Child) -> io::Result<()> {
-        // SAFETY: the job handle is open, and `child`'s process handle is open while `child` lives.
-        if unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), child.as_raw_handle()) } == 0 {
+    /// Puts `process`, still suspended, in this job: a `Child`, or a process handle `user_start` owns.
+    pub(super) fn assign(&self, process: &impl AsRawHandle) -> io::Result<()> {
+        // SAFETY: the job handle is open, and `process`'s handle is open while `process` lives.
+        if unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), process.as_raw_handle()) } == 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(())
     }
 
     /// Ends every process the job holds, with exit code 1; a job whose processes have all ended takes it as no error.
-    fn terminate(&self) -> io::Result<()> {
+    pub(super) fn terminate(&self) -> io::Result<()> {
         // SAFETY: the job handle is open for the whole call.
         if unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) } == 0 {
             return Err(io::Error::last_os_error());

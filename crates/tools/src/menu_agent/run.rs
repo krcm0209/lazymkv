@@ -225,6 +225,9 @@ pub struct RunPlan<'a> {
     pub limits: RunLimits,
     /// True to leave the job's session folders after their logs are copied.
     pub keep_sessions: bool,
+    /// Variables handed to each role's agent on top of `agent_env`'s. A pair whose name equals one of `agent_env`'s
+    /// without regard to ASCII case is left out.
+    pub env: &'a [(String, String)],
 }
 
 /// How a run ended: `ok`, the stage it ended at (`finish`, or `select` for a menu that ends there well, or the stage
@@ -313,7 +316,7 @@ fn claim_job(rt: &Runtime, job: &str) -> bool {
 }
 
 /// True for `YYYY-MM-DD` in ASCII digits.
-fn is_date(text: &str) -> bool {
+pub(crate) fn is_date(text: &str) -> bool {
     let bytes = text.as_bytes();
     bytes.len() == 10
         && bytes.iter().enumerate().all(|(at, byte)| match at {
@@ -532,7 +535,7 @@ impl Run<'_> {
     ) -> Result<(PathBuf, RoleReport), Stop> {
         let cap = own.min(self.plan.limits.disc.saturating_sub((self.elapsed)()));
         let cancel = || self.ctx.cancel.is_cancelled();
-        let plan = RolePlan { role, dir, command: self.plan.commands.of(role), cap, bound };
+        let plan = RolePlan { role, dir, command: self.plan.commands.of(role), cap, bound, env: self.plan.env };
         let word = role_word(role);
         let Ok(report) = run_role(&self.rt, self.ctx.guard, &cancel, &plan) else {
             // Nothing more is known of the role: its error's own text is not kept (R6).

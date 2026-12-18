@@ -3,8 +3,8 @@
 //!
 //! The two callers, the new job's recording thread (`arrival::spawn_recording`) and the Fingerprint step of a restart,
 //! a return or a Retry (`steps`), do the same three things in the same order: `keep_for_job`, then `hand_over`, which
-//! writes the line to job.log and then posts the note's change. With `menu_agent_command` empty nothing here reads or
-//! writes a file, and nothing is posted.
+//! writes the line to job.log and then posts the note's change. With `menu_agent_command` off (no explorer command set)
+//! nothing here reads or writes a file, and nothing is posted.
 
 use std::fs;
 use std::panic::{self, AssertUnwindSafe};
@@ -81,14 +81,14 @@ pub(crate) fn report(kept: &MenuFilesKept) -> KeepReport {
 }
 
 /// Keeps the menu files of the disc at `root` in `job_dir` when agent mode is on (KF-1, KF-9 to KF-14), and says what
-/// to write. With `settings.menu_agent_command` empty it returns `{ log: None, note: Leave }` and touches nothing.
+/// to write. With `settings.menu_agent_command` off it returns `{ log: None, note: Leave }` and touches nothing.
 /// Otherwise the copy plans from `<job_dir>/files.json` (KF-11; unreadable, not a list, or a negative size is `Failed`
 /// with the reason `files.json: <error>`), runs inside `catch_unwind` (a panic is `Failed` with the reason `it
 /// panicked: <text>`), and is stopped as `Cancelled` once `cancel` is raised (KF-14) or as `OutOfTime` once
 /// `MENU_FILES_SECONDS` have passed since the call (KF-5). A folder already kept is left as it is, and
 /// `keep_menu_files` removes a leftover `menu-files.lazymkv-new` beside it (KF-9, KF-E3).
 pub(crate) fn keep_for_job(root: &Path, job_dir: &Path, settings: &Settings, cancel: &CancelToken) -> KeepReport {
-    if settings.menu_agent_command.is_empty() {
+    if settings.menu_agent_command.is_off() {
         return KeepReport { log: None, note: NoteChange::Leave };
     }
     let kept = match listing(job_dir) {
@@ -147,21 +147,21 @@ pub(crate) fn hand_over(
     let (token, change) = (cancel.clone(), report.note);
     post(Box::new(move |record: &mut JobRecord| {
         if !token.is_cancelled() {
-            apply_note(record, change);
+            apply_note(record, Note::MenuFilesNotKept, change);
         }
     }));
 }
 
-/// Applies `change` to the record's `menu_files_not_kept` note, the job's one such note (KF-13), keeping the notes
+/// Applies `change` to the record's one `note` (KF-13: the menu files' note, or the menu map's), keeping the notes
 /// sorted by note. `Leave` changes nothing.
-pub(crate) fn apply_note(record: &mut JobRecord, change: NoteChange) {
-    let ours = |noted: &Noted| noted.note == Note::MenuFilesNotKept;
+pub(crate) fn apply_note(record: &mut JobRecord, note: Note, change: NoteChange) {
+    let ours = |noted: &Noted| noted.note == note;
     match change {
         NoteChange::Leave => return,
         NoteChange::Remove => record.notes.retain(|noted| !ours(noted)),
         NoteChange::Set(detail) => {
             record.notes.retain(|noted| !ours(noted));
-            record.notes.push(Noted { note: Note::MenuFilesNotKept, stream: None, detail });
+            record.notes.push(Noted { note, stream: None, detail });
         }
     }
     record.notes.sort_by_key(|noted| noted.note);
@@ -172,6 +172,7 @@ mod tests {
     use super::*;
     use lazymkv_core::job::State;
     use lazymkv_core::review::{Note, Noted};
+    use lazymkv_core::settings::AgentCommandSetting;
     use lazymkv_core::testsupport::{Scratch, ScratchExt};
     use lazymkv_tools::{MENU_FILES_DIR, MENU_FILES_NEW};
     use std::fs;
@@ -207,7 +208,10 @@ mod tests {
     }
 
     fn on() -> Settings {
-        Settings { menu_agent_command: vec!["agent".to_string()], ..Settings::default() }
+        Settings {
+            menu_agent_command: AgentCommandSetting::One(vec!["agent".to_string()]),
+            ..Settings::default()
+        }
     }
 
     /// A Java disc under `<scratch>/disc` and its job folder `<scratch>/job` holding the disc's files.json.
@@ -292,7 +296,7 @@ mod tests {
     #[test]
     fn apply_note_sets_the_note_and_keeps_the_notes_sorted() {
         let mut record = record_with(vec![noted(Note::LabelRuleUnavailable, "a"), noted(Note::OldFileKept, "b")]);
-        apply_note(&mut record, NoteChange::Set("first".to_string()));
+        apply_note(&mut record, Note::MenuFilesNotKept, NoteChange::Set("first".to_string()));
         let mut expected = record_with(vec![noted(Note::LabelRuleUnavailable, "a"), noted(Note::OldFileKept, "b")]);
         expected.notes.push(noted(Note::MenuFilesNotKept, "first"));
         expected.notes.sort_by_key(|noted| noted.note);
@@ -304,7 +308,7 @@ mod tests {
     fn apply_note_replaces_the_sentence_of_the_one_note() {
         let notes = vec![noted(Note::MenuFilesNotKept, "old"), noted(Note::LabelRuleUnavailable, "a")];
         let mut record = record_with(notes);
-        apply_note(&mut record, NoteChange::Set("new".to_string()));
+        apply_note(&mut record, Note::MenuFilesNotKept, NoteChange::Set("new".to_string()));
         let ours: Vec<&Noted> = record.notes.iter().filter(|noted| noted.note == Note::MenuFilesNotKept).collect();
         assert_eq!(ours, vec![&noted(Note::MenuFilesNotKept, "new")]);
         assert_eq!(record.notes.len(), 2);
@@ -316,9 +320,9 @@ mod tests {
         let mut others = vec![noted(Note::LabelRuleUnavailable, "a"), noted(Note::OldFileKept, "b")];
         others.sort_by_key(|noted| noted.note);
         let mut record = record_with(vec![others[0].clone(), noted(Note::MenuFilesNotKept, "x"), others[1].clone()]);
-        apply_note(&mut record, NoteChange::Remove);
+        apply_note(&mut record, Note::MenuFilesNotKept, NoteChange::Remove);
         assert_eq!(record.notes, others);
-        apply_note(&mut record, NoteChange::Leave);
+        apply_note(&mut record, Note::MenuFilesNotKept, NoteChange::Leave);
         assert_eq!(record.notes, others);
     }
 

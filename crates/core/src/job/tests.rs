@@ -986,10 +986,16 @@ fn a_direct_job_ejected_is_not_held_for_review() {
 }
 
 #[test]
+fn resume_from_inspecting_and_from_decided_is_unchanged() {
+    assert_eq!(resumed(State::Inspecting), [Action::Probe]);
+    assert_eq!(resumed(State::Decided { approved: None }), [Action::Decide]);
+}
+
+#[test]
 fn a_finished_probe_extracts_the_subtitle_evidence_then_decides() {
     assert_eq!(
         step(&State::Inspecting, &Event::ProbeDone),
-        (State::Inspecting, vec![Action::ExtractSubtitleEvidence, Action::Decide])
+        (State::Inspecting, vec![Action::ExtractSubtitleEvidence, Action::MakeMenuMap, Action::Decide])
     );
 }
 
@@ -1213,7 +1219,7 @@ fn a_direct_job_walks_the_main_line_from_detected_to_filed() {
             vec![Action::Eject],
             vec![notify(NotifyEvent::DiscDone)],
             vec![Action::Probe],
-            vec![Action::ExtractSubtitleEvidence, Action::Decide],
+            vec![Action::ExtractSubtitleEvidence, Action::MakeMenuMap, Action::Decide],
             vec![Action::CheckSpace],
             vec![Action::Remux],
             vec![Action::VerifyFile],
@@ -1437,7 +1443,7 @@ fn a_copy_job_walks_from_its_plan_through_review_and_extraction_to_filed() {
             vec![Action::ExtractTitle],
             vec![Action::VerifyFile],
             vec![Action::Probe],
-            vec![Action::ExtractSubtitleEvidence, Action::Decide],
+            vec![Action::ExtractSubtitleEvidence, Action::MakeMenuMap, Action::Decide],
             vec![Action::CheckSpace],
             vec![Action::Remux],
             vec![Action::VerifyFile],

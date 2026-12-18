@@ -15,7 +15,10 @@ use lazymkv_clients::{
 };
 use lazymkv_core::ipc::{push_line, OutputStream, Push};
 use lazymkv_core::lookup::stale::TMDB_COPIES;
+use lazymkv_core::menu::FILE_NAME as MENU_MAP_FILE;
 use lazymkv_core::plan::Plan;
+use lazymkv_dev::cmd::decide::read_menu_pair;
+use lazymkv_dev::evidence::Ctx;
 use lazymkv_dev::forms::read_forms;
 use lazymkv_platform::{GuardedChild, KillHandle};
 use serde_json::{json, Value};
@@ -96,7 +99,9 @@ pub(crate) struct CommandJob {
 /// replay flags are `replay_options`' files in its order, the job's review.json as `--overrides` (phase 3 design,
 /// part 6.4), so the relayed documents read the answers the engine's Decide read, and last the job's state.json as
 /// `--again` when review.json is there too (T34-R6), so the child makes the plan again from the earlier plan as the
-/// engine's Decide does, then the job's sessions.json as `--sessions` when it is there and reads (T42-R20). Def:
+/// engine's Decide does, then the job's sessions.json as `--sessions` when it is there and reads (T42-R20). A `decide`
+/// gains the job's menu-map.json as `--menu` when the file is there, reads as Decide reads it (`read_menu_pair`) and
+/// the client's own words hold no `--menu`: a map that does not read is not used by the engine's Decide either. Def:
 /// T3-22, T5-22, P3-T7, phase 3 pull request 4 Task 14. Use: T3-22, T5-22, P3-T8.
 pub(crate) fn child_words(
     words: &[String],
@@ -128,6 +133,7 @@ pub(crate) fn child_words(
     // A title is decide's and no title is plan's: `read_forms` lets `--title` through only with `decide --job`, requires
     // it there, and refuses `--job` with `retune`. Only a title listed in `text_keys` gets `--text` (call 9).
     let text = forms.title.as_ref().is_some_and(|key| text_keys.contains(key));
+    let decides = forms.title.is_some();
     let mut child = match forms.title {
         Some(key) if !keys.contains(&key) => return Err(no_title(&id, &key)),
         Some(key) => vec!["decide".to_string(), "--rec".to_string(), word(&folder.join(key))],
@@ -150,6 +156,13 @@ pub(crate) fn child_words(
         if let Some(path) = path {
             child.extend([flag.to_string(), word(&path)]);
         }
+    }
+    // The job's menu map goes to `decide` as `--menu` when the file is there and reads and the client typed none, so
+    // the relayed document reads the map the engine's Decide read.
+    let map = folder.join(MENU_MAP_FILE);
+    let reads = |map: &Path| read_menu_pair(&Ctx::from_process(), &map.display().to_string()).is_ok();
+    if decides && map.is_file() && !forms.words.iter().any(|word| word == "--menu") && reads(&map) {
+        child.extend(["--menu".to_string(), word(&map)]);
     }
     // Call 14 and T5-R14: the dataset copy landed under the job's own tuning_root, not the engine's (ENG-19). Call 9:
     // only a title whose subtitle text was read has text there.
@@ -616,6 +629,31 @@ mod tests {
         assert_eq!(child_words(&words(&["plan", "--job", "a-1", "--evidence", "e"]), &job, None), Ok(plan_child));
         let decide = words(&["decide", "--job", "a-1", "--title", "t00-00800", "--evidence", "e"]);
         assert_eq!(child_words(&decide, &job, None), Ok(decide_child));
+    }
+
+    /// A job folder's menu-map.json goes to the relayed `decide` as `--menu`, once, and only when the file is there
+    /// and reads and the client's own words hold no `--menu`.
+    #[test]
+    fn the_relay_names_the_jobs_map() {
+        let s = Scratch::new("relay-menu");
+        let folder = s.0.join("a-1");
+        fs::create_dir_all(&folder).unwrap();
+        let job = rooted_job(folder.clone(), false, None);
+        let decide = words(&["decide", "--job", "a-1", "--title", "t00-00800"]);
+        let plain = vec!["decide".to_string(), "--rec".to_string(), text(folder.join("t00-00800"))];
+        assert_eq!(child_words(&decide, &job, None), Ok(plain.clone()));
+        s.write("a-1/menu-map.json", "{");
+        assert_eq!(child_words(&decide, &job, None), Ok(plain.clone()), "a map that does not read is not named");
+        s.write("a-1/menu-map.json", lazymkv_core::menu::FIXTURE);
+        let mut named = plain.clone();
+        named.extend(["--menu".to_string(), text(folder.join("menu-map.json"))]);
+        assert_eq!(child_words(&decide, &job, None), Ok(named));
+        let typed = words(&["decide", "--job", "a-1", "--title", "t00-00800", "--menu", "other.json"]);
+        let mut kept = plain;
+        kept.extend(words(&["--menu", "other.json"]));
+        assert_eq!(child_words(&typed, &job, None), Ok(kept));
+        let plan = child_words(&words(&["plan", "--job", "a-1"]), &job, None);
+        assert_eq!(plan, Ok(vec!["plan".to_string(), text(folder)]));
     }
 
     /// T42-R20: a job folder's sessions.json goes to the child as `--sessions`, after `--again`, and only when the

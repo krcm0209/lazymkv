@@ -5,9 +5,10 @@ name: Release
 #
 # The ffmpeg job calls ffmpeg.yml for a fresh, twice-built minimal FFmpeg and its Windows smoke run; its artifact
 # ffmpeg-windows-x64 feeds the package job. The package job follows design part 11.5's steps on windows-latest:
-# step 1 builds lazymkv-engine, lazymkv-ocr and lazymkvctl with --locked --release, with the OCR (optical character
-# recognition) model cache restored as in ffmpeg.yml; three bash steps then run the release gate's self-test, check
-# that the inputs' digest computed here equals the artifact's inputs-sha256.txt (T6-R6), and run step 3: the
+# step 1 builds lazymkv-engine, lazymkv-ocr, lazymkvctl and the menu tool's two programs (lazymkv-menu and
+# lazymkv-menu-run) with --locked --release, with the OCR (optical character recognition) model cache restored as in
+# ffmpeg.yml; three bash steps then run the release gate's self-test, check that the inputs' digest computed here
+# equals the artifact's inputs-sha256.txt (T6-R6), and run step 3: the
 # artifact's two programs must have the SHA-256 (Secure Hash Algorithm 256) values the manifest records, and a build
 # that is not verified on the target machine is written as a warning. packaging/release/assemble.ps1 runs steps 2 and
 # 4 to 6 and writes the zip and the assets; packaging/release/smoke.ps1 extracts the zip into a folder only SYSTEM and
@@ -23,7 +24,7 @@ name: Release
 #
 # It runs on a pull request that changes packaging/, the crates, the workspace manifests and lock, the toolchain pin,
 # .cargo/, the licence or either release workflow, by hand, and for a v* tag (T6-R10, widened by the review of pull
-# request #21 (X5)): assemble.ps1 and smoke.ps1 depend on what the three programs print and do, so a change in the
+# request #21 (X5)): assemble.ps1 and smoke.ps1 depend on what the programs print and do, so a change in the
 # crates can break the release and would otherwise first show on a tag push.
 # No step writes an event value into a script; values reach scripts through env.
 
@@ -96,8 +97,8 @@ jobs:
             Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       # Release step 1 (design part 11.5): the first Windows build of lazymkv-ocr in CI (call 6).
-      - name: Build the three release programs
-        run: cargo build --locked --release -p lazymkv-engine -p lazymkv-ocr -p lazymkv-ctl
+      - name: Build the five release programs
+        run: cargo build --locked --release -p lazymkv-engine -p lazymkv-ocr -p lazymkv-ctl -p lazymkv-tools
 
       - name: Download the minimal FFmpeg
         uses: actions/download-artifact@v4

@@ -11,7 +11,7 @@
 #      also uses: its Get-Mkvmerge fetches the portable archive and extracts mkvmerge.exe in one call, so step 2 runs
 #      before step 1 fetches the three source archives.
 #   3. Copies the minimal FFmpeg build's ffmpeg.exe and ffprobe.exe into resources\; the workflow checked their hashes.
-#   4. Copies the three programs into bin\ and fails if any of them holds the name VCRUNTIME140 or MSVCP140, read as
+#   4. Copies the five programs into bin\ and fails if any of them holds the name VCRUNTIME140 or MSVCP140, read as
 #      bytes, since the zip carries no Visual C++ runtime; then writes licenses\ (call 8): lazymkv's LICENSE and the
 #      crate notices as bytes; the ocrs models' part's body as lazymkvctl licenses --models writes it to a file;
 #      MKVToolNix's COPYING from its checked source archive; FFmpeg's two licence files, zlib's LICENSE, the build
@@ -25,7 +25,7 @@
 #      export-models write the two model files, each checked against the manifest's SHA-256, copies the other assets
 #      and writes SHA256SUMS over every file.
 #
-# <version> is the lazymkv-engine package's version from cargo metadata, the workspace version. -Bin holds the three
+# <version> is the lazymkv-engine package's version from cargo metadata, the workspace version. -Bin holds the five
 # release programs (target\release), -Ffmpeg the downloaded artifact ffmpeg-windows-x64. -Out must not exist or be
 # empty; it ends holding exactly the nine files of the artifact lazymkv-release-dry-run. The tree, the downloads and
 # the unpacked archives go to the folder "<Out>-work" beside it, which must not exist. Where bytes matter, a native
@@ -120,7 +120,7 @@ $version = [string]$engine[0].version
 if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw "the workspace version '$version' is not <n>.<n>.<n>" }
 Write-Host "workspace version: $version"
 
-$programs = @('lazymkv-engine.exe', 'lazymkv-ocr.exe', 'lazymkvctl.exe')
+$programs = @('lazymkv-engine.exe', 'lazymkv-ocr.exe', 'lazymkvctl.exe', 'lazymkv-menu.exe', 'lazymkv-menu-run.exe')
 foreach ($program in $programs) {
     if (-not (Test-Path -LiteralPath (Join-Path $Bin $program) -PathType Leaf)) { throw "$Bin holds no $program" }
 }
@@ -177,7 +177,7 @@ foreach ($program in $programs) {
     Copy-Bytes (Join-Path $Bin $program) (Join-Path $treeBin $program)
 }
 
-# None of the three programs may import the Visual C++ runtime, which the zip does not carry and Windows does not
+# None of the five programs may import the Visual C++ runtime, which the zip does not carry and Windows does not
 # ship; .cargo/config.toml links it statically (the review of pull request #21 (X1)). The check reads the import
 # names as bytes, each file decoded one character per byte (ISO 8859-1), since the runner has no dumpbin on PATH.
 $latin1 = [Text.Encoding]::GetEncoding(28591)
@@ -189,7 +189,7 @@ foreach ($program in $programs) {
         }
     }
 }
-Write-Host 'bin\: none of the three programs imports VCRUNTIME140 or MSVCP140'
+Write-Host 'bin\: none of the five programs imports VCRUNTIME140 or MSVCP140'
 
 Copy-Bytes (Join-Path $repo 'LICENSE') (Join-Path $licenses 'lazymkv-LICENSE.txt')
 $noticesPath = Join-Path $repo 'crates\ctl\crate-notices.txt'

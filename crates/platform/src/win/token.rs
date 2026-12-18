@@ -21,7 +21,7 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     GetSecurityDescriptorDacl, GetTokenInformation, TokenElevation, TokenElevationType, TokenIntegrityLevel,
-    TokenLinkedToken, TokenUser, ACL, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_ELEVATION,
+    TokenLinkedToken, TokenSessionId, TokenUser, ACL, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_ELEVATION,
     TOKEN_ELEVATION_TYPE, TOKEN_INFORMATION_CLASS, TOKEN_LINKED_TOKEN, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
 };
 #[cfg(test)]
@@ -41,6 +41,14 @@ use crate::security::{ElevationType, TokenFacts};
 pub fn own_token() -> io::Result<TokenFacts> {
     // SAFETY: GetCurrentProcess takes nothing and returns a pseudo handle that needs no closing.
     facts_of_process(unsafe { GetCurrentProcess() })
+}
+
+/// This process's session (`TokenSessionId`), from its token, opened with `TOKEN_QUERY` and closed on every path.
+/// Def: the engine step's task 6. Use: `process_session`.
+pub(crate) fn own_session() -> io::Result<u32> {
+    // SAFETY: GetCurrentProcess takes nothing and returns a pseudo handle that needs no closing.
+    let token = open_token(unsafe { GetCurrentProcess() })?;
+    fixed(token.as_raw_handle(), TokenSessionId)
 }
 
 /// The facts of `token`, opened with `TOKEN_QUERY` (design parts 3.2, 3.4). Def: T3-2. Use: T3-2.
@@ -106,6 +114,23 @@ pub(crate) fn token_of_process(pid: u32) -> io::Result<TokenFacts> {
 /// The facts of the token of `process`, a handle open with at least `PROCESS_QUERY_LIMITED_INFORMATION`; the token is
 /// opened with `TOKEN_QUERY` and closed on every path.
 fn facts_of_process(process: HANDLE) -> io::Result<TokenFacts> {
+    let token = open_token(process)?;
+    token_facts(token.as_raw_handle())
+}
+
+/// The facts of the token of `process`, a handle open with at least `PROCESS_QUERY_LIMITED_INFORMATION`, and the
+/// token's session (`TokenSessionId`), from one open of the token, closed on every path (SC-2). Def: the engine step's
+/// task 3. Use: `win::user_start`.
+pub(crate) fn facts_and_session(process: HANDLE) -> io::Result<(TokenFacts, u32)> {
+    let token = open_token(process)?;
+    let facts = token_facts(token.as_raw_handle())?;
+    let session: u32 = fixed(token.as_raw_handle(), TokenSessionId)?;
+    Ok((facts, session))
+}
+
+/// The token of `process`, a handle open with at least `PROCESS_QUERY_LIMITED_INFORMATION`, opened with `TOKEN_QUERY`
+/// and owned, so that it closes on drop.
+fn open_token(process: HANDLE) -> io::Result<OwnedHandle> {
     let mut token: HANDLE = null_mut();
     // SAFETY: `process` is an open process handle, and the call writes the token's handle to `token`.
     if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
@@ -117,8 +142,7 @@ fn facts_of_process(process: HANDLE) -> io::Result<TokenFacts> {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "Windows returned no token"));
     }
     // SAFETY: `token` is the token OpenProcessToken just opened, which nothing else owns; it closes as it drops.
-    let token = unsafe { OwnedHandle::from_raw_handle(token) };
-    token_facts(token.as_raw_handle())
+    Ok(unsafe { OwnedHandle::from_raw_handle(token) })
 }
 
 /// The variable-size information `class` of `token`, read with two calls, the first for the size, into a buffer of

@@ -94,6 +94,9 @@ pub struct RolePlan<'a> {
     pub cap: Duration,
     /// The bind of the explorer and of the checker; `None` for the reader.
     pub bound: Option<Bound<'a>>,
+    /// Variables handed to the agent on top of `agent_env`'s. A pair whose name equals one of `agent_env`'s
+    /// without regard to ASCII case is left out.
+    pub env: &'a [(String, String)],
 }
 
 /// How a role ended (AD-5).
@@ -197,7 +200,7 @@ pub fn run_role_with(
     let spawn = Spawn {
         program,
         args,
-        env: agent_env(command_dir),
+        env: merge_env(agent_env(command_dir), plan.env),
         below_normal: false,
         cwd: Some(work.clone()),
         memory_limit: None,
@@ -247,6 +250,18 @@ pub fn run_role_with(
         unsettled,
         end,
     })
+}
+
+/// `base` with the pairs of `extra` after it, leaving out any pair of `extra` whose name equals a name of `base`
+/// without regard to ASCII case, so that `PATH` cannot be replaced by another spelling.
+pub fn merge_env(mut base: Vec<(String, String)>, extra: &[(String, String)]) -> Vec<(String, String)> {
+    let fixed = base.len();
+    for (name, value) in extra {
+        if !base[..fixed].iter().any(|(own, _)| own.eq_ignore_ascii_case(name)) {
+            base.push((name.clone(), value.clone()));
+        }
+    }
+    base
 }
 
 /// The variables the agent gets beside the system's usual environment (SA-8, SA-9): `PATH`, the command folder first
@@ -458,6 +473,21 @@ fn accept(role: BriefRole, work: &Path, dir: &Path) -> io::Result<RoleEnd> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merge_env_appends_the_extra_pairs_and_leaves_out_a_name_of_the_base_in_any_case() {
+        let pair = |name: &str, value: &str| (name.to_string(), value.to_string());
+        let base = vec![pair("PATH", "a"), pair("NoDefaultCurrentDirectoryInExePath", "1")];
+        let extra = [
+            pair("AGENT_KEY", "made-up"),
+            pair("Path", "x"),
+            pair("path", "y"),
+            pair("NODEFAULTCURRENTDIRECTORYINEXEPATH", "0"),
+        ];
+        let merged = merge_env(base.clone(), &extra);
+        assert_eq!(merged, [base[0].clone(), base[1].clone(), pair("AGENT_KEY", "made-up")]);
+        assert_eq!(merge_env(base.clone(), &[]), base);
+    }
     use crate::menu_run::command::{bind_explorer, read_state};
     use crate::menu_run::Profile;
     use lazymkv_core::testsupport::Scratch;
@@ -622,7 +652,7 @@ mod tests {
         let program = std::env::temp_dir().join("lazymkv-made-up-agent").to_string_lossy().into_owned();
         let command = [program, "{brief}".to_string()];
         let cap = Duration::from_secs(1);
-        let plan = RolePlan { role: BriefRole::Reader, dir: &dir, command: &command, cap, bound: None };
+        let plan = RolePlan { role: BriefRole::Reader, dir: &dir, command: &command, cap, bound: None, env: &[] };
         let slept = RefCell::new(Vec::new());
         let guard = lazymkv_platform::native_guard();
         let refused = run_role_with(&rt, &*guard, &|| false, &plan, &|time| slept.borrow_mut().push(time)).unwrap_err();

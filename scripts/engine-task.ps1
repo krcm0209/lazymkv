@@ -3,7 +3,7 @@
 # through scripts/box.sh, after a release build:
 #   scripts/box.sh cargo build --workspace --locked --release
 #   scripts/box.sh 'powershell -NoProfile -ExecutionPolicy Bypass -File scripts\engine-task.ps1 [-Data DIR] [-AcceptWritableBuild]'
-# or, to run a release zip's own tree rather than the build's three programs (pull request 7's notes, call 10):
+# or, to run a release zip's own tree rather than the build's five programs (pull request 7's notes, call 10):
 #   scripts/box.sh 'powershell -NoProfile -ExecutionPolicy Bypass -File scripts\engine-task.ps1 -Zip FILE -Sha256 HEX
 #     [-Data DIR] [-AcceptWritableBuild]'
 # where FILE is the release workflow's lazymkv-<version>-windows-x64.zip and HEX the zip's line in the SHA256SUMS the
@@ -34,16 +34,17 @@ $release = 'C:\lazymkv\target\release'
 # The trees the programs are built from and copied out of (Owner decision 13), and the run folder's parent, which a
 # writer could rename away to put its own run folder in its place (Ruling T3-24-c).
 $trees = (Split-Path $run), 'C:\lazymkv\src', 'C:\lazymkv\target'
-# lazymkv-ocr.exe, the OCR worker the engine starts (call 18; T5-R35).
-$required = 'lazymkv-engine.exe', 'lazymkvctl.exe', 'lazymkv-ocr.exe'
+# The five programs: lazymkv-ocr.exe, the OCR worker the engine starts (call 18; T5-R35), and lazymkv-menu-run.exe and
+# lazymkv-menu.exe, the runner and the menu tool agent mode's step needs beside the engine (SC-7, SC-22).
+$required = 'lazymkv-engine.exe', 'lazymkvctl.exe', 'lazymkv-ocr.exe', 'lazymkv-menu-run.exe', 'lazymkv-menu.exe'
 # SYSTEM, Administrators, and CREATOR OWNER, which grants only to whoever creates an object below.
 $trusted = 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-0'
 # Ruling W17's write rights (add a file or write data, add a folder or append, delete a child, delete, change the
 # access list, take ownership), with GENERIC_WRITE and GENERIC_ALL, which entries for what is created below carry.
 $writeMask = 0x500D0046
-# A release tree's six files, in the order Get-TreeProblem names the first one missing: the three programs, and the
-# three tools the engine finds in <its exe's folder>\..\resources (pull request 7's notes, call 10).
-$treeFiles = 'bin\lazymkv-engine.exe', 'bin\lazymkvctl.exe', 'bin\lazymkv-ocr.exe', 'resources\mkvmerge.exe', 'resources\ffprobe.exe', 'resources\ffmpeg.exe'
+# A release tree's eight files, in the order Get-TreeProblem names the first one missing: the five programs, and the
+# three tools the engine finds in <its exe's folder>\..\resources (pull request 7's notes, call 10; SC-22).
+$treeFiles = 'bin\lazymkv-engine.exe', 'bin\lazymkvctl.exe', 'bin\lazymkv-ocr.exe', 'bin\lazymkv-menu-run.exe', 'bin\lazymkv-menu.exe', 'resources\mkvmerge.exe', 'resources\ffprobe.exe', 'resources\ffmpeg.exe'
 
 # The SIDs other than $trusted that own $path, or that its access list lets write it or, for a folder, anything in it.
 function Get-Writers([string]$path) {
@@ -297,7 +298,7 @@ try {
     if (-not ($read.StartsWith('O:BA') -and ($read.EndsWith("D:PAI$aces") -or $read.EndsWith("D:P$aces")))) {
         throw "$run's access list did not read back as the protected list of design part 3.5"
     }
-    # The run folder holds either the three programs or a zip's tree, release, and, while it is checked and extracted,
+    # The run folder holds either the five programs or a zip's tree, release, and, while it is checked and extracted,
     # the zip's copy, release.zip; either deploy removes what the other left (T7-R4; pull request 7's notes, call 10).
     $problem = Get-PlantedProblem $run $required
     if ($problem) { throw $problem }

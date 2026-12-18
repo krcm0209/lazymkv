@@ -227,6 +227,20 @@ its claims are worth.
 Every start of the agent is a new process that knows nothing of the others except what the brief and the files in
 its working folder tell it. That is what makes the second reading blind.
 
+Amended 2026-12-16 (agent mode's engine step; `docs/menu-agent/step-5-engine-step.md`): steps 2 to 5 are done by a
+program of lazymkv's own, the runner `lazymkv-menu-run`, which the engine starts with the logged-on user's own rights;
+the engine does steps 1 and 6. The conditions of step 1 are checked in this order, and the first that fails ends the
+step with one line, `menu map: not made: <reason>`: the mode is on; the job has no mark of an earlier run; the job kept
+its menu files; the job has a disc ID (a map can act only with one, so a DVD or an unreadable key file gets none); a
+runtime file is named (`tool_paths.menu_runtime`); the runner, the menu tool and the text recognition worker stand
+beside the engine and the user cannot write them; the command passes its check; the runner's work folder is known; and,
+once the engine holds the one-run-at-a-time lock, the user's folder holds no folder of this job's name (the engine's own
+mark of it was lost). "A
+Java runtime is found; the containment is available" can be known only by trying, so before the agent is started the
+runner plays one session of 60 seconds and starts no agent unless it ran and left no process. Step 6 is the engine's: it
+reads back the runner's end record and the map as files of a folder the user can write, checks them, and writes
+`menu-map.json` into the job folder only when the map reads and names the job's own disc.
+
 ### 8.4 Only what can change a decision is confirmed (AD-9)
 
 The 13 maps confirmed every choice, which is most of their sessions: one check and three replays for each of about 25
@@ -289,6 +303,17 @@ What bounds it:
   failed role.
 - The program's output goes to a file in the job folder, for the user to read when a role fails.
 
+Amended 2026-12-16 (agent mode's engine step): the working folder is not inside the job's folder, because the engine's
+data folder can be written only with raised rights and the agent has the user's own. The work is in a folder of the
+user's own, `%LOCALAPPDATA%\lazymkv\menu-agent\<job>\` on Windows (`<data folder>/menu-agent/<job>/` where the engine is
+not raised), each role's work folder `run\<role>\work` in it. The program's output goes to a file in that run folder,
+not the job's, and the run folder is kept `retention_days` after the run and then removed by the next runner; the job
+folder gets only the map and three small files of the engine's own: the mark `menu-agent.json`, the plan file
+`menu-agent-plan.json` and, for a run that was stopped, the stop file `menu-agent.stop`. The agent has the user's own
+rights because the runner that starts it was started with them. The worked example is a made-up program and a made-up
+variable, not a real agent program (`docs/menu-agent/agent-harness.md`), and a setting `menu_agent_env` names the
+variables that reach the agent program, names only.
+
 ### 8.7 Time and timing
 
 - Waits are for the picture to settle or for an event, with a longest wait, as the crawler design's 7.4 says.
@@ -302,6 +327,11 @@ What bounds it:
 As the crawler design's 7.5: the menu language is the first of the user's wanted languages, region as the 13 maps
 were made, and the profile is recorded in the map.
 
+Amended 2026-12-16 (agent mode's engine step): the settings hold no list of wanted languages, region or country, and
+lazymkv's wanted languages are known only after the lookup. The player's profile is fixed at region `A`, country `us`
+and English for the menu, the audio and the subtitles, as the 13 maps were made, and it is recorded in the map. A
+setting for it is a later step.
+
 ## 9. How a job uses the map
 
 The crawler design's part 11 carries over with the agent in the crawler's place:
@@ -314,6 +344,19 @@ The crawler design's part 11 carries over with the agent in the crawler's place:
 - A replay of the job reads the job's own map and starts no agent.
 - The engine design's parts 10.3 to 15 carry over where they do not speak of a share. Its lookup of a map made ahead
   of time stays parked.
+
+Amended 2026-12-16 (agent mode's engine step): the new step is the action `MakeMenuMap`, between
+`ExtractSubtitleEvidence` and `Decide`. The map reaches Decide as the file `menu-map.json` in the job folder, which
+Decide reads on both of its input builders, and the relay hands a replay's `decide` the same file as `--menu`. The one
+line is `menu map: not made: <reason>` (every line of the step starts `menu map: `); the step adds a line when the
+runner is started, because a run takes up to three hours, and a line for the variables left out. The one note is
+`menu_map_not_used`, with the whole line as its detail; it is removed when a map is put into the job folder, and not set
+for a job that kept no menu files. A job gets one start of the runner, ever: the engine's mark `menu-agent.json` is
+written before the start, and a run is never started a second time, but what it made is kept: a map the runner finished
+is put into the job folder even when the engine stopped before it read it back (the line is `menu map: made (found after
+the engine stopped)`), and only a run that did not finish costs that job's map. A job that waits for its agent holds its
+place in the file phase, so with `file_phase_concurrency` at its default every other job's file phase waits behind it,
+up to the disc's time stop; rips of other discs go on.
 
 ## 10. How far such a map is trusted (AM-3)
 
@@ -343,6 +386,10 @@ Three programs take part, with different rights:
 | The disc's Java, in the menu runtime | Contained: writes to one folder, reads the disc's kept files and the runtime, starts nothing | None |
 | The user's agent program | The user's own rights; a time cap and a Job Object, nothing more | Whatever it needs to reach its model |
 | lazymkv (the engine, the menu tool, the builder) | As today | None for this mode |
+
+Amended 2026-12-16 (agent mode's engine step): the menu tool and the builder run inside the runner `lazymkv-menu-run`,
+which the engine starts with the logged-on user's own rights, so they have the user's ordinary rights and not the
+engine's raised ones. The engine itself is as today.
 
 - **The agent reads pictures that a disc's code drew.** A menu can show any text, so a picture can carry words aimed
   at the agent. The brief says that text in a picture is something to read and never something to do. The

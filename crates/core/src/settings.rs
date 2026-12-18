@@ -63,6 +63,138 @@ pub struct ToolPaths {
     pub ffmpeg: Option<String>,
     /// The Java runtime MakeMKV uses for Blu-ray menus (4.4; 8.3 rule 2 needs it).
     pub java: Option<String>,
+    /// The runtime file agent mode plays menus with; without it no map is made (design AD-4).
+    pub menu_runtime: Option<String>,
+}
+
+/// `menu_agent_command`: one command for every role, or one for each (AD-4). Serialises as it was read. It is read by
+/// hand (`Deserialize` below), so a setting of the wrong form says which part is wrong.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(untagged)]
+pub enum AgentCommandSetting {
+    /// One command, a program then its arguments, for every role; empty means agent mode is off.
+    One(Vec<String>),
+    /// A command for each role.
+    Roles(AgentRoleCommands),
+}
+
+impl Default for AgentCommandSetting {
+    /// Off: `One` with an empty list.
+    fn default() -> AgentCommandSetting {
+        AgentCommandSetting::One(Vec::new())
+    }
+}
+
+/// The object form of `menu_agent_command`: `explorer` is required, `checker` and `reader` fall back to it when
+/// absent; any other key is refused (AD-4).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentRoleCommands {
+    /// The explorer's program, then its arguments.
+    pub explorer: Vec<String>,
+    /// The checker's command, if it has its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checker: Option<Vec<String>>,
+    /// The reader's command, if it has its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reader: Option<Vec<String>>,
+}
+
+/// The roles of the object form, in the order a refusal names them.
+const AGENT_ROLES: [&str; 3] = ["explorer", "checker", "reader"];
+/// The longest unknown role name a refusal shows.
+const ROLE_NAME_MAX: usize = 64;
+/// A `menu_agent_command` that is neither a list nor an object.
+const AGENT_NOT_FORM: &str = "it is neither a list of text nor an object of roles";
+/// An item of the list form that is not text.
+const AGENT_ITEM_NOT_TEXT: &str = "an item of the list is not text";
+/// An object without `explorer`.
+const AGENT_NO_EXPLORER: &str = "the object has no explorer";
+
+impl<'de> serde::Deserialize<'de> for AgentCommandSetting {
+    /// Exactly what the list and the object form take (AD-4): a list of text is `One`; an object with `explorer` (a
+    /// list of text) and optionally `checker` and `reader` (a list of text, or null for none) is `Roles`. Anything else
+    /// is refused with a fixed sentence that says which part is wrong: not a list and not an object; an item of the
+    /// list, or of a role, that is not text; a role that is not a list; an object without `explorer`; an unknown role,
+    /// named only when it is printable ASCII of at most 64 characters.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<AgentCommandSetting, D::Error> {
+        use serde::de::Error;
+        use serde_json::Value;
+        let texts = |value: &Value, not_list: &str, not_text: &str| -> Result<Vec<String>, D::Error> {
+            let items = value.as_array().ok_or_else(|| D::Error::custom(not_list))?;
+            let text = |item: &Value| item.as_str().map(str::to_string).ok_or_else(|| D::Error::custom(not_text));
+            items.iter().map(text).collect()
+        };
+        // A role's command; `checker` and `reader` may be null, which is none.
+        let role = |value: Option<&Value>, name: &str| -> Result<Option<Vec<String>>, D::Error> {
+            match value {
+                None => Ok(None),
+                Some(Value::Null) if name != "explorer" => Ok(None),
+                Some(value) => {
+                    let not_text = format!("an item of {name} is not text");
+                    texts(value, &format!("{name} is not a list"), &not_text).map(Some)
+                }
+            }
+        };
+        match Value::deserialize(deserializer)? {
+            list @ Value::Array(_) => texts(&list, AGENT_NOT_FORM, AGENT_ITEM_NOT_TEXT).map(AgentCommandSetting::One),
+            Value::Object(object) => {
+                if let Some(other) = object.keys().find(|key| !AGENT_ROLES.contains(&key.as_str())) {
+                    return Err(D::Error::custom(unknown_role(other)));
+                }
+                let explorer = role(object.get("explorer"), "explorer")?;
+                let explorer = explorer.ok_or_else(|| D::Error::custom(AGENT_NO_EXPLORER))?;
+                let checker = role(object.get("checker"), "checker")?;
+                let reader = role(object.get("reader"), "reader")?;
+                Ok(AgentCommandSetting::Roles(AgentRoleCommands { explorer, checker, reader }))
+            }
+            _ => Err(D::Error::custom(AGENT_NOT_FORM)),
+        }
+    }
+}
+
+/// The refusal of an unknown role `name` of `menu_agent_command`'s object: the name shown only when it is printable
+/// ASCII of at most `ROLE_NAME_MAX` characters.
+fn unknown_role(name: &str) -> String {
+    let expected = "expected one of `explorer`, `checker`, `reader`";
+    if name.len() <= ROLE_NAME_MAX && name.bytes().all(|byte| (b' '..=b'~').contains(&byte)) {
+        format!("unknown role `{name}`, {expected}")
+    } else {
+        format!("an unknown role, {expected}")
+    }
+}
+
+impl AgentCommandSetting {
+    /// True when no explorer command is set, in either form (the ruling of the whole-branch review's fix wave): `[]`
+    /// and an object whose `explorer` is `[]` are off, whatever its other roles hold. Nothing here is a settings
+    /// problem (SC-7): the mode is on exactly when an explorer command is set.
+    pub fn is_off(&self) -> bool {
+        self.explorer().is_empty()
+    }
+
+    /// The explorer's command: the whole list for `One`, the `explorer` item for `Roles`.
+    pub fn explorer(&self) -> &[String] {
+        match self {
+            AgentCommandSetting::One(command) => command,
+            AgentCommandSetting::Roles(roles) => &roles.explorer,
+        }
+    }
+
+    /// The checker's own command; `None` for `One` and for `Roles` without one.
+    pub fn checker(&self) -> Option<&[String]> {
+        match self {
+            AgentCommandSetting::One(_) => None,
+            AgentCommandSetting::Roles(roles) => roles.checker.as_deref(),
+        }
+    }
+
+    /// The reader's own command; `None` for `One` and for `Roles` without one.
+    pub fn reader(&self) -> Option<&[String]> {
+        match self {
+            AgentCommandSetting::One(_) => None,
+            AgentCommandSetting::Roles(roles) => roles.reader.as_deref(),
+        }
+    }
 }
 
 /// Every key of spec 14 with its default (`Settings::default()` is the table's Default column), in the table's
@@ -132,9 +264,14 @@ pub struct Settings {
     /// "2.0.0": the lowest supported MakeMKV (9.1); `version_triple` reads it.
     pub makemkv_min_version: String,
     /// Empty (off): the agent mode's own and only switch (KF-1, design AD-2). A list: the program, then its
-    /// arguments. An empty list means the mode is off. Nothing starts the command yet: until the mode's later
-    /// steps ship, a set command only makes a job keep the disc's menu files.
-    pub menu_agent_command: Vec<String>,
+    /// arguments, for every role; or an object with `explorer`, `checker` and `reader` (AD-4). The mode is on exactly
+    /// when an explorer command is set: an empty list, or an object whose `explorer` is empty, is off. With the mode
+    /// on a job keeps the disc's menu files, and the engine's step MakeMenuMap has the job's menu map made by the
+    /// runner `lazymkv-menu-run`, started with the logged-on user's ordinary rights (SC-1, SC-2), which starts this
+    /// command; the map is read back into the job folder as `menu-map.json`, which Decide reads (SC-19).
+    pub menu_agent_command: AgentCommandSetting,
+    /// Empty: names of environment variables handed to the agent program; names only, never values.
+    pub menu_agent_env: Vec<String>,
     /// Auto: overrides for the external programs (spec 14 "tool paths").
     pub tool_paths: ToolPaths,
 }
@@ -171,7 +308,8 @@ impl Default for Settings {
             read_error_rate: 20,
             exit_wait_min: 30,
             makemkv_min_version: "2.0.0".to_string(),
-            menu_agent_command: Vec::new(),
+            menu_agent_command: AgentCommandSetting::default(),
+            menu_agent_env: Vec::new(),
             tool_paths: ToolPaths::default(),
         }
     }
@@ -265,8 +403,8 @@ impl Settings {
     /// absent or blank (no path component, so it is inside nothing) while keep_tuning_evidence is on; a set tuning_root
     /// inside staging_root or a library root, whatever keep_tuning_evidence says (one problem per root);
     /// file_phase_concurrency 0; scan_timeout_min, stall_timeout_s or exit_wait_min 0 (T35-R13); makemkv_min_version
-    /// not `N.N.N` (`version_triple`); menu_agent_command set with a blank first item, the program (KF-1). Empty when
-    /// valid.
+    /// not `N.N.N` (`version_triple`); menu_agent_command set (a list, or `explorer`) with a blank first
+    /// item, the program (KF-1). Empty when valid.
     /// `Settings::default().validate()` is exactly one problem, keyed `tuning_root` (spec 14's defaults turn
     /// keep_tuning_evidence on and leave tuning_root unset); `lazymkv-dev plan` prints the problems and plans with
     /// them. Spec 7, 14, Open point 21.
@@ -384,7 +522,7 @@ impl Settings {
                 ),
             ));
         }
-        if self.menu_agent_command.first().is_some_and(|program| program.trim().is_empty()) {
+        if self.menu_agent_command.explorer().first().is_some_and(|program| program.trim().is_empty()) {
             problems.push(problem(
                 "menu_agent_command",
                 "menu_agent_command is set but its first item, the program, is empty".to_string(),
@@ -476,10 +614,12 @@ mod tests {
         assert_eq!(settings.read_error_rate, 20);
         assert_eq!(settings.exit_wait_min, 30);
         assert_eq!(settings.makemkv_min_version, "2.0.0");
-        assert!(settings.menu_agent_command.is_empty());
+        assert!(settings.menu_agent_command.is_off());
+        assert!(settings.menu_agent_env.is_empty());
+        assert!(settings.tool_paths.menu_runtime.is_none());
         assert_eq!(
             settings.tool_paths,
-            ToolPaths { makemkvcon: None, mkvmerge: None, ffprobe: None, ffmpeg: None, java: None }
+            ToolPaths { makemkvcon: None, mkvmerge: None, ffprobe: None, ffmpeg: None, java: None, menu_runtime: None }
         );
     }
 
@@ -497,8 +637,9 @@ mod tests {
                 r#""jellyfin10_compat":false,"retention_days":7,"keep_tuning_evidence":true,"tuning_root":null,"#,
                 r#""file_phase_concurrency":1,"drive_settle_s":10,"drive_ready_timeout_s":120,"scan_timeout_min":30,"#,
                 r#""stall_timeout_s":300,"read_error_rate":20,"exit_wait_min":30,"makemkv_min_version":"2.0.0","#,
-                r#""menu_agent_command":[],"#,
-                r#""tool_paths":{"makemkvcon":null,"mkvmerge":null,"ffprobe":null,"ffmpeg":null,"java":null}}"#,
+                r#""menu_agent_command":[],"menu_agent_env":[],"#,
+                r#""tool_paths":{"makemkvcon":null,"mkvmerge":null,"ffprobe":null,"ffmpeg":null,"java":null,"#,
+                r#""menu_runtime":null}}"#,
             )
         );
         assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), Settings::default());
@@ -509,15 +650,102 @@ mod tests {
         let (settings, problems) =
             Settings::from_json(r#"{"keep_tuning_evidence":false,"menu_agent_command":["agent","--brief","{brief}"]}"#)
                 .unwrap();
-        assert_eq!(settings.menu_agent_command, ["agent", "--brief", "{brief}"]);
+        assert_eq!(settings.menu_agent_command.explorer(), ["agent", "--brief", "{brief}"]);
         assert_eq!(problems, vec![]);
-        for blank in [r#"[""]"#, r#"["  ","x"]"#] {
+        for blank in [r#"[""]"#, r#"["  ","x"]"#, r#"{"explorer":[""]}"#, r#"{"explorer":["  "],"reader":["x"]}"#] {
             let text = format!(r#"{{"keep_tuning_evidence":false,"menu_agent_command":{blank}}}"#);
             let (_, problems) = Settings::from_json(&text).unwrap();
             assert_eq!(problems.len(), 1);
             assert_eq!(problems[0].key, "menu_agent_command");
+            assert_eq!(problems[0].problem, "menu_agent_command is set but its first item, the program, is empty");
         }
+        let blank_helpers = concat!(
+            r#"{"keep_tuning_evidence":false,"#,
+            r#""menu_agent_command":{"explorer":["x"],"checker":[""],"reader":["  "]}}"#,
+        );
+        assert_eq!(Settings::from_json(blank_helpers).unwrap().1, vec![]);
         assert!(Settings::from_json(r#"{"menu_agent_command":"agent"}"#).is_err());
+    }
+
+    #[test]
+    fn menu_agent_command_reads_as_a_list_or_as_roles() {
+        let list = r#"{"menu_agent_command":["/opt/a/agent","{brief}"]}"#;
+        let settings: Settings = serde_json::from_str(list).unwrap();
+        assert_eq!(
+            settings.menu_agent_command,
+            AgentCommandSetting::One(vec!["/opt/a/agent".to_string(), "{brief}".to_string()])
+        );
+        assert!(!settings.menu_agent_command.is_off());
+        assert_eq!(settings.menu_agent_command.checker(), None);
+        assert_eq!(settings.menu_agent_command.reader(), None);
+        let text = serde_json::to_value(&settings.menu_agent_command).unwrap();
+        assert_eq!(text, serde_json::from_str::<serde_json::Value>(r#"["/opt/a/agent","{brief}"]"#).unwrap());
+
+        let roles = r#"{"explorer":["/opt/a/agent","{brief}"],"reader":["/opt/a/agent","--small","{brief}"]}"#;
+        let command: AgentCommandSetting = serde_json::from_str(roles).unwrap();
+        assert!(matches!(command, AgentCommandSetting::Roles(_)));
+        assert!(!command.is_off());
+        assert_eq!(command.explorer(), ["/opt/a/agent", "{brief}"]);
+        assert_eq!(command.checker(), None);
+        assert_eq!(command.reader().unwrap(), ["/opt/a/agent", "--small", "{brief}"]);
+        assert_eq!(serde_json::to_string(&command).unwrap(), roles);
+
+        assert!(serde_json::from_str::<Settings>(r#"{"menu_agent_command":{"explorer":["/opt/a/agent"],"other":[]}}"#)
+            .is_err());
+        assert!(serde_json::from_str::<Settings>(r#"{"menu_agent_command":{"checker":["/opt/a/agent"]}}"#).is_err());
+    }
+
+    #[test]
+    fn roles_with_an_empty_explorer_are_off_and_no_settings_problem() {
+        for text in [r#"{"explorer":[]}"#, r#"{"explorer":[],"checker":["/opt/a/agent","{brief}"],"reader":[]}"#] {
+            let command: AgentCommandSetting = serde_json::from_str(text).unwrap();
+            assert!(command.is_off(), "{text}");
+            let file = format!(r#"{{"keep_tuning_evidence":false,"menu_agent_command":{text}}}"#);
+            assert_eq!(Settings::from_json(&file).unwrap().1, vec![], "{text}");
+        }
+        assert!(AgentCommandSetting::default().is_off());
+        let set: AgentCommandSetting = serde_json::from_str(r#"{"explorer":["/opt/a/agent"]}"#).unwrap();
+        assert!(!set.is_off());
+    }
+
+    #[test]
+    fn a_malformed_menu_agent_command_says_which_part_is_wrong() {
+        let refused = |command: &str| {
+            Settings::from_json(&format!(r#"{{"menu_agent_command":{command}}}"#)).unwrap_err()
+        };
+        let cases = [
+            (r#""agent""#, "menu_agent_command: it is neither a list of text nor an object of roles"),
+            ("7", "menu_agent_command: it is neither a list of text nor an object of roles"),
+            (r#"["/opt/a/agent", 1]"#, "menu_agent_command: an item of the list is not text"),
+            (r#"{"explorer":["/opt/a/agent", null]}"#, "menu_agent_command: an item of explorer is not text"),
+            (r#"{"explorer":["a"],"checker":[1]}"#, "menu_agent_command: an item of checker is not text"),
+            (r#"{"explorer":["a"],"reader":"b"}"#, "menu_agent_command: reader is not a list"),
+            (r#"{"explorer":null}"#, "menu_agent_command: explorer is not a list"),
+            (r#"{"checker":["a"]}"#, "menu_agent_command: the object has no explorer"),
+            (
+                r#"{"explorer":["a"],"other":[]}"#,
+                "menu_agent_command: unknown role `other`, expected one of `explorer`, `checker`, `reader`",
+            ),
+            (
+                r#"{"explorer":["a"],"bad\u001bname":[]}"#,
+                "menu_agent_command: an unknown role, expected one of `explorer`, `checker`, `reader`",
+            ),
+        ];
+        for (command, sentence) in cases {
+            assert_eq!(refused(command), sentence, "{command}");
+        }
+        let nulls = r#"{"explorer":["/opt/a/agent"],"checker":null,"reader":null}"#;
+        let command: AgentCommandSetting = serde_json::from_str(nulls).unwrap();
+        assert_eq!((command.checker(), command.reader()), (None, None));
+        assert_eq!(serde_json::to_string(&command).unwrap(), r#"{"explorer":["/opt/a/agent"]}"#);
+    }
+
+    #[test]
+    fn an_odd_menu_agent_env_name_is_not_a_settings_problem() {
+        let (settings, problems) =
+            Settings::from_json(r#"{"keep_tuning_evidence":false,"menu_agent_env":["", "A=B", "PATH"]}"#).unwrap();
+        assert_eq!(settings.menu_agent_env, ["", "A=B", "PATH"]);
+        assert_eq!(problems, vec![]);
     }
 
     #[test]
@@ -549,7 +777,7 @@ mod tests {
     fn tool_paths_default_to_auto_and_name_each_program() {
         assert_eq!(
             ToolPaths::default(),
-            ToolPaths { makemkvcon: None, mkvmerge: None, ffprobe: None, ffmpeg: None, java: None }
+            ToolPaths { makemkvcon: None, mkvmerge: None, ffprobe: None, ffmpeg: None, java: None, menu_runtime: None }
         );
         let paths: ToolPaths = serde_json::from_str(
             r#"{"makemkvcon": "C:\\Program Files (x86)\\MakeMKV\\makemkvcon64.exe", "java": "C:\\Java\\bin\\java.exe"}"#,
@@ -563,6 +791,7 @@ mod tests {
                 ffprobe: None,
                 ffmpeg: None,
                 java: Some(r"C:\Java\bin\java.exe".to_string()),
+                menu_runtime: None,
             }
         );
         assert!(serde_json::from_str::<ToolPaths>(r#"{"vlc": "vlc.exe"}"#).is_err());

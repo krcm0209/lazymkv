@@ -244,8 +244,15 @@ writer's rules give, the format's first.
 - `disc_id_sha1`: the SHA-1 of the disc's `AACS/Unit_Key_RO.inf`, or of `AACS/DUPLICATE/Unit_Key_RO.inf` when the
   first is missing, as 40 upper-case hex digits. It is the same value as a recording's `meta.json` `disc_id`, and the
   one value lazymkv checks a map's disc by (M3-6).
-- `listing_sig`: the SHA-256 of the disc's listing, one `path|size` line per file, sorted. It is recorded and shown;
-  lazymkv does not check it.
+- `listing_sig`: a SHA-256 of the disc's listing, one `path|size` line per file. It is recorded and shown; lazymkv
+  does not check it. It comes in two forms, which give different values for one disc (found and ruled on 2026-12-16;
+  `docs/menu-agent/step-5-engine-step.md`, SC-12), so a signature is compared only with one of its own form:
+  - a map the runner `lazymkv-menu-run` makes: every file of the job's `files.json`, the paths as the listing spells
+    them, the lines sorted by their bytes, each ended by one line feed, the hash as 64 lower-case hex digits;
+  - a map made from a capture carries the capture tool's own: every file of the capture's listing, the lines in the
+    order the capture tool listed the files, joined by a line feed with none after the last, the hash as 64
+    upper-case hex digits. That order goes by the whole path without regard to letter case and is not pinned down
+    further: a plain lower-case order gives the recorded value for 12 of the 13 maps it was tried on.
 
 ## Stream numbers
 

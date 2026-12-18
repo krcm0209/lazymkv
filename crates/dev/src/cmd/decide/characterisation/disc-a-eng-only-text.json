@@ -436,12 +436,14 @@
    "exit_wait_min": 30,
    "makemkv_min_version": "2.0.0",
    "menu_agent_command": [],
+   "menu_agent_env": [],
    "tool_paths": {
     "makemkvcon": null,
     "mkvmerge": null,
     "ffprobe": null,
     "ffmpeg": null,
-    "java": null
+    "java": null,
+    "menu_runtime": null
    }
   },
   "settings_problems": [

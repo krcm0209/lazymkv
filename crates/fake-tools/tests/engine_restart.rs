@@ -698,6 +698,7 @@ fn awaiting_lookup_recreates_its_timer() {
         ("Eject", StepScript::Result(StepResult { event: Some(Event::Ejected), message: None })),
         ("Probe", StepScript::Result(StepResult { event: Some(Event::ProbeDone), message: None })),
         ("ExtractSubtitleEvidence", StepScript::Result(StepResult { event: None, message: None })),
+        ("MakeMenuMap", StepScript::Result(StepResult { event: None, message: None })),
         ("Decide", StepScript::Result(StepResult { event: Some(Event::LookupPending), message: None })),
     ];
     let h = Harness::new_scripted(steps, settings());
@@ -970,6 +971,7 @@ fn a_refused_engine_restart_in_awaiting_lookup_is_kept_and_starts_the_hourly_tim
         ("Eject", ok(Event::Ejected)),
         ("Probe", ok(Event::ProbeDone)),
         ("ExtractSubtitleEvidence", StepScript::Result(StepResult { event: None, message: None })),
+        ("MakeMenuMap", StepScript::Result(StepResult { event: None, message: None })),
         ("Decide", ok(Event::LookupPending)),
     ];
     let h = Harness::new_scripted(steps, settings());
