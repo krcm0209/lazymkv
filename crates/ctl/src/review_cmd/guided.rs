@@ -25,6 +25,14 @@ pub(super) enum Asked {
     Ended,
 }
 
+/// What the owner typed at a cut's name prompt.
+enum CutName {
+    Named(String),
+    /// Enter on an empty name: the title's question is asked again.
+    Back,
+    Ended,
+}
+
 /// What the owner typed at the last question.
 pub(super) enum Verdict {
     File,
@@ -88,7 +96,8 @@ impl Session<'_> {
                 Asked::Enter | Asked::Each => item.stands.clone(),
                 Asked::Ended => return self.nothing_changed(),
             };
-            if word != item.stands {
+            // A title with a proposal sends the word it was answered with, also one equal to what stands (T44-R7).
+            if word != item.stands || item.proposed.is_some() {
                 words.push((item.id.clone(), word.clone()));
             }
             if is_title && word == "not_wanted" {
@@ -180,7 +189,16 @@ impl Session<'_> {
             let _ = self.out.flush();
             let Some(typed) = self.read_line() else { return Asked::Ended };
             if typed.is_empty() {
-                return Asked::Enter;
+                // Enter takes the proposal the line shows (T44-R7); an item without one keeps what stands.
+                match item.proposed.as_deref().filter(|_| item.kind == ItemKind::Title) {
+                    Some("feature") => return Asked::Word("feature".to_string()),
+                    Some("cut") => match self.ask_cut_name() {
+                        CutName::Named(name) => return Asked::Word(format!("cut {name}")),
+                        CutName::Back => continue,
+                        CutName::Ended => return Asked::Ended,
+                    },
+                    _ => return Asked::Enter,
+                }
             }
             if each && typed.eq_ignore_ascii_case(review_tv::EACH_LETTER) {
                 return Asked::Each;
@@ -188,10 +206,11 @@ impl Session<'_> {
             // A title's `c` is no word of its own: the cut's name follows it (sentence 6).
             let offers_cut = item.answers.iter().any(|answer| answer == "cut");
             if item.kind == ItemKind::Title && typed.eq_ignore_ascii_case("c") && offers_cut {
-                return match self.ask_cut_name() {
-                    Some(name) => Asked::Word(format!("cut {name}")),
-                    None => Asked::Ended,
-                };
+                match self.ask_cut_name() {
+                    CutName::Named(name) => return Asked::Word(format!("cut {name}")),
+                    CutName::Back => continue,
+                    CutName::Ended => return Asked::Ended,
+                }
             }
             match review_doc::letter_word(item, &typed.to_lowercase()) {
                 Some("replace") => match self.confirm_replace(item) {
@@ -208,14 +227,18 @@ impl Session<'_> {
     }
 
     /// The name of a cut, asked (sentence 6) until the owner types one that `naming::cut_name` takes: 1 to 32
-    /// characters. The name is returned as `cut_name` gives it. None when the input ended.
-    fn ask_cut_name(&mut self) -> Option<String> {
+    /// characters. The name is given as `cut_name` gives it. Enter on an empty name goes back to the title's question
+    /// (T44-R7), for a proposed cut and a typed `c` alike.
+    fn ask_cut_name(&mut self) -> CutName {
         loop {
             let _ = writeln!(self.out, "{CUT_NAME}");
             let _ = self.out.flush();
-            let typed = self.read_line()?;
+            let Some(typed) = self.read_line() else { return CutName::Ended };
+            if typed.is_empty() {
+                return CutName::Back;
+            }
             if let Ok(name) = cut_name(&typed) {
-                return Some(name);
+                return CutName::Named(name);
             }
         }
     }

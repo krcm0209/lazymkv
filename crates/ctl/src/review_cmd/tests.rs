@@ -1050,7 +1050,8 @@ fn a_refused_refinalise_exits_1_with_the_engines_words() {
 }
 
 
-const CUT_NAME_LINE: &str = "Name of this cut, 1 to 32 characters:";
+const CUT_NAME_LINE: &str =
+    "Name of this cut, 1 to 32 characters, for example Extended Cut or Director's Cut. Enter goes back:";
 const DISCARD_LINE: &str = "Discard the job?  x discard the job   n keep it as it is     [Enter = n]";
 const SECOND: &str = "t01-00802";
 
@@ -1171,13 +1172,13 @@ fn one_title_named_on_the_command_line_keeps_the_others_as_they_stand() {
 }
 
 #[test]
-fn a_cut_name_that_is_empty_or_too_long_is_asked_again() {
+fn a_cut_name_that_is_too_long_is_asked_again() {
     let doc = titles_doc(["feature", "not_wanted"]);
     let too_long = "a".repeat(33);
-    let stdin = format!("\nc\n\n{too_long}\nExtended Cut\ny\n");
+    let stdin = format!("\nc\n{too_long}\nExtended Cut\ny\n");
     let (code, out, err, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], &stdin, true);
     assert_eq!((code, err.as_str()), (0, ""));
-    assert_eq!(out.matches(CUT_NAME_LINE).count(), 3, "{out}");
+    assert_eq!(out.matches(CUT_NAME_LINE).count(), 2, "{out}");
     assert_eq!(kinds(&requests), ["review", "review_action"]);
     let wanted = vec![(2, lazymkv_core::remembered::TitleRole::Feature), (3, the_cut())];
     assert_eq!(roles_in(&requests[1]), wanted);
@@ -1802,6 +1803,85 @@ fn a_cut_name_of_path_characters_only_is_asked_again() {
     let (code, out, _, requests) = review(&["review", JOB], &doc, vec![], "\nc\n///\n", true);
     assert_eq!((code, requests), (0, vec![review_request()]));
     assert!(out.ends_with(&format!("{CUT_NAME_LINE}\n{CUT_NAME_LINE}\nNothing was changed.\n")), "{out}");
+}
+
+/// `titles_doc` with the proposals of a held film's rivals: the first title the film, the second a cut.
+fn proposed_doc(stands: [&str; 2]) -> ReviewDoc {
+    let mut doc = titles_doc(stands);
+    doc.titles[0].items[0].proposed = Some("feature".to_string());
+    doc.titles[1].items[0].proposed = Some("cut".to_string());
+    doc
+}
+
+/// T44-R7: Enter takes the proposal; a proposed cut asks its name; the line that gives the answers again names both
+/// titles, since a proposed film is sent as a word even where it already stands.
+#[test]
+fn enter_takes_a_proposed_film_and_asks_a_proposed_cuts_name() {
+    use lazymkv_core::remembered::TitleRole;
+    let doc = proposed_doc(["feature", "feature"]);
+    let (code, out, err, requests) =
+        review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\nExtended Cut\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(roles_in(&requests[1]), vec![(2, TitleRole::Feature), (3, the_cut())]);
+    assert_eq!(out.matches(CUT_NAME_LINE).count(), 1, "{out}");
+    let one_line = format!(
+        "lazymkvctl review {JOB} --answer \"{KEY} title=feature\" --answer \"{SECOND} title=cut Extended Cut\" --yes"
+    );
+    assert!(out.contains(&format!("To give these answers again without the questions:\n{one_line}\n")), "{out}");
+    // The line, given back word for word, sends the same request.
+    let words = shell_words(&one_line);
+    let argv: Vec<&str> = words[1..].iter().map(String::as_str).collect();
+    let (code, _, err, again) = review(&argv, &doc, vec![Say::Ok(Value::Null)], "", false);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(again[1], requests[1]);
+}
+
+/// T44-R7: Enter on an empty name goes back to the title's question, which is printed again.
+#[test]
+fn enter_on_a_proposed_cuts_empty_name_goes_back_to_the_question() {
+    use lazymkv_core::remembered::TitleRole;
+    let doc = proposed_doc(["feature", "feature"]);
+    let (code, out, err, requests) =
+        review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\n\nn\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(roles_in(&requests[1]), vec![(2, TitleRole::Feature), (3, TitleRole::Ignored)]);
+    assert_eq!(out.matches(CUT_NAME_LINE).count(), 1, "{out}");
+    assert_eq!(out.matches(&review_doc::question(&doc.titles[1].items[0])).count(), 2, "{out}");
+}
+
+/// T44-R7: a typed `c` with an empty name goes back to the question too, whether or not the item has a proposal.
+#[test]
+fn a_typed_c_with_an_empty_name_asks_the_question_again() {
+    for doc in [titles_doc(["feature", "not_wanted"]), proposed_doc(["feature", "not_wanted"])] {
+        let (code, out, _, requests) = review(&["review", JOB], &doc, vec![], "f\nc\n\n", true);
+        assert_eq!((code, requests), (0, vec![review_request()]));
+        assert_eq!(out.matches(CUT_NAME_LINE).count(), 1, "{out}");
+        assert_eq!(out.matches(&review_doc::question(&doc.titles[1].items[0])).count(), 2, "{out}");
+        assert!(out.ends_with("Nothing was changed.\n"), "{out}");
+    }
+}
+
+/// An item with no proposal: Enter keeps what stands and sends no word for it, as before.
+#[test]
+fn enter_on_an_item_with_no_proposal_sends_no_word() {
+    let doc = titles_doc(["feature", "not_wanted"]);
+    let (code, out, _, requests) = review(&["review", JOB], &doc, vec![], "\n\nn\n", true);
+    assert_eq!((code, requests), (0, vec![review_request()]));
+    assert!(!out.contains("--answer"), "{out}");
+}
+
+/// T44-R7: `--answer` takes no proposal by itself: the named title's cut, the other title's role as it stands.
+#[test]
+fn answer_takes_nothing_from_a_proposal() {
+    use lazymkv_core::remembered::TitleRole;
+    let doc = proposed_doc(["feature", "feature"]);
+    let argv = ["review", JOB, "--answer", "t01-00802 title=cut Extended Cut", "--yes"];
+    let (code, _, err, requests) = review(&argv, &doc, vec![Say::Ok(Value::Null)], "", false);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(roles_in(&requests[1]), vec![(2, TitleRole::Feature), (3, the_cut())]);
+    let argv = ["review", JOB, "--answer", "t00-00801 title=not_wanted", "--yes"];
+    let (_, _, _, requests) = review(&argv, &doc, vec![Say::Ok(Value::Null)], "", false);
+    assert_eq!(roles_in(&requests[1]), vec![(2, TitleRole::Ignored), (3, TitleRole::Feature)]);
 }
 
 #[test]

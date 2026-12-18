@@ -70,7 +70,8 @@ const TITLES_UNANSWERED: &str = "which title is the film";
 /// T34-E30).
 const IDENTITY_UNANSWERED: &str = "which film this is";
 /// Sentence 6: asked after `c` at a title's question, until the typed name is one a cut can have (T34-R8).
-const CUT_NAME: &str = "Name of this cut, 1 to 32 characters:";
+const CUT_NAME: &str =
+    "Name of this cut, 1 to 32 characters, for example Extended Cut or Director's Cut. Enter goes back:";
 /// The message of exit 4 when the engine's review document is not one this lazymkvctl reads: one of another format
 /// than `review_doc::DOC_FORMAT` (T34-R16), or one that does not read as a document.
 const UNREADABLE_DOCUMENT: &str = "lazymkvctl: the engine's review document is not one this version of lazymkvctl reads";
