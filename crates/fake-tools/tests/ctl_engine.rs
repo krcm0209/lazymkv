@@ -3,8 +3,9 @@
 mod common;
 
 use common::{
-    file_with_one_subtitle, filed_with_both_subtitles, first_kept_subtitle, hold_two_subs, refiling_end,
-    remux_subtitle_tracks, subtitle_item_id, FINAL,
+    file_with_one_subtitle, filed_as_the_three_episodes, filed_with_both_subtitles, first_kept_subtitle,
+    hold_two_subs, refiling_end, remux_subtitle_tracks, subtitle_item_id, tv_harness, tv_held, FINAL,
+    SKETCHES,
 };
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::review_doc::{HeldAs, ReviewDoc};
@@ -414,6 +415,44 @@ fn review_over_the_test_pipe_takes_the_proposed_film_and_cut() {
     let review = json_of(&fs::read_to_string(harness.job_dir(&id).join("review.json")).unwrap());
     let titles = json!([{"title": 0, "role": "feature"}, {"title": 1, "role": "cut", "edition": "Extended Cut"}]);
     assert_eq!(review["overrides"]["titles"], titles, "{review}");
+}
+
+/// Phase 4 design part 11 (T44-R21) over the test pipe: `lazymkvctl review JOB` at a terminal on a TV disc copied whole
+/// and held. Enter takes the show the sheet offers, `1` is the season, and Enter on each of the nine lines takes the
+/// three suggestions and says no to the six clips. No track and no last question is asked: the answers go once after
+/// the last line, the last line printed is sentence 19, and the job extracts the three titles of episode length and
+/// files S01E01 to S01E03 under the Shows folder (and nothing under the Movies folder).
+#[test]
+fn review_over_the_test_pipe_answers_a_copied_show() {
+    let harness = tv_harness();
+    let id = tv_held(&harness);
+    harness.settle();
+    let stdin = format!("\n1\n{}", "\n".repeat(9));
+    let (code, out, err) = ctl_as(&harness, &["review", id.as_str()], stdin.as_bytes(), true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(out.lines().last(), Some("Accepted. The titles are extracted from the copy now."), "{out}");
+    assert!(out.contains("Season?  Type a number, or 0 for the specials.\n"), "{out}");
+    let each = "Each title:  Enter = as shown, or not wanted where nothing is shown";
+    assert_eq!(out.matches(each).count(), 3, "the first sheet, the sheet asked again and the questions: {out}");
+    assert!(!out.contains("File it now?") && !out.contains("Accepted. The job is queued"), "{out}");
+    let answers = "--answer \"identity=tv 900221\" --answer \"season=1\"";
+    assert!(out.contains(&format!("lazymkvctl review {id} {answers} --answer \"t00-00803 episode=3\"")), "{out}");
+    filed_as_the_three_episodes(&harness, &id);
+    // The engine took the answers as lazymkvctl serialised them: the show, the season, the three episodes, and every
+    // other title not wanted.
+    let review = json_of(&fs::read_to_string(harness.job_dir(&id).join("review.json")).unwrap());
+    let overrides = &review["overrides"];
+    assert_eq!(overrides["identity"], json!({"kind": "tv", "id": SKETCHES.id}), "{review}");
+    assert_eq!(overrides["season"], json!(1), "{review}");
+    let roles: Vec<(u64, &str)> = overrides["titles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| (entry["title"].as_u64().unwrap(), entry["role"].as_str().unwrap()))
+        .collect();
+    let mut wanted = vec![(0, "episodes"), (1, "episodes"), (2, "episodes")];
+    wanted.extend((3..=8).map(|clip| (clip, "ignored")));
+    assert_eq!(roles, wanted, "{review}");
 }
 
 /// The name the identity test searches TMDb for, and TMDb's made-up answer: one film and one TV show.

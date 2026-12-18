@@ -44,6 +44,10 @@ fn discarded(job: &str) -> String {
 const EXTRACTED: &str = "Accepted. The titles are extracted from the copy now.";
 /// Sentence 20: said at a job held after its copy when no title is given a role; nothing is sent (T36-R10).
 const NO_TITLE_ANSWERED: &str = "Not answered: which title is the film. Nothing is extracted until it is answered.";
+/// Sentence 20's show form: said at a show held after its copy when every line is answered not wanted; nothing is
+/// sent (T44-R21).
+const NO_EPISODE_ANSWERED: &str =
+    "Not answered: which titles are episodes. Nothing is extracted until one is answered.";
 /// The line after the engine's `ok` to the answers of a filed job (ruling T33-R13): the job is queued to file again.
 const REFILED: &str = "Accepted. The job is queued to file again; watch it with: lazymkvctl watch";
 /// The question after the last item's of a filed job; Enter is "not yet", and there is no discard (ruling T33-R13).
@@ -210,8 +214,8 @@ impl Session<'_> {
         self.doc.held == HeldAs::Filed
     }
 
-    /// Whether the job is held after its copy (T36-R19): only its identity and its titles are asked, and its answers
-    /// start the extraction.
+    /// Whether the job is held after its copy (T36-R19): only its identity, its season (a show's) and its titles are
+    /// asked, and its answers start the extraction.
     fn after_copy(&self) -> bool {
         self.doc.held == HeldAs::AfterCopy
     }

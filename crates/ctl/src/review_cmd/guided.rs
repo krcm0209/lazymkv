@@ -48,7 +48,9 @@ impl Session<'_> {
     /// which is asked only when an answer changes an item, and offers no discard; ruling T33-R13). A filed job that
     /// cannot be filed again is shown and not asked. A job held after its copy is asked its identity and its titles
     /// only, which are its sheet's points, and no last question: with no title answered it gets `NO_TITLE_ANSWERED`
-    /// (sentence 20) and nothing is sent, else its answers are sent (T36-R10).
+    /// (sentence 20) and nothing is sent, else its answers are sent (T36-R10). A show's copy hold is asked the show,
+    /// the season and each line by `guided_show` (T44-R21), and a film picked there is asked the film's questions
+    /// below.
     pub(super) fn guided(mut self) -> i32 {
         self.print_sheet();
         if self.filed() && self.doc.cannot_refile.is_some() {

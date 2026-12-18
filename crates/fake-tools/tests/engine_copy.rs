@@ -10,17 +10,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{approve_titles, copy_only, held_after_copy, Client};
+use common::{
+    approve_titles, copy_only, extract_dir, extracted_keys, extractions, files_under, filed_as_the_three_episodes,
+    held_after_copy, tv_harness, tv_held, wait_filed, Client, CLIP_KEYS, EPISODE_KEYS, SKETCHES, SKETCHES_STEM,
+};
 use lazymkv_clients::{record_url, season_url, TransportError};
 use lazymkv_core::job::{Action, Event, FailureClass, Held, NotifyEvent, State};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::plan::tv::SeasonSession;
-use lazymkv_core::plan::{Kind, KindSource, Mode, PlannedRole};
+use lazymkv_core::plan::{Kind, KindSource, Mode};
 use lazymkv_core::record::TuningCopy;
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::{DocTitle, HeldAs, ItemKind, ReviewDoc};
 use lazymkv_engine::testkit::Harness;
-use lazymkv_platform::{Reach, Spawn};
+use lazymkv_platform::Reach;
 use serde_json::json;
 
 /// The film's title, and the second title the copy plan offers.
@@ -62,12 +65,6 @@ fn job_id(h: &Harness, disc: &str) -> String {
     format!("{}-1", h.fingerprint(disc).to_ascii_lowercase())
 }
 
-/// Waits until `id` is Filed or Failed; the test fails, with the job's message, unless it is Filed.
-fn wait_filed(h: &Harness, id: &str) {
-    h.wait("Filed or Failed", |h| ["Filed", "Failed"].contains(&h.state_of(id).as_str()));
-    assert_eq!(h.state_of(id), "Filed", "{:?}", h.record(id).message);
-}
-
 /// Waits until `id` is held at the disposition gate, Filed or Failed, lets the engine settle, and asserts the gate.
 fn wait_gate(h: &Harness, id: &str) {
     let gate = State::NeedsReview { held: Held::DispositionGate };
@@ -75,19 +72,6 @@ fn wait_gate(h: &Harness, id: &str) {
     h.wait("held at the gate", |h| h.job_ids().iter().any(|job| job == id) && ended(h));
     h.settle();
     assert_eq!(h.record(id).state, gate, "{:?}", h.record(id).message);
-}
-
-/// The extractions the engine asked of makemkvcon: each spawn whose arguments hold `mkv` and a `file:` source.
-fn extractions(h: &Harness) -> Vec<Spawn> {
-    let extracts = |spawn: &Spawn| {
-        spawn.args.iter().any(|arg| arg == "mkv") && spawn.args.iter().any(|arg| arg.starts_with("file:"))
-    };
-    h.spawns().into_iter().filter(extracts).collect()
-}
-
-/// `<staging>/<id>/extract/<key>`, a title's extraction folder (T36-R18).
-fn extract_dir(h: &Harness, id: &str, key: &str) -> PathBuf {
-    h.staging().join(id).join("extract").join(key)
 }
 
 /// The events of the job's persisted transitions, in order.
@@ -441,8 +425,6 @@ fn the_second_disc_rips_while_the_first_is_held_after_its_copy() {
 // Phase 4 pull request 4, Task 8: a TV disc copied whole is answered, extracted and filed (design part 11; T44-R19,
 // T44-R21, T44-R23, T44-R24). Every name and ID is made up.
 
-/// The show the disc's name finds (`tv-copy-plan`'s), whose episodes run 22 minutes.
-const SKETCHES: TmdbIdentity = TmdbIdentity { kind: TmdbKind::Tv, id: 900221 };
 /// A second made-up show, which nothing of the job holds until an approval names it.
 const REVUE: TmdbIdentity = TmdbIdentity { kind: TmdbKind::Tv, id: 900228 };
 /// `REVUE`'s record: one season of four episodes.
@@ -457,40 +439,8 @@ const REVUE_SEASON: &str = r#"{"season_number":1,"episodes":[
 const SHORT_FILM: TmdbIdentity = TmdbIdentity { kind: TmdbKind::Movie, id: 900229 };
 const SHORT_FILM_RECORD: &str = r#"{"id":900229,"title":"Stand-in Short","original_title":"Stand-in Short",
     "release_date":"2015-06-07","original_language":"en","runtime":22,"external_ids":{"imdb_id":"tt0900229"}}"#;
-/// `SKETCHES`' show folder and file stem, as the Shows folder files them.
-const SKETCHES_FOLDER: &str = "Stand-in Sketches (2014) {tmdb-900221}";
-const SKETCHES_STEM: &str = "Stand-in Sketches (2014)";
-/// The keys of the three titles of episode length, by scan title 0, 1 and 2. Their playlists (00803, 00801, 00802)
-/// put title 1 first, so the suggestions are title 1, 2 and 0 as episodes 1, 2 and 3 (Review Focus 6).
-const EPISODE_KEYS: [&str; 3] = ["t00-00803", "t01-00801", "t02-00802"];
-/// The keys of the six clips of 11 minutes, scan titles 3 to 8: offered, never suggested, never extracted.
-const CLIP_KEYS: [&str; 6] = ["t03-00011", "t04-00012", "t05-00013", "t06-00014", "t07-00015", "t08-00016"];
 /// A made-up fingerprint of another disc of `SKETCHES`' season 1.
 const ANOTHER_DISC: &str = "0E0E0E0E0E0E0E0E0E0E0E0E0E0E0E0E";
-
-/// The TV disc of these tests planned and copied: `movie-direct`'s tools under `tv-copy-plan` (the scan of three
-/// titles of 22 minutes, each two clips, and six clips of 11 minutes; the name that finds `SKETCHES`) and `tv-copy`
-/// (the copy, its scan and the extractions of the three), with a Shows folder and `copy_only`'s settings.
-fn tv_harness() -> Harness {
-    let scenarios = ["movie-direct", "tv-copy-plan", "tv-copy"];
-    Harness::with_shows(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &scenarios, copy_only())
-}
-
-/// Inserts the TV disc, waits until it is held after its copy, and asserts the plan it was copied for: TV, in copy
-/// mode, with no planned title, so every title the hold offers is not wanted until answered (T36-R8, T36-R20). The
-/// job's ID.
-fn tv_held(h: &Harness) -> String {
-    let id = held_after_copy(h, "movie-direct");
-    let record = h.record(&id);
-    let plan = record.plan.as_ref().unwrap();
-    assert_eq!((plan.kind, plan.mode), (Kind::Tv, Mode::Copy));
-    let copied = "title confidence 0.60, 0 candidate titles (limit 0): whole-disc copy mode (6.3)";
-    assert!(plan.evidence.sentences.iter().any(|sentence| sentence == copied), "{:?}", plan.evidence.sentences);
-    let offered: Vec<&str> = plan.titles.iter().map(|title| title.key.as_str()).collect();
-    assert_eq!(offered, [&EPISODE_KEYS[..], &CLIP_KEYS[..]].concat());
-    assert!(plan.titles.iter().all(|title| title.role == PlannedRole::NotWanted), "{:?}", plan.titles);
-    id
-}
 
 /// A title's episodes answer in season 1.
 fn episode(title: u32, number: u32) -> serde_json::Value {
@@ -511,37 +461,6 @@ fn approve(c: &mut Client, id: &str, overrides: serde_json::Value) -> Option<Str
     }
 }
 
-/// The keys of the titles extracted, by each extraction's folder, sorted.
-fn extracted_keys(h: &Harness) -> Vec<String> {
-    let folder = |spawn: &Spawn| {
-        let last = PathBuf::from(spawn.args.last().cloned().unwrap_or_default());
-        last.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
-    };
-    let mut keys: Vec<String> = extractions(h).iter().map(folder).collect();
-    keys.sort();
-    keys
-}
-
-/// Every file below `dir`, its parts joined with '/', sorted.
-fn files_under(dir: &Path) -> BTreeSet<String> {
-    fn walk(root: &Path, dir: &Path, found: &mut BTreeSet<String>) {
-        let Ok(entries) = fs::read_dir(dir) else { return };
-        for entry in entries {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                walk(root, &path, found);
-            } else {
-                let parts = path.strip_prefix(root).unwrap().components();
-                let parts: Vec<String> = parts.map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
-                found.insert(parts.join("/"));
-            }
-        }
-    }
-    let mut found = BTreeSet::new();
-    walk(dir, dir, &mut found);
-    found
-}
-
 /// Every file of the job folder and its bytes.
 fn folder_bytes(h: &Harness, id: &str) -> BTreeMap<String, Vec<u8>> {
     let root = h.job_dir(id);
@@ -549,34 +468,6 @@ fn folder_bytes(h: &Harness, id: &str) -> BTreeMap<String, Vec<u8>> {
         let path = name.split('/').fold(root.clone(), |path, part| path.join(part));
         (name, fs::read(&path).unwrap())
     }).collect()
-}
-
-/// `SKETCHES`' file of season 1's `code` with TMDb's name of the episode, as the Shows folder holds it.
-fn sketches_file(code: &str, name: &str) -> String {
-    format!("{SKETCHES_FOLDER}/Season 01/{SKETCHES_STEM} - {code} - {name}.mkv")
-}
-
-/// The three files the suggestions file under the Shows folder.
-fn three_episodes() -> BTreeSet<String> {
-    let files = [("S01E01", "Sketch One"), ("S01E02", "Sketch Two"), ("S01E03", "Sketch Three")];
-    files.into_iter().map(|(code, name)| sketches_file(code, name)).collect()
-}
-
-/// The stored session of `show`'s `season` as a `SeasonSession`.
-fn stored_session(h: &Harness, show: i64, season: u32) -> SeasonSession {
-    let path = h.data().join("sessions").join(format!("{show}-s{season:02}.json"));
-    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
-    value.as_object_mut().unwrap().remove("format");
-    serde_json::from_value(value).unwrap()
-}
-
-/// The (episode, title) entries `fingerprint` holds in `session`, sorted.
-fn entries_of(session: &SeasonSession, fingerprint: &str) -> Vec<(u32, u32)> {
-    let held = session.assigned.iter().filter(|entry| entry.fingerprint == fingerprint);
-    let mut entries: Vec<(u32, u32)> = held.map(|entry| (entry.episode, entry.title)).collect();
-    entries.sort_unstable();
-    entries
 }
 
 /// How many times `url` was asked.
@@ -593,23 +484,6 @@ fn suggested(doc: &ReviewDoc) -> Vec<(u32, Vec<u32>)> {
     let mut found: Vec<(u32, Vec<u32>)> = lines.collect();
     found.sort();
     found
-}
-
-/// Asserts that the job `id` was filed as the three suggestions: exactly the three titles of episode length were
-/// extracted (no clip), the Shows folder holds exactly their three files, the Movies folder holds no file, and the
-/// stored session of season 1 holds the disc's episodes 1 to 3 as titles 1, 2 and 0.
-fn filed_as_the_three_episodes(h: &Harness, id: &str) {
-    wait_filed(h, id);
-    h.settle();
-    assert_eq!(extracted_keys(h), EPISODE_KEYS);
-    for key in CLIP_KEYS {
-        assert!(!extract_dir(h, id, key).exists(), "{key} was extracted");
-        assert_eq!(common::title(&h.record(id), key).attempts, 0, "{key}");
-    }
-    assert_eq!(files_under(&h.shows()), three_episodes());
-    assert_eq!(files_under(h.library()), BTreeSet::new(), "a file under the Movies folder");
-    let session = stored_session(h, SKETCHES.id, 1);
-    assert_eq!(entries_of(&session, &h.fingerprint("movie-direct")), [(1, 1), (2, 2), (3, 0)]);
 }
 
 /// Design part 11 (T44-R16 to R18, R23), Review Focus 6: a TV disc whose three titles of episode length are each a

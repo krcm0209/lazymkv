@@ -7,7 +7,7 @@
 /// The made-up menu runtime the session tool's tests start (agent mode step 4, pull request 2).
 pub mod menu;
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::fs;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -17,12 +17,15 @@ use std::time::Duration;
 
 use lazymkv_core::ipc::{read_reply, Envelope, Reply};
 use lazymkv_core::job::{Event, Held, State};
+use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+use lazymkv_core::plan::tv::SeasonSession;
+use lazymkv_core::plan::{Kind, Mode, PlannedRole};
 use lazymkv_core::record::{JobRecord, TitleRecord};
 use lazymkv_core::review_doc::{answers_of, Item, ItemKind, ReviewDoc};
 use lazymkv_core::tracks::subtitle::SubtitleTrack;
 use lazymkv_core::tracks::SubtitleRole;
 use lazymkv_engine::testkit::{ci_factor, retry_busy, Harness};
-use lazymkv_platform::{IpcConnector, Reach};
+use lazymkv_platform::{IpcConnector, Reach, Spawn};
 use lazymkv_tools::Limits;
 use serde_json::{json, Value};
 
@@ -577,4 +580,139 @@ pub fn relayed(h: &Harness, id: &str, words: &[&str]) -> (Value, Vec<String>) {
 pub fn hands_on_the_sessions(h: &Harness, id: &str, words: &[String]) -> bool {
     let at = words.iter().position(|word| word == "--sessions");
     at.is_some_and(|at| words[at + 1] == h.job_dir(id).join("sessions.json").display().to_string())
+}
+
+// The TV disc copied whole (phase 4 pull request 4, Tasks 8 and 9): its stand-ins and what a job answered with the
+// three suggestions leaves behind, which `engine_copy.rs` asserts through the IPC and `ctl_engine.rs` through
+// `lazymkvctl`.
+
+/// `SKETCHES`' show folder and file stem, as the Shows folder files them.
+pub const SKETCHES_FOLDER: &str = "Stand-in Sketches (2014) {tmdb-900221}";
+pub const SKETCHES_STEM: &str = "Stand-in Sketches (2014)";
+/// The keys of the three titles of episode length, by scan title 0, 1 and 2. Their playlists (00803, 00801, 00802)
+/// put title 1 first, so the suggestions are title 1, 2 and 0 as episodes 1, 2 and 3 (Review Focus 6).
+pub const EPISODE_KEYS: [&str; 3] = ["t00-00803", "t01-00801", "t02-00802"];
+/// The keys of the six clips of 11 minutes, scan titles 3 to 8: offered, never suggested, never extracted.
+pub const CLIP_KEYS: [&str; 6] = ["t03-00011", "t04-00012", "t05-00013", "t06-00014", "t07-00015", "t08-00016"];
+
+/// The show the disc's name finds (`tv-copy-plan`'s), whose episodes run 22 minutes.
+pub const SKETCHES: TmdbIdentity = TmdbIdentity { kind: TmdbKind::Tv, id: 900221 };
+
+/// Waits until `id` is Filed or Failed; the test fails, with the job's message, unless it is Filed.
+pub fn wait_filed(h: &Harness, id: &str) {
+    h.wait("Filed or Failed", |h| ["Filed", "Failed"].contains(&h.state_of(id).as_str()));
+    assert_eq!(h.state_of(id), "Filed", "{:?}", h.record(id).message);
+}
+
+/// The extractions the engine asked of makemkvcon: each spawn whose arguments hold `mkv` and a `file:` source.
+pub fn extractions(h: &Harness) -> Vec<Spawn> {
+    let extracts = |spawn: &Spawn| {
+        spawn.args.iter().any(|arg| arg == "mkv") && spawn.args.iter().any(|arg| arg.starts_with("file:"))
+    };
+    h.spawns().into_iter().filter(extracts).collect()
+}
+
+/// `<staging>/<id>/extract/<key>`, a title's extraction folder (T36-R18).
+pub fn extract_dir(h: &Harness, id: &str, key: &str) -> PathBuf {
+    h.staging().join(id).join("extract").join(key)
+}
+
+/// The TV disc of these tests planned and copied: `movie-direct`'s tools under `tv-copy-plan` (the scan of three
+/// titles of 22 minutes, each two clips, and six clips of 11 minutes; the name that finds `SKETCHES`) and `tv-copy`
+/// (the copy, its scan and the extractions of the three), with a Shows folder and `copy_only`'s settings.
+pub fn tv_harness() -> Harness {
+    let scenarios = ["movie-direct", "tv-copy-plan", "tv-copy"];
+    Harness::with_shows(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &scenarios, copy_only())
+}
+
+/// Inserts the TV disc, waits until it is held after its copy, and asserts the plan it was copied for: TV, in copy
+/// mode, with no planned title, so every title the hold offers is not wanted until answered (T36-R8, T36-R20). The
+/// job's ID.
+pub fn tv_held(h: &Harness) -> String {
+    let id = held_after_copy(h, "movie-direct");
+    let record = h.record(&id);
+    let plan = record.plan.as_ref().unwrap();
+    assert_eq!((plan.kind, plan.mode), (Kind::Tv, Mode::Copy));
+    let copied = "title confidence 0.60, 0 candidate titles (limit 0): whole-disc copy mode (6.3)";
+    assert!(plan.evidence.sentences.iter().any(|sentence| sentence == copied), "{:?}", plan.evidence.sentences);
+    let offered: Vec<&str> = plan.titles.iter().map(|title| title.key.as_str()).collect();
+    assert_eq!(offered, [&EPISODE_KEYS[..], &CLIP_KEYS[..]].concat());
+    assert!(plan.titles.iter().all(|title| title.role == PlannedRole::NotWanted), "{:?}", plan.titles);
+    id
+}
+
+/// The keys of the titles extracted, by each extraction's folder, sorted.
+pub fn extracted_keys(h: &Harness) -> Vec<String> {
+    let folder = |spawn: &Spawn| {
+        let last = PathBuf::from(spawn.args.last().cloned().unwrap_or_default());
+        last.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+    };
+    let mut keys: Vec<String> = extractions(h).iter().map(folder).collect();
+    keys.sort();
+    keys
+}
+
+/// Every file below `dir`, its parts joined with '/', sorted.
+pub fn files_under(dir: &Path) -> BTreeSet<String> {
+    fn walk(root: &Path, dir: &Path, found: &mut BTreeSet<String>) {
+        let Ok(entries) = fs::read_dir(dir) else { return };
+        for entry in entries {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(root, &path, found);
+            } else {
+                let parts = path.strip_prefix(root).unwrap().components();
+                let parts: Vec<String> = parts.map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
+                found.insert(parts.join("/"));
+            }
+        }
+    }
+    let mut found = BTreeSet::new();
+    walk(dir, dir, &mut found);
+    found
+}
+
+/// `SKETCHES`' file of season 1's `code` with TMDb's name of the episode, as the Shows folder holds it.
+pub fn sketches_file(code: &str, name: &str) -> String {
+    format!("{SKETCHES_FOLDER}/Season 01/{SKETCHES_STEM} - {code} - {name}.mkv")
+}
+
+/// The three files the suggestions file under the Shows folder.
+pub fn three_episodes() -> BTreeSet<String> {
+    let files = [("S01E01", "Sketch One"), ("S01E02", "Sketch Two"), ("S01E03", "Sketch Three")];
+    files.into_iter().map(|(code, name)| sketches_file(code, name)).collect()
+}
+
+/// The stored session of `show`'s `season` as a `SeasonSession`.
+pub fn stored_session(h: &Harness, show: i64, season: u32) -> SeasonSession {
+    let path = h.data().join("sessions").join(format!("{show}-s{season:02}.json"));
+    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    value.as_object_mut().unwrap().remove("format");
+    serde_json::from_value(value).unwrap()
+}
+
+/// The (episode, title) entries `fingerprint` holds in `session`, sorted.
+pub fn entries_of(session: &SeasonSession, fingerprint: &str) -> Vec<(u32, u32)> {
+    let held = session.assigned.iter().filter(|entry| entry.fingerprint == fingerprint);
+    let mut entries: Vec<(u32, u32)> = held.map(|entry| (entry.episode, entry.title)).collect();
+    entries.sort_unstable();
+    entries
+}
+
+/// Asserts that the job `id` was filed as the three suggestions: exactly the three titles of episode length were
+/// extracted (no clip), the Shows folder holds exactly their three files, the Movies folder holds no file, and the
+/// stored session of season 1 holds the disc's episodes 1 to 3 as titles 1, 2 and 0.
+pub fn filed_as_the_three_episodes(h: &Harness, id: &str) {
+    wait_filed(h, id);
+    h.settle();
+    assert_eq!(extracted_keys(h), EPISODE_KEYS);
+    for key in CLIP_KEYS {
+        assert!(!extract_dir(h, id, key).exists(), "{key} was extracted");
+        assert_eq!(title(&h.record(id), key).attempts, 0, "{key}");
+    }
+    assert_eq!(files_under(&h.shows()), three_episodes());
+    assert_eq!(files_under(h.library()), BTreeSet::new(), "a file under the Movies folder");
+    let session = stored_session(h, SKETCHES.id, 1);
+    assert_eq!(entries_of(&session, &h.fingerprint("movie-direct")), [(1, 1), (2, 2), (3, 0)]);
 }
