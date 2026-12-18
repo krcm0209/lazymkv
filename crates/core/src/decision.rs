@@ -1168,6 +1168,7 @@ mod tests {
                 discdb_matches: Vec::new(),
                 runtime: RuntimeFacts::default(),
                 sentences: Vec::new(),
+                kind_lookup_pending: false,
             },
         }
     }

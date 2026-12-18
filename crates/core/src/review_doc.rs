@@ -2641,6 +2641,7 @@ mod tests {
                 discdb_matches: vec![],
                 runtime: RuntimeFacts::default(),
                 sentences: vec![],
+                kind_lookup_pending: false,
             },
         }
     }

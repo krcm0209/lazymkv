@@ -267,6 +267,7 @@ pub fn plan_doc(ctx: &Ctx, source: &PlanSource<'_>, options: &PlanOptions) -> Re
             tmdb_pending: (found.tmdb_pending && given_record.is_none()) || found.other_tmdb_pending,
             remembered: None,
             reviewed: None,
+            kind_match_closed: false,
         },
         remembered: remembered.as_ref().map(|(_, remembered)| remembered),
         overrides: overrides.as_ref(),
