@@ -64,12 +64,14 @@ fn replay_files(job: &Path, given: &[&str]) {
     }
 }
 
-/// `head`, then the flag and path of each replay file of `given`, in design part 9.5's order.
+/// `head`, then the flag and path of each replay file of `given`, in design part 9.5's order, then the job's state.json
+/// as `--planned` (T44-R15): the jobs of this file are Filed, so their state holds a plan.
 fn built(head: &[String], job: &Path, given: &[&str]) -> Vec<String> {
     let mut words = head.to_vec();
     for (flag, name) in ["--settings", "--tmdb-search", "--tmdb-record", "--remembered"].into_iter().zip(REPLAY) {
         if given.contains(&name) { words.extend([flag.to_string(), text(job.join(name))]); }
     }
+    words.extend(["--planned".to_string(), text(job.join("state.json"))]);
     words
 }
 

@@ -194,18 +194,34 @@ fn a_lookup_pending_job_compares_its_identity_only_through_the_relays_words() {
     );
 }
 
-/// T44-R15 (Z4-33): the kind of `movie-direct`'s one-title disc comes from structure and the one fitting TMDb match.
-/// Planned with nothing pending the match gives it (`tmdb_match`, no mark), and the relay's words hold `--planned`,
-/// which changes nothing. Planned while TheDiscDB's answer is late the match could not be read: the job's plan has
-/// structure's source and the mark, and the replay, told so by `--planned`, reads no match either though the late
-/// answers are now in the folder, so the saved plan has the same source and mark and `compare-job` finds no
-/// difference.
+/// The relayed `plan` run again by the real `lazymkv-dev` on the job folder with `words` (the relay's words) minus
+/// `--planned` and its value, parsed.
+fn replayed_without_planned(h: &Harness, id: &str, words: &[String]) -> Value {
+    let at = words.iter().position(|word| word == "--planned").expect("the relay's words hold --planned");
+    let mut bare = words.to_vec();
+    bare.drain(at..=at + 1);
+    let ctx = Ctx::for_test(&h.job_dir(id));
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = lazymkv_dev::dispatch(&ctx, &bare, &mut out, &mut err);
+    assert_eq!((code, String::from_utf8(err).unwrap()), (0, String::new()), "{bare:?}");
+    serde_json::from_slice(&out).unwrap()
+}
+
+/// What a plan's JSON says of the kind's TMDb match: the kind's source, the mark and the fit.
+fn match_of(plan: &Value) -> (Value, bool, bool) {
+    let set = |key: &str| plan["evidence"][key].as_bool().unwrap_or(false);
+    (plan["kind_source"].clone(), set("kind_lookup_pending"), set("kind_match_fit"))
+}
+
+/// T44-R15, T44-E2 (Z4-33): the kind of `movie-direct`'s one-title disc comes from structure and the one fitting TMDb
+/// match. Planned with nothing pending the match is read: `tmdb_match`, the fit recorded, no mark, and the replay (which
+/// holds `--planned`) agrees. Planned while the TMDb record's first answer timed out the match could not be read: the job's
+/// plan has the earlier source and the mark; the late answer then arrives with a clean word, so the replay's own flags say
+/// nothing is pending. The relayed plan, told by `--planned`, follows the plan (same source, the mark, no fit) and
+/// `compare-job` finds no difference (it compares only the identity of such a job, so the kind is asserted on the plan's
+/// JSON); the same replay without `--planned` reads the match, so only `--planned` makes the replay follow the plan.
 #[test]
 fn a_replay_follows_the_plans_record_of_a_kind_lookup_that_was_pending() {
-    let kind_of = |plan: &Value| {
-        let evidence = &plan["evidence"]["kind_lookup_pending"];
-        (plan["kind_source"].clone(), evidence.as_bool().unwrap_or(false))
-    };
     let planned_words = |h: &Harness, id: &str, words: &[String]| {
         let state = h.job_dir(id).join("state.json").display().to_string();
         let at = words.iter().position(|word| word == "--planned");
@@ -213,28 +229,42 @@ fn a_replay_follows_the_plans_record_of_a_kind_lookup_that_was_pending() {
     };
     let (h, id) = filed_with_copy(&[], "Filed");
     let record = h.record(&id).plan.expect("a plan");
-    assert_eq!((record.kind_source, record.evidence.kind_lookup_pending), (KindSource::TmdbMatch, false));
+    assert_eq!(
+        (record.kind_source, record.evidence.kind_lookup_pending, record.evidence.kind_match_fit),
+        (KindSource::TmdbMatch, false, true)
+    );
     let (plan, decided) = outputs(&h, &id, &[KEY]);
-    let (saved_plan, _) = saved(&h, &id, &["plan", "--job", &id], "again-plan.json");
+    let (saved_plan, words) = saved(&h, &id, &["plan", "--job", &id], "again-plan.json");
     let value: Value = serde_json::from_slice(&fs::read(&saved_plan).unwrap()).unwrap();
-    assert_eq!(kind_of(&value["plan"]), (json!("tmdb_match"), false));
-    planned_words(&h, &id, &last_words(&h));
+    assert_eq!(match_of(&value["plan"]), (json!("tmdb_match"), false, true));
+    planned_words(&h, &id, &words);
     assert_eq!(compared(&h, &id, &plan, &decided, &[KEY]), no_difference());
 
-    let h = harness(&["movie-direct-lookup-late"]);
+    let h = harness(&["movie-direct-record-late"]);
     h.scan_waits_for_lookups(false);
     let (h, id) = settled(h, "Filed");
     let record = h.record(&id).plan.expect("a plan");
-    assert_eq!((record.kind_source, record.evidence.kind_lookup_pending), (KindSource::Default, true));
+    assert_eq!(
+        (record.kind_source, record.evidence.kind_lookup_pending, record.evidence.kind_match_fit),
+        (KindSource::Default, true, false),
+        "the job was planned while the record was late"
+    );
+    let status = fs::read_to_string(h.job_dir(&id).join("lookup-status.txt")).unwrap();
+    assert!(!status.contains("timeout") && status.contains("tmdb"), "the late answer arrived cleanly: {status}");
+    assert!(h.job_dir(&id).join("tmdb-record.json").is_file() || h.job_dir(&id).join("tmdb.json").is_file());
     let (plan, decided) = outputs(&h, &id, &[KEY]);
     let value: Value = serde_json::from_slice(&fs::read(&plan).unwrap()).unwrap();
-    assert_eq!(kind_of(&value["plan"]), (json!("default"), true), "the replay reads no match the plan could not");
-    planned_words(&h, &id, &only_words(&decided).to_vec());
+    assert_eq!(match_of(&value["plan"]), (json!("default"), true, false), "the replay follows the plan's record");
+    let words = only_words(&decided).to_vec();
+    planned_words(&h, &id, &words);
     let pending = "the job was planned with a lookup pending: only the plan's identity is compared (design part 12.7)";
     assert_eq!(
         compared(&h, &id, &plan, &decided, &[KEY]),
         (0, format!("{pending}\ncompare-job: no difference\n"), String::new())
     );
+    let (_, plan_words) = saved(&h, &id, &["plan", "--job", &id], "again-plan-2.json");
+    let bare = replayed_without_planned(&h, &id, &plan_words);
+    assert_eq!(match_of(&bare["plan"]), (json!("tmdb_match"), false, true), "without --planned the replay reads the match");
 }
 
 /// A job held with two English subtitle streams, reviewed with an answer for one track (no collision answer: a replay
