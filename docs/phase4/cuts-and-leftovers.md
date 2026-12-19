@@ -1,9 +1,10 @@
 # Phase 4, pull request 4: cuts and leftovers
 
 These are the notes of pull request 4 of phase 4, branch `claude/phase-4-cuts-and-leftovers`, written on 2026-12-18.
-The pull request is not opened yet as these notes are written. The branch was cut from main `bc73967` (pull request
-krcm0209/lazymkv#73). The plan is `docs/superpowers/plans/2026-12-18-phase-4-pr4-cuts-and-leftovers.md` ("the plan"),
-commit `acf6f16`, and the code head is `8b77a88`, the fix wave that followed the whole-branch review. The design is
+The pull request was opened as a draft on 2026-12-19, krcm0209/lazymkv#78. The branch was cut from main `bc73967`
+(pull request krcm0209/lazymkv#73). The plan is
+`docs/superpowers/plans/2026-12-18-phase-4-pr4-cuts-and-leftovers.md` ("the plan"), commit `acf6f16`, and the code
+head is `8b77a88`, the fix wave that followed the whole-branch review. The design is
 `docs/superpowers/specs/2026-12-15-phase-4-design.md` ("the design"), parts 9, 10 (source 3), 11, 12, 13 and 15, with
 the calls Z4-10, Z4-13, Z4-20, Z4-33 and Z4-34. The notes of the pull requests before are
 `docs/phase4/tv-on-the-sheet.md` and `docs/phase4/titles-left-out.md`. These notes are written for the owner and for
@@ -13,8 +14,9 @@ the work ran T44-E1 to T44-E8. The work was recorded in a build ledger in a git-
 everything of it that matters.
 
 The owner answered the plan's three questions on 2026-12-18 with "Yes, as recommended" (they are under "The owner's
-answers to the plan's questions"). Those answers settle the three questions, the second of which is T44-R19. Beyond
-them, none of the rulings T44-R1 to T44-R24, P1, P2 and T44-E1 to T44-E8 has been ruled on by the owner in words.
+answers to the plan's questions"). Those answers settle the three questions, the second of which is T44-R19. On
+2026-12-19 the owner read the new sheets on the stand-ins and said "Words are fine" (question 1). Beyond these, none of
+the rulings T44-R1 to T44-R24, P1, P2 and T44-E1 to T44-E8 has been ruled on by the owner in words.
 
 ## What this pull request delivers
 
@@ -415,7 +417,8 @@ Title 8 is a title the copy's scan lacks: it has no `To play:` line and takes no
 
 1. **The words** on the sheet and in the questions are those of the plan's "New sentences", with `[Enter = f]` for the
    design's `[Enter = film]`. The owner reads them on a stand-in's sheet before the pull request is marked ready; a
-   correction is its own commit (see "For the owner to check").
+   correction is its own commit. Read on 2026-12-19, as the sheets under "How each part looks to the owner" with each
+   new sentence listed: "Words are fine". No word was changed.
 2. **A copied TV disc: a title the owner does not answer is not wanted** and is not extracted, as on a copied film
    (T36-R9). Built as T44-R19.
 3. **Suggestions that move up after a typed `n`** on a TV line are left for later, not in this pull request, which
@@ -666,7 +669,8 @@ beside them the words of `--planned`'s help and two doc comments in the engine.
 
 ## For the owner to check
 
-1. **The sheets' words, on the stand-ins, before the pull request is marked ready (question 1).** They are quoted under
+1. **The sheets' words, on the stand-ins, before the pull request is marked ready (question 1): read on 2026-12-19,
+   "Words are fine".** They are quoted under
    "How each part looks to the owner": the four TMDb sentences, the rows' `the film?`, `a named cut?` and difference
    words, the question's `[Enter = f]` and `[Enter = c]`, the name prompt, sentence 16's and sentence 20's show forms,
    the line under a copied show's rows and the `To play:` lines. A correction is its own commit with tests.
@@ -809,8 +813,12 @@ env CI=1 RUSTUP_AUTO_INSTALL=0 PATH="$HOME/.cargo/bin:$PATH" LAZYMKV_OCRS_MODELS
 
 All three runs had no compiler warning and no failure, so the two known flaky tests (see "Follow-ups") passed in each.
 `scripts/phase0/check-names.sh` exits 0, and `Cargo.lock` is unchanged. The branch changes nothing under `.github`, and
-no test was added to `crates/fake-tools/tests/layer2.rs`, so `ffmpeg.yml`'s count is unchanged. CI's counts go into
-the pull request's text when it has run.
+no test was added to `crates/fake-tools/tests/layer2.rs`, so `ffmpeg.yml`'s count is unchanged.
+
+CI's first run, on `caba107` (the code of `8b77a88` with these notes), was green on all three systems: Windows 5641
+passed, 0 failed, 15 ignored; Ubuntu 5584 passed, 0 failed, 6 ignored; macOS 5534 passed, 0 failed, 6 ignored. The
+other checks passed too: the repository guards, the crate notices, the OCR models, the minimal FFmpeg build and its
+Windows smoke test, the Windows package's dry run and the code scanning.
 
 80 tests were added, net of two plan tests that were rewritten in place: 72 in Tasks 1 to 9 (the difference of the
 first two runs above) and 8 in the fix wave (the difference of the last two). By file:
