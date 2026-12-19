@@ -99,7 +99,8 @@ pub(crate) struct CommandJob {
 /// replay flags are `replay_options`' files in its order, the job's review.json as `--overrides` (phase 3 design,
 /// part 6.4), so the relayed documents read the answers the engine's Decide read, and last the job's state.json as
 /// `--again` when review.json is there too (T34-R6), so the child makes the plan again from the earlier plan as the
-/// engine's Decide does, then the job's sessions.json as `--sessions` when it is there and reads (T42-R20). A `decide`
+/// engine's Decide does, then the job's sessions.json as `--sessions` when it is there and reads (T42-R20), and last
+/// the job's state.json as `--planned` when it holds a plan, with or without answers (T44-R15). A `decide`
 /// gains the job's menu-map.json as `--menu` when the file is there, reads as Decide reads it (`read_menu_pair`) and
 /// the client's own words hold no `--menu`: a map that does not read is not used by the engine's Decide either. Def:
 /// T3-22, T5-22, P3-T7, phase 3 pull request 4 Task 14. Use: T3-22, T5-22, P3-T8.
@@ -151,6 +152,7 @@ pub(crate) fn child_words(
         ("--overrides", replay.overrides),
         ("--again", again),
         ("--sessions", replay.sessions),
+        ("--planned", replay.planned),
     ];
     for (flag, path) in flags {
         if let Some(path) = path {
@@ -692,6 +694,43 @@ mod tests {
         s.write("a-1/sessions.json", r#"{"format": "lazymkv sessions v1", "sessions": []}"#);
         assert_eq!(child_words(&plan, &job, None), Ok(child(plan_head, true)));
         assert_eq!(child_words(&decide, &job, None), Ok(child(decide_head, true)));
+    }
+
+    /// T44-R15: a job folder's state.json goes to the child as `--planned` when it holds a plan, last of the replay
+    /// flags: with no review.json it ends them, with one it follows `--again`, and a state.json with no plan gives
+    /// none.
+    #[test]
+    fn a_job_with_a_plan_gets_planned_last_in_the_childs_words() {
+        let s = Scratch::new("relay-planned");
+        s.write(&format!("a-1/{STATE_FILE}"), r#"{"plan": null}"#);
+        let folder = s.0.join("a-1");
+        let job = rooted_job(folder.clone(), false, None);
+        let plan = words(&["plan", "--job", "a-1", "--evidence", "e"]);
+        let decide = words(&["decide", "--job", "a-1", "--title", "t00-00800", "--evidence", "e"]);
+        let plan_head = vec!["plan".to_string(), text(folder.clone())];
+        let decide_head = vec!["decide".to_string(), "--rec".to_string(), text(folder.join("t00-00800"))];
+        let child = |head: &[String], answered: bool, planned: bool| {
+            let mut child = head.to_vec();
+            if answered {
+                child.extend(["--overrides".to_string(), text(folder.join(REVIEW_FILE))]);
+                child.extend(["--again".to_string(), text(folder.join(STATE_FILE))]);
+            }
+            if planned {
+                child.extend(["--planned".to_string(), text(folder.join(STATE_FILE))]);
+            }
+            child.extend(words(&["--evidence", "e"]));
+            child
+        };
+        assert_eq!(child_words(&plan, &job, None), Ok(child(&plan_head, false, false)));
+        s.write(&format!("a-1/{STATE_FILE}"), r#"{"plan": {}}"#);
+        assert_eq!(child_words(&plan, &job, None), Ok(child(&plan_head, false, true)));
+        assert_eq!(child_words(&decide, &job, None), Ok(child(&decide_head, false, true)));
+        s.write(&format!("a-1/{REVIEW_FILE}"), "{}");
+        assert_eq!(child_words(&plan, &job, None), Ok(child(&plan_head, true, true)));
+        assert_eq!(child_words(&decide, &job, None), Ok(child(&decide_head, true, true)));
+        // A state.json that does not parse is no plan: the child is not given a file it would refuse.
+        s.write(&format!("a-1/{STATE_FILE}"), "not json");
+        assert_eq!(child_words(&plan, &job, None), Ok(child(&plan_head, true, false)));
     }
 
     /// Z4-2: a sessions.json that does not read is not in the child's words, so the child and the engine read the same

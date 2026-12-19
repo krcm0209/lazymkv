@@ -4910,11 +4910,15 @@ impl Owner {
     /// identity and season with the record in hand (`review_answers`, `doc_facts`; design part 8.6), and a labels file
     /// that does not read is refused; then the approval is Some, to be taken. A job held after its copy is held too
     /// (T36-R10): right after the hold, a label is refused with sentence 15; then the answers are read as above and
-    /// checked by `review_doc::check` against the job's document, which refuses no title answer (sentence 11), a track
-    /// answer (sentence 15), answers that want no title (sentence 12) and every refusal of a title answer, and the
-    /// approval is Some, with no label entry. The answers kept are named for every title by `take_approval`
-    /// (`named_answers`). Def: phase 3 pull request 4, Task 11 (from `review_action`, T26, P3-T8). Changed: phase 3
-    /// pull request 6, Task 9; phase 4 pull request 3, Task 7.
+    /// checked by `review_doc::check` against the job's document built, as at the gate, for the answers' identity and
+    /// season with the record in hand: a film's copy sheet, or a show's (T44-R16), whose episode answers are checked
+    /// as on the show's sheet at the gate (T44-R20). It refuses no title answer (sentence 11), a track answer
+    /// (sentence 15), answers that want no title (sentence 12) and every refusal of a title answer, and the approval
+    /// is Some, with no label entry. After this, as at the gate, `review_action` asks `record_source` where the record
+    /// the answers need comes from: a film's identity is fetched each time, a show's when its record is not in hand.
+    /// The answers kept are named for every title by `take_approval` (`named_answers`): every title they do not name
+    /// is not wanted (T44-R19). Def: phase 3 pull request 4, Task 11 (from `review_action`, T26, P3-T8).
+    /// Changed: phase 3 pull request 6, Task 9; phase 4 pull request 3, Task 7; phase 4 pull request 4, Task 8.
     fn approval(
         &mut self,
         job_id: &str,
@@ -5003,9 +5007,10 @@ impl Owner {
     /// `answers` as they are saved (phase 4 design, part 8.6; T43-R11): checked again against the job's document built
     /// for their identity and season with `tmdb` (a record fetched for them) or the record in hand, then named for
     /// every title (`review_doc::naming_every_title`): on a show's sheet, every ripped title they leave out takes the
-    /// line the sheet shows; at a hold after the copy, every title they leave out is not wanted (T36-R9). On a film's
-    /// sheet held at the gate they are kept as given. Err is `local_doc`'s or `check`'s refusal. Def: phase 4 pull
-    /// request 3, Task 7 (from phase 3 pull request 6, Task 9's `approval`).
+    /// line the sheet shows; at a hold after the copy, a film's or a show's, every title they leave out is not wanted
+    /// (T36-R9, T44-R19). On a film's sheet held at the gate they are kept as given. Err is `local_doc`'s or `check`'s
+    /// refusal. Def: phase 4 pull request 3, Task 7 (from phase 3 pull request 6, Task 9's `approval`). Changed: phase
+    /// 4 pull request 4, Task 8 (words only).
     fn named_answers(&self, job_id: &str, answers: Overrides, tmdb: Option<TmdbRecord>) -> Result<Overrides, String> {
         let job = self.jobs.get(job_id).ok_or_else(|| no_job(job_id))?;
         let facts = self.doc_facts(job_id, answered_with(&answers), tmdb).ok_or_else(|| no_job(job_id))?;

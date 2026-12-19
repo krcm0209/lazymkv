@@ -1,0 +1,8 @@
+{"responses":[
+ {"args_contain":["info","disc:9999"],"stdout":"drive-list.txt"},
+ {"args_contain":["info","disc:0"],"stdout":"scan.txt","timing":"scan.txt.timing.jsonl"},
+ {"args_contain":["backup","--decrypt","disc:0"],"stdout":"copy.txt","creates":[{"dir_arg_from_end":1,"name":"BDMV/index.bdmv","copy_from":"placeholder.mkv"},{"dir_arg_from_end":1,"name":"BDMV/STREAM/00001.m2ts","copy_from":"placeholder.mkv"},{"dir_arg_from_end":1,"name":"BDMV/STREAM/00002.m2ts","copy_from":"placeholder.mkv"},{"dir_arg_from_end":1,"name":"BDMV/STREAM/00003.m2ts","copy_from":"placeholder.mkv"},{"dir_arg_from_end":1,"name":"BDMV/STREAM/00004.m2ts","copy_from":"placeholder.mkv"},{"dir_arg_from_end":1,"name":"BDMV/STREAM/00005.m2ts","copy_from":"placeholder.mkv"},{"dir_arg_from_end":1,"name":"BDMV/STREAM/00006.m2ts","copy_from":"placeholder.mkv"}]},
+ {"args_contain":["info","file:"],"stdout":"copy-scan.txt"},
+ {"args_contain":["mkv","file:","t00-00803"],"stdout":"extract.txt","creates":[{"dir_arg_from_end":1,"name":"title_t00.mkv","copy_from":"placeholder.mkv"}]},
+ {"args_contain":["mkv","file:","t01-00801"],"stdout":"extract.txt","creates":[{"dir_arg_from_end":1,"name":"title_t01.mkv","copy_from":"placeholder.mkv"}]},
+ {"args_contain":["mkv","file:","t02-00802"],"stdout":"extract.txt","creates":[{"dir_arg_from_end":1,"name":"title_t02.mkv","copy_from":"placeholder.mkv"}]}]}

@@ -166,12 +166,12 @@ fn the_relay_reads_plans_and_decides_own_flag_lists() {
     assert_eq!(
         lazymkv_dev::cmd::plan::FLAGS,
         ["--evidence", "--settings", "--tmdb-search", "--tmdb-record", "--remembered", "--overrides", "--again",
-         "--sessions"]
+         "--sessions", "--planned"]
     );
     assert_eq!(
         lazymkv_dev::cmd::decide::FLAGS,
         ["--rec", "--text", "--selection", "--settings", "--tmdb-search", "--tmdb-record", "--remembered", "--overrides",
-         "--again", "--evidence", "--menu", "--sessions"]
+         "--again", "--evidence", "--menu", "--sessions", "--planned"]
     );
 }
 

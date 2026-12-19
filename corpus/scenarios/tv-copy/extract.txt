@@ -1,0 +1,17 @@
+MSG:1005,0,1,"MakeMKV v2.0.0 win(x64-release) started","%1 started","MakeMKV v2.0.0 win(x64-release)"
+MSG:3006,0,0,"Opening files on harddrive","Opening files on harddrive"
+MSG:3307,16777216,2,"File 00803.mpls was added as title #0","File %1 was added as title #%2","00803.mpls","0"
+MSG:3307,16777216,2,"File 00801.mpls was added as title #1","File %1 was added as title #%2","00801.mpls","1"
+MSG:3307,16777216,2,"File 00802.mpls was added as title #2","File %1 was added as title #%2","00802.mpls","2"
+MSG:3307,16777216,2,"File 00011.mpls was added as title #3","File %1 was added as title #%2","00011.mpls","3"
+MSG:3307,16777216,2,"File 00012.mpls was added as title #4","File %1 was added as title #%2","00012.mpls","4"
+MSG:3307,16777216,2,"File 00013.mpls was added as title #5","File %1 was added as title #%2","00013.mpls","5"
+MSG:3307,16777216,2,"File 00014.mpls was added as title #6","File %1 was added as title #%2","00014.mpls","6"
+MSG:3307,16777216,2,"File 00015.mpls was added as title #7","File %1 was added as title #%2","00015.mpls","7"
+MSG:3307,16777216,2,"File 00016.mpls was added as title #8","File %1 was added as title #%2","00016.mpls","8"
+MSG:5011,0,0,"Operation successfully completed","Operation successfully completed"
+MSG:5015,0,0,"Saving 1 titles into directory","Saving %1 titles into directory %2","1","file://title"
+PRGV:0,32768,65536
+PRGV:0,65536,65536
+MSG:5005,0,1,"1 titles saved","%1 titles saved","1"
+MSG:5036,260,1,"Copy complete. 1 titles saved.","Copy complete. %1 titles saved.","1"

@@ -243,8 +243,10 @@ fn subtitle_streams(record: &JobRecord) -> Vec<(String, u32)> {
 /// (`retention_ended`), the day it ended, as `refinalise` refuses it then, with no further read (ruling T33-E15);
 /// otherwise what `rip_state` finds of its rip. A rip deleted early is `rip_state`'s answer from the record, before the
 /// retention is looked at (T35-R24). A held job's stays `RipCheck::Kept`. A job held after its copy gets only the
-/// saved search and each title's file to play in the copy (`clips_to_play`; none on a DVD), and no share is read: it
-/// has no staged file, no reading and no collision yet (T36-R19).
+/// saved search, the job's TMDb record and each title's file to play in the copy (`clips_to_play`; none on a DVD),
+/// and no share is read: it has no staged file, no reading and no collision yet (T36-R19). With the stored sessions
+/// the request carries (`ReviewJob`) and the record `sheet_record` gives, that is all a show's sheet after the copy
+/// needs (T44-R16 to R18). Changed: phase 4 pull request 4, Task 8 (the record named).
 fn read_evidence(job: &JobContext, scanned: &Disc, shares: &dyn ShareConnector, now_unix: u64) -> Read {
     let mut read = Read { search: job_search(&job.job_dir), tmdb: tmdb_record(job), ..Read::default() };
     let staging = configured_root(job.settings.staging_root.as_deref());

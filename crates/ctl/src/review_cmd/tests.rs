@@ -11,6 +11,7 @@ use lazymkv_core::review_doc::{
 };
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::review::ReviewReason;
+use lazymkv_core::review_tv;
 use lazymkv_core::testsupport::Scratch;
 use lazymkv_core::tracks::SubtitleRole;
 use lazymkv_dev::evidence::Ctx;
@@ -43,6 +44,8 @@ fn item(kind: ItemKind, id: String, stream: Option<u32>, stands: &str, order: Op
         order_if_kept: order,
         answers: answers.iter().map(|word| word.to_string()).collect(),
         evidence: Vec::new(),
+        proposed: None,
+        tmdb_diff: None,
     }
 }
 
@@ -1048,7 +1051,8 @@ fn a_refused_refinalise_exits_1_with_the_engines_words() {
 }
 
 
-const CUT_NAME_LINE: &str = "Name of this cut, 1 to 32 characters:";
+const CUT_NAME_LINE: &str =
+    "Name of this cut, 1 to 32 characters, for example Extended Cut or Director's Cut. Enter goes back:";
 const DISCARD_LINE: &str = "Discard the job?  x discard the job   n keep it as it is     [Enter = n]";
 const SECOND: &str = "t01-00802";
 
@@ -1169,20 +1173,20 @@ fn one_title_named_on_the_command_line_keeps_the_others_as_they_stand() {
 }
 
 #[test]
-fn a_cut_name_that_is_empty_or_too_long_is_asked_again() {
+fn a_cut_name_that_is_too_long_is_asked_again() {
     let doc = titles_doc(["feature", "not_wanted"]);
     let too_long = "a".repeat(33);
-    let stdin = format!("\nc\n\n{too_long}\nExtended Cut\ny\n");
+    let stdin = format!("\nc\n{too_long}\nExtended Cut\ny\n");
     let (code, out, err, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], &stdin, true);
     assert_eq!((code, err.as_str()), (0, ""));
-    assert_eq!(out.matches(CUT_NAME_LINE).count(), 3, "{out}");
+    assert_eq!(out.matches(CUT_NAME_LINE).count(), 2, "{out}");
     assert_eq!(kinds(&requests), ["review", "review_action"]);
     let wanted = vec![(2, lazymkv_core::remembered::TitleRole::Feature), (3, the_cut())];
     assert_eq!(roles_in(&requests[1]), wanted);
     // The input ending at the name asks nothing of the engine.
-    let (code, out, _, requests) = review(&["review", JOB], &doc, vec![], "\nc\n\n", true);
+    let (code, out, _, requests) = review(&["review", JOB], &doc, vec![], "\nc\n", true);
     assert_eq!((code, requests), (0, vec![review_request()]));
-    assert!(out.ends_with("Nothing was changed.\n"), "{out}");
+    assert!(out.ends_with(&format!("{CUT_NAME_LINE}\nNothing was changed.\n")), "{out}");
 }
 
 /// Two titles that each hold a subtitle track 9, as `two_titles_doc` has them, with each title's own question.
@@ -1541,11 +1545,15 @@ fn the_identity_is_asked_before_the_titles_and_the_tracks() {
     doc.points.splice(0..0, [identity_point(), titles]);
     doc.titles[0].items.insert(0, title);
     doc.identity.candidates = three_listed();
-    let then = vec![Say::Ok(Value::Null)];
+    // Another film picked where the titles are asked: the sheet is asked again for it (T44-E7).
+    let mut again = doc.clone();
+    again.identity.tmdb = the_film(33);
+    let then = vec![Say::Ok(value_of(&again)), Say::Ok(Value::Null)];
     let (code, out, err, requests) = review(&["review", JOB], &doc, then, "3\n\ns\nc\ny\n", true);
     assert_eq!((code, err.as_str()), (0, ""));
     assert!(out.starts_with(&review_doc::render(&doc)), "{out}");
-    let (overrides, _) = answers_in(&requests[1]);
+    assert_eq!(kinds(&requests), ["review", "review", "review_action"]);
+    let (overrides, _) = answers_in(&requests[2]);
     assert_eq!(overrides.identity, the_film(33));
     assert_eq!(overrides.subtitles.len(), 2);
     let title_at = out.find(&review_doc::question(&doc.titles[0].items[0])).unwrap();
@@ -1800,6 +1808,160 @@ fn a_cut_name_of_path_characters_only_is_asked_again() {
     let (code, out, _, requests) = review(&["review", JOB], &doc, vec![], "\nc\n///\n", true);
     assert_eq!((code, requests), (0, vec![review_request()]));
     assert!(out.ends_with(&format!("{CUT_NAME_LINE}\n{CUT_NAME_LINE}\nNothing was changed.\n")), "{out}");
+}
+
+/// `titles_doc` with the proposals of a held film's rivals: the first title the film, the second a cut.
+fn proposed_doc(stands: [&str; 2]) -> ReviewDoc {
+    let mut doc = titles_doc(stands);
+    doc.titles[0].items[0].proposed = Some("feature".to_string());
+    doc.titles[1].items[0].proposed = Some("cut".to_string());
+    doc
+}
+
+/// T44-R7: Enter takes the proposal; a proposed cut asks its name; the line that gives the answers again names both
+/// titles, since a proposed film is sent as a word even where it already stands.
+#[test]
+fn enter_takes_a_proposed_film_and_asks_a_proposed_cuts_name() {
+    use lazymkv_core::remembered::TitleRole;
+    let doc = proposed_doc(["feature", "feature"]);
+    let (code, out, err, requests) =
+        review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\nExtended Cut\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(roles_in(&requests[1]), vec![(2, TitleRole::Feature), (3, the_cut())]);
+    assert_eq!(out.matches(CUT_NAME_LINE).count(), 1, "{out}");
+    let one_line = format!(
+        "lazymkvctl review {JOB} --answer \"{KEY} title=feature\" --answer \"{SECOND} title=cut Extended Cut\" --yes"
+    );
+    assert!(out.contains(&format!("To give these answers again without the questions:\n{one_line}\n")), "{out}");
+    // The line, given back word for word, sends the same request.
+    let words = shell_words(&one_line);
+    let argv: Vec<&str> = words[1..].iter().map(String::as_str).collect();
+    let (code, _, err, again) = review(&argv, &doc, vec![Say::Ok(Value::Null)], "", false);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(again[1], requests[1]);
+}
+
+/// `proposed_doc` with the identity question open over `three_listed`, built for the plan's film 900001.
+fn proposed_with_identity() -> ReviewDoc {
+    let mut doc = proposed_doc(["feature", "feature"]);
+    doc.points.insert(0, identity_point());
+    doc.identity.candidates = three_listed();
+    doc
+}
+
+/// T44-E7: at a held film's sheet, a film picked that is not the one the sheet was built for asks the sheet again
+/// for that film, prints it, and asks the titles from it: Enter sends what the second sheet proposes. Enter at the
+/// identity question, or the sheet's own film, asks nothing again.
+#[test]
+fn another_film_picked_at_a_held_films_sheet_asks_the_sheet_again_for_it() {
+    use lazymkv_core::remembered::TitleRole;
+    let doc = proposed_with_identity();
+    // The sheet for film 11: the proposals the other way round.
+    let mut again = proposed_doc(["feature", "feature"]);
+    again.identity.tmdb = the_film(11);
+    again.titles[0].items[0].proposed = Some("cut".to_string());
+    again.titles[1].items[0].proposed = Some("feature".to_string());
+    let then = vec![Say::Ok(value_of(&again)), Say::Ok(Value::Null)];
+    let (code, out, err, requests) = review(&["review", JOB], &doc, then, "1\n\nExtended Cut\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(kinds(&requests), ["review", "review", "review_action"]);
+    assert_eq!(requests[1]["payload"], json!({"job": JOB, "all": false, "identity": {"kind": "movie", "id": 11}}));
+    assert!(out.contains(&format!("\n\n{}\n", review_doc::render(&again))), "the second sheet is printed: {out}");
+    assert_eq!(identity_in(&requests[2]), the_film(11));
+    assert_eq!(roles_in(&requests[2]), vec![(2, the_cut()), (3, TitleRole::Feature)]);
+    // The questions are the second sheet's: its proposed cut is asked first.
+    let first_question = review_doc::question(&again.titles[0].items[0]);
+    assert!(first_question.ends_with("[Enter = c]"), "{first_question}");
+    assert!(out.contains(&format!("{first_question}\n{CUT_NAME_LINE}\n")), "{out}");
+    // Enter at the identity question asks nothing again: the first sheet's proposals are sent.
+    let then = vec![Say::Ok(Value::Null)];
+    let (code, out, _, requests) = review(&["review", JOB], &doc, then, "\n\n\nExtended Cut\ny\n", true);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(kinds(&requests), ["review", "review_action"]);
+    assert_eq!(roles_in(&requests[1]), vec![(2, TitleRole::Feature), (3, the_cut())]);
+    // The sheet's own film typed again asks nothing again either.
+    let then = vec![Say::Ok(Value::Null)];
+    let (code, out, _, requests) = review(&["review", JOB], &doc, then, "movie 900001\n\n\nExtended Cut\ny\n", true);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(kinds(&requests), ["review", "review_action"]);
+    assert_eq!(roles_in(&requests[1]), vec![(2, TitleRole::Feature), (3, the_cut())]);
+}
+
+/// T44-E7: the engine's refusal of the second `review` is printed and exits 1, as on a show's sheet; nothing is sent.
+#[test]
+fn a_refused_sheet_for_another_film_exits_1_and_sends_nothing() {
+    let doc = proposed_with_identity();
+    let then = vec![Say::Error("job made-up-1 is not held")];
+    let (code, out, err, requests) = review(&["review", JOB], &doc, then, "1\n\n\ny\n", true);
+    assert_eq!((code, err), (1, "lazymkvctl: job made-up-1 is not held\n".to_string()), "{out}");
+    assert_eq!(kinds(&requests), ["review", "review"]);
+    assert!(!out.contains(ACCEPTED), "{out}");
+}
+
+/// T44-R7: Enter on an empty name goes back to the title's question, which is printed again.
+#[test]
+fn enter_on_a_proposed_cuts_empty_name_goes_back_to_the_question() {
+    use lazymkv_core::remembered::TitleRole;
+    let doc = proposed_doc(["feature", "feature"]);
+    let (code, out, err, requests) =
+        review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\n\nn\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(roles_in(&requests[1]), vec![(2, TitleRole::Feature), (3, TitleRole::Ignored)]);
+    assert_eq!(out.matches(CUT_NAME_LINE).count(), 1, "{out}");
+    assert_eq!(out.matches(&review_doc::question(&doc.titles[1].items[0])).count(), 2, "{out}");
+}
+
+/// T44-R7: a typed `c` with an empty name goes back to the question too, whether or not the item has a proposal.
+#[test]
+fn a_typed_c_with_an_empty_name_asks_the_question_again() {
+    for doc in [titles_doc(["feature", "not_wanted"]), proposed_doc(["feature", "not_wanted"])] {
+        let (code, out, _, requests) = review(&["review", JOB], &doc, vec![], "f\nc\n\n", true);
+        assert_eq!((code, requests), (0, vec![review_request()]));
+        assert_eq!(out.matches(CUT_NAME_LINE).count(), 1, "{out}");
+        assert_eq!(out.matches(&review_doc::question(&doc.titles[1].items[0])).count(), 2, "{out}");
+        assert!(out.ends_with("Nothing was changed.\n"), "{out}");
+    }
+}
+
+/// An item with no proposal: Enter keeps what stands and sends no word for it, as before.
+#[test]
+fn enter_on_an_item_with_no_proposal_sends_no_word() {
+    let doc = titles_doc(["feature", "not_wanted"]);
+    let (code, out, _, requests) = review(&["review", JOB], &doc, vec![], "\n\nn\n", true);
+    assert_eq!((code, requests), (0, vec![review_request()]));
+    assert!(!out.contains("--answer"), "{out}");
+}
+
+/// A `proposed` word this lazymkvctl does not know (from a newer engine) is no proposal: the row and the question are
+/// as for an item with none, and Enter sends no word for the title.
+#[test]
+fn an_unknown_proposed_word_is_no_proposal() {
+    let mut doc = titles_doc(["feature", "feature"]);
+    for title in &mut doc.titles {
+        title.items[0].proposed = Some("made_up_word".to_string());
+    }
+    let (code, out, err, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(!out.contains(CUT_NAME_LINE), "{out}");
+    assert_eq!(requests[1], json!({"v": 1, "type": "review_action", "id": 2,
+                                    "payload": {"job": JOB, "action": "approve"}}));
+    assert_eq!(out.matches("[Enter = leave unanswered]\n").count(), 2, "{out}");
+    let again = format!("To give these answers again without the questions:\nlazymkvctl review {JOB} --yes\n");
+    assert!(out.contains(&again), "{out}");
+}
+
+/// T44-R7: `--answer` takes no proposal by itself: the named title's cut, the other title's role as it stands.
+#[test]
+fn answer_takes_nothing_from_a_proposal() {
+    use lazymkv_core::remembered::TitleRole;
+    let doc = proposed_doc(["feature", "feature"]);
+    let argv = ["review", JOB, "--answer", "t01-00802 title=cut Extended Cut", "--yes"];
+    let (code, _, err, requests) = review(&argv, &doc, vec![Say::Ok(Value::Null)], "", false);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(roles_in(&requests[1]), vec![(2, TitleRole::Feature), (3, the_cut())]);
+    let argv = ["review", JOB, "--answer", "t00-00801 title=not_wanted", "--yes"];
+    let (_, _, _, requests) = review(&argv, &doc, vec![Say::Ok(Value::Null)], "", false);
+    assert_eq!(roles_in(&requests[1]), vec![(2, TitleRole::Ignored), (3, TitleRole::Feature)]);
 }
 
 #[test]
@@ -2615,16 +2777,240 @@ fn a_shows_sheet_held_for_a_track_alone_sends_the_track_only() {
     assert_eq!(requests[1], guided[1]);
 }
 
-/// A job held after its copy is asked its identity and its titles only (T36-R10), a TV row too: no season, and the
-/// sheet is not asked again, since its document has no show (a TV plan's copy is design part 11, pull request 4).
+/// Sentence 20's show form: said at a show's copy hold when every line is answered not wanted; nothing is sent.
+const NO_EPISODE_ANSWERED: &str =
+    "Not answered: which titles are episodes. Nothing is extracted until one is answered.";
+/// What each line takes at a show's copy hold, as the sheet and the questions say it (T44-R19).
+const EACH_TITLE_AFTER_COPY: &str = "Each title:  Enter = as shown, or not wanted where nothing is shown   a number, \
+                                     or 12-13 for two   s2e5 for another season   n not wanted";
+
+/// `doc` (a show's sheet at the gate) as the engine builds it held after the copy (T44-R16 to R22): nothing stands, no
+/// title has a final path, each names a file of the copy to play, the sentence is the copy's, and the third title is a
+/// clip the suggestions leave out.
+fn copied(mut doc: ReviewDoc) -> ReviewDoc {
+    doc.held = HeldAs::AfterCopy;
+    for (at, title) in doc.titles.iter_mut().enumerate() {
+        title.role = String::new();
+        title.final_path = None;
+        title.staged_path = Some(format!("S:/made-up/backup/BDMV/STREAM/{:05}.m2ts", at + 5));
+    }
+    let clip = doc.titles[2].episode.as_mut().unwrap();
+    (clip.episodes, clip.suggested, clip.fits, clip.file) = (Vec::new(), false, None, None);
+    let episodes = doc.points.iter_mut().find(|point| point.kind == PointKind::Titles).unwrap();
+    episodes.sentence = format!("Episodes: 3 titles are long enough to be episodes. {}", review_tv::COPIED_WHOLE_SHOW);
+    doc
+}
+
+/// The roles `copied(show_doc())`'s lines give when each is taken as shown: the clip is not wanted.
+fn as_shown_after_the_copy() -> Vec<(u32, lazymkv_core::remembered::TitleRole)> {
+    vec![(1, lazymkv_core::remembered::TitleRole::Ignored), (2, episodes_of(3, &[14])), (3, episodes_of(3, &[12, 13]))]
+}
+
+/// T44-R21, T44-R19: at a show's copy hold the show, the season and each title's line are asked, with the file of the
+/// copy to play under each row; no track and no last question is asked. Enter on a suggested line sends its
+/// episodes, Enter on a line that shows nothing sends not wanted, and the answers are one `approve` after the last
+/// line, with the show sent though it is the one the sheet shows. The last line is sentence 19.
 #[test]
-fn a_tv_row_after_the_copy_asks_no_season() {
+fn a_copied_shows_questions_are_the_show_the_season_and_each_line() {
+    let doc = copied(show_doc());
+    let (code, out, err, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\n\n\n\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(kinds(&requests), ["review", "review_action"]);
+    assert_eq!(episodes_in(&requests[1]), (Some(SHOW), Some(3), as_shown_after_the_copy()));
+    let payload = requests[1]["payload"].as_object().unwrap();
+    let mut keys: Vec<&str> = payload.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["action", "job", "overrides"]);
+    assert_eq!(out.lines().last(), Some(EXTRACTED), "{out}");
+    // The show, the season and the lines, in that order, each row with its file to play.
+    let show = doc.show.as_ref().unwrap();
+    let rows: Vec<String> = doc.titles.iter().map(|title| review_tv::episode_row(title, show)).collect();
+    assert!(rows[0].ends_with("\nTo play: S:/made-up/backup/BDMV/STREAM/00005.m2ts"), "{rows:?}");
+    let asked = format!("{EACH_TITLE_AFTER_COPY}\n{}\n", rows.join("\n"));
+    let at = |text: &str| out.find(text).unwrap_or_else(|| panic!("{text:?} is not in {out}"));
+    let (identity, season) = (out.rfind(QUESTION_4).unwrap(), out.rfind("Season?     [Enter = 3]\n").unwrap());
+    assert!(identity < season && season < at(&asked), "{out}");
+    // The sheet says what each line takes, and the questions say the same words.
+    assert_eq!(out.matches(EACH_TITLE_AFTER_COPY).count(), 2, "{out}");
+    assert!(!out.contains("This title has no suggestion"), "{out}");
+    for last in [FILE_IT_NOW_LINE, FILE_IT_OR_REMEMBER, ACCEPTED, "Which track", "Title t00-00801 ("] {
+        assert!(!out.contains(last), "{last}: {out}");
+    }
+}
+
+/// The line printed to give a copied show's answers again, run again, sends the same request.
+#[test]
+fn a_copied_shows_printed_line_sends_the_same_request() {
+    let doc = copied(show_doc());
+    let (_, out, _, guided) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\n\n\n\n", true);
+    let line = printed_line(&out);
+    assert_eq!(
+        line,
+        format!(
+            "lazymkvctl review {JOB} --answer \"identity=tv 900401\" --answer \"season=3\" --answer \"t00-00801 \
+             episode=12-13\" --answer \"t01-00802 episode=14\" --answer \"t02-00803 episode=not_wanted\" --yes"
+        )
+    );
+    let words = shell_words(&line);
+    let argv: Vec<&str> = words[1..].iter().map(String::as_str).collect();
+    let (code, out, err, requests) = review(&argv, &doc, vec![Say::Ok(Value::Null)], "", false);
+    assert_eq!((code, err.as_str(), out.as_str()), (0, "", format!("{EXTRACTED}\n").as_str()));
+    assert_eq!(requests[1], guided[1]);
+}
+
+/// T44-E8: the one-line form at a show's copy hold sends only what was typed: with no `identity=` the request carries
+/// no identity, though the guided questions would send the sheet's show.
+#[test]
+fn a_copied_shows_one_line_form_without_an_identity_sends_none() {
+    let doc = copied(show_doc());
+    let argv = ["review", JOB, "--answer", "season=3", "--answer", "t00-00801 episode=12-13", "--answer",
+                "t01-00802 episode=14", "--answer", "t02-00803 episode=not_wanted", "--yes"];
+    let (code, out, err, requests) = review(&argv, &doc, vec![Say::Ok(Value::Null)], "", false);
+    assert_eq!((code, err.as_str(), out.as_str()), (0, "", format!("{EXTRACTED}\n").as_str()));
+    assert_eq!(kinds(&requests), ["review", "review_action"]);
+    assert_eq!(episodes_in(&requests[1]), (None, Some(3), as_shown_after_the_copy()));
+    assert!(requests[1]["payload"]["overrides"]["identity"].is_null(), "{}", requests[1]);
+}
+
+/// A typed number, another season and `n` are sent as typed, also on the clip's line.
+#[test]
+fn a_copied_shows_typed_answers_are_sent_as_typed() {
+    use lazymkv_core::remembered::TitleRole;
+    let doc = copied(show_doc());
+    let (code, out, err, requests) =
+        review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\n16\nn\ns2e5\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let typed = vec![(1, episodes_of(2, &[5])), (2, TitleRole::Ignored), (3, episodes_of(3, &[16]))];
+    assert_eq!(episodes_in(&requests[1]), (Some(SHOW), Some(3), typed));
+    assert_eq!(out.lines().last(), Some(EXTRACTED), "{out}");
+}
+
+/// Design part 8.2 at a copy hold: another show and season ask the sheet again with them, the new sheet is printed,
+/// and its lines are answered; the show sent is the one picked.
+#[test]
+fn a_copied_shows_sheet_is_asked_again_for_another_show_and_season() {
+    let mut doc = copied(show_doc());
+    doc.show.as_mut().unwrap().season = Some(1);
+    let again = copied(other_show_doc());
+    let then = vec![Say::Ok(value_of(&again)), Say::Ok(Value::Null)];
+    let (code, out, err, requests) = review(&["review", JOB], &doc, then, "2\n3\n\n\n\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(kinds(&requests), ["review", "review", "review_action"]);
+    let asked = json!({"job": JOB, "all": false, "identity": {"kind": "tv", "id": 900402}, "season": 3});
+    assert_eq!(requests[1]["payload"], asked);
+    let printed = format!("Season?     [Enter = 1]\n\n{}\n", review_doc::render(&again));
+    assert!(out.contains(&printed), "{out}");
+    assert_eq!(episodes_in(&requests[2]), (Some(OTHER_SHOW), Some(3), as_shown_after_the_copy()));
+    assert_eq!(out.lines().last(), Some(EXTRACTED), "{out}");
+}
+
+/// The sheet's own show is sent when no identity question was asked, and when Enter at the question has no default.
+#[test]
+fn a_copied_shows_own_show_is_sent_when_no_identity_was_answered() {
+    let mut doc = copied(show_doc());
+    doc.points.retain(|point| point.kind != PointKind::Identity);
+    let (code, out, err, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\n\n\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(!out.contains(QUESTION_4), "{out}");
+    assert_eq!(episodes_in(&requests[1]), (Some(SHOW), Some(3), as_shown_after_the_copy()));
+    let mut doc = copied(show_doc());
+    doc.identity.default = None;
+    let (code, out, err, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\n\n\n\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(episodes_in(&requests[1]), (Some(SHOW), Some(3), as_shown_after_the_copy()));
+}
+
+/// T44-R21: no track is asked at a show's copy hold, whatever the document holds, and none is sent.
+#[test]
+fn a_copied_show_is_asked_no_track() {
+    let doc = copied(grouped_doc());
+    assert!(doc.points.iter().any(|point| point.kind == PointKind::Subtitles && point.answerable));
+    let (code, out, err, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\n\n\n\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(kinds(&requests), ["review", "review_action"]);
+    assert_eq!(answers_in(&requests[1]).0.subtitles, Vec::new());
+    assert_eq!(episodes_in(&requests[1]), (Some(SHOW), Some(3), as_shown_after_the_copy()));
+    assert_eq!(out.lines().last(), Some(EXTRACTED), "{out}");
+    assert!(!out.contains(&review_doc::group_question(&doc.titles[0].items[1])), "{out}");
+}
+
+/// Sentence 20's show form: every line answered not wanted, by `n` or by Enter on a line that shows nothing, says so
+/// and sends nothing. The input ending in the middle of the lines sends nothing either.
+#[test]
+fn every_line_of_a_copied_show_answered_n_sends_nothing() {
+    let mut doc = copied(show_doc());
+    for stdin in ["\n\nn\nn\n\n", "\n\nn\nN\nn\n"] {
+        let (code, out, err, requests) = review(&["review", JOB], &doc, vec![], stdin, true);
+        assert_eq!((code, err.as_str()), (0, ""), "{stdin:?}: {out}");
+        assert_eq!(requests, vec![review_request()], "{stdin:?}");
+        assert!(out.ends_with(&format!("{NO_EPISODE_ANSWERED}\n")), "{stdin:?}: {out}");
+        assert!(!out.contains(NO_TITLE_ANSWERED) && !out.contains(EXTRACTED), "{stdin:?}: {out}");
+    }
+    // A line with a suggestion left to Enter is an episode answer: that is sent.
+    let (_, _, _, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\nn\n\n\n", true);
+    assert_eq!(kinds(&requests), ["review", "review_action"]);
+    // Every line empty, Enter on each: nothing shown anywhere, so every line is not wanted.
+    for title in doc.titles.iter_mut() {
+        let line = title.episode.as_mut().unwrap();
+        (line.episodes, line.suggested, line.fits, line.file) = (Vec::new(), false, None, None);
+    }
+    let (code, out, err, requests) = review(&["review", JOB], &doc, vec![], "\n\n\n\n\n", true);
+    assert_eq!((code, err.as_str(), requests), (0, "", vec![review_request()]), "{out}");
+    assert!(out.ends_with(&format!("{NO_EPISODE_ANSWERED}\n")), "{out}");
+    // The input ending in the middle of the lines sends nothing.
+    let (code, out, _, requests) = review(&["review", JOB], &doc, vec![], "\n\n\n", true);
+    assert_eq!((code, requests), (0, vec![review_request()]));
+    assert!(out.ends_with("Nothing was changed.\n"), "{out}");
+}
+
+/// A film picked at the identity question of a show's copy hold leads to the film's copy questions as they are: the
+/// sheet is asked again with the film, no season is asked, and the film's titles are answered and sent with it.
+#[test]
+fn a_film_picked_at_a_copied_shows_identity_question_leads_to_the_films_copy_questions() {
+    use lazymkv_core::remembered::TitleRole;
+    let doc = copied(show_doc());
+    let films = copy_hold_doc();
+    let then = vec![Say::Ok(value_of(&films)), Say::Ok(Value::Null)];
+    let (code, out, err, requests) = review(&["review", JOB], &doc, then, "3\nf\n\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(kinds(&requests), ["review", "review", "review_action"]);
+    let asked = json!({"job": JOB, "all": false, "identity": {"kind": "movie", "id": 900403}});
+    assert_eq!(requests[1]["payload"], asked);
+    assert_eq!(roles_in(&requests[2]), vec![(2, TitleRole::Feature)]);
+    assert_eq!(identity_in(&requests[2]), the_film(900403));
+    assert_eq!(out.matches("Season?").count(), review_doc::render(&doc).matches("Season?").count(), "{out}");
+    for each in films.titles.iter().flat_map(|title| &title.items) {
+        assert_eq!(out.matches(&review_doc::question(each)).count(), 1, "{out}");
+    }
+    // Only the first sheet says what a show's lines take: no line of it is asked, and nothing asks "File it now?".
+    let on_the_sheet = review_doc::render(&doc).matches(EACH_TITLE_AFTER_COPY).count();
+    assert_eq!(out.matches(EACH_TITLE_AFTER_COPY).count(), on_the_sheet);
+    assert!(!out.contains(FILE_IT_NOW_LINE), "{out}");
+    assert_eq!(out.lines().last(), Some(EXTRACTED), "{out}");
+    // Nothing answered of the film's titles says sentence 20 as it is, and sends nothing.
+    let then = vec![Say::Ok(value_of(&films))];
+    let (code, out, _, requests) = review(&["review", JOB], &doc, then, "3\n\n\n", true);
+    assert_eq!((code, kinds(&requests)), (0, vec!["review", "review"]));
+    assert!(out.ends_with(&format!("{NO_TITLE_ANSWERED}\n")), "{out}");
+}
+
+/// A TV row picked on a copy hold whose sheet has no show asks its season and the sheet again, as at the gate
+/// (T44-R16: the document has a show once the identity is a show), then the lines of the new sheet.
+#[test]
+fn a_tv_row_after_the_copy_asks_its_season_and_the_sheet_again() {
     let mut doc = identity_doc(three_listed());
     (doc.held, doc.tv) = (HeldAs::AfterCopy, true);
-    let (code, out, err, requests) = review(&["review", JOB], &doc, vec![], "2\n", true);
+    let again = copied(show_doc());
+    let then = vec![Say::Ok(value_of(&again)), Say::Ok(Value::Null)];
+    let (code, out, err, requests) = review(&["review", JOB], &doc, then, "2\n3\n\n\n\n", true);
     assert_eq!((code, err.as_str()), (0, ""), "{out}");
-    assert_eq!(requests, vec![review_request()]);
-    assert!(!out.lines().any(|line| line.starts_with("Season?")), "{out}");
+    assert_eq!(kinds(&requests), ["review", "review", "review_action"]);
+    assert!(out.contains("Season?  Type a number, or 0 for the specials.\n"), "{out}");
+    let asked = json!({"job": JOB, "all": false, "identity": {"kind": "tv", "id": 22}, "season": 3});
+    assert_eq!(requests[1]["payload"], asked);
+    let tv = TmdbIdentity { kind: TmdbKind::Tv, id: 22 };
+    assert_eq!(episodes_in(&requests[2]), (Some(tv), Some(3), as_shown_after_the_copy()));
+    assert_eq!(out.lines().last(), Some(EXTRACTED), "{out}");
 }
 
 /// A group whose first title is answered not wanted is asked with the first wanted title's track, and its answer is
