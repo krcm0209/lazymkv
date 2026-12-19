@@ -8,7 +8,7 @@ program, the driver `menu-drive.exe`, with libbluray, libudfread and FreeType li
 Java archives (the design, part 7). "The earlier Windows trial" ("the trial") is agent mode's Windows step, which
 built the driver by hand on the development machine and replayed 317 of 317 entries with it on the Windows machine;
 its code is on a branch that was never published. "Ruling" below means a decision with its reason. The plan's
-rulings are named MR1-R1 to MR1-R17; the rulings made while building are named MR1-E1 to MR1-E13 in their own place
+rulings are named MR1-R1 to MR1-R17; the rulings made while building are named MR1-E1 to MR1-E16 in their own place
 below.
 
 Nothing of this step reaches a release. It ends, as the design's part 15 says, with two equal builds, their hashes,
@@ -171,7 +171,7 @@ the built values are not inputs, and both runs' logs print it.
 | Workflow run | [50396220376](https://github.com/krcm0209/lazymkv/actions/runs/50396220376) | [50398003445](https://github.com/krcm0209/lazymkv/actions/runs/50398003445) |
 | Commit | `b251172`, the first push | `4594873`, which records the three values in the manifest |
 | Runner image | `ubuntu-24.04`, image version 20261129.29.1 | a fresh hosted runner, the same image version |
-| The build job | 83 seconds | 103 seconds |
+| The build job, by the job's start and end times | 83 seconds | 103 seconds |
 | The two builds | byte-identical | byte-identical |
 | `gate.sh menu-runtime-hashes` | printed the three values and `not recorded yet`, exit 0 | silent, exit 0: this machine built the recorded bytes |
 | The smoke job on `windows-latest` | status 64; `JHOST prober ok`, `JHOST winsock ok`, `JHOST iftable ok`, the usage line | the same |
@@ -183,7 +183,18 @@ toolchain or another image.
 
 The FFmpeg workflow ran on `b251172` too, because the manifest changed
 ([50396220004](https://github.com/krcm0209/lazymkv/actions/runs/50396220004)), and passed with its recorded hashes
-unchanged. Its run on `4594873` and the draft pull request's CI had not ended when these notes were written.
+unchanged. On `4594873`, three more runs passed:
+
+- the FFmpeg workflow, with its recorded hashes unchanged:
+  [50398003341](https://github.com/krcm0209/lazymkv/actions/runs/50398003341);
+- the pull request's CI, with the three test jobs on Windows, Ubuntu and macOS, and the crate notices, OCR models
+  and repository guards jobs: [50398006728](https://github.com/krcm0209/lazymkv/actions/runs/50398006728);
+- the Release workflow's dry run on the pull request, with FFmpeg's build and smoke run and the Windows package's
+  dry run (the publish job is skipped on a pull request):
+  [50398006796](https://github.com/krcm0209/lazymkv/actions/runs/50398006796).
+
+The build job's times in the table are the job's own start and end times as the run's page gives them; by the log's
+first and last time stamps, the job's steps took 81 and 101 seconds.
 
 ## The compiler support library's notice (the design's first open point)
 
@@ -292,14 +303,19 @@ before compression; and `licenses\` gaining six small files or a few more.
   Which of them step 4 puts into `licenses\` is step 4's.
 - **The whole out folder** is 3,174,950 bytes, `java-entries.txt` and `inputs-sha256.txt` included.
 
+Part 14 also counts the launcher, whose size it gives as not known yet, and the two source archives attached beside
+the zip (libbluray's 0.5 MiB and FreeType's 2.6 MiB). Neither is built or attached by this step: the launcher is a
+later step's and the source archives are step 4's, so they are not compared here.
+
 ## What the first run showed that the plan did not expect
 
 - **It passed at the first try.** The plan had a table of seven likely failures (its Task 7); none of them happened,
   in either run.
-- **A build takes under two minutes.** Run 1's first build, by its log's group times: installing the pinned packages
-  21 s, fetching and unpacking 2 s, FreeType 8 s, libbluray with its Java part 10 s, the driver 1 s, the repack 3 s;
-  the whole first build 45 s, and the second 26 s, since the packages are installed already. The job's limit is 60
-  minutes.
+- **A build takes under two minutes.** Run 1's first build, by its log's group times rounded to whole seconds:
+  installing the pinned packages
+  21 s, fetching and unpacking 2 s, FreeType 8 s, libbluray with its Java part 10 s, the driver 1 s, the repack
+  3 s; the whole first build 45 s, and the second 26 s, since the packages are installed already. The job's limit is
+  60 minutes.
 - **The log does not hold the copyright file's lines**, which the plan had assumed; they were quoted from the
   artifact (see the first open point above).
 - **The trial's libbluray tree holds meson's lock file**, `contrib/.wraplock` (see the second open point above).
@@ -307,7 +323,7 @@ before compression; and `licenses\` gaining six small files or a few more.
 - **The Java archives' classes are all byte-equal to the trial's**, although the trial's were built by another Java
   update and another Ant. The plan had left this open.
 
-## Rulings made while building (MR1-E1 to MR1-E13), not yet ruled on by the owner
+## Rulings made while building (MR1-E1 to MR1-E16), not yet ruled on by the owner
 
 Each is the builder's, as built, with its reason. The owner has not ruled on any of them.
 
@@ -350,15 +366,37 @@ Each is the builder's, as built, with its reason. The owner has not ruled on any
 - **MR1-E13 (the quotation added later).** The plan assumed the run's log would print the copyright file's lines;
   it does not. The notes were first written without the quotation, and it was added in its own commit after the
   owner allowed the artifact's download on 2026-12-18 (see the first open point above).
+- **MR1-E14 (how much is quoted).** The notes quote the paragraph that names the exception for libgcc and the
+  exception's heading, not its whole text: the plan asks for the lines that name it, and the whole text is in the
+  artifact's file.
+- **MR1-E15 (the inputs digest is left as it is in this step).** The two gaps the review found (no boundary between
+  the files; `SOURCES` left to the environment) go to step 2's plan, before `verified` is first recorded: MR1-R13's
+  wording is the owner's approved ruling, two runs confirmed the digest as it is, and nothing is tied to it yet. If
+  wrong: step 2 carries one small script change and one more CI run before its proof.
+- **MR1-E16 (the review's other points).** The three small points of `build.sh` are left as built, with the reasons
+  given in "The review before the merge" below; the gate's list of names goes to step 4, and the entry list and the
+  driver's two code points to step 2 or 3 (see "What step 2 takes from this one").
 
-### Open small points
+### The review before the merge
 
-Left for the review before the merge, not fixed yet:
+The whole branch was reviewed against the design's parts 8, 9 and 14 and the plan's Review Focus before the merge.
+The review found no point that must be fixed and seven small ones. Nothing in parts 8, 9 or 14 is missing or left
+unassigned: what is not built here is left to a later step by the plan.
 
-- Seven reads of the manifest in `build.sh` (`x="$(pin ...)"`) have no check of their own, so a manifest without a
-  pin gives two lines where the script's header promises one.
-- The package check words a package held only as configuration files as "installed at another version".
-- `build.sh`'s second line and the settings file's heading cite the design's parts 8 and 9 without part 14.
+Left as built, each with its reason:
+
+- **Seven reads of the manifest in `build.sh`** (`x="$(pin ...)"`) have no check of their own, so a manifest without
+  a pin gives two lines where the script's header promises one. Both lines show, neither is folded into a log group,
+  and the self-test's first case guards the manifest; a change would move the inputs' digest for a cosmetic gain.
+- **The package check words a package held only as configuration files** as "installed at another version". It only
+  words a build that already fails, and the package tool's own output above the line shows the true state.
+- **`build.sh`'s second line and the settings file's heading cite the design's parts 8 and 9** without part 14.
+  Part 14 is CI's part, and the workflow's header cites it.
+
+**`build.sh`'s failure paths.** The two runs took only the path without a failure. The reviewer copied the script's
+patterns (the exit trap, the flag that `fail` sets, the helper that logs a command) into a test script and ran them
+under bash 3.2, where they behave as the script's header says. Two things rest on knowledge of bash 5 without a
+run: an empty array under `set -u`, and which command the trap names.
 
 ## What step 2 takes from this one
 
@@ -368,5 +406,33 @@ Left for the review before the merge, not fixed yet:
 - The answers this step found: the driver's C runtime is the older one, `msvcrt.dll`, where the trial's was the newer;
   and every class file of the two Java archives equals the trial's, so only the manifests differ.
 - The workflow can be called by another workflow, for step 4's release job.
+- **Before `verified` is first recorded: the inputs' digest.** Two small gaps, both of which move the digest when
+  fixed, so they are cheapest before any proof is tied to it (MR1-E15):
+  - `inputs-digest.sh` hashes the manifest's line and then the five files joined, with no boundary between them.
+    Bytes moved from the end of one file to the start of the next leave the digest unchanged, against MR1-R13's "a
+    change to any ... moves it". This is contrived, since both files would be broken; the fix is to hash each file's
+    name and length before its bytes, with a self-test case that moves a byte across a boundary.
+  - `build.sh` runs `inputs-digest.sh` with `MANIFEST` set but leaves `SOURCES` to the environment, so a job with a
+    `SOURCES` variable of its own would hash other files or fail. The fix is to pass `SOURCES` too.
+
+  They are not fixed here because MR1-R13's wording is the owner's approved ruling, two runs have confirmed the
+  digest as it is, and nothing is tied to it until step 2's proof.
+- **Keep the entry list.** The recorded build's `java-entries.txt` exists only in the two runs' logs (kept 90 days
+  by default) and in artifacts kept 14 days. Step 2 downloads the artifact of the run on main after the merge; it
+  should keep that artifact's `java-entries.txt` with its evidence, so that a later build of other bytes can be
+  compared entry by entry.
 - Not done here, by design: `verified`, the release tree, `assemble.ps1`, `SOURCES.txt`, the launcher, the runtime
   file, any run of a disc.
+
+For later steps:
+
+- **For step 2 or 3: two points in the driver's code**, which MR1-R1 freezes in this step. `menu-drive.c` builds a
+  picture's path from the name a key script gives (its `shot` and `keyshot` lines) without a check, so a name with
+  `../` in it writes the picture outside the out folder; step 2's containment is what limits that today. And one
+  `calloc` result is used without a check, which means a crash on failure, not a corruption.
+- **For step 4: the gate holds no list of names.** `gate.sh menu-runtime-hashes` checks whichever names the
+  manifest's `built.files` holds; with a name deleted from the manifest it is silent and exits 0. Today the menu
+  runtime's self-test (its case 5) runs in the same job and refuses such a manifest. When step 4 makes the gate the
+  release's authority, the gate should refuse it on its own.
+- **For the first change of libbluray's pin:** the ASM version in `menu-runtime-notice.txt` is fixed text in
+  `build.sh`; the plan of that change should check it against the new archive.
