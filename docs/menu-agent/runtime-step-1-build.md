@@ -193,8 +193,31 @@ cross-compiler's package into the out folder as `gcc-runtime-copyright.txt` (75,
 file names "GCC Runtime Library Exception", matched with case and line breaks ignored (MR1-E6). The check passed in
 both runs, so the package's own copyright file names the exception.
 
-The file's lines are not quoted here: the run's log does not print them, and they can only be read from the
-artifact, which has not been downloaded.
+The run's log does not print the file's lines, so they were read from run 2's artifact, downloaded on the owner's
+word on 2026-12-18 for this quotation. The downloaded artifact's `SHA256SUMS` matched all 14 files, and its
+`menu-drive.exe` and two Java archives have the three recorded values. In it, `gcc-runtime-copyright.txt` is 75,729
+bytes and 1,714 lines, SHA-256 `a481f772f7a53335f13b32c6c54eb1c8577ce97704edd3757ab7ed4287a8e96a`. Its lines 110 to
+115 are these; the list goes on with other libraries after them:
+
+```text
+The following runtime libraries are licensed under the terms of the
+GNU General Public License (v3 or later) with version 3.1 of the GCC
+Runtime Library Exception (included in this file):
+
+ - libgcc (libgcc/, gcc/libgcc2.[ch], gcc/unwind*, gcc/gthr*,
+   gcc/coretypes.h, gcc/crtstuff.c, gcc/defaults.h, gcc/dwarf2.h,
+```
+
+libgcc, the first item of that list, is the cross-compiler's support library that the driver links. The file also
+carries the exception's own text in full, headed by its lines 251 and 253:
+
+```text
+GCC RUNTIME LIBRARY EXCEPTION
+
+Version 3.1, 31 March 2009
+```
+
+The five lines of the file that name the exception are 112, 251, 260, 601 and 605.
 
 `gcc-runtime-copyright.txt` is not the file `licenses\` holds today. That one is the mingw-w64 runtime's, which this
 build also collects as `mingw-w64-runtime-copyright.txt`. **For step 4**, which fills `licenses\`: the same support
@@ -277,7 +300,8 @@ before compression; and `licenses\` gaining six small files or a few more.
   21 s, fetching and unpacking 2 s, FreeType 8 s, libbluray with its Java part 10 s, the driver 1 s, the repack 3 s;
   the whole first build 45 s, and the second 26 s, since the packages are installed already. The job's limit is 60
   minutes.
-- **The log does not hold the copyright file's lines**, which the plan had assumed (see the first open point above).
+- **The log does not hold the copyright file's lines**, which the plan had assumed; they were quoted from the
+  artifact (see the first open point above).
 - **The trial's libbluray tree holds meson's lock file**, `contrib/.wraplock` (see the second open point above).
 - **The Winsock and network-interface libraries are not imports** of the driver (see the C runtime above).
 - **The Java archives' classes are all byte-equal to the trial's**, although the trial's were built by another Java
@@ -323,8 +347,9 @@ Each is the builder's, as built, with its reason. The owner has not ruled on any
 - **MR1-E12 (the lock file).** The trial's libbluray tree holds one file more than the archive, the empty
   `contrib/.wraplock`, most likely left by the trial's own meson run; judged equal (see the second open point
   above).
-- **MR1-E13 (the quotation waits).** The quotation of the copyright file's lines needs the artifact, because the log
-  does not print them (see the first open point above).
+- **MR1-E13 (the quotation added later).** The plan assumed the run's log would print the copyright file's lines;
+  it does not. The notes were first written without the quotation, and it was added in its own commit after the
+  owner allowed the artifact's download on 2026-12-18 (see the first open point above).
 
 ### Open small points
 
