@@ -19,7 +19,7 @@ use lazymkv_core::ipc::{read_reply, Envelope, Reply};
 use lazymkv_core::job::{Event, Held, State};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::plan::tv::SeasonSession;
-use lazymkv_core::plan::{Kind, Mode, PlannedRole};
+use lazymkv_core::plan::{Kind, KindSource, Mode, PlannedRole};
 use lazymkv_core::record::{JobRecord, TitleRecord};
 use lazymkv_core::review_doc::{answers_of, Item, ItemKind, ReviewDoc};
 use lazymkv_core::tracks::subtitle::SubtitleTrack;
@@ -625,14 +625,15 @@ pub fn tv_harness() -> Harness {
     Harness::with_shows(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &scenarios, copy_only())
 }
 
-/// Inserts the TV disc, waits until it is held after its copy, and asserts the plan it was copied for: TV, in copy
-/// mode, with no planned title, so every title the hold offers is not wanted until answered (T36-R8, T36-R20). The
-/// job's ID.
+/// Inserts the TV disc, waits until it is held after its copy, and asserts the plan it was copied for: TV by
+/// structure, in copy mode, with no planned title, so every title the hold offers is not wanted until answered
+/// (T36-R8, T36-R20). The job's ID.
 pub fn tv_held(h: &Harness) -> String {
     let id = held_after_copy(h, "movie-direct");
     let record = h.record(&id);
     let plan = record.plan.as_ref().unwrap();
-    assert_eq!((plan.kind, plan.mode), (Kind::Tv, Mode::Copy));
+    // TV by structure: the disc's name, "Stand-in Sketches", has no season marker.
+    assert_eq!((plan.kind, plan.kind_source, plan.mode), (Kind::Tv, KindSource::Structure, Mode::Copy));
     let copied = "title confidence 0.60, 0 candidate titles (limit 0): whole-disc copy mode (6.3)";
     assert!(plan.evidence.sentences.iter().any(|sentence| sentence == copied), "{:?}", plan.evidence.sentences);
     let offered: Vec<&str> = plan.titles.iter().map(|title| title.key.as_str()).collect();

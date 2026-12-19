@@ -7,7 +7,8 @@ use crate::lookup::{within, MOVIE_RUNTIME_TOLERANCE};
 use crate::review_doc::{DocTitle, Item, ItemKind};
 
 /// A title's difference from TMDb's running time (T44-R6): `minutes` is the title's length less TMDb's, rounded to the
-/// nearest whole minute and signed; `tmdb_minutes` is TMDb's. Def: phase 4 pull request 4, Task 1. Use: Task 2.
+/// nearest whole minute and signed; `tmdb_minutes` is TMDb's. Def: phase 4 pull request 4, Task 1. Use: the title
+/// item's `tmdb_diff` and core's render of its row (`diff_words`); `lazymkvctl` reads neither.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TmdbDiff {
     pub minutes: i64,
@@ -25,8 +26,12 @@ pub(crate) fn film_runtime(record: Option<&TmdbRecord>, film: Option<TmdbIdentit
     record.filter(|record| record.identity == film).and_then(|record| record.runtime).filter(|minutes| *minutes > 0)
 }
 
-/// The title item of `title` when its role is not settled (T44-R2): it stands as the film or as an episode.
+/// The title item of `title` when it is a ripped title whose role is not settled (T44-R2): it stands as the film or as
+/// an episode. A title never extracted is no ripped title.
 fn unsettled(title: &mut DocTitle) -> Option<&mut Item> {
+    if title.not_extracted {
+        return None;
+    }
     let item = title.items.iter_mut().find(|item| item.kind == ItemKind::Title)?;
     matches!(item.stands.as_str(), "feature" | "episode").then_some(item)
 }
@@ -75,7 +80,8 @@ pub(crate) fn propose(titles: &mut [DocTitle], runtime_min: u32) -> Option<Strin
 }
 
 /// A difference in words (the row of "New sentences"): `the length TMDb gives`, `9 min longer than TMDb's 119 min` or
-/// `3 min shorter than TMDb's 119 min`. Def: phase 4 pull request 4, Task 1. Use: Task 2.
+/// `3 min shorter than TMDb's 119 min`. Def: phase 4 pull request 4, Task 1. Use: core's render of a title's row
+/// (`review_doc`) and the tests.
 pub fn diff_words(diff: &TmdbDiff) -> String {
     let tmdb = diff.tmdb_minutes;
     match diff.minutes {
@@ -193,6 +199,19 @@ mod tests {
         assert_eq!(shown(&titles), vec![(Some("feature"), diff(0, 119)), (None, None), (Some("cut"), diff(-74, 119))]);
     }
 
+    /// T44-R2: a title never extracted is no ripped title, so it is not counted and gets nothing, as it stands.
+    #[test]
+    fn a_title_never_extracted_is_not_counted_or_proposed() {
+        let mut never = title("t02-00807", Some(6000), "feature");
+        never.not_extracted = true;
+        let mut titles = [title("t00-00801", Some(7122), "feature"), never.clone()];
+        assert_eq!(propose(&mut titles, 119), None);
+        assert_eq!(shown(&titles), vec![(None, None); 2]);
+        let mut titles = [title("t00-00801", Some(7122), "feature"), title("t01-00805", Some(6000), "feature"), never];
+        assert_eq!(propose(&mut titles, 119).as_deref(), Some(ONE_FITS));
+        assert_eq!(shown(&titles), vec![(Some("feature"), diff(0, 119)), (Some("cut"), diff(-19, 119)), (None, None)]);
+    }
+
     /// T44-R4: fits is on the seconds, within 3%, not on the rounded minutes.
     #[test]
     fn fits_is_on_the_seconds() {
@@ -223,6 +242,8 @@ mod tests {
         assert_eq!(film_runtime(Some(&record(TmdbKind::Movie, 2, Some(119))), film), None);
         assert_eq!(film_runtime(Some(&record(TmdbKind::Tv, 1, Some(119))), film), None);
         assert_eq!(film_runtime(Some(&record(TmdbKind::Movie, 1, None)), film), None);
+        // A running time of 0 minutes is no running time.
+        assert_eq!(film_runtime(Some(&record(TmdbKind::Movie, 1, Some(0))), film), None);
         assert_eq!(film_runtime(Some(&record(TmdbKind::Movie, 1, Some(119))), None), None);
         assert_eq!(film_runtime(None, film), None);
     }

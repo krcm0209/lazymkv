@@ -6,7 +6,9 @@
 
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::remembered::{TitleOverrideEntry, TitleRole};
-use lazymkv_core::review_doc::{self, DocShow, DocTitle, Item, ItemKind, Point, PointKind, IDENTITY_ID, SEASON_ID};
+use lazymkv_core::review_doc::{
+    self, DocShow, DocTitle, HeldAs, Item, ItemKind, Point, PointKind, IDENTITY_ID, SEASON_ID,
+};
 use lazymkv_core::review_tv;
 use serde_json::json;
 
@@ -14,8 +16,8 @@ use crate::argument_error;
 
 use super::guided::{Asked, Verdict};
 use super::identity::kind_word;
-use super::one_line::{answer_text, one_line};
-use super::{readable, Built, Session, NO_CHANGE_FILED, NO_EPISODE_ANSWERED, NO_PLAIN_LINE, UNREADABLE_DOCUMENT};
+use super::one_line::answer_text;
+use super::{readable, Built, Session, NO_CHANGE_FILED, NO_EPISODE_ANSWERED, UNREADABLE_DOCUMENT};
 
 /// Sentence 12, said once before the first title's line is asked: what each line takes.
 const EACH_TITLE: &str =
@@ -42,8 +44,9 @@ impl Session<'_> {
     /// show or the season differs from what the document was built for, `review` is asked again with them and the new
     /// sheet is printed. A film picked on a film's sheet asks nothing more, as in phase 3. A job held after its copy is
     /// asked the same way: a show on its sheet, or picked, asks the season and the sheet again (T44-R16, T44-R21), and
-    /// a film picked on a show's copy sheet asks the sheet again for the film, whose copy questions follow. Ok(true)
-    /// when the sheet was asked for again.
+    /// a film picked on a show's copy sheet asks the sheet again for the film, whose copy questions follow. A film
+    /// picked on a held film's sheet that asks its titles is asked the sheet again when it is another film
+    /// (`another_film`, T44-E7). Ok(true) when the sheet was asked for again.
     pub(super) fn settle_the_sheet(&mut self, picked: Option<TmdbIdentity>) -> Result<bool, Stop> {
         self.picked = picked;
         let identity = picked.or(self.built.identity);
@@ -52,7 +55,7 @@ impl Session<'_> {
             season = Some(self.ask_season().ok_or(Stop::Ended)?);
         }
         self.season_given = season;
-        if !self.needs_sheet_again(identity, season) {
+        if !self.needs_sheet_again(identity, season) && !self.another_film(identity) {
             return Ok(false);
         }
         self.sheet_again(identity, season).map_err(Stop::Failed)?;
@@ -107,6 +110,17 @@ impl Session<'_> {
         let other_identity = identity != self.built.identity;
         let other_season = season.is_some() && season != self.built.season;
         shows && (other_identity || other_season)
+    }
+
+    /// Whether `identity` is a film other than the one a film's sheet held at the gate was built for, on a sheet that
+    /// asks its titles (T44-E7): the titles' differences from TMDb's running time and their proposals are the sheet's
+    /// film's, so Enter down the titles would file them by another film's length. Only the guided questions ask this;
+    /// the one-line form sends only what was typed.
+    fn another_film(&self, identity: Option<TmdbIdentity>) -> bool {
+        let film = identity.is_some_and(|identity| identity.kind == TmdbKind::Movie);
+        let asks_titles = self.questions().iter().any(|(_, item)| item.kind == ItemKind::Title);
+        let at_the_gate = self.doc.held == HeldAs::Gate && !self.doc.tv;
+        at_the_gate && film && identity != self.built.identity && asks_titles
     }
 
     /// Asks `review` again with `identity` and `season` (each only when given) and `--all` as given, and takes its
@@ -176,15 +190,7 @@ impl Session<'_> {
             Verdict::Discard => return self.discard(),
             Verdict::Remember => return self.discard_remembering(),
         }
-        match one_line(&self.job, &self.in_document_order(words)) {
-            Some(line) => {
-                let _ = writeln!(self.out, "To give these answers again without the questions:");
-                let _ = writeln!(self.out, "{line}");
-            }
-            None => {
-                let _ = writeln!(self.out, "{NO_PLAIN_LINE}");
-            }
-        }
+        self.print_again(words);
         self.send(&answers, &unanswered)
     }
 
@@ -198,21 +204,16 @@ impl Session<'_> {
             return 0;
         }
         let mut words = self.sheet_words();
+        // A line Enter took as `Shown::Unwritten` has no word here, so it is left out of the answers and counts as not
+        // wanted (T44-R19). It cannot occur at a copy hold: nothing stands there, and a suggestion is one episode or
+        // two that follow each other, which a word always writes.
         words.extend(episodes.iter().cloned());
         let answers = match self.answers_for(&words) {
             Ok(answers) => answers,
             Err(message) => return argument_error(self.err, "review", &message),
         };
         self.print_files(&answers.overrides.titles);
-        match one_line(&self.job, &self.in_document_order(words)) {
-            Some(line) => {
-                let _ = writeln!(self.out, "To give these answers again without the questions:");
-                let _ = writeln!(self.out, "{line}");
-            }
-            None => {
-                let _ = writeln!(self.out, "{NO_PLAIN_LINE}");
-            }
-        }
+        self.print_again(words);
         self.send(&answers, &[])
     }
 

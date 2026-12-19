@@ -1481,8 +1481,10 @@ fn three_alike_titles_that_fit_one_film_are_planned_as_the_film_held_and_filed()
 
 /// Phase 4 design parts 10 and 8.4 (T44-R12, Z4-33): the same disc, with TMDb's record of the film late at plan time
 /// (`movie-direct-record-late`), cannot read the match: the plan is TV by structure with the mark of a pending
-/// lookup, and the job is held with `tv_unmapped`. Answered as a film, title 1 the film and the others not wanted,
-/// it files the same film as the first test, and the plan made again is the owner's film with neither mark.
+/// lookup, and the job is held with `tv_unmapped`. Its sheet is the film's, the plan's identity (T43-R6), with each
+/// title's difference from TMDb's running time and no proposal. Answered as a film, title 1 the film and the others
+/// not wanted, it files the same film as the first test, and the plan made again is the owner's film with neither
+/// mark.
 #[test]
 fn three_alike_titles_planned_while_the_record_was_late_are_answered_as_the_film() {
     let h = with_shows(&["movie-direct", "movie-direct-three-alike", "movie-direct-record-late"]);
@@ -1495,6 +1497,28 @@ fn three_alike_titles_planned_while_the_record_was_late_are_answered_as_the_film
     assert_eq!(rips(&h), 3, "the disc is ripped three times, once per title");
     let reasons = held_once_for(&h, &id);
     assert!(reasons.contains(&ReviewReason::TvUnmapped), "{reasons:?}");
+    // The held job's sheet is the film's although the plan is TV: the plan's identity is the film, the name's search
+    // result, and a sheet's kind is its identity's (T43-R6). Asked again for the film, it is the same film's sheet
+    // (design part 8.4 with part 9): each title, standing as an episode, shows its difference from TMDb's 119 minutes
+    // and none is proposed, since all three fit.
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let film = json!({"job": id, "identity": {"kind": "movie", "id": 900001}});
+    for asked in [json!({"job": id}), film] {
+        let doc: ReviewDoc = serde_json::from_value(c.ok("review", asked)).expect("a review document");
+        assert!(!doc.tv && doc.show.is_none(), "a film's sheet: {doc:?}");
+        let item = |key: &str| {
+            let shown = doc.titles.iter().find(|shown| shown.key == key).unwrap_or_else(|| panic!("{key}: {doc:?}"));
+            let item = shown.items.iter().find(|item| item.kind == ItemKind::Title).expect("a title item");
+            (item.stands.clone(), item.proposed.clone(), item.tmdb_diff.clone())
+        };
+        let diff = |minutes| Some(TmdbDiff { minutes, tmdb_minutes: 119 });
+        let episode = || "episode".to_string();
+        assert_eq!(item("t00-00800"), (episode(), None, diff(-2)));
+        assert_eq!(item("t01-00801"), (episode(), None, diff(-1)));
+        assert_eq!(item("t02-00802"), (episode(), None, diff(0)));
+    }
+    drop(c);
     let mut answers = second_is_the_film();
     answers["identity"] = json!({"kind": "movie", "id": 900001});
     filed_as_the_one_film(&h, &id, answers);

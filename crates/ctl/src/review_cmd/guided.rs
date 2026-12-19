@@ -50,7 +50,8 @@ impl Session<'_> {
     /// only, which are its sheet's points, and no last question: with no title answered it gets `NO_TITLE_ANSWERED`
     /// (sentence 20) and nothing is sent, else its answers are sent (T36-R10). A show's copy hold is asked the show,
     /// the season and each line by `guided_show` (T44-R21), and a film picked there is asked the film's questions
-    /// below.
+    /// below. On a film's sheet held at the gate, another film picked asks the sheet again for it before its titles
+    /// are asked (`settle_the_sheet`, T44-E7).
     pub(super) fn guided(mut self) -> i32 {
         self.print_sheet();
         if self.filed() && self.doc.cannot_refile.is_some() {
@@ -99,7 +100,8 @@ impl Session<'_> {
                 Asked::Ended => return self.nothing_changed(),
             };
             // A title with a proposal sends the word it was answered with, also one equal to what stands (T44-R7).
-            if word != item.stands || item.proposed.is_some() {
+            // Only `feature` and `cut` are a proposal: an unknown word from a newer engine is none (`is_proposal`).
+            if word != item.stands || is_proposal(&item) {
                 words.push((item.id.clone(), word.clone()));
             }
             if is_title && word == "not_wanted" {
@@ -138,6 +140,14 @@ impl Session<'_> {
             Ok(answers) => answers,
             Err(message) => return argument_error(self.err, "review", &message),
         };
+        self.print_again(words);
+        self.send(&answers, &unanswered)
+    }
+
+    /// The line that gives `words` again without the questions, in the document's order (`one_line`), after its
+    /// heading; `NO_PLAIN_LINE` when a shell may change them. Said before the guided answers are sent, on a film's
+    /// sheet, a show's and a show's copy hold alike.
+    pub(super) fn print_again(&mut self, words: Vec<(String, String)>) {
         match one_line(&self.job, &self.in_document_order(words)) {
             Some(line) => {
                 let _ = writeln!(self.out, "To give these answers again without the questions:");
@@ -147,7 +157,6 @@ impl Session<'_> {
                 let _ = writeln!(self.out, "{NO_PLAIN_LINE}");
             }
         }
-        self.send(&answers, &unanswered)
     }
 
     /// The items to ask about, each with its title's key, in the sheet's order: those of the points this sheet
@@ -192,7 +201,7 @@ impl Session<'_> {
             let Some(typed) = self.read_line() else { return Asked::Ended };
             if typed.is_empty() {
                 // Enter takes the proposal the line shows (T44-R7); an item without one keeps what stands.
-                match item.proposed.as_deref().filter(|_| item.kind == ItemKind::Title) {
+                match item.proposed.as_deref().filter(|_| is_proposal(item)) {
                     Some("feature") => return Asked::Word("feature".to_string()),
                     Some("cut") => match self.ask_cut_name() {
                         CutName::Named(name) => return Asked::Word(format!("cut {name}")),
@@ -301,6 +310,12 @@ impl Session<'_> {
         let typed = self.read_line()?;
         Some(matches!(typed.to_lowercase().as_str(), "y" | "yes"))
     }
+}
+
+/// Whether `item` is a title item with a proposal this lazymkvctl knows (T44-R6): `feature` or `cut`. Any other
+/// `proposed` word, from a newer engine, is shown and asked as no proposal.
+fn is_proposal(item: &Item) -> bool {
+    item.kind == ItemKind::Title && matches!(item.proposed.as_deref(), Some("feature" | "cut"))
 }
 
 /// Sentence 17: the last question with `r`, which names the show or the film as `kind` says.

@@ -301,9 +301,11 @@ pub(crate) fn put_back_with(
 /// plan is the earlier plan when the answers change the plan; T34-R6) and `sessions.json` (as `--sessions`; T42-R20),
 /// each its absolute path in the job folder, given only when the file exists. A `sessions.json` that does not read
 /// (`read_sessions`) is left out, as a session is advice only (Z4-2): no job fails for it. The same `state.json` is
-/// also `planned` (as `--planned`; T44-R15) when it holds a plan, so a replay follows the plan's record of a kind
-/// lookup that was pending, with or without answers. The `command` relay gives
-/// the child the same files (design part 9.5), `state.json` only once phase 3 pull request 4's Task 14 hands it on.
+/// also `planned` (as `--planned`; T44-R15 as amended by T44-E2) when it holds a plan, so a replay, with or without
+/// answers, follows that plan's record of the kind's TMDb match: planned with a lookup pending, no match is read and
+/// the plan says so; planned with a match that fit, the match is read whatever is pending now; neither, no match is
+/// read (phase 4 design, part 10). The `command` relay gives the child the same files (design part 9.5),
+/// `state.json` only once phase 3 pull request 4's Task 14 hands it on.
 /// Def: T24, P3-T7. Use: T24, T3-22, P3-T8, P3-T12, P3-T16.
 /// Changed: phase 3 pull request 4, Task 7 (`again`); phase 4 pull request 2 (`sessions`); phase 4 pull request 4
 /// (`planned`).

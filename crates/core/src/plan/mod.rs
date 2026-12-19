@@ -262,27 +262,25 @@ pub struct PlanInputs<'a> {
 /// 6.1 step 5 in order: candidates and groups (8.2); the kind (phase 4 design part 10's sources, `kind::disc_kind`;
 /// source 3, `lookup::kind_match`, is read only without the owner's kind, following the record of the earlier plan,
 /// else of `inputs.lookups.kind_match_record`, when there is one (T44-E2); the plan records what its pass did as
-/// `PlanEvidence.kind_lookup_pending` or `kind_match_fit`, T44-R10 to R12; a
-/// film only the match made a film, on a disc that structure, the name or rule 3.1 would have made TV, is held at
-/// 0.60 with title_ambiguous after rule 4, `HELD_BY_TMDB_MATCH`, T44-R13, and rule 3.1 does not turn it to TV); the
-/// structural pass (8.3 rules 1 to 3, or 8.5) to fill
-/// RuntimeFacts, running by_labels with `wanted_languages(None)` (8.3 rule 3.1's play-all, a group whose every part is
-/// episode-length under OR1, makes the disc TV unless TheDiscDB states it is a movie, 8.2, when rule 3 runs without 3.1
-/// over every group, `movie::by_structure_as_movie`, so a play-all-shaped group is an ordinary rival; a play-all of
-/// shorter parts, such as an extras playlist or a feature and its 10-minute credits clip, is not rule 3.1's play-all
-/// title, and rule 3 runs directly, as TheDiscDB's movie kind would make it anyway; every play-all group of any parts is
-/// left out of the episode-length groups, 8.5 "play all titles are dropped", OR15; when TheDiscDB does not state the
-/// kind and rule 3 plans exactly one feature that is one of those play-all titles, the plan is held at 0.60 with
-/// title_ambiguous and an evidence sentence for review, 8.3 rule 3.5 under ruling G1); identify (8.1)
-/// over `inputs.lookups` with `remembered` set to `inputs.remembered.map(|r| r.tmdb)` and `reviewed` to
+/// `PlanEvidence.kind_lookup_pending` or `kind_match_fit`, T44-R10 to R12; a film only the match made a film, on a disc
+/// that structure, the name or rule 3.1 would have made TV, is held at 0.60 with title_ambiguous after rule 4,
+/// `HELD_BY_TMDB_MATCH`, T44-R13, and rule 3.1 does not turn it to TV); the structural pass (8.3 rules 1 to 3, or 8.5)
+/// to fill RuntimeFacts, running by_labels with `wanted_languages(None)` (8.3 rule 3.1's play-all, a group whose every
+/// part is episode-length under OR1, makes the disc TV unless TheDiscDB states it is a movie, 8.2, when rule 3 runs
+/// without 3.1 over every group, `movie::by_structure_as_movie`, so a play-all-shaped group is an ordinary rival; a
+/// play-all of shorter parts, such as an extras playlist or a feature and its 10-minute credits clip, is not rule 3.1's
+/// play-all title, and rule 3 runs directly, as TheDiscDB's movie kind would make it anyway; every play-all group of
+/// any parts is left out of the episode-length groups, 8.5 "play all titles are dropped", OR15; when TheDiscDB does not
+/// state the kind and rule 3 plans exactly one feature that is one of those play-all titles, the plan is held at 0.60
+/// with title_ambiguous and an evidence sentence for review, 8.3 rule 3.5 under ruling G1); identify (8.1) over
+/// `inputs.lookups` with `remembered` set to `inputs.remembered.map(|r| r.tmdb)` and `reviewed` to
 /// `inputs.overrides.and_then(|o| o.identity)`, after `record_to_fetch` is asked again with the planned kind (T42-R14):
 /// when the kind changes its choice and a record of another identity than the chosen one is in hand, that record is
 /// dropped, the TMDb lookup is pending and `RECORD_CHOSEN_AGAIN`'s sentence says so; in every other case nothing
-/// changes; when `identity.original_language` is Some and not English, by_labels
-/// runs again, over the same candidates (J5), with `wanted_languages(identity.original_language)` for a rule 2 plan
-/// only (a rule 1 plan's unlisted cut keeps the variant chosen with English only, SR3) and its features replace the
-/// first pass's (cuts, editions and confidence never change between the passes, only the variant chosen within a cut);
-/// `Plan.wanted` is
+/// changes; when `identity.original_language` is Some and not English, by_labels runs again, over the same candidates
+/// (J5), with `wanted_languages(identity.original_language)` for a rule 2 plan only (a rule 1 plan's unlisted cut keeps
+/// the variant chosen with English only, SR3) and its features replace the first pass's (cuts, editions and confidence
+/// never change between the passes, only the variant chosen within a cut); `Plan.wanted` is
 /// `wanted_languages(identity.original_language)` for every title rule (English only when the original language is
 /// unknown or English); rule 4; a remembered decision (`remembered::apply_titles`) or the owner's Assign titles
 /// (`overrides.titles`, which win) replace the planned titles and set title confidence to 1.00, and Set identity or a
@@ -290,29 +288,27 @@ pub struct PlanInputs<'a> {
 /// None (else the disc name's season does); the mode; reviews and notes gathered (8.8: identity and title confidence
 /// are fixed here). `Plan.titles` order (which fixes the keys' NN through `title_key(position, ..)`): movies in feature
 /// order (database index order for rule 1, then each labelled cut TheDiscDB does not list in rule 2's cut order (OR5);
-/// each cut's lowest title number for rule 2; group order for rule 3), TV by
-/// (season, first episode) with season None last in title order. The identity is confirmed when its step is Reviewed,
-/// Remembered, DiscdbBoth or DiscdbOne (8.5 "when its identity is confirmed (by TheDiscDB or in review)"). With a mapped
-/// TV plan and the identity confirmed (or assigned episodes), a TMDb show identity and a season, `Plan.session` is
-/// `tv::find(..)`'s session or `SeasonSession::new(show_id, season, the record's episode_count for that season)`, with
-/// the plan's episodes assigned (`assign` with the fingerprint, when given); with an unmapped plan the found session
-/// gives `start` (and the season when none was parsed), and when the identity is confirmed and the season is known,
-/// `Plan.session` is that session or a new one with the disc recorded and no episode assigned (spec 11 Set identity
-/// "attaches the disc to a season session"); None otherwise. A search identity (TmdbOne, TmdbSeveral) whose kind is not
-/// the planned kind adds identity_ambiguous and, unless assigned titles cover the titles (8.8: they stay at 1.00), holds
-/// the title confidence at 0.60 with title_ambiguous (8.8 "Limits of D1"; a provisional rule: the spec leaves this case
-/// to the owner, and the final review's ruling amends the brief's settled point 12; the mode rule rips such titles
-/// directly, T34-R3). The mode is design part 8.1's (`mode`), and a film ripped directly below the threshold lists its
-/// whole candidate set, each feature followed by the titles still in the running in its group (T34-R2), as does a film
-/// in copy mode (T36-R7). With
-/// `inputs.earlier` the plan is made again after the rip from this work and the earlier plan (`made_again`, T34-R6).
-/// Err when the disc has no title at all, and for a plan made again whose title roles leave a ripped title out.
-/// Assigned titles replace the planned ones whole (the owner's Assign titles when it names
-/// any title, else the remembered titles when the scan matches every one of them that is not Ignored): their review
-/// reasons go with them, a title they name that the scan lacks is left out, and they make the disc TV when they assign
-/// only episodes and a movie when they assign only features (a sentence says so when the kind changes); assigned
-/// episodes with a TMDb show identity join the season session as a mapped plan's do (8.5 "or in review"). Def: T7.
-/// Use: T15.
+/// each cut's lowest title number for rule 2; group order for rule 3), TV by (season, first episode) with season None
+/// last in title order. The identity is confirmed when its step is Reviewed, Remembered, DiscdbBoth or DiscdbOne (8.5
+/// "when its identity is confirmed (by TheDiscDB or in review)"). With a mapped TV plan and the identity confirmed (or
+/// assigned episodes), a TMDb show identity and a season, `Plan.session` is `tv::find(..)`'s session or
+/// `SeasonSession::new(show_id, season, the record's episode_count for that season)`, with the plan's episodes assigned
+/// (`assign` with the fingerprint, when given); with an unmapped plan the found session gives `start` (and the season
+/// when none was parsed), and when the identity is confirmed and the season is known, `Plan.session` is that session or
+/// a new one with the disc recorded and no episode assigned (spec 11 Set identity "attaches the disc to a season
+/// session"); None otherwise. A search identity (TmdbOne, TmdbSeveral) whose kind is not the planned kind adds
+/// identity_ambiguous and, unless assigned titles cover the titles (8.8: they stay at 1.00), holds the title confidence
+/// at 0.60 with title_ambiguous (8.8 "Limits of D1"; a provisional rule: the spec leaves this case to the owner, and
+/// the final review's ruling amends the brief's settled point 12; the mode rule rips such titles directly, T34-R3). The
+/// mode is design part 8.1's (`mode`), and a film ripped directly below the threshold lists its whole candidate set,
+/// each feature followed by the titles still in the running in its group (T34-R2), as does a film in copy mode
+/// (T36-R7). With `inputs.earlier` the plan is made again after the rip from this work and the earlier plan
+/// (`made_again`, T34-R6). Err when the disc has no title at all, and for a plan made again whose title roles leave a
+/// ripped title out. Assigned titles replace the planned ones whole (the owner's Assign titles when it names any title,
+/// else the remembered titles when the scan matches every one of them that is not Ignored): their review reasons go
+/// with them, a title they name that the scan lacks is left out, and they make the disc TV when they assign only
+/// episodes and a movie when they assign only features (a sentence says so when the kind changes); assigned episodes
+/// with a TMDb show identity join the season session as a mapped plan's do (8.5 "or in review"). Def: T7. Use: T15.
 pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
     let disc = inputs.disc;
     let settings = inputs.settings;

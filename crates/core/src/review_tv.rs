@@ -327,20 +327,28 @@ pub fn show_block(inputs: &DocInputs<'_>, plan: &Plan) -> (DocShow, BTreeMap<Str
 /// T44-R18, T44-R22): `show_block`'s block with no folder to play from, since each title names its own file of the
 /// copy. Nothing stands (T44-R17): the plan's roles are no answers, so every offered title's line is open. The titles
 /// suggested are those the copy's scan holds (a `copy_index`), that pass spec 8.2's candidate filter
-/// (`kind::candidate_filter`), and whose group is of episode length (`suggestions`); no play-all is dropped, since a
-/// TV plan has no title exactly when each episode-length group was dropped as one (T44-R18). Every other offered
-/// title gets an empty line. Def: phase 4 pull request 4, Task 7. Use: Task 8.
+/// (`kind::candidate_filter`), whose group is of episode length (`suggestions`), and that are no play-all among the
+/// groups of episode length (`tv::without_play_all` over those groups only, T44-E6, which amends T44-R18): a TV plan
+/// has no title exactly when each episode-length group was dropped as a play-all of shorter clips, so those groups
+/// are what is left to suggest, but a play-all of them is no episode. Every other offered title, a play-all dropped
+/// here included, gets an empty line. Def: phase 4 pull request 4, Task 7. Use: Task 8. Changed: the fix wave (T44-E6).
 pub(crate) fn show_block_after_copy(inputs: &DocInputs<'_>, plan: &Plan) -> (DocShow, BTreeMap<String, EpisodeLine>) {
     let record = inputs.record;
     let (block, episodes, session) = block_of(inputs, plan);
     let taken = taken_of(session, plan, &inputs.with);
     let passing = candidate_filter(inputs.disc, inputs.settings);
-    let to_suggest: Vec<u32> = record
+    let mut to_suggest: Vec<u32> = record
         .titles
         .iter()
         .filter(|title| title.copy_index.is_some() && passing.contains(&title.scan_title))
         .map(|title| title.scan_title)
         .collect();
+    // A play-all of episodes that is itself of episode length is dropped among the groups of episode length only
+    // (T44-E6): the clips the plan's own play-alls are made of are not episodes, so they make no play-all here.
+    let lengthy: Vec<Group> =
+        groups(inputs.disc, &to_suggest).into_iter().filter(|group| is_episode_length(group)).collect();
+    let (_, play_all) = tv::without_play_all(&lengthy, inputs.disc.is_dvd);
+    to_suggest.retain(|number| !play_all.contains(number));
     let suggested = suggestions(inputs, &block, &episodes, to_suggest, &taken);
     let mut lines = BTreeMap::new();
     for title in &record.titles {
@@ -3395,6 +3403,12 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         .unwrap()
     }
 
+    /// `disc` with the title `number` of `gigabytes` GB: a play-all holds the bytes of the episodes it plays.
+    fn sized(mut disc: Disc, number: u32, gigabytes: u64) -> Disc {
+        disc.titles.get_mut(&number).unwrap().size = Some(gigabytes * 1_000_000_000);
+        disc
+    }
+
     /// The file of the copy that the title `number` plays from.
     fn stream_file(number: u32) -> String {
         format!(r"S:\staging\job-1\backup\BDMV\STREAM\{number:05}.m2ts")
@@ -3504,6 +3518,38 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         assert_eq!(suggested(&doc), vec![(0, vec![6]), (1, vec![4]), (2, vec![5])]);
     }
 
+    /// T44-E6: a play-all of the episodes that is itself of episode length is dropped before suggesting, among the
+    /// titles of episode length only, so it does not take episode 1 when its playlist sorts first; its row stays, with
+    /// an empty line and its file to play. A title of episode length with segments of its own is still suggested.
+    #[test]
+    fn a_play_all_of_episode_length_at_a_shows_copy_hold_is_not_suggested() {
+        // A play-all of all six clips (66 minutes) whose playlist sorts before the episodes'.
+        let mut with_all = COPIED.to_vec();
+        with_all.push((9, "1:06:00", 800, "1,2,3,4,5,6"));
+        let disc = sized(copied_disc(&with_all), 9, 3);
+        for given in [Given { tmdb: None, ..Given::default() }, season_1()] {
+            let doc = copy_sheet(&copy_hold(&disc, &[LACKING]), &given, &disc);
+            assert_eq!(suggested(&doc), vec![(0, vec![3]), (1, vec![1]), (2, vec![2])]);
+            let all = doc.titles.iter().find(|title| title.scan_title == 9).expect("the play-all's row");
+            let line = all.episode.as_ref().unwrap();
+            assert!(!line.suggested && line.episodes.is_empty(), "{line:?}");
+            let row = episode_row(all, doc.show.as_ref().unwrap());
+            assert_eq!(row, format!("title 9   1:06:00   no suggestion\nTo play: {}", stream_file(9)));
+        }
+        // A play-all of two of the episodes (44 minutes) is dropped the same way.
+        let mut with_two = COPIED.to_vec();
+        with_two.push((9, "0:44:00", 800, "1,2,3,4"));
+        let disc = sized(copied_disc(&with_two), 9, 2);
+        let doc = copy_sheet(&copy_hold(&disc, &[LACKING]), &season_1(), &disc);
+        assert_eq!(suggested(&doc), vec![(0, vec![3]), (1, vec![1]), (2, vec![2])]);
+        // A long title with segments of its own is no play-all: it is suggested in its playlist's place.
+        let mut with_own = COPIED.to_vec();
+        with_own.push((9, "0:44:00", 800, "8,9"));
+        let disc = sized(copied_disc(&with_own), 9, 2);
+        let doc = copy_sheet(&copy_hold(&disc, &[LACKING]), &Given { tmdb: None, ..Given::default() }, &disc);
+        assert_eq!(suggested(&doc), vec![(0, vec![4]), (1, vec![2]), (2, vec![3]), (9, vec![1])]);
+    }
+
     #[test]
     fn a_copy_hold_built_for_a_film_is_the_films_copy_sheet_and_one_built_for_a_show_a_shows() {
         let disc = copied_disc(&COPIED);
@@ -3517,7 +3563,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         as_film.plan.as_mut().unwrap().kind = Kind::Movie;
         let today = copy_sheet(&as_film, &Given { tmdb: None, ..Given::default() }, &disc);
         assert!(!today.tv && today.show.is_none());
-        assert_eq!((&doc.points, &doc.titles), (&today.points, &today.titles));
+        assert_eq!(doc, today);
         assert!(doc.titles.iter().all(|title| title.items[0].kind == ItemKind::Title && title.episode.is_none()));
         assert!(doc.points.iter().all(|point| point.answerable), "{:?}", doc.points);
         // A film's copy plan built for a show: a show's sheet over the plan's offered titles, none of whose roles

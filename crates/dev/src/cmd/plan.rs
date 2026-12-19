@@ -774,8 +774,10 @@ arguments:
   --again FILE          a job's state.json: when the answers give an identity, a season or a title role, the plan
                         is made again from its plan, and every ripped title keeps its key (phase 3 design, 6.5)
   --sessions FILE       a job's sessions.json: the season sessions the plan is made with (phase 4 design, 7.3)
-  --planned FILE        a job's state.json: when its plan was made with a kind lookup pending, this plan reads no
-                        TMDb match for the kind either and records the same (phase 4 design, 17)
+  --planned FILE        a job's state.json: this plan follows that plan's record of the kind's TMDb match: planned
+                        with a lookup pending, no match is read and the plan says so; planned with a match that
+                        fit, the match is read whatever is pending now; neither, no match is read (phase 4 design,
+                        part 10)
 
 exit status: 0 when the plan is printed, with or without review reasons or settings problems; 2 for an argument
 error, a scan that cannot be read, typed or planned, a lookup, settings, TMDb, remembered or review file that

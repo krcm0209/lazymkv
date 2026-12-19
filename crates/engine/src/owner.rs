@@ -4914,9 +4914,10 @@ impl Owner {
     /// season with the record in hand: a film's copy sheet, or a show's (T44-R16), whose episode answers are checked
     /// as on the show's sheet at the gate (T44-R20). It refuses no title answer (sentence 11), a track answer
     /// (sentence 15), answers that want no title (sentence 12) and every refusal of a title answer, and the approval
-    /// is Some, with no label entry. A show's record that is not in hand is fetched next (`record_source`), as at the
-    /// gate. The answers kept are named for every title by `take_approval` (`named_answers`): every title they do not
-    /// name is not wanted (T44-R19). Def: phase 3 pull request 4, Task 11 (from `review_action`, T26, P3-T8).
+    /// is Some, with no label entry. After this, as at the gate, `review_action` asks `record_source` where the record
+    /// the answers need comes from: a film's identity is fetched each time, a show's when its record is not in hand.
+    /// The answers kept are named for every title by `take_approval` (`named_answers`): every title they do not name
+    /// is not wanted (T44-R19). Def: phase 3 pull request 4, Task 11 (from `review_action`, T26, P3-T8).
     /// Changed: phase 3 pull request 6, Task 9; phase 4 pull request 3, Task 7; phase 4 pull request 4, Task 8.
     fn approval(
         &mut self,

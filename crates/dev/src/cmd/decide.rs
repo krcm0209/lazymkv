@@ -146,8 +146,10 @@ arguments:
   --menu MAP            a menu map, its folder or its menu-map.json: adds the menu key, and a commentary or
                         audio description it confirms is dropped (docs/menu-maps/format.md)
   --sessions FILE       a job's sessions.json: the season sessions the plan section is made with (as plan's)
-  --planned FILE        a job's state.json: when its plan was made with a kind lookup pending, the plan section
-                        reads no TMDb match for the kind either (as plan's)
+  --planned FILE        a job's state.json: the plan section follows that plan's record of the kind's TMDb
+                        match: planned with a lookup pending, no match is read and the plan says so; planned with a
+                        match that fit, the match is read whatever is pending now; neither, no match is read (as
+                        plan's; phase 4 design, part 10)
   --evidence DIR        the evidence clone (default: LAZYMKV_EVIDENCE, else corpus/owner)
 
 exit status: 0; 1 when a reconcile verdict is no; 2 for an argument error, an unreadable scan.txt or

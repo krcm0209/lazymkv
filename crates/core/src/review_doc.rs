@@ -1815,14 +1815,14 @@ enum Filed {
 
 /// Ok when the title answers `entries` are ones the engine can take (T34-R8, T34-R10): refused in this order, each with
 /// its sentence, an `episodes` role (phase 4's sentence 22 beside a film role, else its 23's other form), a title the
-/// sheet lacks (13), a title named twice, a title of
-/// the sheet with no role once one has (14), no title left to file (15), a cut without a usable name (16), and two
-/// titles that would be one file (16): two given `feature`, two cuts of one sanitised name without regard to case, or
-/// a cut named as the theatrical cut beside a title given `feature`. At a hold after the copy a title needs no role
-/// (T36-R9); in place of 14 and 15 come a role for a title the copy does not hold (pull request 6's sentence 13) and
-/// answers that want no title (its sentence 12), and a title the sheet lacks is one it does not offer. On a copy job's
-/// sheet after the extraction a role other than not wanted for a title never extracted is refused, with sentence 14
-/// when filed and sentence 23 at a hold (T36-R21, T36-E21), after the title is known to the sheet and named once.
+/// sheet lacks (13), a title named twice, a title of the sheet with no role once one has (14), no title left to file
+/// (15), a cut without a usable name (16), and two titles that would be one file (16): two given `feature`, two cuts of
+/// one sanitised name without regard to case, or a cut named as the theatrical cut beside a title given `feature`. At a
+/// hold after the copy a title needs no role (T36-R9); in place of 14 and 15 come a role for a title the copy does not
+/// hold (pull request 6's sentence 13) and answers that want no title (its sentence 12), and a title the sheet lacks is
+/// one it does not offer. On a copy job's sheet after the extraction a role other than not wanted for a title never
+/// extracted is refused, with sentence 14 when filed and sentence 23 at a hold (T36-R21, T36-E21), after the title is
+/// known to the sheet and named once.
 fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), String> {
     if entries.is_empty() {
         return Ok(());

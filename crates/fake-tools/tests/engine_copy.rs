@@ -527,11 +527,11 @@ fn a_tv_disc_copied_whole_is_answered_with_its_suggestions_extracted_and_filed()
 }
 
 /// Phase 4 design part 8.2 at a hold after the copy (T44-R18): the sheet asked with the show and season 1 is built
-/// with the stored sessions and the show's record. Another disc holds episodes 1 to 3 of the season, so the
+/// with the stored sessions and the show's record in hand. Another disc holds episodes 1 to 3 of the season, so the
 /// suggestions start at 4 and carry TMDb's names. The job's lookups hold the show's record and season 1, so the sheet
 /// asks TMDb for nothing; nothing is written to the job folder.
 #[test]
-fn the_sheet_of_a_shows_copy_hold_is_built_with_the_stored_sessions_and_the_fetched_record() {
+fn the_sheet_of_a_shows_copy_hold_is_built_with_the_stored_sessions_and_the_record_in_hand_without_a_fetch() {
     let h = tv_harness();
     let mut earlier = SeasonSession::new(SKETCHES.id, 1, Some(6));
     lazymkv_core::plan::tv::assign(&mut earlier, ANOTHER_DISC, &[(1, 0), (2, 1), (3, 2)]);
@@ -689,6 +689,26 @@ fn a_restart_between_a_shows_approval_and_the_extraction_extracts_the_same_three
     filed_as_the_three_episodes(&h, &id);
 }
 
+/// T44-E8 at a hold after the copy: the season and the three episodes answered with no identity, as the one-line
+/// form sends them when no `identity=` is typed. The approval is taken and exactly the three titles are extracted,
+/// but the plan's identity is still not settled, so the job is held again at the gate with the identity's reason and
+/// nothing is filed under either library folder.
+#[test]
+fn a_shows_copy_hold_answered_with_no_identity_is_extracted_and_held_again_at_the_gate() {
+    let h = tv_harness();
+    let id = tv_held(&h);
+    let mut c = client(&h);
+    let overrides = json!({"season": 1, "titles": [episode(1, 1), episode(2, 2), episode(0, 3)]});
+    assert_eq!(approve(&mut c, &id, overrides), None);
+    wait_gate(&h, &id);
+    assert_eq!(extracted_keys(&h), EPISODE_KEYS);
+    let gate = document(&mut c, &id);
+    assert_eq!(gate.held, HeldAs::Gate);
+    assert_eq!(gate.reasons, [ReviewReason::IdentityAmbiguous]);
+    assert_eq!(files_under(&h.shows()), BTreeSet::new(), "a file under the Shows folder");
+    assert_eq!(files_under(h.library()), BTreeSet::new(), "a file under the Movies folder");
+}
+
 /// Phase 4 design part 8.4 at a hold after the copy (T44-R16): the same TV job answered as a film, a made-up film of
 /// 22 minutes with title 1 its film, extracts title 1 alone and files one film under the Movies folder and nothing
 /// under the Shows folder.
@@ -725,7 +745,8 @@ fn a_tv_plan_with_no_title_on_a_dvd_fails_with_the_disc_left_in() {
     h.settle();
     let record = h.record(&id);
     let plan = record.plan.as_ref().unwrap();
-    assert_eq!((plan.kind, plan.mode, plan.titles.len()), (Kind::Tv, Mode::Copy, 0));
+    let shape = (plan.kind, plan.kind_source, plan.mode, plan.titles.len());
+    assert_eq!(shape, (Kind::Tv, KindSource::SeasonMarker, Mode::Copy, 0));
     assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Copying) });
     let dvd = "a DVD is not copied whole, and the plan has no title to rip directly: the disc is left in";
     assert_eq!(record.message.as_deref(), Some(dvd));
