@@ -185,12 +185,17 @@ jobs:
           function Get-Spelling([string] $path) {
             # No access, every sharing mode, open existing, FILE_FLAG_BACKUP_SEMANTICS (needed to open a folder).
             $handle = [Lazymkv.FinalPath]::CreateFileW($path, 0, 7, [IntPtr]::Zero, 3, 0x02000000, [IntPtr]::Zero)
-            if ($handle.IsInvalid) { throw "$path cannot be opened" }
+            if ($handle.IsInvalid) {
+              throw "$path cannot be opened (error $([Runtime.InteropServices.Marshal]::GetLastWin32Error()))"
+            }
             try {
               $buffer = [System.Text.StringBuilder]::new(1024)
               # FILE_NAME_NORMALIZED and VOLUME_NAME_DOS, both 0.
               $n = [Lazymkv.FinalPath]::GetFinalPathNameByHandleW($handle, $buffer, 1024, 0)
-              if ($n -eq 0 -or $n -ge 1024) { throw "the final path of $path cannot be read" }
+              if ($n -eq 0 -or $n -ge 1024) {
+                $err = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+                throw "the final path of $path cannot be read (length $n, error $err)"
+              }
             } finally {
               $handle.Dispose()
             }
@@ -220,11 +225,14 @@ jobs:
           $lines | ForEach-Object { Write-Host $_ }
           $lines | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      # The set-up makes the container's profile and prints its identity. A set-up that fails is the answer no, with
-      # its line. icacls runs in Git Bash with MSYS2_ARG_CONV_EXCL='*', so that /grant reaches it as written and is not
-      # turned into a path; every path given to a Windows program here is already in Windows form. The identity is
-      # checked against the form of an AppContainer's before icacls sees it. The entry is read and run, inherited by
-      # files and folders, on the runner's own disk and gone with the runner.
+      # The set-up makes the container's profile and prints its identity. Only Windows refusing one of the set-up's
+      # calls (status 70 and a 'failed call=NAME error=E' line) is the answer no, with its line (MR2-E19); any other
+      # line or status (64 is a refused command line) is a mistake of this workflow's or of the build's and fails the
+      # job, so that it never passes as a runner's no and hides the later jobs. The launcher writes nothing on its
+      # error stream, so anything there is such a mistake too. icacls runs in Git Bash with MSYS2_ARG_CONV_EXCL='*', so
+      # that /grant reaches it as written and is not turned into a path; every path given to a Windows program here
+      # is already in Windows form. The identity is checked against the form of an AppContainer's before icacls sees
+      # it. The entry is read and run, inherited by files and folders, on the runner's own disk and gone with it.
       - name: The launcher's set-up and the container's entry on the programs' folder
         id: setup
         env:
@@ -241,18 +249,26 @@ jobs:
             echo "Its error stream:"
             cat "$temp/setup-err.txt"
           fi
-          re='^SBRUN setup ok profile=1 removed_folder=[0-9]+ removed_key=[0-9]+ sid=(S-1-15-2(-[0-9]+){7})$'
-          if [ "$status" -ne 0 ] || ! [[ $line =~ $re ]]; then
+          ok='^SBRUN setup ok profile=1 removed_folder=[0-9]+ removed_key=[0-9]+ sid=(S-1-15-2(-[0-9]+){7})$'
+          refused='^SBRUN setup failed call=[A-Za-z0-9_]+ error=[0-9]+$'
+          if [ "$status" -eq 70 ] && [ ! -s "$temp/setup-err.txt" ] && [[ $line =~ $refused ]]; then
             printf '%s\n' "$line" > "$temp/answer-line.txt"
             echo "ok=no" >> "$GITHUB_OUTPUT"
             exit 0
+          fi
+          if [ "$status" -ne 0 ] || [ -s "$temp/setup-err.txt" ] || ! [[ $line =~ $ok ]]; then
+            echo "::error::the set-up's answer is neither ok nor Windows refusing a call (status $status): $line;" \
+              "a mistake of this workflow's or of the build's, not of the runner's"
+            exit 1
           fi
           sid="${BASH_REMATCH[1]}"
           icacls "$PROGRAMS_DIR" /grant "*${sid}:(OI)(CI)(RX)"
           echo "ok=yes" >> "$GITHUB_OUTPUT"
 
       # The try launches one contained probe that reads its own token. It prints one line and ends 0 whatever the
-      # answer; any other status is a mistake of this workflow's and fails the job.
+      # answer; any other status is a mistake of this workflow's and fails the job. Its line is yes, or no only when
+      # the launcher's set-up of the run was refused by Windows (rc=70 cause=setup, MR2-E19); any other no (rc=64, a
+      # refused folder, no line, a token that is not a container's) fails the job.
       - name: Try a contained program
         if: steps.setup.outputs.ok == 'yes'
         env:
@@ -270,8 +286,16 @@ jobs:
             echo "::error::lazymkv-menu-table try ended with status $status (2 is a usage mistake)"
             exit 1
           fi
+          line="$(cat "$temp/answer-line.txt")"
+          refused='^TRY contained=no rc=70 cause=setup call=[A-Za-z0-9_]+ error=[0-9]+$'
+          if [ "$line" != "TRY contained=yes" ] && ! [[ $line =~ $refused ]]; then
+            echo "::error::the try's line is neither yes nor Windows refusing a call of the containment: $line;" \
+              "a mistake of this workflow's or of the build's, not of the runner's"
+            exit 1
+          fi
 
-      # Only the exact line TRY contained=yes is the answer yes.
+      # Only the exact line TRY contained=yes is the answer yes; the two steps above let through no other line than
+      # that and Windows' refusals.
       - name: The answer
         id: answer
         run: |
@@ -311,6 +335,9 @@ jobs:
     name: menu runtime
     needs: build
     if: needs.build.outputs.contained == 'yes'
+    # The tables job downloads this call's artifact menu-runtime-windows-x64 by name. A workflow that calls this one
+    # and also calls menu-runtime.yml in the same run would make that name twice in one run, and the second upload
+    # would fail.
     uses: ./.github/workflows/menu-runtime.yml
 
   tables:
@@ -345,8 +372,10 @@ jobs:
 
       # The programs' folder as the tables expect it: the probe, the Java table's host, and its class in java\
       # (Task 9). The six test builds stay in the downloaded folder, which is given as --test-builds. Every folder is
-      # read back from the file system as in the build job's try. Each table's --out is a new folder outside the work
-      # folder, made by the table.
+      # read back from the file system as in the build job's try. Each table has a work folder of its own, so that
+      # anything the containment table leaves in its disc or run folder cannot turn the Java table into a usage
+      # refusal (exit 2) that hides its result. Each table's --out is a new folder outside both work folders, made by
+      # the table.
       - name: The tables' folders
         id: layout
         shell: pwsh
@@ -363,12 +392,17 @@ jobs:
           function Get-Spelling([string] $path) {
             # No access, every sharing mode, open existing, FILE_FLAG_BACKUP_SEMANTICS (needed to open a folder).
             $handle = [Lazymkv.FinalPath]::CreateFileW($path, 0, 7, [IntPtr]::Zero, 3, 0x02000000, [IntPtr]::Zero)
-            if ($handle.IsInvalid) { throw "$path cannot be opened" }
+            if ($handle.IsInvalid) {
+              throw "$path cannot be opened (error $([Runtime.InteropServices.Marshal]::GetLastWin32Error()))"
+            }
             try {
               $buffer = [System.Text.StringBuilder]::new(1024)
               # FILE_NAME_NORMALIZED and VOLUME_NAME_DOS, both 0.
               $n = [Lazymkv.FinalPath]::GetFinalPathNameByHandleW($handle, $buffer, 1024, 0)
-              if ($n -eq 0 -or $n -ge 1024) { throw "the final path of $path cannot be read" }
+              if ($n -eq 0 -or $n -ge 1024) {
+                $err = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+                throw "the final path of $path cannot be read (length $n, error $err)"
+              }
             } finally {
               $handle.Dispose()
             }
@@ -387,8 +421,9 @@ jobs:
           $runtime = Join-Path $env:RUNNER_TEMP 'menu-runtime-windows-x64'
           $programs = Join-Path $env:RUNNER_TEMP 'tables-programs'
           $work = Join-Path $env:RUNNER_TEMP 'tables-work'
+          $javaWork = Join-Path $env:RUNNER_TEMP 'tables-work-java'
           $out = Join-Path $env:RUNNER_TEMP 'tables-out'
-          New-Item -ItemType Directory -Path $programs, (Join-Path $programs 'java'), $work, $out | Out-Null
+          New-Item -ItemType Directory -Path $programs, (Join-Path $programs 'java'), $work, $javaWork, $out | Out-Null
           Copy-Item -LiteralPath (Join-Path $launch 'lazymkv-menu-probe.exe') -Destination $programs
           Copy-Item -LiteralPath (Join-Path $runtime 'test\menu-jvmhost.exe') -Destination $programs
           Copy-Item -LiteralPath (Join-Path $runtime 'test\menu-jprobe.jar') -Destination (Join-Path $programs 'java')
@@ -399,6 +434,7 @@ jobs:
             "TEST_BUILDS=$launch",
             "PROGRAMS_DIR=$(Get-Spelling $programs)",
             "WORK_DIR=$(Get-Spelling $work)",
+            "JAVA_WORK_DIR=$(Get-Spelling $javaWork)",
             "JAVA8_HOME=$(Get-Spelling $java)",
             "CONTAINMENT_OUT=$(Join-Path $out 'containment')",
             "JAVA_OUT=$(Join-Path $out 'java')"
@@ -408,7 +444,8 @@ jobs:
 
       # As in the build job, and the same entry on the runner's Java 8, which the Java rows start inside the
       # container (the launcher grants nothing on Java's home either). The build job's try said yes, so a set-up that
-      # fails here fails the job.
+      # does not say ok here, of any kind, fails the job. The set-up is run once, on the containment table's work
+      # folder: the profile is the machine's, not a folder's, and nothing is granted on a work folder.
       - name: The launcher's set-up and the container's entries
         id: setup
         env:
@@ -426,8 +463,9 @@ jobs:
             cat "$temp/setup-err.txt"
           fi
           re='^SBRUN setup ok profile=1 removed_folder=[0-9]+ removed_key=[0-9]+ sid=(S-1-15-2(-[0-9]+){7})$'
-          if [ "$status" -ne 0 ] || ! [[ $line =~ $re ]]; then
-            echo "::error::the launcher's set-up failed on this runner, where the build job's try worked"
+          if [ "$status" -ne 0 ] || [ -s "$temp/setup-err.txt" ] || ! [[ $line =~ $re ]]; then
+            echo "::error::the launcher's set-up did not say ok on this runner, where the build job's try worked" \
+              "(status $status): $line"
             exit 1
           fi
           sid="${BASH_REMATCH[1]}"
@@ -466,7 +504,7 @@ jobs:
           status=0
           echo "::group::the Java table's rows"
           "$(cygpath -u "$TABLE_EXE")" java --launcher "$LAUNCHER_EXE" --programs "$PROGRAMS_DIR" \
-            --work "$WORK_DIR" --java-home "$JAVA8_HOME" --out "$JAVA_OUT" || status=$?
+            --work "$JAVA_WORK_DIR" --java-home "$JAVA8_HOME" --out "$JAVA_OUT" || status=$?
           echo "::endgroup::"
           echo "rc=$status" >> "$GITHUB_OUTPUT"
           echo "The Java table ended with status $status."
@@ -488,6 +526,8 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      # The removal for each table's work folder: each takes the container's entries off its folder's tree, and each
+      # deletes the profile (a profile already gone is not a failure of the second).
       - name: The launcher's removal
         if: always() && steps.layout.outcome == 'success' && steps.setup.outcome != 'skipped'
         env:
@@ -496,14 +536,18 @@ jobs:
         run: |
           set -euo pipefail
           temp="$(cygpath -u "$RUNNER_TEMP")"
-          status=0
-          "$(cygpath -u "$LAUNCHER_EXE")" --teardown --work "$WORK_DIR" > "$temp/teardown-out.txt" || status=$?
-          line="$(tr -d '\r' < "$temp/teardown-out.txt")"
-          echo "The removal ended with status $status. Its line: $line"
-          if [ "$SETUP_OK" = yes ] && { [ "$status" -ne 0 ] || [ "$line" != "SBRUN teardown ok" ]; }; then
-            echo "::error::the launcher's removal did not end with 'SBRUN teardown ok'"
-            exit 1
-          fi
+          failed=0
+          for work in "$WORK_DIR" "$JAVA_WORK_DIR"; do
+            status=0
+            "$(cygpath -u "$LAUNCHER_EXE")" --teardown --work "$work" > "$temp/teardown-out.txt" || status=$?
+            line="$(tr -d '\r' < "$temp/teardown-out.txt")"
+            echo "The removal for $work ended with status $status. Its line: $line"
+            if [ "$SETUP_OK" = yes ] && { [ "$status" -ne 0 ] || [ "$line" != "SBRUN teardown ok" ]; }; then
+              echo "::error::the launcher's removal for $work did not end with 'SBRUN teardown ok'"
+              failed=1
+            fi
+          done
+          exit "$failed"
 
       # Exit 0 means no row failed and the only rows without a control are the two allowed ones; a raised runner's
       # SKIP of setup.unraised and elevated=1 count only with --require-all, which a hosted runner is not given.
