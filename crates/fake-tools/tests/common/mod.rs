@@ -717,3 +717,77 @@ pub fn filed_as_the_three_episodes(h: &Harness, id: &str) {
     let session = stored_session(h, SKETCHES.id, 1);
     assert_eq!(entries_of(&session, &h.fingerprint("movie-direct")), [(1, 1), (2, 2), (3, 0)]);
 }
+
+// The unknown TV season's stand-ins (`tv-unknown-season` and `tv-unknown-season-d2`), moved here from
+// engine_tv_sheet.rs by Task 1 of phase 4's pull request 5, whose stand-in comparisons answer those discs too.
+
+/// The show the name's search finds (`tv-mapped-season`'s), which the lookups take as the plan's identity.
+pub const SHOW: TmdbIdentity = TmdbIdentity { kind: TmdbKind::Tv, id: 900201 };
+
+/// Records `SHOW`'s record and its season 1 from `tv-mapped-season`'s files.
+pub fn answer_show(h: &Harness) {
+    let record = fs::read(h.tools().join("tmdb-tv-answer.json")).unwrap();
+    let season = fs::read(h.tools().join("tmdb-season-answer.json")).unwrap();
+    h.http().answer(&lazymkv_clients::record_url(SHOW), 200, &record);
+    h.http().answer(&lazymkv_clients::season_url(SHOW.id, 1), 200, &season);
+}
+
+/// A title's episodes answer.
+pub fn episodes(title: u32, season: u32, numbers: &[u32]) -> Value {
+    json!({"title": title, "role": "episodes", "season": season, "episodes": numbers})
+}
+
+/// A title not wanted.
+pub fn not_wanted(title: u32) -> Value {
+    json!({"title": title, "role": "ignored"})
+}
+
+/// The season's second disc: a synthetic disc in tok1, whose scan is `tv-unknown-season-d2`'s `scan-d2-named.txt`
+/// (the first disc's titles under another volume name, pinned by engine_tv.rs). TheDiscDB does not know it
+/// (`Harness::miss_disc`). Its label names the show and a disc number but no season, so its name's search finds
+/// `SHOW`, as the first disc's does.
+pub const SECOND: &str = "stand-in_show_d2";
+
+/// `tv-unknown-season` with the second disc in tok1: `tv-unknown-season-d2` holds both discs' scans and rips.
+pub const TWO_DISCS: [&str; 5] =
+    ["movie-direct", "tv-mapped-season", "tv-mapped-season-d2", "tv-unknown-season", "tv-unknown-season-d2"];
+
+/// A harness with a Shows folder over `TWO_DISCS` and then `more`, with `settings`, `SHOW` answered and the second
+/// disc's lookups recorded as a miss.
+pub fn two_discs(more: &[&str], settings: Value) -> Harness {
+    let scenarios = [&TWO_DISCS[..], more].concat();
+    let h = Harness::with_shows(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &scenarios, settings);
+    let search = fs::read_to_string(h.tools().join("tmdb-search-show.json")).unwrap();
+    h.miss_disc(SECOND, &search);
+    answer_show(&h);
+    h
+}
+
+/// The record of the film `tmdb-search-show.json` lists beside the show (made up). The lookups ask it first and then
+/// choose the show's record by the disc's kind (`tmdb-replaced`, T42-R15); `tv-unknown-season`'s http.json does not
+/// record it, so the scan's lookup guard waits for no line of it.
+const FILM_RESULT: &str = r#"{"id":900209,"title":"Stand-in Show","original_title":"Stand-in Show",
+    "release_date":"2003-04-05","original_language":"en","runtime":101,"external_ids":{"imdb_id":"tt0900209"}}"#;
+
+/// Records `FILM_RESULT`, so no lookup of an unknown TV disc of `SHOW` asks a URL the test has not recorded.
+/// Unrecorded, each such job waits some seconds for that answer before it is held.
+pub fn answer_film_result(h: &Harness) {
+    let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900209 };
+    h.http().answer(&lazymkv_clients::record_url(film), 200, FILM_RESULT.as_bytes());
+}
+
+/// The episodes each title's line shows, by title key, in the sheet's order.
+pub fn lines_of(doc: &ReviewDoc) -> Vec<(String, Vec<u32>)> {
+    let line = |title: &lazymkv_core::review_doc::DocTitle| title.episode.as_ref().map(|line| line.episodes.clone());
+    doc.titles.iter().map(|title| (title.key.clone(), line(title).unwrap_or_default())).collect()
+}
+
+/// The episodes of each title's line, by its scan title, in the sheet's order.
+pub fn numbers_on(doc: &ReviewDoc) -> Vec<(u32, Vec<u32>)> {
+    lines_of(doc).into_iter().map(|(key, numbers)| (doc_title(doc, &key), numbers)).collect()
+}
+
+/// The scan title of `key` on the sheet.
+pub fn doc_title(doc: &ReviewDoc, key: &str) -> u32 {
+    doc.titles.iter().find(|title| title.key == key).map(|title| title.scan_title).expect("the title on the sheet")
+}
