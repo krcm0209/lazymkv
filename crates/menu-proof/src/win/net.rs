@@ -146,9 +146,9 @@ fn lookup(
     }
     let mut out = Vec::new();
     let mut at = list;
-    while !at.is_null() {
-        // SAFETY: `at` is a node of the list GetAddrInfoW gave, not yet freed.
-        let node = unsafe { &*at };
+    // SAFETY: `at` is null (the list's end) or a node of the list GetAddrInfoW gave, which is freed only after the
+    // loop.
+    while let Some(node) = unsafe { at.as_ref() } {
         let mut storage = SOCKADDR_STORAGE::default();
         let len = node.ai_addrlen.min(std::mem::size_of::<SOCKADDR_STORAGE>());
         if !node.ai_addr.is_null() {
@@ -489,10 +489,12 @@ pub(crate) fn dnsq(name: &[u16]) -> Report {
         unsafe { DnsQuery_W(name.as_ptr(), DNS_TYPE_A, DNS_QUERY_STANDARD, null_mut(), &mut records, null_mut()) };
     let mut n = 0i64;
     let mut at = records;
-    while status == 0 && !at.is_null() {
+    // Only a lookup that worked gives a list to walk (as before, `at` is not looked at otherwise).
+    // SAFETY: `at` is null (the list's end) or a record of the list DnsQuery_W gave, which is freed only after the
+    // loop.
+    while let Some(record) = if status == 0 { unsafe { at.as_ref() } } else { None } {
         n += 1;
-        // SAFETY: `at` is a record of the list DnsQuery_W gave, not yet freed.
-        at = unsafe { (*at).pNext };
+        at = record.pNext;
     }
     if !records.is_null() {
         // SAFETY: the list was given by DnsQuery_W and is freed once, here.
