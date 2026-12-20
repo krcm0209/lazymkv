@@ -90,8 +90,14 @@ LOCK
 [workspace]
 members = ["crates/*"]
 
+[workspace.package]
+edition = "2021"
+publish = false
+
 [workspace.dependencies]
 serde = "1"
+windows-sys = "=0.61.2"
+other-dep = "2"
 
 [profile.dev.package.ocrs]
 opt-level = 3
@@ -354,13 +360,54 @@ fresh_tree; replace "$tree/Cargo.lock" '1,/"windows-sys 0.61.2"/s/"windows-sys 0
 refused "with a bare windows-sys while the lock holds two" "windows-sys"
 passed=$((passed + 1))
 
-# 22. A usage error: an argument is refused with exit 2.
+# 22. The root Cargo.toml's [workspace.package] and its windows-sys line are inputs; the other workspace dependencies
+# are not.
+fresh_tree; digest_ok; base="$digest"
+replace "$tree/Cargo.toml" 's/^edition = "2021"$/edition = "2024"/'
+moves "a changed edition in [workspace.package]"
+fresh_tree
+replace "$tree/Cargo.toml" 's/^other-dep = "2"$/other-dep = "3"/'
+stays "a changed line of another workspace dependency"
+replace "$tree/Cargo.toml" 's/^windows-sys = "=0.61.2"$/windows-sys = { version = "=0.61.2", default-features = false }/'
+moves "a changed windows-sys line of [workspace.dependencies]"
+passed=$((passed + 1))
+
+# 23. A missing [workspace.package], a missing or multi-line windows-sys line and a build.rs are refused.
+fresh_tree; replace "$tree/Cargo.toml" 's/^\[workspace.package\]$/[workspace.packages]/'
+refused "with no [workspace.package]" "workspace.package"
+fresh_tree; replace "$tree/Cargo.toml" '/^windows-sys = /d'
+refused "with no windows-sys line in [workspace.dependencies]" "windows-sys"
+fresh_tree
+replace "$tree/Cargo.toml" 's/^windows-sys = "=0.61.2"$/windows-sys = { version = "=0.61.2",/'
+refused "with a windows-sys line that opens a multi-line table" "windows-sys"
+fresh_tree; printf 'fn main() {}\n' > "$tree/crates/menu-launch/build.rs"
+refused "with a build.rs beside the launcher's Cargo.toml" "build.rs"
+passed=$((passed + 1))
+
+# 24. A file name with a space under src/ counts: the digest moves when its content changes.
+fresh_tree; printf 'a\n' > "$tree/crates/menu-launch/src/with space.rs"
+digest_ok; base="$digest"
+printf 'b\n' > "$tree/crates/menu-launch/src/with space.rs"
+moves "a changed content of src/with space.rs"
+passed=$((passed + 1))
+
+# 25. A symbolic link under src/ is refused, naming it (cargo would compile what it points to). The case is skipped,
+# and counted, where the system cannot make a symbolic link.
+fresh_tree
+if ln -s lib.rs "$tree/crates/menu-launch/src/link.rs" 2>/dev/null && [ -L "$tree/crates/menu-launch/src/link.rs" ]; then
+  refused "with src/link.rs a symbolic link" "link.rs"
+else
+  echo "menu-launch self-test: this system cannot make a symbolic link, the symbolic link case is skipped" >&2
+fi
+passed=$((passed + 1))
+
+# 26. A usage error: an argument is refused with exit 2.
 status=0
 bash "$digest_script" extra >"$work/out" 2>"$work/err" || status=$?
 [ "$status" -eq 2 ] || fail_case "an argument gave exit $status, not 2"
 passed=$((passed + 1))
 
-# 23 and 24. In a git tree a file under src/ that is untracked, or ignored, fails the script and the message names
+# 27 and 28 (and 29). In a git tree a file under src/ that is untracked, or ignored, fails the script and the message names
 # it; tracked, it passes. Only git's own init and add run, in the temporary folder, and they read no identity, so
 # nothing of the user's git configuration is used or changed.
 if command -v git >/dev/null 2>&1; then
@@ -381,6 +428,13 @@ if command -v git >/dev/null 2>&1; then
   refused "with an ignored src/lib.rs.bak" "crates/menu-launch/src/lib.rs.bak"
   rm "${tree:?}/crates/menu-launch/src/lib.rs.bak"
   digest_ok
+  passed=$((passed + 1))
+
+  # 29. A .git entry that git cannot read makes the script fail rather than skip the check; a tree without any .git
+  # entry (all the cases above) is checked by no git.
+  fresh_tree
+  printf 'garbage, not a gitfile\n' > "$tree/.git"
+  refused "with an unreadable .git file" "git"
   passed=$((passed + 1))
 else
   echo "menu-launch self-test: git is not on PATH, the two git cases are skipped" >&2

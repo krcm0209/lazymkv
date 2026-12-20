@@ -10,6 +10,11 @@
 #                                    may hold several; "windows-sys 0.61.2" names one, a bare "windows-sys" is read
 #                                    only when the lock holds exactly one)
 #   Cargo.lock#windows-link          the entry of windows-link (the lock must hold exactly one)
+#   Cargo.toml#workspace.package     the root Cargo.toml's [workspace.package] section, from its header to the next
+#                                    header (the launcher inherits edition, version and publish from it; the lock does
+#                                    not record the edition)
+#   Cargo.toml#workspace.windows-sys the one line of [workspace.dependencies] whose key is windows-sys (a table
+#                                    spread over several lines is a failure: the script reads one line)
 #   Cargo.toml#profile.release       every section of the root Cargo.toml whose header starts [profile.release, each
 #                                    from its header to the next header, in file order; none at all is an item of
 #                                    length 0, so that adding the first section moves the digest
@@ -19,9 +24,12 @@
 # So a change to any one of them changes the digest, which un-verifies a recorded build; since each item carries its
 # name and length, bytes moved from one item into the next change it too. Nothing else is an input: not the tests under
 # crates/menu-launch/tests/, not another crate, not another package's lock entry, not a [profile.dev...] section.
+# crates/menu-launch/build.rs is refused (cargo would run it unseen and the list has no place for it), and so is a
+# symbolic link or anything but a regular file or a folder under src/ (cargo would compile what a link points to).
 # A missing input, a lock entry that is not found (or found twice), a windows-sys version that cannot be decided and a
 # src/ with no file are failures, never an empty item. Inside a git work tree (and with git on PATH) a file under src/
-# that is untracked or ignored is a failure too, naming it, so that a stray file cannot slip into a digest unseen.
+# that is untracked or ignored is a failure too, naming it, so that a stray file cannot slip into a digest unseen;
+# the check is skipped only when ROOT has no .git entry or git is not installed, and a .git that git cannot read fails.
 # The digest must be the same on Linux, macOS and Windows (Git Bash): .gitattributes keeps these inputs at LF on every
 # checkout, so the files' bytes are hashed as they are and are never converted; what the tools print (wc's length, the
 # hash line) goes through tr -d '\r', since a tool on Windows may end its lines with CRLF. The awk programs drop a
@@ -55,8 +63,14 @@ for name in rust-toolchain.toml .cargo/config.toml Cargo.lock Cargo.toml crates/
 done
 [ -d "$root/$src" ] || fail "the folder $src is not a folder in $root"
 
-# In a git work tree no file under src/ may be untracked or ignored (files are listed, names relative to ROOT).
-if command -v git >/dev/null 2>&1 && git -C "$root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+[ ! -e "$root/crates/menu-launch/build.rs" ] \
+  || fail "crates/menu-launch/build.rs exists: cargo would run it unseen, and the digest has no place for it"
+
+# In a git work tree no file under src/ may be untracked or ignored (files are listed, names relative to ROOT). A tree
+# with no .git entry (a made-up one) or no git on PATH is not checked; a .git that git cannot read is a failure.
+if [ -e "$root/.git" ] && command -v git >/dev/null 2>&1; then
+  git -C "$root" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
+    || fail "$root has a .git entry but git cannot read it, so the files under $src cannot be checked"
   stray="$( { git -C "$root" ls-files --others --exclude-standard -- "$src"
               git -C "$root" ls-files --others --ignored --exclude-standard -- "$src"; } | tr -d '\r')" \
     || fail "git could not list the files under $src"
@@ -128,6 +142,33 @@ add_item Cargo.lock#windows-sys "$work/sys.entry"
 lock_entry windows-link "" "$work/link.entry"
 add_item Cargo.lock#windows-link "$work/link.entry"
 
+# The root Cargo.toml's [workspace.package] section, header to the next header; it must exist.
+awk '
+  { line = $0; sub(/\r$/, "", line) }
+  line ~ /^\[/ { on = (line ~ /^\[workspace\.package\][ \t]*(#.*)?$/); if (on) found = 1 }
+  on { print }
+  END { if (!found) exit 3 }
+' "$root/Cargo.toml" > "$work/workspace.package" || fail "Cargo.toml has no [workspace.package] section"
+add_item Cargo.toml#workspace.package "$work/workspace.package"
+
+# The line of [workspace.dependencies] whose key is exactly windows-sys; exactly one, on one line.
+awk '
+  { line = $0; sub(/\r$/, "", line) }
+  line ~ /^\[/ { on = (line ~ /^\[workspace\.dependencies\][ \t]*(#.*)?$/) }
+  on && line ~ /^windows-sys[ \t]*=/ {
+    v = line; sub(/^[^=]*=[ \t]*/, "", v)
+    if ((v ~ /^\{/ && v !~ /\}/) || (v ~ /^\[/ && v !~ /\]/) || v ~ /"""/) bad = 1
+    print $0; n++
+  }
+  END { if (n != 1) exit 3; if (bad) exit 4 }
+' "$root/Cargo.toml" > "$work/workspace.sys" && sys_status=0 || sys_status=$?
+case "$sys_status" in
+  0) ;;
+  4) fail "the windows-sys line of [workspace.dependencies] in Cargo.toml goes on over several lines; the script reads one" ;;
+  *) fail "Cargo.toml has no single windows-sys line in [workspace.dependencies]" ;;
+esac
+add_item Cargo.toml#workspace.windows-sys "$work/workspace.sys"
+
 # Every section of the root Cargo.toml whose header is [profile.release] or [profile.release.<something>]. A line that
 # starts with [ ends a section; no array of the root Cargo.toml has a line that does.
 awk '
@@ -139,6 +180,8 @@ add_item Cargo.toml#profile.release "$work/release.sections"
 
 add_item crates/menu-launch/Cargo.toml "$root/crates/menu-launch/Cargo.toml"
 
+odd="$(cd "$root" && find "$src" ! -type f ! -type d | LC_ALL=C sort | tr -d '\r')" || fail "cannot list $src"
+[ -z "$odd" ] || fail "under $src a symbolic link or another entry that is not a regular file or a folder: $(printf '%s\n' "$odd" | tr '\n' ' ')"
 files="$(cd "$root" && find "$src" -type f | LC_ALL=C sort | tr -d '\r')" || fail "cannot list the files under $src"
 [ -n "$files" ] || fail "the folder $src holds no file"
 while IFS= read -r name; do
