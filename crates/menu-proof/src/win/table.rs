@@ -1,5 +1,5 @@
-//! The table's own three questions to Windows, asked before the first row: is its token raised, what is the short
-//! name of a folder, and is there a drive named `CdRom0`.
+//! The table's own questions to Windows, asked before the first row: is its token raised, what is the short name of
+//! a folder, is there a drive named `CdRom0`, and does the user hold a registry key.
 
 use std::ptr::null_mut;
 
@@ -8,7 +8,11 @@ use windows_sys::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_EL
 use windows_sys::Win32::Storage::FileSystem::{GetShortPathNameW, QueryDosDeviceW};
 use windows_sys::Win32::System::Threading::OpenProcessToken;
 
+use windows_sys::Win32::System::Registry::{KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE};
+
+use super::reg::Key;
 use super::{this_process, until_nul, zs, Handle};
+use crate::probe::Hive;
 
 /// Whether the table's own token is raised (`TokenElevation`); None when it cannot be read.
 pub(crate) fn elevated() -> Option<bool> {
@@ -51,4 +55,11 @@ pub(crate) fn cd_drive() -> bool {
     let mut buf = vec![0u16; 1024];
     // SAFETY: `name` is NUL-terminated; `buf` holds the length passed, in units.
     unsafe { QueryDosDeviceW(name.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) != 0 }
+}
+
+/// Whether `key` (a path below `HKEY_CURRENT_USER`) opens for the user who runs the table, with the access the `reg`
+/// verb asks for, so that a control reading it can succeed. The key is closed at once.
+pub(crate) fn user_key(key: &str) -> bool {
+    let units: Vec<u16> = key.encode_utf16().collect();
+    Key::open(Hive::CurrentUser, &units, KEY_QUERY_VALUE | KEY_ENUMERATE_SUB_KEYS).is_ok_and(|k| k.close().is_ok())
 }

@@ -14,11 +14,11 @@ use crate::probe::{Hive, Report};
 const VALUE_NAME: &str = "lazymkv-probe";
 
 /// An open registry key, closed when dropped.
-struct Key(HKEY);
+pub(super) struct Key(HKEY);
 
 impl Key {
     /// Opens `key` under `hive` for `access`; the error code otherwise.
-    fn open(hive: Hive, key: &[u16], access: REG_SAM_FLAGS) -> Result<Key, u32> {
+    pub(super) fn open(hive: Hive, key: &[u16], access: REG_SAM_FLAGS) -> Result<Key, u32> {
         let root = match hive {
             Hive::CurrentUser => HKEY_CURRENT_USER,
             Hive::LocalMachine => HKEY_LOCAL_MACHINE,
@@ -34,7 +34,7 @@ impl Key {
     }
 
     /// Closes the key; the error code when Windows did not take it back.
-    fn close(self) -> Result<(), u32> {
+    pub(super) fn close(self) -> Result<(), u32> {
         let k = self.0;
         std::mem::forget(self);
         // SAFETY: `k` was owned by the `Key` just forgotten and is closed once, here.

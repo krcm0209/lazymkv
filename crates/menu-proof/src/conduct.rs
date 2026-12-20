@@ -459,6 +459,16 @@ fn cd_drive() -> bool {
     false
 }
 
+#[cfg(windows)]
+fn user_key(key: &str) -> bool {
+    crate::win::table::user_key(key)
+}
+
+#[cfg(not(windows))]
+fn user_key(_key: &str) -> bool {
+    false
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // The layout
 
@@ -734,6 +744,7 @@ fn lacks(row: &Row, v: &Values) -> Vec<String> {
             Need::Folder(p) => (!v.fill(p).is_some_and(|p| Path::new(&p).is_dir())).then_some("folder"),
             Need::File(p) => (!v.fill(p).is_some_and(|p| Path::new(&p).is_file())).then_some("file"),
             Need::Unraised => v.raised.then_some("unraised"),
+            Need::UserKey(k) => (!user_key(k)).then_some("user_key"),
         };
         if let Some(w) = word {
             if !words.iter().any(|x| x == w) {
@@ -1143,6 +1154,13 @@ mod tests {
         assert!(!within(r"\", r"\top\w"));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn the_users_key_is_there_only_when_it_opens() {
+        assert!(user_key("Software"));
+        assert!(!user_key(r"Software\lazymkv-menu-proof-no-such-key"));
+    }
+
     #[test]
     fn a_row_lacking_a_value_or_a_thing_is_skipped_before_it_runs() {
         let v = values(&[("work", r"\top\w"), ("programs", r"\top\p")], &|_| None, None).unwrap();
@@ -1154,6 +1172,13 @@ mod tests {
         assert!(lacks(&java, &v).contains(&"folder".to_string()));
         let unraised = rows::all().into_iter().find(|r| r.id == "setup.unraised").unwrap();
         assert!(lacks(&unraised, &v).is_empty(), "not raised: it runs");
+        // the user's registry key: elsewhere there is none; on Windows it depends on the user, and the word is its own
+        let makemkv = rows::all().into_iter().find(|r| r.id == "reg.makemkv").unwrap();
+        let keys = makemkv.keys();
+        let words: Vec<String> = lacks(&makemkv, &v).into_iter().filter(|w| !keys.contains(w)).collect();
+        assert!(words.is_empty() || words == s(&["user_key"]), "{words:?}");
+        #[cfg(not(windows))]
+        assert_eq!(words, s(&["user_key"]));
         let mut raised = v.clone();
         raised.raised = true;
         assert_eq!(lacks(&unraised, &raised), s(&["unraised"]));

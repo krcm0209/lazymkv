@@ -1422,6 +1422,19 @@ mod tests {
     }
 
     #[test]
+    fn a_user_without_the_key_skips_its_row_and_fails_only_with_require_all() {
+        let all = rows::all();
+        let r = with_skip(raw(Table::Containment, vec![setup_ok()]), "reg.makemkv", &["user_key"]);
+        let verdicts = judge_all(&all, &r);
+        let v = verdicts.iter().find(|v| v.id == "reg.makemkv").unwrap();
+        assert_eq!((v.got.as_str(), v.control.as_str(), v.status), ("skip", "skip", Skip));
+        // only the two rows judged here: the rest of the table is not in this raw file
+        let two: Vec<Verdict> = verdicts.into_iter().filter(|v| v.id == "setup" || v.id == "reg.makemkv").collect();
+        assert_eq!(exit_code(&two, false, false), 0);
+        assert_eq!(exit_code(&two, true, false), 1);
+    }
+
+    #[test]
     fn a_raised_start_skips_the_unraised_row_and_fails_only_with_require_all() {
         let all = rows::all();
         let mut r = with_skip(raw(Table::Containment, vec![setup_ok()]), "setup.unraised", &["unraised"]);

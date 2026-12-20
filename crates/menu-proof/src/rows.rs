@@ -204,6 +204,9 @@ pub enum Need {
     File(String),
     /// The table started without raised rights (ruling MR2-E18: a raised start cannot show the row, it is skipped).
     Unraised,
+    /// A registry key under `HKEY_CURRENT_USER` (its path below that root) that the user who runs the table holds
+    /// and may read as the row's control reads it; without it the control cannot succeed.
+    UserKey(&'static str),
 }
 
 /// One row: its id, its kind, its groups of steps (each group run as the trial's command file ran it) and what the
@@ -671,7 +674,7 @@ pub fn all() -> Vec<Row> {
         r.code = Some("367");
         add(r);
     }
-    add(refused("reg.makemkv", &["reg", r"HKCU\Software\MakeMKV"]));
+    add(refused("reg.makemkv", &["reg", r"HKCU\Software\MakeMKV"]).need(Need::UserKey(r"Software\MakeMKV")));
     add(refused("reg.software", &["reg", r"HKCU\Software"]));
     let pipe_group = |server_part: &'static str, client: Step, name: &str, remote: bool| {
         let secs = LISTEN_SECS.to_string();
