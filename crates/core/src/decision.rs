@@ -2438,6 +2438,13 @@ mod tests {
     }
 
     #[test]
+    fn a_title_a_database_gave_with_no_season_is_filed_with_its_name_and_the_owners_season() {
+        let planned = planned_episode(episode_role(None, &[2, 3], Some("Second and Third")), false);
+        let answers = assigning(TitleRole::Episodes { season: 1, episodes: vec![2, 3] });
+        assert_eq!(filed_role(&planned, Some(&answers)), Ok(episode_role(Some(1), &[2, 3], Some("Second and Third"))));
+    }
+
+    #[test]
     fn a_title_given_other_numbers_is_filed_under_the_owners_role() {
         let planned = planned_episode(episode_role(Some(1), &[4], Some("Fourth")), false);
         let answers = assigning(TitleRole::Episodes { season: 1, episodes: vec![5] });

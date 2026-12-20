@@ -252,8 +252,9 @@ for each sitting from the discs' sizes and the share's free space.
   `tmdb_match`, held for its titles), `command-relay`. `EPISODE_KEYS` exists in `compare_job.rs` and in
   `common/mod.rs` with different values; each test names the one it means.
 - Produces: seven tests and no change outside the tests folder. Amended 2026-12-20 (T45-E3): the fourth test found
-  a fault, fixed as its own commit with its test first in `crates/core/src/plan/mod.rs` (`answered_title`): a title
-  whose answered episodes equal what a database gave it keeps the plan's episode with its name.
+  a fault, fixed as its own commit with its test first in `crates/core`: one rule (`plan::kept_episode`), called by
+  `plan::answered_title` and `decision::filed_role` (T45-E6). A title whose answered episodes equal what a database
+  gave it keeps the plan's episode with its name.
 
 Each job runs to `Filed` with `keep_tuning_evidence` on, waits for `TuningCopy::Done`, and the engine is restarted,
 as `settled_as` does, before `outputs` and `compared` are called. Every relayed `plan --job` and `decide --job
