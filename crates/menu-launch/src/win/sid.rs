@@ -10,9 +10,9 @@ use windows_sys::Win32::Security::{
     CopySid, CreateWellKnownSid, FreeSid, GetLengthSid, GetTokenInformation, IsValidSid, TokenUser, PSID,
     SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER, WELL_KNOWN_SID_TYPE,
 };
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Threading::OpenProcessToken;
 
-use super::{failed, last_error, wide, Handle};
+use super::{failed, last_error, this_process, wide, Handle};
 use crate::line::Failure;
 
 /// The container profile's name (MR2-R1). Its identity follows from the name alone; the profile need not exist.
@@ -85,9 +85,9 @@ pub(crate) fn well_known(kind: WELL_KNOWN_SID_TYPE) -> Result<Sid, Failure> {
 /// The calling user's identity, from the process's token.
 pub(crate) fn user() -> Result<Sid, Failure> {
     let mut raw = null_mut();
-    // SAFETY: GetCurrentProcess returns a pseudo-handle that needs no closing; the call writes a new token handle to
+    // SAFETY: `this_process()` is a pseudo-handle that needs no closing; the call writes a new token handle to
     // `raw`, owned below.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw) } == 0 {
+    if unsafe { OpenProcessToken(this_process(), TOKEN_QUERY, &mut raw) } == 0 {
         return Err(failed("OpenProcessToken"));
     }
     // SAFETY: OpenProcessToken succeeded, so `raw` is a new token handle that nothing else owns.

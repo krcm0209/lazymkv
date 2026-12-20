@@ -15,10 +15,10 @@ use windows_sys::Win32::Security::{
     TOKEN_INFORMATION_CLASS, TOKEN_OWNER, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER, TokenDefaultDacl,
 };
 use windows_sys::Win32::System::SystemServices::SE_GROUP_LOGON_ID;
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Threading::OpenProcessToken;
 
 use super::sid::{self, Sid};
-use super::{failed, last_error, Handle};
+use super::{failed, last_error, this_process, Handle};
 use crate::line::Failure;
 
 /// Whether the logon group is in the restricted token for deny only, and whether the check reads that back. Always,
@@ -159,10 +159,10 @@ fn logon_group(token: HANDLE) -> Result<Option<Sid>, Failure> {
 pub(crate) fn restricted(need_logon: bool) -> Result<Token, Failure> {
     let mut raw = null_mut();
     let access = TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT;
-    // SAFETY: GetCurrentProcess returns a pseudo-handle that needs no closing; the call writes a new token handle to
+    // SAFETY: `this_process()` is a pseudo-handle that needs no closing; the call writes a new token handle to
     // `raw`, owned below. The restricted copy gets this handle's access, so it is opened with TOKEN_ADJUST_DEFAULT too
     // (the owner and the default list are set on the copy).
-    if unsafe { OpenProcessToken(GetCurrentProcess(), access, &mut raw) } == 0 {
+    if unsafe { OpenProcessToken(this_process(), access, &mut raw) } == 0 {
         return Err(failed("OpenProcessToken"));
     }
     // SAFETY: OpenProcessToken succeeded, so `raw` is a new token handle that nothing else owns.

@@ -9,7 +9,8 @@
 // Task 3 makes these modules; Task 4 and Task 5 call them, and remove this allowance when every item has a caller.
 #![allow(dead_code)]
 
-use windows_sys::Win32::Foundation::GetLastError;
+use windows_sys::Win32::Foundation::{GetLastError, HANDLE};
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 use crate::line::Failure;
 
@@ -34,16 +35,22 @@ pub(crate) fn last_error() -> u32 {
     unsafe { GetLastError() }
 }
 
+/// This process's pseudo-handle, which needs no closing.
+pub(crate) fn this_process() -> HANDLE {
+    // SAFETY: GetCurrentProcess takes nothing and returns a constant pseudo-handle for the calling process.
+    unsafe { GetCurrentProcess() }
+}
+
 /// The failure of `call` with its last error.
 pub(crate) fn failed(call: &'static str) -> Failure {
     Failure { call, error: last_error() }
 }
 
-/// The error code of a failed HRESULT, as the result line gives it: the Win32 code when the facility is Win32,
-/// else the whole value.
+/// The error code of a failed HRESULT, as the result line gives it: the Win32 code when the facility (bits 16 to 26)
+/// is Win32, else the whole value.
 pub(crate) fn hr_error(hr: i32) -> u32 {
     let v = hr as u32;
-    if (v >> 16) & 0x1FFF == 7 {
+    if (v >> 16) & 0x7FF == 7 {
         v & 0xFFFF
     } else {
         v

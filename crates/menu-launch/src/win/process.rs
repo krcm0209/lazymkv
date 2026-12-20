@@ -7,26 +7,30 @@ use std::mem::size_of;
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{
-    DuplicateHandle, DUPLICATE_SAME_ACCESS, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER,
+    DuplicateHandle, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER,
     HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateProcessAsUserW, DeleteProcThreadAttributeList, GetCurrentProcess, GetExitCodeProcess,
+    CreateProcessAsUserW, DeleteProcThreadAttributeList, GetExitCodeProcess,
     InitializeProcThreadAttributeList, ResumeThread, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
     CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS, EXTENDED_STARTUPINFO_PRESENT,
     LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, STARTF_USESTDHANDLES,
     STARTUPINFOEXW,
 };
+use windows_sys::Win32::Storage::FileSystem::{FILE_APPEND_DATA, FILE_GENERIC_READ, SYNCHRONIZE};
 use windows_sys::Win32::System::WindowsProgramming::PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
 
 use super::job::Job;
 use super::sid::Sid;
 use super::token::Token;
-use super::{failed, last_error, wide, Handle};
+use super::{failed, last_error, this_process, wide, Handle};
 use crate::line::{Failure, EXIT_SETUP};
 
-/// The three standard handles of the program: the null device in, and the two append-only handles on `stdout.txt`.
-/// The launcher's own handles stay not inheritable; each is copied, inheritable, for the call only.
+/// The three standard handles of the program: the null device in, and the handles on `stdout.txt` out. The launcher's
+/// own handles stay not inheritable; `start_suspended` copies each, inheritable, for the call only, and the copies are
+/// narrowed whatever the caller's handles allow: the program's input can only read (`FILE_GENERIC_READ`), and its
+/// output and error can only append and wait (`FILE_APPEND_DATA | SYNCHRONIZE`: no read, no write before the end).
+/// The caller's handles must hold at least those rights, or the copy fails.
 pub(crate) struct Std<'a> {
     pub(crate) input: &'a Handle,
     pub(crate) output: &'a Handle,
@@ -184,14 +188,18 @@ impl Drop for List {
     }
 }
 
-/// A copy of `h` that the program inherits, closed by the launcher right after the call.
-fn inheritable(h: &Handle) -> Result<Handle, Failure> {
+/// What the program's input copy may do: read the null device.
+const INPUT_ACCESS: u32 = FILE_GENERIC_READ;
+/// What the program's output and error copies may do: append, and wait on the file. No read, no overwrite.
+const OUTPUT_ACCESS: u32 = FILE_APPEND_DATA | SYNCHRONIZE;
+
+/// A copy of `h` with exactly `access`, which the program inherits; closed by the launcher right after the call.
+fn inheritable(h: &Handle, access: u32) -> Result<Handle, Failure> {
     let mut out: HANDLE = null_mut();
-    // SAFETY: both process handles are the pseudo-handle of this process; `h` is open; the copy has the same access,
-    // is inheritable, and is written to `out`, owned below.
-    let ok = unsafe {
-        DuplicateHandle(GetCurrentProcess(), h.raw(), GetCurrentProcess(), &mut out, 0, 1, DUPLICATE_SAME_ACCESS)
-    };
+    let me = this_process();
+    // SAFETY: both process handles are this process's pseudo-handle; `h` is open; with no options the copy gets
+    // exactly `access` (never more than `h` holds: more fails), is inheritable, and is written to `out`, owned below.
+    let ok = unsafe { DuplicateHandle(me, h.raw(), me, &mut out, access, 1, 0) };
     if ok == 0 {
         return Err(failed("DuplicateHandle"));
     }
@@ -217,7 +225,11 @@ pub(crate) fn start_suspended(spec: &Spec) -> Result<Suspended, Failure> {
         return Err(Failure { call: "environment", error: ERROR_INVALID_PARAMETER });
     }
     let copies = match &spec.std {
-        Some(s) => Some([inheritable(s.input)?, inheritable(s.output)?, inheritable(s.error)?]),
+        Some(s) => Some([
+            inheritable(s.input, INPUT_ACCESS)?,
+            inheritable(s.output, OUTPUT_ACCESS)?,
+            inheritable(s.error, OUTPUT_ACCESS)?,
+        ]),
         None => None,
     };
     let mut attrs = Vec::new();
@@ -300,8 +312,16 @@ pub(crate) fn start_suspended(spec: &Spec) -> Result<Suspended, Failure> {
     let process = unsafe { Handle::adopt(pi.hProcess) };
     // SAFETY: as above, for the thread's handle.
     let thread = unsafe { Handle::adopt(pi.hThread) };
-    let (Some(process), Some(thread)) = (process, thread) else {
-        return Err(Failure { call: "CreateProcessAsUserW", error: 0 });
+    let (process, thread) = match (process, thread) {
+        (Some(p), Some(t)) => (p, t),
+        (Some(p), None) => {
+            // SAFETY: `p` is the new process's open handle (all access); the process has run nothing and is ended
+            // before its handle closes.
+            unsafe { TerminateProcess(p.raw(), EXIT_SETUP as u32) };
+            return Err(Failure { call: "CreateProcessAsUserW", error: 0 });
+        }
+        // No process handle: nothing here can end it; its job (killed when its handle closes) does.
+        (None, _) => return Err(Failure { call: "CreateProcessAsUserW", error: 0 }),
     };
     drop(list);
     drop(copies);
@@ -375,5 +395,58 @@ impl Drop for Suspended {
             // failure leaves the job (killed when its handle closes) to end it.
             unsafe { TerminateProcess(self.process.raw(), EXIT_SETUP as u32) };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::windows::io::IntoRawHandle;
+
+    use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
+
+    use super::*;
+    use crate::win::scratch::Scratch;
+
+    /// A handle of the launcher's own on `path`, with read and write access.
+    fn read_write(path: &std::path::Path) -> Handle {
+        let f = std::fs::OpenOptions::new().read(true).write(true).open(path).unwrap();
+        // SAFETY: `into_raw_handle` gives up the file's handle, which the new `Handle` alone then owns.
+        unsafe { Handle::adopt(f.into_raw_handle() as HANDLE) }.unwrap()
+    }
+
+    fn write(h: &Handle, bytes: &[u8]) -> Result<u32, u32> {
+        let mut done = 0u32;
+        // SAFETY: `h` is open; `bytes` holds the length passed; the call writes the count to `done`.
+        let ok = unsafe { WriteFile(h.raw(), bytes.as_ptr(), bytes.len() as u32, &mut done, null_mut()) };
+        if ok == 0 { Err(last_error()) } else { Ok(done) }
+    }
+
+    fn read(h: &Handle) -> Result<u32, u32> {
+        let mut buf = [0u8; 16];
+        let mut done = 0u32;
+        // SAFETY: `h` is open; `buf` holds the length passed; the call writes the count to `done`.
+        let ok = unsafe { ReadFile(h.raw(), buf.as_mut_ptr(), buf.len() as u32, &mut done, null_mut()) };
+        if ok == 0 { Err(last_error()) } else { Ok(done) }
+    }
+
+    #[test]
+    fn the_programs_copies_can_only_append_or_only_read() {
+        let s = Scratch::new("copies");
+        let path = s.at("stdout.txt");
+        std::fs::write(&path, b"abc").unwrap();
+        let own = read_write(&path);
+        let out = inheritable(&own, OUTPUT_ACCESS).unwrap();
+        // The copy's file position is the start, yet the write goes to the end: an append-only handle cannot write
+        // anywhere else.
+        assert_eq!(write(&out, b"xy"), Ok(2));
+        assert_eq!(read(&out), Err(ERROR_ACCESS_DENIED));
+        drop(out);
+        assert_eq!(std::fs::read(&path).unwrap(), b"abcxy");
+        let input = inheritable(&own, INPUT_ACCESS).unwrap();
+        assert_eq!(write(&input, b"z"), Err(ERROR_ACCESS_DENIED));
+        assert!(read(&input).is_ok());
+        drop(input);
+        drop(own);
+        assert_eq!(std::fs::read(&path).unwrap(), b"abcxy");
     }
 }

@@ -10,7 +10,7 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_BAD_PATHNAME, ERROR_BUFFER_OVERFLOW, ERROR_ENVVAR_NOT_FOUND,
     ERROR_FILENAME_EXCED_RANGE, ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME, ERROR_NOT_FOUND, ERROR_NO_MORE_ITEMS,
-    ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, WAIT_TIMEOUT,
+    ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
 };
 use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeleteAppContainerProfile, GetAppContainerFolderPath, GetAppContainerRegistryLocation,
@@ -370,11 +370,20 @@ impl Held {
         Ok(Held { process, job, _token: tok })
     }
 
-    /// Ends the held process by its job and waits for it at most ten seconds.
+    /// Ends the held process by its job, then by itself (in case the job's end did not reach it), and waits for it at
+    /// most ten seconds. The job must then hold no process; a failure of either end is reported, the job's first.
     fn end(self) -> Result<(), Failure> {
-        self.job.end(EXIT_SETUP as u32)?;
-        if !self.process.wait(10_000)? {
-            return Err(Failure { call: "WaitForSingleObject_held", error: WAIT_TIMEOUT });
+        let by_job = self.job.end(EXIT_SETUP as u32);
+        let by_itself = self.process.end(EXIT_SETUP as u32).map_err(|f| match f.call {
+            "WaitForSingleObject_end" => Failure { call: "WaitForSingleObject_held", error: f.error },
+            _ => f,
+        });
+        by_job?;
+        by_itself?;
+        // The job's count of processes lags their end a little; its end waits for it again.
+        let left = self.job.end(EXIT_SETUP as u32)?;
+        if left != 0 {
+            return Err(Failure { call: "TerminateJobObject", error: left });
         }
         Ok(())
     }
