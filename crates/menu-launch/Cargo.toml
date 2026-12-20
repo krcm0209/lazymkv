@@ -1,0 +1,11 @@
+[package]
+name = "lazymkv-menu-launch"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lints.rust]
+unexpected_cfgs = { level = "deny", check-cfg = ['cfg(lazymkv_menu_launch_leaves_out, values("container", "job", "handles", "lpac", "station", "mitigations"))'] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation"] }
