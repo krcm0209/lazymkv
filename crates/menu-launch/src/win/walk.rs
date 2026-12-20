@@ -93,21 +93,27 @@ fn visit(
     if depth >= levels {
         return Err(Failure { call: "walk_depth", error: ERROR_BUFFER_OVERFLOW });
     }
-    // A folder of more than WALK_ENTRIES names fails the walk: the bound on the launcher's own memory for one
-    // listing (at most WALK_DEPTH listings are held at once, one per level).
-    let entries = match fs::list(h, WALK_ENTRIES)? {
-        fs::Listing::All(entries) => entries,
-        fs::Listing::Over => return Err(Failure { call: "walk_entries", error: ERROR_BUFFER_OVERFLOW }),
-    };
+    // The folder is read one buffer at a time and each buffer's children are done before the next is read: no entry
+    // limit (a removal must get through any folder the contained program made), and the launcher's memory is one
+    // buffer of names per level, at most WALK_DEPTH levels. The listing goes on from where it stopped and is never
+    // restarted, so it ends: a grant or a removal runs while the launcher holds its lock and nothing contained runs,
+    // so no contained program adds names meanwhile, and the walk itself adds none (it changes access lists only).
+    let mut lister = fs::Lister::open(h)?;
     #[cfg(test)]
-    after_list(depth);
-    for e in entries {
-        let child = match fs::open_child(h, &e.name, Want::Change) {
-            Ok(c) => c,
-            Err(f) if fs::is_gone(f) => continue,
-            Err(f) => return Err(f),
-        };
-        visit(&child.handle, child.kind, child.names, depth + 1, op, who, levels, removed)?;
+    let mut first = true;
+    while let Some(batch) = lister.next_batch()? {
+        #[cfg(test)]
+        if std::mem::take(&mut first) {
+            after_list(depth);
+        }
+        for e in batch {
+            let child = match fs::open_child(h, &e.name, Want::Change) {
+                Ok(c) => c,
+                Err(f) if fs::is_gone(f) => continue,
+                Err(f) => return Err(f),
+            };
+            visit(&child.handle, child.kind, child.names, depth + 1, op, who, levels, removed)?;
+        }
     }
     Ok(())
 }
@@ -115,29 +121,53 @@ fn visit(
 /// The bytes of the plain files under `root` (their unnamed streams, as the listing gives them), counted against
 /// `cap_bytes`. Reparse points are neither counted nor entered; a file with more than one name is counted under each.
 pub(crate) fn size(root: &Handle, cap_bytes: u64) -> Size {
+    size_within(root, cap_bytes, WALK_ENTRIES)
+}
+
+/// As `size`, answering `Over` past `max_entries` names in place of `WALK_ENTRIES` (the tests' small bound).
+fn size_within(root: &Handle, cap_bytes: u64, max_entries: u64) -> Size {
     let mut total = 0u64;
     let mut entries = 0u64;
-    match count(root, 0, cap_bytes, &mut total, &mut entries) {
+    match count(root, 0, cap_bytes, max_entries, &mut total, &mut entries) {
         Ok(()) if total <= cap_bytes => Size::Bytes(total),
         Ok(()) => Size::Over,
         Err(stop) => stop,
     }
 }
 
-fn count(h: &Handle, depth: u32, cap: u64, total: &mut u64, entries: &mut u64) -> Result<(), Size> {
+fn count(h: &Handle, depth: u32, cap: u64, max: u64, total: &mut u64, entries: &mut u64) -> Result<(), Size> {
     if depth > SIZE_DEPTH {
         return Err(Size::TooDeep);
     }
-    // Only the room left under WALK_ENTRIES is read: a folder of more names answers Over without reading them all.
-    let list = match fs::list(h, WALK_ENTRIES - *entries) {
-        Ok(fs::Listing::All(list)) => list,
-        Ok(fs::Listing::Over) | Err(_) => return Err(Size::Over),
-    };
+    // One buffer of names at a time, as the access-list walk reads; the count stops at the first name past `max`,
+    // without reading the rest of the folder. (The program is running while it counts and may add names: the bound
+    // on names, not the end of the folder, is what ends a count.)
+    let mut lister = fs::Lister::open(h).map_err(|_| Size::Over)?;
     #[cfg(test)]
-    after_list(depth);
-    for e in list {
+    let mut first = true;
+    while let Some(batch) = lister.next_batch().map_err(|_| Size::Over)? {
+        #[cfg(test)]
+        if std::mem::take(&mut first) {
+            after_list(depth);
+        }
+        count_batch(h, batch, depth, cap, max, total, entries)?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn count_batch(
+    h: &Handle,
+    batch: Vec<fs::Entry>,
+    depth: u32,
+    cap: u64,
+    max: u64,
+    total: &mut u64,
+    entries: &mut u64,
+) -> Result<(), Size> {
+    for e in batch {
         *entries += 1;
-        if *entries > WALK_ENTRIES {
+        if *entries > max {
             return Err(Size::Over);
         }
         if e.is_link() {
@@ -151,7 +181,7 @@ fn count(h: &Handle, depth: u32, cap: u64, total: &mut u64, entries: &mut u64) -
             };
             // What the name is now, read from its handle: a folder swapped for a link since the listing is skipped.
             if child.kind == Kind::Folder {
-                count(&child.handle, depth + 1, cap, total, entries)?;
+                count(&child.handle, depth + 1, cap, max, total, entries)?;
             }
             continue;
         }
@@ -411,6 +441,50 @@ mod tests {
         let bottom = nested(&s, "size24", 24);
         std::fs::write(bottom.join("f"), [0u8; 7]).unwrap();
         assert_eq!(size(&open_path(&s.at("size24")), u64::MAX), Size::Bytes(7));
+    }
+
+    #[test]
+    fn the_count_stops_at_its_bound() {
+        let s = Scratch::new("count-bound");
+        let tree = s.dir("tree");
+        for i in 0..4 {
+            s.file(&format!(r"tree\f{i}"), 1);
+        }
+        let root = open_path(&tree);
+        assert_eq!(size_within(&root, u64::MAX, 4), Size::Bytes(4));
+        assert_eq!(size_within(&root, u64::MAX, 3), Size::Over);
+        assert_eq!(size_within(&root, u64::MAX, 0), Size::Over);
+    }
+
+    #[test]
+    fn a_folder_of_many_buffers_is_granted_and_stripped_whole() {
+        let s = Scratch::new("many");
+        let tree = s.dir("tree");
+        s.dir(r"tree\sub");
+        let mut files = Vec::new();
+        for i in 0..600 {
+            files.push(s.file(&format!(r"tree\file-{i:03}"), 0));
+        }
+        for i in 0..30 {
+            files.push(s.file(&format!(r"tree\sub\file-{i:03}"), 0));
+        }
+        let root = open_path(&tree);
+        // The names take many listing calls (the tests' buffer is 1 KiB): one call reads only some of them.
+        let mut lister = fs::Lister::open(&root).unwrap();
+        let first = lister.next_batch().unwrap().unwrap();
+        assert!(first.len() < 100, "one buffer held {} names", first.len());
+        drop(lister);
+        assert_eq!(fs::list_all(&root).unwrap().len(), 601);
+        let who = sid::container().unwrap();
+        apply(&root, Op::GrantSession { root: true }, &who).unwrap();
+        for f in &files {
+            assert!(!mine_at(f, &who).is_empty(), "no entry on {}", f.display());
+        }
+        let removed = apply(&root, Op::Strip, &who).unwrap();
+        assert_eq!(removed, 3 + 2 + 630);
+        for f in files.iter().chain([&tree, &s.at(r"tree\sub")]) {
+            assert!(mine_at(f, &who).is_empty(), "an entry is left on {}", f.display());
+        }
     }
 
     #[test]

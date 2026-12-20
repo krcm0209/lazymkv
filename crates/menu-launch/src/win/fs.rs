@@ -36,8 +36,12 @@ pub(crate) const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHAR
 pub(crate) const ROOT_ACCESS: u32 = READ_CONTROL | WRITE_DAC | WRITE_OWNER | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
 /// The longest final path read back (the trial's PMAX), in UTF-16 units with the NUL.
 const PATH_UNITS: usize = 32768;
-/// The bytes one listing call may fill.
+/// The bytes one listing call may fill. Test builds use a small buffer, so that a folder of a few dozen names takes
+/// many calls; it still holds one record of the longest name (68 bytes and 255 units).
+#[cfg(not(test))]
 const LIST_BYTES: usize = 64 * 1024;
+#[cfg(test)]
+const LIST_BYTES: usize = 1024;
 
 /// What an opened object is, read from its own handle: a reparse point of any kind (a junction, a symbolic link, a
 /// mount point) is a `Link`, whatever else its attributes say.
@@ -302,47 +306,63 @@ pub(crate) fn make_folder(parent: &Handle, name: &[u16]) -> Result<Handle, Failu
     }
 }
 
-/// A folder's listing, read up to a bound.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Listing {
-    /// Every name the folder holds (at most the bound).
-    All(Vec<Entry>),
-    /// The folder holds more names than the bound: reading stopped as soon as one more was read, so the launcher's
-    /// own work and memory stay bounded whatever the contained program made.
-    Over,
+/// A folder's listing, read one buffer at a time through a handle opened again on the same object (relative to the
+/// folder's handle, with no name), so that a rename or a link put at the folder's old name changes nothing. Its
+/// caller never holds more than one buffer's names of a folder: the launcher's memory stays bounded whatever the
+/// contained program made. A listing is never restarted: each call goes on from where the last one stopped.
+pub(crate) struct Lister {
+    handle: Handle,
+    words: Vec<u64>,
+    started: bool,
+    done: bool,
 }
 
-/// The names in the folder `folder`, at most `max` of them (`Listing::Over` the moment one more is read), listed
-/// through a handle opened again on the same object (relative to `folder`'s handle, with no name), so that a rename
-/// or a link put at the folder's old name changes nothing.
-pub(crate) fn list(folder: &Handle, max: u64) -> Result<Listing, Failure> {
-    let h = nt_open(folder.raw(), &[], FILE_LIST_DIRECTORY | SYNCHRONIZE, 0, FILE_OPEN, FILE_DIRECTORY_FILE)
-        .map_err(|s| Failure { call: "NtCreateFile_list", error: dos_error(s) })?;
-    let mut words = vec![0u64; LIST_BYTES / 8];
-    let mut entries = Vec::new();
-    let mut class = FileFullDirectoryRestartInfo;
-    loop {
-        // SAFETY: `h` is an open, synchronous folder handle with the right to list; `words` holds LIST_BYTES bytes,
-        // the size passed, aligned to 8 as the structure needs, and the call writes at most that many.
-        let ok = unsafe { GetFileInformationByHandleEx(h.raw(), class, words.as_mut_ptr().cast(), LIST_BYTES as u32) };
+impl Lister {
+    pub(crate) fn open(folder: &Handle) -> Result<Lister, Failure> {
+        let handle = nt_open(folder.raw(), &[], FILE_LIST_DIRECTORY | SYNCHRONIZE, 0, FILE_OPEN, FILE_DIRECTORY_FILE)
+            .map_err(|s| Failure { call: "NtCreateFile_list", error: dos_error(s) })?;
+        Ok(Lister { handle, words: vec![0u64; LIST_BYTES / 8], started: false, done: false })
+    }
+
+    /// The next buffer's names (`.` and `..` left out, so it may be empty), or None at the end of the folder.
+    pub(crate) fn next_batch(&mut self) -> Result<Option<Vec<Entry>>, Failure> {
+        if self.done {
+            return Ok(None);
+        }
+        let class = if self.started { FileFullDirectoryInfo } else { FileFullDirectoryRestartInfo };
+        let into = self.words.as_mut_ptr().cast();
+        // SAFETY: the handle is an open, synchronous folder handle with the right to list; `into` points at `words`,
+        // LIST_BYTES bytes, the size passed, aligned to 8 as the structure needs; the call writes at most that many.
+        let ok = unsafe { GetFileInformationByHandleEx(self.handle.raw(), class, into, LIST_BYTES as u32) };
         if ok == 0 {
             let error = last_error();
             if error == ERROR_NO_MORE_FILES {
-                return Ok(Listing::All(entries));
+                self.done = true;
+                return Ok(None);
             }
             return Err(Failure { call: "GetFileInformationByHandleEx", error });
         }
-        class = FileFullDirectoryInfo;
-        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_ne_bytes()).collect();
-        if !parse_listing(&bytes, &mut entries, max)? {
-            return Ok(Listing::Over);
-        }
+        self.started = true;
+        let bytes: Vec<u8> = self.words.iter().flat_map(|w| w.to_ne_bytes()).collect();
+        parse_listing(&bytes).map(Some)
     }
 }
 
+/// Every name in the folder `folder`, for the tests (a walk reads a folder one buffer at a time, `Lister`).
+#[cfg(test)]
+pub(crate) fn list_all(folder: &Handle) -> Result<Vec<Entry>, Failure> {
+    let mut lister = Lister::open(folder)?;
+    let mut all = Vec::new();
+    while let Some(batch) = lister.next_batch()? {
+        all.extend(batch);
+    }
+    Ok(all)
+}
+
 /// Reads the `FILE_FULL_DIR_INFO` records of one listing call out of `bytes`, every offset and length checked
-/// against the buffer, `.` and `..` left out. False, at once, when `entries` would pass `max`.
-fn parse_listing(bytes: &[u8], entries: &mut Vec<Entry>, max: u64) -> Result<bool, Failure> {
+/// against the buffer, `.` and `..` left out.
+fn parse_listing(bytes: &[u8]) -> Result<Vec<Entry>, Failure> {
+    let mut entries = Vec::new();
     let bad = Failure { call: "GetFileInformationByHandleEx", error: ERROR_INVALID_DATA };
     let u32_at = |at: usize| -> Result<u32, Failure> {
         let b = bytes.get(at..at + 4).ok_or(bad)?;
@@ -366,13 +386,10 @@ fn parse_listing(bytes: &[u8], entries: &mut Vec<Entry>, max: u64) -> Result<boo
         let name: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_ne_bytes([c[0], c[1]])).collect();
         let dot = u16::from(b'.');
         if name != [dot] && name != [dot, dot] {
-            if entries.len() as u64 >= max {
-                return Ok(false);
-            }
             entries.push(Entry { name, attributes, size: u64::try_from(size).unwrap_or(0) });
         }
         if next == 0 {
-            return Ok(true);
+            return Ok(entries);
         }
         at = at.checked_add(next).ok_or(bad)?;
         if at >= bytes.len() {
@@ -481,14 +498,11 @@ mod tests {
         let gone = open_child(&root, &w("not-there"), Want::Look).unwrap_err();
         assert!(is_gone(gone), "{gone:?}");
         assert_eq!(open_child(&root, &w(r"sub\x"), Want::Look).unwrap_err().call, "child_name");
-        let Listing::All(listed) = list(&root, 4).unwrap() else { panic!("four names were over a bound of four") };
+        let listed = list_all(&root).unwrap();
         let names: Vec<String> = listed.iter().map(|e| String::from_utf16(&e.name).unwrap()).collect();
         let mut sorted = names.clone();
         sorted.sort();
         assert_eq!(sorted, ["one.txt", "sub", "target", "two.txt"]);
-        // The bound stops the read: three of the four names may be read, the fourth is one too many.
-        assert_eq!(list(&root, 3).unwrap(), Listing::Over);
-        assert_eq!(list(&root, 0).unwrap(), Listing::Over);
         if s.junction("link", &target).is_none() {
             println!("skipped: junction: mklink /J made no junction on this machine");
             return;
