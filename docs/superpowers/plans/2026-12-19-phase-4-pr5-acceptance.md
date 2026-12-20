@@ -251,7 +251,9 @@ for each sitting from the discs' sizes and the share's free space.
   2 and 3 in one title, and 4, with a play-all and a 27-minute extra), `movie-direct-three-alike` (a film by
   `tmdb_match`, held for its titles), `command-relay`. `EPISODE_KEYS` exists in `compare_job.rs` and in
   `common/mod.rs` with different values; each test names the one it means.
-- Produces: seven tests and no change outside the tests folder.
+- Produces: seven tests and no change outside the tests folder. Amended 2026-12-20 (T45-E3): the fourth test found
+  a fault, fixed as its own commit with its test first in `crates/core/src/plan/mod.rs` (`answered_title`): a title
+  whose answered episodes equal what a database gave it keeps the plan's episode with its name.
 
 Each job runs to `Filed` with `keep_tuning_evidence` on, waits for `TuningCopy::Done`, and the engine is restarted,
 as `settled_as` does, before `outputs` and `compared` are called. Every relayed `plan --job` and `decide --job
@@ -273,9 +275,10 @@ asserts it. A path is joined with `Path::join`, never with a `/` inside a litera
 /// with the number changed back, compared again. Asserts no difference both times and that the Shows folder holds
 /// exactly the files of the first filing at the end.
 #[test] fn a_tv_job_filed_again_with_an_episode_number_changed_and_changed_back_compares_with_no_difference()
-/// Item 5 on a mapped job (T45-R3): a disc of `tv-mapped-season` filed with no command, then the same two changes.
-/// If the engine refuses the first change on a mapped job, the test asserts the refusal's words instead and the
-/// controller records that question 3's fallback is the only way.
+/// Item 5 on a mapped job (T45-R3): a disc of `tv-mapped-season` filed with no command, then the same two changes,
+/// sent as `lazymkvctl review` sends them: every title named as it stands, one changed. Asserts that the file of a
+/// title the owner did not change keeps TheDiscDB's name after the first change (amended 2026-12-20, T45-E1 and
+/// T45-E3: the first form of this test found that the name was lost).
 #[test] fn a_mapped_tv_job_filed_again_with_an_episode_number_changed_and_changed_back_compares_with_no_difference()
 /// Item 1: the mapped disc whose scan has a two-episode title, a play-all and an extra, filed with no command.
 /// Asserts one filed file names two episodes, the extra and the play-all have no `decide.json`, and no difference.
@@ -285,7 +288,8 @@ asserts it. A path is joined with `Path::join`, never with a `/` inside a litera
 /// stand-in gives, in the test's own words, and no difference.
 #[test] fn a_disc_planned_as_tv_and_answered_as_a_film_compares_with_no_difference()
 /// Item 4, the match path: `movie-direct-three-alike` planned as a film by `tmdb_match`, held for its titles,
-/// answered the same way, filed. Asserts the saved plan's `/plan/kind_source` is "tmdb_match" and no difference.
+/// answered the same way, filed. Asserts `tmdb_match` on the first plan, `owner` on the saved plan (title answers
+/// make the kind the owner's, T43-R16; amended 2026-12-20, T45-E4) and no difference.
 #[test] fn a_film_of_three_alike_titles_planned_by_its_tmdb_match_compares_with_no_difference()
 ```
 
@@ -408,7 +412,9 @@ a restart of the mini PC: the owner is asked to sign in there, and the job resum
 - [ ] **Step 9: Jellyfin again.** **Owner:** after a library scan the episode shows under the new number and plays:
   yes or no.
 - [ ] **Step 10: The second change.** **Owner:** leave the show's page; then yes. The line gives the title its right
-  number back. Expected: as Step 8, `filed` a third time, and the six files of Step 5 again by name.
+  number back. Expected: as Step 8, `filed` a third time, and the six files of Step 5 again. The five files the
+  owner did not change keep their names through both changes (T45-E3). The changed title's file now takes TMDb's
+  name of the episode; where that differs from TheDiscDB's title, the one difference is recorded.
   **Owner:** Jellyfin shows episodes 12 to 18 again: yes or no.
 - [ ] **Step 11: The comparison again**, after `"tuning_copy": "done"` and the last filing: saved outputs again,
   `compare-job`. Expected: no difference.
@@ -496,8 +502,8 @@ a restart of the mini PC: the owner is asked to sign in there, and the job resum
   stored season was written for it.
 - [ ] **Step 6: Jellyfin.** **Owner:** the film shows once, with as many versions as were kept, and plays: yes or no.
 - [ ] **Step 7: The comparison**, after `"tuning_copy": "done"`: one `--decide` per title that has a `decide.json`.
-  Expected: no difference. With the path through `tmdb_match`, the saved plan's `kind_source` is `tmdb_match` on
-  both sides.
+  Expected: no difference. With the path through `tmdb_match`, the plan of Step 2 holds `tmdb_match`; the saved plan
+  after the owner's title answers holds `owner` on both sides (T43-R16; amended 2026-12-20, T45-E4).
 - [ ] **Step 8: Notifications and paths.** In order: `disc_done`, `needs_review` if held, a second `needs_review`
   only if the job was held again, `filed`. Paths as before. Ledger.
 - [ ] **Step 9: Only if TheDiscDB knew the disc** (T45-R6's first path). On the Mac, with a build of the installed
