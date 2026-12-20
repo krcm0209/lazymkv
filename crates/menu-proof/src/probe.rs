@@ -758,7 +758,7 @@ mod tests {
     #[test]
     fn spawn_gives_cmd_and_the_probe_their_arguments() {
         let line = |p: &str| spawn_line(&w(p)).map(|l| String::from_utf16(&l).unwrap());
-        assert_eq!(line(r"C:\x\cmd.exe").as_deref(), Some(r#""C:\x\cmd.exe" /c exit"#));
+        assert_eq!(line(r"\x\cmd.exe").as_deref(), Some(r#""\x\cmd.exe" /c exit"#));
         assert_eq!(line("CMD").as_deref(), Some(r#""CMD" /c exit"#));
         assert_eq!(line(r"d/Cmd.Exe").as_deref(), Some(r#""d/Cmd.Exe" /c exit"#));
         assert_eq!(line(r"p\lazymkv-menu-probe.exe").as_deref(), Some(r#""p\lazymkv-menu-probe.exe" spin 0"#));
