@@ -1,0 +1,259 @@
+//! The built probe, started as a program: its line, its exit code, and nothing on standard error. On Windows the verbs
+//! that need nothing of the machine are tried for real, uncontained, each in a folder of its own under the system's
+//! temporary folder (removed after). No test opens a network connection, starts a server or writes the registry.
+
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+
+const PROBE: &str = env!("CARGO_BIN_EXE_lazymkv-menu-probe");
+
+/// Starts the probe with `args` in `cwd` (when given), standard input empty.
+fn run_in(cwd: Option<&Path>, args: &[&str]) -> Output {
+    let mut c = Command::new(PROBE);
+    c.args(args).stdin(Stdio::null());
+    if let Some(dir) = cwd {
+        c.current_dir(dir);
+    }
+    c.output().expect("the probe could not be started")
+}
+
+/// The probe's exit code and standard output; standard error must be empty.
+fn probe_in(cwd: Option<&Path>, args: &[&str]) -> (i32, String) {
+    let out = run_in(cwd, args);
+    assert!(out.stderr.is_empty(), "{args:?} wrote to standard error");
+    (out.status.code().expect("the probe ended without a code"), String::from_utf8(out.stdout).unwrap())
+}
+
+fn probe(args: &[&str]) -> (i32, String) {
+    probe_in(None, args)
+}
+
+#[test]
+fn the_program_answers_a_usage_mistake_with_its_own_line() {
+    assert_eq!(probe(&[]), (2, "PROBE ? usage 0\n".into()));
+    assert_eq!(probe(&["nothing"]), (2, "PROBE ? usage 0\n".into()));
+    assert_eq!(probe(&["mkdeep", "d", "0"]), (2, "PROBE mkdeep usage 0\n".into()));
+    assert_eq!(probe(&["com", "other"]), (2, "PROBE com usage 0\n".into()));
+}
+
+#[test]
+fn the_program_echoes_its_arguments_whole() {
+    assert_eq!(probe(&["echo", "a b", "c\"d", "e\\", ""]), (0, "a b\nc\"d\ne\\\n\n".into()));
+}
+
+#[cfg(not(windows))]
+#[test]
+fn elsewhere_the_program_says_not_windows() {
+    assert_eq!(probe(&["token"]), (4, "PROBE token error 0 q=not_windows\n".into()));
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::Instant;
+
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+
+    /// A fresh folder of its own under the system's temporary folder, spelled as Windows names it, removed with
+    /// everything in it when dropped.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(test: &str) -> Scratch {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let base = std::env::temp_dir().join(format!("lazymkv-menu-probe-{}-{n}-{test}", std::process::id()));
+            std::fs::create_dir(&base).expect("the test's folder could not be made");
+            let real = std::fs::canonicalize(&base).expect("the test's folder could not be read back");
+            let text = real.to_str().expect("the temporary folder is not Unicode").to_string();
+            Scratch(PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text)))
+        }
+
+        fn at(&self, rel: &str) -> PathBuf {
+            self.0.join(rel)
+        }
+
+        fn text(&self, rel: &str) -> String {
+            let p = if rel.is_empty() { self.0.clone() } else { self.at(rel) };
+            p.to_str().unwrap().to_string()
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The value of `key=` in a line.
+    fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+        line.split_whitespace().find_map(|w| w.strip_prefix(key)?.strip_prefix('='))
+    }
+
+    #[test]
+    fn read_opens_a_file_and_tells_a_folder_from_a_refusal() {
+        let s = Scratch::new("read");
+        std::fs::write(s.at("a.txt"), b"x").unwrap();
+        std::fs::write(s.at("empty.txt"), b"").unwrap();
+        std::fs::create_dir(s.at("sub")).unwrap();
+        assert_eq!(probe(&["read", &s.text("a.txt")]), (0, "PROBE read ok 0\n".into()));
+        assert_eq!(probe(&["read", &s.text("empty.txt")]), (0, "PROBE read ok 0\n".into()));
+        assert_eq!(probe(&["read", &s.text("none.txt")]), (4, "PROBE read error 2\n".into()));
+        assert_eq!(probe(&["read", &s.text("sub")]), (4, "PROBE read error 267\n".into()));
+        assert_eq!(probe_in(Some(&s.0), &["read", "a.txt"]), (0, "PROBE read ok 0\n".into()));
+    }
+
+    #[test]
+    fn list_counts_the_entries_but_the_two_dots() {
+        let s = Scratch::new("list");
+        std::fs::write(s.at("a"), b"").unwrap();
+        std::fs::write(s.at("b"), b"").unwrap();
+        std::fs::create_dir(s.at("c")).unwrap();
+        assert_eq!(probe(&["list", &s.text("")]), (0, "PROBE list ok 0 n=3\n".into()));
+        assert_eq!(probe(&["list", &format!("{}\\", s.text(""))]), (0, "PROBE list ok 0 n=3\n".into()));
+        assert_eq!(probe(&["list", &s.text("c")]), (0, "PROBE list ok 0 n=0\n".into()));
+        assert_eq!(probe(&["list", &s.text("none")]).0, 4);
+    }
+
+    #[test]
+    fn write_makes_reads_back_and_deletes_its_file() {
+        let s = Scratch::new("write");
+        assert_eq!(probe(&["write", &s.text("")]), (0, "PROBE write ok 0\n".into()));
+        assert_eq!(std::fs::read_dir(&s.0).unwrap().count(), 0);
+        assert_eq!(probe(&["write", &s.text("none")]), (4, "PROBE write error 3\n".into()));
+    }
+
+    #[test]
+    fn mark_makes_a_new_file_once() {
+        let s = Scratch::new("mark");
+        assert_eq!(probe(&["mark", &s.text("m")]), (0, "PROBE mark ok 0\n".into()));
+        assert_eq!(std::fs::metadata(s.at("m")).unwrap().len(), 0);
+        assert_eq!(probe(&["mark", &s.text("m")]), (4, "PROBE mark error 80\n".into()));
+    }
+
+    #[test]
+    fn fill_writes_its_mebibytes_and_holds_when_asked() {
+        let s = Scratch::new("fill");
+        assert_eq!(probe(&["fill", &s.text("f.bin"), "2"]), (0, "PROBE fill ok 0 n=2\n".into()));
+        assert_eq!(std::fs::metadata(s.at("f.bin")).unwrap().len(), 2 * 1024 * 1024);
+        let started = Instant::now();
+        assert_eq!(probe(&["fill", &s.text("g.bin"), "1", "hold", "1"]), (0, "PROBE fill ok 0 n=1\n".into()));
+        assert!(started.elapsed().as_millis() >= 1000);
+        assert_eq!(probe(&["fill", &s.text("none\\f.bin"), "1"]), (4, "PROBE fill error 3\n".into()));
+    }
+
+    #[test]
+    fn hardlink_makes_its_source_and_a_second_name() {
+        let s = Scratch::new("hardlink");
+        assert_eq!(probe(&["hardlink", &s.text("f1"), &s.text("f2")]), (0, "PROBE hardlink ok 0\n".into()));
+        assert_eq!(std::fs::read(s.at("f1")).unwrap(), b"made-up\n");
+        assert_eq!(std::fs::read(s.at("f2")).unwrap(), b"made-up\n");
+        // The source exists now: it is used as it is, and the second name being taken is the link's own error.
+        assert_eq!(probe(&["hardlink", &s.text("f1"), &s.text("f2")]), (4, "PROBE hardlink error 183\n".into()));
+        // A source that cannot be made is an error, never a refusal.
+        assert_eq!(probe(&["hardlink", &s.text("none\\f"), &s.text("f3")]), (4, "PROBE hardlink error 3\n".into()));
+    }
+
+    #[test]
+    fn mkdeep_nests_its_folders_and_counts_them() {
+        let s = Scratch::new("mkdeep");
+        assert_eq!(probe(&["mkdeep", &s.text("t"), "5"]), (0, "PROBE mkdeep ok 0 n=5\n".into()));
+        assert!(s.at(r"t\d\d\d\d").is_dir());
+        assert!(!s.at(r"t\d\d\d\d\d").exists());
+        assert_eq!(probe(&["mkdeep", &s.text("t"), "6"]), (0, "PROBE mkdeep ok 0 n=6\n".into()));
+        assert_eq!(probe(&["mkdeep", &s.text(r"none\t"), "3"]), (4, "PROBE mkdeep error 3 n=0\n".into()));
+    }
+
+    #[test]
+    fn spin_waits_its_seconds() {
+        assert_eq!(probe(&["spin", "0"]), (0, "PROBE spin ok 0\n".into()));
+        let started = Instant::now();
+        assert_eq!(probe(&["spin", "1"]), (0, "PROBE spin ok 0\n".into()));
+        assert!(started.elapsed().as_millis() >= 1000);
+    }
+
+    #[test]
+    fn stdin_counts_what_arrives_to_its_end() {
+        assert_eq!(probe(&["stdin"]), (0, "PROBE stdin ok 0 n=0\n".into()));
+        let mut child = Command::new(PROBE)
+            .arg("stdin")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            use std::io::Write;
+            let mut input = child.stdin.take().unwrap();
+            input.write_all(&vec![b'x'; 100_000]).unwrap();
+        }
+        let out = child.wait_with_output().unwrap();
+        assert!(out.stderr.is_empty());
+        assert_eq!(out.status.code(), Some(0));
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), "PROBE stdin ok 0 n=100000\n");
+    }
+
+    #[test]
+    fn env_gives_a_length_and_whether_the_value_is_inside_the_working_folder() {
+        let s = Scratch::new("env");
+        let inside = s.text("sub");
+        let line = |name: &str, value: &str| {
+            let out = Command::new(PROBE)
+                .args(["env", name])
+                .env(name, value)
+                .current_dir(&s.0)
+                .stdin(Stdio::null())
+                .output()
+                .unwrap();
+            assert!(out.stderr.is_empty());
+            (out.status.code().unwrap(), String::from_utf8(out.stdout).unwrap())
+        };
+        let n = inside.encode_utf16().count();
+        let want_in = format!("PROBE env ok 0 n={n} inside=1\n");
+        assert_eq!(line("LAZYMKV_PROBE_TEST", &inside), (0, want_in.clone()));
+        assert_eq!(line("LAZYMKV_PROBE_TEST", &inside.to_uppercase()), (0, want_in));
+        let folder = s.text("");
+        let want_same = format!("PROBE env ok 0 n={} inside=1\n", folder.encode_utf16().count());
+        assert_eq!(line("LAZYMKV_PROBE_TEST", &folder), (0, want_same));
+        let beside = format!("{folder}x");
+        let want_beside = format!("PROBE env ok 0 n={} inside=0\n", beside.encode_utf16().count());
+        assert_eq!(line("LAZYMKV_PROBE_TEST", &beside), (0, want_beside));
+        let parent = s.0.parent().unwrap().to_str().unwrap().to_string();
+        let want_parent = format!("PROBE env ok 0 n={} inside=0\n", parent.encode_utf16().count());
+        assert_eq!(line("LAZYMKV_PROBE_TEST", &parent), (0, want_parent));
+        let missing = probe_in(Some(&s.0), &["env", "LAZYMKV_PROBE_TEST_NEVER_SET"]);
+        assert_eq!(missing, (4, "PROBE env error 203\n".into()));
+    }
+
+    #[test]
+    fn handles_counts_by_kind_and_sums_them() {
+        // The standard library starts a child with inheritance on, so every inheritable handle of this test program
+        // (such as the standard handles it was itself given) reaches the probe besides its three: n=0 cannot be
+        // promised here. The line's form and its sum are.
+        let s = Scratch::new("handles");
+        let (rc, line) = probe_in(Some(&s.0), &["handles"]);
+        assert_eq!(rc, 0, "{line}");
+        assert!(line.starts_with("PROBE handles ok 0 n="), "{line}");
+        let num = |k: &str| field(&line, k).and_then(|v| v.parse::<i64>().ok()).unwrap_or_else(|| panic!("{line}"));
+        assert_eq!(num("n"), num("disk") + num("char") + num("pipe"), "{line}");
+        assert!(matches!(field(&line, "cwd"), Some("0" | "1")), "{line}");
+        assert!(line.ends_with('\n') && line.lines().count() == 1);
+    }
+
+    #[test]
+    fn token_tells_an_ordinary_token() {
+        let (rc, line) = probe(&["token"]);
+        assert_eq!(rc, 0, "{line}");
+        assert!(line.starts_with("PROBE token ok 0 appcontainer=0 lpac=0 integrity="), "{line}");
+        assert!(matches!(field(&line, "integrity"), Some("low" | "medium" | "high" | "system")), "{line}");
+        assert!(field(&line, "capabilities").is_some_and(|v| v.parse::<u32>().is_ok()), "{line}");
+        assert!(field(&line, "privileges").is_some_and(|v| v.parse::<u32>().is_ok()), "{line}");
+        assert!(matches!(field(&line, "admin"), Some("0" | "1")), "{line}");
+    }
+
+    #[test]
+    fn policies_are_all_off_for_an_ordinary_process() {
+        assert_eq!(probe(&["policies"]), (0, "PROBE policies ok 0 child=0 extension=0 remote=0 lowlabel=0\n".into()));
+    }
+}
