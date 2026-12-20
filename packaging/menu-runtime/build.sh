@@ -10,11 +10,12 @@
 # 256) before unpacking, builds FreeType as a static library with its own copy of zlib and its own Windows file
 # layer, builds libbluray unchanged (RD-18) as a static library with the libudfread inside its archive, with FreeType
 # and with its Java part, compiles the driver from packaging/menu-runtime/ against both, and repacks the two Java
-# archives with RepackJar.java. Each step is checked, and a failed check ends the build with one line "build.sh: <what
-# is wrong>". When FreeType's or libbluray's build or the driver's compile fails, the last 80 lines of its output are
-# printed before that line, outside the log's folded groups. A command that has no check of its own and fails ends the
-# build with the tool's own message and then one line "build.sh: a command failed without a check of its own ...",
-# which names that command.
+# archives with RepackJar.java. Last it builds two test programs of the Java table, which are never shipped, into
+# test/. Each step is checked, and a failed check ends the build with one line "build.sh: <what is wrong>". When
+# FreeType's or libbluray's build, the driver's compile or a test program's compile fails, the last 80 lines of its
+# output are printed before that line, outside the log's folded groups. A command that has no check of its own and
+# fails ends the build with the tool's own message and then one line "build.sh: a command failed without a check of
+# its own ...", which names that command.
 # It writes into <out dir>, which must not exist or be empty, exactly these files:
 #   menu-drive.exe                       the driver
 #   java/libbluray-j2se-<version>.jar,   libbluray's Java part, repacked; the first, the larger, also holds the ASM
@@ -35,6 +36,14 @@
 #                                        config.h and the driver's imported libraries
 #   inputs-sha256.txt                    packaging/menu-runtime/inputs-digest.sh's line, the digest of this build's
 #                                        inputs
+#   test/menu-jvmhost.exe                a test program, never shipped: starts Java 8 in its own process as the
+#                                        driver's libbluray does, after the driver's three preparations, and runs
+#                                        one class (from test/menu-jvmhost.c and jvmprep.c, against the JNI header in
+#                                        libbluray's own archive)
+#   test/menu-jprobe.jar                 the class it runs, MenuJProbe (test/MenuJProbe.java, compiled for Java 8
+#                                        by the pinned Java and repacked as the two archives are)
+# The three shipped files are menu-drive.exe and the two archives in java/; test/ is built and compared like every
+# file, but never shipped.
 #
 # Reproducibility (K4): two runs of this script with the same inputs must give byte-identical files, and the workflow
 # fails otherwise. What could make two builds differ is held fixed here:
@@ -358,7 +367,8 @@ group "checking the tools"
 for tool in gcc ld ar strip windres objdump strings; do
   command -v "$cross$tool" >/dev/null 2>&1 || fail "$cross$tool is not on PATH after the install"
 done
-for program in /usr/bin/meson /usr/bin/ninja /usr/bin/ant /usr/bin/pkg-config "$jdk/bin/javac" "$jdk/bin/java"; do
+for program in /usr/bin/meson /usr/bin/ninja /usr/bin/ant /usr/bin/pkg-config "$jdk/bin/javac" "$jdk/bin/java" \
+  "$jdk/bin/jar"; do
   [ -x "$program" ] || fail "$program is not an executable file after the install"
 done
 for tool in unzip od comm paste; do
@@ -730,14 +740,92 @@ write_notice "$libbluray_version" "$freetype_version" "$libbluray_url" "$libblur
 cat "$out/menu-runtime-notice.txt"
 endgroup
 
+group "building the test programs"
+# The Java table's two test programs, which are never shipped: menu-jvmhost.exe, which runs the driver's three
+# preparations (jvmprep.c, the driver's own file, linked in) and then starts Java 8 in its own process as libbluray
+# does, and the class it runs, MenuJProbe, in menu-jprobe.jar. They are built by the same pinned compiler and Java as
+# the shipped files, the host against the JNI header of libbluray's own archive, and the two builds' test/ folders are
+# compared like every other file.
+mkdir "$out/test" || fail "cannot make $out/test"
+jni="$libbluray_src/jni"
+[ -f "$jni/jni.h" ] || fail "libbluray's archive has no jni/jni.h"
+[ -f "$jni/win32/jni_md.h" ] || fail "libbluray's archive has no jni/win32/jni_md.h"
+host_dir="$root/jvmhost"
+mkdir "$host_dir" || fail "cannot make $host_dir"
+cp "$here/test/menu-jvmhost.c" "$here/jvmprep.c" "$here/jvmprep.h" "$host_dir/" \
+  || fail "cannot copy the test host's source"
+cd "$host_dir"
+# The commas are the linker's own separators inside one argument, not array separators.
+# shellcheck disable=SC2054
+host_compile=(
+  "${cross}gcc" -std=c99 -O2 -Wall -Wextra -Werror -static -municode -I. -I"$jni" -I"$jni/win32"
+  -o menu-jvmhost.exe menu-jvmhost.c jvmprep.c -Wl,--no-insert-timestamp -s
+)
+command_text "${host_compile[@]}"
+run_logged "$root/jvmhost-compile.txt" "the test host's compile failed" "${host_compile[@]}"
+[ -f menu-jvmhost.exe ] || fail "the compile made no menu-jvmhost.exe"
+host_header="$("${cross}objdump" -f menu-jvmhost.exe)" || fail "${cross}objdump -f menu-jvmhost.exe failed"
+case "$host_header" in
+  *"file format pei-x86-64"*) ;;
+  *) fail "${cross}objdump -f does not say pei-x86-64 for menu-jvmhost.exe:" \
+       "$(printf '%s' "$host_header" | tr '\n' ' ')" ;;
+esac
+"${cross}objdump" -p menu-jvmhost.exe > "$root/jvmhost-headers.txt" || fail "${cross}objdump -p menu-jvmhost.exe failed"
+sed -n 's/^[[:space:]]*DLL Name: //p' "$root/jvmhost-headers.txt" | sort -u > "$root/jvmhost-imports.txt" \
+  || fail "cannot read menu-jvmhost.exe's imported libraries"
+echo "menu-jvmhost.exe imports:"
+cat "$root/jvmhost-imports.txt"
+# Linked statically as the driver is: no library of the compiler's own beside it (jvm.dll is loaded at run time).
+if found="$(grep -i -m 1 '^lib' "$root/jvmhost-imports.txt")"; then
+  fail "menu-jvmhost.exe imports $found, which is not Windows' own library, so the link is not static"
+fi
+cp menu-jvmhost.exe "$out/test/menu-jvmhost.exe" || fail "cannot copy menu-jvmhost.exe into $out/test"
+
+probe_dir="$root/jprobe"
+mkdir -p "$probe_dir/classes" || fail "cannot make $probe_dir/classes"
+cp "$here/test/MenuJProbe.java" "$probe_dir/" || fail "cannot copy MenuJProbe.java"
+# Class files for Java 8; -Xlint:-options leaves out only the warning that no Java 8 class library is named. The
+# comma is javac's own separator inside one argument, not an array separator.
+# shellcheck disable=SC2054
+probe_compile=(
+  "$jdk/bin/javac" -source 8 -target 8 -Xlint:all,-options -Werror -encoding US-ASCII
+  -d "$probe_dir/classes" "$probe_dir/MenuJProbe.java"
+)
+command_text "${probe_compile[@]}"
+run_logged "$root/jprobe-compile.txt" "MenuJProbe.java's compile failed" "${probe_compile[@]}"
+[ -f "$probe_dir/classes/MenuJProbe.class" ] || fail "the compile made no MenuJProbe.class"
+# Bytes 7 and 8 of a class file are its major version: 52, Java 8.
+major="$(od -An -tx1 -j6 -N2 "$probe_dir/classes/MenuJProbe.class" | tr -d ' \n')" \
+  || fail "cannot read MenuJProbe.class"
+[ "$major" = 0034 ] || fail "MenuJProbe.class has the version bytes '$major', not 00 34 (class files of version 52)"
+probe_jar=("$jdk/bin/jar" --create --file "$probe_dir/menu-jprobe.jar" -C "$probe_dir/classes" .)
+command_text "${probe_jar[@]}"
+"${probe_jar[@]}" || fail "jar could not make $probe_dir/menu-jprobe.jar"
+"$jdk/bin/java" "$repack" "$probe_dir/menu-jprobe.jar" "$out/test/menu-jprobe.jar" "$SOURCE_DATE_EPOCH" \
+  || fail "RepackJar.java could not repack menu-jprobe.jar"
+chmod 0644 "$out/test/menu-jprobe.jar" || fail "cannot set the mode of $out/test/menu-jprobe.jar"
+unzip -Z1 "$out/test/menu-jprobe.jar" > "$root/jprobe-names.txt" || fail "cannot list the entries of menu-jprobe.jar"
+grep -qx 'MenuJProbe.class' "$root/jprobe-names.txt" || fail "menu-jprobe.jar holds no MenuJProbe.class"
+if found="$(grep -v -x -m 1 -E 'META-INF/|META-INF/MANIFEST\.MF|MenuJProbe(\$[A-Za-z0-9]+)?\.class' \
+    "$root/jprobe-names.txt")"; then
+  fail "menu-jprobe.jar holds $found, which is not the manifest or a class of MenuJProbe"
+fi
+(cd "$out/test" && sha256sum menu-jvmhost.exe menu-jprobe.jar) || fail "cannot hash the test programs"
+endgroup
+
 group "writing the settings file"
-MANIFEST="$manifest" bash "$here/inputs-digest.sh" > "$out/inputs-sha256.txt" || fail "inputs-digest.sh failed"
+# SOURCES is given as well as MANIFEST, so that a SOURCES of the caller's environment cannot change what is hashed.
+MANIFEST="$manifest" SOURCES="$here" bash "$here/inputs-digest.sh" > "$out/inputs-sha256.txt" \
+  || fail "inputs-digest.sh failed"
 inputs_sha256="$(cat "$out/inputs-sha256.txt")" || fail "cannot read inputs-sha256.txt"
 freetype_summary="$(meson_summary "$root/freetype-setup.txt")" || fail "cannot read FreeType's meson summary"
 libbluray_summary="$(meson_summary "$root/libbluray-setup.txt")" || fail "cannot read libbluray's meson summary"
 freetype_setup_text="$(command_text "${freetype_setup[@]}")" || fail "cannot write FreeType's setup line"
 libbluray_setup_text="$(command_text "${libbluray_setup[@]}")" || fail "cannot write libbluray's setup line"
 driver_compile_text="$(command_text "${driver_compile[@]}")" || fail "cannot write the driver's compile line"
+host_compile_text="$(command_text "${host_compile[@]}")" || fail "cannot write the test host's compile line"
+probe_compile_text="$(command_text "${probe_compile[@]}")" || fail "cannot write MenuJProbe.java's compile line"
+probe_jar_text="$(command_text "${probe_jar[@]}")" || fail "cannot write menu-jprobe.jar's line"
 
 # The settings file holds nothing that differs between two runs: no date, no path of the checkout's or of the
 # runner's temporary folder. Every path in it is under /tmp/lazymkv-menu-runtime or /usr.
@@ -767,6 +855,10 @@ settings="$out/menu-runtime-build-settings.txt"
   echo
   echo "== The driver's compile line as run, in $driver"
   printf '%s\n' "$driver_compile_text"
+  echo
+  echo "== The test programs' lines as run (never shipped): the host's compile, in $host_dir, the class's compile"
+  echo "and its archive, which RepackJar.java then repacks into test/menu-jprobe.jar"
+  printf '%s\n' "$host_compile_text" "$probe_compile_text" "$probe_jar_text"
   echo
   echo "== Versions"
   echo "GCC: $gcc_version"
@@ -803,17 +895,19 @@ digest_now="$(tree_digest "$freetype_src")" || fail "cannot take the digest of $
 [ "$digest_now" = "$freetype_tree_digest" ] \
   || fail "FreeType's source tree changed during the build: digest $digest_now, not $freetype_tree_digest"
 
-# Exactly the files listed at the top, java/ a folder with the two archives and nothing else.
+# Exactly the files listed at the top, java/ a folder with the two archives, test/ one with the two test programs,
+# and nothing else.
 printf '%s\n' ./menu-drive.exe ./java "./java/$larger" "./java/$smaller" ./java-entries.txt \
   ./libbluray-COPYING.txt ./asm-LICENSE.txt ./freetype-LICENSE.TXT ./freetype-FTL.TXT ./freetype-other-notices.txt \
   ./mingw-w64-runtime-copyright.txt ./gcc-runtime-copyright.txt ./menu-runtime-notice.txt \
-  ./menu-runtime-build-settings.txt ./inputs-sha256.txt > "$root/out-wanted.txt"
+  ./menu-runtime-build-settings.txt ./inputs-sha256.txt ./test ./test/menu-jvmhost.exe ./test/menu-jprobe.jar \
+  > "$root/out-wanted.txt"
 (cd "$out" && find . -mindepth 1) > "$root/out-found.txt" || fail "cannot list $out"
 difference="$(lines_differ "$root/out-wanted.txt" "$root/out-found.txt")" || fail "cannot compare $out's files"
 [ -z "$difference" ] || fail "the out folder $out does not hold exactly the expected files: $difference"
 while IFS= read -r path; do
-  if [ "$path" = ./java ]; then
-    [ -d "$out/java" ] || fail "$out/java is not a folder"
+  if [ "$path" = ./java ] || [ "$path" = ./test ]; then
+    [ -d "$out/${path#./}" ] || fail "$out/${path#./} is not a folder"
   else
     [ -f "$out/${path#./}" ] || fail "$out/${path#./} is not a file"
     [ -s "$out/${path#./}" ] || fail "$out/${path#./} is empty"
