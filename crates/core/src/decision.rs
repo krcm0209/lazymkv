@@ -18,7 +18,7 @@ use crate::lookup::REMEMBERED_CONFIDENCE;
 use crate::naming::{edition_label, movie_path, resolution_label, tv_path, NamedPath};
 use crate::plan::movie::{edition_names, Feature, LibraryFacts};
 use crate::plan::tv::Episode;
-use crate::plan::{assigned_feature, Plan, PlannedRole, PlannedTitle};
+use crate::plan::{assigned_feature, kept_episode, Plan, PlannedRole, PlannedTitle};
 use crate::remembered::{
     apply_audio, match_title, signature, stream_list, track_answers, AudioOverride, AudioOverrideEntry, Collision,
     Overrides, Remembered, RememberedTitle, StreamSignature, SubtitleOverride, SubtitleOverrideEntry, TitleRole,
@@ -463,9 +463,11 @@ fn episode_unlisted(
 
 /// The role the planned title is filed under (Open point 32). The owner's Assign titles, when it names any title, wins
 /// whole, as Task 7's re-plan applies it (`assigned_roles`): the title's assignment, with Err for a title it ignores and
-/// for a planned title it does not name (nothing is filed for either). Without it, the plan's role. A planned episode
-/// without a season takes the owner's season (8.5 "review asks for it"). Public for the engine's library read, which
-/// reads an episode's final path alone (T42-R17). Changed: phase 4 pull request 2 (public).
+/// for a planned title it does not name (nothing is filed for either). A title it names as a database gave it keeps
+/// the plan's episode with its name (`plan::kept_episode`, design 8.9, phase 4 pull request 5). Without it, the plan's
+/// role. A planned episode without a season takes the owner's season (8.5 "review asks for it"). Public for the
+/// engine's library read, which reads an episode's final path alone (T42-R17). Changed: phase 4 pull request 2
+/// (public).
 pub fn filed_role(planned: &PlannedTitle, overrides: Option<&Overrides>) -> Result<PlannedRole, String> {
     let assigned = overrides.filter(|given| !given.titles.is_empty());
     let mut role = match assigned {
@@ -477,6 +479,9 @@ pub fn filed_role(planned: &PlannedTitle, overrides: Option<&Overrides>) -> Resu
                     planned.title, planned.key
                 )
             })?;
+            if let Some(kept) = kept_episode(planned, given) {
+                return Ok(PlannedRole::Episode(kept));
+            }
             assigned_role(planned.title, given).ok_or_else(|| {
                 format!(
                     "the owner's Assign titles ignores title {} ({}), so nothing is filed for it",
@@ -495,7 +500,8 @@ pub fn filed_role(planned: &PlannedTitle, overrides: Option<&Overrides>) -> Resu
 
 /// Spec 11's Assign titles as a planned role: a feature or named cut through `plan::assigned_feature` (the one mapping,
 /// which Task 7's re-plan also calls), or episodes (with no name of their own, as Task 7's `assigned_entries` builds
-/// them; `episode_name` then takes TMDb's); None for Ignored.
+/// them; `episode_name` then takes TMDb's); None for Ignored. `filed_role` calls it only when the title keeps no
+/// episode of the plan's (`plan::kept_episode`).
 fn assigned_role(number: u32, role: &TitleRole) -> Option<PlannedRole> {
     if let Some(feature) = assigned_feature(number, role) {
         return Some(PlannedRole::Feature { edition: feature.edition, theatrical: feature.theatrical });
@@ -2410,6 +2416,60 @@ mod tests {
         assert!(decision.reviews.is_empty(), "{:?}", decision.reviews);
         assert_eq!(decision.unlisted, None);
         assert_eq!(decision.confidences.title, 1.00);
+    }
+
+    /// `office_disc`'s title 0 planned with `role`, a suggestion when `suggested`.
+    fn planned_episode(role: PlannedRole, suggested: bool) -> PlannedTitle {
+        let mut planned = plan_of(&office_disc(), Kind::Tv, Some(OFFICE), &[(0, role)]).titles[0].clone();
+        planned.suggested = suggested;
+        planned
+    }
+
+    /// The owner's Assign titles giving title 0 `role`.
+    fn assigning(role: TitleRole) -> Overrides {
+        Overrides { titles: vec![TitleOverrideEntry { title: 0, role }], ..Overrides::default() }
+    }
+
+    #[test]
+    fn a_title_named_as_a_database_gave_it_is_filed_under_the_planned_episode() {
+        let planned = planned_episode(episode_role(Some(1), &[2, 3], Some("Second and Third")), false);
+        let answers = assigning(TitleRole::Episodes { season: 1, episodes: vec![2, 3] });
+        assert_eq!(filed_role(&planned, Some(&answers)), Ok(episode_role(Some(1), &[2, 3], Some("Second and Third"))));
+    }
+
+    #[test]
+    fn a_title_given_other_numbers_is_filed_under_the_owners_role() {
+        let planned = planned_episode(episode_role(Some(1), &[4], Some("Fourth")), false);
+        let answers = assigning(TitleRole::Episodes { season: 1, episodes: vec![5] });
+        assert_eq!(filed_role(&planned, Some(&answers)), Ok(episode_role(Some(1), &[5], None)));
+        let answers = assigning(TitleRole::Episodes { season: 2, episodes: vec![4] });
+        assert_eq!(filed_role(&planned, Some(&answers)), Ok(episode_role(Some(2), &[4], None)));
+    }
+
+    #[test]
+    fn a_suggestion_named_as_suggested_is_filed_under_the_owners_role() {
+        // T43-E20: an answered two-episode title files with no name.
+        let planned = planned_episode(episode_role(Some(1), &[2, 3], Some("Second and Third")), true);
+        let answers = assigning(TitleRole::Episodes { season: 1, episodes: vec![2, 3] });
+        assert_eq!(filed_role(&planned, Some(&answers)), Ok(episode_role(Some(1), &[2, 3], None)));
+    }
+
+    #[test]
+    fn a_title_the_answers_leave_out_or_ignore_is_still_not_filed() {
+        let planned = planned_episode(episode_role(Some(1), &[1], Some("First")), false);
+        let other = Overrides {
+            titles: vec![TitleOverrideEntry { title: 7, role: TitleRole::Episodes { season: 1, episodes: vec![1] } }],
+            ..Overrides::default()
+        };
+        let key = &planned.key;
+        assert_eq!(
+            filed_role(&planned, Some(&other)),
+            Err(format!("the owner's Assign titles does not name title 0 ({key}), so nothing is filed for it"))
+        );
+        assert_eq!(
+            filed_role(&planned, Some(&assigning(TitleRole::Ignored))),
+            Err(format!("the owner's Assign titles ignores title 0 ({key}), so nothing is filed for it"))
+        );
     }
 
     #[test]
