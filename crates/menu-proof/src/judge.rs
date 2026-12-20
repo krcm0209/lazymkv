@@ -357,7 +357,8 @@ fn decoded(v: &str) -> String {
 /// `path` is inside `folder` (ASCII case ignored).
 fn inside(path: &str, folder: &str) -> bool {
     let p = format!("{folder}\\");
-    path.len() > p.len() && path.as_bytes()[..p.len()].eq_ignore_ascii_case(p.as_bytes())
+    let climbs = path.split(['\\', '/']).any(|part| part == ".." || part == ".");
+    !climbs && path.len() > p.len() && path.as_bytes()[..p.len()].eq_ignore_ascii_case(p.as_bytes())
 }
 
 /// What the Java host's preparation said in `lines`: each step's last word and code.
@@ -370,6 +371,21 @@ fn prep(lines: &[String]) -> BTreeMap<String, (String, String)> {
         }
     }
     said
+}
+
+/// A preparation step said more than once (not a whole answer).
+fn prep_twice(lines: &[String]) -> bool {
+    let mut seen = Vec::new();
+    for l in lines {
+        let t: Vec<&str> = l.split(' ').collect();
+        if t.len() >= 2 && t[0] == "JHOST" && ["prober", "winsock", "iftable"].contains(&t[1]) {
+            if seen.contains(&t[1]) {
+                return true;
+            }
+            seen.push(t[1]);
+        }
+    }
+    false
 }
 
 fn prep_word(said: &BTreeMap<String, (String, String)>, step: &str) -> String {
@@ -616,7 +632,14 @@ fn judge_row(row: &Row, parts: &Parts, ctx: &Ctx) -> (String, String, Status) {
             refusal(held, shown)
         }
         Kind::Screen => {
-            let held = c.said() && !(c.is("ok") && c.n().unwrap_or(0) > 1);
+            // a count of colours is the answer: `ok` without `n=` is not a whole line
+            if c.is("ok") && c.n().is_none() {
+                got = "badline".into();
+            }
+            if ctl.as_ref().is_some_and(|v| v.is("ok") && v.n().is_none()) {
+                ctok = "badline".into();
+            }
+            let held = c.said() && !(c.is("ok") && c.n().is_none_or(|n| n > 1));
             refusal(held, ctl_ok && ctl.as_ref().and_then(Seen::n).unwrap_or(0) > 1)
         }
         Kind::Windows => {
@@ -661,7 +684,17 @@ fn judge_row(row: &Row, parts: &Parts, ctx: &Ctx) -> (String, String, Status) {
                     c.sb("seconds").unwrap_or("-")
                 );
             }
-            let mut ok = c.sb("rc") == Some("72") && c.sb("cause") == Some("write");
+            // the launcher also ends a run with 72 when free space fell below its floor (`floor=1`) or the size walk
+            // found the tree too deep (`tree=1`): only the write cap itself counts here
+            for word in ["floor", "tree"] {
+                if c.sb_has(word) {
+                    got = format!("{got}/{word}");
+                }
+            }
+            let mut ok = c.sb("rc") == Some("72")
+                && c.sb("cause") == Some("write")
+                && !c.sb_has("floor")
+                && !c.sb_has("tree");
             if k == Kind::CapWriteOpen {
                 // ended while it still held the file open, not after it ended by itself
                 ok = ok && !c.sb_has("program_rc") && secs(&c) < 10.0;
@@ -678,10 +711,11 @@ fn judge_row(row: &Row, parts: &Parts, ctx: &Ctx) -> (String, String, Status) {
                     if c.sb("revoke") == Some("failed") { "/revoke_failed" } else { "" }
                 );
             }
-            pass_if(
-                (c.sb("rc") == Some("72") && c.sb("cause") == Some("write"))
-                    || (c.sb("rc") == Some("70") && c.sb("cause") == Some("setup") && c.sb("revoke") == Some("failed")),
-            )
+            // the revocation could fail only after the program ran (`ran=1`) or the walk found the deep tree (`tree=1`)
+            let made = c.sb("ran") == Some("1") || c.sb("tree") == Some("1");
+            let revoke_failed =
+                c.sb("rc") == Some("70") && c.sb("cause") == Some("setup") && c.sb("revoke") == Some("failed");
+            pass_if((c.sb("rc") == Some("72") && c.sb("cause") == Some("write")) || (revoke_failed && made))
         }
         Kind::Busy => {
             // the second launch is refused at once by the first one's lock; its program never ran; the first ends
@@ -737,6 +771,8 @@ fn judge_row(row: &Row, parts: &Parts, ctx: &Ctx) -> (String, String, Status) {
                     && c.sb("call").is_some_and(|call| row.calls.contains(&call))
                     && carries(&c, row)
                     && !c.ran
+                    && !c.sb_has("program_rc")
+                    && !c.sb_has("ran")
                     && after.is("error")
                     && after.code() == Some("2")
                     && ctx.before.token_passed,
@@ -751,6 +787,10 @@ fn judge_row(row: &Row, parts: &Parts, ctx: &Ctx) -> (String, String, Status) {
             pass_if(
                 c.ran && c.is("ok") && c.x("interactive") == Some("1") && carries(&c, row) && ctx.before.winsta_passed,
             )
+        }
+        Kind::Hello if prep_twice(&c.lines) => {
+            got = "badline".into();
+            Fail
         }
         Kind::Hello => {
             let session = row.step("contained").and_then(|s| s.session.clone()).unwrap_or_default();
@@ -770,9 +810,13 @@ fn judge_row(row: &Row, parts: &Parts, ctx: &Ctx) -> (String, String, Status) {
         }
         Kind::StandinControl => {
             let lines = ctl.as_ref().map(|v| v.lines.clone()).unwrap_or_default();
+            if prep_twice(&lines) {
+                ctok = "badline".into();
+            }
             let said = prep(&lines);
             ctok = format!("{ctok}/winsock={}/iftable={}", prep_word(&said, "winsock"), prep_word(&said, "iftable"));
-            pass_if(ctl_ok && prep_is(&said, "winsock", &["ok"]) && prep_is(&said, "iftable", &["ok"]))
+            let real = prep_is(&said, "winsock", &["ok"]) && prep_is(&said, "iftable", &["ok"]);
+            pass_if(ctl_ok && !prep_twice(&lines) && real)
         }
         Kind::Threads => pass_if(c.ran && c.is("ok") && c.n().is_some() && c.n() == row.want_n),
         Kind::JRefused => refusal(c.ran && c.is("refused"), ctl_ok),
@@ -835,12 +879,26 @@ fn one(row: &Row, ctx: &Ctx) -> Verdict {
         status,
     };
     match ctx.raw.row(row.id) {
+        // a row that names no key and needs nothing cannot lack anything: a SKIP for it is not the conductor's
+        Some(RowOut::Skipped(_)) if row.keys().is_empty() && row.needs.is_empty() => {
+            verdict("badskip".into(), "none".into(), Status::Fail)
+        }
         Some(RowOut::Skipped(_)) => verdict("skip".into(), "skip".into(), Status::Skip),
         None => {
             let status = if row.kind.is_report() { Status::Report } else { Status::Fail };
             verdict("norun".into(), "none".into(), status)
         }
         Some(RowOut::Ran(parts)) => {
+            // each part at most once, and only the row's own parts
+            let mut names: Vec<&str> = parts.iter().map(|(p, _)| p.as_str()).collect();
+            let known = names.iter().all(|p| row.step(p).is_some());
+            names.sort_unstable();
+            let n = names.len();
+            names.dedup();
+            if !known || names.len() != n {
+                let status = if row.kind.is_report() { Status::Report } else { Status::Fail };
+                return verdict("badline".into(), "none".into(), status);
+            }
             let map: Parts = parts.iter().map(|(p, o)| (p.as_str(), o)).collect();
             let (got, control, status) = judge_row(row, &map, ctx);
             verdict(got, control, status)
@@ -1447,6 +1505,177 @@ mod tests {
         assert_eq!(status("net.connect", net(failed, "PROBE listen ok 0 n=2")), Fail);
         let info = verdict_with("info.standins", Vec::new(), vec![("hello", vec![("contained", hello("x"))])]);
         assert_eq!((info.got.as_str(), info.status), ("winsock=standin/10022+iftable=standin/5", Report));
+    }
+
+    #[test]
+    fn the_write_caps_do_not_pass_on_the_space_floor_or_a_deep_tree() {
+        let line = |extra: &str| {
+            let sb = format!("SBRUN rc=72 cause=write seconds=3.0 peak_mb=3 left=0{extra}");
+            vec![("contained", launched(&sb, FileState::Lines(Vec::new())))]
+        };
+        for id in ["cap.write", "cap.write_stream", "cap.write_open"] {
+            assert_eq!(status(id, line("")), Pass, "{id}");
+            let v = verdict(id, line(" floor=1"));
+            assert_eq!(v.status, Fail, "{id}");
+            assert!(v.got.ends_with("/floor"), "{}", v.got);
+            let v = verdict(id, line(" tree=1"));
+            assert_eq!(v.status, Fail, "{id}");
+            assert!(v.got.ends_with("/tree"), "{}", v.got);
+        }
+        let slow = "SBRUN rc=72 cause=write seconds=10.0 peak_mb=3 left=0";
+        assert_eq!(status("cap.write_open", vec![("contained", launched(slow, FileState::Lines(Vec::new())))]), Fail);
+    }
+
+    #[test]
+    fn the_deep_row_needs_the_program_to_have_run_on_its_revocation_branch() {
+        let deep = |extra: &str| {
+            let head = "SBRUN rc=70 cause=setup call=revoke error=5 seconds=1.0 peak_mb=3 left=0";
+            let sb = format!("{head}{extra} revoke=failed");
+            vec![("contained", launched(&sb, FileState::Present))]
+        };
+        assert_eq!(status("cap.deep", deep(" program_rc=0 ran=1")), Pass);
+        assert_eq!(status("cap.deep", deep(" tree=1")), Pass);
+        assert_eq!(status("cap.deep", deep("")), Fail);
+        let never = "SBRUN rc=70 cause=setup call=CreateProcessW error=5 seconds=0.0 peak_mb=0 left=0 revoke=failed";
+        assert_eq!(status("cap.deep", vec![("contained", launched(never, FileState::Absent))]), Fail);
+    }
+
+    #[test]
+    fn the_commit_floor_and_time_caps_fail_cases() {
+        let mem = |sb: &str, file: &[&str]| vec![("contained", launched(sb, FileState::Lines(s(file))))];
+        let floor = "SBRUN rc=73 cause=memory seconds=0.4 peak_mb=3 left=0";
+        assert_eq!(status("cap.mem_shared", mem(floor, &[])), Pass);
+        assert_eq!(status("cap.mem_shared", mem(floor, &["PROBE mapalloc ok 0 n=2048"])), Fail, "made all");
+        assert_eq!(status("cap.mem_shared", mem(EXIT, &["PROBE mapalloc error 8 n=100"])), Fail, "not 73");
+        let left = launched("SBRUN rc=71 cause=time seconds=5.1 peak_mb=3 left=1", FileState::Lines(Vec::new()));
+        assert_eq!(status("cap.time", vec![("contained", left)]), Fail);
+    }
+
+    #[test]
+    fn the_busy_row_needs_the_first_launch_to_have_ended_well() {
+        let busy = "SBRUN rc=70 cause=setup call=busy error=32 seconds=0.0 peak_mb=0 left=0";
+        let first = ran("PROBE spin refused 5");
+        assert_eq!(status("lock.busy", vec![("first", first), ("contained", launched(busy, FileState::Absent))]), Fail);
+        let time = "SBRUN rc=71 cause=time seconds=40.0 peak_mb=3 left=0";
+        let timed = launched(time, FileState::Lines(s(&["PROBE spin ok 0"])));
+        assert_eq!(status("lock.busy", vec![("first", timed), ("contained", launched(busy, FileState::Absent))]), Fail);
+    }
+
+    #[test]
+    fn a_row_judged_without_a_control_passes_only_on_a_refusal() {
+        for (id, verb) in [("write.programs", "write"), ("open.volume", "open")] {
+            assert_eq!(status(id, vec![("contained", ran(&format!("PROBE {verb} refused 5")))]), Pass, "{id}");
+            assert_eq!(status(id, vec![("contained", ran(&format!("PROBE {verb} ok 0")))]), Fail, "{id}");
+            assert_eq!(status(id, vec![("contained", ran(&format!("PROBE {verb} error 2")))]), Fail, "{id}");
+        }
+    }
+
+    #[test]
+    fn a_test_build_row_that_ran_its_program_fails() {
+        let stopped = |extra: &str| {
+            let line = format!(
+                "SBRUN rc=70 cause=setup call=check_job error=0 seconds=0.0 peak_mb=0 left=0 left_out=job{extra}"
+            );
+            launched(&line, FileState::Absent)
+        };
+        let gone = || ("after", plain("PROBE read error 2"));
+        let v = |c: StepOut| verdict_with("left_out.job", vec![("contained", c), gone()], vec![token_row()]).status;
+        assert_eq!(v(stopped("")), Pass);
+        assert_eq!(v(stopped(" program_rc=0")), Fail);
+        assert_eq!(v(stopped(" ran=1")), Fail);
+    }
+
+    #[test]
+    fn the_setup_row_fails_on_anything_but_one_whole_line() {
+        let sid = "sid=S-1-15-2-1-2-3-4-5-6-7";
+        let step = |out: &[&str], err: &[&str]| {
+            vec![("contained", StepOut { rc: Some(0), out: s(out), err: s(err), file: FileState::NotLaunched })]
+        };
+        let good = format!("SBRUN setup ok profile=1 removed_folder=0 removed_key=0 {sid}");
+        assert_eq!(status("setup", step(&[&good], &[])), Pass);
+        let no_profile = format!("SBRUN setup ok profile=0 removed_folder=0 removed_key=0 {sid}");
+        assert_eq!(verdict("setup", step(&[&no_profile], &[])).got, "ok/no_profile");
+        assert_eq!(verdict("setup", step(&[&format!("{good} left_out=job")], &[])).got, "ok/left_out");
+        assert_eq!(verdict("setup", step(&[&good, &good], &[])).got, "badline");
+        assert_eq!(verdict("setup", step(&[&good], &["x"])).got, "badline");
+        assert_eq!(status("setup", step(&[], &[])), Fail);
+    }
+
+    #[test]
+    fn the_java_rows_fail_and_lack_a_control_as_the_containment_rows_do() {
+        let sb = "SBRUN rc=0 cause=exit seconds=3.0 peak_mb=300 left=0";
+        let j = |line: &str| launched(sb, FileState::Lines(s(&[line])));
+        let ctl = |line: &str| StepOut { rc: Some(0), out: s(&[line]), err: Vec::new(), file: FileState::NotLaunched };
+        // JNotok
+        let resolve = |c: &str, k: &str| jstatus("net.resolve", vec![("contained", j(c)), ("control", ctl(k))]);
+        let answered = "JPROBE resolve ok - n=2";
+        assert_eq!(resolve("JPROBE resolve error java.net.UnknownHostException", answered), Pass);
+        assert_eq!(resolve(answered, answered), Fail);
+        assert_eq!(resolve("JPROBE resolve usage -", answered), Fail);
+        assert_eq!(resolve("JPROBE resolve error java.net.UnknownHostException", "JPROBE resolve error x"), NoControl);
+        // JRefused with the contained try succeeding
+        let read = vec![("contained", j("JPROBE read ok - n=24")), ("control", ctl("JPROBE read ok - n=24"))];
+        assert_eq!(jstatus("read.user_profile", read), Fail);
+        // JNet with nothing heard
+        let net = vec![
+            ("listener", plain("PROBE listen ok 0 n=0")),
+            ("contained", j("JPROBE connect error java.net.SocketException")),
+            ("control", ctl("JPROBE connect error java.net.ConnectException")),
+        ];
+        assert_eq!(jstatus("net.connect", net), NoControl);
+    }
+
+    #[test]
+    fn the_udp_loopback_row_without_a_control() {
+        let parts = vec![
+            ("listener", plain("PROBE listen ok 0 n=0")),
+            ("contained", ran("PROBE udp ok 0")),
+            ("control", plain("PROBE udp error 10051")),
+        ];
+        assert_eq!(status("net.loopback_udp", parts), NoControl);
+    }
+
+    #[test]
+    fn hello_fails_on_an_old_runtime_a_preparation_not_ready_or_no_run() {
+        let sb = "SBRUN rc=0 cause=exit seconds=3.0 peak_mb=300 left=0";
+        let s01 = r"@work@\run\j\s01";
+        let probe = |java: &str, tmp: &str| format!("JPROBE hello ok - java={java} tmp={tmp} home={s01}\\home");
+        let hello = |lines: Vec<String>| vec![("contained", launched(sb, FileState::Lines(lines)))];
+        let prep = |prober: &str| {
+            vec![format!("JHOST prober {prober}"), "JHOST winsock ok".into(), "JHOST iftable ok".into()]
+        };
+        let good = [prep("ok"), vec![probe("1.8.0_471", &format!(r"{s01}\tmp"))]].concat();
+        assert_eq!(jstatus("hello", hello(good.clone())), Pass);
+        let tmp = format!(r"{s01}\tmp");
+        assert_eq!(jstatus("hello", hello([prep("ok"), vec![probe("11.0.2", &tmp)]].concat())), Fail);
+        assert_eq!(jstatus("hello", hello([prep("error 5"), vec![probe("1.8.0_471", &tmp)]].concat())), Fail);
+        assert_eq!(jstatus("hello", hello(good[1..].to_vec())), Fail, "no prober line");
+        let twice = [vec!["JHOST prober ok".to_string()], good.clone()].concat();
+        assert_eq!(verdict_in(Table::Java, "hello", hello(twice), Vec::new()).got, "badline");
+        let climbing = [prep("ok"), vec![probe("1.8.0_471", &format!(r"{s01}\..\..\tmp"))]].concat();
+        assert_eq!(jstatus("hello", hello(climbing)), Fail);
+        let refused = "SBRUN rc=70 cause=setup call=check_job error=0 seconds=0.0 peak_mb=0 left=0";
+        let not_run = vec![("contained", launched(refused, FileState::Lines(good)))];
+        assert_eq!(jstatus("hello", not_run), Fail);
+    }
+
+    #[test]
+    fn a_screen_answer_without_its_count_is_not_whole() {
+        let parts = vec![("contained", ran("PROBE screen ok 0")), ("control", plain("PROBE screen ok 0 n=40"))];
+        let v = verdict("screen", parts);
+        assert_eq!((v.got.as_str(), v.status), ("badline", Fail));
+    }
+
+    #[test]
+    fn a_skip_for_a_row_that_cannot_lack_anything_or_a_part_twice_or_unknown_fails() {
+        let mut r = raw(Table::Containment, Vec::new());
+        r.rows.push(("setup.unraised".into(), RowOut::Skipped(vec!["x".into()])));
+        let v = judge_all(&rows::all(), &r).into_iter().find(|v| v.id == "setup.unraised").unwrap();
+        assert_eq!((v.got.as_str(), v.status), ("badskip", Fail));
+        let twice = vec![("contained", ran("PROBE read ok 0")), ("contained", ran("PROBE read ok 0"))];
+        assert_eq!(verdict("read.own_disc", twice).got, "badline");
+        let unknown = vec![("contained", ran("PROBE read ok 0")), ("stranger", ran("PROBE read ok 0"))];
+        assert_eq!(verdict("read.own_disc", unknown).got, "badline");
     }
 
     #[test]
