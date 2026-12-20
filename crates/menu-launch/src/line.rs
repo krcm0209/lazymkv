@@ -3,6 +3,11 @@
 #[cfg(any(windows, test))]
 use std::io::Write;
 
+/// The tail a test build puts on every line it prints: ` left_out=WORD`, or nothing in the real build.
+pub fn left_out_tail(word: Option<&str>) -> String {
+    word.map(|w| format!(" left_out={w}")).unwrap_or_default()
+}
+
 /// Exit code: the arguments were refused, nothing was made.
 #[cfg(any(windows, test))]
 pub const EXIT_REFUSED: i32 = 64;
@@ -189,7 +194,7 @@ impl Outcome {
             seconds: 0.0,
             peak_mb: 0,
             left: 0,
-            left_out: None,
+            left_out: crate::LEFT_OUT,
             program_rc: None,
             ran: false,
             floor: false,
@@ -233,9 +238,7 @@ pub fn write(out: &mut dyn Write, o: &Outcome) -> std::io::Result<()> {
         _ => {}
     }
     s.push_str(&format!(" seconds={:.1} peak_mb={} left={}", o.seconds, o.peak_mb, o.left));
-    if let Some(w) = o.left_out {
-        s.push_str(&format!(" left_out={w}"));
-    }
+    s.push_str(&left_out_tail(o.left_out));
     if let Some(n) = o.program_rc {
         s.push_str(&format!(" program_rc={n}"));
         if o.ran {
@@ -333,6 +336,12 @@ mod tests {
             line(&o),
             "SBRUN rc=70 cause=setup call=check_job error=0 seconds=0.0 peak_mb=0 left=0 left_out=job\n"
         );
+    }
+
+    #[test]
+    fn the_tail_of_a_test_build_names_its_word_and_the_real_build_has_none() {
+        assert_eq!(left_out_tail(Some("lpac")), " left_out=lpac");
+        assert_eq!(left_out_tail(None), "");
     }
 
     #[test]
