@@ -165,6 +165,8 @@ pub(crate) struct Values {
     map: BTreeMap<String, String>,
     private: Vec<(String, String)>,
     pub desktop: bool,
+    /// The table's own token is raised (or its elevation could not be read).
+    pub raised: bool,
 }
 
 impl Values {

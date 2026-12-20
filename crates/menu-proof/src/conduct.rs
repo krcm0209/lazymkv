@@ -733,6 +733,7 @@ fn lacks(row: &Row, v: &Values) -> Vec<String> {
             Need::CdDrive => (!cd_drive()).then_some("cd_drive"),
             Need::Folder(p) => (!v.fill(p).is_some_and(|p| Path::new(&p).is_dir())).then_some("folder"),
             Need::File(p) => (!v.fill(p).is_some_and(|p| Path::new(&p).is_file())).then_some("file"),
+            Need::Unraised => v.raised.then_some("unraised"),
         };
         if let Some(w) = word {
             if !words.iter().any(|x| x == w) {
@@ -870,6 +871,7 @@ pub(crate) fn table(run: &Run, out: &mut dyn Write) -> i32 {
         notes.push("the token's elevation could not be read: taken as raised".to_string());
         true
     });
+    v.raised = elevated;
     let commit = if table == Table::Containment { commit_free(&v) } else { None };
     if let Some(a) = commit.filter(|a| *a >= COMMIT_MIN_A) {
         v.set("commit_floor", (a - COMMIT_MARGIN).to_string());
@@ -1150,6 +1152,11 @@ mod tests {
         assert!(lacks(&clip, &v).contains(&"desktop".to_string()));
         let java = rows::all().into_iter().find(|r| r.id == "read.programs_java").unwrap();
         assert!(lacks(&java, &v).contains(&"folder".to_string()));
+        let unraised = rows::all().into_iter().find(|r| r.id == "setup.unraised").unwrap();
+        assert!(lacks(&unraised, &v).is_empty(), "not raised: it runs");
+        let mut raised = v.clone();
+        raised.raised = true;
+        assert_eq!(lacks(&unraised, &raised), s(&["unraised"]));
         let block = run_row(&row, &v, &v.redactor(), Path::new("."));
         assert_eq!(block, "ROW net.gateway\nSKIP launcher java_home outside_host outside_port\n");
     }

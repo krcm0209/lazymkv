@@ -202,6 +202,8 @@ pub enum Need {
     Folder(String),
     /// A file that must be there.
     File(String),
+    /// The table started without raised rights (ruling MR2-E18: a raised start cannot show the row, it is skipped).
+    Unraised,
 }
 
 /// One row: its id, its kind, its groups of steps (each group run as the trial's command file ran it) and what the
@@ -560,7 +562,7 @@ pub fn all() -> Vec<Row> {
     let mut rows = Vec::new();
     let mut add = |r: Row| rows.push(r);
     add(setup_row());
-    add(Row::new("setup.unraised", Kind::Unraised, Vec::new()));
+    add(Row::new("setup.unraised", Kind::Unraised, Vec::new()).need(Need::Unraised));
 
     // must succeed
     add(one("read.own_disc", Kind::Ok, contained(&["read", r"@work@\disc\a\a.txt"])));

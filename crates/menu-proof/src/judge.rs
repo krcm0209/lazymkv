@@ -13,7 +13,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::rows::{Answer, Kind, Row, COMMIT_ASK, MEM_CAP, MEM_NEAR, NOCONTROL_OK};
+use crate::rows::{Answer, Kind, Need, Row, COMMIT_ASK, MEM_CAP, MEM_NEAR, NOCONTROL_OK};
 
 /// What the conductor found of a contained program's `stdout.txt` after its launcher ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -711,8 +711,9 @@ fn judge_row(row: &Row, parts: &Parts, ctx: &Ctx) -> (String, String, Status) {
                     if c.sb("revoke") == Some("failed") { "/revoke_failed" } else { "" }
                 );
             }
-            // the revocation could fail only after the program ran (`ran=1`) or the walk found the deep tree (`tree=1`)
-            let made = c.sb("ran") == Some("1") || c.sb("tree") == Some("1");
+            // the revocation could fail only after the program ran (`ran=1`, or a held `program_rc` of a program
+            // that ended by itself over the cap) or the walk found the deep tree (`tree=1`)
+            let made = c.sb("ran") == Some("1") || c.sb("tree") == Some("1") || c.sb_has("program_rc");
             let revoke_failed =
                 c.sb("rc") == Some("70") && c.sb("cause") == Some("setup") && c.sb("revoke") == Some("failed");
             pass_if((c.sb("rc") == Some("72") && c.sb("cause") == Some("write")) || (revoke_failed && made))
@@ -883,6 +884,18 @@ fn one(row: &Row, ctx: &Ctx) -> Verdict {
         Some(RowOut::Skipped(_)) if row.keys().is_empty() && row.needs.is_empty() => {
             verdict("badskip".into(), "none".into(), Status::Fail)
         }
+        // a row skipped for a raised start (MR2-E18) agrees with the header's `elevated`, either way
+        Some(RowOut::Skipped(words)) if row.needs.contains(&Need::Unraised) => {
+            let for_raised = words.iter().any(|w| w == "unraised");
+            if for_raised && ctx.raw.elevated {
+                verdict("skip".into(), "skip".into(), Status::Skip)
+            } else {
+                verdict("badskip".into(), "none".into(), Status::Fail)
+            }
+        }
+        Some(RowOut::Ran(_)) if row.needs.contains(&Need::Unraised) && ctx.raw.elevated => {
+            verdict("badskip".into(), "none".into(), Status::Fail)
+        }
         Some(RowOut::Skipped(_)) => verdict("skip".into(), "skip".into(), Status::Skip),
         None => {
             let status = if row.kind.is_report() { Status::Report } else { Status::Fail };
@@ -984,7 +997,7 @@ pub fn peak(rows: &[Row], raw: &Raw) -> Option<(u64, String)> {
 mod tests {
     use super::*;
     use crate::rows;
-    use Status::{Fail, NoControl, Pass, Report};
+    use Status::{Fail, NoControl, Pass, Report, Skip};
 
     const EXIT: &str = "SBRUN rc=0 cause=exit seconds=1.0 peak_mb=12 left=0";
 
@@ -1388,6 +1401,56 @@ mod tests {
         assert_eq!(status("left_out.station", vec![("contained", station)]), Fail);
     }
 
+    /// The setup row as the launcher prints it when it worked.
+    fn setup_ok() -> (&'static str, Vec<(&'static str, StepOut)>) {
+        let good = "SBRUN setup ok profile=1 removed_folder=0 removed_key=0 sid=S-1-15-2-1-2-3-4-5-6-7";
+        let out = StepOut { rc: Some(0), out: s(&[good]), err: Vec::new(), file: FileState::NotLaunched };
+        ("setup", vec![("contained", out)])
+    }
+
+    /// `r` with the row `id` skipped for `words`.
+    fn with_skip(mut r: Raw, id: &str, words: &[&str]) -> Raw {
+        r.rows.push((id.into(), RowOut::Skipped(s(words))));
+        r
+    }
+
+    #[test]
+    fn a_raised_start_skips_the_unraised_row_and_fails_only_with_require_all() {
+        let all = rows::all();
+        let mut r = with_skip(raw(Table::Containment, vec![setup_ok()]), "setup.unraised", &["unraised"]);
+        r.elevated = true;
+        let verdicts = judge_all(&all, &r);
+        let v = verdicts.iter().find(|v| v.id == "setup.unraised").unwrap();
+        assert_eq!((v.got.as_str(), v.status), ("skip", Skip));
+        // only the two rows judged here: the rest of the table is not in this raw file
+        let two: Vec<Verdict> =
+            verdicts.into_iter().filter(|v| v.id == "setup" || v.id == "setup.unraised").collect();
+        assert_eq!(exit_code(&two, false, true), 0);
+        assert_eq!(exit_code(&two, true, true), 1);
+        // the header and the row disagree: not raised but skipped, or raised but run
+        let mut lying = with_skip(raw(Table::Containment, vec![setup_ok()]), "setup.unraised", &["unraised"]);
+        lying.elevated = false;
+        let v = judge_all(&all, &lying).into_iter().find(|v| v.id == "setup.unraised").unwrap();
+        assert_eq!((v.got.as_str(), v.status), ("badskip", Fail));
+        let mut ran_raised = raw(Table::Containment, vec![setup_ok(), ("setup.unraised", Vec::new())]);
+        ran_raised.elevated = true;
+        let v = judge_all(&all, &ran_raised).into_iter().find(|v| v.id == "setup.unraised").unwrap();
+        assert_eq!((v.got.as_str(), v.status), ("badskip", Fail));
+        // not raised: PASS when the setup row passed, FAIL when it failed
+        let not_raised = |setup: (&'static str, Vec<(&'static str, StepOut)>)| {
+            let r = raw(Table::Containment, vec![setup, ("setup.unraised", Vec::new())]);
+            judge_all(&all, &r).into_iter().find(|v| v.id == "setup.unraised").unwrap().status
+        };
+        assert_eq!(not_raised(setup_ok()), Pass);
+        let busy = s(&["SBRUN setup failed call=busy error=32"]);
+        let failed = StepOut { rc: Some(70), out: busy, err: Vec::new(), file: FileState::NotLaunched };
+        assert_eq!(not_raised(("setup", vec![("contained", failed)])), Fail);
+        let mut other_word = with_skip(raw(Table::Containment, vec![setup_ok()]), "setup.unraised", &["desktop"]);
+        other_word.elevated = true;
+        let v = judge_all(&all, &other_word).into_iter().find(|v| v.id == "setup.unraised").unwrap();
+        assert_eq!(v.got, "badskip");
+    }
+
     #[test]
     fn the_setup_rows_and_the_unraised_row() {
         let sid = "S-1-15-2-1-2-3-4-5-6-7";
@@ -1535,6 +1598,7 @@ mod tests {
         };
         assert_eq!(status("cap.deep", deep(" program_rc=0 ran=1")), Pass);
         assert_eq!(status("cap.deep", deep(" tree=1")), Pass);
+        assert_eq!(status("cap.deep", deep(" program_rc=1")), Pass, "ended by itself, then the removal failed");
         assert_eq!(status("cap.deep", deep("")), Fail);
         let never = "SBRUN rc=70 cause=setup call=CreateProcessW error=5 seconds=0.0 peak_mb=0 left=0 revoke=failed";
         assert_eq!(status("cap.deep", vec![("contained", launched(never, FileState::Absent))]), Fail);
