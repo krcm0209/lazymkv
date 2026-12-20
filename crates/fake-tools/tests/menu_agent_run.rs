@@ -47,7 +47,7 @@ fn script(keys: &[&str], shot: &str) -> String {
 }
 
 /// The made-up menu: `ENTER` plays with audio 1; `DOWN ENTER` and `DOWN DOWN ENTER` play with audio 2. `fault` goes
-/// wrong in every session, or only in a session whose folder's path holds `fault_in`.
+/// wrong in every session, or only in a session whose folder's last two names, `ROLE/SESSION`, hold `fault_in`.
 fn menu(fault: Option<&str>, fault_in: Option<&str>) -> String {
     json!({
         "result": "last-line",
@@ -135,7 +135,7 @@ fn disc_with(tag: &str, fault: Option<&str>) -> Disc {
     disc_faulted(tag, fault, None)
 }
 
-/// A made-up disc whose `fault` goes wrong only in a session whose folder's path holds `fault_in`, when given.
+/// A made-up disc whose `fault` goes wrong only in a session whose folder's last two names hold `fault_in`, when given.
 fn disc_faulted(tag: &str, fault: Option<&str>, fault_in: Option<&str>) -> Disc {
     let m = runtime(tag, "last-line");
     fs::write(m.root().join("disc/d01/fake-menu.json"), menu(fault, fault_in)).unwrap();
