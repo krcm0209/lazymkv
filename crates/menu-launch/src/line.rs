@@ -75,6 +75,7 @@ impl Reason {
     }
 
     /// True for the two floors, which end as `folders` (65); every other reason is a refusal (64).
+    #[cfg(test)]
     pub fn is_floor(self) -> bool {
         matches!(self, Reason::Space | Reason::Memory)
     }

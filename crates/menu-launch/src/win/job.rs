@@ -1,6 +1,7 @@
 //! The job a contained program runs in: one process, a memory limit, killed when the job's handle closes, ended on an
 //! unhandled exception, and every user-interface restriction.
 
+use std::marker::PhantomData;
 use std::mem::size_of;
 use std::ptr::null;
 use std::time::Duration;
@@ -150,6 +151,33 @@ impl Job {
             left = self.active()?;
         }
         Ok(left)
+    }
+}
+
+/// Ends a job from another thread (the commit watcher's) while the `Job` it came from is borrowed, so the job's handle
+/// stays open for as long as an `Ender` lives.
+pub(crate) struct Ender<'a> {
+    raw: windows_sys::Win32::Foundation::HANDLE,
+    _job: PhantomData<&'a Job>,
+}
+
+// SAFETY: an `Ender` only ever passes its handle to TerminateJobObject, which any thread may call on an open job
+// handle; the borrow of its `Job` keeps the handle open, and nothing here closes it.
+unsafe impl Send for Ender<'_> {}
+
+impl Job {
+    /// A way to end this job from another thread, valid while `self` is borrowed.
+    pub(crate) fn ender(&self) -> Ender<'_> {
+        Ender { raw: self.handle.raw(), _job: PhantomData }
+    }
+}
+
+impl Ender<'_> {
+    /// Ends every process in the job with `code`, at once; the caller's own end (`Job::end`) still follows and waits.
+    /// A failure is left to that end to find.
+    pub(crate) fn end_now(&self, code: u32) {
+        // SAFETY: `raw` is the job's open handle, kept open by the borrow of its `Job`; it holds JOB_OBJECT_TERMINATE.
+        unsafe { TerminateJobObject(self.raw, code) };
     }
 }
 

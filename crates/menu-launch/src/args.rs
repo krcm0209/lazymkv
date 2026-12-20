@@ -177,6 +177,35 @@ pub fn spelled(path: &str) -> Result<(), Reason> {
     Ok(())
 }
 
+/// The parts of `path` below `base`, compared part by part without regard to ASCII case; None when `path` is neither
+/// `base` nor below it. Both are spelled paths (no empty part, no separator at the end).
+pub fn parts_below<'a>(base: &str, path: &'a str) -> Option<Vec<&'a str>> {
+    let b: Vec<&str> = base.split('\\').collect();
+    let p: Vec<&str> = path.split('\\').collect();
+    if p.len() < b.len() || !b.iter().zip(&p).all(|(x, y)| x.eq_ignore_ascii_case(y)) {
+        return None;
+    }
+    Some(p[b.len()..].to_vec())
+}
+
+/// Whether the spelled path `path` is `base` or inside it, part by part without regard to ASCII case.
+pub fn within(path: &str, base: &str) -> bool {
+    parts_below(base, path).is_some()
+}
+
+/// The parts of `path` below the work folder `work`, for a disc tree (`top` is `disc`) or a session (`run`): strictly
+/// below `WORK\top`, else `outside`; at most `depth` parts, else `deep`.
+pub fn below<'a>(work: &str, path: &'a str, top: &str, depth: usize) -> Result<Vec<&'a str>, Reason> {
+    let parts = parts_below(work, path).ok_or(Reason::Outside)?;
+    if parts.len() < 2 || !parts[0].eq_ignore_ascii_case(top) {
+        return Err(Reason::Outside);
+    }
+    if parts.len() > depth {
+        return Err(Reason::Deep);
+    }
+    Ok(parts)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,6 +310,33 @@ mod tests {
         assert_eq!(spelled(r"C:\nul.\x"), Err(Reason::Trailing));
         let long_bad = format!("é{}", "a".repeat(1100));
         assert_eq!(spelled(&long_bad), Err(Reason::Length));
+    }
+
+    // ---- where a path stands ----
+
+    #[test]
+    fn a_path_is_within_its_base_part_by_part_without_regard_to_case() {
+        assert!(within(r"C:\w", r"C:\w"));
+        assert!(within(r"C:\W\Run\x", r"c:\w\run"));
+        assert!(!within(r"C:\wx", r"C:\w"));
+        assert!(!within(r"C:\w", r"C:\w\run"));
+        assert!(!within(r"D:\w\run", r"C:\w"));
+        assert_eq!(parts_below(r"C:\w", r"C:\W\disc\a"), Some(vec!["disc", "a"]));
+        assert_eq!(parts_below(r"C:\w", r"C:\w"), Some(vec![]));
+    }
+
+    #[test]
+    fn a_disc_or_a_session_stands_strictly_below_its_top_and_at_most_four_parts_down() {
+        let w = r"C:\w";
+        assert_eq!(below(w, r"C:\w\disc\a", "disc", 4), Ok(vec!["disc", "a"]));
+        assert_eq!(below(w, r"C:\W\RUN\a\b\c", "run", 4), Ok(vec!["RUN", "a", "b", "c"]));
+        assert_eq!(below(w, r"C:\w\run\a\b\c\d", "run", 4), Err(Reason::Deep));
+        assert_eq!(below(w, r"C:\w\disc", "disc", 4), Err(Reason::Outside));
+        assert_eq!(below(w, r"C:\w\run\a", "disc", 4), Err(Reason::Outside));
+        assert_eq!(below(w, r"C:\w\discs\a", "disc", 4), Err(Reason::Outside));
+        assert_eq!(below(w, r"C:\other\disc\a", "disc", 4), Err(Reason::Outside));
+        assert_eq!(below(w, r"C:\w", "run", 4), Err(Reason::Outside));
+        assert_eq!(below(w, r"C:\wx\run\a", "run", 4), Err(Reason::Outside));
     }
 
     // ---- parse ----

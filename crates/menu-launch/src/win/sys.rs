@@ -8,7 +8,10 @@ use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::System::LibraryLoader::{
     SetDefaultDllDirectories, SetDllDirectoryW, LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
-use windows_sys::Win32::System::SystemInformation::{GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
+use windows_sys::Win32::System::SystemInformation::{
+    GetSystemWindowsDirectoryW, GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX,
+};
 
 use super::{failed, fs, wide, Handle};
 use crate::line::Failure;
@@ -54,6 +57,22 @@ pub(crate) fn free_commit_mb() -> Result<u64, Failure> {
     Ok(status.ullAvailPageFile / MIB)
 }
 
+/// Windows' own folder (`SystemRoot`), as the system names it.
+pub(crate) fn windows_folder() -> Result<String, Failure> {
+    const UNITS: usize = 261;
+    let mut buf = [0u16; UNITS];
+    // SAFETY: `buf` holds UNITS units, the count passed; the call writes at most that many.
+    let n = unsafe { GetSystemWindowsDirectoryW(buf.as_mut_ptr(), UNITS as u32) } as usize;
+    if n == 0 {
+        return Err(failed("GetSystemWindowsDirectoryW"));
+    }
+    if n >= UNITS {
+        return Err(Failure { call: "GetSystemWindowsDirectoryW", error: ERROR_INSUFFICIENT_BUFFER });
+    }
+    String::from_utf16(&buf[..n])
+        .map_err(|_| Failure { call: "GetSystemWindowsDirectoryW", error: ERROR_INSUFFICIENT_BUFFER })
+}
+
 /// Milliseconds since the system started.
 pub(crate) fn ticks_ms() -> u64 {
     // SAFETY: the call takes nothing and returns a count.
@@ -72,6 +91,8 @@ mod tests {
         let folder = open_folder(&s.text(), ROOT_ACCESS).unwrap();
         assert!(free_mb(&folder).unwrap() > 0);
         assert!(free_commit_mb().unwrap() > 0);
+        let windows = windows_folder().unwrap();
+        assert!(windows.len() > 3 && windows.as_bytes()[1..3] == *b":\\", "{windows}");
         let a = ticks_ms();
         assert!(ticks_ms() >= a);
     }

@@ -5,6 +5,7 @@
 
 use std::ptr::null_mut;
 
+#[cfg(test)]
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, CloseWindowStation, HDESK, HWINSTA};
 
@@ -12,7 +13,9 @@ use super::failed;
 use super::sid::Sid;
 use crate::line::Failure;
 
-/// The first part of the desktop's name; 32 hex digits follow.
+/// The first part of the desktop's name; 32 hex digits follow. (The test build that leaves the station out makes no
+/// desktop.)
+#[cfg(any(test, not(lazymkv_menu_launch_leaves_out = "station")))]
 pub(crate) const DESKTOP_WORD: &str = "lazymkv-menu-";
 
 /// The station and its desktop, closed (desktop first) when dropped.
@@ -32,11 +35,13 @@ impl Station {
     }
 
     /// The station's handle (null in the test build that leaves it out).
+    #[cfg(test)]
     pub(crate) fn station_raw(&self) -> HANDLE {
         self.station
     }
 
     /// The desktop's handle (null in the test build that leaves it out).
+    #[cfg(test)]
     pub(crate) fn desktop_raw(&self) -> HANDLE {
         self.desktop
     }
@@ -81,6 +86,10 @@ impl Drop for Station {
 /// the new station is this process's own; the old one is put back at once, and a failure to put it back is a failure
 /// (its station is then kept open: closing the station a process is on fails). The desktop's name is the product's
 /// word and the 32 hex digits of a fresh GUID.
+/// Test builds only: one station is made at a time in a test process (`own` switches the process's station).
+#[cfg(all(test, not(lazymkv_menu_launch_leaves_out = "station")))]
+static TEST_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
 pub(crate) fn own(container: &Sid, user: &Sid) -> Result<Station, Failure> {
     use std::mem::size_of;
@@ -101,6 +110,11 @@ pub(crate) fn own(container: &Sid, user: &Sid) -> Result<Station, Failure> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{CWF_CREATE_ONLY, WINSTA_ALL_ACCESS};
 
     use super::{hr_error, last_error, sid, wide};
+
+    // The process's window station is the whole process's: tests that make a station (this module's, and the launch
+    // run in-process by `launch`'s tests) take turns.
+    #[cfg(test)]
+    let _turn = TEST_TURN.lock().unwrap_or_else(|e| e.into_inner());
 
     /// A security descriptor made from text, freed when dropped.
     struct Descriptor(PSECURITY_DESCRIPTOR);

@@ -6,9 +6,6 @@
 //! containment itself: the restricted token (`token`), the window station and desktop (`station`), the job (`job`), the
 //! suspended process (`process`), the read-back on it (`check`) and the container's profile (`profile`).
 
-// Task 3 makes these modules; Task 4 and Task 5 call them, and remove this allowance when every item has a caller.
-#![allow(dead_code)]
-
 use windows_sys::Win32::Foundation::{GetLastError, HANDLE};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 

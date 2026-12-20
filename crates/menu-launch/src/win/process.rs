@@ -429,6 +429,41 @@ mod tests {
         if ok == 0 { Err(last_error()) } else { Ok(done) }
     }
 
+    /// Review Focus 3: an argument with a space, a quote, a trailing backslash, an empty one and backslashes before
+    /// a quote reach the program unchanged, as Windows' own parser reads the command line back.
+    #[test]
+    fn the_command_line_reads_back() {
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
+
+        let rest: Vec<String> =
+            ["a b", "c\"d", "e\\", "", "f\\\\\"g", "plain"].iter().map(|s| s.to_string()).collect();
+        let program = r"X:\made up\x y\prog.exe";
+        let line = crate::env::command_line(program, &rest);
+        let mut count = 0i32;
+        // SAFETY: `line` ends in a zero and outlives the call; the call writes the count to `count` and returns an
+        // array it allocated with LocalAlloc, freed below.
+        let argv = unsafe { CommandLineToArgvW(line.as_ptr(), &mut count) };
+        assert!(!argv.is_null(), "CommandLineToArgvW failed: {}", last_error());
+        let mut got = Vec::new();
+        for i in 0..count as usize {
+            // SAFETY: the array holds `count` pointers, each to a string ending in a zero.
+            let p = unsafe { *argv.add(i) };
+            let mut n = 0usize;
+            // SAFETY: each read stays at or before the string's zero.
+            while unsafe { *p.add(n) } != 0 {
+                n += 1;
+            }
+            // SAFETY: `p` holds `n` units before its zero (counted above).
+            got.push(String::from_utf16(unsafe { std::slice::from_raw_parts(p, n) }).unwrap());
+        }
+        // SAFETY: `argv` was allocated by the call as one block with LocalAlloc and is freed once, here.
+        unsafe { LocalFree(argv.cast()) };
+        let mut want = vec![program.to_string()];
+        want.extend(rest);
+        assert_eq!(got, want);
+    }
+
     #[test]
     fn the_programs_copies_can_only_append_or_only_read() {
         let s = Scratch::new("copies");

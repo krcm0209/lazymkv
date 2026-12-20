@@ -8,19 +8,20 @@ use std::ptr::{null, null_mut};
 
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
-    NtCreateFile, FILE_CREATE, FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_REPARSE_POINT,
-    FILE_SYNCHRONOUS_IO_NONALERT,
+    NtCreateFile, FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT,
+    FILE_OPEN_IF, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT,
 };
 use windows_sys::Win32::Foundation::{
     RtlNtStatusToDosError, ERROR_ALREADY_EXISTS, ERROR_BAD_PATHNAME, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER,
-    ERROR_INVALID_DATA, ERROR_INVALID_NAME, ERROR_NO_MORE_FILES, ERROR_PATH_NOT_FOUND, HANDLE, NTSTATUS,
-    OBJ_CASE_INSENSITIVE, STATUS_OBJECT_NAME_COLLISION, STATUS_UNSUCCESSFUL, UNICODE_STRING,
+    ERROR_INVALID_DATA, ERROR_INVALID_NAME, ERROR_NO_MORE_FILES, ERROR_PATH_NOT_FOUND, GENERIC_READ, HANDLE, NTSTATUS,
+    OBJ_CASE_INSENSITIVE, STATUS_DELETE_PENDING, STATUS_OBJECT_NAME_COLLISION, STATUS_UNSUCCESSFUL, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FileFullDirectoryInfo, FileFullDirectoryRestartInfo, FileIdInfo, GetFileInformationByHandle,
-    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
-    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_FULL_DIR_INFO, FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES,
+    CreateFileW, FileDispositionInfo, FileFullDirectoryInfo, FileFullDirectoryRestartInfo, FileIdInfo,
+    GetFileInformationByHandle, GetFileInformationByHandleEx, GetFinalPathNameByHandleW, SetFileInformationByHandle,
+    BY_HANDLE_FILE_INFORMATION, DELETE, FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_FULL_DIR_INFO, FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_READ_DATA,
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE, VOLUME_NAME_DOS,
     WRITE_DAC, WRITE_OWNER,
 };
@@ -228,6 +229,19 @@ fn nt_open(
     disposition: u32,
     options: u32,
 ) -> Result<Handle, NTSTATUS> {
+    nt_open_shared(root, name, access, attributes, disposition, options, SHARE_ALL)
+}
+
+/// As `nt_open`, shared only as `share` says.
+fn nt_open_shared(
+    root: HANDLE,
+    name: &[u16],
+    access: u32,
+    attributes: u32,
+    disposition: u32,
+    options: u32,
+    share: u32,
+) -> Result<Handle, NTSTATUS> {
     // An empty name still points at a valid unit, so the counted string is never a null buffer.
     let empty = [0u16; 1];
     let units: &[u16] = if name.is_empty() { &empty } else { name };
@@ -255,7 +269,7 @@ fn nt_open(
             &mut io,
             null(),
             attributes,
-            SHARE_ALL,
+            share,
             disposition,
             options | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT,
             null(),
@@ -307,6 +321,112 @@ pub(crate) fn make_folder(parent: &Handle, name: &[u16]) -> Result<Handle, Failu
         }
         Err(s) => Err(Failure { call: "NtCreateFile", error: dos_error(s) }),
     }
+}
+
+/// Opens the program `name` in the programs' folder `parent`, by that one name relative to its handle and never
+/// following a link, and holds it: the handle may read the file's data, so its sharing counts, and it shares reading
+/// only, so that nobody writes, renames or deletes the program while the launcher holds it (Windows records no
+/// sharing for a handle that may only read attributes). What it is is the caller's to check.
+pub(crate) fn open_program(parent: &Handle, name: &[u16]) -> Result<Child, Failure> {
+    if !one_name(name) {
+        return Err(Failure { call: "child_name", error: ERROR_INVALID_NAME });
+    }
+    let access = FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+    let handle = nt_open_shared(parent.raw(), name, access, 0, FILE_OPEN, 0, FILE_SHARE_READ)
+        .map_err(|s| Failure { call: "NtCreateFile_program", error: dos_error(s) })?;
+    let Info { kind, names } = info(&handle)?;
+    Ok(Child { handle, kind, names })
+}
+
+/// Opens the lock file `name` in the work folder `folder`, made when missing, and shared with nobody: while the handle
+/// is open, another launch's open fails with a sharing violation (error 32). The handle reads data, so its sharing
+/// counts. What it is is the caller's to check.
+pub(crate) fn open_lock(folder: &Handle, name: &[u16]) -> Result<Child, Failure> {
+    if !one_name(name) {
+        return Err(Failure { call: "child_name", error: ERROR_INVALID_NAME });
+    }
+    let access = FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+    let handle = nt_open_shared(folder.raw(), name, access, FILE_ATTRIBUTE_NORMAL, FILE_OPEN_IF, 0, 0)
+        .map_err(|s| Failure { call: "NtCreateFile_lock", error: dos_error(s) })?;
+    let Info { kind, names } = info(&handle)?;
+    Ok(Child { handle, kind, names })
+}
+
+/// Why `fresh_file` made no file: `Taken` when the name holds something that is not a plain file of one name, or is
+/// taken again before the new file could be made (the session's folders' fault, exit 65); `Failed` for any other
+/// failure (exit 70).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fresh {
+    Taken(Failure),
+    Failed(Failure),
+}
+
+/// Makes the file `name` new in `folder`, relative to its handle, with the list it inherits: a plain file of one name
+/// that is there already is deleted first (through its own handle, opened unfollowed); a link, a folder or a file with
+/// more names is refused (`stdout_txt_not_plain`). The handle may append and wait, nothing more, and shares reading
+/// only.
+pub(crate) fn fresh_file(folder: &Handle, name: &[u16]) -> Result<Handle, Fresh> {
+    if !one_name(name) {
+        return Err(Fresh::Failed(Failure { call: "child_name", error: ERROR_INVALID_NAME }));
+    }
+    let look = DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+    match nt_open(folder.raw(), name, look, 0, FILE_OPEN, 0) {
+        Ok(old) => {
+            let Info { kind, names } = info(&old).map_err(Fresh::Failed)?;
+            if kind != Kind::File || names != 1 {
+                return Err(Fresh::Taken(Failure { call: "stdout_txt_not_plain", error: ERROR_ALREADY_EXISTS }));
+            }
+            let gone = FILE_DISPOSITION_INFO { DeleteFile: true };
+            let (p, n) = ((&gone as *const FILE_DISPOSITION_INFO).cast(), size_of::<FILE_DISPOSITION_INFO>() as u32);
+            // SAFETY: `old` is open with DELETE; `p` points at the structure of the class given, its size passed.
+            if unsafe { SetFileInformationByHandle(old.raw(), FileDispositionInfo, p, n) } == 0 {
+                return Err(Fresh::Failed(failed("SetFileInformationByHandle")));
+            }
+            // The file goes when its last handle closes, here.
+            drop(old);
+        }
+        Err(s) => {
+            let error = dos_error(s);
+            if error != ERROR_FILE_NOT_FOUND {
+                return Err(Fresh::Failed(Failure { call: "NtCreateFile_stdout", error }));
+            }
+        }
+    }
+    let access = FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+    let options = FILE_NON_DIRECTORY_FILE;
+    match nt_open_shared(folder.raw(), name, access, FILE_ATTRIBUTE_NORMAL, FILE_CREATE, options, FILE_SHARE_READ) {
+        Ok(h) => Ok(h),
+        Err(s) if s == STATUS_OBJECT_NAME_COLLISION || s == STATUS_DELETE_PENDING => {
+            Err(Fresh::Taken(Failure { call: "CreateFileW_stdout", error: dos_error(s) }))
+        }
+        Err(s) => Err(Fresh::Failed(Failure { call: "NtCreateFile_stdout", error: dos_error(s) })),
+    }
+}
+
+/// The null device, for reading only (the program's input; `process::start_suspended` copies it, inheritable).
+pub(crate) fn null_device() -> Result<Handle, Failure> {
+    let path = wide(r"\\.\NUL");
+    // SAFETY: `path` is NUL-terminated and outlives the call; a null security-attributes pointer makes the handle not
+    // inheritable; no template is given.
+    let raw = unsafe {
+        CreateFileW(
+            path.as_ptr(),
+            GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            null(),
+            OPEN_EXISTING,
+            0,
+            null_mut(),
+        )
+    };
+    let error = last_error();
+    // SAFETY: `raw` is what CreateFileW just returned: INVALID_HANDLE_VALUE or a new handle nothing else owns.
+    unsafe { Handle::adopt(raw) }.ok_or(Failure { call: "CreateFileW_nul", error })
+}
+
+/// Whether a failed open of a part of a path means the part is not there (the trial's `missing` refusal).
+pub(crate) fn is_missing(f: Failure) -> bool {
+    missing(f.error)
 }
 
 /// A folder's listing, read one buffer at a time through a handle opened again on the same object (relative to the

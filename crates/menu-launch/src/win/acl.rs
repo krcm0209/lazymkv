@@ -87,6 +87,7 @@ impl Ace {
     }
 
     /// Whether the entry applies to the object itself (not inherit-only).
+    #[cfg(test)]
     pub(crate) fn applies_here(&self) -> bool {
         self.flags & IO == 0
     }
