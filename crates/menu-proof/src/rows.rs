@@ -256,6 +256,12 @@ impl Row {
         }
     }
 
+    /// The exact `reason=` word a refused launch of the row must print.
+    pub fn because(mut self, reason: &'static str) -> Row {
+        self.reason = Some(reason);
+        self
+    }
+
     pub fn need(mut self, n: Need) -> Row {
         self.needs.push(n);
         self
@@ -433,7 +439,7 @@ impl Launch {
 
     /// A test build that leaves `word` out, from `--test-builds`.
     pub fn test_build(mut self, word: &str) -> Launch {
-        self.exe = format!(r"@test_builds@\lazymkv-menu-launch-no-{word}.exe");
+        self.exe = test_build(word);
         self
     }
 
@@ -512,11 +518,16 @@ fn spin_on(i: u32) -> Launch {
     launch(&["spin", "0"]).session(&fresh(i))
 }
 
+/// The test build that leaves out `word`.
+pub fn test_build(word: &str) -> String {
+    format!(r"@test_builds@\lazymkv-menu-launch-no-{word}.exe")
+}
+
 /// A test build's row that must stop at its check: the build runs `mark` in `fresh(i)`, and the marker must not be
 /// there after.
 fn left_out_absent(id: &'static str, word: &'static str, i: u32, calls: &'static [&'static str]) -> Row {
     let marker = format!(r"{}\marker", fresh(i));
-    let build = format!(r"@test_builds@\lazymkv-menu-launch-no-{word}.exe");
+    let build = test_build(word);
     let mut r = Row::new(
         id,
         Kind::LeftOutAbsent,
@@ -531,7 +542,7 @@ fn left_out_absent(id: &'static str, word: &'static str, i: u32, calls: &'static
 }
 
 fn left_out_ran(id: &'static str, kind: Kind, word: &'static str, verb: &str, i: u32) -> Row {
-    let build = format!(r"@test_builds@\lazymkv-menu-launch-no-{word}.exe");
+    let build = test_build(word);
     let mut r = one(id, kind, launch(&[verb]).session(&fresh(i)).test_build(word).step("contained"));
     r.left_out = Some(word);
     r.need(Need::File(build))
@@ -832,33 +843,33 @@ pub fn all() -> Vec<Row> {
         launch(&["mapalloc", "1024"]).caps(&["--mem-cap-mb", &mem, "--time-cap", "40"]).step("contained"),
     ));
 
-    // refused arguments: exit 64 and nothing made
-    add(arg("arg.session_outside", spin_on(0).session("@work_parent@"), Some("@work_parent@"), None));
-    add(arg("arg.session_programs", spin_on(0).session(PROGRAMS), Some(PROGRAMS), None));
-    add(arg("arg.disc_programs", spin_on(2).disc(PROGRAMS), None, Some(2)));
+    // refused arguments: exit 64 with the reason the launcher prints, and nothing made
+    let spin = || launch(&["spin", "0"]);
+    add(arg("arg.session_outside", spin().session("@work_parent@"), Some("@work_parent@"), None).because("outside"));
+    add(arg("arg.session_programs", spin().session(PROGRAMS), Some(PROGRAMS), None).because("outside"));
+    add(arg("arg.disc_programs", spin_on(2).disc(PROGRAMS), None, Some(2)).because("outside"));
     // only a junction that is there tells this refusal from a missing folder's
-    add(arg("arg.disc_junction", spin_on(3).disc(DISC_J), None, Some(3)).need(Need::Folder(DISC_J.into())));
-    add(arg("arg.dotdot", spin_on(4).disc(r"@work@\disc\b\..\a"), None, Some(4)));
-    add(arg("arg.case", spin_on(5).disc(r"@work@\disc\A"), None, Some(5)));
-    let mut r = arg("arg.short_name", spin_on(6).disc("@short_name@"), None, Some(6));
+    add(arg("arg.disc_junction", spin_on(3).disc(DISC_J), None, Some(3))
+        .need(Need::Folder(DISC_J.into()))
+        .because("link"));
+    add(arg("arg.dotdot", spin_on(4).disc(r"@work@\disc\b\..\a"), None, Some(4)).because("dots"));
+    add(arg("arg.case", spin_on(5).disc(r"@work@\disc\A"), None, Some(5)).because("spelling"));
+    // the 8.3 name of a session folder that is there: opened, then refused by its spelling
+    let mut r = arg("arg.short_name", spin_on(6).session("@short_name@"), None, Some(6)).because("spelling");
     r.groups.push(vec![probe("control", &["list", "@short_name@"])]);
     add(r);
-    add(arg("arg.trailing_dot", spin_on(7).disc(r"@work@\disc\a."), None, Some(7)));
-    add(arg("arg.trailing_space", spin_on(8).disc(r"@work@\disc\a "), None, Some(8)));
-    add(arg("arg.stream", spin_on(9).session(&format!("{}:x", fresh(9))), None, Some(9)));
-    add(arg("arg.device", spin_on(10).disc(r"@work@\disc\nul"), None, Some(10)));
-    add(arg("arg.control_char", spin_on(11).disc("@work@\\disc\\a\u{1}"), None, Some(11)));
-    let mut cmd = launch(&["/c", "exit"]).session(&fresh(12)).program(CMD);
-    cmd.timeout = STEP_TIMEOUT;
-    add(arg("arg.program_outside", cmd, None, Some(12)));
-    add(arg("arg.outside_roots", spin_on(26).disc(r"@work@\other"), None, Some(26)));
+    add(arg("arg.trailing_dot", spin_on(7).disc(r"@work@\disc\a."), None, Some(7)).because("trailing"));
+    add(arg("arg.trailing_space", spin_on(8).disc(r"@work@\disc\a "), None, Some(8)).because("trailing"));
+    add(arg("arg.stream", spin_on(9).session(&format!("{}:x", fresh(9))), None, Some(9)).because("colon"));
+    add(arg("arg.device", spin_on(10).disc(r"@work@\disc\nul"), None, Some(10)).because("device"));
+    add(arg("arg.control_char", spin_on(11).disc("@work@\\disc\\a\u{1}"), None, Some(11)).because("control"));
+    let cmd = launch(&["/c", "exit"]).session(&fresh(12)).program(CMD);
+    add(arg("arg.program_outside", cmd, None, Some(12)).because("program"));
+    add(arg("arg.outside_roots", spin_on(26).disc(r"@work@\other"), None, Some(26)).because("outside"));
     // five parts below the work folder, one more than a launch takes
-    add(arg("arg.too_deep", spin_on(27).session(&format!(r"{}\x\y", fresh(27))), None, Some(27)));
+    add(arg("arg.too_deep", spin_on(27).session(&format!(r"{}\x\y", fresh(27))), None, Some(27)).because("deep"));
     // the new arguments' rules (MR2-R3 to MR2-R6)
-    let with_reason = |mut r: Row, reason: &'static str| {
-        r.reason = Some(reason);
-        r
-    };
+    let with_reason = |r: Row, reason: &'static str| r.because(reason);
     let p_in_run = r"@work@\run\p\lazymkv-menu-probe.exe";
     add(with_reason(
         arg(
@@ -995,6 +1006,22 @@ pub(crate) mod tests {
     pub(crate) fn has_drive_letter(t: &str) -> bool {
         let b = t.as_bytes();
         b.windows(3).any(|w| w[0].is_ascii_alphabetic() && w[1] == b':' && w[2] == b'\\')
+    }
+
+    #[test]
+    fn every_argument_row_names_the_reason_the_launcher_prints() {
+        let args: Vec<Row> = all().into_iter().filter(|r| r.kind == Kind::Arg).collect();
+        assert_eq!(args.len(), 22);
+        for r in &args {
+            assert!(r.reason.is_some(), "{}", r.id);
+        }
+        let reason = |id: &str| args.iter().find(|r| r.id == id).and_then(|r| r.reason);
+        assert_eq!(reason("arg.short_name"), Some("spelling"));
+        assert_eq!(reason("arg.disc_junction"), Some("link"));
+        assert_eq!(reason("arg.too_deep"), Some("deep"));
+        // the short name is given as the session, a folder that is there, so the spelling check is reached
+        let short = args.iter().find(|r| r.id == "arg.short_name").unwrap();
+        assert_eq!(short.step("contained").unwrap().session.as_deref(), Some("@short_name@"));
     }
 
     #[test]
