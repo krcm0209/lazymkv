@@ -28,8 +28,8 @@ pub(crate) fn elevated() -> Option<bool> {
     (ok != 0).then_some(info.TokenIsElevated != 0)
 }
 
-/// The last part of `path`'s short (8.3) name, as Windows gives it; None when it cannot be read.
-pub(crate) fn short_last_part(path: &str) -> Option<String> {
+/// `path`'s short (8.3) form, as Windows gives it; None when it cannot be read.
+pub(crate) fn short_path(path: &str) -> Option<String> {
     let long = zs(path);
     let mut buf = vec![0u16; 2048];
     // SAFETY: `long` is NUL-terminated; `buf` holds the length passed, in units.
@@ -37,8 +37,12 @@ pub(crate) fn short_last_part(path: &str) -> Option<String> {
     if n == 0 || n as usize >= buf.len() {
         return None;
     }
-    let short = String::from_utf16(until_nul(&buf)).ok()?;
-    short.rsplit('\\').next().map(str::to_string)
+    String::from_utf16(until_nul(&buf)).ok()
+}
+
+/// The last part of `path`'s short (8.3) name; None when it cannot be read.
+pub(crate) fn short_last_part(path: &str) -> Option<String> {
+    short_path(path)?.rsplit('\\').next().map(str::to_string)
 }
 
 /// Whether a device named `CdRom0` is there.

@@ -70,6 +70,16 @@ fn trimmed(p: &str) -> String {
     }
 }
 
+/// A path that starts at a drive's root (`X:\`), the only form the launcher takes.
+pub(crate) fn drive_absolute(p: &str) -> bool {
+    let b = p.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\'
+}
+
+/// Characters `cmd` acts on inside an argument (`&` `^` `%` `!` `"`): the work folder reaches `cmd /c mklink /J` as
+/// an argument when the table makes its junction, so a work folder holding one is refused rather than quoted.
+const CMD_SPECIAL: [char; 5] = ['&', '^', '%', '!', '"'];
+
 /// Reads the command line (without the program's own name); Err for a usage mistake.
 pub(crate) fn parse(args: &[OsString]) -> Result<Command, ()> {
     let args: Vec<&str> = args.iter().map(|a| a.to_str().ok_or(())).collect::<Result<_, _>>()?;
@@ -127,6 +137,14 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Command, ()> {
         values: take("--values"),
         require_all,
     };
+    let paths = [Some(&run.launcher), Some(&run.programs), Some(&run.work), Some(&run.java_home)];
+    let more = [run.test_builds.as_ref(), run.out.as_ref()];
+    if !paths.iter().chain(more.iter()).flatten().all(|p| drive_absolute(p)) {
+        return Err(());
+    }
+    if run.work.contains(CMD_SPECIAL) {
+        return Err(());
+    }
     match table {
         None => Ok(Command::Try(run)),
         Some(t) => {
@@ -157,6 +175,18 @@ impl Values {
     /// A value that is not private (Windows' own, a number the conductor worked out).
     pub(crate) fn set(&mut self, key: &str, value: String) {
         self.map.insert(key.to_string(), value);
+    }
+
+    /// Another spelling of a private value already set (its 8.3 short form): redacted as the same key.
+    pub(crate) fn alias(&mut self, key: &str, form: String) {
+        if self.map.contains_key(key) && !form.is_empty() {
+            self.private.push((key.to_string(), form));
+        }
+    }
+
+    /// The private values (key, value), for finding their other spellings.
+    pub(crate) fn private(&self) -> Vec<(String, String)> {
+        self.private.clone()
     }
 
     fn set_private(&mut self, key: &str, value: String) {
@@ -290,6 +320,14 @@ fn read_file(v: &mut Values, text: &str) -> Result<(), Refused> {
 }
 
 /// Replaces private values by their `@key@`.
+///
+/// Each value is matched in its own spelling, with `/` for every `\` (a `file:/` URL), with `%20` and `%25` for a
+/// space and a percent sign, with a character outside ASCII as `?` or U+FFFD, and every combination of these; the
+/// conductor adds each path's 8.3 short form as another value of the same key. Known limits: case is folded for
+/// ASCII letters only (a value whose non-ASCII letters a program prints in another case is not found); and a
+/// private value equal to a word of the line format (say a user named `ok`, refused below 3 characters, or a
+/// three-letter word such as `PROBE`'s) would be replaced inside the format's own words, which turns a verdict
+/// toward FAIL, never toward PASS.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Redactor {
     /// (form of a value, its placeholder), the longest form first.
@@ -300,8 +338,9 @@ impl Redactor {
     pub(crate) fn new(private: &[(String, String)]) -> Redactor {
         let mut pairs: Vec<(String, String)> = Vec::new();
         for (key, value) in private {
-            let encoded = value.replace('%', "%25").replace(' ', "%20");
-            for base in [value.clone(), encoded] {
+            let slashed = value.replace('\\', "/");
+            let encode = |v: &str| v.replace('%', "%25").replace(' ', "%20");
+            for base in [value.clone(), encode(value), slashed.clone(), encode(&slashed)] {
                 let fffd: String = base.chars().map(|c| if c.is_ascii() { c } else { '\u{fffd}' }).collect();
                 let qmark: String = base.chars().map(|c| if c.is_ascii() { c } else { '?' }).collect();
                 for form in [base.clone(), fffd, qmark] {
@@ -367,29 +406,32 @@ mod tests {
         format!("{}:", char::from(b'A' + 16))
     }
 
-    const FOLDERS: [&str; 8] =
-        ["--launcher", r"\top\p\l.exe", "--programs", r"\top\p", "--work", r"\top\w", "--java-home", r"\top\j"];
+    /// `text` with the made-up drive in place of `@d@`.
+    fn on(text: &str) -> String {
+        text.replace("@d@", &drive())
+    }
 
     fn with(first: &str, more: &[&str]) -> Vec<OsString> {
-        let mut v = vec![first];
-        v.extend_from_slice(&FOLDERS);
-        v.extend_from_slice(more);
-        os(&v)
+        let folders =
+            ["--launcher", r"@d@\p\l.exe", "--programs", r"@d@\p", "--work", r"@d@\w", "--java-home", r"@d@\j"];
+        let mut v = vec![first.to_string()];
+        v.extend(folders.iter().chain(more).map(|a| on(a)));
+        v.into_iter().map(OsString::from).collect()
     }
 
     #[test]
     fn the_four_forms_and_their_mistakes() {
-        let full = with("containment", &["--test-builds", r"\top\t\", "--out", r"\top\o", "--require-all"]);
+        let full = with("containment", &["--test-builds", r"@d@\t\", "--out", r"@d@\o", "--require-all"]);
         let Ok(Command::Run(r)) = parse(&full) else { panic!() };
         assert_eq!(r.table, Some(Table::Containment));
-        assert_eq!((r.test_builds.as_deref(), r.require_all), (Some(r"\top\t"), true));
-        assert!(parse(&with("containment", &["--out", r"\top\o"])).is_err(), "no test builds");
-        assert!(matches!(parse(&with("java", &["--out", r"\top\o"])), Ok(Command::Run(_))));
-        assert!(parse(&with("java", &["--out", r"\top\o", "--test-builds", r"\top\t"])).is_err());
+        assert_eq!((r.test_builds, r.require_all), (Some(on(r"@d@\t")), true));
+        assert!(parse(&with("containment", &["--out", r"@d@\o"])).is_err(), "no test builds");
+        assert!(matches!(parse(&with("java", &["--out", r"@d@\o"])), Ok(Command::Run(_))));
+        assert!(parse(&with("java", &["--out", r"@d@\o", "--test-builds", r"@d@\t"])).is_err());
         assert!(parse(&with("java", &[])).is_err(), "no out");
         assert!(matches!(parse(&with("try", &[])), Ok(Command::Try(_))));
         assert!(parse(&with("try", &["--require-all"])).is_err());
-        assert!(parse(&with("try", &["--work", r"\top\x"])).is_err(), "twice");
+        assert!(parse(&with("try", &["--work", r"@d@\x"])).is_err(), "twice");
         assert!(parse(&with("try", &["--other", "x"])).is_err());
         assert!(parse(&with("try", &["--values"])).is_err());
         let judge = parse(&os(&["judge", "java", "raw.txt"]));
@@ -399,10 +441,31 @@ mod tests {
         assert!(parse(&os(&[])).is_err());
         assert!(parse(&os(&["nothing"])).is_err());
         let Ok(Command::Try(r)) = parse(&with("try", &[])) else { panic!() };
-        assert_eq!(r.work, r"\top\w");
+        assert_eq!(r.work, on(r"@d@\w"));
         let mut out = Vec::new();
         assert_eq!(main(os(&["nothing", r"\top\secret"]), &mut out), 2);
         assert_eq!(String::from_utf8(out).unwrap(), format!("{USAGE}\n"));
+    }
+
+    #[test]
+    fn every_path_of_the_command_line_starts_at_a_drive_and_the_work_folder_holds_nothing_cmd_acts_on() {
+        let swap = |name: &str, value: &str| {
+            let args = with("java", &["--out", r"@d@\o"]);
+            let mut v: Vec<String> = args.iter().map(|a| a.to_string_lossy().into()).collect();
+            let i = v.iter().position(|a| a == name).unwrap();
+            v[i + 1] = on(value);
+            parse(&v.into_iter().map(OsString::from).collect::<Vec<_>>())
+        };
+        assert!(swap("--work", r"@d@\w2").is_ok());
+        for name in ["--launcher", "--programs", "--work", "--java-home", "--out"] {
+            for bad in [r"rel\w", r"\top\w", r"@d@w", "@d@/w"] {
+                assert!(swap(name, bad).is_err(), "{name} {bad}");
+            }
+        }
+        for c in ["&", "^", "%", "!", "\""] {
+            assert!(swap("--work", &format!(r"@d@\w{c}x")).is_err(), "{c}");
+            assert!(swap("--programs", &format!(r"@d@\p{c}x")).is_ok(), "{c}");
+        }
     }
 
     /// The environment of a made-up account.
@@ -427,11 +490,6 @@ mod tests {
         let work = format!(r"{d}\Users\user one\AppData\Local\lm\lazymkv proof");
         let root = format!("{d}\\");
         values(&[("work", &work), ("programs", r"\top\lazymkv-proof"), ("java_home", &root)], &env, file)
-    }
-
-    /// `text` with the made-up drive in place of `@d@`.
-    fn on(text: &str) -> String {
-        text.replace("@d@", &drive())
     }
 
     #[test]
@@ -496,6 +554,18 @@ mod tests {
         let java = on(r"JPROBE hello ok - tmp=@d@\Users\user%20one\AppData\Local\lm\lazymkv%20proof\run\j\s01\tmp");
         assert_eq!(r.redact(&java), r"JPROBE hello ok - tmp=@work@\run\j\s01\tmp");
         assert_eq!(r.redact("nothing private 53 here"), "nothing private 53 here");
+    }
+
+    #[test]
+    fn redaction_reaches_a_path_written_with_forward_slashes_and_its_short_form() {
+        let mut v = made(None).unwrap();
+        v.alias("work", on(r"@d@\Users\USERON~1\AppData\Local\lm\LAZYMK~1"));
+        let r = v.redactor();
+        let url = on("file:/@d@/Users/user%20one/AppData/Local/lm/lazymkv%20proof/run/j/s01/x.jar");
+        assert_eq!(r.redact(&url), "file:/@work@/run/j/s01/x.jar");
+        assert_eq!(r.redact(&on("@d@/Users/user one/Documents")), "@user_profile@/Documents");
+        assert_eq!(r.redact(&on(r"@d@\Users\USERON~1\AppData\Local\lm\LAZYMK~1\run")), r"@work@\run");
+        assert_eq!(r.redact(&on("@d@/users/useron~1/appdata/local/lm/lazymk~1/run")), "@work@/run");
     }
 
     #[test]

@@ -303,9 +303,12 @@ fn execute(r: &Ready, cwd: &Path) -> Done {
     let mut notes = Vec::new();
     let cmd = command_line(&r.exe, &r.args);
     let stdout_txt = r.session.as_ref().map(|s| s.join("stdout.txt"));
+    // an old stdout.txt that stays is never read as this launch's answer
+    let mut stale = false;
     if let Some(f) = &stdout_txt {
         if fs::symlink_metadata(f).is_ok_and(|m| m.is_file()) && fs::remove_file(f).is_err() {
-            notes.push(format!("{}: an old stdout.txt could not be removed", r.part));
+            notes.push(format!("{}: an old stdout.txt could not be removed, so it is not read", r.part));
+            stale = true;
         }
     }
     let not_run = if r.launched { FileState::Absent } else { FileState::NotLaunched };
@@ -368,7 +371,7 @@ fn execute(r: &Ready, cwd: &Path) -> Done {
         Some(f) => {
             let cause = sbrun(&out, &err).ok().and_then(|sb| sb.get("cause").cloned());
             let ran = cause.is_some_and(|c| RAN.contains(&c.as_str()));
-            if ran {
+            if ran && !stale {
                 FileState::Lines(fs::read(f).map(|b| lines(&b)).unwrap_or_default())
             } else if fs::symlink_metadata(f).is_ok() {
                 FileState::Present
@@ -423,6 +426,16 @@ fn elevated() -> Option<bool> {
 
 #[cfg(not(windows))]
 fn elevated() -> Option<bool> {
+    None
+}
+
+#[cfg(windows)]
+fn short_path(path: &str) -> Option<String> {
+    crate::win::table::short_path(path)
+}
+
+#[cfg(not(windows))]
+fn short_path(_path: &str) -> Option<String> {
     None
 }
 
@@ -522,11 +535,72 @@ pub(crate) fn removals(items: &[Item]) -> Vec<String> {
     out
 }
 
-/// Empty or absent.
+/// The largest file the table copies out of a session.
+const FETCH_LIMIT: u64 = 16 * 1024 * 1024;
+
+/// A reparse point (a junction, a link or any other) on Windows.
+#[cfg(windows)]
+fn reparse(m: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    m.file_attributes() & 0x400 != 0
+}
+
+#[cfg(not(windows))]
+fn reparse(_m: &fs::Metadata) -> bool {
+    false
+}
+
+/// A plain file: not a link and no reparse point.
+fn plain_file(m: &fs::Metadata) -> bool {
+    m.file_type().is_file() && !m.file_type().is_symlink() && !reparse(m)
+}
+
+/// What stands at `p`, never following a link: Ok(false) nothing, Ok(true) a real folder (not a link, no reparse
+/// point), Err anything else.
+pub(crate) fn real_folder(p: &Path) -> Result<bool, ()> {
+    match fs::symlink_metadata(p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(()),
+        Ok(m) if m.file_type().is_dir() && !m.file_type().is_symlink() && !reparse(&m) => Ok(true),
+        Ok(_) => Err(()),
+    }
+}
+
+/// Absent, or a real folder that is empty.
 fn empty_or_absent(p: &Path) -> bool {
-    match fs::read_dir(p) {
-        Ok(mut d) => d.next().is_none(),
-        Err(_) => !p.exists(),
+    match real_folder(p) {
+        Ok(false) => true,
+        Ok(true) => fs::read_dir(p).is_ok_and(|mut d| d.next().is_none()),
+        Err(()) => false,
+    }
+}
+
+/// The start rule (the module's head): the work folder a real folder; `disc` and `run` absent or real empty
+/// folders; `outside` and `kept.txt` absent. Err holds the usage line's words.
+pub(crate) fn start_rule(work: &Path) -> Result<(), &'static str> {
+    if real_folder(work) != Ok(true) {
+        return Err("the work folder is not there or is a link");
+    }
+    if !empty_or_absent(&work.join("disc")) || !empty_or_absent(&work.join("run")) {
+        return Err("the work folder's disc and run folders must each be empty or absent, and not links");
+    }
+    if fs::symlink_metadata(work.join("outside")).is_ok() || fs::symlink_metadata(work.join("kept.txt")).is_ok() {
+        return Err("the work folder must not hold outside or kept.txt");
+    }
+    Ok(())
+}
+
+/// The output folder is not `disc`, `run` or `outside` of the work folder, nor inside one of them.
+pub(crate) fn out_allowed(out_dir: &str, work: &str) -> bool {
+    !["disc", "run", "outside"].iter().any(|name| within(out_dir, &format!(r"{work}\{name}")))
+}
+
+/// Adds each private path's 8.3 short form to the values, as the same key, when Windows gives one that differs.
+fn add_short_forms(v: &mut Values) {
+    for (key, value) in v.private() {
+        if let Some(short) = short_path(&value).filter(|s| !s.eq_ignore_ascii_case(&value)) {
+            v.alias(&key, short);
+        }
     }
 }
 
@@ -706,15 +780,17 @@ fn run_row(row: &Row, v: &Values, red: &Redactor, out_dir: &Path) -> String {
     if !lacking.is_empty() {
         return block(row.id, &RowOut::Skipped(lacking), &[], &[]);
     }
+    // every step is filled in before the first one starts: a row is skipped whole or runs whole
+    let filled = row.groups.iter().map(|g| g.iter().map(|s| ready(s, v)).collect::<Option<Vec<_>>>());
+    let Some(groups) = filled.collect::<Option<Vec<_>>>() else {
+        return block(row.id, &RowOut::Skipped(vec!["value".into()]), &[], &[]);
+    };
     let work = PathBuf::from(v.get("work").unwrap_or_default());
     let mut parts = Vec::new();
     let mut cmds = Vec::new();
     let mut notes = Vec::new();
-    for group in &row.groups {
-        let Some(ready_group) = group.iter().map(|s| ready(s, v)).collect::<Option<Vec<_>>>() else {
-            return block(row.id, &RowOut::Skipped(vec!["value".into()]), &[], &[]);
-        };
-        for (r, done) in ready_group.iter().zip(run_group(&ready_group, &work)) {
+    for ready_group in &groups {
+        for (r, done) in ready_group.iter().zip(run_group(ready_group, &work)) {
             parts.push((r.part.to_string(), redacted(done.out, red)));
             cmds.push(red.redact(&done.cmd));
             notes.extend(done.notes.iter().map(|n| red.redact(n)));
@@ -738,10 +814,15 @@ fn run_row(row: &Row, v: &Values, red: &Redactor, out_dir: &Path) -> String {
     }
     if let Some(f) = row.fetch.as_ref().and_then(|f| v.fill(f)) {
         let src = PathBuf::from(&f);
-        if let Some(name) = src.file_name() {
-            if src.is_file() && fs::copy(&src, out_dir.join(name)).is_err() {
-                notes.push("the row's file could not be copied to the output folder".into());
+        // the contained program wrote it: copied only as a plain file of a bounded size, never through a link
+        match (src.file_name(), fs::symlink_metadata(&src)) {
+            (Some(name), Ok(m)) if plain_file(&m) && m.len() <= FETCH_LIMIT => {
+                if fs::copy(&src, out_dir.join(name)).is_err() {
+                    notes.push("the row's file could not be copied to the output folder".into());
+                }
             }
+            (_, Ok(_)) => notes.push("the row's file is not a plain file of at most 16 MiB: not copied".into()),
+            _ => notes.push("the row's file is not there".into()),
         }
     }
     block(row.id, &RowOut::Ran(parts), &cmds, &notes)
@@ -769,24 +850,17 @@ pub(crate) fn table(run: &Run, out: &mut dyn Write) -> i32 {
         Err(why) => return usage(out, &why),
     };
     let work = PathBuf::from(&run.work);
-    if !work.is_dir() {
-        return usage(out, "the work folder is not there");
+    if let Err(why) = start_rule(&work) {
+        return usage(out, why);
     }
-    for name in ["disc", "run"] {
-        if within(&out_dir, &format!(r"{}\{name}", run.work)) {
-            return usage(out, "the output folder is inside the work folder's disc or run folder");
-        }
-    }
-    if !empty_or_absent(&work.join("disc")) || !empty_or_absent(&work.join("run")) {
-        return usage(out, "the work folder's disc and run folders must each be empty or absent");
-    }
-    if work.join("outside").exists() || work.join("kept.txt").exists() {
-        return usage(out, "the work folder must not hold outside or kept.txt");
+    if !out_allowed(&out_dir, &run.work) {
+        return usage(out, "the output folder is inside the work folder's disc, run or outside folder");
     }
     let out_path = PathBuf::from(&out_dir);
     if fs::create_dir_all(&out_path).is_err() {
         return usage(out, "the output folder cannot be made");
     }
+    add_short_forms(&mut v);
     let raw_path = out_path.join("raw.txt");
     let Ok(mut raw_file) = fs::File::create(&raw_path) else {
         return usage(out, "raw.txt cannot be written");
@@ -842,23 +916,26 @@ pub(crate) fn table(run: &Run, out: &mut dyn Write) -> i32 {
 
 /// `try`: one contained `token`; whether the containment holds on this machine at all.
 pub(crate) fn try_once(run: &Run, out: &mut dyn Write) -> i32 {
-    let v = match run_values(run, None) {
+    let mut v = match run_values(run, None) {
         Ok(v) => v,
         Err(why) => return usage(out, &why),
     };
     let work = PathBuf::from(&run.work);
-    if !work.is_dir() {
-        return usage(out, "the work folder is not there");
+    let (disc_root, run_root) = (work.join("disc"), work.join("run"));
+    if real_folder(&work) != Ok(true) || real_folder(&disc_root).is_err() || real_folder(&run_root).is_err() {
+        return usage(out, "the work folder, its disc and its run folder must be real folders (or absent)");
     }
-    let (disc, sessions) = (work.join("disc").join("try"), work.join("run").join("try"));
-    if disc.exists() || sessions.exists() {
+    let (disc, sessions) = (disc_root.join("try"), run_root.join("try"));
+    if fs::symlink_metadata(&disc).is_ok() || fs::symlink_metadata(&sessions).is_ok() {
         return usage(out, "the work folder already holds disc\\try or run\\try");
     }
+    add_short_forms(&mut v);
+    let red = v.redactor();
     let made_disc = !work.join("disc").exists();
     let made_run = !work.join("run").exists();
     let step = rows::launch(&["token"]).disc(r"@work@\disc\try").session(r"@work@\run\try\s1").step("contained");
     let line = match (fs::create_dir_all(&disc).and(fs::create_dir_all(&sessions)), ready(&step, &v)) {
-        (Ok(()), Some(r)) => verdict_of_try(&execute(&r, &work).out),
+        (Ok(()), Some(r)) => try_output(&execute(&r, &work).out, &red),
         _ => "TRY contained=no rc=none cause=folders call=none error=0".to_string(),
     };
     let _ = fs::remove_dir_all(&sessions);
@@ -868,8 +945,14 @@ pub(crate) fn try_once(run: &Run, out: &mut dyn Write) -> i32 {
             let _ = fs::remove_dir(work.join(name));
         }
     }
+    // the line holds only words and numbers today; it went through the redaction like every other line
     let _ = writeln!(out, "{line}");
     0
+}
+
+/// The try's line as printed: through the redaction.
+pub(crate) fn try_output(o: &StepOut, red: &Redactor) -> String {
+    red.redact(&verdict_of_try(o))
 }
 
 /// The try's one line.
@@ -1085,6 +1168,56 @@ mod tests {
         let path = ctl.env.iter().find(|(k, _)| k == "PATH").unwrap();
         assert!(path.1.starts_with(r"\top\j\bin;") && !path.1.contains("%PATH%"));
         assert!(ctl.env.contains(&("LIBBLURAY_CP".to_string(), r"\top\p\java\".to_string())));
+    }
+
+    #[test]
+    fn the_try_line_goes_through_the_redaction() {
+        let v = values(&[("work", r"\top\secret-place")], &|_| None, None).unwrap();
+        let o = StepOut {
+            rc: Some(70),
+            out: s(&[r"SBRUN rc=70 cause=setup call=\top\secret-place error=5 seconds=0.0 peak_mb=0 left=0"]),
+            err: Vec::new(),
+            file: FileState::Absent,
+        };
+        let line = try_output(&o, &v.redactor());
+        assert_eq!(line, "TRY contained=no rc=70 cause=setup call=@work@ error=5");
+    }
+
+    #[test]
+    fn the_output_folder_is_not_below_disc_run_or_outside() {
+        let w = r"\top\w";
+        assert!(out_allowed(r"\top\out", w));
+        assert!(out_allowed(r"\top\w\out", w));
+        for bad in [r"\top\w\disc", r"\top\w\RUN\x", r"\top\w\outside\o"] {
+            assert!(!out_allowed(bad, w), "{bad}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_start_rule_never_follows_a_link() {
+        let base = std::env::temp_dir().join(format!("lazymkv-start-rule-{}", std::process::id()));
+        let (work, elsewhere) = (base.join("w"), base.join("elsewhere"));
+        fs::create_dir_all(&work).unwrap();
+        fs::create_dir_all(&elsewhere).unwrap();
+        assert_eq!(start_rule(&work), Ok(()));
+        fs::create_dir(work.join("disc")).unwrap();
+        assert_eq!(start_rule(&work), Ok(()), "an empty real folder");
+        fs::remove_dir(work.join("disc")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, work.join("disc")).unwrap();
+        assert!(start_rule(&work).is_err(), "a link to an empty folder elsewhere");
+        fs::remove_file(work.join("disc")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, work.join("outside")).unwrap();
+        assert!(start_rule(&work).is_err(), "outside as a link");
+        fs::remove_file(work.join("outside")).unwrap();
+        fs::write(work.join("run"), "x").unwrap();
+        assert!(start_rule(&work).is_err(), "run as a file");
+        fs::remove_file(work.join("run")).unwrap();
+        let linked = base.join("lw");
+        std::os::unix::fs::symlink(&work, &linked).unwrap();
+        assert!(start_rule(&linked).is_err(), "the work folder as a link");
+        assert_eq!(real_folder(&base.join("none")), Ok(false));
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
