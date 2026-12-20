@@ -23,8 +23,10 @@ use crate::lookup::discdb::{match_titles, DiscDbRecord};
 use crate::lookup::name::DiscName;
 use crate::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord};
 use crate::lookup::{
-    identify, record_to_fetch, Identity, IdentityStep, LookupInputs, RuntimeFacts, REMEMBERED_CONFIDENCE,
+    identify, kind_match, record_to_fetch, Identity, IdentityStep, KindMatch, LookupInputs, RuntimeFacts,
+    REMEMBERED_CONFIDENCE,
 };
+pub use crate::lookup::{KindMatchRecord, KIND_LOOKUP_PENDING};
 use crate::plan::movie::{is_theatrical, Feature, LibraryFacts, MoviePlan, StructureOutcome, TitleRule};
 use crate::plan::tv::{Episode, EpisodeTitle, Found, SeasonSession, TvPlan};
 use crate::remembered::{Overrides, Remembered, TitleRole};
@@ -181,6 +183,31 @@ pub struct PlanEvidence {
     pub runtime: RuntimeFacts,
     /// One plain sentence per step, in the order the planner took them.
     pub sentences: Vec<String>,
+    /// The kind's TMDb match could not be read (T44-R12, Z4-33, T44-E2): the owner gave no kind, no TheDiscDB record
+    /// was in hand and a lookup was pending, or the record followed (an earlier plan's, or
+    /// `LookupInputs.kind_match_record`) is `Pending`. Not written when false, so a plan without it reads and writes
+    /// as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kind_lookup_pending: bool,
+    /// The kind's TMDb match was read and fit: this plan's pass took its kind from it (T44-E2), whatever a plan made
+    /// again then does to the source (the owner's answers). Never true with `kind_lookup_pending`. Not written when
+    /// false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kind_match_fit: bool,
+}
+
+impl PlanEvidence {
+    /// The record of the kind's TMDb match this evidence holds (T44-E2): `Pending` with the mark, `Fit` with
+    /// `kind_match_fit`, else `No`. Def: phase 4 pull request 4. Use: `plan`, `lazymkv-dev plan --planned`.
+    pub fn kind_match_record(&self) -> KindMatchRecord {
+        if self.kind_lookup_pending {
+            KindMatchRecord::Pending
+        } else if self.kind_match_fit {
+            KindMatchRecord::Fit
+        } else {
+            KindMatchRecord::No
+        }
+    }
 }
 
 /// The plan document of 6.1 step 5. Def: T7. Use: T13, T15, T16.
@@ -232,24 +259,28 @@ pub struct PlanInputs<'a> {
     pub settings: &'a Settings,
 }
 
-/// 6.1 step 5 in order: candidates and groups (8.2); the kind; the structural pass (8.3 rules 1 to 3, or 8.5) to fill
-/// RuntimeFacts, running by_labels with `wanted_languages(None)` (8.3 rule 3.1's play-all, a group whose every part is
-/// episode-length under OR1, makes the disc TV unless TheDiscDB states it is a movie, 8.2, when rule 3 runs without 3.1
-/// over every group, `movie::by_structure_as_movie`, so a play-all-shaped group is an ordinary rival; a play-all of
-/// shorter parts, such as an extras playlist or a feature and its 10-minute credits clip, is not rule 3.1's play-all
-/// title, and rule 3 runs directly, as TheDiscDB's movie kind would make it anyway; every play-all group of any parts is
-/// left out of the episode-length groups, 8.5 "play all titles are dropped", OR15; when TheDiscDB does not state the
-/// kind and rule 3 plans exactly one feature that is one of those play-all titles, the plan is held at 0.60 with
-/// title_ambiguous and an evidence sentence for review, 8.3 rule 3.5 under ruling G1); identify (8.1)
-/// over `inputs.lookups` with `remembered` set to `inputs.remembered.map(|r| r.tmdb)` and `reviewed` to
+/// 6.1 step 5 in order: candidates and groups (8.2); the kind (phase 4 design part 10's sources, `kind::disc_kind`;
+/// source 3, `lookup::kind_match`, is read only without the owner's kind, following the record of the earlier plan,
+/// else of `inputs.lookups.kind_match_record`, when there is one (T44-E2); the plan records what its pass did as
+/// `PlanEvidence.kind_lookup_pending` or `kind_match_fit`, T44-R10 to R12; a film only the match made a film, on a disc
+/// that structure, the name or rule 3.1 would have made TV, is held at 0.60 with title_ambiguous after rule 4,
+/// `HELD_BY_TMDB_MATCH`, T44-R13, and rule 3.1 does not turn it to TV); the structural pass (8.3 rules 1 to 3, or 8.5)
+/// to fill RuntimeFacts, running by_labels with `wanted_languages(None)` (8.3 rule 3.1's play-all, a group whose every
+/// part is episode-length under OR1, makes the disc TV unless TheDiscDB states it is a movie, 8.2, when rule 3 runs
+/// without 3.1 over every group, `movie::by_structure_as_movie`, so a play-all-shaped group is an ordinary rival; a
+/// play-all of shorter parts, such as an extras playlist or a feature and its 10-minute credits clip, is not rule 3.1's
+/// play-all title, and rule 3 runs directly, as TheDiscDB's movie kind would make it anyway; every play-all group of
+/// any parts is left out of the episode-length groups, 8.5 "play all titles are dropped", OR15; when TheDiscDB does not
+/// state the kind and rule 3 plans exactly one feature that is one of those play-all titles, the plan is held at 0.60
+/// with title_ambiguous and an evidence sentence for review, 8.3 rule 3.5 under ruling G1); identify (8.1) over
+/// `inputs.lookups` with `remembered` set to `inputs.remembered.map(|r| r.tmdb)` and `reviewed` to
 /// `inputs.overrides.and_then(|o| o.identity)`, after `record_to_fetch` is asked again with the planned kind (T42-R14):
 /// when the kind changes its choice and a record of another identity than the chosen one is in hand, that record is
 /// dropped, the TMDb lookup is pending and `RECORD_CHOSEN_AGAIN`'s sentence says so; in every other case nothing
-/// changes; when `identity.original_language` is Some and not English, by_labels
-/// runs again, over the same candidates (J5), with `wanted_languages(identity.original_language)` for a rule 2 plan
-/// only (a rule 1 plan's unlisted cut keeps the variant chosen with English only, SR3) and its features replace the
-/// first pass's (cuts, editions and confidence never change between the passes, only the variant chosen within a cut);
-/// `Plan.wanted` is
+/// changes; when `identity.original_language` is Some and not English, by_labels runs again, over the same candidates
+/// (J5), with `wanted_languages(identity.original_language)` for a rule 2 plan only (a rule 1 plan's unlisted cut keeps
+/// the variant chosen with English only, SR3) and its features replace the first pass's (cuts, editions and confidence
+/// never change between the passes, only the variant chosen within a cut); `Plan.wanted` is
 /// `wanted_languages(identity.original_language)` for every title rule (English only when the original language is
 /// unknown or English); rule 4; a remembered decision (`remembered::apply_titles`) or the owner's Assign titles
 /// (`overrides.titles`, which win) replace the planned titles and set title confidence to 1.00, and Set identity or a
@@ -257,29 +288,27 @@ pub struct PlanInputs<'a> {
 /// None (else the disc name's season does); the mode; reviews and notes gathered (8.8: identity and title confidence
 /// are fixed here). `Plan.titles` order (which fixes the keys' NN through `title_key(position, ..)`): movies in feature
 /// order (database index order for rule 1, then each labelled cut TheDiscDB does not list in rule 2's cut order (OR5);
-/// each cut's lowest title number for rule 2; group order for rule 3), TV by
-/// (season, first episode) with season None last in title order. The identity is confirmed when its step is Reviewed,
-/// Remembered, DiscdbBoth or DiscdbOne (8.5 "when its identity is confirmed (by TheDiscDB or in review)"). With a mapped
-/// TV plan and the identity confirmed (or assigned episodes), a TMDb show identity and a season, `Plan.session` is
-/// `tv::find(..)`'s session or `SeasonSession::new(show_id, season, the record's episode_count for that season)`, with
-/// the plan's episodes assigned (`assign` with the fingerprint, when given); with an unmapped plan the found session
-/// gives `start` (and the season when none was parsed), and when the identity is confirmed and the season is known,
-/// `Plan.session` is that session or a new one with the disc recorded and no episode assigned (spec 11 Set identity
-/// "attaches the disc to a season session"); None otherwise. A search identity (TmdbOne, TmdbSeveral) whose kind is not
-/// the planned kind adds identity_ambiguous and, unless assigned titles cover the titles (8.8: they stay at 1.00), holds
-/// the title confidence at 0.60 with title_ambiguous (8.8 "Limits of D1"; a provisional rule: the spec leaves this case
-/// to the owner, and the final review's ruling amends the brief's settled point 12; the mode rule rips such titles
-/// directly, T34-R3). The mode is design part 8.1's (`mode`), and a film ripped directly below the threshold lists its
-/// whole candidate set, each feature followed by the titles still in the running in its group (T34-R2), as does a film
-/// in copy mode (T36-R7). With
-/// `inputs.earlier` the plan is made again after the rip from this work and the earlier plan (`made_again`, T34-R6).
-/// Err when the disc has no title at all, and for a plan made again whose title roles leave a ripped title out.
-/// Assigned titles replace the planned ones whole (the owner's Assign titles when it names
-/// any title, else the remembered titles when the scan matches every one of them that is not Ignored): their review
-/// reasons go with them, a title they name that the scan lacks is left out, and they make the disc TV when they assign
-/// only episodes and a movie when they assign only features (a sentence says so when the kind changes); assigned
-/// episodes with a TMDb show identity join the season session as a mapped plan's do (8.5 "or in review"). Def: T7.
-/// Use: T15.
+/// each cut's lowest title number for rule 2; group order for rule 3), TV by (season, first episode) with season None
+/// last in title order. The identity is confirmed when its step is Reviewed, Remembered, DiscdbBoth or DiscdbOne (8.5
+/// "when its identity is confirmed (by TheDiscDB or in review)"). With a mapped TV plan and the identity confirmed (or
+/// assigned episodes), a TMDb show identity and a season, `Plan.session` is `tv::find(..)`'s session or
+/// `SeasonSession::new(show_id, season, the record's episode_count for that season)`, with the plan's episodes assigned
+/// (`assign` with the fingerprint, when given); with an unmapped plan the found session gives `start` (and the season
+/// when none was parsed), and when the identity is confirmed and the season is known, `Plan.session` is that session or
+/// a new one with the disc recorded and no episode assigned (spec 11 Set identity "attaches the disc to a season
+/// session"); None otherwise. A search identity (TmdbOne, TmdbSeveral) whose kind is not the planned kind adds
+/// identity_ambiguous and, unless assigned titles cover the titles (8.8: they stay at 1.00), holds the title confidence
+/// at 0.60 with title_ambiguous (8.8 "Limits of D1"; a provisional rule: the spec leaves this case to the owner, and
+/// the final review's ruling amends the brief's settled point 12; the mode rule rips such titles directly, T34-R3). The
+/// mode is design part 8.1's (`mode`), and a film ripped directly below the threshold lists its whole candidate set,
+/// each feature followed by the titles still in the running in its group (T34-R2), as does a film in copy mode
+/// (T36-R7). With `inputs.earlier` the plan is made again after the rip from this work and the earlier plan
+/// (`made_again`, T34-R6). Err when the disc has no title at all, and for a plan made again whose title roles leave a
+/// ripped title out. Assigned titles replace the planned ones whole (the owner's Assign titles when it names any title,
+/// else the remembered titles when the scan matches every one of them that is not Ignored): their review reasons go
+/// with them, a title they name that the scan lacks is left out, and they make the disc TV when they assign only
+/// episodes and a movie when they assign only features (a sentence says so when the kind changes); assigned episodes
+/// with a TMDb show identity join the season session as a mapped plan's do (8.5 "or in review"). Def: T7. Use: T15.
 pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
     let disc = inputs.disc;
     let settings = inputs.settings;
@@ -313,10 +342,36 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
         .and_then(|overrides| overrides.identity)
         .or(inputs.remembered.map(|remembered| remembered.tmdb))
         .map(|tmdb| tmdb.kind);
-    let (mut planned_kind, mut kind_source) = kind::disc_kind(owner, discdb, &groups, name);
-    sentences.push(format!("the disc is {}: {}", kind_words(planned_kind), kind_source_words(kind_source)));
     // 8.5 "play all titles are dropped" (OR15: any parts): no play-all group is an episode, so each is left out until none is.
     let (episode_groups, play_all_titles) = tv::without_play_all(&groups, disc.is_dvd);
+    let episode_seconds: Vec<u32> =
+        kind::episode_length_groups(&episode_groups).iter().map(|group| group.seconds).collect();
+    // Phase 4 design part 10, source 3 (T44-R10 to R12, T44-E2): the one fitting TMDb match, read only without the
+    // owner's kind. A plan made again follows the earlier plan's record of it, a replay the record it is given, so
+    // making a plan again from its own result gives the same plan.
+    let group_seconds: Vec<u32> = groups.iter().map(|group| group.seconds).collect();
+    let (tmdb_match, kind_lookup_pending) = match owner {
+        Some(_) => (None, false),
+        None => {
+            let mut lookups = inputs.lookups.clone();
+            if let Some(earlier) = inputs.earlier {
+                lookups.kind_match_record = Some(earlier.evidence.kind_match_record());
+            }
+            match kind_match(&lookups, &group_seconds, &episode_seconds, &mut sentences) {
+                KindMatch::Fits(kind) => (Some(kind), false),
+                KindMatch::Pending => (None, true),
+                KindMatch::No => (None, false),
+            }
+        }
+    };
+    let kind_match_fit = tmdb_match.is_some();
+    let (mut planned_kind, mut kind_source) = kind::disc_kind(owner, discdb, tmdb_match, &groups, name);
+    sentences.push(format!("the disc is {}: {}", kind_words(planned_kind), kind_source_words(kind_source)));
+    // Z4-34 (T44-R13): a film only the match made a film, where structure or the name would have made the disc TV (or,
+    // below, rule 3.1's play-all), is held whatever rule 3 finds.
+    let mut held_by_match = kind_source == KindSource::TmdbMatch
+        && planned_kind == Kind::Movie
+        && kind::disc_kind(owner, discdb, None, &groups, name).0 == Kind::Tv;
 
     // 8.3 rules 1 to 3 with English only (the original language comes with the identity), or 8.5's map.
     let english = wanted_languages(None);
@@ -341,16 +396,22 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
                          rule 3 runs without 3.1"
                     ));
                     found_movie = Some(movie::by_structure_as_movie(disc, &groups, settings));
-                } else if kind_source == KindSource::Owner {
-                    // Z4-34: rule 3.1 applies only to a kind from structure and the name, so the owner's film stands
-                    // and rule 3 runs without 3.1 as for TheDiscDB's movie. Rule 3.5's hold still applies.
+                } else if matches!(kind_source, KindSource::Owner | KindSource::TmdbMatch) {
+                    // Z4-34: rule 3.1 applies only to a kind from structure and the name, so the owner's film, and the
+                    // film of the one fitting TMDb match, stand and rule 3 runs without 3.1 as for TheDiscDB's movie.
+                    // Rule 3.5's hold still applies, and the match's film is held (T44-R13).
+                    let whose = match kind_source {
+                        KindSource::Owner => "the owner's identity",
+                        _ => "the TMDb match",
+                    };
                     sentences.push(format!(
-                        "8.3 rule 3.1: group {key} is play-all shaped, but the owner's identity is a film (phase 4 \
-                         design, part 10), so rule 3 runs without 3.1"
+                        "8.3 rule 3.1: group {key} is play-all shaped, but {whose} is a film (phase 4 design, part \
+                         10), so rule 3 runs without 3.1"
                     ));
                     let mut found = movie::by_structure_as_movie(disc, &groups, settings);
                     hold_a_play_all_feature(&mut found, kind_source, &play_all_titles);
                     found_movie = Some(found);
+                    held_by_match |= kind_source == KindSource::TmdbMatch;
                 } else {
                     planned_kind = Kind::Tv;
                     kind_source = KindSource::PlayAll;
@@ -373,7 +434,7 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
         longest_rival_seconds: found_movie.as_ref().and_then(|found| {
             groups.iter().filter(|group| found.rivals.contains(&group.key)).map(|group| group.seconds).max()
         }),
-        episode_group_seconds: kind::episode_length_groups(&episode_groups).iter().map(|group| group.seconds).collect(),
+        episode_group_seconds: episode_seconds,
     };
 
     // 8.1 steps 1 to 6, after the owner's Set identity and a remembered identity (8.8: each sets 1.00).
@@ -414,7 +475,11 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
 
     // 8.3 rule 4, once TMDb's runtime is known.
     let runtime_min = record.filter(|record| record.identity.kind == TmdbKind::Movie).and_then(|record| record.runtime);
-    let found_movie = found_movie.map(|found| movie::runtime_sanity(found, runtime_min));
+    let mut found_movie = found_movie.map(|found| movie::runtime_sanity(found, runtime_min));
+    // T44-R13: the hold of a film only the match made a film, put on the film's plan before its titles are taken.
+    if let (true, Some(found)) = (held_by_match, found_movie.as_mut()) {
+        found.hold_ambiguous(HELD_BY_TMDB_MATCH.to_string());
+    }
 
     // 8.5: the map, or the suggestions from the season session's next unassigned episode.
     let season_hint = inputs.overrides.and_then(|overrides| overrides.season).or_else(|| name.and_then(|name| name.season));
@@ -583,6 +648,8 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
             discdb_matches: matches.iter().map(|(&discdb_index, &title)| DiscDbMatch { discdb_index, title }).collect(),
             runtime,
             sentences,
+            kind_lookup_pending,
+            kind_match_fit,
         },
     };
     match inputs.earlier {
@@ -590,6 +657,11 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
         None => Ok(planned),
     }
 }
+
+/// The evidence sentence of a film only the kind's TMDb match made a film, on a disc that structure, the name or rule
+/// 3.1's play-all would have made TV: its plan is held (T44-R13, Z4-34). Def: phase 4 pull request 4.
+pub const HELD_BY_TMDB_MATCH: &str = "the TMDb match makes the disc a film where structure, the name or a play-all \
+     would have made it TV, so the plan is held at 0.60 for review (phase 4 design, part 10)";
 
 /// G1, 8.3 rule 3.5: rule 3's only feature is itself 8.5's play-all shape (a play-all of short parts, or extras longer
 /// than the film), so filing it alone may file the wrong content; the plan is held for review. The mode rule then rips
@@ -1130,6 +1202,7 @@ fn kind_source_words(source: KindSource) -> &'static str {
     match source {
         KindSource::Owner => "the owner's identity gives the kind (phase 4 design, part 10)",
         KindSource::Discdb => "TheDiscDB states the kind",
+        KindSource::TmdbMatch => "one TMDb match fits (phase 4 design, part 10)",
         KindSource::Structure => "three or more episode-length groups within 15% of each other",
         KindSource::SeasonMarker => "the disc's name has a season marker",
         KindSource::PlayAll => "a play-all title (8.3 rule 3.1)",
@@ -2077,57 +2150,6 @@ mod tests {
     }
 
     #[test]
-    fn a_search_identity_of_the_other_kind_than_the_planned_disc_is_held() {
-        // One 100-minute title named SHOW, without Java: one group and no season marker, so 8.2 says movie and rule 3
-        // plans it at 0.85. TMDb's one plausible result is a show whose episodes last 100 minutes, so its own runtime
-        // check (TV: 100 against the 100-minute group) passes at step 4 although the disc is planned as a movie.
-        let disc = made_disc(false, "SHOW", &[made(1, "1:40:00", "16", "00001.mpls", "1", "30000000000", "", ENG)]);
-        let name = disc_name(None, disc.volume_label.as_deref());
-        let search = show_search();
-        let episodes: &[(u32, &str, Option<u32>)] = &[(1, "One", Some(100)), (2, "Two", Some(100))];
-        let record = parse_tv(&tmdb_tv_json(99, "Show", "2010-01-01", "en", &[(1, episodes)]), "tv.json").unwrap();
-        let (settings, library) = (Settings::default(), LibraryFacts::default());
-        let plan = run(&inputs(&disc, searched(name.as_ref(), &search, Some(&record)), &settings, &library));
-        assert_eq!((plan.identity.step, plan.identity_confidence), (IdentityStep::TmdbOne, 0.90));
-        assert_eq!((plan.identity.tmdb, plan.identity.review), (Some(show_id(99)), None));
-        assert_eq!((plan.kind, plan.kind_source), (Kind::Movie, KindSource::Default));
-        assert_eq!(plan.titles, vec![planned("t00-00001", 1, feature(None), 6000, 30_000_000_000, Some("00001.mpls"))]);
-        // Not settled by the spec (left to the owner): the identity's kind contradicts the plan, so D1 holds the disc,
-        // and the planned titles are held at 0.60 (8.8 "Limits of D1"). Its one candidate is ripped directly (T34-R3).
-        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Direct));
-        assert_eq!(plan.reviews, vec![ReviewReason::IdentityAmbiguous, ReviewReason::TitleAmbiguous]);
-        assert!(plan
-            .evidence
-            .sentences
-            .contains(&"the TMDb identity is TV but the disc is planned as a movie".to_string()));
-        assert!(plan.evidence.sentences.contains(
-            &"the kind contradiction holds the titles at 0.60 with title_ambiguous (8.8 Limits of D1)".to_string()
-        ));
-        assert_eq!(plan.session, None);
-    }
-
-    #[test]
-    fn firefly_disc_1_without_thediscdb_and_a_tv_search_identity_is_held() {
-        // Firefly disc 1 (DVD) with TheDiscDB unreachable: the double-length pilot defeats 8.2's 15% spread, there is no
-        // season marker and a DVD has no play-all rule, so the disc is a movie and rule 3 keeps the pilot alone at 0.85.
-        // TMDb's one plausible result is the show, whose episodes last about 43 minutes, so its own TV check passes at
-        // step 4. The plan is held (D1) and its one title is ripped directly (T34-R3): if the episodes are wanted, the
-        // disc is needed again (rip-again).
-        let log = pinned_log(FIREFLY_1, FIREFLY_1_API);
-        let search = parse_search(&search_json(&[("tv", 1437, "Firefly", "Firefly", "2002-09-20")]), "search.json").unwrap();
-        let episodes: &[(u32, &str, Option<u32>)] =
-            &[(1, "One", Some(86)), (2, "Two", Some(43)), (3, "Three", Some(43)), (4, "Four", Some(43))];
-        let record = parse_tv(&tmdb_tv_json(1437, "Firefly", "2002-09-20", "en", &[(1, episodes)]), "tv.json").unwrap();
-        let (settings, library) = (Settings::default(), LibraryFacts::default());
-        let plan = run(&inputs(&log.disc, searched(log.name.as_ref(), &search, Some(&record)), &settings, &library));
-        assert_eq!((plan.kind, plan.kind_source), (Kind::Movie, KindSource::Default));
-        assert_eq!(plan.identity.step, IdentityStep::TmdbOne);
-        assert_eq!(plan.identity.tmdb, Some(show_id(1437)));
-        assert_eq!(plan.reviews, vec![ReviewReason::IdentityAmbiguous, ReviewReason::TitleAmbiguous]);
-        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Direct));
-    }
-
-    #[test]
     fn a_search_identity_of_the_planned_kind_keeps_the_structural_plan_in_direct_mode() {
         // The same disc and search with a movie result: the kinds agree, so rule 3's 0.85 and Direct mode stand.
         let disc = made_disc(false, "SHOW", &[made(1, "1:40:00", "16", "00001.mpls", "1", "30000000000", "", ENG)]);
@@ -2355,9 +2377,14 @@ mod tests {
         let sentence =
             format!("{RECORD_CHOSEN_AGAIN}tmdb tv/99 in place of tmdb movie/97, which the next lookup round asks for");
         assert!(plan.evidence.sentences.contains(&sentence), "{:?}", plan.evidence.sentences);
-        // `lazymkv-dev plan`'s second run under G3 sets the pending flag itself; it gives the same plan.
+        // `lazymkv-dev plan`'s second run under G3 sets the pending flag itself; it gives the same plan, but for the
+        // mark that the kind's TMDb match could not be read, and its sentence (T44-R12).
         let pending = LookupInputs { tmdb_pending: true, ..searched(name.as_ref(), &search, Some(&film)) };
-        assert_eq!(run(&inputs(&disc, pending, &settings, &library)), plan);
+        let mut again = run(&inputs(&disc, pending, &settings, &library));
+        assert!(again.evidence.kind_lookup_pending);
+        again.evidence.kind_lookup_pending = false;
+        again.evidence.sentences.retain(|sentence| sentence != KIND_LOOKUP_PENDING);
+        assert_eq!(again, plan);
     }
 
     #[test]
@@ -2505,7 +2532,7 @@ mod tests {
         let mut planned_inputs = inputs(&disc, searched(name.as_ref(), &search, Some(&record)), &settings, &library);
         planned_inputs.sessions = &sessions;
         let plan = run(&planned_inputs);
-        assert_eq!((plan.kind, plan.kind_source), (Kind::Tv, KindSource::Structure));
+        assert_eq!((plan.kind, plan.kind_source), (Kind::Tv, KindSource::TmdbMatch));
         assert_eq!(
             plan.titles,
             vec![
@@ -4435,6 +4462,473 @@ mod tests {
         assert_eq!(roles, vec![the_feature, PlannedRole::NotWanted, PlannedRole::NotWanted]);
         assert_eq!((again.mode, again.title_confidence), (Mode::Copy, 1.00));
         assert_eq!(again.wanted_titles().map(|title| title.title).collect::<Vec<_>>(), vec![3]);
+    }
+
+    // Phase 4 design part 10, source 3 (T44-R9 to R14): one fitting TMDb match gives the disc's kind.
+
+    /// A disc of titles of these minutes (`minutes_disc`), title n on segment n.
+    fn plain_disc(label: &str, minutes: &[u32]) -> Disc {
+        let segments: Vec<String> = (1..=minutes.len()).map(|number| number.to_string()).collect();
+        let titles: Vec<(u32, &str)> =
+            minutes.iter().zip(&segments).map(|(minutes, at)| (*minutes, at.as_str())).collect();
+        minutes_disc(label, &titles)
+    }
+
+    /// TMDb's search for MADE_UP_FILM: one film, 501, "Made Up Film".
+    fn made_up_film_search() -> TmdbSearch {
+        let text = search_json(&[("movie", 501, "Made Up Film", "Made Up Film", "2015-01-01")]);
+        parse_search(&text, "search.json").unwrap()
+    }
+
+    /// TMDb's record of film 501 with this running time in minutes.
+    fn made_up_film(runtime: Option<u32>) -> TmdbRecord {
+        let text = tmdb_movie_json(501, "Made Up Film", "Made Up Film", "2015-01-01", "en", runtime);
+        parse_movie(&text, "movie.json").unwrap()
+    }
+
+    /// The plan of `disc` with these lookups and the default settings.
+    fn plan_with(disc: &Disc, lookups: LookupInputs<'_>) -> Plan {
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        run(&inputs(disc, lookups, &settings, &library))
+    }
+
+    /// The kind's sentence of a plan whose kind the match gave.
+    fn matched(kind: &str) -> String {
+        format!("the disc is {kind}: one TMDb match fits (phase 4 design, part 10)")
+    }
+
+    #[test]
+    fn three_alike_feature_length_titles_and_one_fitting_film_plan_a_held_film() {
+        let disc = plain_disc("MADE_UP_FILM", &[100, 101, 102]);
+        let name = disc_name(None, disc.volume_label.as_deref());
+        let (search, record) = (made_up_film_search(), made_up_film(Some(101)));
+        let plan = plan_with(&disc, searched(name.as_ref(), &search, Some(&record)));
+        assert_eq!((plan.kind, plan.kind_source), (Kind::Movie, KindSource::TmdbMatch));
+        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Direct));
+        assert!(plan.reviews.contains(&ReviewReason::TitleAmbiguous), "{:?}", plan.reviews);
+        assert_eq!(plan.titles.iter().map(|title| title.title).collect::<Vec<_>>(), vec![1, 2, 3]);
+        assert!(plan.evidence.sentences.contains(&matched("a movie")));
+        assert!(plan.evidence.sentences.contains(&HELD_BY_TMDB_MATCH.to_string()));
+        assert!(!plan.evidence.kind_lookup_pending);
+        assert_eq!((plan.identity.step, plan.identity.tmdb), (IdentityStep::TmdbOne, Some(movie_id(501))));
+    }
+
+    #[test]
+    fn the_designs_100_101_and_115_minutes_with_a_film_of_115_are_held() {
+        // Phase 4 design part 10 (Z4-34): TV by structure; as a film rule 3 finds one rival and would file it.
+        let disc = plain_disc("MADE_UP_FILM", &[100, 101, 115]);
+        let name = disc_name(None, disc.volume_label.as_deref());
+        let (search, record) = (made_up_film_search(), made_up_film(Some(115)));
+        let plan = plan_with(&disc, searched(name.as_ref(), &search, Some(&record)));
+        assert_eq!((plan.kind, plan.kind_source), (Kind::Movie, KindSource::TmdbMatch));
+        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Direct));
+        assert!(plan.reviews.contains(&ReviewReason::TitleAmbiguous), "{:?}", plan.reviews);
+        assert_eq!(plan.titles.first().map(|title| title.title), Some(3));
+        assert!(plan.evidence.sentences.contains(&HELD_BY_TMDB_MATCH.to_string()));
+    }
+
+    #[test]
+    fn a_film_the_match_only_names_changes_in_its_source_one_sentence_and_the_one_key() {
+        // T44-R9, T44-E2: one title of 119 minutes is a film by structure too; the match names itself as the source,
+        // and nothing but the kind's sentence and `kind_match_fit` changes. The plan told the match gave nothing
+        // (record `No`) is the plan as before.
+        let disc = plain_disc("MADE_UP_FILM", &[119]);
+        let name = disc_name(None, disc.volume_label.as_deref());
+        let (search, record) = (made_up_film_search(), made_up_film(Some(119)));
+        let open = plan_with(&disc, searched(name.as_ref(), &search, Some(&record)));
+        let before = plan_with(
+            &disc,
+            LookupInputs {
+                kind_match_record: Some(KindMatchRecord::No),
+                ..searched(name.as_ref(), &search, Some(&record))
+            },
+        );
+        assert_eq!((open.kind, open.kind_source), (Kind::Movie, KindSource::TmdbMatch));
+        assert_eq!((before.kind, before.kind_source), (Kind::Movie, KindSource::Default));
+        assert_eq!((open.title_confidence, open.mode), (0.85, Mode::Direct));
+        assert_eq!((open.evidence.kind_match_fit, open.evidence.kind_lookup_pending), (true, false));
+        assert_eq!((before.evidence.kind_match_fit, before.evidence.kind_lookup_pending), (false, false));
+        let mut as_before = open.clone();
+        as_before.kind_source = KindSource::Default;
+        as_before.evidence.kind_match_fit = false;
+        for sentence in &mut as_before.evidence.sentences {
+            if *sentence == matched("a movie") {
+                *sentence = "the disc is a movie: no TV evidence".to_string();
+            }
+        }
+        assert_eq!(as_before, before);
+    }
+
+    #[test]
+    fn a_fitting_film_over_a_play_all_of_two_episodes_runs_rule_3_without_3_1_and_is_held() {
+        // Two episode-length titles of 50 and 55 minutes and their play-all of 105: structure alone does not say TV,
+        // rule 3.1 would. The film of 105 minutes stands (Z4-34), rule 3 runs without 3.1 and the plan is held.
+        let disc = minutes_disc("MADE_UP_FILM", &[(50, "1"), (55, "2"), (105, "1,2")]);
+        let name = disc_name(None, disc.volume_label.as_deref());
+        let (search, record) = (made_up_film_search(), made_up_film(Some(105)));
+        let plan = plan_with(&disc, searched(name.as_ref(), &search, Some(&record)));
+        assert_eq!((plan.kind, plan.kind_source), (Kind::Movie, KindSource::TmdbMatch));
+        assert_eq!(plan.titles.first().map(|title| title.title), Some(3));
+        assert_eq!(plan.title_confidence, 0.60);
+        assert!(plan.reviews.contains(&ReviewReason::TitleAmbiguous), "{:?}", plan.reviews);
+        let without_3_1 = "8.3 rule 3.1: group 1,2 is play-all shaped, but the TMDb match is a film (phase 4 design, \
+                           part 10), so rule 3 runs without 3.1";
+        assert!(plan.evidence.sentences.contains(&without_3_1.to_string()), "{:?}", plan.evidence.sentences);
+        assert!(plan.evidence.sentences.contains(&HELD_BY_TMDB_MATCH.to_string()));
+        // Told the match gave nothing, rule 3.1 makes the disc TV as before.
+        let closed = plan_with(
+            &disc,
+            LookupInputs {
+                kind_match_record: Some(KindMatchRecord::No),
+                ..searched(name.as_ref(), &search, Some(&record))
+            },
+        );
+        assert_eq!((closed.kind, closed.kind_source), (Kind::Tv, KindSource::PlayAll));
+    }
+
+    /// TMDb's search for SHOW (show 99) and its record with season 1's episodes of these minutes.
+    fn show_of(runtimes: &[Option<u32>]) -> TmdbRecord {
+        let names = ["One", "Two", "Three", "Four"];
+        let episodes: Vec<(u32, &str, Option<u32>)> =
+            runtimes.iter().enumerate().map(|(at, runtime)| (at as u32 + 1, names[at], *runtime)).collect();
+        parse_tv(&tmdb_tv_json(99, "Show", "2010-01-01", "en", &[(1, &episodes)]), "tv.json").unwrap()
+    }
+
+    #[test]
+    fn a_search_identity_of_the_other_kind_than_the_planned_disc_is_held() {
+        // T44-R14: one 100-minute title named SHOW, without Java: structure says movie, but TMDb's one plausible
+        // result is a show whose episodes last 100 minutes, and it fits the 100-minute group. The match gives the
+        // kind: spec 8.5's unmapped TV plan, held with tv_unmapped.
+        let disc = made_disc(false, "SHOW", &[made(1, "1:40:00", "16", "00001.mpls", "1", "30000000000", "", ENG)]);
+        let name = disc_name(None, disc.volume_label.as_deref());
+        let search = show_search();
+        let record = show_of(&[Some(100), Some(100)]);
+        let plan = plan_with(&disc, searched(name.as_ref(), &search, Some(&record)));
+        assert_eq!((plan.kind, plan.kind_source), (Kind::Tv, KindSource::TmdbMatch));
+        assert_eq!((plan.identity.step, plan.identity_confidence), (IdentityStep::TmdbOne, 0.90));
+        assert_eq!((plan.identity.tmdb, plan.identity.review), (Some(show_id(99)), None));
+        assert_eq!(plan.titles.iter().map(|title| title.title).collect::<Vec<_>>(), vec![1]);
+        assert!(matches!(plan.titles[0].role, PlannedRole::Episode(_)), "{:?}", plan.titles[0].role);
+        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Direct));
+        assert_eq!(plan.reviews, vec![ReviewReason::TvUnmapped]);
+        assert!(plan.evidence.sentences.contains(&matched("TV")));
+        assert!(!plan.evidence.sentences.contains(&HELD_BY_TMDB_MATCH.to_string()));
+        assert_eq!(plan.session, None);
+    }
+
+    #[test]
+    fn firefly_disc_1_without_thediscdb_and_a_tv_search_identity_is_held() {
+        // Firefly disc 1 (DVD) with TheDiscDB answering no record: the double-length pilot defeats 8.2's 15% spread,
+        // there is no season marker and a DVD has no play-all rule, so structure says movie. TMDb's one plausible
+        // result is the show, whose episodes last about 43 minutes and fit the disc's episode-length groups: the match
+        // makes the disc TV (T44-R14), an unmapped plan held with tv_unmapped whose episode-length titles are ripped.
+        let log = pinned_log(FIREFLY_1, FIREFLY_1_API);
+        let text = search_json(&[("tv", 1437, "Firefly", "Firefly", "2002-09-20")]);
+        let search = parse_search(&text, "search.json").unwrap();
+        let episodes: &[(u32, &str, Option<u32>)] =
+            &[(1, "One", Some(86)), (2, "Two", Some(43)), (3, "Three", Some(43)), (4, "Four", Some(43))];
+        let record = parse_tv(&tmdb_tv_json(1437, "Firefly", "2002-09-20", "en", &[(1, episodes)]), "tv.json").unwrap();
+        let plan = plan_with(&log.disc, searched(log.name.as_ref(), &search, Some(&record)));
+        assert_eq!((plan.kind, plan.kind_source), (Kind::Tv, KindSource::TmdbMatch));
+        assert_eq!(plan.identity.step, IdentityStep::TmdbOne);
+        assert_eq!(plan.identity.tmdb, Some(show_id(1437)));
+        assert_eq!(plan.reviews, vec![ReviewReason::TvUnmapped]);
+        assert_eq!((plan.title_confidence, plan.mode), (0.60, Mode::Direct));
+        assert!(plan.titles.iter().all(|title| matches!(title.role, PlannedRole::Episode(_))), "{:?}", plan.titles);
+        assert!(plan.titles.len() > 1, "{:?}", plan.titles);
+    }
+
+    #[test]
+    fn the_match_is_closed_where_its_rule_does_not_hold() {
+        // T44-R10 and R11: each case plans as before, from structure, without the mark.
+        let disc = plain_disc("MADE_UP_FILM", &[100, 101, 102]);
+        let name = disc_name(None, disc.volume_label.as_deref());
+        let (search, record) = (made_up_film_search(), made_up_film(Some(101)));
+        let structure = (Kind::Tv, KindSource::Structure, false);
+        let kind_of = |plan: &Plan| (plan.kind, plan.kind_source, plan.evidence.kind_lookup_pending);
+
+        // A TheDiscDB record in hand, even one that states no kind.
+        let no_kind: DiscDbRecord = serde_json::from_value(json!({"titles": []})).unwrap();
+        let lookups =
+            LookupInputs { discdb_by_fingerprint: Some(&no_kind), ..searched(name.as_ref(), &search, Some(&record)) };
+        assert_eq!(kind_of(&plan_with(&disc, lookups)), structure);
+
+        // Two plausible results.
+        let two = search_json(&[
+            ("movie", 501, "Made Up Film", "Made Up Film", "2015-01-01"),
+            ("movie", 502, "Made Up Film", "Made Up Film", "1990-01-01"),
+        ]);
+        let two = parse_search(&two, "search.json").unwrap();
+        assert_eq!(kind_of(&plan_with(&disc, searched(name.as_ref(), &two, Some(&record)))), structure);
+
+        // A film whose running time no group fits, and one without a running time.
+        for runtime in [Some(130), Some(95), None] {
+            let other = made_up_film(runtime);
+            let plan = plan_with(&disc, searched(name.as_ref(), &search, Some(&other)));
+            assert_eq!(kind_of(&plan), structure, "{runtime:?}");
+        }
+
+        // The record of another identity than the one plausible result, or none.
+        let text = tmdb_movie_json(777, "Other", "Other", "2001-01-01", "en", Some(101));
+        let another = parse_movie(&text, "m.json").unwrap();
+        assert_eq!(kind_of(&plan_with(&disc, searched(name.as_ref(), &search, Some(&another)))), structure);
+        assert_eq!(kind_of(&plan_with(&disc, searched(name.as_ref(), &search, None))), structure);
+
+        // A show's record with no episode running time.
+        let film = made_disc(false, "SHOW", &[made(1, "1:40:00", "16", "00001.mpls", "1", "30000000000", "", ENG)]);
+        let show_name = disc_name(None, film.volume_label.as_deref());
+        let shows = show_search();
+        let untimed = show_of(&[None, None]);
+        let plan = plan_with(&film, searched(show_name.as_ref(), &shows, Some(&untimed)));
+        assert_eq!(kind_of(&plan), (Kind::Movie, KindSource::Default, false));
+
+        // A generic name is never searched.
+        let generic_disc = plain_disc("DISC_1", &[100, 101, 102]);
+        let generic = disc_name(None, generic_disc.volume_label.as_deref());
+        assert!(generic.as_ref().is_some_and(|name| name.generic));
+        let disc_1 = parse_search(&search_json(&[("movie", 501, "Disc 1", "Disc 1", "2015-01-01")]), "s.json").unwrap();
+        let text = tmdb_movie_json(501, "Disc 1", "Disc 1", "2015-01-01", "en", Some(101));
+        let film_1 = parse_movie(&text, "m.json").unwrap();
+        let plan = plan_with(&generic_disc, searched(generic.as_ref(), &disc_1, Some(&film_1)));
+        assert_eq!(kind_of(&plan), structure);
+
+        // The owner's kind: the match is not read, and no mark is set even with a lookup pending.
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let owner_film = Overrides { identity: Some(movie_id(501)), ..Overrides::default() };
+        let designs = plain_disc("MADE_UP_FILM", &[100, 101, 115]);
+        let fits = made_up_film(Some(115));
+        let pending = LookupInputs { tmdb_pending: true, ..searched(name.as_ref(), &search, Some(&fits)) };
+        let mut answered = inputs(&designs, pending, &settings, &library);
+        answered.overrides = Some(&owner_film);
+        let plan = run(&answered);
+        assert_eq!(kind_of(&plan), (Kind::Movie, KindSource::Owner, false));
+        assert!(!plan.evidence.sentences.contains(&HELD_BY_TMDB_MATCH.to_string()));
+        assert!(!plan.evidence.sentences.contains(&KIND_LOOKUP_PENDING.to_string()));
+    }
+
+    #[test]
+    fn a_pending_lookup_marks_the_plan_and_a_closed_match_marks_it_the_same_way() {
+        // T44-R12 (Z4-33), Review Focus 3: no TheDiscDB record in hand and a lookup pending, so the match could not be
+        // read; the kind is structure's and the plan says so. Told so, a plan with every answer in hand is the same.
+        let disc = plain_disc("MADE_UP_FILM", &[100, 101, 102]);
+        let name = disc_name(None, disc.volume_label.as_deref());
+        let (search, record) = (made_up_film_search(), made_up_film(Some(101)));
+        let tmdb_pending = LookupInputs { tmdb_pending: true, ..searched(name.as_ref(), &search, None) };
+        let discdb_pending = LookupInputs { discdb_pending: true, ..searched(name.as_ref(), &search, Some(&record)) };
+        let in_hand = searched(name.as_ref(), &search, Some(&record));
+        let closed = LookupInputs { kind_match_record: Some(KindMatchRecord::Pending), ..in_hand };
+        let mut plans = Vec::new();
+        for lookups in [tmdb_pending, discdb_pending, closed] {
+            let plan = plan_with(&disc, lookups);
+            assert_eq!((plan.kind, plan.kind_source), (Kind::Tv, KindSource::Structure));
+            assert!(plan.evidence.kind_lookup_pending);
+            assert_eq!(
+                plan.evidence.sentences.iter().filter(|sentence| *sentence == KIND_LOOKUP_PENDING).count(),
+                1,
+                "{:?}",
+                plan.evidence.sentences
+            );
+            plans.push(plan);
+        }
+        assert_eq!(plans[0].titles, plans[2].titles);
+
+        // The refresh with the record in hand keeps the kind, the source and the mark.
+        let settings = Settings::default();
+        let answered = searched(name.as_ref(), &search, Some(&record));
+        let refreshed = refresh_identity(&plans[0], &answered, &settings);
+        assert_eq!((refreshed.kind, refreshed.kind_source), (Kind::Tv, KindSource::Structure));
+        assert!(refreshed.evidence.kind_lookup_pending);
+        assert!(!refreshed.evidence.kind_match_fit);
+        assert_eq!(refreshed.titles, plans[0].titles);
+    }
+
+    #[test]
+    fn a_plan_made_again_follows_the_earlier_plans_mark() {
+        // T44-R12, Review Focus 4, T44-E2: a plan made again follows the earlier plan's record of the kind's match.
+        let disc = plain_disc("MADE_UP_FILM", &[100, 101, 102]);
+        let name = disc_name(None, disc.volume_label.as_deref());
+        let (search, record) = (made_up_film_search(), made_up_film(Some(101)));
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let answers = Overrides::default();
+        let again_with = |earlier: &Plan, lookups: LookupInputs<'_>| {
+            let mut again = inputs(&disc, lookups, &settings, &library);
+            again.overrides = Some(&answers);
+            again.earlier = Some(earlier);
+            run(&again)
+        };
+        let in_hand = || searched(name.as_ref(), &search, Some(&record));
+        let pending = || LookupInputs { tmdb_pending: true, ..searched(name.as_ref(), &search, None) };
+        let count = |plan: &Plan, sentence: &str| plan.evidence.sentences.iter().filter(|s| *s == sentence).count();
+
+        // An earlier plan with the mark: no match read, the mark and its sentence once.
+        let marked = plan_with(&disc, pending());
+        assert!(marked.evidence.kind_lookup_pending);
+        let again = again_with(&marked, in_hand());
+        assert_eq!((again.kind, again.kind_source), (Kind::Tv, KindSource::Structure));
+        assert!(again.evidence.kind_lookup_pending);
+        assert_eq!(count(&again, KIND_LOOKUP_PENDING), 1, "{:?}", again.evidence.sentences);
+        assert!(!again.evidence.sentences.contains(&matched("a movie")), "{:?}", again.evidence.sentences);
+        assert!(!again.evidence.kind_match_fit);
+
+        // An earlier plan as the earlier build wrote it: no mark, source structure, kind TV. The answers have since
+        // arrived; the match is not read, so the evidence and the identity's reviews are made under TV, and the film
+        // identity on a TV plan holds it with identity_ambiguous (the kind contradiction), as before.
+        let structure_only = plan_with(&disc, LookupInputs { name: name.as_ref(), ..LookupInputs::default() });
+        assert_eq!((structure_only.kind, structure_only.kind_source), (Kind::Tv, KindSource::Structure));
+        let value = serde_json::to_value(&structure_only).unwrap();
+        assert!(value["evidence"].get("kind_lookup_pending").is_none());
+        let earlier_build: Plan = serde_json::from_value(value).unwrap();
+        let again = again_with(&earlier_build, in_hand());
+        assert_eq!((again.kind, again.kind_source), (Kind::Tv, KindSource::Structure));
+        assert_eq!((again.evidence.kind_lookup_pending, again.evidence.kind_match_fit), (false, false));
+        assert_eq!(count(&again, &matched("a movie")), 0, "{:?}", again.evidence.sentences);
+        assert_eq!(count(&again, HELD_BY_TMDB_MATCH), 0, "{:?}", again.evidence.sentences);
+        assert_eq!(count(&again, KIND_LOOKUP_PENDING), 0, "{:?}", again.evidence.sentences);
+        let contradiction = "the TMDb identity is a movie but the disc is planned as TV".to_string();
+        assert!(again.evidence.sentences.contains(&contradiction), "{:?}", again.evidence.sentences);
+        assert!(again.reviews.contains(&ReviewReason::IdentityAmbiguous), "{:?}", again.reviews);
+        assert_eq!(again.titles, earlier_build.titles);
+
+        // The same earlier plan made again while a lookup is pending: no mark and no sentence.
+        let again = again_with(&earlier_build, pending());
+        assert!(!again.evidence.kind_lookup_pending);
+        assert_eq!(count(&again, KIND_LOOKUP_PENDING), 0, "{:?}", again.evidence.sentences);
+
+        // An earlier plan whose kind the match gave: the match is read again.
+        let matched_first = plan_with(&disc, in_hand());
+        assert_eq!((matched_first.kind, matched_first.kind_source), (Kind::Movie, KindSource::TmdbMatch));
+        let again = again_with(&matched_first, in_hand());
+        assert_eq!((again.kind, again.kind_source), (Kind::Movie, KindSource::TmdbMatch));
+        assert_eq!(count(&again, &matched("a movie")), 1, "{:?}", again.evidence.sentences);
+        assert!(!again.reviews.contains(&ReviewReason::IdentityAmbiguous), "{:?}", again.reviews);
+        assert_eq!((again.evidence.kind_lookup_pending, again.evidence.kind_match_fit), (false, true));
+        // Made again while a lookup is pending, the record `Fit` still reads the match: no mark and no sentence.
+        let pending_in_hand = LookupInputs { tmdb_pending: true, ..in_hand() };
+        let again = again_with(&matched_first, pending_in_hand);
+        assert_eq!((again.kind, again.kind_source), (Kind::Movie, KindSource::TmdbMatch));
+        assert_eq!((again.evidence.kind_lookup_pending, again.evidence.kind_match_fit), (false, true));
+        assert_eq!(count(&again, KIND_LOOKUP_PENDING), 0, "{:?}", again.evidence.sentences);
+    }
+
+    /// Answers that give titles 1 to 3 these roles.
+    fn three_roles(roles: [TitleRole; 3]) -> Overrides {
+        let [first, second, third] = roles;
+        title_roles(&[(1, first), (2, second), (3, third)])
+    }
+
+    #[test]
+    fn a_plan_made_again_from_its_own_result_is_the_same_plan() {
+        // T44-E2 (made_again's invariant): the plan the match decided, answered with title roles, keeps the fresh
+        // pass's `kind_match_fit` under the owner's source, and making it again with the same answers gives it again.
+        let disc = plain_disc("MADE_UP_FILM", &[100, 101, 102]);
+        let name = disc_name(None, disc.volume_label.as_deref());
+        let (search, record) = (made_up_film_search(), made_up_film(Some(101)));
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let first = plan_with(&disc, searched(name.as_ref(), &search, Some(&record)));
+        assert_eq!((first.kind, first.kind_source), (Kind::Movie, KindSource::TmdbMatch));
+        let again_with = |earlier: &Plan, answers: &Overrides| {
+            let mut again = inputs(&disc, searched(name.as_ref(), &search, Some(&record)), &settings, &library);
+            again.overrides = Some(answers);
+            again.earlier = Some(earlier);
+            run(&again)
+        };
+        let cuts = three_roles([
+            TitleRole::Feature,
+            extended_cut(),
+            TitleRole::Cut { edition: "Director's Cut".to_string() },
+        ]);
+        let once = again_with(&first, &cuts);
+        assert_eq!((once.kind, once.kind_source), (Kind::Movie, KindSource::Owner));
+        assert!(once.evidence.kind_match_fit);
+        assert_eq!(again_with(&once, &cuts), once);
+
+        // Answered with episode roles and no identity, the disc is the owner's TV, and that too is stable.
+        let episodes = |number: u32| TitleRole::Episodes { season: 1, episodes: vec![number] };
+        let shows = three_roles([episodes(1), episodes(2), episodes(3)]);
+        let once = again_with(&first, &shows);
+        assert_eq!((once.kind, once.kind_source), (Kind::Tv, KindSource::Owner));
+        assert_eq!(again_with(&once, &shows), once);
+    }
+
+    #[test]
+    fn the_record_given_in_the_lookups_is_followed_without_an_earlier_plan() {
+        // T44-E2: `kind_match_record` is followed instead of deciding afresh.
+        let disc = plain_disc("MADE_UP_FILM", &[100, 101, 102]);
+        let name = disc_name(None, disc.volume_label.as_deref());
+        let (search, record) = (made_up_film_search(), made_up_film(Some(101)));
+        let count = |plan: &Plan| plan.evidence.sentences.iter().filter(|s| *s == KIND_LOOKUP_PENDING).count();
+        let with = |given: KindMatchRecord, tmdb_pending: bool| {
+            let lookups = searched(name.as_ref(), &search, Some(&record));
+            plan_with(&disc, LookupInputs { kind_match_record: Some(given), tmdb_pending, ..lookups })
+        };
+        let summary = |plan: &Plan| {
+            (plan.kind, plan.kind_source, plan.evidence.kind_lookup_pending, plan.evidence.kind_match_fit, count(plan))
+        };
+        // Fit: the match is read whatever is pending.
+        for pending in [false, true] {
+            let fit = with(KindMatchRecord::Fit, pending);
+            assert_eq!(summary(&fit), (Kind::Movie, KindSource::TmdbMatch, false, true, 0));
+        }
+        // Pending: no match, the mark and its sentence once.
+        assert_eq!(summary(&with(KindMatchRecord::Pending, false)), (Kind::Tv, KindSource::Structure, true, false, 1));
+        // No: no match, no mark, no sentence, though the inputs would fit, also with a lookup pending.
+        for pending in [false, true] {
+            let none = with(KindMatchRecord::No, pending);
+            assert_eq!(summary(&none), (Kind::Tv, KindSource::Structure, false, false, 0));
+        }
+        // Fit where the inputs no longer fit (no record in hand): no match, no mark, no sentence.
+        let no_record = searched(name.as_ref(), &search, None);
+        let lookups = LookupInputs { kind_match_record: Some(KindMatchRecord::Fit), ..no_record };
+        assert_eq!(summary(&plan_with(&disc, lookups)), (Kind::Tv, KindSource::Structure, false, false, 0));
+    }
+
+    #[test]
+    fn the_mark_is_written_only_when_set_and_an_earlier_plan_reads() {
+        let disc = plain_disc("MADE_UP_FILM", &[100, 101, 102]);
+        let name = disc_name(None, disc.volume_label.as_deref());
+        let search = made_up_film_search();
+        let unmarked = plan_with(&disc, LookupInputs { name: name.as_ref(), ..LookupInputs::default() });
+        assert!(!unmarked.evidence.kind_lookup_pending);
+        let value = serde_json::to_value(&unmarked).unwrap();
+        let keys: Vec<&str> = value["evidence"].as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            ["name", "candidates", "groups", "rivals", "title_rule", "labels", "discdb_matches", "runtime", "sentences"]
+        );
+        assert_eq!(serde_json::from_value::<Plan>(value).unwrap(), unmarked);
+        let marked = plan_with(&disc, LookupInputs { tmdb_pending: true, ..searched(name.as_ref(), &search, None) });
+        let value = serde_json::to_value(&marked).unwrap();
+        assert_eq!(value["evidence"]["kind_lookup_pending"], json!(true));
+        assert!(value["evidence"].get("kind_match_fit").is_none());
+        assert_eq!(serde_json::from_value::<Plan>(value).unwrap(), marked);
+        // T44-E2: a first plan the match decided has `kind_match_fit` true, and only that key.
+        let record = made_up_film(Some(101));
+        let fit = plan_with(&disc, searched(name.as_ref(), &search, Some(&record)));
+        let value = serde_json::to_value(&fit).unwrap();
+        assert_eq!(value["evidence"]["kind_match_fit"], json!(true));
+        assert!(value["evidence"].get("kind_lookup_pending").is_none());
+        assert_eq!(serde_json::from_value::<Plan>(value).unwrap(), fit);
+        // The record each plan carries.
+        assert_eq!(
+            [&unmarked, &marked, &fit].map(|plan| plan.evidence.kind_match_record()),
+            [KindMatchRecord::No, KindMatchRecord::Pending, KindMatchRecord::Fit]
+        );
+    }
+
+    #[test]
+    fn the_kind_sentences_are_the_plans_words() {
+        assert_eq!(
+            KIND_LOOKUP_PENDING,
+            "the kind's TMDb match could not be read: a lookup was pending when the plan was made (phase 4 design, \
+             part 10)"
+        );
+        assert_eq!(
+            HELD_BY_TMDB_MATCH,
+            "the TMDb match makes the disc a film where structure, the name or a play-all would have made it TV, so \
+             the plan is held at 0.60 for review (phase 4 design, part 10)"
+        );
+        assert_eq!(matched("a movie"), "the disc is a movie: one TMDb match fits (phase 4 design, part 10)");
+        assert_eq!(kind_source_words(KindSource::TmdbMatch), "one TMDb match fits (phase 4 design, part 10)");
     }
 
     #[test]

@@ -122,6 +122,9 @@ Movies\
 Jellyfin shows these as one film with several versions. The setting `edition_style` chooses how cuts are named:
 `jellyfin` (above, the default), `plex` or `combined`. The Plex layouts follow Plex's naming rules but have not been
 tried on a Plex server yet. lazymkv never overwrites a file it did not write itself; a clash is put to you as a review.
+When two titles of a disc both look like the film and nothing names either, the review sheet shows how far each is
+from TMDb's running time and, when exactly one fits it, suggests that one as the film and the other as a cut whose
+name you type; this is tested on stand-in discs only.
 
 ## What works today
 
@@ -129,7 +132,7 @@ tried on a Plex server yet. lazymkv never overwrites a file it did not write its
 |---|---|
 | Films on UHD and Blu-ray | **Working.** Proven on real discs from insertion to a filed film, including a disc with two cuts, a disc TheDiscDB did not know and a network cable pulled mid-rip. |
 | DVD films | **Built, less proven.** DVDs go through the same steps, but none has been through a full acceptance run yet. |
-| TV discs | **Partly built, not yet proven.** A TV disc that TheDiscDB knows is filed episode by episode into `tv_root`; this is tested on stand-in discs only, not yet on a real one. Any other TV disc is recognised and ripped, then held with a sheet that suggests an episode for each title, and a title that looks like a special feature as not wanted; you confirm the show, the season and the episodes with `lazymkvctl review`, and it is filed. This too is tested on stand-in discs only, not yet on a real one. |
+| TV discs | **Partly built, proven on one real disc.** A TV disc that TheDiscDB knows is filed episode by episode into `tv_root`; this is tested on stand-in discs only, not yet on a real one. Any other TV disc is recognised and ripped, then held with a sheet that suggests an episode for each title, and a title that looks like a special feature as not wanted; you confirm the show, the season and the episodes with `lazymkvctl review`, and it is filed. One real disc has been filed this way so far. A TV disc where lazymkv finds no title it can plan is copied whole instead and answered on the same kind of sheet, and only the titles you name are extracted; this is tested on stand-in discs only, and a DVD is never copied. |
 | Desktop app | **Not yet.** Everything is done with `lazymkvctl`. |
 | Download | **Not yet.** No release has been published; you build the release zip yourself (below). |
 | Start at sign-in | **Not yet**, except through `scripts/engine-task.ps1`, which is written for the maintainer's machine ([Scripts you can ignore](CONTRIBUTING.md#scripts-you-can-ignore)). You start the engine after signing in. |
@@ -226,8 +229,9 @@ Then:
   changes. (Running `net use \\server\share` in an elevated prompt after each sign-in also works.)
 - **The engine's window.** Closing it stops the engine at once, whatever it is doing. `lazymkvctl stop` is the safe
   way: it refuses while a step is running unless you add `--force`.
-- **Whole-disc copies.** When lazymkv cannot narrow a film down to a few titles it copies the whole disc and asks you
-  afterwards. Scanning such a copy needs MakeMKV 2.1.0 or later.
+- **Whole-disc copies.** When lazymkv cannot narrow a film down to a few titles, or finds no title of a TV disc it can
+  plan, it copies the whole disc and asks you afterwards; a DVD is not copied. Scanning such a copy needs MakeMKV 2.1.0
+  or later.
 - **Replacing a film.** After lazymkv replaces a file at the same path, refresh that film's metadata in Jellyfin.
   Jellyfin otherwise keeps the old file's list of tracks, and playing with one of them fails.
 - **Languages.** The wanted languages are English and the film's original language, and only English subtitles are

@@ -1,20 +1,29 @@
 //! Whole jobs in whole-disc copy mode over the stand-ins (phase 3 design part 10, part 14.2 item 5; plan Task 13): a
 //! film forced into copy mode is copied, scanned, ejected, held, answered, extracted and filed; a job held a second
 //! time at the gate; a copy that fell back to a direct rip; and a second disc while the first is held after its copy.
+//! Phase 4 pull request 4, Task 8 (design part 11): a TV disc with no planned title is copied, held, answered as a
+//! show or as a film, extracted and filed; on a DVD it fails with the disc left in.
 
 mod common;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{approve_titles, copy_only, held_after_copy, Client};
-use lazymkv_core::job::{Event, Held, NotifyEvent, State};
-use lazymkv_core::plan::Mode;
+use common::{
+    approve_titles, copy_only, extract_dir, extracted_keys, extractions, files_under, filed_as_the_three_episodes,
+    held_after_copy, tv_harness, tv_held, wait_filed, Client, CLIP_KEYS, EPISODE_KEYS, SKETCHES, SKETCHES_STEM,
+};
+use lazymkv_clients::{record_url, season_url, TransportError};
+use lazymkv_core::job::{Action, Event, FailureClass, Held, NotifyEvent, State};
+use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+use lazymkv_core::plan::tv::SeasonSession;
+use lazymkv_core::plan::{Kind, KindSource, Mode};
 use lazymkv_core::record::TuningCopy;
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::{DocTitle, HeldAs, ItemKind, ReviewDoc};
 use lazymkv_engine::testkit::Harness;
-use lazymkv_platform::{Reach, Spawn};
+use lazymkv_platform::Reach;
 use serde_json::json;
 
 /// The film's title, and the second title the copy plan offers.
@@ -56,12 +65,6 @@ fn job_id(h: &Harness, disc: &str) -> String {
     format!("{}-1", h.fingerprint(disc).to_ascii_lowercase())
 }
 
-/// Waits until `id` is Filed or Failed; the test fails, with the job's message, unless it is Filed.
-fn wait_filed(h: &Harness, id: &str) {
-    h.wait("Filed or Failed", |h| ["Filed", "Failed"].contains(&h.state_of(id).as_str()));
-    assert_eq!(h.state_of(id), "Filed", "{:?}", h.record(id).message);
-}
-
 /// Waits until `id` is held at the disposition gate, Filed or Failed, lets the engine settle, and asserts the gate.
 fn wait_gate(h: &Harness, id: &str) {
     let gate = State::NeedsReview { held: Held::DispositionGate };
@@ -69,19 +72,6 @@ fn wait_gate(h: &Harness, id: &str) {
     h.wait("held at the gate", |h| h.job_ids().iter().any(|job| job == id) && ended(h));
     h.settle();
     assert_eq!(h.record(id).state, gate, "{:?}", h.record(id).message);
-}
-
-/// The extractions the engine asked of makemkvcon: each spawn whose arguments hold `mkv` and a `file:` source.
-fn extractions(h: &Harness) -> Vec<Spawn> {
-    let extracts = |spawn: &Spawn| {
-        spawn.args.iter().any(|arg| arg == "mkv") && spawn.args.iter().any(|arg| arg.starts_with("file:"))
-    };
-    h.spawns().into_iter().filter(extracts).collect()
-}
-
-/// `<staging>/<id>/extract/<key>`, a title's extraction folder (T36-R18).
-fn extract_dir(h: &Harness, id: &str, key: &str) -> PathBuf {
-    h.staging().join(id).join("extract").join(key)
 }
 
 /// The events of the job's persisted transitions, in order.
@@ -430,4 +420,338 @@ fn the_second_disc_rips_while_the_first_is_held_after_its_copy() {
     approve_titles(&mut c, &a, 0);
     wait_filed(&h, &a);
     assert!(extract_dir(&h, &a, KEY).join("title_t00.mkv").is_file());
+}
+
+// Phase 4 pull request 4, Task 8: a TV disc copied whole is answered, extracted and filed (design part 11; T44-R19,
+// T44-R21, T44-R23, T44-R24). Every name and ID is made up.
+
+/// A second made-up show, which nothing of the job holds until an approval names it.
+const REVUE: TmdbIdentity = TmdbIdentity { kind: TmdbKind::Tv, id: 900228 };
+/// `REVUE`'s record: one season of four episodes.
+const REVUE_RECORD: &str = r#"{"id":900228,"name":"Stand-in Revue","original_name":"Stand-in Revue",
+    "first_air_date":"2016-04-05","original_language":"en","seasons":[{"season_number":1,"episode_count":4}],
+    "external_ids":{"imdb_id":"tt0900228"}}"#;
+/// `REVUE`'s season 1: four episodes of 22 minutes.
+const REVUE_SEASON: &str = r#"{"season_number":1,"episodes":[
+    {"episode_number":1,"name":"Curtain","runtime":22},{"episode_number":2,"name":"Encore","runtime":22},
+    {"episode_number":3,"name":"Interval","runtime":22},{"episode_number":4,"name":"Finale","runtime":22}]}"#;
+/// A made-up film of 22 minutes, for the job answered as a film.
+const SHORT_FILM: TmdbIdentity = TmdbIdentity { kind: TmdbKind::Movie, id: 900229 };
+const SHORT_FILM_RECORD: &str = r#"{"id":900229,"title":"Stand-in Short","original_title":"Stand-in Short",
+    "release_date":"2015-06-07","original_language":"en","runtime":22,"external_ids":{"imdb_id":"tt0900229"}}"#;
+/// A made-up fingerprint of another disc of `SKETCHES`' season 1.
+const ANOTHER_DISC: &str = "0E0E0E0E0E0E0E0E0E0E0E0E0E0E0E0E";
+
+/// A title's episodes answer in season 1.
+fn episode(title: u32, number: u32) -> serde_json::Value {
+    json!({"title": title, "role": "episodes", "season": 1, "episodes": [number]})
+}
+
+/// The show, season 1 and the sheet's three suggestions: title 1 episode 1, title 2 episode 2, title 0 episode 3.
+fn the_suggestions() -> serde_json::Value {
+    json!({"identity": SKETCHES, "season": 1, "titles": [episode(1, 1), episode(2, 2), episode(0, 3)]})
+}
+
+/// Sends `approve` with `overrides` and gives the reply's error, or None for `ok`.
+fn approve(c: &mut Client, id: &str, overrides: serde_json::Value) -> Option<String> {
+    match c.request("review_action", json!({"job": id, "action": "approve", "overrides": overrides})) {
+        lazymkv_core::ipc::Reply::Ok { .. } => None,
+        lazymkv_core::ipc::Reply::Error { message, .. } => Some(message),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Every file of the job folder and its bytes.
+fn folder_bytes(h: &Harness, id: &str) -> BTreeMap<String, Vec<u8>> {
+    let root = h.job_dir(id);
+    files_under(&root).into_iter().map(|name| {
+        let path = name.split('/').fold(root.clone(), |path, part| path.join(part));
+        (name, fs::read(&path).unwrap())
+    }).collect()
+}
+
+/// How many times `url` was asked.
+fn times(h: &Harness, url: &str) -> usize {
+    h.http().requests().into_iter().filter(|(asked, _)| asked == url).count()
+}
+
+/// Each line's episodes by scan title, for the titles that have any, sorted by title.
+fn suggested(doc: &ReviewDoc) -> Vec<(u32, Vec<u32>)> {
+    let lines = doc.titles.iter().filter_map(|title| {
+        let line = title.episode.as_ref()?;
+        (!line.episodes.is_empty()).then(|| (title.scan_title, line.episodes.clone()))
+    });
+    let mut found: Vec<(u32, Vec<u32>)> = lines.collect();
+    found.sort();
+    found
+}
+
+/// Design part 11 (T44-R16 to R18, R23), Review Focus 6: a TV disc whose three titles of episode length are each a
+/// play-all of two clips is planned as TV with no title, so it is copied whole, its copy scanned, the disc ejected and
+/// the job held after its copy. The sheet for the show the name finds and season 1 is a show's: the suggestions follow
+/// the playlists (title 1, 2, then 0 as episodes 1 to 3) and no clip is suggested. The approval with the show, season
+/// 1 and the three suggestions extracts exactly those three titles, files S01E01 to S01E03 under the Shows folder and
+/// stores the session with three episodes; the clips are never extracted.
+#[test]
+fn a_tv_disc_copied_whole_is_answered_with_its_suggestions_extracted_and_filed() {
+    let h = tv_harness();
+    let id = tv_held(&h);
+    assert_eq!(h.ejector().calls(), ["tok0"]);
+    let sent: Vec<NotifyEvent> = h.notifications().into_iter().map(|sent| sent.event).collect();
+    assert!(sent.contains(&NotifyEvent::DiscDone), "{sent:?}");
+    assert!(extractions(&h).is_empty(), "nothing is extracted before the answer");
+    let mut c = client(&h);
+    let asked = json!({"job": id, "identity": SKETCHES, "season": 1});
+    let doc: ReviewDoc = serde_json::from_value(c.ok("review", asked)).unwrap();
+    assert_eq!(doc.held, HeldAs::AfterCopy);
+    assert!(doc.tv && doc.show.is_some(), "{doc:?}");
+    assert_eq!(suggested(&doc), [(0, vec![3]), (1, vec![1]), (2, vec![2])]);
+    assert_eq!(doc.titles.len(), 9, "every title of the copy is offered");
+    let listed = &doc.show.as_ref().unwrap().listed;
+    let names: Vec<Option<&str>> = listed.iter().take(3).map(|episode| episode.name.as_deref()).collect();
+    assert_eq!(names, [Some("Sketch One"), Some("Sketch Two"), Some("Sketch Three")], "the season's names");
+
+    assert_eq!(approve(&mut c, &id, the_suggestions()), None);
+    filed_as_the_three_episodes(&h, &id);
+    let record = h.record(&id);
+    for key in EPISODE_KEYS {
+        assert!(common::title(&record, key).filed.is_some(), "{key}");
+    }
+    let log = fs::read_to_string(h.job_dir(&id).join("job.log")).unwrap();
+    for key in CLIP_KEYS {
+        let line = format!("{key}: not wanted; nothing is filed for it and it was never extracted from the copy");
+        assert_eq!(log.matches(&line).count(), 1, "{log}");
+    }
+    let plan = record.plan.as_ref().unwrap();
+    assert_eq!((plan.kind, plan.mode), (Kind::Tv, Mode::Copy));
+}
+
+/// Phase 4 design part 8.2 at a hold after the copy (T44-R18): the sheet asked with the show and season 1 is built
+/// with the stored sessions and the show's record in hand. Another disc holds episodes 1 to 3 of the season, so the
+/// suggestions start at 4 and carry TMDb's names. The job's lookups hold the show's record and season 1, so the sheet
+/// asks TMDb for nothing; nothing is written to the job folder.
+#[test]
+fn the_sheet_of_a_shows_copy_hold_is_built_with_the_stored_sessions_and_the_record_in_hand_without_a_fetch() {
+    let h = tv_harness();
+    let mut earlier = SeasonSession::new(SKETCHES.id, 1, Some(6));
+    lazymkv_core::plan::tv::assign(&mut earlier, ANOTHER_DISC, &[(1, 0), (2, 1), (3, 2)]);
+    let mut stored = serde_json::to_value(&earlier).unwrap();
+    stored.as_object_mut().unwrap().insert("format".to_string(), json!("lazymkv session v1"));
+    fs::create_dir_all(h.data().join("sessions")).unwrap();
+    fs::write(h.data().join("sessions").join(format!("{}-s01.json", SKETCHES.id)), stored.to_string()).unwrap();
+    let id = tv_held(&h);
+    let asked_before = h.http().requests().len();
+    let before = folder_bytes(&h, &id);
+    let mut c = client(&h);
+    let asked = json!({"job": id, "identity": SKETCHES, "season": 1});
+    let doc: ReviewDoc = serde_json::from_value(c.ok("review", asked)).unwrap();
+    let show = doc.show.as_ref().expect("a show's sheet");
+    assert_eq!((show.season, show.start, show.after), (Some(1), 4, Some(3)));
+    assert_eq!(show.listed.len(), 6, "{:?}", show.listed);
+    assert_eq!(suggested(&doc), [(0, vec![6]), (1, vec![4]), (2, vec![5])]);
+    let file_of = |number: u32| {
+        let title = doc.titles.iter().find(|title| title.scan_title == number).unwrap();
+        title.episode.as_ref().and_then(|line| line.file.clone()).unwrap_or_default()
+    };
+    assert!(file_of(1).ends_with(&format!("{SKETCHES_STEM} - S01E04 - Sketch Four.mkv")), "{}", file_of(1));
+    assert_eq!(h.http().requests().len(), asked_before, "the sheet asked TMDb again");
+    h.settle();
+    assert_eq!(folder_bytes(&h, &id), before, "the sheet wrote to the job folder");
+}
+
+/// Z4-31 and T43-R14 at a hold after the copy: the sheet asked for a show the job does not hold is built with that
+/// show's record and season, fetched for it: its lines carry the show's names. Nothing is written to the job folder,
+/// and the approval that follows takes the record held in memory without asking TMDb again.
+#[test]
+fn the_sheet_of_a_shows_copy_hold_asked_for_another_show_is_built_with_the_fetched_record() {
+    let h = tv_harness();
+    let id = tv_held(&h);
+    h.http().answer(&record_url(REVUE), 200, REVUE_RECORD.as_bytes());
+    h.http().answer(&season_url(REVUE.id, 1), 200, REVUE_SEASON.as_bytes());
+    let before = folder_bytes(&h, &id);
+    let mut c = client(&h);
+    let doc: ReviewDoc = serde_json::from_value(c.ok("review", json!({"job": id, "identity": REVUE, "season": 1})))
+        .unwrap();
+    assert_eq!((times(&h, &record_url(REVUE)), times(&h, &season_url(REVUE.id, 1))), (1, 1));
+    let show = doc.show.as_ref().expect("a show's sheet");
+    let names: Vec<Option<&str>> = show.listed.iter().map(|episode| episode.name.as_deref()).collect();
+    assert_eq!(names, [Some("Curtain"), Some("Encore"), Some("Interval"), Some("Finale")]);
+    assert_eq!(suggested(&doc), [(0, vec![3]), (1, vec![1]), (2, vec![2])]);
+    h.settle();
+    assert_eq!(folder_bytes(&h, &id), before, "the sheet wrote to the job folder");
+    let overrides = json!({"identity": REVUE, "season": 1, "titles": [episode(1, 1), episode(2, 2), episode(0, 3)]});
+    assert_eq!(approve(&mut c, &id, overrides), None);
+    assert_eq!((times(&h, &record_url(REVUE)), times(&h, &season_url(REVUE.id, 1))), (1, 1), "asked again");
+    wait_filed(&h, &id);
+    assert_eq!(extracted_keys(&h), EPISODE_KEYS);
+}
+
+/// T43-R13 and T44-R19 at a hold after the copy: an approval names a show the job does not hold, season 1 and two
+/// episodes. The show's record and season are fetched, the answers are checked against that show's sheet, and
+/// `review.json` saves them with every other offered title not wanted; only the two titles are extracted and filed.
+#[test]
+fn an_approval_at_a_shows_copy_hold_fetches_the_show_and_saves_every_other_title_not_wanted() {
+    let h = tv_harness();
+    let id = tv_held(&h);
+    h.http().answer(&record_url(REVUE), 200, REVUE_RECORD.as_bytes());
+    h.http().answer(&season_url(REVUE.id, 1), 200, REVUE_SEASON.as_bytes());
+    let mut c = client(&h);
+    let overrides = json!({"identity": REVUE, "season": 1, "titles": [episode(1, 1), episode(2, 2)]});
+    assert_eq!(approve(&mut c, &id, overrides), None);
+    assert_eq!((times(&h, &record_url(REVUE)), times(&h, &season_url(REVUE.id, 1))), (1, 1));
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(h.job_dir(&id).join("review.json")).unwrap()).unwrap();
+    let ignored = |title: u32| json!({"title": title, "role": "ignored"});
+    let titles: Vec<serde_json::Value> = (0..9)
+        .map(|title| match title {
+            1 => episode(1, 1),
+            2 => episode(2, 2),
+            other => ignored(other),
+        })
+        .collect();
+    assert_eq!(saved["overrides"]["titles"], json!(titles));
+    assert_eq!((&saved["overrides"]["identity"], &saved["overrides"]["season"]), (&json!(REVUE), &json!(1)));
+    wait_filed(&h, &id);
+    h.settle();
+    assert_eq!(extracted_keys(&h), ["t01-00801", "t02-00802"]);
+    let folder = "Stand-in Revue (2016) {tmdb-900228}/Season 01/Stand-in Revue (2016)";
+    let filed: BTreeSet<String> =
+        [format!("{folder} - S01E01 - Curtain.mkv"), format!("{folder} - S01E02 - Encore.mkv")].into();
+    assert_eq!(files_under(&h.shows()), filed);
+}
+
+/// Sentence 27 (T43-R13) at a hold after the copy: TMDb does not answer for the show an approval names. The approval
+/// is refused, the job stays held after its copy, nothing is extracted and nothing is written to the job folder.
+#[test]
+fn an_approval_at_a_shows_copy_hold_whose_show_tmdb_does_not_answer_for_is_refused_and_nothing_is_saved() {
+    let h = tv_harness();
+    let id = tv_held(&h);
+    h.http().fail(&record_url(REVUE), TransportError::Timeout);
+    let before = folder_bytes(&h, &id);
+    let mut c = client(&h);
+    let overrides = json!({"identity": REVUE, "season": 1, "titles": [episode(1, 1), episode(2, 2)]});
+    let refused = approve(&mut c, &id, overrides);
+    let sentence = "TMDb did not answer (no answer within 10 s), so tv 900228 could not be checked; nothing was \
+                    changed";
+    assert_eq!(refused.as_deref(), Some(sentence));
+    h.settle();
+    assert_eq!(h.record(&id).state, State::NeedsReview { held: Held::AfterCopy });
+    assert_eq!(folder_bytes(&h, &id), before);
+    assert!(extractions(&h).is_empty(), "{:?}", extractions(&h));
+}
+
+/// T44-R20 and T44-R21 through the engine: at a show's copy hold, answers with no title answer (none at all, or the
+/// show and season alone, as the guided questions could send them), answers that want no title, and a track answer are
+/// each refused with their sentence; the job stays held after its copy, nothing is extracted and nothing is written to
+/// the job folder.
+#[test]
+fn answers_a_shows_copy_hold_cannot_take_are_refused_and_nothing_is_saved() {
+    let h = tv_harness();
+    let id = tv_held(&h);
+    let before = folder_bytes(&h, &id);
+    let mut c = client(&h);
+    let no_title = format!("job {id} is held after its copy: say which titles to extract (review {id})");
+    let refused = c.err("review_action", json!({"job": id, "action": "approve"}));
+    assert_eq!(refused, no_title);
+    assert_eq!(approve(&mut c, &id, json!({"identity": SKETCHES, "season": 1})), Some(no_title));
+    let none_wanted: Vec<serde_json::Value> = (0..9).map(|title| json!({"title": title, "role": "ignored"})).collect();
+    let nothing = "the answers leave no title to extract: give at least one title a role, or discard the job";
+    let overrides = json!({"identity": SKETCHES, "season": 1, "titles": none_wanted});
+    assert_eq!(approve(&mut c, &id, overrides).as_deref(), Some(nothing));
+    let mut track = the_suggestions();
+    track["subtitles"] = json!([{"title": 1, "stream": 2, "action": "drop"}]);
+    let tracks = format!("job {id} is held after its copy: its tracks are answered once its titles are extracted");
+    assert_eq!(approve(&mut c, &id, track), Some(tracks));
+    h.settle();
+    assert_eq!(h.record(&id).state, State::NeedsReview { held: Held::AfterCopy });
+    assert_eq!(folder_bytes(&h, &id), before);
+    assert!(extractions(&h).is_empty(), "{:?}", extractions(&h));
+}
+
+/// Review Focus 5 (T36-R28, T44-R23): the engine stops once the approval of the show's three episodes is persisted,
+/// before the extraction's space check runs. The saved answers are read back after the restart, and exactly the
+/// three answered titles are extracted and filed.
+#[test]
+fn a_restart_between_a_shows_approval_and_the_extraction_extracts_the_same_three_titles() {
+    let h = tv_harness();
+    let id = tv_held(&h);
+    let mut c = client(&h);
+    h.stop_at_event(|event| matches!(event, Event::ReviewApproved { .. }));
+    c.send("review_action", json!({"job": id, "action": "approve", "overrides": the_suggestions()}));
+    h.stopped_at_event("ReviewApproved");
+    drop(c);
+    let last = h.transitions(&id).pop().unwrap();
+    assert!(matches!(last.event, Some(Event::ReviewApproved { .. })), "{last:?}");
+    assert_eq!((&last.new, &last.actions), (&State::Extracting, &vec![Action::CheckSpace]));
+    assert!(extractions(&h).is_empty(), "{:?}", extractions(&h));
+    assert!(h.job_dir(&id).join("review.json").is_file(), "the approval saved its answers");
+    h.restart();
+    filed_as_the_three_episodes(&h, &id);
+}
+
+/// T44-E8 at a hold after the copy: the season and the three episodes answered with no identity, as the one-line
+/// form sends them when no `identity=` is typed. The approval is taken and exactly the three titles are extracted,
+/// but the plan's identity is still not settled, so the job is held again at the gate with the identity's reason and
+/// nothing is filed under either library folder.
+#[test]
+fn a_shows_copy_hold_answered_with_no_identity_is_extracted_and_held_again_at_the_gate() {
+    let h = tv_harness();
+    let id = tv_held(&h);
+    let mut c = client(&h);
+    let overrides = json!({"season": 1, "titles": [episode(1, 1), episode(2, 2), episode(0, 3)]});
+    assert_eq!(approve(&mut c, &id, overrides), None);
+    wait_gate(&h, &id);
+    assert_eq!(extracted_keys(&h), EPISODE_KEYS);
+    let gate = document(&mut c, &id);
+    assert_eq!(gate.held, HeldAs::Gate);
+    assert_eq!(gate.reasons, [ReviewReason::IdentityAmbiguous]);
+    assert_eq!(files_under(&h.shows()), BTreeSet::new(), "a file under the Shows folder");
+    assert_eq!(files_under(h.library()), BTreeSet::new(), "a file under the Movies folder");
+}
+
+/// Phase 4 design part 8.4 at a hold after the copy (T44-R16): the same TV job answered as a film, a made-up film of
+/// 22 minutes with title 1 its film, extracts title 1 alone and files one film under the Movies folder and nothing
+/// under the Shows folder.
+#[test]
+fn a_tv_disc_copied_whole_and_answered_as_a_film_files_one_film() {
+    let h = tv_harness();
+    let id = tv_held(&h);
+    h.http().answer(&record_url(SHORT_FILM), 200, SHORT_FILM_RECORD.as_bytes());
+    let mut c = client(&h);
+    let doc: ReviewDoc = serde_json::from_value(c.ok("review", json!({"job": id, "identity": SHORT_FILM}))).unwrap();
+    assert!(!doc.tv && doc.show.is_none(), "a film's copy sheet: {doc:?}");
+    let overrides = json!({"identity": SHORT_FILM, "titles": [{"title": 1, "role": "feature"}]});
+    assert_eq!(approve(&mut c, &id, overrides), None);
+    wait_filed(&h, &id);
+    h.settle();
+    assert_eq!(extracted_keys(&h), ["t01-00801"]);
+    let film = "Stand-in Short (2015) {tmdb-900229}/Stand-in Short (2015) {tmdb-900229} - 1080p.mkv";
+    assert_eq!(files_under(h.library()), BTreeSet::from([film.to_string()]));
+    assert_eq!(files_under(&h.shows()), BTreeSet::new(), "a file under the Shows folder");
+    let plan = h.record(&id).plan.clone().unwrap();
+    assert_eq!((plan.kind, plan.kind_source), (Kind::Movie, KindSource::Owner));
+}
+
+/// T44-R24 (T36-R25): a DVD is still never copied. The same kind of plan on a DVD scan (TV by the name's season
+/// marker, with only clips of 11 minutes, so no title) fails as Unknown from Copying with sentence 22; nothing is
+/// copied and the disc is left in.
+#[test]
+fn a_tv_plan_with_no_title_on_a_dvd_fails_with_the_disc_left_in() {
+    let scenarios = ["movie-direct", "tv-copy-plan", "tv-copy-dvd"];
+    let h = Harness::with_shows(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &scenarios, copy_only());
+    h.insert("tok0", "movie-direct");
+    let id = job_id(&h, "movie-direct");
+    h.wait("Failed", |h| ["Failed", "NeedsReview", "Filed"].contains(&h.state_of(&id).as_str()));
+    h.settle();
+    let record = h.record(&id);
+    let plan = record.plan.as_ref().unwrap();
+    let shape = (plan.kind, plan.kind_source, plan.mode, plan.titles.len());
+    assert_eq!(shape, (Kind::Tv, KindSource::SeasonMarker, Mode::Copy, 0));
+    assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Copying) });
+    let dvd = "a DVD is not copied whole, and the plan has no title to rip directly: the disc is left in";
+    assert_eq!(record.message.as_deref(), Some(dvd));
+    let copies = h.spawns().into_iter().filter(|spawn| spawn.args.iter().any(|arg| arg == "backup")).count();
+    assert_eq!(copies, 0, "no copy");
+    assert!(!h.staging().join(&id).join("backup").exists(), "no copy folder");
+    assert!(h.ejector().calls().is_empty(), "the disc is left in");
 }

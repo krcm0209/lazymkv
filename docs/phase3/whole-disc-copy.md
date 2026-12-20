@@ -119,7 +119,8 @@ The IDs, keys and paths below are made up. `S:\staging` stands for the staging r
 
 1. **Which plans.** A film whose title confidence is below `auto_threshold` and whose candidate set has more than
    `direct_candidates_max` titles (default 4), or none (Z10). The plan lists the whole candidate set, most likely
-   first (T36-R7). A TV plan with no title comes here too, and can only be kept or discarded (T36-R20).
+   first (T36-R7). A TV plan with no title comes here too, and can only be kept or discarded (T36-R20). Phase 4's
+   pull request 4 made such a plan answerable, as a show or as a film (`docs/phase4/cuts-and-leftovers.md`).
 2. **Room.** Staging alone is asked for the disc's size plus 2 percent. The library is not asked, since no title is
    chosen yet (T36-R14). Short of room, the job waits in AwaitingSpace with the disc in.
 3. **The copy.** `backup --decrypt disc:0 S:\staging\made-up-1\backup\`. Its output is kept as `backup.txt` in the
@@ -256,7 +257,9 @@ with the execution ruling that amended each. The execution rulings come from the
   numbered file (T36-E25).
 - **T36-R18 (where a title's staged file is).** `staged_dir`.
 - **T36-R19 (the sheet of a copy hold).** Built; T36-E13 adds sentence 21.
-- **T36-R20 (a TV plan).** Kept or discarded only. Not tested by a whole job (see "Known limits").
+- **T36-R20 (a TV plan).** Kept or discarded only. Not tested by a whole job (see "Known limits"). Replaced on
+  2026-12-18 by phase 4's pull request 4, which built its sheet and its whole jobs
+  (`docs/phase4/cuts-and-leftovers.md`).
 - **T36-R21 (fix-after on a copy job).** Widened by T36-E21: a title never extracted takes no role at a later gate
   hold either.
 - **T36-R22 (`cancel`).** The two rows are built.
@@ -484,7 +487,9 @@ The plan's Review Focus, each with its test: a restart between the copy and its 
   as different: a replay of the planner alone does not give the plan the engine posted.
 - **A TV plan in copy mode** is copied and held, and can then only be kept or discarded until phase 4 (T36-R20). Its
   sheet's last line, `ONLY_DISCARD`, ends with "Its rip is kept.", where it is a copy. No whole job tests a TV plan in
-  copy mode: it reaches copy mode only with no title, which needs a new family of scenarios.
+  copy mode: it reaches copy mode only with no title, which needs a new family of scenarios. Phase 4's pull request 4
+  built both on 2026-12-18: such a job is answered as a show or as a film, its answered titles are extracted and
+  filed, and the scenarios `tv-copy-plan`, `tv-copy` and `tv-copy-dvd` test it (`docs/phase4/cuts-and-leftovers.md`).
 - **A DVD is never copied** (T36-R25). MakeMKV 2.1.0 copies a DVD only as one image file, which copy mode as built
   cannot use, and the owner left it so on 2026-12-10 (see "After the merge"). A DVD in copy mode still passes the
   copy's space check for the disc's size first, so it can wait for staging room it does not need.

@@ -192,8 +192,8 @@ fn concatenates(rest: &[i64], groups: &[Group], part: &dyn Fn(&Group) -> bool, u
     false
 }
 
-/// How the kind was decided (8.2's three sources plus the movie default and 8.3 rule 3.1's play-all, after the owner's
-/// own answer, phase 4 design part 10 source 1). Def: T5, phase 4 pull request 3. Use: T7.
+/// How the kind was decided (phase 4 design part 10's four sources, as 8.2 lists them, plus the movie default and 8.3
+/// rule 3.1's play-all). Def: T5, phase 4 pull requests 3 and 4. Use: T7.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KindSource {
@@ -201,6 +201,9 @@ pub enum KindSource {
     /// owner gave a plan made again (T43-R16).
     Owner,
     Discdb,
+    /// One TMDb match on the disc's name that fits the disc's running times (source 3, T44-R9 to R11), used only when
+    /// TheDiscDB has no record of the disc and nothing is pending.
+    TmdbMatch,
     Structure,
     SeasonMarker,
     PlayAll,
@@ -209,9 +212,10 @@ pub enum KindSource {
 
 impl KindSource {
     /// Every source, in the order phase 4 design part 10, 8.2 and 8.3 rule 3.1 name them.
-    pub const ALL: [KindSource; 6] = [
+    pub const ALL: [KindSource; 7] = [
         KindSource::Owner,
         KindSource::Discdb,
+        KindSource::TmdbMatch,
         KindSource::Structure,
         KindSource::SeasonMarker,
         KindSource::PlayAll,
@@ -223,6 +227,7 @@ impl KindSource {
         match self {
             KindSource::Owner => "owner",
             KindSource::Discdb => "discdb",
+            KindSource::TmdbMatch => "tmdb_match",
             KindSource::Structure => "structure",
             KindSource::SeasonMarker => "season_marker",
             KindSource::PlayAll => "play_all",
@@ -244,12 +249,14 @@ impl std::str::FromStr for KindSource {
 }
 
 /// Phase 4 design part 10 and 8.2's decision: the kind of the owner's identity (`owner`, the identity given in review
-/// or a remembered decision's) when there is one; else TheDiscDB's kind when it knows the disc; else Tv when
-/// structure_says_tv or the name has a season marker; else Movie. (Rule 3.1's play-all turns a Movie from the default
-/// into Tv later, in plan::plan, Z4-34.) Def: T5, phase 4 pull request 3. Use: T7.
+/// or a remembered decision's) when there is one; else TheDiscDB's kind when it knows the disc; else the kind of the
+/// one fitting TMDb match (`tmdb_match`, `lookup::kind_match`'s `Fits`; T44-R9); else Tv when structure_says_tv or the
+/// name has a season marker; else Movie. (Rule 3.1's play-all turns a Movie from the default into Tv later, in
+/// plan::plan, Z4-34.) Def: T5, phase 4 pull requests 3 and 4. Use: T7.
 pub fn disc_kind(
     owner: Option<TmdbKind>,
     discdb: Option<&DiscDbRecord>,
+    tmdb_match: Option<TmdbKind>,
     groups: &[Group],
     name: Option<&DiscName>,
 ) -> (Kind, KindSource) {
@@ -258,6 +265,9 @@ pub fn disc_kind(
     }
     if let Some(kind) = discdb.and_then(|record| record.kind()) {
         return (kind, KindSource::Discdb);
+    }
+    if let Some(kind) = tmdb_match {
+        return (Kind::from(kind), KindSource::TmdbMatch);
     }
     if structure_says_tv(groups) {
         return (Kind::Tv, KindSource::Structure);
@@ -720,25 +730,26 @@ mod tests {
     fn thediscdb_states_the_kind_when_it_knows_the_disc() {
         let chernobyl_2 = groups_of(&pinned(CHERNOBYL_2));
         let record = api_record(CHERNOBYL_2_API);
-        assert_eq!(disc_kind(None, Some(&record), &chernobyl_2, None), (Kind::Tv, KindSource::Discdb));
+        assert_eq!(disc_kind(None, Some(&record), None, &chernobyl_2, None), (Kind::Tv, KindSource::Discdb));
         // TheDiscDB's kind wins over the structure: a movie record with a TV-shaped disc is a movie.
         let movie = api_record(JOHN_WICK_UHD_API);
         let chernobyl_1 = groups_of(&pinned(CHERNOBYL_1));
-        assert_eq!(disc_kind(None, Some(&movie), &chernobyl_1, None), (Kind::Movie, KindSource::Discdb));
+        assert_eq!(disc_kind(None, Some(&movie), None, &chernobyl_1, None), (Kind::Movie, KindSource::Discdb));
         let firefly = api_record(FIREFLY_1_API);
         let firefly_1 = groups_of(&pinned(FIREFLY_1));
-        assert_eq!(disc_kind(None, Some(&firefly), &firefly_1, None), (Kind::Tv, KindSource::Discdb));
+        assert_eq!(disc_kind(None, Some(&firefly), None, &firefly_1, None), (Kind::Tv, KindSource::Discdb));
     }
 
     #[test]
     fn without_thediscdb_three_episode_length_groups_make_a_tv_disc() {
         let chernobyl_1 = groups_of(&pinned(CHERNOBYL_1));
-        assert_eq!(disc_kind(None, None, &chernobyl_1, None), (Kind::Tv, KindSource::Structure));
+        assert_eq!(disc_kind(None, None, None, &chernobyl_1, None), (Kind::Tv, KindSource::Structure));
         // The pinned form has no media, so it states no kind and the structure decides.
         let pinned_form = pinned_record(CHERNOBYL_1_PINNED_JSON);
         assert_eq!(pinned_form.kind(), None);
-        assert_eq!(disc_kind(None, Some(&pinned_form), &chernobyl_1, None), (Kind::Tv, KindSource::Structure));
-        assert_eq!(disc_kind(None, None, &groups_of(&pinned(FIREFLY_2)), None), (Kind::Tv, KindSource::Structure));
+        assert_eq!(disc_kind(None, Some(&pinned_form), None, &chernobyl_1, None), (Kind::Tv, KindSource::Structure));
+        let firefly_2 = groups_of(&pinned(FIREFLY_2));
+        assert_eq!(disc_kind(None, None, None, &firefly_2, None), (Kind::Tv, KindSource::Structure));
     }
 
     #[test]
@@ -746,10 +757,10 @@ mod tests {
         let office = disc_name(None, Some("EXAMPLE SHOW S3D3")).expect("a name");
         assert!(office.season_marker);
         let john_wick = groups_of(&pinned(JOHN_WICK_UHD));
-        assert_eq!(disc_kind(None, None, &john_wick, Some(&office)), (Kind::Tv, KindSource::SeasonMarker));
+        assert_eq!(disc_kind(None, None, None, &john_wick, Some(&office)), (Kind::Tv, KindSource::SeasonMarker));
         // The structure is looked at first.
         let chernobyl_1 = groups_of(&pinned(CHERNOBYL_1));
-        assert_eq!(disc_kind(None, None, &chernobyl_1, Some(&office)), (Kind::Tv, KindSource::Structure));
+        assert_eq!(disc_kind(None, None, None, &chernobyl_1, Some(&office)), (Kind::Tv, KindSource::Structure));
     }
 
     #[test]
@@ -757,7 +768,7 @@ mod tests {
         let hugo = disc_name(None, Some("HUGO_S3D")).expect("a name");
         assert!(!hugo.season_marker);
         let john_wick = groups_of(&pinned(JOHN_WICK_UHD));
-        assert_eq!(disc_kind(None, None, &john_wick, Some(&hugo)), (Kind::Movie, KindSource::Default));
+        assert_eq!(disc_kind(None, None, None, &john_wick, Some(&hugo)), (Kind::Movie, KindSource::Default));
     }
 
     #[test]
@@ -765,18 +776,18 @@ mod tests {
         let name = disc_name(None, Some("CHERNOBYL_D2")).expect("a name");
         assert!(!name.season_marker);
         let chernobyl_2 = groups_of(&pinned(CHERNOBYL_2));
-        assert_eq!(disc_kind(None, None, &chernobyl_2, Some(&name)), (Kind::Movie, KindSource::Default));
-        assert_eq!(disc_kind(None, None, &chernobyl_2, None), (Kind::Movie, KindSource::Default));
+        assert_eq!(disc_kind(None, None, None, &chernobyl_2, Some(&name)), (Kind::Movie, KindSource::Default));
+        assert_eq!(disc_kind(None, None, None, &chernobyl_2, None), (Kind::Movie, KindSource::Default));
         let firefly = disc_name(None, Some("FIREFLY_D1")).expect("a name");
         let firefly_1 = groups_of(&pinned(FIREFLY_1));
-        assert_eq!(disc_kind(None, None, &firefly_1, Some(&firefly)), (Kind::Movie, KindSource::Default));
+        assert_eq!(disc_kind(None, None, None, &firefly_1, Some(&firefly)), (Kind::Movie, KindSource::Default));
     }
 
     #[test]
     fn kind_sources_spell_themselves_as_the_spec_does() {
         assert_eq!(
             KindSource::ALL.map(KindSource::as_str),
-            ["owner", "discdb", "structure", "season_marker", "play_all", "default"]
+            ["owner", "discdb", "tmdb_match", "structure", "season_marker", "play_all", "default"]
         );
         for source in KindSource::ALL {
             assert_eq!(serde_json::to_string(&source).unwrap(), format!("\"{}\"", source.as_str()));
@@ -817,15 +828,21 @@ mod tests {
     fn the_owners_kind_comes_before_thediscdb_and_structure() {
         let series = record_of_type("Series");
         let episodes = groups_of_minutes(&[44, 44, 44]);
-        assert_eq!(disc_kind(None, Some(&series), &episodes, None), (Kind::Tv, KindSource::Discdb));
-        assert_eq!(disc_kind(Some(TmdbKind::Movie), Some(&series), &episodes, None), (Kind::Movie, KindSource::Owner));
+        assert_eq!(disc_kind(None, Some(&series), None, &episodes, None), (Kind::Tv, KindSource::Discdb));
+        assert_eq!(
+            disc_kind(Some(TmdbKind::Movie), Some(&series), None, &episodes, None),
+            (Kind::Movie, KindSource::Owner)
+        );
         let film = groups_of_minutes(&[120]);
-        assert_eq!(disc_kind(None, None, &film, None), (Kind::Movie, KindSource::Default));
-        assert_eq!(disc_kind(Some(TmdbKind::Tv), None, &film, None), (Kind::Tv, KindSource::Owner));
+        assert_eq!(disc_kind(None, None, None, &film, None), (Kind::Movie, KindSource::Default));
+        assert_eq!(disc_kind(Some(TmdbKind::Tv), None, None, &film, None), (Kind::Tv, KindSource::Owner));
         // A season marker gives way to the owner as well.
         let marked = disc_name(None, Some("MADE_UP_SHOW_S2_D1")).expect("a name");
         assert!(marked.season_marker);
-        assert_eq!(disc_kind(Some(TmdbKind::Movie), None, &film, Some(&marked)), (Kind::Movie, KindSource::Owner));
+        assert_eq!(
+            disc_kind(Some(TmdbKind::Movie), None, None, &film, Some(&marked)),
+            (Kind::Movie, KindSource::Owner)
+        );
     }
 
     #[test]
@@ -833,13 +850,42 @@ mod tests {
         let episodes = groups_of_minutes(&[44, 44, 44]);
         let film = groups_of_minutes(&[120]);
         let marked = disc_name(None, Some("MADE_UP_SHOW_S2_D1")).expect("a name");
-        assert_eq!(disc_kind(None, Some(&record_of_type("Movie")), &episodes, None), (Kind::Movie, KindSource::Discdb));
-        assert_eq!(disc_kind(None, Some(&record_of_type("Series")), &film, None), (Kind::Tv, KindSource::Discdb));
-        assert_eq!(disc_kind(None, None, &episodes, None), (Kind::Tv, KindSource::Structure));
-        assert_eq!(disc_kind(None, None, &film, Some(&marked)), (Kind::Tv, KindSource::SeasonMarker));
-        assert_eq!(disc_kind(None, None, &film, None), (Kind::Movie, KindSource::Default));
+        let movie = record_of_type("Movie");
+        assert_eq!(disc_kind(None, Some(&movie), None, &episodes, None), (Kind::Movie, KindSource::Discdb));
+        assert_eq!(disc_kind(None, Some(&record_of_type("Series")), None, &film, None), (Kind::Tv, KindSource::Discdb));
+        assert_eq!(disc_kind(None, None, None, &episodes, None), (Kind::Tv, KindSource::Structure));
+        assert_eq!(disc_kind(None, None, None, &film, Some(&marked)), (Kind::Tv, KindSource::SeasonMarker));
+        assert_eq!(disc_kind(None, None, None, &film, None), (Kind::Movie, KindSource::Default));
         // PlayAll is given by `plan::plan`'s rule 3.1, never by `disc_kind`.
-        assert_eq!(disc_kind(None, None, &groups_of_minutes(&[44, 44, 88]), None), (Kind::Movie, KindSource::Default));
+        let with_play_all = groups_of_minutes(&[44, 44, 88]);
+        assert_eq!(disc_kind(None, None, None, &with_play_all, None), (Kind::Movie, KindSource::Default));
+    }
+
+    #[test]
+    fn a_fitting_tmdb_match_comes_after_the_owner_and_thediscdb_and_before_structure_and_the_name() {
+        // Phase 4 design part 10, source 3 (T44-R9): the match's kind is the disc's when the owner and TheDiscDB give
+        // none, and it names itself also where structure would have said the same.
+        let episodes = groups_of_minutes(&[44, 44, 44]);
+        let film = groups_of_minutes(&[120]);
+        let marked = disc_name(None, Some("MADE_UP_SHOW_S2_D1")).expect("a name");
+        let (movie, series) = (record_of_type("Movie"), record_of_type("Series"));
+        let film_match = Some(TmdbKind::Movie);
+        let show_match = Some(TmdbKind::Tv);
+        assert_eq!(
+            disc_kind(Some(TmdbKind::Tv), None, film_match, &film, None),
+            (Kind::Tv, KindSource::Owner)
+        );
+        assert_eq!(disc_kind(None, Some(&series), film_match, &film, None), (Kind::Tv, KindSource::Discdb));
+        assert_eq!(disc_kind(None, Some(&movie), show_match, &episodes, None), (Kind::Movie, KindSource::Discdb));
+        assert_eq!(disc_kind(None, None, film_match, &episodes, None), (Kind::Movie, KindSource::TmdbMatch));
+        assert_eq!(disc_kind(None, None, film_match, &film, Some(&marked)), (Kind::Movie, KindSource::TmdbMatch));
+        assert_eq!(disc_kind(None, None, film_match, &film, None), (Kind::Movie, KindSource::TmdbMatch));
+        assert_eq!(disc_kind(None, None, show_match, &film, None), (Kind::Tv, KindSource::TmdbMatch));
+        assert_eq!(disc_kind(None, None, show_match, &episodes, None), (Kind::Tv, KindSource::TmdbMatch));
+        // A TheDiscDB record that states no kind gives way to the match, as it gives way to structure.
+        let pinned_form = pinned_record(CHERNOBYL_1_PINNED_JSON);
+        let given = disc_kind(None, Some(&pinned_form), film_match, &episodes, None);
+        assert_eq!(given, (Kind::Movie, KindSource::TmdbMatch));
     }
 
     #[test]

@@ -17,6 +17,7 @@ use common::{
 use lazymkv_core::ipc::Reply;
 use lazymkv_core::job::{Event, Held, State};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+use lazymkv_core::plan::KindSource;
 use lazymkv_core::record::TuningCopy;
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::{answers_of, ReviewDoc};
@@ -191,6 +192,80 @@ fn a_lookup_pending_job_compares_its_identity_only_through_the_relays_words() {
         compared(&h, &id, &plan, &decided, &[KEY]),
         (0, format!("{pending}\ncompare-job: no difference\n"), String::new())
     );
+}
+
+/// The relayed `plan` run again by the real `lazymkv-dev` on the job folder with `words` (the relay's words) minus
+/// `--planned` and its value, parsed.
+fn replayed_without_planned(h: &Harness, id: &str, words: &[String]) -> Value {
+    let at = words.iter().position(|word| word == "--planned").expect("the relay's words hold --planned");
+    let mut bare = words.to_vec();
+    bare.drain(at..=at + 1);
+    let ctx = Ctx::for_test(&h.job_dir(id));
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = lazymkv_dev::dispatch(&ctx, &bare, &mut out, &mut err);
+    assert_eq!((code, String::from_utf8(err).unwrap()), (0, String::new()), "{bare:?}");
+    serde_json::from_slice(&out).unwrap()
+}
+
+/// What a plan's JSON says of the kind's TMDb match: the kind's source, the mark and the fit.
+fn match_of(plan: &Value) -> (Value, bool, bool) {
+    let set = |key: &str| plan["evidence"][key].as_bool().unwrap_or(false);
+    (plan["kind_source"].clone(), set("kind_lookup_pending"), set("kind_match_fit"))
+}
+
+/// T44-R15, T44-E2 (Z4-33): the kind of `movie-direct`'s one-title disc comes from structure and the one fitting TMDb
+/// match. Planned with nothing pending the match is read: `tmdb_match`, the fit recorded, no mark, and the replay
+/// (which holds `--planned`) agrees. Planned while the TMDb record's first answer timed out the match could not be
+/// read: the job's plan has the earlier source and the mark; the late answer then arrives with a clean word, so the
+/// replay's own flags say nothing is pending. The relayed plan, told by `--planned`, follows the plan (same source, the
+/// mark, no fit) and `compare-job` finds no difference (it compares only the identity of such a job, so the kind is
+/// asserted on the plan's JSON); the same replay without `--planned` reads the match, so only `--planned` makes the
+/// replay follow the plan.
+#[test]
+fn a_replay_follows_the_plans_record_of_a_kind_lookup_that_was_pending() {
+    let planned_words = |h: &Harness, id: &str, words: &[String]| {
+        let state = h.job_dir(id).join("state.json").display().to_string();
+        let at = words.iter().position(|word| word == "--planned");
+        assert_eq!(at.map(|at| &words[at + 1]), Some(&state), "{words:?}");
+    };
+    let (h, id) = filed_with_copy(&[], "Filed");
+    let record = h.record(&id).plan.expect("a plan");
+    assert_eq!(
+        (record.kind_source, record.evidence.kind_lookup_pending, record.evidence.kind_match_fit),
+        (KindSource::TmdbMatch, false, true)
+    );
+    let (plan, decided) = outputs(&h, &id, &[KEY]);
+    let (saved_plan, words) = saved(&h, &id, &["plan", "--job", &id], "again-plan.json");
+    let value: Value = serde_json::from_slice(&fs::read(&saved_plan).unwrap()).unwrap();
+    assert_eq!(match_of(&value["plan"]), (json!("tmdb_match"), false, true));
+    planned_words(&h, &id, &words);
+    assert_eq!(compared(&h, &id, &plan, &decided, &[KEY]), no_difference());
+
+    let h = harness(&["movie-direct-record-late"]);
+    h.scan_waits_for_lookups(false);
+    let (h, id) = settled(h, "Filed");
+    let record = h.record(&id).plan.expect("a plan");
+    assert_eq!(
+        (record.kind_source, record.evidence.kind_lookup_pending, record.evidence.kind_match_fit),
+        (KindSource::Default, true, false),
+        "the job was planned while the record was late"
+    );
+    let status = fs::read_to_string(h.job_dir(&id).join("lookup-status.txt")).unwrap();
+    assert!(!status.contains("timeout") && status.contains("tmdb"), "the late answer arrived cleanly: {status}");
+    assert!(h.job_dir(&id).join("tmdb-record.json").is_file() || h.job_dir(&id).join("tmdb.json").is_file());
+    let (plan, decided) = outputs(&h, &id, &[KEY]);
+    let value: Value = serde_json::from_slice(&fs::read(&plan).unwrap()).unwrap();
+    assert_eq!(match_of(&value["plan"]), (json!("default"), true, false), "the replay follows the plan's record");
+    let words = only_words(&decided).to_vec();
+    planned_words(&h, &id, &words);
+    let pending = "the job was planned with a lookup pending: only the plan's identity is compared (design part 12.7)";
+    assert_eq!(
+        compared(&h, &id, &plan, &decided, &[KEY]),
+        (0, format!("{pending}\ncompare-job: no difference\n"), String::new())
+    );
+    let (_, plan_words) = saved(&h, &id, &["plan", "--job", &id], "again-plan-2.json");
+    let bare = replayed_without_planned(&h, &id, &plan_words);
+    assert_eq!(match_of(&bare["plan"]), (json!("tmdb_match"), false, true), "without --planned the replay reads the match");
 }
 
 /// A job held with two English subtitle streams, reviewed with an answer for one track (no collision answer: a replay
@@ -581,4 +656,37 @@ fn a_copy_with_hash_errors_differs_only_in_its_decision_reviews_and_disposition(
     let pointers = ["reviews", "disposition"].map(|name| format!("decide {KEY}: /decision/decision/{name}"));
     assert!(differences.iter().all(|line| pointers.iter().any(|at| line.starts_with(at.as_str()))), "{out}");
     assert!(pointers.iter().all(|at| differences.iter().any(|line| line.starts_with(at.as_str()))), "{out}");
+}
+
+/// Where parts B and C of phase 4 pull request 4 meet: the TV disc copied whole (`common::tv_harness`'s stack, with
+/// the stand-in lazymkvctl), answered at its copy hold with the show, season 1 and the sheet's three suggestions as
+/// engine_copy.rs's first whole job answers it, and filed as three episodes. The relayed `plan --job` and `decide
+/// --job --title` of the three episode titles agree with the job's own: `compare-job` finds no difference.
+#[test]
+fn a_tv_disc_copied_whole_and_filed_as_three_episodes_compares_with_no_difference() {
+    let scenarios = ["movie-direct", "tv-copy-plan", "tv-copy", "command-relay"];
+    let settings = json!({"keep_tuning_evidence": true, "drive_settle_s": 0, "drive_ready_timeout_s": 1,
+                          "direct_candidates_max": 0});
+    let h = Harness::with_shows(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &scenarios, settings);
+    let id = common::tv_held(&h);
+    let episode = |title: u32, number: u32| {
+        json!({"title": title, "role": "episodes", "season": 1, "episodes": [number]})
+    };
+    let overrides = json!({"identity": common::SKETCHES, "season": 1,
+                           "titles": [episode(1, 1), episode(2, 2), episode(0, 3)]});
+    let mut c = client(&h);
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": overrides}));
+    wait_filed(&h, &id);
+    drop(c);
+    let h = settled_as(h, &id, "Filed");
+    assert_eq!(common::files_under(&h.shows()), common::three_episodes());
+    let keys = common::EPISODE_KEYS;
+    let (plan, decided) = outputs(&h, &id, &keys);
+    let saved: Value = serde_json::from_slice(&fs::read(&plan).unwrap()).unwrap();
+    assert_eq!((saved.pointer("/plan/kind"), saved.pointer("/plan/mode")), (Some(&json!("tv")), Some(&json!("copy"))));
+    let (code, out, err) = compared(&h, &id, &plan, &decided, &keys);
+    let not_compared: Vec<String> =
+        common::CLIP_KEYS.iter().map(|key| format!("not compared: title {key} has no decide.json")).collect();
+    let lines: Vec<&str> = out.lines().filter(|line| !not_compared.iter().any(|clip| clip == line)).collect();
+    assert_eq!((code, err.as_str(), lines), (0, "", vec!["compare-job: no difference"]), "{out}");
 }

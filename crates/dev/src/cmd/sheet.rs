@@ -568,6 +568,8 @@ SINFO:0,3,6,0,"PGS"
                 discdb_matches: vec![],
                 runtime: RuntimeFacts::default(),
                 sentences: vec![],
+                kind_lookup_pending: false,
+                kind_match_fit: false,
             },
         };
         JobRecord {
