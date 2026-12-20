@@ -1172,11 +1172,15 @@ mod tests {
         assert_eq!(status("policy.mitigations", vec![("contained", ran(on))]), Pass);
         let off = "PROBE policies ok 0 child=1 extension=0 remote=1 lowlabel=1";
         assert_eq!(status("policy.mitigations", vec![("contained", ran(off))]), Fail);
-        let handles = |n: i64| {
-            vec![("contained", ran(&format!("PROBE handles ok 0 n={n} disk={n} char=0 pipe=0 cwd=1")))]
-        };
-        assert_eq!(status("handles", handles(0)), Pass);
-        assert_eq!(status("handles", handles(2)), Fail);
+        // `via=` and `strict=` are for the record: every pair of them judges alike.
+        for record in ["via=list strict=0", "via=list strict=3", "via=walk strict=e87"] {
+            let handles = |n: i64| {
+                let line = format!("PROBE handles ok 0 n={n} disk={n} char=0 pipe=0 cwd=1 {record}");
+                vec![("contained", ran(&line))]
+            };
+            assert_eq!(status("handles", handles(0)), Pass, "{record}");
+            assert_eq!(status("handles", handles(2)), Fail, "{record}");
+        }
         assert_eq!(status("env.temp", vec![("contained", ran("PROBE env ok 0 n=40 inside=1"))]), Pass);
         assert_eq!(status("env.temp", vec![("contained", ran("PROBE env ok 0 n=40 inside=0"))]), Fail);
         let echoed = launched(EXIT, FileState::Lines(s(&["a b", "c\"d", "e\\", ""])));
@@ -1385,13 +1389,16 @@ mod tests {
         assert_eq!(m("check_extension_points"), Pass);
         assert_eq!(m("check_image_load"), Pass);
         assert_eq!(m("check_child_ban"), Fail);
-        let leak = |word: &str, n: i64| {
-            let sb = format!("SBRUN rc=0 cause=exit seconds=1.0 peak_mb=3 left=0 left_out={word}");
-            launched(&sb, FileState::Lines(s(&[&format!("PROBE handles ok 0 n={n} disk={n} char=0 pipe=0 cwd=1")])))
-        };
-        assert_eq!(status("left_out.handles", vec![("contained", leak("handles", 2))]), Pass);
-        assert_eq!(status("left_out.handles", vec![("contained", leak("job", 2))]), Fail);
-        assert_eq!(status("left_out.handles", vec![("contained", leak("handles", 0))]), Fail);
+        for record in ["via=list strict=0", "via=list strict=3", "via=walk strict=e87"] {
+            let leak = |word: &str, n: i64| {
+                let sb = format!("SBRUN rc=0 cause=exit seconds=1.0 peak_mb=3 left=0 left_out={word}");
+                let line = format!("PROBE handles ok 0 n={n} disk={n} char=0 pipe=0 cwd=1 {record}");
+                launched(&sb, FileState::Lines(s(&[&line])))
+            };
+            assert_eq!(status("left_out.handles", vec![("contained", leak("handles", 2))]), Pass, "{record}");
+            assert_eq!(status("left_out.handles", vec![("contained", leak("job", 2))]), Fail, "{record}");
+            assert_eq!(status("left_out.handles", vec![("contained", leak("handles", 0))]), Fail, "{record}");
+        }
         let station = launched(
             "SBRUN rc=0 cause=exit seconds=1.0 peak_mb=3 left=0 left_out=station",
             FileState::Lines(s(&["PROBE winsta ok 0 interactive=1 open_sta=ok open_desk=ok"])),

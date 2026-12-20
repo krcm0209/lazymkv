@@ -4,9 +4,10 @@
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 
+use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessHandleInformation};
 use windows_sys::Win32::Foundation::{
     ERROR_BROKEN_PIPE, ERROR_ENVVAR_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_DATA, ERROR_INVALID_HANDLE,
-    ERROR_INVALID_SID, HANDLE, INVALID_HANDLE_VALUE, UNICODE_STRING,
+    ERROR_INVALID_SID, HANDLE, INVALID_HANDLE_VALUE, STATUS_INFO_LENGTH_MISMATCH, STATUS_NO_MEMORY, UNICODE_STRING,
 };
 use windows_sys::Win32::Security::{
     CreateWellKnownSid, EqualSid, GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation,
@@ -25,7 +26,7 @@ use windows_sys::Win32::System::Environment::{GetCurrentDirectoryW, GetEnvironme
 use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
 use windows_sys::Win32::System::Threading::{
     GetProcessMitigationPolicy, OpenProcessToken, ProcessChildProcessPolicy, ProcessExtensionPointDisablePolicy,
-    ProcessImageLoadPolicy, PROCESS_MITIGATION_POLICY,
+    ProcessImageLoadPolicy, ProcessStrictHandleCheckPolicy, PROCESS_MITIGATION_POLICY,
 };
 
 use super::{clear_error, last_error, now_ms, or, same_ignoring_case, sleep_ms, this_process, until_nul, z, zs, Handle};
@@ -152,9 +153,107 @@ fn is_working_folder(h: HANDLE, wf: &WorkingFolder) -> bool {
     !hp.is_empty() && same_ignoring_case(&hp, &wf.path)
 }
 
-/// `handles`: the file, pipe and character handles open at start beyond the three standard ones, found by walking the
-/// handle values 4 to 0x20000. The one handle on the working folder is reported apart (`cwd=1`) and not counted.
+/// One entry of the process's handle list, as `NtQueryInformationProcess` answers class 51
+/// (`ProcessHandleInformation`): the layout of `PROCESS_HANDLE_TABLE_ENTRY_INFO` in Microsoft's Windows Driver Kit
+/// header ntpsapi.h, which windows-sys does not declare. On 64-bit Windows: the handle value, two pointer-sized
+/// counts, then four 32-bit words (40 bytes). Only the handle value is read.
+#[repr(C)]
+struct HandleEntry {
+    value: HANDLE,
+    _handle_count: usize,
+    _pointer_count: usize,
+    _granted_access: u32,
+    _object_type_index: u32,
+    _handle_attributes: u32,
+    _reserved: u32,
+}
+
+/// The head of `PROCESS_HANDLE_SNAPSHOT_INFORMATION` (ntpsapi.h, as above): the number of handles and a reserved
+/// pointer-sized field; the entries follow at once, one `HandleEntry` per handle.
+#[repr(C)]
+struct HandleSnapshot {
+    count: usize,
+    _reserved: usize,
+    first: [HandleEntry; 0],
+}
+
+/// The first size asked for the handle list, in bytes, and the most it may grow to.
+const HANDLE_LIST_FIRST: usize = 64 * 1024;
+const HANDLE_LIST_MOST: usize = 64 * 1024 * 1024;
+
+/// The values of every handle this process holds, as Windows lists them; the status when Windows refuses the question
+/// (or the list would outgrow `HANDLE_LIST_MOST`). The buffer grows while the answer is `STATUS_INFO_LENGTH_MISMATCH`.
+fn handle_list() -> Result<Vec<HANDLE>, i32> {
+    let mut size = HANDLE_LIST_FIRST;
+    loop {
+        let mut words: Vec<u64> = Vec::new();
+        if words.try_reserve_exact(size.div_ceil(8)).is_err() {
+            return Err(STATUS_NO_MEMORY);
+        }
+        words.resize(size.div_ceil(8), 0u64);
+        let len = u32::try_from(words.len() * 8).map_err(|_| STATUS_NO_MEMORY)?;
+        let mut need = 0u32;
+        let at = words.as_mut_ptr().cast::<c_void>();
+        // SAFETY: the pseudo-handle names this process; `at` holds `len` bytes, aligned to 8, and receives the list;
+        // `need` receives the length Windows wants.
+        let st = unsafe { NtQueryInformationProcess(this_process(), ProcessHandleInformation, at, len, &mut need) };
+        if st == STATUS_INFO_LENGTH_MISMATCH {
+            let next = (need as usize).max(size * 2).saturating_add(4096);
+            if next > HANDLE_LIST_MOST {
+                return Err(st);
+            }
+            size = next;
+            continue;
+        }
+        if st < 0 {
+            return Err(st);
+        }
+        let head = words.as_ptr().cast::<HandleSnapshot>();
+        // SAFETY: the buffer holds a PROCESS_HANDLE_SNAPSHOT_INFORMATION, which starts with `HandleSnapshot`.
+        let count = unsafe { (*head).count };
+        let room = (len as usize - std::mem::size_of::<HandleSnapshot>()) / std::mem::size_of::<HandleEntry>();
+        if count > room {
+            return Err(STATUS_INFO_LENGTH_MISMATCH);
+        }
+        // SAFETY: as above; the entries follow the head inside the buffer.
+        let first = unsafe { std::ptr::addr_of!((*head).first) }.cast::<HandleEntry>();
+        let mut values = Vec::with_capacity(count);
+        for i in 0..count {
+            // SAFETY: the buffer holds `count` entries from `first` (checked against its room above).
+            values.push(unsafe { (*first.add(i)).value });
+        }
+        return Ok(values);
+    }
+}
+
+/// The handle values 4 to 0x20000, the walk used only when Windows refuses to list the handles. A value that is no
+/// open handle is asked about too, which raises an exception in a process whose strict handle check is on.
+fn handle_walk() -> Vec<HANDLE> {
+    (4usize..=0x20000).step_by(4).map(|v| v as HANDLE).collect()
+}
+
+/// The process's own strict handle check policy (`ProcessStrictHandleCheckPolicy`), its flags as lower-case hex, or
+/// `e<code>` when it cannot be read.
+fn strict_policy() -> String {
+    let mut flags = 0u32;
+    // SAFETY: the pseudo-handle names this process; `flags` is the policy's four bytes, the length passed.
+    let ok = unsafe {
+        GetProcessMitigationPolicy(this_process(), ProcessStrictHandleCheckPolicy, (&mut flags as *mut u32).cast(), 4)
+    };
+    if ok == 0 {
+        return format!("e{}", last_error());
+    }
+    format!("{flags:x}")
+}
+
+/// `handles`: the file, pipe and character handles open at start beyond the three standard ones. The handles asked
+/// about are those Windows lists for the process (`via=list`, class 51), so no value that is no open handle is
+/// referred to and the count is not limited to values up to 0x20000; only when Windows refuses to list them are the
+/// values 4 to 0x20000 walked (`via=walk`). The one handle on the working folder is reported apart (`cwd=1`) and not
+/// counted. `strict=` is the process's strict handle check policy, read before the handles are counted; it and
+/// `via=` are for the record and judge nothing.
 pub(crate) fn handles() -> Report {
+    let strict = strict_policy();
     let dot = zs(".");
     let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
     let (access, flags) = (FILE_READ_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS);
@@ -173,12 +272,16 @@ pub(crate) fn handles() -> Report {
         // SAFETY: GetStdHandle takes a constant and returns the process's handle (not owned here, never closed).
         unsafe { GetStdHandle(which) }
     });
+    let (values, via) = match handle_list() {
+        Ok(v) => (v, "list"),
+        Err(_) => (handle_walk(), "walk"),
+    };
     let (mut disk, mut chr, mut pipe) = (0i64, 0i64, 0i64);
     let mut skipped = false;
-    for v in (4usize..=0x20000).step_by(4) {
-        let h = v as HANDLE;
+    for h in values {
         clear_error();
-        // SAFETY: GetFileType only asks about the value; a value that is no handle of a file kind answers unknown.
+        // SAFETY: GetFileType only asks about the value (on the list's path an open handle of this process); a
+        // handle that is not of a file kind answers unknown.
         let kind = unsafe { GetFileType(h) };
         if kind != FILE_TYPE_DISK && kind != FILE_TYPE_CHAR && kind != FILE_TYPE_PIPE {
             continue;
@@ -196,7 +299,7 @@ pub(crate) fn handles() -> Report {
             _ => pipe += 1,
         }
     }
-    let extra = format!("disk={disk} char={chr} pipe={pipe} cwd={}", u8::from(skipped));
+    let extra = format!("disk={disk} char={chr} pipe={pipe} cwd={} via={via} strict={strict}", u8::from(skipped));
     Report::ok_with(Some(disk + chr + pipe), extra)
 }
 

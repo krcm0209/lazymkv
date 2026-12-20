@@ -238,6 +238,14 @@ mod windows {
         let num = |k: &str| field(&line, k).and_then(|v| v.parse::<i64>().ok()).unwrap_or_else(|| panic!("{line}"));
         assert_eq!(num("n"), num("disk") + num("char") + num("pipe"), "{line}");
         assert!(matches!(field(&line, "cwd"), Some("0" | "1")), "{line}");
+        // An ordinary process may list its own handles, so the walk is never taken here.
+        assert_eq!(field(&line, "via"), Some("list"), "{line}");
+        let strict = field(&line, "strict").unwrap_or_else(|| panic!("{line}"));
+        let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+        assert!(!strict.is_empty() && strict.bytes().all(hex), "{line}");
+        let order = ["disk=", " char=", " pipe=", " cwd=", " via=", " strict="];
+        let at: Vec<usize> = order.iter().map(|k| line.find(k).unwrap_or_else(|| panic!("{line}"))).collect();
+        assert!(at.windows(2).all(|w| w[0] < w[1]), "{line}");
         assert!(line.ends_with('\n') && line.lines().count() == 1);
     }
 
