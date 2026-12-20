@@ -5,7 +5,7 @@
 mod win;
 
 // The three modules below hold the launcher's rules that need no Windows call. `run` does not use them yet: the
-// task that wires the run, the set-up and the tear-down to them removes these allowances.
+// Task 5, which wires the run, the set-up and the tear-down to them, removes these allowances.
 #[allow(dead_code)]
 pub(crate) mod args;
 #[allow(dead_code)]

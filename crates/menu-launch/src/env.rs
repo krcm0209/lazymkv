@@ -20,6 +20,10 @@ pub const COMMAND_LINE_LIMIT: usize = 32_768;
 /// The two paths inside `JAVA_TOOL_OPTIONS` are in double quotes (a path cannot hold one).
 pub fn block(req: &EnvRequest) -> Result<Vec<u16>, Reason> {
     let (s, p, j, r) = (&req.session, &req.programs, &req.java_home, &req.system_root);
+    // A double quote would end the quoting in the options: refuse it here, whatever the caller checked.
+    if [s, p, j, r].iter().any(|v| v.contains('"')) {
+        return Err(Reason::Character);
+    }
     let options = format!(
         "-XX:-UsePerfData -XX:+DisableAttachMechanism -Djava.io.tmpdir=\"{s}\\tmp\" -Duser.home=\"{s}\\home\" \
          -Dfile.encoding=UTF-8 -Dsun.jnu.encoding=UTF-8"
@@ -174,6 +178,21 @@ mod tests {
         let ok = "a".repeat(longest);
         assert!(options_len(&ok) <= 1000 && options_len(&ok) >= 999);
         assert_eq!(block(&req(&format!("{ok}a"))).unwrap_err(), Reason::Length);
+    }
+
+    #[test]
+    fn a_double_quote_in_any_path_is_refused() {
+        for i in 0..4 {
+            let mut r = req(r"C:\S");
+            let bad = r#"C:\a"b"#.to_string();
+            match i {
+                0 => r.session = bad,
+                1 => r.programs = bad,
+                2 => r.java_home = bad,
+                _ => r.system_root = bad,
+            }
+            assert_eq!(block(&r).unwrap_err(), Reason::Character);
+        }
     }
 
     #[test]
