@@ -258,13 +258,15 @@ fn change(object: HANDLE, object_kind: SE_OBJECT_TYPE, kind: Kind, op: Op, who: 
     if unsafe { GetSecurityDescriptorControl(r.descriptor, &mut control, &mut revision) } == 0 {
         return Err(failed("GetSecurityDescriptorControl"));
     }
-    if r.dacl.is_null() {
+    // SAFETY: GetSecurityInfo wrote `r.dacl` as null or as a pointer to the valid list inside `r.descriptor`, which
+    // `r` keeps allocated until the end of this function.
+    let Some(dacl) = (unsafe { r.dacl.as_ref() }) else {
         // No access list at all: everyone may do anything. Nothing to take off; never grant into that.
         return match op {
             Op::Strip => Ok(0),
             _ => Err(Failure { call: "null_dacl", error: ERROR_INVALID_ACL }),
         };
-    }
+    };
     let info = size_info(r.dacl)?;
     let room = 3 * (size_of::<ACCESS_ALLOWED_ACE>() + SECURITY_MAX_SID_SIZE as usize);
     // An access list's size is counted in 16 bits and its entries are DWORD-aligned.
@@ -275,8 +277,7 @@ fn change(object: HANDLE, object_kind: SE_OBJECT_TYPE, kind: Kind, op: Op, who: 
     }
     let mut words = vec![0u32; size / 4];
     let acl = words.as_mut_ptr() as *mut ACL;
-    // SAFETY: `r.dacl` points at a valid list whose header is readable.
-    let acl_revision = u32::from(unsafe { (*r.dacl).AclRevision });
+    let acl_revision = u32::from(dacl.AclRevision);
     // SAFETY: `words` holds `size` bytes, the length passed, aligned to 4 as a list needs.
     if unsafe { InitializeAcl(acl, size as u32, acl_revision) } == 0 {
         return Err(failed("InitializeAcl"));
