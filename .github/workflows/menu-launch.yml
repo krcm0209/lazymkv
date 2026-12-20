@@ -250,7 +250,12 @@ jobs:
             cat "$temp/setup-err.txt"
           fi
           ok='^SBRUN setup ok profile=1 removed_folder=[0-9]+ removed_key=[0-9]+ sid=(S-1-15-2(-[0-9]+){7})$'
-          refused='^SBRUN setup failed call=[A-Za-z0-9_]+ error=[0-9]+$'
+          refused='^SBRUN setup failed call=([A-Za-z0-9_]+) error=[0-9]+$'
+          # call=panic is the launcher's own fault and call=test_build a test build's refusal; neither is Windows.
+          if [[ $line =~ $refused ]] && [[ ${BASH_REMATCH[1]} == panic || ${BASH_REMATCH[1]} == test_build ]]; then
+            echo "::error::the launcher's set-up stopped on its own fault, not on Windows refusing a call: $line"
+            exit 1
+          fi
           if [ "$status" -eq 70 ] && [ ! -s "$temp/setup-err.txt" ] && [[ $line =~ $refused ]]; then
             printf '%s\n' "$line" > "$temp/answer-line.txt"
             echo "ok=no" >> "$GITHUB_OUTPUT"
@@ -268,7 +273,7 @@ jobs:
       # The try launches one contained probe that reads its own token. It prints one line and ends 0 whatever the
       # answer; any other status is a mistake of this workflow's and fails the job. Its line is yes, or no only when
       # the launcher's set-up of the run was refused by Windows (rc=70 cause=setup, MR2-E19); any other no (rc=64, a
-      # refused folder, no line, a token that is not a container's) fails the job.
+      # refused folder, no line, a token that is not a container's, call=panic) fails the job.
       - name: Try a contained program
         if: steps.setup.outputs.ok == 'yes'
         env:
@@ -287,7 +292,11 @@ jobs:
             exit 1
           fi
           line="$(cat "$temp/answer-line.txt")"
-          refused='^TRY contained=no rc=70 cause=setup call=[A-Za-z0-9_]+ error=[0-9]+$'
+          refused='^TRY contained=no rc=70 cause=setup call=([A-Za-z0-9_]+) error=[0-9]+$'
+          if [[ $line =~ $refused ]] && [ "${BASH_REMATCH[1]}" = panic ]; then
+            echo "::error::the launcher panicked in the try, its own fault, not Windows refusing a call: $line"
+            exit 1
+          fi
           if [ "$line" != "TRY contained=yes" ] && ! [[ $line =~ $refused ]]; then
             echo "::error::the try's line is neither yes nor Windows refusing a call of the containment: $line;" \
               "a mistake of this workflow's or of the build's, not of the runner's"
