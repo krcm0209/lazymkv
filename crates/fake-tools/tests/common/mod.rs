@@ -765,15 +765,17 @@ pub fn two_discs(more: &[&str], settings: Value) -> Harness {
 
 /// The record of the film `tmdb-search-show.json` lists beside the show (made up). The lookups ask it first and then
 /// choose the show's record by the disc's kind (`tmdb-replaced`, T42-R15); `tv-unknown-season`'s http.json does not
-/// record it, so the scan's lookup guard waits for no line of it.
+/// record it.
 const FILM_RESULT: &str = r#"{"id":900209,"title":"Stand-in Show","original_title":"Stand-in Show",
     "release_date":"2003-04-05","original_language":"en","runtime":101,"external_ids":{"imdb_id":"tt0900209"}}"#;
 
 /// Records `FILM_RESULT`, so no lookup of an unknown TV disc of `SHOW` asks a URL the test has not recorded.
-/// Unrecorded, each such job waits some seconds for that answer before it is held.
+/// Unrecorded, each such job waits some seconds for that answer before it is held. It is recorded with
+/// `Harness::answer_record`, so each scan waits for the record's status line: the first round has then ended, and the
+/// plan is made with the search's answer, names `SHOW` and writes the job's sessions.json on every system.
 pub fn answer_film_result(h: &Harness) {
     let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900209 };
-    h.http().answer(&lazymkv_clients::record_url(film), 200, FILM_RESULT.as_bytes());
+    h.answer_record(film, FILM_RESULT.as_bytes());
 }
 
 /// The episodes each title's line shows, by title key, in the sheet's order.
