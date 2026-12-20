@@ -1,9 +1,11 @@
 #![deny(unsafe_code)]
 
+mod conduct;
 pub mod java_rows;
 pub mod judge;
 mod probe;
 pub mod rows;
+mod table;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod win;
@@ -28,20 +30,16 @@ pub fn probe_output() -> Box<dyn std::io::Write> {
     }
 }
 
-/// The table's whole program, of the same shape as `probe_main`.
-pub fn table_main(_args: Vec<std::ffi::OsString>, out: &mut dyn std::io::Write) -> i32 {
-    let _ = writeln!(out, "not built yet");
-    2
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_table_stub_says_not_built_yet() {
-        let mut out = Vec::new();
-        assert_eq!(table_main(Vec::new(), &mut out), 2);
-        assert_eq!(String::from_utf8(out).unwrap(), "not built yet\n");
+/// The table's whole program, of the same shape as `probe_main`: `containment`, `java`, `try` or `judge` (the
+/// command line is in `table.rs`). A stop by an internal error prints one line naming nothing, and exits 1; every
+/// program the table started is ended on the way out.
+pub fn table_main(args: Vec<std::ffi::OsString>, out: &mut dyn std::io::Write) -> i32 {
+    std::panic::set_hook(Box::new(|_| {}));
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| table::main(args, &mut *out))) {
+        Ok(code) => code,
+        Err(_) => {
+            let _ = writeln!(out, "lazymkv-menu-table: stopped by an internal error");
+            1
+        }
     }
 }

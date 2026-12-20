@@ -1,0 +1,1115 @@
+//! The conductor: makes the work folder's layout, runs each row's steps (the launcher with the probe or the Java host
+//! inside it, and the uncontained controls), records what they printed in `raw.txt`, removes what it made, and judges
+//! the table from `raw.txt` read back, so that `judge` on a kept `raw.txt` gives the same lines.
+//!
+//! # `raw.txt`
+//!
+//! One record a line, split on `\n` only (a `\r` before it is dropped); every private value already replaced by its
+//! `@key@`. The first three lines, then one block per row in the order the rows ran:
+//!
+//! ```text
+//! RAW containment|java 1
+//! ELEVATED 0|1                        the table's own token was raised (1 when it could not be read)
+//! COMMIT <MiB>|none                   the system's free commit, asked before the first row
+//! ROW <id>
+//! SKIP <word> ...                     the row did not run: the keys and things it lacked
+//! STEP <part> rc=<n>|none file=notlaunched|absent|present|lines
+//! CMD <command line>                  what was started (not read back)
+//! OUT <line>                          one line of the step's standard output (`OUT ` and nothing for an empty one)
+//! ERR <line>                          one line of its standard error
+//! FILE <line>                         one line of its session's stdout.txt, when file=lines
+//! NOTE <text>                         anything else worth keeping (not read back)
+//! END                                 the table ended
+//! ```
+//!
+//! `rc=none`: the step did not start or was ended at its limit. `file=`: `notlaunched` for a step that is not a
+//! contained run; `absent` or `present` when the launcher's line says the program did not run (the file is not read);
+//! `lines` when it did (`exit`, `time`, `write`, `memory`) and the `FILE` lines follow (none for a missing or empty
+//! file). A row with no `STEP` and no `SKIP` ran nothing of its own (`setup.unraised`).
+//!
+//! # The work folder
+//!
+//! The table starts only when `WORK\disc` and `WORK\run` are each empty or absent and `WORK\outside` and
+//! `WORK\kept.txt` are absent; otherwise it stops with a usage line before anything runs. It makes the layout the rows
+//! name, and at the end removes only what it made: the folders below `disc` and `run` it made, `outside`, `kept.txt`,
+//! and `disc` and `run` themselves when it made them and they are empty again. It never removes the work folder, its
+//! `launch.lock`, or anything outside it. A junction is removed as a junction first.
+//!
+//! # Timing
+//!
+//! A row's groups run one after the other. In a group of more than one step, the steps with no delay start first, in
+//! the background; each other step starts its delay in seconds after the step before it ended (the first, after the
+//! background steps started), and the group ends when all have ended. Every step is ended at its own limit, and a
+//! started program is ended when the conductor lets go of it for any reason, so no probe is left running.
+
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::judge::{self, answer_line, sbrun, FileState, Raw, RowOut, StepOut, Table, RAN};
+use crate::rows::{self, Need, Row, Step, COMMIT_MARGIN, COMMIT_MIN_A, LONG_FOLDER};
+use crate::table::{values, Redactor, Run, Values};
+
+// ---------------------------------------------------------------------------------------------------------------
+// raw.txt
+
+/// The header lines.
+pub(crate) fn header(table: Table, elevated: bool, commit: Option<u64>) -> String {
+    format!(
+        "RAW {} 1\nELEVATED {}\nCOMMIT {}\n",
+        table.word(),
+        u8::from(elevated),
+        commit.map_or("none".to_string(), |c| c.to_string())
+    )
+}
+
+/// One row's block (its notes after the steps).
+pub(crate) fn block(id: &str, row: &RowOut, cmds: &[String], notes: &[String]) -> String {
+    let mut s = format!("ROW {id}\n");
+    match row {
+        RowOut::Skipped(words) => s.push_str(&format!("SKIP {}\n", words.join(" "))),
+        RowOut::Ran(parts) => {
+            for (i, (part, out)) in parts.iter().enumerate() {
+                let rc = out.rc.map_or("none".to_string(), |r| r.to_string());
+                let file = match out.file {
+                    FileState::NotLaunched => "notlaunched",
+                    FileState::Absent => "absent",
+                    FileState::Present => "present",
+                    FileState::Lines(_) => "lines",
+                };
+                s.push_str(&format!("STEP {part} rc={rc} file={file}\n"));
+                if let Some(c) = cmds.get(i) {
+                    s.push_str(&format!("CMD {c}\n"));
+                }
+                for l in &out.out {
+                    s.push_str(&format!("OUT {l}\n"));
+                }
+                for l in &out.err {
+                    s.push_str(&format!("ERR {l}\n"));
+                }
+                if let FileState::Lines(lines) = &out.file {
+                    for l in lines {
+                        s.push_str(&format!("FILE {l}\n"));
+                    }
+                }
+            }
+        }
+    }
+    for n in notes {
+        s.push_str(&format!("NOTE {n}\n"));
+    }
+    s
+}
+
+/// Reads `raw.txt` back. Err holds the number of the first line not of the format.
+pub(crate) fn parse(text: &str) -> Result<Raw, usize> {
+    let mut lines = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).enumerate();
+    let mut next = || lines.next().map(|(i, l)| (i + 1, l));
+    let table = match next() {
+        Some((_, "RAW containment 1")) => Table::Containment,
+        Some((_, "RAW java 1")) => Table::Java,
+        Some((n, _)) => return Err(n),
+        None => return Err(1),
+    };
+    let elevated = match next() {
+        Some((_, "ELEVATED 0")) => false,
+        Some((_, "ELEVATED 1")) => true,
+        Some((n, _)) => return Err(n),
+        None => return Err(2),
+    };
+    let commit_free = match next() {
+        Some((_, "COMMIT none")) => None,
+        Some((n, l)) => match l.strip_prefix("COMMIT ").and_then(|c| c.parse::<u64>().ok()) {
+            Some(c) => Some(c),
+            None => return Err(n),
+        },
+        None => return Err(3),
+    };
+    let mut raw = Raw { table, elevated, commit_free, rows: Vec::new() };
+    let mut ended = false;
+    while let Some((n, line)) = next() {
+        if line.is_empty() {
+            continue;
+        }
+        if ended {
+            return Err(n);
+        }
+        let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
+        match word {
+            "ROW" if !rest.is_empty() && !rest.contains(' ') => {
+                raw.rows.push((rest.to_string(), RowOut::Ran(Vec::new())));
+            }
+            "SKIP" => match raw.rows.last_mut() {
+                Some((_, row)) if matches!(&*row, RowOut::Ran(p) if p.is_empty()) => {
+                    *row = RowOut::Skipped(rest.split(' ').filter(|w| !w.is_empty()).map(String::from).collect());
+                }
+                _ => return Err(n),
+            },
+            "STEP" => {
+                let Some((_, RowOut::Ran(parts))) = raw.rows.last_mut() else {
+                    return Err(n);
+                };
+                let toks: Vec<&str> = rest.split(' ').collect();
+                let [part, rc, file] = toks.as_slice() else {
+                    return Err(n);
+                };
+                let rc = match rc.strip_prefix("rc=") {
+                    Some("none") => None,
+                    Some(v) => Some(v.parse::<i64>().map_err(|_| n)?),
+                    None => return Err(n),
+                };
+                let file = match file.strip_prefix("file=") {
+                    Some("notlaunched") => FileState::NotLaunched,
+                    Some("absent") => FileState::Absent,
+                    Some("present") => FileState::Present,
+                    Some("lines") => FileState::Lines(Vec::new()),
+                    _ => return Err(n),
+                };
+                if part.is_empty() {
+                    return Err(n);
+                }
+                parts.push((part.to_string(), StepOut { rc, out: Vec::new(), err: Vec::new(), file }));
+            }
+            "OUT" | "ERR" | "FILE" => {
+                let Some((_, RowOut::Ran(parts))) = raw.rows.last_mut() else {
+                    return Err(n);
+                };
+                let Some((_, step)) = parts.last_mut() else {
+                    return Err(n);
+                };
+                if !line.contains(' ') {
+                    return Err(n);
+                }
+                let text = rest.to_string();
+                match (word, &mut step.file) {
+                    ("OUT", _) => step.out.push(text),
+                    ("ERR", _) => step.err.push(text),
+                    (_, FileState::Lines(l)) => l.push(text),
+                    _ => return Err(n),
+                }
+            }
+            "CMD" | "NOTE" => {}
+            "END" if rest.is_empty() => ended = true,
+            _ => return Err(n),
+        }
+    }
+    Ok(raw)
+}
+
+/// Judges `raw`, prints the rows' lines (and the Java table's peak) and the last line to `out` and to `table_txt`,
+/// and gives the exit code.
+fn report(raw: &Raw, require_all: bool, out: &mut dyn Write, table_txt: Option<&Path>) -> i32 {
+    let rows = raw.table.rows();
+    let verdicts = judge::judge_all(&rows, raw);
+    let mut text = String::new();
+    for v in &verdicts {
+        text.push_str(&v.line());
+        text.push('\n');
+    }
+    if raw.table == Table::Java {
+        match judge::peak(&rows, raw) {
+            Some((mb, row)) => text.push_str(&format!("PEAK mb={mb} row={row}\n")),
+            None => text.push_str("PEAK mb=none row=none\n"),
+        }
+    }
+    text.push_str(&judge::table_line(&verdicts, raw.elevated));
+    text.push('\n');
+    let _ = out.write_all(text.as_bytes());
+    if let Some(p) = table_txt {
+        if fs::write(p, &text).is_err() {
+            let _ = writeln!(out, "lazymkv-menu-table: table.txt could not be written");
+            return 1;
+        }
+    }
+    judge::exit_code(&verdicts, require_all, raw.elevated)
+}
+
+/// `judge containment|java RAW_FILE`: the same lines a run printed, from its kept `raw.txt`.
+pub(crate) fn judge_file(table: Table, path: &Path, out: &mut dyn Write) -> i32 {
+    let Ok(bytes) = fs::read(path) else {
+        let _ = writeln!(out, "lazymkv-menu-table: the raw file cannot be read");
+        return 2;
+    };
+    match parse(&String::from_utf8_lossy(&bytes)) {
+        Ok(raw) if raw.table == table => report(&raw, false, out, None),
+        Ok(_) => {
+            let _ = writeln!(out, "lazymkv-menu-table: the raw file is of the other table");
+            2
+        }
+        Err(n) => {
+            let _ = writeln!(out, "lazymkv-menu-table: the raw file is not well formed at line {n}");
+            2
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Starting programs
+
+/// A started program, ended and waited for when it is let go.
+struct Guard(Option<Child>);
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.0.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+/// A step ready to start, every placeholder filled in.
+#[derive(Clone, Debug)]
+struct Ready {
+    part: &'static str,
+    exe: String,
+    args: Vec<String>,
+    env: Vec<(String, String)>,
+    session: Option<PathBuf>,
+    launched: bool,
+    delay: u32,
+    timeout: u32,
+}
+
+/// What a step left, before redaction.
+struct Done {
+    out: StepOut,
+    cmd: String,
+    notes: Vec<String>,
+}
+
+/// Bytes to lines: a last `\n` ends the last line; each line loses one `\r` at its end.
+pub(crate) fn lines(bytes: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(bytes);
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let text = text.strip_suffix('\n').unwrap_or(&text);
+    text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).to_string()).collect()
+}
+
+fn command_line(exe: &str, args: &[String]) -> String {
+    let quote = |a: &str| if a.is_empty() || a.contains(' ') { format!("\"{a}\"") } else { a.to_string() };
+    std::iter::once(quote(exe)).chain(args.iter().map(|a| quote(a))).collect::<Vec<_>>().join(" ")
+}
+
+/// Starts `r` in `cwd`, waits for it up to its limit, and for a contained run reads its session's `stdout.txt` when
+/// the launcher's line says the program ran.
+fn execute(r: &Ready, cwd: &Path) -> Done {
+    let mut notes = Vec::new();
+    let cmd = command_line(&r.exe, &r.args);
+    let stdout_txt = r.session.as_ref().map(|s| s.join("stdout.txt"));
+    if let Some(f) = &stdout_txt {
+        if fs::symlink_metadata(f).is_ok_and(|m| m.is_file()) && fs::remove_file(f).is_err() {
+            notes.push(format!("{}: an old stdout.txt could not be removed", r.part));
+        }
+    }
+    let not_run = if r.launched { FileState::Absent } else { FileState::NotLaunched };
+    let mut c = Command::new(&r.exe);
+    c.args(&r.args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    for (k, v) in &r.env {
+        c.env(k, v);
+    }
+    let mut child = match c.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            notes.push(format!("{}: not started, error {}", r.part, e.raw_os_error().unwrap_or(-1)));
+            return Done { out: StepOut { rc: None, out: Vec::new(), err: Vec::new(), file: not_run }, cmd, notes };
+        }
+    };
+    let read = |pipe: Option<Box<dyn Read + Send>>| {
+        let (tx, rx) = mpsc::channel();
+        if let Some(mut p) = pipe {
+            thread::spawn(move || {
+                let mut v = Vec::new();
+                let _ = p.read_to_end(&mut v);
+                let _ = tx.send(v);
+            });
+        }
+        rx
+    };
+    let out_rx = read(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let err_rx = read(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let mut guard = Guard(Some(child));
+    let start = Instant::now();
+    let limit = Duration::from_secs(u64::from(r.timeout));
+    let rc = loop {
+        let Some(child) = guard.0.as_mut() else { break None };
+        match child.try_wait() {
+            Ok(Some(status)) => break status.code().map(i64::from),
+            Ok(None) if start.elapsed() >= limit => {
+                notes.push(format!("{}: ended at its limit of {} s", r.part, r.timeout));
+                if let Some(mut c) = guard.0.take() {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+                break None;
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(50)),
+            Err(_) => break None,
+        }
+    };
+    drop(guard);
+    let mut take = |rx: mpsc::Receiver<Vec<u8>>, name: &str| match rx.recv_timeout(Duration::from_secs(10)) {
+        Ok(v) => lines(&v),
+        Err(_) => {
+            notes.push(format!("{}: its {name} stayed open", r.part));
+            Vec::new()
+        }
+    };
+    let out = take(out_rx, "standard output");
+    let err = take(err_rx, "standard error");
+    let file = match &stdout_txt {
+        None => FileState::NotLaunched,
+        Some(f) => {
+            let cause = sbrun(&out, &err).ok().and_then(|sb| sb.get("cause").cloned());
+            let ran = cause.is_some_and(|c| RAN.contains(&c.as_str()));
+            if ran {
+                FileState::Lines(fs::read(f).map(|b| lines(&b)).unwrap_or_default())
+            } else if fs::symlink_metadata(f).is_ok() {
+                FileState::Present
+            } else {
+                FileState::Absent
+            }
+        }
+    };
+    Done { out: StepOut { rc, out, err, file }, cmd, notes }
+}
+
+/// Runs one group as the module's head says; the outputs in the group's own order.
+fn run_group(group: &[Ready], cwd: &Path) -> Vec<Done> {
+    if group.len() == 1 {
+        return vec![execute(&group[0], cwd)];
+    }
+    let mut done: Vec<Option<Done>> = group.iter().map(|_| None).collect();
+    thread::scope(|scope| {
+        let background: Vec<_> = group
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.delay == 0)
+            .map(|(i, r)| (i, scope.spawn(move || execute(r, cwd))))
+            .collect();
+        let mut mark = Instant::now();
+        for (i, r) in group.iter().enumerate().filter(|(_, r)| r.delay > 0) {
+            let due = mark + Duration::from_secs(u64::from(r.delay));
+            if let Some(wait) = due.checked_duration_since(Instant::now()) {
+                thread::sleep(wait);
+            }
+            done[i] = Some(execute(r, cwd));
+            mark = Instant::now();
+        }
+        for (i, h) in background {
+            done[i] = Some(h.join().unwrap_or_else(|_| Done {
+                out: StepOut { rc: None, out: Vec::new(), err: Vec::new(), file: FileState::NotLaunched },
+                cmd: String::new(),
+                notes: vec!["a step's thread stopped".into()],
+            }));
+        }
+    });
+    done.into_iter().flatten().collect()
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Windows' answers
+
+#[cfg(windows)]
+fn elevated() -> Option<bool> {
+    crate::win::table::elevated()
+}
+
+#[cfg(not(windows))]
+fn elevated() -> Option<bool> {
+    None
+}
+
+#[cfg(windows)]
+fn short_last_part(path: &str) -> Option<String> {
+    crate::win::table::short_last_part(path)
+}
+
+#[cfg(not(windows))]
+fn short_last_part(_path: &str) -> Option<String> {
+    None
+}
+
+#[cfg(windows)]
+fn cd_drive() -> bool {
+    crate::win::table::cd_drive()
+}
+
+#[cfg(not(windows))]
+fn cd_drive() -> bool {
+    false
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The layout
+
+/// What the layout holds, relative to the work folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Item {
+    Dir(String),
+    File(String, &'static str),
+    /// A junction and the folder it leads to.
+    Junction(String, String),
+}
+
+/// The layout a table's rows name (the head of `rows.rs` and of `java_rows.rs`).
+pub(crate) fn layout(table: Table) -> Vec<Item> {
+    let d = |p: &str| Item::Dir(p.to_string());
+    let f = |p: &str, text: &'static str| Item::File(p.to_string(), text);
+    match table {
+        Table::Containment => {
+            let mut v = vec![
+                d(r"disc\a"),
+                f(r"disc\a\a.txt", "a\n"),
+                d(r"disc\b"),
+                f(r"disc\b\b.txt", "b\n"),
+                Item::Junction(r"disc\j".into(), r"disc\a".into()),
+                d(r"disc\sp ace"),
+                f(r"disc\sp ace\sp.txt", "sp\n"),
+                d(r"run\a\s1"),
+                f(r"run\a\s1\rel.txt", "rel\n"),
+                d(r"run\a\s0"),
+                f(r"run\a\s0\x.txt", "x\n"),
+                d(r"run\b\s1"),
+                f(r"run\b\s1\x.txt", "x\n"),
+                d(r"run\a\longfoldername1"),
+                d(r"run\p"),
+            ];
+            v.extend((1..=rows::FRESH).map(|i| Item::Dir(format!(r"run\r\s{i:02}"))));
+            v.push(f("kept.txt", "kept\n"));
+            v
+        }
+        Table::Java => vec![
+            d(r"disc\j"),
+            f(r"disc\j\a.txt", "a\n"),
+            d(r"run\j"),
+            d("outside"),
+            f(r"outside\jvm-outside.txt", "outside\n"),
+        ],
+    }
+}
+
+/// The things the end removes, in order: junctions first, then the top folders below `disc` and `run`, `outside`
+/// and `kept.txt`.
+pub(crate) fn removals(items: &[Item]) -> Vec<String> {
+    let mut out = Vec::new();
+    for it in items {
+        if let Item::Junction(p, _) = it {
+            out.push(p.clone());
+        }
+    }
+    for it in items {
+        let top = match it {
+            Item::Dir(p) | Item::File(p, _) | Item::Junction(p, _) => {
+                let mut parts = p.split('\\');
+                match (parts.next(), parts.next()) {
+                    (Some(first @ ("disc" | "run")), Some(second)) => format!(r"{first}\{second}"),
+                    (Some(first), _) => first.to_string(),
+                    _ => continue,
+                }
+            }
+        };
+        if !out.contains(&top) {
+            out.push(top);
+        }
+    }
+    out
+}
+
+/// Empty or absent.
+fn empty_or_absent(p: &Path) -> bool {
+    match fs::read_dir(p) {
+        Ok(mut d) => d.next().is_none(),
+        Err(_) => !p.exists(),
+    }
+}
+
+/// `path` is the work folder or below it (ASCII case ignored, as Windows compares).
+fn within(path: &str, work: &str) -> bool {
+    let w = format!("{work}\\");
+    let below = path.len() > w.len() && path.as_bytes()[..w.len()].eq_ignore_ascii_case(w.as_bytes());
+    below || path.eq_ignore_ascii_case(work)
+}
+
+struct Made {
+    work: PathBuf,
+    items: Vec<Item>,
+    disc: bool,
+    run: bool,
+}
+
+/// Makes the layout; Err when a part of it could not be made (what was made is in the result's notes and removed).
+fn make_layout(work: &Path, items: Vec<Item>, system: Option<&str>, notes: &mut Vec<String>) -> Result<Made, Made> {
+    let mut made = Made { work: work.to_path_buf(), items: Vec::new(), disc: !work.join("disc").exists(), run: false };
+    made.run = !work.join("run").exists();
+    for it in items {
+        let ok = match &it {
+            Item::Dir(p) => fs::create_dir_all(work.join(p)).is_ok(),
+            Item::File(p, text) => fs::write(work.join(p), text).is_ok(),
+            Item::Junction(p, target) => {
+                let _ = fs::create_dir_all(work.join("disc"));
+                match system {
+                    Some(sys) => {
+                        let r = Ready {
+                            part: "junction",
+                            exe: format!(r"{sys}\System32\cmd.exe"),
+                            args: ["/c", "mklink", "/J"]
+                                .iter()
+                                .map(|s| s.to_string())
+                                .chain([work.join(p), work.join(target)].iter().map(|x| x.display().to_string()))
+                                .collect(),
+                            env: Vec::new(),
+                            session: None,
+                            launched: false,
+                            delay: 0,
+                            timeout: 30,
+                        };
+                        let done = execute(&r, work);
+                        if done.out.rc != Some(0) {
+                            notes.push("the junction could not be made; its row is skipped".into());
+                        }
+                        // a junction not made is not a failure of the layout: its row needs it and is skipped
+                        true
+                    }
+                    None => {
+                        notes.push("no SystemRoot: the junction was not made".into());
+                        true
+                    }
+                }
+            }
+        };
+        made.items.push(it);
+        if !ok {
+            notes.push("a part of the layout could not be made".into());
+            return Err(made);
+        }
+    }
+    Ok(made)
+}
+
+/// Removes what `made` made (the module's head says what).
+fn remove_layout(made: &Made, notes: &mut Vec<String>) {
+    let work = &made.work;
+    for rel in removals(&made.items) {
+        let p = work.join(&rel);
+        let Ok(meta) = fs::symlink_metadata(&p) else { continue };
+        let is_junction = made.items.iter().any(|i| matches!(i, Item::Junction(j, _) if *j == rel));
+        let gone = if is_junction {
+            fs::remove_dir(&p).is_ok() || !p.exists()
+        } else if meta.is_dir() {
+            fs::remove_dir_all(&p).is_ok()
+        } else {
+            fs::remove_file(&p).is_ok()
+        };
+        if !gone {
+            notes.push(format!("left in the work folder: {rel}"));
+        }
+    }
+    for (name, made_it) in [("disc", made.disc), ("run", made.run)] {
+        let p = work.join(name);
+        if made_it && p.exists() && fs::remove_dir(&p).is_err() {
+            notes.push(format!("left in the work folder: {name} (not empty)"));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The run
+
+fn usage(out: &mut dyn Write, why: &str) -> i32 {
+    let _ = writeln!(out, "lazymkv-menu-table: {why}");
+    2
+}
+
+/// The values of a run: its paths, the environment and the values file.
+fn run_values(run: &Run, out_dir: Option<&str>) -> Result<Values, String> {
+    let mut paths: Vec<(&str, &str)> = vec![
+        ("launcher", run.launcher.as_str()),
+        ("programs", run.programs.as_str()),
+        ("work", run.work.as_str()),
+        ("java_home", run.java_home.as_str()),
+    ];
+    if let Some(t) = &run.test_builds {
+        paths.push(("test_builds", t));
+    }
+    if let Some(o) = out_dir {
+        paths.push(("out", o));
+    }
+    let file = match &run.values {
+        Some(f) => Some(fs::read(f).map_err(|_| "the values file cannot be read".to_string())?),
+        None => None,
+    };
+    let text = file.map(|b| String::from_utf8(b).map_err(|_| "the values file is not UTF-8".to_string())).transpose()?;
+    let env = |k: &str| std::env::var(k).ok();
+    values(&paths, &env, text.as_deref()).map_err(|e| e.trim_start_matches("lazymkv-menu-table: ").to_string())
+}
+
+/// What a row lacks to run: the keys without a value and the needs not met.
+fn lacks(row: &Row, v: &Values) -> Vec<String> {
+    let mut words: Vec<String> = row.keys().into_iter().filter(|k| v.get(k).is_none()).collect();
+    for n in &row.needs {
+        let word = match n {
+            Need::Desktop => (!v.desktop).then_some("desktop"),
+            Need::CdDrive => (!cd_drive()).then_some("cd_drive"),
+            Need::Folder(p) => (!v.fill(p).is_some_and(|p| Path::new(&p).is_dir())).then_some("folder"),
+            Need::File(p) => (!v.fill(p).is_some_and(|p| Path::new(&p).is_file())).then_some("file"),
+        };
+        if let Some(w) = word {
+            if !words.iter().any(|x| x == w) {
+                words.push(w.to_string());
+            }
+        }
+    }
+    words
+}
+
+/// A step with its placeholders filled in (None when a key has no value: the row was checked before).
+fn ready(s: &Step, v: &Values) -> Option<Ready> {
+    let path = std::env::var("PATH").unwrap_or_default();
+    Some(Ready {
+        part: s.part,
+        exe: v.fill(&s.exe)?,
+        args: s.args.iter().map(|a| v.fill(a)).collect::<Option<_>>()?,
+        env: s
+            .env
+            .iter()
+            .map(|(k, val)| v.fill(val).map(|f| (k.to_string(), f.replace("%PATH%", &path))))
+            .collect::<Option<_>>()?,
+        session: match &s.session {
+            Some(p) => Some(PathBuf::from(v.fill(p)?)),
+            None => None,
+        },
+        launched: s.launched,
+        delay: s.delay,
+        timeout: s.timeout,
+    })
+}
+
+fn redacted(o: StepOut, r: &Redactor) -> StepOut {
+    let all = |v: Vec<String>| v.into_iter().map(|l| r.redact(&l)).collect::<Vec<_>>();
+    let file = match o.file {
+        FileState::Lines(l) => FileState::Lines(all(l)),
+        other => other,
+    };
+    StepOut { rc: o.rc, out: all(o.out), err: all(o.err), file }
+}
+
+/// Runs one row; its block for `raw.txt`.
+fn run_row(row: &Row, v: &Values, red: &Redactor, out_dir: &Path) -> String {
+    let lacking = lacks(row, v);
+    if !lacking.is_empty() {
+        return block(row.id, &RowOut::Skipped(lacking), &[], &[]);
+    }
+    let work = PathBuf::from(v.get("work").unwrap_or_default());
+    let mut parts = Vec::new();
+    let mut cmds = Vec::new();
+    let mut notes = Vec::new();
+    for group in &row.groups {
+        let Some(ready_group) = group.iter().map(|s| ready(s, v)).collect::<Option<Vec<_>>>() else {
+            return block(row.id, &RowOut::Skipped(vec!["value".into()]), &[], &[]);
+        };
+        for (r, done) in ready_group.iter().zip(run_group(&ready_group, &work)) {
+            parts.push((r.part.to_string(), redacted(done.out, red)));
+            cmds.push(red.redact(&done.cmd));
+            notes.extend(done.notes.iter().map(|n| red.redact(n)));
+        }
+    }
+    let work_text = v.get("work").unwrap_or_default();
+    for (p, dir) in row.cleanup_dirs.iter().map(|p| (p, true)).chain(row.cleanup_files.iter().map(|p| (p, false))) {
+        let Some(path) = v.fill(p) else { continue };
+        if !within(&path, work_text) || path.eq_ignore_ascii_case(work_text) {
+            notes.push(format!("not removed, outside the work folder: {p}"));
+            continue;
+        }
+        let pb = PathBuf::from(&path);
+        if fs::symlink_metadata(&pb).is_err() {
+            continue;
+        }
+        let gone = if dir { fs::remove_dir_all(&pb).is_ok() } else { fs::remove_file(&pb).is_ok() };
+        if !gone {
+            notes.push(format!("could not be removed: {p}"));
+        }
+    }
+    if let Some(f) = row.fetch.as_ref().and_then(|f| v.fill(f)) {
+        let src = PathBuf::from(&f);
+        if let Some(name) = src.file_name() {
+            if src.is_file() && fs::copy(&src, out_dir.join(name)).is_err() {
+                notes.push("the row's file could not be copied to the output folder".into());
+            }
+        }
+    }
+    block(row.id, &RowOut::Ran(parts), &cmds, &notes)
+}
+
+/// The free commit in MiB by the uncontained probe's `meminfo`.
+fn commit_free(v: &Values) -> Option<u64> {
+    let r = ready(&rows::probe("meminfo", &["meminfo"]), v)?;
+    let done = execute(&Ready { timeout: 30, ..r }, Path::new(v.get("work")?));
+    match done.out.out.as_slice() {
+        [one] => {
+            let line = answer_line(one, "PROBE", "meminfo").filter(|l| l.status == "ok");
+            line.and_then(|l| l.n).map(|n| n.max(0) as u64)
+        }
+        _ => None,
+    }
+}
+
+/// `containment` and `java`: the whole table.
+pub(crate) fn table(run: &Run, out: &mut dyn Write) -> i32 {
+    let Some(table) = run.table else { return usage(out, "no table") };
+    let out_dir = run.out.clone().unwrap_or_default();
+    let mut v = match run_values(run, Some(&out_dir)) {
+        Ok(v) => v,
+        Err(why) => return usage(out, &why),
+    };
+    let work = PathBuf::from(&run.work);
+    if !work.is_dir() {
+        return usage(out, "the work folder is not there");
+    }
+    for name in ["disc", "run"] {
+        if within(&out_dir, &format!(r"{}\{name}", run.work)) {
+            return usage(out, "the output folder is inside the work folder's disc or run folder");
+        }
+    }
+    if !empty_or_absent(&work.join("disc")) || !empty_or_absent(&work.join("run")) {
+        return usage(out, "the work folder's disc and run folders must each be empty or absent");
+    }
+    if work.join("outside").exists() || work.join("kept.txt").exists() {
+        return usage(out, "the work folder must not hold outside or kept.txt");
+    }
+    let out_path = PathBuf::from(&out_dir);
+    if fs::create_dir_all(&out_path).is_err() {
+        return usage(out, "the output folder cannot be made");
+    }
+    let raw_path = out_path.join("raw.txt");
+    let Ok(mut raw_file) = fs::File::create(&raw_path) else {
+        return usage(out, "raw.txt cannot be written");
+    };
+    let mut notes = Vec::new();
+    let elevated = elevated().unwrap_or_else(|| {
+        notes.push("the token's elevation could not be read: taken as raised".to_string());
+        true
+    });
+    let commit = if table == Table::Containment { commit_free(&v) } else { None };
+    if let Some(a) = commit.filter(|a| *a >= COMMIT_MIN_A) {
+        v.set("commit_floor", (a - COMMIT_MARGIN).to_string());
+    }
+    let red = v.redactor();
+    let mut write = |text: &str| {
+        let _ = raw_file.write_all(text.as_bytes());
+        let _ = raw_file.flush();
+    };
+    write(&header(table, elevated, commit));
+    let made = match make_layout(&work, layout(table), v.get("system"), &mut notes) {
+        Ok(m) => m,
+        Err(m) => {
+            remove_layout(&m, &mut notes);
+            write(&notes.iter().map(|n| format!("NOTE {}\n", red.redact(n))).collect::<String>());
+            let _ = writeln!(out, "lazymkv-menu-table: the work folder's layout could not be made");
+            return 1;
+        }
+    };
+    if table == Table::Containment {
+        if let Some(long) = v.fill(LONG_FOLDER) {
+            if let Some(part) = short_last_part(&long).filter(|p| !p.eq_ignore_ascii_case("longfoldername1")) {
+                v.set("short_name", format!(r"{}\run\a\{part}", run.work));
+            }
+        }
+    }
+    write(&notes.drain(..).map(|n| format!("NOTE {}\n", red.redact(&n))).collect::<String>());
+    for row in table.rows() {
+        write(&run_row(&row, &v, &red, &out_path));
+    }
+    remove_layout(&made, &mut notes);
+    write(&notes.iter().map(|n| format!("NOTE {}\n", red.redact(n))).collect::<String>());
+    write("END\n");
+    drop(raw_file);
+    let raw = match fs::read(&raw_path).ok().map(|b| parse(&String::from_utf8_lossy(&b))) {
+        Some(Ok(raw)) => raw,
+        _ => {
+            let _ = writeln!(out, "lazymkv-menu-table: raw.txt could not be read back");
+            return 1;
+        }
+    };
+    report(&raw, run.require_all, out, Some(&out_path.join("table.txt")))
+}
+
+/// `try`: one contained `token`; whether the containment holds on this machine at all.
+pub(crate) fn try_once(run: &Run, out: &mut dyn Write) -> i32 {
+    let v = match run_values(run, None) {
+        Ok(v) => v,
+        Err(why) => return usage(out, &why),
+    };
+    let work = PathBuf::from(&run.work);
+    if !work.is_dir() {
+        return usage(out, "the work folder is not there");
+    }
+    let (disc, sessions) = (work.join("disc").join("try"), work.join("run").join("try"));
+    if disc.exists() || sessions.exists() {
+        return usage(out, "the work folder already holds disc\\try or run\\try");
+    }
+    let made_disc = !work.join("disc").exists();
+    let made_run = !work.join("run").exists();
+    let step = rows::launch(&["token"]).disc(r"@work@\disc\try").session(r"@work@\run\try\s1").step("contained");
+    let line = match (fs::create_dir_all(&disc).and(fs::create_dir_all(&sessions)), ready(&step, &v)) {
+        (Ok(()), Some(r)) => verdict_of_try(&execute(&r, &work).out),
+        _ => "TRY contained=no rc=none cause=folders call=none error=0".to_string(),
+    };
+    let _ = fs::remove_dir_all(&sessions);
+    let _ = fs::remove_dir_all(&disc);
+    for (name, made) in [("disc", made_disc), ("run", made_run)] {
+        if made {
+            let _ = fs::remove_dir(work.join(name));
+        }
+    }
+    let _ = writeln!(out, "{line}");
+    0
+}
+
+/// The try's one line.
+pub(crate) fn verdict_of_try(o: &StepOut) -> String {
+    let sb = match sbrun(&o.out, &o.err) {
+        Ok(sb) => sb,
+        Err(word) => return format!("TRY contained=no rc=none cause={word} call=none error=0"),
+    };
+    let get = |k: &str| sb.get(k).map(String::as_str);
+    let token_ok = match &o.file {
+        FileState::Lines(l) => match l.as_slice() {
+            [one] => answer_line(one, "PROBE", "token")
+                .is_some_and(|t| t.status == "ok" && t.extra.get("appcontainer").map(String::as_str) == Some("1")),
+            _ => false,
+        },
+        _ => false,
+    };
+    if get("rc") == Some("0") && get("cause") == Some("exit") && token_ok {
+        return "TRY contained=yes".to_string();
+    }
+    format!(
+        "TRY contained=no rc={} cause={} call={} error={}",
+        get("rc").unwrap_or("none"),
+        get("cause").unwrap_or("none"),
+        get("call").unwrap_or("none"),
+        get("error").unwrap_or("0")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    fn out(rc: Option<i64>, lines: &[&str], file: FileState) -> StepOut {
+        StepOut { rc, out: s(lines), err: Vec::new(), file }
+    }
+
+    fn sample() -> Raw {
+        Raw {
+            table: Table::Containment,
+            elevated: false,
+            commit_free: Some(9000),
+            rows: vec![
+                (
+                    "setup".into(),
+                    RowOut::Ran(vec![(
+                        "contained".into(),
+                        out(Some(0), &["SBRUN setup ok profile=1"], FileState::NotLaunched),
+                    )]),
+                ),
+                ("setup.unraised".into(), RowOut::Ran(Vec::new())),
+                ("space.args".into(), RowOut::Ran(vec![(
+                    "contained".into(),
+                    StepOut {
+                        rc: Some(0),
+                        out: s(&["SBRUN rc=0 cause=exit seconds=0.1 peak_mb=2 left=0"]),
+                        err: s(&["", "two  spaces "]),
+                        file: FileState::Lines(s(&["a b", "c\"d", "e\\", ""])),
+                    },
+                )])),
+                ("lock.busy".into(), RowOut::Ran(vec![
+                    ("first".into(), out(None, &[], FileState::Lines(Vec::new()))),
+                    ("contained".into(), out(Some(70), &["SBRUN x"], FileState::Absent)),
+                    ("other".into(), out(Some(-1), &[], FileState::Present)),
+                ])),
+                ("net.gateway".into(), RowOut::Skipped(s(&["outside_host", "desktop"]))),
+            ],
+        }
+    }
+
+    fn write(raw: &Raw) -> String {
+        let mut text = header(raw.table, raw.elevated, raw.commit_free);
+        for (id, row) in &raw.rows {
+            let cmds = vec!["@launcher@ \"a b\"".to_string(); 3];
+            text.push_str(&block(id, row, &cmds, &["a note".to_string()]));
+        }
+        text.push_str("END\n");
+        text
+    }
+
+    #[test]
+    fn raw_txt_reads_back_as_it_was_written() {
+        let raw = sample();
+        assert_eq!(parse(&write(&raw)), Ok(raw.clone()));
+        let crlf = write(&raw).replace('\n', "\r\n");
+        assert_eq!(parse(&crlf), Ok(raw.clone()));
+        let mut java = raw;
+        java.table = Table::Java;
+        java.elevated = true;
+        java.commit_free = None;
+        assert_eq!(parse(&write(&java)), Ok(java));
+    }
+
+    #[test]
+    fn raw_txt_not_of_the_format_is_refused_with_its_line() {
+        let good = write(&sample());
+        assert_eq!(parse(""), Err(1));
+        assert_eq!(parse("RAW other 1\n"), Err(1));
+        assert_eq!(parse("RAW java 1\nELEVATED 2\n"), Err(2));
+        assert_eq!(parse("RAW java 1\nELEVATED 0\nCOMMIT x\n"), Err(3));
+        let head = "RAW java 1\nELEVATED 0\nCOMMIT none\n";
+        assert_eq!(parse(&format!("{head}OUT x\n")), Err(4));
+        assert_eq!(parse(&format!("{head}ROW a\nSTEP p rc=x file=lines\n")), Err(5));
+        assert_eq!(parse(&format!("{head}ROW a\nSTEP p rc=0 file=other\n")), Err(5));
+        assert_eq!(parse(&format!("{head}ROW a\nSTEP p rc=0 file=absent\nFILE x\n")), Err(6));
+        assert_eq!(parse(&format!("{head}ROW a\nSTEP p rc=0 file=absent\nOUT\n")), Err(6));
+        assert_eq!(parse(&format!("{head}ROW a\nSTEP p rc=0 file=absent\nSKIP x\n")), Err(6));
+        assert_eq!(parse(&format!("{head}ROW a\nWHAT\n")), Err(5));
+        assert_eq!(parse(&format!("{head}END\nROW a\n")), Err(5));
+        assert!(parse(&good.replace("END\n", "")).is_ok(), "a run cut short is still judged");
+    }
+
+    #[test]
+    fn judging_a_kept_raw_txt_prints_the_rows_and_the_last_line() {
+        let dir = std::env::temp_dir().join(format!("lazymkv-table-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("raw.txt");
+        fs::write(&path, write(&sample())).unwrap();
+        let mut out = Vec::new();
+        assert_eq!(judge_file(Table::Containment, &path, &mut out), 1);
+        let text = String::from_utf8(out).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), rows::all().len() + 1);
+        assert!(lines[0].starts_with("ROW setup want=ok got=ok/no_sid "), "{}", lines[0]);
+        assert!(lines.contains(&"ROW net.gateway want=blocked got=skip control=skip SKIP"));
+        assert!(lines.last().unwrap().starts_with("TABLE pass="));
+        assert!(lines.last().unwrap().ends_with(" rows=122 elevated=0"));
+        let mut out = Vec::new();
+        assert_eq!(judge_file(Table::Java, &path, &mut out), 2);
+        let mut out = Vec::new();
+        assert_eq!(judge_file(Table::Java, &dir.join("none.txt"), &mut out), 2);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_java_table_prints_its_peak_before_the_last_line() {
+        let raw = Raw { table: Table::Java, elevated: false, commit_free: None, rows: Vec::new() };
+        let mut out = Vec::new();
+        assert_eq!(report(&raw, false, &mut out, None), 1);
+        let text = String::from_utf8(out).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 21 + 2);
+        assert_eq!(lines[21], "PEAK mb=none row=none");
+    }
+
+    #[test]
+    fn output_bytes_become_lines() {
+        assert_eq!(lines(b""), Vec::<String>::new());
+        assert_eq!(lines(b"one\r\n"), s(&["one"]));
+        assert_eq!(lines(b"a b\nc\"d\ne\\\n\n"), s(&["a b", "c\"d", "e\\", ""]));
+        assert_eq!(lines(b"no end"), s(&["no end"]));
+        assert_eq!(lines(b"\n"), s(&[""]));
+        assert_eq!(lines(b"caf\xe9\n"), s(&["caf\u{fffd}"]));
+    }
+
+    #[test]
+    fn the_layouts_and_what_the_end_removes() {
+        let c = removals(&layout(Table::Containment));
+        assert_eq!(c[0], r"disc\j");
+        for want in [r"disc\a", r"disc\b", r"disc\sp ace", r"run\a", r"run\b", r"run\p", r"run\r", "kept.txt"] {
+            assert!(c.iter().any(|x| x == want), "{want}");
+        }
+        assert_eq!(c.len(), 9);
+        assert_eq!(removals(&layout(Table::Java)), s(&[r"disc\j", r"run\j", "outside"]));
+        // nothing the end removes is the work folder, its lock, or outside it
+        for r in c.iter().chain(removals(&layout(Table::Java)).iter()) {
+            assert!(!r.is_empty() && !r.contains("..") && !r.contains(':') && !r.starts_with('\\'), "{r}");
+            assert!(!r.eq_ignore_ascii_case("launch.lock"));
+        }
+        // each fresh session folder is there for the argument rows' check
+        let is_fresh = |i: &Item| matches!(i, Item::Dir(p) if p.starts_with(r"run\r\"));
+        let fresh = layout(Table::Containment).into_iter().filter(is_fresh);
+        assert_eq!(fresh.count(), 37);
+    }
+
+    #[test]
+    fn within_the_work_folder() {
+        assert!(within(r"\top\w\run\x", r"\top\w"));
+        assert!(within(r"\TOP\W\run", r"\top\w"));
+        assert!(within(r"\top\w", r"\top\w"));
+        assert!(!within(r"\top\wx\run", r"\top\w"));
+        assert!(!within(r"\", r"\top\w"));
+    }
+
+    #[test]
+    fn a_row_lacking_a_value_or_a_thing_is_skipped_before_it_runs() {
+        let v = values(&[("work", r"\top\w"), ("programs", r"\top\p")], &|_| None, None).unwrap();
+        let row = rows::all().into_iter().find(|r| r.id == "net.gateway").unwrap();
+        assert_eq!(lacks(&row, &v), s(&["launcher", "java_home", "outside_host", "outside_port"]));
+        let clip = rows::all().into_iter().find(|r| r.id == "clip").unwrap();
+        assert!(lacks(&clip, &v).contains(&"desktop".to_string()));
+        let java = rows::all().into_iter().find(|r| r.id == "read.programs_java").unwrap();
+        assert!(lacks(&java, &v).contains(&"folder".to_string()));
+        let block = run_row(&row, &v, &v.redactor(), Path::new("."));
+        assert_eq!(block, "ROW net.gateway\nSKIP launcher java_home outside_host outside_port\n");
+    }
+
+    #[test]
+    fn a_step_is_filled_in_and_the_controls_path_keeps_the_tables() {
+        let paths =
+            [("work", r"\top\w"), ("programs", r"\top\p"), ("java_home", r"\top\j"), ("launcher", r"\top\l.exe")];
+        let v = values(&paths, &|_| None, None).unwrap();
+        let row = crate::java_rows::all().into_iter().find(|r| r.id == "read.outside_test").unwrap();
+        let c = ready(row.step("contained").unwrap(), &v).unwrap();
+        assert_eq!(c.exe, r"\top\l.exe");
+        assert_eq!(c.session, Some(PathBuf::from(r"\top\w\run\j\s08")));
+        assert!(c.args.contains(&r"\top\p\menu-jvmhost.exe".to_string()));
+        let ctl = ready(row.step("control").unwrap(), &v).unwrap();
+        let path = ctl.env.iter().find(|(k, _)| k == "PATH").unwrap();
+        assert!(path.1.starts_with(r"\top\j\bin;") && !path.1.contains("%PATH%"));
+        assert!(ctl.env.contains(&("LIBBLURAY_CP".to_string(), r"\top\p\java\".to_string())));
+    }
+
+    #[test]
+    fn the_try_line() {
+        let ran = |sb: &str, file: &[&str]| StepOut {
+            rc: Some(0),
+            out: s(&[sb]),
+            err: Vec::new(),
+            file: FileState::Lines(s(file)),
+        };
+        let ok = "SBRUN rc=0 cause=exit seconds=0.2 peak_mb=2 left=0";
+        let token = "PROBE token ok 0 appcontainer=1 lpac=1 integrity=low capabilities=0 privileges=1 admin=0";
+        assert_eq!(verdict_of_try(&ran(ok, &[token])), "TRY contained=yes");
+        assert_eq!(
+            verdict_of_try(&ran(ok, &[&token.replace("appcontainer=1", "appcontainer=0")])),
+            "TRY contained=no rc=0 cause=exit call=none error=0"
+        );
+        let setup = StepOut {
+            rc: Some(70),
+            out: s(&["SBRUN rc=70 cause=setup call=check_lpac error=5 seconds=0.0 peak_mb=0 left=0"]),
+            err: Vec::new(),
+            file: FileState::Absent,
+        };
+        assert_eq!(verdict_of_try(&setup), "TRY contained=no rc=70 cause=setup call=check_lpac error=5");
+        let none = StepOut { rc: None, out: Vec::new(), err: Vec::new(), file: FileState::Absent };
+        assert_eq!(verdict_of_try(&none), "TRY contained=no rc=none cause=noline call=none error=0");
+    }
+}

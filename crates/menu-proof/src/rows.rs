@@ -836,7 +836,8 @@ pub fn all() -> Vec<Row> {
     add(arg("arg.session_outside", spin_on(0).session("@work_parent@"), Some("@work_parent@"), None));
     add(arg("arg.session_programs", spin_on(0).session(PROGRAMS), Some(PROGRAMS), None));
     add(arg("arg.disc_programs", spin_on(2).disc(PROGRAMS), None, Some(2)));
-    add(arg("arg.disc_junction", spin_on(3).disc(DISC_J), None, Some(3)));
+    // only a junction that is there tells this refusal from a missing folder's
+    add(arg("arg.disc_junction", spin_on(3).disc(DISC_J), None, Some(3)).need(Need::Folder(DISC_J.into())));
     add(arg("arg.dotdot", spin_on(4).disc(r"@work@\disc\b\..\a"), None, Some(4)));
     add(arg("arg.case", spin_on(5).disc(r"@work@\disc\A"), None, Some(5)));
     let mut r = arg("arg.short_name", spin_on(6).disc("@short_name@"), None, Some(6));

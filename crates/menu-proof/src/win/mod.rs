@@ -22,6 +22,7 @@ mod mem;
 mod net;
 mod proc;
 mod reg;
+pub(crate) mod table;
 mod token;
 mod ui;
 
