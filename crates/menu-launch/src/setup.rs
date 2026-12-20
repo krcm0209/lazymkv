@@ -93,7 +93,8 @@ pub(crate) fn teardown(work: &str) -> Said {
         Ok(h) => h,
         Err(f) => return failed(form, f),
     };
-    // A walk from the work folder gets the levels of the deepest session above the removal's own.
+    // A walk from the work folder gets the levels of the deepest session above the removal's own: the trial's rule,
+    // its walk depth plus its argument depth, minus the level the walk starts at (here 0).
     let levels = WALK_DEPTH + ARG_DEPTH as u32;
     let done = sid::container()
         .and_then(|container| walk::apply_within(&folder, Op::Strip, &container, levels))

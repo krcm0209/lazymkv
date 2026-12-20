@@ -230,9 +230,11 @@ fn a_busy_lock_is_said_and_changes_nothing() {
     drop(lock);
 }
 
+/// The real build never prints `left_out=`. This covers only lines printed before a run (`launch` refuses the word in
+/// every line these tests see, all of them pre-run); a launch's own line is covered by the unit test
+/// `launch::tests::a_launch_sweeps_what_a_killed_one_left`.
 #[test]
 fn the_real_build_has_no_left_out() {
-    // `launch` refuses any line with `left_out=`; these are the lines a program prints before and without a run.
     let forms: [&[&str]; 5] = [
         &[],
         &["--setup"],

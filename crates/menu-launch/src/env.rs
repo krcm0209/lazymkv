@@ -14,6 +14,7 @@ const OPTIONS_LIMIT: usize = 1000;
 /// The environment block may hold at most this many UTF-16 units, as the trial's buffer did.
 const ENV_LIMIT: usize = 65_536;
 /// A command line may hold at most this many UTF-16 units, as the trial's buffer did (the system's own limit).
+#[cfg(windows)]
 pub const COMMAND_LINE_LIMIT: usize = 32_768;
 
 /// The environment, built from nothing: twelve variables, sorted without regard to case, then a last zero.

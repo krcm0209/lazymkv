@@ -438,7 +438,7 @@ mod tests {
 
         let rest: Vec<String> =
             ["a b", "c\"d", "e\\", "", "f\\\\\"g", "plain"].iter().map(|s| s.to_string()).collect();
-        let program = r"X:\made up\x y\prog.exe";
+        let program = r"made up\x y\prog.exe";
         let line = crate::env::command_line(program, &rest);
         let mut count = 0i32;
         // SAFETY: `line` ends in a zero and outlives the call; the call writes the count to `count` and returns an

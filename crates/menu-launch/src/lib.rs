@@ -4,13 +4,12 @@
 #[allow(unsafe_code)]
 mod win;
 
-// These three are plain Rust, tested on every system; only the Windows build calls them, so the stub build that
-// prints `not_windows` leaves them unused.
-#[cfg_attr(not(windows), allow(dead_code))]
+// Plain Rust, tested on every system. Only the Windows build calls `args` and `env`; the stub build that prints
+// `not_windows` uses one exit code of `line`, whose other items are gated the same way.
+#[cfg(any(windows, test))]
 pub(crate) mod args;
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(any(windows, test))]
 pub(crate) mod env;
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod line;
 
 #[cfg(windows)]
@@ -59,6 +58,8 @@ fn said(o: &line::Outcome) -> (String, i32) {
 /// The order of a run's first step: system libraries from Windows' folder only, then the command line's form.
 #[cfg(windows)]
 fn windows_main(args: &[std::ffi::OsString]) -> (String, i32) {
+    // Before the form is known: a run-shaped line whatever the form (the set-up's and removal's readers take any line
+    // that is not theirs as a failure).
     if let Err(f) = win::sys::system_dlls_only() {
         return said(&launch::stopped(line::Stop::Setup(f)));
     }

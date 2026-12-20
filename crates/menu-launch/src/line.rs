@@ -1,22 +1,29 @@
 //! The launcher's one-line result and the words and codes it is made of.
 
+#[cfg(any(windows, test))]
 use std::io::Write;
 
 /// Exit code: the arguments were refused, nothing was made.
+#[cfg(any(windows, test))]
 pub const EXIT_REFUSED: i32 = 64;
 /// Exit code: the session's folders could not be made, or a floor was under its limit.
+#[cfg(any(windows, test))]
 pub const EXIT_FOLDERS: i32 = 65;
 /// Exit code: the containment could not be set up, or a failure came after the program ran.
 pub const EXIT_SETUP: i32 = 70;
 /// Exit code: the program was ended at the time cap.
+#[cfg(any(windows, test))]
 pub const EXIT_TIME: i32 = 71;
 /// Exit code: the program was ended at the write cap.
+#[cfg(any(windows, test))]
 pub const EXIT_WRITE: i32 = 72;
 /// Exit code: the program was ended at the commit floor.
+#[cfg(any(windows, test))]
 pub const EXIT_MEMORY: i32 = 73;
 
 /// Why an argument or a placement is refused (`refused`, exit 64), or why nothing was started for lack of room
 /// (`space` and `memory`, the two floors, `folders`, exit 65).
+#[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
     Usage,
@@ -44,6 +51,7 @@ pub enum Reason {
     Memory,
 }
 
+#[cfg(any(windows, test))]
 impl Reason {
     /// The word the result line prints.
     pub fn word(self) -> &'static str {
@@ -82,6 +90,7 @@ impl Reason {
 }
 
 /// How the launcher ended.
+#[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cause {
     Exit,
@@ -93,6 +102,7 @@ pub enum Cause {
     Refused,
 }
 
+#[cfg(any(windows, test))]
 impl Cause {
     pub fn word(self) -> &'static str {
         match self {
@@ -108,6 +118,7 @@ impl Cause {
 }
 
 /// The one error type of every Windows call: the call's name and its error code.
+#[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Failure {
     pub call: &'static str,
@@ -115,11 +126,13 @@ pub struct Failure {
 }
 
 /// Keeps the first failure of a run; the later ones are not recorded.
+#[cfg(any(windows, test))]
 #[derive(Debug, Default)]
 pub struct Failures {
     first: Option<Failure>,
 }
 
+#[cfg(any(windows, test))]
 impl Failures {
     pub fn note(&mut self, call: &'static str, error: u32) {
         if self.first.is_none() {
@@ -133,6 +146,7 @@ impl Failures {
 }
 
 /// Every way out before the driver starts.
+#[cfg(windows)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stop {
     Refused(Reason),
@@ -141,6 +155,7 @@ pub enum Stop {
 }
 
 /// What the result line says.
+#[cfg(any(windows, test))]
 #[derive(Clone, Debug)]
 pub struct Outcome {
     pub rc: u32,
@@ -162,6 +177,7 @@ pub struct Outcome {
     pub status: Option<u32>,
 }
 
+#[cfg(any(windows, test))]
 impl Outcome {
     /// An outcome with nothing set but its code and its cause.
     pub fn new(rc: u32, cause: Cause) -> Outcome {
@@ -182,9 +198,31 @@ impl Outcome {
             status: None,
         }
     }
+
+    /// A failure of the launcher's own that turns the result into `rc=70 cause=setup`, as the trial does: when the
+    /// program `ran` and no `program_rc` is held yet, the result so far is kept as `program_rc` with `ran=1`; one
+    /// already held (a write verdict's own code) is kept as it is. The removal of the grants and a panic take this
+    /// whatever the cause; releasing the lock and a failure after the run only when the cause is not `setup`
+    /// (`launcher_failed_unless_setup`).
+    pub fn launcher_failed(&mut self, ran: bool) {
+        if ran && self.program_rc.is_none() {
+            self.program_rc = Some(self.rc);
+            self.ran = true;
+        }
+        self.rc = EXIT_SETUP as u32;
+        self.cause = Cause::Setup;
+    }
+
+    /// `launcher_failed`, but only when the cause is not already `setup`.
+    pub fn launcher_failed_unless_setup(&mut self, ran: bool) {
+        if self.cause != Cause::Setup {
+            self.launcher_failed(ran);
+        }
+    }
 }
 
 /// Writes the result line, `SBRUN` first, a newline last, and nothing else.
+#[cfg(any(windows, test))]
 pub fn write(out: &mut dyn Write, o: &Outcome) -> std::io::Result<()> {
     let mut s = format!("SBRUN rc={} cause={}", o.rc, o.cause.word());
     match (o.reason, o.failure) {
@@ -223,6 +261,47 @@ pub fn write(out: &mut dyn Write, o: &Outcome) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn line_of(o: &Outcome) -> String {
+        let mut v = Vec::new();
+        write(&mut v, o).unwrap();
+        String::from_utf8(v).unwrap().trim_end().to_string()
+    }
+
+    #[test]
+    fn a_removal_failure_after_a_write_verdict_keeps_the_programs_own_code() {
+        let mut o = Outcome::new(EXIT_WRITE as u32, Cause::Write);
+        o.program_rc = Some(3);
+        o.launcher_failed(true);
+        o.revoke_failed = true;
+        assert_eq!(line_of(&o), "SBRUN rc=70 cause=setup seconds=0.0 peak_mb=0 left=0 program_rc=3 revoke=failed");
+    }
+
+    #[test]
+    fn a_removal_failure_after_a_run_already_at_setup_says_it_ran() {
+        let mut o = Outcome::new(EXIT_SETUP as u32, Cause::Setup);
+        o.failure = Some(Failure { call: "x", error: 5 });
+        o.launcher_failed(true);
+        let want = "SBRUN rc=70 cause=setup call=x error=5 seconds=0.0 peak_mb=0 left=0 program_rc=70 ran=1";
+        assert_eq!(line_of(&o), want);
+    }
+
+    #[test]
+    fn a_launcher_failure_before_the_program_ran_adds_no_program_rc() {
+        let mut o = Outcome::new(EXIT_FOLDERS as u32, Cause::Folders);
+        o.launcher_failed(false);
+        assert_eq!((o.rc, o.cause, o.program_rc, o.ran), (70, Cause::Setup, None, false));
+    }
+
+    #[test]
+    fn a_lock_or_after_run_failure_leaves_a_setup_result_alone_and_turns_an_exit() {
+        let mut o = Outcome::new(EXIT_SETUP as u32, Cause::Setup);
+        o.launcher_failed_unless_setup(true);
+        assert_eq!((o.program_rc, o.ran), (None, false));
+        let mut o = Outcome::new(0, Cause::Exit);
+        o.launcher_failed_unless_setup(true);
+        assert_eq!((o.rc, o.cause, o.program_rc, o.ran), (70, Cause::Setup, Some(0), true));
+    }
 
     fn line(o: &Outcome) -> String {
         let mut v = Vec::new();
@@ -316,6 +395,22 @@ mod tests {
         assert_eq!(line(&o), "SBRUN rc=3221225477 cause=exit seconds=1.0 peak_mb=5 left=0 status=0xC0000005\n");
         o.status = Some(0x1A);
         assert!(line(&o).ends_with(" status=0x0000001A\n"));
+    }
+
+    #[test]
+    fn every_cause_has_its_word() {
+        let all = [
+            (Cause::Exit, "exit"),
+            (Cause::Time, "time"),
+            (Cause::Write, "write"),
+            (Cause::Memory, "memory"),
+            (Cause::Setup, "setup"),
+            (Cause::Folders, "folders"),
+            (Cause::Refused, "refused"),
+        ];
+        for (cause, word) in all {
+            assert_eq!(cause.word(), word);
+        }
     }
 
     #[test]

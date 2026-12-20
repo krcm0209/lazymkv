@@ -274,7 +274,8 @@ fn make_session(leaf: Leaf, spelled: &str) -> Result<Handle, Failure> {
 }
 
 /// The levels a sweep that starts at `WORK\disc` or `WORK\run` may go down: as many as a removal from the deepest
-/// session, and the parts above that session.
+/// session, and the parts above that session. This mirrors the trial's rule for every walk: its walk depth plus its
+/// argument depth, minus the level the walk starts at (here 1).
 const SWEEP_LEVELS: u32 = WALK_DEPTH + (ARG_DEPTH as u32 - 1);
 
 /// Step 5's sweep: no entry of the container is left under `WORK\disc` and `WORK\run` (links and many-named files
@@ -356,16 +357,31 @@ impl Run {
         self.fails.note(f.call, f.error);
     }
 
-    /// A failure after the program ran turns the result into the launcher's: `rc=70 cause=setup`, with the
-    /// program's own result as `program_rc` and `ran=1`.
-    fn after_run(&mut self) {
-        if self.ran && self.o.cause != Cause::Setup {
-            self.o.program_rc = Some(self.o.rc);
-            self.o.ran = true;
-        }
-        self.o.rc = EXIT_SETUP as u32;
-        self.o.cause = Cause::Setup;
+    /// A failure of the launcher's own (the removal of the grants, a panic): `rc=70 cause=setup` whatever came
+    /// before, the program's result kept as `program_rc` when it ran.
+    fn launcher_failed(&mut self) {
+        self.o.launcher_failed(self.ran);
     }
+
+    /// A failure in releasing the lock or after the run: the same, unless the result is already the launcher's.
+    fn launcher_failed_unless_setup(&mut self) {
+        self.o.launcher_failed_unless_setup(self.ran);
+    }
+}
+
+/// `f`, with a panic in it caught and taken as the failure `panic`. The panic hook `crate::run` puts in place keeps
+/// it silent. Used where a way out must still remove the grants.
+fn caught<T>(f: impl FnOnce() -> Result<T, Failure>) -> Result<T, Failure> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(Err(PANIC))
+}
+
+/// The failure a caught panic is noted as.
+const PANIC: Failure = Failure { call: "panic", error: 0 };
+
+#[cfg(test)]
+thread_local! {
+    /// Test only: a panic forced right after the grants, on this thread's next launch.
+    static PANIC_AFTER_GRANTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Steps 6 to 8 and the first part of step 9, once the grants are made: everything up to and with the program's end,
@@ -416,29 +432,40 @@ fn contained(req: &RunRequest, p: &Placed, session: &Handle, r: &mut Run) {
     let mut t0 = 0u64;
     let mut t1 = 0u64;
     let watch = Watch::default();
-    match check::all(&process, &job, &req.caps, &p.container) {
-        Err(f) => r.note(f),
-        Ok(()) => std::thread::scope(|s| {
-            let (floor, ender, watch) = (req.caps.commit_floor_mb, job.ender(), &watch);
-            let watcher = match std::thread::Builder::new().spawn_scoped(s, move || watch.run(floor, ender)) {
-                Ok(w) => w,
-                Err(e) => return r.note(Failure { call: "CreateThread", error: e.raw_os_error().unwrap_or(0) as u32 }),
-            };
-            let stop = StopWatch(watch);
-            t0 = sys::ticks_ms();
-            match process.resume() {
-                Ok(()) => {
-                    r.ran = true;
-                    watch_loop(req, &p.work, session, &process, &job, watch, t0, r);
+    // A panic from here to the program's end is caught here, so the end below still ends the job and the process and
+    // waits for them before the grants are taken away.
+    let looked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        match check::all(&process, &job, &req.caps, &p.container) {
+            Err(f) => r.note(f),
+            Ok(()) => std::thread::scope(|s| {
+                let (floor, ender, watch) = (req.caps.commit_floor_mb, job.ender(), &watch);
+                let watcher = match std::thread::Builder::new().spawn_scoped(s, move || watch.run(floor, ender)) {
+                    Ok(w) => w,
+                    Err(e) => {
+                        let error = e.raw_os_error().unwrap_or(0) as u32;
+                        return r.note(Failure { call: "CreateThread", error });
+                    }
+                };
+                let stop = StopWatch(watch);
+                t0 = sys::ticks_ms();
+                match process.resume() {
+                    Ok(()) => {
+                        r.ran = true;
+                        watch_loop(req, &p.work, session, &process, &job, watch, t0, r);
+                    }
+                    Err(f) => r.note(f),
                 }
-                Err(f) => r.note(f),
-            }
-            t1 = sys::ticks_ms();
-            drop(stop);
-            if watcher.join().is_err() {
-                r.note(Failure { call: "WaitForSingleObject_watcher", error: 0 });
-            }
-        }),
+                t1 = sys::ticks_ms();
+                drop(stop);
+                if watcher.join().is_err() {
+                    r.note(Failure { call: "WaitForSingleObject_watcher", error: 0 });
+                }
+            }),
+        }
+    }));
+    if looked.is_err() {
+        r.note(PANIC);
+        r.launcher_failed();
     }
     if r.ran {
         r.o.seconds = t1.saturating_sub(t0) as f64 / 1000.0;
@@ -572,20 +599,34 @@ fn locked(req: &RunRequest, p: &mut Placed, held: &mut Option<Handle>) -> Run {
     if let Err(f) = sweep(p) {
         return Run::failed(EXIT_SETUP, Cause::Setup, f);
     }
-    // From here every way out takes the grants away.
+    // From here every way out takes the grants away, a panic's too: the grants and the run are caught as one. A panic
+    // between the start and the program's end is caught inside `contained`, whose end then ends the job and the
+    // process and waits for them. One that comes later (in the end itself, or in a close) reaches here after the
+    // unwinding dropped the process (a never-resumed one is ended by its drop) and the job (its processes are killed
+    // when its last handle closes), so the program is ended before the grants are taken away.
     let mut r = Run::new();
-    let granted = walk::apply(&p.disc, Op::GrantDisc, &p.container)
-        .and_then(|_| walk::apply(session, Op::GrantSession { root: true }, &p.container));
-    match granted {
-        Ok(_) => contained(req, p, session, &mut r),
-        Err(f) => r.note(f),
+    let ran = caught(|| {
+        walk::apply(&p.disc, Op::GrantDisc, &p.container)?;
+        walk::apply(session, Op::GrantSession { root: true }, &p.container)?;
+        #[cfg(test)]
+        if PANIC_AFTER_GRANTS.with(|c| c.replace(false)) {
+            panic!("forced after the grants");
+        }
+        contained(req, p, session, &mut r);
+        Ok(())
+    });
+    if let Err(f) = ran {
+        r.note(f);
+        if f == PANIC {
+            r.launcher_failed();
+        }
     }
-    // Both trees are walked, whatever the first answered.
-    let disc = walk::apply(&p.disc, Op::Strip, &p.container);
-    let sess = walk::apply(session, Op::Strip, &p.container);
+    // Both trees are walked, whatever the first answered; a strip that panics is a failed one.
+    let disc = caught(|| walk::apply(&p.disc, Op::Strip, &p.container));
+    let sess = caught(|| walk::apply(session, Op::Strip, &p.container));
     if let Some(f) = disc.err().or(sess.err()) {
         r.note(f);
-        r.after_run();
+        r.launcher_failed();
         r.o.revoke_failed = true;
     }
     r
@@ -632,11 +673,11 @@ pub(crate) fn run(req: &RunRequest) -> Outcome {
     // The lock is released only after the grants are taken away; a failure to release it is the launcher's.
     if let Err(f) = lock.close() {
         r.note(f);
-        r.after_run();
+        r.launcher_failed_unless_setup();
     }
     // The program ran, but ending it, checking the job afterwards or closing failed: say so.
-    if r.ran && r.fails.first().is_some() && r.o.cause != Cause::Setup {
-        r.after_run();
+    if r.ran && r.fails.first().is_some() {
+        r.launcher_failed_unless_setup();
     }
     r.o.failure = r.fails.first();
     drop(session);
@@ -685,12 +726,13 @@ mod tests {
         entries(&child.handle).unwrap().map_or(0, |list| list.iter().filter(|a| a.is_for(who)).count())
     }
 
-    /// Review Focus 2: the container's entries a killed launcher left on a folder and a file of an old session are
-    /// gone after the next launch, whatever that launch then did (a hosted runner may not let a contained program
-    /// start, and no profile is made here), and the line is the only thing the launch wrote.
-    #[test]
-    fn a_launch_sweeps_what_a_killed_one_left() {
-        let s = Scratch::new("sweep");
+    /// A work folder under a scratch folder (`p` with the stand-in program, `j`, `w\disc\d`, `w\run\old\x` with a
+    /// file, `w\run\new`), with the container's entry put by hand on `old\x` and its file as a killed launcher would
+    /// have left it; then one launch, in this process, for the session `w\run\new\s`. Returns what the launch wrote
+    /// and every place under `w` that still holds an entry of the container. `crate::run` puts a silent panic hook
+    /// in place of the process's own while it runs, and puts the old one back.
+    fn leftover_then_launch(name: &str, panic_after_grants: bool) -> (String, Vec<PathBuf>) {
+        let s = Scratch::new(name);
         let programs = s.dir("p");
         let java = s.dir("j");
         let disc = s.dir(r"w\disc\d");
@@ -726,15 +768,44 @@ mod tests {
             text(&program),
             "--list".into(),
         ];
+        PANIC_AFTER_GRANTS.with(|c| c.set(panic_after_grants));
         let mut out = Vec::new();
         crate::run(args.into_iter().map(OsString::from).collect(), &mut out);
+        PANIC_AFTER_GRANTS.with(|c| c.set(false));
         let out = String::from_utf8(out).unwrap();
         assert!(out.starts_with("SBRUN rc=") && out.ends_with('\n') && out.lines().count() == 1, "{out:?}");
-        assert!(!out.contains("left_out="), "{out:?}");
-        let left: Vec<PathBuf> = std::iter::once(work.clone())
+        let left = std::iter::once(work.clone())
             .chain(everything_under(&work))
             .filter(|p| entries_for(p, &container) > 0)
             .collect();
+        (out, left)
+    }
+
+    /// Review Focus 2: the container's entries a killed launcher left on a folder and a file of an old session are
+    /// gone after the next launch, whatever that launch then did (a hosted runner may not let a contained program
+    /// start, and no profile is made here), and the line is the only thing the launch wrote. A test build that
+    /// leaves a protection out says so in its line, so this runs in the real build only.
+    #[cfg(not(any(
+        lazymkv_menu_launch_leaves_out = "container",
+        lazymkv_menu_launch_leaves_out = "handles",
+        lazymkv_menu_launch_leaves_out = "job",
+        lazymkv_menu_launch_leaves_out = "lpac",
+        lazymkv_menu_launch_leaves_out = "mitigations",
+        lazymkv_menu_launch_leaves_out = "station",
+    )))]
+    #[test]
+    fn a_launch_sweeps_what_a_killed_one_left() {
+        let (out, left) = leftover_then_launch("sweep", false);
+        assert!(!out.contains("left_out="), "{out:?}");
+        assert!(left.is_empty(), "entries of the container left on {left:?} after {out:?}");
+    }
+
+    /// A panic after the grants still takes them away before the lock is released, and the line says so.
+    #[test]
+    fn a_panic_after_the_grants_still_takes_them_away() {
+        let (out, left) = leftover_then_launch("panic", true);
+        assert!(out.starts_with("SBRUN rc=70 cause=setup call=panic error=0 "), "{out:?}");
+        assert!(!out.contains("revoke=failed"), "{out:?}");
         assert!(left.is_empty(), "entries of the container left on {left:?} after {out:?}");
     }
 }
