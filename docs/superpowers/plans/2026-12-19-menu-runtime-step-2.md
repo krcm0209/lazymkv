@@ -35,6 +35,10 @@ The plan goes ahead on the recommended answer of each; an answer in review chang
 design sets before this step ("the plan, with the lock's delta"). Every push, pull request, download and action on
 the Windows machine is still asked by name at its own stop (Task 0).
 
+**The owner's answers, 2026-12-19:** "Yes, as recommended", to all seven, with the build run task by task by
+subagents. That holds the yes to question 1 (the lock's delta, stop S0) and to question 7 (the download of the
+Windows target, stop S1).
+
 1. **The lock's delta.** `Cargo.lock` gains two entries and nothing else: `lazymkv-menu-launch 0.0.0` and
    `lazymkv-menu-proof 0.0.0`, each with the one dependency `windows-sys 0.61.2`, which the lock already holds for
    the platform crate. No package from the registry is added, and no version moves.
@@ -292,7 +296,7 @@ Not touched: `crates/tools`, `crates/engine`, `crates/platform`, `crates/fake-to
 | S9 | the fetch of the logs, then the teardown, each deletion by name | Task 17 |
 | S10 | the last push, the pull request's text, marking it ready; the merge is the owner's | Task 18 |
 
-- [ ] **Step 1:** The owner's answers to the seven questions.
+- [x] **Step 1:** The owner's answers to the seven questions. Given 2026-12-19; S0 and S1 are passed.
 
 ### Task 1: The two members and the lock
 
