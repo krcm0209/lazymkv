@@ -1,6 +1,6 @@
 //! Other processes: a child started directly, a child started by the shell, and opening a process by its id.
 
-use std::ptr::null;
+use std::ptr::{null, null_mut};
 
 use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
 use windows_sys::Win32::Foundation::{
@@ -11,7 +11,7 @@ use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_O
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::System::Threading::{
     CreateProcessW, GetExitCodeProcess, OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_BASIC_INFORMATION,
-    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW,
+    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW,
 };
 use windows_sys::Win32::UI::Shell::{
     ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
@@ -47,12 +47,24 @@ fn wait_exit(process: &Handle, ms: u32) -> Result<u32, (u32, &'static str)> {
 
 /// `spawn PROGRAM`: start PROGRAM with the command line made for it (`probe::spawn_line`) and wait 30 s. The
 /// child-process ban's 367 reads refused; a child that ran but did not exit 0 is an error with its exit code.
+///
+/// The child is given no standard handles (`STARTF_USESTDHANDLES` with all three null): without that flag a console
+/// child is given this process's own standard handles even though nothing is inherited, and a child probe's own line
+/// (`spin`) would follow this one on the same standard output. A child probe whose line cannot be written still
+/// exits 0, so a child that really ran still answers ok.
 pub(crate) fn spawn(mut line: Vec<u16>) -> Report {
     line.push(0);
-    let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, ..Default::default() };
+    let si = STARTUPINFOW {
+        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+        dwFlags: STARTF_USESTDHANDLES,
+        hStdInput: null_mut(),
+        hStdOutput: null_mut(),
+        hStdError: null_mut(),
+        ..Default::default()
+    };
     let mut pi = PROCESS_INFORMATION::default();
     // SAFETY: the command line is NUL-terminated and writable, as CreateProcessW needs; nothing is inherited; the
-    // start-up information has its size set; `pi` receives the handles.
+    // start-up information has its size set and three null standard handles; `pi` receives the handles.
     let ok = unsafe {
         CreateProcessW(null(), line.as_mut_ptr(), null(), null(), 0, 0, null(), null(), &si, &mut pi)
     };

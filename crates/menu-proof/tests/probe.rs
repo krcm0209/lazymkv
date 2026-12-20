@@ -250,6 +250,16 @@ mod windows {
     }
 
     #[test]
+    fn spawn_of_the_probe_itself_prints_only_its_own_line() {
+        // The table's control of `spawn.self`: the probe, uncontained, starts itself (`spin 0`). The child must not
+        // reach this probe's standard output or standard error, so the answer is exactly one line.
+        let out = run_in(None, &["spawn", PROBE]);
+        assert!(out.stderr.is_empty(), "{:?}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), "PROBE spawn ok 0\n");
+        assert_eq!(out.status.code(), Some(0));
+    }
+
+    #[test]
     fn token_tells_an_ordinary_token() {
         let (rc, line) = probe(&["token"]);
         assert_eq!(rc, 0, "{line}");
