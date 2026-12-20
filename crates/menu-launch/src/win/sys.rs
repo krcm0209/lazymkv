@@ -76,6 +76,7 @@ mod tests {
         assert!(ticks_ms() >= a);
     }
 
+    /// A smoke test of the two calls' success only: the search order they set is not observable from here.
     #[test]
     fn libraries_come_from_system32_only() {
         system_dlls_only().unwrap();

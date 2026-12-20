@@ -302,9 +302,20 @@ pub(crate) fn make_folder(parent: &Handle, name: &[u16]) -> Result<Handle, Failu
     }
 }
 
-/// The names in the folder `folder`, listed through a handle opened again on the same object (relative to
-/// `folder`'s handle, with no name), so that a rename or a link put at the folder's old name changes nothing.
-pub(crate) fn list(folder: &Handle) -> Result<Vec<Entry>, Failure> {
+/// A folder's listing, read up to a bound.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Listing {
+    /// Every name the folder holds (at most the bound).
+    All(Vec<Entry>),
+    /// The folder holds more names than the bound: reading stopped as soon as one more was read, so the launcher's
+    /// own work and memory stay bounded whatever the contained program made.
+    Over,
+}
+
+/// The names in the folder `folder`, at most `max` of them (`Listing::Over` the moment one more is read), listed
+/// through a handle opened again on the same object (relative to `folder`'s handle, with no name), so that a rename
+/// or a link put at the folder's old name changes nothing.
+pub(crate) fn list(folder: &Handle, max: u64) -> Result<Listing, Failure> {
     let h = nt_open(folder.raw(), &[], FILE_LIST_DIRECTORY | SYNCHRONIZE, 0, FILE_OPEN, FILE_DIRECTORY_FILE)
         .map_err(|s| Failure { call: "NtCreateFile_list", error: dos_error(s) })?;
     let mut words = vec![0u64; LIST_BYTES / 8];
@@ -317,19 +328,21 @@ pub(crate) fn list(folder: &Handle) -> Result<Vec<Entry>, Failure> {
         if ok == 0 {
             let error = last_error();
             if error == ERROR_NO_MORE_FILES {
-                return Ok(entries);
+                return Ok(Listing::All(entries));
             }
             return Err(Failure { call: "GetFileInformationByHandleEx", error });
         }
         class = FileFullDirectoryInfo;
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_ne_bytes()).collect();
-        parse_listing(&bytes, &mut entries)?;
+        if !parse_listing(&bytes, &mut entries, max)? {
+            return Ok(Listing::Over);
+        }
     }
 }
 
 /// Reads the `FILE_FULL_DIR_INFO` records of one listing call out of `bytes`, every offset and length checked
-/// against the buffer, `.` and `..` left out.
-fn parse_listing(bytes: &[u8], entries: &mut Vec<Entry>) -> Result<(), Failure> {
+/// against the buffer, `.` and `..` left out. False, at once, when `entries` would pass `max`.
+fn parse_listing(bytes: &[u8], entries: &mut Vec<Entry>, max: u64) -> Result<bool, Failure> {
     let bad = Failure { call: "GetFileInformationByHandleEx", error: ERROR_INVALID_DATA };
     let u32_at = |at: usize| -> Result<u32, Failure> {
         let b = bytes.get(at..at + 4).ok_or(bad)?;
@@ -353,10 +366,13 @@ fn parse_listing(bytes: &[u8], entries: &mut Vec<Entry>) -> Result<(), Failure> 
         let name: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_ne_bytes([c[0], c[1]])).collect();
         let dot = u16::from(b'.');
         if name != [dot] && name != [dot, dot] {
+            if entries.len() as u64 >= max {
+                return Ok(false);
+            }
             entries.push(Entry { name, attributes, size: u64::try_from(size).unwrap_or(0) });
         }
         if next == 0 {
-            return Ok(());
+            return Ok(true);
         }
         at = at.checked_add(next).ok_or(bad)?;
         if at >= bytes.len() {
@@ -465,10 +481,14 @@ mod tests {
         let gone = open_child(&root, &w("not-there"), Want::Look).unwrap_err();
         assert!(is_gone(gone), "{gone:?}");
         assert_eq!(open_child(&root, &w(r"sub\x"), Want::Look).unwrap_err().call, "child_name");
-        let names: Vec<String> = list(&root).unwrap().iter().map(|e| String::from_utf16(&e.name).unwrap()).collect();
+        let Listing::All(listed) = list(&root, 4).unwrap() else { panic!("four names were over a bound of four") };
+        let names: Vec<String> = listed.iter().map(|e| String::from_utf16(&e.name).unwrap()).collect();
         let mut sorted = names.clone();
         sorted.sort();
         assert_eq!(sorted, ["one.txt", "sub", "target", "two.txt"]);
+        // The bound stops the read: three of the four names may be read, the fourth is one too many.
+        assert_eq!(list(&root, 3).unwrap(), Listing::Over);
+        assert_eq!(list(&root, 0).unwrap(), Listing::Over);
         if s.junction("link", &target).is_none() {
             println!("skipped: junction: mklink /J made no junction on this machine");
             return;

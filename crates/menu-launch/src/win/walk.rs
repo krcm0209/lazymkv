@@ -81,6 +81,7 @@ fn visit(
         }
         return Ok(());
     }
+    // The walk decides `root` by depth, true only at the folder it starts at, and ignores the caller's value.
     let here = match op {
         Op::GrantSession { .. } => Op::GrantSession { root: depth == 0 },
         other => other,
@@ -92,7 +93,12 @@ fn visit(
     if depth >= levels {
         return Err(Failure { call: "walk_depth", error: ERROR_BUFFER_OVERFLOW });
     }
-    let entries = fs::list(h)?;
+    // A folder of more than WALK_ENTRIES names fails the walk: the bound on the launcher's own memory for one
+    // listing (at most WALK_DEPTH listings are held at once, one per level).
+    let entries = match fs::list(h, WALK_ENTRIES)? {
+        fs::Listing::All(entries) => entries,
+        fs::Listing::Over => return Err(Failure { call: "walk_entries", error: ERROR_BUFFER_OVERFLOW }),
+    };
     #[cfg(test)]
     after_list(depth);
     for e in entries {
@@ -122,7 +128,11 @@ fn count(h: &Handle, depth: u32, cap: u64, total: &mut u64, entries: &mut u64) -
     if depth > SIZE_DEPTH {
         return Err(Size::TooDeep);
     }
-    let list = fs::list(h).map_err(|_| Size::Over)?;
+    // Only the room left under WALK_ENTRIES is read: a folder of more names answers Over without reading them all.
+    let list = match fs::list(h, WALK_ENTRIES - *entries) {
+        Ok(fs::Listing::All(list)) => list,
+        Ok(fs::Listing::Over) | Err(_) => return Err(Size::Over),
+    };
     #[cfg(test)]
     after_list(depth);
     for e in list {

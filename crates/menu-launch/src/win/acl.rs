@@ -47,7 +47,8 @@ pub(crate) enum Op {
     /// The disc tree: files read, folders read and traverse.
     GrantDisc,
     /// The session tree: read, write and delete, traverse on folders; `root` is the session folder itself, which
-    /// gets no delete. (A walk sets `root` itself: true at the folder it starts at, false below.)
+    /// gets no delete. A walk (`walk::apply`) decides `root` by depth, true at the folder it starts at and false
+    /// below, and ignores the value its caller passed; only a direct `acl::apply` on one object uses it.
     GrantSession { root: bool },
     /// Only removes, links and many-named files included (their own entries, never a target's).
     Strip,
