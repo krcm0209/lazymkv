@@ -4,7 +4,7 @@
 //! `DISC/fake-menu.json`, plays the script of the session folder line by line and writes `log.txt` in the driver's
 //! line form (the spelling that `lazymkv_core::menu::log` reads) and, in the launcher's form, a last line `SBRUN ...`.
 //! A made-up `fault` makes one thing go wrong, in every session or, with `fault_in`, only in a session whose folder's
-//! path holds that text. It uses the standard library and `serde_json` only, never
+//! last two names, `ROLE/SESSION`, hold that text. It uses the standard library and `serde_json` only, never
 //! canonicalizes a path and starts no thread. Only the fault `orphan` starts a process: a copy of itself that sleeps
 //! about 20 s with the same output streams, then exits on its own.
 
@@ -43,7 +43,7 @@ struct Menu {
     frame: [u32; 2],
     #[serde(default)]
     fault: Option<String>,
-    /// When given, `fault` applies only to a session whose folder's path holds this text.
+    /// When given, `fault` applies only to a session whose folder's last two names (`session_names`) hold this text.
     #[serde(default)]
     fault_in: Option<String>,
 }
@@ -394,6 +394,14 @@ fn make_dir_link(target: &Path, link: &Path) -> io::Result<()> {
     std::os::windows::fs::symlink_dir(target, link)
 }
 
+/// The last two names of the session folder's path, as `ROLE/SESSION` (`replay-1/r001`): where `fault_in` is looked
+/// for. The folders above them are left out, as their names are a test's own: a test's scratch folder is named after
+/// its tag and process id, so `run-left-replay` and a process id that begins with 1 would hold `replay-1`.
+fn session_names(session: &str) -> String {
+    let names: Vec<String> = Path::new(session).iter().map(|name| name.to_string_lossy().into_owned()).collect();
+    names[names.len().saturating_sub(2)..].join("/")
+}
+
 /// Runs the made-up session and returns the exit code.
 fn run(args: &[String]) -> Result<u8, String> {
     let launch = parse_launch(args).ok_or_else(|| "not in the launcher's form".to_string())?;
@@ -405,7 +413,7 @@ fn run(args: &[String]) -> Result<u8, String> {
         "exit-code" => Form::ExitCode,
         other => return Err(format!("result {other}")),
     };
-    let faulted = menu.fault_in.as_deref().is_none_or(|part| launch.session.contains(part));
+    let faulted = menu.fault_in.as_deref().is_none_or(|part| session_names(&launch.session).contains(part));
     let fault = menu.fault.as_deref().filter(|_| faulted);
     let known = [None, Some("refuse"), Some("busy"), Some("jvm"), Some("exit3"), Some("hang"), Some("no-line")];
     let more = [Some("left"), Some("log-link"), Some("big-ppm"), Some("loud"), Some("orphan")];
@@ -538,6 +546,15 @@ mod tests {
         other_session[4] = "t".to_string();
         assert_eq!(parse_launch(&other_session), None);
         assert_eq!(parse_launch(&plain[..plain.len() - 1]), None);
+    }
+
+    #[test]
+    fn fault_in_is_looked_for_in_the_sessions_last_two_names_only() {
+        let job = Path::new("tmp").join("lazymkv-test-run-left-replay-12345-0").join("root").join("run").join("job1");
+        let explorer = job.join("explorer-1").join("e001");
+        assert_eq!(session_names(explorer.to_str().unwrap()), "explorer-1/e001");
+        assert_eq!(session_names(job.join("replay-1").join("r001").to_str().unwrap()), "replay-1/r001");
+        assert_eq!(session_names("e001"), "e001");
     }
 
     #[test]

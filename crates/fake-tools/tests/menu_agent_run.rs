@@ -47,7 +47,7 @@ fn script(keys: &[&str], shot: &str) -> String {
 }
 
 /// The made-up menu: `ENTER` plays with audio 1; `DOWN ENTER` and `DOWN DOWN ENTER` play with audio 2. `fault` goes
-/// wrong in every session, or only in a session whose folder's path holds `fault_in`.
+/// wrong in every session, or only in a session whose folder's last two names, `ROLE/SESSION`, hold `fault_in`.
 fn menu(fault: Option<&str>, fault_in: Option<&str>) -> String {
     json!({
         "result": "last-line",
@@ -135,7 +135,7 @@ fn disc_with(tag: &str, fault: Option<&str>) -> Disc {
     disc_faulted(tag, fault, None)
 }
 
-/// A made-up disc whose `fault` goes wrong only in a session whose folder's path holds `fault_in`, when given.
+/// A made-up disc whose `fault` goes wrong only in a session whose folder's last two names hold `fault_in`, when given.
 fn disc_faulted(tag: &str, fault: Option<&str>, fault_in: Option<&str>) -> Disc {
     let m = runtime(tag, "last-line");
     fs::write(m.root().join("disc/d01/fake-menu.json"), menu(fault, fault_in)).unwrap();
@@ -670,10 +670,17 @@ fn a_play_check_that_leaves_a_process_keeps_the_session_folders() {
 fn a_play_check_that_leaves_a_process_as_the_discs_time_ends_keeps_the_session_folders() {
     let d = disc_faulted("run-left-play-time", Some("left"), Some("v-play-"));
     let play = d.job().join("play/v-play-1");
+    let lock = d.m.root().join("run/session.lock");
     let started = Instant::now();
-    // The disc's time is over as soon as Play's first check has its folder.
-    let clock = || if play.exists() { Duration::from_secs(1_000_000) } else { started.elapsed() };
+    // The disc's time is over once Play's first check has its folder and the session lock is free again: the launch
+    // has ended, after the launcher's last line, and the check has not looked at the time since. Over as soon as the
+    // folder exists, the time could end the launcher before its last line, and then no process is counted as left.
+    let launch_ended = || {
+        play.exists() && fs::File::open(&lock).is_ok_and(|file| file.try_lock().is_ok() && file.unlock().is_ok())
+    };
+    let clock = || if launch_ended() { Duration::from_secs(1_000_000) } else { started.elapsed() };
     let (end, lines) = d.run_with(&d.commands(), CancelToken::default(), Some(&clock));
+    assert!(lock.is_file(), "the session lock is where the clock looks for it");
     assert_eq!(outcome(&end), (false, "check", "the disc's time stop"), "{lines:?}");
     let record = d.record();
     assert_eq!(record["process_left"].as_bool(), Some(true));
