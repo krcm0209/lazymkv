@@ -125,7 +125,8 @@ pub fn parse(args: &[OsString]) -> Result<Command, Refusal> {
 
 /// A name Windows reads as a device, with or without an extension.
 fn is_device(part: &str) -> bool {
-    let base = part.split('.').next().unwrap_or("").to_ascii_uppercase();
+    // Windows drops spaces at the end of the base name before it compares.
+    let base = part.split('.').next().unwrap_or("").trim_end_matches(' ').to_ascii_uppercase();
     if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&base.as_str()) {
         return true;
     }
@@ -250,6 +251,10 @@ mod tests {
             (r"C:\a\com1.txt".into(), Reason::Device),
             (r"C:\a\Lpt9".into(), Reason::Device),
             (r"C:\a\conout$".into(), Reason::Device),
+            (r"C:\a\NUL .txt".into(), Reason::Device),
+            (r"C:\a\com1 .log".into(), Reason::Device),
+            (r"C:\a\CON  .x".into(), Reason::Device),
+            (r"C:\a\NUL .".into(), Reason::Trailing),
         ];
         for (p, want) in cases {
             assert_eq!(spelled(&p), Err(want), "{p:?}");
