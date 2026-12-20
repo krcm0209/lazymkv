@@ -5,8 +5,8 @@
 use std::mem::size_of;
 use std::ptr::null_mut;
 
-use windows_sys::Win32::Foundation::{LocalFree, ERROR_INVALID_ACL, ERROR_INVALID_PARAMETER, ERROR_SUCCESS};
-use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
+use windows_sys::Win32::Foundation::{LocalFree, ERROR_INVALID_ACL, ERROR_INVALID_PARAMETER, ERROR_SUCCESS, HANDLE};
+use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT, SE_OBJECT_TYPE, SE_REGISTRY_KEY};
 use windows_sys::Win32::Security::{
     AddAccessAllowedAceEx, AddAce, EqualSid, GetAce, GetAclInformation, GetLengthSid, GetSecurityDescriptorControl,
     InitializeAcl, InitializeSecurityDescriptor, IsValidSid, SetKernelObjectSecurity, SetSecurityDescriptorControl,
@@ -15,6 +15,7 @@ use windows_sys::Win32::Security::{
     PSECURITY_DESCRIPTOR, SECURITY_DESCRIPTOR, SECURITY_MAX_SID_SIZE, SE_DACL_AUTO_INHERITED, SE_DACL_PROTECTED,
 };
 use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_TRAVERSE};
+use windows_sys::Win32::System::Registry::{RegSetKeySecurity, HKEY};
 use windows_sys::Win32::System::SystemServices::{
     ACCESS_ALLOWED_ACE_TYPE, ACCESS_ALLOWED_CALLBACK_ACE_TYPE, ACCESS_DENIED_ACE_TYPE, ACCESS_DENIED_CALLBACK_ACE_TYPE,
     MAXDWORD, SECURITY_DESCRIPTOR_REVISION, SYSTEM_ALARM_ACE_TYPE, SYSTEM_AUDIT_ACE_TYPE,
@@ -106,15 +107,16 @@ impl Drop for Read {
     }
 }
 
-fn read(object: &Handle) -> Result<Read, Failure> {
+fn read(object: HANDLE, kind: SE_OBJECT_TYPE) -> Result<Read, Failure> {
     let mut dacl: *mut ACL = null_mut();
     let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
-    // SAFETY: `object` is an open handle with READ_CONTROL; the owner, group and SACL pointers may be null; the call
-    // writes the DACL, which points into the descriptor it allocates with LocalAlloc, owned by `Read`.
+    // SAFETY: `object` is an open handle (or key) of `kind` with READ_CONTROL; the owner, group and SACL pointers may
+    // be null; the call writes the DACL, which points into the descriptor it allocates with LocalAlloc, owned by
+    // `Read`.
     let e = unsafe {
         GetSecurityInfo(
-            object.raw(),
-            SE_FILE_OBJECT,
+            object,
+            kind,
             DACL_SECURITY_INFORMATION,
             null_mut(),
             null_mut(),
@@ -165,9 +167,15 @@ unsafe fn ace_sid(ace: *const ACE_HEADER) -> Option<PSID> {
     (start + len <= usize::from(header.AceSize)).then_some(sid)
 }
 
-/// The entries of the object's access list; None when it has no list at all.
+/// The entries of the file's or folder's access list; None when it has no list at all.
 pub(crate) fn entries(object: &Handle) -> Result<Option<Vec<Ace>>, Failure> {
-    let r = read(object)?;
+    entries_of(object.raw(), SE_FILE_OBJECT)
+}
+
+/// The entries of the access list of `object`, an open handle (or key) of `kind` with READ_CONTROL: a window station,
+/// a desktop or a registry key as well as a file. None when it has no list at all.
+pub(crate) fn entries_of(object: HANDLE, kind: SE_OBJECT_TYPE) -> Result<Option<Vec<Ace>>, Failure> {
+    let r = read(object, kind)?;
     if r.dacl.is_null() {
         return Ok(None);
     }
@@ -226,11 +234,22 @@ fn aces(dacl: *mut ACL) -> Result<Vec<*const ACE_HEADER>, Failure> {
 /// the explicit deny entries. A strip that finds nothing writes nothing; a list that is missing is never granted into
 /// (`null_dacl`), and a link is never granted (`grant_op`). Returns how many entries were taken off.
 pub(crate) fn apply(object: &Handle, kind: Kind, op: Op, who: &Sid) -> Result<u32, Failure> {
+    change(object.raw(), SE_FILE_OBJECT, kind, op, who)
+}
+
+/// Takes every entry of `who` off the registry key `key` (opened with READ_CONTROL and WRITE_DAC), inherited ones too,
+/// and off nothing below it (`RegSetKeySecurity` writes this one key's list). Returns how many were taken off.
+pub(crate) fn strip_key(key: HKEY, who: &Sid) -> Result<u32, Failure> {
+    change(key, SE_REGISTRY_KEY, Kind::Folder, Op::Strip, who)
+}
+
+/// `apply` on an object of the security kind `object_kind`: a file or folder, or a registry key (strips only).
+fn change(object: HANDLE, object_kind: SE_OBJECT_TYPE, kind: Kind, op: Op, who: &Sid) -> Result<u32, Failure> {
     let grants = match op {
         Op::Strip => Vec::new(),
         _ => grant_entries(op, kind).ok_or(Failure { call: "grant_op", error: ERROR_INVALID_PARAMETER })?,
     };
-    let r = read(object)?;
+    let r = read(object, object_kind)?;
     let mut control = 0u16;
     let mut revision = 0u32;
     // SAFETY: `r.descriptor` is the valid descriptor GetSecurityInfo returned; the call writes its control bits and
@@ -319,9 +338,18 @@ pub(crate) fn apply(object: &Handle, kind: Kind, op: Op, who: &Sid) -> Result<u3
     if unsafe { SetSecurityDescriptorControl(psd, kept, control & kept) } == 0 {
         return Err(failed("SetSecurityDescriptorControl"));
     }
+    if object_kind == SE_REGISTRY_KEY {
+        // SAFETY: `object` is an open key with WRITE_DAC; `sd` and the list it points at outlive the call, which
+        // writes this one key's list and nothing below it.
+        let e = unsafe { RegSetKeySecurity(object, DACL_SECURITY_INFORMATION, psd) };
+        if e != ERROR_SUCCESS {
+            return Err(Failure { call: "RegSetKeySecurity", error: e });
+        }
+        return Ok(removed);
+    }
     // SAFETY: `object` is an open handle with WRITE_DAC; `sd` and the list it points at outlive the call, which
     // writes this one object's list and nothing below it.
-    if unsafe { SetKernelObjectSecurity(object.raw(), DACL_SECURITY_INFORMATION, psd) } == 0 {
+    if unsafe { SetKernelObjectSecurity(object, DACL_SECURITY_INFORMATION, psd) } == 0 {
         return Err(failed("SetKernelObjectSecurity"));
     }
     Ok(removed)

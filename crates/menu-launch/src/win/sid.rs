@@ -7,7 +7,8 @@ use windows_sys::Win32::Foundation::{LocalFree, ERROR_INSUFFICIENT_BUFFER, ERROR
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::Isolation::DeriveAppContainerSidFromAppContainerName;
 use windows_sys::Win32::Security::{
-    CopySid, FreeSid, GetLengthSid, GetTokenInformation, IsValidSid, TokenUser, PSID, TOKEN_QUERY, TOKEN_USER,
+    CopySid, CreateWellKnownSid, FreeSid, GetLengthSid, GetTokenInformation, IsValidSid, TokenUser, PSID,
+    SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER, WELL_KNOWN_SID_TYPE,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -27,7 +28,7 @@ pub(crate) struct Sid {
 
 impl Sid {
     /// Copies the SID at `p`, which a call returned and which stays valid for the duration of this function.
-    fn copy_of(p: PSID) -> Result<Sid, Failure> {
+    pub(crate) fn copy_of(p: PSID) -> Result<Sid, Failure> {
         // SAFETY: `p` points at a SID a call just returned; IsValidSid reads it only.
         if unsafe { IsValidSid(p) } == 0 {
             return Err(Failure { call: "IsValidSid", error: ERROR_INVALID_SID });
@@ -67,6 +68,18 @@ pub(crate) fn container() -> Result<Sid, Failure> {
     // SAFETY: `p` is the SID the derivation allocated, freed once, here, after its copy is taken.
     unsafe { FreeSid(p) };
     sid
+}
+
+/// A well-known identity of the machine's own (Administrators, SYSTEM), with no domain.
+pub(crate) fn well_known(kind: WELL_KNOWN_SID_TYPE) -> Result<Sid, Failure> {
+    let mut words = vec![0u32; (SECURITY_MAX_SID_SIZE as usize).div_ceil(4)];
+    let mut len = SECURITY_MAX_SID_SIZE;
+    // SAFETY: `words` holds SECURITY_MAX_SID_SIZE bytes, the length passed in `len`, aligned to 4 as a SID needs; no
+    // domain is given; the call writes the SID and its length.
+    if unsafe { CreateWellKnownSid(kind, null_mut(), words.as_mut_ptr().cast(), &mut len) } == 0 {
+        return Err(failed("CreateWellKnownSid"));
+    }
+    Sid::copy_of(words.as_ptr() as PSID)
 }
 
 /// The calling user's identity, from the process's token.

@@ -2,7 +2,9 @@
 //! a `// SAFETY:` line; a handle is owned, and closes on drop, from the moment a call returns it.
 //!
 //! This part holds the files, the access lists and the walks by handle (`handle`, `fs`, `acl`, `walk`), the
-//! container's and the user's identities (`sid`) and the few system readings a run needs (`sys`).
+//! container's and the user's identities (`sid`) and the few system readings a run needs (`sys`); and the
+//! containment itself: the restricted token (`token`), the window station and desktop (`station`), the job (`job`), the
+//! suspended process (`process`), the read-back on it (`check`) and the container's profile (`profile`).
 
 // Task 3 makes these modules; Task 4 and Task 5 call them, and remove this allowance when every item has a caller.
 #![allow(dead_code)]
@@ -12,10 +14,16 @@ use windows_sys::Win32::Foundation::GetLastError;
 use crate::line::Failure;
 
 pub(crate) mod acl;
+pub(crate) mod check;
 pub(crate) mod fs;
 pub(crate) mod handle;
+pub(crate) mod job;
+pub(crate) mod process;
+pub(crate) mod profile;
 pub(crate) mod sid;
+pub(crate) mod station;
 pub(crate) mod sys;
+pub(crate) mod token;
 pub(crate) mod walk;
 
 pub(crate) use handle::Handle;
@@ -29,6 +37,26 @@ pub(crate) fn last_error() -> u32 {
 /// The failure of `call` with its last error.
 pub(crate) fn failed(call: &'static str) -> Failure {
     Failure { call, error: last_error() }
+}
+
+/// The error code of a failed HRESULT, as the result line gives it: the Win32 code when the facility is Win32,
+/// else the whole value.
+pub(crate) fn hr_error(hr: i32) -> u32 {
+    let v = hr as u32;
+    if (v >> 16) & 0x1FFF == 7 {
+        v & 0xFFFF
+    } else {
+        v
+    }
+}
+
+/// The HRESULT Windows gives for the Win32 error `code` (`HRESULT_FROM_WIN32`).
+pub(crate) fn hr_from(code: u32) -> i32 {
+    if code == 0 {
+        0
+    } else {
+        ((code & 0xFFFF) | (7 << 16) | 0x8000_0000) as i32
+    }
 }
 
 /// `text` as UTF-16 units with a terminating NUL.

@@ -72,6 +72,8 @@ pub(crate) struct Child {
 pub(crate) enum Want {
     /// To read what it is, and to list it or open children relative to it.
     Look,
+    /// To read its access list only (the profile's read-back).
+    Read,
     /// To read and write its access list (the walks).
     Change,
     /// To start a walk at it: its list read and written and its owner written (`ROOT_ACCESS`; Task 5's descent).
@@ -82,6 +84,7 @@ impl Want {
     fn access(self) -> u32 {
         match self {
             Want::Look => FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            Want::Read => READ_CONTROL | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
             Want::Change => READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
             Want::Root => ROOT_ACCESS,
         }
