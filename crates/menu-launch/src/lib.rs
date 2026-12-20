@@ -4,6 +4,15 @@
 #[allow(unsafe_code)]
 mod win;
 
+// The three modules below hold the launcher's rules that need no Windows call. `run` does not use them yet: the
+// task that wires the run, the set-up and the tear-down to them removes these allowances.
+#[allow(dead_code)]
+pub(crate) mod args;
+#[allow(dead_code)]
+pub(crate) mod env;
+#[allow(dead_code)]
+pub(crate) mod line;
+
 const NOT_WINDOWS: &str = "SBRUN rc=70 cause=setup call=not_windows error=0 seconds=0.0 peak_mb=0 left=0";
 
 /// The whole program: `args` without the program's own name, `out` the standard output, the result the exit code.
