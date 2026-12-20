@@ -17,6 +17,15 @@
 #   gate.sh publish <ref> <version>
 #     Exits 0 only when <ref> is refs/tags/v<version>, <version> is not 0.0.0 and status is verified; else prints
 #     "refused: <reason>" and exits 1 (T6-R11, D1).
+#   gate.sh menu-runtime-hashes <dir>
+#     Checks the menu runtime's built files against the manifest. The names come from menu_runtime.built.files, in the
+#     manifest's order, each a path relative to <dir> (java/... for the two Java archives). While every recorded value
+#     is null it prints "<name> <sha256>" for each file and "not recorded yet" and exits 0, so the first build's values
+#     can be recorded. When every value equals its file's it prints nothing and exits 0. Else it prints, on stderr, for
+#     every name, the file's value and the manifest's, and exits 1; one value recorded and another null is a mismatch.
+#     A manifest without menu_runtime.built.files, a name that is empty, starts with / or holds .., is an error.
+#     This is the only check that reads menu_runtime: status, hashes and publish judge FFmpeg alone, and a manifest
+#     without a menu_runtime block passes them as before.
 #
 # MANIFEST names the manifest (default packaging/tools.json). INPUTS_SHA256 is the digest of the build's inputs
 # (default: what packaging/ffmpeg/inputs-digest.sh prints for MANIFEST). Every jq output goes through tr -d '\r', since
@@ -24,13 +33,15 @@
 # lower-case hex digits, or a missing file, is an error: exit 2 with what is wrong. Works with GNU sha256sum or with
 # shasum -a 256.
 # Usage: bash packaging/release/gate.sh status | hashes <ffmpeg.exe> <ffprobe.exe> | publish <ref> <version>
+#        | menu-runtime-hashes <dir>
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 manifest="${MANIFEST:-$here/../tools.json}"
 
 usage() {
-  echo "usage: bash packaging/release/gate.sh status | hashes <ffmpeg.exe> <ffprobe.exe> | publish <ref> <version>" >&2
+  echo "usage: bash packaging/release/gate.sh status | hashes <ffmpeg.exe> <ffprobe.exe> | publish <ref> <version>" \
+    "| menu-runtime-hashes <dir>" >&2
   exit 2
 }
 error() { echo "gate: $*" >&2; exit 2; }
@@ -58,6 +69,18 @@ recorded() {
   value="$(field "$1")"
   if [ "$value" != null ] && ! is_hex64 "$value"; then
     error "$1 in $manifest is '$value', neither null nor 64 lower-case hex digits"
+  fi
+  printf '%s' "$value"
+}
+
+# The value menu_runtime.built.files records for the name $1: null, or 64 lower-case hex digits; anything else is a
+# broken manifest. The name goes to jq as an argument, never into the filter's text.
+menu_recorded() {
+  local value
+  value="$(jq -r --arg name "$1" '.menu_runtime.built.files[$name]' "$manifest" | tr -d '\r')" ||
+    error "jq could not read menu_runtime.built.files[\"$1\"] from $manifest"
+  if [ "$value" != null ] && ! is_hex64 "$value"; then
+    error "menu_runtime.built.files[\"$1\"] in $manifest is '$value', neither null nor 64 lower-case hex digits"
   fi
   printf '%s' "$value"
 }
@@ -156,6 +179,51 @@ case "$1" in
     judge
     if [ -n "$reason" ]; then
       echo "refused: unverified: $reason" >&2
+      exit 1
+    fi
+    ;;
+  menu-runtime-hashes)
+    [ "$#" -eq 2 ] || usage
+    dir="$2"
+    [ -d "$dir" ] || error "$dir is not a folder"
+    [ "$(field '.menu_runtime.built.files | type')" = object ] ||
+      error "the manifest $manifest has no menu_runtime.built.files"
+    names="$(field '.menu_runtime.built.files | keys_unsorted[]')"
+    [ -n "$names" ] || error "menu_runtime.built.files in $manifest names no file"
+    # One line for each name: a name that holds a line break would be read as two.
+    [ "$(printf '%s\n' "$names" | wc -l | tr -d ' ')" = "$(field '.menu_runtime.built.files | length')" ] ||
+      error "menu_runtime.built.files in $manifest holds a name with a line break in it"
+    # Every name is checked before any file is hashed, so a broken manifest is reported as such.
+    while IFS= read -r name; do
+      case "$name" in
+        '' | /* | *..*) error "menu_runtime.built.files in $manifest names '$name', not a path inside the out folder" ;;
+      esac
+    done <<< "$names"
+    found=()
+    wanted=()
+    all_null=1
+    all_equal=1
+    while IFS= read -r name; do
+      built="$(file_sha256 "$dir/$name")"
+      want="$(menu_recorded "$name")"
+      found+=("$built")
+      wanted+=("$want")
+      [ "$want" = null ] || all_null=0
+      [ "$want" = "$built" ] || all_equal=0
+    done <<< "$names"
+    if [ "$all_null" -eq 1 ]; then
+      i=0
+      while IFS= read -r name; do
+        echo "$name ${found[$i]}"
+        i=$((i + 1))
+      done <<< "$names"
+      echo "not recorded yet"
+    elif [ "$all_equal" -eq 0 ]; then
+      i=0
+      while IFS= read -r name; do
+        echo "$name: the file's SHA-256 is ${found[$i]}, the manifest records ${wanted[$i]}" >&2
+        i=$((i + 1))
+      done <<< "$names"
       exit 1
     fi
     ;;

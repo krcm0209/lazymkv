@@ -1,0 +1,220 @@
+name: Menu runtime
+
+# Builds lazymkv's menu runtime for Windows and starts its driver once (the menu runtime release design, parts 8, 9 and
+# 14; K4). The runtime is menu-drive.exe, the menu driver, linked statically with libbluray and FreeType, and
+# libbluray's two Java archives. packaging/menu-runtime/build.sh is the authority for every option of the build and
+# reads every pin from the menu_runtime block of packaging/tools.json: libbluray's and FreeType's source archives by URL
+# and SHA-256 (Secure Hash Algorithm 256), checked before unpacking, and the runner's apt packages at their pinned
+# versions, among them the Java and Ant that build the archives, which the script installs itself. The build runs on the
+# fixed label ubuntu-24.04, never ubuntu-latest.
+#
+# The build job first runs the release gate's self-test and the menu runtime's own self-test, then builds twice from
+# clean and fails unless the two out folders are byte-identical, every file of them, the build settings included, since
+# a later step ships those too (K4). gate.sh menu-runtime-hashes then compares the driver and the two archives with the
+# SHA-256 values the manifest records: while none are recorded it prints the three values, which a later commit
+# records; once they are, any other bytes fail here. The archives' entry list and the build settings are printed into
+# the log, each in its own group, so they can be read without downloading anything. Only then is the first build
+# uploaded as the artifact menu-runtime-windows-x64, with SHA256SUMS over every one of its files.
+#
+# The smoke job starts the driver once on Windows with no argument: it runs its three preparations, each of which
+# prints one line, then prints its usage line and ends with status 64. No Java is started and no disc's code is read;
+# CI plays no menu (RD-17). The run shows that the program starts on Windows at all, with the runner's C runtime.
+#
+# It runs on a push to a branch that changes the manifest, packaging/menu-runtime, the release gate, its self-test and
+# fixtures, or this file (the workflow is part of what builds and checks the bytes), by hand, and when another workflow
+# calls it (workflow_call). The push trigger names branches because GitHub does not apply a path filter to a tag push,
+# so without them every tag would also start a standalone run (the review of pull request #21 (X4)).
+
+on:
+  push:
+    branches: ['**']
+    paths: ['packaging/tools.json', 'packaging/menu-runtime/**', 'packaging/release/gate.sh',
+            'packaging/release/gate-selftest.sh', 'packaging/release/fixtures/**', '.github/workflows/menu-runtime.yml']
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build (menu runtime, twice)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The release gate's self-test
+        run: bash packaging/release/gate-selftest.sh
+
+      # The self-test runs the repack program's cases with the runner image's own Java 17. The build below installs
+      # and uses its pinned Java, so this Java never touches the bytes that are kept.
+      - name: The menu runtime's self-test
+        run: |
+          set -euo pipefail
+          if [ -z "${JAVA_HOME_17_X64:-}" ]; then
+            echo "::error::the runner image names no Java 17 in JAVA_HOME_17_X64"
+            exit 1
+          fi
+          JAVA_HOME="$JAVA_HOME_17_X64" bash packaging/menu-runtime/selftest.sh
+
+      - name: First build
+        run: bash packaging/menu-runtime/build.sh "$RUNNER_TEMP/out1"
+
+      - name: Second build, from clean
+        run: bash packaging/menu-runtime/build.sh "$RUNNER_TEMP/out2"
+
+      # K4: the two builds of the same inputs must give the same bytes, every file of them, or nothing is kept. Every
+      # difference is named before the step fails, so one run shows all of them.
+      - name: The two builds are byte-identical
+        run: |
+          set -euo pipefail
+          out1="$RUNNER_TEMP/out1"
+          out2="$RUNNER_TEMP/out2"
+          # diff exits 1 when the folders differ and 2 when it cannot compare them; only 2 ends the step here.
+          status=0
+          diff -rq "$out1" "$out2" || status=$?
+          if [ "$status" -gt 1 ]; then
+            echo "::error::diff could not compare the two out folders (exit $status)"
+            exit 1
+          fi
+          (cd "$out1" && find . -mindepth 1 | sed 's|^\./||' | LC_ALL=C sort) > "$RUNNER_TEMP/out1-list.txt"
+          (cd "$out2" && find . -mindepth 1 | sed 's|^\./||' | LC_ALL=C sort) > "$RUNNER_TEMP/out2-list.txt"
+          differ=0
+          entries_shown=0
+          while IFS= read -r name; do
+            echo "::error::the two builds differ: $name is only in out1"
+            differ=1
+          done < <(LC_ALL=C comm -23 "$RUNNER_TEMP/out1-list.txt" "$RUNNER_TEMP/out2-list.txt")
+          while IFS= read -r name; do
+            echo "::error::the two builds differ: $name is only in out2"
+            differ=1
+          done < <(LC_ALL=C comm -13 "$RUNNER_TEMP/out1-list.txt" "$RUNNER_TEMP/out2-list.txt")
+          while IFS= read -r name; do
+            if [ -d "$out1/$name" ] && [ -d "$out2/$name" ]; then
+              continue
+            fi
+            if [ -f "$out1/$name" ] && [ -f "$out2/$name" ] && cmp -s "$out1/$name" "$out2/$name"; then
+              continue
+            fi
+            echo "::error::the two builds differ: $name"
+            differ=1
+            if [ -f "$out1/$name" ] && [ -f "$out2/$name" ]; then
+              sha256sum "$out1/$name" "$out2/$name"
+            fi
+            # java-entries.txt names every entry of both archives with its SHA-256, so its diff shows which entries
+            # of a differing archive differ. Printed once, however many archives differ.
+            case "$name" in
+              *.jar)
+                if [ "$entries_shown" -eq 0 ] && [ -f "$out1/java-entries.txt" ] &&
+                  [ -f "$out2/java-entries.txt" ]; then
+                  echo "The archives' entries that differ (out1 <, out2 >):"
+                  diff "$out1/java-entries.txt" "$out2/java-entries.txt" || true
+                  entries_shown=1
+                fi
+                ;;
+            esac
+          done < <(LC_ALL=C comm -12 "$RUNNER_TEMP/out1-list.txt" "$RUNNER_TEMP/out2-list.txt")
+          if [ "$status" -ne 0 ] || [ "$differ" -ne 0 ]; then
+            echo "::error::the two builds of the menu runtime are not byte-identical"
+            exit 1
+          fi
+          (cd "$out1" && sha256sum menu-drive.exe java/*.jar)
+
+      - name: The built files' SHA-256 values against the manifest
+        run: bash packaging/release/gate.sh menu-runtime-hashes "$RUNNER_TEMP/out1"
+
+      - name: The archives' entries and the build settings
+        run: |
+          set -euo pipefail
+          echo "::group::java-entries.txt"
+          cat "$RUNNER_TEMP/out1/java-entries.txt"
+          echo "::endgroup::"
+          echo "::group::menu-runtime-build-settings.txt"
+          cat "$RUNNER_TEMP/out1/menu-runtime-build-settings.txt"
+          echo "::endgroup::"
+
+      - name: Write SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/out1"
+          find . -type f | sed 's|^\./||' | LC_ALL=C sort > "$RUNNER_TEMP/out1-files.txt"
+          : > "$RUNNER_TEMP/SHA256SUMS"
+          while IFS= read -r name; do
+            sha256sum -- "$name" >> "$RUNNER_TEMP/SHA256SUMS"
+          done < "$RUNNER_TEMP/out1-files.txt"
+          mv "$RUNNER_TEMP/SHA256SUMS" SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Upload the first build
+        uses: actions/upload-artifact@v4
+        with:
+          name: menu-runtime-windows-x64
+          path: ${{ runner.temp }}/out1
+          if-no-files-found: error
+          retention-days: 14
+
+  smoke:
+    name: smoke (Windows, the driver starts)
+    runs-on: windows-latest
+    needs: build
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Download the menu runtime
+        uses: actions/download-artifact@v4
+        with:
+          name: menu-runtime-windows-x64
+          path: ${{ runner.temp }}/menu-runtime-windows-x64
+
+      - name: Check the downloaded files
+        run: |
+          set -euo pipefail
+          cd "$(cygpath -u "$RUNNER_TEMP")/menu-runtime-windows-x64"
+          sha256sum --check --strict SHA256SUMS
+
+      # With no argument the driver runs its three preparations, each printing one line on its error stream, then
+      # prints its usage line there and ends with status 64 (66 when a preparation fails). Its status is caught before
+      # it can end the step, so the step always shows what the driver printed.
+      - name: Start the driver with no argument
+        run: |
+          set -euo pipefail
+          temp="$(cygpath -u "$RUNNER_TEMP")"
+          cd "$temp/menu-runtime-windows-x64"
+          status=0
+          ./menu-drive.exe > "$temp/driver-stdout.txt" 2> "$temp/driver-stderr-raw.txt" || status=$?
+          tr -d '\r' < "$temp/driver-stderr-raw.txt" > "$temp/driver-stderr.txt"
+          echo "The driver ended with status $status. Its error stream:"
+          cat "$temp/driver-stderr.txt"
+          wrong=""
+          if [ "$status" -ne 64 ]; then
+            wrong="its status is $status, not 64"
+          elif [ -s "$temp/driver-stdout.txt" ]; then
+            wrong="it wrote to its standard output"
+          elif [ "$(awk 'END { print NR }' "$temp/driver-stderr.txt")" -ne 4 ]; then
+            wrong="its error stream does not hold exactly four lines"
+          elif [ "$(sed -n 1p "$temp/driver-stderr.txt")" != "JHOST prober ok" ]; then
+            wrong="its first line is not 'JHOST prober ok'"
+          elif [ "$(sed -n 2p "$temp/driver-stderr.txt")" != "JHOST winsock ok" ]; then
+            wrong="its second line is not 'JHOST winsock ok'"
+          elif [ "$(sed -n 3p "$temp/driver-stderr.txt")" != "JHOST iftable ok" ]; then
+            wrong="its third line is not 'JHOST iftable ok'"
+          else
+            case "$(sed -n 4p "$temp/driver-stderr.txt")" in
+              'usage: menu_drive <disc> <outdir> <script>'*) ;;
+              *) wrong="its fourth line does not start with 'usage: menu_drive <disc> <outdir> <script>'" ;;
+            esac
+          fi
+          if [ -n "$wrong" ]; then
+            echo "::error::the driver did not start as expected: $wrong (status $status)"
+            if [ -s "$temp/driver-stdout.txt" ]; then
+              echo "Its standard output:"
+              cat "$temp/driver-stdout.txt"
+            fi
+            exit 1
+          fi
