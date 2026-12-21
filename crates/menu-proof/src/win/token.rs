@@ -389,7 +389,8 @@ pub(crate) fn handles() -> Report {
         }
         if kind == FILE_TYPE_DISK && !skipped {
             let found = match cwd_handle {
-                Some(c) => (h == c).then_some("params"),
+                // compared without the low two bits of the values, which Windows ignores in a handle
+                Some(c) => ((h as usize) & !3 == (c as usize) & !3).then_some("params"),
                 None => is_working_folder(h, &wf).then_some("match"),
             };
             if let Some(how) = found {
