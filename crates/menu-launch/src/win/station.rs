@@ -90,13 +90,31 @@ impl Drop for Station {
 #[cfg(all(test, not(lazymkv_menu_launch_leaves_out = "station")))]
 static TEST_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// How long `own` waits for the station's name to be free, and how long it sleeps between two tries.
+#[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
+const STATION_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+#[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
+const STATION_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
+
 #[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
 pub(crate) fn own(container: &Sid, user: &Sid) -> Result<Station, Failure> {
+    own_within(container, user, STATION_WAIT)
+}
+
+/// `own`, waiting up to `wait` for the station's name. Microsoft's page for `CreateWindowStationW` says that with no
+/// name "the system forms a window station name using the logon session identifier for the calling process", that
+/// only members of Administrators may give a name, and that with `CWF_CREATE_ONLY` the call fails when a station of
+/// that name exists. So the name is one per sign-in, not one per launch, and another station of the same sign-in can
+/// hold it for a while (`ERROR_ALREADY_EXISTS`). Only that call is tried again, every `STATION_RETRY`, and only for
+/// that error, until `wait` has passed since the first try; then it fails as it always did. The station is always a
+/// new one: an existing station is never opened.
+#[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
+fn own_within(container: &Sid, user: &Sid, wait: std::time::Duration) -> Result<Station, Failure> {
     use std::mem::size_of;
     use std::ptr::null;
 
     use windows_sys::core::GUID;
-    use windows_sys::Win32::Foundation::{LocalFree, GENERIC_ALL};
+    use windows_sys::Win32::Foundation::{LocalFree, ERROR_ALREADY_EXISTS, GENERIC_ALL};
     use windows_sys::Win32::Security::Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
     };
@@ -158,12 +176,20 @@ pub(crate) fn own(container: &Sid, user: &Sid) -> Result<Station, Failure> {
     let dname = format!("{DESKTOP_WORD}{:08x}{:04x}{:04x}{tail}", g.data1, g.data2, g.data3);
     // READ_CONTROL as well as all of a station's own rights, so that the station's list can be read back.
     let access = WINSTA_ALL_ACCESS as u32 | READ_CONTROL;
-    // SAFETY: a null name lets Windows name the station; CWF_CREATE_ONLY makes it new; `sa` and the descriptor it
-    // points at outlive the call; the handle is not inheritable. The call returns a new handle or null.
-    let raw = unsafe { CreateWindowStationW(null(), CWF_CREATE_ONLY, access, &sa) };
-    if raw.is_null() {
-        return Err(failed("CreateWindowStationW"));
-    }
+    let start = std::time::Instant::now();
+    let raw = loop {
+        // SAFETY: a null name lets Windows name the station; CWF_CREATE_ONLY makes it new; `sa` and the descriptor it
+        // points at outlive the call; the handle is not inheritable. The call returns a new handle or null.
+        let raw = unsafe { CreateWindowStationW(null(), CWF_CREATE_ONLY, access, &sa) };
+        if !raw.is_null() {
+            break raw;
+        }
+        let error = last_error();
+        if error != ERROR_ALREADY_EXISTS || start.elapsed() >= wait {
+            return Err(Failure { call: "CreateWindowStationW", error });
+        }
+        std::thread::sleep(STATION_RETRY);
+    };
     let mut made = Station { station: raw, desktop: null_mut(), name: None };
     let mut sname = [0u16; 256];
     let mut need = 0u32;
@@ -254,5 +280,62 @@ mod tests {
         assert!(desktop.starts_with(DESKTOP_WORD));
         assert!(desktop[DESKTOP_WORD.len()..].bytes().all(|b| b.is_ascii_hexdigit()), "{desktop}");
         s.close().unwrap();
+    }
+
+    /// The first `own` of a test, or None (with the reason printed) when Windows refuses a station in this session.
+    #[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
+    fn first_or_skip(container: &Sid, user: &Sid, test: &str) -> Option<Station> {
+        match own(container, user) {
+            Err(f) if f.error == ERROR_ACCESS_DENIED => {
+                println!("skipped: {test}: Windows refused it in this session ({} error {})", f.call, f.error);
+                None
+            }
+            r => Some(r.unwrap()),
+        }
+    }
+
+    /// While a station of this sign-in holds the name, a new one cannot be made: the wait ends in today's failure, and
+    /// not before the wait is over. (If a second station could be made beside the first, this fails, as it should.)
+    #[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
+    #[test]
+    fn a_taken_name_is_refused_when_the_wait_ends() {
+        use std::time::{Duration, Instant};
+        use windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS;
+
+        let (container, user) = (sid::container().unwrap(), sid::user().unwrap());
+        let Some(first) = first_or_skip(&container, &user, "a taken name") else { return };
+        let start = Instant::now();
+        let second = own_within(&container, &user, Duration::from_millis(400));
+        let took = start.elapsed();
+        let f = second.expect_err("a second station was made while the first held the name");
+        assert_eq!((f.call, f.error), ("CreateWindowStationW", ERROR_ALREADY_EXISTS));
+        assert!(took >= Duration::from_millis(400), "{took:?}");
+        first.close().unwrap();
+        own(&container, &user).unwrap().close().unwrap();
+    }
+
+    /// A name freed while `own_within` waits is taken: the second station is made once the first is closed.
+    #[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
+    #[test]
+    fn a_name_freed_during_the_wait_is_taken() {
+        use std::time::{Duration, Instant};
+
+        let (container, user) = (sid::container().unwrap(), sid::user().unwrap());
+        let Some(first) = first_or_skip(&container, &user, "a freed name") else { return };
+        // The waiting `own_within` runs on its own thread (it takes `TEST_TURN`); this one closes the first station
+        // about 300 ms later, which needs no turn. The waiting thread closes what it made.
+        let (c, u) = (container.clone(), user.clone());
+        let waiting = std::thread::spawn(move || {
+            let start = Instant::now();
+            let made = own_within(&c, &u, Duration::from_secs(10)).and_then(Station::close);
+            (made, start.elapsed())
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        first.close().unwrap();
+        let (made, took) = waiting.join().unwrap();
+        made.unwrap();
+        assert!(took >= Duration::from_millis(250), "{took:?}");
+        // Well before the wait's end; not tighter, as another test of this process may take the name in between.
+        assert!(took < Duration::from_secs(8), "{took:?}");
     }
 }
