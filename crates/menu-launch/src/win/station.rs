@@ -25,6 +25,10 @@ pub(crate) struct Station {
     desktop: HDESK,
     /// `station\desktop`, as a program's start-up information names it.
     name: Option<String>,
+    /// Test builds only: the turn (`TEST_TURN`) a station made by `own` holds for as long as it lives, so that no test
+    /// holds the sign-in's station name while another waits for it; dropped after both handles are closed.
+    #[cfg(all(test, not(lazymkv_menu_launch_leaves_out = "station")))]
+    turn: Option<std::sync::MutexGuard<'static, ()>>,
 }
 
 impl Station {
@@ -86,7 +90,9 @@ impl Drop for Station {
 /// the new station is this process's own; the old one is put back at once, and a failure to put it back is a failure
 /// (its station is then kept open: closing the station a process is on fails). The desktop's name is the product's
 /// word and the 32 hex digits of a fresh GUID.
-/// Test builds only: one station is made at a time in a test process (`own` switches the process's station).
+/// Test builds only: one station is made and held at a time in a test process (`own` switches the process's station,
+/// and a held station holds the sign-in's station name). A station `own` makes keeps the turn until it is closed; a
+/// test that takes the turn itself makes its stations with `make_within`.
 #[cfg(all(test, not(lazymkv_menu_launch_leaves_out = "station")))]
 static TEST_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -108,8 +114,24 @@ pub(crate) fn own(container: &Sid, user: &Sid) -> Result<Station, Failure> {
 /// hold it for a while (`ERROR_ALREADY_EXISTS`). Only that call is tried again, every `STATION_RETRY`, and only for
 /// that error, until `wait` has passed since the first try; then it fails as it always did. The station is always a
 /// new one: an existing station is never opened.
-#[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
+#[cfg(all(not(test), not(lazymkv_menu_launch_leaves_out = "station")))]
 fn own_within(container: &Sid, user: &Sid, wait: std::time::Duration) -> Result<Station, Failure> {
+    make_within(container, user, wait)
+}
+
+/// `own_within` in test builds: the station is made in the test turn and holds it until it is closed.
+#[cfg(all(test, not(lazymkv_menu_launch_leaves_out = "station")))]
+fn own_within(container: &Sid, user: &Sid, wait: std::time::Duration) -> Result<Station, Failure> {
+    let turn = TEST_TURN.lock().unwrap_or_else(|e| e.into_inner());
+    make_within(container, user, wait).map(|mut made| {
+        made.turn = Some(turn);
+        made
+    })
+}
+
+/// The body of `own_within`, which takes no turn (a test that holds the turn itself calls it directly).
+#[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
+fn make_within(container: &Sid, user: &Sid, wait: std::time::Duration) -> Result<Station, Failure> {
     use std::mem::size_of;
     use std::ptr::null;
 
@@ -128,11 +150,6 @@ fn own_within(container: &Sid, user: &Sid, wait: std::time::Duration) -> Result<
     use windows_sys::Win32::UI::WindowsAndMessaging::{CWF_CREATE_ONLY, WINSTA_ALL_ACCESS};
 
     use super::{hr_error, last_error, sid, wide};
-
-    // The process's window station is the whole process's: tests that make a station (this module's, and the launch
-    // run in-process by `launch`'s tests) take turns.
-    #[cfg(test)]
-    let _turn = TEST_TURN.lock().unwrap_or_else(|e| e.into_inner());
 
     /// A security descriptor made from text, freed when dropped.
     struct Descriptor(PSECURITY_DESCRIPTOR);
@@ -190,7 +207,13 @@ fn own_within(container: &Sid, user: &Sid, wait: std::time::Duration) -> Result<
         }
         std::thread::sleep(STATION_RETRY);
     };
-    let mut made = Station { station: raw, desktop: null_mut(), name: None };
+    let mut made = Station {
+        station: raw,
+        desktop: null_mut(),
+        name: None,
+        #[cfg(test)]
+        turn: None,
+    };
     let mut sname = [0u16; 256];
     let mut need = 0u32;
     let (p, n) = (sname.as_mut_ptr().cast(), size_of_val(&sname) as u32);
@@ -282,10 +305,11 @@ mod tests {
         s.close().unwrap();
     }
 
-    /// The first `own` of a test, or None (with the reason printed) when Windows refuses a station in this session.
+    /// A first station made with `make_within` by a test that holds the turn, or None (with the reason printed) when
+    /// Windows refuses a station in this session.
     #[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
     fn first_or_skip(container: &Sid, user: &Sid, test: &str) -> Option<Station> {
-        match own(container, user) {
+        match make_within(container, user, STATION_WAIT) {
             Err(f) if f.error == ERROR_ACCESS_DENIED => {
                 println!("skipped: {test}: Windows refused it in this session ({} error {})", f.call, f.error);
                 None
@@ -296,6 +320,7 @@ mod tests {
 
     /// While a station of this sign-in holds the name, a new one cannot be made: the wait ends in today's failure, and
     /// not before the wait is over. (If a second station could be made beside the first, this fails, as it should.)
+    /// The test holds the turn throughout, so no other test meets the held name.
     #[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
     #[test]
     fn a_taken_name_is_refused_when_the_wait_ends() {
@@ -303,31 +328,34 @@ mod tests {
         use windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS;
 
         let (container, user) = (sid::container().unwrap(), sid::user().unwrap());
+        let _turn = TEST_TURN.lock().unwrap_or_else(|e| e.into_inner());
         let Some(first) = first_or_skip(&container, &user, "a taken name") else { return };
         let start = Instant::now();
-        let second = own_within(&container, &user, Duration::from_millis(400));
+        let second = make_within(&container, &user, Duration::from_millis(400));
         let took = start.elapsed();
         let f = second.expect_err("a second station was made while the first held the name");
         assert_eq!((f.call, f.error), ("CreateWindowStationW", ERROR_ALREADY_EXISTS));
         assert!(took >= Duration::from_millis(400), "{took:?}");
         first.close().unwrap();
-        own(&container, &user).unwrap().close().unwrap();
+        make_within(&container, &user, STATION_WAIT).unwrap().close().unwrap();
     }
 
-    /// A name freed while `own_within` waits is taken: the second station is made once the first is closed.
+    /// A name freed while the call waits is taken: the second station is made once the first is closed. The test
+    /// holds the turn throughout, so no other test can take the freed name first.
     #[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
     #[test]
     fn a_name_freed_during_the_wait_is_taken() {
         use std::time::{Duration, Instant};
 
         let (container, user) = (sid::container().unwrap(), sid::user().unwrap());
+        let _turn = TEST_TURN.lock().unwrap_or_else(|e| e.into_inner());
         let Some(first) = first_or_skip(&container, &user, "a freed name") else { return };
-        // The waiting `own_within` runs on its own thread (it takes `TEST_TURN`); this one closes the first station
-        // about 300 ms later, which needs no turn. The waiting thread closes what it made.
+        // The waiting call runs on its own thread and closes what it made; this thread closes the first station
+        // about 300 ms later.
         let (c, u) = (container.clone(), user.clone());
         let waiting = std::thread::spawn(move || {
             let start = Instant::now();
-            let made = own_within(&c, &u, Duration::from_secs(10)).and_then(Station::close);
+            let made = make_within(&c, &u, Duration::from_secs(10)).and_then(Station::close);
             (made, start.elapsed())
         });
         std::thread::sleep(Duration::from_millis(300));
@@ -335,7 +363,7 @@ mod tests {
         let (made, took) = waiting.join().unwrap();
         made.unwrap();
         assert!(took >= Duration::from_millis(250), "{took:?}");
-        // Well before the wait's end; not tighter, as another test of this process may take the name in between.
-        assert!(took < Duration::from_secs(8), "{took:?}");
+        // The name is free from about 300 ms and is tried every 100 ms; 2 s leaves room for a slow runner.
+        assert!(took < Duration::from_secs(2), "{took:?}");
     }
 }
