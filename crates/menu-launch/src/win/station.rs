@@ -363,7 +363,7 @@ mod tests {
         let (made, took) = waiting.join().unwrap();
         made.unwrap();
         assert!(took >= Duration::from_millis(250), "{took:?}");
-        // The name is free from about 300 ms and is tried every 100 ms; 2 s leaves room for a slow runner.
-        assert!(took < Duration::from_secs(2), "{took:?}");
+        // Well before the waiter's own 10 s: how soon Windows frees the name after the last close is not measured.
+        assert!(took < Duration::from_secs(8), "{took:?}");
     }
 }
