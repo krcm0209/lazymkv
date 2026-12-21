@@ -243,10 +243,22 @@ mod windows {
         let strict = field(&line, "strict").unwrap_or_else(|| panic!("{line}"));
         let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
         assert!(!strict.is_empty() && strict.bytes().all(hex), "{line}");
-        let order = ["disk=", " char=", " pipe=", " cwd=", " via=", " strict="];
+        let order = ["disk=", " char=", " pipe=", " cwd=", " via=", " strict=", " cwdvia=", " dot=", " id=", " path="];
         let at: Vec<usize> = order.iter().map(|k| line.find(k).unwrap_or_else(|| panic!("{line}"))).collect();
         assert!(at.windows(2).all(|w| w[0] < w[1]), "{line}");
         assert!(line.ends_with('\n') && line.lines().count() == 1);
+    }
+
+    #[test]
+    fn handles_takes_the_working_folder_from_the_process_parameters() {
+        // The working folder the test chose is the process's own: its handle is named by the parameters, recognised
+        // as such, and not counted (`n` is not pinned: this program's inheritable handles may reach the probe).
+        let s = Scratch::new("handles-cwd");
+        let (rc, line) = probe_in(Some(&s.0), &["handles"]);
+        assert_eq!(rc, 0, "{line}");
+        assert_eq!(field(&line, "cwd"), Some("1"), "{line}");
+        assert_eq!(field(&line, "cwdvia"), Some("params"), "{line}");
+        assert_eq!(field(&line, "dot"), Some("1"), "{line}");
     }
 
     #[test]

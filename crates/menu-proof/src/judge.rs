@@ -1172,8 +1172,8 @@ mod tests {
         assert_eq!(status("policy.mitigations", vec![("contained", ran(on))]), Pass);
         let off = "PROBE policies ok 0 child=1 extension=0 remote=1 lowlabel=1";
         assert_eq!(status("policy.mitigations", vec![("contained", ran(off))]), Fail);
-        // `via=` and `strict=` are for the record: every pair of them judges alike.
-        for record in ["via=list strict=0", "via=list strict=3", "via=walk strict=e87"] {
+        // `via=`, `strict=` and the working folder's four fields are for the record: every set of them judges alike.
+        for record in RECORDS {
             let handles = |n: i64| {
                 let line = format!("PROBE handles ok 0 n={n} disk={n} char=0 pipe=0 cwd=1 {record}");
                 vec![("contained", ran(&line))]
@@ -1389,7 +1389,7 @@ mod tests {
         assert_eq!(m("check_extension_points"), Pass);
         assert_eq!(m("check_image_load"), Pass);
         assert_eq!(m("check_child_ban"), Fail);
-        for record in ["via=list strict=0", "via=list strict=3", "via=walk strict=e87"] {
+        for record in RECORDS {
             let leak = |word: &str, n: i64| {
                 let sb = format!("SBRUN rc=0 cause=exit seconds=1.0 peak_mb=3 left=0 left_out={word}");
                 let line = format!("PROBE handles ok 0 n={n} disk={n} char=0 pipe=0 cwd=1 {record}");
@@ -1420,6 +1420,14 @@ mod tests {
         r.rows.push((id.into(), RowOut::Skipped(s(words))));
         r
     }
+
+    /// The `handles` line's fields after `cwd=`, which judge nothing.
+    const RECORDS: [&str; 4] = [
+        "via=list strict=0",
+        "via=list strict=3 cwdvia=params dot=1 id=e5 path=e5",
+        "via=list strict=3 cwdvia=match dot=1 id=- path=-",
+        "via=walk strict=e87 cwdvia=none dot=e5 id=- path=-",
+    ];
 
     #[test]
     fn a_user_without_the_key_skips_its_row_and_fails_only_with_require_all() {

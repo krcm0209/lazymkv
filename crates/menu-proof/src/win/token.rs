@@ -4,7 +4,7 @@
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 
-use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessHandleInformation};
+use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation, ProcessHandleInformation};
 use windows_sys::Win32::Foundation::{
     ERROR_BROKEN_PIPE, ERROR_ENVVAR_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_DATA, ERROR_INVALID_HANDLE,
     ERROR_INVALID_SID, HANDLE, INVALID_HANDLE_VALUE, STATUS_INFO_LENGTH_MISMATCH, STATUS_NO_MEMORY, UNICODE_STRING,
@@ -26,7 +26,7 @@ use windows_sys::Win32::System::Environment::{GetCurrentDirectoryW, GetEnvironme
 use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
 use windows_sys::Win32::System::Threading::{
     GetProcessMitigationPolicy, OpenProcessToken, ProcessChildProcessPolicy, ProcessExtensionPointDisablePolicy,
-    ProcessImageLoadPolicy, ProcessStrictHandleCheckPolicy, PROCESS_MITIGATION_POLICY,
+    ProcessImageLoadPolicy, ProcessStrictHandleCheckPolicy, PROCESS_BASIC_INFORMATION, PROCESS_MITIGATION_POLICY,
 };
 
 use super::{clear_error, last_error, now_ms, or, same_ignoring_case, sleep_ms, this_process, until_nul, z, zs, Handle};
@@ -153,6 +153,93 @@ fn is_working_folder(h: HANDLE, wf: &WorkingFolder) -> bool {
     !hp.is_empty() && same_ignoring_case(&hp, &wf.path)
 }
 
+/// The head of the process's own parameters (`RTL_USER_PROCESS_PARAMETERS`, which the PEB's `ProcessParameters`
+/// points at) on 64-bit Windows, up to `ImagePathName`. windows-sys declares that structure only as reserved bytes up
+/// to `ImagePathName` (at 0x60); the fields in between are laid out as in the Windows Driver Kit's and the public
+/// debugging symbols' definition: the three standard handles at 0x20, 0x28 and 0x30, the working folder's path (a
+/// `UNICODE_STRING`) at 0x38 and its handle at 0x48. Only the three standard handles and the working folder's handle
+/// are read, and only after they are checked against documented calls (`params_cwd`).
+#[cfg(target_pointer_width = "64")]
+#[repr(C)]
+struct ProcessParameters {
+    _head: [u8; 0x20],
+    std_input: HANDLE,
+    std_output: HANDLE,
+    std_error: HANDLE,
+    _cwd_path: UNICODE_STRING,
+    cwd_handle: HANDLE,
+    _dll_path: UNICODE_STRING,
+    _image_path_name: UNICODE_STRING,
+}
+
+/// The process's three standard handles, as `GetStdHandle` gives them (not owned here, never closed).
+fn standard_handles() -> [HANDLE; 3] {
+    [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|which| {
+        // SAFETY: GetStdHandle takes a constant and returns the process's handle (not owned here, never closed).
+        unsafe { GetStdHandle(which) }
+    })
+}
+
+/// The working folder's handle as the process's own parameters hold it, trusted only when the parameters agree with
+/// documented calls: their three standard handles are `GetStdHandle`'s three, and the working folder's handle is not
+/// null and is a disk handle (`GetFileType`). None when the question is refused or any check fails.
+#[cfg(target_pointer_width = "64")]
+fn params_cwd() -> Option<HANDLE> {
+    let mut pbi = PROCESS_BASIC_INFORMATION::default();
+    let mut got = 0u32;
+    let len = std::mem::size_of::<PROCESS_BASIC_INFORMATION>() as u32;
+    let at = (&mut pbi as *mut PROCESS_BASIC_INFORMATION).cast();
+    // SAFETY: the pseudo-handle names this process; `at` receives `len` bytes of basic information.
+    let st = unsafe { NtQueryInformationProcess(this_process(), ProcessBasicInformation, at, len, &mut got) };
+    if st < 0 {
+        return None;
+    }
+    // SAFETY: the address is null or this process's own PEB, which lives as long as the process.
+    let peb = unsafe { pbi.PebBaseAddress.as_ref() }?;
+    let params = peb.ProcessParameters.cast::<ProcessParameters>().cast_const();
+    // SAFETY: the pointer is null or this process's own parameters, which live as long as the process; on 64-bit
+    // Windows they start with the layout of `ProcessParameters` (its comment says where that layout comes from).
+    let params = unsafe { params.as_ref() }?;
+    let (standard, cwd) = ([params.std_input, params.std_output, params.std_error], params.cwd_handle);
+    if standard != standard_handles() || cwd.is_null() {
+        return None;
+    }
+    // SAFETY: GetFileType only asks about the value; a value that is no disk handle answers another kind.
+    (unsafe { GetFileType(cwd) } == FILE_TYPE_DISK).then_some(cwd)
+}
+
+/// Elsewhere the parameters' layout is not declared: the working folder is recognised by comparison only.
+#[cfg(not(target_pointer_width = "64"))]
+fn params_cwd() -> Option<HANDLE> {
+    None
+}
+
+/// `1` when the identity of `h` can be read (`GetFileInformationByHandle`), else `e<code>`.
+fn identity_word(h: HANDLE) -> String {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `h` is an open handle of this process; `info` receives the answer.
+    if unsafe { GetFileInformationByHandle(h, &mut info) } == 0 {
+        return format!("e{}", last_error());
+    }
+    "1".into()
+}
+
+/// `1` when the final path of `h` can be read as `final_path` reads it, else `e<code>` (a path longer than the
+/// buffer is `e122`, too small a buffer).
+fn path_word(h: HANDLE) -> String {
+    let mut buf = vec![0u16; PATH_UNITS as usize];
+    let flags = FILE_NAME_NORMALIZED | VOLUME_NAME_DOS;
+    // SAFETY: `h` is an open handle of this process; `buf` holds PATH_UNITS units.
+    let n = unsafe { GetFinalPathNameByHandleW(h, buf.as_mut_ptr(), PATH_UNITS, flags) };
+    if n == 0 {
+        return format!("e{}", last_error());
+    }
+    if n >= PATH_UNITS {
+        return format!("e{ERROR_INSUFFICIENT_BUFFER}");
+    }
+    "1".into()
+}
+
 /// One entry of the process's handle list, as `NtQueryInformationProcess` answers class 51
 /// (`ProcessHandleInformation`): the layout of `PROCESS_HANDLE_TABLE_ENTRY_INFO` in Microsoft's Windows Driver Kit
 /// header ntpsapi.h, which windows-sys does not declare. On 64-bit Windows: the handle value, two pointer-sized
@@ -250,8 +337,12 @@ fn strict_policy() -> String {
 /// about are those Windows lists for the process (`via=list`, class 51), so no value that is no open handle is
 /// referred to and the count is not limited to values up to 0x20000; only when Windows refuses to list them are the
 /// values 4 to 0x20000 walked (`via=walk`). The one handle on the working folder is reported apart (`cwd=1`) and not
-/// counted. `strict=` is the process's strict handle check policy, read before the handles are counted; it and
-/// `via=` are for the record and judge nothing.
+/// counted: it is the handle the process's own parameters name when they agree with documented calls
+/// (`cwdvia=params`), else the one found by comparing with `.` opened anew (`cwdvia=match`); `cwdvia=none` when none
+/// was recognised. `strict=` is the process's strict handle check policy, read before the handles are counted. For
+/// the record, `dot=` says whether `.` opened, and `id=` and `path=` whether the parameters' working-folder handle
+/// gives its identity and its final path (`-` without a trusted handle): each `1` or `e<code>`. `via=`, `strict=`,
+/// `cwdvia=`, `dot=`, `id=` and `path=` judge nothing.
 pub(crate) fn handles() -> Report {
     let strict = strict_policy();
     let dot = zs(".");
@@ -259,25 +350,32 @@ pub(crate) fn handles() -> Report {
     let (access, flags) = (FILE_READ_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS);
     // SAFETY: `dot` is NUL-terminated; no security attributes and no template are passed.
     let raw = unsafe { CreateFileW(dot.as_ptr(), access, share, null(), OPEN_EXISTING, flags, null_mut()) };
+    let dot_error = last_error();
     let mut wf = WorkingFolder { info: None, path: Vec::new() };
     // SAFETY: the handle CreateFileW returned is this function's alone (or a failure value, which adopt refuses).
-    if let Some(c) = unsafe { Handle::adopt(raw) } {
+    let dot_word = if let Some(c) = unsafe { Handle::adopt(raw) } {
         wf.info = identity(c.raw());
         wf.path = final_path(c.raw());
         if let Err(e) = c.close() {
             return Report::fail(e);
         }
-    }
-    let standard = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|which| {
-        // SAFETY: GetStdHandle takes a constant and returns the process's handle (not owned here, never closed).
-        unsafe { GetStdHandle(which) }
-    });
+        "1".to_string()
+    } else {
+        format!("e{dot_error}")
+    };
+    let cwd_handle = params_cwd();
+    let (id_field, path_field) = match cwd_handle {
+        Some(h) => (identity_word(h), path_word(h)),
+        None => ("-".to_string(), "-".to_string()),
+    };
+    let standard = standard_handles();
     let (values, via) = match handle_list() {
         Ok(v) => (v, "list"),
         Err(_) => (handle_walk(), "walk"),
     };
     let (mut disk, mut chr, mut pipe) = (0i64, 0i64, 0i64);
     let mut skipped = false;
+    let mut cwdvia = "none";
     for h in values {
         clear_error();
         // SAFETY: GetFileType only asks about the value (on the list's path an open handle of this process); a
@@ -289,9 +387,15 @@ pub(crate) fn handles() -> Report {
         if standard.contains(&h) {
             continue;
         }
-        if kind == FILE_TYPE_DISK && !skipped && is_working_folder(h, &wf) {
-            skipped = true;
-            continue;
+        if kind == FILE_TYPE_DISK && !skipped {
+            let found = match cwd_handle {
+                Some(c) => (h == c).then_some("params"),
+                None => is_working_folder(h, &wf).then_some("match"),
+            };
+            if let Some(how) = found {
+                (skipped, cwdvia) = (true, how);
+                continue;
+            }
         }
         match kind {
             FILE_TYPE_DISK => disk += 1,
@@ -299,7 +403,11 @@ pub(crate) fn handles() -> Report {
             _ => pipe += 1,
         }
     }
-    let extra = format!("disk={disk} char={chr} pipe={pipe} cwd={} via={via} strict={strict}", u8::from(skipped));
+    let extra = format!(
+        "disk={disk} char={chr} pipe={pipe} cwd={} via={via} strict={strict} cwdvia={cwdvia} dot={dot_word} \
+         id={id_field} path={path_field}",
+        u8::from(skipped)
+    );
     Report::ok_with(Some(disk + chr + pipe), extra)
 }
 
@@ -555,4 +663,27 @@ pub(crate) fn token() -> Report {
             u8::from(admin)
         ),
     )
+}
+
+#[cfg(all(test, target_pointer_width = "64"))]
+mod tests {
+    use std::mem::offset_of;
+
+    use windows_sys::Win32::System::Threading::RTL_USER_PROCESS_PARAMETERS;
+
+    use super::ProcessParameters;
+
+    #[test]
+    fn the_parameters_head_is_laid_out_as_on_64_bit_windows() {
+        assert_eq!(offset_of!(ProcessParameters, std_input), 0x20);
+        assert_eq!(offset_of!(ProcessParameters, std_output), 0x28);
+        assert_eq!(offset_of!(ProcessParameters, std_error), 0x30);
+        assert_eq!(offset_of!(ProcessParameters, _cwd_path), 0x38);
+        assert_eq!(offset_of!(ProcessParameters, cwd_handle), 0x48);
+        assert_eq!(offset_of!(ProcessParameters, _image_path_name), 0x60);
+        assert_eq!(
+            offset_of!(ProcessParameters, _image_path_name),
+            offset_of!(RTL_USER_PROCESS_PARAMETERS, ImagePathName)
+        );
+    }
 }
