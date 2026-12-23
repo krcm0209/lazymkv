@@ -7,8 +7,10 @@
 //! and exits 0 (ok), 3 (refused), 4 (error) or 2 (a usage mistake, `PROBE <verb> usage 0`; `PROBE ? usage 0` for no
 //! verb or an unknown one). `refused` means the call under test itself was refused: access denied (5), for a socket
 //! call its own refusal (10013), for a child process the child-process ban (367). Any other failure is `error <code>`,
-//! and a failure of a step before or after the call under test is `error <code> q=<step>`. The probe never prints
-//! what it read, only counts. `echo` prints its arguments, one a line, and no `PROBE` line.
+//! and a failure of a step before or after the call under test is `error <code> q=<step>` (for a socket verb `start`,
+//! `lookup` or `socket`). Where the call under test already did what the containment must prevent (the shell started
+//! the program, an answer came back), the answer is `ok` and a later step's failure is only a field, `q=<step>`. The
+//! probe never prints what it read, only counts. `echo` prints its arguments, one a line, and no `PROBE` line.
 //!
 //! This part reads the arguments, checks them and prints the line; it makes no Windows call. The verbs' calls are in
 //! `crate::win`. On a system that is not Windows every verb but `echo` answers `PROBE <verb> error 0 q=not_windows`.
@@ -108,6 +110,16 @@ impl Report {
     #[cfg(any(windows, test))]
     pub(crate) fn refused(code: u32) -> Report {
         Report::new(Status::Refused, code, None, String::new())
+    }
+
+    /// The same answer with one more `key=value` field at its end.
+    #[cfg(any(windows, test))]
+    pub(crate) fn and(mut self, field: &str) -> Report {
+        if !self.extra.is_empty() {
+            self.extra.push(' ');
+        }
+        self.extra.push_str(field);
+        self
     }
 
     /// An error, whatever the number: a child's exit code, or a step that is not the call under test and has no name.
@@ -578,6 +590,11 @@ mod tests {
         assert_eq!(Report::com(0x8007_0005, "create").line("com"), "PROBE com error 0x80070005 q=create\n");
         assert_eq!(Report::com(1, "init").line("com"), "PROBE com error 0x00000001 q=init\n");
         assert_eq!(Report::usage().line("?"), "PROBE ? usage 0\n");
+        let init = "init=0x80070005";
+        assert_eq!(Report::ok(Some(0)).and(init).line("shellexec"), "PROBE shellexec ok 0 n=0 init=0x80070005\n");
+        let started = Report::ok_with(None, "started=1 q=wait".into()).and(init);
+        assert_eq!(started.line("shellexec"), "PROBE shellexec ok 0 started=1 q=wait init=0x80070005\n");
+        assert_eq!(Report::refused(5).and(init).line("shellexec"), "PROBE shellexec refused 5 init=0x80070005\n");
     }
 
     #[test]

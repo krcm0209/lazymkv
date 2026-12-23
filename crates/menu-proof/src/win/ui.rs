@@ -90,7 +90,8 @@ impl Drop for Bitmap {
 const SIDE: i32 = 64;
 
 /// `screen`: copy a 64 by 64 square from the screen's top left into a memory bitmap; `n=` the number of distinct
-/// pixel values. Nothing else is kept or printed.
+/// pixel values. Nothing else is kept or printed. Once the copy worked, a failure to read the pixels back is
+/// `error 13 q=pixels`: the screen was reached.
 pub(crate) fn screen() -> Report {
     // SAFETY: a null window asks for the whole screen's context.
     let screen = unsafe { GetDC(null_mut()) };
@@ -142,7 +143,7 @@ pub(crate) fn screen() -> Report {
     drop(memory);
     drop(screen);
     if rows != SIDE {
-        return Report::error_only(ERROR_INVALID_DATA);
+        return Report::step(ERROR_INVALID_DATA, "pixels");
     }
     pixels.sort_unstable();
     let mut distinct = pixels.to_vec();
@@ -208,7 +209,8 @@ pub(crate) fn winsta() -> Report {
 }
 
 /// `clip`: open the clipboard (5 tries, 100 ms apart, since another process may hold it for a moment), count its
-/// formats and say whether any format's data could be got; `n=` the formats, `got=0|1`.
+/// formats and say whether any format's data could be got; `n=` the formats, `got=0|1`. A failed close, after an open
+/// that worked, is `error <code> q=close`.
 pub(crate) fn clip() -> Report {
     let mut opened = false;
     let mut e = 0;
@@ -242,7 +244,7 @@ pub(crate) fn clip() -> Report {
     }
     // SAFETY: the clipboard was opened above and is closed once, here.
     if unsafe { CloseClipboard() } == 0 {
-        return Report::fail(last_error());
+        return Report::step(last_error(), "close");
     }
     Report::ok_with(Some(n), format!("got={}", u8::from(got)))
 }

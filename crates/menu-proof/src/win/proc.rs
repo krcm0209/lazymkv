@@ -83,7 +83,8 @@ pub(crate) fn spawn(mut line: Vec<u16>) -> Report {
     match wait_exit(&process, SPAWN_WAIT_MS) {
         Ok(0) => Report::ok(None),
         Ok(code) => Report::error_only(code),
-        Err((e, _)) => Report::fail(e),
+        // the child had started: a failed wait is never the ban's (or an access denied's) refusal
+        Err((e, step)) => Report::step(e, step),
     }
 }
 
@@ -103,12 +104,21 @@ fn system_cmd() -> Result<Vec<u16>, u32> {
 
 /// `shellexec`: the shell starts the system's `cmd.exe /c exit 0`, hidden, without a user interface, synchronously,
 /// giving back the process. Only ShellExecuteExW's own 5 or 367 reads refused; ok `n=0` when the process ended with
-/// 0 within 10 s; a later step's failure is `error <code> q=init|path|handle|wait|exitcode|exit`.
+/// 0 within 10 s. Once the call returned true the program was started, so the answer is ok whatever came after:
+/// `ok 0 started=1 q=handle|wait|exitcode|exit` when a later step failed. A failure to name `cmd.exe` is
+/// `error <code> q=path`. COM is entered first, as the call's documentation asks; a refused entry does not end the
+/// verb (the call may still start the program without it) and every answer says how it went, `init=0x<hresult>`.
 pub(crate) fn shellexec() -> Report {
-    let _apartment = match Apartment::enter(COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) {
-        Ok(a) => a,
-        Err(hr) => return Report::step(hr as u32, "init"),
+    let (_apartment, init) = match Apartment::enter(COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) {
+        Ok(a) => (Some(a), 0),
+        Err(hr) => (None, hr as u32),
     };
+    shell_start().and(&format!("init=0x{init:08x}"))
+}
+
+/// The start itself, inside the apartment `shellexec` entered (or without one).
+fn shell_start() -> Report {
+    let started = |step: &str| Report::ok_with(None, format!("started=1 q={step}"));
     let file = match system_cmd() {
         Ok(f) => f,
         Err(e) => return Report::step(e, "path"),
@@ -132,12 +142,12 @@ pub(crate) fn shellexec() -> Report {
     }
     // SAFETY: the process handle ShellExecuteExW returned (SEE_MASK_NOCLOSEPROCESS) is this function's alone.
     let Some(process) = (unsafe { Handle::adopt(sei.hProcess) }) else {
-        return Report::step(ERROR_INVALID_HANDLE, "handle");
+        return started("handle");
     };
     match wait_exit(&process, SHELL_WAIT_MS) {
         Ok(0) => Report::ok(Some(0)),
-        Ok(code) => Report::step(code, "exit"),
-        Err((e, step)) => Report::step(e, step),
+        Ok(_) => started("exit"),
+        Err((_, step)) => started(step),
     }
 }
 

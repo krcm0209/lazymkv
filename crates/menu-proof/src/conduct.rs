@@ -50,7 +50,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::judge::{self, answer_line, sbrun, FileState, Raw, RowOut, StepOut, Table, RAN};
+use crate::judge::{self, answer_line, sbrun, FileState, Raw, RowOut, Skips, StepOut, Table, RAN};
 use crate::rows::{self, Need, Row, Step, COMMIT_MARGIN, COMMIT_MIN_A, LONG_FOLDER};
 use crate::table::{values, Redactor, Run, Values};
 
@@ -202,7 +202,7 @@ pub(crate) fn parse(text: &str) -> Result<Raw, usize> {
 
 /// Judges `raw`, prints the rows' lines (and the Java table's peak) and the last line to `out` and to `table_txt`,
 /// and gives the exit code.
-fn report(raw: &Raw, require_all: bool, out: &mut dyn Write, table_txt: Option<&Path>) -> i32 {
+fn report(raw: &Raw, skips: &Skips, out: &mut dyn Write, table_txt: Option<&Path>) -> i32 {
     let rows = raw.table.rows();
     let verdicts = judge::judge_all(&rows, raw);
     let mut text = String::new();
@@ -225,17 +225,18 @@ fn report(raw: &Raw, require_all: bool, out: &mut dyn Write, table_txt: Option<&
             return 1;
         }
     }
-    judge::exit_code(&verdicts, require_all, raw.elevated)
+    judge::exit_code(&verdicts, skips, raw.elevated)
 }
 
-/// `judge containment|java RAW_FILE`: the same lines a run printed, from its kept `raw.txt`.
-pub(crate) fn judge_file(table: Table, path: &Path, out: &mut dyn Write) -> i32 {
+/// `judge containment|java RAW_FILE`: the same lines a run printed, from its kept `raw.txt`, with the same choice of
+/// the rows that may skip.
+pub(crate) fn judge_file(table: Table, path: &Path, skips: &Skips, out: &mut dyn Write) -> i32 {
     let Ok(bytes) = fs::read(path) else {
         let _ = writeln!(out, "lazymkv-menu-table: the raw file cannot be read");
         return 2;
     };
     match parse(&String::from_utf8_lossy(&bytes)) {
-        Ok(raw) if raw.table == table => report(&raw, false, out, None),
+        Ok(raw) if raw.table == table => report(&raw, skips, out, None),
         Ok(_) => {
             let _ = writeln!(out, "lazymkv-menu-table: the raw file is of the other table");
             2
@@ -924,7 +925,7 @@ pub(crate) fn table(run: &Run, out: &mut dyn Write) -> i32 {
             return 1;
         }
     };
-    report(&raw, run.require_all, out, Some(&out_path.join("table.txt")))
+    report(&raw, &run.skips, out, Some(&out_path.join("table.txt")))
 }
 
 /// `try`: one contained `token`; whether the containment holds on this machine at all.
@@ -1089,18 +1090,18 @@ mod tests {
         let path = dir.join("raw.txt");
         fs::write(&path, write(&sample())).unwrap();
         let mut out = Vec::new();
-        assert_eq!(judge_file(Table::Containment, &path, &mut out), 1);
+        assert_eq!(judge_file(Table::Containment, &path, &Skips::default(), &mut out), 1);
         let text = String::from_utf8(out).unwrap();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), rows::all().len() + 1);
         assert!(lines[0].starts_with("ROW setup want=ok got=ok/no_sid "), "{}", lines[0]);
-        assert!(lines.contains(&"ROW net.gateway want=blocked got=skip control=skip SKIP"));
+        assert!(lines.contains(&"ROW net.gateway want=blocked got=skip/outside_host,desktop control=skip SKIP"));
         assert!(lines.last().unwrap().starts_with("TABLE pass="));
         assert!(lines.last().unwrap().ends_with(" rows=122 elevated=0"));
         let mut out = Vec::new();
-        assert_eq!(judge_file(Table::Java, &path, &mut out), 2);
+        assert_eq!(judge_file(Table::Java, &path, &Skips::default(), &mut out), 2);
         let mut out = Vec::new();
-        assert_eq!(judge_file(Table::Java, &dir.join("none.txt"), &mut out), 2);
+        assert_eq!(judge_file(Table::Java, &dir.join("none.txt"), &Skips::default(), &mut out), 2);
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1108,7 +1109,7 @@ mod tests {
     fn the_java_table_prints_its_peak_before_the_last_line() {
         let raw = Raw { table: Table::Java, elevated: false, commit_free: None, rows: Vec::new() };
         let mut out = Vec::new();
-        assert_eq!(report(&raw, false, &mut out, None), 1);
+        assert_eq!(report(&raw, &Skips::default(), &mut out, None), 1);
         let text = String::from_utf8(out).unwrap();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 21 + 2);

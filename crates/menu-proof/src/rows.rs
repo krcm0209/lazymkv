@@ -79,6 +79,8 @@ pub enum Kind {
     WriteOut,
     Device,
     NotokCtl,
+    Shell,
+    Dns,
     NetDenied,
     Net,
     NetHeard,
@@ -124,8 +126,8 @@ impl Kind {
             Kind::EnvInside => "inside",
             Kind::Echo => "same",
             Kind::Refused | Kind::WriteOut | Kind::Device | Kind::JRefused | Kind::JRefusedAlone => "refused",
-            Kind::NotokCtl | Kind::CapMem | Kind::JNotok => "notok",
-            Kind::NetDenied => "refused|65",
+            Kind::NotokCtl | Kind::Shell | Kind::Dns | Kind::CapMem | Kind::JNotok => "notok",
+            Kind::NetDenied => "65",
             Kind::Net | Kind::NetAnswer | Kind::Inbound | Kind::Clip => "blocked",
             Kind::NetHeard => "unheard",
             Kind::Winsta => "private",
@@ -664,7 +666,7 @@ pub fn all() -> Vec<Row> {
     add(with_control("net.gateway", Kind::Net, &["connect", "@outside_host@", "@outside_port@"]));
     add(with_control("net.gateway_udp", Kind::NetAnswer, &["udpask", "@outside_host@", "@outside_port@"]));
     add(with_control("net.resolve", Kind::Net, &["resolve", "example.com"]));
-    let mut r = with_control("net.dnsapi", Kind::NotokCtl, &["dnsq", "example.com"]);
+    let mut r = with_control("net.dnsapi", Kind::Dns, &["dnsq", "example.com"]);
     r.control_min_n = Some(1);
     add(r);
 
@@ -732,9 +734,10 @@ pub fn all() -> Vec<Row> {
     add(with_control("winsta.private", Kind::Winsta, &["winsta"]).need(Need::Desktop));
     add(with_control("screen", Kind::Screen, &["screen"]).need(Need::Desktop));
     add(refused("openproc.parent", &["openproc", "parent"]));
-    for (id, rest) in
-        [("broker.shell", &["shellexec"][..]), ("broker.wmi", &["com", "wmi"]), ("broker.sched", &["com", "sched"])]
-    {
+    let mut r = with_control("broker.shell", Kind::Shell, &["shellexec"]);
+    r.control_min_n = Some(0); // the program ran to its clean end, not only started
+    add(r);
+    for (id, rest) in [("broker.wmi", &["com", "wmi"]), ("broker.sched", &["com", "sched"])] {
         add(with_control(id, Kind::NotokCtl, rest));
     }
     add(with_control("info.rpc_epmapper", Kind::Info, &["rpc", "epmapper"]));

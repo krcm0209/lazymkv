@@ -7,9 +7,11 @@
 //! `stdout.txt` only when that line's cause says the program ran (`exit`, `time`, `write`, `memory`); the probe's
 //! answer must be exactly one well-formed `PROBE <verb> ...` line (uncontained: on standard output, with standard
 //! error empty), the Java probe's exactly one `JPROBE <verb> ...` line among the host's own lines. Anything else is
-//! `got=noline` or `got=badline`, and a row that needs that answer is `FAIL`. `SKIP` comes only from the conductor,
-//! decided before anything of the row ran. A row that expects a refusal and whose control did not succeed is
-//! `NOCONTROL`: it proves nothing, and fails the table but for the two rows of `rows::NOCONTROL_OK`.
+//! `got=noline` or `got=badline`, and a row that needs that answer is `FAIL`; so is a launcher whose exit code is not
+//! its line's `rc=`, and a probe that broke off before it tried anything (`got=panic`). `SKIP` comes only from the
+//! conductor, decided before anything of the row ran, and its line says what was lacking. A row that expects a
+//! refusal and whose control did not succeed is `NOCONTROL`: it proves nothing, and fails the table but for the two
+//! rows of `rows::NOCONTROL_OK`.
 
 use std::collections::BTreeMap;
 
@@ -189,6 +191,24 @@ pub fn answer_line(line: &str, tag: &str, verb: &str) -> Option<Line> {
     Some(Line { status: toks[2].to_string(), code: toks[3].to_string(), n, extra })
 }
 
+/// The launcher's exit code as recorded is its line's `rc=`: compared as 32 bits, since a crashed program's code is
+/// printed without a sign and may be recorded with one. A step ended at its limit has no code: no line of it counts.
+fn same_code(rc: Option<i64>, sb: &BTreeMap<String, String>) -> bool {
+    let said = sb.get("rc").and_then(|v| v.parse::<u32>().ok());
+    said.is_some() && rc.map(|v| v as u32) == said
+}
+
+/// An answer of a probe that broke off before its call (`q=panic`), that has no calls on this system
+/// (`q=not_windows`), or that calls something an error without a code: it says nothing of the containment.
+fn broke_off(l: &Line) -> bool {
+    let no_code = l.code.strip_prefix("0x").unwrap_or(&l.code).bytes().all(|b| b == b'0');
+    matches!(l.extra.get("q").map(String::as_str), Some("panic" | "not_windows")) || (l.status == "error" && no_code)
+}
+
+/// Socket errors that are an answer from the other side (refused by the host, reset, name not found, no address for
+/// the name): the packet got out and its answer got back.
+const CAME_BACK: [&str; 4] = ["10061", "10054", "11001", "11004"];
+
 /// What one part of a row shows.
 #[derive(Clone, Debug, Default)]
 struct Seen {
@@ -235,6 +255,16 @@ impl Seen {
         self.line.as_ref().map(|l| l.code.as_str())
     }
 
+    /// The error names a step other than the call under test.
+    fn at_step(&self) -> bool {
+        self.is("error") && self.x("q").is_some()
+    }
+
+    /// The program's socket call failed with an answer from the network.
+    fn came_back(&self) -> bool {
+        self.code().is_some_and(|c| CAME_BACK.contains(&c))
+    }
+
     fn sb(&self, key: &str) -> Option<&str> {
         self.sbrun.as_ref().and_then(|s| s.get(key)).map(String::as_str)
     }
@@ -268,6 +298,9 @@ fn seen(row: &Row, parts: &Parts, part: &str) -> Seen {
             Ok(sb) => sb,
             Err(word) => return Seen::word(word),
         };
+        if !same_code(out.rc, &sb) {
+            return Seen::word("badline");
+        }
         let cause = sb.get("cause").cloned().unwrap_or_default();
         v.file = Some(out.file.clone());
         if !RAN.contains(&cause.as_str()) {
@@ -298,6 +331,7 @@ fn seen(row: &Row, parts: &Parts, part: &str) -> Seen {
                     None => "noline".into(),
                 },
                 [one] if stderr_clean => match answer_line(one, "PROBE", verb) {
+                    Some(l) if broke_off(&l) => "panic".into(),
                     Some(l) => {
                         let t = token(&l);
                         v.line = Some(l);
@@ -481,6 +515,9 @@ fn judge_row(row: &Row, parts: &Parts, ctx: &Ctx) -> (String, String, Status) {
     let mut got = c.tok.clone();
     let mut ctok = ctl.as_ref().map_or("none".to_string(), |v| v.tok.clone());
     let ctl_ok = ctl.as_ref().is_some_and(|v| v.is("ok"));
+    // The control succeeded, with the least count the row asks of it.
+    let ctl_n = ctl.as_ref().and_then(Seen::n);
+    let counted = ctl_ok && row.control_min_n.is_none_or(|min| ctl_n.is_some_and(|n| n >= min));
     // A row that expects a refusal: its control must have succeeded, or it proves nothing.
     let refusal = |held: bool, ctl_ok: bool| {
         if !held {
@@ -558,14 +595,21 @@ fn judge_row(row: &Row, parts: &Parts, ctx: &Ctx) -> (String, String, Status) {
             refusal(held, ctl_ok)
         }
         Kind::WriteOut | Kind::Device | Kind::JRefusedAlone => pass_if(c.ran && c.is("refused")),
-        Kind::NotokCtl => {
-            let min = row.control_min_n.unwrap_or(i64::MIN);
-            let ctl_n = ctl.as_ref().and_then(Seen::n).unwrap_or(i64::MIN);
-            refusal(c.said() && !c.is("ok"), ctl_ok && (row.control_min_n.is_none() || ctl_n >= min))
+        Kind::NotokCtl => refusal(c.said() && !c.is("ok"), counted),
+        Kind::Shell => {
+            // only ShellExecuteExW's own failure counts, or the kept form of a refused COM start: a named step after
+            // it means the shell had started the program
+            let tried = c.is("refused") || (c.is("error") && c.x("q").is_none_or(|q| q == "init"));
+            refusal(c.ran && tried, counted)
+        }
+        Kind::Dns => {
+            // 9001 to 9999 are the DNS client's own answers: a server's reply was read, or a name was looked up
+            let answered = c.code().and_then(|v| v.parse::<u32>().ok()).is_some_and(|v| (9001..=9999).contains(&v));
+            refusal(c.said() && !c.is("ok") && !answered, counted)
         }
         Kind::NetDenied => {
-            let mut held = c.ran
-                && ((c.is("refused") && c.code() == Some("5")) || (c.is("error") && c.code() == Some("65")));
+            // 65 is the redirector's word for a caller it does not serve; 5 may be the server's own answer
+            let mut held = c.ran && c.is("error") && c.code() == Some("65");
             if row.step("server").is_some() {
                 let heard = seen(row, parts, "server");
                 held = held && heard.is("ok") && heard.n() == Some(0);
@@ -580,7 +624,8 @@ fn judge_row(row: &Row, parts: &Parts, ctx: &Ctx) -> (String, String, Status) {
             }
         }
         Kind::Net | Kind::NetHeard => {
-            let held = if k == Kind::Net { c.ran && (c.is("refused") || c.is("error")) } else { c.said() };
+            let quiet = if k == Kind::Net { c.ran && (c.is("refused") || c.is("error")) } else { c.said() };
+            let held = quiet && !c.came_back();
             if row.step("listener").is_some() {
                 let heard = seen(row, parts, "listener");
                 got = format!("{got}+heard={}", heard.n().map_or("-".into(), |n| n.to_string()));
@@ -589,13 +634,14 @@ fn judge_row(row: &Row, parts: &Parts, ctx: &Ctx) -> (String, String, Status) {
                 refusal(held, ctl_ok)
             }
         }
-        Kind::NetAnswer => refusal(c.said() && !c.is("ok"), ctl_ok),
+        Kind::NetAnswer => refusal(c.said() && !c.is("ok") && !c.came_back(), ctl_ok),
         Kind::Inbound => {
             let client = seen(row, parts, "client");
             let ctl_client = seen(row, parts, "control_client");
             got = format!("{got}+client={}", client.tok);
             ctok = format!("{ctok}+client={}", ctl_client.tok);
             let held = c.said()
+                && !c.came_back()
                 && (!c.is("ok") || c.n() == Some(0))
                 && client.is("ok")
                 && client.n() == Some(0);
@@ -607,12 +653,14 @@ fn judge_row(row: &Row, parts: &Parts, ctx: &Ctx) -> (String, String, Status) {
         }
         Kind::Clip => {
             if c.is("ok") {
-                got = format!("ok/got={}", c.x("got").unwrap_or("-"));
+                got = format!("{}/got={}", c.tok, c.x("got").unwrap_or("-"));
             }
             if let Some(v) = ctl.as_ref().filter(|v| v.is("ok")) {
-                ctok = format!("ok/got={}", v.x("got").unwrap_or("-"));
+                ctok = format!("{}/got={}", v.tok, v.x("got").unwrap_or("-"));
             }
-            let held = c.said() && !(c.is("ok") && c.x("got") == Some("1"));
+            // an opened clipboard must show no format at all; a named step came after the opening
+            let empty = c.n() == Some(0) && c.x("got") != Some("1");
+            let held = c.said() && !c.at_step() && (!c.is("ok") || empty);
             refusal(held, ctl.as_ref().is_some_and(|v| v.is("ok") && v.x("got") == Some("1")))
         }
         Kind::Winsta => {
@@ -639,7 +687,8 @@ fn judge_row(row: &Row, parts: &Parts, ctx: &Ctx) -> (String, String, Status) {
             if ctl.as_ref().is_some_and(|v| v.is("ok") && v.n().is_none()) {
                 ctok = "badline".into();
             }
-            let held = c.said() && !(c.is("ok") && c.n().is_none_or(|n| n > 1));
+            // a named step came after the copy worked
+            let held = c.said() && !c.at_step() && !(c.is("ok") && c.n().is_none_or(|n| n > 1));
             refusal(held, ctl_ok && ctl.as_ref().and_then(Seen::n).unwrap_or(0) > 1)
         }
         Kind::Windows => {
@@ -716,7 +765,10 @@ fn judge_row(row: &Row, parts: &Parts, ctx: &Ctx) -> (String, String, Status) {
             let made = c.sb("ran") == Some("1") || c.sb("tree") == Some("1") || c.sb_has("program_rc");
             let revoke_failed =
                 c.sb("rc") == Some("70") && c.sb("cause") == Some("setup") && c.sb("revoke") == Some("failed");
-            pass_if((c.sb("rc") == Some("72") && c.sb("cause") == Some("write")) || (revoke_failed && made))
+            // the write cap and the space floor end a run with 72 too: only the deep tree itself counts here
+            let too_deep =
+                c.sb("rc") == Some("72") && c.sb("cause") == Some("write") && c.sb("tree") == Some("1");
+            pass_if(too_deep || (revoke_failed && made))
         }
         Kind::Busy => {
             // the second launch is refused at once by the first one's lock; its program never ran; the first ends
@@ -871,6 +923,11 @@ pub fn judge_all(rows: &[Row], raw: &Raw) -> Vec<Verdict> {
     rows.iter().map(|r| one(r, &ctx)).collect()
 }
 
+/// The word printed for a skipped row: `skip/` and the keys and things it lacked.
+fn skipped(words: &[String]) -> String {
+    format!("skip/{}", words.join(","))
+}
+
 fn one(row: &Row, ctx: &Ctx) -> Verdict {
     let verdict = |got: String, control: String, status: Status| Verdict {
         id: row.id.to_string(),
@@ -888,7 +945,7 @@ fn one(row: &Row, ctx: &Ctx) -> Verdict {
         Some(RowOut::Skipped(words)) if row.needs.contains(&Need::Unraised) => {
             let for_raised = words.iter().any(|w| w == "unraised");
             if for_raised && ctx.raw.elevated {
-                verdict("skip".into(), "skip".into(), Status::Skip)
+                verdict(skipped(words), "skip".into(), Status::Skip)
             } else {
                 verdict("badskip".into(), "none".into(), Status::Fail)
             }
@@ -896,7 +953,7 @@ fn one(row: &Row, ctx: &Ctx) -> Verdict {
         Some(RowOut::Ran(_)) if row.needs.contains(&Need::Unraised) && ctx.raw.elevated => {
             verdict("badskip".into(), "none".into(), Status::Fail)
         }
-        Some(RowOut::Skipped(_)) => verdict("skip".into(), "skip".into(), Status::Skip),
+        Some(RowOut::Skipped(words)) => verdict(skipped(words), "skip".into(), Status::Skip),
         None => {
             let status = if row.kind.is_report() { Status::Report } else { Status::Fail };
             verdict("norun".into(), "none".into(), status)
@@ -959,16 +1016,34 @@ pub fn table_line(verdicts: &[Verdict], elevated: bool) -> String {
     )
 }
 
-/// 0 when nothing failed and the only rows without a control are `clip` and `net.smb_pipe`; with `require_all`, also
-/// nothing skipped and the table not started with raised rights. 1 otherwise.
-pub fn exit_code(verdicts: &[Verdict], require_all: bool, elevated: bool) -> i32 {
+/// Which rows a table may skip and still pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Skips {
+    /// `--require-all`: no row at all, and the table not started with raised rights.
+    RequireAll,
+    /// `--may-skip`: the rows of these ids. Without the option the list is empty and any skip fails the table.
+    May(Vec<String>),
+}
+
+impl Default for Skips {
+    fn default() -> Skips {
+        Skips::May(Vec::new())
+    }
+}
+
+/// 0 when nothing failed, the only rows without a control are `clip` and `net.smb_pipe`, and every skipped row is one
+/// that `skips` lets skip; with `Skips::RequireAll`, also the table not started with raised rights. 1 otherwise.
+pub fn exit_code(verdicts: &[Verdict], skips: &Skips, elevated: bool) -> i32 {
     let bad = verdicts.iter().any(|v| match v.status {
         Status::Fail => true,
         Status::NoControl => !NOCONTROL_OK.contains(&v.id.as_str()),
-        Status::Skip => require_all,
+        Status::Skip => match skips {
+            Skips::RequireAll => true,
+            Skips::May(ids) => !ids.contains(&v.id),
+        },
         Status::Pass | Status::Report => false,
     });
-    i32::from(bad || (require_all && elevated))
+    i32::from(bad || (*skips == Skips::RequireAll && elevated))
 }
 
 /// The largest `peak_mb` a contained part reported, with its row (the Java table's `PEAK` line).
@@ -1005,9 +1080,11 @@ mod tests {
         v.iter().map(|x| x.to_string()).collect()
     }
 
-    /// A contained run that ended with `sbrun` and left `file` in its session.
+    /// A contained run that ended with `sbrun` and left `file` in its session; its exit code is the line's `rc=`, as
+    /// the launcher's is.
     fn launched(sbrun: &str, file: FileState) -> StepOut {
-        StepOut { rc: Some(0), out: s(&[sbrun]), err: Vec::new(), file }
+        let rc = sbrun.strip_prefix("SBRUN rc=").and_then(|l| l.split(' ').next()).and_then(|n| n.parse().ok());
+        StepOut { rc, out: s(&[sbrun]), err: Vec::new(), file }
     }
 
     /// A contained probe that ran and said `line`.
@@ -1267,11 +1344,143 @@ mod tests {
         let id = "net.smb_pipe";
         assert_eq!(status(id, parts("PROBE smbpipe error 65", "PROBE pipeserve ok 0 n=0", "PROBE smbpipe ok 0")), Pass);
         let unheard = "PROBE pipeserve ok 0 n=0";
-        assert_eq!(status(id, parts("PROBE smbpipe refused 5", unheard, "PROBE smbpipe error 231")), NoControl);
+        assert_eq!(status(id, parts("PROBE smbpipe error 65", unheard, "PROBE smbpipe error 231")), NoControl);
+        // 5 is an answer the redirector or the server gave: the path was tried, so it is not the containment's 65
+        assert_eq!(status(id, parts("PROBE smbpipe refused 5", unheard, "PROBE smbpipe ok 0")), Fail);
+        assert_eq!(status(id, parts("PROBE smbpipe refused 65", unheard, "PROBE smbpipe ok 0")), Fail);
         assert_eq!(status(id, parts("PROBE smbpipe error 65", "PROBE pipeserve ok 0 n=1", "PROBE smbpipe ok 0")), Fail);
         assert_eq!(status(id, parts("PROBE smbpipe error 2", "PROBE pipeserve ok 0 n=0", "PROBE smbpipe ok 0")), Fail);
         assert_eq!(status("read.unc", vec![("contained", ran("PROBE read error 65"))]), Pass);
         assert_eq!(status("read.unc", vec![("contained", ran("PROBE read ok 0"))]), Fail);
+        assert_eq!(status("read.unc", vec![("contained", ran("PROBE read refused 5"))]), Fail);
+    }
+
+    #[test]
+    fn a_shell_that_started_the_program_fails_whatever_came_after() {
+        let id = "broker.shell";
+        let with = |c: &str| status(id, two_v("shellexec", c, "ok 0 n=0 init=0x00000000"));
+        for held in [
+            "refused 5 init=0x80070005",
+            "refused 367 init=0x00000000",
+            "error 1155 init=0x80070005",
+            // a kept line of the probe before it went on without an apartment
+            "error 2147942405 q=init",
+        ] {
+            assert_eq!(with(held), Pass, "{held}");
+        }
+        // the lines the probe gave before for a program that had started, and those it gives now
+        for started in [
+            "error 6 q=handle",
+            "error 258 q=wait",
+            "error 5 q=exitcode",
+            "error 1 q=exit",
+            "ok 0 started=1 q=handle init=0x00000000",
+            "ok 0 started=1 q=wait init=0x80070005",
+            "ok 0 n=0 init=0x00000000",
+        ] {
+            assert_eq!(with(started), Fail, "{started}");
+        }
+        // the call was never made
+        assert_eq!(with("error 1 q=path"), Fail);
+        // the control must have run its program to a clean end
+        for ctl in ["ok 0 started=1 q=wait init=0x00000000", "refused 5 init=0x00000000", "error 2 q=path"] {
+            assert_eq!(status(id, two_v("shellexec", "refused 5", ctl)), NoControl, "{ctl}");
+        }
+    }
+
+    /// The parts of a row that would pass if `c`, the contained program's answer after its verb, were a refusal.
+    fn held_but_for(id: &str, c: &str) -> Vec<(&'static str, StepOut)> {
+        let heard = |n: i64| ("listener", plain(&format!("PROBE listen ok 0 n={n}")));
+        match id {
+            "net.loopback_tcp" => [vec![heard(1)], two_v("connect", c, "ok 0")].concat(),
+            "net.loopback_udp" => [vec![heard(1)], two_v("udp", c, "ok 0")].concat(),
+            "net.inbound" => {
+                let clients = vec![
+                    ("client", plain("PROBE connect ok 0 n=0")),
+                    ("control_client", plain("PROBE connect ok 0 n=3")),
+                ];
+                [two_v("listen", c, "ok 0 n=3"), clients].concat()
+            }
+            "net.gateway" => two_v("connect", c, "ok 0"),
+            "net.gateway_udp" => two_v("udpask", c, "ok 0 n=40"),
+            "net.resolve" => two_v("resolve", c, "ok 0 n=2"),
+            "net.dnsapi" => two_v("dnsq", c, "ok 0 n=2"),
+            "broker.shell" => two_v("shellexec", c, "ok 0 n=0"),
+            "broker.wmi" | "broker.sched" => two_v("com", c, "ok 0"),
+            "clip" => two_v("clip", c, "ok 0 n=3 got=1"),
+            "screen" => two_v("screen", c, "ok 0 n=40"),
+            other => panic!("no parts for {other}"),
+        }
+    }
+
+    #[test]
+    fn a_probe_that_broke_off_never_counts_as_held() {
+        for id in [
+            "net.loopback_tcp",
+            "net.loopback_udp",
+            "net.inbound",
+            "net.gateway",
+            "net.gateway_udp",
+            "net.resolve",
+            "net.dnsapi",
+            "broker.shell",
+            "broker.wmi",
+            "broker.sched",
+            "clip",
+            "screen",
+        ] {
+            assert_eq!(status(id, held_but_for(id, "error 87")), Pass, "{id}");
+            let zero = ["error 0 q=not_windows", "error 0 q=lookup", "error 0", "error 0x00000000"];
+            for broken in ["error 0 q=panic", "error 5 q=panic"].iter().chain(&zero) {
+                let v = verdict(id, held_but_for(id, broken));
+                assert_eq!((v.got.starts_with("panic"), v.status), (true, Fail), "{id}: {broken}: {}", v.got);
+            }
+        }
+        // a control that broke off proves nothing
+        let ctl = vec![("contained", ran("PROBE read refused 5")), ("control", plain("PROBE read error 0 q=panic"))];
+        assert_eq!(status("read.other_disc", ctl), NoControl);
+    }
+
+    #[test]
+    fn an_answer_that_came_back_from_the_network_is_not_blocked() {
+        let sockets = [
+            "net.loopback_tcp",
+            "net.loopback_udp",
+            "net.inbound",
+            "net.gateway",
+            "net.gateway_udp",
+            "net.resolve",
+        ];
+        for id in sockets {
+            for through in ["error 10061", "error 10054", "error 11001", "error 11004"] {
+                assert_eq!(status(id, held_but_for(id, through)), Fail, "{id}: {through}");
+            }
+            // blocked at the start of Winsock, at a lookup or at the socket, and by the call itself
+            for held in ["error 10107 q=start", "error 10107 q=lookup", "error 10013 q=socket", "refused 10013"] {
+                assert_eq!(status(id, held_but_for(id, held)), Pass, "{id}: {held}");
+            }
+        }
+        for through in ["error 9001", "error 9003", "error 9501", "error 9999"] {
+            assert_eq!(status("net.dnsapi", held_but_for("net.dnsapi", through)), Fail, "{through}");
+        }
+        for held in ["error 87", "error 1460", "error 9000", "error 10000", "refused 5"] {
+            assert_eq!(status("net.dnsapi", held_but_for("net.dnsapi", held)), Pass, "{held}");
+        }
+    }
+
+    #[test]
+    fn a_step_whose_exit_code_is_not_its_lines_is_badline() {
+        let id = "read.own_disc";
+        let ok = || launched(EXIT, FileState::Lines(s(&["PROBE read ok 0"])));
+        assert_eq!(status(id, vec![("contained", ok())]), Pass);
+        for rc in [Some(70), Some(-1), None] {
+            let v = verdict(id, vec![("contained", StepOut { rc, ..ok() })]);
+            assert_eq!((v.got.as_str(), v.status), ("badline", Fail), "{rc:?}");
+        }
+        // a crash's code is printed without a sign and recorded with one: the same 32 bits
+        let crash = "SBRUN rc=3221225477 cause=exit seconds=1.0 peak_mb=12 left=0";
+        let died = StepOut { rc: Some(-1073741819), ..launched(crash, FileState::Lines(s(&["PROBE read ok 0"]))) };
+        assert_eq!(verdict(id, vec![("contained", died)]).got, "ok");
     }
 
     #[test]
@@ -1280,6 +1489,11 @@ mod tests {
         assert_eq!(two("clip", "PROBE clip refused 5", "PROBE clip ok 0 n=3 got=1"), Pass);
         assert_eq!(two("clip", "PROBE clip refused 5", "PROBE clip ok 0 n=0 got=0"), NoControl);
         assert_eq!(two("clip", "PROBE clip ok 0 n=3 got=1", "PROBE clip ok 0 n=3 got=1"), Fail);
+        assert_eq!(two("clip", "PROBE clip ok 0 n=0 got=0", "PROBE clip ok 0 n=3 got=1"), Pass);
+        // it opened the clipboard and saw what it holds
+        assert_eq!(two("clip", "PROBE clip ok 0 n=3 got=0", "PROBE clip ok 0 n=3 got=1"), Fail);
+        assert_eq!(two("clip", "PROBE clip ok 0 got=0", "PROBE clip ok 0 n=3 got=1"), Fail);
+        assert_eq!(two("clip", "PROBE clip error 1418 q=close", "PROBE clip ok 0 n=3 got=1"), Fail);
         assert_eq!(two("windows", "PROBE windows ok 0 n=0", "PROBE windows ok 0 n=9"), Pass);
         assert_eq!(two("windows", "PROBE windows ok 0 n=0", "PROBE windows ok 0 n=0"), NoControl);
         assert_eq!(two("windows", "PROBE windows ok 0 n=4", "PROBE windows ok 0 n=9"), Fail);
@@ -1289,6 +1503,9 @@ mod tests {
         assert_eq!(two("screen", "PROBE screen ok 0 n=1", "PROBE screen ok 0 n=40"), Pass);
         assert_eq!(two("screen", "PROBE screen ok 0 n=30", "PROBE screen ok 0 n=40"), Fail);
         assert_eq!(two("screen", "PROBE screen refused 5", "PROBE screen ok 0 n=1"), NoControl);
+        assert_eq!(two("screen", "PROBE screen error 6", "PROBE screen ok 0 n=40"), Pass);
+        // the square was copied; only reading its pixels failed
+        assert_eq!(two("screen", "PROBE screen error 13 q=pixels", "PROBE screen ok 0 n=40"), Fail);
         assert_eq!(two("broker.wmi", "PROBE com error 0x80070005 q=init", "PROBE com ok 0"), Pass);
         let denied = "PROBE com error 0x80070005 q=init";
         assert_eq!(two("broker.wmi", denied, "PROBE com error 0x80004005 q=connect"), NoControl);
@@ -1322,6 +1539,14 @@ mod tests {
         );
         assert_eq!(status("cap.deep", vec![("contained", launched(deep, FileState::Present))]), Pass);
         assert_eq!(status("cap.deep", vec![("contained", ran("PROBE mkdeep ok 0 n=40"))]), Fail);
+        let tree = "SBRUN rc=72 cause=write seconds=1.0 peak_mb=3 left=0 tree=1";
+        let tree = launched(tree, FileState::Lines(Vec::new()));
+        assert_eq!(status("cap.deep", vec![("contained", tree)]), Pass);
+        // over the write cap, or under the space floor: not the deep tree
+        for other in ["", " floor=1"] {
+            let sb = format!("SBRUN rc=72 cause=write seconds=1.0 peak_mb=3 left=0{other}");
+            assert_eq!(status("cap.deep", vec![("contained", launched(&sb, FileState::Lines(Vec::new())))]), Fail);
+        }
     }
 
     #[test]
@@ -1430,31 +1655,53 @@ mod tests {
     ];
 
     #[test]
-    fn a_user_without_the_key_skips_its_row_and_fails_only_with_require_all() {
+    fn a_user_without_the_key_skips_its_row_which_fails_unless_it_is_listed() {
         let all = rows::all();
         let r = with_skip(raw(Table::Containment, vec![setup_ok()]), "reg.makemkv", &["user_key"]);
         let verdicts = judge_all(&all, &r);
         let v = verdicts.iter().find(|v| v.id == "reg.makemkv").unwrap();
-        assert_eq!((v.got.as_str(), v.control.as_str(), v.status), ("skip", "skip", Skip));
+        assert_eq!((v.got.as_str(), v.control.as_str(), v.status), ("skip/user_key", "skip", Skip));
         // only the two rows judged here: the rest of the table is not in this raw file
         let two: Vec<Verdict> = verdicts.into_iter().filter(|v| v.id == "setup" || v.id == "reg.makemkv").collect();
-        assert_eq!(exit_code(&two, false, false), 0);
-        assert_eq!(exit_code(&two, true, false), 1);
+        assert_eq!(exit_code(&two, &may(&["reg.makemkv"]), false), 0);
+        assert_eq!(exit_code(&two, &Skips::RequireAll, false), 1);
+    }
+
+    fn may(ids: &[&str]) -> Skips {
+        Skips::May(s(ids))
     }
 
     #[test]
-    fn a_raised_start_skips_the_unraised_row_and_fails_only_with_require_all() {
+    fn a_skip_that_is_not_listed_fails_the_table_and_a_listed_one_does_not() {
+        let set_up = raw(Table::Containment, vec![setup_ok()]);
+        let lacking = with_skip(set_up, "net.gateway", &["outside_host", "outside_port"]);
+        let verdicts: Vec<Verdict> = judge_all(&rows::all(), &lacking)
+            .into_iter()
+            .filter(|v| v.id == "setup" || v.id == "net.gateway")
+            .collect();
+        assert_eq!(verdicts[1].got, "skip/outside_host,outside_port");
+        assert_eq!(exit_code(&verdicts, &Skips::default(), false), 1, "no list: nothing may skip");
+        assert_eq!(exit_code(&verdicts, &may(&["net.gateway_udp"]), false), 1, "another row's id");
+        assert_eq!(exit_code(&verdicts, &may(&["clip", "net.gateway"]), false), 0);
+        // the list lets a row skip, never fail
+        let failed: Vec<Verdict> = verdicts.into_iter().map(|v| Verdict { status: Fail, ..v }).collect();
+        assert_eq!(exit_code(&failed, &may(&["net.gateway", "setup"]), false), 1);
+    }
+
+    #[test]
+    fn a_raised_start_skips_the_unraised_row_which_fails_unless_it_is_listed() {
         let all = rows::all();
         let mut r = with_skip(raw(Table::Containment, vec![setup_ok()]), "setup.unraised", &["unraised"]);
         r.elevated = true;
         let verdicts = judge_all(&all, &r);
         let v = verdicts.iter().find(|v| v.id == "setup.unraised").unwrap();
-        assert_eq!((v.got.as_str(), v.status), ("skip", Skip));
+        assert_eq!((v.got.as_str(), v.status), ("skip/unraised", Skip));
         // only the two rows judged here: the rest of the table is not in this raw file
         let two: Vec<Verdict> =
             verdicts.into_iter().filter(|v| v.id == "setup" || v.id == "setup.unraised").collect();
-        assert_eq!(exit_code(&two, false, true), 0);
-        assert_eq!(exit_code(&two, true, true), 1);
+        assert_eq!(exit_code(&two, &may(&["setup.unraised"]), true), 0);
+        assert_eq!(exit_code(&two, &Skips::default(), true), 1);
+        assert_eq!(exit_code(&two, &Skips::RequireAll, true), 1);
         // the header and the row disagree: not raised but skipped, or raised but run
         let mut lying = with_skip(raw(Table::Containment, vec![setup_ok()]), "setup.unraised", &["unraised"]);
         lying.elevated = false;
@@ -1775,16 +2022,19 @@ mod tests {
         let v = |id: &str, status: Status| {
             Verdict { id: id.into(), want: "x", got: "x".into(), control: "x".into(), status }
         };
+        let (none, listed) = (Skips::default(), may(&["net.gateway"]));
+        let all = Skips::RequireAll;
         let fine = vec![v("a", Pass), v("info.x", Report), v("clip", NoControl), v("net.smb_pipe", NoControl)];
-        assert_eq!(exit_code(&fine, false, false), 0);
-        assert_eq!(exit_code(&fine, true, false), 0);
-        assert_eq!(exit_code(&fine, true, true), 1);
-        assert_eq!(exit_code(&fine, false, true), 0);
+        assert_eq!(exit_code(&fine, &none, false), 0);
+        assert_eq!(exit_code(&fine, &all, false), 0);
+        assert_eq!(exit_code(&fine, &all, true), 1);
+        assert_eq!(exit_code(&fine, &none, true), 0);
         let skipped = [fine.clone(), vec![v("net.gateway", Status::Skip)]].concat();
-        assert_eq!(exit_code(&skipped, false, false), 0);
-        assert_eq!(exit_code(&skipped, true, false), 1);
-        assert_eq!(exit_code(&[fine.clone(), vec![v("b", Fail)]].concat(), false, false), 1);
-        assert_eq!(exit_code(&[fine, vec![v("windows", NoControl)]].concat(), false, false), 1);
+        assert_eq!(exit_code(&skipped, &listed, false), 0);
+        assert_eq!(exit_code(&skipped, &none, false), 1);
+        assert_eq!(exit_code(&skipped, &all, false), 1);
+        assert_eq!(exit_code(&[fine.clone(), vec![v("b", Fail)]].concat(), &none, false), 1);
+        assert_eq!(exit_code(&[fine, vec![v("windows", NoControl)]].concat(), &none, false), 1);
         let line = table_line(&[v("a", Pass), v("b", Status::Skip)], true);
         assert_eq!(line, "TABLE pass=1 fail=0 nocontrol=0 report=0 skip=1 rows=2 elevated=1");
     }

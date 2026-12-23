@@ -2,12 +2,17 @@
 //!
 //! ```text
 //! lazymkv-menu-table containment --launcher EXE --programs DIR --work DIR --java-home DIR --test-builds DIR
-//!                                --out DIR [--values FILE] [--require-all]
+//!                                --out DIR [--values FILE] [--require-all | --may-skip ID,ID,...]
 //! lazymkv-menu-table java        --launcher EXE --programs DIR --work DIR --java-home DIR
-//!                                --out DIR [--values FILE] [--require-all]
+//!                                --out DIR [--values FILE] [--require-all | --may-skip ID,ID,...]
 //! lazymkv-menu-table try         --launcher EXE --programs DIR --work DIR --java-home DIR
-//! lazymkv-menu-table judge       containment|java RAW_FILE
+//! lazymkv-menu-table judge       containment|java RAW_FILE [--require-all | --may-skip ID,ID,...]
 //! ```
+//!
+//! A row is skipped when this machine lacks something it names; its line says what (`got=skip/<what>,...`). A skipped
+//! row fails the table unless `--may-skip` lists its id, so that a row nobody expected to skip cannot go unseen.
+//! `--require-all` lets no row skip and refuses a table started with raised rights. An id that is no row's of the
+//! table, or the same id twice, is a usage mistake.
 //!
 //! A usage mistake prints one line that names no path and no value, and exits 2.
 //!
@@ -30,12 +35,13 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;
 
-use crate::judge::Table;
+use crate::judge::{Skips, Table};
 use crate::rows::keys_in;
 
 pub(crate) const USAGE: &str = concat!(
     "usage: lazymkv-menu-table containment|java|try --launcher EXE --programs DIR --work DIR --java-home DIR ",
-    "[--test-builds DIR] [--out DIR] [--values FILE] [--require-all] | judge containment|java RAW_FILE"
+    "[--test-builds DIR] [--out DIR] [--values FILE] [--require-all | --may-skip ID,ID,...] | ",
+    "judge containment|java RAW_FILE [--require-all | --may-skip ID,ID,...]"
 );
 
 /// What the command line asked for.
@@ -43,7 +49,7 @@ pub(crate) const USAGE: &str = concat!(
 pub(crate) enum Command {
     Run(Run),
     Try(Run),
-    Judge(Table, PathBuf),
+    Judge(Table, PathBuf, Skips),
 }
 
 /// A table's (or the try's) folders and switches.
@@ -57,7 +63,7 @@ pub(crate) struct Run {
     pub test_builds: Option<String>,
     pub out: Option<String>,
     pub values: Option<String>,
-    pub require_all: bool,
+    pub skips: Skips,
 }
 
 /// A path as given, without the separators at its end (a drive's root keeps its own).
@@ -80,6 +86,19 @@ pub(crate) fn drive_absolute(p: &str) -> bool {
 /// an argument when the table makes its junction, so a work folder holding one is refused rather than quoted.
 const CMD_SPECIAL: [char; 5] = ['&', '^', '%', '!', '"'];
 
+/// The ids of `--may-skip`: at least one, each a row's of `table`, none twice.
+fn ids(table: Table, list: &str) -> Result<Vec<String>, ()> {
+    let rows = table.rows();
+    let mut ids: Vec<String> = Vec::new();
+    for id in list.split(',') {
+        if !rows.iter().any(|r| r.id == id) || ids.iter().any(|i| i == id) {
+            return Err(());
+        }
+        ids.push(id.to_string());
+    }
+    Ok(ids)
+}
+
 /// Reads the command line (without the program's own name); Err for a usage mistake.
 pub(crate) fn parse(args: &[OsString]) -> Result<Command, ()> {
     let args: Vec<&str> = args.iter().map(|a| a.to_str().ok_or(())).collect::<Result<_, _>>()?;
@@ -89,26 +108,42 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Command, ()> {
         "java" => Some(Table::Java),
         "try" => None,
         "judge" => {
-            let table = match rest {
-                ["containment", file] => (Table::Containment, file),
-                ["java", file] => (Table::Java, file),
+            let (word, file, more) = match rest {
+                [word, file, more @ ..] => (*word, *file, more),
                 _ => return Err(()),
             };
-            return Ok(Command::Judge(table.0, PathBuf::from(table.1)));
+            let table = match word {
+                "containment" => Table::Containment,
+                "java" => Table::Java,
+                _ => return Err(()),
+            };
+            let skips = match more {
+                [] => Skips::default(),
+                ["--require-all"] => Skips::RequireAll,
+                ["--may-skip", list] => Skips::May(ids(table, list)?),
+                _ => return Err(()),
+            };
+            return Ok(Command::Judge(table, PathBuf::from(file), skips));
         }
         _ => return Err(()),
     };
     let mut seen: BTreeMap<&str, String> = BTreeMap::new();
-    let mut require_all = false;
+    let mut skips = None;
     let mut i = 0;
     while i < rest.len() {
         let name = rest[i];
-        if name == "--require-all" && table.is_some() {
-            if require_all {
+        if let (Some(t), "--require-all" | "--may-skip") = (table, name) {
+            // one of the two, once
+            if skips.is_some() {
                 return Err(());
             }
-            require_all = true;
-            i += 1;
+            if name == "--require-all" {
+                skips = Some(Skips::RequireAll);
+                i += 1;
+            } else {
+                skips = Some(Skips::May(ids(t, rest.get(i + 1).ok_or(())?)?));
+                i += 2;
+            }
             continue;
         }
         let allowed: &[&str] = match table {
@@ -135,7 +170,7 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Command, ()> {
         test_builds: take("--test-builds").map(|p| trimmed(&p)),
         out: take("--out").map(|p| trimmed(&p)),
         values: take("--values"),
-        require_all,
+        skips: skips.unwrap_or_default(),
     };
     let paths = [Some(&run.launcher), Some(&run.programs), Some(&run.work), Some(&run.java_home)];
     let more = [run.test_builds.as_ref(), run.out.as_ref()];
@@ -327,9 +362,10 @@ fn read_file(v: &mut Values, text: &str) -> Result<(), Refused> {
 /// space and a percent sign, with a character outside ASCII as `?` or U+FFFD, and every combination of these; the
 /// conductor adds each path's 8.3 short form as another value of the same key. Known limits: case is folded for
 /// ASCII letters only (a value whose non-ASCII letters a program prints in another case is not found); and a
-/// private value equal to a word of the line format (say a user named `ok`, refused below 3 characters, or a
-/// three-letter word such as `PROBE`'s) would be replaced inside the format's own words, which turns a verdict
-/// toward FAIL, never toward PASS.
+/// private value equal to a word of the line format (three characters or more, say a user named `probe`) is replaced
+/// inside the format's own words. Most such words are ones a verdict needs, so their loss turns it toward FAIL; but a
+/// few keys fail a row by being there (`floor`, `tree`, `program_rc`, `ran`), so a user or a machine named like one
+/// of them can turn a verdict toward PASS. The account a table is run with must not have such a name.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Redactor {
     /// (form of a value, its placeholder), the longest form first.
@@ -389,7 +425,7 @@ pub(crate) fn main(args: Vec<OsString>, out: &mut dyn Write) -> i32 {
         }
     };
     match command {
-        Command::Judge(table, file) => crate::conduct::judge_file(table, &file, out),
+        Command::Judge(table, file, skips) => crate::conduct::judge_file(table, &file, &skips, out),
         Command::Try(run) => crate::conduct::try_once(&run, out),
         Command::Run(run) => crate::conduct::table(&run, out),
     }
@@ -426,7 +462,7 @@ mod tests {
         let full = with("containment", &["--test-builds", r"@d@\t\", "--out", r"@d@\o", "--require-all"]);
         let Ok(Command::Run(r)) = parse(&full) else { panic!() };
         assert_eq!(r.table, Some(Table::Containment));
-        assert_eq!((r.test_builds, r.require_all), (Some(on(r"@d@\t")), true));
+        assert_eq!((r.test_builds, r.skips), (Some(on(r"@d@\t")), Skips::RequireAll));
         assert!(parse(&with("containment", &["--out", r"@d@\o"])).is_err(), "no test builds");
         assert!(matches!(parse(&with("java", &["--out", r"@d@\o"])), Ok(Command::Run(_))));
         assert!(parse(&with("java", &["--out", r"@d@\o", "--test-builds", r"@d@\t"])).is_err());
@@ -437,7 +473,7 @@ mod tests {
         assert!(parse(&with("try", &["--other", "x"])).is_err());
         assert!(parse(&with("try", &["--values"])).is_err());
         let judge = parse(&os(&["judge", "java", "raw.txt"]));
-        assert_eq!(judge, Ok(Command::Judge(Table::Java, PathBuf::from("raw.txt"))));
+        assert_eq!(judge, Ok(Command::Judge(Table::Java, PathBuf::from("raw.txt"), Skips::default())));
         assert!(parse(&os(&["judge", "other", "raw.txt"])).is_err());
         assert!(parse(&os(&["judge", "java"])).is_err());
         assert!(parse(&os(&[])).is_err());
@@ -446,6 +482,46 @@ mod tests {
         assert_eq!(r.work, on(r"@d@\w"));
         let mut out = Vec::new();
         assert_eq!(main(os(&["nothing", r"\top\secret"]), &mut out), 2);
+        assert_eq!(String::from_utf8(out).unwrap(), format!("{USAGE}\n"));
+    }
+
+    #[test]
+    fn the_rows_that_may_skip_are_named_once_and_are_the_tables_own() {
+        let run = |first: &str, more: &[&str]| {
+            let mut all = vec!["--out", r"@d@\o"];
+            if first == "containment" {
+                all.extend(["--test-builds", r"@d@\t"]);
+            }
+            all.extend(more);
+            match parse(&with(first, &all)) {
+                Ok(Command::Run(r)) => Some(r.skips),
+                _ => None,
+            }
+        };
+        let may = |ids: &[&str]| Some(Skips::May(ids.iter().map(|i| i.to_string()).collect()));
+        assert_eq!(run("containment", &[]), may(&[]));
+        assert_eq!(run("containment", &["--may-skip", "clip,net.gateway"]), may(&["clip", "net.gateway"]));
+        assert_eq!(run("java", &["--may-skip", "read.engine_dir"]), may(&["read.engine_dir"]));
+        for bad in ["nothing", "clip,nothing", "", "clip,", ",clip", "clip, screen", "clip,clip", "Clip"] {
+            assert_eq!(run("containment", &["--may-skip", bad]), None, "{bad:?}");
+        }
+        assert_eq!(run("java", &["--may-skip", "clip"]), None, "the other table's row");
+        assert_eq!(run("containment", &["--may-skip"]), None);
+        assert_eq!(run("containment", &["--may-skip", "clip", "--may-skip", "screen"]), None);
+        assert_eq!(run("containment", &["--may-skip", "clip", "--require-all"]), None);
+        assert_eq!(run("containment", &["--require-all", "--may-skip", "clip"]), None);
+        assert!(parse(&with("try", &["--may-skip", "clip"])).is_err());
+        let judge = |more: &[&str]| match parse(&os(&[&["judge", "containment", "raw.txt"], more].concat())) {
+            Ok(Command::Judge(_, _, skips)) => Some(skips),
+            _ => None,
+        };
+        assert_eq!(judge(&["--may-skip", "clip"]), may(&["clip"]));
+        assert_eq!(judge(&["--require-all"]), Some(Skips::RequireAll));
+        assert_eq!(judge(&["--may-skip", "nothing"]), None);
+        assert_eq!(judge(&["--require-all", "--require-all"]), None);
+        // the refusal is the usage line and exit code 2
+        let mut out = Vec::new();
+        assert_eq!(main(os(&["judge", "java", "raw.txt", "--may-skip", "nothing"]), &mut out), 2);
         assert_eq!(String::from_utf8(out).unwrap(), format!("{USAGE}\n"));
     }
 

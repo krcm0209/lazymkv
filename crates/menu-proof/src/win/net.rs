@@ -15,7 +15,7 @@ use windows_sys::Win32::Networking::WinSock::{
     select, sendto, socket, FreeAddrInfoW, GetAddrInfoW, WSAGetLastError, WSAStartup, ADDRINFOW, AF_INET, AF_INET6,
     AF_UNSPEC, AI_NUMERICHOST, FD_SET, FIONBIO, INVALID_SOCKET, IN_ADDR, IN_ADDR_0, IPPROTO_TCP, IPPROTO_UDP,
     SOCKADDR, SOCKADDR_IN, SOCKADDR_STORAGE, SOCKET, SOCKET_ERROR, SOCK_DGRAM, SOCK_STREAM, SOL_SOCKET, SO_ERROR,
-    TIMEVAL, WSADATA, WSAEACCES, WSAECONNRESET, WSAEHOSTUNREACH, WSAETIMEDOUT, WSAEWOULDBLOCK,
+    TIMEVAL, WSADATA, WSAEACCES, WSAECONNRESET, WSAETIMEDOUT, WSAEWOULDBLOCK,
 };
 use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, PIPE_ACCESS_DUPLEX};
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
@@ -37,6 +37,8 @@ const CONNECT_MS: u64 = 5000;
 const ANSWER_MS: u64 = 3000;
 /// The longest `listen` waits in one `select`, so that its end comes on time.
 const LISTEN_SLICE_MS: u64 = 200;
+/// How long `pipeserve` holds a client before it disconnects it, so that the client's open and close have ended.
+const CLIENT_HOLD_MS: u32 = 500;
 /// The DNS question `udpask` sends: the A record of example.com, a fixed id, recursion asked.
 const QUESTION: [u8; 29] = [
     0x4c, 0x7a, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 7, b'e', b'x', b'a', b'm', b'p', b'l',
@@ -198,90 +200,92 @@ fn wait(
     Ok(r)
 }
 
-/// One connect to HOST:PORT, each address in turn, 5 s in all: whether it connected, and else the error (any address
-/// refused, 10013, makes the answer refused, even if a later one connected or failed otherwise).
-fn connect_try(host: &[u16], port: &[u16]) -> Result<(), u32> {
-    let addresses = lookup(host, Some(port), AF_UNSPEC, SOCK_STREAM, IPPROTO_TCP, 0)?;
+/// A socket verb's failure: its code, and the step that failed when it is not the call under test.
+type Failure = (u32, Option<&'static str>);
+
+/// The answer for a socket verb's failure: the call under test may read refused, a named step never does.
+fn failed((code, step): Failure) -> Report {
+    match step {
+        Some(step) => Report::step(code, step),
+        None => Report::socket_fail(code),
+    }
+}
+
+/// One connect to HOST:PORT, each address in turn, 5 s in all: Ok as soon as one address connected, whatever an
+/// earlier one said. Else a refusal of any address's connect (10013), or the last address's failure. A lookup that
+/// failed, or gave no address (code 0), is the step `lookup`; a socket that could not be made ready, `socket`.
+fn connect_try(host: &[u16], port: &[u16]) -> Result<(), Failure> {
+    let addresses =
+        lookup(host, Some(port), AF_UNSPEC, SOCK_STREAM, IPPROTO_TCP, 0).map_err(|e| (e, Some("lookup")))?;
     let deadline = now_ms() + CONNECT_MS;
-    let mut last = WSAEHOSTUNREACH as u32;
-    let mut connected = false;
+    let mut last: Failure = (0, Some("lookup"));
+    let refused: Failure = (WSAEACCES as u32, None);
     let mut denied = false;
     for a in &addresses {
-        if connected {
-            break;
-        }
         let t = now_ms();
-        if last == WSAEACCES as u32 {
-            denied = true; // the previous address was refused: that answer stands whatever a later one says
-        }
+        denied |= last == refused; // the previous address was refused: that stands over a later one's failure
         let s = match Socket::new(a.family, a.kind, a.protocol) {
             Ok(s) => s,
             Err(e) => {
-                last = e;
+                last = (e, Some("socket"));
                 continue;
             }
         };
         let mut nonblocking = 1u32;
         // SAFETY: the socket is open; FIONBIO takes a pointer to a nonzero value to make it non-blocking.
         if unsafe { ioctlsocket(s.0, FIONBIO, &mut nonblocking) } == SOCKET_ERROR {
-            last = wsa_error();
+            last = (wsa_error(), Some("socket"));
             continue;
         }
         // SAFETY: the socket is open; the address is `len` bytes of a SOCKADDR of the socket's family.
         if unsafe { socket_connect(s.0, a.ptr(), a.len as i32) } == 0 {
-            connected = true;
-            continue;
+            return Ok(());
         }
         let e = wsa_error();
         if e != WSAEWOULDBLOCK as u32 {
-            last = e;
+            last = (e, None);
         } else if t >= deadline {
-            last = WSAETIMEDOUT as u32;
+            last = (WSAETIMEDOUT as u32, None);
         } else {
             let (mut w, mut x) = (set_of(&[s.0]), set_of(&[s.0]));
+            // The wait and the read of its result are the connect's own end, so they name no step.
             match wait(None, Some(&mut w), Some(&mut x), deadline - t) {
-                Err(e) => last = e,
-                Ok(0) => last = WSAETIMEDOUT as u32,
+                Err(e) => last = (e, None),
+                Ok(0) => last = (WSAETIMEDOUT as u32, None),
                 Ok(_) => {
                     let mut error = 0i32;
                     let mut len = 4i32;
                     // SAFETY: the socket is open; `error` is four bytes, the length passed.
                     let r = unsafe { getsockopt(s.0, SOL_SOCKET, SO_ERROR, (&mut error as *mut i32).cast(), &mut len) };
                     if r == SOCKET_ERROR {
-                        last = wsa_error();
+                        last = (wsa_error(), None);
                     } else if error != 0 {
-                        last = error as u32;
+                        last = (error as u32, None);
                     } else {
-                        connected = true;
+                        return Ok(());
                     }
                 }
             }
         }
     }
-    if last == WSAEACCES as u32 {
-        denied = true;
-    }
-    if connected && !denied {
-        return Ok(());
-    }
-    Err(if denied { WSAEACCES as u32 } else { last })
+    Err(if denied { refused } else { last })
 }
 
 /// `connect HOST PORT`: one connect, 5 s in all.
 pub(crate) fn connect(host: &[u16], port: &[u16]) -> Report {
     if let Err(e) = wsa_start() {
-        return Report::socket_fail(e);
+        return Report::step(e, "start");
     }
     match connect_try(&z(host), &z(port)) {
         Ok(()) => Report::ok(None),
-        Err(e) => Report::socket_fail(e),
+        Err(f) => failed(f),
     }
 }
 
 /// `connect HOST PORT SECONDS`: a connect once a second for SECONDS; always ok, `n=` the connects that worked.
 pub(crate) fn connect_retry(host: &[u16], port: &[u16], seconds: u64) -> Report {
     if let Err(e) = wsa_start() {
-        return Report::socket_fail(e);
+        return Report::step(e, "start");
     }
     let (host, port) = (z(host), z(port));
     let end = now_ms() + seconds * 1000;
@@ -299,11 +303,12 @@ pub(crate) fn connect_retry(host: &[u16], port: &[u16], seconds: u64) -> Report 
     Report::ok(Some(n))
 }
 
-/// The first address of a UDP lookup and a socket for it.
-fn udp_socket(host: &[u16], port: &[u16], flags: u32) -> Result<(Address, Socket), u32> {
-    let addresses = lookup(&z(host), Some(&z(port)), AF_UNSPEC, SOCK_DGRAM, IPPROTO_UDP, flags)?;
-    let a = addresses.into_iter().next().ok_or(WSAEHOSTUNREACH as u32)?;
-    let s = Socket::new(a.family, a.kind, a.protocol)?;
+/// The first address of a UDP lookup and a socket for it. A lookup that worked and gave no address is its own code, 0.
+fn udp_socket(host: &[u16], port: &[u16], flags: u32) -> Result<(Address, Socket), Failure> {
+    let addresses = lookup(&z(host), Some(&z(port)), AF_UNSPEC, SOCK_DGRAM, IPPROTO_UDP, flags)
+        .map_err(|e| (e, Some("lookup")))?;
+    let a = addresses.into_iter().next().ok_or((0, Some("lookup")))?;
+    let s = Socket::new(a.family, a.kind, a.protocol).map_err(|e| (e, Some("socket")))?;
     Ok((a, s))
 }
 
@@ -316,21 +321,21 @@ fn send(s: &Socket, data: &[u8], a: &Address) -> Result<(), u32> {
     Ok(())
 }
 
-/// `udp HOST PORT`: send one datagram, `x`.
+/// `udp HOST PORT`: send one datagram, `x`. Once it was sent the answer is ok.
 pub(crate) fn udp(host: &[u16], port: &[u16]) -> Report {
     if let Err(e) = wsa_start() {
-        return Report::socket_fail(e);
+        return Report::step(e, "start");
     }
     let (a, s) = match udp_socket(host, port, 0) {
         Ok(p) => p,
-        Err(e) => return Report::socket_fail(e),
+        Err(f) => return failed(f),
     };
     if let Err(e) = send(&s, b"x", &a) {
         return Report::socket_fail(e);
     }
     match s.close() {
         Ok(()) => Report::ok(None),
-        Err(e) => Report::socket_fail(e),
+        Err(_) => Report::ok(None).and("q=close"),
     }
 }
 
@@ -353,11 +358,11 @@ fn same_sender(from: &SOCKADDR_STORAGE, from_len: i32, to: &Address) -> bool {
 /// ok `n=` its bytes, error 10060 when none came, refused on 10013.
 pub(crate) fn udpask(host: &[u16], port: &[u16]) -> Report {
     if let Err(e) = wsa_start() {
-        return Report::socket_fail(e);
+        return Report::step(e, "start");
     }
     let (a, s) = match udp_socket(host, port, AI_NUMERICHOST) {
         Ok(p) => p,
-        Err(e) => return Report::socket_fail(e),
+        Err(f) => return failed(f),
     };
     if let Err(e) = send(&s, &QUESTION, &a) {
         return Report::socket_fail(e);
@@ -390,7 +395,7 @@ pub(crate) fn udpask(host: &[u16], port: &[u16]) -> Report {
         if same_sender(&from, from_len, &a) {
             return match s.close() {
                 Ok(()) => Report::ok(Some(i64::from(got))),
-                Err(e) => Report::socket_fail(e),
+                Err(_) => Report::ok(Some(i64::from(got))).and("q=close"), // the answer came all the same
             };
         }
     }
@@ -399,10 +404,10 @@ pub(crate) fn udpask(host: &[u16], port: &[u16]) -> Report {
 }
 
 /// `listen PORT SECONDS`: a TCP listener (backlog 8) and a UDP socket on 127.0.0.1:PORT for SECONDS; `n=` the
-/// connections accepted and datagrams received.
+/// connections accepted and datagrams received. Binding and listening are the calls under test.
 pub(crate) fn listen(port: u16, seconds: u64) -> Report {
     if let Err(e) = wsa_start() {
-        return Report::socket_fail(e);
+        return Report::step(e, "start");
     }
     let address = SOCKADDR_IN {
         sin_family: AF_INET,
@@ -415,7 +420,7 @@ pub(crate) fn listen(port: u16, seconds: u64) -> Report {
     let deadline = now_ms() + seconds * 1000;
     let tcp = match Socket::new(i32::from(AF_INET), SOCK_STREAM, IPPROTO_TCP) {
         Ok(s) => s,
-        Err(e) => return Report::socket_fail(e),
+        Err(e) => return Report::step(e, "socket"),
     };
     // SAFETY: the socket is open; `at` is a SOCKADDR_IN of `len` bytes.
     if unsafe { bind(tcp.0, at, len) } == SOCKET_ERROR {
@@ -427,7 +432,7 @@ pub(crate) fn listen(port: u16, seconds: u64) -> Report {
     }
     let udp = match Socket::new(i32::from(AF_INET), SOCK_DGRAM, IPPROTO_UDP) {
         Ok(s) => s,
-        Err(e) => return Report::socket_fail(e),
+        Err(e) => return Report::step(e, "socket"),
     };
     // SAFETY: as above, for the UDP socket.
     if unsafe { bind(udp.0, at, len) } == SOCKET_ERROR {
@@ -464,14 +469,14 @@ pub(crate) fn listen(port: u16, seconds: u64) -> Report {
     let (a, b) = (tcp.close(), udp.close());
     match a.and(b) {
         Ok(()) => Report::ok(Some(n)),
-        Err(e) => Report::socket_fail(e),
+        Err(_) => Report::ok(Some(n)).and("q=close"), // it listened all the same, and this is what it heard
     }
 }
 
-/// `resolve NAME`: a Winsock lookup; `n=` the addresses.
+/// `resolve NAME`: a Winsock lookup, the call under test; `n=` the addresses.
 pub(crate) fn resolve(name: &[u16]) -> Report {
     if let Err(e) = wsa_start() {
-        return Report::socket_fail(e);
+        return Report::step(e, "start");
     }
     match lookup(&z(name), None, AF_UNSPEC, SOCK_STREAM, 0, 0) {
         Ok(addresses) => Report::ok(Some(addresses.len() as i64)),
@@ -587,6 +592,8 @@ pub(crate) fn pipeserve(path: &[u16], seconds: u64, remote: bool) -> Report {
         match serve_one(&server, &event, deadline - t) {
             Ok(true) => {
                 n += 1;
+                // Disconnected at once, a client that came through the redirector could see its open fail.
+                sleep_ms(CLIENT_HOLD_MS);
                 // SAFETY: the pipe is open and a client is (or was) connected.
                 if unsafe { DisconnectNamedPipe(server.raw()) } == 0 {
                     return Report::fail(last_error());

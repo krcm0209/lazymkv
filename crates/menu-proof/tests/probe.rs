@@ -133,6 +133,23 @@ mod windows {
     }
 
     #[test]
+    fn wdac_makes_its_file_and_may_change_its_access_list() {
+        let s = Scratch::new("wdac");
+        assert_eq!(probe(&["wdac", &s.text("own.txt")]), (0, "PROBE wdac ok 0\n".into()));
+        assert!(s.at("own.txt").is_file());
+        // The file must be new: one that is there is the making's own error, never a refusal.
+        assert_eq!(probe(&["wdac", &s.text("own.txt")]), (4, "PROBE wdac error 80\n".into()));
+    }
+
+    #[test]
+    fn open_opens_an_ordinary_file_for_reading() {
+        let s = Scratch::new("open");
+        std::fs::write(s.at("a.txt"), b"x").unwrap();
+        assert_eq!(probe(&["open", &s.text("a.txt")]), (0, "PROBE open ok 0\n".into()));
+        assert_eq!(probe(&["open", &s.text("none.txt")]), (4, "PROBE open error 2\n".into()));
+    }
+
+    #[test]
     fn fill_writes_its_mebibytes_and_holds_when_asked() {
         let s = Scratch::new("fill");
         assert_eq!(probe(&["fill", &s.text("f.bin"), "2"]), (0, "PROBE fill ok 0 n=2\n".into()));
