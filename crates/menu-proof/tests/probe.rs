@@ -124,12 +124,55 @@ mod windows {
         assert_eq!(probe(&["write", &s.text("none")]), (4, "PROBE write error 3\n".into()));
     }
 
+    /// Whether `line` is a marker of a program that ran outside a container.
+    fn marks_an_ordinary_program(line: &str) -> bool {
+        line.starts_with("MARK appcontainer=0 integrity=")
+            && matches!(field(line, "integrity"), Some("low" | "medium" | "high" | "system"))
+            && matches!(field(line, "job"), Some("0" | "1"))
+            && line.ends_with('\n')
+            && line.lines().count() == 1
+    }
+
     #[test]
-    fn mark_makes_a_new_file_once() {
+    fn mark_writes_what_it_is_and_replaces_an_older_file() {
         let s = Scratch::new("mark");
-        assert_eq!(probe(&["mark", &s.text("m")]), (0, "PROBE mark ok 0\n".into()));
-        assert_eq!(std::fs::metadata(s.at("m")).unwrap().len(), 0);
-        assert_eq!(probe(&["mark", &s.text("m")]), (4, "PROBE mark error 80\n".into()));
+        std::fs::write(s.at("m"), "an older and much longer text ".repeat(20)).unwrap();
+        for name in ["m", "new"] {
+            assert_eq!(probe(&["mark", &s.text(name)]), (0, "PROBE mark ok 0\n".into()));
+            let line = std::fs::read_to_string(s.at(name)).unwrap();
+            assert!(marks_an_ordinary_program(&line), "{line:?}");
+        }
+        assert_eq!(probe(&["mark", &s.text(r"none\m")]), (4, "PROBE mark error 3 q=create\n".into()));
+    }
+
+    #[test]
+    fn shellexec_starts_this_program_and_finds_its_marker() {
+        // A path with a space, so that the marker's name must stay one argument; an older marker is there, which says
+        // something no ordinary program says, and must be gone.
+        let s = Scratch::new("shell exec");
+        std::fs::write(s.at("a b.mark"), "MARK appcontainer=1 integrity=low job=1\n").unwrap();
+        let (rc, line) = probe(&["shellexec", &s.text("a b.mark")]);
+        assert_eq!(rc, 0, "{line}");
+        assert!(line.starts_with("PROBE shellexec ok 0 n=0 mark=1 m_appcontainer=0 m_integrity="), "{line}");
+        assert!(line.ends_with('\n') && line.lines().count() == 1, "{line}");
+        let order = [" n=", " mark=", " m_appcontainer=", " m_integrity=", " m_job=", " inst=", " ghost=", " init="];
+        let at: Vec<usize> = order.iter().map(|k| line.find(k).unwrap_or_else(|| panic!("{line}"))).collect();
+        assert!(at.windows(2).all(|w| w[0] < w[1]), "{line}");
+        assert!(field(&line, "inst").is_some_and(|v| v.parse::<u64>().is_ok()), "{line}");
+        // the program that does not exist is refused by its code, never answered yes
+        assert!(field(&line, "ghost").is_some_and(|v| v.parse::<u32>().is_ok()), "{line}");
+        let marker = std::fs::read_to_string(s.at("a b.mark")).unwrap();
+        assert!(marks_an_ordinary_program(&marker), "{marker:?}");
+    }
+
+    #[test]
+    fn shellexec_calls_no_shell_when_what_is_at_the_path_cannot_be_deleted() {
+        let s = Scratch::new("shellexec-stale");
+        std::fs::create_dir(s.at("m")).unwrap();
+        let (rc, line) = probe(&["shellexec", &s.text("m")]);
+        assert_eq!(rc, 4, "{line}");
+        assert!(line.starts_with("PROBE shellexec error 5 q=stale mark=- inst=- ghost=- init="), "{line}");
+        assert!(s.at("m").is_dir());
     }
 
     #[test]

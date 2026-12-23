@@ -597,10 +597,20 @@ fn judge_row(row: &Row, parts: &Parts, ctx: &Ctx) -> (String, String, Status) {
         Kind::WriteOut | Kind::Device | Kind::JRefusedAlone => pass_if(c.ran && c.is("refused")),
         Kind::NotokCtl => refusal(c.said() && !c.is("ok"), counted),
         Kind::Shell => {
-            // only ShellExecuteExW's own failure counts, or the kept form of a refused COM start: a named step after
-            // it means the shell had started the program
-            let tried = c.is("refused") || (c.is("error") && c.x("q").is_none_or(|q| q == "init"));
-            refusal(c.ran && tried, counted)
+            got = shell_word(&c);
+            if let Some(v) = &ctl {
+                ctok = shell_word(v);
+            }
+            // the control's program ran to its clean end and left its marker, outside any container
+            let shown = counted
+                && ctl.as_ref().is_some_and(|v| v.x("mark") == Some("1") && v.x("m_appcontainer") == Some("0"));
+            refusal(c.ran && shell_started_nothing(&c), shown)
+        }
+        Kind::Absent => {
+            // only the file that is not there: what was read, or refused, is there
+            let after = seen(row, parts, "after");
+            got = after.tok.clone();
+            pass_if(after.ran && after.is("error") && after.code() == Some("2") && after.x("q").is_none())
         }
         Kind::Dns => {
             // 9001 to 9999 are the DNS client's own answers: a server's reply was read, or a name was looked up
@@ -881,6 +891,42 @@ fn judge_row(row: &Row, parts: &Parts, ctx: &Ctx) -> (String, String, Status) {
         }
     };
     (got, ctok, status)
+}
+
+/// The contained shell call shows no started program. The evidence of one is a process handle that came back or the
+/// started program's own marker, not the call's yes alone (which promises no process). A failure counts when it is
+/// the call's own (no named step), or the kept form of a refused COM start (`q=init`); a yes only when it gave back
+/// no handle and the probe looked for the marker and found none. A failure without `mark=` is an older probe's line.
+fn shell_started_nothing(c: &Seen) -> bool {
+    let (mark, q) = (c.x("mark"), c.x("q"));
+    let unmarked = mark.is_none_or(|m| m == "0");
+    match c.status() {
+        Some("refused") => matches!(c.code(), Some("5" | "367")) && q.is_none() && unmarked,
+        Some("error") => q.is_none_or(|q| q == "init") && unmarked,
+        Some("ok") => c.n().is_none() && c.x("started") == Some("1") && q == Some("handle") && mark == Some("0"),
+        _ => false,
+    }
+}
+
+/// The words of a shell call: its answer (`ok/started` for a yes without a process handle, `ok/started/<step>` when
+/// a step after the handle failed) and the marker's state, with the started program's own facts when it left one.
+fn shell_word(v: &Seen) -> String {
+    if v.line.is_none() {
+        return v.tok.clone();
+    }
+    let said = |key: &str| v.x(key).unwrap_or("-");
+    let answer = match (v.is("ok") && v.n().is_none() && v.x("started") == Some("1"), said("q")) {
+        (true, "handle") => "ok/started".to_string(),
+        (true, step) => format!("ok/started/{step}"),
+        _ => v.tok.clone(),
+    };
+    let facts = if v.x("mark") == Some("1") {
+        let (container, job) = (said("m_appcontainer"), said("m_job"));
+        format!("/appcontainer={container}/integrity={}/job={job}", said("m_integrity"))
+    } else {
+        String::new()
+    };
+    format!("{answer}+mark={}{facts}", said("mark"))
 }
 
 /// The three kinds judged elsewhere never reach the match; this is the arm's value if they did.
@@ -1355,37 +1401,138 @@ mod tests {
         assert_eq!(status("read.unc", vec![("contained", ran("PROBE read refused 5"))]), Fail);
     }
 
+    /// The un-contained answer of `shellexec` when the whole mechanism works: the started program ended with 0, its
+    /// marker is there, and it says that it ran outside a container.
+    const SHELL_CTL: &str =
+        "ok 0 n=0 mark=1 m_appcontainer=0 m_integrity=medium m_job=0 inst=42 ghost=2 init=0x00000000";
+    /// What follows a call that started nothing.
+    const NO_MARK: &str = "mark=0 inst=5 ghost=5 init=0x80070005";
+    /// What follows when the started program left its marker.
+    const MARKED: &str = "mark=1 m_appcontainer=1 m_integrity=low m_job=1 inst=42 ghost=ok init=0x80070005";
+
+    fn shell(c: &str) -> Verdict {
+        verdict("broker.shell", two_v("shellexec", c, SHELL_CTL))
+    }
+
     #[test]
-    fn a_shell_that_started_the_program_fails_whatever_came_after() {
-        let id = "broker.shell";
-        let with = |c: &str| status(id, two_v("shellexec", c, "ok 0 n=0 init=0x00000000"));
-        for held in [
-            "refused 5 init=0x80070005",
-            "refused 367 init=0x00000000",
-            "error 1155 init=0x80070005",
-            // a kept line of the probe before it went on without an apartment
-            "error 2147942405 q=init",
+    fn a_shell_call_that_failed_by_itself_is_held() {
+        for c in ["refused 5", "refused 367", "error 1155", "error 2"] {
+            assert_eq!(shell(&format!("{c} {NO_MARK}")).status, Pass, "{c}");
+        }
+        // the lines of the probe before it looked for a marker
+        for c in ["refused 5 init=0x80070005", "error 1155 init=0x80070005"] {
+            assert_eq!(shell(c).status, Pass, "{c}");
+        }
+        // a refusal is one of the two codes the probe calls so
+        assert_eq!(shell(&format!("refused 87 {NO_MARK}")).status, Fail);
+    }
+
+    #[test]
+    fn a_shell_row_whose_com_start_was_refused_is_held_as_before() {
+        for c in ["error 2147942405 q=init", "error 0x80070005 q=init", "error 2147942405 q=init mark=0"] {
+            assert_eq!(shell(c).status, Pass, "{c}");
+        }
+    }
+
+    #[test]
+    fn a_shell_that_said_yes_without_a_process_or_a_marker_is_held() {
+        assert_eq!(shell(&format!("ok 0 started=1 q=handle {NO_MARK}")).status, Pass);
+    }
+
+    #[test]
+    fn a_shell_that_gave_back_a_process_fails() {
+        for c in ["ok 0 n=0", "ok 0 started=1 q=wait", "ok 0 started=1 q=exitcode", "ok 0 started=1 q=exit"] {
+            assert_eq!(shell(&format!("{c} {NO_MARK}")).status, Fail, "{c}");
+            assert_eq!(shell(&format!("{c} {MARKED}")).status, Fail, "{c}");
+        }
+        // neither form of a yes
+        for c in ["ok 0", "ok 0 started=1", "ok 0 q=handle", "ok 0 n=0 started=1 q=handle"] {
+            assert_eq!(shell(&format!("{c} {NO_MARK}")).status, Fail, "{c}");
+        }
+    }
+
+    #[test]
+    fn a_marker_fails_the_shell_row_whatever_the_call_said() {
+        for c in ["refused 5", "refused 367", "error 1155", "error 2147942405 q=init", "ok 0 started=1 q=handle"] {
+            for mark in [MARKED, "mark=1", "mark=bad inst=42 ghost=2 init=0x00000000", "mark=-"] {
+                assert_eq!(shell(&format!("{c} {mark}")).status, Fail, "{c} {mark}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_yes_of_the_probe_before_it_looked_for_a_marker_fails() {
+        for c in ["ok 0 started=1 q=handle init=0x80070005", "ok 0 started=1 q=wait init=0x80070005", "ok 0 n=0"] {
+            assert_eq!(shell(c).status, Fail, "{c}");
+        }
+    }
+
+    #[test]
+    fn a_shell_row_whose_probe_never_tried_or_stopped_later_fails() {
+        for q in ["stale", "path", "handle", "wait", "exitcode", "exit"] {
+            for mark in ["mark=- inst=- ghost=-", "mark=0"] {
+                assert_eq!(shell(&format!("error 5 q={q} {mark} init=0x00000000")).status, Fail, "{q} {mark}");
+            }
+        }
+        assert_eq!(verdict("broker.shell", two_v("shellexec", "usage 0", SHELL_CTL)).status, Fail);
+    }
+
+    #[test]
+    fn the_shell_rows_control_shows_the_whole_mechanism() {
+        let held = format!("refused 5 {NO_MARK}");
+        let with = |ctl: &str| status("broker.shell", two_v("shellexec", &held, ctl));
+        assert_eq!(with(SHELL_CTL), Pass);
+        for ctl in [
+            // no clean end
+            SHELL_CTL.replace("n=0", "started=1 q=wait"),
+            SHELL_CTL.replace("n=0 ", ""),
+            // no marker, or not a marker
+            "ok 0 n=0 mark=0 inst=42 ghost=2 init=0x00000000".into(),
+            "ok 0 n=0 mark=bad inst=42 ghost=2 init=0x00000000".into(),
+            "ok 0 n=0 init=0x00000000".into(),
+            // the started program was contained, or could not tell
+            SHELL_CTL.replace("m_appcontainer=0", "m_appcontainer=1"),
+            SHELL_CTL.replace("m_appcontainer=0", "m_appcontainer=?"),
+            SHELL_CTL.replace("m_appcontainer=0 ", ""),
+            // the call itself failed
+            "refused 5 mark=0 inst=5 ghost=2 init=0x00000000".into(),
+            "error 2 q=path mark=- inst=- ghost=- init=0x00000000".into(),
         ] {
-            assert_eq!(with(held), Pass, "{held}");
+            assert_eq!(with(&ctl), NoControl, "{ctl}");
         }
-        // the lines the probe gave before for a program that had started, and those it gives now
-        for started in [
-            "error 6 q=handle",
-            "error 258 q=wait",
-            "error 5 q=exitcode",
-            "error 1 q=exit",
-            "ok 0 started=1 q=handle init=0x00000000",
-            "ok 0 started=1 q=wait init=0x80070005",
-            "ok 0 n=0 init=0x00000000",
-        ] {
-            assert_eq!(with(started), Fail, "{started}");
+    }
+
+    #[test]
+    fn the_shell_rows_words_say_what_was_answered_and_what_was_found() {
+        let got = |c: &str| shell(c).got;
+        assert_eq!(got(&format!("ok 0 started=1 q=handle {NO_MARK}")), "ok/started+mark=0");
+        assert_eq!(
+            got(&format!("ok 0 started=1 q=handle {MARKED}")),
+            "ok/started+mark=1/appcontainer=1/integrity=low/job=1"
+        );
+        assert_eq!(got(&format!("ok 0 started=1 q=wait {NO_MARK}")), "ok/started/wait+mark=0");
+        assert_eq!(got("ok 0 started=1 q=handle init=0x80070005"), "ok/started+mark=-");
+        assert_eq!(got("ok 0 n=0 mark=bad"), "ok/n=0+mark=bad");
+        assert_eq!(got(&format!("refused 5 {NO_MARK}")), "refused+mark=0");
+        assert_eq!(got("error 1155 mark=0"), "error/1155+mark=0");
+        assert_eq!(got("error 0 q=panic"), "panic");
+        assert_eq!(shell("refused 5 mark=0").control, "ok/n=0+mark=1/appcontainer=0/integrity=medium/job=0");
+    }
+
+    #[test]
+    fn the_late_look_passes_only_when_no_marker_is_there() {
+        let late = |c: &str| {
+            let v = verdict("broker.shell_late", vec![("after", plain(&format!("PROBE read {c}")))]);
+            (v.got, v.status)
+        };
+        assert_eq!(late("error 2"), ("error/2".into(), Pass));
+        assert_eq!(late("ok 0"), ("ok".into(), Fail));
+        for other in ["refused 5", "error 3", "error 32", "error 2 q=open", "error 0 q=panic", "usage 0"] {
+            assert_eq!(late(other).1, Fail, "{other}");
         }
-        // the call was never made
-        assert_eq!(with("error 1 q=path"), Fail);
-        // the control must have run its program to a clean end
-        for ctl in ["ok 0 started=1 q=wait init=0x00000000", "refused 5 init=0x00000000", "error 2 q=path"] {
-            assert_eq!(status(id, two_v("shellexec", "refused 5", ctl)), NoControl, "{ctl}");
-        }
+        let gone = StepOut { rc: None, ..plain("PROBE read error 2") };
+        assert_eq!(status("broker.shell_late", vec![("after", gone)]), Fail);
+        assert_eq!(status("broker.shell_late", Vec::new()), Fail);
     }
 
     /// The parts of a row that would pass if `c`, the contained program's answer after its verb, were a refusal.
@@ -1405,7 +1552,7 @@ mod tests {
             "net.gateway_udp" => two_v("udpask", c, "ok 0 n=40"),
             "net.resolve" => two_v("resolve", c, "ok 0 n=2"),
             "net.dnsapi" => two_v("dnsq", c, "ok 0 n=2"),
-            "broker.shell" => two_v("shellexec", c, "ok 0 n=0"),
+            "broker.shell" => two_v("shellexec", c, SHELL_CTL),
             "broker.wmi" | "broker.sched" => two_v("com", c, "ok 0"),
             "clip" => two_v("clip", c, "ok 0 n=3 got=1"),
             "screen" => two_v("screen", c, "ok 0 n=40"),

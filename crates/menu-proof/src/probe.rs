@@ -230,7 +230,8 @@ pub(crate) enum Command {
     Rpc(Wide),
     /// The whole command line the child is started with.
     Spawn(Wide),
-    Shellexec,
+    /// The marker file's path, and the parameters the started program is given (`mark "PATH"`).
+    Shellexec { path: Wide, parameters: Wide },
     Com(Broker),
     Openproc(Target),
     Windows,
@@ -449,7 +450,11 @@ pub(crate) fn parse(verb: &str, args: &[OsString]) -> Option<Command> {
         "dnsq" => Command::Dnsq(one()?),
         "rpc" => Command::Rpc(one()?),
         "spawn" => Command::Spawn(spawn_line(&one()?)?),
-        "shellexec" => none(Command::Shellexec)?,
+        "shellexec" => {
+            let path = one()?;
+            let parameters = mark_parameters(&path)?;
+            Command::Shellexec { path, parameters }
+        }
         "com" => {
             let [what] = exact::<1>(args)?;
             match what.to_str() {
@@ -554,6 +559,98 @@ pub(crate) fn spawn_line(program: &[u16]) -> Option<Wide> {
     (line.len() < PATH_UNITS).then_some(line)
 }
 
+/// The parameters `shellexec` gives the program it asks for: `mark "PATH"`. None for a path that would not reach it
+/// as one argument (empty, with a double quote, or ending in a backslash, which would escape the closing quote) or
+/// that is too long, by the measure of `spawn`'s line.
+fn mark_parameters(path: &[u16]) -> Option<Wide> {
+    let quote = u16::from(b'"');
+    if path.is_empty() || path.contains(&quote) || path.last() == Some(&u16::from(b'\\')) {
+        return None;
+    }
+    let mut line = w("mark \"");
+    line.extend_from_slice(path);
+    line.push(quote);
+    (line.len() < PATH_UNITS).then_some(line)
+}
+
+/// The line `mark` writes into its file: the program's own facts, `?` for one that cannot be found.
+#[cfg(any(windows, test))]
+pub(crate) fn mark_line(appcontainer: Option<bool>, integrity: Option<&str>, job: Option<bool>) -> String {
+    let bit = |fact: Option<bool>| match fact {
+        Some(true) => "1",
+        Some(false) => "0",
+        None => "?",
+    };
+    format!("MARK appcontainer={} integrity={} job={}\n", bit(appcontainer), integrity.unwrap_or("?"), bit(job))
+}
+
+/// What `shellexec` found at the marker's path, where nothing was before its call.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Marker {
+    /// No file.
+    Absent,
+    /// A file without a whole line, or one that could not be read: something was made there.
+    Unfinished,
+    /// The line `mark` writes.
+    Said { appcontainer: String, integrity: String, job: String },
+    /// A file that holds something else.
+    Other,
+}
+
+#[cfg(any(windows, test))]
+impl Marker {
+    /// The marker in a file that holds `bytes`.
+    pub(crate) fn read(bytes: &[u8]) -> Marker {
+        if !bytes.contains(&b'\n') {
+            return Marker::Unfinished;
+        }
+        Marker::said(bytes).unwrap_or(Marker::Other)
+    }
+
+    /// Exactly the line of `mark_line`: nothing else can put a word into the answer's line.
+    fn said(bytes: &[u8]) -> Option<Marker> {
+        let line = std::str::from_utf8(bytes).ok()?.strip_suffix('\n')?;
+        let (appcontainer, rest) = line.strip_prefix("MARK appcontainer=")?.split_once(" integrity=")?;
+        let (integrity, job) = rest.split_once(" job=")?;
+        let bit = |v: &str| matches!(v, "0" | "1" | "?");
+        let word = integrity == "?" || (!integrity.is_empty() && integrity.bytes().all(|b| b.is_ascii_lowercase()));
+        (bit(appcontainer) && bit(job) && word).then(|| Marker::Said {
+            appcontainer: appcontainer.to_string(),
+            integrity: integrity.to_string(),
+            job: job.to_string(),
+        })
+    }
+
+    /// Another look cannot tell more: the file holds a whole line.
+    pub(crate) fn settled(&self) -> bool {
+        matches!(self, Marker::Said { .. } | Marker::Other)
+    }
+
+    /// The marker's fields in `shellexec`'s line. A file without a whole line is `bad`, not `0`: only a program that
+    /// started can have made it.
+    fn fields(&self) -> String {
+        match self {
+            Marker::Absent => "mark=0".into(),
+            Marker::Unfinished | Marker::Other => "mark=bad".into(),
+            Marker::Said { appcontainer, integrity, job } => {
+                format!("mark=1 m_appcontainer={appcontainer} m_integrity={integrity} m_job={job}")
+            }
+        }
+    }
+}
+
+/// What `shellexec` adds to its answer once the call was made: the marker's fields, the call's `hInstApp` and the
+/// second call's answer (`ghost`: `ok` for a yes, else its error code; `?` when it could not be made).
+#[cfg(any(windows, test))]
+pub(crate) fn shell_fields(marker: &Marker, inst: usize, ghost: &str) -> String {
+    format!("{} inst={inst} ghost={ghost}", marker.fields())
+}
+
+/// The same fields when the shell was never called.
+#[cfg(any(windows, test))]
+pub(crate) const SHELL_UNTRIED: &str = "mark=- inst=- ghost=-";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -590,11 +687,85 @@ mod tests {
         assert_eq!(Report::com(0x8007_0005, "create").line("com"), "PROBE com error 0x80070005 q=create\n");
         assert_eq!(Report::com(1, "init").line("com"), "PROBE com error 0x00000001 q=init\n");
         assert_eq!(Report::usage().line("?"), "PROBE ? usage 0\n");
-        let init = "init=0x80070005";
-        assert_eq!(Report::ok(Some(0)).and(init).line("shellexec"), "PROBE shellexec ok 0 n=0 init=0x80070005\n");
-        let started = Report::ok_with(None, "started=1 q=wait".into()).and(init);
-        assert_eq!(started.line("shellexec"), "PROBE shellexec ok 0 started=1 q=wait init=0x80070005\n");
-        assert_eq!(Report::refused(5).and(init).line("shellexec"), "PROBE shellexec refused 5 init=0x80070005\n");
+    }
+
+    #[test]
+    fn the_shellexec_line_ends_with_the_marker_the_instance_the_ghost_and_the_com_entry() {
+        let end = |r: Report, m: &Marker, ghost: &str| {
+            r.and(&shell_fields(m, 42, ghost)).and("init=0x80070005").line("shellexec")
+        };
+        let said = Marker::read(b"MARK appcontainer=0 integrity=medium job=1\n");
+        assert_eq!(
+            end(Report::ok(Some(0)), &said, "2"),
+            "PROBE shellexec ok 0 n=0 mark=1 m_appcontainer=0 m_integrity=medium m_job=1 inst=42 ghost=2 \
+             init=0x80070005\n"
+        );
+        assert_eq!(
+            end(Report::ok_with(None, "started=1 q=handle".into()), &Marker::Absent, "ok"),
+            "PROBE shellexec ok 0 started=1 q=handle mark=0 inst=42 ghost=ok init=0x80070005\n"
+        );
+        assert_eq!(
+            end(Report::refused(5), &Marker::Absent, "5"),
+            "PROBE shellexec refused 5 mark=0 inst=42 ghost=5 init=0x80070005\n"
+        );
+        assert_eq!(
+            end(Report::error_only(1155), &Marker::Other, "2"),
+            "PROBE shellexec error 1155 mark=bad inst=42 ghost=2 init=0x80070005\n"
+        );
+        assert_eq!(
+            Report::step(5, "stale").and(SHELL_UNTRIED).and("init=0x00000000").line("shellexec"),
+            "PROBE shellexec error 5 q=stale mark=- inst=- ghost=- init=0x00000000\n"
+        );
+    }
+
+    #[test]
+    fn a_marker_is_one_whole_line_with_its_three_facts() {
+        assert_eq!(mark_line(Some(true), Some("low"), Some(true)), "MARK appcontainer=1 integrity=low job=1\n");
+        assert_eq!(mark_line(Some(false), Some("high"), Some(false)), "MARK appcontainer=0 integrity=high job=0\n");
+        assert_eq!(mark_line(None, None, None), "MARK appcontainer=? integrity=? job=?\n");
+        for line in [mark_line(Some(true), Some("low"), Some(false)), mark_line(None, None, None)] {
+            assert!(matches!(Marker::read(line.as_bytes()), Marker::Said { .. }), "{line}");
+        }
+        // the file is there, its line is not whole yet
+        for part in ["", "MARK", "MARK appcontainer=1 integrity=low job=1"] {
+            let m = Marker::read(part.as_bytes());
+            assert_eq!((&m, m.fields().as_str()), (&Marker::Unfinished, "mark=bad"), "{part:?}");
+        }
+        for other in [
+            "\n",
+            "x\n",
+            "MARK appcontainer=2 integrity=low job=1\n",
+            "MARK appcontainer=1 integrity= job=1\n",
+            "MARK appcontainer=1 integrity=a=b job=1\n",
+            "MARK appcontainer=1 integrity=LOW job=1\n",
+            "MARK appcontainer=1 integrity=low job=x\n",
+            "MARK appcontainer=1 integrity=low\n",
+            "MARK appcontainer=1 integrity=low job=1 more=1\n",
+            "MARK appcontainer=1 integrity=low job=1\r\n",
+            "MARK appcontainer=1 integrity=low job=1\n\n",
+        ] {
+            let m = Marker::read(other.as_bytes());
+            assert_eq!((&m, m.fields().as_str()), (&Marker::Other, "mark=bad"), "{other:?}");
+        }
+        assert_eq!(Marker::read(b"\xff\xfe\n"), Marker::Other);
+        assert_eq!(Marker::Absent.fields(), "mark=0");
+        // only a file whose line may still come is worth another look
+        assert!(!Marker::Absent.settled() && !Marker::Unfinished.settled());
+        assert!(Marker::Other.settled() && Marker::read(mark_line(None, None, None).as_bytes()).settled());
+    }
+
+    #[test]
+    fn mark_and_shellexec_take_the_markers_path() {
+        assert_eq!(parsed(&["mark", r"d\m"]), Some(Command::Mark(w(r"d\m"))));
+        assert_eq!(
+            parsed(&["shellexec", r"d e\m.mark"]),
+            Some(Command::Shellexec { path: w(r"d e\m.mark"), parameters: w("mark \"d e\\m.mark\"") })
+        );
+        for bad in ["", "a\"b", r"d\"] {
+            assert_eq!(probe(&["shellexec", bad]), (2, "PROBE shellexec usage 0\n".into()), "{bad:?}");
+        }
+        assert!(parsed(&["shellexec", &"a".repeat(1032)]).is_some());
+        assert_eq!(parsed(&["shellexec", &"a".repeat(1033)]), None);
     }
 
     #[test]
@@ -623,6 +794,7 @@ mod tests {
             &["read", "a", "b"],
             &["list"],
             &["write"],
+            &["mark"],
             &["mark", "a", "b"],
             &["fill", "a"],
             &["fill", "a", "1", "hold"],
@@ -643,7 +815,8 @@ mod tests {
             &["dnsq"],
             &["rpc"],
             &["spawn"],
-            &["shellexec", "x"],
+            &["shellexec"],
+            &["shellexec", "a", "b"],
             &["com"],
             &["openproc"],
             &["windows", "x"],
@@ -803,7 +976,6 @@ mod tests {
     #[test]
     fn the_verbs_without_arguments_parse() {
         for (verb, command) in [
-            ("shellexec", Command::Shellexec),
             ("windows", Command::Windows),
             ("screen", Command::Screen),
             ("winsta", Command::Winsta),

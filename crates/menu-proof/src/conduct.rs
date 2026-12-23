@@ -1097,7 +1097,7 @@ mod tests {
         assert!(lines[0].starts_with("ROW setup want=ok got=ok/no_sid "), "{}", lines[0]);
         assert!(lines.contains(&"ROW net.gateway want=blocked got=skip/outside_host,desktop control=skip SKIP"));
         assert!(lines.last().unwrap().starts_with("TABLE pass="));
-        assert!(lines.last().unwrap().ends_with(" rows=122 elevated=0"));
+        assert!(lines.last().unwrap().ends_with(" rows=123 elevated=0"));
         let mut out = Vec::new();
         assert_eq!(judge_file(Table::Java, &path, &Skips::default(), &mut out), 2);
         let mut out = Vec::new();

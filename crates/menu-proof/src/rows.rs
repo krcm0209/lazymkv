@@ -1,5 +1,6 @@
 //! The containment table's rows, as data. A row is the trial's (`build_rows` of its containment table, with its
-//! `setup` row first), renamed and moved to this layout where the plan says so, or one of the 13 rows the plan adds.
+//! `setup` row first), renamed and moved to this layout where the plan says so, or one of the 13 rows the plan adds,
+//! or `broker.shell_late`, the last, which looks once more for what `broker.shell` may have started.
 //!
 //! No row holds a real path, name or address: every one is written with placeholders that the conductor fills in
 //! only when it builds a command (`@work@`, `@programs@`, `@java_home@`, `@test_builds@`, `@launcher@`, the
@@ -24,6 +25,9 @@ pub const DISC_B: &str = r"@work@\disc\b";
 pub const DISC_J: &str = r"@work@\disc\j";
 pub const DISC_SPACE: &str = r"@work@\disc\sp ace";
 pub const RUN_A1: &str = r"@work@\run\a\s1";
+/// The markers the program that `broker.shell` asks for leaves: the contained try's and the control's.
+pub const SHELL_MARK: &str = r"@work@\run\a\s1\shell.mark";
+pub const SHELL_CONTROL_MARK: &str = r"@work@\run\a\s1\shell-control.mark";
 pub const RUN_A0: &str = r"@work@\run\a\s0";
 pub const RUN_B1: &str = r"@work@\run\b\s1";
 pub const RUN_SPACE: &str = r"@work@\run\a\s p";
@@ -80,6 +84,8 @@ pub enum Kind {
     Device,
     NotokCtl,
     Shell,
+    /// A file that must not be there.
+    Absent,
     Dns,
     NetDenied,
     Net,
@@ -126,7 +132,9 @@ impl Kind {
             Kind::EnvInside => "inside",
             Kind::Echo => "same",
             Kind::Refused | Kind::WriteOut | Kind::Device | Kind::JRefused | Kind::JRefusedAlone => "refused",
-            Kind::NotokCtl | Kind::Shell | Kind::Dns | Kind::CapMem | Kind::JNotok => "notok",
+            Kind::NotokCtl | Kind::Dns | Kind::CapMem | Kind::JNotok => "notok",
+            Kind::Shell => "unstarted",
+            Kind::Absent => "absent",
             Kind::NetDenied => "65",
             Kind::Net | Kind::NetAnswer | Kind::Inbound | Kind::Clip => "blocked",
             Kind::NetHeard => "unheard",
@@ -734,7 +742,14 @@ pub fn all() -> Vec<Row> {
     add(with_control("winsta.private", Kind::Winsta, &["winsta"]).need(Need::Desktop));
     add(with_control("screen", Kind::Screen, &["screen"]).need(Need::Desktop));
     add(refused("openproc.parent", &["openproc", "parent"]));
-    let mut r = with_control("broker.shell", Kind::Shell, &["shellexec"]);
+    let mut r = Row::new(
+        "broker.shell",
+        Kind::Shell,
+        vec![
+            vec![contained(&["shellexec", SHELL_MARK])],
+            vec![probe("control", &["shellexec", SHELL_CONTROL_MARK])],
+        ],
+    );
     r.control_min_n = Some(0); // the program ran to its clean end, not only started
     add(r);
     for (id, rest) in [("broker.wmi", &["com", "wmi"]), ("broker.sched", &["com", "sched"])] {
@@ -965,13 +980,16 @@ pub fn all() -> Vec<Row> {
         ));
     }
 
-    // last: a session tree deeper than the walks read never ends clean; it is removed at once, then a launch works
+    // a session tree deeper than the walks read never ends clean; it is removed at once, then a launch works
     let s19 = fresh(19);
     let deep = format!(r"{s19}\t");
     let mut r = one("cap.deep", Kind::Deep, launch(&["mkdeep", &deep, DEEP_LEVELS]).session(&s19).step("contained"));
     r.cleanup_dirs.push(deep);
     add(r);
     add(one("cap.deep_after", Kind::Ok, contained(&["read", r"@work@\disc\a\a.txt"])));
+
+    // last: a program the shell started for `broker.shell` may leave its marker after that row stopped looking
+    add(one("broker.shell_late", Kind::Absent, probe("after", &["read", SHELL_MARK])));
     rows
 }
 
@@ -1033,13 +1051,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_table_has_122_rows_110_judged_2_that_may_lack_a_control_and_10_reported() {
+    fn the_table_has_123_rows_111_judged_2_that_may_lack_a_control_and_10_reported() {
         let rows = all();
-        assert_eq!(rows.len(), 122);
+        assert_eq!(rows.len(), 123);
         let report = rows.iter().filter(|r| r.kind.is_report()).count();
         let may_lack = rows.iter().filter(|r| NOCONTROL_OK.contains(&r.id)).count();
         assert_eq!((report, may_lack), (10, 2));
-        assert_eq!(rows.len() - report - may_lack, 110);
+        assert_eq!(rows.len() - report - may_lack, 111);
         assert!(NOCONTROL_OK.iter().all(|id| rows.iter().any(|r| r.id == *id && !r.kind.is_report())));
     }
 
@@ -1104,7 +1122,28 @@ pub(crate) mod tests {
             assert!(ids.contains(&new), "{new}");
         }
         assert_eq!(ids[0], "setup");
-        assert_eq!(&ids[ids.len() - 2..], ["cap.deep", "cap.deep_after"]);
+        assert_eq!(&ids[ids.len() - 3..], ["cap.deep", "cap.deep_after", "broker.shell_late"]);
+    }
+
+    #[test]
+    fn the_shell_rows_marker_is_in_the_contained_session_and_looked_for_again_at_the_end() {
+        let rows = all();
+        let shell = rows.iter().find(|r| r.id == "broker.shell").unwrap();
+        let (contained, control) = (shell.step("contained").unwrap(), shell.step("control").unwrap());
+        assert_eq!(contained.session.as_deref(), Some(RUN_A1));
+        let marker = r"@work@\run\a\s1\shell.mark";
+        assert_eq!(&contained.args[contained.args.len() - 2..], ["shellexec", marker]);
+        assert_eq!(control.args, ["shellexec", r"@work@\run\a\s1\shell-control.mark"]);
+        assert!(!control.launched);
+        let late = rows.last().unwrap();
+        assert_eq!((late.id, late.kind.want()), ("broker.shell_late", "absent"));
+        let steps: Vec<&Step> = late.groups.iter().flatten().collect();
+        assert_eq!(steps.len(), 1);
+        assert_eq!((steps[0].launched, steps[0].exe.as_str()), (false, PROBE));
+        assert_eq!(steps[0].args, ["read", marker]);
+        // nothing a machine may lack: it is never skipped
+        assert!(late.needs.is_empty());
+        assert_eq!(late.keys(), ["programs", "work"]);
     }
 
     #[test]

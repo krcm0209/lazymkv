@@ -5,8 +5,8 @@ use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{
     FreeLibrary, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_DIRECTORY, ERROR_DISK_FULL, ERROR_FILE_EXISTS,
-    ERROR_INSUFFICIENT_BUFFER, ERROR_NOT_ENOUGH_MEMORY, ERROR_NO_MORE_FILES, ERROR_READ_FAULT, ERROR_WRITE_FAULT,
-    GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
+    ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_NOT_ENOUGH_MEMORY, ERROR_NO_MORE_FILES, ERROR_READ_FAULT,
+    ERROR_WRITE_FAULT, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CopyFileW, CreateDirectoryW, CreateFileW, CreateHardLinkW, DeleteFileW, FileAllocationInfo, FindClose,
@@ -20,7 +20,7 @@ use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, LoadLibraryE
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 
 use super::{last_error, now_ms, or, sleep_ms, z, Handle};
-use crate::probe::Report;
+use crate::probe::{Marker, Report};
 
 /// One MiB.
 const MIB: u64 = 1024 * 1024;
@@ -74,7 +74,7 @@ fn read_into(h: &Handle, buf: &mut [u8]) -> Result<u32, u32> {
 }
 
 /// Deletes the file `path` (NUL-terminated).
-fn delete(path: &[u16]) -> Result<(), u32> {
+pub(super) fn delete(path: &[u16]) -> Result<(), u32> {
     // SAFETY: `path` is NUL-terminated.
     if unsafe { DeleteFileW(path.as_ptr()) } == 0 {
         return Err(last_error());
@@ -216,15 +216,36 @@ pub(crate) fn write(dir: &[u16]) -> Report {
     }
 }
 
-/// `mark PATH`: make a new empty file and leave it.
+/// `mark PATH`: leave one line that says what this process is (`probe::mark_line`) in PATH, a file that is there
+/// being replaced. The file is made before the facts are asked for, so that it tells of a program that got no further.
+/// A failure is `error <code> q=create|write|close`.
 pub(crate) fn mark(path: &[u16]) -> Report {
-    let h = match create(&z(path), GENERIC_WRITE, 0, CREATE_NEW, FILE_ATTRIBUTE_NORMAL) {
+    let h = match create(&z(path), GENERIC_WRITE, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL) {
         Ok(h) => h,
-        Err(e) => return Report::fail(e),
+        Err(e) => return Report::step(e, "create"),
     };
+    if let Err(e) = write_all(&h, super::token::mark_line().as_bytes(), ERROR_WRITE_FAULT) {
+        return Report::step(e, "write");
+    }
     match h.close() {
         Ok(()) => Report::ok(None),
-        Err(e) => Report::fail(e),
+        Err(e) => Report::step(e, "close"),
+    }
+}
+
+/// What is at a marker's path (NUL-terminated) now. Only a file that is not there is `Absent`: one that cannot be
+/// opened or read (the program that writes it lets nobody else in until it is done) is there, unfinished.
+pub(super) fn marker(path: &[u16]) -> Marker {
+    let h = match create(path, GENERIC_READ, SHARE_ALL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL) {
+        Ok(h) => h,
+        Err(ERROR_FILE_NOT_FOUND) => return Marker::Absent,
+        Err(_) => return Marker::Unfinished,
+    };
+    // far longer than any marker's line
+    let mut buf = [0u8; 512];
+    match read_into(&h, &mut buf) {
+        Ok(got) => Marker::read(buf.get(..got as usize).unwrap_or(&buf)),
+        Err(_) => Marker::Unfinished,
     }
 }
 
@@ -301,20 +322,29 @@ pub(crate) fn mkdeep(dir: &[u16], levels: u64) -> Report {
     Report::ok(Some(levels as i64))
 }
 
-/// `loadlib PATH`: copy the probe's own image to PATH (a failed copy is an error, never a refusal), then load it as an
-/// image without resolving its imports or running its entry point.
-pub(crate) fn loadlib(path: &[u16]) -> Report {
+/// This program's own full path, NUL-terminated; the error code on failure.
+pub(super) fn own_path() -> Result<Vec<u16>, u32> {
     let mut own = vec![0u16; SELF_UNITS as usize];
     // SAFETY: a null module names this program; `own` holds SELF_UNITS units.
     let n = unsafe { GetModuleFileNameW(null_mut(), own.as_mut_ptr(), SELF_UNITS) };
     if n == 0 {
-        return Report::error_only(last_error());
+        return Err(last_error());
     }
     if n >= SELF_UNITS {
-        return Report::error_only(ERROR_INSUFFICIENT_BUFFER);
+        return Err(ERROR_INSUFFICIENT_BUFFER);
     }
     own.truncate(n as usize);
-    let own = z(&own);
+    own.push(0);
+    Ok(own)
+}
+
+/// `loadlib PATH`: copy the probe's own image to PATH (a failed copy is an error, never a refusal), then load it as an
+/// image without resolving its imports or running its entry point.
+pub(crate) fn loadlib(path: &[u16]) -> Report {
+    let own = match own_path() {
+        Ok(p) => p,
+        Err(e) => return Report::error_only(e),
+    };
     let path = z(path);
     // SAFETY: both names are NUL-terminated; the copy fails if PATH exists.
     if unsafe { CopyFileW(own.as_ptr(), path.as_ptr(), 1) } == 0 {

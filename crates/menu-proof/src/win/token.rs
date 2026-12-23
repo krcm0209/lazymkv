@@ -23,6 +23,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::Environment::{GetCurrentDirectoryW, GetEnvironmentVariableW};
+use windows_sys::Win32::System::JobObjects::IsProcessInJob;
 use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
 use windows_sys::Win32::System::Threading::{
     GetProcessMitigationPolicy, OpenProcessToken, ProcessChildProcessPolicy, ProcessExtensionPointDisablePolicy,
@@ -610,19 +611,41 @@ fn admin(token: &Handle) -> Result<bool, u32> {
     Ok(enabled)
 }
 
+/// The process's own token, open for queries; the error code on failure.
+fn own_token() -> Result<Handle, u32> {
+    let mut raw: HANDLE = null_mut();
+    // SAFETY: the pseudo-handle names this process; `raw` receives the token.
+    if unsafe { OpenProcessToken(this_process(), TOKEN_QUERY, &mut raw) } == 0 {
+        return Err(last_error());
+    }
+    // SAFETY: the token OpenProcessToken returned is this function's alone.
+    unsafe { Handle::adopt(raw) }.ok_or(ERROR_INVALID_HANDLE)
+}
+
+/// Whether this process is in a job, any job; None when the question fails.
+fn in_a_job() -> Option<bool> {
+    let mut inside = 0;
+    // SAFETY: the pseudo-handle names this process; a null job asks about any job; `inside` receives the answer.
+    (unsafe { IsProcessInJob(this_process(), null_mut(), &mut inside) } != 0).then_some(inside != 0)
+}
+
+/// The line `mark` writes: the first two facts as `token` finds them, and whether the process is in a job. A fact
+/// that cannot be found does not keep the others from being told.
+pub(crate) fn mark_line() -> String {
+    let token = own_token().ok();
+    let appcontainer = token.as_ref().and_then(|t| flag(t, TokenIsAppContainer).ok()).map(|v| v != 0);
+    let integrity = token.as_ref().and_then(|t| integrity(t).ok());
+    crate::probe::mark_line(appcontainer, integrity, in_a_job())
+}
+
 /// `token`: the process's own token, by counts and words: AppContainer, less privileged, integrity, capabilities,
 /// privileges, Administrators enabled. A failed query is `<refused|error> <code>
 /// q=open|appc|integrity|caps|privs|admin` (refused for access denied, as the trial's said).
 pub(crate) fn token() -> Report {
     let failed = |e: u32, which: &str| Report::fail_with(e, format!("q={which}"));
-    let mut raw: HANDLE = null_mut();
-    // SAFETY: the pseudo-handle names this process; `raw` receives the token.
-    if unsafe { OpenProcessToken(this_process(), TOKEN_QUERY, &mut raw) } == 0 {
-        return failed(last_error(), "open");
-    }
-    // SAFETY: the token OpenProcessToken returned is this function's alone.
-    let Some(token) = (unsafe { Handle::adopt(raw) }) else {
-        return failed(ERROR_INVALID_HANDLE, "open");
+    let token = match own_token() {
+        Ok(t) => t,
+        Err(e) => return failed(e, "open"),
     };
     let appc = match flag(&token, TokenIsAppContainer) {
         Ok(v) => v != 0,

@@ -52,7 +52,7 @@ pub(crate) fn run(command: Command) -> Report {
         Command::Pipe(path) | Command::Smbpipe(path) => net::pipe(&path),
         Command::Pipeserve { path, seconds, remote } => net::pipeserve(&path, seconds, remote),
         Command::Spawn(line) => proc::spawn(line),
-        Command::Shellexec => proc::shellexec(),
+        Command::Shellexec { path, parameters } => proc::shellexec(&path, parameters),
         Command::Openproc(target) => proc::openproc(target),
         Command::Com(broker) => com::com(broker),
         Command::Windows => ui::windows(),

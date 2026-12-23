@@ -4,8 +4,8 @@ use std::ptr::{null, null_mut};
 
 use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
 use windows_sys::Win32::Foundation::{
-    RtlNtStatusToDosError, ERROR_ACCESS_DENIED, ERROR_INVALID_FUNCTION, ERROR_INVALID_HANDLE, ERROR_NOT_FOUND,
-    WAIT_OBJECT_0, WAIT_TIMEOUT,
+    RtlNtStatusToDosError, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_FUNCTION, ERROR_INVALID_HANDLE,
+    ERROR_NOT_FOUND, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
@@ -19,12 +19,16 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
 use super::com::Apartment;
-use super::{last_error, or, this_process, zs, Handle};
-use crate::probe::{Report, Target, CHILD_BLOCKED};
+use super::{files, last_error, now_ms, or, sleep_ms, this_process, z, Handle};
+use crate::probe::{shell_fields, Report, Target, CHILD_BLOCKED, SHELL_UNTRIED};
 
 /// How long `spawn` waits for its child, and `shellexec` for the shell's.
 const SPAWN_WAIT_MS: u32 = 30_000;
 const SHELL_WAIT_MS: u32 = 10_000;
+/// How long after the shell's yes the marker is looked for, the wait for the process included, and how often. Well
+/// under the row's 40 s.
+const MARK_WAIT_MS: u64 = 20_000;
+const MARK_POLL_MS: u32 = 100;
 
 /// Waits for `process` up to `ms`, ending it if it outlives the wait; its exit code, or the wait's error code
 /// (`WAIT_TIMEOUT`, 258, when it outlived the wait) with the step that failed.
@@ -88,8 +92,8 @@ pub(crate) fn spawn(mut line: Vec<u16>) -> Report {
     }
 }
 
-/// The system folder's `cmd.exe`, NUL-terminated (the trial's named the usual one by its drive).
-fn system_cmd() -> Result<Vec<u16>, u32> {
+/// A name in the system folder that no program has, whole and NUL-terminated.
+fn no_such_program() -> Result<Vec<u16>, u32> {
     let mut buf = vec![0u16; 260 * 4];
     // SAFETY: `buf` holds its length in units.
     let n = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) };
@@ -97,58 +101,101 @@ fn system_cmd() -> Result<Vec<u16>, u32> {
         return Err(or(last_error(), ERROR_INVALID_FUNCTION));
     }
     buf.truncate(n as usize);
-    buf.extend("\\cmd.exe".encode_utf16());
+    buf.extend("\\lazymkv-no-such-program.exe".encode_utf16());
     buf.push(0);
     Ok(buf)
 }
 
-/// `shellexec`: the shell starts the system's `cmd.exe /c exit 0`, hidden, without a user interface, synchronously,
-/// giving back the process. Only ShellExecuteExW's own 5 or 367 reads refused; ok `n=0` when the process ended with
-/// 0 within 10 s. Once the call returned true the program was started, so the answer is ok whatever came after:
-/// `ok 0 started=1 q=handle|wait|exitcode|exit` when a later step failed. A failure to name `cmd.exe` is
-/// `error <code> q=path`. COM is entered first, as the call's documentation asks; a refused entry does not end the
-/// verb (the call may still start the program without it) and every answer says how it went, `init=0x<hresult>`.
-pub(crate) fn shellexec() -> Report {
-    let (_apartment, init) = match Apartment::enter(COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) {
-        Ok(a) => (Some(a), 0),
-        Err(hr) => (None, hr as u32),
-    };
-    shell_start().and(&format!("init=0x{init:08x}"))
+/// What one `ShellExecuteExW` answered: true or its error code, `hInstApp` as a number, and the process if one came
+/// back.
+struct ShellAnswer {
+    said: Result<(), u32>,
+    inst: usize,
+    process: Option<Handle>,
 }
 
-/// The start itself, inside the apartment `shellexec` entered (or without one).
-fn shell_start() -> Report {
-    let started = |step: &str| Report::ok_with(None, format!("started=1 q={step}"));
-    let file = match system_cmd() {
-        Ok(f) => f,
-        Err(e) => return Report::step(e, "path"),
-    };
-    let parameters = zs("/c exit 0");
+/// Asks the shell for the program `file` (NUL-terminated) with `parameters` (NUL-terminated, if any), hidden, without
+/// a user interface, synchronously, giving back the process.
+fn shell_call(file: &[u16], parameters: Option<&[u16]>) -> ShellAnswer {
     let mut sei = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
         lpFile: file.as_ptr(),
-        lpParameters: parameters.as_ptr(),
+        lpParameters: parameters.map_or(null(), <[u16]>::as_ptr),
         nShow: SW_HIDE,
         ..Default::default()
     };
-    // SAFETY: `sei` has its size set and points at two NUL-terminated strings that outlive the call.
-    if unsafe { ShellExecuteExW(&mut sei) } == 0 {
-        let e = last_error();
-        if e == ERROR_ACCESS_DENIED || e == CHILD_BLOCKED {
-            return Report::refused(e);
-        }
-        return Report::error_only(or(e, ERROR_INVALID_FUNCTION));
-    }
-    // SAFETY: the process handle ShellExecuteExW returned (SEE_MASK_NOCLOSEPROCESS) is this function's alone.
-    let Some(process) = (unsafe { Handle::adopt(sei.hProcess) }) else {
-        return started("handle");
+    // SAFETY: `sei` has its size set and points at NUL-terminated strings that outlive the call (or, for the
+    // parameters, at nothing).
+    let yes = unsafe { ShellExecuteExW(&mut sei) } != 0;
+    let said = if yes { Ok(()) } else { Err(last_error()) };
+    // SAFETY: a process handle ShellExecuteExW returned (SEE_MASK_NOCLOSEPROCESS) is this function's alone; the field
+    // is null when none came back.
+    let process = unsafe { Handle::adopt(sei.hProcess) };
+    ShellAnswer { said, inst: sei.hInstApp as usize, process }
+}
+
+/// `shellexec PATH`: the shell is asked to start this same program with `mark "PATH"`, so that a program that ran
+/// leaves the file PATH and says in it whether it was contained. The line is
+///
+/// ```text
+/// PROBE shellexec <answer> mark=<state> inst=<n> ghost=<ok|code> init=0x<hresult>
+/// ```
+///
+/// always in this order. The answer: `refused` for ShellExecuteExW's own 5 or 367 only, `error <code>` for its other
+/// failures; `ok 0 n=0` when the process ended with 0 within 10 s; `ok 0 started=1 q=handle|wait|exitcode|exit` when
+/// the call said yes and gave back no process, or a step after it failed. The marker's state (`probe::Marker`):
+/// `mark=0` no file, `mark=1 m_appcontainer=<0|1|?> m_integrity=<word|?> m_job=<0|1|?>` the started program's own
+/// facts, `mark=bad` a file without that whole line. After a yes the marker is looked for until 20 s after the call
+/// returned (the wait for the process included), after a no once. `inst` is the call's `hInstApp`; `ghost` is the
+/// answer to a second call, made last, for a program that does not exist (`?` when it could not be named).
+///
+/// A marker that is there already is deleted first; when that fails (`error <code> q=stale`), or this program cannot
+/// name itself (`q=path`), the shell is not called and the three fields are `mark=- inst=- ghost=-`. COM is entered
+/// before all of it, as the call's documentation asks; a refused entry does not end the verb (the call may still
+/// start the program without it) and every answer says how it went, `init=`.
+pub(crate) fn shellexec(path: &[u16], parameters: Vec<u16>) -> Report {
+    let (_apartment, init) = match Apartment::enter(COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) {
+        Ok(a) => (Some(a), 0),
+        Err(hr) => (None, hr as u32),
     };
-    match wait_exit(&process, SHELL_WAIT_MS) {
-        Ok(0) => Report::ok(Some(0)),
-        Ok(_) => started("exit"),
-        Err((_, step)) => started(step),
+    shell_start(&z(path), &z(&parameters)).and(&format!("init=0x{init:08x}"))
+}
+
+/// The start itself and what it left, inside the apartment `shellexec` entered (or without one); both strings are
+/// NUL-terminated.
+fn shell_start(mark: &[u16], parameters: &[u16]) -> Report {
+    match files::delete(mark) {
+        Ok(()) | Err(ERROR_FILE_NOT_FOUND) => {}
+        Err(e) => return Report::step(or(e, ERROR_INVALID_FUNCTION), "stale").and(SHELL_UNTRIED),
     }
+    let own = match files::own_path() {
+        Ok(p) => p,
+        Err(e) => return Report::step(or(e, ERROR_INVALID_FUNCTION), "path").and(SHELL_UNTRIED),
+    };
+    let call = shell_call(&own, Some(parameters));
+    let returned = now_ms();
+    let started = |step: &str| Report::ok_with(None, format!("started=1 q={step}"));
+    let answer = match (call.said, &call.process) {
+        (Err(e), _) if e == ERROR_ACCESS_DENIED || e == CHILD_BLOCKED => Report::refused(e),
+        (Err(e), _) => Report::error_only(or(e, ERROR_INVALID_FUNCTION)),
+        (Ok(()), None) => started("handle"),
+        (Ok(()), Some(process)) => match wait_exit(process, SHELL_WAIT_MS) {
+            Ok(0) => Report::ok(Some(0)),
+            Ok(_) => started("exit"),
+            Err((_, step)) => started(step),
+        },
+    };
+    let mut marker = files::marker(mark);
+    while call.said.is_ok() && !marker.settled() && now_ms() < returned + MARK_WAIT_MS {
+        sleep_ms(MARK_POLL_MS);
+        marker = files::marker(mark);
+    }
+    let ghost = match no_such_program() {
+        Ok(p) => shell_call(&p, None).said.map_or_else(|e| e.to_string(), |()| "ok".into()),
+        Err(_) => "?".into(),
+    };
+    answer.and(&shell_fields(&marker, call.inst, &ghost))
 }
 
 /// `openproc PID|parent`: open a process for the least query access. `parent` takes the parent's id from this
