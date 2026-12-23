@@ -356,13 +356,20 @@ fn chapter_entries(ident: &MkvmergeIdent) -> i64 {
     ident.chapters.first().map_or(0, |edition| edition.num_entries)
 }
 
+/// Whether a ripped file's `entries` chapters meet the scan's count. MakeMKV writes no chapter list into the file of a
+/// title that has one chapter (seen on one Blu-ray under MakeMKV 2.1.0: three titles, both attempts of each), so a
+/// count of 1 is met by no entry or by one. Every other count is exact.
+fn rip_chapters_match(scan: u32, entries: i64) -> bool {
+    entries == i64::from(scan) || (scan == 1 && entries == 0)
+}
+
 /// "duration: expected <expected> s, file <file, one decimal> s".
 fn duration_sentence(expected_seconds: f64, file_seconds: f64) -> String {
     format!("duration: expected {expected_seconds} s, file {file_seconds:.1} s")
 }
 
 /// 6.2 step 7: duration_ok against the title's seconds; chapters `ident.chapters.first().map_or(0, |c| c.num_entries)`
-/// compared with `i64::from(title.chapters)`; the ordered match of expected_tracks (removed from
+/// compared with `title.chapters` by rip_chapters_match; the ordered match of expected_tracks (removed from
 /// `reconcile::removed_streams` of `rip_log`) against ident.tracks on type, codec (any of `codecs`; an `unchecked`
 /// sentence, not a difference, for a codec the table does not know), language
 /// (`norm_lang` of property `language` on both sides; not on video) and channels (property `audio_channels`);
@@ -391,7 +398,7 @@ pub fn verify_rip(title: &Title, ident: &MkvmergeIdent, selection: &[u32], rip_l
         mismatches.push(duration_sentence(expected_seconds, file_seconds));
     }
     let entries = chapter_entries(ident);
-    let chapters_ok = entries == i64::from(title.chapters);
+    let chapters_ok = rip_chapters_match(title.chapters, entries);
     if !chapters_ok {
         mismatches.push(format!("chapters: expected {}, file {entries}", title.chapters));
     }
@@ -1428,6 +1435,36 @@ mod tests {
         let two = run(&[22, 5]);
         assert!(two.ok, "{:?}", two.mismatches);
         assert_eq!(two.file_chapters, 22);
+    }
+
+    /// The bluray fixture's all-tracks rip of a title the scan gives `scan_chapters` chapters, into a file of
+    /// `chapters`.
+    fn report_of_chapters(scan_chapters: u32, chapters: &[i64]) -> VerifyReport {
+        let title = Title { chapters: scan_chapters, ..title_of(&bluray_scan(), 0) };
+        let rip = bluray_rip();
+        let ident = file(bluray_tracks(), chapters, BLURAY_NS);
+        verify_rip(&title, &ident, &[0, 1, 2, 3, 4, 5, 6, 7], Some(rip.as_str()), false)
+    }
+
+    #[test]
+    fn a_title_of_one_chapter_is_met_by_a_file_with_no_chapter_list() {
+        let none = report_of_chapters(1, &[]);
+        assert!(none.chapters_ok && none.ok, "{:?}", none.mismatches);
+        assert!(none.mismatches.is_empty(), "{:?}", none.mismatches);
+        assert_eq!((none.scan_chapters, none.file_chapters), (1, 0));
+        assert_eq!(failure_reviews(&none, true), Vec::<ReviewReason>::new());
+        let one = report_of_chapters(1, &[1]);
+        assert!(one.ok, "{:?}", one.mismatches);
+        assert_eq!((one.scan_chapters, one.file_chapters), (1, 1));
+        let two = report_of_chapters(1, &[2]);
+        assert!(!two.chapters_ok && !two.ok);
+        assert_eq!(two.mismatches, ["chapters: expected 1, file 2"]);
+    }
+
+    #[test]
+    fn only_a_count_of_one_is_met_by_no_chapter_list() {
+        assert_eq!(report_of_chapters(2, &[]).mismatches, ["chapters: expected 2, file 0"]);
+        assert_eq!(report_of_chapters(0, &[1]).mismatches, ["chapters: expected 0, file 1"]);
     }
 
     #[test]
