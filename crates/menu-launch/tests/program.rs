@@ -153,6 +153,8 @@ mod real_build {
         t.dir(r"p\w2\disc\d");
         t.dir(r"p\w2\run");
         let in_run = t.program(r"w\run\p");
+        t.dir(r"w\disc\jh");
+        t.dir(r"w\run\jh");
         let mut cases: Vec<(&str, Vec<String>, &str)> = vec![
             ("a relative disc", launch_args([&p, &w, &j], r"w\disc\d", &session, &program), "absolute"),
             ("a disc outside disc", launch_args([&p, &w, &j], &t.text("elsewhere"), &session, &program), "outside"),
@@ -172,6 +174,16 @@ mod real_build {
                 launch_args([&t.text(r"w\run\p"), &w, &j], &disc, &session, &in_run),
                 "overlap",
             ),
+            (
+                "Java's home inside disc",
+                launch_args([&p, &w, &t.text(r"w\disc\jh")], &disc, &session, &program),
+                "reserved",
+            ),
+            (
+                "Java's home inside run",
+                launch_args([&p, &w, &t.text(r"w\run\jh")], &disc, &session, &program),
+                "reserved",
+            ),
             ("a missing Java home", launch_args([&p, &w, &t.text("none")], &disc, &session, &program), "missing"),
             ("a non-ASCII session", launch_args([&p, &w, &j], &disc, &t.text("w\\run\\s\u{e9}"), &program), "ascii"),
         ];
@@ -190,6 +202,59 @@ mod real_build {
             assert_eq!(said.line, want, "{what}");
             assert_eq!(t.listing(), before, "{what}: the launcher made or changed something");
         }
+    }
+
+    /// `layout`'s launch into the session `w\run\s`, with the floors given (in MiB) before the folders.
+    fn with_floors(t: &Tree, free: &str, commit: &str) -> Vec<String> {
+        let mut args: Vec<String> =
+            ["--free-floor-mb", free, "--commit-floor-mb", commit].iter().map(|s| s.to_string()).collect();
+        args.extend(launch_args(
+            [&t.text("p"), &t.text("w"), &t.text("j")],
+            &t.text(r"w\disc\d"),
+            &t.text(r"w\run\s"),
+            &t.text(r"p\drv.exe"),
+        ));
+        args
+    }
+
+    #[test]
+    fn a_commit_floor_no_machine_has_ends_with_65_and_leaves_only_the_lock() {
+        let t = layout("commit-floor");
+        let mut want = t.listing();
+        // 1 TiB, the largest the option takes; the space floor is looked at first, so it is set low
+        let said = launch(&with_floors(&t, "1", "1048576"));
+        assert_eq!(said.code, 65, "{}", said.line);
+        assert_eq!(said.line, "SBRUN rc=65 cause=folders reason=memory seconds=0.0 peak_mb=0 left=0");
+        want.push(r"file w\launch.lock 0".to_string());
+        want.sort();
+        assert_eq!(t.listing(), want, "more than the lock was made");
+    }
+
+    #[test]
+    fn a_file_where_the_sessions_home_should_be_ends_with_65() {
+        let t = layout("home-file");
+        t.dir(r"w\run\s");
+        std::fs::write(t.at(r"w\run\s\home"), b"mine").unwrap();
+        let said = launch(&with_floors(&t, "1", "1"));
+        assert_eq!(said.code, 65, "{}", said.line);
+        let want = "SBRUN rc=65 cause=folders call=session_entry_not_a_folder error=183 seconds=0.0 peak_mb=0 left=0";
+        assert_eq!(said.line, want);
+        assert_eq!(std::fs::read(t.at(r"w\run\s\home")).unwrap(), b"mine");
+        assert!(!t.at(r"w\run\s\tmp").exists(), "the session's folders were made past the file");
+    }
+
+    #[test]
+    fn an_output_file_with_a_second_name_ends_with_65_and_is_left_alone() {
+        let t = layout("output-link");
+        t.dir(r"w\run\s");
+        std::fs::write(t.at("other.txt"), b"mine").unwrap();
+        std::fs::hard_link(t.at("other.txt"), t.at(r"w\run\s\stdout.txt")).unwrap();
+        let said = launch(&with_floors(&t, "1", "1"));
+        assert_eq!(said.code, 65, "{}", said.line);
+        let want = "SBRUN rc=65 cause=folders call=stdout_txt_not_plain error=183 seconds=0.0 peak_mb=0 left=0";
+        assert_eq!(said.line, want);
+        assert_eq!(std::fs::read(t.at("other.txt")).unwrap(), b"mine");
+        assert!(t.at(r"w\run\s\stdout.txt").exists());
     }
 
     /// The container's profile folder, looked up by its name under the user's local application data.
