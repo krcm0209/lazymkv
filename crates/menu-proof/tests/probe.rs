@@ -146,16 +146,21 @@ mod windows {
     }
 
     #[test]
-    fn shellexec_starts_this_program_and_finds_its_marker() {
-        // A path with a space, so that the marker's name must stay one argument; an older marker is there, which says
-        // something no ordinary program says, and must be gone.
+    fn shellexec_starts_both_programs_and_finds_their_traces() {
+        // A path with spaces, so that each trace's name must stay one argument; older files are there, which say
+        // something neither program says, and must be gone.
         let s = Scratch::new("shell exec");
         std::fs::write(s.at("a b.mark"), "MARK appcontainer=1 integrity=low job=1\n").unwrap();
+        std::fs::write(s.at("a b.mark.cmd"), "an older text\n").unwrap();
         let (rc, line) = probe(&["shellexec", &s.text("a b.mark")]);
         assert_eq!(rc, 0, "{line}");
         assert!(line.starts_with("PROBE shellexec ok 0 n=0 mark=1 m_appcontainer=0 m_integrity="), "{line}");
+        assert!(line.contains(" cmd=ok cmd_handle=1 cmd_mark=1 "), "{line}");
         assert!(line.ends_with('\n') && line.lines().count() == 1, "{line}");
-        let order = [" n=", " mark=", " m_appcontainer=", " m_integrity=", " m_job=", " inst=", " ghost=", " init="];
+        let order = [
+            " n=", " mark=", " m_appcontainer=", " m_integrity=", " m_job=", " inst=", " cmd=", " cmd_handle=",
+            " cmd_mark=", " ghost=", " init=",
+        ];
         let at: Vec<usize> = order.iter().map(|k| line.find(k).unwrap_or_else(|| panic!("{line}"))).collect();
         assert!(at.windows(2).all(|w| w[0] < w[1]), "{line}");
         assert!(field(&line, "inst").is_some_and(|v| v.parse::<u64>().is_ok()), "{line}");
@@ -163,16 +168,20 @@ mod windows {
         assert!(field(&line, "ghost").is_some_and(|v| v.parse::<u32>().is_ok()), "{line}");
         let marker = std::fs::read_to_string(s.at("a b.mark")).unwrap();
         assert!(marks_an_ordinary_program(&marker), "{marker:?}");
+        assert_eq!(std::fs::read_to_string(s.at("a b.mark.cmd")).unwrap(), "MARK cmd\r\n");
     }
 
     #[test]
-    fn shellexec_calls_no_shell_when_what_is_at_the_path_cannot_be_deleted() {
-        let s = Scratch::new("shellexec-stale");
-        std::fs::create_dir(s.at("m")).unwrap();
-        let (rc, line) = probe(&["shellexec", &s.text("m")]);
-        assert_eq!(rc, 4, "{line}");
-        assert!(line.starts_with("PROBE shellexec error 5 q=stale mark=- inst=- ghost=- init="), "{line}");
-        assert!(s.at("m").is_dir());
+    fn shellexec_calls_no_shell_when_what_is_at_either_path_cannot_be_deleted() {
+        for (name, other) in [("m", "m.cmd"), ("m.cmd", "m")] {
+            let s = Scratch::new("shellexec-stale");
+            std::fs::create_dir(s.at(name)).unwrap();
+            let (rc, line) = probe(&["shellexec", &s.text("m")]);
+            assert_eq!(rc, 4, "{line}");
+            let want = "PROBE shellexec error 5 q=stale mark=- inst=- cmd=- cmd_handle=- cmd_mark=- ghost=- init=";
+            assert!(line.starts_with(want), "{line}");
+            assert!(s.at(name).is_dir() && !s.at(other).exists());
+        }
     }
 
     #[test]

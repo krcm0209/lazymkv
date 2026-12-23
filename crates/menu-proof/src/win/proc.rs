@@ -19,14 +19,17 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
 use super::com::Apartment;
-use super::{files, last_error, now_ms, or, sleep_ms, this_process, z, Handle};
-use crate::probe::{shell_fields, Report, Target, CHILD_BLOCKED, SHELL_UNTRIED};
+use super::{files, last_error, now_ms, or, sleep_ms, this_process, z, zs, Handle};
+use crate::probe::{
+    cmd_trace, shell_fields, whole, FirstCall, Marker, Report, ShellTries, Target, CHILD_BLOCKED, SHELL_UNTRIED,
+};
 
 /// How long `spawn` waits for its child, and `shellexec` for the shell's.
 const SPAWN_WAIT_MS: u32 = 30_000;
 const SHELL_WAIT_MS: u32 = 10_000;
-/// How long after the shell's yes the marker is looked for, the wait for the process included, and how often. Well
-/// under the row's 40 s.
+/// The most `shellexec` waits in all, for both processes and then for both traces, well under the row's 40 s; the
+/// most of it the traces may take; and how often they are looked for.
+const SHELL_WAITS_MS: u64 = 25_000;
 const MARK_WAIT_MS: u64 = 20_000;
 const MARK_POLL_MS: u32 = 100;
 
@@ -92,8 +95,8 @@ pub(crate) fn spawn(mut line: Vec<u16>) -> Report {
     }
 }
 
-/// A name in the system folder that no program has, whole and NUL-terminated.
-fn no_such_program() -> Result<Vec<u16>, u32> {
+/// The program `name` of the system folder, by its full path, NUL-terminated.
+fn system_program(name: &str) -> Result<Vec<u16>, u32> {
     let mut buf = vec![0u16; 260 * 4];
     // SAFETY: `buf` holds its length in units.
     let n = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) };
@@ -101,8 +104,8 @@ fn no_such_program() -> Result<Vec<u16>, u32> {
         return Err(or(last_error(), ERROR_INVALID_FUNCTION));
     }
     buf.truncate(n as usize);
-    buf.extend("\\lazymkv-no-such-program.exe".encode_utf16());
-    buf.push(0);
+    buf.push(u16::from(b'\\'));
+    buf.extend(zs(name));
     Ok(buf)
 }
 
@@ -135,67 +138,101 @@ fn shell_call(file: &[u16], parameters: Option<&[u16]>) -> ShellAnswer {
     ShellAnswer { said, inst: sei.hInstApp as usize, process }
 }
 
-/// `shellexec PATH`: the shell is asked to start this same program with `mark "PATH"`, so that a program that ran
-/// leaves the file PATH and says in it whether it was contained. The line is
+/// `shellexec PATH`: three calls of the shell, one after the other, all alike but for the program: first the system's
+/// `cmd.exe`, which leaves the file `PATH.cmd`; then this same program with `mark "PATH"`, which leaves the file PATH
+/// and says in it whether it was contained; last a program that does not exist. The line is
 ///
 /// ```text
-/// PROBE shellexec <answer> mark=<state> inst=<n> ghost=<ok|code> init=0x<hresult>
+/// PROBE shellexec <answer> mark=<state> inst=<n> cmd=<ok|code> cmd_handle=<0|1> cmd_mark=<0|1|bad> ghost=<ok|code|?>
+///     init=0x<hresult>
 /// ```
 ///
-/// always in this order. The answer: `refused` for ShellExecuteExW's own 5 or 367 only, `error <code>` for its other
-/// failures; `ok 0 n=0` when the process ended with 0 within 10 s; `ok 0 started=1 q=handle|wait|exitcode|exit` when
-/// the call said yes and gave back no process, or a step after it failed. The marker's state (`probe::Marker`):
-/// `mark=0` no file, `mark=1 m_appcontainer=<0|1|?> m_integrity=<word|?> m_job=<0|1|?>` the started program's own
-/// facts, `mark=bad` a file without that whole line. After a yes the marker is looked for until 20 s after the call
-/// returned (the wait for the process included), after a no once. `inst` is the call's `hInstApp`; `ghost` is the
-/// answer to a second call, made last, for a program that does not exist (`?` when it could not be named).
+/// (one line) always in this order. The answer, `mark` and `inst` are the second call's. The answer: `refused` for
+/// ShellExecuteExW's own 5 or 367 only, `error <code>` for its other failures (both with `started=1` should a process
+/// have come back all the same); `ok 0 n=0` when the process ended with 0 in time; `ok 0 started=1
+/// q=handle|wait|exitcode|exit` when the call said yes and gave back no process, or a step after it failed. The
+/// marker's state (`probe::Marker`): `mark=0` no file, `mark=1 m_appcontainer=<0|1|?> m_integrity=<word|?>
+/// m_job=<0|1|?>` the started program's own facts, `mark=bad` a file without that whole line. `inst` is the call's
+/// `hInstApp`. `cmd`, `cmd_handle` and `cmd_mark` are the first call: its answer, whether a process came back, and
+/// its trace (`probe::cmd_trace`). `ghost` is the last call's answer (`?` when its program could not be named).
 ///
-/// A marker that is there already is deleted first; when that fails (`error <code> q=stale`), or this program cannot
-/// name itself (`q=path`), the shell is not called and the three fields are `mark=- inst=- ghost=-`. COM is entered
-/// before all of it, as the call's documentation asks; a refused entry does not end the verb (the call may still
-/// start the program without it) and every answer says how it went, `init=`.
-pub(crate) fn shellexec(path: &[u16], parameters: Vec<u16>) -> Report {
+/// Each process that came back is waited for, 10 s at most; then both files are looked for, for as long as a call that
+/// said yes has left no whole line, 20 s at most; all these waits together stay within 25 s. A file that is there
+/// before the calls is deleted; when that fails (`error <code> q=stale`), or a program cannot be named (`q=path`), the
+/// shell is not called and the fields `mark` to `ghost` are all `-`. COM is entered before all of it, as the call's
+/// documentation asks; a refused entry does not end the verb (the call may still start the program without it) and
+/// every answer says how it went, `init=`.
+pub(crate) fn shellexec(tries: &ShellTries) -> Report {
     let (_apartment, init) = match Apartment::enter(COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) {
         Ok(a) => (Some(a), 0),
         Err(hr) => (None, hr as u32),
     };
-    shell_start(&z(path), &z(&parameters)).and(&format!("init=0x{init:08x}"))
+    shell_start(tries).and(&format!("init=0x{init:08x}"))
 }
 
-/// The start itself and what it left, inside the apartment `shellexec` entered (or without one); both strings are
-/// NUL-terminated.
-fn shell_start(mark: &[u16], parameters: &[u16]) -> Report {
-    match files::delete(mark) {
-        Ok(()) | Err(ERROR_FILE_NOT_FOUND) => {}
-        Err(e) => return Report::step(or(e, ERROR_INVALID_FUNCTION), "stale").and(SHELL_UNTRIED),
+/// The calls and what they left, inside the apartment `shellexec` entered (or without one).
+fn shell_start(tries: &ShellTries) -> Report {
+    let untried = |e: u32, step: &str| Report::step(or(e, ERROR_INVALID_FUNCTION), step).and(SHELL_UNTRIED);
+    let (mark, cmd_mark) = (z(&tries.mark), z(&tries.cmd_mark));
+    for path in [&mark, &cmd_mark] {
+        match files::delete(path) {
+            Ok(()) | Err(ERROR_FILE_NOT_FOUND) => {}
+            Err(e) => return untried(e, "stale"),
+        }
     }
-    let own = match files::own_path() {
-        Ok(p) => p,
-        Err(e) => return Report::step(or(e, ERROR_INVALID_FUNCTION), "path").and(SHELL_UNTRIED),
+    let (cmd, own) = match (system_program("cmd.exe"), files::own_path()) {
+        (Ok(cmd), Ok(own)) => (cmd, own),
+        (Err(e), _) | (_, Err(e)) => return untried(e, "path"),
     };
-    let call = shell_call(&own, Some(parameters));
-    let returned = now_ms();
+    let mut left = SHELL_WAITS_MS;
+    let mut ended = |process: &Handle| {
+        let from = now_ms();
+        let end = wait_exit(process, u64::from(SHELL_WAIT_MS).min(left) as u32);
+        left = left.saturating_sub(now_ms() - from);
+        end
+    };
+
+    let first = shell_call(&cmd, Some(&z(&tries.cmd_parameters)));
+    if let Some(process) = &first.process {
+        let _ = ended(process); // how it ended is not asked: that there was one is the answer
+    }
+
+    let call = shell_call(&own, Some(&z(&tries.parameters)));
+    let end = call.process.as_ref().map(&mut ended);
     let started = |step: &str| Report::ok_with(None, format!("started=1 q={step}"));
-    let answer = match (call.said, &call.process) {
-        (Err(e), _) if e == ERROR_ACCESS_DENIED || e == CHILD_BLOCKED => Report::refused(e),
-        (Err(e), _) => Report::error_only(or(e, ERROR_INVALID_FUNCTION)),
-        (Ok(()), None) => started("handle"),
-        (Ok(()), Some(process)) => match wait_exit(process, SHELL_WAIT_MS) {
-            Ok(0) => Report::ok(Some(0)),
-            Ok(_) => started("exit"),
-            Err((_, step)) => started(step),
-        },
+    let failed = |e: u32| {
+        if e == ERROR_ACCESS_DENIED || e == CHILD_BLOCKED {
+            Report::refused(e)
+        } else {
+            Report::error_only(or(e, ERROR_INVALID_FUNCTION))
+        }
     };
-    let mut marker = files::marker(mark);
-    while call.said.is_ok() && !marker.settled() && now_ms() < returned + MARK_WAIT_MS {
+    let answer = match (call.said, end) {
+        (Err(e), None) => failed(e),
+        (Err(e), Some(_)) => failed(e).and("started=1"),
+        (Ok(()), None) => started("handle"),
+        (Ok(()), Some(Ok(0))) => Report::ok(Some(0)),
+        (Ok(()), Some(Ok(_))) => started("exit"),
+        (Ok(()), Some(Err((_, step)))) => started(step),
+    };
+
+    let until = now_ms() + MARK_WAIT_MS.min(left);
+    let (marker, trace) = loop {
+        let (marker, trace) = (files::found(&mark), files::found(&cmd_mark));
+        let coming = |said: Result<(), u32>, found: &Option<Vec<u8>>| said.is_ok() && !whole(found.as_deref());
+        let wait = coming(call.said, &marker) || coming(first.said, &trace);
+        if !wait || now_ms() >= until {
+            break (marker, trace);
+        }
         sleep_ms(MARK_POLL_MS);
-        marker = files::marker(mark);
-    }
-    let ghost = match no_such_program() {
+    };
+    let first = FirstCall { said: first.said, handle: first.process.is_some(), trace: cmd_trace(trace.as_deref()) };
+
+    let ghost = match system_program("lazymkv-no-such-program.exe") {
         Ok(p) => shell_call(&p, None).said.map_or_else(|e| e.to_string(), |()| "ok".into()),
         Err(_) => "?".into(),
     };
-    answer.and(&shell_fields(&marker, call.inst, &ghost))
+    answer.and(&shell_fields(&Marker::of(marker.as_deref()), call.inst, &first, &ghost))
 }
 
 /// `openproc PID|parent`: open a process for the least query access. `parent` takes the parent's id from this

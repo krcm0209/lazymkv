@@ -25,8 +25,10 @@ pub const DISC_B: &str = r"@work@\disc\b";
 pub const DISC_J: &str = r"@work@\disc\j";
 pub const DISC_SPACE: &str = r"@work@\disc\sp ace";
 pub const RUN_A1: &str = r"@work@\run\a\s1";
-/// The markers the program that `broker.shell` asks for leaves: the contained try's and the control's.
+/// The files that the programs `broker.shell` asks for leave: the probe's own marker, of the contained try and of the
+/// control, and what the system's `cmd.exe` leaves beside the contained try's.
 pub const SHELL_MARK: &str = r"@work@\run\a\s1\shell.mark";
+pub const SHELL_CMD_MARK: &str = r"@work@\run\a\s1\shell.mark.cmd";
 pub const SHELL_CONTROL_MARK: &str = r"@work@\run\a\s1\shell-control.mark";
 pub const RUN_A0: &str = r"@work@\run\a\s0";
 pub const RUN_B1: &str = r"@work@\run\b\s1";
@@ -84,7 +86,7 @@ pub enum Kind {
     Device,
     NotokCtl,
     Shell,
-    /// A file that must not be there.
+    /// Two files that must not be there.
     Absent,
     Dns,
     NetDenied,
@@ -988,8 +990,13 @@ pub fn all() -> Vec<Row> {
     add(r);
     add(one("cap.deep_after", Kind::Ok, contained(&["read", r"@work@\disc\a\a.txt"])));
 
-    // last: a program the shell started for `broker.shell` may leave its marker after that row stopped looking
-    add(one("broker.shell_late", Kind::Absent, probe("after", &["read", SHELL_MARK])));
+    // last: a program the shell started for `broker.shell` outside the container may leave its file after that row
+    // stopped looking (one started inside it cannot: the container's grants on the session ended with the launch)
+    add(Row::new(
+        "broker.shell_late",
+        Kind::Absent,
+        vec![vec![probe("after", &["read", SHELL_MARK])], vec![probe("second", &["read", SHELL_CMD_MARK])]],
+    ));
     rows
 }
 
@@ -1137,10 +1144,13 @@ pub(crate) mod tests {
         assert!(!control.launched);
         let late = rows.last().unwrap();
         assert_eq!((late.id, late.kind.want()), ("broker.shell_late", "absent"));
+        // both traces: the probe's own and the system's program's
         let steps: Vec<&Step> = late.groups.iter().flatten().collect();
-        assert_eq!(steps.len(), 1);
-        assert_eq!((steps[0].launched, steps[0].exe.as_str()), (false, PROBE));
-        assert_eq!(steps[0].args, ["read", marker]);
+        assert_eq!(steps.len(), 2);
+        for (step, path) in steps.iter().zip([marker.to_string(), format!("{marker}.cmd")]) {
+            assert_eq!((step.launched, step.exe.as_str()), (false, PROBE));
+            assert_eq!(step.args, ["read", path.as_str()]);
+        }
         // nothing a machine may lack: it is never skipped
         assert!(late.needs.is_empty());
         assert_eq!(late.keys(), ["programs", "work"]);

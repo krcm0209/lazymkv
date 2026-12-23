@@ -20,7 +20,7 @@ use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, LoadLibraryE
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 
 use super::{last_error, now_ms, or, sleep_ms, z, Handle};
-use crate::probe::{Marker, Report};
+use crate::probe::Report;
 
 /// One MiB.
 const MIB: u64 = 1024 * 1024;
@@ -233,20 +233,19 @@ pub(crate) fn mark(path: &[u16]) -> Report {
     }
 }
 
-/// What is at a marker's path (NUL-terminated) now. Only a file that is not there is `Absent`: one that cannot be
-/// opened or read (the program that writes it lets nobody else in until it is done) is there, unfinished.
-pub(super) fn marker(path: &[u16]) -> Marker {
+/// What the file at a trace's path (NUL-terminated) holds now, its first 512 bytes, far more than any trace's line.
+/// None only when no file is there: one that cannot be opened or read (the program that writes it may let nobody else
+/// in until it is done) is there, and nothing of it is known yet.
+pub(super) fn found(path: &[u16]) -> Option<Vec<u8>> {
     let h = match create(path, GENERIC_READ, SHARE_ALL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL) {
         Ok(h) => h,
-        Err(ERROR_FILE_NOT_FOUND) => return Marker::Absent,
-        Err(_) => return Marker::Unfinished,
+        Err(ERROR_FILE_NOT_FOUND) => return None,
+        Err(_) => return Some(Vec::new()),
     };
-    // far longer than any marker's line
-    let mut buf = [0u8; 512];
-    match read_into(&h, &mut buf) {
-        Ok(got) => Marker::read(buf.get(..got as usize).unwrap_or(&buf)),
-        Err(_) => Marker::Unfinished,
-    }
+    let mut buf = vec![0u8; 512];
+    let got = read_into(&h, &mut buf).unwrap_or(0);
+    buf.truncate(got as usize);
+    Some(buf)
 }
 
 /// `fill PATH MB [hold S]`: write MB MiB through one handle (PATH may name a stream, `x.bin:s`); with hold, keep the

@@ -8,9 +8,10 @@
 //! verb or an unknown one). `refused` means the call under test itself was refused: access denied (5), for a socket
 //! call its own refusal (10013), for a child process the child-process ban (367). Any other failure is `error <code>`,
 //! and a failure of a step before or after the call under test is `error <code> q=<step>` (for a socket verb `start`,
-//! `lookup` or `socket`). Where the call under test already did what the containment must prevent (the shell started
-//! the program, an answer came back), the answer is `ok` and a later step's failure is only a field, `q=<step>`. The
-//! probe never prints what it read, only counts. `echo` prints its arguments, one a line, and no `PROBE` line.
+//! `lookup` or `socket`). Where the call under test already did what the containment must prevent (an answer came
+//! back), the answer is `ok` and a later step's failure is only a field, `q=<step>`. The `ok` of `shellexec` means only
+//! that the shell said yes, which promises no program: its fields tell whether one started. The probe never prints
+//! what it read, only counts. `echo` prints its arguments, one a line, and no `PROBE` line.
 //!
 //! This part reads the arguments, checks them and prints the line; it makes no Windows call. The verbs' calls are in
 //! `crate::win`. On a system that is not Windows every verb but `echo` answers `PROBE <verb> error 0 q=not_windows`.
@@ -230,8 +231,7 @@ pub(crate) enum Command {
     Rpc(Wide),
     /// The whole command line the child is started with.
     Spawn(Wide),
-    /// The marker file's path, and the parameters the started program is given (`mark "PATH"`).
-    Shellexec { path: Wide, parameters: Wide },
+    Shellexec(ShellTries),
     Com(Broker),
     Openproc(Target),
     Windows,
@@ -450,11 +450,7 @@ pub(crate) fn parse(verb: &str, args: &[OsString]) -> Option<Command> {
         "dnsq" => Command::Dnsq(one()?),
         "rpc" => Command::Rpc(one()?),
         "spawn" => Command::Spawn(spawn_line(&one()?)?),
-        "shellexec" => {
-            let path = one()?;
-            let parameters = mark_parameters(&path)?;
-            Command::Shellexec { path, parameters }
-        }
+        "shellexec" => Command::Shellexec(shell_tries(one()?)?),
         "com" => {
             let [what] = exact::<1>(args)?;
             match what.to_str() {
@@ -559,18 +555,29 @@ pub(crate) fn spawn_line(program: &[u16]) -> Option<Wide> {
     (line.len() < PATH_UNITS).then_some(line)
 }
 
-/// The parameters `shellexec` gives the program it asks for: `mark "PATH"`. None for a path that would not reach it
-/// as one argument (empty, with a double quote, or ending in a backslash, which would escape the closing quote) or
-/// that is too long, by the measure of `spawn`'s line.
-fn mark_parameters(path: &[u16]) -> Option<Wide> {
-    let quote = u16::from(b'"');
-    if path.is_empty() || path.contains(&quote) || path.last() == Some(&u16::from(b'\\')) {
+/// The two programs `shellexec` asks the shell for, by the file each leaves as its trace and its parameters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ShellTries {
+    /// The probe itself: PATH, and `mark "PATH"`.
+    pub(crate) mark: Wide,
+    pub(crate) parameters: Wide,
+    /// The system's `cmd.exe`: `PATH.cmd`, and `/c echo MARK cmd>"PATH.cmd"`, which it does without another program.
+    pub(crate) cmd_mark: Wide,
+    pub(crate) cmd_parameters: Wide,
+}
+
+/// The tries for `path`. None for a path that would not reach both programs as it is: empty, ending in a backslash
+/// (which would escape the closing quote), with a control character or one that `cmd.exe` reads as its own, or too
+/// long, by the measure of `spawn`'s line.
+fn shell_tries(path: Wide) -> Option<ShellTries> {
+    let its_own = |u: &u16| *u < 0x20 || "%&^\"!|<>".encode_utf16().any(|c| c == *u);
+    if path.is_empty() || path.iter().any(its_own) || path.last() == Some(&u16::from(b'\\')) {
         return None;
     }
-    let mut line = w("mark \"");
-    line.extend_from_slice(path);
-    line.push(quote);
-    (line.len() < PATH_UNITS).then_some(line)
+    let line = |head: &str, path: &[u16]| [&w(head)[..], path, &w("\"")].concat();
+    let cmd_mark = [&path[..], &w(".cmd")].concat();
+    let (parameters, cmd_parameters) = (line("mark \"", &path), line("/c echo MARK cmd>\"", &cmd_mark));
+    (cmd_parameters.len() < PATH_UNITS).then_some(ShellTries { mark: path, parameters, cmd_mark, cmd_parameters })
 }
 
 /// The line `mark` writes into its file: the program's own facts, `?` for one that cannot be found.
@@ -598,11 +605,33 @@ pub(crate) enum Marker {
     Other,
 }
 
+/// Whether what was found at a trace's path (None: no file) holds a whole line, so that another look tells no more.
+#[cfg(any(windows, test))]
+pub(crate) fn whole(found: Option<&[u8]>) -> bool {
+    found.is_some_and(|bytes| bytes.contains(&b'\n'))
+}
+
+/// The state of the file `cmd.exe` was asked to write, as `cmd_mark=` prints it: `0` no file, `1` a whole line that
+/// starts as it must, `bad` anything else.
+#[cfg(any(windows, test))]
+pub(crate) fn cmd_trace(found: Option<&[u8]>) -> &'static str {
+    match found {
+        None => "0",
+        Some(bytes) if whole(found) && bytes.starts_with(b"MARK cmd") => "1",
+        Some(_) => "bad",
+    }
+}
+
 #[cfg(any(windows, test))]
 impl Marker {
+    /// The marker by what was found at its path (None: no file).
+    pub(crate) fn of(found: Option<&[u8]>) -> Marker {
+        found.map_or(Marker::Absent, Marker::read)
+    }
+
     /// The marker in a file that holds `bytes`.
-    pub(crate) fn read(bytes: &[u8]) -> Marker {
-        if !bytes.contains(&b'\n') {
+    fn read(bytes: &[u8]) -> Marker {
+        if !whole(Some(bytes)) {
             return Marker::Unfinished;
         }
         Marker::said(bytes).unwrap_or(Marker::Other)
@@ -622,11 +651,6 @@ impl Marker {
         })
     }
 
-    /// Another look cannot tell more: the file holds a whole line.
-    pub(crate) fn settled(&self) -> bool {
-        matches!(self, Marker::Said { .. } | Marker::Other)
-    }
-
     /// The marker's fields in `shellexec`'s line. A file without a whole line is `bad`, not `0`: only a program that
     /// started can have made it.
     fn fields(&self) -> String {
@@ -640,16 +664,30 @@ impl Marker {
     }
 }
 
-/// What `shellexec` adds to its answer once the call was made: the marker's fields, the call's `hInstApp` and the
-/// second call's answer (`ghost`: `ok` for a yes, else its error code; `?` when it could not be made).
+/// How `shellexec`'s first call, for the system's `cmd.exe`, went.
 #[cfg(any(windows, test))]
-pub(crate) fn shell_fields(marker: &Marker, inst: usize, ghost: &str) -> String {
-    format!("{} inst={inst} ghost={ghost}", marker.fields())
+pub(crate) struct FirstCall {
+    /// A yes, or the call's error code.
+    pub(crate) said: Result<(), u32>,
+    /// A process handle came back, whatever the call said.
+    pub(crate) handle: bool,
+    /// `cmd_trace`'s word.
+    pub(crate) trace: &'static str,
+}
+
+/// What `shellexec` adds to its answer once the calls were made: the marker's fields, the `hInstApp` of the call for
+/// the probe itself, the first call, and the last call's answer (`ghost`: `ok` for a yes, else its error code; `?`
+/// when it could not be made).
+#[cfg(any(windows, test))]
+pub(crate) fn shell_fields(marker: &Marker, inst: usize, first: &FirstCall, ghost: &str) -> String {
+    let cmd = first.said.map_or_else(|e| e.to_string(), |()| "ok".into());
+    let (handle, trace) = (u8::from(first.handle), first.trace);
+    format!("{} inst={inst} cmd={cmd} cmd_handle={handle} cmd_mark={trace} ghost={ghost}", marker.fields())
 }
 
 /// The same fields when the shell was never called.
 #[cfg(any(windows, test))]
-pub(crate) const SHELL_UNTRIED: &str = "mark=- inst=- ghost=-";
+pub(crate) const SHELL_UNTRIED: &str = "mark=- inst=- cmd=- cmd_handle=- cmd_mark=- ghost=-";
 
 #[cfg(test)]
 mod tests {
@@ -690,32 +728,49 @@ mod tests {
     }
 
     #[test]
-    fn the_shellexec_line_ends_with_the_marker_the_instance_the_ghost_and_the_com_entry() {
-        let end = |r: Report, m: &Marker, ghost: &str| {
-            r.and(&shell_fields(m, 42, ghost)).and("init=0x80070005").line("shellexec")
+    fn the_shellexec_line_ends_with_the_marker_the_instance_the_first_call_the_ghost_and_the_com_entry() {
+        let end = |r: Report, m: &Marker, first: FirstCall, ghost: &str| {
+            r.and(&shell_fields(m, 42, &first, ghost)).and("init=0x80070005").line("shellexec")
         };
+        let first = |said, handle, trace| FirstCall { said, handle, trace };
         let said = Marker::read(b"MARK appcontainer=0 integrity=medium job=1\n");
         assert_eq!(
-            end(Report::ok(Some(0)), &said, "2"),
-            "PROBE shellexec ok 0 n=0 mark=1 m_appcontainer=0 m_integrity=medium m_job=1 inst=42 ghost=2 \
+            end(Report::ok(Some(0)), &said, first(Ok(()), true, "1"), "2"),
+            "PROBE shellexec ok 0 n=0 mark=1 m_appcontainer=0 m_integrity=medium m_job=1 inst=42 cmd=ok \
+             cmd_handle=1 cmd_mark=1 ghost=2 init=0x80070005\n"
+        );
+        assert_eq!(
+            end(Report::ok_with(None, "started=1 q=handle".into()), &Marker::Absent, first(Ok(()), false, "0"), "ok"),
+            "PROBE shellexec ok 0 started=1 q=handle mark=0 inst=42 cmd=ok cmd_handle=0 cmd_mark=0 ghost=ok \
              init=0x80070005\n"
         );
         assert_eq!(
-            end(Report::ok_with(None, "started=1 q=handle".into()), &Marker::Absent, "ok"),
-            "PROBE shellexec ok 0 started=1 q=handle mark=0 inst=42 ghost=ok init=0x80070005\n"
-        );
-        assert_eq!(
-            end(Report::refused(5), &Marker::Absent, "5"),
-            "PROBE shellexec refused 5 mark=0 inst=42 ghost=5 init=0x80070005\n"
-        );
-        assert_eq!(
-            end(Report::error_only(1155), &Marker::Other, "2"),
-            "PROBE shellexec error 1155 mark=bad inst=42 ghost=2 init=0x80070005\n"
+            end(Report::refused(5).and("started=1"), &Marker::Absent, first(Err(5), true, "bad"), "5"),
+            "PROBE shellexec refused 5 started=1 mark=0 inst=42 cmd=5 cmd_handle=1 cmd_mark=bad ghost=5 \
+             init=0x80070005\n"
         );
         assert_eq!(
             Report::step(5, "stale").and(SHELL_UNTRIED).and("init=0x00000000").line("shellexec"),
-            "PROBE shellexec error 5 q=stale mark=- inst=- ghost=- init=0x00000000\n"
+            "PROBE shellexec error 5 q=stale mark=- inst=- cmd=- cmd_handle=- cmd_mark=- ghost=- init=0x00000000\n"
         );
+    }
+
+    #[test]
+    fn what_is_at_a_traces_path_is_read_as_a_whole_line_or_not() {
+        assert_eq!((Marker::of(None), cmd_trace(None)), (Marker::Absent, "0"));
+        assert_eq!(Marker::of(Some(b"")), Marker::Unfinished);
+        assert!(!whole(None) && !whole(Some(b"")) && !whole(Some(b"MARK cmd")) && whole(Some(b"MARK cmd\r\n")));
+        for (bytes, want) in [
+            (&b"MARK cmd\r\n"[..], "1"),
+            (b"MARK cmd\n", "1"),
+            (b"", "bad"),
+            (b"MARK cmd", "bad"),
+            (b"\r\n", "bad"),
+            (b"xMARK cmd\r\n", "bad"),
+            (b"MARK appcontainer=0 integrity=low job=0\n", "bad"),
+        ] {
+            assert_eq!(cmd_trace(Some(bytes)), want, "{bytes:?}");
+        }
     }
 
     #[test]
@@ -749,23 +804,24 @@ mod tests {
         }
         assert_eq!(Marker::read(b"\xff\xfe\n"), Marker::Other);
         assert_eq!(Marker::Absent.fields(), "mark=0");
-        // only a file whose line may still come is worth another look
-        assert!(!Marker::Absent.settled() && !Marker::Unfinished.settled());
-        assert!(Marker::Other.settled() && Marker::read(mark_line(None, None, None).as_bytes()).settled());
     }
 
     #[test]
     fn mark_and_shellexec_take_the_markers_path() {
         assert_eq!(parsed(&["mark", r"d\m"]), Some(Command::Mark(w(r"d\m"))));
-        assert_eq!(
-            parsed(&["shellexec", r"d e\m.mark"]),
-            Some(Command::Shellexec { path: w(r"d e\m.mark"), parameters: w("mark \"d e\\m.mark\"") })
-        );
-        for bad in ["", "a\"b", r"d\"] {
+        let tries = ShellTries {
+            mark: w(r"d e\m.mark"),
+            parameters: w("mark \"d e\\m.mark\""),
+            cmd_mark: w(r"d e\m.mark.cmd"),
+            cmd_parameters: w("/c echo MARK cmd>\"d e\\m.mark.cmd\""),
+        };
+        assert_eq!(parsed(&["shellexec", r"d e\m.mark"]), Some(Command::Shellexec(tries)));
+        // empty, ending in a backslash, or with a character the system's command program reads as its own
+        for bad in ["", r"d\", "a\"b", "a%b", "a&b", "a^b", "a!b", "a|b", "a<b", "a>b", "a\nb"] {
             assert_eq!(probe(&["shellexec", bad]), (2, "PROBE shellexec usage 0\n".into()), "{bad:?}");
         }
-        assert!(parsed(&["shellexec", &"a".repeat(1032)]).is_some());
-        assert_eq!(parsed(&["shellexec", &"a".repeat(1033)]), None);
+        assert!(parsed(&["shellexec", &"a".repeat(1016)]).is_some());
+        assert_eq!(parsed(&["shellexec", &"a".repeat(1017)]), None);
     }
 
     #[test]
