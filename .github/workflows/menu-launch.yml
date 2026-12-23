@@ -1,10 +1,10 @@
 name: Menu launcher
 
 # Builds lazymkv's menu launcher for Windows and the programs that prove its containment, and proves it on a hosted
-# runner when a contained program can start there at all (the menu runtime release design, part 13; plan rulings
-# MR2-R12, MR2-R17 and MR2-R19). The launcher is lazymkv-menu-launch.exe (crates/menu-launch), which starts the menu
-# driver inside a Windows AppContainer-based containment; the probe and the table, lazymkv-menu-probe.exe and
-# lazymkv-menu-table.exe (crates/menu-proof), are test programs that are never shipped.
+# runner (the menu runtime release design, part 13; plan rulings MR2-R12, MR2-R17, MR2-R19 and MR2-E50). The launcher
+# is lazymkv-menu-launch.exe (crates/menu-launch), which starts the menu driver inside a Windows AppContainer-based
+# containment; the probe and the table, lazymkv-menu-probe.exe and lazymkv-menu-table.exe (crates/menu-proof), are
+# test programs that are never shipped.
 #
 # The build job runs the launcher inputs' digest's self-test and writes the digest (MR2-R17), then builds the shipped
 # launcher in a cargo invocation of its own, with no flag from the environment, and the proof's two programs in
@@ -16,24 +16,27 @@ name: Menu launcher
 #
 # The same job then tries whether a contained program can start on this runner: the launcher's set-up, the
 # container's entry on a programs' folder set with icacls (the launcher grants nothing there, MR2-R7), and
-# lazymkv-menu-table try, whose answer is the job's output contained. Only when it is yes do the two later jobs run:
-# runtime calls menu-runtime.yml for the Java table's two test programs, and tables runs the containment table and
-# the Java table on another hosted runner, without --values and without --require-all (a hosted runner is raised and
-# has no desktop session, so some rows are skipped there; the Windows machine runs them with --require-all). When the
-# answer is no, the job says so as a notice and stays green: the containment is then proven on the Windows machine
-# alone, with this run's artifact.
+# lazymkv-menu-table try, whose answer is the job's output contained and whose line is kept as the artifact
+# menu-launch-try. A contained program starts on GitHub's Windows runners, so the answer no fails the job (MR2-E50),
+# with a notice that gives the launcher's own line: a launcher that stopped working must not pass as a runner that
+# refuses. The two later jobs run after a yes: runtime calls menu-runtime.yml for the Java table's two test programs,
+# and tables runs the containment table and the Java table on another hosted runner, without --values. A hosted runner
+# is raised and has no desktop session, so some rows are skipped there: each table is given those rows by name
+# (--may-skip), and a skip of any other row fails it. The Windows machine runs both with --require-all.
 #
 # It runs on a push to a branch that changes the launcher, the proof, their packaging, the menu runtime's packaging,
-# the lock, the toolchain pin, the cargo settings or this file, by hand, and when another workflow calls it
-# (workflow_call). The push trigger names branches because GitHub does not apply a path filter to a tag push, so
-# without them every tag would also start a standalone run (the review of pull request #21 (X4)). No step writes an
-# event value into a script; values reach scripts through env.
+# the root Cargo.toml, the lock, the toolchain pin, the cargo settings, .gitattributes (the line ends of the digest's
+# inputs) or this file, by hand, and when another workflow calls it (workflow_call). The push trigger names branches
+# because GitHub does not apply a path filter to a tag push, so without them every tag would also start a standalone
+# run (the review of pull request #21 (X4)). No step writes an event value into a script; values reach scripts through
+# env.
 
 on:
   push:
     branches: ['**']
     paths: ['crates/menu-launch/**', 'crates/menu-proof/**', 'packaging/menu-launch/**', 'packaging/menu-runtime/**',
-            'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml', '.github/workflows/menu-launch.yml']
+            'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml', '.gitattributes',
+            '.github/workflows/menu-launch.yml']
   workflow_dispatch:
   workflow_call:
 
@@ -226,13 +229,14 @@ jobs:
           $lines | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       # The set-up makes the container's profile and prints its identity. Only Windows refusing one of the set-up's
-      # calls (status 70 and a 'failed call=NAME error=E' line) is the answer no, with its line (MR2-E19); any other
-      # line or status (64 is a refused command line) is a mistake of this workflow's or of the build's and fails the
-      # job, so that it never passes as a runner's no and hides the later jobs. The launcher writes nothing on its
-      # error stream, so anything there is such a mistake too. icacls runs in Git Bash with MSYS2_ARG_CONV_EXCL='*', so
-      # that /grant reaches it as written and is not turned into a path; every path given to a Windows program here
-      # is already in Windows form. The identity is checked against the form of an AppContainer's before icacls sees
-      # it. The entry is read and run, inherited by files and folders, on the runner's own disk and gone with it.
+      # calls (status 70 and a 'failed call=NAME error=E' line) is the answer no, with its line, which the step "The
+      # answer" turns into the job's failure; any other line or status (64 is a refused command line) is a mistake of
+      # this workflow's or of the build's and fails the job here, so that it is never told as a runner's no. The
+      # launcher writes nothing on its error stream, so anything there is such a mistake too. icacls runs in Git Bash
+      # with MSYS2_ARG_CONV_EXCL='*', so that /grant reaches it as written and is not turned into a path; every path
+      # given to a Windows program here is already in Windows form. The identity is checked against the form of an
+      # AppContainer's before icacls sees it. The entry is read and run, inherited by files and folders, on the runner's
+      # own disk and gone with it.
       - name: The launcher's set-up and the container's entry on the programs' folder
         id: setup
         env:
@@ -272,8 +276,8 @@ jobs:
 
       # The try launches one contained probe that reads its own token. It prints one line and ends 0 whatever the
       # answer; any other status is a mistake of this workflow's and fails the job. Its line is yes, or no only when
-      # the launcher's set-up of the run was refused by Windows (rc=70 cause=setup, MR2-E19); any other no (rc=64, a
-      # refused folder, no line, a token that is not a container's, call=panic) fails the job.
+      # the launcher's set-up of the run was refused by Windows (rc=70 cause=setup); any other no (rc=64, a refused
+      # folder, no line, a token that is not a container's, call=panic, call=test_build) fails the job here.
       - name: Try a contained program
         if: steps.setup.outputs.ok == 'yes'
         env:
@@ -293,8 +297,8 @@ jobs:
           fi
           line="$(cat "$temp/answer-line.txt")"
           refused='^TRY contained=no rc=70 cause=setup call=([A-Za-z0-9_]+) error=[0-9]+$'
-          if [[ $line =~ $refused ]] && [ "${BASH_REMATCH[1]}" = panic ]; then
-            echo "::error::the launcher panicked in the try, its own fault, not Windows refusing a call: $line"
+          if [[ $line =~ $refused ]] && [[ ${BASH_REMATCH[1]} == panic || ${BASH_REMATCH[1]} == test_build ]]; then
+            echo "::error::the launcher stopped on its own fault in the try, not on Windows refusing a call: $line"
             exit 1
           fi
           if [ "$line" != "TRY contained=yes" ] && ! [[ $line =~ $refused ]]; then
@@ -304,7 +308,8 @@ jobs:
           fi
 
       # Only the exact line TRY contained=yes is the answer yes; the two steps above let through no other line than
-      # that and Windows' refusals.
+      # that and Windows' refusals. A no fails the job (MR2-E50): these runners are known to answer yes, so a no is
+      # first of all a launcher that no longer works.
       - name: The answer
         id: answer
         run: |
@@ -314,11 +319,26 @@ jobs:
             contained=yes
           else
             contained=no
-            notice='a contained program cannot start on this runner; the containment is tested on the Windows machine'
-            echo "::notice::$notice"
           fi
           echo "contained=$contained"
           echo "contained=$contained" >> "$GITHUB_OUTPUT"
+          if [ "$contained" = no ]; then
+            echo "::notice::no contained program started on this runner; the launcher's own line: $line"
+            echo "::error::the launcher contained nothing here, so this run proves nothing; if this runner image" \
+              "truly refuses a contained program, the owner may relax this step (MR2-E50)"
+            exit 1
+          fi
+
+      # The line the try (or a refused set-up) gave, kept whatever became of the job. It is not among the programs'
+      # files, which are uploaded before the try and hold exactly ten files and their digests.
+      - name: Keep the try's line
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: menu-launch-try
+          path: ${{ runner.temp }}/answer-line.txt
+          if-no-files-found: ignore
+          retention-days: 14
 
       # The removal takes the container's entries off the work folder and deletes the profile. It runs whenever the
       # set-up was started, even after a failure. After a set-up that worked, a removal that does not say ok fails
@@ -343,7 +363,6 @@ jobs:
   runtime:
     name: menu runtime
     needs: build
-    if: needs.build.outputs.contained == 'yes'
     # The tables job downloads this call's artifact menu-runtime-windows-x64 by name. A workflow that calls this one
     # and also calls menu-runtime.yml in the same run would make that name twice in one run, and the second upload
     # would fail.
@@ -353,7 +372,6 @@ jobs:
     name: tables (Windows, containment and Java)
     runs-on: windows-latest
     needs: [build, runtime]
-    if: needs.build.outputs.contained == 'yes'
     timeout-minutes: 120
     defaults:
       run:
@@ -484,17 +502,35 @@ jobs:
 
       # The table's exit status is kept as the step's output and judged in the last step, so that the Java table runs
       # whatever this one found. Its rows go into a group; its TABLE line, the last of table.txt, is printed after it.
+      # A row that is skipped and is not in the list fails the table; its line says what it lacked (got=skip/...).
       - name: The containment table
         id: containment
         env:
           MSYS2_ARG_CONV_EXCL: '*'
         run: |
           set -euo pipefail
+          # The rows a hosted runner cannot show, each with why.
+          may_skip=(
+            setup.unraised     # the runner's account is raised, and the row is about an account that is not
+            list.engine_dir    # no --values here, so no engine's folder is named
+            net.gateway        # no --values, so no outside host and port
+            net.gateway_udp    # the same
+            reg.makemkv        # MakeMKV was never used here, so the user has no key of its
+            clip               # no desktop session (the values file says when there is one)
+            windows            # the same
+            winsta.private     # the same
+            screen             # the same
+            open.cdrom         # no optical drive
+            info.makemkv       # no --values, so no MakeMKV folder is named
+            info.resolve_self  # no --values, so no machine name
+            arg.short_name     # the runner's volume makes no 8.3 short names
+            left_out.station   # no desktop session
+          )
           status=0
           echo "::group::the containment table's rows"
           "$(cygpath -u "$TABLE_EXE")" containment --launcher "$LAUNCHER_EXE" --programs "$PROGRAMS_DIR" \
-            --work "$WORK_DIR" --java-home "$JAVA8_HOME" --test-builds "$TEST_BUILDS" --out "$CONTAINMENT_OUT" ||
-            status=$?
+            --work "$WORK_DIR" --java-home "$JAVA8_HOME" --test-builds "$TEST_BUILDS" --out "$CONTAINMENT_OUT" \
+            --may-skip "$(IFS=,; echo "${may_skip[*]}")" || status=$?
           echo "::endgroup::"
           echo "rc=$status" >> "$GITHUB_OUTPUT"
           echo "The containment table ended with status $status."
@@ -503,6 +539,7 @@ jobs:
             tail -n 1 "$table" | tr -d '\r'
           fi
 
+      # One row may skip: read.engine_dir, since without --values no engine's folder is named.
       - name: The Java table
         id: java
         if: always() && steps.setup.outputs.ok == 'yes'
@@ -513,7 +550,8 @@ jobs:
           status=0
           echo "::group::the Java table's rows"
           "$(cygpath -u "$TABLE_EXE")" java --launcher "$LAUNCHER_EXE" --programs "$PROGRAMS_DIR" \
-            --work "$JAVA_WORK_DIR" --java-home "$JAVA8_HOME" --out "$JAVA_OUT" || status=$?
+            --work "$JAVA_WORK_DIR" --java-home "$JAVA8_HOME" --out "$JAVA_OUT" \
+            --may-skip read.engine_dir || status=$?
           echo "::endgroup::"
           echo "rc=$status" >> "$GITHUB_OUTPUT"
           echo "The Java table ended with status $status."
@@ -558,8 +596,9 @@ jobs:
           done
           exit "$failed"
 
-      # Exit 0 means no row failed and the only rows without a control are the two allowed ones; a raised runner's
-      # SKIP of setup.unraised and elevated=1 count only with --require-all, which a hosted runner is not given.
+      # Exit 0 means no row failed, no row was skipped but the ones listed above, and the only rows without a control
+      # are the two allowed ones; elevated=1 counts only with --require-all, which a hosted runner is not given. A
+      # table that left no table.txt fails here too, whatever its status.
       - name: Both tables passed
         if: always() && steps.setup.outputs.ok == 'yes'
         env:
@@ -567,15 +606,16 @@ jobs:
           JAVA_RC: ${{ steps.java.outputs.rc }}
         run: |
           set -euo pipefail
+          failed=0
           for out in "$CONTAINMENT_OUT" "$JAVA_OUT"; do
             table="$(cygpath -u "$out")/table.txt"
             if [ -f "$table" ]; then
               tail -n 1 "$table" | tr -d '\r'
             else
-              echo "no table.txt in $out"
+              echo "::error::no table.txt in $out"
+              failed=1
             fi
           done
-          failed=0
           if [ "$CONTAINMENT_RC" != 0 ]; then
             echo "::error::the containment table ended with status ${CONTAINMENT_RC:-none}, not 0"
             failed=1
