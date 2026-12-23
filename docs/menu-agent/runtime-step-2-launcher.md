@@ -10,15 +10,18 @@ earlier Windows trial" ("the trial") is agent mode's Windows step, whose launche
 on a branch that was never published. "The container" is the Windows AppContainer that the launcher makes under the
 profile name `lazymkv.menu`; "an access entry" is an entry for the container in a folder's access list. "The Windows
 machine" is the one the proof ran on. Discs are named d01 to d13 only. "Ruling" means a decision with its reason: the
-plan's are MR2-R1 to MR2-R20, and those made while building are MR2-E1 to MR2-E48.
+plan's are MR2-R1 to MR2-R20, and those made while building and reviewing are MR2-E1 to MR2-E62.
 
 **The result.** The launcher passed the containment table in both pairs of folders and the Java table in both, on the
 Windows machine, without raised rights. With it and the driver that CI built, all 340 scripted entries of the 13 maps
-gave their stored effects. Nothing of this step reaches a release, and no shipped program uses the launcher yet.
+gave their stored effects. Nothing of this step reaches a release, and no shipped program uses the launcher yet. What
+the table's network and broker rows do not show, and the launcher's known limits, stand in two sections below.
 
 ## What was built, and from what
 
-The branch holds 40 commits up to `d445b3d`, the commit that everything below was proven at.
+The branch holds 40 commits up to `d445b3d`, the commit that everything below was proven at. After it came the first
+form of these notes (`41dc7cb`), the four commits of the review's fixes (`5af2e15`, `4a664af`, `cc01942`, `b73bace`)
+and the commit that brought these notes up to date. None of them touches an input of either digest.
 
 | Part | Where | What it is |
 |---|---|---|
@@ -49,7 +52,7 @@ launcher's own name.
 
 **The driver's two changes** (question 3). A picture's name in a script (`shot`, `keyshot`) must be 1 to 64 characters
 of `A-Z a-z 0-9 . _ -` and must not start with a dot; another name is logged as `bad picture name` and the line is
-skipped, before any key is pressed. Before the change the names in the stored scripts of the 13 maps were counted:
+skipped, before any key is pressed. Before the change the picture names in the privately stored scripts were counted:
 1678 names in 332 scripts, none outside the rule, and none in the repository's own scripts. A failed allocation now
 ends the driver with status 6 and the log line `out of memory`.
 
@@ -63,14 +66,16 @@ ends the driver with status 6 and the log line `out of memory`.
 - `crates/menu-launch/Cargo.toml` and every file under `crates/menu-launch/src/`.
 
 Two of these, the section and the `windows-sys` line, are more than MR2-R17 lists (MR2-E16). The script fails when a
-`build.rs` or a link would bring in code it does not see. What no digest of files can cover is the environment of the
-build, so the workflow refuses to build the shipped launcher when a variable that adds compiler flags or changes the
-release profile is set, and it prints the toolchain's versions.
+`build.rs` or a link would bring in code it does not see; since the review also on a `.cargo/config` or a
+`rust-toolchain` without `.toml`, which could be read in place of the hashed file. What no digest of files can cover is
+the environment of the build, so the workflow refuses to build the shipped launcher when a variable that adds compiler
+flags or changes the release profile is set, and it prints the toolchain's versions.
 
 ## The owner's answers to the seven questions
 
 The plan asked seven questions and went ahead on the recommended answer of each. On 2026-12-19 the owner answered "Yes,
-as recommended", to all seven. Every push, download and action on the Windows machine was still asked by name.
+as recommended", to all seven. Every push, download and action on the Windows machine was still asked by name, but for
+two, MR2-E41 and MR2-E44.
 
 1. **The lock's delta.** Two entries, the two new members, and nothing else. Answer: yes.
 2. **Where the unsafe module sits.** In the launcher's own crate, which links nothing of lazymkv's, so that the digest
@@ -165,7 +170,7 @@ SBRUN rc=N cause=WORD [call=NAME error=E | reason=WORD] seconds=S peak_mb=M left
 
 | `cause` | `rc` | What it means |
 |---|---|---|
-| `exit` | the program's own | the program ended by itself; `status=` is added from 0xC0000000 on |
+| `exit` | the program's own | the program ended by itself |
 | `refused` | 64 | an argument or a placement is refused, `reason=WORD`; nothing was made |
 | `folders` | 65 | a floor (`reason=space`, `reason=memory`), or a session's folder or file not made (`call=`) |
 | `setup` | 70 | the containment could not be set up, or a call failed after the run; `call=NAME error=E` |
@@ -173,9 +178,18 @@ SBRUN rc=N cause=WORD [call=NAME error=E | reason=WORD] seconds=S peak_mb=M left
 | `write` | 72 | ended at the write cap; `floor=1`: the free-space floor; `tree=1`: a tree too deep to count |
 | `memory` | 73 | ended at the commit floor |
 
-`program_rc=` is the program's own code when the launcher's verdict replaced it; `ran=1` says that the program ran
-before the launcher itself failed; `revoke=failed` says that a grant could not be taken away (the next launch's sweep
-tries again). The driver has exit codes of its own, so `cause` must be read, not `rc` alone.
+- **`program_rc=` without `ran=1`** is the program's own code, kept under a `write` verdict.
+- **`program_rc=` with `ran=1`** is the launcher's result before the launcher itself failed: the program's code, or 70
+  to 73.
+- **The absence of both does not say that the program did not run.** The row `cap.deep` printed `program_rc=0 tree=1
+  revoke=failed` without `ran=1`, and a failure while the launcher watches the program prints neither field.
+- **`revoke=failed`** says that a grant could not be taken away. The next launch's sweep tries again, and fails at the
+  same place while the session's folder is there (see "Known limits").
+- **`status=`** is added for any program code from 0xC0000000 on, also with `cause=write`.
+- **`reason=space` and `reason=memory`** come after the lock is taken, so `launch.lock` stays; no session folder is
+  made.
+
+The driver has exit codes of its own, so `cause` must be read, not `rc` alone.
 
 ### The words of `reason=`
 
@@ -252,9 +266,10 @@ The removal does not fail when the profile is gone already.
 ## The proof in CI
 
 **Before the first push,** on the development machine at `052d0d8`: the Windows type-check with no warning, for the
-normal build and for each of the six words; the self-tests of the three scripts (30, 20 and 22 passed); the workspace's
-tests, 5618 passed, 1 failed and 6 ignored. The one failure is a timing test of the platform crate, which this branch
-does not touch; run alone right after, that crate's 120 tests passed.
+normal build and for each of the six words; the self-tests of the three scripts (30, 20 and 22 passed; the first, the
+launcher's digest, has 32 cases since the review); the workspace's tests, 5618 passed, 1 failed and 6 ignored. The one
+failure is a timing test of the platform crate, which this branch does not touch; run alone right after, that crate's
+120 tests passed.
 
 | | First push | Second push | Third push |
 |---|---|---|---|
@@ -277,7 +292,8 @@ does not touch; run alone right after, that crate's 120 tests passed.
 
 **The try's answer.** The plan did not know whether a contained program can start on a hosted runner. It can, in all
 three runs, so both tables run there too. A hosted runner is started raised (`elevated=1`) and has no desktop session,
-so some rows are skipped there and required on the Windows machine.
+so some rows are skipped there and required on the Windows machine. In these three runs an answer `no` would have been
+recorded and the job would have stayed green; since the review it fails the job (MR2-E50).
 
 **The driver's new hash** came from the first run and was recorded in `packaging/tools.json` in the second push. The
 run on the second push, on another runner, built the same bytes. The two Java archives came back with step 1's values.
@@ -288,7 +304,8 @@ run on the second push, on another runner, built the same bytes. The two Java ar
    the trial's did, and on the runner that ended the contained process with 0xC0000008. It now asks Windows for the
    process's own list. `spawn.self` had no control, because the child wrote on the probe's own output; the child now
    gets no standard handles. `reg.makemkv` had no control, because the runner's user has no such key; the row now needs
-   the key and is skipped without it. The same commits record the built hashes.
+   the key and is skipped without it. The first run's third row without a control was `net.smb_pipe`
+   (`control=error/233`), as later in the first pair on the Windows machine. The same commits record the built hashes.
 2. **The three code scanning alerts** (`0949dd6`, `51e3405`). Each was a pointer that a Windows call fills and that is
    read only after a check for null: a false alarm, but the branch rule blocks a merge on it. The null case is now in
    the type, and the behaviour is unchanged.
@@ -308,6 +325,14 @@ The 14 skipped rows of the containment table are `setup.unraised`, `list.engine_
 `net.gateway_udp`, `reg.makemkv`, `clip`, `windows`, `winsta.private`, `screen`, `open.cdrom`, `info.makemkv`,
 `info.resolve_self`, `arg.short_name` and `left_out.station`; the Java table's one is `read.engine_dir`. All 15 ran on
 the Windows machine. In CI's Windows job, 5822 tests passed, none failed and 15 were ignored.
+
+**Since the review** the workflow is stricter, and no run of it has been made at the time of writing:
+
+- Each table is given the ids of the rows that may be skipped there (`--may-skip ID,ID,...`): the 14 and the one above.
+  A skip of any other row fails the table, and so does any skip when neither `--may-skip` nor `--require-all` is given.
+- A `contained=no` fails the build job. The try's line is kept as an artifact of its own, `menu-launch-try`.
+- A table without its `table.txt` fails the job.
+- The root `Cargo.toml` and `.gitattributes` are in the workflow's `paths`, so a change to either starts it.
 
 ## The proof on the Windows machine
 
@@ -367,9 +392,16 @@ The access entry (read and run, inherited) was then set with `icacls` on the two
 All four ended with exit code 0 and nothing on the error stream, with every row required (`--require-all`).
 
 **The one row without a control** is `net.smb_pipe`, in the first pair only: contained it was refused as it must be
-(`got=error/65+heard=0`), but the same step outside the containment failed too (`control=error/233`). The plan allows
-it. In the second pair its control worked and the row passed. `clip`, the other row the plan allowed to lack a control,
-had one in both.
+(`got=error/65+heard=0`), but the same step outside the containment failed too (`control=error/233`), because the
+probe's own helper dropped its client at once (mended since, C-M2 of the review). The plan allows it. In the second pair
+its control worked and the row passed. `clip`, the other row the plan allowed to lack a control, had one in both.
+
+`net.smb_pipe` and `read.unc` were judged by the plan's `refused|65`. Every run gave 65, and the judge now takes 65
+alone (MR2-E49), so the recorded results do not change.
+
+**What the network and broker rows met.** Every contained socket row stopped at error 10107: Winsock could not start or
+look up. `net.dnsapi` stopped at error 87. Every broker row stopped at `q=init`: COM could not start. So these rows show
+that the program gets nowhere, not what would have stopped it further on (see "What was not proven").
 
 **The ten report-only rows of the containment table.** They are judged by nobody; they say what the container meets.
 Both pairs gave the same but for a tenth of a second, and each is as the trial's notes have it.
@@ -413,7 +445,9 @@ Both pairs gave the same but for a tenth of a second, and each is as the trial's
 
 The replays' root was one folder, `%LOCALAPPDATA%\lazymkv-proof\replay\`, with `bin\` and `menu-runtime\` beside
 `disc\` and `run\` (question 5). d08's kept files, its key map and its scripts were staged as one archive of 124 files,
-all read back equal, and a third access entry was set on the root's `menu-runtime\`.
+all read back equal, and a third access entry was set on the root's `menu-runtime\`. The replay tool came from CI: on
+the owner's yes the artifact `menu-tools-windows` of run 50700637191 was downloaded. Its `lazymkv-dev.exe` is 27,822,592
+bytes, SHA-256 `08c2e882e4362e66718f7622535473664b424062bc80dd41a30f04c56db41141`; the artifact holds no checksum file.
 
 - One session first (`--only play`): `play equal runs=1 seconds=32.8`, `REPLAY ok entries=1 equal=1`. It was read whole:
   the log names Java 1.8 (25.471-b09) and ends `closed`, and `stdout.txt` holds the three preparations' lines.
@@ -484,6 +518,18 @@ S9, the teardown, has its own section below.
 
 ## What was not proven
 
+- **The container's network filter and the brokers themselves.** In every run each contained socket row stopped at
+  10107, before a socket could be used, and each broker row at `q=init`, before a broker could be asked. No packet was
+  refused by the filter, and no broker refused a request. What does guard the network is what the `token` row shows: the
+  process is in a container that has no capability at all (`appcontainer=1 capabilities=0`), so none for the network.
+  Native code that talks to the socket driver without Winsock was not tried.
+- **Rows without a control that an ordinary, not raised user is refused too:** `open.volume`, `write.c_root`,
+  `read.unc`, and `write.programs` and `write.programs_java` where the programs' folder is closed to users, as under
+  Program Files. On the Windows machine their pass says nothing about the container.
+- **Handles of other kinds.** `handles n=0` counts file kinds only (disk, character, pipe), not sections, processes or
+  registry keys.
+- **A file the program itself made, run as a program.** `load.session_image` loads a file that the table placed, which
+  the access list refuses already (see "Known limits").
 - **Peak memory of a disc's session.** The replay command does not keep the launcher's line (MR2-R16). The trial's cap
   of 1024 MiB stands.
 - **A session's exit code** in the replays (above).
@@ -494,22 +540,158 @@ S9, the teardown, has its own section below.
 - **An installer's folders.** The programs were unpacked over a raised connection and the work folders made by the
   user; how a release's own installation sets them up is not shown (MR2-E37).
 - **A running Edge or Chrome browser** in the same sign-in (the station's name, above).
-- **A launch after a tree too deep, with the tree still there.** The table takes it away first. By the code, the sweep
-  of `WORK\disc` and `WORK\run` then fails too (`walk_depth`), and so does every launch until the tree is gone.
-- **A folder whose names differ only by letter case.** The launcher opens names without regard to case; no test makes
-  such a folder.
+- **A launch or a removal after a tree too deep, with the tree still there.** The table takes the tree away first. What
+  the code does then is under "Known limits".
+- **A folder whose names differ only by letter case.** The launcher opens names, those of a listing too, without regard
+  to case, so it could open one of the two twice and miss the other. No test makes such a folder. On an ordinary
+  machine a contained program cannot make one (from memory).
 - **The three unit tests of the station in CI.** They return early when the session refuses a station, and the log of a
   passing test does not say whether they did. The launcher does make stations on a hosted runner, in the tables' job.
 - **The seconds at a normal priority.** The runs had Task Scheduler's default priority, below normal, as the trial's
   had (MR2-E32).
 - **The staged inputs after the runs.** They were read back when staged and not hashed again before the teardown
   (MR2-E45).
+- **The changed probe on the Windows machine.** The review's fixes came after that proof (see "The review before the
+  merge").
 
-Known limits of the table's redaction: it ignores letter case for ASCII only, and a private value that equals a word of
-the table's own lines would change a verdict. In the files fetched from the table runs, the machine's user and host
-names and the values file's two private names were counted: none was found.
+Known limits of the proof's programs:
 
-## Rulings made while building (MR2-E1 to MR2-E48), not yet ruled on by the owner
+- The table's redaction ignores letter case for ASCII only. A private value that equals a word of the table's own lines
+  would change a verdict; one equal to `floor`, `tree`, `program_rc` or `ran` can turn it toward a pass.
+- The probe's catch for a panic cannot cover an abort. No line is printed then, so the row fails.
+- The Java table's `hello` would fail on a profile path outside ASCII: only a space and `%` are encoded.
+- The Java table's `write.programs` leaves its file behind if the write succeeds, which only a broken containment
+  allows.
+- The Java table's `exec.cmd` passes for any exception, so also for one raised after a child had started.
+- The runtime's settings file gains the test programs' lines.
+
+In the files fetched from the table runs, the machine's user and host names and the values file's two private names were
+counted: none was found.
+
+## Known limits of the launcher
+
+The review found these by reading. None is a way out of the containment, and none is mended in this step: a change to
+the launcher's source moves its digest, and the proof is of this one (MR2-E51). "From memory" marks what rests on
+knowledge of Windows and was not tried.
+
+- **What a program leaves can be reached by a later session** (A-I1). The removal takes off only the container's own
+  plain entries. A contained program can give a file or a folder that it makes a list of its own, and three kinds are
+  left standing: an entry for `S-1-15-2-2` (all restricted packages), an entry for the container in one of the object
+  kinds, and no list at all. A later contained session can then open that object, and leave data there. The reach is
+  only what the program made in its own session folder. The trial's launcher did the same.
+- **One session can stop every later launch, and the removal, until its folder is deleted** (B-I1, A-M1). The sweep
+  ends at the first folder that it cannot walk. That is a tree deeper than the walk goes (`walk_depth`), or a folder
+  whose list denies the user, for which a plain deny entry is enough (from memory). Every later launch then answers
+  `cause=setup`, for every disc. The removal walks first and stops at the same folder, so it leaves the profile behind.
+  It fails closed.
+- **"No file of the session folder can be run" rests on one setting for a file that the program made** (A-M2). Its
+  list can carry the right to run it. What refuses the load is then only the ban on images with a low label, which the
+  launcher sets and reads back before the program is resumed. No row tries it.
+- **One launch at a time is per work folder, but the container is one per user** (A-M3). With two work folders only the
+  station's name, one per sign-in, stops the second launch. The same user signed in twice could run two contained
+  programs at once, and each could reach the other's folders.
+- **The launcher's time outside its own cap** (B-M2): up to 30 s for the station's name, about 30 s to end the job and
+  the process, and the sweep and the removals, which have no bound and grow with every session that is kept.
+- **A path that is too long for Windows but under 1024 characters is accepted** (B-M3). For the working folder Windows'
+  limit is about 260 (from memory). It fails late, after the grants, as `call=CreateProcessAsUserW`.
+- **A `;` in the programs' folder or in Java's home is accepted** (B-M4) and splits `PATH` and the driver's class path.
+  Java then does not start, and the cause is not said. The containment is the same.
+- **The command line's limit is one unit too high** (B-M5): 32,768 with the ending zero, where Windows takes 32,767
+  (from memory). At exactly that length the launch fails after the grants.
+- **The removal needs the work folder** (B-M7). When it was deleted first, the answer is `call=missing` and the profile
+  stays.
+- **A failure while the launcher watches the program does not say that it ran** (B-M10): `rc=70 cause=setup call=...`
+  without `ran=1`.
+- **An argument that is not valid Unicode after `--setup` or `--teardown`** gets a run's line (B-M11; above).
+- **A Windows device name is taken as a picture's name** (E-M4, MR2-E15), and that picture is lost.
+
+Smaller points for the next change of the launcher's source: `WORK\run` is opened a second time by its name for a
+session two parts deep (A-M5); a comment in `walk.rs` says that nothing contained runs during a removal, which is not so
+after `job_not_empty` (A-M6); three error answers are named or coded unlike the others (A-M7, A-M8, A-M10); the check of
+the child ban reads one bit only (A-M9); a session folder used a second time meets three untested answers, all of which
+fail closed (A-M11); and `sid.rs` reads one pointer without a check for null.
+
+**Four of these deserve one try on a Windows machine before a release:** the three kinds of list (A-I1), a plain deny
+entry (A-M1), a file that the program made with the right to run it (A-M2), and a folder that also takes the owner's
+own rights away, which an ordinary delete may fail on too (B-I1's second form).
+
+## The review before the merge
+
+The whole branch was read once more at `d445b3d`, in five areas: the launcher's unsafe module, call by call against the
+trial's C and the design's part 13 (A); the launcher's logic (B); the probe (C); the tables (D); the scripts, the
+workflow, the driver's changes and the Java probe (E). **No way out of the containment was found in any area.**
+
+| Area | Critical | Important | Minor |
+|---|---|---|---|
+| A | 0 | 1 | 11 |
+| B | 0 | 1 | 11 |
+| C | 1 | 4 | 9 |
+| D | 1 | 3 | 8 |
+| E | 0 | 3 | 7 |
+
+C's critical finding and D's are the same one, and some of the others overlap too.
+
+**What was found:**
+
+- **C1 (critical).** `broker.shell` could pass after the shell did start a process: an error of a later step counted as
+  a refusal. No kept run holds such a line; all of them stopped at `q=init`.
+- **A-I1** and **B-I1.** See "Known limits": a program's own access lists, and a session that stops every later launch.
+- **C-I1.** The socket rows end before a socket is used, and the line did not name the step.
+- **C-I2, D-I1.** Rows that take any error also took the probe's own faults. A panicked probe would have passed 12 rows.
+- **C-I3.** `broker.shell` stopped when COM was refused and never made the shell call that it is named for.
+- **C-I4.** `read.unc` and `net.smb_pipe` also took error 5, which can be the file server's own answer.
+- **D-I2.** Answers that mean the packet got through (10061, 11001, 11004, 9003, 9501) counted as blocked.
+- **D-I3, E-I2.** On the hosted runner any row could turn into a skip and the job stayed green.
+- **E-I1.** A failure of the launcher's own checks was read as "this runner cannot contain": green, with both tables
+  skipped.
+- **E-I3.** The root `Cargo.toml` and `.gitattributes`, on which the launcher's digest rests, did not start the
+  workflow.
+
+**What was changed,** in four commits:
+
+- **`5af2e15`, the probe and the judge.** The shell verb goes on after a refused COM, and once the shell call has
+  succeeded no answer of it can pass (C1, C-I3). The socket verbs name their step, `q=start`, `q=lookup` or `q=socket`
+  (C-I1). A probe's own fault is `got=panic` and fails (C-I2, D-I1). 10061, 10054, 11001 and 11004 fail the network
+  rows, and 9001 to 9999 fail `net.dnsapi` (D-I2). `read.unc` and `net.smb_pipe` pass on 65 only (C-I4). `--may-skip`
+  is new, `judge` takes it and `--require-all`, and a skipped row says what it lacked (D-I3, E-I2, D-M7). `clip` needs
+  `n=0` (C-M4), `cap.deep` needs `tree=1` with a `write` verdict (D-M2), and a launcher's exit code must equal its
+  line's `rc=` (D-M3). The pipe helper holds its client for 500 ms (C-M2). C-M1, C-M8, C-M9 and D-M4 are met too.
+- **`4a664af`, the launcher's tests.** Three ways to exit code 65 (`reason=memory`, `call=session_entry_not_a_folder`,
+  `call=stdout_txt_not_plain`; B-M8), and Java's home inside `WORK\disc` and `WORK\run` (`reserved`).
+- **`cc01942`, the digest's script.** The two refusals named above (E-M3) and its header (E-M6).
+- **`b73bace`, the workflow.** What "The proof in CI" says under "Since the review" (E-I1, E-I2, E-I3, E-M5).
+
+**The digests did not move.** Before and after the four commits the launcher's is
+`c4a59e6b1a180f97a69cce08f486e3336218c69144d4b3c2b5cfbdd1d7f95134` and the menu runtime's
+`62f2a6b80b28c53a09771c8c18b501bf6b1f2f00ebbcbfba6f082f5057676131`.
+
+**The kept runs, judged again.** The new judge read the six kept raw files, the four of the Windows machine and the two
+of the hosted runner on `d445b3d`. **No row's verdict changed,** and all six `TABLE` lines equal the kept ones:
+
+| Kept run | Pass, fail, no control, report, skip | Judged with | Exit code |
+|---|---|---|---|
+| First pair, containment | 111, 0, 1, 10, 0 | `--require-all` | 0 |
+| Second pair, containment | 112, 0, 0, 10, 0 | `--require-all` | 0 |
+| First pair, Java | 18, 0, 0, 3, 0 | `--require-all` | 0 |
+| Second pair, Java | 18, 0, 0, 3, 0 | `--require-all` | 0 |
+| Hosted, containment | 100, 0, 0, 8, 14 | the workflow's 14 ids | 0 |
+| Hosted, Java | 17, 0, 0, 3, 1 | `read.engine_dir` | 0 |
+
+Only words differ: `want=65`, `clip`'s `n=`, and what a skipped row lacked. Without a list the hosted containment run
+exits 1, as it now must.
+
+**What the Windows machine's proof covers after the fixes:**
+
+- The launcher is the proven one, and so are the driver and the two Java archives.
+- The probe and the judge changed after the proof. The raw files hold the old probe's lines, so judging them again tests
+  the judge's new rules and not the new probe.
+- The new probe's behaviour will be shown by the hosted runner alone, in the run on the pushed head. **That run had not
+  been made when this was written.** On the development machine the tests of both crates pass (95 and 3 of the proof's,
+  40 of the launcher's) and the Windows type-check gives no warning; none of the new Windows code had been run.
+- The hosted runner skips the 14 containment rows and the one Java row named in "The proof in CI". Of the changed rows
+  these are `net.gateway`, `net.gateway_udp`, `clip` and `screen`: their new behaviour is shown nowhere yet.
+
+## Rulings made while building and reviewing (MR2-E1 to MR2-E62), not yet ruled on by the owner
 
 Each is the builder's, as built, with its reason and what it costs if wrong. The owner has not ruled on any of them in
 words; where the owner said something near to one, the ruling says so.
@@ -518,19 +700,19 @@ words; where the owner said something near to one, the ruling says so.
 
 - **MR2-E1 (line ends).** `.gitattributes` keeps the launcher digest's inputs at LF on every checkout. Why: a Windows
   checkout would otherwise give another digest. Cost: one more file touched than the plan lists.
-- **MR2-E2 (three lines of `lib.rs`).** Task 2 adds its three `mod` lines there; the plan's file list forgot it. Cost:
-  none.
-- **MR2-E3 (the environment's request).** It holds the session, the programs' folder, Java's home and Windows' folder:
-  the four values the plan's own test names. Cost: none.
-- **MR2-E4 (`left_out` from the start).** The outcome has that field from Task 2 on, since that task's test needs it.
+- **MR2-E2 (three lines of `lib.rs`).** Task 2 adds its three `mod` lines there. Why: the plan's
+  file list forgot it. Cost: none.
+- **MR2-E3 (the environment's request).** It holds the session, the programs' folder, Java's home and Windows' folder.
+  Why: these are the four values that the plan's own test names. Cost: none.
+- **MR2-E4 (`left_out` from the start).** The outcome has that field from Task 2 on. Why: that task's test needs it.
   Cost: none.
 - **MR2-E5 (where the Windows tests are).** Tests that need the private module are unit tests inside the crate;
   `tests/walk.rs` is not made. Why: the module is private and stays so. Cost: test code under `src/` moves the digest,
   as MR2-R17 says already.
 - **MR2-E6 (tests in a test build).** All tests but `a_test_build_under_the_real_name_refuses` are left out of a test
-  build, which refuses to run under cargo's name for it. Cost: none.
-- **MR2-E7 (the Java host's class path).** It is `LIBBLURAY_CP` and `menu-jprobe.jar`; the launcher sets that variable.
-  Cost: the host does not run outside the launcher unless the variable is set by hand, which the controls do.
+  build. Why: such a build refuses to run under cargo's name for it. Cost: none.
+- **MR2-E7 (the Java host's class path).** It is `LIBBLURAY_CP` and `menu-jprobe.jar`. Why: the launcher sets that
+  variable. Cost: the host does not run outside the launcher unless the variable is set by hand, which the controls do.
 - **MR2-E8 (stray files).** The launcher's digest lists `src/` itself, and fails when a git checkout holds untracked
   files there. Why: such a file would be compiled unseen. Cost: an editor's backup file fails the script, loudly.
 - **MR2-E9 (the length of the driver's arguments)** is checked while the command line is read, before the folders; the
@@ -562,7 +744,7 @@ words; where the owner said something near to one, the ruling says so.
   fails the run.
 - **MR2-E19 (when the try says no).** Only Windows refusing a call of the containment is the answer no; every other
   outcome that is not yes fails the job. Why: a mistake of the workflow's must not be published as "this runner cannot
-  contain". Cost: a first run could fail loudly instead of saying no.
+  contain". Cost: a first run could fail loudly instead of saying no. **Replaced by MR2-E50.**
 
 **The three fixes after the first runs**
 
@@ -616,16 +798,17 @@ words; where the owner said something near to one, the ruling says so.
 - **MR2-E39 (the twelve discs' folders are made on the development machine),** from the working copies that agent mode's
   fourth step replayed. Why: d08's folder made again that way equals the one that had passed. Cost: they are not what a
   rip job's own copy made on Windows.
-- **MR2-E40 (a dropped connection is taken up again)** instead of the run being given up. Why: a disc's run can take
-  over an hour. Cost: such a run is not looked at for idleness again.
+- **MR2-E40 (a dropped connection is taken up again)** instead of the run being given up. Why: a disc's run is long; the
+  ruling reckoned with up to 50 minutes, and d06 took 65. Cost: such a run is not looked at for idleness again.
 - **MR2-E41 (the 333 sessions' logs were fetched under the run's yes),** though the question did not name the fetch.
   Why: the sessions are checked from the copies, and the logs must be fetched before anything is deleted. Cost: an
   archive of 35 MB was written on the machine without being named.
 - **MR2-E42 (the check of standard output)** is "the three preparations' lines, then nothing but empty lines". Why:
   seven discs' programs print empty lines. Cost: none; printed words would still show.
 - **MR2-E43 (the early-ended session counts as `equal`),** as the command counts it, is told as it is, and was not
-  played again unasked. Why: the plan's pass is the command's last line, and the effect was complete. Cost: if the
-  launcher did end it, the proof's line hides that; the three earlier cases with the trial's launcher speak against it.
+  played again without a word from the owner. Why: the plan's pass is the command's last line, and the effect was
+  complete. Cost: if the launcher did end it, the proof's line hides that; the three earlier cases with the trial's
+  launcher speak against it.
 - **MR2-E44 (the Application log was read),** only read. Why: to tell a fault from an ordinary end. Cost: a read on the
   machine that no question named.
 - **MR2-E45 (what the last read-back hashed):** the outputs, not the staged inputs, and the conductor's own small files
@@ -637,6 +820,46 @@ words; where the owner said something near to one, the ruling says so.
 - **MR2-E48 (the rest of the session folders was deleted unfetched),** the early-ended session's cache among it. Why:
   the plan names three files a session, and the cache is a copy of the disc's own archives. Cost: the early end cannot
   be looked at further from this run's files.
+
+**The review before the merge**
+
+- **MR2-E49 (`read.unc` and `net.smb_pipe` pass on 65 only).** The plan said `refused|65`. Why: error 5 can be the file
+  server's own answer to a user who is not raised, and every run showed 65. Cost: a machine where the containment
+  answers 5 fails the row, loudly.
+- **MR2-E50 (the try's `contained=no` fails the build job).** It replaces MR2-E19 and departs from the plan, which
+  records the answer and does not fail. Why: the hosted runner's answer is known to be yes, and a no would let a broken
+  launcher skip both tables with a green run. Cost: a runner image that truly refuses turns the workflow red until the
+  owner relaxes it.
+- **MR2-E51 (the fixes change no input of either digest).** B-I1, B-M3 to B-M6, B-M10, B-M11, E-M2 and E-M4 are written
+  down as known limits and carried to step 3. Why: the proof is of this digest and is torn down, and none of these is a
+  way out. Cost: step 2 merges a launcher in which one hostile session stops every later launch, and leaves the profile
+  at the removal, until its folder is deleted. The owner can have it mended now, at the price of a moved digest and a
+  repeated proof.
+- **MR2-E52 (the fixes were made by a fresh worker),** not by the one who had built the tasks. Why: the work is defined
+  by the review's reports. Cost: the code was read anew.
+- **MR2-E53 (skips are bound by a list of row ids),** `--may-skip`, not by comparing counts. Why: a count can stay equal
+  while another row skips. Cost: one more option to maintain.
+- **MR2-E54 (left as they are):** C-M5, C-M6, C-M7, D-M6, D-M7, D-M8, E-M1, E-M7, and every earlier minor that a
+  reviewer marked "may stay". Why: none turns a failing row into a pass or opens the containment. Cost: small defects
+  stay. E-M1 is that actions are pinned by tag, not by hash, as in the whole repository. D-M7 was met after all, by
+  the new options of `judge`.
+- **MR2-E55 (without `--may-skip` or `--require-all` any skip fails the table).** Why: a forgotten option then shows.
+  Cost: a table run by hand on a lesser machine exits 1 until its rows are listed.
+- **MR2-E56 (`--may-skip` with `--require-all`, an id twice or an empty id is a usage refusal).** Why: they contradict
+  each other or are typing mistakes. Cost: a caller that builds its list carelessly gets exit code 2.
+- **MR2-E57 (a listed row that did not skip is no failure).** Why: a runner that gains a drive should not turn red.
+  Cost: a list can go stale unseen.
+- **MR2-E58 (an empty address list is `error 0 q=lookup`),** which the judge reads as `panic`. Why: 0 is the lookup's
+  real code, and nothing was tried. Cost: such a run fails the row instead of passing it.
+- **MR2-E59 (a failed close after `udp`, `udpask` or `listen` did its work is `ok ... q=close`).** Why: the work was
+  done, and a close must not hide it. Cost: none seen.
+- **MR2-E60 (`clip`'s failed close is `error <code> q=close`),** which fails the row. Why: the clipboard had been
+  opened. Cost: a rare fault of Windows there fails a table.
+- **MR2-E61 (the try's line is an artifact of its own, `menu-launch-try`).** Why: the programs' artifact is made before
+  the try and must hold exactly ten files and `SHA256SUMS`. Cost: one more small artifact; after a refused set-up it
+  holds the set-up's line.
+- **MR2-E62 (the job's output `contained` stays),** although no job reads it now. Why: the answer is kept in the output,
+  as the fixes' brief asks. Cost: one output that nothing uses.
 
 ## The teardown (S9)
 
@@ -670,8 +893,19 @@ The fetched outputs and logs are kept privately, outside the repository.
   line but the `ok` one as a failure (MR2-E14).
 - **A launch can wait up to 30 s** for the station's name before it starts or fails (MR2-E25). That wait is not in the
   line's `seconds=` and not under the time cap.
-- **A session that leaves a tree too deep** (`call=walk_depth`, `revoke=failed`) must have its folder removed before the
-  next launch: by the code, the sweep stops at the same tree. The table shows the first half, not the second.
+- **A session folder is never reused and never trusted,** and is deleted before the next contained program starts
+  (A-I1): what a program left there can be open to a later one.
+- **After `revoke=failed` the caller deletes that session folder before the next launch,** and has words for a folder
+  that it cannot delete (B-I1, A-M1). Until then every launch fails, and the removal leaves the profile.
+- **One work folder per user** (A-M3): the lock is the work folder's, the container is the user's.
+- **The runner keeps four fields of the line** (B-M1): `rc`, `cause`, `left` and `seconds`. It drops `call`, `error`,
+  `reason`, `revoke`, `left_out` and the rest, so every fault is only `setup 70`. Step 3 keeps these, and takes a line
+  with `left_out=` as not run.
+- **The runner's grace of 60 s** (B-M2) can be shorter than the launcher's time outside its cap. Past it the runner ends
+  the launcher: safe, but the result is lost as `killed`. Step 3 sizes the grace or removes old sessions.
+- **The removal needs the work folder** (B-M7): when it is gone, `lazymkvctl` makes it and then calls the removal.
+- **An over-long path or a `;`** in the programs' folder or Java's home (B-M3, B-M4) is better refused by the caller,
+  since the launcher fails late or without a clear cause.
 - **The tests' stand-in runtime** knows none of the three new options. It needs them only if step 3 starts it through
   the v2 form.
 - **The replay command** keeps neither the launcher's line nor a session's exit code or cause, so peak memory and an
@@ -687,11 +921,16 @@ For step 4:
 - `menu-launch.yml` calls `menu-runtime.yml`. A workflow that calls both in one run would meet the artifact name
   `menu-runtime-windows-x64` twice.
 - In a test build only `--test program` may be run; the unit tests check whole lines of the real build.
+- The four tries on a Windows machine at the end of "Known limits" come before a release.
 
 **Open with the owner:**
 
-- The rulings MR2-E1 to MR2-E48. Three of them change something the plan had said: MR2-E11 (no entry limit on the
-  access-list walks), MR2-E16 (two more inputs in the digest) and MR2-E25 (the wait for the station's name).
+- The rulings MR2-E1 to MR2-E62. Three that change the product or its digest against the plan: MR2-E11 (no entry limit
+  on the access-list walks), MR2-E16 (two more inputs in the digest) and MR2-E25 (the wait for the station's name). Four
+  that change the tests or the proof against it: MR2-E5, MR2-E38, MR2-E49 and MR2-E50.
+- Whether the launcher's known limits are mended now, at the price of a moved digest and a repeated proof, or with the
+  next change of its source (MR2-E51).
+- Actions pinned by hash instead of by tag, in all workflows of the repository (E-M1).
 - Whether a running Edge or Chrome browser in the same sign-in holds the station's name. If one does, no session starts
   while it runs.
 - The driver's early end, 1 of 355 sessions here and 3 of 5,375 logs before, whose cause was not found.
