@@ -9,9 +9,12 @@
 # across the boundary of two files moves it; the launcher's dependency on another windows-sys moves it; tools whose
 # output ends in CRLF (carriage return, line feed) leave it as it is; a missing input, a lock entry not found, a
 # windows-sys version that cannot be decided, a missing or empty src/ make the script exit 1 with a message naming
-# what is wrong and print nothing on standard output; in a git tree a file under src/ that is untracked or ignored
-# fails the script, naming the file, and passes once it is tracked; the last case runs the script on the real tree
-# and checks only the form and that two runs agree.
+# what is wrong and print nothing on standard output; the root Cargo.toml's [workspace.package] and windows-sys line
+# move it and another workspace dependency does not; a missing one of the two, a windows-sys line over several lines
+# and a build.rs are refused; a file name with a space counts; a symbolic link under src/ is refused; an argument is a
+# usage error; a .cargo/config and a rust-toolchain without .toml are refused; in a git tree a file under src/ that is
+# untracked or ignored fails the script, naming the file, and passes once it is tracked, and a .git that git cannot
+# read fails it; the last case runs the script on the real tree and checks only the form and that two runs agree.
 # Needs bash, awk, find, sort, wc, tr, sed, and sha256sum or shasum; the git cases need git on PATH and are skipped
 # with a note on standard error when it is not.
 # Prints "menu-launch self-test: <n> passed" and exits 0 when every case passes; else prints
@@ -407,9 +410,19 @@ bash "$digest_script" extra >"$work/out" 2>"$work/err" || status=$?
 [ "$status" -eq 2 ] || fail_case "an argument gave exit $status, not 2"
 passed=$((passed + 1))
 
-# 27 and 28 (and 29). In a git tree a file under src/ that is untracked, or ignored, fails the script and the message names
-# it; tracked, it passes. Only git's own init and add run, in the temporary folder, and they read no identity, so
-# nothing of the user's git configuration is used or changed.
+# 27. A .cargo/config is refused, naming it: cargo would read it in place of the config.toml the digest holds.
+fresh_tree; printf '[build]\n' > "$tree/.cargo/config"
+refused "with a .cargo/config beside config.toml" ".cargo/config exists"
+passed=$((passed + 1))
+
+# 28. A rust-toolchain without .toml is refused, naming it: rustup would read it in place of rust-toolchain.toml.
+fresh_tree; printf '1.99.0\n' > "$tree/rust-toolchain"
+refused "with a rust-toolchain beside rust-toolchain.toml" "rust-toolchain exists"
+passed=$((passed + 1))
+
+# 29 and 30. In a git tree a file under src/ that is untracked, or ignored, fails the script and the message names it;
+# tracked, it passes. Only git's own init and add run, in the temporary folder, and they read no identity, so nothing
+# of the user's git configuration is used or changed.
 if command -v git >/dev/null 2>&1; then
   fresh_tree
   git -C "$tree" init -q . || fail_case "git init failed"
@@ -430,14 +443,14 @@ if command -v git >/dev/null 2>&1; then
   digest_ok
   passed=$((passed + 1))
 
-  # 29. A .git entry that git cannot read makes the script fail rather than skip the check; a tree without any .git
+  # 31. A .git entry that git cannot read makes the script fail rather than skip the check; a tree without any .git
   # entry (all the cases above) is checked by no git.
   fresh_tree
   printf 'garbage, not a gitfile\n' > "$tree/.git"
   refused "with an unreadable .git file" "git"
   passed=$((passed + 1))
 else
-  echo "menu-launch self-test: git is not on PATH, the two git cases are skipped" >&2
+  echo "menu-launch self-test: git is not on PATH, the three git cases are skipped" >&2
 fi
 
 # The last case: the real tree. Only the form and the agreement of two runs are checked, never the digest's value.

@@ -24,8 +24,10 @@
 # So a change to any one of them changes the digest, which un-verifies a recorded build; since each item carries its
 # name and length, bytes moved from one item into the next change it too. Nothing else is an input: not the tests under
 # crates/menu-launch/tests/, not another crate, not another package's lock entry, not a [profile.dev...] section.
-# crates/menu-launch/build.rs is refused (cargo would run it unseen and the list has no place for it), and so is a
-# symbolic link or anything but a regular file or a folder under src/ (cargo would compile what a link points to).
+# crates/menu-launch/build.rs is refused (cargo would run it unseen and the list has no place for it), and so are a
+# .cargo/config and a rust-toolchain without .toml (cargo and rustup read each of them in place of the .toml file that
+# is an input), and a symbolic link or anything but a regular file or a folder under src/ (cargo would compile what a
+# link points to).
 # A missing input, a lock entry that is not found (or found twice), a windows-sys version that cannot be decided and a
 # src/ with no file are failures, never an empty item. Inside a git work tree (and with git on PATH) a file under src/
 # that is untracked or ignored is a failure too, naming it, so that a stray file cannot slip into a digest unseen;
@@ -65,6 +67,10 @@ done
 
 [ ! -e "$root/crates/menu-launch/build.rs" ] \
   || fail "crates/menu-launch/build.rs exists: cargo would run it unseen, and the digest has no place for it"
+[ ! -e "$root/.cargo/config" ] \
+  || fail ".cargo/config exists: cargo would read it in place of .cargo/config.toml, and the digest has no place for it"
+[ ! -e "$root/rust-toolchain" ] \
+  || fail "rust-toolchain exists: rustup would read it in place of the .toml, and the digest has no place for it"
 
 # In a git work tree no file under src/ may be untracked or ignored (files are listed, names relative to ROOT). A tree
 # with no .git entry (a made-up one) or no git on PATH is not checked; a .git that git cannot read is a failure.
