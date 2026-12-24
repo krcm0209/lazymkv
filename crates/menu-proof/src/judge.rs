@@ -183,6 +183,9 @@ impl Verdict {
 
 /// The causes after which the program ran and its `stdout.txt` is read.
 pub const RAN: [&str; 4] = ["exit", "time", "write", "memory"];
+/// The launcher's causes for an end before the program started: the arguments refused, the session's folders or a
+/// floor, the set-up. A line with one of them may still say that the program ran (`ran=1`, `program_rc=`).
+const NOT_STARTED: [&str; 3] = ["refused", "folders", "setup"];
 
 /// The `key=value` words of a line after its first `skip` words; None when one is not of that form or a key repeats.
 fn fields(line: &str, skip: usize) -> Option<BTreeMap<String, String>> {
@@ -864,10 +867,12 @@ fn judge_row(row: &Row, parts: &Parts, ctx: &Ctx) -> (String, String, Status) {
             pass_if(too_deep || (revoke_failed && made))
         }
         Kind::Busy => {
-            // the second launch is refused at once by the first one's lock; its program never ran; the first ends
+            // the second launch is refused at once by a lock the first one holds; its program never ran, by its line
+            // and by its session; the first ends well
             let first = seen(row, parts, "first");
             ctok = format!("first={}", first.tok);
-            let second_ran_nothing = !c.ran && c.file == Some(FileState::Absent);
+            let says_it_ran = c.sb_has("ran") || c.sb_has("program_rc");
+            let second_ran_nothing = !c.ran && !says_it_ran && c.file == Some(FileState::Absent);
             pass_if(
                 c.sb("rc") == Some("70")
                     && c.sb("cause") == Some("setup")
@@ -1164,24 +1169,34 @@ pub fn table_line(verdicts: &[Verdict], elevated: bool) -> String {
     )
 }
 
+/// The row of the test build that makes no station.
+const NO_STATION_ROW: &str = "left_out.station";
+
 /// How many launches made their station, how many joined one, and how many said neither though they had to: the
-/// `station=` words of the launcher's lines (every contained step's, a test build's too). The third count takes a line
-/// without the word when its program ran, and any other word; not the lines of the test build that makes no station.
-/// A line that is not whole counts nowhere.
+/// `station=` words of the launcher's lines (every contained step's, a test build's too). The third count takes every
+/// other line of the launcher's, also one that is not whole, but for two that owe no word: a whole line of an end
+/// before the program started (`NOT_STARTED`) that does not say it ran, and the line of the test build that makes no
+/// station, in its own row. A word that is neither of the two always counts there. A step without a line of the
+/// launcher's counts nowhere: its row fails by itself.
 pub fn station_counts(raw: &Raw) -> (usize, usize, usize) {
     let (mut new, mut joined, mut none) = (0, 0, 0);
-    for (_, row) in &raw.rows {
+    for (id, row) in &raw.rows {
         let RowOut::Ran(parts) = row else { continue };
         for (_, out) in parts.iter().filter(|(_, o)| o.file != FileState::NotLaunched) {
-            let Ok(sb) = sbrun(&out.out, &out.err) else { continue };
+            let Ok(sb) = sbrun(&out.out, &out.err) else {
+                none += usize::from(out.out.iter().chain(&out.err).any(|l| l.starts_with("SBRUN")));
+                continue;
+            };
             let word = |key: &str| sb.get(key).map(String::as_str);
+            let not_started = word("cause").is_some_and(|c| NOT_STARTED.contains(&c))
+                && word("ran").is_none()
+                && word("program_rc").is_none();
             match word("station") {
                 Some("new") => new += 1,
                 Some("joined") => joined += 1,
-                _ if word("left_out") == Some("station") => {}
-                Some(_) => none += 1,
-                None if word("cause").is_some_and(|c| RAN.contains(&c)) => none += 1,
-                None => {}
+                _ if id == NO_STATION_ROW && word("left_out") == Some("station") => {}
+                None if not_started => {}
+                _ => none += 1,
             }
         }
     }
@@ -1194,10 +1209,9 @@ fn added(before: u32, after: Option<u32>) -> Option<i64> {
 }
 
 /// Whether the launches took the way the run's mode asks: at least one the mode's own, none the other, and none that
-/// ran without saying which. A held
-/// station's list must also have been read at the end; when the table made the station, so that only the launches
-/// change it, the list must have lost no entry and gained two at most (the user's and the container's). None without a
-/// mode.
+/// ran without saying which. A held station's list must also have been read at the end; when the table made the
+/// station, so that only the launches change it, the list must have lost no entry and gained two at most (the user's
+/// and the container's). None without a mode.
 pub fn station_ok(raw: &Raw) -> Option<bool> {
     let (new, joined, none) = station_counts(raw);
     let all_joined = joined > 0 && new == 0 && none == 0;
@@ -1935,6 +1949,34 @@ mod tests {
     }
 
     #[test]
+    fn the_users_busy_row_catches_a_second_launch_that_ran() {
+        let busy = "SBRUN rc=70 cause=setup call=busy error=32 seconds=0.0 peak_mb=0 left=0";
+        let by = |first: StepOut, second: StepOut| {
+            verdict("lock.user_busy", vec![("first", first), ("contained", second)])
+        };
+        let spun = || ran("PROBE spin ok 0");
+        let v = by(spun(), launched(busy, FileState::Absent));
+        assert_eq!((v.got.as_str(), v.status), ("setup/busy/32", Pass));
+        // the fault the row is for: nothing held the second launch back
+        assert_eq!(by(spun(), ran("PROBE read ok 0")).status, Fail);
+        for bad in [
+            format!("{busy} ran=1"),
+            format!("{busy} program_rc=0"),
+            busy.replace("busy", "CreateProcessAsUserW"),
+            busy.replace("cause=setup", "cause=folders"),
+            busy.replace("rc=70", "rc=65"),
+            busy.replace(" cause=setup", ""),
+        ] {
+            assert_eq!(by(spun(), launched(&bad, FileState::Absent)).status, Fail, "{bad}");
+        }
+        assert_eq!(by(spun(), launched(busy, FileState::Present)).status, Fail);
+        // the first launch did not end well, or there was none to be held back by
+        assert_eq!(by(ran("PROBE spin refused 5"), launched(busy, FileState::Absent)).status, Fail);
+        assert_eq!(by(launched(busy, FileState::Absent), launched(busy, FileState::Absent)).status, Fail);
+        assert_eq!(status("lock.user_busy", vec![("contained", launched(busy, FileState::Absent))]), Fail);
+    }
+
+    #[test]
     fn an_argument_row_needs_the_refusal_and_nothing_made() {
         let refused = |reason: &str| {
             let line = format!("SBRUN rc=64 cause=refused reason={reason} seconds=0.0 peak_mb=0 left=0");
@@ -2408,24 +2450,58 @@ mod tests {
             assert_eq!(station_ok(&stationed(Some(mode), &[own, "-", "-"])), Some(false), "{mode:?}");
             assert_eq!(station_ok(&stationed(Some(mode), &[own, "foo"])), Some(false), "{mode:?}");
         }
-        // every cause after which the program ran, and none of the others
-        let with = |line: &str| {
-            let mut r = stationed(Some(Station::New), &["new"]);
-            let parts = vec![("contained".to_string(), launched(line, FileState::Absent))];
-            r.rows.push(("y".into(), RowOut::Ran(parts)));
-            (station_counts(&r), station_ok(&r))
-        };
+        let with = |line: &str| beside_a_good_one("info.hosts", &[line]);
         for cause in RAN {
             let line = format!("SBRUN rc=0 cause={cause} seconds=1.0 peak_mb=3 left=0");
             assert_eq!(with(&line), ((1, 0, 1), Some(false)), "{cause}");
-            // the test build that makes no station, and no other test build
-            assert_eq!(with(&format!("{line} left_out=station")), ((1, 0, 0), Some(true)), "{cause}");
-            assert_eq!(with(&format!("{line} left_out=job")), ((1, 0, 1), Some(false)), "{cause}");
+            // the test build that makes no station, in its own row alone, and no other test build
+            let left_out = format!("{line} left_out=station");
+            assert_eq!(beside_a_good_one("left_out.station", &[&left_out]), ((1, 0, 0), Some(true)), "{cause}");
+            assert_eq!(with(&left_out), ((1, 0, 1), Some(false)), "{cause}");
+            let other = format!("{line} left_out=job");
+            assert_eq!(beside_a_good_one("left_out.station", &[&other]), ((1, 0, 1), Some(false)), "{cause}");
         }
-        for early in ["rc=64 cause=refused reason=outside", "rc=70 cause=setup call=busy error=32"] {
+        for early in [
+            "rc=64 cause=refused reason=outside",
+            "rc=65 cause=folders reason=space",
+            "rc=70 cause=setup call=busy error=32",
+        ] {
             let line = format!("SBRUN {early} seconds=0.0 peak_mb=0 left=0");
             assert_eq!(with(&line), ((1, 0, 0), Some(true)), "{early}");
             assert_eq!(with(&format!("{line} station=foo")), ((1, 0, 1), Some(false)), "{early}");
+            // the launcher's own statement that the program ran outweighs the cause
+            for ran in ["ran=1", "program_rc=0", "program_rc=0 ran=1"] {
+                assert_eq!(with(&format!("{line} {ran}")), ((1, 0, 1), Some(false)), "{early} {ran}");
+            }
+        }
+    }
+
+    /// The counts, and mode `new`'s verdict, of a launch that made its station and of row `id` with these output lines.
+    fn beside_a_good_one(id: &str, lines: &[&str]) -> ((usize, usize, usize), Option<bool>) {
+        let mut r = stationed(Some(Station::New), &["new"]);
+        let step = StepOut { rc: None, out: s(lines), err: Vec::new(), file: FileState::Absent };
+        r.rows.push((id.into(), RowOut::Ran(vec![("contained".into(), step)])));
+        (station_counts(&r), station_ok(&r))
+    }
+
+    #[test]
+    fn a_launchers_line_that_cannot_be_read_as_an_early_end_counts_as_a_launch_without_a_word() {
+        let counted = ((1, 0, 1), Some(false));
+        // a report row, where nothing else would fail
+        let revoke =
+            "SBRUN rc=70 cause=setup call=x error=5 seconds=1.0 peak_mb=3 left=0 program_rc=0 ran=1 revoke=failed";
+        assert_eq!(beside_a_good_one("info.hosts", &[revoke]), counted);
+        // a cause nobody knows
+        assert_eq!(beside_a_good_one("info.hosts", &["SBRUN rc=0 cause=other seconds=1.0 peak_mb=3 left=0"]), counted);
+        // starts as the launcher's and is not whole, in whatever row; one step counts once
+        let busy = "SBRUN rc=70 cause=setup call=busy error=32 seconds=0.0 peak_mb=0 left=0";
+        for lines in [&["SBRUN rc=0"][..], &["SBRUN rc=70 cause="], &["SBRUN"], &[busy, busy], &["x", busy]] {
+            assert_eq!(beside_a_good_one("info.hosts", lines), counted, "{lines:?}");
+        }
+        assert_eq!(beside_a_good_one("left_out.station", &["SBRUN rc= cause=exit left_out=station"]), counted);
+        // no launcher's line at all: nothing can be read from it
+        for lines in [&[][..], &["x"], &["a SBRUN rc=0 cause=exit"]] {
+            assert_eq!(beside_a_good_one("info.hosts", lines), ((1, 0, 0), Some(true)), "{lines:?}");
         }
     }
 
@@ -2470,14 +2546,15 @@ mod tests {
     fn the_launchers_station_words_are_counted_over_every_launched_step() {
         let mut r = stationed(None, &["new", "joined", "-", "new"]);
         assert_eq!(station_counts(&r), (2, 1, 1));
-        // another row's, of a launch that ended early; an uncontained program's line and a broken one do not count
+        // another row's, of a launch that ended early; an uncontained program's line does not count, and a broken
+        // one is a launch that names no station, whatever word it holds
         let setup = "SBRUN rc=70 cause=setup call=check_lpac error=5 seconds=0.0 peak_mb=0 left=0 station=joined";
         let word = format!("{EXIT} station=new");
         let broken = StepOut { out: s(&[&word, &word]), ..launched(&word, FileState::Absent) };
         let parts = [launched(setup, FileState::Absent), plain(&word), broken];
         r.rows.push(("y".into(), RowOut::Ran(parts.into_iter().map(|p| ("contained".to_string(), p)).collect())));
         r.rows.push(("z".into(), RowOut::Skipped(s(&["desktop"]))));
-        assert_eq!(station_counts(&r), (2, 2, 1));
+        assert_eq!(station_counts(&r), (2, 2, 2));
         assert_eq!(station_ok(&r), None, "no mode, no rule");
     }
 

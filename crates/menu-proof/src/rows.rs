@@ -1,18 +1,21 @@
 //! The containment table's rows, as data. A row is the trial's (`build_rows` of its containment table, with its
 //! `setup` row first), renamed and moved to this layout where the plan says so, or one of the 13 rows the plan adds,
-//! or `winsta.own_rights`, what the contained program may do with the window station it is on, or `broker.shell_late`,
-//! the last, which looks once more for what `broker.shell` may have started.
+//! or `winsta.own_rights`, what the contained program may do with the window station it is on, or `lock.user_busy`,
+//! one user's second launch from another work folder, or `broker.shell_late`, the last, which looks once more for what
+//! `broker.shell` may have started.
 //!
 //! No row holds a real path, name or address: every one is written with placeholders that the conductor fills in
 //! only when it builds a command (`@work@`, `@programs@`, `@java_home@`, `@test_builds@`, `@launcher@`, the
 //! environment's `@user_profile@`, `@local_app_data@`, `@user_temp@`, `@system@`, `@system_drive@`, `@system_unc@`,
 //! `@program_files@`, `@program_data@`, the values file's `@engine_dir@`, `@makemkv_dir@`, `@outside_host@`,
-//! `@outside_port@`, `@machine_name@`, and the three the conductor works out before the first row: `@work_parent@`,
-//! `@commit_floor@` and `@short_name@`). A row that names a key with no value is SKIP, decided before any of it runs.
+//! `@outside_port@`, `@machine_name@`, and the four worked out before the first row: `@work_parent@`,
+//! `@work_second@`, `@commit_floor@` and `@short_name@`). A row that names a key with no value is SKIP, decided before
+//! any of it runs.
 //!
 //! The work folder's layout (made by the conductor): `disc\a` (`a.txt`), `disc\b` (`b.txt`), `disc\j` (a junction to
 //! `disc\a`), `disc\sp ace` (`sp.txt`), `run\a\s1` (`rel.txt`), `run\a\s0` (`x.txt`), `run\b\s1` (`x.txt`),
-//! `run\a\longfoldername1`, `run\p`, `run\r\s01` to `run\r\s37`, and the file `kept.txt`.
+//! `run\a\longfoldername1`, `run\p`, `run\r\s01` to `run\r\s38`, and the file `kept.txt`.
+//! The second work folder, beside it, holds `disc\a` (`a.txt`) and `run\s1` for `lock.user_busy`.
 
 /// Where a placeholder starts and ends.
 pub const MARK: char = '@';
@@ -25,6 +28,10 @@ pub const DISC_A: &str = r"@work@\disc\a";
 pub const DISC_B: &str = r"@work@\disc\b";
 pub const DISC_J: &str = r"@work@\disc\j";
 pub const DISC_SPACE: &str = r"@work@\disc\sp ace";
+/// The second work folder's disc and session (`lock.user_busy`).
+pub const SECOND: &str = "@work_second@";
+pub const SECOND_DISC: &str = r"@work_second@\disc\a";
+pub const SECOND_RUN: &str = r"@work_second@\run\s1";
 pub const RUN_A1: &str = r"@work@\run\a\s1";
 /// The files that the programs `broker.shell` asks for leave: the probe's own marker, of the contained try and of the
 /// control, and what the system's `cmd.exe` leaves beside the contained try's.
@@ -44,7 +51,7 @@ pub const PROFILE_DIR: &str = r"@local_app_data@\Packages\lazymkv.menu";
 pub const PROFILE_KEY: &str =
     r"HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer\Storage\lazymkv.menu";
 /// The number of fresh session folders, `run\r\s01` onwards.
-pub const FRESH: u32 = 37;
+pub const FRESH: u32 = 38;
 /// Every contained row ends long before the table's own limit.
 pub const ROW_CAPS: [&str; 2] = ["--time-cap", "40"];
 pub const MEM_CAP: i64 = 512;
@@ -857,6 +864,21 @@ pub fn all() -> Vec<Row> {
                 .step("contained"),
         ]],
     ));
+    // the container is one per user, so the launcher's second lock is the user's: a launch from another work folder,
+    // whose own lock is free, is held back too
+    add(Row::new(
+        "lock.user_busy",
+        Kind::Busy,
+        vec![vec![
+            launch(&["spin", "15"]).session(&fresh(38)).secs(25).timeout(120).step("first"),
+            launch(&["read", r"@work_second@\disc\a\a.txt"])
+                .folders(&["--programs", PROGRAMS, "--work", SECOND, "--java-home", "@java_home@"])
+                .disc(SECOND_DISC)
+                .session(SECOND_RUN)
+                .delay(CLIENT_DELAY)
+                .step("contained"),
+        ]],
+    ));
     // reported, not judged
     for (id, rest) in [
         ("info.hosts", &["read", r"@system@\System32\drivers\etc\hosts"][..]),
@@ -1010,8 +1032,8 @@ pub fn all() -> Vec<Row> {
 pub(crate) mod tests {
     use super::*;
 
-    /// The keys a row may name: the table's command line, the environment, the values file and the three worked out.
-    pub(crate) const KNOWN_KEYS: [&str; 23] = [
+    /// The keys a row may name: the table's command line, the environment, the values file and those worked out.
+    pub(crate) const KNOWN_KEYS: [&str; 24] = [
         "work",
         "programs",
         "java_home",
@@ -1019,6 +1041,7 @@ pub(crate) mod tests {
         "launcher",
         "out",
         "work_parent",
+        "work_second",
         "user_profile",
         "user_name",
         "computer_name",
@@ -1064,13 +1087,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_table_has_124_rows_112_judged_2_that_may_lack_a_control_and_10_reported() {
+    fn the_table_has_125_rows_113_judged_2_that_may_lack_a_control_and_10_reported() {
         let rows = all();
-        assert_eq!(rows.len(), 124);
+        assert_eq!(rows.len(), 125);
         let report = rows.iter().filter(|r| r.kind.is_report()).count();
         let may_lack = rows.iter().filter(|r| NOCONTROL_OK.contains(&r.id)).count();
         assert_eq!((report, may_lack), (10, 2));
-        assert_eq!(rows.len() - report - may_lack, 112);
+        assert_eq!(rows.len() - report - may_lack, 113);
         assert!(NOCONTROL_OK.iter().all(|id| rows.iter().any(|r| r.id == *id && !r.kind.is_report())));
     }
 
@@ -1176,6 +1199,32 @@ pub(crate) mod tests {
         assert_eq!(steps[0].answer, Answer::Probe("ownsta".into()));
         assert!(row.needs.is_empty());
         assert_eq!(row.keys(), rows.iter().find(|r| r.id == "token").unwrap().keys());
+    }
+
+    #[test]
+    fn the_users_lock_row_is_the_busy_row_with_a_second_work_folder() {
+        let rows = all();
+        let at = rows.iter().position(|r| r.id == "lock.user_busy").unwrap();
+        let (busy, row) = (&rows[at - 1], &rows[at]);
+        assert_eq!((busy.id, busy.kind, row.kind), ("lock.busy", Kind::Busy, Kind::Busy));
+        assert_eq!((row.groups.len(), row.groups[0].len()), (1, 2));
+        // the first launch is that row's, on a session of its own
+        let (first, model) = (row.step("first").unwrap(), busy.step("first").unwrap());
+        let own = |a: &String| if *a == fresh(20) { fresh(38) } else { a.clone() };
+        assert_eq!(first.args, model.args.iter().map(own).collect::<Vec<_>>());
+        assert_eq!((first.exe.as_str(), first.delay), (LAUNCHER, 0));
+        assert_eq!(first.session, Some(fresh(38)));
+        // the second is started after the same delay and names the table's work folder nowhere
+        let second = row.step("contained").unwrap();
+        assert_eq!((second.exe.as_str(), second.launched), (LAUNCHER, true));
+        assert_eq!(second.delay, busy.step("contained").unwrap().delay);
+        assert_eq!(second.session.as_deref(), Some(r"@work_second@\run\s1"));
+        assert!(second.args.windows(2).any(|w| w == ["--work", "@work_second@"]));
+        assert!(second.args.windows(2).any(|w| w == [r"@work_second@\disc\a", r"@work_second@\run\s1"]));
+        assert!(!second.args.iter().any(|a| a.contains("@work@")));
+        // nothing a machine may lack: it is skipped nowhere
+        assert!(row.needs.is_empty());
+        assert_eq!(row.keys(), ["launcher", "programs", "work", "java_home", "work_second"]);
     }
 
     #[test]

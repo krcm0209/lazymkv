@@ -29,7 +29,8 @@
 //! A usage mistake prints one line that names no path and no value, and exits 2.
 //!
 //! The values: the paths of the command line (`@work@`, `@programs@`, `@java_home@`, `@test_builds@`, `@launcher@`,
-//! `@out@`, and `@work_parent@`, the work folder's parent); the user's own, from the table's environment
+//! `@out@`, `@work_parent@`, the work folder's parent, and `@work_second@`, a folder beside the work folder with its
+//! name and `-second`, which the containment table makes and removes); the user's own, from the table's environment
 //! (`@user_profile@`, `@user_name@`, `@computer_name@`, `@local_app_data@`, `@user_temp@`); Windows' own, from the
 //! environment (`@system@`, `@system_drive@`, `@program_files@`, `@program_data@`, and `@system_unc@`, Windows' folder
 //! through the administrative share of `localhost`); the values file's (`engine_dir`, `makemkv_dir`, `outside_host`,
@@ -293,6 +294,9 @@ pub(crate) fn values(
     if let Some(work) = v.get("work").map(str::to_string) {
         if let Some((parent, _)) = work.rsplit_once('\\') {
             path(&mut v, "work_parent", &trimmed(parent));
+        }
+        if !is_root(&work) {
+            v.set_private("work_second", format!("{work}-second"));
         }
     }
     for (name, key) in [
@@ -625,6 +629,12 @@ mod tests {
         let v = made(Some(file)).unwrap();
         assert_eq!(v.fill(r"@work@\run\a").unwrap(), on(r"@d@\Users\user one\AppData\Local\lm\lazymkv proof\run\a"));
         assert_eq!(v.fill("@work_parent@").unwrap(), on(r"@d@\Users\user one\AppData\Local\lm"));
+        let second = on(r"@d@\Users\user one\AppData\Local\lm\lazymkv proof-second");
+        assert_eq!(v.fill("@work_second@").unwrap(), second);
+        assert_eq!(v.redactor().redact(&format!(r"{second}\run")), r"@work_second@\run");
+        // a drive's root has no folder beside it
+        let root = values(&[("work", &format!("{}\\", drive()))], &|_| None, None).unwrap();
+        assert_eq!(root.get("work_second"), None);
         let unc = format!(r"\\localhost\{}$\Windows\win.ini", &drive()[..1]);
         assert_eq!(v.fill(r"@system_unc@\win.ini").unwrap(), unc);
         assert_eq!(v.fill(r"\\.\@system_drive@").unwrap(), format!(r"\\.\{}", drive()));

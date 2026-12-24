@@ -32,7 +32,8 @@
 //! file). A row with no `STEP` and no `SKIP` ran nothing of its own (`setup.unraised`). A file without the `STATION`
 //! line (a run without the option, or one from before there was one) is judged with no rule on the stations. A file
 //! with it must have its `END` too: without it the run did not finish, `judge` prints `UNFINISHED no end record` before
-//! the last line and exits 1.
+//! the last line and exits 1. A run that reads its own file back asks for the `END` whatever its mode: it always writes
+//! one, so a file without it was not written whole.
 //!
 //! # The work folder
 //!
@@ -40,7 +41,11 @@
 //! `WORK\kept.txt` are absent; otherwise it stops with a usage line before anything runs. It makes the layout the rows
 //! name, and at the end removes only what it made: the folders below `disc` and `run` it made, `outside`, `kept.txt`,
 //! and `disc` and `run` themselves when it made them and they are empty again. It never removes the work folder, its
-//! `launch.lock`, or anything outside it. A junction is removed as a junction first.
+//! `launch.lock`, or anything outside it but the second work folder. A junction is removed as a junction first.
+//!
+//! The containment table also makes the second work folder, `@work_second@`, beside the work folder: `disc\a\a.txt`
+//! and `run\s1`, all a launch checks before its locks. It refuses to start when anything of that name is there, and
+//! removes the whole folder at the end, with the `launch.lock` the launcher left in it.
 //!
 //! # Timing
 //!
@@ -255,8 +260,9 @@ pub(crate) fn parse(text: &str) -> Result<Raw, usize> {
 }
 
 /// Judges `raw`, prints the rows' lines (and the Java table's peak) and the last line to `out` and to `table_txt`,
-/// and gives the exit code.
-fn report(raw: &Raw, skips: &Skips, out: &mut dyn Write, table_txt: Option<&Path>) -> i32 {
+/// and gives the exit code. `fresh`: the run itself reads back what it wrote, so the end record must be there whatever
+/// the mode.
+fn report(raw: &Raw, skips: &Skips, out: &mut dyn Write, table_txt: Option<&Path>, fresh: bool) -> i32 {
     let rows = raw.table.rows();
     let verdicts = judge::judge_all(&rows, raw);
     let mut text = String::new();
@@ -270,7 +276,7 @@ fn report(raw: &Raw, skips: &Skips, out: &mut dyn Write, table_txt: Option<&Path
             None => text.push_str("PEAK mb=none row=none\n"),
         }
     }
-    let unfinished = raw.station.is_some() && !raw.ended;
+    let unfinished = (fresh || raw.station.is_some()) && !raw.ended;
     if unfinished {
         text.push_str("UNFINISHED no end record\n");
     }
@@ -299,7 +305,7 @@ pub(crate) fn judge_file(table: Table, path: &Path, skips: &Skips, out: &mut dyn
         return 2;
     };
     match parse(&String::from_utf8_lossy(&bytes)) {
-        Ok(raw) if raw.table == table => report(&raw, skips, out, None),
+        Ok(raw) if raw.table == table => report(&raw, skips, out, None, false),
         Ok(_) => {
             let _ = writeln!(out, "lazymkv-menu-table: the raw file is of the other table");
             2
@@ -680,8 +686,9 @@ fn empty_or_absent(p: &Path) -> bool {
 }
 
 /// The start rule (the module's head): the work folder a real folder; `disc` and `run` absent or real empty
-/// folders; `outside` and `kept.txt` absent. Err holds the usage line's words.
-pub(crate) fn start_rule(work: &Path) -> Result<(), &'static str> {
+/// folders; `outside` and `kept.txt` absent, and the second work folder too, when the table has one. Err holds the
+/// usage line's words.
+pub(crate) fn start_rule(work: &Path, second: Option<&Path>) -> Result<(), &'static str> {
     if real_folder(work) != Ok(true) {
         return Err("the work folder is not there or is a link");
     }
@@ -691,12 +698,17 @@ pub(crate) fn start_rule(work: &Path) -> Result<(), &'static str> {
     if fs::symlink_metadata(work.join("outside")).is_ok() || fs::symlink_metadata(work.join("kept.txt")).is_ok() {
         return Err("the work folder must not hold outside or kept.txt");
     }
+    if second.is_some_and(|p| fs::symlink_metadata(p).is_ok()) {
+        return Err("the second work folder (the work folder's name and -second, beside it) must not be there");
+    }
     Ok(())
 }
 
-/// The output folder is not `disc`, `run` or `outside` of the work folder, nor inside one of them.
-pub(crate) fn out_allowed(out_dir: &str, work: &str) -> bool {
+/// The output folder is not `disc`, `run` or `outside` of the work folder, nor the second work folder, nor inside one
+/// of them.
+pub(crate) fn out_allowed(out_dir: &str, work: &str, second: Option<&str>) -> bool {
     !["disc", "run", "outside"].iter().any(|name| within(out_dir, &format!(r"{work}\{name}")))
+        && !second.is_some_and(|p| within(out_dir, p))
 }
 
 /// Adds each private path's 8.3 short form to the values, as the same key, when Windows gives one that differs.
@@ -720,12 +732,35 @@ struct Made {
     items: Vec<Item>,
     disc: bool,
     run: bool,
+    /// The second work folder, once the table has made it.
+    second: Option<PathBuf>,
+}
+
+/// Makes the second work folder and what a launch checks in it before its locks. The folder itself is made new: one
+/// that is there is not the table's, and is neither used nor removed.
+fn make_second(path: &Path, made: &mut Made) -> std::io::Result<()> {
+    fs::create_dir(path)?;
+    made.second = Some(path.to_path_buf());
+    let disc = path.join("disc").join("a");
+    fs::create_dir_all(&disc)?;
+    fs::write(disc.join("a.txt"), "a\n")?;
+    fs::create_dir_all(path.join("run").join("s1"))
 }
 
 /// Makes the layout; Err when a part of it could not be made (what was made is in the result's notes and removed).
-fn make_layout(work: &Path, items: Vec<Item>, system: Option<&str>, notes: &mut Vec<String>) -> Result<Made, Made> {
-    let mut made = Made { work: work.to_path_buf(), items: Vec::new(), disc: !work.join("disc").exists(), run: false };
-    made.run = !work.join("run").exists();
+fn make_layout(
+    work: &Path,
+    second: Option<&Path>,
+    items: Vec<Item>,
+    system: Option<&str>,
+    notes: &mut Vec<String>,
+) -> Result<Made, Made> {
+    let (disc, run) = (!work.join("disc").exists(), !work.join("run").exists());
+    let mut made = Made { work: work.to_path_buf(), items: Vec::new(), disc, run, second: None };
+    if second.is_some_and(|p| make_second(p, &mut made).is_err()) {
+        notes.push("the second work folder could not be made".into());
+        return Err(made);
+    }
     for it in items {
         let ok = match &it {
             Item::Dir(p) => fs::create_dir_all(work.join(p)).is_ok(),
@@ -793,6 +828,11 @@ fn remove_layout(made: &Made, notes: &mut Vec<String>) {
         let p = work.join(name);
         if made_it && p.exists() && fs::remove_dir(&p).is_err() {
             notes.push(format!("left in the work folder: {name} (not empty)"));
+        }
+    }
+    if let Some(p) = &made.second {
+        if fs::remove_dir_all(p).is_err() && fs::symlink_metadata(p).is_ok() {
+            notes.push("left beside the work folder: the second work folder".into());
         }
     }
 }
@@ -956,11 +996,14 @@ pub(crate) fn table(run: &Run, out: &mut dyn Write) -> i32 {
         Err(why) => return usage(out, &why),
     };
     let work = PathBuf::from(&run.work);
-    if let Err(why) = start_rule(&work) {
+    let second = v.get("work_second").filter(|_| table == Table::Containment).map(str::to_string);
+    let second_path = second.as_ref().map(PathBuf::from);
+    if let Err(why) = start_rule(&work, second_path.as_deref()) {
         return usage(out, why);
     }
-    if !out_allowed(&out_dir, &run.work) {
-        return usage(out, "the output folder is inside the work folder's disc, run or outside folder");
+    if !out_allowed(&out_dir, &run.work, second.as_deref()) {
+        let why = "the output folder is inside the work folder's disc, run or outside folder or the second work folder";
+        return usage(out, why);
     }
     // before anything is made or launched; every way out of this function lets go of it
     let held = match hold_for(run.station) {
@@ -997,7 +1040,7 @@ pub(crate) fn table(run: &Run, out: &mut dyn Write) -> i32 {
         let _ = raw_file.flush();
     };
     write(&header(table, elevated, commit, station.as_ref()));
-    let made = match make_layout(&work, layout(table), v.get("system"), &mut notes) {
+    let made = match make_layout(&work, second_path.as_deref(), layout(table), v.get("system"), &mut notes) {
         Ok(m) => m,
         Err(m) => {
             remove_layout(&m, &mut notes);
@@ -1035,7 +1078,7 @@ pub(crate) fn table(run: &Run, out: &mut dyn Write) -> i32 {
             return 1;
         }
     };
-    report(&raw, &run.skips, out, Some(&out_path.join("table.txt")))
+    report(&raw, &run.skips, out, Some(&out_path.join("table.txt")), true)
 }
 
 /// `try`: one contained `token`; whether the containment holds on this machine at all, and which way the launch came
@@ -1219,7 +1262,8 @@ mod tests {
         assert!(lines[0].starts_with("ROW setup want=ok got=ok/no_sid "), "{}", lines[0]);
         assert!(lines.contains(&"ROW net.gateway want=blocked got=skip/outside_host,desktop control=skip SKIP"));
         assert!(lines.last().unwrap().starts_with("TABLE pass="));
-        assert!(lines.last().unwrap().ends_with(" rows=124 elevated=0 station_new=0 station_joined=0 station_none=0"));
+        // the two launcher's lines of the sample are not whole: neither names a station
+        assert!(lines.last().unwrap().ends_with(" rows=125 elevated=0 station_new=0 station_joined=0 station_none=2"));
         let mut out = Vec::new();
         assert_eq!(judge_file(Table::Java, &path, &Skips::default(), &mut out), 2);
         let mut out = Vec::new();
@@ -1300,7 +1344,7 @@ mod tests {
             let (raw, skips) = unfailed(&words);
             let raw = Raw { station: mode, ..raw };
             let mut out = Vec::new();
-            assert_eq!(report(&raw, &skips, &mut out, None), want, "{words:?} {mode:?}");
+            assert_eq!(report(&raw, &skips, &mut out, None, true), want, "{words:?} {mode:?}");
             let (rc, text) = judged("rule", &write(&raw), &skips);
             assert_eq!(rc, want, "{words:?} {mode:?}");
             assert_eq!(text.as_bytes(), out);
@@ -1328,6 +1372,8 @@ mod tests {
     fn a_kept_raw_txt_with_a_station_is_judged_as_the_run_printed_it() {
         let mut raw = sample();
         raw.station = Some(Station::Held { opened: false, before: 4, after: Some(6) });
+        // without the two rows whose launcher's line is not whole: it would fail the mode
+        raw.rows.retain(|(id, _)| id != "space.args" && id != "lock.busy");
         let joined = "SBRUN rc=0 cause=exit seconds=0.1 peak_mb=2 left=0 station=joined";
         raw.rows.push(("token".into(), RowOut::Ran(vec![(
             "contained".into(),
@@ -1338,7 +1384,7 @@ mod tests {
         let (path, table_txt) = (dir.join("raw.txt"), dir.join("table.txt"));
         fs::write(&path, write(&raw)).unwrap();
         let (mut printed, mut judged) = (Vec::new(), Vec::new());
-        let ran = report(&raw, &Skips::default(), &mut printed, Some(&table_txt));
+        let ran = report(&raw, &Skips::default(), &mut printed, Some(&table_txt), true);
         assert_eq!(judge_file(Table::Containment, &path, &Skips::default(), &mut judged), ran);
         assert_eq!(judged, printed);
         assert_eq!(fs::read(&table_txt).unwrap(), printed);
@@ -1362,7 +1408,7 @@ mod tests {
     fn the_java_table_prints_its_peak_before_the_last_line() {
         let raw = Raw { table: Table::Java, commit_free: None, rows: Vec::new(), ..sample() };
         let mut out = Vec::new();
-        assert_eq!(report(&raw, &Skips::default(), &mut out, None), 1);
+        assert_eq!(report(&raw, &Skips::default(), &mut out, None, true), 1);
         let text = String::from_utf8(out).unwrap();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 21 + 2);
@@ -1396,7 +1442,7 @@ mod tests {
         // each fresh session folder is there for the argument rows' check
         let is_fresh = |i: &Item| matches!(i, Item::Dir(p) if p.starts_with(r"run\r\"));
         let fresh = layout(Table::Containment).into_iter().filter(is_fresh);
-        assert_eq!(fresh.count(), 37);
+        assert_eq!(fresh.count(), 38);
     }
 
     #[test]
@@ -1472,10 +1518,15 @@ mod tests {
     #[test]
     fn the_output_folder_is_not_below_disc_run_or_outside() {
         let w = r"\top\w";
-        assert!(out_allowed(r"\top\out", w));
-        assert!(out_allowed(r"\top\w\out", w));
+        let second = Some(r"\top\w-second");
+        for good in [r"\top\out", r"\top\w\out", r"\top\w-second-out"] {
+            assert!(out_allowed(good, w, second), "{good}");
+        }
+        assert!(!out_allowed(r"\top\w-second", w, second));
+        assert!(!out_allowed(r"\top\W-Second\o", w, second));
+        assert!(out_allowed(r"\top\w-second\o", w, None), "a table without one");
         for bad in [r"\top\w\disc", r"\top\w\RUN\x", r"\top\w\outside\o"] {
-            assert!(!out_allowed(bad, w), "{bad}");
+            assert!(!out_allowed(bad, w, second), "{bad}");
         }
     }
 
@@ -1486,24 +1537,100 @@ mod tests {
         let (work, elsewhere) = (base.join("w"), base.join("elsewhere"));
         fs::create_dir_all(&work).unwrap();
         fs::create_dir_all(&elsewhere).unwrap();
-        assert_eq!(start_rule(&work), Ok(()));
+        assert_eq!(start_rule(&work, None), Ok(()));
         fs::create_dir(work.join("disc")).unwrap();
-        assert_eq!(start_rule(&work), Ok(()), "an empty real folder");
+        assert_eq!(start_rule(&work, None), Ok(()), "an empty real folder");
         fs::remove_dir(work.join("disc")).unwrap();
         std::os::unix::fs::symlink(&elsewhere, work.join("disc")).unwrap();
-        assert!(start_rule(&work).is_err(), "a link to an empty folder elsewhere");
+        assert!(start_rule(&work, None).is_err(), "a link to an empty folder elsewhere");
         fs::remove_file(work.join("disc")).unwrap();
         std::os::unix::fs::symlink(&elsewhere, work.join("outside")).unwrap();
-        assert!(start_rule(&work).is_err(), "outside as a link");
+        assert!(start_rule(&work, None).is_err(), "outside as a link");
         fs::remove_file(work.join("outside")).unwrap();
         fs::write(work.join("run"), "x").unwrap();
-        assert!(start_rule(&work).is_err(), "run as a file");
+        assert!(start_rule(&work, None).is_err(), "run as a file");
         fs::remove_file(work.join("run")).unwrap();
         let linked = base.join("lw");
         std::os::unix::fs::symlink(&work, &linked).unwrap();
-        assert!(start_rule(&linked).is_err(), "the work folder as a link");
+        assert!(start_rule(&linked, None).is_err(), "the work folder as a link");
         assert_eq!(real_folder(&base.join("none")), Ok(false));
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// An empty folder of the test's own, under the user's temporary folder.
+    fn scratch(test: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!("lazymkv-table-{test}-{}", std::process::id()));
+        fs::create_dir_all(&base).unwrap();
+        base
+    }
+
+    #[test]
+    fn the_second_work_folder_is_made_new_and_removed_whole() {
+        let base = scratch("second");
+        let (work, second) = (base.join("w"), base.join("w-second"));
+        fs::create_dir(&work).unwrap();
+        assert_eq!(start_rule(&work, Some(&second)), Ok(()));
+        let mut notes = Vec::new();
+        let made = make_layout(&work, Some(&second), Vec::new(), None, &mut notes).ok().unwrap();
+        assert_eq!(fs::read_to_string(second.join("disc").join("a").join("a.txt")).unwrap(), "a\n");
+        assert!(second.join("run").join("s1").is_dir());
+        assert!(start_rule(&work, Some(&second)).is_err(), "left by a killed table");
+        assert_eq!(start_rule(&work, None), Ok(()), "a table without one");
+        // what the launcher leaves in it
+        fs::write(second.join("launch.lock"), "").unwrap();
+        remove_layout(&made, &mut notes);
+        assert!(!second.exists() && work.is_dir());
+        assert_eq!(notes, s(&[]));
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_second_work_folder_the_table_did_not_make_is_never_removed() {
+        let base = scratch("foreign");
+        let (work, second) = (base.join("w"), base.join("w-second"));
+        fs::create_dir(&work).unwrap();
+        fs::create_dir(&second).unwrap();
+        fs::write(second.join("theirs"), "x").unwrap();
+        let mut notes = Vec::new();
+        let made = make_layout(&work, Some(&second), Vec::new(), None, &mut notes).err().unwrap();
+        remove_layout(&made, &mut notes);
+        assert_eq!(fs::read_to_string(second.join("theirs")).unwrap(), "x");
+        assert!(!second.join("disc").exists());
+        assert_eq!(notes, s(&["the second work folder could not be made"]));
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_layout_that_fails_still_loses_the_second_work_folder() {
+        let base = scratch("half");
+        let (work, second) = (base.join("w"), base.join("w-second"));
+        fs::create_dir(&work).unwrap();
+        // a file where no folder is: it cannot be made
+        let bad = Path::new("none").join("x.txt").display().to_string();
+        let mut notes = Vec::new();
+        let made = make_layout(&work, Some(&second), vec![Item::File(bad, "x")], None, &mut notes).err().unwrap();
+        assert!(second.is_dir());
+        remove_layout(&made, &mut notes);
+        assert!(!second.exists());
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_fresh_run_without_its_end_record_fails_whatever_its_mode() {
+        for (station, kept) in [(None, 0), (Some(Station::New), 1)] {
+            let (raw, skips) = unfailed(&["new"]);
+            let raw = Raw { station, ..raw };
+            let text = write(&raw);
+            let by = |text: &str, fresh: bool| {
+                let mut out = Vec::new();
+                let rc = report(&parse(text).unwrap(), &skips, &mut out, None, fresh);
+                (rc, String::from_utf8(out).unwrap().contains("\nUNFINISHED no end record\nTABLE "))
+            };
+            assert_eq!(by(&text, true), (0, false));
+            let cut = text.strip_suffix("END\n").unwrap();
+            assert_eq!(by(cut, true), (1, true));
+            assert_eq!(by(cut, false), (kept, kept == 1), "judged from a kept file");
+        }
     }
 
     #[test]
