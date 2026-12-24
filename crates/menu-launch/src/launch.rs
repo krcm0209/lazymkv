@@ -7,9 +7,9 @@
 //!    folder's handle, part by part; the program opened by its one name in the programs' folder and held, shared for
 //!    reading only, until the end. A refusal here, or at any step before 4, makes nothing.
 //! 3. The work folder's lock (`launch.lock`), then the user's (`lazymkv-menu-launch.lock` in the user's local
-//!    application data folder: the container is one per user, whatever the work folder), each shared with nobody; busy
-//!    is `call=busy error=32` for both. Held until the grants are taken away. The free space and the free
-//!    commit against their floors (`reason=space`, `reason=memory`).
+//!    application data folder: the container is one per user, whatever the work folder), each shared with nobody and
+//!    made when missing; busy is `call=busy error=32` for both. Held until the grants are taken away. The free
+//!    space and the free commit against their floors (`reason=space`, `reason=memory`).
 //! 4. The session folder when it is missing, then its folders, each made relative to its parent's handle.
 //! 5. The sweep: every entry of the container is taken off everything under `WORK\disc` and `WORK\run`, whatever a
 //!    killed launcher left. From here every way out takes the grants away. Then the two grants.
@@ -22,8 +22,8 @@
 //!    space; the session's size every 500 ms; the program's end; the time.
 //! 9. The end, on every path, in this order: stop the watcher; end the job and the process and wait; read the peak;
 //!    close the process, the job, the desktop and station, the token and the standard handles; take the grants away
-//!    (a failure is always `rc=70 ... revoke=failed`); release the user's lock, its file deleted, then the work
-//!    folder's, its file kept; close the folders; the line, last.
+//!    (a failure is always `rc=70 ... revoke=failed`); release the user's lock, then the work folder's, both files
+//!    kept (only the removal deletes the user's); close the folders; the line, last.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
@@ -241,53 +241,23 @@ pub(crate) fn lock(work: &Handle) -> Result<Handle, Failure> {
     Ok(child.handle)
 }
 
-/// The user's lock while it is held. Its file is deleted when it is released, on every way out: `close` says what
-/// failed; a drop (an early way out, a panic) does the same and says nothing. A killed launcher leaves the empty file,
-/// which the next one opens, and deletes at its own end.
-pub(crate) struct UserLock(Option<Handle>);
-
-/// What the release of the user's lock came to: the file's mark for deletion, and the close.
-pub(crate) struct Released {
-    pub(crate) marked: Result<(), Failure>,
-    pub(crate) closed: Result<(), Failure>,
-}
-
-impl UserLock {
-    /// Marks the file for deletion through the lock's own handle and closes that, whatever the mark answered. Never
-    /// marked earlier: while the lock is held, a second launcher must meet a sharing violation.
-    pub(crate) fn close(mut self) -> Released {
-        match self.0.take() {
-            Some(h) => {
-                let marked = fs::delete_on_close(&h)
-                    .map_err(|f| Failure { call: "SetFileInformationByHandle_lock", error: f.error });
-                Released { marked, closed: h.close() }
-            }
-            None => Released { marked: Ok(()), closed: Ok(()) },
-        }
-    }
-}
-
-impl Drop for UserLock {
-    fn drop(&mut self) {
-        if let Some(h) = self.0.take() {
-            let _ = fs::delete_on_close(&h);
-        }
-    }
-}
-
 /// The user's lock, `USER_LOCK_NAME` in the calling user's local application data folder, shared with nobody: one
 /// launch, set-up or removal at a time for one user, whatever the work folder, since the container and its profile are
 /// one per user. Taken directly after the work folder's lock and released directly before it. Held by another: `busy`,
 /// error 32, as the work folder's. A thing of that name that is not a plain file of one name is
 /// `user_lock_not_plain` and is left as it is. The folder is opened as Windows names it, a link followed and its
 /// spelling not checked (`fs::open_users_folder`); the lock in it is opened by its one name and never followed.
-pub(crate) fn user_lock() -> Result<UserLock, Failure> {
+///
+/// The file is made at the first launch, set-up or removal and stays between launches, empty, as the work folder's
+/// does: a name deleted and made again at every launch could be met while another program's handle keeps its deletion
+/// pending, a false `busy`. Only the removal deletes it, as it releases it (`fs::delete_on_close`; MR2-E77).
+pub(crate) fn user_lock() -> Result<Handle, Failure> {
     let folder = fs::open_users_folder(&sys::local_app_data()?)?;
     let child = fs::open_user_lock(&folder, &units(USER_LOCK_NAME)).map_err(busy)?;
     if child.kind != Kind::File || child.names != 1 {
         return Err(Failure { call: "user_lock_not_plain", error: ERROR_ALREADY_EXISTS });
     }
-    Ok(UserLock(Some(child.handle)))
+    Ok(child.handle)
 }
 
 /// Step 3's floors: room on the work folder's volume and free commit in the system.
@@ -738,8 +708,7 @@ pub(crate) fn run(req: &RunRequest) -> Outcome {
     let mut session = None;
     let mut r = locked(req, &mut placed, &mut session);
     // The locks are released only after the grants are taken away; a failure to release one is the launcher's.
-    let Released { marked, closed } = user.close();
-    for released in [closed, lock.close()] {
+    for released in [user.close(), lock.close()] {
         if let Err(f) = released {
             r.note(f);
             r.launcher_failed_unless_setup();
@@ -748,10 +717,6 @@ pub(crate) fn run(req: &RunRequest) -> Outcome {
     // The program ran, but ending it, checking the job afterwards or closing failed: say so.
     if r.ran && r.fails.first().is_some() {
         r.launcher_failed_unless_setup();
-    }
-    // A lock file left behind is said, after everything else, and changes no result: the lock itself is released.
-    if let Err(f) = marked {
-        r.note(f);
     }
     r.o.failure = r.fails.first();
     drop(session);
@@ -852,6 +817,8 @@ mod tests {
         let mut out = Vec::new();
         crate::run(args.into_iter().map(OsString::from).collect(), &mut out);
         PANIC_AFTER_GRANTS.with(|c| c.set(false));
+        // The user's lock file stays after a launch; this one is the test's.
+        let _ = std::fs::remove_file(Path::new(&sys::local_app_data().unwrap()).join(USER_LOCK_NAME));
         let out = String::from_utf8(out).unwrap();
         assert!(out.starts_with("SBRUN rc=") && out.ends_with('\n') && out.lines().count() == 1, "{out:?}");
         let left = std::iter::once(work.clone())

@@ -166,8 +166,9 @@ pub(crate) fn open_folder(spelled: &str, access: u32) -> Result<Handle, Stop> {
 
 /// Opens the user's local application data folder `path`, as the system named it, for the user's lock: a link at its
 /// own name is followed, and its spelling is not compared with Windows' final name (MR2-E76). The arguments' rules
-/// (`open_folder`) do not apply: the path comes from Windows, the folder is the user's own wherever it really is, and
-/// the contained program can change nothing about it. Anything but a folder is `user_lock_folder`.
+/// (`open_folder`) do not apply: the path comes from Windows, the folder is the user's own, and the contained program
+/// can change nothing about it. Only a path on a drive opens, since `\\?\` is put before it: a folder on a share fails
+/// closed (`CreateFileW`). Anything but a folder is `user_lock_folder`.
 pub(crate) fn open_users_folder(path: &str) -> Result<Handle, Failure> {
     let path = wide(&format!(r"\\?\{path}"));
     // SAFETY: `path` is NUL-terminated and outlives the call; a null security-attributes pointer makes the handle not
@@ -375,9 +376,10 @@ pub(crate) fn open_lock(folder: &Handle, name: &[u16]) -> Result<Child, Failure>
     lock_child(folder, name, 0, dos_error)
 }
 
-/// As `open_lock`, for the user's lock, which goes when it is released: the handle may also mark the file for deletion
-/// (`delete_on_close`). An open that meets the file between that mark and the close is told `STATUS_DELETE_PENDING`:
-/// the lock is still held, so that is a sharing violation (error 32) too.
+/// As `open_lock`, for the user's lock, whose file stays between launches and goes with the removal: the handle may
+/// also mark the file for deletion (`delete_on_close`), which only the removal does. An open that meets the file
+/// between that mark and the close is told `STATUS_DELETE_PENDING`: the lock is still held, so that is a sharing
+/// violation (error 32) too.
 pub(crate) fn open_user_lock(folder: &Handle, name: &[u16]) -> Result<Child, Failure> {
     lock_child(folder, name, DELETE, |s| match s {
         STATUS_DELETE_PENDING => ERROR_SHARING_VIOLATION,
@@ -690,6 +692,35 @@ mod tests {
         assert_eq!(link.kind, Kind::Link);
         let into = open_child(&root, &w("target"), Want::Look).unwrap();
         assert!(!same_file(&link.handle, &into.handle).unwrap(), "the junction was followed");
+    }
+
+    /// A file that cannot be marked (a read-only one) is a failure of the mark alone: the lock's handle still closes,
+    /// and the file stays and can be locked again.
+    #[test]
+    #[allow(clippy::permissions_set_readonly_false)]
+    fn a_failed_mark_leaves_the_users_lock_file_usable() {
+        let s = Scratch::new("user-lock-mark");
+        let root = open_folder(&s.text(), 0).unwrap();
+        let path = s.file("a.lock", 0);
+        let read_only = |on: bool| {
+            let mut p = std::fs::metadata(&path).unwrap().permissions();
+            p.set_readonly(on);
+            std::fs::set_permissions(&path, p).unwrap();
+        };
+        read_only(true);
+        let held = open_user_lock(&root, &w("a.lock")).map(|c| c.handle);
+        let marked = held.as_ref().map(delete_on_close);
+        let marked = marked.map_err(|f| *f);
+        let closed = held.and_then(Handle::close);
+        let there = path.exists();
+        let again = open_user_lock(&root, &w("a.lock")).map(|c| (c.kind, c.names));
+        if there {
+            read_only(false);
+        }
+        assert!(matches!(marked, Ok(Err(_))), "the open or the mark: {marked:?}");
+        assert_eq!(closed, Ok(()));
+        assert!(there, "the file is gone though the mark failed");
+        assert_eq!(again, Ok((Kind::File, 1)));
     }
 
     /// The user's lock while it is held, and in the moment between its mark and its close, is a sharing violation to a

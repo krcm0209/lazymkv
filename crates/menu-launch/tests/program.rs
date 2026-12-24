@@ -28,13 +28,23 @@ mod real_build {
     static NEXT: AtomicU32 = AtomicU32::new(0);
 
     /// The user's lock is one for every launch of this user, so two tests that launch at once could meet as `busy`: a
-    /// test holds the turn from its first launch to its end, and `launch` asks for it.
+    /// test holds the turn from its first launch to its end, and `launch` asks for it. The lock's file stays after a
+    /// launch; the turn's end removes it, so that no test meets another's.
     static TURN: Mutex<()> = Mutex::new(());
 
-    type Turn = MutexGuard<'static, ()>;
+    struct Turn {
+        _guard: MutexGuard<'static, ()>,
+    }
+
+    impl Drop for Turn {
+        fn drop(&mut self) {
+            // The turn is given on only after this: its guard is dropped last.
+            let _ = std::fs::remove_file(AtUserLock::path());
+        }
+    }
 
     fn turn() -> Turn {
-        TURN.lock().unwrap_or_else(|e| e.into_inner())
+        Turn { _guard: TURN.lock().unwrap_or_else(|e| e.into_inner()) }
     }
 
     /// A folder of one test's own, spelled as Windows names it (the temporary folder's own spelling may hold a short
@@ -386,27 +396,28 @@ mod real_build {
         drop(held);
     }
 
-    /// A launch that ends at a floor (an early way out) and one that ends after its folders were tried (the release at
-    /// the end) both leave no file, also when a killed launcher had left one.
+    /// The user's lock file stays after a launch, plain and empty, and the next launch takes the lock again at once:
+    /// after one that ends at a floor (an early way out) and one that ends after its folders were tried (the release at
+    /// the end).
     #[test]
-    fn the_users_lock_is_gone_after_a_launch() {
+    fn the_users_lock_file_stays_and_the_next_launch_takes_it() {
         let turn = turn();
         let path = AtUserLock::path();
-        let t = layout("user-lock-gone");
+        let t = layout("user-lock-stays");
         t.dir(r"w\run\s");
         std::fs::write(t.at(r"w\run\s\home"), b"mine").unwrap();
         for (what, commit, start) in [
             ("a floor", "1048576", "SBRUN rc=65 cause=folders reason=memory "),
             ("the folders", "1", "SBRUN rc=65 cause=folders call=session_entry_not_a_folder "),
         ] {
-            for left_by_a_killed_one in [false, true] {
-                if left_by_a_killed_one {
-                    std::fs::write(&path, b"").unwrap();
-                }
+            let _ = std::fs::remove_file(&path);
+            assert!(!path.exists(), "the lock file of an earlier launch could not be removed");
+            for n in ["first", "second"] {
                 let said = launch(&turn, &with_floors(&t, "1", commit));
-                assert_eq!(said.code, 65, "{what}: {}", said.line);
-                assert!(said.line.starts_with(start), "{what}: {}", said.line);
-                assert!(!path.exists(), "{what}: the user's lock file was left ({left_by_a_killed_one})");
+                assert_eq!(said.code, 65, "{what}, {n}: {}", said.line);
+                assert!(said.line.starts_with(start), "{what}, {n}: {}", said.line);
+                let meta = path.symlink_metadata().expect("the user's lock file is not there after a launch");
+                assert!(meta.is_file() && meta.len() == 0, "{what}, {n}: {meta:?}");
             }
         }
     }
@@ -417,7 +428,7 @@ mod real_build {
         let path = AtUserLock::path();
         let t = layout("user-lock-odd");
         let want = "SBRUN rc=70 cause=setup call=user_lock_not_plain error=183 seconds=0.0 peak_mb=0 left=0";
-        // What an earlier, killed launcher may have left would be in the way.
+        // What an earlier launch may have left would be in the way.
         let _ = std::fs::remove_file(&path);
         std::fs::create_dir(&path).unwrap();
         let folder = AtUserLock { path: path.clone(), held: None };
@@ -437,14 +448,20 @@ mod real_build {
         assert_eq!(std::fs::read(&path).unwrap(), b"mine");
     }
 
-    /// `form` (`setup` or `teardown`) with the user's lock held says `busy` and changes nothing. The work
-    /// folder is deeper than the removal's walk goes (36 levels), and the removal deletes the profile only after that
-    /// walk went well: one that wrongly got past the lock would fail there and leave the user's profile alone.
+    /// A work folder deeper than the removal's walk goes (36 levels). The removal deletes the profile only after that
+    /// walk went well, so in this folder it fails before it and leaves the user's profile alone.
+    fn deep_work(t: &Tree) -> PathBuf {
+        let w = t.dir("w");
+        t.dir(&format!("w{}", r"\d".repeat(40)));
+        w
+    }
+
+    /// `form` (`setup` or `teardown`) with the user's lock held says `busy` and changes nothing. A removal that wrongly
+    /// got past the lock would fail in the deep folder.
     fn busy_form(form: &str) {
         let turn = turn();
         let t = Tree::new(form);
-        let w = t.dir("w");
-        t.dir(&format!("w{}", r"\d".repeat(40)));
+        let w = deep_work(&t);
         std::fs::write(w.join("launch.lock"), b"").unwrap();
         let before = t.listing();
         let profile_before = profile_folder().map(|p| p.exists());
@@ -464,6 +481,23 @@ mod real_build {
     #[test]
     fn the_removal_says_busy_while_the_users_lock_is_held() {
         busy_form("teardown");
+    }
+
+    /// The removal takes the user's lock file away with it, also when the removal itself failed (here at its walk).
+    #[test]
+    fn the_users_lock_file_goes_with_the_removal() {
+        let turn = turn();
+        let path = AtUserLock::path();
+        let t = Tree::new("removal-lock");
+        let w = deep_work(&t);
+        // As a launch leaves it.
+        std::fs::write(&path, b"").unwrap();
+        let profile_before = profile_folder().map(|p| p.exists());
+        let said = launch(&turn, &["--teardown".into(), "--work".into(), w.to_str().unwrap().into()]);
+        assert_eq!(said.code, 70, "{}", said.line);
+        assert_eq!(said.line, "SBRUN teardown failed call=walk_depth error=111");
+        assert!(!path.exists(), "the user's lock file was left by the removal");
+        assert_eq!(profile_folder().map(|p| p.exists()), profile_before, "the container's profile was deleted");
     }
 
     /// The real build never prints `left_out=`. This covers only lines printed before a run (`launch` refuses the word
