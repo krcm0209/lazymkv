@@ -97,6 +97,14 @@ pub fn message_class(code: u32) -> Option<FailureClass> {
     MESSAGE_CLASSES.iter().find(|(row, _)| *row == code).map(|(_, class)| *class)
 }
 
+/// A title a Blu-ray rip call added with `3307` or `3308`: its file, its number there, and whether a later `3309`
+/// skipped it (spec 6.2 step 6; T45-E12).
+struct AddedTitle {
+    name: String,
+    number: u32,
+    skipped: bool,
+}
+
 /// The per-line reader (PIPE-10); holds a scratch `Scan` so `robot::message` builds each Message. Def: T5. Use: T13.
 pub struct LineReader {
     call: Call,
@@ -104,10 +112,11 @@ pub struct LineReader {
     summary: RunSummary,
     seen_version: bool,
     seen_5011: bool,
-    /// Lines of the planned title's kind seen before the verdict: matching `3307` or `3308` lines on a Blu-ray, every
-    /// `3028` line on a DVD.
+    /// The titles a Blu-ray rip call added before the verdict, in line order (T45-E12).
+    added: Vec<AddedTitle>,
+    /// The `3028` lines of a DVD rip seen before the verdict.
     counted: u32,
-    /// The index (Blu-ray) or DVD title number the guard read from the line it trusts.
+    /// The DVD title number the guard read from the line it trusts.
     recorded: Option<u32>,
     verdict_fixed: bool,
     /// The three numbers of the last `PRGV` line read, to tell whether the next one moved (T35-R5).
@@ -123,6 +132,7 @@ impl LineReader {
             summary: RunSummary::default(),
             seen_version: false,
             seen_5011: false,
+            added: Vec::new(),
             counted: 0,
             recorded: None,
             verdict_fixed: false,
@@ -229,6 +239,7 @@ impl LineReader {
                 }
             },
             3307 | 3308 => self.note_file_title(&message),
+            3309 => self.note_skipped_title(&message),
             3028 => self.note_dvd_title(&message),
             5014 | 5015 => events.extend(self.fix_verdict()),
             _ => {}
@@ -236,18 +247,36 @@ impl LineReader {
         events
     }
 
-    /// `3307` or `3308` on a Blu-ray rip: the first line naming the planned file records the index it was added as.
+    /// `3307` or `3308` on a Blu-ray rip: keeps the title it added. A line whose number does not parse adds none.
     fn note_file_title(&mut self, message: &Message) {
-        let Call::Rip { source: TitleSource::File { name }, .. } = &self.call else {
+        let Call::Rip { source: TitleSource::File { .. }, .. } = &self.call else {
             return;
         };
-        if self.verdict_fixed || message.params.first() != Some(name) {
+        let [name, number, ..] = message.params.as_slice() else {
+            return;
+        };
+        if let (false, Ok(number)) = (self.verdict_fixed, number.parse()) {
+            self.added.push(AddedTitle { name: name.clone(), number, skipped: false });
+        }
+    }
+
+    /// `3309`: MakeMKV dropped the added title named by its first parameter, so those after it move down one (spec 6.2
+    /// step 6; T45-E12). A file not added changes nothing, as does any `3309` outside a Blu-ray rip.
+    fn note_skipped_title(&mut self, message: &Message) {
+        if self.verdict_fixed {
             return;
         }
-        if self.counted == 0 {
-            self.recorded = message.params.get(1).and_then(|index| index.parse().ok());
+        if let Some(title) = self.added.iter_mut().find(|title| message.params.first() == Some(&title.name)) {
+            title.skipped = true;
         }
-        self.counted = self.counted.saturating_add(1);
+    }
+
+    /// The index the file `name` has among the titles kept: the number of the first title added under that name, less
+    /// the skipped titles numbered below it (T45-E12). None when it was never added or was itself skipped.
+    fn kept_index(&self, name: &str) -> Option<u32> {
+        let planned = self.added.iter().find(|title| title.name == name).filter(|title| !title.skipped)?;
+        let below = self.added.iter().filter(|title| title.skipped && title.number < planned.number).count();
+        planned.number.checked_sub(u32::try_from(below).ok()?)
     }
 
     /// `3028` on a DVD rip: the (index + 1)-th line records the DVD title number it added.
@@ -273,13 +302,12 @@ impl LineReader {
         if self.verdict_fixed {
             return None;
         }
-        self.verdict_fixed = true;
-        let expected = match source {
-            TitleSource::File { .. } => Some(*index),
-            TitleSource::DvdTitle { number } => Some(*number),
-            TitleSource::Unknown => None,
+        let kept = match source {
+            TitleSource::File { name } => self.kept_index(name) == Some(*index),
+            TitleSource::DvdTitle { number } => self.recorded == Some(*number),
+            TitleSource::Unknown => false,
         };
-        let kept = expected.is_some_and(|expected| self.recorded == Some(expected));
+        self.verdict_fixed = true;
         self.summary.index_guard = Some(kept);
         (!kept).then_some(LineEvent::IndexMismatch)
     }
@@ -481,6 +509,100 @@ mod tests {
         let (events, summary) = read(call, &dvd("4"));
         assert_eq!(events, vec![LineEvent::IndexMismatch]);
         assert_eq!(summary.index_guard, Some(false));
+    }
+
+    fn skipped(name: &str, equal_to: &str) -> String {
+        msg(3309, "Title %1 is equal to title %2 and was skipped", &[name, equal_to])
+    }
+
+    fn rip_of(index: u32, file: &str) -> Call {
+        Call::Rip { index, source: TitleSource::File { name: file.to_string() } }
+    }
+
+    /// The `3307` lines of `files`, numbered from 0 in order.
+    fn added_in_order(files: &[&str]) -> Vec<String> {
+        files.iter().enumerate().map(|(n, file)| added(3307, file, &n.to_string())).collect()
+    }
+
+    /// Asserts that the rip call of `file` at `index` over `lines` ends with the index guard's verdict `kept`.
+    fn assert_guard(lines: &[String], index: u32, file: &str, kept: bool) {
+        let (events, summary) = read(rip_of(index, file), lines);
+        let expected = if kept { Vec::new() } else { vec![LineEvent::IndexMismatch] };
+        assert_eq!(events, expected, "index {index} {file}");
+        assert_eq!(summary.index_guard, Some(kept), "index {index} {file}");
+    }
+
+    #[test]
+    fn the_index_guard_counts_out_a_title_added_and_then_skipped() {
+        let mut lines = added_in_order(&["00004.mpls", "00802.mpls", "00020.mpls", "00801.mpls", "00800.mpls"]);
+        lines.push(skipped("00004.mpls", "00800.mpls"));
+        lines.push(msg(5011, "Operation successfully completed", &[]));
+        lines.push(saving());
+        for (index, name) in (0..).zip(["00802.mpls", "00020.mpls", "00801.mpls", "00800.mpls"]) {
+            assert_guard(&lines, index, name, true);
+        }
+        assert_guard(&lines, 4, "00800.mpls", false);
+    }
+
+    #[test]
+    fn a_title_skipped_after_the_planned_file_shifts_nothing() {
+        let mut lines = added_in_order(&["00800.mpls", "00004.mpls"]);
+        lines.extend([skipped("00004.mpls", "00800.mpls"), saving()]);
+        assert_guard(&lines, 0, "00800.mpls", true);
+    }
+
+    #[test]
+    fn a_3309_for_a_file_never_added_shifts_nothing() {
+        let mut lines = added_in_order(&["00852.mpls", "00851.mpls", "00140.mpls"]);
+        lines.extend([skipped("00120.mpls", "00140.mpls"), saving()]);
+        assert_guard(&lines, 1, "00851.mpls", true);
+        assert_guard(&lines, 2, "00140.mpls", true);
+    }
+
+    #[test]
+    fn two_titles_skipped_before_the_planned_file_shift_it_by_two() {
+        let mut lines = added_in_order(&["00001.mpls", "00002.mpls", "00003.mpls", "00800.mpls"]);
+        lines.extend([skipped("00001.mpls", "00800.mpls"), skipped("00003.mpls", "00800.mpls"), saving()]);
+        assert_guard(&lines, 1, "00800.mpls", true);
+        assert_guard(&lines, 0, "00002.mpls", true);
+        assert_guard(&lines, 3, "00800.mpls", false);
+        assert_guard(&lines, 1, "00002.mpls", false);
+    }
+
+    #[test]
+    fn a_planned_file_that_is_itself_skipped_is_a_mismatch() {
+        let mut lines = added_in_order(&["00004.mpls", "00800.mpls"]);
+        lines.extend([skipped("00800.mpls", "00004.mpls"), saving()]);
+        assert_guard(&lines, 1, "00800.mpls", false);
+        assert_guard(&lines, 0, "00800.mpls", false);
+    }
+
+    #[test]
+    fn a_3309_after_the_saving_message_changes_nothing() {
+        let mut lines = added_in_order(&["00004.mpls", "00800.mpls"]);
+        lines.extend([saving(), skipped("00004.mpls", "00800.mpls")]);
+        assert_guard(&lines, 1, "00800.mpls", true);
+    }
+
+    #[test]
+    fn a_skipped_name_is_matched_exactly() {
+        let mut lines = added_in_order(&["00800.mpls", "00801.mpls"]);
+        lines.extend([skipped("00800.mpls(1)", "00801.mpls"), saving()]);
+        assert_guard(&lines, 1, "00801.mpls", true);
+    }
+
+    #[test]
+    fn a_3309_does_nothing_to_the_dvd_guard() {
+        let call = Call::Rip { index: 1, source: TitleSource::DvdTitle { number: 3 } };
+        let lines = [
+            msg(3028, "Title #%1 was added (%2 cell(s), %3)", &["1", "19", "2:01:14"]),
+            msg(3028, "Title #%1 was added (%2 cell(s), %3)", &["3", "25", "1:26:26"]),
+            skipped("1", "3"),
+            saving(),
+        ];
+        let (events, summary) = read(call, &lines);
+        assert!(events.is_empty());
+        assert_eq!(summary.index_guard, Some(true));
     }
 
     #[test]

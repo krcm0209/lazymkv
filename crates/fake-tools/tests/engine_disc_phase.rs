@@ -798,6 +798,23 @@ fn index_drift_rescans_as_rescan_2_and_rips_the_mapped_index() {
     assert_eq!(h.record(&id).titles[0].rip_index, Some(1));
 }
 
+/// T45-E12: the scan and the rip add a playlist before the planned file and then skip it (`MSG:3309`), so the planned
+/// file's `3307` number is one more than its index. The index guard passes: no rescan.
+#[test]
+fn a_title_added_and_then_skipped_before_the_planned_file_rips_without_a_rescan() {
+    let h = harness(&["movie-direct-added-then-skipped"], json!({}));
+    h.insert("tok0", "movie-direct");
+    let id = format!("{}-1", h.fingerprint("movie-direct").to_ascii_lowercase());
+    h.wait("Ejected or Failed", |h| {
+        h.transitions(&id).iter().any(|line| matches!(line.new.as_str(), "Ejected" | "Failed"))
+    });
+    let record = h.record(&id);
+    assert!(h.transitions(&id).iter().any(|line| line.new.as_str() == "Ejected"), "{:?}", record.message);
+    assert!(!h.job_dir(&id).join("rescan-2.txt").exists());
+    let title = &record.titles[0];
+    assert_eq!((title.scan_title, title.rip_index), (0, Some(0)));
+}
+
 #[test]
 fn a_third_mismatch_fails_the_title_as_unknown() {
     let h = harness(&["movie-direct-drift-thrice"], json!({}));
