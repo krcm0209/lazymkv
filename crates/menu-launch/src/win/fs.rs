@@ -13,8 +13,9 @@ use windows_sys::Wdk::Storage::FileSystem::{
 };
 use windows_sys::Win32::Foundation::{
     RtlNtStatusToDosError, ERROR_ALREADY_EXISTS, ERROR_BAD_PATHNAME, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER,
-    ERROR_INVALID_DATA, ERROR_INVALID_NAME, ERROR_NO_MORE_FILES, ERROR_PATH_NOT_FOUND, GENERIC_READ, HANDLE, NTSTATUS,
-    OBJ_CASE_INSENSITIVE, STATUS_DELETE_PENDING, STATUS_OBJECT_NAME_COLLISION, STATUS_UNSUCCESSFUL, UNICODE_STRING,
+    ERROR_INVALID_DATA, ERROR_INVALID_NAME, ERROR_NO_MORE_FILES, ERROR_PATH_NOT_FOUND, ERROR_SHARING_VIOLATION,
+    GENERIC_READ, HANDLE, NTSTATUS, OBJ_CASE_INSENSITIVE, STATUS_DELETE_PENDING, STATUS_OBJECT_NAME_COLLISION,
+    STATUS_UNSUCCESSFUL, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FileDispositionInfo, FileFullDirectoryInfo, FileFullDirectoryRestartInfo, FileIdInfo,
@@ -342,14 +343,45 @@ pub(crate) fn open_program(parent: &Handle, name: &[u16]) -> Result<Child, Failu
 /// is open, another launch's open fails with a sharing violation (error 32). The handle reads data, so its sharing
 /// counts. What it is is the caller's to check.
 pub(crate) fn open_lock(folder: &Handle, name: &[u16]) -> Result<Child, Failure> {
+    lock_child(folder, name, 0, dos_error)
+}
+
+/// As `open_lock`, for the user's lock, which goes when it is released: the handle may also mark the file for deletion
+/// (`delete_on_close`). An open that meets the file between that mark and the close is told `STATUS_DELETE_PENDING`:
+/// the lock is still held, so that is a sharing violation (error 32) too.
+pub(crate) fn open_user_lock(folder: &Handle, name: &[u16]) -> Result<Child, Failure> {
+    lock_child(folder, name, DELETE, |s| match s {
+        STATUS_DELETE_PENDING => ERROR_SHARING_VIOLATION,
+        _ => dos_error(s),
+    })
+}
+
+/// The open of both locks, with the rights `more` besides a lock's own; `error_of` gives the error of a failed one.
+fn lock_child(
+    folder: &Handle,
+    name: &[u16],
+    more: u32,
+    error_of: impl FnOnce(NTSTATUS) -> u32,
+) -> Result<Child, Failure> {
     if !one_name(name) {
         return Err(Failure { call: "child_name", error: ERROR_INVALID_NAME });
     }
-    let access = FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+    let access = FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE | more;
     let handle = nt_open_shared(folder.raw(), name, access, FILE_ATTRIBUTE_NORMAL, FILE_OPEN_IF, 0, 0)
-        .map_err(|s| Failure { call: "NtCreateFile_lock", error: dos_error(s) })?;
+        .map_err(|s| Failure { call: "NtCreateFile_lock", error: error_of(s) })?;
     let Info { kind, names } = info(&handle)?;
     Ok(Child { handle, kind, names })
+}
+
+/// Marks the file `h` (open with DELETE) for deletion: it goes when its last handle closes.
+pub(crate) fn delete_on_close(h: &Handle) -> Result<(), Failure> {
+    let gone = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let (p, n) = ((&gone as *const FILE_DISPOSITION_INFO).cast(), size_of::<FILE_DISPOSITION_INFO>() as u32);
+    // SAFETY: `h` is an open handle; `p` points at the structure of the class given, its size passed.
+    if unsafe { SetFileInformationByHandle(h.raw(), FileDispositionInfo, p, n) } == 0 {
+        return Err(failed("SetFileInformationByHandle"));
+    }
+    Ok(())
 }
 
 /// Why `fresh_file` made no file: `Taken` when the name holds something that is not a plain file of one name, or is
@@ -376,12 +408,7 @@ pub(crate) fn fresh_file(folder: &Handle, name: &[u16]) -> Result<Handle, Fresh>
             if kind != Kind::File || names != 1 {
                 return Err(Fresh::Taken(Failure { call: "stdout_txt_not_plain", error: ERROR_ALREADY_EXISTS }));
             }
-            let gone = FILE_DISPOSITION_INFO { DeleteFile: true };
-            let (p, n) = ((&gone as *const FILE_DISPOSITION_INFO).cast(), size_of::<FILE_DISPOSITION_INFO>() as u32);
-            // SAFETY: `old` is open with DELETE; `p` points at the structure of the class given, its size passed.
-            if unsafe { SetFileInformationByHandle(old.raw(), FileDispositionInfo, p, n) } == 0 {
-                return Err(Fresh::Failed(failed("SetFileInformationByHandle")));
-            }
+            delete_on_close(&old).map_err(Fresh::Failed)?;
             // The file goes when its last handle closes, here.
             drop(old);
         }
@@ -634,6 +661,23 @@ mod tests {
         assert_eq!(link.kind, Kind::Link);
         let into = open_child(&root, &w("target"), Want::Look).unwrap();
         assert!(!same_file(&link.handle, &into.handle).unwrap(), "the junction was followed");
+    }
+
+    /// The user's lock while it is held, and in the moment between its mark and its close, is a sharing violation to a
+    /// second opener; after the close the file is gone and the name is free.
+    #[test]
+    fn a_users_lock_is_busy_until_it_is_closed_and_then_gone() {
+        let s = Scratch::new("user-lock");
+        let root = open_folder(&s.text(), 0).unwrap();
+        let busy = Some(Failure { call: "NtCreateFile_lock", error: ERROR_SHARING_VIOLATION });
+        let held = open_user_lock(&root, &w("a.lock")).unwrap();
+        assert_eq!((held.kind, held.names), (Kind::File, 1));
+        assert_eq!(open_user_lock(&root, &w("a.lock")).err(), busy, "while it is held");
+        delete_on_close(&held.handle).unwrap();
+        assert_eq!(open_user_lock(&root, &w("a.lock")).err(), busy, "while its deletion is pending");
+        held.handle.close().unwrap();
+        assert!(!s.at("a.lock").exists(), "the lock file was left");
+        assert!(open_user_lock(&root, &w("a.lock")).is_ok(), "the name is not free after the close");
     }
 
     #[test]

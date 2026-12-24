@@ -1,19 +1,22 @@
 //! The few system settings and readings a run needs: where libraries are loaded from, the free space of a folder's
-//! volume, the system's free commit, and the clock.
+//! volume, the system's free commit, the user's local application data folder, and the clock.
 
 use std::mem::size_of;
 use std::ptr::null_mut;
 
+use windows_sys::Win32::System::Com::CoTaskMemFree;
+use windows_sys::Win32::UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath};
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::System::LibraryLoader::{
     SetDefaultDllDirectories, SetDllDirectoryW, LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
-use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
+use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_NAME};
 use windows_sys::Win32::System::SystemInformation::{
     GetSystemWindowsDirectoryW, GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX,
 };
 
-use super::{failed, fs, wide, Handle};
+use super::{failed, fs, hr_error, wide, Handle};
+use crate::args::PATH_LIMIT;
 use crate::line::Failure;
 
 const MIB: u64 = 1024 * 1024;
@@ -73,6 +76,33 @@ pub(crate) fn windows_folder() -> Result<String, Failure> {
         .map_err(|_| Failure { call: "GetSystemWindowsDirectoryW", error: ERROR_INSUFFICIENT_BUFFER })
 }
 
+/// The calling user's local application data folder, as the system names it (never read from the environment).
+pub(crate) fn local_app_data() -> Result<String, Failure> {
+    let mut p = null_mut();
+    // SAFETY: the folder's id is a constant; a null token names the calling user; the call writes a path it allocated
+    // with CoTaskMemAlloc to `p` (null on a failure), freed below.
+    let hr = unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, null_mut(), &mut p) };
+    if hr < 0 || p.is_null() {
+        // SAFETY: `p` is null or was allocated by the call, and is freed once, here; the call takes null.
+        unsafe { CoTaskMemFree(p.cast()) };
+        return Err(Failure { call: "SHGetKnownFolderPath", error: hr_error(hr) });
+    }
+    let mut n = 0usize;
+    // SAFETY: the call wrote a NUL-terminated path to `p`; each read stays at or before its NUL, and the count stops
+    // past the longest path accepted.
+    while n <= PATH_LIMIT && unsafe { *p.add(n) } != 0 {
+        n += 1;
+    }
+    // SAFETY: `p` holds `n` readable units (counted above).
+    let units = unsafe { std::slice::from_raw_parts(p, n) }.to_vec();
+    // SAFETY: `p` was allocated by the call with CoTaskMemAlloc and is freed once, here, after its copy is taken.
+    unsafe { CoTaskMemFree(p.cast()) };
+    if n > PATH_LIMIT {
+        return Err(Failure { call: "SHGetKnownFolderPath", error: ERROR_INSUFFICIENT_BUFFER });
+    }
+    String::from_utf16(&units).map_err(|_| Failure { call: "SHGetKnownFolderPath", error: ERROR_INVALID_NAME })
+}
+
 /// Milliseconds since the system started.
 pub(crate) fn ticks_ms() -> u64 {
     // SAFETY: the call takes nothing and returns a count.
@@ -93,6 +123,8 @@ mod tests {
         assert!(free_commit_mb().unwrap() > 0);
         let windows = windows_folder().unwrap();
         assert!(windows.len() > 3 && windows.as_bytes()[1..3] == *b":\\", "{windows}");
+        let local = local_app_data().unwrap();
+        assert!(open_folder(&local, 0).is_ok(), "the user's own folder was refused");
         let a = ticks_ms();
         assert!(ticks_ms() >= a);
     }

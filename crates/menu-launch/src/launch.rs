@@ -6,8 +6,10 @@
 //! 2. The three folders opened and compared (MR2-R5, MR2-R6); the disc tree and the session reached from the work
 //!    folder's handle, part by part; the program opened by its one name in the programs' folder and held, shared for
 //!    reading only, until the end. A refusal here, or at any step before 4, makes nothing.
-//! 3. The lock (`launch.lock`, shared with nobody; busy is `call=busy error=32`), held until the grants are taken
-//!    away. The free space and the free commit against their floors (`reason=space`, `reason=memory`).
+//! 3. The work folder's lock (`launch.lock`), then the user's (`lazymkv-menu-launch.lock` in the user's local
+//!    application data folder: the container is one per user, whatever the work folder), each shared with nobody; busy
+//!    is `call=busy error=32` for both. Held until the grants are taken away. The free space and the free
+//!    commit against their floors (`reason=space`, `reason=memory`).
 //! 4. The session folder when it is missing, then its folders, each made relative to its parent's handle.
 //! 5. The sweep: every entry of the container is taken off everything under `WORK\disc` and `WORK\run`, whatever a
 //!    killed launcher left. From here every way out takes the grants away. Then the two grants.
@@ -20,7 +22,8 @@
 //!    space; the session's size every 500 ms; the program's end; the time.
 //! 9. The end, on every path, in this order: stop the watcher; end the job and the process and wait; read the peak;
 //!    close the process, the job, the desktop and station, the token and the standard handles; take the grants away
-//!    (a failure is always `rc=70 ... revoke=failed`); release the lock; close the folders; the line, last.
+//!    (a failure is always `rc=70 ... revoke=failed`); release the user's lock, its file deleted, then the work
+//!    folder's, its file kept; close the folders; the line, last.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
@@ -45,6 +48,8 @@ use crate::win::{check, station, sys, token, Handle};
 pub(crate) const ARG_DEPTH: usize = 4;
 /// The launcher's lock, in the work folder (MR2-R1).
 pub(crate) const LOCK_NAME: &str = "launch.lock";
+/// The user's lock, in their local application data folder (MR2-E74).
+pub(crate) const USER_LOCK_NAME: &str = "lazymkv-menu-launch.lock";
 /// The file the program's output and errors go to, in the session.
 const OUTPUT_NAME: &str = "stdout.txt";
 /// How often the loop looks, and how often the session's size is counted.
@@ -217,20 +222,74 @@ fn place(req: &RunRequest) -> Result<Placed, Stop> {
     })
 }
 
-/// The launcher's lock in the work folder `work`, shared with nobody: one launch, set-up or removal at a time. Held by
-/// another: `busy`, error 32.
+/// A lock held by another is `busy`, error 32; any other failure stays what it is.
+fn busy(f: Failure) -> Failure {
+    if f.error == ERROR_SHARING_VIOLATION {
+        Failure { call: "busy", error: f.error }
+    } else {
+        f
+    }
+}
+
+/// The launcher's lock in the work folder `work`, shared with nobody: one launch, set-up or removal at a time in one
+/// work folder. Held by another: `busy`, error 32. It is taken first; `user_lock` directly after it.
 pub(crate) fn lock(work: &Handle) -> Result<Handle, Failure> {
-    let child = fs::open_lock(work, &units(LOCK_NAME)).map_err(|f| {
-        if f.error == ERROR_SHARING_VIOLATION {
-            Failure { call: "busy", error: f.error }
-        } else {
-            f
-        }
-    })?;
+    let child = fs::open_lock(work, &units(LOCK_NAME)).map_err(busy)?;
     if child.kind != Kind::File {
         return Err(Failure { call: "lock_not_plain", error: ERROR_ALREADY_EXISTS });
     }
     Ok(child.handle)
+}
+
+/// The user's lock while it is held. Its file is deleted when it is released, on every way out: `close` says what
+/// failed; a drop (an early way out, a panic) does the same and says nothing. A killed launcher leaves the empty file,
+/// which the next one opens, and deletes at its own end.
+pub(crate) struct UserLock(Option<Handle>);
+
+/// What the release of the user's lock came to: the file's mark for deletion, and the close.
+pub(crate) struct Released {
+    pub(crate) marked: Result<(), Failure>,
+    pub(crate) closed: Result<(), Failure>,
+}
+
+impl UserLock {
+    /// Marks the file for deletion through the lock's own handle and closes that, whatever the mark answered. Never
+    /// marked earlier: while the lock is held, a second launcher must meet a sharing violation.
+    pub(crate) fn close(mut self) -> Released {
+        match self.0.take() {
+            Some(h) => {
+                let marked = fs::delete_on_close(&h)
+                    .map_err(|f| Failure { call: "SetFileInformationByHandle_lock", error: f.error });
+                Released { marked, closed: h.close() }
+            }
+            None => Released { marked: Ok(()), closed: Ok(()) },
+        }
+    }
+}
+
+impl Drop for UserLock {
+    fn drop(&mut self) {
+        if let Some(h) = self.0.take() {
+            let _ = fs::delete_on_close(&h);
+        }
+    }
+}
+
+/// The user's lock, `USER_LOCK_NAME` in the calling user's local application data folder, shared with nobody: one
+/// launch, set-up or removal at a time for one user, whatever the work folder, since the container and its profile are
+/// one per user. Taken directly after the work folder's lock and released directly before it. Held by another: `busy`,
+/// error 32, as the work folder's. A thing of that name that is not a plain file of one name is
+/// `user_lock_not_plain` and is left as it is; a folder the crate's own opening refuses is `user_lock_folder`.
+pub(crate) fn user_lock() -> Result<UserLock, Failure> {
+    let folder = fs::open_folder(&sys::local_app_data()?, 0).map_err(|stop| match stop {
+        Stop::Setup(f) => f,
+        Stop::Refused(_) | Stop::Folders(_) => Failure { call: "user_lock_folder", error: ERROR_BAD_PATHNAME },
+    })?;
+    let child = fs::open_user_lock(&folder, &units(USER_LOCK_NAME)).map_err(busy)?;
+    if child.kind != Kind::File || child.names != 1 {
+        return Err(Failure { call: "user_lock_not_plain", error: ERROR_ALREADY_EXISTS });
+    }
+    Ok(UserLock(Some(child.handle)))
 }
 
 /// Step 3's floors: room on the work folder's volume and free commit in the system.
@@ -670,19 +729,31 @@ pub(crate) fn run(req: &RunRequest) -> Outcome {
         Ok(h) => h,
         Err(f) => return setup_failed(f),
     };
+    // Declared after the work folder's lock, so an early way out releases it first too.
+    let user = match user_lock() {
+        Ok(l) => l,
+        Err(f) => return setup_failed(f),
+    };
     if let Err(stop) = floors(&placed.work, req) {
         return stopped(stop);
     }
     let mut session = None;
     let mut r = locked(req, &mut placed, &mut session);
-    // The lock is released only after the grants are taken away; a failure to release it is the launcher's.
-    if let Err(f) = lock.close() {
-        r.note(f);
-        r.launcher_failed_unless_setup();
+    // The locks are released only after the grants are taken away; a failure to release one is the launcher's.
+    let Released { marked, closed } = user.close();
+    for released in [closed, lock.close()] {
+        if let Err(f) = released {
+            r.note(f);
+            r.launcher_failed_unless_setup();
+        }
     }
     // The program ran, but ending it, checking the job afterwards or closing failed: say so.
     if r.ran && r.fails.first().is_some() {
         r.launcher_failed_unless_setup();
+    }
+    // A lock file left behind is said, after everything else, and changes no result: the lock itself is released.
+    if let Err(f) = marked {
+        r.note(f);
     }
     r.o.failure = r.fails.first();
     drop(session);
@@ -694,11 +765,16 @@ pub(crate) fn run(req: &RunRequest) -> Outcome {
 mod tests {
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
 
     use super::*;
     use crate::win::acl::{self, entries};
     use crate::win::fs::{open_child, open_folder};
     use crate::win::scratch::Scratch;
+
+    /// Held by every test here that launches: the user's lock is one for all of them, so two at once would meet as
+    /// `busy`.
+    static TURN: Mutex<()> = Mutex::new(());
 
     fn name_of(p: &Path) -> Vec<u16> {
         units(p.file_name().unwrap().to_str().unwrap())
@@ -773,6 +849,7 @@ mod tests {
             text(&program),
             "--list".into(),
         ];
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         PANIC_AFTER_GRANTS.with(|c| c.set(panic_after_grants));
         let mut out = Vec::new();
         crate::run(args.into_iter().map(OsString::from).collect(), &mut out);

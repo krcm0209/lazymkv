@@ -20,11 +20,22 @@ mod real_build {
     use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{Mutex, MutexGuard};
 
     const LAUNCHER: &str = env!("CARGO_BIN_EXE_lazymkv-menu-launch");
     const REPARSE_POINT: u32 = 0x400;
 
     static NEXT: AtomicU32 = AtomicU32::new(0);
+
+    /// The user's lock is one for every launch of this user, so two tests that launch at once could meet as `busy`: a
+    /// test holds the turn from its first launch to its end, and `launch` asks for it.
+    static TURN: Mutex<()> = Mutex::new(());
+
+    type Turn = MutexGuard<'static, ()>;
+
+    fn turn() -> Turn {
+        TURN.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
     /// A folder of one test's own, spelled as Windows names it (the temporary folder's own spelling may hold a short
     /// name), removed with everything in it when dropped.
@@ -135,7 +146,7 @@ mod real_build {
 
     /// Starts the launcher with `args`; it must write exactly one line to standard output, nothing to standard error,
     /// and never `left_out=` (the real build).
-    fn launch(args: &[String]) -> Said {
+    fn launch(_turn: &Turn, args: &[String]) -> Said {
         let out = Command::new(LAUNCHER).args(args).output().expect("the launcher did not start");
         let text = String::from_utf8(out.stdout).expect("the line is not UTF-8");
         assert!(out.stderr.is_empty(), "standard error was written: {:?}", String::from_utf8_lossy(&out.stderr));
@@ -146,6 +157,7 @@ mod real_build {
 
     #[test]
     fn every_refusal_makes_nothing() {
+        let turn = turn();
         let t = layout("refusals");
         let (p, w, j) = (t.text("p"), t.text("w"), t.text("j"));
         let (disc, session, program) = (t.text(r"w\disc\d"), t.text(r"w\run\s"), t.text(r"p\drv.exe"));
@@ -196,7 +208,7 @@ mod real_build {
         }
         for (what, args, reason) in cases {
             let before = t.listing();
-            let said = launch(&args);
+            let said = launch(&turn, &args);
             assert_eq!(said.code, 64, "{what}: {}", said.line);
             let want = format!("SBRUN rc=64 cause=refused reason={reason} seconds=0.0 peak_mb=0 left=0");
             assert_eq!(said.line, want, "{what}");
@@ -219,10 +231,11 @@ mod real_build {
 
     #[test]
     fn a_commit_floor_no_machine_has_ends_with_65_and_leaves_only_the_lock() {
+        let turn = turn();
         let t = layout("commit-floor");
         let mut want = t.listing();
         // 1 TiB, the largest the option takes; the space floor is looked at first, so it is set low
-        let said = launch(&with_floors(&t, "1", "1048576"));
+        let said = launch(&turn, &with_floors(&t, "1", "1048576"));
         assert_eq!(said.code, 65, "{}", said.line);
         assert_eq!(said.line, "SBRUN rc=65 cause=folders reason=memory seconds=0.0 peak_mb=0 left=0");
         want.push(r"file w\launch.lock 0".to_string());
@@ -232,10 +245,11 @@ mod real_build {
 
     #[test]
     fn a_file_where_the_sessions_home_should_be_ends_with_65() {
+        let turn = turn();
         let t = layout("home-file");
         t.dir(r"w\run\s");
         std::fs::write(t.at(r"w\run\s\home"), b"mine").unwrap();
-        let said = launch(&with_floors(&t, "1", "1"));
+        let said = launch(&turn, &with_floors(&t, "1", "1"));
         assert_eq!(said.code, 65, "{}", said.line);
         let want = "SBRUN rc=65 cause=folders call=session_entry_not_a_folder error=183 seconds=0.0 peak_mb=0 left=0";
         assert_eq!(said.line, want);
@@ -245,11 +259,12 @@ mod real_build {
 
     #[test]
     fn an_output_file_with_a_second_name_ends_with_65_and_is_left_alone() {
+        let turn = turn();
         let t = layout("output-link");
         t.dir(r"w\run\s");
         std::fs::write(t.at("other.txt"), b"mine").unwrap();
         std::fs::hard_link(t.at("other.txt"), t.at(r"w\run\s\stdout.txt")).unwrap();
-        let said = launch(&with_floors(&t, "1", "1"));
+        let said = launch(&turn, &with_floors(&t, "1", "1"));
         assert_eq!(said.code, 65, "{}", said.line);
         let want = "SBRUN rc=65 cause=folders call=stdout_txt_not_plain error=183 seconds=0.0 peak_mb=0 left=0";
         assert_eq!(said.line, want);
@@ -264,6 +279,7 @@ mod real_build {
 
     #[test]
     fn the_set_up_refuses() {
+        let turn = turn();
         let t = Tree::new("setup");
         let w = t.dir("w");
         let w = w.to_str().unwrap();
@@ -280,7 +296,7 @@ mod real_build {
         }
         for (args, call) in cases {
             let before = t.listing();
-            let said = launch(&args);
+            let said = launch(&turn, &args);
             assert_eq!(said.code, 64, "{args:?}: {}", said.line);
             assert_eq!(said.line, format!("SBRUN setup failed call={call} error=0"), "{args:?}");
             assert_eq!(t.listing(), before, "{args:?}: the set-up made or changed something");
@@ -290,6 +306,7 @@ mod real_build {
 
     #[test]
     fn a_busy_lock_is_said_and_changes_nothing() {
+        let turn = turn();
         let t = layout("busy");
         let lock = std::fs::OpenOptions::new()
             .read(true)
@@ -306,11 +323,144 @@ mod real_build {
             &t.text(r"w\run\s"),
             &t.text(r"p\drv.exe"),
         );
-        let said = launch(&args);
+        let said = launch(&turn, &args);
         assert_eq!(said.code, 70, "{}", said.line);
         assert_eq!(said.line, "SBRUN rc=70 cause=setup call=busy error=32 seconds=0.0 peak_mb=0 left=0");
         assert_eq!(t.listing(), before);
         drop(lock);
+    }
+
+    /// A thing a test puts at the user's lock's place, or the lock held there: taken away when dropped.
+    struct AtUserLock {
+        path: PathBuf,
+        held: Option<std::fs::File>,
+    }
+
+    impl AtUserLock {
+        fn path() -> PathBuf {
+            let local = std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA is not set");
+            PathBuf::from(local).join("lazymkv-menu-launch.lock")
+        }
+
+        /// The user's lock, held as another launcher holds it.
+        fn held(_turn: &Turn) -> AtUserLock {
+            let path = AtUserLock::path();
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .share_mode(0)
+                .open(&path)
+                .expect("the test could not hold the user's lock");
+            AtUserLock { path, held: Some(file) }
+        }
+    }
+
+    impl Drop for AtUserLock {
+        fn drop(&mut self) {
+            drop(self.held.take());
+            let _ = if self.path.is_dir() {
+                std::fs::remove_dir_all(&self.path)
+            } else {
+                std::fs::remove_file(&self.path)
+            };
+        }
+    }
+
+    #[test]
+    fn a_busy_users_lock_is_said_and_changes_nothing() {
+        let turn = turn();
+        let t = layout("busy-user");
+        // The work folder's lock is taken first, and its file stays: it is there before, so nothing may change.
+        std::fs::write(t.at(r"w\launch.lock"), b"").unwrap();
+        let before = t.listing();
+        let held = AtUserLock::held(&turn);
+        let said = launch(&turn, &with_floors(&t, "1", "1"));
+        assert_eq!(said.code, 70, "{}", said.line);
+        assert_eq!(said.line, "SBRUN rc=70 cause=setup call=busy error=32 seconds=0.0 peak_mb=0 left=0");
+        assert_eq!(t.listing(), before);
+        assert!(AtUserLock::path().exists(), "the held lock's file was deleted");
+        let work = std::fs::OpenOptions::new().read(true).share_mode(0).open(t.at(r"w\launch.lock"));
+        assert!(work.is_ok(), "the work folder's lock is still held: {work:?}");
+        drop(held);
+    }
+
+    /// A launch that ends at a floor (an early way out) and one that ends after its folders were tried (the release at
+    /// the end) both leave no file, also when a killed launcher had left one.
+    #[test]
+    fn the_users_lock_is_gone_after_a_launch() {
+        let turn = turn();
+        let path = AtUserLock::path();
+        let t = layout("user-lock-gone");
+        t.dir(r"w\run\s");
+        std::fs::write(t.at(r"w\run\s\home"), b"mine").unwrap();
+        for (what, commit, start) in [
+            ("a floor", "1048576", "SBRUN rc=65 cause=folders reason=memory "),
+            ("the folders", "1", "SBRUN rc=65 cause=folders call=session_entry_not_a_folder "),
+        ] {
+            for left_by_a_killed_one in [false, true] {
+                if left_by_a_killed_one {
+                    std::fs::write(&path, b"").unwrap();
+                }
+                let said = launch(&turn, &with_floors(&t, "1", commit));
+                assert_eq!(said.code, 65, "{what}: {}", said.line);
+                assert!(said.line.starts_with(start), "{what}: {}", said.line);
+                assert!(!path.exists(), "{what}: the user's lock file was left ({left_by_a_killed_one})");
+            }
+        }
+    }
+
+    #[test]
+    fn a_users_lock_that_is_not_a_plain_file_is_refused_and_left() {
+        let turn = turn();
+        let path = AtUserLock::path();
+        let t = layout("user-lock-odd");
+        let want = "SBRUN rc=70 cause=setup call=user_lock_not_plain error=183 seconds=0.0 peak_mb=0 left=0";
+        // What an earlier, killed launcher may have left would be in the way.
+        let _ = std::fs::remove_file(&path);
+        std::fs::create_dir(&path).unwrap();
+        let folder = AtUserLock { path: path.clone(), held: None };
+        std::fs::write(path.join("mine.txt"), b"mine").unwrap();
+        let said = launch(&turn, &with_floors(&t, "1", "1"));
+        assert_eq!((said.code, said.line.as_str()), (70, want), "a folder");
+        assert_eq!(std::fs::read(path.join("mine.txt")).unwrap(), b"mine");
+        drop(folder);
+        std::fs::write(t.at("other.txt"), b"mine").unwrap();
+        if let Err(e) = std::fs::hard_link(t.at("other.txt"), &path) {
+            println!("skipped: a file with two names: no hard link could be made here ({e})");
+            return;
+        }
+        let _link = AtUserLock { path: path.clone(), held: None };
+        let said = launch(&turn, &with_floors(&t, "1", "1"));
+        assert_eq!((said.code, said.line.as_str()), (70, want), "a file with two names");
+        assert_eq!(std::fs::read(&path).unwrap(), b"mine");
+    }
+
+    /// `form` (`setup` or `teardown`) with the user's lock held says `busy` and changes nothing.
+    fn busy_form(form: &str) {
+        let turn = turn();
+        let t = Tree::new(form);
+        let w = t.dir("w");
+        std::fs::write(w.join("launch.lock"), b"").unwrap();
+        let before = t.listing();
+        let profile_before = profile_folder().map(|p| p.exists());
+        let _held = AtUserLock::held(&turn);
+        let said = launch(&turn, &[format!("--{form}"), "--work".into(), w.to_str().unwrap().into()]);
+        assert_eq!(said.code, 70, "{}", said.line);
+        assert_eq!(said.line, format!("SBRUN {form} failed call=busy error=32"));
+        assert_eq!(t.listing(), before);
+        assert_eq!(profile_folder().map(|p| p.exists()), profile_before, "the container's profile was made or deleted");
+    }
+
+    #[test]
+    fn the_set_up_says_busy_while_the_users_lock_is_held() {
+        busy_form("setup");
+    }
+
+    #[test]
+    fn the_removal_says_busy_while_the_users_lock_is_held() {
+        busy_form("teardown");
     }
 
     /// The real build never prints `left_out=`. This covers only lines printed before a run (`launch` refuses the word
@@ -318,6 +468,7 @@ mod real_build {
     /// `launch::tests::a_launch_sweeps_what_a_killed_one_left`.
     #[test]
     fn the_real_build_has_no_left_out() {
+        let turn = turn();
         let forms: [&[&str]; 5] = [
             &[],
             &["--setup"],
@@ -327,7 +478,7 @@ mod real_build {
         ];
         for args in forms {
             let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-            let said = launch(&args);
+            let said = launch(&turn, &args);
             assert_eq!(said.code, 64, "{args:?}: {}", said.line);
         }
     }
