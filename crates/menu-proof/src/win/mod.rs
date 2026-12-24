@@ -4,7 +4,8 @@
 //!
 //! One file an area: the files (`files`), the process's own token, environment, handles and policies (`token`),
 //! memory (`mem`), other processes (`proc`), the registry (`reg`), windows, the screen, the station and the clipboard
-//! (`ui`), sockets, names, RPC and pipes (`net`) and the two COM brokers (`com`).
+//! (`ui`), sockets, names, RPC and pipes (`net`) and the two COM brokers (`com`). The table's own calls are in `table`
+//! and `station`.
 
 use std::io::Write;
 
@@ -22,6 +23,7 @@ mod mem;
 mod net;
 mod proc;
 mod reg;
+pub(crate) mod station;
 pub(crate) mod table;
 mod token;
 mod ui;
@@ -58,6 +60,7 @@ pub(crate) fn run(command: Command) -> Report {
         Command::Windows => ui::windows(),
         Command::Screen => ui::screen(),
         Command::Winsta => ui::winsta(),
+        Command::Ownsta => ui::ownsta(),
         Command::Clip => ui::clip(),
         Command::Reg { hive, key } => reg::reg(hive, &key),
         Command::Regwrite { hive, key } => reg::regwrite(hive, &key),

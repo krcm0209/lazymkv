@@ -5,12 +5,15 @@
 //! # `raw.txt`
 //!
 //! One record a line, split on `\n` only (a `\r` before it is dropped); every private value already replaced by its
-//! `@key@`. The first three lines, then one block per row in the order the rows ran:
+//! `@key@`. The first three lines, the fourth when the run was given `--station`, then one block per row in the order
+//! the rows ran:
 //!
 //! ```text
 //! RAW containment|java 1
 //! ELEVATED 0|1                        the table's own token was raised (1 when it could not be read)
 //! COMMIT <MiB>|none                   the system's free commit, asked before the first row
+//! STATION new|joined|held             the run's `--station`; `held` is followed by ` hold=new|opened entries=<n>`:
+//!                                     whether the station was made or was there, and its access list's entries then
 //! ROW <id>
 //! SKIP <word> ...                     the row did not run: the keys and things it lacked
 //! STEP <part> rc=<n>|none file=notlaunched|absent|present|lines
@@ -19,13 +22,15 @@
 //! ERR <line>                          one line of its standard error
 //! FILE <line>                         one line of its session's stdout.txt, when file=lines
 //! NOTE <text>                         anything else worth keeping (not read back)
+//! HELD entries=<n>|none               `held` only, after the last row: the list's entries then (none: not read)
 //! END                                 the table ended
 //! ```
 //!
 //! `rc=none`: the step did not start or was ended at its limit. `file=`: `notlaunched` for a step that is not a
 //! contained run; `absent` or `present` when the launcher's line says the program did not run (the file is not read);
 //! `lines` when it did (`exit`, `time`, `write`, `memory`) and the `FILE` lines follow (none for a missing or empty
-//! file). A row with no `STEP` and no `SKIP` ran nothing of its own (`setup.unraised`).
+//! file). A row with no `STEP` and no `SKIP` ran nothing of its own (`setup.unraised`). A file without the `STATION`
+//! line (a run without the option, or one from before there was one) is judged with no rule on the stations.
 //!
 //! # The work folder
 //!
@@ -50,21 +55,55 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::judge::{self, answer_line, sbrun, FileState, Raw, RowOut, Skips, StepOut, Table, RAN};
+use crate::judge::{self, answer_line, sbrun, FileState, Mode, Raw, RowOut, Skips, Station, StepOut, Table, RAN};
 use crate::rows::{self, Need, Row, Step, COMMIT_MARGIN, COMMIT_MIN_A, LONG_FOLDER};
 use crate::table::{values, Redactor, Run, Values};
+#[cfg(windows)]
+use crate::win::station::Held;
 
 // ---------------------------------------------------------------------------------------------------------------
 // raw.txt
 
 /// The header lines.
-pub(crate) fn header(table: Table, elevated: bool, commit: Option<u64>) -> String {
-    format!(
+pub(crate) fn header(table: Table, elevated: bool, commit: Option<u64>, station: Option<&Station>) -> String {
+    let mut s = format!(
         "RAW {} 1\nELEVATED {}\nCOMMIT {}\n",
         table.word(),
         u8::from(elevated),
         commit.map_or("none".to_string(), |c| c.to_string())
-    )
+    );
+    if let Some(station) = station {
+        s.push_str(&format!("STATION {}", station.mode().word()));
+        if let Station::Held { opened, before, .. } = station {
+            s.push_str(&format!(" hold={} entries={before}", if *opened { "opened" } else { "new" }));
+        }
+        s.push('\n');
+    }
+    s
+}
+
+/// The held station's line after the last row.
+pub(crate) fn held_line(after: Option<u32>) -> String {
+    format!("HELD entries={}\n", after.map_or("none".to_string(), |n| n.to_string()))
+}
+
+/// What follows `STATION ` in the header; None when it is not of the format.
+fn station_of(text: &str) -> Option<Station> {
+    let toks: Vec<&str> = text.split(' ').collect();
+    match toks.as_slice() {
+        ["new"] => Some(Station::New),
+        ["joined"] => Some(Station::Joined),
+        ["held", hold, entries] => {
+            let opened = match *hold {
+                "hold=new" => false,
+                "hold=opened" => true,
+                _ => return None,
+            };
+            let before = entries.strip_prefix("entries=")?.parse::<u32>().ok()?;
+            Some(Station::Held { opened, before, after: None })
+        }
+        _ => None,
+    }
 }
 
 /// One row's block (its notes after the steps).
@@ -129,7 +168,9 @@ pub(crate) fn parse(text: &str) -> Result<Raw, usize> {
         },
         None => return Err(3),
     };
-    let mut raw = Raw { table, elevated, commit_free, rows: Vec::new() };
+    let mut raw = Raw { table, elevated, commit_free, station: None, rows: Vec::new() };
+    // `HELD` was read: no row follows it
+    let mut let_go = false;
     let mut ended = false;
     while let Some((n, line)) = next() {
         if line.is_empty() {
@@ -140,7 +181,19 @@ pub(crate) fn parse(text: &str) -> Result<Raw, usize> {
         }
         let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
         match word {
-            "ROW" if !rest.is_empty() && !rest.contains(' ') => {
+            "STATION" if n == 4 => raw.station = Some(station_of(rest).ok_or(n)?),
+            "HELD" if !let_go => {
+                let Some(Station::Held { after, .. }) = &mut raw.station else {
+                    return Err(n);
+                };
+                *after = match rest.strip_prefix("entries=") {
+                    Some("none") => None,
+                    Some(v) => Some(v.parse::<u32>().map_err(|_| n)?),
+                    None => return Err(n),
+                };
+                let_go = true;
+            }
+            "ROW" if !rest.is_empty() && !rest.contains(' ') && !let_go => {
                 raw.rows.push((rest.to_string(), RowOut::Ran(Vec::new())));
             }
             "SKIP" => match raw.rows.last_mut() {
@@ -217,6 +270,7 @@ fn report(raw: &Raw, skips: &Skips, out: &mut dyn Write, table_txt: Option<&Path
         }
     }
     text.push_str(&judge::table_line(&verdicts, raw.elevated));
+    text.push_str(&judge::station_tail(raw));
     text.push('\n');
     let _ = out.write_all(text.as_bytes());
     if let Some(p) = table_txt {
@@ -225,7 +279,16 @@ fn report(raw: &Raw, skips: &Skips, out: &mut dyn Write, table_txt: Option<&Path
             return 1;
         }
     }
-    judge::exit_code(&verdicts, skips, raw.elevated)
+    exit_with(judge::exit_code(&verdicts, skips, raw.elevated), judge::station_ok(raw))
+}
+
+/// The table's exit code: the rows' own, and a failed row's when the stations did not fit the run's mode.
+fn exit_with(rows: i32, station: Option<bool>) -> i32 {
+    if station == Some(false) {
+        1
+    } else {
+        rows
+    }
 }
 
 /// `judge containment|java RAW_FILE`: the same lines a run printed, from its kept `raw.txt`, with the same choice of
@@ -468,6 +531,36 @@ fn user_key(key: &str) -> bool {
 #[cfg(not(windows))]
 fn user_key(_key: &str) -> bool {
     false
+}
+
+/// Elsewhere there is no window station to hold.
+#[cfg(not(windows))]
+enum Held {}
+
+#[cfg(not(windows))]
+impl Held {
+    fn hold() -> Result<Held, (&'static str, u32)> {
+        Err(("CreateWindowStationW", 0))
+    }
+
+    fn opened(&self) -> bool {
+        match *self {}
+    }
+
+    fn entries(&self) -> Result<u32, (&'static str, u32)> {
+        match *self {}
+    }
+}
+
+/// Holds the station when the run asks for it, to be let go after the last launch, and counts its list's entries. Err
+/// holds the usage line's words.
+fn hold_for(mode: Option<Mode>) -> Result<Option<(Held, u32)>, String> {
+    if mode != Some(Mode::Held) {
+        return Ok(None);
+    }
+    Held::hold()
+        .and_then(|held| held.entries().map(|n| Some((held, n))))
+        .map_err(|(call, e)| format!("the window station could not be held: {call} error {e}"))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -869,6 +962,16 @@ pub(crate) fn table(run: &Run, out: &mut dyn Write) -> i32 {
     if !out_allowed(&out_dir, &run.work) {
         return usage(out, "the output folder is inside the work folder's disc, run or outside folder");
     }
+    // before anything is made or launched; every way out of this function lets go of it
+    let held = match hold_for(run.station) {
+        Ok(h) => h,
+        Err(why) => return usage(out, &why),
+    };
+    let station = run.station.map(|mode| match (&held, mode) {
+        (Some((h, before)), _) => Station::Held { opened: h.opened(), before: *before, after: None },
+        (None, Mode::New) => Station::New,
+        (None, _) => Station::Joined,
+    });
     let out_path = PathBuf::from(&out_dir);
     if fs::create_dir_all(&out_path).is_err() {
         return usage(out, "the output folder cannot be made");
@@ -893,7 +996,7 @@ pub(crate) fn table(run: &Run, out: &mut dyn Write) -> i32 {
         let _ = raw_file.write_all(text.as_bytes());
         let _ = raw_file.flush();
     };
-    write(&header(table, elevated, commit));
+    write(&header(table, elevated, commit, station.as_ref()));
     let made = match make_layout(&work, layout(table), v.get("system"), &mut notes) {
         Ok(m) => m,
         Err(m) => {
@@ -914,6 +1017,13 @@ pub(crate) fn table(run: &Run, out: &mut dyn Write) -> i32 {
     for row in table.rows() {
         write(&run_row(&row, &v, &red, &out_path));
     }
+    if let Some((h, _)) = held {
+        let after = h.entries();
+        if let Err((call, e)) = after {
+            notes.push(format!("the held station's list could not be read again: {call} error {e}"));
+        }
+        write(&held_line(after.ok()));
+    }
     remove_layout(&made, &mut notes);
     write(&notes.iter().map(|n| format!("NOTE {}\n", red.redact(n))).collect::<String>());
     write("END\n");
@@ -928,7 +1038,8 @@ pub(crate) fn table(run: &Run, out: &mut dyn Write) -> i32 {
     report(&raw, &run.skips, out, Some(&out_path.join("table.txt")))
 }
 
-/// `try`: one contained `token`; whether the containment holds on this machine at all.
+/// `try`: one contained `token`; whether the containment holds on this machine at all, and which way the launch came
+/// to its station.
 pub(crate) fn try_once(run: &Run, out: &mut dyn Write) -> i32 {
     let mut v = match run_values(run, None) {
         Ok(v) => v,
@@ -943,6 +1054,11 @@ pub(crate) fn try_once(run: &Run, out: &mut dyn Write) -> i32 {
     if fs::symlink_metadata(&disc).is_ok() || fs::symlink_metadata(&sessions).is_ok() {
         return usage(out, "the work folder already holds disc\\try or run\\try");
     }
+    // held until the end of this function, past the one launch
+    let _held = match hold_for(run.station) {
+        Ok(h) => h,
+        Err(why) => return usage(out, &why),
+    };
     add_short_forms(&mut v);
     let red = v.redactor();
     let made_disc = !work.join("disc").exists();
@@ -950,7 +1066,7 @@ pub(crate) fn try_once(run: &Run, out: &mut dyn Write) -> i32 {
     let step = rows::launch(&["token"]).disc(r"@work@\disc\try").session(r"@work@\run\try\s1").step("contained");
     let line = match (fs::create_dir_all(&disc).and(fs::create_dir_all(&sessions)), ready(&step, &v)) {
         (Ok(()), Some(r)) => try_output(&execute(&r, &work).out, &red),
-        _ => "TRY contained=no rc=none cause=folders call=none error=0".to_string(),
+        _ => "TRY contained=no rc=none cause=folders call=none error=0 station=none".to_string(),
     };
     let _ = fs::remove_dir_all(&sessions);
     let _ = fs::remove_dir_all(&disc);
@@ -969,13 +1085,14 @@ pub(crate) fn try_output(o: &StepOut, red: &Redactor) -> String {
     red.redact(&verdict_of_try(o))
 }
 
-/// The try's one line.
+/// The try's one line; its last word is the launcher's own station word, or `none` when its line has none.
 pub(crate) fn verdict_of_try(o: &StepOut) -> String {
     let sb = match sbrun(&o.out, &o.err) {
         Ok(sb) => sb,
-        Err(word) => return format!("TRY contained=no rc=none cause={word} call=none error=0"),
+        Err(word) => return format!("TRY contained=no rc=none cause={word} call=none error=0 station=none"),
     };
     let get = |k: &str| sb.get(k).map(String::as_str);
+    let station = get("station").filter(|w| ["new", "joined"].contains(w)).unwrap_or("none");
     let token_ok = match &o.file {
         FileState::Lines(l) => match l.as_slice() {
             [one] => answer_line(one, "PROBE", "token")
@@ -985,10 +1102,10 @@ pub(crate) fn verdict_of_try(o: &StepOut) -> String {
         _ => false,
     };
     if get("rc") == Some("0") && get("cause") == Some("exit") && token_ok {
-        return "TRY contained=yes".to_string();
+        return format!("TRY contained=yes station={station}");
     }
     format!(
-        "TRY contained=no rc={} cause={} call={} error={}",
+        "TRY contained=no rc={} cause={} call={} error={} station={station}",
         get("rc").unwrap_or("none"),
         get("cause").unwrap_or("none"),
         get("call").unwrap_or("none"),
@@ -1013,6 +1130,7 @@ mod tests {
             table: Table::Containment,
             elevated: false,
             commit_free: Some(9000),
+            station: None,
             rows: vec![
                 (
                     "setup".into(),
@@ -1042,10 +1160,13 @@ mod tests {
     }
 
     fn write(raw: &Raw) -> String {
-        let mut text = header(raw.table, raw.elevated, raw.commit_free);
+        let mut text = header(raw.table, raw.elevated, raw.commit_free, raw.station.as_ref());
         for (id, row) in &raw.rows {
             let cmds = vec!["@launcher@ \"a b\"".to_string(); 3];
             text.push_str(&block(id, row, &cmds, &["a note".to_string()]));
+        }
+        if let Some(Station::Held { after, .. }) = raw.station {
+            text.push_str(&held_line(after));
         }
         text.push_str("END\n");
         text
@@ -1097,7 +1218,7 @@ mod tests {
         assert!(lines[0].starts_with("ROW setup want=ok got=ok/no_sid "), "{}", lines[0]);
         assert!(lines.contains(&"ROW net.gateway want=blocked got=skip/outside_host,desktop control=skip SKIP"));
         assert!(lines.last().unwrap().starts_with("TABLE pass="));
-        assert!(lines.last().unwrap().ends_with(" rows=123 elevated=0"));
+        assert!(lines.last().unwrap().ends_with(" rows=124 elevated=0 station_new=0 station_joined=0"));
         let mut out = Vec::new();
         assert_eq!(judge_file(Table::Java, &path, &Skips::default(), &mut out), 2);
         let mut out = Vec::new();
@@ -1106,8 +1227,82 @@ mod tests {
     }
 
     #[test]
+    fn the_stations_record_reads_back_and_only_where_it_belongs() {
+        let held = |opened, after| Station::Held { opened, before: 4, after };
+        for station in [Station::New, Station::Joined, held(false, Some(6)), held(true, Some(4)), held(true, None)] {
+            let raw = Raw { station: Some(station), ..sample() };
+            assert_eq!(parse(&write(&raw)), Ok(raw.clone()), "{station:?}");
+            assert_eq!(parse(&write(&raw).replace('\n', "\r\n")), Ok(raw), "{station:?}");
+        }
+        let line = |s: Station| header(Table::Java, false, None, Some(&s)).lines().nth(3).map(String::from);
+        assert_eq!(line(Station::New).as_deref(), Some("STATION new"));
+        assert_eq!(line(Station::Joined).as_deref(), Some("STATION joined"));
+        assert_eq!(line(held(false, None)).as_deref(), Some("STATION held hold=new entries=4"));
+        assert_eq!(line(held(true, None)).as_deref(), Some("STATION held hold=opened entries=4"));
+        assert_eq!(held_line(Some(6)), "HELD entries=6\n");
+        assert_eq!(held_line(None), "HELD entries=none\n");
+        let head = "RAW java 1\nELEVATED 0\nCOMMIT none\n";
+        for bad in ["", " other", " held", " held hold=x entries=4", " held hold=new entries=x", " new hold=new"] {
+            assert_eq!(parse(&format!("{head}STATION{bad}\nEND\n")), Err(4), "{bad:?}");
+        }
+        assert_eq!(parse(&format!("{head}ROW a\nSTATION new\n")), Err(5), "not after a row");
+        assert_eq!(parse(&format!("{head}STATION new\nSTATION new\n")), Err(5), "once");
+        assert_eq!(parse(&format!("{head}HELD entries=4\n")), Err(4), "nothing was held");
+        assert_eq!(parse(&format!("{head}STATION new\nHELD entries=4\n")), Err(5), "nothing was held");
+        let head = format!("{head}STATION held hold=new entries=4\n");
+        assert_eq!(parse(&format!("{head}HELD entries=x\n")), Err(5));
+        assert_eq!(parse(&format!("{head}HELD entries=4\nHELD entries=4\n")), Err(6), "once");
+        assert_eq!(parse(&format!("{head}HELD entries=4\nROW a\n")), Err(6), "after the last row");
+        assert!(parse(&format!("{head}ROW a\nHELD entries=4\nNOTE x\nEND\n")).is_ok());
+    }
+
+    #[test]
+    fn a_failed_station_rule_fails_a_table_whose_rows_all_pass() {
+        // no row of the table can be made to pass here, so the exit code is asked of the two halves
+        assert_eq!(exit_with(0, None), 0);
+        assert_eq!(exit_with(0, Some(true)), 0);
+        assert_eq!(exit_with(0, Some(false)), 1);
+        assert_eq!(exit_with(1, None), 1);
+        assert_eq!(exit_with(1, Some(true)), 1);
+    }
+
+    #[test]
+    fn a_kept_raw_txt_with_a_station_is_judged_as_the_run_printed_it() {
+        let mut raw = sample();
+        raw.station = Some(Station::Held { opened: false, before: 4, after: Some(6) });
+        let joined = "SBRUN rc=0 cause=exit seconds=0.1 peak_mb=2 left=0 station=joined";
+        raw.rows.push(("token".into(), RowOut::Ran(vec![(
+            "contained".into(),
+            out(Some(0), &[joined], FileState::Lines(Vec::new())),
+        )])));
+        let dir = std::env::temp_dir().join(format!("lazymkv-table-station-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (path, table_txt) = (dir.join("raw.txt"), dir.join("table.txt"));
+        fs::write(&path, write(&raw)).unwrap();
+        let (mut printed, mut judged) = (Vec::new(), Vec::new());
+        let ran = report(&raw, &Skips::default(), &mut printed, Some(&table_txt));
+        assert_eq!(judge_file(Table::Containment, &path, &Skips::default(), &mut judged), ran);
+        assert_eq!(judged, printed);
+        assert_eq!(fs::read(&table_txt).unwrap(), printed);
+        let text = String::from_utf8(printed).unwrap();
+        let tail = " station_new=0 station_joined=1 station=held:ok hold=new hold_added=2\n";
+        assert!(text.ends_with(tail), "{text}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_station_that_cannot_be_held_stops_the_run_with_a_plain_line() {
+        assert!(matches!(hold_for(None), Ok(None)));
+        assert!(matches!(hold_for(Some(Mode::New)), Ok(None)));
+        assert!(matches!(hold_for(Some(Mode::Joined)), Ok(None)));
+        let why = hold_for(Some(Mode::Held)).err().unwrap();
+        assert_eq!(why, "the window station could not be held: CreateWindowStationW error 0");
+    }
+
+    #[test]
     fn the_java_table_prints_its_peak_before_the_last_line() {
-        let raw = Raw { table: Table::Java, elevated: false, commit_free: None, rows: Vec::new() };
+        let raw = Raw { table: Table::Java, elevated: false, commit_free: None, station: None, rows: Vec::new() };
         let mut out = Vec::new();
         assert_eq!(report(&raw, &Skips::default(), &mut out, None), 1);
         let text = String::from_utf8(out).unwrap();
@@ -1213,7 +1408,7 @@ mod tests {
             file: FileState::Absent,
         };
         let line = try_output(&o, &v.redactor());
-        assert_eq!(line, "TRY contained=no rc=70 cause=setup call=@work@ error=5");
+        assert_eq!(line, "TRY contained=no rc=70 cause=setup call=@work@ error=5 station=none");
     }
 
     #[test]
@@ -1263,10 +1458,22 @@ mod tests {
         };
         let ok = "SBRUN rc=0 cause=exit seconds=0.2 peak_mb=2 left=0";
         let token = "PROBE token ok 0 appcontainer=1 lpac=1 integrity=low capabilities=0 privileges=1 admin=0";
-        assert_eq!(verdict_of_try(&ran(ok, &[token])), "TRY contained=yes");
+        assert_eq!(verdict_of_try(&ran(ok, &[token])), "TRY contained=yes station=none");
+        for word in ["new", "joined"] {
+            let sb = format!("{ok} station={word}");
+            assert_eq!(verdict_of_try(&ran(&sb, &[token])), format!("TRY contained=yes station={word}"));
+        }
+        let late = StepOut {
+            rc: Some(70),
+            out: s(&["SBRUN rc=70 cause=setup call=check_job error=0 seconds=0.0 peak_mb=0 left=0 station=joined"]),
+            err: Vec::new(),
+            file: FileState::Absent,
+        };
+        let want = "TRY contained=no rc=70 cause=setup call=check_job error=0 station=joined";
+        assert_eq!(verdict_of_try(&late), want);
         assert_eq!(
             verdict_of_try(&ran(ok, &[&token.replace("appcontainer=1", "appcontainer=0")])),
-            "TRY contained=no rc=0 cause=exit call=none error=0"
+            "TRY contained=no rc=0 cause=exit call=none error=0 station=none"
         );
         let setup = StepOut {
             rc: Some(70),
@@ -1274,8 +1481,8 @@ mod tests {
             err: Vec::new(),
             file: FileState::Absent,
         };
-        assert_eq!(verdict_of_try(&setup), "TRY contained=no rc=70 cause=setup call=check_lpac error=5");
+        assert_eq!(verdict_of_try(&setup), "TRY contained=no rc=70 cause=setup call=check_lpac error=5 station=none");
         let none = StepOut { rc: None, out: Vec::new(), err: Vec::new(), file: FileState::Absent };
-        assert_eq!(verdict_of_try(&none), "TRY contained=no rc=none cause=noline call=none error=0");
+        assert_eq!(verdict_of_try(&none), "TRY contained=no rc=none cause=noline call=none error=0 station=none");
     }
 }

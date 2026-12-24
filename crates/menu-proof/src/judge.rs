@@ -12,6 +12,9 @@
 //! conductor, decided before anything of the row ran, and its line says what was lacking. A row that expects a
 //! refusal and whose control did not succeed is `NOCONTROL`: it proves nothing, and fails the table but for the two
 //! rows of `rows::NOCONTROL_OK`.
+//!
+//! Beside the rows, the launcher's lines say whether each launch made its window station (`station=new`) or joined the
+//! sign-in's (`station=joined`). A table started with `--station` also fails when they do not fit its mode.
 
 use std::collections::BTreeMap;
 
@@ -72,6 +75,54 @@ impl Table {
     }
 }
 
+/// What `--station` asks of a run's window station: which way every launch must take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Nothing holds the sign-in's station: every launch makes its own.
+    New,
+    /// Another program of the sign-in holds it: every launch joins it.
+    Joined,
+    /// As `Joined`, and the program that holds it is the table itself.
+    Held,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 3] = [Mode::New, Mode::Joined, Mode::Held];
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Mode::New => "new",
+            Mode::Joined => "joined",
+            Mode::Held => "held",
+        }
+    }
+}
+
+/// A run's mode, with what the table saw of the station it held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Station {
+    New,
+    Joined,
+    Held {
+        /// The station was there already and was opened; false when the table made it.
+        opened: bool,
+        /// The entries of its access list right after it was held.
+        before: u32,
+        /// The entries after the last launch; None when they were not read (the run was cut short, or a failure).
+        after: Option<u32>,
+    },
+}
+
+impl Station {
+    pub fn mode(self) -> Mode {
+        match self {
+            Station::New => Mode::New,
+            Station::Joined => Mode::Joined,
+            Station::Held { .. } => Mode::Held,
+        }
+    }
+}
+
 /// Everything a table run left: what the judge reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Raw {
@@ -80,6 +131,8 @@ pub struct Raw {
     pub elevated: bool,
     /// The system's free commit in MiB, asked before the first row.
     pub commit_free: Option<u64>,
+    /// What `--station` asked; None without the option, and then nothing is asked of the launches' stations.
+    pub station: Option<Station>,
     pub rows: Vec<(String, RowOut)>,
 }
 
@@ -694,6 +747,16 @@ fn judge_row(row: &Row, parts: &Parts, ctx: &Ctx) -> (String, String, Status) {
                 .is_some_and(|v| v.is("ok") && v.x("interactive") == Some("1") && v.x("open_sta") == Some("ok"));
             refusal(held, shown)
         }
+        Kind::OwnStation => {
+            // the rights are the program's own answer, one try each: it must hold the one that shows the tries work,
+            // none that would let it change or delete the station, and no try may have failed in another way
+            if c.is("ok") {
+                got = format!("ok/granted={}/other={}", c.x("granted").unwrap_or("-"), c.x("other").unwrap_or("-"));
+            }
+            let mask = c.x("granted").and_then(mask);
+            let fits = mask.is_some_and(|m| m & STATION_READS != 0 && m & STATION_CHANGES == 0);
+            pass_if(c.ran && c.is("ok") && c.x("other") == Some("0") && fits)
+        }
         Kind::Screen => {
             // a count of colours is the answer: `ok` without `n=` is not a whole line
             if c.is("ok") && c.n().is_none() {
@@ -942,6 +1005,17 @@ fn shell_word(v: &Seen) -> String {
     format!("{answer}+mark={}{facts}{first}", said("mark"))
 }
 
+/// The right to read a station's attributes (`WINSTA_READATTRIBUTES`).
+const STATION_READS: u32 = 0x0002;
+/// The rights to delete a station and to change its list or its owner (`DELETE`, `WRITE_DAC`, `WRITE_OWNER`).
+const STATION_CHANGES: u32 = 0x000D_0000;
+
+/// A mask written `0x` and eight hexadecimal digits; None for anything else.
+fn mask(v: &str) -> Option<u32> {
+    let digits = v.strip_prefix("0x").filter(|d| d.len() == 8 && d.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    u32::from_str_radix(digits, 16).ok()
+}
+
 /// The three kinds judged elsewhere never reach the match; this is the arm's value if they did.
 fn unreachable_kind() -> Status {
     Status::Fail
@@ -1060,7 +1134,7 @@ pub fn counts(verdicts: &[Verdict]) -> Counts {
     c
 }
 
-/// The last line.
+/// The last line, up to the stations (`station_tail`).
 pub fn table_line(verdicts: &[Verdict], elevated: bool) -> String {
     let c = counts(verdicts);
     format!(
@@ -1073,6 +1147,58 @@ pub fn table_line(verdicts: &[Verdict], elevated: bool) -> String {
         c.rows,
         u8::from(elevated)
     )
+}
+
+/// How many launches made their station and how many joined one: the `station=` words of the launcher's lines (every
+/// contained step's, a test build's too). A line that is not whole, or has no such word, counts for neither.
+pub fn station_counts(raw: &Raw) -> (usize, usize) {
+    let (mut new, mut joined) = (0, 0);
+    for (_, row) in &raw.rows {
+        let RowOut::Ran(parts) = row else { continue };
+        for (_, out) in parts.iter().filter(|(_, o)| o.file != FileState::NotLaunched) {
+            match sbrun(&out.out, &out.err).ok().as_ref().and_then(|f| f.get("station")).map(String::as_str) {
+                Some("new") => new += 1,
+                Some("joined") => joined += 1,
+                _ => {}
+            }
+        }
+    }
+    (new, joined)
+}
+
+/// The entries a held station's list gained over the run; None when the last count is missing.
+fn added(before: u32, after: Option<u32>) -> Option<i64> {
+    after.map(|a| i64::from(a) - i64::from(before))
+}
+
+/// Whether the launches took the way the run's mode asks: at least one the mode's own, none the other. A held
+/// station's list must also have been read at the end; when the table made the station, so that only the launches
+/// change it, the list must have lost no entry and gained two at most (the user's and the container's). None without a
+/// mode.
+pub fn station_ok(raw: &Raw) -> Option<bool> {
+    let (new, joined) = station_counts(raw);
+    let all_joined = joined > 0 && new == 0;
+    Some(match raw.station? {
+        Station::New => new > 0 && joined == 0,
+        Station::Joined => all_joined,
+        Station::Held { opened, before, after } => {
+            all_joined && added(before, after).is_some_and(|n| opened || (0..=2).contains(&n))
+        }
+    })
+}
+
+/// The end of the last line: the two counts, and with a mode whether its rule held.
+pub fn station_tail(raw: &Raw) -> String {
+    let (new, joined) = station_counts(raw);
+    let mut tail = format!(" station_new={new} station_joined={joined}");
+    if let (Some(station), Some(ok)) = (raw.station, station_ok(raw)) {
+        tail.push_str(&format!(" station={}:{}", station.mode().word(), if ok { "ok" } else { "fail" }));
+        if let Station::Held { opened, before, after } = station {
+            let n = added(before, after).map_or("none".to_string(), |n| n.to_string());
+            tail.push_str(&format!(" hold={} hold_added={n}", if opened { "opened" } else { "new" }));
+        }
+    }
+    tail
 }
 
 /// Which rows a table may skip and still pass.
@@ -1161,6 +1287,7 @@ mod tests {
             table,
             elevated: false,
             commit_free: Some(8000),
+            station: None,
             rows: rows
                 .into_iter()
                 .map(|(id, parts)| {
@@ -2221,6 +2348,116 @@ mod tests {
         let refused = "SBRUN rc=70 cause=setup call=check_job error=0 seconds=0.0 peak_mb=0 left=0";
         let not_run = vec![("contained", launched(refused, FileState::Lines(good)))];
         assert_eq!(jstatus("hello", not_run), Fail);
+    }
+
+    #[test]
+    fn a_program_may_read_its_own_station_and_neither_change_nor_delete_it() {
+        let own = |line: &str| {
+            let v = verdict("winsta.own_rights", vec![("contained", ran(line))]);
+            assert_eq!((v.want, v.control.as_str()), ("unowned", "none"));
+            (v.got, v.status)
+        };
+        let ok = |granted: &str, other: &str| own(&format!("PROBE ownsta ok 0 granted={granted} other={other}"));
+        assert_eq!(ok("0x00020123", "0"), ("ok/granted=0x00020123/other=0".into(), Pass));
+        assert_eq!(ok("0x00000002", "0").1, Pass);
+        // every right, as the launcher once gave them
+        assert_eq!(ok("0x000F016F", "0"), ("ok/granted=0x000F016F/other=0".into(), Fail));
+        for one in ["0x00030123", "0x00060123", "0x000a0123"] {
+            assert_eq!(ok(one, "0").1, Fail, "{one}");
+        }
+        // a program that may not even read its station's attributes shows only that the tries do not work
+        assert_eq!(ok("0x00000000", "0").1, Fail);
+        assert_eq!(ok("0x00020121", "0").1, Fail);
+        assert_eq!(ok("0x00020123", "6"), ("ok/granted=0x00020123/other=6".into(), Fail));
+        // a line that is not whole
+        for bad in ["20123", "0x20123", "0x0002012g", "0x+0020123", ""] {
+            assert_eq!(ok(bad, "0").1, Fail, "{bad:?}");
+        }
+        assert_eq!(own("PROBE ownsta ok 0"), ("ok/granted=-/other=-".into(), Fail));
+        assert_eq!(own("PROBE ownsta ok 0 granted=0x00020123").1, Fail);
+        assert_eq!(own("PROBE ownsta error 6 q=station"), ("error/6".into(), Fail));
+        assert_eq!(own("PROBE ownsta refused 5").1, Fail);
+        assert_eq!(status("winsta.own_rights", Vec::new()), Fail);
+    }
+
+    /// A raw output whose launched steps ended with these station words (`-` for a line without one).
+    fn stationed(station: Option<Station>, words: &[&str]) -> Raw {
+        let line = |w: &&str| if *w == "-" { EXIT.to_string() } else { format!("{EXIT} station={w}") };
+        let parts = words.iter().map(|w| ("contained", launched(&line(w), FileState::Lines(Vec::new())))).collect();
+        Raw { station, ..raw(Table::Containment, vec![("x", parts)]) }
+    }
+
+    #[test]
+    fn the_launchers_station_words_are_counted_over_every_launched_step() {
+        let mut r = stationed(None, &["new", "joined", "-", "new"]);
+        assert_eq!(station_counts(&r), (2, 1));
+        // another row's, of a launch that ended early; an uncontained program's line and a broken one do not count
+        let setup = "SBRUN rc=70 cause=setup call=check_lpac error=5 seconds=0.0 peak_mb=0 left=0 station=joined";
+        let word = format!("{EXIT} station=new");
+        let broken = StepOut { out: s(&[&word, &word]), ..launched(&word, FileState::Absent) };
+        let parts = [launched(setup, FileState::Absent), plain(&word), broken];
+        r.rows.push(("y".into(), RowOut::Ran(parts.into_iter().map(|p| ("contained".to_string(), p)).collect())));
+        r.rows.push(("z".into(), RowOut::Skipped(s(&["desktop"]))));
+        assert_eq!(station_counts(&r), (2, 2));
+        assert_eq!(station_ok(&r), None, "no mode, no rule");
+    }
+
+    #[test]
+    fn each_station_mode_wants_its_own_word_and_never_the_other() {
+        let held = |opened, before, after| Station::Held { opened, before, after };
+        let ok = |station: Station, words: &[&str]| station_ok(&stationed(Some(station), words));
+        assert_eq!(ok(Station::New, &["new", "-", "new"]), Some(true));
+        assert_eq!(ok(Station::New, &["new", "joined"]), Some(false));
+        for joined in [Station::Joined, held(false, 4, Some(6)), held(true, 4, Some(4))] {
+            assert_eq!(ok(joined, &["joined", "-"]), Some(true), "{joined:?}");
+            assert_eq!(ok(joined, &["joined", "new"]), Some(false), "{joined:?}");
+        }
+        for any in [Station::New, Station::Joined, held(false, 4, Some(4))] {
+            assert_eq!(ok(any, &["-"]), Some(false), "no line with a word: {any:?}");
+            assert_eq!(ok(any, &[]), Some(false), "no line at all: {any:?}");
+        }
+    }
+
+    #[test]
+    fn a_held_stations_list_grows_by_two_entries_at_most() {
+        let ok = |opened, before, after| {
+            station_ok(&stationed(Some(Station::Held { opened, before, after }), &["joined"]))
+        };
+        assert_eq!(ok(false, 4, Some(4)), Some(true));
+        assert_eq!(ok(false, 4, Some(6)), Some(true));
+        assert_eq!(ok(false, 4, Some(7)), Some(false));
+        assert_eq!(ok(false, 4, Some(3)), Some(false), "an entry was taken off");
+        // another program's station: what else it admits meanwhile is not the launcher's
+        assert_eq!(ok(true, 4, Some(9)), Some(true));
+        // the count at the end is missing: the run was cut short, or the list could not be read
+        assert_eq!(ok(false, 4, None), Some(false));
+        assert_eq!(ok(true, 4, None), Some(false));
+    }
+
+    #[test]
+    fn the_last_line_ends_with_the_stations() {
+        let tail = |station, words: &[&str]| station_tail(&stationed(station, words));
+        let held = |opened, after| Some(Station::Held { opened, before: 4, after });
+        assert_eq!(tail(None, &["new", "joined", "-"]), " station_new=1 station_joined=1");
+        assert_eq!(tail(Some(Station::New), &["new"]), " station_new=1 station_joined=0 station=new:ok");
+        assert_eq!(tail(Some(Station::New), &["joined"]), " station_new=0 station_joined=1 station=new:fail");
+        assert_eq!(tail(Some(Station::Joined), &["joined"]), " station_new=0 station_joined=1 station=joined:ok");
+        assert_eq!(
+            tail(held(false, Some(6)), &["joined"]),
+            " station_new=0 station_joined=1 station=held:ok hold=new hold_added=2"
+        );
+        assert_eq!(
+            tail(held(false, Some(7)), &["joined"]),
+            " station_new=0 station_joined=1 station=held:fail hold=new hold_added=3"
+        );
+        assert_eq!(
+            tail(held(true, Some(4)), &["new"]),
+            " station_new=1 station_joined=0 station=held:fail hold=opened hold_added=0"
+        );
+        assert_eq!(
+            tail(held(true, None), &["joined"]),
+            " station_new=0 station_joined=1 station=held:fail hold=opened hold_added=none"
+        );
     }
 
     #[test]

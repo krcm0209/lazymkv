@@ -2,10 +2,10 @@
 //!
 //! ```text
 //! lazymkv-menu-table containment --launcher EXE --programs DIR --work DIR --java-home DIR --test-builds DIR
-//!                                --out DIR [--values FILE] [--require-all | --may-skip ID,ID,...]
+//!                                --out DIR [--values FILE] [--station MODE] [--require-all | --may-skip ID,ID,...]
 //! lazymkv-menu-table java        --launcher EXE --programs DIR --work DIR --java-home DIR
-//!                                --out DIR [--values FILE] [--require-all | --may-skip ID,ID,...]
-//! lazymkv-menu-table try         --launcher EXE --programs DIR --work DIR --java-home DIR
+//!                                --out DIR [--values FILE] [--station MODE] [--require-all | --may-skip ID,ID,...]
+//! lazymkv-menu-table try         --launcher EXE --programs DIR --work DIR --java-home DIR [--station MODE]
 //! lazymkv-menu-table judge       containment|java RAW_FILE [--require-all | --may-skip ID,ID,...]
 //! ```
 //!
@@ -13,6 +13,17 @@
 //! row fails the table unless `--may-skip` lists its id, so that a row nobody expected to skip cannot go unseen.
 //! `--require-all` lets no row skip and refuses a table started with raised rights. An id that is no row's of the
 //! table, or the same id twice, is a usage mistake.
+//!
+//! `--station` says which way every launch must come to its window station; MODE is one of three words:
+//!
+//! - `new`: at least one launch made its station and none joined one.
+//! - `joined`: at least one launch joined the sign-in's station, which another program holds, and none made one.
+//! - `held`: as `joined`, with the table itself holding the station, as a Chromium-based program does, from before the
+//!   first launch until after the last; and a station the table made gained two entries at most in its access list. A
+//!   station that cannot be held stops the run before anything is launched (exit 2).
+//!
+//! A table whose launches do not fit its mode exits 1. The try prints its launch's station word and judges nothing by
+//! it. `judge` reads the mode from the raw file.
 //!
 //! A usage mistake prints one line that names no path and no value, and exits 2.
 //!
@@ -35,12 +46,13 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;
 
-use crate::judge::{Skips, Table};
+use crate::judge::{Mode, Skips, Table};
 use crate::rows::keys_in;
 
 pub(crate) const USAGE: &str = concat!(
     "usage: lazymkv-menu-table containment|java|try --launcher EXE --programs DIR --work DIR --java-home DIR ",
-    "[--test-builds DIR] [--out DIR] [--values FILE] [--require-all | --may-skip ID,ID,...] | ",
+    "[--test-builds DIR] [--out DIR] [--values FILE] [--station new|joined|held] ",
+    "[--require-all | --may-skip ID,ID,...] | ",
     "judge containment|java RAW_FILE [--require-all | --may-skip ID,ID,...]"
 );
 
@@ -63,6 +75,7 @@ pub(crate) struct Run {
     pub test_builds: Option<String>,
     pub out: Option<String>,
     pub values: Option<String>,
+    pub station: Option<Mode>,
     pub skips: Skips,
 }
 
@@ -148,10 +161,15 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Command, ()> {
         }
         let allowed: &[&str] = match table {
             Some(Table::Containment) => {
-                &["--launcher", "--programs", "--work", "--java-home", "--test-builds", "--out", "--values"]
+                &[
+                    "--launcher", "--programs", "--work", "--java-home", "--test-builds", "--out", "--values",
+                    "--station",
+                ]
             }
-            Some(Table::Java) => &["--launcher", "--programs", "--work", "--java-home", "--out", "--values"],
-            None => &["--launcher", "--programs", "--work", "--java-home"],
+            Some(Table::Java) => {
+                &["--launcher", "--programs", "--work", "--java-home", "--out", "--values", "--station"]
+            }
+            None => &["--launcher", "--programs", "--work", "--java-home", "--station"],
         };
         let value = rest.get(i + 1).ok_or(())?;
         if !allowed.contains(&name) || value.is_empty() || seen.insert(name, value.to_string()).is_some() {
@@ -170,6 +188,10 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Command, ()> {
         test_builds: take("--test-builds").map(|p| trimmed(&p)),
         out: take("--out").map(|p| trimmed(&p)),
         values: take("--values"),
+        station: match take("--station") {
+            Some(word) => Some(Mode::ALL.into_iter().find(|m| m.word() == word).ok_or(())?),
+            None => None,
+        },
         skips: skips.unwrap_or_default(),
     };
     let paths = [Some(&run.launcher), Some(&run.programs), Some(&run.work), Some(&run.java_home)];
@@ -523,6 +545,32 @@ mod tests {
         let mut out = Vec::new();
         assert_eq!(main(os(&["judge", "java", "raw.txt", "--may-skip", "nothing"]), &mut out), 2);
         assert_eq!(String::from_utf8(out).unwrap(), format!("{USAGE}\n"));
+    }
+
+    #[test]
+    fn the_station_option_is_one_of_three_words_given_once_and_not_for_judge() {
+        let base = |first: &str| match first {
+            "containment" => vec!["--out", r"@d@\o", "--test-builds", r"@d@\t"],
+            "java" => vec!["--out", r"@d@\o"],
+            _ => Vec::new(),
+        };
+        for first in ["containment", "java", "try"] {
+            let mode = |more: &[&str]| match parse(&with(first, &[base(first), more.to_vec()].concat())) {
+                Ok(Command::Run(r) | Command::Try(r)) => Ok(r.station),
+                _ => Err(()),
+            };
+            assert_eq!(mode(&[]), Ok(None), "{first}");
+            for (word, want) in [("new", Mode::New), ("joined", Mode::Joined), ("held", Mode::Held)] {
+                assert_eq!(mode(&["--station", word]), Ok(Some(want)), "{first} {word}");
+            }
+            for bad in ["", "New", "none", "held,new"] {
+                assert_eq!(mode(&["--station", bad]), Err(()), "{first} {bad:?}");
+            }
+            assert_eq!(mode(&["--station"]), Err(()), "{first}");
+            assert_eq!(mode(&["--station", "new", "--station", "new"]), Err(()), "{first}");
+        }
+        assert!(parse(&os(&["judge", "java", "raw.txt", "--station", "new"])).is_err());
+        assert!(parse(&os(&["judge", "java", "raw.txt", "--require-all", "--station", "new"])).is_err());
     }
 
     #[test]

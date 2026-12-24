@@ -352,6 +352,18 @@ mod windows {
     }
 
     #[test]
+    fn ownsta_tells_the_rights_on_the_station_it_is_on() {
+        // Whichever station the tests run on, its own user may read its attributes, and no try fails in another way.
+        let (rc, line) = probe(&["ownsta"]);
+        assert_eq!(rc, 0, "{line}");
+        assert!(line.starts_with("PROBE ownsta ok 0 granted=0x"), "{line}");
+        assert!(line.ends_with(" other=0\n") && line.lines().count() == 1, "{line}");
+        let digits = field(&line, "granted").and_then(|v| v.strip_prefix("0x")).unwrap_or_else(|| panic!("{line}"));
+        assert_eq!(digits.len(), 8, "{line}");
+        assert_ne!(u32::from_str_radix(digits, 16).unwrap() & 0x0002, 0, "{line}");
+    }
+
+    #[test]
     fn policies_are_all_off_for_an_ordinary_process() {
         assert_eq!(probe(&["policies"]), (0, "PROBE policies ok 0 child=0 extension=0 remote=0 lowlabel=0\n".into()));
     }

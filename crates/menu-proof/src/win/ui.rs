@@ -5,7 +5,8 @@ use std::ptr::null_mut;
 
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_INVALID_DATA, ERROR_INVALID_HANDLE, ERROR_NOT_ENOUGH_MEMORY, HWND, LPARAM,
+    DuplicateHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_DATA, ERROR_INVALID_HANDLE, ERROR_NOT_ENOUGH_MEMORY, HANDLE,
+    HWND, LPARAM,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC,
@@ -20,8 +21,8 @@ use windows_sys::Win32::System::SystemServices::MAXIMUM_ALLOWED;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId};
 
-use super::{clear_error, last_error, or, same_ignoring_case, sleep_ms, until_nul, zs};
-use crate::probe::Report;
+use super::{clear_error, last_error, or, same_ignoring_case, sleep_ms, this_process, until_nul, zs};
+use crate::probe::{own_station, Report, STATION_RIGHTS};
 
 /// What `windows` counts: this process's id, and the top-level windows of other processes seen.
 struct WindowCount {
@@ -206,6 +207,30 @@ pub(crate) fn winsta() -> Report {
         unsafe { CloseWindowStation(station) };
     }
     Report::ok_with(None, format!("interactive={} open_sta={sta} open_desk={desk}", u8::from(interactive)))
+}
+
+/// `ownsta`: which rights this process's token has on its own window station, each asked for by itself. The station's
+/// handle is duplicated once per right: a duplicate with a right the handle does not carry is checked against the
+/// station's own security, and the handle was opened for the most the token is allowed, so each answer says whether the
+/// token is granted that right, with no name to look up.
+pub(crate) fn ownsta() -> Report {
+    // SAFETY: GetProcessWindowStation takes nothing; the handle it returns is not to be closed.
+    let own: HWINSTA = unsafe { GetProcessWindowStation() };
+    if own.is_null() {
+        return Report::step(last_error(), "station");
+    }
+    let tries = STATION_RIGHTS.map(|right| {
+        let mut copy: HANDLE = null_mut();
+        // SAFETY: `own` is this process's open station and the process pseudo-handle needs no closing; `copy` receives
+        // a new handle with this one right, not inheritable.
+        if unsafe { DuplicateHandle(this_process(), own, this_process(), &mut copy, right, 0, 0) } == 0 {
+            return (right, Err(or(last_error(), ERROR_INVALID_HANDLE)));
+        }
+        // SAFETY: the duplicate was made just above, is not the process's own handle and is closed once, here.
+        unsafe { CloseWindowStation(copy) };
+        (right, Ok(()))
+    });
+    own_station(&tries)
 }
 
 /// `clip`: open the clipboard (5 tries, 100 ms apart, since another process may hold it for a moment), count its

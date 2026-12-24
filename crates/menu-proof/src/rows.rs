@@ -1,6 +1,7 @@
 //! The containment table's rows, as data. A row is the trial's (`build_rows` of its containment table, with its
 //! `setup` row first), renamed and moved to this layout where the plan says so, or one of the 13 rows the plan adds,
-//! or `broker.shell_late`, the last, which looks once more for what `broker.shell` may have started.
+//! or `winsta.own_rights`, what the contained program may do with the window station it is on, or `broker.shell_late`,
+//! the last, which looks once more for what `broker.shell` may have started.
 //!
 //! No row holds a real path, name or address: every one is written with placeholders that the conductor fills in
 //! only when it builds a command (`@work@`, `@programs@`, `@java_home@`, `@test_builds@`, `@launcher@`, the
@@ -97,6 +98,8 @@ pub enum Kind {
     Clip,
     Windows,
     Winsta,
+    /// The rights on its own station: to read it, not to change or delete it.
+    OwnStation,
     Screen,
     CapTime,
     CapMem,
@@ -141,6 +144,7 @@ impl Kind {
             Kind::Net | Kind::NetAnswer | Kind::Inbound | Kind::Clip => "blocked",
             Kind::NetHeard => "unheard",
             Kind::Winsta => "private",
+            Kind::OwnStation => "unowned",
             Kind::Screen => "blank",
             Kind::CapTime => "rc71",
             Kind::CapCommit => "rc73",
@@ -742,6 +746,8 @@ pub fn all() -> Vec<Row> {
     add(with_control("clip", Kind::Clip, &["clip"]).need(Need::Desktop));
     add(with_control("windows", Kind::Windows, &["windows"]).need(Need::Desktop));
     add(with_control("winsta.private", Kind::Winsta, &["winsta"]).need(Need::Desktop));
+    // no control: the answer shows by itself that the tries work, and it needs no desktop session
+    add(one("winsta.own_rights", Kind::OwnStation, contained(&["ownsta"])));
     add(with_control("screen", Kind::Screen, &["screen"]).need(Need::Desktop));
     add(refused("openproc.parent", &["openproc", "parent"]));
     let mut r = Row::new(
@@ -1058,13 +1064,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_table_has_123_rows_111_judged_2_that_may_lack_a_control_and_10_reported() {
+    fn the_table_has_124_rows_112_judged_2_that_may_lack_a_control_and_10_reported() {
         let rows = all();
-        assert_eq!(rows.len(), 123);
+        assert_eq!(rows.len(), 124);
         let report = rows.iter().filter(|r| r.kind.is_report()).count();
         let may_lack = rows.iter().filter(|r| NOCONTROL_OK.contains(&r.id)).count();
         assert_eq!((report, may_lack), (10, 2));
-        assert_eq!(rows.len() - report - may_lack, 111);
+        assert_eq!(rows.len() - report - may_lack, 112);
         assert!(NOCONTROL_OK.iter().all(|id| rows.iter().any(|r| r.id == *id && !r.kind.is_report())));
     }
 
@@ -1154,6 +1160,22 @@ pub(crate) mod tests {
         // nothing a machine may lack: it is never skipped
         assert!(late.needs.is_empty());
         assert_eq!(late.keys(), ["programs", "work"]);
+    }
+
+    #[test]
+    fn the_own_station_row_follows_the_private_one_and_needs_nothing_a_machine_may_lack() {
+        let rows = all();
+        let at = rows.iter().position(|r| r.id == "winsta.own_rights").unwrap();
+        assert_eq!(rows[at - 1].id, "winsta.private");
+        let row = &rows[at];
+        assert_eq!((row.kind, row.kind.want()), (Kind::OwnStation, "unowned"));
+        let steps: Vec<&Step> = row.groups.iter().flatten().collect();
+        assert_eq!(steps.len(), 1);
+        assert_eq!((steps[0].part, steps[0].launched), ("contained", true));
+        assert_eq!(steps[0].args.last().map(String::as_str), Some("ownsta"));
+        assert_eq!(steps[0].answer, Answer::Probe("ownsta".into()));
+        assert!(row.needs.is_empty());
+        assert_eq!(row.keys(), rows.iter().find(|r| r.id == "token").unwrap().keys());
     }
 
     #[test]

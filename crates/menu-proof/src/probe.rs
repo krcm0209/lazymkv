@@ -237,6 +237,7 @@ pub(crate) enum Command {
     Windows,
     Screen,
     Winsta,
+    Ownsta,
     Clip,
     Reg { hive: Hive, key: Wide },
     Regwrite { hive: Hive, key: Wide },
@@ -255,12 +256,30 @@ pub(crate) enum Command {
     Policies,
 }
 
+/// The rights `ownsta` asks for, one at a time: a station's own nine (enumerate desktops, read attributes, the
+/// clipboard, make desktops, write attributes, global atoms, exit windows, enumerate, read the screen), then delete,
+/// read the access list, change it and change the owner.
+#[cfg(any(windows, test))]
+pub(crate) const STATION_RIGHTS: [u32; 13] = [
+    0x0001, 0x0002, 0x0004, 0x0008, 0x0010, 0x0020, 0x0040, 0x0100, 0x0200, 0x0001_0000, 0x0002_0000, 0x0004_0000,
+    0x0008_0000,
+];
+
+/// The answer of `ownsta` from its tries (a right and what the call answered): `granted=` the rights held together,
+/// `other=` the first error that is not access denied, or 0.
+#[cfg(any(windows, test))]
+pub(crate) fn own_station(tries: &[(u32, Result<(), u32>)]) -> Report {
+    let granted = tries.iter().filter(|(_, r)| r.is_ok()).fold(0, |all, (right, _)| all | right);
+    let other = tries.iter().filter_map(|(_, r)| r.err()).find(|e| *e != ACCESS_DENIED).unwrap_or(0);
+    Report::ok_with(None, format!("granted=0x{granted:08x} other={other}"))
+}
+
 /// The verbs, by the names the line prints.
-const VERBS: [&str; 42] = [
+const VERBS: [&str; 43] = [
     "echo", "read", "list", "write", "mark", "fill", "hardlink", "mkdeep", "loadlib", "wdac", "open", "extend",
     "allocate", "connect", "udp", "udpask", "listen", "resolve", "dnsq", "rpc", "spawn", "shellexec", "com", "openproc",
-    "windows", "screen", "winsta", "clip", "reg", "regwrite", "pipe", "smbpipe", "pipeserve", "alloc", "mapalloc",
-    "meminfo", "spin", "handles", "stdin", "token", "env", "policies",
+    "windows", "screen", "winsta", "ownsta", "clip", "reg", "regwrite", "pipe", "smbpipe", "pipeserve", "alloc",
+    "mapalloc", "meminfo", "spin", "handles", "stdin", "token", "env", "policies",
 ];
 
 /// The probe's whole program: `args` without the program's own name, `out` the standard output, the result the exit
@@ -470,6 +489,7 @@ pub(crate) fn parse(verb: &str, args: &[OsString]) -> Option<Command> {
         "windows" => none(Command::Windows)?,
         "screen" => none(Command::Screen)?,
         "winsta" => none(Command::Winsta)?,
+        "ownsta" => none(Command::Ownsta)?,
         "clip" => none(Command::Clip)?,
         "reg" => {
             let (hive, key) = key()?;
@@ -825,6 +845,20 @@ mod tests {
     }
 
     #[test]
+    fn the_ownsta_line_gives_the_mask_and_the_first_other_error() {
+        let line = |tries: &[(u32, Result<(), u32>)]| own_station(tries).line("ownsta");
+        assert_eq!(line(&[]), "PROBE ownsta ok 0 granted=0x00000000 other=0\n");
+        let tries = [(0x0001, Ok(())), (0x0002, Ok(())), (0x0004, Err(5)), (0x0002_0000, Ok(()))];
+        assert_eq!(line(&tries), "PROBE ownsta ok 0 granted=0x00020003 other=0\n");
+        let tries = [(0x0001, Err(6)), (0x0002, Err(5)), (0x0008_0000, Ok(())), (0x0004, Err(87))];
+        assert_eq!(line(&tries), "PROBE ownsta ok 0 granted=0x00080000 other=6\n");
+        // the thirteen rights are single ones, each asked once
+        assert_eq!(STATION_RIGHTS.len(), 13);
+        assert!(STATION_RIGHTS.iter().all(|r| r.count_ones() == 1));
+        assert_eq!(STATION_RIGHTS.iter().fold(0, |all, r| all | r), 0x000F_037F);
+    }
+
+    #[test]
     fn each_status_has_its_exit_code() {
         assert_eq!(Report::ok(None).exit_code(), 0);
         assert_eq!(Report::usage().exit_code(), 2);
@@ -878,6 +912,7 @@ mod tests {
             &["windows", "x"],
             &["screen", "x"],
             &["winsta", "x"],
+            &["ownsta", "x"],
             &["clip", "x"],
             &["reg"],
             &["regwrite"],
@@ -1035,6 +1070,7 @@ mod tests {
             ("windows", Command::Windows),
             ("screen", Command::Screen),
             ("winsta", Command::Winsta),
+            ("ownsta", Command::Ownsta),
             ("clip", Command::Clip),
             ("meminfo", Command::Meminfo),
             ("handles", Command::Handles),
@@ -1052,7 +1088,7 @@ mod tests {
 
     #[test]
     fn every_verb_but_echo_is_known_by_its_name() {
-        assert_eq!(VERBS.len(), 42);
+        assert_eq!(VERBS.len(), 43);
         for verb in VERBS.iter().filter(|v| **v != "echo") {
             // No verb takes five arguments, so this runs nothing.
             assert_eq!(probe(&[verb, "x", "x", "x", "x", "x"]), (2, format!("PROBE {verb} usage 0\n")), "{verb}");
