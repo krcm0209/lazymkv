@@ -114,6 +114,8 @@ pub struct LineReader {
     seen_5011: bool,
     /// The titles a Blu-ray rip call added before the verdict, in line order (T45-E12).
     added: Vec<AddedTitle>,
+    /// A Blu-ray rip call printed a `3307` or `3308` with no readable number before the verdict (T45-E14).
+    unnumbered: bool,
     /// The `3028` lines of a DVD rip seen before the verdict.
     counted: u32,
     /// The DVD title number the guard read from the line it trusts.
@@ -133,6 +135,7 @@ impl LineReader {
             seen_version: false,
             seen_5011: false,
             added: Vec::new(),
+            unnumbered: false,
             counted: 0,
             recorded: None,
             verdict_fixed: false,
@@ -247,33 +250,43 @@ impl LineReader {
         events
     }
 
-    /// `3307` or `3308` on a Blu-ray rip: keeps the title it added. A line whose number does not parse adds none.
+    /// `3307` or `3308` on a Blu-ray rip: keeps the title it added. A line with no readable number leaves the list
+    /// impossible to number, so the verdict will be a mismatch. Lines after the verdict are ignored (spec 6.2 step 6;
+    /// T45-E12, T45-E14).
     fn note_file_title(&mut self, message: &Message) {
         let Call::Rip { source: TitleSource::File { .. }, .. } = &self.call else {
             return;
         };
-        let [name, number, ..] = message.params.as_slice() else {
+        if self.verdict_fixed {
             return;
-        };
-        if let (false, Ok(number)) = (self.verdict_fixed, number.parse()) {
-            self.added.push(AddedTitle { name: name.clone(), number, skipped: false });
+        }
+        let number = message.params.get(1).and_then(|number| number.parse().ok());
+        match (message.params.first(), number) {
+            (Some(name), Some(number)) => self.added.push(AddedTitle { name: name.clone(), number, skipped: false }),
+            _ => self.unnumbered = true,
         }
     }
 
-    /// `3309`: MakeMKV dropped the added title named by its first parameter, so those after it move down one (spec 6.2
-    /// step 6; T45-E12). A file not added changes nothing, as does any `3309` outside a Blu-ray rip.
+    /// `3309`: MakeMKV dropped an added title named by its first parameter, the first of that name not yet skipped, so
+    /// those after it move down one (spec 6.2 step 6; T45-E12, T45-E14). A file not added changes nothing, as does any
+    /// `3309` outside a Blu-ray rip.
     fn note_skipped_title(&mut self, message: &Message) {
         if self.verdict_fixed {
             return;
         }
-        if let Some(title) = self.added.iter_mut().find(|title| message.params.first() == Some(&title.name)) {
+        let name = message.params.first();
+        if let Some(title) = self.added.iter_mut().find(|title| !title.skipped && name == Some(&title.name)) {
             title.skipped = true;
         }
     }
 
     /// The index the file `name` has among the titles kept: the number of the first title added under that name, less
-    /// the skipped titles numbered below it (T45-E12). None when it was never added or was itself skipped.
+    /// the skipped titles numbered below it (T45-E12). None when it was never added or was itself skipped, and when an
+    /// added title had no readable number (T45-E14).
     fn kept_index(&self, name: &str) -> Option<u32> {
+        if self.unnumbered {
+            return None;
+        }
         let planned = self.added.iter().find(|title| title.name == name).filter(|title| !title.skipped)?;
         let below = self.added.iter().filter(|title| title.skipped && title.number < planned.number).count();
         planned.number.checked_sub(u32::try_from(below).ok()?)
@@ -589,6 +602,43 @@ mod tests {
         let mut lines = added_in_order(&["00800.mpls", "00801.mpls"]);
         lines.extend([skipped("00800.mpls(1)", "00801.mpls"), saving()]);
         assert_guard(&lines, 1, "00801.mpls", true);
+    }
+
+    #[test]
+    fn an_added_title_without_a_readable_number_is_a_mismatch() {
+        let lines = [added(3307, "00800.mpls", "x"), added(3307, "00800.mpls", "0"), saving()];
+        assert_guard(&lines, 0, "00800.mpls", false);
+        let lines = [
+            added(3307, "00004.mpls", "x"),
+            added(3307, "00800.mpls", "1"),
+            skipped("00004.mpls", "00800.mpls"),
+            saving(),
+        ];
+        assert_guard(&lines, 1, "00800.mpls", false);
+        assert_guard(&lines, 0, "00800.mpls", false);
+        let lines = [added(3307, "00800.mpls", "0"), saving(), added(3307, "00004.mpls", "x")];
+        assert_guard(&lines, 0, "00800.mpls", true);
+    }
+
+    #[test]
+    fn two_skips_of_one_name_count_twice() {
+        let mut lines = added_in_order(&["00004.mpls", "00802.mpls", "00004.mpls", "00800.mpls"]);
+        lines.extend([skipped("00004.mpls", "00800.mpls"), skipped("00004.mpls", "00800.mpls"), saving()]);
+        assert_guard(&lines, 1, "00800.mpls", true);
+        assert_guard(&lines, 2, "00800.mpls", false);
+        assert_guard(&lines, 0, "00802.mpls", true);
+    }
+
+    #[test]
+    fn a_skipped_angle_title_added_by_3308_is_counted_out() {
+        let lines = [
+            added(3308, "00800.mpls(1)", "0"),
+            added(3307, "00800.mpls", "1"),
+            skipped("00800.mpls(1)", "00800.mpls"),
+            saving(),
+        ];
+        assert_guard(&lines, 0, "00800.mpls", true);
+        assert_guard(&lines, 1, "00800.mpls", false);
     }
 
     #[test]
