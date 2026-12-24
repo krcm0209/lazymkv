@@ -695,10 +695,11 @@ pub const MADE_AGAIN: &str =
 /// mode and the notes. From `fresh`: the identity, its confidence, its review reasons (identity_unknown and
 /// identity_ambiguous) and the wanted languages, and the evidence, to which `MADE_AGAIN` is added. With title roles in
 /// `answers`: each title's role from them, with the edition name `fresh` gave it (an episode role gives its season and
-/// numbers), and `NotWanted` for a title they ignore; the title confidence is 1.00 and the title reasons are gone; a
-/// ripped title they do not name is an Err. Without them: the roles, the title confidence and the title reasons
-/// (`earlier`'s reviews less its identity reasons, as `refresh_identity` takes them) stay, and with a season answer
-/// each episode with no season takes it. The kind (T43-R16) is `answered_kind`'s, with source `Owner`, else
+/// numbers), and `NotWanted` for a title they ignore. A title they name as `earlier` gave it keeps `earlier`'s episode,
+/// its name included (`kept_episode`). The title confidence is 1.00 and the title reasons are gone; a ripped title
+/// they do not name is an Err. Without them: the roles, the title confidence and the title reasons (`earlier`'s
+/// reviews less its identity reasons, as `refresh_identity` takes them) stay, and with a season answer each episode
+/// with no season takes it. The kind (T43-R16) is `answered_kind`'s, with source `Owner`, else
 /// `earlier`'s with its source. The season session is `fresh`'s when the answers hold an identity or a season, else
 /// `earlier`'s. Since only `earlier`'s kept parts and the usual work go in, making it again from its own result gives
 /// the same plan.
@@ -813,14 +814,30 @@ pub fn offering(plan: &Plan, disc: &Disc, numbers: &[u32], dvd: bool) -> Plan {
     Plan { titles, ..plan.clone() }
 }
 
-/// A ripped title under the owner's title roles (T34-R6): `NotWanted` when they ignore it, else the role the usual
-/// work's assigned titles gave its scan title. It stays a title of the owner's answers (remembered, not suggested).
+/// Design 8.9, phase 4 pull request 5: the episode a planned title keeps under the owner's role `given`, or None. A
+/// title the owner names as a database gave it keeps the plan's episode, its name included: `given` is an episodes
+/// answer with the planned episode's numbers, the planned season is the same or not known, and the planned title is
+/// not a suggestion. The kept episode takes the answer's season. A suggestion confirmed as suggested keeps nothing, so
+/// it has no name (T43-E20). Called by `answered_title` and `decision::filed_role`, so the two cannot differ.
+pub(crate) fn kept_episode(planned: &PlannedTitle, given: &TitleRole) -> Option<Episode> {
+    let (TitleRole::Episodes { season, episodes }, PlannedRole::Episode(episode)) = (given, &planned.role) else {
+        return None;
+    };
+    let same_season = episode.season.is_none_or(|known| known == *season);
+    (!planned.suggested && same_season && episode.episodes == *episodes)
+        .then(|| Episode { season: Some(*season), ..episode.clone() })
+}
+
+/// A ripped title under the owner's title roles (T34-R6): `NotWanted` when they ignore it, the episode it keeps when
+/// they name it as the earlier plan gave it (`kept_episode`), else the role the usual work's assigned titles gave its
+/// scan title. It stays a title of the owner's answers (remembered, not suggested).
 fn answered_title(ripped: &PlannedTitle, answers: &Overrides, fresh: &Plan) -> Result<PlannedTitle, String> {
     let given = answers.title_role(ripped.title).ok_or_else(|| {
         format!("the owner's Assign titles does not name title {} ({})", ripped.title, ripped.key)
     })?;
-    let role = match given {
-        TitleRole::Ignored => PlannedRole::NotWanted,
+    let role = match (given, kept_episode(ripped, given)) {
+        (TitleRole::Ignored, _) => PlannedRole::NotWanted,
+        (_, Some(kept)) => PlannedRole::Episode(kept),
         _ => fresh
             .titles
             .iter()
@@ -4270,6 +4287,98 @@ mod tests {
         let answers = Overrides { identity: Some(movie_id(900402)), ..answers };
         let again = made_again(&disc, &first, &answers).unwrap();
         assert_eq!((again.kind, again.kind_source), (Kind::Movie, KindSource::Owner));
+    }
+
+    /// The first plan of `episodes_disc` as a database gave it: season 1, episodes 1, 2-3 and 4, each with a name,
+    /// none a suggestion.
+    fn named_episodes_plan(disc: &Disc) -> Plan {
+        let mut earlier = unmapped_first_plan(disc);
+        let given = [(&[1][..], "First"), (&[2, 3][..], "Second and Third"), (&[4][..], "Fourth")];
+        for (title, (numbers, name)) in earlier.titles.iter_mut().zip(given) {
+            title.role = episode(Some(1), numbers, Some(name));
+            title.suggested = false;
+        }
+        earlier
+    }
+
+    /// Episode answers of season 1 for titles 1, 2 and 3, title 3 as `third`: what the sheet sends, every title named
+    /// as it stands but title 3.
+    fn as_it_stands(third: &[u32]) -> Overrides {
+        title_roles(&[
+            (1, TitleRole::Episodes { season: 1, episodes: vec![1] }),
+            (2, TitleRole::Episodes { season: 1, episodes: vec![2, 3] }),
+            (3, TitleRole::Episodes { season: 1, episodes: third.to_vec() }),
+        ])
+    }
+
+    #[test]
+    fn a_title_a_database_gave_named_as_it_stands_keeps_its_name() {
+        let disc = episodes_disc("SHOW_D2", false);
+        let earlier = named_episodes_plan(&disc);
+        let again = made_again(&disc, &earlier, &as_it_stands(&[4])).unwrap();
+        assert_eq!(
+            again.titles.iter().map(|title| title.role.clone()).collect::<Vec<_>>(),
+            vec![
+                episode(Some(1), &[1], Some("First")),
+                episode(Some(1), &[2, 3], Some("Second and Third")),
+                episode(Some(1), &[4], Some("Fourth")),
+            ]
+        );
+        assert!(again.titles.iter().all(|title| !title.suggested && title.remembered), "{:?}", again.titles);
+    }
+
+    #[test]
+    fn a_title_a_database_gave_with_no_season_keeps_its_name_and_takes_the_owners_season() {
+        let disc = episodes_disc("SHOW_D2", false);
+        let mut earlier = named_episodes_plan(&disc);
+        for title in &mut earlier.titles {
+            if let PlannedRole::Episode(episode) = &mut title.role {
+                episode.season = None;
+            }
+        }
+        let again = made_again(&disc, &earlier, &as_it_stands(&[4])).unwrap();
+        assert_eq!(
+            again.titles.iter().map(|title| title.role.clone()).collect::<Vec<_>>(),
+            vec![
+                episode(Some(1), &[1], Some("First")),
+                episode(Some(1), &[2, 3], Some("Second and Third")),
+                episode(Some(1), &[4], Some("Fourth")),
+            ]
+        );
+        let twice = made_again(&disc, &again, &as_it_stands(&[4])).unwrap();
+        assert_eq!(twice, again);
+    }
+
+    #[test]
+    fn a_title_a_database_gave_given_other_numbers_takes_the_fresh_role() {
+        let disc = episodes_disc("SHOW_D2", false);
+        let earlier = named_episodes_plan(&disc);
+        let again = made_again(&disc, &earlier, &as_it_stands(&[5])).unwrap();
+        assert_eq!(again.titles[2].role, episode(Some(1), &[5], None));
+        assert_eq!(again.titles[1].role, episode(Some(1), &[2, 3], Some("Second and Third")));
+    }
+
+    #[test]
+    fn a_suggestion_confirmed_as_suggested_takes_the_fresh_role() {
+        let disc = episodes_disc("SHOW_D2", false);
+        let mut earlier = named_episodes_plan(&disc);
+        earlier.titles[1].suggested = true;
+        let again = made_again(&disc, &earlier, &as_it_stands(&[4])).unwrap();
+        // T43-E20: an answered two-episode title files with no name.
+        assert_eq!(again.titles[1].role, episode(Some(1), &[2, 3], None));
+        assert!(!again.titles[1].suggested && again.titles[1].remembered, "{:?}", again.titles[1]);
+    }
+
+    #[test]
+    fn a_plan_that_kept_its_names_made_again_from_itself_is_the_same_plan() {
+        let disc = episodes_disc("SHOW_D2", false);
+        let earlier = named_episodes_plan(&disc);
+        for third in [&[4][..], &[5][..]] {
+            let answers = as_it_stands(third);
+            let once = made_again(&disc, &earlier, &answers).unwrap();
+            let twice = made_again(&disc, &once, &answers).unwrap();
+            assert_eq!(twice, once);
+        }
     }
 
     #[test]

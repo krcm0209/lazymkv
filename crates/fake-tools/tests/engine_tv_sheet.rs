@@ -9,7 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::Client;
+use common::{
+    answer_film_result, answer_show, doc_title, episodes, not_wanted, numbers_on, two_discs, Client, SECOND, SHOW,
+};
 use lazymkv_clients::{record_url, season_url, TransportError};
 use lazymkv_core::job::Event;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
@@ -22,8 +24,6 @@ use serde_json::{json, Value};
 /// The disc every job here is: `movie-direct`'s name over `tv-mapped-season`'s volume, which TheDiscDB does not know
 /// (`tv-unknown-season`).
 const DISC: &str = "movie-direct";
-/// The show the name's search finds (`tv-mapped-season`'s), which the lookups take as the plan's identity.
-const SHOW: TmdbIdentity = TmdbIdentity { kind: TmdbKind::Tv, id: 900201 };
 /// A second made-up show, which nothing of the job holds until a sheet or an approval names it.
 const OTHER: TmdbIdentity = TmdbIdentity { kind: TmdbKind::Tv, id: 900208 };
 /// `OTHER`'s record: one season of four episodes.
@@ -42,14 +42,6 @@ const STEM: &str = "Stand-in Show (2011)";
 fn harness() -> Harness {
     let all = ["movie-direct", "tv-mapped-season", "tv-unknown-season"];
     Harness::with_shows(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &all, json!({}))
-}
-
-/// Records `SHOW`'s record and its season 1 from `tv-mapped-season`'s files.
-fn answer_show(h: &Harness) {
-    let record = fs::read(h.tools().join("tmdb-tv-answer.json")).unwrap();
-    let season = fs::read(h.tools().join("tmdb-season-answer.json")).unwrap();
-    h.http().answer(&record_url(SHOW), 200, &record);
-    h.http().answer(&season_url(SHOW.id, 1), 200, &season);
 }
 
 /// Records `OTHER`'s record and its season 1.
@@ -112,16 +104,6 @@ fn asked(h: &Harness) -> Vec<String> {
 /// How many times `url` was asked.
 fn times(h: &Harness, url: &str) -> usize {
     asked(h).iter().filter(|asked| *asked == url).count()
-}
-
-/// A title's episodes answer.
-fn episodes(title: u32, season: u32, numbers: &[u32]) -> Value {
-    json!({"title": title, "role": "episodes", "season": season, "episodes": numbers})
-}
-
-/// A title not wanted.
-fn not_wanted(title: u32) -> Value {
-    json!({"title": title, "role": "ignored"})
 }
 
 /// Every title answered: 1, 2-3 and 4 of season 1, and the extra not wanted.
@@ -1176,47 +1158,12 @@ fn a_track_answer_on_one_filed_episode_names_that_title_only() {
 
 // Task 11: whole jobs on stand-ins (design part 14 item 3, Review Focus 1 and 2).
 
-/// The season's second disc: a synthetic disc in tok1, whose scan is `tv-unknown-season-d2`'s `scan-d2-named.txt`
-/// (the first disc's titles under another volume name, pinned by engine_tv.rs). TheDiscDB does not know it
-/// (`Harness::miss_disc`). Its label names the show and a disc number but no season, so its name's search finds
-/// `SHOW`, as the first disc's does.
-const SECOND: &str = "stand-in_show_d2";
-
-/// `tv-unknown-season` with the second disc in tok1: `tv-unknown-season-d2` holds both discs' scans and rips.
-const TWO_DISCS: [&str; 5] =
-    ["movie-direct", "tv-mapped-season", "tv-mapped-season-d2", "tv-unknown-season", "tv-unknown-season-d2"];
-
-/// A harness with a Shows folder over `TWO_DISCS`, `SHOW` answered and the second disc's lookups recorded as a miss.
-fn two_discs() -> Harness {
-    let h = Harness::with_shows(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &TWO_DISCS, json!({}));
-    let search = fs::read_to_string(h.tools().join("tmdb-search-show.json")).unwrap();
-    h.miss_disc(SECOND, &search);
-    answer_show(&h);
-    h
-}
-
 /// Inserts `SECOND` in tok1 and waits until its job ends: the job's ID.
 fn second_ended(h: &Harness) -> String {
     h.insert("tok1", SECOND);
     let id = format!("{}-1", h.fingerprint(SECOND).to_ascii_lowercase());
     ended_once(h, &id);
     id
-}
-
-/// The episodes each title's line shows, by title key, in the sheet's order.
-fn lines_of(doc: &ReviewDoc) -> Vec<(String, Vec<u32>)> {
-    let line = |title: &lazymkv_core::review_doc::DocTitle| title.episode.as_ref().map(|line| line.episodes.clone());
-    doc.titles.iter().map(|title| (title.key.clone(), line(title).unwrap_or_default())).collect()
-}
-
-/// The episodes of each title's line, by its scan title, in the sheet's order.
-fn numbers_on(doc: &ReviewDoc) -> Vec<(u32, Vec<u32>)> {
-    lines_of(doc).into_iter().map(|(key, numbers)| (doc_title(doc, &key), numbers)).collect()
-}
-
-/// The scan title of `key` on the sheet.
-fn doc_title(doc: &ReviewDoc, key: &str) -> u32 {
-    doc.titles.iter().find(|title| title.key == key).map(|title| title.scan_title).expect("the title on the sheet")
 }
 
 /// Approves `id` with `overrides`, which must be taken, and waits until it is filed.
@@ -1238,7 +1185,7 @@ fn second_files() -> BTreeSet<String> {
 /// title). The identity's list leads with the show, marked as the show of the last disc filed, and it is the default.
 #[test]
 fn the_next_discs_sheet_starts_at_the_next_episode() {
-    let h = two_discs();
+    let h = two_discs(&[], json!({}));
     let first = held(&h);
     let mut c = client(&h);
     approve_and_file(&h, &mut c, &first, json!({"identity": SHOW, "titles": every_title()}));
@@ -1258,7 +1205,9 @@ fn the_next_discs_sheet_starts_at_the_next_episode() {
 /// disc's sheet, asked again, starts after the episodes that approval gave: 5, 6-7, 8 and 9.
 #[test]
 fn two_unknown_discs_ripped_before_either_is_reviewed_get_numbers_that_follow() {
-    let h = two_discs();
+    let h = two_discs(&[], json!({}));
+    // Recorded, so neither job waits for that answer and both are held well within the waits' bound.
+    answer_film_result(&h);
     h.insert("tok0", DISC);
     h.insert("tok1", SECOND);
     let first = format!("{}-1", h.fingerprint(DISC).to_ascii_lowercase());
@@ -1426,19 +1375,12 @@ fn an_answered_tv_job_records_and_replays() {
     }
 }
 
-/// The record of the film `tmdb-search-show.json` lists beside the show (made up). The lookups ask it first and then
-/// choose the show's record by the disc's kind (`tmdb-replaced`, T42-R15); `tv-unknown-season`'s http.json does not
-/// record it, so the scan's lookup guard waits for no line of it.
-const FILM_RESULT: &str = r#"{"id":900209,"title":"Stand-in Show","original_title":"Stand-in Show",
-    "release_date":"2003-04-05","original_language":"en","runtime":101,"external_ids":{"imdb_id":"tt0900209"}}"#;
-
 /// Both discs of the season answered through their sheets and filed, the second with a TheDiscDB miss of its own: once
 /// the film result's record is recorded too, no URL was asked that the test had not recorded.
 #[test]
 fn an_answered_tv_job_runs_with_no_unrecorded_url() {
-    let h = two_discs();
-    let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900209 };
-    h.http().answer(&record_url(film), 200, FILM_RESULT.as_bytes());
+    let h = two_discs(&[], json!({}));
+    answer_film_result(&h);
     let first = held(&h);
     let mut c = client(&h);
     approve_and_file(&h, &mut c, &first, json!({"identity": SHOW, "titles": every_title()}));
@@ -1458,7 +1400,7 @@ fn an_answered_tv_job_runs_with_no_unrecorded_url() {
 /// default or mark it as the show of the last disc filed: the job's own show stands.
 #[test]
 fn a_filed_jobs_sheet_does_not_default_to_the_show_filed_last() {
-    let h = two_discs();
+    let h = two_discs(&[], json!({}));
     answer_other(&h);
     let second = second_ended(&h);
     assert_eq!(h.state_of(&second), "NeedsReview", "{:?}", h.record(&second).message);

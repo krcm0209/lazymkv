@@ -5,6 +5,7 @@
 
 mod common;
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -17,8 +18,9 @@ use common::{
 use lazymkv_core::ipc::Reply;
 use lazymkv_core::job::{Event, Held, State};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
-use lazymkv_core::plan::KindSource;
-use lazymkv_core::record::TuningCopy;
+use lazymkv_core::plan::tv::SeasonSession;
+use lazymkv_core::plan::{Kind, KindSource, PlannedRole};
+use lazymkv_core::record::{TitleRecord, TuningCopy};
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::{answers_of, ReviewDoc};
 use lazymkv_dev::evidence::Ctx;
@@ -38,8 +40,18 @@ fn harness(variants: &[&str]) -> Harness {
     let mut scenarios = vec!["movie-direct"];
     scenarios.extend_from_slice(variants);
     scenarios.push("command-relay");
-    let settings = json!({"keep_tuning_evidence": true, "drive_settle_s": 0, "drive_ready_timeout_s": 1});
-    Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &scenarios, settings)
+    Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &scenarios, kept())
+}
+
+/// The settings of these tests' jobs: tuning evidence kept, and no wait for the drive.
+fn kept() -> Value {
+    json!({"keep_tuning_evidence": true, "drive_settle_s": 0, "drive_ready_timeout_s": 1})
+}
+
+/// A harness with a Shows folder over `scenarios` and the stand-in lazymkvctl, with `kept`'s settings.
+fn shows_harness(scenarios: &[&str]) -> Harness {
+    let all = [scenarios, &["command-relay"]].concat();
+    Harness::with_shows(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &all, kept())
 }
 
 /// A harness whose movie-direct job stopped at `stop`, `Filed` or, as the two-stream job does, `NeedsReview` (its
@@ -122,11 +134,27 @@ fn compared(h: &Harness, id: &str, plan: &Path, decided: &[Decided], keys: &[&st
 /// One job's saved outputs through the relay's words: the plan's file, and a relayed decide for each of `keys`.
 fn outputs(h: &Harness, id: &str, keys: &[&str]) -> (PathBuf, Vec<Decided>) {
     let (plan, _) = saved(h, id, &["plan", "--job", id], "saved-plan.json");
+    (plan, decides(h, id, keys))
+}
+
+/// A relayed decide for each of `keys`.
+fn decides(h: &Harness, id: &str, keys: &[&str]) -> Vec<Decided> {
     let decide = |key: &&str| {
         let (file, words) = saved(h, id, &["decide", "--job", id, "--title", key], &format!("saved-decide-{key}.json"));
         Decided { key: key.to_string(), file, words }
     };
-    (plan, keys.iter().map(decide).collect())
+    keys.iter().map(decide).collect()
+}
+
+/// `outputs` of a TV job: every relayed `plan --job` and `decide --job --title` was handed the job's sessions.json
+/// (T42-R20).
+fn tv_outputs(h: &Harness, id: &str, keys: &[&str]) -> (PathBuf, Vec<Decided>) {
+    let (plan, plan_words) = saved(h, id, &["plan", "--job", id], "saved-plan.json");
+    let decided = decides(h, id, keys);
+    for words in [&plan_words].into_iter().chain(decided.iter().map(|one| &one.words)) {
+        assert!(common::hands_on_the_sessions(h, id, words), "{words:?}");
+    }
+    (plan, decided)
 }
 
 /// The words of `decided`'s only relayed decide.
@@ -339,8 +367,7 @@ fn answered(variants: &[&str], overrides: Value, record: Option<i64>) -> (Harnes
     let h = harness(variants);
     let id = held(&h, "movie-direct");
     if let Some(film) = record {
-        let url = lazymkv_clients::record_url(TmdbIdentity { kind: TmdbKind::Movie, id: film });
-        h.http().answer(&url, 200, &fs::read(h.tools().join("tmdb-movie-answer.json")).unwrap());
+        answer_film(&h, film);
     }
     let mut c = client(&h);
     c.ok("review_action", json!({"job": id, "action": "approve", "overrides": overrides}));
@@ -350,6 +377,12 @@ fn answered(variants: &[&str], overrides: Value, record: Option<i64>) -> (Harnes
     drop(c);
     h.restart();
     (h, id)
+}
+
+/// Records the film record `film` from `movie-direct`'s TMDb answer.
+fn answer_film(h: &Harness, film: i64) {
+    let url = lazymkv_clients::record_url(TmdbIdentity { kind: TmdbKind::Movie, id: film });
+    h.http().answer(&url, 200, &fs::read(h.tools().join("tmdb-movie-answer.json")).unwrap());
 }
 
 /// Whether the relay handed the job's state.json on as `--again` (T34-R6).
@@ -593,9 +626,7 @@ const EPISODE_KEYS: [&str; 3] = ["t00-00801", "t01-00802", "t02-00803"];
 /// over its three episode titles finds no difference.
 #[test]
 fn compare_job_agrees_on_a_tv_job_that_read_a_session() {
-    let scenarios = ["movie-direct", "tv-mapped-season", "tv-mapped-season-d2", "command-relay"];
-    let settings = json!({"keep_tuning_evidence": true, "drive_settle_s": 0, "drive_ready_timeout_s": 1});
-    let h = Harness::with_shows(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &scenarios, settings);
+    let h = shows_harness(&["movie-direct", "tv-mapped-season", "tv-mapped-season-d2"]);
     let body = fs::read_to_string(h.tools().join("thediscdb-season-d2.json")).unwrap();
     h.answer_disc("standin-second", &body);
     h.insert("tok0", "movie-direct");
@@ -608,18 +639,7 @@ fn compare_job_agrees_on_a_tv_job_that_read_a_session() {
     let read = copy["sessions"].as_array().cloned().unwrap_or_default();
     assert_eq!(read.len(), 1, "the job read the first disc's session: {copy}");
     assert_eq!(read[0]["discs"], json!([h.fingerprint("movie-direct")]));
-    let (plan, plan_words) = saved(&h, &id, &["plan", "--job", &id], "saved-plan.json");
-    let decide = |key: &&str| {
-        let file = format!("saved-decide-{key}.json");
-        let (file, words) = saved(&h, &id, &["decide", "--job", &id, "--title", key], &file);
-        Decided { key: key.to_string(), file, words }
-    };
-    let decided: Vec<Decided> = EPISODE_KEYS.iter().map(decide).collect();
-    let sessions = h.job_dir(&id).join("sessions.json").display().to_string();
-    for words in [&plan_words].into_iter().chain(decided.iter().map(|one| &one.words)) {
-        let at = words.iter().position(|word| word == "--sessions");
-        assert_eq!(at.map(|at| &words[at + 1]), Some(&sessions), "{words:?}");
-    }
+    let (plan, decided) = tv_outputs(&h, &id, &EPISODE_KEYS);
     let keys: Vec<String> = h.record(&id).titles.iter().map(|title| title.key.clone()).collect();
     assert_eq!(keys, EPISODE_KEYS, "every title of the job has a decide.json to compare");
     assert_eq!(compared(&h, &id, &plan, &decided, &EPISODE_KEYS), no_difference());
@@ -689,4 +709,265 @@ fn a_tv_disc_copied_whole_and_filed_as_three_episodes_compares_with_no_differenc
         common::CLIP_KEYS.iter().map(|key| format!("not compared: title {key} has no decide.json")).collect();
     let lines: Vec<&str> = out.lines().filter(|line| !not_compared.iter().any(|clip| clip == line)).collect();
     assert_eq!((code, err.as_str(), lines), (0, "", vec!["compare-job: no difference"]), "{out}");
+}
+
+// The shapes phase 4's acceptance meets first (phase 4 pull request 5's plan, Task 1): TV jobs answered on their
+// sheets, a TV job filed again with an episode number changed, and discs planned one way and answered another. Each
+// job is filed with its tuning copy landed and the engine restarted before its outputs are saved and compared.
+
+/// Settles the filed job `id` (`settled_as`) and compares it over every title that has a decide.json, through
+/// `tv_outputs` for a TV job and `outputs` for a film. Asserts that the job has such a title, that every ripped title
+/// its saved plan wants has one, and that `compare-job` finds no difference, naming each other title as not compared.
+/// Gives the harness and the saved plan as JSON.
+fn settled_with_no_difference(h: Harness, id: &str, tv: bool) -> (Harness, Value) {
+    let h = settled_as(h, id, "Filed");
+    let record = h.record(id);
+    let has_decide = |key: &str| h.job_dir(id).join(key).join("decide.json").is_file();
+    let keys: Vec<&str> = record.titles.iter().map(|title| title.key.as_str()).filter(|key| has_decide(key)).collect();
+    assert!(!keys.is_empty(), "a title with a decide.json: {:?}", record.titles);
+    let ripped = |key: &str| record.titles.iter().any(|title| title.key == key);
+    let planned = &record.plan.as_ref().expect("a plan").titles;
+    let wanted = planned.iter().filter(|title| title.role != PlannedRole::NotWanted).map(|title| title.key.as_str());
+    let lost: Vec<&str> = wanted.filter(|key| ripped(key) && !has_decide(key)).collect();
+    assert_eq!(lost, Vec::<&str>::new(), "a wanted title with no decide.json");
+    let (plan, decided) = if tv { tv_outputs(&h, id, &keys) } else { outputs(&h, id, &keys) };
+    let left_out = record.titles.iter().filter(|title| !has_decide(&title.key));
+    let not_compared = |title: &TitleRecord| format!("not compared: title {} has no decide.json\n", title.key);
+    let mut lines: String = left_out.map(not_compared).collect();
+    lines.push_str("compare-job: no difference\n");
+    assert_eq!(compared(&h, id, &plan, &decided, &keys), (0, lines, String::new()));
+    let saved: Value = serde_json::from_slice(&fs::read(&plan).unwrap()).unwrap();
+    (h, saved)
+}
+
+/// The scan title of the unknown season's 27-minute extra, which these answers leave not wanted.
+const EXTRA: u32 = 4;
+
+/// The answers of the unknown TV disc `id` as its sheet, asked for `common::SHOW` and season 1, suggests them: the
+/// show, season 1 and each line's episodes, with the extra (`EXTRA`) not wanted. Gives the answers and the sheet's
+/// numbers by scan title.
+fn as_suggested(c: &mut Client, id: &str) -> (Value, Vec<(u32, Vec<u32>)>) {
+    let asked = json!({"job": id, "identity": common::SHOW, "season": 1});
+    let doc: ReviewDoc = serde_json::from_value(c.ok("review", asked)).expect("a review document");
+    let numbers = common::numbers_on(&doc);
+    let answer = |(title, numbers): &(u32, Vec<u32>)| match *title {
+        EXTRA => common::not_wanted(EXTRA),
+        title => common::episodes(title, 1, numbers),
+    };
+    let titles: Vec<Value> = numbers.iter().map(answer).collect();
+    (json!({"identity": common::SHOW, "season": 1, "titles": titles}), numbers)
+}
+
+/// Answers the held unknown TV disc `id` as its sheet suggests (`as_suggested`) and waits until it is filed: the
+/// sheet's numbers by scan title.
+fn filed_as_suggested(h: &Harness, c: &mut Client, id: &str) -> Vec<(u32, Vec<u32>)> {
+    let (answers, numbers) = as_suggested(c, id);
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": answers}));
+    wait_filed(h, id);
+    numbers
+}
+
+/// The unknown season's first disc (`tv-unknown-season`, `movie-direct`'s name) held for `tv_unmapped`, with `SHOW`
+/// and the film its search lists answered: the job's ID.
+fn unknown_tv_held(h: &Harness) -> String {
+    common::answer_show(h);
+    common::answer_film_result(h);
+    let id = held(h, "movie-direct");
+    assert_eq!(h.record(&id).plan.expect("a plan").reviews, [ReviewReason::TvUnmapped]);
+    id
+}
+
+/// What the sheet of the season's first disc suggests, by scan title: 1, 2-3, 4, and 5 for the extra.
+fn first_suggestions() -> Vec<(u32, Vec<u32>)> {
+    vec![(0, vec![1]), (1, vec![2, 3]), (2, vec![4]), (EXTRA, vec![5])]
+}
+
+/// The (episode, title) entries of `fingerprint` in `SHOW`'s stored season 1.
+fn season_one_entries(h: &Harness, fingerprint: &str) -> Vec<(u32, u32)> {
+    common::entries_of(&common::stored_session(h, common::SHOW.id, 1), fingerprint)
+}
+
+/// Item 3, first disc: an unknown TV disc held, answered with its show, season 1 and its suggested episodes,
+/// filed. Asserts the saved plan's `/plan/kind` is "tv" and `compared(...) == no_difference()`.
+#[test]
+fn an_unknown_tv_job_answered_on_its_sheet_compares_with_no_difference() {
+    let h = shows_harness(&["movie-direct", "tv-mapped-season", "tv-unknown-season"]);
+    let id = unknown_tv_held(&h);
+    let mut c = client(&h);
+    assert_eq!(filed_as_suggested(&h, &mut c, &id), first_suggestions());
+    drop(c);
+    assert_eq!(season_one_entries(&h, &h.fingerprint("movie-direct")), [(1, 0), (2, 1), (3, 1), (4, 2)]);
+    let (_, saved) = settled_with_no_difference(h, &id, true);
+    assert_eq!(saved.pointer("/plan/kind"), Some(&json!("tv")));
+}
+
+/// Item 3, second disc: both discs of `two_discs` are ripped before either is answered; the first is answered and
+/// filed, then the second with the numbers its sheet then suggests. The second job's own `sessions.json` was
+/// written at its plan, before the first answer, and is not rewritten. Asserts that the filed episodes of the
+/// second job follow the first job's, that the relays hand over that file as it is, and no difference.
+#[test]
+fn the_next_disc_of_a_season_ripped_before_the_first_was_answered_compares_with_no_difference() {
+    let h = common::two_discs(&["command-relay"], kept());
+    common::answer_film_result(&h);
+    h.insert("tok0", "movie-direct");
+    h.insert("tok1", common::SECOND);
+    let (one, two) = (h.fingerprint("movie-direct"), h.fingerprint(common::SECOND));
+    let (first, second) = (format!("{}-1", one.to_ascii_lowercase()), format!("{}-1", two.to_ascii_lowercase()));
+    let is_held = |h: &Harness, id: &String| h.job_ids().contains(id) && h.state_of(id) == "NeedsReview";
+    h.wait("both jobs are held", |h| is_held(h, &first) && is_held(h, &second));
+    let copy = h.job_dir(&second).join("sessions.json");
+    let at_plan = fs::read(&copy).unwrap();
+    let mut c = client(&h);
+    assert_eq!(filed_as_suggested(&h, &mut c, &first), first_suggestions());
+    let next = [(0, vec![5]), (1, vec![6, 7]), (2, vec![8]), (EXTRA, vec![9])];
+    assert_eq!(filed_as_suggested(&h, &mut c, &second), next);
+    drop(c);
+    assert_eq!(season_one_entries(&h, &one), [(1, 0), (2, 1), (3, 1), (4, 2)]);
+    assert_eq!(season_one_entries(&h, &two), [(5, 0), (6, 1), (7, 1), (8, 2)]);
+    let h = settled_as(h, &first, "Filed");
+    // The harness is kept to the end: dropping it removes the job folders.
+    let (_kept, _) = settled_with_no_difference(h, &second, true);
+    assert_eq!(fs::read(&copy).unwrap(), at_plan, "the second job's sessions.json is as its plan wrote it");
+    let read: Value = serde_json::from_slice(&at_plan).unwrap();
+    let sessions: Vec<SeasonSession> = serde_json::from_value(read["sessions"].clone()).unwrap();
+    let entries: Vec<(u32, u32)> = sessions.iter().flat_map(|session| common::entries_of(session, &one)).collect();
+    assert_eq!(entries, [], "the second job's sessions.json holds none of the first disc's episodes");
+}
+
+/// The scan title whose episode number the changes below change, and its key on both TV discs.
+const CHANGED: (u32, &str) = (2, "t02-00803");
+
+/// Item 5: the filed TV job `id` is settled, filed again (`refinalise`) with `changes[0]`'s overrides, which give
+/// `CHANGED` episode 5, and compared, then filed again with `changes[1]`'s, which give it 4 again, and compared.
+/// Asserts after each change that the title's file and the stored session hold its new number and that every other
+/// file of the first filing is still there, name included, and at the end that the Shows folder holds exactly the
+/// files of the first filing.
+fn changed_and_changed_back(h: Harness, id: &str, changes: [Value; 2]) {
+    let mut h = settled_as(h, id, "Filed");
+    let filed = common::files_under(&h.shows());
+    let first = common::title(&h.record(id), CHANGED.1).filed.clone().expect("the title is filed").path;
+    let first = Path::new(&first).file_name().unwrap().to_string_lossy().into_owned();
+    let others: BTreeSet<String> = filed.iter().filter(|file| !file.ends_with(&first)).cloned().collect();
+    assert_eq!(others.len() + 1, filed.len(), "{filed:?}");
+    for (round, (overrides, number)) in changes.into_iter().zip([5, 4]).enumerate() {
+        let mut c = client(&h);
+        c.ok("review_action", json!({"job": id, "action": "refinalise", "overrides": overrides}));
+        assert_eq!(refiling_end(&h, id, round + 1), "Filed", "{:?}", h.record(id).message);
+        drop(c);
+        let path = common::title(&h.record(id), CHANGED.1).filed.clone().expect("the title is filed").path;
+        let name = Path::new(&path).file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.contains(&format!("S01E{number:02}")), "{name}");
+        let now = common::files_under(&h.shows());
+        assert!(others.is_subset(&now), "{now:?}");
+        let entries = season_one_entries(&h, &h.fingerprint("movie-direct"));
+        assert!(entries.contains(&(number, CHANGED.0)), "{entries:?}");
+        (h, _) = settled_with_no_difference(h, id, true);
+    }
+    assert_eq!(common::files_under(&h.shows()), filed);
+}
+
+/// Item 5 on an answered job, as engine_tv_sheet.rs's `filed_tv` and `refile`: filed, then filed again with one
+/// episode's number changed, compared; then filed again with the number changed back, compared again. Asserts no
+/// difference both times and that the Shows folder holds exactly the files of the first filing at the end.
+#[test]
+fn a_tv_job_filed_again_with_an_episode_number_changed_and_changed_back_compares_with_no_difference() {
+    let h = shows_harness(&["movie-direct", "tv-mapped-season", "tv-unknown-season"]);
+    let id = unknown_tv_held(&h);
+    let mut c = client(&h);
+    filed_as_suggested(&h, &mut c, &id);
+    drop(c);
+    let change = |number: u32| json!({"titles": [common::episodes(CHANGED.0, 1, &[number])]});
+    changed_and_changed_back(h, &id, [change(5), change(4)]);
+}
+
+/// `tv-mapped-season`'s disc, which TheDiscDB maps, filed with no command: the harness and the job's ID.
+fn mapped_filed() -> (Harness, String) {
+    let h = shows_harness(&["movie-direct", "tv-mapped-season"]);
+    h.insert("tok0", "movie-direct");
+    let id = format!("{}-1", h.fingerprint("movie-direct").to_ascii_lowercase());
+    wait_filed(&h, &id);
+    (h, id)
+}
+
+/// Item 5 on a mapped job (T45-R3): a disc of `tv-mapped-season` filed with no command, then the same two changes,
+/// sent as `lazymkvctl review` sends them: every ripped title named as it stands (`review_tv::named_as_shown`), title
+/// 2's number changed. The two-episode title, left as it stands, keeps TheDiscDB's name through both changes (design
+/// 8.9, phase 4 pull request 5), so the Shows folder ends with exactly the files of the first filing.
+#[test]
+fn a_mapped_tv_job_filed_again_with_an_episode_number_changed_and_changed_back_compares_with_no_difference() {
+    let (h, id) = mapped_filed();
+    assert_eq!(h.record(&id).plan.expect("a plan").kind_source, KindSource::Discdb);
+    let two = " - S01E02-E03 - Second and Third.mkv";
+    assert!(common::files_under(&h.shows()).iter().any(|file| file.ends_with(two)), "{two}");
+    let as_it_stands = |number: u32| {
+        let titles = [common::episodes(0, 1, &[1]), common::episodes(1, 1, &[2, 3]), common::episodes(2, 1, &[number])];
+        json!({"titles": titles})
+    };
+    changed_and_changed_back(h, &id, [as_it_stands(5), as_it_stands(4)]);
+}
+
+/// Item 1: the mapped disc whose scan has a two-episode title, a play-all and an extra, filed with no command.
+/// Asserts one filed file names two episodes, the extra and the play-all have no `decide.json`, and no difference.
+#[test]
+fn a_mapped_tv_job_with_a_two_episode_title_compares_with_no_difference() {
+    let (h, id) = mapped_filed();
+    // The play-all (`00800`, 2:56) and the 27-minute extra (`00810`) are scan titles 3 and 4.
+    for key in ["t03-00800", "t04-00810"] {
+        assert!(!h.job_dir(&id).join(key).join("decide.json").exists(), "{key}");
+    }
+    let (h, saved) = settled_with_no_difference(h, &id, true);
+    assert_eq!(saved.pointer("/plan/kind_source"), Some(&json!("discdb")));
+    let files = common::files_under(&h.shows());
+    let two: Vec<&String> = files.iter().filter(|file| file.contains(" - S01E02-E03 - ")).collect();
+    assert_eq!((files.len(), two.len()), (3, 1), "{files:?}");
+    let path = common::title(&h.record(&id), "t01-00802").filed.clone().expect("the title is filed").path;
+    assert!(Path::new(&path).ends_with(two[0]), "{path}");
+}
+
+/// Item 4, the TV path: a disc planned as TV with no map, held, answered as a film with one title the film and
+/// the others not wanted, filed under the Movies folder. The stand-in's first plan is TV by its play-all
+/// (`play_all`, 8.3 rule 3.1), and the plan made again is the owner's film. Asserts no difference.
+#[test]
+fn a_disc_planned_as_tv_and_answered_as_a_film_compares_with_no_difference() {
+    let h = shows_harness(&["movie-direct", "tv-mapped-season", "tv-unknown-season"]);
+    let id = unknown_tv_held(&h);
+    let first = h.record(&id).plan.expect("a plan");
+    assert_eq!((first.kind, first.kind_source), (Kind::Tv, KindSource::PlayAll));
+    answer_film(&h, 900001);
+    let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900001 };
+    let titles = json!([{"title": 0, "role": "feature"}, common::not_wanted(1), common::not_wanted(2),
+                        common::not_wanted(EXTRA)]);
+    let overrides = json!({"identity": film, "titles": titles});
+    let mut c = client(&h);
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": overrides}));
+    wait_filed(&h, &id);
+    drop(c);
+    let (h, saved) = settled_with_no_difference(h, &id, true);
+    let kind = (saved.pointer("/plan/kind"), saved.pointer("/plan/kind_source"));
+    assert_eq!(kind, (Some(&json!("movie")), Some(&json!("owner"))));
+    assert!(common::files_under(&h.shows()).is_empty(), "{:?}", common::files_under(&h.shows()));
+    let films = common::files_under(h.library());
+    let in_folder = films.iter().all(|file| file.starts_with("Synthetic Movie (2001) {tmdb-900001}/"));
+    assert!(films.len() == 1 && in_folder, "{films:?}");
+}
+
+/// Item 4, the match path: `movie-direct-three-alike` planned as a film by `tmdb_match`, held for its titles,
+/// answered the same way, filed. The first plan's `kind_source` is `tmdb_match`; the plan made again from the
+/// answers takes the kind of the title roles the owner gave, so the saved plan's `/plan/kind_source` is "owner"
+/// (`KindSource::Owner`, T43-R16), as in the job's own state.json. Asserts no difference.
+#[test]
+fn a_film_of_three_alike_titles_planned_by_its_tmdb_match_compares_with_no_difference() {
+    let h = shows_harness(&["movie-direct", "movie-direct-three-alike"]);
+    let id = held(&h, "movie-direct");
+    let first = h.record(&id).plan.expect("a plan");
+    assert_eq!((first.kind, first.kind_source), (Kind::Movie, KindSource::TmdbMatch));
+    assert!(first.reviews.contains(&ReviewReason::TitleAmbiguous), "{:?}", first.reviews);
+    let titles = [common::not_wanted(0), json!({"title": 1, "role": "feature"}), common::not_wanted(2)];
+    let mut c = client(&h);
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": {"titles": titles}}));
+    wait_filed(&h, &id);
+    drop(c);
+    let (_, saved) = settled_with_no_difference(h, &id, false);
+    let kind = (saved.pointer("/plan/kind"), saved.pointer("/plan/kind_source"));
+    assert_eq!(kind, (Some(&json!("movie")), Some(&json!("owner"))));
 }

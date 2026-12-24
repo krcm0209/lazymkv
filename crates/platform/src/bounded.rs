@@ -136,8 +136,8 @@ impl Bounded {
         let inner = Arc::clone(&self.inner);
         let running = Arc::downgrade(&self.running);
         thread::Builder::new().name("lazymkv-share-call".to_string()).spawn(move || {
-            // Dropped last, even when the call panics, so the root is free for a new call once this one ended.
-            let _ended = Ended { running, key: key.clone(), pending: Arc::clone(&pending) };
+            // Dropped once the call has returned, and when it panics, so the root is then free for a new call.
+            let ended = Ended { running, key: key.clone(), pending: Arc::clone(&pending) };
             let (root, kind) = &key;
             let answer = match kind {
                 Kind::Reach => Answer::Reach(inner.reach(root)),
@@ -145,6 +145,9 @@ impl Bounded {
                     Answer::FreeBytes(inner.free_bytes(root).map_err(|error| (error.kind(), error.to_string())))
                 }
             };
+            // The call leaves the running calls before its answer is published: whoever asks after hearing that
+            // answer starts a call of their own, and is never handed an answer from before they asked.
+            drop(ended);
             let (slot, answered) = &*pending;
             *lock(slot) = Some(answer);
             answered.notify_all();
@@ -162,7 +165,7 @@ fn unstarted(root: &str, kind: Kind, error: &io::Error) -> Answer {
     }
 }
 
-/// Removes a call from the running calls when its thread ends, unless a later call has taken its place.
+/// Removes a call from the running calls once it has returned or panicked, unless a later call has taken its place.
 struct Ended {
     running: Weak<Running>,
     key: (String, Kind),
@@ -295,6 +298,33 @@ mod tests {
             assert_eq!(bounded.reach("/s"), Reach::Reachable);
         }
         assert!(shares.reaches("/s") >= 2, "no new call was started after the slow one ended");
+    }
+
+    /// T35-R16: a call that has returned leaves the running calls before its answer is heard, so whoever asks after
+    /// that answer starts a call of their own and is never handed an answer from before they asked. The test holds the
+    /// answer's slot, so the returned call cannot publish its answer: the root must be free all the same.
+    #[test]
+    fn a_root_is_free_for_a_new_call_before_its_answer_is_heard() {
+        let shares = Arc::new(FakeShares::new());
+        let wait = Duration::from_secs(5) * ci_factor();
+        let bounded = Arc::new(Bounded::new(Arc::clone(&shares) as _, wait * 2));
+        let gate = shares.stall("/s");
+        let asking = Arc::clone(&bounded);
+        let caller = std::thread::spawn(move || asking.reach("/s"));
+        assert!(gate.wait_for_caller(wait));
+        let key = ("/s".to_string(), Kind::Reach);
+        let pending = Arc::clone(lock(&bounded.running).get(&key).expect("a running call"));
+        let slot = lock(&pending.0);
+        gate.release();
+        let deadline = Instant::now() + wait;
+        while !lock(&bounded.running).is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let free = lock(&bounded.running).is_empty();
+        drop(slot);
+        let heard = caller.join().unwrap();
+        assert!(free, "the call that returned was still among the running calls before its answer was heard");
+        assert_eq!(heard, Reach::Reachable);
     }
 
     #[test]
