@@ -159,6 +159,26 @@ pub enum Stop {
     Setup(Failure),
 }
 
+/// Where the launch's window station came from: the line's last field.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StationWord {
+    /// The launch made it: the sign-in's station name was free.
+    New,
+    /// Another program of the same sign-in held the name, and the launch joined that station.
+    Joined,
+}
+
+#[cfg(any(windows, test))]
+impl StationWord {
+    pub fn word(self) -> &'static str {
+        match self {
+            StationWord::New => "new",
+            StationWord::Joined => "joined",
+        }
+    }
+}
+
 /// What the result line says.
 #[cfg(any(windows, test))]
 #[derive(Clone, Debug)]
@@ -180,6 +200,9 @@ pub struct Outcome {
     pub tree: bool,
     pub revoke_failed: bool,
     pub status: Option<u32>,
+    /// Printed as `station=`, the last field, from the moment the launch has its window station. None when it ended
+    /// before that or could not get one, and in the test build that leaves the station out.
+    pub station: Option<StationWord>,
 }
 
 #[cfg(any(windows, test))]
@@ -201,6 +224,7 @@ impl Outcome {
             tree: false,
             revoke_failed: false,
             status: None,
+            station: None,
         }
     }
 
@@ -256,6 +280,9 @@ pub fn write(out: &mut dyn Write, o: &Outcome) -> std::io::Result<()> {
     }
     if let Some(st) = o.status {
         s.push_str(&format!(" status=0x{st:08X}"));
+    }
+    if let Some(st) = o.station {
+        s.push_str(&format!(" station={}", st.word()));
     }
     s.push('\n');
     out.write_all(s.as_bytes())
@@ -404,6 +431,40 @@ mod tests {
         assert_eq!(line(&o), "SBRUN rc=3221225477 cause=exit seconds=1.0 peak_mb=5 left=0 status=0xC0000005\n");
         o.status = Some(0x1A);
         assert!(line(&o).ends_with(" status=0x0000001A\n"));
+    }
+
+    #[test]
+    fn the_stations_word_is_the_last_field() {
+        let mut o = Outcome::new(0, Cause::Exit);
+        o.seconds = 1.0;
+        o.peak_mb = 5;
+        assert!(!line(&o).contains("station"), "{}", line(&o));
+        o.station = Some(StationWord::New);
+        assert_eq!(line(&o), "SBRUN rc=0 cause=exit seconds=1.0 peak_mb=5 left=0 station=new\n");
+        o.station = Some(StationWord::Joined);
+        assert_eq!(line(&o), "SBRUN rc=0 cause=exit seconds=1.0 peak_mb=5 left=0 station=joined\n");
+        o.rc = 0xC0000005;
+        o.status = Some(0xC0000005);
+        let want = "SBRUN rc=3221225477 cause=exit seconds=1.0 peak_mb=5 left=0 status=0xC0000005 station=joined\n";
+        assert_eq!(line(&o), want);
+        o.station = Some(StationWord::New);
+        assert!(line(&o).ends_with(" status=0xC0000005 station=new\n"), "{}", line(&o));
+    }
+
+    #[test]
+    fn the_stations_word_stays_when_the_launch_fails_later() {
+        let mut o = Outcome::new(EXIT_SETUP as u32, Cause::Setup);
+        o.failure = Some(Failure { call: "check_lpac", error: 5 });
+        o.station = Some(StationWord::Joined);
+        let want = "SBRUN rc=70 cause=setup call=check_lpac error=5 seconds=0.0 peak_mb=0 left=0 station=joined\n";
+        assert_eq!(line(&o), want);
+        let mut o = Outcome::new(0, Cause::Exit);
+        o.station = Some(StationWord::New);
+        o.launcher_failed(true);
+        o.revoke_failed = true;
+        let want =
+            "SBRUN rc=70 cause=setup seconds=0.0 peak_mb=0 left=0 program_rc=0 ran=1 revoke=failed station=new\n";
+        assert_eq!(line(&o), want);
     }
 
     #[test]

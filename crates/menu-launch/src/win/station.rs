@@ -1,14 +1,29 @@
-//! A window station of the launcher's own, made new for each launch, and one desktop in it with a name no one can
-//! guess. Both name only SYSTEM, the calling user and the container, with a low label; neither handle is inheritable.
-//! With the logon group deny-only, the program cannot open the interactive window station or its desktops: no screen,
-//! no other window, no shared clipboard.
+//! The window station and the desktop a contained program is started on. The desktop is the launch's own: made new each
+//! time, with a name no one can guess, naming only SYSTEM, the calling user and the container, with a low label. The
+//! station is the sign-in's: a user without raised rights cannot name one, so Windows names it after the sign-in, and
+//! there is one such name. When the name is free the station is made new; when another program of the same sign-in
+//! holds it, that station is joined, and made to admit the user and the container where it does not yet. It is never
+//! the interactive station. No handle is inheritable. With the logon group deny-only, the program cannot open the
+//! interactive window station or its desktops: no screen, no window of theirs, no clipboard of theirs.
 
 use std::ptr::null_mut;
 
+#[cfg(any(test, not(lazymkv_menu_launch_leaves_out = "station")))]
+use windows_sys::Win32::Foundation::GENERIC_ALL;
 #[cfg(test)]
 use windows_sys::Win32::Foundation::HANDLE;
+#[cfg(any(test, not(lazymkv_menu_launch_leaves_out = "station")))]
+use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
 use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, CloseWindowStation, HDESK, HWINSTA};
+#[cfg(any(test, not(lazymkv_menu_launch_leaves_out = "station")))]
+use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
+#[cfg(any(test, not(lazymkv_menu_launch_leaves_out = "station")))]
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    WINSTA_ACCESSGLOBALATOMS, WINSTA_ENUMDESKTOPS, WINSTA_ENUMERATE, WINSTA_READATTRIBUTES,
+};
 
+#[cfg(any(test, not(lazymkv_menu_launch_leaves_out = "station")))]
+use super::acl::Ace;
 use super::failed;
 use super::sid::Sid;
 use crate::line::Failure;
@@ -18,6 +33,14 @@ use crate::line::Failure;
 #[cfg(any(test, not(lazymkv_menu_launch_leaves_out = "station")))]
 pub(crate) const DESKTOP_WORD: &str = "lazymkv-menu-";
 
+/// What the container may do with the station (and what the user is given on a joined one that does not admit them):
+/// connect to it, read it and use its atoms. A station can outlive the launch that made it, since another program can
+/// open it and keep it, so the contained program holds no right to change its security or to delete it. The other
+/// rights left out (the clipboard, new desktops, the exit calls) are barred by the job's limits already.
+#[cfg(any(test, not(lazymkv_menu_launch_leaves_out = "station")))]
+const JOIN_GRANT: u32 = READ_CONTROL
+    | (WINSTA_ENUMDESKTOPS | WINSTA_READATTRIBUTES | WINSTA_ACCESSGLOBALATOMS | WINSTA_ENUMERATE) as u32;
+
 /// The station and its desktop, closed (desktop first) when dropped.
 #[derive(Debug)]
 pub(crate) struct Station {
@@ -25,8 +48,10 @@ pub(crate) struct Station {
     desktop: HDESK,
     /// `station\desktop`, as a program's start-up information names it.
     name: Option<String>,
-    /// Test builds only: the turn (`TEST_TURN`) a station made by `own` holds for as long as it lives, so that no test
-    /// holds the sign-in's station name while another waits for it; dropped after both handles are closed.
+    /// Whether the station's name was taken and the station that held it was joined.
+    joined: bool,
+    /// Test builds only: the turn (`TEST_TURN`) a station made by `own` holds for as long as it lives; dropped after
+    /// both handles are closed.
     #[cfg(all(test, not(lazymkv_menu_launch_leaves_out = "station")))]
     turn: Option<std::sync::MutexGuard<'static, ()>>,
 }
@@ -36,6 +61,12 @@ impl Station {
     /// that leaves the station out (the program then gets the caller's).
     pub(crate) fn desktop_name(&self) -> Option<&str> {
         self.name.as_deref()
+    }
+
+    /// Whether the station was joined because its name was taken; false when it was made new, and in the test build
+    /// that leaves the station out, where nothing is made.
+    pub(crate) fn joined(&self) -> bool {
+        self.joined
     }
 
     /// The station's handle (null in the test build that leaves it out).
@@ -85,74 +116,154 @@ impl Drop for Station {
     }
 }
 
-/// A new window station (made new: one that exists already is a failure) and one desktop in it, both naming only
-/// SYSTEM, `user` and `container`, with a low label that no lower writer may write up to. The desktop is made while
-/// the new station is this process's own; the old one is put back at once, and a failure to put it back is a failure
-/// (its station is then kept open: closing the station a process is on fails). The desktop's name is the product's
-/// word and the 32 hex digits of a fresh GUID.
-/// Test builds only: one station is made and held at a time in a test process (`own` switches the process's station,
-/// and a held station holds the sign-in's station name). A station `own` makes keeps the turn until it is closed; a
-/// test that takes the turn itself makes its stations with `make_within`.
+/// Test builds only: one test at a time makes, joins or holds a station in a test process (making one switches the
+/// process's station, and a held one holds the sign-in's name). A station `own` makes keeps the turn until it is
+/// closed; a test that takes the turn itself makes its stations with `make`.
 #[cfg(all(test, not(lazymkv_menu_launch_leaves_out = "station")))]
 static TEST_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// How long `own` waits for the station's name to be free, and how long it sleeps between two tries.
-#[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
-const STATION_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
-#[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
-const STATION_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
-
-#[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
-pub(crate) fn own(container: &Sid, user: &Sid) -> Result<Station, Failure> {
-    own_within(container, user, STATION_WAIT)
-}
-
-/// `own`, waiting up to `wait` for the station's name. Microsoft's page for `CreateWindowStationW` says that with no
-/// name "the system forms a window station name using the logon session identifier for the calling process", that
-/// only members of Administrators may give a name, and that with `CWF_CREATE_ONLY` the call fails when a station of
-/// that name exists. So the name is one per sign-in, not one per launch, and another station of the same sign-in can
-/// hold it for a while (`ERROR_ALREADY_EXISTS`). Only that call is tried again, every `STATION_RETRY`, and only for
-/// that error, until `wait` has passed since the first try; then it fails as it always did. The station is always a
-/// new one: an existing station is never opened.
+/// The sign-in's window station, made new or joined, and a new desktop of the launch's own in it (`make`).
 #[cfg(all(not(test), not(lazymkv_menu_launch_leaves_out = "station")))]
-fn own_within(container: &Sid, user: &Sid, wait: std::time::Duration) -> Result<Station, Failure> {
-    make_within(container, user, wait)
+pub(crate) fn own(container: &Sid, user: &Sid) -> Result<Station, Failure> {
+    make(container, user)
 }
 
-/// `own_within` in test builds: the station is made in the test turn and holds it until it is closed.
+/// `own` in test builds: the station is made in the test turn and holds it until it is closed.
 #[cfg(all(test, not(lazymkv_menu_launch_leaves_out = "station")))]
-fn own_within(container: &Sid, user: &Sid, wait: std::time::Duration) -> Result<Station, Failure> {
+pub(crate) fn own(container: &Sid, user: &Sid) -> Result<Station, Failure> {
     let turn = TEST_TURN.lock().unwrap_or_else(|e| e.into_inner());
-    make_within(container, user, wait).map(|mut made| {
+    make(container, user).map(|mut made| {
         made.turn = Some(turn);
         made
     })
 }
 
-/// The body of `own_within`, which takes no turn (a test that holds the turn itself calls it directly).
+/// Whether `ace` alone lets `who` connect to the station it is on: an allowed entry for exactly that identity, on the
+/// station itself (not inherit-only), with all access or at least `JOIN_GRANT`.
+#[cfg(any(test, not(lazymkv_menu_launch_leaves_out = "station")))]
+fn admits(ace: &Ace, who: &Sid) -> bool {
+    u32::from(ace.kind) == ACCESS_ALLOWED_ACE_TYPE
+        && ace.applies_here()
+        && ace.is_for(who)
+        && (ace.mask & GENERIC_ALL != 0 || ace.mask & JOIN_GRANT == JOIN_GRANT)
+}
+
+/// Makes the joined station `station` admit each of `identities`, and nothing more: one that no entry admits gets one
+/// allowed entry with `JOIN_GRANT`; no entry that is there is removed or changed, and when all are admitted nothing is
+/// written. A station with no list at all is a failure, never granted into. The entries are not taken off again when
+/// the launch ends: a second launcher may stand between its own look at the list and its program's connection, and an
+/// entry for the container on a station that is not the interactive one admits only the launcher's own contained
+/// programs. They end with the station.
 #[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
-fn make_within(container: &Sid, user: &Sid, wait: std::time::Duration) -> Result<Station, Failure> {
+fn admit(station: HWINSTA, identities: [&Sid; 2]) -> Result<(), Failure> {
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_INVALID_ACL};
+    use windows_sys::Win32::Security::Authorization::SE_WINDOW_OBJECT;
+
+    use super::acl;
+
+    let missing = || -> Result<Vec<(&Sid, u32)>, Failure> {
+        let list = acl::entries_of(station, SE_WINDOW_OBJECT)?
+            .ok_or(Failure { call: "station_null_dacl", error: ERROR_INVALID_ACL })?;
+        let out = identities.into_iter().filter(|who| !list.iter().any(|ace| admits(ace, who)));
+        Ok(out.map(|who| (who, JOIN_GRANT)).collect())
+    };
+    let grants = missing()?;
+    if grants.is_empty() {
+        return Ok(());
+    }
+    acl::add_allowed(station, SE_WINDOW_OBJECT, &grants)?;
+    if !missing()?.is_empty() {
+        return Err(Failure { call: "station_entries", error: ERROR_ACCESS_DENIED });
+    }
+    Ok(())
+}
+
+/// The name Windows gave the open station `station`.
+#[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
+fn name_of(station: HWINSTA) -> Result<String, Failure> {
+    use windows_sys::Win32::System::StationsAndDesktops::{GetUserObjectInformationW, UOI_NAME};
+
+    let mut name = [0u16; 256];
+    let mut need = 0u32;
+    let (p, n) = (name.as_mut_ptr().cast(), size_of_val(&name) as u32);
+    // SAFETY: the station handle is open; `name` holds the `n` bytes passed; the call writes the station's
+    // NUL-terminated name into it.
+    if unsafe { GetUserObjectInformationW(station, UOI_NAME, p, n, &mut need) } == 0 {
+        return Err(failed("GetUserObjectInformationW"));
+    }
+    let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+    String::from_utf16(&name[..len]).map_err(|_| Failure { call: "GetUserObjectInformationW", error: 0 })
+}
+
+/// The body of `own`, which takes no turn (a test that holds the turn itself calls it directly).
+///
+/// Microsoft's page for `CreateWindowStationW` says that with no name "the system forms a window station name using the
+/// logon session identifier for the calling process", that only members of Administrators may give a name, and that a
+/// station of that name that exists already makes the call fail with `CWF_CREATE_ONLY` and is opened without it. So the
+/// name is one per sign-in, and another program of the sign-in can hold it for as long as it runs. The first try makes
+/// the station new. When the name is taken (`ERROR_ALREADY_EXISTS`) the station is joined at once, with only the rights
+/// the launcher needs on it, and made to admit the program (`admit`). Should the other station end between the two
+/// calls, the second makes a new one with the launch's own list; it is still called joined.
+///
+/// A station made here names SYSTEM and `user` with all access and `container` with `JOIN_GRANT`; the desktop, which
+/// ends with the launch, names all three with all access. Both have a low label that no lower writer may write up to.
+/// The desktop is made while the station is this process's own; the old one is put back at once, and a failure to put
+/// it back is a failure (both handles are then kept open: closing the station a process is on fails). The desktop's
+/// name is the product's word and the 32 hex digits of a fresh GUID.
+#[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
+fn make(container: &Sid, user: &Sid) -> Result<Station, Failure> {
     use std::mem::size_of;
     use std::ptr::null;
 
     use windows_sys::core::GUID;
-    use windows_sys::Win32::Foundation::{LocalFree, ERROR_ALREADY_EXISTS, GENERIC_ALL};
+    use windows_sys::Win32::Foundation::{LocalFree, ERROR_ALREADY_EXISTS};
     use windows_sys::Win32::Security::Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
     };
     use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
-    use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
+    use windows_sys::Win32::Storage::FileSystem::WRITE_DAC;
     use windows_sys::Win32::System::Com::CoCreateGuid;
     use windows_sys::Win32::System::StationsAndDesktops::{
-        CreateDesktopW, CreateWindowStationW, GetProcessWindowStation, GetUserObjectInformationW,
-        SetProcessWindowStation, UOI_NAME,
+        CreateDesktopW, CreateWindowStationW, GetProcessWindowStation, SetProcessWindowStation,
     };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{CWF_CREATE_ONLY, WINSTA_ALL_ACCESS};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CWF_CREATE_ONLY, WINSTA_ALL_ACCESS, WINSTA_CREATEDESKTOP};
 
     use super::{hr_error, last_error, sid, wide};
 
+    /// All of a station's own rights, and READ_CONTROL so that its list can be read back.
+    const NEW_ACCESS: u32 = WINSTA_ALL_ACCESS as u32 | READ_CONTROL;
+    /// What the launcher needs on a joined station: its list read and added to, its name read, a desktop made in it.
+    const JOIN_ACCESS: u32 = READ_CONTROL | WRITE_DAC | (WINSTA_READATTRIBUTES | WINSTA_CREATEDESKTOP) as u32;
+
     /// A security descriptor made from text, freed when dropped.
     struct Descriptor(PSECURITY_DESCRIPTOR);
+
+    impl Descriptor {
+        fn from_text(text: &str) -> Result<Descriptor, Failure> {
+            let text = wide(text);
+            let mut psd: PSECURITY_DESCRIPTOR = null_mut();
+            let out = &mut psd;
+            // SAFETY: `text` is NUL-terminated and outlives the call; the call writes a descriptor it allocated with
+            // LocalAlloc to `psd`, owned below; the size is not asked for.
+            let made = unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(text.as_ptr(), SDDL_REVISION_1, out, null_mut())
+            };
+            if made == 0 || psd.is_null() {
+                return Err(failed("ConvertStringSecurityDescriptorToSecurityDescriptorW"));
+            }
+            Ok(Descriptor(psd))
+        }
+
+        /// The attributes of an object made with this descriptor, its handle not inheritable. They hold for as long as
+        /// the descriptor lives.
+        fn attributes(&self) -> SECURITY_ATTRIBUTES {
+            SECURITY_ATTRIBUTES {
+                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: self.0,
+                bInheritHandle: 0,
+            }
+        }
+    }
 
     impl Drop for Descriptor {
         fn drop(&mut self) {
@@ -167,22 +278,11 @@ fn make_within(container: &Sid, user: &Sid, wait: std::time::Duration) -> Result
         return Err(failed("GetProcessWindowStation"));
     }
     let (u, c) = (sid::text(user)?, sid::text(container)?);
-    let text = wide(&format!("D:P(A;;GA;;;SY)(A;;GA;;;{u})(A;;GA;;;{c})S:(ML;;NW;;;LW)"));
-    let mut psd: PSECURITY_DESCRIPTOR = null_mut();
-    // SAFETY: `text` is NUL-terminated and outlives the call; the call writes a descriptor it allocated with
-    // LocalAlloc to `psd`, owned below; the size is not asked for.
-    let made = unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(text.as_ptr(), SDDL_REVISION_1, &mut psd, null_mut())
-    };
-    if made == 0 || psd.is_null() {
-        return Err(failed("ConvertStringSecurityDescriptorToSecurityDescriptorW"));
-    }
-    let descriptor = Descriptor(psd);
-    let sa = SECURITY_ATTRIBUTES {
-        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: descriptor.0,
-        bInheritHandle: 0,
-    };
+    let on_station = Descriptor::from_text(&format!(
+        "D:P(A;;GA;;;SY)(A;;GA;;;{u})(A;;0x{JOIN_GRANT:08x};;;{c})S:(ML;;NW;;;LW)"
+    ))?;
+    let on_desktop = Descriptor::from_text(&format!("D:P(A;;GA;;;SY)(A;;GA;;;{u})(A;;GA;;;{c})S:(ML;;NW;;;LW)"))?;
+    let (station_sa, desktop_sa) = (on_station.attributes(), on_desktop.attributes());
     let mut g = GUID::from_u128(0);
     // SAFETY: the call writes a new GUID to `g`.
     let hr = unsafe { CoCreateGuid(&mut g) };
@@ -191,53 +291,49 @@ fn make_within(container: &Sid, user: &Sid, wait: std::time::Duration) -> Result
     }
     let tail: String = g.data4.iter().map(|b| format!("{b:02x}")).collect();
     let dname = format!("{DESKTOP_WORD}{:08x}{:04x}{:04x}{tail}", g.data1, g.data2, g.data3);
-    // READ_CONTROL as well as all of a station's own rights, so that the station's list can be read back.
-    let access = WINSTA_ALL_ACCESS as u32 | READ_CONTROL;
-    let start = std::time::Instant::now();
-    let raw = loop {
-        // SAFETY: a null name lets Windows name the station; CWF_CREATE_ONLY makes it new; `sa` and the descriptor it
-        // points at outlive the call; the handle is not inheritable. The call returns a new handle or null.
-        let raw = unsafe { CreateWindowStationW(null(), CWF_CREATE_ONLY, access, &sa) };
-        if !raw.is_null() {
-            break raw;
-        }
+    let mut joined = false;
+    // SAFETY: a null name lets Windows name the station; CWF_CREATE_ONLY makes it new; `station_sa` and the descriptor
+    // it points at outlive the call; the handle is not inheritable. The call returns a new handle or null.
+    let mut raw = unsafe { CreateWindowStationW(null(), CWF_CREATE_ONLY, NEW_ACCESS, &station_sa) };
+    if raw.is_null() {
         let error = last_error();
-        if error != ERROR_ALREADY_EXISTS || start.elapsed() >= wait {
+        if error != ERROR_ALREADY_EXISTS {
             return Err(Failure { call: "CreateWindowStationW", error });
         }
-        std::thread::sleep(STATION_RETRY);
-    };
+        joined = true;
+        // SAFETY: as above, but with no flag the call opens the station of the sign-in's name, or makes it new when it
+        // is gone by now. The call returns a new handle or null.
+        raw = unsafe { CreateWindowStationW(null(), 0, JOIN_ACCESS, &station_sa) };
+        if raw.is_null() {
+            return Err(failed("CreateWindowStationW_join"));
+        }
+    }
     let mut made = Station {
         station: raw,
         desktop: null_mut(),
         name: None,
+        joined,
         #[cfg(test)]
         turn: None,
     };
-    let mut sname = [0u16; 256];
-    let mut need = 0u32;
-    let (p, n) = (sname.as_mut_ptr().cast(), size_of_val(&sname) as u32);
-    // SAFETY: the station handle is open; `sname` holds the `n` bytes passed; the call writes the station's
-    // NUL-terminated name into it.
-    if unsafe { GetUserObjectInformationW(made.station, UOI_NAME, p, n, &mut need) } == 0 {
-        return Err(failed("GetUserObjectInformationW"));
+    if joined {
+        admit(made.station, [user, container])?;
     }
-    let len = sname.iter().position(|&c| c == 0).unwrap_or(sname.len());
-    let sname =
-        String::from_utf16(&sname[..len]).map_err(|_| Failure { call: "GetUserObjectInformationW", error: 0 })?;
+    let sname = name_of(made.station)?;
     // SAFETY: the station handle is open; the process is moved to it only until the desktop is made.
     if unsafe { SetProcessWindowStation(made.station) } == 0 {
         return Err(failed("SetProcessWindowStation"));
     }
     let dwide = wide(&dname);
-    // SAFETY: `dwide` is NUL-terminated and outlives the call; no device or mode is given; `sa` and its descriptor
-    // outlive the call; the desktop is made in the station this process is on now. The call returns a handle or null.
-    let desk = unsafe { CreateDesktopW(dwide.as_ptr(), null(), null(), 0, GENERIC_ALL, &sa) };
+    // SAFETY: `dwide` is NUL-terminated and outlives the call; no device or mode is given; `desktop_sa` and its
+    // descriptor outlive the call; the desktop is made in the station this process is on now. The call returns a
+    // handle or null.
+    let desk = unsafe { CreateDesktopW(dwide.as_ptr(), null(), null(), 0, GENERIC_ALL, &desktop_sa) };
     let desk_error = last_error();
     // SAFETY: `old` is the station this process was on, still open (a process never closes its own station).
     if unsafe { SetProcessWindowStation(old) } == 0 {
         let f = failed("SetProcessWindowStation_restore");
-        // The process is still on the new station: its handle stays open, and the desktop's with it.
+        // The process is still on the other station: its handle stays open, and the desktop's with it.
         made.desktop = desk;
         std::mem::forget(made);
         return Err(f);
@@ -247,14 +343,13 @@ fn make_within(container: &Sid, user: &Sid, wait: std::time::Duration) -> Result
     }
     made.desktop = desk;
     made.name = Some(format!("{sname}\\{dname}"));
-    drop(descriptor);
     Ok(made)
 }
 
 /// The test build that leaves the station out: nothing is made, and the program gets the caller's station.
 #[cfg(lazymkv_menu_launch_leaves_out = "station")]
 pub(crate) fn own(_container: &Sid, _user: &Sid) -> Result<Station, Failure> {
-    Ok(Station { station: null_mut(), desktop: null_mut(), name: None })
+    Ok(Station { station: null_mut(), desktop: null_mut(), name: None, joined: false })
 }
 
 #[cfg(test)]
@@ -263,39 +358,78 @@ mod tests {
     use crate::win::{acl, sid};
     use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
     use windows_sys::Win32::Security::Authorization::SE_WINDOW_OBJECT;
-    use windows_sys::Win32::Security::WinLocalSystemSid;
-    use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
+    use windows_sys::Win32::Security::{WinLocalSystemSid, INHERIT_ONLY_ACE};
+    use windows_sys::Win32::Storage::FileSystem::WRITE_DAC;
+    use windows_sys::Win32::System::SystemServices::ACCESS_DENIED_ACE_TYPE;
 
-    /// Each list, read back from the object itself, holds three entries allowing all access: SYSTEM, the user and the
-    /// container, and nothing else.
+    /// What `made` holds, or None (with the reason printed) when Windows refuses to make a station in this session. A
+    /// refused join, or entries that did not take, is a failure.
+    fn made_or_skip<T>(made: Result<T, Failure>, test: &str) -> Option<T> {
+        match made {
+            Err(f) if f == Failure { call: "CreateWindowStationW", error: ERROR_ACCESS_DENIED } => {
+                println!("skipped: {test}: Windows refused it in this session ({} error {})", f.call, f.error);
+                None
+            }
+            Err(f) => panic!("{test}: {} error {}", f.call, f.error),
+            Ok(t) => Some(t),
+        }
+    }
+
+    fn list_of(raw: HANDLE) -> Vec<Ace> {
+        acl::entries_of(raw, SE_WINDOW_OBJECT).unwrap().expect("no access list")
+    }
+
+    /// The masks of SYSTEM's, the user's and the container's entry on `raw`, in that order, whose list holds one
+    /// allowed entry without flags for each of the three and nothing else.
+    fn three_masks(what: &str, raw: HANDLE, container: &Sid, user: &Sid) -> [u32; 3] {
+        let system = sid::well_known(WinLocalSystemSid).unwrap();
+        let entries = list_of(raw);
+        assert_eq!(entries.len(), 3, "{what}: {entries:?}");
+        for e in &entries {
+            assert_eq!((u32::from(e.kind), e.flags), (ACCESS_ALLOWED_ACE_TYPE, 0), "{what}: {e:?}");
+        }
+        [&system, user, container].map(|who| {
+            let mine: Vec<&Ace> = entries.iter().filter(|e| e.is_for(who)).collect();
+            assert_eq!(mine.len(), 1, "{what}: not one entry for {who:?}: {entries:?}");
+            mine[0].mask
+        })
+    }
+
+    /// The desktop is the launch's own whatever the station is: the three identities, each with all access (which
+    /// Windows may show as the rights it stands for, so the three are compared with each other).
+    fn assert_own_desktop(s: &Station, container: &Sid, user: &Sid) {
+        let [system, user, container] = three_masks("desktop", s.desktop_raw(), container, user);
+        assert!(system == user && user == container, "desktop: {system:#x} {user:#x} {container:#x}");
+        assert!(system & GENERIC_ALL != 0 || system & WRITE_DAC != 0, "desktop: {system:#x} is not all access");
+    }
+
+    /// The desktop's three entries allow all access. The station's do too for SYSTEM and the user, and give the
+    /// container exactly `JOIN_GRANT`. When another program of the sign-in holds the station's name while this runs,
+    /// the station is that program's, and only its admitting the two identities is asked.
     #[test]
     fn the_station_names_three_identities() {
         let container = sid::container().unwrap();
         let user = sid::user().unwrap();
-        let s = match own(&container, &user) {
-            Err(f) if f.error == ERROR_ACCESS_DENIED => {
-                println!("skipped: station: Windows refused it in this session ({} error {})", f.call, f.error);
-                return;
-            }
-            r => r.unwrap(),
-        };
+        let Some(s) = made_or_skip(own(&container, &user), "station") else { return };
         if s.desktop_name().is_none() {
             println!("skipped: station: this test build leaves the station out");
             return;
         }
-        let system = sid::well_known(WinLocalSystemSid).unwrap();
-        let want = [system.bytes(), user.bytes(), container.bytes()];
-        for (what, raw) in [("station", s.station_raw()), ("desktop", s.desktop_raw())] {
-            let entries = acl::entries_of(raw, SE_WINDOW_OBJECT).unwrap().expect("no access list");
-            assert_eq!(entries.len(), 3, "{what}: {entries:?}");
-            for e in &entries {
-                assert_eq!(u32::from(e.kind), ACCESS_ALLOWED_ACE_TYPE, "{what}: {e:?}");
-                assert!(want.iter().any(|w| e.sid.as_deref() == Some(w.as_slice())), "{what}: {e:?}");
+        if s.joined() {
+            let list = list_of(s.station_raw());
+            for who in [&user, &container] {
+                assert!(list.iter().any(|e| admits(e, who)), "the joined station does not admit {who:?}: {list:?}");
             }
-            for w in &want {
-                assert!(entries.iter().any(|e| e.sid.as_deref() == Some(w.as_slice())), "{what}: one is missing");
+        } else {
+            let [sy, us, co] = three_masks("station", s.station_raw(), &container, &user);
+            assert_eq!(co, JOIN_GRANT, "station: the container holds {co:#x}");
+            for (who, mask) in [("SYSTEM", sy), ("the user", us)] {
+                let need = WRITE_DAC | JOIN_GRANT;
+                assert_eq!(mask & need, need, "station: {who} holds {mask:#x}");
             }
+            assert_eq!(sy, us, "station: SYSTEM holds {sy:#x} and the user {us:#x}");
         }
+        assert_own_desktop(&s, &container, &user);
         let name = s.desktop_name().unwrap().to_string();
         let (station, desktop) = name.split_once('\\').expect("no backslash in the desktop's name");
         assert!(!station.is_empty());
@@ -305,65 +439,141 @@ mod tests {
         s.close().unwrap();
     }
 
-    /// A first station made with `make_within` by a test that holds the turn, or None (with the reason printed) when
-    /// Windows refuses a station in this session.
+    #[test]
+    fn an_entry_admits_only_its_own_identity_with_enough_rights() {
+        let (who, other) = (sid::container().unwrap(), sid::user().unwrap());
+        let ace = |kind: u32, flags: u8, mask: u32| Ace { kind: kind as u8, flags, mask, sid: Some(who.bytes()) };
+        assert_eq!(JOIN_GRANT, 0x0002_0123);
+        assert!(admits(&ace(ACCESS_ALLOWED_ACE_TYPE, 0, GENERIC_ALL), &who));
+        assert!(admits(&ace(ACCESS_ALLOWED_ACE_TYPE, 0, JOIN_GRANT), &who));
+        assert!(admits(&ace(ACCESS_ALLOWED_ACE_TYPE, 0, JOIN_GRANT | WRITE_DAC), &who));
+        for bit in (0..32).map(|i| 1u32 << i).filter(|bit| JOIN_GRANT & bit != 0) {
+            assert!(!admits(&ace(ACCESS_ALLOWED_ACE_TYPE, 0, JOIN_GRANT & !bit), &who), "without {bit:#x}");
+        }
+        assert!(!admits(&ace(ACCESS_ALLOWED_ACE_TYPE, INHERIT_ONLY_ACE as u8, GENERIC_ALL), &who));
+        assert!(!admits(&ace(ACCESS_DENIED_ACE_TYPE, 0, GENERIC_ALL), &who));
+        assert!(!admits(&ace(ACCESS_ALLOWED_ACE_TYPE, 0, GENERIC_ALL), &other));
+        assert!(!admits(&Ace { kind: ACCESS_ALLOWED_ACE_TYPE as u8, flags: 0, mask: GENERIC_ALL, sid: None }, &who));
+    }
+
+    /// A station held the way another program of the sign-in holds one, closed when dropped.
     #[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
-    fn first_or_skip(container: &Sid, user: &Sid, test: &str) -> Option<Station> {
-        match make_within(container, user, STATION_WAIT) {
-            Err(f) if f.error == ERROR_ACCESS_DENIED => {
-                println!("skipped: {test}: Windows refused it in this session ({} error {})", f.call, f.error);
-                None
-            }
-            r => Some(r.unwrap()),
+    struct Held(HWINSTA);
+
+    #[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
+    impl Drop for Held {
+        fn drop(&mut self) {
+            // SAFETY: the station handle is owned by this value and closed once, here; it is not this process's own.
+            unsafe { CloseWindowStation(self.0) };
         }
     }
 
-    /// While a station of this sign-in holds the name, a new one cannot be made: the wait ends in today's failure, and
-    /// not before the wait is over. (If a second station could be made beside the first, this fails, as it should.)
-    /// The test holds the turn throughout, so no other test meets the held name.
+    /// Makes the sign-in's station (or opens it, when it is there) as a Chromium-based program does for its own
+    /// contained processes: no name, no flag, and the access list of this process's own station.
     #[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
-    #[test]
-    fn a_taken_name_is_refused_when_the_wait_ends() {
-        use std::time::{Duration, Instant};
-        use windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS;
+    fn hold_as_another_program() -> Result<Held, Failure> {
+        use std::ptr::null;
+        use windows_sys::Win32::Foundation::{LocalFree, GENERIC_READ};
+        use windows_sys::Win32::Security::Authorization::GetSecurityInfo;
+        use windows_sys::Win32::Security::{
+            InitializeSecurityDescriptor, SetSecurityDescriptorDacl, ACL, DACL_SECURITY_INFORMATION,
+            PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR,
+        };
+        use windows_sys::Win32::System::StationsAndDesktops::{CreateWindowStationW, GetProcessWindowStation};
+        use windows_sys::Win32::System::SystemServices::SECURITY_DESCRIPTOR_REVISION;
+        use windows_sys::Win32::UI::WindowsAndMessaging::WINSTA_CREATEDESKTOP;
 
-        let (container, user) = (sid::container().unwrap(), sid::user().unwrap());
-        let _turn = TEST_TURN.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(first) = first_or_skip(&container, &user, "a taken name") else { return };
-        let start = Instant::now();
-        let second = make_within(&container, &user, Duration::from_millis(400));
-        let took = start.elapsed();
-        let f = second.expect_err("a second station was made while the first held the name");
-        assert_eq!((f.call, f.error), ("CreateWindowStationW", ERROR_ALREADY_EXISTS));
-        assert!(took >= Duration::from_millis(400), "{took:?}");
-        first.close().unwrap();
-        make_within(&container, &user, STATION_WAIT).unwrap().close().unwrap();
+        // SAFETY: the call takes nothing and returns the process's station, a handle not to be closed.
+        let own = unsafe { GetProcessWindowStation() };
+        let mut dacl: *mut ACL = null_mut();
+        let mut read: PSECURITY_DESCRIPTOR = null_mut();
+        let (what, none) = (DACL_SECURITY_INFORMATION, null_mut());
+        // SAFETY: `own` is this process's open station; the call writes the list, which points into the descriptor it
+        // allocates with LocalAlloc, freed below; the other parts are not asked for.
+        let e = unsafe {
+            GetSecurityInfo(own, SE_WINDOW_OBJECT, what, none, null_mut(), &mut dacl, null_mut(), &mut read)
+        };
+        assert_eq!(e, 0, "the list of this process's own station could not be read");
+        assert!(!dacl.is_null(), "this process's own station has no access list");
+        // SAFETY: SECURITY_DESCRIPTOR is plain data, for which all zeroes is a valid value; it is initialised below.
+        let mut sd: SECURITY_DESCRIPTOR = unsafe { std::mem::zeroed() };
+        let psd: PSECURITY_DESCRIPTOR = (&mut sd as *mut SECURITY_DESCRIPTOR).cast();
+        // SAFETY: `sd` is a SECURITY_DESCRIPTOR the call initialises in place.
+        assert_ne!(unsafe { InitializeSecurityDescriptor(psd, SECURITY_DESCRIPTOR_REVISION) }, 0);
+        // SAFETY: `sd` is initialised; `dacl` is a valid list that lives until `read` is freed below.
+        assert_ne!(unsafe { SetSecurityDescriptorDacl(psd, 1, dacl, 0) }, 0);
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: psd,
+            bInheritHandle: 0,
+        };
+        // SAFETY: a null name lets Windows name the station; `sa`, the descriptor and the list outlive the call, which
+        // returns a new handle or null.
+        let raw = unsafe { CreateWindowStationW(null(), 0, GENERIC_READ | WINSTA_CREATEDESKTOP as u32, &sa) };
+        let made = if raw.is_null() { Err(failed("CreateWindowStationW")) } else { Ok(Held(raw)) };
+        // SAFETY: `read` was allocated by GetSecurityInfo with LocalAlloc and is freed once, here; nothing uses `dacl`
+        // after.
+        unsafe { LocalFree(read) };
+        made
     }
 
-    /// A name freed while the call waits is taken: the second station is made once the first is closed. The test
-    /// holds the turn throughout, so no other test can take the freed name first.
+    /// The entries of `after` that are not in `before`; every entry of `before` must be in `after`, unchanged and in
+    /// the same order.
+    #[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
+    fn added(before: &[Ace], after: &[Ace]) -> Vec<Ace> {
+        let mut old = before.iter().peekable();
+        let new = after.iter().filter(|a| old.next_if(|b| b == a).is_none()).cloned().collect();
+        assert!(old.peek().is_none(), "an old entry is gone, changed or moved: before {before:?} after {after:?}");
+        new
+    }
+
+    /// While another program of the sign-in holds the station's name, the station is joined: the desktop is made in it,
+    /// its list gains only what admits the user and the container, and a second launch writes nothing.
     #[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
     #[test]
-    fn a_name_freed_during_the_wait_is_taken() {
-        use std::time::{Duration, Instant};
-
+    fn a_taken_name_is_joined() {
         let (container, user) = (sid::container().unwrap(), sid::user().unwrap());
         let _turn = TEST_TURN.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(first) = first_or_skip(&container, &user, "a freed name") else { return };
-        // The waiting call runs on its own thread and closes what it made; this thread closes the first station
-        // about 300 ms later.
-        let (c, u) = (container.clone(), user.clone());
-        let waiting = std::thread::spawn(move || {
-            let start = Instant::now();
-            let made = make_within(&c, &u, Duration::from_secs(10)).and_then(Station::close);
-            (made, start.elapsed())
-        });
-        std::thread::sleep(Duration::from_millis(300));
+        let Some(held) = made_or_skip(hold_as_another_program(), "a taken name") else { return };
+        let before = list_of(held.0);
+        let s = make(&container, &user).unwrap();
+        assert!(s.joined(), "a second station was made beside the held one");
+        let start = format!("{}\\", name_of(held.0).unwrap());
+        let name = s.desktop_name().expect("no desktop name");
+        assert!(name.starts_with(&start), "{name} is not in {start}");
+        let after = list_of(held.0);
+        for who in [&user, &container] {
+            assert!(after.iter().any(|e| admits(e, who)), "the held station does not admit {who:?}: {after:?}");
+        }
+        let new = added(&before, &after);
+        assert!(new.len() <= 2, "{new:?}");
+        for e in &new {
+            let got = (u32::from(e.kind), e.flags, e.mask);
+            assert_eq!(got, (ACCESS_ALLOWED_ACE_TYPE, 0, JOIN_GRANT), "{e:?}");
+            assert!(e.is_for(&user) || e.is_for(&container), "{e:?}");
+        }
+        assert_own_desktop(&s, &container, &user);
+        s.close().unwrap();
+        let s = make(&container, &user).unwrap();
+        assert!(s.joined(), "a second station was made beside the held one");
+        assert_eq!(list_of(held.0), after, "the second launch changed the list");
+        s.close().unwrap();
+    }
+
+    /// A station a launch made admits the next launch as it is.
+    #[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
+    #[test]
+    fn a_station_of_ours_is_joined_without_a_write() {
+        let (container, user) = (sid::container().unwrap(), sid::user().unwrap());
+        let _turn = TEST_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(first) = made_or_skip(make(&container, &user), "a station of ours") else { return };
+        let before = list_of(first.station_raw());
+        let second = make(&container, &user).unwrap();
+        assert!(second.joined(), "a second station was made beside the first");
+        assert_ne!(first.desktop_name(), second.desktop_name());
+        assert_eq!(list_of(first.station_raw()), before, "the second launch changed the list");
+        assert_own_desktop(&second, &container, &user);
+        second.close().unwrap();
         first.close().unwrap();
-        let (made, took) = waiting.join().unwrap();
-        made.unwrap();
-        assert!(took >= Duration::from_millis(250), "{took:?}");
-        // Well before the waiter's own 10 s: how soon Windows frees the name after the last close is not measured.
-        assert!(took < Duration::from_secs(8), "{took:?}");
     }
 }

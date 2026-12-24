@@ -1,18 +1,22 @@
-//! The container's entries on one object's access list, set on its opened handle. Nothing propagates by itself:
-//! `SetKernelObjectSecurity` writes this one object's list and never walks into children, so every object of a tree is
-//! changed by the walk explicitly, and the inheritance flags matter only for what a program makes later.
+//! The container's entries on one object's access list, set on its opened handle, and the few entries a joined window
+//! station is given (`add_allowed`). Nothing propagates by itself: `SetKernelObjectSecurity` writes this one object's
+//! list and never walks into children, so every object of a tree is changed by the walk explicitly, and the
+//! inheritance flags matter only for what a program makes later.
 
 use std::mem::size_of;
 use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::{LocalFree, ERROR_INVALID_ACL, ERROR_INVALID_PARAMETER, ERROR_SUCCESS, HANDLE};
-use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT, SE_OBJECT_TYPE, SE_REGISTRY_KEY};
+use windows_sys::Win32::Security::Authorization::{
+    GetSecurityInfo, SE_FILE_OBJECT, SE_OBJECT_TYPE, SE_REGISTRY_KEY, SE_WINDOW_OBJECT,
+};
 use windows_sys::Win32::Security::{
     AddAccessAllowedAceEx, AddAce, EqualSid, GetAce, GetAclInformation, GetLengthSid, GetSecurityDescriptorControl,
     InitializeAcl, InitializeSecurityDescriptor, IsValidSid, SetKernelObjectSecurity, SetSecurityDescriptorControl,
-    SetSecurityDescriptorDacl, AclSizeInformation, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION,
-    CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, INHERITED_ACE, INHERIT_ONLY_ACE, OBJECT_INHERIT_ACE, PSID,
-    PSECURITY_DESCRIPTOR, SECURITY_DESCRIPTOR, SECURITY_MAX_SID_SIZE, SE_DACL_AUTO_INHERITED, SE_DACL_PROTECTED,
+    SetSecurityDescriptorDacl, SetUserObjectSecurity, AclSizeInformation, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
+    ACL_SIZE_INFORMATION, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, INHERITED_ACE, INHERIT_ONLY_ACE,
+    OBJECT_INHERIT_ACE, PSID, PSECURITY_DESCRIPTOR, SECURITY_DESCRIPTOR, SECURITY_MAX_SID_SIZE,
+    SE_DACL_AUTO_INHERITED, SE_DACL_PROTECTED,
 };
 use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_TRAVERSE};
 use windows_sys::Win32::System::Registry::{RegSetKeySecurity, HKEY};
@@ -87,7 +91,7 @@ impl Ace {
     }
 
     /// Whether the entry applies to the object itself (not inherit-only).
-    #[cfg(test)]
+    #[cfg(any(test, not(lazymkv_menu_launch_leaves_out = "station")))]
     pub(crate) fn applies_here(&self) -> bool {
         self.flags & IO == 0
     }
@@ -244,12 +248,35 @@ pub(crate) fn strip_key(key: HKEY, who: &Sid) -> Result<u32, Failure> {
     change(key, SE_REGISTRY_KEY, Kind::Folder, Op::Strip, who)
 }
 
+/// Adds one allowed entry for each identity and mask of `grants` to the access list of `object` (an open handle of
+/// `kind` with READ_CONTROL and WRITE_DAC), with no inheritance flags, after the explicit deny entries. Removes and
+/// changes nothing, whoever an entry names: also not the entries the identity has already. A missing list is never
+/// granted into (`null_dacl`).
+#[cfg(any(test, not(lazymkv_menu_launch_leaves_out = "station")))]
+pub(crate) fn add_allowed(object: HANDLE, kind: SE_OBJECT_TYPE, grants: &[(&Sid, u32)]) -> Result<(), Failure> {
+    let grants: Vec<(&Sid, u32, u8)> = grants.iter().map(|&(who, mask)| (who, mask, 0)).collect();
+    rewrite(object, kind, None, &grants).map(|_| ())
+}
+
 /// `apply` on an object of the security kind `object_kind`: a file or folder, or a registry key (strips only).
 fn change(object: HANDLE, object_kind: SE_OBJECT_TYPE, kind: Kind, op: Op, who: &Sid) -> Result<u32, Failure> {
     let grants = match op {
         Op::Strip => Vec::new(),
         _ => grant_entries(op, kind).ok_or(Failure { call: "grant_op", error: ERROR_INVALID_PARAMETER })?,
     };
+    let grants: Vec<(&Sid, u32, u8)> = grants.into_iter().map(|(mask, flags)| (who, mask, flags)).collect();
+    rewrite(object, object_kind, Some(who), &grants)
+}
+
+/// Writes the list of `object` anew: without the entries of `strip` (none is taken off when it is None), and with an
+/// allowed entry for each (identity, mask, inheritance flags) of `grants` after the explicit deny entries; every other
+/// entry is copied as it is, in its order. Returns how many were taken off. Writes nothing when nothing changes.
+fn rewrite(
+    object: HANDLE,
+    object_kind: SE_OBJECT_TYPE,
+    strip: Option<&Sid>,
+    grants: &[(&Sid, u32, u8)],
+) -> Result<u32, Failure> {
     let r = read(object, object_kind)?;
     let mut control = 0u16;
     let mut revision = 0u32;
@@ -262,13 +289,14 @@ fn change(object: HANDLE, object_kind: SE_OBJECT_TYPE, kind: Kind, op: Op, who: 
     // `r` keeps allocated until the end of this function.
     let Some(dacl) = (unsafe { r.dacl.as_ref() }) else {
         // No access list at all: everyone may do anything. Nothing to take off; never grant into that.
-        return match op {
-            Op::Strip => Ok(0),
-            _ => Err(Failure { call: "null_dacl", error: ERROR_INVALID_ACL }),
+        return if grants.is_empty() {
+            Ok(0)
+        } else {
+            Err(Failure { call: "null_dacl", error: ERROR_INVALID_ACL })
         };
     };
     let info = size_info(r.dacl)?;
-    let room = 3 * (size_of::<ACCESS_ALLOWED_ACE>() + SECURITY_MAX_SID_SIZE as usize);
+    let room = grants.len().max(3) * (size_of::<ACCESS_ALLOWED_ACE>() + SECURITY_MAX_SID_SIZE as usize);
     // An access list's size is counted in 16 bits and its entries are DWORD-aligned.
     let size = (info.AclBytesInUse as usize + room).div_ceil(4) * 4;
     let size = if grants.is_empty() { size.min(0xFFFC) } else { size };
@@ -285,9 +313,9 @@ fn change(object: HANDLE, object_kind: SE_OBJECT_TYPE, kind: Kind, op: Op, who: 
     let mut removed = 0u32;
     let mut added = grants.is_empty();
     let add = |acl: *mut ACL| -> Result<(), Failure> {
-        for &(mask, flags) in &grants {
-            // SAFETY: `acl` is the list initialised above, in `words`, with room for three entries of any SID; `who`
-            // is a valid SID that outlives the call.
+        for &(who, mask, flags) in grants {
+            // SAFETY: `acl` is the list initialised above, in `words`, with room for every grant's entry with any SID;
+            // `who` is a valid SID that outlives the call.
             if unsafe { AddAccessAllowedAceEx(acl, acl_revision, u32::from(flags), mask, who.as_psid()) } == 0 {
                 return Err(failed("AddAccessAllowedAceEx"));
             }
@@ -303,16 +331,18 @@ fn change(object: HANDLE, object_kind: SE_OBJECT_TYPE, kind: Kind, op: Op, who: 
             add(acl)?;
             added = true;
         }
-        // SAFETY: as above; the entry is a valid entry of a valid list.
-        if let Some(sid) = unsafe { ace_sid(ace) } {
-            // SAFETY: both are valid SIDs (`ace_sid` checked the entry's; `who` is owned).
-            if unsafe { EqualSid(sid, who.as_psid()) } != 0 {
-                removed += 1;
-                continue;
+        if let Some(who) = strip {
+            // SAFETY: as above; the entry is a valid entry of a valid list.
+            if let Some(sid) = unsafe { ace_sid(ace) } {
+                // SAFETY: both are valid SIDs (`ace_sid` checked the entry's; `who` is owned).
+                if unsafe { EqualSid(sid, who.as_psid()) } != 0 {
+                    removed += 1;
+                    continue;
+                }
             }
         }
         // SAFETY: `acl` is the list initialised above; `ace` is a valid entry of `AceSize` bytes, copied as it is to
-        // the end (MAXDWORD). The new list was sized for every old entry and three more.
+        // the end (MAXDWORD). The new list was sized for every old entry and the grants.
         if unsafe { AddAce(acl, acl_revision, MAXDWORD, ace.cast(), u32::from(header.AceSize)) } == 0 {
             return Err(failed("AddAce"));
         }
@@ -320,7 +350,7 @@ fn change(object: HANDLE, object_kind: SE_OBJECT_TYPE, kind: Kind, op: Op, who: 
     if !added {
         add(acl)?;
     }
-    if op == Op::Strip && removed == 0 {
+    if grants.is_empty() && removed == 0 {
         return Ok(0);
     }
     // SAFETY: SECURITY_DESCRIPTOR is plain data (a revision, flags and pointers), for which all zeroes is a valid
@@ -346,6 +376,15 @@ fn change(object: HANDLE, object_kind: SE_OBJECT_TYPE, kind: Kind, op: Op, who: 
         let e = unsafe { RegSetKeySecurity(object, DACL_SECURITY_INFORMATION, psd) };
         if e != ERROR_SUCCESS {
             return Err(Failure { call: "RegSetKeySecurity", error: e });
+        }
+        return Ok(removed);
+    }
+    if object_kind == SE_WINDOW_OBJECT {
+        // A window station is a user object, which has a call of its own.
+        // SAFETY: `object` is an open window station (or desktop) with WRITE_DAC; the call reads the one flag word
+        // given; `sd` and the list it points at outlive the call, which writes this one object's list.
+        if unsafe { SetUserObjectSecurity(object, &DACL_SECURITY_INFORMATION, psd) } == 0 {
+            return Err(failed("SetUserObjectSecurity"));
         }
         return Ok(removed);
     }
@@ -400,6 +439,28 @@ mod tests {
             apply(&root, fs::Kind::Link, Op::GrantDisc, &who).unwrap_err(),
             Failure { call: "grant_op", error: ERROR_INVALID_PARAMETER }
         );
+    }
+
+    /// `add_allowed` adds and does nothing else: every entry that was there stays, in its order, also the ones of an
+    /// identity that is given one more. The new ones stand after the explicit deny entries, without flags.
+    #[test]
+    fn an_added_entry_leaves_every_other_alone() {
+        let s = Scratch::new("acl-add");
+        let (who, user) = (sid::container().unwrap(), sid::user().unwrap());
+        let root = open_folder(&s.text(), ROOT_ACCESS).unwrap();
+        apply(&root, fs::Kind::Folder, Op::GrantSession { root: true }, &who).unwrap();
+        let before = entries(&root).unwrap().expect("no access list");
+        assert_eq!(before.iter().filter(|a| a.is_for(&who)).count(), 3, "{before:?}");
+        let grants = [(&user, DISC_FILE_MASK), (&who, DISC_DIR_MASK)];
+        add_allowed(root.raw(), SE_FILE_OBJECT, &grants).unwrap();
+        let denies = |a: &&Ace| u32::from(a.kind) == ACCESS_DENIED_ACE_TYPE && a.flags & INHERITED_ACE as u8 == 0;
+        let at = before.iter().take_while(denies).count();
+        let mut want = before.clone();
+        for (i, (sid, mask)) in grants.iter().enumerate() {
+            let kind = ACCESS_ALLOWED_ACE_TYPE as u8;
+            want.insert(at + i, Ace { kind, flags: 0, mask: *mask, sid: Some(sid.bytes()) });
+        }
+        assert_eq!(entries(&root).unwrap().expect("no access list"), want);
     }
 
     #[test]

@@ -13,8 +13,9 @@
 //!    killed launcher left. From here every way out takes the grants away. Then the two grants.
 //! 6. `stdout.txt` made new in the session; the program's two handles on it may only append; its input is the null
 //!    device.
-//! 7. The job, the token, the window station; the process, suspended; the checks; the commit watcher; resume. A
-//!    failure of any of them ends the process before it ran an instruction of its own.
+//! 7. The job, the token, the window station (new, or the sign-in's when its name is taken; the line says which) and
+//!    a new desktop in it; the process, suspended; the checks; the commit watcher; resume. A failure of any of them
+//!    ends the process before it ran an instruction of its own.
 //! 8. The loop, every 100 ms, in the trial's order: the commit floor's verdict; the job's written bytes; the free
 //!    space; the session's size every 500 ms; the program's end; the time.
 //! 9. The end, on every path, in this order: stop the watcher; end the job and the process and wait; read the peak;
@@ -31,7 +32,7 @@ use windows_sys::Win32::Foundation::{
 use crate::args::{self, within, RunRequest};
 use crate::env::{self, EnvRequest, COMMAND_LINE_LIMIT};
 use crate::line::{Cause, Failure, Failures, Outcome, Reason, Stop, EXIT_FOLDERS, EXIT_MEMORY, EXIT_REFUSED};
-use crate::line::{EXIT_SETUP, EXIT_TIME, EXIT_WRITE};
+use crate::line::{StationWord, EXIT_SETUP, EXIT_TIME, EXIT_WRITE};
 use crate::win::acl::Op;
 use crate::win::fs::{self, Fresh, Kind, Want};
 use crate::win::job::{Ender, Job};
@@ -412,6 +413,10 @@ fn contained(req: &RunRequest, p: &Placed, session: &Handle, r: &mut Run) {
         Ok(s) => s,
         Err(f) => return r.note(f),
     };
+    // The test build that leaves the station out made none, and its line says none.
+    if station.desktop_name().is_some() {
+        r.o.station = Some(if station.joined() { StationWord::Joined } else { StationWord::New });
+    }
     let kept = [&p.disc, session];
     let spec = Spec {
         program: &req.program,
