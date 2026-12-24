@@ -124,7 +124,7 @@ mod tests {
         let windows = windows_folder().unwrap();
         assert!(windows.len() > 3 && windows.as_bytes()[1..3] == *b":\\", "{windows}");
         let local = local_app_data().unwrap();
-        assert!(open_folder(&local, 0).is_ok(), "the user's own folder was refused");
+        assert!(fs::open_users_folder(&local).is_ok(), "the user's own folder was refused");
         let a = ticks_ms();
         assert!(ticks_ms() >= a);
     }

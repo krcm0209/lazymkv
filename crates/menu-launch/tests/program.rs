@@ -437,11 +437,14 @@ mod real_build {
         assert_eq!(std::fs::read(&path).unwrap(), b"mine");
     }
 
-    /// `form` (`setup` or `teardown`) with the user's lock held says `busy` and changes nothing.
+    /// `form` (`setup` or `teardown`) with the user's lock held says `busy` and changes nothing. The work
+    /// folder is deeper than the removal's walk goes (36 levels), and the removal deletes the profile only after that
+    /// walk went well: one that wrongly got past the lock would fail there and leave the user's profile alone.
     fn busy_form(form: &str) {
         let turn = turn();
         let t = Tree::new(form);
         let w = t.dir("w");
+        t.dir(&format!("w{}", r"\d".repeat(40)));
         std::fs::write(w.join("launch.lock"), b"").unwrap();
         let before = t.listing();
         let profile_before = profile_folder().map(|p| p.exists());

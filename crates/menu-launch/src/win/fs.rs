@@ -1,5 +1,6 @@
 //! Files and folders by handle. The three folders a run is given are opened by their spelled path, once
-//! (`open_folder`); everything inside a tree is opened by its one name relative to its parent's open handle
+//! (`open_folder`), and the user's own folder, for the user's lock, as Windows names it
+//! (`open_users_folder`); everything inside a tree is opened by its one name relative to its parent's open handle
 //! (`open_child`, `make_folder`), never following a link, and a folder is listed through its own handle (`list`). No
 //! path is ever built to open something inside a tree (MR2-R9).
 
@@ -159,6 +160,34 @@ pub(crate) fn open_folder(spelled: &str, access: u32) -> Result<Handle, Stop> {
     }
     if final_path(&h).map_err(Stop::Setup)? != spelled {
         return Err(Stop::Refused(Reason::Spelling));
+    }
+    Ok(h)
+}
+
+/// Opens the user's local application data folder `path`, as the system named it, for the user's lock: a link at its
+/// own name is followed, and its spelling is not compared with Windows' final name (MR2-E76). The arguments' rules
+/// (`open_folder`) do not apply: the path comes from Windows, the folder is the user's own wherever it really is, and
+/// the contained program can change nothing about it. Anything but a folder is `user_lock_folder`.
+pub(crate) fn open_users_folder(path: &str) -> Result<Handle, Failure> {
+    let path = wide(&format!(r"\\?\{path}"));
+    // SAFETY: `path` is NUL-terminated and outlives the call; a null security-attributes pointer makes the handle not
+    // inheritable; no template is given.
+    let raw = unsafe {
+        CreateFileW(
+            path.as_ptr(),
+            FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            SHARE_ALL,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            null_mut(),
+        )
+    };
+    let error = last_error();
+    // SAFETY: `raw` is what CreateFileW just returned: INVALID_HANDLE_VALUE or a new handle nothing else owns.
+    let h = unsafe { Handle::adopt(raw) }.ok_or(Failure { call: "CreateFileW", error })?;
+    if info(&h)?.kind != Kind::Folder {
+        return Err(Failure { call: "user_lock_folder", error: ERROR_BAD_PATHNAME });
     }
     Ok(h)
 }

@@ -279,12 +279,10 @@ impl Drop for UserLock {
 /// launch, set-up or removal at a time for one user, whatever the work folder, since the container and its profile are
 /// one per user. Taken directly after the work folder's lock and released directly before it. Held by another: `busy`,
 /// error 32, as the work folder's. A thing of that name that is not a plain file of one name is
-/// `user_lock_not_plain` and is left as it is; a folder the crate's own opening refuses is `user_lock_folder`.
+/// `user_lock_not_plain` and is left as it is. The folder is opened as Windows names it, a link followed and its
+/// spelling not checked (`fs::open_users_folder`); the lock in it is opened by its one name and never followed.
 pub(crate) fn user_lock() -> Result<UserLock, Failure> {
-    let folder = fs::open_folder(&sys::local_app_data()?, 0).map_err(|stop| match stop {
-        Stop::Setup(f) => f,
-        Stop::Refused(_) | Stop::Folders(_) => Failure { call: "user_lock_folder", error: ERROR_BAD_PATHNAME },
-    })?;
+    let folder = fs::open_users_folder(&sys::local_app_data()?)?;
     let child = fs::open_user_lock(&folder, &units(USER_LOCK_NAME)).map_err(busy)?;
     if child.kind != Kind::File || child.names != 1 {
         return Err(Failure { call: "user_lock_not_plain", error: ERROR_ALREADY_EXISTS });
