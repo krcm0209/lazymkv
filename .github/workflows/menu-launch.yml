@@ -17,10 +17,15 @@ name: Menu launcher
 # The same job then tries whether a contained program can start on this runner: the launcher's set-up, the
 # container's entry on a programs' folder set with icacls (the launcher grants nothing there, MR2-R7), and
 # lazymkv-menu-table try, whose answer is the job's output contained and whose line is kept as the artifact
-# menu-launch-try. A contained program starts on GitHub's Windows runners, so the answer no fails the job (MR2-E50),
+# menu-launch-try. The launcher makes a window station of its own when the sign-in's station name is free and joins the
+# station that holds it when it is taken, so a second try follows with the table itself holding a station, as a
+# Chromium-based program of the same sign-in would (--station new, --station held); its line is kept beside the first
+# one's. A contained program starts on GitHub's Windows runners, so the answer no fails the job (MR2-E50),
 # with a notice that gives the launcher's own line: a launcher that stopped working must not pass as a runner that
 # refuses. The two later jobs run after a yes: runtime calls menu-runtime.yml for the Java table's two test programs,
-# and tables runs the containment table and the Java table on another hosted runner, without --values. A hosted runner
+# and tables runs the containment table and the Java table on another hosted runner, without --values, each of them
+# twice: once with --station new and once with --station held, and a run whose launches did not all make their station,
+# or did not all join the held one, fails. A hosted runner
 # is raised and has no desktop session, so some rows are skipped there: each table is given those rows by name
 # (--may-skip), and a skip of any other row fails it. The Windows machine runs both with --require-all.
 #
@@ -277,7 +282,9 @@ jobs:
       # The try launches one contained probe that reads its own token. It prints one line and ends 0 whatever the
       # answer; any other status is a mistake of this workflow's and fails the job. Its line is yes, or no only when
       # the launcher's set-up of the run was refused by Windows (rc=70 cause=setup); any other no (rc=64, a refused
-      # folder, no line, a token that is not a container's, call=panic, call=test_build) fails the job here.
+      # folder, no line, a token that is not a container's, call=panic, call=test_build) fails the job here. The line
+      # ends with the way the launch came to its window station. No other program of the runner's sign-in is expected to
+      # hold the station's name, so the launcher must have made its own (station=new).
       - name: Try a contained program
         if: steps.setup.outputs.ok == 'yes'
         env:
@@ -287,7 +294,7 @@ jobs:
           temp="$(cygpath -u "$RUNNER_TEMP")"
           status=0
           "$(cygpath -u "$TABLE_EXE")" try --launcher "$LAUNCHER_EXE" --programs "$PROGRAMS_DIR" --work "$WORK_DIR" \
-            --java-home "$JAVA8_HOME" > "$temp/try-out.txt" || status=$?
+            --java-home "$JAVA8_HOME" --station new > "$temp/try-out.txt" || status=$?
           tr -d '\r' < "$temp/try-out.txt" > "$temp/answer-line.txt"
           echo "The try ended with status $status. It printed:"
           cat "$temp/answer-line.txt"
@@ -296,26 +303,31 @@ jobs:
             exit 1
           fi
           line="$(cat "$temp/answer-line.txt")"
-          refused='^TRY contained=no rc=70 cause=setup call=([A-Za-z0-9_]+) error=[0-9]+$'
+          refused='^TRY contained=no rc=70 cause=setup call=([A-Za-z0-9_]+) error=[0-9]+ station=(new|joined|none)$'
           if [[ $line =~ $refused ]] && [[ ${BASH_REMATCH[1]} == panic || ${BASH_REMATCH[1]} == test_build ]]; then
             echo "::error::the launcher stopped on its own fault in the try, not on Windows refusing a call: $line"
             exit 1
           fi
-          if [ "$line" != "TRY contained=yes" ] && ! [[ $line =~ $refused ]]; then
+          if [ "$line" = "TRY contained=yes station=joined" ]; then
+            echo "::error::a program was contained, but on a window station that another program of this sign-in" \
+              "holds, where the launcher was to make its own: $line"
+            exit 1
+          fi
+          if [ "$line" != "TRY contained=yes station=new" ] && ! [[ $line =~ $refused ]]; then
             echo "::error::the try's line is neither yes nor Windows refusing a call of the containment: $line;" \
               "a mistake of this workflow's or of the build's, not of the runner's"
             exit 1
           fi
 
-      # Only the exact line TRY contained=yes is the answer yes; the two steps above let through no other line than
-      # that and Windows' refusals. A no fails the job (MR2-E50): these runners are known to answer yes, so a no is
-      # first of all a launcher that no longer works.
+      # Only the exact line TRY contained=yes station=new is the answer yes; the two steps above let through no other
+      # line than that and Windows' refusals. A no fails the job (MR2-E50): these runners are known to answer yes, so a
+      # no is first of all a launcher that no longer works.
       - name: The answer
         id: answer
         run: |
           set -euo pipefail
           line="$(cat "$(cygpath -u "$RUNNER_TEMP")/answer-line.txt")"
-          if [ "$line" = "TRY contained=yes" ]; then
+          if [ "$line" = "TRY contained=yes station=new" ]; then
             contained=yes
           else
             contained=no
@@ -329,14 +341,37 @@ jobs:
             exit 1
           fi
 
-      # The line the try (or a refused set-up) gave, kept whatever became of the job. It is not among the programs'
-      # files, which are uploaded before the try and hold exactly ten files and their digests.
-      - name: Keep the try's line
+      # The same try while the table holds the sign-in's window station: the launch must join it and be contained all
+      # the same. It runs only after the answer yes, so any other line here is the launcher's fault, or the table's
+      # (status 2: it could not hold a station, and its line names the call).
+      - name: Try a contained program on a held station
+        env:
+          MSYS2_ARG_CONV_EXCL: '*'
+        run: |
+          set -euo pipefail
+          temp="$(cygpath -u "$RUNNER_TEMP")"
+          status=0
+          "$(cygpath -u "$TABLE_EXE")" try --launcher "$LAUNCHER_EXE" --programs "$PROGRAMS_DIR" --work "$WORK_DIR" \
+            --java-home "$JAVA8_HOME" --station held > "$temp/try-held-out.txt" || status=$?
+          tr -d '\r' < "$temp/try-held-out.txt" > "$temp/answer-line-held.txt"
+          echo "The try on a held station ended with status $status. It printed:"
+          cat "$temp/answer-line-held.txt"
+          line="$(cat "$temp/answer-line-held.txt")"
+          if [ "$status" -ne 0 ] || [ "$line" != "TRY contained=yes station=joined" ]; then
+            echo "::error::no contained program ran on the held window station (status $status): $line"
+            exit 1
+          fi
+
+      # The lines the two tries (or a refused set-up) gave, kept whatever became of the job. They are not among the
+      # programs' files, which are uploaded before the try and hold exactly ten files and their digests.
+      - name: Keep the tries' lines
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: menu-launch-try
-          path: ${{ runner.temp }}/answer-line.txt
+          path: |
+            ${{ runner.temp }}/answer-line.txt
+            ${{ runner.temp }}/answer-line-held.txt
           if-no-files-found: ignore
           retention-days: 14
 
@@ -399,10 +434,10 @@ jobs:
 
       # The programs' folder as the tables expect it: the probe, the Java table's host, and its class in java\
       # (Task 9). The six test builds stay in the downloaded folder, which is given as --test-builds. Every folder is
-      # read back from the file system as in the build job's try. Each table has a work folder of its own, so that
-      # anything the containment table leaves in its disc or run folder cannot turn the Java table into a usage
-      # refusal (exit 2) that hides its result. Each table's --out is a new folder outside both work folders, made by
-      # the table.
+      # read back from the file system as in the build job's try. Each table is run twice, and each of the four runs has
+      # a work folder of its own, so that anything one run leaves in its disc or run folder cannot turn a later one
+      # into a usage refusal (exit 2) that hides its result. Each run's --out is a new folder outside the work folders,
+      # made by the table; the names that end in -held (HELD_ here) are those of the runs on a held station.
       - name: The tables' folders
         id: layout
         shell: pwsh
@@ -449,8 +484,11 @@ jobs:
           $programs = Join-Path $env:RUNNER_TEMP 'tables-programs'
           $work = Join-Path $env:RUNNER_TEMP 'tables-work'
           $javaWork = Join-Path $env:RUNNER_TEMP 'tables-work-java'
+          $heldWork = Join-Path $env:RUNNER_TEMP 'tables-work-held'
+          $heldJavaWork = Join-Path $env:RUNNER_TEMP 'tables-work-java-held'
           $out = Join-Path $env:RUNNER_TEMP 'tables-out'
-          New-Item -ItemType Directory -Path $programs, (Join-Path $programs 'java'), $work, $javaWork, $out | Out-Null
+          New-Item -ItemType Directory -Path $programs, (Join-Path $programs 'java'), $out | Out-Null
+          New-Item -ItemType Directory -Path $work, $javaWork, $heldWork, $heldJavaWork | Out-Null
           Copy-Item -LiteralPath (Join-Path $launch 'lazymkv-menu-probe.exe') -Destination $programs
           Copy-Item -LiteralPath (Join-Path $runtime 'test\menu-jvmhost.exe') -Destination $programs
           Copy-Item -LiteralPath (Join-Path $runtime 'test\menu-jprobe.jar') -Destination (Join-Path $programs 'java')
@@ -462,16 +500,20 @@ jobs:
             "PROGRAMS_DIR=$(Get-Spelling $programs)",
             "WORK_DIR=$(Get-Spelling $work)",
             "JAVA_WORK_DIR=$(Get-Spelling $javaWork)",
+            "HELD_WORK_DIR=$(Get-Spelling $heldWork)",
+            "HELD_JAVA_WORK_DIR=$(Get-Spelling $heldJavaWork)",
             "JAVA8_HOME=$(Get-Spelling $java)",
             "CONTAINMENT_OUT=$(Join-Path $out 'containment')",
-            "JAVA_OUT=$(Join-Path $out 'java')"
+            "JAVA_OUT=$(Join-Path $out 'java')",
+            "HELD_CONTAINMENT_OUT=$(Join-Path $out 'containment-held')",
+            "HELD_JAVA_OUT=$(Join-Path $out 'java-held')"
           )
           $lines | ForEach-Object { Write-Host $_ }
           $lines | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       # As in the build job, and the same entry on the runner's Java 8, which the Java rows start inside the
       # container (the launcher grants nothing on Java's home either). The build job's try said yes, so a set-up that
-      # does not say ok here, of any kind, fails the job. The set-up is run once, on the containment table's work
+      # does not say ok here, of any kind, fails the job. The set-up is run once, on the first containment run's work
       # folder: the profile is the machine's, not a folder's, and nothing is granted on a work folder.
       - name: The launcher's set-up and the container's entries
         id: setup
@@ -500,9 +542,12 @@ jobs:
           icacls "$JAVA8_HOME" /grant "*${sid}:(OI)(CI)(RX)"
           echo "ok=yes" >> "$GITHUB_OUTPUT"
 
-      # The table's exit status is kept as the step's output and judged in the last step, so that the Java table runs
-      # whatever this one found. Its rows go into a group; its TABLE line, the last of table.txt, is printed after it.
-      # A row that is skipped and is not in the list fails the table; its line says what it lacked (got=skip/...).
+      # The table is run twice, one run after the other: with nothing holding the sign-in's window station, where every
+      # launch must make its own (--station new), and with the table holding it, where every launch must join it
+      # (--station held). Each run's exit status is kept as an output of the step and judged in the last step, so that
+      # the other runs start whatever this one found. Its rows go into a group; its TABLE line, the last of table.txt,
+      # is printed after it. A row that is skipped and is not in the list fails the table; its line says what it lacked
+      # (got=skip/...).
       - name: The containment table
         id: containment
         env:
@@ -526,20 +571,24 @@ jobs:
             arg.short_name     # the runner's volume makes no 8.3 short names
             left_out.station   # no desktop session
           )
-          status=0
-          echo "::group::the containment table's rows"
-          "$(cygpath -u "$TABLE_EXE")" containment --launcher "$LAUNCHER_EXE" --programs "$PROGRAMS_DIR" \
-            --work "$WORK_DIR" --java-home "$JAVA8_HOME" --test-builds "$TEST_BUILDS" --out "$CONTAINMENT_OUT" \
-            --may-skip "$(IFS=,; echo "${may_skip[*]}")" || status=$?
-          echo "::endgroup::"
-          echo "rc=$status" >> "$GITHUB_OUTPUT"
-          echo "The containment table ended with status $status."
-          table="$(cygpath -u "$CONTAINMENT_OUT")/table.txt"
-          if [ -f "$table" ]; then
-            tail -n 1 "$table" | tr -d '\r'
-          fi
+          run() { # MODE WORK OUT
+            local status=0 table
+            echo "::group::the containment table's rows (--station $1)"
+            "$(cygpath -u "$TABLE_EXE")" containment --launcher "$LAUNCHER_EXE" --programs "$PROGRAMS_DIR" \
+              --work "$2" --java-home "$JAVA8_HOME" --test-builds "$TEST_BUILDS" --out "$3" --station "$1" \
+              --may-skip "$(IFS=,; echo "${may_skip[*]}")" || status=$?
+            echo "::endgroup::"
+            echo "rc_$1=$status" >> "$GITHUB_OUTPUT"
+            echo "The containment table (--station $1) ended with status $status."
+            table="$(cygpath -u "$3")/table.txt"
+            if [ -f "$table" ]; then
+              tail -n 1 "$table" | tr -d '\r'
+            fi
+          }
+          run new "$WORK_DIR" "$CONTAINMENT_OUT"
+          run held "$HELD_WORK_DIR" "$HELD_CONTAINMENT_OUT"
 
-      # One row may skip: read.engine_dir, since without --values no engine's folder is named.
+      # The same two runs. One row may skip: read.engine_dir, since without --values no engine's folder is named.
       - name: The Java table
         id: java
         if: always() && steps.setup.outputs.ok == 'yes'
@@ -547,18 +596,22 @@ jobs:
           MSYS2_ARG_CONV_EXCL: '*'
         run: |
           set -euo pipefail
-          status=0
-          echo "::group::the Java table's rows"
-          "$(cygpath -u "$TABLE_EXE")" java --launcher "$LAUNCHER_EXE" --programs "$PROGRAMS_DIR" \
-            --work "$JAVA_WORK_DIR" --java-home "$JAVA8_HOME" --out "$JAVA_OUT" \
-            --may-skip read.engine_dir || status=$?
-          echo "::endgroup::"
-          echo "rc=$status" >> "$GITHUB_OUTPUT"
-          echo "The Java table ended with status $status."
-          table="$(cygpath -u "$JAVA_OUT")/table.txt"
-          if [ -f "$table" ]; then
-            tail -n 1 "$table" | tr -d '\r'
-          fi
+          run() { # MODE WORK OUT
+            local status=0 table
+            echo "::group::the Java table's rows (--station $1)"
+            "$(cygpath -u "$TABLE_EXE")" java --launcher "$LAUNCHER_EXE" --programs "$PROGRAMS_DIR" \
+              --work "$2" --java-home "$JAVA8_HOME" --out "$3" --station "$1" \
+              --may-skip read.engine_dir || status=$?
+            echo "::endgroup::"
+            echo "rc_$1=$status" >> "$GITHUB_OUTPUT"
+            echo "The Java table (--station $1) ended with status $status."
+            table="$(cygpath -u "$3")/table.txt"
+            if [ -f "$table" ]; then
+              tail -n 1 "$table" | tr -d '\r'
+            fi
+          }
+          run new "$JAVA_WORK_DIR" "$JAVA_OUT"
+          run held "$HELD_JAVA_WORK_DIR" "$HELD_JAVA_OUT"
 
       # The tables redact their own files: a private value appears only as @key@.
       - name: Keep the tables' files
@@ -573,8 +626,8 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      # The removal for each table's work folder: each takes the container's entries off its folder's tree, and each
-      # deletes the profile (a profile already gone is not a failure of the second).
+      # The removal for each run's work folder: each takes the container's entries off its folder's tree, and each
+      # deletes the profile (a profile already gone is not a failure of the later ones).
       - name: The launcher's removal
         if: always() && steps.layout.outcome == 'success' && steps.setup.outcome != 'skipped'
         env:
@@ -584,7 +637,7 @@ jobs:
           set -euo pipefail
           temp="$(cygpath -u "$RUNNER_TEMP")"
           failed=0
-          for work in "$WORK_DIR" "$JAVA_WORK_DIR"; do
+          for work in "$WORK_DIR" "$HELD_WORK_DIR" "$JAVA_WORK_DIR" "$HELD_JAVA_WORK_DIR"; do
             status=0
             "$(cygpath -u "$LAUNCHER_EXE")" --teardown --work "$work" > "$temp/teardown-out.txt" || status=$?
             line="$(tr -d '\r' < "$temp/teardown-out.txt")"
@@ -596,32 +649,41 @@ jobs:
           done
           exit "$failed"
 
-      # Exit 0 means no row failed, no row was skipped but the ones listed above, and the only rows without a control
-      # are the two allowed ones; elevated=1 counts only with --require-all, which a hosted runner is not given. A
-      # table that left no table.txt fails here too, whatever its status.
-      - name: Both tables passed
+      # Exit 0 means no row failed, no row was skipped but the ones listed above, the only rows without a control are
+      # the two allowed ones, and the launches came to their station the way the run asked; elevated=1 counts only with
+      # --require-all, which a hosted runner is not given. The TABLE line must also name the run's own mode as ok. A
+      # run that left no table.txt fails here too, whatever its status.
+      - name: All four table runs passed
         if: always() && steps.setup.outputs.ok == 'yes'
         env:
-          CONTAINMENT_RC: ${{ steps.containment.outputs.rc }}
-          JAVA_RC: ${{ steps.java.outputs.rc }}
+          CONTAINMENT_RC: ${{ steps.containment.outputs.rc_new }}
+          HELD_CONTAINMENT_RC: ${{ steps.containment.outputs.rc_held }}
+          JAVA_RC: ${{ steps.java.outputs.rc_new }}
+          HELD_JAVA_RC: ${{ steps.java.outputs.rc_held }}
         run: |
           set -euo pipefail
           failed=0
-          for out in "$CONTAINMENT_OUT" "$JAVA_OUT"; do
-            table="$(cygpath -u "$out")/table.txt"
+          check() { # TABLE MODE OUT STATUS
+            local table line
+            table="$(cygpath -u "$3")/table.txt"
             if [ -f "$table" ]; then
-              tail -n 1 "$table" | tr -d '\r'
+              line="$(tail -n 1 "$table" | tr -d '\r')"
+              echo "$1, --station $2: $line"
+              if ! [[ $line =~ ^TABLE\ .*\ station=$2:ok(\ |$) ]]; then
+                echo "::error::the $1 table's last line does not say station=$2:ok"
+                failed=1
+              fi
             else
-              echo "::error::no table.txt in $out"
+              echo "::error::no table.txt in $3"
               failed=1
             fi
-          done
-          if [ "$CONTAINMENT_RC" != 0 ]; then
-            echo "::error::the containment table ended with status ${CONTAINMENT_RC:-none}, not 0"
-            failed=1
-          fi
-          if [ "$JAVA_RC" != 0 ]; then
-            echo "::error::the Java table ended with status ${JAVA_RC:-none}, not 0"
-            failed=1
-          fi
+            if [ "$4" != 0 ]; then
+              echo "::error::the $1 table (--station $2) ended with status ${4:-none}, not 0"
+              failed=1
+            fi
+          }
+          check containment new "$CONTAINMENT_OUT" "$CONTAINMENT_RC"
+          check containment held "$HELD_CONTAINMENT_OUT" "$HELD_CONTAINMENT_RC"
+          check Java new "$JAVA_OUT" "$JAVA_RC"
+          check Java held "$HELD_JAVA_OUT" "$HELD_JAVA_RC"
           exit "$failed"
