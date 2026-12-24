@@ -30,7 +30,9 @@
 //! contained run; `absent` or `present` when the launcher's line says the program did not run (the file is not read);
 //! `lines` when it did (`exit`, `time`, `write`, `memory`) and the `FILE` lines follow (none for a missing or empty
 //! file). A row with no `STEP` and no `SKIP` ran nothing of its own (`setup.unraised`). A file without the `STATION`
-//! line (a run without the option, or one from before there was one) is judged with no rule on the stations.
+//! line (a run without the option, or one from before there was one) is judged with no rule on the stations. A file
+//! with it must have its `END` too: without it the run did not finish, `judge` prints `UNFINISHED no end record` before
+//! the last line and exits 1.
 //!
 //! # The work folder
 //!
@@ -168,15 +170,14 @@ pub(crate) fn parse(text: &str) -> Result<Raw, usize> {
         },
         None => return Err(3),
     };
-    let mut raw = Raw { table, elevated, commit_free, station: None, rows: Vec::new() };
+    let mut raw = Raw { table, elevated, commit_free, station: None, ended: false, rows: Vec::new() };
     // `HELD` was read: no row follows it
     let mut let_go = false;
-    let mut ended = false;
     while let Some((n, line)) = next() {
         if line.is_empty() {
             continue;
         }
-        if ended {
+        if raw.ended {
             return Err(n);
         }
         let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
@@ -246,7 +247,7 @@ pub(crate) fn parse(text: &str) -> Result<Raw, usize> {
                 }
             }
             "CMD" | "NOTE" => {}
-            "END" if rest.is_empty() => ended = true,
+            "END" if rest.is_empty() => raw.ended = true,
             _ => return Err(n),
         }
     }
@@ -269,6 +270,10 @@ fn report(raw: &Raw, skips: &Skips, out: &mut dyn Write, table_txt: Option<&Path
             None => text.push_str("PEAK mb=none row=none\n"),
         }
     }
+    let unfinished = raw.station.is_some() && !raw.ended;
+    if unfinished {
+        text.push_str("UNFINISHED no end record\n");
+    }
     text.push_str(&judge::table_line(&verdicts, raw.elevated));
     text.push_str(&judge::station_tail(raw));
     text.push('\n');
@@ -279,16 +284,11 @@ fn report(raw: &Raw, skips: &Skips, out: &mut dyn Write, table_txt: Option<&Path
             return 1;
         }
     }
-    exit_with(judge::exit_code(&verdicts, skips, raw.elevated), judge::station_ok(raw))
-}
-
-/// The table's exit code: the rows' own, and a failed row's when the stations did not fit the run's mode.
-fn exit_with(rows: i32, station: Option<bool>) -> i32 {
-    if station == Some(false) {
-        1
-    } else {
-        rows
+    // stations that do not fit the run's mode, or a run that did not finish, end as a failed row does
+    if unfinished || judge::station_ok(raw) == Some(false) {
+        return 1;
     }
+    judge::exit_code(&verdicts, skips, raw.elevated)
 }
 
 /// `judge containment|java RAW_FILE`: the same lines a run printed, from its kept `raw.txt`, with the same choice of
@@ -1131,6 +1131,7 @@ mod tests {
             elevated: false,
             commit_free: Some(9000),
             station: None,
+            ended: true,
             rows: vec![
                 (
                     "setup".into(),
@@ -1218,7 +1219,7 @@ mod tests {
         assert!(lines[0].starts_with("ROW setup want=ok got=ok/no_sid "), "{}", lines[0]);
         assert!(lines.contains(&"ROW net.gateway want=blocked got=skip/outside_host,desktop control=skip SKIP"));
         assert!(lines.last().unwrap().starts_with("TABLE pass="));
-        assert!(lines.last().unwrap().ends_with(" rows=124 elevated=0 station_new=0 station_joined=0"));
+        assert!(lines.last().unwrap().ends_with(" rows=124 elevated=0 station_new=0 station_joined=0 station_none=0"));
         let mut out = Vec::new();
         assert_eq!(judge_file(Table::Java, &path, &Skips::default(), &mut out), 2);
         let mut out = Vec::new();
@@ -1256,14 +1257,71 @@ mod tests {
         assert!(parse(&format!("{head}ROW a\nHELD entries=4\nNOTE x\nEND\n")).is_ok());
     }
 
+    /// A containment run without one failed row, and the choice that lets it pass: a raised one that lacked everything
+    /// a row can lack, whose report rows ran with these station words.
+    fn unfailed(words: &[&str]) -> (Raw, Skips) {
+        let line = |w: &str| format!("SBRUN rc=0 cause=exit seconds=0.1 peak_mb=2 left=0 station={w}");
+        let mut words = words.iter();
+        let mut rows = Vec::new();
+        for r in rows::all() {
+            let word = if r.kind.is_report() { words.next() } else { None };
+            let row = match word {
+                Some(w) => {
+                    let step = out(Some(0), &[&line(w)], FileState::Lines(Vec::new()));
+                    RowOut::Ran(vec![("contained".into(), step)])
+                }
+                None => RowOut::Skipped(s(&["unraised"])),
+            };
+            rows.push((r.id.to_string(), row));
+        }
+        let skips = Skips::May(rows.iter().map(|(id, _)| id.clone()).collect());
+        (Raw { elevated: true, rows, ..sample() }, skips)
+    }
+
+    /// The exit code and the text of `judge` on `text`.
+    fn judged(test: &str, text: &str, skips: &Skips) -> (i32, String) {
+        let path = std::env::temp_dir().join(format!("lazymkv-table-{test}-{}.txt", std::process::id()));
+        fs::write(&path, text).unwrap();
+        let mut out = Vec::new();
+        let rc = judge_file(Table::Containment, &path, skips, &mut out);
+        fs::remove_file(&path).unwrap();
+        (rc, String::from_utf8(out).unwrap())
+    }
+
     #[test]
-    fn a_failed_station_rule_fails_a_table_whose_rows_all_pass() {
-        // no row of the table can be made to pass here, so the exit code is asked of the two halves
-        assert_eq!(exit_with(0, None), 0);
-        assert_eq!(exit_with(0, Some(true)), 0);
-        assert_eq!(exit_with(0, Some(false)), 1);
-        assert_eq!(exit_with(1, None), 1);
-        assert_eq!(exit_with(1, Some(true)), 1);
+    fn a_failed_station_rule_alone_fails_the_table() {
+        for (words, mode, want) in [
+            (["joined", "joined"], None, 0),
+            (["joined", "joined"], Some(Station::Joined), 0),
+            (["joined", "joined"], Some(Station::New), 1),
+            (["new", "new"], Some(Station::New), 0),
+            (["new", "joined"], Some(Station::New), 1),
+        ] {
+            let (raw, skips) = unfailed(&words);
+            let raw = Raw { station: mode, ..raw };
+            let mut out = Vec::new();
+            assert_eq!(report(&raw, &skips, &mut out, None), want, "{words:?} {mode:?}");
+            let (rc, text) = judged("rule", &write(&raw), &skips);
+            assert_eq!(rc, want, "{words:?} {mode:?}");
+            assert_eq!(text.as_bytes(), out);
+            assert!(text.contains("\nTABLE pass=0 fail=0 "), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_run_with_a_mode_that_did_not_reach_its_end_fails() {
+        let (raw, skips) = unfailed(&["new"]);
+        let cut = |raw: &Raw| write(raw).strip_suffix("END\n").unwrap().to_string();
+        // without the mode's record: judged as before there was one
+        assert_eq!(judged("cut-old", &write(&raw), &skips), judged("cut-old", &cut(&raw), &skips));
+        assert_eq!(judged("cut-old", &cut(&raw), &skips).0, 0);
+        let raw = Raw { station: Some(Station::New), ..raw };
+        assert_eq!(judged("cut-new", &write(&raw), &skips).0, 0);
+        let (rc, text) = judged("cut-new", &cut(&raw), &skips);
+        assert_eq!(rc, 1);
+        let last: Vec<&str> = text.lines().rev().take(2).collect();
+        assert!(last[0].starts_with("TABLE ") && last[0].ends_with(" station=new:ok"), "{text}");
+        assert_eq!(last[1], "UNFINISHED no end record");
     }
 
     #[test]
@@ -1285,7 +1343,7 @@ mod tests {
         assert_eq!(judged, printed);
         assert_eq!(fs::read(&table_txt).unwrap(), printed);
         let text = String::from_utf8(printed).unwrap();
-        let tail = " station_new=0 station_joined=1 station=held:ok hold=new hold_added=2\n";
+        let tail = " station_new=0 station_joined=1 station_none=0 station=held:ok hold=new hold_added=2\n";
         assert!(text.ends_with(tail), "{text}");
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -1302,7 +1360,7 @@ mod tests {
 
     #[test]
     fn the_java_table_prints_its_peak_before_the_last_line() {
-        let raw = Raw { table: Table::Java, elevated: false, commit_free: None, station: None, rows: Vec::new() };
+        let raw = Raw { table: Table::Java, commit_free: None, rows: Vec::new(), ..sample() };
         let mut out = Vec::new();
         assert_eq!(report(&raw, &Skips::default(), &mut out, None), 1);
         let text = String::from_utf8(out).unwrap();

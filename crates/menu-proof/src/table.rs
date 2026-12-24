@@ -16,8 +16,9 @@
 //!
 //! `--station` says which way every launch must come to its window station; MODE is one of three words:
 //!
-//! - `new`: at least one launch made its station and none joined one.
-//! - `joined`: at least one launch joined the sign-in's station, which another program holds, and none made one.
+//! - `new`: at least one launch made its station, none joined one, and none ran without saying which (`station_none`).
+//! - `joined`: the same the other way round: at least one launch joined the sign-in's station, which another program
+//!   holds, and none made one.
 //! - `held`: as `joined`, with the table itself holding the station, as a Chromium-based program does, from before the
 //!   first launch until after the last; and a station the table made gained two entries at most in its access list. A
 //!   station that cannot be held stops the run before anything is launched (exit 2).

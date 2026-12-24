@@ -133,6 +133,8 @@ pub struct Raw {
     pub commit_free: Option<u64>,
     /// What `--station` asked; None without the option, and then nothing is asked of the launches' stations.
     pub station: Option<Station>,
+    /// The end record was read: the run came to its end.
+    pub ended: bool,
     pub rows: Vec<(String, RowOut)>,
 }
 
@@ -749,13 +751,26 @@ fn judge_row(row: &Row, parts: &Parts, ctx: &Ctx) -> (String, String, Status) {
         }
         Kind::OwnStation => {
             // the rights are the program's own answer, one try each: it must hold the one that shows the tries work,
-            // none that would let it change or delete the station, and no try may have failed in another way
+            // none that would let it change or delete the station, and no try may have failed in another way; and the
+            // launch must have ended cleanly
             if c.is("ok") {
                 got = format!("ok/granted={}/other={}", c.x("granted").unwrap_or("-"), c.x("other").unwrap_or("-"));
             }
+            let clean = c.sb("rc") == Some("0") && c.sb("cause") == Some("exit");
+            if c.ran && !clean {
+                got = format!("{got}/rc={}/{}", c.sb("rc").unwrap_or("-"), c.sb("cause").unwrap_or("-"));
+            }
+            // the code 0 and the two fields, nothing else (a field given twice is no whole line at all)
+            let whole = c.line.as_ref().is_some_and(|l| {
+                let both = l.extra.contains_key("granted") && l.extra.contains_key("other");
+                l.code == "0" && l.n.is_none() && l.extra.len() == 2 && both
+            });
+            if c.is("ok") && !whole {
+                got.push_str("/odd");
+            }
             let mask = c.x("granted").and_then(mask);
             let fits = mask.is_some_and(|m| m & STATION_READS != 0 && m & STATION_CHANGES == 0);
-            pass_if(c.ran && c.is("ok") && c.x("other") == Some("0") && fits)
+            pass_if(c.ran && clean && c.is("ok") && whole && c.x("other") == Some("0") && fits)
         }
         Kind::Screen => {
             // a count of colours is the answer: `ok` without `n=` is not a whole line
@@ -1149,21 +1164,28 @@ pub fn table_line(verdicts: &[Verdict], elevated: bool) -> String {
     )
 }
 
-/// How many launches made their station and how many joined one: the `station=` words of the launcher's lines (every
-/// contained step's, a test build's too). A line that is not whole, or has no such word, counts for neither.
-pub fn station_counts(raw: &Raw) -> (usize, usize) {
-    let (mut new, mut joined) = (0, 0);
+/// How many launches made their station, how many joined one, and how many said neither though they had to: the
+/// `station=` words of the launcher's lines (every contained step's, a test build's too). The third count takes a line
+/// without the word when its program ran, and any other word; not the lines of the test build that makes no station.
+/// A line that is not whole counts nowhere.
+pub fn station_counts(raw: &Raw) -> (usize, usize, usize) {
+    let (mut new, mut joined, mut none) = (0, 0, 0);
     for (_, row) in &raw.rows {
         let RowOut::Ran(parts) = row else { continue };
         for (_, out) in parts.iter().filter(|(_, o)| o.file != FileState::NotLaunched) {
-            match sbrun(&out.out, &out.err).ok().as_ref().and_then(|f| f.get("station")).map(String::as_str) {
+            let Ok(sb) = sbrun(&out.out, &out.err) else { continue };
+            let word = |key: &str| sb.get(key).map(String::as_str);
+            match word("station") {
                 Some("new") => new += 1,
                 Some("joined") => joined += 1,
-                _ => {}
+                _ if word("left_out") == Some("station") => {}
+                Some(_) => none += 1,
+                None if word("cause").is_some_and(|c| RAN.contains(&c)) => none += 1,
+                None => {}
             }
         }
     }
-    (new, joined)
+    (new, joined, none)
 }
 
 /// The entries a held station's list gained over the run; None when the last count is missing.
@@ -1171,15 +1193,16 @@ fn added(before: u32, after: Option<u32>) -> Option<i64> {
     after.map(|a| i64::from(a) - i64::from(before))
 }
 
-/// Whether the launches took the way the run's mode asks: at least one the mode's own, none the other. A held
+/// Whether the launches took the way the run's mode asks: at least one the mode's own, none the other, and none that
+/// ran without saying which. A held
 /// station's list must also have been read at the end; when the table made the station, so that only the launches
 /// change it, the list must have lost no entry and gained two at most (the user's and the container's). None without a
 /// mode.
 pub fn station_ok(raw: &Raw) -> Option<bool> {
-    let (new, joined) = station_counts(raw);
-    let all_joined = joined > 0 && new == 0;
+    let (new, joined, none) = station_counts(raw);
+    let all_joined = joined > 0 && new == 0 && none == 0;
     Some(match raw.station? {
-        Station::New => new > 0 && joined == 0,
+        Station::New => new > 0 && joined == 0 && none == 0,
         Station::Joined => all_joined,
         Station::Held { opened, before, after } => {
             all_joined && added(before, after).is_some_and(|n| opened || (0..=2).contains(&n))
@@ -1187,10 +1210,10 @@ pub fn station_ok(raw: &Raw) -> Option<bool> {
     })
 }
 
-/// The end of the last line: the two counts, and with a mode whether its rule held.
+/// The end of the last line: the three counts, and with a mode whether its rule held.
 pub fn station_tail(raw: &Raw) -> String {
-    let (new, joined) = station_counts(raw);
-    let mut tail = format!(" station_new={new} station_joined={joined}");
+    let (new, joined, none) = station_counts(raw);
+    let mut tail = format!(" station_new={new} station_joined={joined} station_none={none}");
     if let (Some(station), Some(ok)) = (raw.station, station_ok(raw)) {
         tail.push_str(&format!(" station={}:{}", station.mode().word(), if ok { "ok" } else { "fail" }));
         if let Station::Held { opened, before, after } = station {
@@ -1288,6 +1311,7 @@ mod tests {
             elevated: false,
             commit_free: Some(8000),
             station: None,
+            ended: true,
             rows: rows
                 .into_iter()
                 .map(|(id, parts)| {
@@ -2351,6 +2375,61 @@ mod tests {
     }
 
     #[test]
+    fn the_own_station_row_wants_a_clean_end_and_exactly_its_two_fields() {
+        let good = "PROBE ownsta ok 0 granted=0x00020123 other=0";
+        let by = |sb: &str, line: &str| {
+            verdict("winsta.own_rights", vec![("contained", launched(sb, FileState::Lines(s(&[line]))))])
+        };
+        assert_eq!(by(EXIT, good).status, Pass);
+        let v = by("SBRUN rc=71 cause=time seconds=40.0 peak_mb=3 left=0", good);
+        assert_eq!((v.got.as_str(), v.status), ("ok/granted=0x00020123/other=0/rc=71/time", Fail));
+        assert_eq!(by("SBRUN rc=4 cause=exit seconds=1.0 peak_mb=3 left=0", good).status, Fail);
+        assert_eq!(by("SBRUN rc=0 cause=time seconds=1.0 peak_mb=3 left=0", good).status, Fail);
+        for odd in [
+            "PROBE ownsta ok 5 granted=0x00020123 other=0",
+            "PROBE ownsta ok 0x00000000 granted=0x00020123 other=0",
+            "PROBE ownsta ok 0 n=1 granted=0x00020123 other=0",
+            "PROBE ownsta ok 0 granted=0x00020123 other=0 more=1",
+        ] {
+            let v = by(EXIT, odd);
+            assert_eq!((v.got.as_str(), v.status), ("ok/granted=0x00020123/other=0/odd", Fail), "{odd}");
+        }
+        for twice in ["granted=0x00020123 granted=0x00020123 other=0", "granted=0x00020123 other=0 other=0"] {
+            let v = by(EXIT, &format!("PROBE ownsta ok 0 {twice}"));
+            assert_eq!((v.got.as_str(), v.status), ("badline", Fail), "{twice}");
+        }
+    }
+
+    #[test]
+    fn a_launch_that_ran_without_a_station_word_fails_every_mode() {
+        let held = Station::Held { opened: false, before: 4, after: Some(4) };
+        for (mode, own) in [(Station::New, "new"), (Station::Joined, "joined"), (held, "joined")] {
+            assert_eq!(station_ok(&stationed(Some(mode), &[own, own])), Some(true), "{mode:?}");
+            assert_eq!(station_ok(&stationed(Some(mode), &[own, "-", "-"])), Some(false), "{mode:?}");
+            assert_eq!(station_ok(&stationed(Some(mode), &[own, "foo"])), Some(false), "{mode:?}");
+        }
+        // every cause after which the program ran, and none of the others
+        let with = |line: &str| {
+            let mut r = stationed(Some(Station::New), &["new"]);
+            let parts = vec![("contained".to_string(), launched(line, FileState::Absent))];
+            r.rows.push(("y".into(), RowOut::Ran(parts)));
+            (station_counts(&r), station_ok(&r))
+        };
+        for cause in RAN {
+            let line = format!("SBRUN rc=0 cause={cause} seconds=1.0 peak_mb=3 left=0");
+            assert_eq!(with(&line), ((1, 0, 1), Some(false)), "{cause}");
+            // the test build that makes no station, and no other test build
+            assert_eq!(with(&format!("{line} left_out=station")), ((1, 0, 0), Some(true)), "{cause}");
+            assert_eq!(with(&format!("{line} left_out=job")), ((1, 0, 1), Some(false)), "{cause}");
+        }
+        for early in ["rc=64 cause=refused reason=outside", "rc=70 cause=setup call=busy error=32"] {
+            let line = format!("SBRUN {early} seconds=0.0 peak_mb=0 left=0");
+            assert_eq!(with(&line), ((1, 0, 0), Some(true)), "{early}");
+            assert_eq!(with(&format!("{line} station=foo")), ((1, 0, 1), Some(false)), "{early}");
+        }
+    }
+
+    #[test]
     fn a_program_may_read_its_own_station_and_neither_change_nor_delete_it() {
         let own = |line: &str| {
             let v = verdict("winsta.own_rights", vec![("contained", ran(line))]);
@@ -2373,7 +2452,7 @@ mod tests {
         for bad in ["20123", "0x20123", "0x0002012g", "0x+0020123", ""] {
             assert_eq!(ok(bad, "0").1, Fail, "{bad:?}");
         }
-        assert_eq!(own("PROBE ownsta ok 0"), ("ok/granted=-/other=-".into(), Fail));
+        assert_eq!(own("PROBE ownsta ok 0"), ("ok/granted=-/other=-/odd".into(), Fail));
         assert_eq!(own("PROBE ownsta ok 0 granted=0x00020123").1, Fail);
         assert_eq!(own("PROBE ownsta error 6 q=station"), ("error/6".into(), Fail));
         assert_eq!(own("PROBE ownsta refused 5").1, Fail);
@@ -2390,7 +2469,7 @@ mod tests {
     #[test]
     fn the_launchers_station_words_are_counted_over_every_launched_step() {
         let mut r = stationed(None, &["new", "joined", "-", "new"]);
-        assert_eq!(station_counts(&r), (2, 1));
+        assert_eq!(station_counts(&r), (2, 1, 1));
         // another row's, of a launch that ended early; an uncontained program's line and a broken one do not count
         let setup = "SBRUN rc=70 cause=setup call=check_lpac error=5 seconds=0.0 peak_mb=0 left=0 station=joined";
         let word = format!("{EXIT} station=new");
@@ -2398,7 +2477,7 @@ mod tests {
         let parts = [launched(setup, FileState::Absent), plain(&word), broken];
         r.rows.push(("y".into(), RowOut::Ran(parts.into_iter().map(|p| ("contained".to_string(), p)).collect())));
         r.rows.push(("z".into(), RowOut::Skipped(s(&["desktop"]))));
-        assert_eq!(station_counts(&r), (2, 2));
+        assert_eq!(station_counts(&r), (2, 2, 1));
         assert_eq!(station_ok(&r), None, "no mode, no rule");
     }
 
@@ -2406,10 +2485,10 @@ mod tests {
     fn each_station_mode_wants_its_own_word_and_never_the_other() {
         let held = |opened, before, after| Station::Held { opened, before, after };
         let ok = |station: Station, words: &[&str]| station_ok(&stationed(Some(station), words));
-        assert_eq!(ok(Station::New, &["new", "-", "new"]), Some(true));
+        assert_eq!(ok(Station::New, &["new", "new"]), Some(true));
         assert_eq!(ok(Station::New, &["new", "joined"]), Some(false));
         for joined in [Station::Joined, held(false, 4, Some(6)), held(true, 4, Some(4))] {
-            assert_eq!(ok(joined, &["joined", "-"]), Some(true), "{joined:?}");
+            assert_eq!(ok(joined, &["joined", "joined"]), Some(true), "{joined:?}");
             assert_eq!(ok(joined, &["joined", "new"]), Some(false), "{joined:?}");
         }
         for any in [Station::New, Station::Joined, held(false, 4, Some(4))] {
@@ -2438,25 +2517,31 @@ mod tests {
     fn the_last_line_ends_with_the_stations() {
         let tail = |station, words: &[&str]| station_tail(&stationed(station, words));
         let held = |opened, after| Some(Station::Held { opened, before: 4, after });
-        assert_eq!(tail(None, &["new", "joined", "-"]), " station_new=1 station_joined=1");
-        assert_eq!(tail(Some(Station::New), &["new"]), " station_new=1 station_joined=0 station=new:ok");
-        assert_eq!(tail(Some(Station::New), &["joined"]), " station_new=0 station_joined=1 station=new:fail");
-        assert_eq!(tail(Some(Station::Joined), &["joined"]), " station_new=0 station_joined=1 station=joined:ok");
+        assert_eq!(tail(None, &["new", "joined", "-"]), " station_new=1 station_joined=1 station_none=1");
+        assert_eq!(tail(Some(Station::New), &["new"]), " station_new=1 station_joined=0 station_none=0 station=new:ok");
+        assert_eq!(
+            tail(Some(Station::New), &["joined"]),
+            " station_new=0 station_joined=1 station_none=0 station=new:fail"
+        );
+        assert_eq!(
+            tail(Some(Station::Joined), &["joined"]),
+            " station_new=0 station_joined=1 station_none=0 station=joined:ok"
+        );
         assert_eq!(
             tail(held(false, Some(6)), &["joined"]),
-            " station_new=0 station_joined=1 station=held:ok hold=new hold_added=2"
+            " station_new=0 station_joined=1 station_none=0 station=held:ok hold=new hold_added=2"
         );
         assert_eq!(
             tail(held(false, Some(7)), &["joined"]),
-            " station_new=0 station_joined=1 station=held:fail hold=new hold_added=3"
+            " station_new=0 station_joined=1 station_none=0 station=held:fail hold=new hold_added=3"
         );
         assert_eq!(
             tail(held(true, Some(4)), &["new"]),
-            " station_new=1 station_joined=0 station=held:fail hold=opened hold_added=0"
+            " station_new=1 station_joined=0 station_none=0 station=held:fail hold=opened hold_added=0"
         );
         assert_eq!(
             tail(held(true, None), &["joined"]),
-            " station_new=0 station_joined=1 station=held:fail hold=opened hold_added=none"
+            " station_new=0 station_joined=1 station_none=0 station=held:fail hold=opened hold_added=none"
         );
     }
 
