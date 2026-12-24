@@ -251,7 +251,8 @@ pub(crate) fn strip_key(key: HKEY, who: &Sid) -> Result<u32, Failure> {
 /// Adds one allowed entry for each identity and mask of `grants` to the access list of `object` (an open handle of
 /// `kind` with READ_CONTROL and WRITE_DAC), with no inheritance flags, after the explicit deny entries. Removes and
 /// changes nothing, whoever an entry names: also not the entries the identity has already. A missing list is never
-/// granted into (`null_dacl`).
+/// granted into (`null_dacl`). This is not atomic: the list is read and then written whole, so an entry another program
+/// adds between the two is lost. Windows offers no call that adds one entry in place.
 #[cfg(any(test, not(lazymkv_menu_launch_leaves_out = "station")))]
 pub(crate) fn add_allowed(object: HANDLE, kind: SE_OBJECT_TYPE, grants: &[(&Sid, u32)]) -> Result<(), Failure> {
     let grants: Vec<(&Sid, u32, u8)> = grants.iter().map(|&(who, mask)| (who, mask, 0)).collect();
@@ -402,6 +403,7 @@ mod tests {
     use crate::win::fs::{self, open_child, open_folder, Want, ROOT_ACCESS};
     use crate::win::scratch::Scratch;
     use crate::win::sid;
+    use windows_sys::Win32::Security::WinBuiltinGuestsSid;
 
     fn w(s: &str) -> Vec<u16> {
         s.encode_utf16().collect()
@@ -442,11 +444,16 @@ mod tests {
     }
 
     /// `add_allowed` adds and does nothing else: every entry that was there stays, in its order, also the ones of an
-    /// identity that is given one more. The new ones stand after the explicit deny entries, without flags.
+    /// identity that is given one more. The new ones stand after the explicit deny entry (put on for the Guests group,
+    /// which the test's user is not in) and before the first allowed one, without flags.
     #[test]
     fn an_added_entry_leaves_every_other_alone() {
         let s = Scratch::new("acl-add");
         let (who, user) = (sid::container().unwrap(), sid::user().unwrap());
+        let guests = sid::well_known(WinBuiltinGuestsSid).unwrap();
+        let deny = format!("*{}:(R)", sid::text(&guests).unwrap());
+        let out = std::process::Command::new("icacls").arg(s.path()).arg("/deny").arg(deny).output().unwrap();
+        assert!(out.status.success(), "icacls: {}", String::from_utf8_lossy(&out.stdout));
         let root = open_folder(&s.text(), ROOT_ACCESS).unwrap();
         apply(&root, fs::Kind::Folder, Op::GrantSession { root: true }, &who).unwrap();
         let before = entries(&root).unwrap().expect("no access list");
@@ -455,6 +462,9 @@ mod tests {
         add_allowed(root.raw(), SE_FILE_OBJECT, &grants).unwrap();
         let denies = |a: &&Ace| u32::from(a.kind) == ACCESS_DENIED_ACE_TYPE && a.flags & INHERITED_ACE as u8 == 0;
         let at = before.iter().take_while(denies).count();
+        assert_eq!(at, 1, "not one explicit deny entry at the front: {before:?}");
+        assert!(before[0].is_for(&guests), "{before:?}");
+        assert_eq!(u32::from(before[1].kind), ACCESS_ALLOWED_ACE_TYPE, "{before:?}");
         let mut want = before.clone();
         for (i, (sid, mask)) in grants.iter().enumerate() {
             let kind = ACCESS_ALLOWED_ACE_TYPE as u8;

@@ -165,7 +165,9 @@ pub enum Stop {
 pub enum StationWord {
     /// The launch made it: the sign-in's station name was free.
     New,
-    /// Another program of the same sign-in held the name, and the launch joined that station.
+    /// The name was taken, and the launch joined the station that held it: another program's, or one an earlier launch
+    /// made and another program kept. Rarely a new one: when the holder ended between the launcher's two calls, the
+    /// second made the station.
     Joined,
 }
 

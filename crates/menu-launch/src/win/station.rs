@@ -14,6 +14,8 @@ use windows_sys::Win32::Foundation::GENERIC_ALL;
 use windows_sys::Win32::Foundation::HANDLE;
 #[cfg(any(test, not(lazymkv_menu_launch_leaves_out = "station")))]
 use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
+#[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
+use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, CloseWindowStation, HDESK, HWINSTA};
 #[cfg(any(test, not(lazymkv_menu_launch_leaves_out = "station")))]
 use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
@@ -35,8 +37,10 @@ pub(crate) const DESKTOP_WORD: &str = "lazymkv-menu-";
 
 /// What the container may do with the station (and what the user is given on a joined one that does not admit them):
 /// connect to it, read it and use its atoms. A station can outlive the launch that made it, since another program can
-/// open it and keep it, so the contained program holds no right to change its security or to delete it. The other
-/// rights left out (the clipboard, new desktops, the exit calls) are barred by the job's limits already.
+/// open it and keep it, so of the standard rights the contained program gets no DELETE, no WRITE_DAC and no
+/// WRITE_OWNER. Of a station's nine own rights five are left out: `WINSTA_ACCESSCLIPBOARD`, `WINSTA_CREATEDESKTOP` and
+/// `WINSTA_EXITWINDOWS`, each also barred by a limit of the job; and `WINSTA_WRITEATTRIBUTES` and `WINSTA_READSCREEN`,
+/// which by Microsoft's table all access does not carry on a noninteractive station either.
 #[cfg(any(test, not(lazymkv_menu_launch_leaves_out = "station")))]
 const JOIN_GRANT: u32 = READ_CONTROL
     | (WINSTA_ENUMDESKTOPS | WINSTA_READATTRIBUTES | WINSTA_ACCESSGLOBALATOMS | WINSTA_ENUMERATE) as u32;
@@ -150,10 +154,10 @@ fn admits(ace: &Ace, who: &Sid) -> bool {
 
 /// Makes the joined station `station` admit each of `identities`, and nothing more: one that no entry admits gets one
 /// allowed entry with `JOIN_GRANT`; no entry that is there is removed or changed, and when all are admitted nothing is
-/// written. A station with no list at all is a failure, never granted into. The entries are not taken off again when
-/// the launch ends: a second launcher may stand between its own look at the list and its program's connection, and an
-/// entry for the container on a station that is not the interactive one admits only the launcher's own contained
-/// programs. They end with the station.
+/// written. A station with no list at all is a failure, never granted into. The write is not atomic (`add_allowed`), so
+/// it is made only when it is needed, and the entries are not taken off again when the launch ends: that would be one
+/// more such write on another program's station, and an entry for the container on a station that is not the
+/// interactive one admits only the launcher's own contained programs. They end with the station.
 #[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
 fn admit(station: HWINSTA, identities: [&Sid; 2]) -> Result<(), Failure> {
     use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_INVALID_ACL};
@@ -195,6 +199,50 @@ fn name_of(station: HWINSTA) -> Result<String, Failure> {
     String::from_utf16(&name[..len]).map_err(|_| Failure { call: "GetUserObjectInformationW", error: 0 })
 }
 
+/// A security descriptor made from text, freed when dropped.
+#[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
+struct Descriptor(PSECURITY_DESCRIPTOR);
+
+#[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
+impl Descriptor {
+    fn from_text(text: &str) -> Result<Descriptor, Failure> {
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+
+        let text = super::wide(text);
+        let mut psd: PSECURITY_DESCRIPTOR = null_mut();
+        let out = &mut psd;
+        // SAFETY: `text` is NUL-terminated and outlives the call; the call writes a descriptor it allocated with
+        // LocalAlloc to `psd`, owned below; the size is not asked for.
+        let made = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(text.as_ptr(), SDDL_REVISION_1, out, null_mut())
+        };
+        if made == 0 || psd.is_null() {
+            return Err(failed("ConvertStringSecurityDescriptorToSecurityDescriptorW"));
+        }
+        Ok(Descriptor(psd))
+    }
+
+    /// The attributes of an object made with this descriptor, its handle not inheritable. They hold for as long as
+    /// the descriptor lives.
+    fn attributes(&self) -> SECURITY_ATTRIBUTES {
+        SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: self.0,
+            bInheritHandle: 0,
+        }
+    }
+}
+
+#[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
+impl Drop for Descriptor {
+    fn drop(&mut self) {
+        // SAFETY: the descriptor was allocated by the conversion with LocalAlloc and is freed once, here.
+        unsafe { windows_sys::Win32::Foundation::LocalFree(self.0) };
+    }
+}
+
 /// The body of `own`, which takes no turn (a test that holds the turn itself calls it directly).
 ///
 /// Microsoft's page for `CreateWindowStationW` says that with no name "the system forms a window station name using the
@@ -212,15 +260,10 @@ fn name_of(station: HWINSTA) -> Result<String, Failure> {
 /// name is the product's word and the 32 hex digits of a fresh GUID.
 #[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
 fn make(container: &Sid, user: &Sid) -> Result<Station, Failure> {
-    use std::mem::size_of;
     use std::ptr::null;
 
     use windows_sys::core::GUID;
-    use windows_sys::Win32::Foundation::{LocalFree, ERROR_ALREADY_EXISTS};
-    use windows_sys::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-    };
-    use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+    use windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS;
     use windows_sys::Win32::Storage::FileSystem::WRITE_DAC;
     use windows_sys::Win32::System::Com::CoCreateGuid;
     use windows_sys::Win32::System::StationsAndDesktops::{
@@ -234,43 +277,6 @@ fn make(container: &Sid, user: &Sid) -> Result<Station, Failure> {
     const NEW_ACCESS: u32 = WINSTA_ALL_ACCESS as u32 | READ_CONTROL;
     /// What the launcher needs on a joined station: its list read and added to, its name read, a desktop made in it.
     const JOIN_ACCESS: u32 = READ_CONTROL | WRITE_DAC | (WINSTA_READATTRIBUTES | WINSTA_CREATEDESKTOP) as u32;
-
-    /// A security descriptor made from text, freed when dropped.
-    struct Descriptor(PSECURITY_DESCRIPTOR);
-
-    impl Descriptor {
-        fn from_text(text: &str) -> Result<Descriptor, Failure> {
-            let text = wide(text);
-            let mut psd: PSECURITY_DESCRIPTOR = null_mut();
-            let out = &mut psd;
-            // SAFETY: `text` is NUL-terminated and outlives the call; the call writes a descriptor it allocated with
-            // LocalAlloc to `psd`, owned below; the size is not asked for.
-            let made = unsafe {
-                ConvertStringSecurityDescriptorToSecurityDescriptorW(text.as_ptr(), SDDL_REVISION_1, out, null_mut())
-            };
-            if made == 0 || psd.is_null() {
-                return Err(failed("ConvertStringSecurityDescriptorToSecurityDescriptorW"));
-            }
-            Ok(Descriptor(psd))
-        }
-
-        /// The attributes of an object made with this descriptor, its handle not inheritable. They hold for as long as
-        /// the descriptor lives.
-        fn attributes(&self) -> SECURITY_ATTRIBUTES {
-            SECURITY_ATTRIBUTES {
-                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-                lpSecurityDescriptor: self.0,
-                bInheritHandle: 0,
-            }
-        }
-    }
-
-    impl Drop for Descriptor {
-        fn drop(&mut self) {
-            // SAFETY: the descriptor was allocated by the conversion with LocalAlloc and is freed once, here.
-            unsafe { LocalFree(self.0) };
-        }
-    }
 
     // SAFETY: the call takes nothing and returns the process's station, a handle not to be closed, or null.
     let old = unsafe { GetProcessWindowStation() };
@@ -477,7 +483,7 @@ mod tests {
         use windows_sys::Win32::Security::Authorization::GetSecurityInfo;
         use windows_sys::Win32::Security::{
             InitializeSecurityDescriptor, SetSecurityDescriptorDacl, ACL, DACL_SECURITY_INFORMATION,
-            PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR,
+            SECURITY_DESCRIPTOR,
         };
         use windows_sys::Win32::System::StationsAndDesktops::{CreateWindowStationW, GetProcessWindowStation};
         use windows_sys::Win32::System::SystemServices::SECURITY_DESCRIPTOR_REVISION;
@@ -527,6 +533,12 @@ mod tests {
         new
     }
 
+    /// The entry a joined station is given for `who`.
+    #[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
+    fn join_entry(who: &Sid) -> Ace {
+        Ace { kind: ACCESS_ALLOWED_ACE_TYPE as u8, flags: 0, mask: JOIN_GRANT, sid: Some(who.bytes()) }
+    }
+
     /// While another program of the sign-in holds the station's name, the station is joined: the desktop is made in it,
     /// its list gains only what admits the user and the container, and a second launch writes nothing.
     #[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
@@ -545,18 +557,54 @@ mod tests {
         for who in [&user, &container] {
             assert!(after.iter().any(|e| admits(e, who)), "the held station does not admit {who:?}: {after:?}");
         }
-        let new = added(&before, &after);
-        assert!(new.len() <= 2, "{new:?}");
-        for e in &new {
-            let got = (u32::from(e.kind), e.flags, e.mask);
-            assert_eq!(got, (ACCESS_ALLOWED_ACE_TYPE, 0, JOIN_GRANT), "{e:?}");
-            assert!(e.is_for(&user) || e.is_for(&container), "{e:?}");
+        // Exactly the identities the list did not admit before were given an entry, one each.
+        let missing = [&user, &container].into_iter().filter(|who| !before.iter().any(|e| admits(e, who)));
+        let want: Vec<Ace> = missing.map(join_entry).collect();
+        assert_eq!(added(&before, &after), want, "before {before:?} after {after:?}");
+        if want.is_empty() {
+            println!("note: the held station's list already admitted both; no write was made");
         }
         assert_own_desktop(&s, &container, &user);
         s.close().unwrap();
         let s = make(&container, &user).unwrap();
         assert!(s.joined(), "a second station was made beside the held one");
         assert_eq!(list_of(held.0), after, "the second launch changed the list");
+        s.close().unwrap();
+    }
+
+    /// A held station whose list admits the user and not the container gets the container's entry and nothing else:
+    /// here the write is made wherever the sign-in's name is free.
+    #[cfg(not(lazymkv_menu_launch_leaves_out = "station"))]
+    #[test]
+    fn a_joined_station_gets_the_missing_entry() {
+        use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GENERIC_READ};
+        use windows_sys::Win32::System::StationsAndDesktops::CreateWindowStationW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CWF_CREATE_ONLY, WINSTA_CREATEDESKTOP};
+
+        let (container, user) = (sid::container().unwrap(), sid::user().unwrap());
+        let _turn = TEST_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let text = format!("D:P(A;;GA;;;SY)(A;;GA;;;{})", sid::text(&user).unwrap());
+        let descriptor = Descriptor::from_text(&text).unwrap();
+        let sa = descriptor.attributes();
+        let access = GENERIC_READ | WINSTA_CREATEDESKTOP as u32;
+        // SAFETY: a null name lets Windows name the station; `sa` and its descriptor outlive the call, which returns a
+        // new handle or null.
+        let raw = unsafe { CreateWindowStationW(std::ptr::null(), CWF_CREATE_ONLY, access, &sa) };
+        let made = if raw.is_null() { Err(failed("CreateWindowStationW")) } else { Ok(Held(raw)) };
+        if matches!(made, Err(f) if f.error == ERROR_ALREADY_EXISTS) {
+            println!("skipped: a missing entry: another program of this sign-in holds the station's name");
+            return;
+        }
+        let Some(held) = made_or_skip(made, "a missing entry") else { return };
+        let before = list_of(held.0);
+        assert_eq!(before.len(), 2, "{before:?}");
+        assert!(before.iter().any(|e| admits(e, &user)), "the user is not admitted: {before:?}");
+        assert!(!before.iter().any(|e| admits(e, &container)), "the container is admitted already: {before:?}");
+        let s = make(&container, &user).unwrap();
+        assert!(s.joined(), "a second station was made beside the held one");
+        let after = list_of(held.0);
+        assert_eq!(added(&before, &after), [join_entry(&container)], "before {before:?} after {after:?}");
+        assert_own_desktop(&s, &container, &user);
         s.close().unwrap();
     }
 
