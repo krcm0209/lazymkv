@@ -203,8 +203,9 @@ pub struct VerifyReport {
     pub expected_seconds: f64,
     /// `ident.container.properties.duration` in nanoseconds / 1e9.
     pub file_seconds: f64,
-    /// The file's first chapter edition against the scan's attribute 8 (verify_rip), or against the staged file's count
-    /// when the layout keeps the chapters and 0 when it does not (verify_final, 8.10 "Chapters are kept").
+    /// The file's first chapter edition against the scan's attribute 8 (verify_rip; a scan count of 1 is also met by a
+    /// file with none, `rip_chapters_match`), or against the staged file's count when the layout keeps the chapters and
+    /// 0 when it does not (verify_final, 8.10 "Chapters are kept").
     pub chapters_ok: bool,
     /// The scan's attribute 8 (verify_rip); the staged file's count, or 0 when the layout keeps no chapters
     /// (verify_final).
@@ -357,7 +358,7 @@ fn chapter_entries(ident: &MkvmergeIdent) -> i64 {
 }
 
 /// Whether a ripped file's `entries` chapters meet the scan's count. MakeMKV writes no chapter list into the file of a
-/// title that has one chapter (seen on one Blu-ray under MakeMKV 2.1.0: three titles, both attempts of each), so a
+/// title that has one chapter (seen on one UHD under MakeMKV 2.1.0: three titles, both attempts of each), so a
 /// count of 1 is met by no entry or by one. Every other count is exact.
 fn rip_chapters_match(scan: u32, entries: i64) -> bool {
     entries == i64::from(scan) || (scan == 1 && entries == 0)

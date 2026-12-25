@@ -618,6 +618,12 @@ mod tests {
         assert_guard(&lines, 0, "00800.mpls", false);
         let lines = [added(3307, "00800.mpls", "0"), saving(), added(3307, "00004.mpls", "x")];
         assert_guard(&lines, 0, "00800.mpls", true);
+        for code in [3307, 3308] {
+            let no_number = msg(code, "File %1 was added as title", &["00004.mpls"]);
+            let lines = [no_number, added(3307, "00800.mpls", "1"), saving()];
+            assert_guard(&lines, 1, "00800.mpls", false);
+            assert_guard(&lines, 0, "00800.mpls", false);
+        }
     }
 
     #[test]
