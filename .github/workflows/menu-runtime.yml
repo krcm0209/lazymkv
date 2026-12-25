@@ -13,8 +13,11 @@ name: Menu runtime
 # a later step ships those too (K4). gate.sh menu-runtime-hashes then compares the driver and the two archives with the
 # SHA-256 values the manifest records: while none are recorded it prints the three values, which a later commit
 # records; once they are, any other bytes fail here. The archives' entry list and the build settings are printed into
-# the log, each in its own group, so they can be read without downloading anything. Only then is the first build
-# uploaded as the artifact menu-runtime-windows-x64, with SHA256SUMS over every one of its files.
+# the log, each in its own group, so they can be read without downloading anything, and so are the SHA-256 values of
+# the two test programs in test/ (menu-jvmhost.exe and menu-jprobe.jar, the Java table's host and class), which are
+# built and compared with the rest but never shipped and not held to the manifest. Only then is the first build
+# uploaded as the artifact menu-runtime-windows-x64, with SHA256SUMS over every one of its files, test/ included, so
+# that a later job can download the test programs from it.
 #
 # The smoke job starts the driver once on Windows with no argument: it runs its three preparations, each of which
 # prints one line, then prints its usage line and ends with status 64. No Java is started and no disc's code is read;
@@ -126,6 +129,15 @@ jobs:
 
       - name: The built files' SHA-256 values against the manifest
         run: bash packaging/release/gate.sh menu-runtime-hashes "$RUNNER_TEMP/out1"
+
+      # The test programs are never shipped, so the manifest records nothing for them; their values are printed in a
+      # group of their own, apart from the three shipped files' above.
+      - name: The test programs' SHA-256 values
+        run: |
+          set -euo pipefail
+          echo "::group::test/ (never shipped): menu-jvmhost.exe and menu-jprobe.jar"
+          (cd "$RUNNER_TEMP/out1" && sha256sum test/menu-jvmhost.exe test/menu-jprobe.jar)
+          echo "::endgroup::"
 
       - name: The archives' entries and the build settings
         run: |
