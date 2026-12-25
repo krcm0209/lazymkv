@@ -836,8 +836,9 @@ left. The next try printed `TRY contained=yes station=new`.
   station would first fail on a user's machine.
 - **The Java table on the station that the table holds,** on the Windows machine. The hosted runner ran it.
 - **The station's word in a replay.** No session of the replay has a direct record that it joined (above).
-- **A joined station whose holder is another program than the one seen.** What such a station's own list gives the
-  contained program is not known. How many entries the launcher added to the browser's station was not read.
+- **A joined station whose holder is a program other than the browser that was seen and the table itself.** What such
+  a station's own list gives the contained program is not known. How many entries the launcher added to the browser's
+  station was not read.
 - **The same user signed in twice, and two users at once.** What the user's lock does then is read from the code.
 - **The macOS test job** on `e7ece34` and on `11ae278`: it got no runner.
 - **A launch or a removal after a tree too deep, with the tree still there.** The table takes the tree away first. What
@@ -909,8 +910,8 @@ B-M2; the others stand. "From memory" marks what rests on knowledge of Windows a
   removals, which have no bound and grow with every session that is kept. It no longer waits for a station.
 - **A join can fail, and then nothing starts.** The holder's list may not give the user the access that the join asks
   for (`CreateWindowStationW_join`), the station may have no list at all (`station_null_dacl`), or the entries may not
-  be there when the list is read again (`station_entries`). The browser that was seen gave none of these; no
-  other program's station was tried.
+  be there when the list is read again (`station_entries`). The browser that was seen and the table's own held station
+  gave none of these; no other program's station was tried.
 - **The entries on a joined station stay** as long as that station lives: at most one for the user and one for the
   container. Taking them off would be one more write on another program's station. The write is not atomic: the list
   is read and written whole, so an entry that another program adds in between is lost.
