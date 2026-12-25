@@ -1033,6 +1033,64 @@ fn a_fix_after_that_gives_the_job_another_show_removes_the_old_show_folder() {
     assert_eq!(entries_of(&stored_session(&h, OTHER.id, 1), &fingerprint), [(1, 0), (2, 1), (3, 1), (4, 2)]);
 }
 
+/// `tv-mapped-season`'s disc, which TheDiscDB maps to `SHOW` with a name for every episode, filed with no command under
+/// those names, and `OTHER` recorded: the harness, the job's ID and a client.
+fn mapped_filed() -> (Harness, String, Client) {
+    let scenarios = ["movie-direct", "tv-mapped-season"];
+    let h = Harness::with_shows(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &scenarios, json!({}));
+    h.insert("tok0", DISC);
+    let id = format!("{}-1", h.fingerprint(DISC).to_ascii_lowercase());
+    h.wait("the job ends", |h| ["Filed", "NeedsReview", "Failed"].contains(&h.state_of(&id).as_str()));
+    h.settle();
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    let filed: BTreeSet<String> = [("S01E01", "First"), ("S01E02-E03", "Second and Third"), ("S01E04", "Fourth")]
+        .map(|(code, name)| episode_file(code, Some(name)))
+        .into();
+    assert_eq!(files_under(&h.shows()), filed);
+    answer_other(&h);
+    let c = client(&h);
+    (h, id, c)
+}
+
+/// The filed job `mapped_filed` gives is answered with `overrides`, which name `OTHER`: the sheet built for `OTHER`
+/// shows the files the answer then files (T43-E17), and none holds an episode name of `SHOW`.
+fn files_what_the_other_shows_sheet_shows(overrides: Value) {
+    let (h, id, mut c) = mapped_filed();
+    let doc = sheet(&mut c, &id, json!({"identity": OTHER, "season": 1}));
+    let shown: BTreeMap<String, Option<PathBuf>> = doc
+        .titles
+        .iter()
+        .map(|title| (title.key.clone(), title.episode.as_ref().and_then(|line| line.file.clone()).map(PathBuf::from)))
+        .collect();
+    assert_eq!(shown.len(), 3, "{shown:?}");
+    assert_eq!(refile(&h, &mut c, &id, overrides), "Filed", "{:?}", h.record(&id).message);
+    let filed: BTreeMap<String, Option<PathBuf>> = h
+        .record(&id)
+        .titles
+        .iter()
+        .map(|title| (title.key.clone(), title.filed.as_ref().map(|path| PathBuf::from(&path.path))))
+        .collect();
+    assert_eq!(filed, shown);
+    let folder = "Stand-in Again (2012) {tmdb-900208}/Season 01/Stand-in Again (2012)";
+    let files: BTreeSet<String> =
+        ["S01E01 - Alpha", "S01E02-E03", "S01E04 - Delta"].map(|code| format!("{folder} - {code}.mkv")).into();
+    assert_eq!(files_under(&h.shows()), files);
+}
+
+/// Design 8.9 (phase 4 pull request 5): a mapped job answered with another show and every title as it stands is filed
+/// under the names its sheet showed, with no episode name of the first show.
+#[test]
+fn a_mapped_job_given_another_show_files_the_names_its_sheet_shows() {
+    let titles = json!([episodes(0, 1, &[1]), episodes(1, 1, &[2, 3]), episodes(2, 1, &[4])]);
+    files_what_the_other_shows_sheet_shows(json!({"identity": OTHER, "titles": titles}));
+}
+
+/// The same for another show answered alone, with no title named.
+#[test]
+fn a_mapped_job_given_another_show_alone_files_the_names_its_sheet_shows() {
+    files_what_the_other_shows_sheet_shows(json!({"identity": OTHER}));
+}
+
 /// Review Focus 5: titles 0 and 2 trade episodes 1 and 4 in one fix-after. Each new path is the other title's old path,
 /// so no old file is deleted: both files are there afterwards, and each holds the other title's bytes.
 #[test]

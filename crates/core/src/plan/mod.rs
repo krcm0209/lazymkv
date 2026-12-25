@@ -699,25 +699,30 @@ pub const MADE_AGAIN: &str =
 /// its name included (`kept_episode`). The title confidence is 1.00 and the title reasons are gone; a ripped title
 /// they do not name is an Err. Without them: the roles, the title confidence and the title reasons (`earlier`'s
 /// reviews less its identity reasons, as `refresh_identity` takes them) stay, and with a season answer each episode
-/// with no season takes it. The kind (T43-R16) is `answered_kind`'s, with source `Owner`, else
-/// `earlier`'s with its source. The season session is `fresh`'s when the answers hold an identity or a season, else
-/// `earlier`'s. Since only `earlier`'s kept parts and the usual work go in, making it again from its own result gives
-/// the same plan.
+/// with no season takes it. With or without title roles, `earlier`'s episode names are for its own identity only (the
+/// review sheet's rule, T43-E17): when `fresh`'s TMDb identity is another, no title keeps one (`unnamed`). The kind
+/// (T43-R16) is `answered_kind`'s, with source `Owner`, else `earlier`'s with its source. The season session is
+/// `fresh`'s when the answers hold an identity or a season, else `earlier`'s. Since only `earlier`'s kept parts and the
+/// usual work go in, making it again from its own result gives the same plan.
 fn made_again(fresh: Plan, earlier: &Plan, answers: Option<&Overrides>) -> Result<Plan, String> {
     let identity_reason = |reason: &ReviewReason| {
         matches!(reason, ReviewReason::IdentityUnknown | ReviewReason::IdentityAmbiguous)
     };
+    let same_identity = fresh.identity.tmdb == earlier.identity.tmdb;
+    let ripped: Vec<PlannedTitle> = match same_identity {
+        true => earlier.titles.clone(),
+        false => earlier.titles.iter().map(unnamed).collect(),
+    };
     let (mut titles, title_confidence, title_reviews) = match answers.filter(|answers| !answers.titles.is_empty()) {
         Some(answers) => {
-            let titles = earlier
-                .titles
+            let titles = ripped
                 .iter()
                 .map(|ripped| answered_title(ripped, answers, &fresh))
                 .collect::<Result<Vec<_>, String>>()?;
             (titles, REMEMBERED_CONFIDENCE, Vec::new())
         }
         None => (
-            earlier.titles.clone(),
+            ripped,
             earlier.title_confidence,
             earlier.reviews.iter().copied().filter(|reason| !identity_reason(reason)).collect(),
         ),
@@ -814,11 +819,23 @@ pub fn offering(plan: &Plan, disc: &Disc, numbers: &[u32], dvd: bool) -> Plan {
     Plan { titles, ..plan.clone() }
 }
 
+/// A ripped title as another identity's plan takes it (design 8.9): an episode keeps its season and numbers and loses
+/// its name, which is the earlier show's. Def: phase 4 pull request 5. Use: `made_again`.
+fn unnamed(ripped: &PlannedTitle) -> PlannedTitle {
+    let mut title = ripped.clone();
+    if let PlannedRole::Episode(episode) = &mut title.role {
+        episode.name = None;
+    }
+    title
+}
+
 /// Design 8.9, phase 4 pull request 5: the episode a planned title keeps under the owner's role `given`, or None. A
-/// title the owner names as a database gave it keeps the plan's episode, its name included: `given` is an episodes
-/// answer with the planned episode's numbers, the planned season is the same or not known, and the planned title is
-/// not a suggestion. The kept episode takes the answer's season. A suggestion confirmed as suggested keeps nothing, so
-/// it has no name (T43-E20). Called by `answered_title` and `decision::filed_role`, so the two cannot differ.
+/// title the owner names as a database gave it keeps the plan's episode, its name included while the plan's identity
+/// is the same: `given` is an episodes answer with the planned episode's numbers, the planned season is the same or
+/// not known, and the planned title is not a suggestion. The kept episode takes the answer's season. A suggestion
+/// confirmed as suggested keeps nothing, so it has no name (T43-E20). Called by `answered_title` and
+/// `decision::filed_role`, so the two cannot differ. The identity is not looked at here: `made_again` takes the names
+/// off the titles when it changes, before either caller sees them.
 pub(crate) fn kept_episode(planned: &PlannedTitle, given: &TitleRole) -> Option<Episode> {
     let (TitleRole::Episodes { season, episodes }, PlannedRole::Episode(episode)) = (given, &planned.role) else {
         return None;
@@ -4379,6 +4396,63 @@ mod tests {
             let twice = made_again(&disc, &once, &answers).unwrap();
             assert_eq!(twice, once);
         }
+    }
+
+    /// `named_episodes_plan` identified as the show 900401, which gave the names.
+    fn named_show_plan(disc: &Disc) -> Plan {
+        let mut earlier = named_episodes_plan(disc);
+        earlier.identity.tmdb = Some(show_id(900401));
+        earlier
+    }
+
+    /// The episode roles of season 1 a named plan leaves its titles under another show: its numbers and no name.
+    fn unnamed_episodes() -> Vec<PlannedRole> {
+        vec![episode(Some(1), &[1], None), episode(Some(1), &[2, 3], None), episode(Some(1), &[4], None)]
+    }
+
+    #[test]
+    fn titles_named_as_they_stand_under_another_show_keep_no_name() {
+        let disc = episodes_disc("SHOW_D2", false);
+        let earlier = named_show_plan(&disc);
+        let answers = Overrides { identity: Some(show_id(900402)), ..as_it_stands(&[4]) };
+        let again = made_again(&disc, &earlier, &answers).unwrap();
+        assert_eq!(again.identity.tmdb, Some(show_id(900402)));
+        assert_eq!(again.titles.iter().map(|title| title.role.clone()).collect::<Vec<_>>(), unnamed_episodes());
+        let twice = made_again(&disc, &again, &answers).unwrap();
+        assert_eq!(twice, again);
+    }
+
+    #[test]
+    fn titles_named_as_they_stand_under_the_same_show_keep_every_name() {
+        let disc = episodes_disc("SHOW_D2", false);
+        let earlier = named_show_plan(&disc);
+        let answers = Overrides { identity: Some(show_id(900401)), ..as_it_stands(&[4]) };
+        let again = made_again(&disc, &earlier, &answers).unwrap();
+        assert_eq!(
+            again.titles.iter().map(|title| &title.role).collect::<Vec<_>>(),
+            earlier.titles.iter().map(|title| &title.role).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn another_show_answered_alone_keeps_the_numbers_and_no_name() {
+        let disc = episodes_disc("SHOW_D2", false);
+        let earlier = named_show_plan(&disc);
+        let answers = Overrides { identity: Some(show_id(900402)), ..Overrides::default() };
+        let again = made_again(&disc, &earlier, &answers).unwrap();
+        assert_eq!(again.titles.iter().map(|title| title.role.clone()).collect::<Vec<_>>(), unnamed_episodes());
+        assert_eq!(ripped_facts(&again), ripped_facts(&earlier));
+        let twice = made_again(&disc, &again, &answers).unwrap();
+        assert_eq!(twice, again);
+    }
+
+    #[test]
+    fn the_same_show_answered_alone_keeps_every_name() {
+        let disc = episodes_disc("SHOW_D2", false);
+        let earlier = named_show_plan(&disc);
+        let answers = Overrides { identity: Some(show_id(900401)), ..Overrides::default() };
+        let again = made_again(&disc, &earlier, &answers).unwrap();
+        assert_eq!(again.titles, earlier.titles);
     }
 
     #[test]

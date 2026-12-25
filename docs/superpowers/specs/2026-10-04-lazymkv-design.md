@@ -461,7 +461,7 @@ Editions, by the `edition_style` setting:
 
 Plex editions need Plex Pass. Experiment 9 (EXP-09-naming.md, 2026-10-21) showed `combined` misbehaving on the owner's Jellyfin, the only server the owner runs (P36), so the default is `jellyfin`, which the same experiment showed correct; a Plex user sets `plex` or `combined`.
 
-TV: `<tv_root>\Show (Year) {tmdb-ID}\Season 01\Show (Year) - S01E01 - Episode Title.mkv`; multi-episode files use `S01E01-E02`; specials go in `Season 00`. Episode titles are cut to 90 characters.
+TV: `<tv_root>\Show (Year) {tmdb-ID}\Season 01\Show (Year) - S01E01 - Episode Title.mkv`; multi-episode files use `S01E01-E02`; specials go in `Season 00`. Episode titles are cut to 90 characters. When the owner's answers make the plan again, a title that keeps the season and episode numbers a database gave it keeps that database's episode name only while the job's TMDb identity is the same; under another identity it keeps its numbers and no name of the earlier show (amended by phase 4's pull request 5, `docs/phase4/acceptance.md`, finding F2).
 
 Title and year always come from the same TMDb record as the ID.
 

@@ -464,9 +464,10 @@ fn episode_unlisted(
 /// The role the planned title is filed under (Open point 32). The owner's Assign titles, when it names any title, wins
 /// whole, as Task 7's re-plan applies it (`assigned_roles`): the title's assignment, with Err for a title it ignores and
 /// for a planned title it does not name (nothing is filed for either). A title it names as a database gave it keeps
-/// the plan's episode with its name (`plan::kept_episode`, design 8.9, phase 4 pull request 5). Without it, the plan's
-/// role. A planned episode without a season takes the owner's season (8.5 "review asks for it"). Public for the
-/// engine's library read, which reads an episode's final path alone (T42-R17). Changed: phase 4 pull request 2
+/// the plan's episode, with its name while the identity is the same (`plan::kept_episode`, design 8.9, phase 4 pull
+/// request 5): the plan made again under another identity holds no earlier episode name, so none is kept here. Without
+/// it, the plan's role. A planned episode without a season takes the owner's season (8.5 "review asks for it"). Public
+/// for the engine's library read, which reads an episode's final path alone (T42-R17). Changed: phase 4 pull request 2
 /// (public).
 pub fn filed_role(planned: &PlannedTitle, overrides: Option<&Overrides>) -> Result<PlannedRole, String> {
     let assigned = overrides.filter(|given| !given.titles.is_empty());
