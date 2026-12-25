@@ -7,7 +7,7 @@ These are the notes of pull request 5 of phase 4, the draft pull request krcm020
 `docs/phase4/known-tv.md` (2), `docs/phase4/tv-on-the-sheet.md` (3), `docs/phase4/titles-left-out.md` (the extra one)
 and `docs/phase4/cuts-and-leftovers.md` (4). These notes are written for the owner and for whoever builds phase 5.
 "Ruling" below means a decision with its reason and its cost if it is wrong. The plan's rulings are named T45-R1 to
-T45-R15 and the rulings made while the work ran T45-E1 to T45-E18. The findings are numbered F1 to F15, in the order
+T45-R15 and the rulings made while the work ran T45-E1 to T45-E20. The findings are numbered F1 to F16, in the order
 they were found. The run was recorded in a ledger in the git-ignored folder
 `.superpowers/sdd/2026-12-19-phase-4-pr5-acceptance/`; these notes carry everything of it that matters. The private
 recordings of the run (job folders, listings, tool output) are kept out of this repository.
@@ -60,11 +60,14 @@ Three zips were installed, because two faults were fixed during the run. Items 1
 `1d1d3418`, and item 4 was planned and failed on `1d1d3418` and filed on `2967c083`. Items 1, 2, 3 and 5 were not run
 again on the last build.
 
+Two commits of code came after the last zip, from the whole-branch review (`bc71a08e` and `1cef99e0`). No item ran on
+them, and the mini PC still runs the zip of `2967c083`.
+
 ### What this pull request delivers besides the run
 
 - **Four fixes of lazymkv, each with its test first:**
   - A title that a database named keeps its episode name when the owner changes another title of the job (`dfbc7841`,
-    F2).
+    F2), and only while the show is the same (`bc71a08e`, from the whole-branch review).
   - A share call leaves the running calls before its answer is heard (`c6e57d72`, F4).
   - A title of one chapter verifies against a file with no chapter list (`1d1d3418`, F11).
   - The index guard counts out a title that MakeMKV added and then skipped (`4b8d72d2`), and refuses a title list it
@@ -76,8 +79,10 @@ again on the last build.
   match. All compare with no difference.
 - **Steadier tests.** The comparison helper requires a `decide.json` for every wanted title (`d41beb00`), and a scan
   of the stand-in waits for a record that the test answered itself (`1d4150d4`, T45-E7).
-- **These notes**, and the closing amendments of the design (part 15.2), the spec (6.2 steps 6 and 7, 9.4, section 16
-  row 4 and section 17 rows 2 and 4), experiment 2's report, the notes of pull requests 2, 3 and 4, and the README.
+- **The whole-branch review's small points** (`1cef99e0`): two comments of the chapter check, and a guard test for a
+  line with no number.
+- **These notes**, and the closing amendments of the design (part 15.2), the spec (6.2 steps 6 and 7, 8.9, 9.4, section
+  16 row 4 and section 17 rows 2 and 4), experiment 2's report, the notes of pull requests 2, 3 and 4, and the README.
 
 ## The zips
 
@@ -337,9 +342,9 @@ Each answer as the ledger has it, with its date and what it answered.
 - **T45-R15 (a title that is not an episode).** Met on disc 2 of the 2026 set: three titles offered as not wanted, and
   left so.
 
-### The execution rulings (T45-E1 to T45-E18)
+### The execution rulings (T45-E1 to T45-E20)
 
-The owner accepted T45-E1 to T45-E16 as recorded on 2026-12-25 ("Accept all (Recommended)"). T45-E17 and T45-E18
+The owner accepted T45-E1 to T45-E16 as recorded on 2026-12-25 ("Accept all (Recommended)"). T45-E17 to T45-E20
 were made after that answer and are not ruled on.
 
 - **T45-E1.** The comparison of a changed mapped job sends what `lazymkvctl review` sends: every title as it stands,
@@ -347,7 +352,8 @@ were made after that answer and are not ruled on.
 - **T45-E2.** The fault F1 is not fixed here. Why: no path of the acceptance reaches it. If wrong: a later client
   meets a job that ends `Failed` after an accepted answer.
 - **T45-E3.** A title whose answered episode equals the plan's keeps the plan's episode name (F2). Why: the change of
-  one episode should move one file. If wrong: one small commit to take out.
+  one episode should move one file. If wrong: one small commit to take out. Narrowed after the owner's answer to the
+  same show only (T45-E19).
 - **T45-E4.** A plan made again with the owner's title answers names the owner as the source of the kind, so the test
   of a film planned by its TMDb match asserts `tmdb_match` on the first plan and `owner` on the saved one. If wrong:
   one test.
@@ -385,13 +391,19 @@ were made after that answer and are not ruled on.
 - **T45-E18.** The plan's limit of 120 columns is kept in these notes and in every wrapped file. The amended table
   rows and one-line paragraphs of the spec and the README's table row are longer, as those files already are. If
   wrong: those lines to wrap. Not ruled on.
+- **T45-E19.** The whole-branch review's fault is fixed in this pull request, although the owner had accepted F2's fix
+  as built an hour before. Why: this branch introduced it, and it files a wrong name with no hold. If wrong: code after
+  the acceptance that no item ran on, and a build on the mini PC that does not have it. Not ruled on.
+- **T45-E20.** The older case, an answer with the show alone, is fixed with it under the same condition. Why: a failing
+  whole-job test showed it, and the two ways of answering another show would otherwise file different names. If wrong: a
+  behaviour of pull request 3 changed that this plan did not ask for; one condition to take out. Not ruled on.
 
 ## Findings, with the owner's rulings
 
 Four of these are faults of lazymkv that are fixed in this pull request (F2, F4, F11, F12). One is a fault left open
-(F1). The others are observations.
+(F1). One is a possible fault that was read in the code and not tested (F16). The others are observations.
 
-The owner ruled on all of them on 2026-12-25, in four answers: "Accept all four (Recommended)" for the four fixes,
+The owner ruled on F1 to F15 on 2026-12-25, in four answers: "Accept all four (Recommended)" for the four fixes,
 "All six (Recommended)" for six later changes (F1, F6, F8, F9, F14 and F15), and "Leave all five (Recommended)" for
 five observations (F3, F5, F7, F10 and F13). The fourth answer accepted the execution rulings. Nothing of the later
 work is built in this pull request.
@@ -408,7 +420,9 @@ work is built in this pull request.
   two-episode file lost its name, and a one-episode file took TMDb's. Why it matters: a small correction renamed good
   files. After the fix the five unchanged files kept their names through both changes of item 5. The choice: accept the
   fix, or take it out. Recommended: accept it. The owner's ruling (2026-12-25, "Accept all four (Recommended)"): the fix
-  is accepted.
+  is accepted. After that answer the whole-branch review found that the fix as built also kept the name when the owner's
+  answer names another show. `bc71a08e` narrows it to the same show (see "The whole-branch review"). The narrowing is
+  not ruled on.
 - **F3. A TV job planned while a lookup still runs has no `sessions.json`.** Seen in CI on Windows, in the search for
   T45-E7's cause. The first plan is then made without the show's record, and nothing writes that file later. The engine
   and a replay read the same folder, so they agree. Why it matters: such a job's folder does not show which stored
@@ -500,11 +514,43 @@ work is built in this pull request.
   when the first name finds nothing. Recommended: the cleaning, as a small later change with its test first. The owner's
   ruling (2026-12-25, "All six (Recommended)"): the cleaning, as later work with its test first.
 
+- **F16. A first plan with another show remembered may take TheDiscDB's episode names (read in the code, not tested).**
+  Found by reading on 2026-12-25, while the review's fault was fixed. A disc that TheDiscDB maps, planned for the first
+  time while another show is remembered for it (a job discarded with its show remembered), appears to take TheDiscDB's
+  titles with their names under the remembered show. The second reviewer read the same. The sheet would show the same
+  names, since the remembered show is the plan's own identity. No test shows it and nothing was changed. Why it matters:
+  it would be the wrong names of the review's fault on a rarer path, with no hold. The choice: leave it; or settle it by
+  a test and fix it if the test shows it. Recommended: later work, with the test first. The owner's ruling: not yet
+  ruled on.
+
+## The whole-branch review (2026-12-25)
+
+One reviewer read the whole branch before the push (T45-E17). Its verdict: ready to merge with fixes, with no
+Critical finding, two Important and six Minor.
+
+- **The episode name under another show (Important; fixed, `bc71a08e`).** F2's fix kept a title's episode name whenever
+  the owner named the title as it stood. It did not look at the show. On a disc that TheDiscDB mapped to one show, an
+  answer naming another show would have filed the titles under the new show with the first show's episode names, while
+  the sheet showed other names. An answer with the show alone did the same; that part is older than this pull request.
+  Now a plan made again keeps an episode's name only while its TMDb identity is the same. Under another identity the
+  episode keeps its season and numbers and is filed with the name the sheet shows. The tests came first: four at plan
+  level, and two whole jobs on the stand-in whose filed names equal their sheet's. No job of the run was given another
+  show, so no item of the run was on this path (T45-E19, T45-E20).
+- **The time of the repeated rips (Important; corrected in these notes).** The draft of F11 said about 24 minutes. The
+  job's record gives about 12.
+- **The small points.** The rule above is now a sentence of the spec's 8.9. Two comments of the chapter check say what
+  the check does since `1d1d3418`, and the index guard has a test for a `3307` or `3308` line with no number
+  (`1cef99e0`). Two further lines were judged able to stay: the two readers of `MSG:3309`, and a `MSG` line of fewer
+  than four fields, which fails safe.
+- **The fix was reviewed again,** by a second reviewer on the two commits alone: every finding is addressed, and the fix
+  broke nothing.
+- **Seen while fixing, and left:** F16 above, and three consequences of the rule that are listed under "Known limits".
+
 ## Open with the owner
 
-Marking the pull request ready for review. One point was not put to the owner: F8's second, an answer that keeps a
-track and labels it a commentary. T45-E17 and T45-E18 are not ruled on. Everything else was answered on 2026-12-25
-(see "The owner's words").
+Marking the pull request ready for review. Not ruled on: F16; the narrowing of F2's fix by the whole-branch review;
+T45-E17 to T45-E20. One point was not put to the owner: F8's second, an answer that keeps a track and labels it a
+commentary. Everything else was answered on 2026-12-25 (see "The owner's words").
 
 ## Known limits
 
@@ -526,6 +572,13 @@ track and labels it a commentary. T45-E17 and T45-E18 are not ruled on. Everythi
   check, so no job is held by it.
 - **Two readers of `MSG:3309` take its names from different parameters.** On the real lines both agree. Left as it is.
 - **A title answered as not wanted is not compared.** Its `decide.json` is removed with the answer.
+- **Under another show, names follow the sheet and do not come back.** A two-episode file then has no name, as on a disc
+  no database maps. A plan with no TMDb identity counts as another identity once the owner gives one. After an answer to
+  another show is decided, answering the first show again gives TMDb's names, because the saved plan no longer holds
+  TheDiscDB's.
+- **A held mapped job given another show has no test of its own.** The two whole-job tests answer a filed mapped job,
+  since the stand-in's mapped disc files by itself. A held job's approval runs the same decision.
+- **The installed build does not have the review's fix.** The mini PC runs the zip of `2967c083`.
 
 ## What happened besides
 
@@ -565,14 +618,14 @@ stays 30, and the library roots stay the test library's.
 - **Not tied to a phase,** each a small change with its test first: a separator in a two-episode file's name (F6); a
   change after filing files only the titles whose result differs (F9); each stopped run of the index guard keeps its
   output (F14); the disc-name cleaning drops a trailing format phrase and its trademark sign (F15). Also the design's
-  "no phase yet" items (part 18).
+  "no phase yet" items (part 18). F16 waits for the owner's ruling.
 
 ## Tests
 
-The whole run on the Mac, for the first three rows, with the plan's command (`cargo test --workspace --exclude
-lazymkv-ocr --locked --offline --no-fail-fast -- --skip real_mkvmerge --test-threads=2`). The fourth ran `cargo test
---workspace --locked --offline --no-fail-fast -- --test-threads=2`, without the two exclusions, so its count is not
-one to one with the others.
+The whole run on the Mac, for the first three rows and the fifth, with the plan's command (`cargo test --workspace
+--exclude lazymkv-ocr --locked --offline --no-fail-fast -- --skip real_mkvmerge --test-threads=2`). The fourth ran
+`cargo test --workspace --locked --offline --no-fail-fast -- --test-threads=2`, without the two exclusions, so its
+count is not one to one with the others.
 
 | Stage | Passed | Failed | Ignored |
 |---|---|---|---|
@@ -580,6 +633,7 @@ one to one with the others.
 | Task 1, `7c7c79bc` | 5548 | 0 | 6 |
 | The first build, `c6e57d72` | 5551 | 0 | 6 |
 | The third build, `2967c083` (the wider command) | 5602 | 0 | 6 |
+| The review's fixes, `1cef99e0` | 5571 | 0 | 6 |
 
 On the second build, `1d1d3418`, only three crates were run on the Mac: `lazymkv-core` 2475 passed, `lazymkv-dev` 643
 and `lazymkv-engine` 508, with none failed. CI ran everything on it.
@@ -589,5 +643,8 @@ CI on `c6e57d72` (run 50677229804), each job's test steps together: Ubuntu 5604 
 systems.
 
 CI on `2967c083` (run 51661723922), the last head before these notes, counted the same way: Ubuntu 5618 passed, 0
-failed, 6 ignored; macOS 5568 passed, 0 failed, 6 ignored; Windows 5675 passed, 0 failed, 15 ignored. The commit of
-these notes comes after that head and changes documents only.
+failed, 6 ignored; macOS 5568 passed, 0 failed, 6 ignored; Windows 5675 passed, 0 failed, 15 ignored.
+
+After that head come these notes (`b7a9fc33`), the review's two commits (`bc71a08e` and `1cef99e0`), which add six
+tests and one case, and the notes' closing commit. CI's counts on that head are added by one more commit of documents
+when its run has ended.
