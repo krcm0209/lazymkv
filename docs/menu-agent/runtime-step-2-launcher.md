@@ -92,8 +92,8 @@ one was built anew:
 `containment`, `java` and `try` take `--station MODE`: with `new` every launch must make its station; with `joined`
 every launch must join one that another program holds; with `held` the table itself holds the station, as a
 Chromium-based program does, from before the first launch until after the last, and every launch must join it. A table
-whose launches do not fit its mode exits 1; the try judges nothing by it. In a run with a mode, a raw file without its
-end record fails too.
+whose launches do not fit its mode exits 1; the try judges nothing by it. A run whose own raw file lacks its end
+record fails; `judge` asks for that record only when the file names a mode.
 
 **The end of the `TABLE` line,** after `elevated=`:
 
@@ -509,7 +509,8 @@ archives of the first table, and the Java table's host and class.
 
 A later change to any file the first digest covers is a launcher that this proof does not speak for: the design asks
 for the containment table, the Java table and the first disc's replays again before a release (RR-5). The change of
-2026-12-24 was such a change, and the proof of 2026-12-25 is that repetition.
+2026-12-24 was such a change, and the proof of 2026-12-25 is that repetition, with the first disc's entries played
+once each instead of three times (MR2-E84).
 
 S4 to S9, next, are the proof of the earlier launcher. The changed one's follows them.
 
@@ -653,15 +654,16 @@ S9, the teardown, has its own section below.
 
 The shell row had been built anew and needed a machine with a desktop session. So the two tables were to run again
 with the earlier launcher's proven files and the new probe and table. The set-up passed. Then every contained launch
-of the first table failed, 89 of 89:
+of the first table that got as far as the station failed, 89 of 89 in the first 45 minutes and 93 when the table was
+stopped:
 
 ```text
 SBRUN rc=70 cause=setup call=CreateWindowStationW error=183 seconds=0.0
 ```
 
-Each failed only after the launcher's wait of 30 s, so 89 rows took 45 minutes, where the whole table took 4, and the
-table was stopped. A rip of the engine's had started 17 minutes into it, and the table ran beside it for 31 minutes:
-the machine was looked at only before a run. The later runs watched for a rip and would have stopped themselves.
+Each failed only after the launcher's wait of 30 s, so 89 rows took 45 minutes, where the whole table took 4. A rip of
+the engine's had started 17 minutes into it, and the table ran beside it for 31 minutes, until it was stopped: the
+machine was looked at only before a run. The later runs watched for a rip and would have stopped themselves.
 
 A Chromium-based browser was running. The owner closed it, and one more launch gave the same error: closing the
 browser's window did not free the name. The holder was then found by reading which process has which window station
@@ -785,13 +787,14 @@ left. The next try printed `TRY contained=yes station=new`.
 - **On a joined station the contained program holds what that station's own list gives it, too.** The launcher's entry
   is the same on both kinds, yet the program held 0x00020127 on a joined station against 0x00020123 on a made one. The
   difference, 0x0004, is the station's clipboard right, and it comes from the holder's list. There its open of the
-  clipboard succeeds and shows no format and no data; on a made station the open is refused. The row `clip` counts
+  clipboard succeeds and shows no format and no data; on a made station the open is refused (the changed launcher's;
+  on the earlier one's, whose entry gave all access, the open succeeded and showed no data). The row `clip` counts
   both as blocked. A window station has a clipboard of its own, apart from the desktop session's, and the job has a
   limit on the clipboard; which of the two keeps the data away, the row does not tell.
-- **The shell says yes to a contained caller and starts nothing that was found.** In every run with the new row, on
-  the hosted runner and on the Windows machine, the shell answered yes for `cmd.exe`, for the probe and for a program
-  that does not exist. No process handle came back, and neither file was there, at once or at the table's end. Outside
-  the containment both programs ran, and the missing one was refused with error 2.
+- **The shell says yes to a contained caller and starts nothing that was found.** In every run in which the new row's
+  contained step started, on the hosted runner and on the Windows machine, the shell answered yes for `cmd.exe`, for
+  the probe and for a program that does not exist. No process handle came back, and neither file was there, at once or
+  at the table's end. Outside the containment both programs ran, and the missing one was refused with error 2.
 - **`userenv.dll` is not on Windows' known-DLL list; `shell32.dll`, the new import, is.** So Windows looks for the
   first in the launcher's own folder before its own (see "Known limits").
 - **The launcher's file is not the same from run to run.** Three CI runs with the same inputs' digest `c4a59e6b...`
@@ -904,6 +907,10 @@ B-M2; the others stand. "From memory" marks what rests on knowledge of Windows a
   nothing starts (`CreateFileW`).
 - **The launcher's time outside its own cap** (B-M2): about 30 s to end the job and the process, and the sweep and the
   removals, which have no bound and grow with every session that is kept. It no longer waits for a station.
+- **A join can fail, and then nothing starts.** The holder's list may not give the user the access that the join asks
+  for (`CreateWindowStationW_join`), the station may have no list at all (`station_null_dacl`), or the entries may not
+  be there when the list is read again (`station_entries`). The browser that was seen gave none of these; no
+  other program's station was tried.
 - **The entries on a joined station stay** as long as that station lives: at most one for the user and one for the
   container. Taking them off would be one more write on another program's station. The write is not atomic: the list
   is read and written whole, so an entry that another program adds in between is lost.
@@ -992,8 +999,9 @@ C's critical finding and D's are the same one, and some of the others overlap to
 `c4a59e6b1a180f97a69cce08f486e3336218c69144d4b3c2b5cfbdd1d7f95134` and the menu runtime's
 `62f2a6b80b28c53a09771c8c18b501bf6b1f2f00ebbcbfba6f082f5057676131`.
 
-**The kept runs, judged again.** The new judge read the six kept raw files, the four of the Windows machine and the two
-of the hosted runner on `d445b3d`. **No row's verdict changed,** and all six `TABLE` lines equal the kept ones:
+**The kept runs, judged again.** The judge of `5af2e15` read the six kept raw files, the four of the Windows machine
+and the two of the hosted runner on `d445b3d`. **No row's verdict changed,** and all six `TABLE` lines equal the kept
+ones:
 
 | Kept run | Pass, fail, no control, report, skip | Judged with | Exit code |
 |---|---|---|---|
@@ -1006,6 +1014,12 @@ of the hosted runner on `d445b3d`. **No row's verdict changed,** and all six `TA
 
 Only words differ: `want=65`, `clip`'s `n=`, and what a skipped row lacked. Without a list the hosted containment run
 exits 1, as it now must.
+
+**The judge on the branch fails the three containment files of that table,** with exit code 1. They were written
+before the rows of 2026-12-23 and 2026-12-24, so they hold no line for `winsta.own_rights`, `lock.user_busy` and
+`broker.shell_late`, and not the new fields of `broker.shell`. These four rows fail in each file, and no other does:
+110 passed and 4 failed in the first pair, 111 and 4 in the second, 99 and 4 on the hosted runner. The three Java
+files keep their verdicts and exit code 0.
 
 **What the Windows machine's proof covers after the fixes:**
 
@@ -1302,7 +1316,8 @@ the decision "Change the launcher inside PR 81" and a yes to each push, download
 
 ## The teardown (S9)
 
-On 2026-12-23, on the owner's "Yes, tear down", to a question that named each deletion. This was the earlier launcher's staging.
+On 2026-12-23, on the owner's "Yes, tear down", to a question that named each deletion. This was the earlier
+launcher's staging.
 
 1. **The logs first.** Every output still on the machine was listed with its size and SHA-256 and compared with the
    fetched copies: 1,121 files, 1,065 of them the 355 sessions' logs. The first pass found 1,120 equal copies and the
@@ -1344,8 +1359,9 @@ deleted, and the machine was read clean.
   set-up prints it, and the engine derives it itself.
 - **The set-up and the removal take the work folder.** Removing that folder is `lazymkvctl`'s. A caller takes every
   line but the `ok` one as a failure (MR2-E14).
-- **A launch no longer waits for a station** (MR2-E72). It makes one or joins one at once, so a browser in the same
-  sign-in is no reason for a failed session.
+- **A launch no longer waits for a station** (MR2-E72). It makes one or joins one at once, so the browser that was
+  seen is no longer a reason for a failed session. A holder whose station the launcher cannot join still is one:
+  `CreateWindowStationW_join`, `station_null_dacl` or `station_entries` (see "Known limits").
 - **The line's last word, `station=new` or `station=joined`,** is worth keeping by the runner. Today it passes over
   the word, so no session says which way it went (MR2-E86).
 - **The entries on a joined station stay** until that station ends, at most two. No command takes them off.
