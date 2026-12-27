@@ -275,9 +275,9 @@ Each with what it costs if wrong. Rulings made while building are MR3-E1 onwards
   folder rules, and answers as the launcher's notes say. Its v1 behaviour and tests do not change. Cost: the
   stand-in's v2 answers are a copy of the notes; a change of the launcher's must be made twice.
 - **MR3-R25. Nothing the launcher's digest covers is touched:** nothing under `crates/menu-launch/`, not the root
-  `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` or `.cargo/config.toml`. The digest is
-  `74064ab91460e912f12438f5863962ac196274d3b5464e494b30e3c2bce74e60` before and after (Task 13 checks it). Names
-  the launcher owns (`lazymkv.menu`, `lazymkv-menu-launch.lock`) are repeated as constants and held equal by tests
+  `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` or `.cargo/config.toml`. The digest is `main`'s, before and
+  after: `ce18a56e8381a299b4abbf16cf4d63b1fd8bc37bd89603ad74d164b157ec9123` since pull request 84 moved
+  `windows-sys` (it was `74064ab9...4e60` when this plan was written). Task 13 checks it. Names the launcher owns (`lazymkv.menu`, `lazymkv-menu-launch.lock`) are repeated as constants and held equal by tests
   that read the launcher's source text. Cost: two names written twice.
 - **MR3-R26. The documents say what is true after this step,** not after step 5. "lazymkv ships none" in
   `agent-harness.md` becomes: a tree that carries a runtime beside the engine needs no setting, and until a release
