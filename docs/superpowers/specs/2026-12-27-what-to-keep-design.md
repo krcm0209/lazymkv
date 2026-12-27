@@ -1,7 +1,7 @@
 # What to keep: the user's choices, and the passes they make needless
 
 Date: 2026-12-27.
-Status: draft, for the owner. Nothing is built. A fresh reviewer has checked it against the code in two rounds; the findings are worked in, and no reason for leaving something out is missing from part 5. The open points are in part 15 (KO-1 to KO-8), the designer's own calls in part 16 (KC-1 to KC-28).
+Status: the owner accepted all eight recommendations of part 15 on 2026-12-27. Nothing is built. A fresh reviewer has checked it against the code in two rounds; the findings are worked in, and no reason for leaving something out is missing from part 5. The answered points are in part 15 (KO-1 to KO-8), the designer's own calls in part 16 (KC-1 to KC-28), not ruled on one by one.
 
 "The spec" is `docs/superpowers/specs/2026-10-04-lazymkv-design.md`. This document works out its D24 and section 13.1 (the choices) and PU-8 of its section 16.1 (skipped passes, expected times). "The agent mode design" is `docs/superpowers/specs/2026-12-04-menu-agent-mode-design.md`.
 
@@ -383,9 +383,9 @@ Where a reason is not raised, its note is kept, so the sheet of a job held for s
 
 ### 9.7 Installations that have ripped before
 
-Proposed: they wait as a new one does (KO-1). The owner's is the only one, since there has been no release. The other way, today's rules until the user has looked, would let one installation run on a taste nobody was asked about.
+They wait as a new one does (KO-1). The owner's is the only one, since there has been no release. The other way, today's rules until the user has looked, would let one installation run on a taste nobody was asked about.
 
-**A question that a later version adds** (KO-4). Each question carries the number of the set it came with, and what lazymkv did before it existed. Proposed: a user who had answered everything is not stopped. What the new question governs stays as it was before the update until it is answered, and lazymkv says so, once as a notification and always in status. Nothing changes behind the user's back. With `scope: "everything"` it is answered already, and lazymkv says what it now keeps in addition.
+**A question that a later version adds** (KO-4). Each question carries the number of the set it came with, and what lazymkv did before it existed. A user who had answered everything is not stopped. What the new question governs stays as it was before the update until it is answered, and lazymkv says so, once as a notification and always in status. Nothing changes behind the user's back. With `scope: "everything"` it is answered already, and lazymkv says what it now keeps in addition.
 
 ## 10. Passes that can change nothing are skipped (PU-8)
 
@@ -492,9 +492,9 @@ Applied by the pull request that builds each part.
 | The spec, 13.1 | points to this document; its table gains `first_subtitles` |
 | The agent mode design, AM-3, 8.4, 8.8, 9 | a role drops a track only when the answer says so; no agent is started when its map can change nothing; the player's languages |
 
-## 15. Open points for the owner
+## 15. The owner's answers
 
-Each has a recommendation.
+The owner accepted all eight recommendations on 2026-12-27 ("Accept all eight"). Each point stands as it was put, and its recommendation is now the rule. Of KO-8, the reading itself is still to come.
 
 - **KO-1. Your own installation.** It waits until you have answered, as a new one does, or it goes on with today's rules until you have looked. *Recommended: it waits. You are the first to use the questions for real, and it takes one sitting.*
 - **KO-2. Subtitles in other languages.** A track is left out only when the disc or TheDiscDB says what it is, so some users get a few too many; or 8.7's rules on counts and timing also drop there, unmeasured. *Recommended: only on the disc's or the database's word.*
