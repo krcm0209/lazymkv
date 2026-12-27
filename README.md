@@ -14,8 +14,8 @@ through, and the disc comes out by itself when it is done.
 
 > [!NOTE]
 > **lazymkv is pre-release software.** Films on UHD and Blu-ray discs work from start to finish today, driven from the
-> command line on Windows. TV episodes are only partly built, and a desktop app and a ready-made download are still
-> to come. See
+> command line on Windows. So do TV discs, with your answers where no database maps the disc. A desktop app and a
+> ready-made download are still to come. See
 > [What works today](#what-works-today).
 
 ## Why lazymkv
@@ -132,7 +132,7 @@ name you type; this is tested on stand-in discs only.
 |---|---|
 | Films on UHD and Blu-ray | **Working.** Proven on real discs from insertion to a filed film, including a disc with two cuts, a disc TheDiscDB did not know and a network cable pulled mid-rip. |
 | DVD films | **Built, less proven.** DVDs go through the same steps, but none has been through a full acceptance run yet. |
-| TV discs | **Partly built, proven on one real disc.** A TV disc that TheDiscDB knows is filed episode by episode into `tv_root`; this is tested on stand-in discs only, not yet on a real one. Any other TV disc is recognised and ripped, then held with a sheet that suggests an episode for each title, and a title that looks like a special feature as not wanted; you confirm the show, the season and the episodes with `lazymkvctl review`, and it is filed. One real disc has been filed this way so far. A TV disc where lazymkv finds no title it can plan is copied whole instead and answered on the same kind of sheet, and only the titles you name are extracted; this is tested on stand-in discs only, and a DVD is never copied. |
+| TV discs | **Working, proven on four real discs.** A TV disc that TheDiscDB knows is filed episode by episode into `tv_root`; proven on one Blu-ray and one UHD. Any other TV disc is recognised and ripped, then held with a sheet that suggests an episode for each title, and a title that looks like a special feature as not wanted; you confirm the show, the season and the episodes with `lazymkvctl review`, and it is filed; proven on the two UHD discs of one season. Changing an episode's number after filing is proven on a real disc too. **Tested on stand-in discs only:** two discs of a season ripped before you review either, a DVD season, a disc with a play-all title and no single episodes, two shows on one disc, and a TV disc where lazymkv finds no title it can plan, which is copied whole instead and answered on the same kind of sheet, with only the titles you name extracted (a DVD is never copied). |
 | Desktop app | **Not yet.** Everything is done with `lazymkvctl`. |
 | Download | **Not yet.** No release has been published; you build the release zip yourself (below). |
 | Start at sign-in | **Not yet**, except through `scripts/engine-task.ps1`, which is written for the maintainer's machine ([Scripts you can ignore](CONTRIBUTING.md#scripts-you-can-ignore)). You start the engine after signing in. |

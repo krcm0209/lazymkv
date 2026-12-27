@@ -31,7 +31,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use lazymkv_clients::{
-    dischash_url, discid_url, search_url, HttpTransport, OfflineTransport, RecordedTransport, DISCDB, TMDB,
+    dischash_url, discid_url, record_url, search_url, HttpTransport, OfflineTransport, RecordedTransport, DISCDB, TMDB,
 };
 use lazymkv_core::disc::bdmt_name;
 use lazymkv_core::fingerprint::content_hash;
@@ -39,7 +39,7 @@ use lazymkv_core::ipc::Notification;
 use lazymkv_core::job::{Action, Event, Tool};
 use lazymkv_core::lookup::discdb::parse_dischash;
 use lazymkv_core::lookup::name::disc_name;
-use lazymkv_core::lookup::tmdb::TmdbKind;
+use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::record::{JobRecord, Transition, TuningCopy};
 use lazymkv_core::snapshot::{disc_meta, unit_key_file};
 use lazymkv_core::testsupport::{default_profile_xml, ustar_build};
@@ -654,7 +654,8 @@ impl Harness {
             defaults["tv_root"] = Value::String(folders.shows.display().to_string());
         }
         let lookups_wait = Arc::new(AtomicBool::new(true));
-        let lookup_urls: SharedUrls = Arc::new(Mutex::new(WaitedUrls { scenario: urls, discs: BTreeMap::new() }));
+        let waited = WaitedUrls { scenario: urls, discs: BTreeMap::new(), records: BTreeSet::new() };
+        let lookup_urls: SharedUrls = Arc::new(Mutex::new(waited));
         let spawn_hooks = SpawnHooks::default();
         let spawns = Arc::new(Mutex::new(Vec::new()));
         let guard = TestGuard {
@@ -1030,10 +1031,24 @@ impl Harness {
     /// answers `search_body` with 200. A scan of `disc` then waits for the status lines of these lookups in place of
     /// the scenarios' (Ruling T4-R1). The record and seasons of what the search finds are for the test to answer, and
     /// unlike `answer_disc`'s the scan does not wait for their status lines (`tmdb <kind>/<id>`, `season-<n>`): a test
-    /// that reads a part of the plan made from them must wait for it itself. Def: phase 4 pull request 3.
+    /// that reads a part of the plan made from them must wait for it itself, or answer the record the first round asks
+    /// with `answer_record`. Def: phase 4 pull request 3.
     pub fn miss_disc(&self, disc: &str, search_body: &str) {
         let (fingerprint, urls, _) = self.record_disc(disc, (404, b""), search_body.as_bytes());
         lock(&self.lookup_urls).discs.insert(fingerprint, urls);
+    }
+
+    /// Records `body` as the 200 answer of `record`'s URL (`record_url`), and from then on every scan waits for that
+    /// record's status line, `tmdb <kind>/<id>`, as well (Ruling T4-R1). It is for a record a job's first round asks
+    /// that no scenario's `http.json` holds, such as the film a search lists before the show. Answered through `http()`
+    /// alone, the scan could start between the search's line and the record's `000` line, with the round still
+    /// holding the book; Plan then counts the book empty (R23.1), names no show and writes no sessions.json, which
+    /// the Windows runs met (phase 4 pull request 5). A scan of a job whose round never asks `record` waits out the
+    /// cap. Def: phase 4 pull request 5.
+    pub fn answer_record(&self, record: TmdbIdentity, body: &[u8]) {
+        self.deliver();
+        self.http.answer(&record_url(record), 200, body);
+        lock(&self.lookup_urls).records.insert(format!("tmdb {}/{}", record.kind.as_str(), record.id));
     }
 
     /// `answer_disc`'s and `miss_disc`'s recording: `disc`'s fingerprint URL answers `dischash`, its disc ID URL 404
@@ -2014,6 +2029,9 @@ struct WaitedUrls {
     scenario: LookupUrls,
     /// A disc's own, by its fingerprint.
     discs: BTreeMap<String, LookupUrls>,
+    /// The status keys (`tmdb <kind>/<id>`) of the records `Harness::answer_record` answered, which every scan waits
+    /// for as well.
+    records: BTreeSet<String>,
 }
 
 /// The `WaitedUrls` the harness and its `TestGuard` share.
@@ -2021,12 +2039,15 @@ type SharedUrls = Arc<Mutex<WaitedUrls>>;
 
 impl WaitedUrls {
     /// The URLs a scan in the job folder `folder` waits for: the disc's own when its `meta.json` names a fingerprint
-    /// `answer_disc` gave, else the scenarios'.
+    /// `answer_disc` gave, else the scenarios', and with either the `records` a test answered itself.
     fn of_job(&self, folder: &Path) -> LookupUrls {
         let meta = fs::read(folder.join("meta.json")).ok();
         let meta: Option<Value> = meta.and_then(|bytes| serde_json::from_slice(&bytes).ok());
         let fingerprint = meta.as_ref().and_then(|meta| meta["fingerprint"].as_str());
-        fingerprint.and_then(|fingerprint| self.discs.get(fingerprint)).unwrap_or(&self.scenario).clone()
+        let own = fingerprint.and_then(|fingerprint| self.discs.get(fingerprint));
+        let mut urls = own.unwrap_or(&self.scenario).clone();
+        urls.keys.extend(self.records.iter().cloned());
+        urls
     }
 }
 
@@ -2206,8 +2227,41 @@ fn merge_settings(defaults: &mut Value, given: Value) {
 
 #[cfg(test)]
 mod tests {
-    use super::{answered, lookup_urls_by_kind};
+    use super::{answered, lookup_urls_by_kind, LookupUrls, WaitedUrls};
     use lazymkv_core::testsupport::Scratch;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    /// A record a test answered itself (`Harness::answer_record`) is in no scenario's `http.json`, and the round asks
+    /// it after the search. A scan waits for its line too, with the scenarios' lookups and with a disc's own, so it
+    /// does not start in the gap between the search's line and the record's `000` line while the round still holds
+    /// the book (phase 4 pull request 5).
+    #[test]
+    fn a_scan_waits_for_the_line_of_a_record_a_test_answered_itself() {
+        let keys = |keys: &[&str]| keys.iter().map(|key| key.to_string()).collect();
+        let lookups = |named: &[&str]| LookupUrls { keys: keys(named), searches: 1 };
+        let waited = WaitedUrls {
+            scenario: lookups(&["dischash"]),
+            discs: BTreeMap::from([("AB12".to_string(), lookups(&["dischash", "discid"]))]),
+            records: BTreeSet::from(["tmdb movie/900209".to_string()]),
+        };
+        let scratch = Scratch::new("guard-record");
+        let status = scratch.0.join("lookup-status.txt");
+        let case = |urls: &LookupUrls, text: &str| {
+            std::fs::write(&status, text).unwrap();
+            answered(&status, urls)
+        };
+        let scenario = waited.of_job(&scratch.0);
+        assert_eq!(scenario.keys.iter().map(String::as_str).collect::<Vec<_>>(), ["dischash", "tmdb movie/900209"]);
+        assert!(!case(&scenario, "dischash 404\nsearch 200\n"), "the search is answered and the record not yet asked");
+        assert!(!case(&scenario, "dischash 404\nsearch 200\ntmdb movie/900209 000\n"));
+        assert!(case(&scenario, "dischash 404\nsearch 200\ntmdb movie/900209 200\n"));
+        std::fs::write(scratch.0.join("meta.json"), r#"{"fingerprint": "AB12"}"#).unwrap();
+        let disc = waited.of_job(&scratch.0);
+        let wanted: Vec<&str> = disc.keys.iter().map(String::as_str).collect();
+        assert_eq!(wanted, ["dischash", "discid", "tmdb movie/900209"]);
+        assert!(!case(&disc, "dischash 404\ndiscid 404\nsearch 200\n"));
+        assert!(case(&disc, "dischash 404\ndiscid 404\nsearch 200\ntmdb movie/900209 200\n"));
+    }
 
     #[test]
     fn the_guard_wants_a_line_of_each_lookup_urls_kind_and_ignores_webhooks() {

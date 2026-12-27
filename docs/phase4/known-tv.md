@@ -551,6 +551,9 @@ Pull request 5 (real discs, design part 15.2): what this pull request could not 
 on the share and the twelve checks on the mini PC, a real season answer read by the `episode_unlisted` check, and
 `compare-job` on a filed TV job with its `sessions.json`.
 
+2026-12-25: pull request 5 did all three on real discs. The twelve checks were ok, `episode_unlisted` read a real season
+and was not raised, and `compare-job` found no difference on each filed TV job (`docs/phase4/acceptance.md`).
+
 ### Follow-ups outside this pull request
 
 - **A replay's disc name.** The engine takes a disc's name from the volume label in `meta.json`; a replay takes it

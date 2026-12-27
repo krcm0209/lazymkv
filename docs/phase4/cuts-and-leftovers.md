@@ -773,6 +773,10 @@ Pull request 5 is the acceptance on real discs (design part 15.2):
 - **The owner's word on new sentences**, if wanted: a warning of the missing Shows folder at a copy hold (T44-E4), and
   a line naming the second hold of the one-line form (T44-E8).
 
+2026-12-25: pull request 5 filed item 4's disc as a film, by TheDiscDB's record. The cut proposal and a TV disc copied
+whole stay on recorded scans and stand-ins, since no disc of the run was one. On the two new sentences the owner said
+"Neither (Recommended)", so both stay known limits (`docs/phase4/acceptance.md`).
+
 ### Follow-ups outside this pull request
 
 - **A test that depends on the process ID.**
