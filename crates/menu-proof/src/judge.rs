@@ -876,11 +876,20 @@ fn judge_row(row: &Row, parts: &Parts, ctx: &Ctx) -> (String, String, Status) {
             // the launcher cannot walk the folder, so its line may be a failed revocation and the program's answer is
             // not read then: that it made the folder is said by its exit code, held in that line as `program_rc=0`
             // (`ran=1` never stands without one)
-            ctok = format!("{ctok}+made={}", c.tok);
-            let made = (c.ran && c.is("ok")) || c.sb("program_rc") == Some("0");
+            let program_rc = c.sb("program_rc");
+            let made = (c.ran && c.is("ok")) || program_rc == Some("0");
+            // any other code is shown: the rest of the line reads like that of a row that passed
+            let ended = program_rc.filter(|&rc| rc != "0").map_or(String::new(), |rc| format!("/program_rc={rc}"));
+            ctok = format!("{ctok}+made={}{ended}", c.tok);
             let clear = seen(row, parts, "clear");
             let way = clear.x("x").filter(|_| clear.is("ok"));
-            let tok = way.map_or(clear.tok.clone(), |w| format!("{}/x={w}", clear.tok));
+            let mut tok = way.map_or(clear.tok.clone(), |w| format!("{}/x={w}", clear.tok));
+            // each way that failed, with its code
+            for word in ["plain", "list", "named", "raised"] {
+                if let Some(code) = clear.x(word) {
+                    tok.push_str(&format!("/{word}={code}"));
+                }
+            }
             got = format!("{tok}/revoke={}", c.sb("revoke").unwrap_or("-"));
             // `raised` is a removal too, but one that a user without raised rights cannot do
             pass_if(made && matches!(way, Some("plain" | "list" | "named")))
@@ -1516,6 +1525,9 @@ mod tests {
         assert_eq!((v.got.as_str(), v.status), ("error/577", Fail));
         // a step before the load is no refusal of the image
         assert_eq!(row("error 5 q=make", "ok 0").status, Fail);
+        // nor is a file that may not be opened to run it: the ban on loading was not tried
+        assert_eq!(row("error 5 q=run", "ok 0").status, Fail);
+        assert_eq!(row("refused 5", "error 5 q=run").status, NoControl);
     }
 
     /// The launcher's line after a program that ended well and left a folder the launcher could not walk.
@@ -1539,6 +1551,10 @@ mod tests {
                 assert_eq!((v.got, v.status), (format!("ok/x={way}/revoke=-"), Pass), "{id}");
                 assert_eq!(v.control, "none+made=ok", "{id}");
             }
+            // the ways that failed before are shown with their codes
+            let after = "ok 0 x=named plain=5 list=32";
+            let v = own_folder(id, launched(NOT_WALKED, FileState::Present), after);
+            assert_eq!((v.got.as_str(), v.status), ("ok/x=named/plain=5/list=32/revoke=failed", Pass), "{id}");
         }
     }
 
@@ -1546,12 +1562,16 @@ mod tests {
     fn an_own_folder_that_needs_raised_rights_or_stays_fails() {
         for id in OWN_FOLDERS {
             let clear = |line: &str| own_folder(id, launched(NOT_WALKED, FileState::Present), line);
-            let v = clear("ok 0 x=raised");
-            assert_eq!((v.got.as_str(), v.status), ("ok/x=raised/revoke=failed", Fail), "{id}");
-            let v = clear("refused 5");
-            assert_eq!((v.got.as_str(), v.status), ("refused/revoke=failed", Fail), "{id}");
-            let v = clear("error 145");
-            assert_eq!((v.got.as_str(), v.status), ("error/145/revoke=failed", Fail), "{id}");
+            let v = clear("ok 0 x=raised plain=5 list=5 named=5");
+            let got = "ok/x=raised/plain=5/list=5/named=5/revoke=failed";
+            assert_eq!((v.got.as_str(), v.status), (got, Fail), "{id}");
+            let v = clear("refused 5 plain=5 list=5 named=5");
+            assert_eq!((v.got.as_str(), v.status), ("refused/plain=5/list=5/named=5/revoke=failed", Fail), "{id}");
+            let v = clear("error 1300 plain=5 list=5 named=145 raised=1300");
+            let got = "error/1300/plain=5/list=5/named=145/raised=1300/revoke=failed";
+            assert_eq!((v.got.as_str(), v.status), (got, Fail), "{id}");
+            let v = clear("error 145 q=other plain=5");
+            assert_eq!((v.got.as_str(), v.status), ("error/145/plain=5/revoke=failed", Fail), "{id}");
             // a yes without its way, or with a word that is none of the four
             for odd in ["ok 0", "ok 0 x=", "ok 0 x=other", "ok 0 way=plain"] {
                 assert_eq!(clear(odd).status, Fail, "{id}: {odd}");
@@ -1564,7 +1584,6 @@ mod tests {
     #[test]
     fn an_own_folder_that_was_never_made_fails_whatever_the_removal_says() {
         let never = "SBRUN rc=70 cause=setup call=CreateProcessW error=5 seconds=0.0 peak_mb=0 left=0";
-        let failed = NOT_WALKED.replace("program_rc=0", "program_rc=4");
         for id in OWN_FOLDERS {
             for clear in ["error 2", "ok 0 x=plain"] {
                 assert_eq!(own_folder(id, launched(never, FileState::Absent), clear).status, Fail, "{id}: {clear}");
@@ -1572,7 +1591,19 @@ mod tests {
                 assert_eq!(own_folder(id, launched(&swept, FileState::Absent), clear).status, Fail, "{id}: {clear}");
                 // the program ran and said that it could not make it
                 assert_eq!(own_folder(id, ran("PROBE make error 5 q=make"), clear).status, Fail, "{id}: {clear}");
-                assert_eq!(own_folder(id, launched(&failed, FileState::Present), clear).status, Fail, "{id}: {clear}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_folder_row_whose_program_did_not_end_well_says_with_which_code() {
+        // 4: the folder without its file; 72: the launcher ended the program, whose folder it could not measure
+        for (code, fields) in [("4", "program_rc=4"), ("72", "program_rc=72 ran=1")] {
+            let line = NOT_WALKED.replace("program_rc=0", fields);
+            for id in OWN_FOLDERS {
+                let v = own_folder(id, launched(&line, FileState::Present), "ok 0 x=named plain=5 list=5");
+                assert_eq!((v.got.as_str(), v.status), ("ok/x=named/plain=5/list=5/revoke=failed", Fail), "{id}");
+                assert_eq!(v.control, format!("none+made=setup/NtCreateFile_list/5/program_rc={code}"), "{id}");
             }
         }
     }

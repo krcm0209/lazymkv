@@ -7,8 +7,8 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{
     FreeLibrary, LocalFree, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_BAD_PATHNAME, ERROR_DIRECTORY,
     ERROR_DIR_NOT_EMPTY, ERROR_DISK_FULL, ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER,
-    ERROR_NOT_ENOUGH_MEMORY, ERROR_NO_MORE_FILES, ERROR_READ_FAULT, ERROR_SUCCESS, ERROR_WRITE_FAULT, GENERIC_READ,
-    GENERIC_WRITE, INVALID_HANDLE_VALUE,
+    ERROR_NOT_ENOUGH_MEMORY, ERROR_NO_MORE_FILES, ERROR_READ_FAULT, ERROR_SHARING_VIOLATION, ERROR_SUCCESS,
+    ERROR_WRITE_FAULT, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
@@ -23,7 +23,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FindFirstFileW, FindNextFileW, GetFileAttributesW, ReadFile, RemoveDirectoryW, SetEndOfFile,
     SetFileInformationByHandle, SetFilePointer, SetFilePointerEx, WriteFile, CREATE_ALWAYS, CREATE_NEW, FILE_ADD_FILE,
     FILE_ALLOCATION_INFO, FILE_ALL_ACCESS, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_BEGIN, FILE_CREATION_DISPOSITION, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_BEGIN, FILE_CREATION_DISPOSITION, FILE_EXECUTE, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY,
     FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_MODE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
     INVALID_FILE_ATTRIBUTES, INVALID_SET_FILE_POINTER, OPEN_EXISTING, READ_CONTROL, WIN32_FIND_DATAW, WRITE_DAC,
@@ -36,11 +36,11 @@ use windows_sys::Win32::System::SystemServices::{
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 
-use super::token::{self, Identities, Sid, TakeOwnership};
+use super::token::{self, Identities, Privilege, Sid};
 use super::{last_error, now_ms, or, same_ignoring_case, sleep_ms, z, Handle};
 use crate::probe::{
-    cleared, leads_down, Entry, Made, Report, Stop, Way, Who, ADD_RIGHTS, ALL_RIGHTS, LIST_RIGHT, OWN_LIST,
-    READ_RIGHTS,
+    cleared, leads_down, while_held, Entry, Made, Report, Stop, Way, Who, ADD_RIGHTS, ALL_RIGHTS, HELD, HELD_PAUSE_MS,
+    LIST_RIGHT, OWN_LIST, READ_RIGHTS,
 };
 
 /// One MiB.
@@ -62,6 +62,8 @@ const _: () = assert!(
         && LIST_RIGHT == FILE_LIST_DIRECTORY
         && ADD_RIGHTS == FILE_ADD_FILE | FILE_TRAVERSE | FILE_READ_ATTRIBUTES
 );
+/// So are the codes of a held step.
+const _: () = assert!(HELD[0] == ERROR_SHARING_VIOLATION && HELD[1] == ERROR_DIR_NOT_EMPTY);
 const SHARE_ALL: FILE_SHARE_MODE = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 
 /// `CreateFileW` of `path` (NUL-terminated) without a security descriptor or a template; the error code on failure.
@@ -547,8 +549,9 @@ pub(crate) fn make(path: &[u16], kind: Made) -> Report {
 }
 
 /// `ownimage FROM PATH`: copy the bytes of FROM into the new file PATH, whose list gives the user and the container
-/// every right, to run it among them, then load it as an image as `loadlib` does. A failure before the load is `error
-/// <code> q=read|user|list|make|write|close`, never a refusal.
+/// every right, to run it among them, open it once for running, then load it as an image as `loadlib` does. A failure
+/// before the load is `error <code> q=read|user|list|make|write|close|run`, never a refusal: `refused` speaks of the
+/// loading alone.
 pub(crate) fn ownimage(from: &[u16], path: &[u16]) -> Report {
     let source = match create(&z(from), GENERIC_READ, SHARE_ALL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL) {
         Ok(h) => h,
@@ -565,9 +568,13 @@ pub(crate) fn ownimage(from: &[u16], path: &[u16]) -> Report {
             write_all(to, bytes, ERROR_WRITE_FAULT).map_err(|e| Report::step(e, "write"))?;
         }
     };
-    match security(Some(OWN_LIST)).and_then(|s| new_file(path, &s, copy)) {
-        Ok(()) => load(&z(path)),
-        Err(report) => report,
+    if let Err(report) = security(Some(OWN_LIST)).and_then(|s| new_file(path, &s, copy)) {
+        return report;
+    }
+    let p = z(path);
+    match create(&p, FILE_EXECUTE, SHARE_ALL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL).and_then(Handle::close) {
+        Ok(()) => load(&p),
+        Err(e) => Report::step(e, "run"),
     }
 }
 
@@ -606,19 +613,41 @@ fn own_folder(path: &[u16], access: u32) -> Result<Handle, Stop> {
     checked(open_folder(path, access)?, path)
 }
 
+/// As `own_folder`, with a raised program's `privilege` on for the one call that opens the folder.
+fn own_folder_with(privilege: Privilege, path: &[u16], access: u32) -> Result<Handle, Stop> {
+    let folder = {
+        let _on = privilege.on().map_err(Stop::Next)?;
+        open_folder(path, access)?
+    };
+    checked(folder, path)
+}
+
 /// Deletes `f.txt` by its name (one already gone counts) and removes the emptied folder. Nothing is read, and nothing
-/// else in the folder is touched: one that holds more is not removed.
+/// else in the folder is touched: one that holds more is not removed. Each of the two is tried again for a short time
+/// while another program holds the file or the folder; the folder is looked at again before each new try.
+///
+/// A folder whose own list does not let the user delete it goes only when the user may delete what is in the folder
+/// above. Full control there holds that right, Modify does not: so it goes below `%LOCALAPPDATA%` and on the runner,
+/// and not in a folder that was made directly under `C:\`.
 fn remove_named(path: &[u16]) -> Result<(), Stop> {
-    match delete(&z(&only_file(path))) {
-        Ok(()) | Err(ERROR_FILE_NOT_FOUND) => {}
-        Err(e) => return Err(Stop::Next(e)),
-    }
-    let p = z(path);
-    // SAFETY: `p` is NUL-terminated.
-    if unsafe { RemoveDirectoryW(p.as_ptr()) } == 0 {
-        return Err(Stop::Next(last_error()));
-    }
-    Ok(())
+    let (file, folder) = (z(&only_file(path)), z(path));
+    let wait = || {
+        sleep_ms(HELD_PAUSE_MS);
+        own_folder(path, FILE_READ_ATTRIBUTES).map(drop)
+    };
+    let delete_file = || match delete(&file) {
+        Err(ERROR_FILE_NOT_FOUND) => Ok(()),
+        done => done,
+    };
+    while_held(delete_file, wait)?;
+    let remove_folder = || {
+        // SAFETY: `folder` is NUL-terminated.
+        if unsafe { RemoveDirectoryW(folder.as_ptr()) } == 0 {
+            return Err(last_error());
+        }
+        Ok(())
+    };
+    while_held(remove_folder, wait)
 }
 
 /// An ordinary removal, which reads the folder's names first. A name but `f.txt` ends `clear` with nothing deleted
@@ -705,27 +734,22 @@ fn write_security(folder: &Handle, what: OBJECT_SECURITY_INFORMATION, from: PSEC
     Ok(())
 }
 
-/// Sets the folder's list back to the one it would have got from the folder it is in.
-fn inherit(path: &[u16]) -> Result<(), Stop> {
-    let folder = own_folder(path, WRITE_DAC)?;
+/// Sets the list of `folder`, which was opened at `path` to change it and checked, back to the one it would have got
+/// from the folder it is in.
+fn inherit(folder: &Handle, path: &[u16]) -> Result<(), Stop> {
     let end = path.iter().rposition(|&u| u == u16::from(b'\\')).unwrap_or(0);
     let parent = z(path.get(..end).unwrap_or(path));
     // only read, and no link: it is a part of the path that was checked
     let parent = create(&parent, READ_CONTROL, SHARE_ALL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS);
     let parent = parent.and_then(|h| Descriptor::of(&h)).map_err(Stop::Next)?;
     let inherited = Inherited::within(&parent).map_err(Stop::Next)?;
-    write_security(&folder, DACL_SECURITY_INFORMATION, inherited.0)
+    write_security(folder, DACL_SECURITY_INFORMATION, inherited.0)
 }
 
-/// Makes Administrators the folder's owner. The privilege is on for the one call that opens the folder, which asks for
-/// nothing but the right to change the owner.
+/// Makes Administrators the folder's owner.
 fn take_ownership(path: &[u16]) -> Result<(), Stop> {
     let administrators = token::well_known(WinBuiltinAdministratorsSid).map_err(Stop::Next)?;
-    let folder = {
-        let _on = TakeOwnership::on().map_err(Stop::Next)?;
-        open_folder(path, WRITE_OWNER)?
-    };
-    let folder = checked(folder, path)?;
+    let folder = own_folder_with(Privilege::TakeOwnership, path, WRITE_OWNER)?;
     let mut descriptor = empty_descriptor().map_err(Stop::Next)?;
     let psd: PSECURITY_DESCRIPTOR = (&mut *descriptor as *mut SECURITY_DESCRIPTOR).cast();
     // SAFETY: the descriptor is initialised; the identity is valid and outlives every use of the descriptor.
@@ -735,9 +759,20 @@ fn take_ownership(path: &[u16]) -> Result<(), Stop> {
     write_security(&folder, OWNER_SECURITY_INFORMATION, psd)
 }
 
+/// The last way of `clear`: the ownership taken, the list set back, then an ordinary removal. To be the owner is not
+/// enough to open an `ownerless` folder for a new list. While its entry for the owner's rights counts, the owner may
+/// only read; without that entry nothing gives the user the right to wait on the folder (`SYNCHRONIZE`), which
+/// `CreateFileW` always asks for too. The privilege to restore gives both rights, and is on for that one open.
+fn remove_raised(path: &[u16]) -> Result<(), Stop> {
+    take_ownership(path)?;
+    inherit(&own_folder_with(Privilege::Restore, path, WRITE_DAC)?, path)?;
+    remove_listed(path)
+}
+
 /// `clear PATH`: remove a folder that `make` made, by the first of four ways that works (`probe::Way`), `x=` its word;
-/// when none does, the last way's code. PATH is spelled whole and lies below the working folder (compared as `env`
-/// compares, else `q=outside`); no way touches anything but that folder and its `f.txt`, and none follows a link.
+/// when none does, the last way's code; each way that failed is named with its own. PATH is spelled whole and lies
+/// below the working folder (compared as `env` compares, else `q=outside`); no way touches anything but that folder and
+/// its `f.txt`, and none follows a link.
 pub(crate) fn clear(path: &[u16]) -> Report {
     let cwd = match token::working_folder() {
         Ok(c) => c,
@@ -751,9 +786,12 @@ pub(crate) fn clear(path: &[u16]) -> Report {
         own_folder(path, FILE_READ_ATTRIBUTES)?;
         match way {
             Way::Plain => remove_listed(path),
-            Way::List => inherit(path).and_then(|()| remove_listed(path)),
+            Way::List => {
+                inherit(&own_folder(path, WRITE_DAC)?, path)?;
+                remove_listed(path)
+            }
             Way::Named => remove_named(path),
-            Way::Raised => take_ownership(path).and_then(|()| inherit(path)).and_then(|()| remove_listed(path)),
+            Way::Raised => remove_raised(path),
         }
     })
 }

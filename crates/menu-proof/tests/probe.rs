@@ -308,7 +308,10 @@ mod windows {
         assert_eq!(clear(&s.text(r"work\link\in")), error("161 q=link"));
         assert_eq!(clear(&s.text(r"work\file")), error("267 q=folder"));
         assert_eq!(clear(&s.text(r"work\full")), error("145 q=other"));
-        assert_eq!(clear(&s.text(r"work\none")), error("2"));
+        // nothing there: every way says so, the last one only in a raised run
+        let none = clear(&s.text(r"work\none"));
+        let ways = "2 plain=2 list=2 named=2";
+        assert!(none == error(ways) || none == error(&format!("{ways} raised=2")), "{none:?}");
         // everything is still there
         for file in files {
             assert!(s.at(file).is_file(), "{file}");

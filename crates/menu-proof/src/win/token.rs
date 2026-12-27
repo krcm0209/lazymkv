@@ -1,4 +1,4 @@
-//! What the process itself holds and is: its token and the identities in it, one privilege switched on for a moment, an
+//! What the process itself holds and is: its token and the identities in it, a privilege switched on for a moment, an
 //! environment variable, the working folder, the handles it was started with, its standard input, its mitigation
 //! policies, and a wait.
 
@@ -16,9 +16,10 @@ use windows_sys::Win32::Security::{
     GetTokenInformation, LookupPrivilegeValueW, TokenAppContainerSid, TokenCapabilities, TokenGroups,
     TokenIntegrityLevel, TokenIsAppContainer, TokenIsLessPrivilegedAppContainer, TokenPrivileges,
     TokenSecurityAttributes, TokenUser, WinBuiltinAdministratorsSid, WinCreatorOwnerRightsSid, LUID_AND_ATTRIBUTES,
-    PSID, SECURITY_APP_PACKAGE_AUTHORITY, SECURITY_MAX_SID_SIZE, SE_PRIVILEGE_ENABLED, SE_TAKE_OWNERSHIP_NAME,
-    SID_AND_ATTRIBUTES, TOKEN_ACCESS_MASK, TOKEN_ADJUST_PRIVILEGES, TOKEN_APPCONTAINER_INFORMATION, TOKEN_GROUPS,
-    TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER, WELL_KNOWN_SID_TYPE,
+    PSID, SECURITY_APP_PACKAGE_AUTHORITY, SECURITY_MAX_SID_SIZE, SE_PRIVILEGE_ENABLED, SE_RESTORE_NAME,
+    SE_TAKE_OWNERSHIP_NAME, SID_AND_ATTRIBUTES, TOKEN_ACCESS_MASK, TOKEN_ADJUST_PRIVILEGES,
+    TOKEN_APPCONTAINER_INFORMATION, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_PRIVILEGES,
+    TOKEN_QUERY, TOKEN_USER, WELL_KNOWN_SID_TYPE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, GetFileInformationByHandle, GetFileType, GetFinalPathNameByHandleW, ReadFile,
@@ -703,19 +704,33 @@ pub(super) fn identities() -> Result<Identities, u32> {
     Ok(Identities { user, container, restricted_packages: restricted_packages(), owner_rights })
 }
 
-/// The privilege to take the ownership of any object, switched on in the process's own token; put back as it was when
-/// dropped. A token holds it only when the program was started raised: this asks for no rights the program lacks.
-pub(super) struct TakeOwnership {
+/// A privilege of a raised program that `clear` uses. A token holds these two only when the program was started raised.
+pub(super) enum Privilege {
+    /// To take the ownership of any object.
+    TakeOwnership,
+    /// To open any file or folder to write it back as it was, its list too. It counts only for an open that says it is
+    /// for a backup (`FILE_FLAG_BACKUP_SEMANTICS`).
+    Restore,
+}
+
+/// A privilege switched on in the process's own token, and put back as it was when dropped.
+pub(super) struct SwitchedOn {
     token: Handle,
     before: TOKEN_PRIVILEGES,
 }
 
-impl TakeOwnership {
-    pub(super) fn on() -> Result<TakeOwnership, u32> {
+impl Privilege {
+    /// Switches it on, if the token holds it: this asks for no rights the program lacks.
+    pub(super) fn on(self) -> Result<SwitchedOn, u32> {
+        let name = match self {
+            Privilege::TakeOwnership => SE_TAKE_OWNERSHIP_NAME,
+            Privilege::Restore => SE_RESTORE_NAME,
+        };
         let token = own_token(TOKEN_QUERY | TOKEN_ADJUST_PRIVILEGES)?;
         let mut which = LUID::default();
-        // SAFETY: the name is a NUL-terminated constant; a null system means this one; `which` receives the number.
-        if unsafe { LookupPrivilegeValueW(null(), SE_TAKE_OWNERSHIP_NAME, &mut which) } == 0 {
+        // SAFETY: the name is one of two NUL-terminated constants; a null system means this one; `which` receives the
+        // number.
+        if unsafe { LookupPrivilegeValueW(null(), name, &mut which) } == 0 {
             return Err(last_error());
         }
         let on = LUID_AND_ATTRIBUTES { Luid: which, Attributes: SE_PRIVILEGE_ENABLED };
@@ -732,11 +747,11 @@ impl TakeOwnership {
         if ok == 0 || e != ERROR_SUCCESS {
             return Err(or(e, ERROR_INVALID_DATA));
         }
-        Ok(TakeOwnership { token, before })
+        Ok(SwitchedOn { token, before })
     }
 }
 
-impl Drop for TakeOwnership {
+impl Drop for SwitchedOn {
     fn drop(&mut self) {
         // SAFETY: the token is open with the right to adjust; `before` is the state the first call gave (no privilege
         // at all when it was on already); nothing is asked back. A failure leaves nothing to undo.

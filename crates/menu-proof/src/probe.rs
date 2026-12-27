@@ -11,8 +11,9 @@
 //! `lookup` or `socket`). Where the call under test already did what the containment must prevent (an answer came
 //! back), the answer is `ok` and a later step's failure is only a field, `q=<step>`. The `ok` of `shellexec` means only
 //! that the shell said yes, which promises no program: its fields tell whether one started. The `ok` of `clear` names
-//! the way that removed the folder (`x=`). The probe never prints what it read, only counts. `echo` prints its
-//! arguments, one a line, and no `PROBE` line.
+//! the way that removed the folder (`x=`), and every answer of `clear` names each way that failed with its code
+//! (`<way>=<code>`). The probe never prints what it read, only counts. `echo` prints its arguments, one a line, and no
+//! `PROBE` line.
 //!
 //! This part reads the arguments, checks them and prints the line; it makes no Windows call. The verbs' calls are in
 //! `crate::win`. On a system that is not Windows every verb but `echo` answers `PROBE <verb> error 0 q=not_windows`.
@@ -298,7 +299,9 @@ impl Made {
     }
 }
 
-/// The four ways of `clear`, in the order they are tried.
+/// The four ways of `clear`, in the order they are tried. Each meets the folder as the way before left it: a `List`
+/// that failed only at the removal has set the list back already, so the word of a later way does not say that the
+/// folder still had the list it was made with.
 #[cfg(any(windows, test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Way {
@@ -306,9 +309,10 @@ pub(crate) enum Way {
     Plain,
     /// The folder's list set back to the inherited one, then an ordinary removal.
     List,
-    /// The file deleted by its name, then the emptied folder.
+    /// The file deleted by its name, then the emptied folder. The folder's own list need not allow it: the right to
+    /// delete what is in the folder above is enough.
     Named,
-    /// The ownership taken with a raised program's privilege, then as `List`.
+    /// The ownership taken with a raised program's privilege, then as `List`, the list opened with another one.
     Raised,
 }
 
@@ -322,22 +326,52 @@ pub(crate) enum Stop {
     End(Report),
 }
 
-/// The answer of `clear`: `ok 0 x=<way>` for the first way that worked, else the last code. The last way is tried only
-/// when the program is raised.
+/// The answer of `clear`: `ok 0 x=<way>` for the first way that worked, else the last code; then `<way>=<code>` for
+/// each way that failed. The last way is tried only when the program is raised.
 #[cfg(any(windows, test))]
 pub(crate) fn cleared(raised: bool, mut try_way: impl FnMut(Way) -> Result<(), Stop>) -> Report {
-    let mut last = 0;
+    let (mut last, mut failed) = (0, Vec::new());
+    let and_failed = |report: Report, failed: &[String]| failed.iter().fold(report, |r, field| r.and(field));
     for (way, word) in [(Way::Plain, "plain"), (Way::List, "list"), (Way::Named, "named"), (Way::Raised, "raised")] {
         if way == Way::Raised && !raised {
             break;
         }
         match try_way(way) {
-            Ok(()) => return Report::ok_with(None, format!("x={word}")),
-            Err(Stop::Next(code)) => last = code,
-            Err(Stop::End(report)) => return report,
+            Ok(()) => return and_failed(Report::ok_with(None, format!("x={word}")), &failed),
+            Err(Stop::Next(code)) => {
+                last = code;
+                failed.push(format!("{word}={code}"));
+            }
+            Err(Stop::End(report)) => return and_failed(report, &failed),
         }
     }
-    Report::fail(last)
+    and_failed(Report::fail(last), &failed)
+}
+
+/// The codes of a removal that another program, a scanner say, holds up for a moment: the file is in use, or the
+/// folder is not empty yet because its deleted file is still open somewhere.
+#[cfg(any(windows, test))]
+pub(crate) const HELD: [u32; 2] = [32, 145];
+/// How often such a step is tried in all, and the pause between two tries: about two seconds.
+#[cfg(any(windows, test))]
+pub(crate) const HELD_TRIES: u32 = 20;
+#[cfg(any(windows, test))]
+pub(crate) const HELD_PAUSE_MS: u32 = 100;
+
+/// One step of a removal, tried again after `wait` while it fails with one of `HELD` and tries are left. Only the step
+/// itself is repeated. `wait` pauses and looks at the folder again, and its failure ends the step.
+#[cfg(any(windows, test))]
+pub(crate) fn while_held(
+    mut step: impl FnMut() -> Result<(), u32>,
+    mut wait: impl FnMut() -> Result<(), Stop>,
+) -> Result<(), Stop> {
+    for _ in 1..HELD_TRIES {
+        match step() {
+            Err(code) if HELD.contains(&code) => wait()?,
+            done => return done.map_err(Stop::Next),
+        }
+    }
+    step().map_err(Stop::Next)
 }
 
 /// Whether `rest`, what follows a folder in a path, only leads further down: a backslash before each name, no name
@@ -1035,15 +1069,18 @@ mod tests {
             (report.line("clear"), tried)
         };
         let all = [Way::Plain, Way::List, Way::Named, Way::Raised];
-        for (i, word) in ["plain", "list", "named", "raised"].into_iter().enumerate() {
-            assert_eq!(run(true, Some(all[i])), (format!("PROBE clear ok 0 x={word}\n"), all[..=i].to_vec()));
+        // each way that failed before is named with its code
+        let answers = ["x=plain", "x=list plain=5", "x=named plain=5 list=6", "x=raised plain=5 list=6 named=7"];
+        for (i, fields) in answers.into_iter().enumerate() {
+            assert_eq!(run(true, Some(all[i])), (format!("PROBE clear ok 0 {fields}\n"), all[..=i].to_vec()));
         }
         // none worked: the last code, and without raised rights the last way was not tried
-        assert_eq!(run(true, None), ("PROBE clear error 8\n".into(), all.to_vec()));
-        assert_eq!(run(false, None), ("PROBE clear error 7\n".into(), all[..3].to_vec()));
-        assert_eq!(run(false, Some(Way::Raised)), ("PROBE clear error 7\n".into(), all[..3].to_vec()));
+        let three = "PROBE clear error 7 plain=5 list=6 named=7\n";
+        assert_eq!(run(true, None), ("PROBE clear error 8 plain=5 list=6 named=7 raised=8\n".into(), all.to_vec()));
+        assert_eq!(run(false, None), (three.into(), all[..3].to_vec()));
+        assert_eq!(run(false, Some(Way::Raised)), (three.into(), all[..3].to_vec()));
         let refused = cleared(false, |_| Err(Stop::Next(5)));
-        assert_eq!(refused.line("clear"), "PROBE clear refused 5\n");
+        assert_eq!(refused.line("clear"), "PROBE clear refused 5 plain=5 list=5 named=5\n");
         // a path that is not the folder's ends it at once
         let mut n = 0;
         let ended = cleared(true, |_| {
@@ -1051,6 +1088,50 @@ mod tests {
             Err(Stop::End(Report::step(161, "outside")))
         });
         assert_eq!((ended.line("clear").as_str(), n), ("PROBE clear error 161 q=outside\n", 1));
+        // so does a folder that turns out to hold more, and the way that failed before it is not lost
+        let ended = cleared(true, |way| match way {
+            Way::Plain => Err(Stop::Next(5)),
+            _ => Err(Stop::End(Report::step(145, "other"))),
+        });
+        assert_eq!(ended.line("clear"), "PROBE clear error 145 q=other plain=5\n");
+    }
+
+    #[test]
+    fn a_held_step_of_a_removal_is_tried_again_for_a_short_time_and_no_other() {
+        // the answers of the step in turn, the last one again and again; the result, the tries and the waits
+        let run = |answers: &[Result<(), u32>]| {
+            let (mut tries, mut waits) = (0, 0);
+            let step = || {
+                tries += 1;
+                answers[(tries - 1).min(answers.len() - 1)]
+            };
+            let wait = || {
+                waits += 1;
+                Ok(())
+            };
+            (while_held(step, wait), tries, waits)
+        };
+        assert_eq!(run(&[Ok(())]), (Ok(()), 1, 0));
+        assert_eq!(run(&[Err(32), Err(145), Ok(())]), (Ok(()), 3, 2));
+        assert_eq!(run(&[Err(32), Err(5)]), (Err(Stop::Next(5)), 2, 1));
+        for code in [2, 5, 1300] {
+            assert_eq!(run(&[Err(code)]), (Err(Stop::Next(code)), 1, 0), "{code}");
+        }
+        let (tries, waits) = (HELD_TRIES as usize, HELD_TRIES as usize - 1);
+        for code in [32, 145] {
+            assert_eq!(run(&[Err(code)]), (Err(Stop::Next(code)), tries, waits), "{code}");
+        }
+        // about two seconds for a step: two steps in each of four ways stay far below the step's own limit
+        let longest = 8 * (HELD_TRIES - 1) * HELD_PAUSE_MS;
+        assert!((1000..=2000).contains(&((HELD_TRIES - 1) * HELD_PAUSE_MS)) && longest < 30_000, "{longest}");
+        // the look at the folder after a wait can end it
+        let mut tries = 0;
+        let step = || {
+            tries += 1;
+            Err(32)
+        };
+        let ended = while_held(step, || Err(Stop::End(Report::step(161, "link"))));
+        assert_eq!((ended, tries), (Err(Stop::End(Report::step(161, "link"))), 1));
     }
 
     #[test]
