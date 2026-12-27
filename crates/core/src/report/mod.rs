@@ -1,0 +1,36 @@
+//! The problem report: one job's files as one readable text file that a person can read and attach to a bug report
+//! (PU-11). Pure: no I/O (input and output).
+
+mod text;
+
+pub use text::{read, write};
+
+/// Which of the two forms of the report a file holds (PU-11); the first line of the file names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    /// The full form.
+    Full,
+    /// The small form.
+    Small,
+}
+
+/// One named part of a report (PU-11).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Section {
+    /// A plain relative name, such as `scan.txt` or `engine/state.json`: one or more parts of `A-Z a-z 0-9 . _ -`
+    /// joined by `/`, no part `.` or `..`, and not `end`. No two sections of a report share a name.
+    pub name: String,
+    /// The part's text: empty, or lines that each end in `\n`.
+    pub text: String,
+}
+
+/// A whole report: its form, the words for the person who opens it, and its sections in order (PU-11).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Report {
+    /// The form of the report.
+    pub form: Form,
+    /// The introduction, before the first section: empty, or lines that each end in `\n`.
+    pub intro: String,
+    /// The sections, in the order they stand in the file.
+    pub sections: Vec<Section>,
+}
