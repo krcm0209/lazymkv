@@ -720,7 +720,9 @@ pub fn ran_of(line: &LastLine) -> bool;
 **Files:**
 - Create: `crates/tools/src/menu_run/rebuild.rs`
 - Modify: `crates/tools/src/menu_run/session.rs`, `crates/tools/src/menu_agent/job.rs` (the clean-up of earlier
-  jobs), `run.rs` (`finish` copies `launch.txt` too)
+  jobs), `run.rs` (`finish` copies `launch.txt` too), `crates/fake-tools/src/menu_runtime.rs` (a v2 launch also
+  writes its arguments, one a line, to `WORK/fake-launch-args.txt`, the last launch's: a rebuilt session folder
+  no longer holds `fake-args.txt`)
 - Test: unit tests of `rebuild.rs`; `crates/fake-tools/tests/menu_session.rs`
 
 **Interfaces:**
@@ -856,8 +858,8 @@ pub fn ask_setup(launcher: &Path, work: &Path, guard: &dyn ProcessGuard, cancel:
   three are the places; bound through `runtime`: the three are `null`); `a_state_of_the_first_form_is_refused`
   (Review Focus 4); `a_place_inside_the_agents_work_folder_is_refused_at_the_bind` (one case each for the launcher,
   the programs' folder, the menu work folder and Java's home; today's sentence of T8-3); in
-  `tests/menu_command.rs`, `play_runs_through_the_launcher_of_the_state` (a v2 bind, one `play`: `fake-args.txt`
-  holds the three options); in `tests/menu_agent_run.rs`, `a_v2_runs_map_names_both_versions` (`made.libbluray ==
+  `tests/menu_command.rs`, `play_runs_through_the_launcher_of_the_state` (a v2 bind, one `play`: the work folder's
+  `fake-launch-args.txt` holds the three options); in `tests/menu_agent_run.rs`, `a_v2_runs_map_names_both_versions` (`made.libbluray ==
   "1.5.0"`, `made.java == "1.8.0_471"`) and that today's run still writes two `null`s.
 - [ ] **Step 2: Run them; they fail.**
 - [ ] **Step 3: Implement.** Every later call of the command builds its `Runtime` from the state's runtime file and
@@ -1188,7 +1190,7 @@ pub fn run(argv: &[String], env: Env, removal: Option<Removal>) -> i32;
   - `a_job_with_nothing_set_but_the_command_files_with_its_map`: `job.log` holds `menu map: the agent run started`
     and `menu map: made in`; the plan file in the job folder has the form `lazymkv menu agent job v2` and the four
     places; the access fake saw one `add` for `rel/menu-runtime`; `fake-launch-calls.txt` begins `setup`,
-    `launch`; the first session's `fake-args.txt` names the three folders; the map's `made` has `libbluray`
+    `launch`; the work folder's `fake-launch-args.txt` names the three folders; the map's `made` has `libbluray`
     `1.5.0` and `java` `1.8.0_471`; afterwards the work folder holds no disc tree, no session, no `kept` and no
     `uncleaned.txt`.
   - `no_java_8_gives_its_line_and_the_job_goes_on`: the registry knows nothing: `menu map: not made: no Java 8 was
