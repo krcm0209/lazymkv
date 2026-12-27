@@ -49,6 +49,10 @@ This is the first piece of phase 5a. Moving the owner's lazymkv to the real Movi
 
 ## Questions for the owner
 
+**Answered 2026-12-27:** "Yes, as recommended". So 2 to 8 stand as recommended, and the plan is built by subagents,
+one per task, with a review after each. Question 1 is still open; it is asked again before Task 1. Phase 4b was not
+merged that day, so Tasks 7 and 8 are built first (question 8).
+
 Each has a recommendation; "Yes, as recommended" takes 2 to 8. Question 1 needs your own words.
 
 1. **How are your real folders named?** (LIB-7's question, waiting since phase 2.) Is every film's folder directly
@@ -195,9 +199,10 @@ The score:
 - **LF-R19. Afterwards:** *corrected later* is an accepted `ReFinalise` after the first `Filed`, whatever it changed;
   *ripped again* is a later job of the disc that filed. Each counts a disc once, and the disc keeps its row.
 - **LF-R20. Which discs:** a job is "here" when its own settings give the root of its plan's kind that is set now
-  (`same_path`); without a plan, when both roots are the same. A disc is counted when its first job is here; otherwise
-  all of it is one number, "first ripped for other library folders". So the score starts again by itself when a
-  library folder changes in the settings. Discs never filed are counted by the state of their last job.
+  (`same_path`, or both not set); without a plan, when both its roots are the ones set now. A disc is counted when its
+  first job is here; otherwise all of it is one number, "first ripped for other library folders". So the score starts
+  again by itself when a library folder changes in the settings. Discs never filed are counted by the state of their
+  last job.
 - **LF-R21. Sent nowhere:** the engine answers the pipe and writes nothing. The answer holds counts and reasons, no
   title.
 
@@ -598,7 +603,7 @@ fn another_year_another_title_and_a_cuts_own_folder_do_not_match() {
   question; a missing line, and a last line that is not the job's state, are gaps, and one job with a gap makes its
   disc one; two filed jobs of one fingerprint are one disc in the first one's row, `ripped_again`; a first job with
   `here` false puts the disc in `elsewhere` alone, whatever its later jobs are; every disc is in one row, one of the
-  not-filed counts, `gaps` or `elsewhere`, and these add up.
+  not-filed counts, `gaps` or `elsewhere` (`elsewhere` before `gaps`), and these add up.
 - [ ] **Step 2:** `CARGO test -p lazymkv-core --locked --offline score`. Expected: FAIL, the module is missing.
 - [ ] **Step 3:** Implement LF-R16 to R19.
 - [ ] **Step 4:** Run it again. Expected: PASS. Commit: `score: discs filed without a question, with one, and after a
@@ -613,15 +618,17 @@ fn another_year_another_title_and_a_cuts_own_folder_do_not_match() {
 
 **Interfaces:**
 - Consumes: Task 7.
-- Produces: `Request::Score` (`score`), answered with `Score` as JSON; `Store::transitions(&self, id: &str) ->
-  Option<Vec<Transition>>` (None when a line does not parse; a last line without its newline is dropped);
-  `ENGINE_COMMANDS` gains `score | score --json`.
+- Produces: `Request::Score` (`score`), answered with `Score` as JSON; `Store::history(&self, id: &str) ->
+  Option<(State, Vec<Transition>)>`, the state of `state.json` and the lines of `transitions.jsonl` read under the
+  store's `writing` lock, so a job that moves on meanwhile is no gap (None when either cannot be read or a line does
+  not parse; a last line without its newline is dropped); `job::job_number` becomes `pub`; `ENGINE_COMMANDS` gains
+  `score | score --json`.
 
 - [ ] **Step 1: Failing tests** in `engine_score.rs`: a filed disc, a held one and a corrected one give the rows of
   LF-R17 to R19; an engine restarted in the middle of a job leaves no gap; a job whose `transitions.jsonl` has a line
   cut out is one gap; after `settings_set` of another `movies_root` the filed discs are `elsewhere`; the answer holds
   no title, path or job ID. In `engine_cmds.rs`: the text of sentence 8 for a made-up `Score` and for an empty one,
-  and `--json`.
+  and `--json`; the day is written as the review sheet's `day_month` writes it, in UTC, with the year.
 - [ ] **Step 2:** `CARGO test -p fake-tools --locked --offline --test engine_score -- --test-threads=2` and `CARGO
   test -p lazymkv-ctl --locked --offline score`. Expected: FAIL.
 - [ ] **Step 3:** Implement LF-R20 and R21. The files are read on a thread of its own, as `spawn_review` does, never
