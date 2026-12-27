@@ -91,7 +91,7 @@ jobs:
       # prints the toolchain and copies the launcher out at once, before any other build shares the target folder.
       - name: Build the shipped launcher, alone
         id: launcher
-        run: bash packaging/menu-launch/build.sh "$RUNNER_TEMP/menu-launch-windows-x64"
+        run: ROOT='' bash packaging/menu-launch/build.sh "$RUNNER_TEMP/menu-launch-windows-x64"
 
       - name: Build the probe and the table
         run: |

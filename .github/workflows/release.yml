@@ -80,10 +80,12 @@ jobs:
       # MR4-R4: the shipped launcher, built first and alone, by the one script that builds it. A build together with
       # another package unifies windows-sys's features and can change its bytes, so it has its own cargo call, before
       # any other has filled target/. The script refuses a variable that would change the build, so no step here sets
-      # one. The assembly takes the launcher from this folder, which holds that one file.
+      # one. ROOT is the script's variable for its self-test, which names another tree: set empty, the script builds
+      # this checkout, which the gate judges. The assembly takes the launcher from this folder, which holds that one
+      # file.
       - name: Build the menu launcher
         shell: bash
-        run: bash packaging/menu-launch/build.sh "$RUNNER_TEMP/menu-launch"
+        run: ROOT='' bash packaging/menu-launch/build.sh "$RUNNER_TEMP/menu-launch"
 
       - name: The model cache's pins are the manifest's
         shell: pwsh

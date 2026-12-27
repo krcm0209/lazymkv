@@ -9,6 +9,8 @@
 //! `audio-levels.ps1`'s two roots (Task 5) are read on every system and parsed on Windows, never run.
 //! `packaging/release/tree.ps1`, what a release tree holds, is parsed on Windows, and its functions are called there;
 //! the runtime file's text it writes, `packaging/release/fixtures/runtime.json`, is read on every system.
+//! `packaging/release/assemble.ps1`, `packaging/release/smoke.ps1` and `.github/workflows/release.yml` are read as
+//! text on every system.
 
 use std::fs;
 #[cfg(windows)]
@@ -1555,6 +1557,10 @@ fn the_release_workflow_builds_the_launcher_first_and_alone() {
     assert!(held < at("& $script -Bin "), "the runtime's files are held to the manifest after the assembly");
     at("-MenuLaunch (Join-Path $env:RUNNER_TEMP 'menu-launch')");
     at("-MenuRuntime (Join-Path $env:RUNNER_TEMP 'menu-runtime-windows-x64')");
+
+    at("here=\"$(SOURCES='' bash packaging/menu-runtime/inputs-digest.sh)\"");
+    at("if [ \"${#lines[@]}\" -ne 3 ]; then");
+    at("parts=(ffmpeg menu-runtime menu-launch)");
 }
 
 /// MR4-R11: the smoke run asks the shipped launcher one question, before it starts the engine: with no argument the
@@ -1570,13 +1576,20 @@ fn the_smoke_run_asks_the_shipped_launcher() {
         .position(|line| line.starts_with("$engine = Start-Process "))
         .expect("the smoke run starts the engine");
     let before = &code[..started];
+    // The place of the first such line that holds `part`.
+    let at = |part: &str| -> usize {
+        let found = before.iter().position(|line| line.contains(part));
+        found.unwrap_or_else(|| panic!("before the engine is started: {part}"))
+    };
+    assert!(at("owner O:BA on") < at("Invoke-Program $launcher"), "the launcher runs before the tree is read back");
     for part in [
         "'bin\\lazymkv-menu-launch.exe'",
         "Invoke-Program $launcher '' 30",
         "-ne 64",
+        "$asked.Err -ne ''",
         "SBRUN rc=64 cause=refused reason=usage( |\\z)",
         "Contains('left_out=')",
     ] {
-        assert!(before.iter().any(|line| line.contains(part)), "before the engine is started: {part}");
+        at(part);
     }
 }

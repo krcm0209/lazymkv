@@ -222,10 +222,14 @@ try {
     Write-Line "owner O:BA on $($items.Count) items; -Root's access list: $(Hide-Names $dacl)"
 
     # MR4-R11: with no argument the launcher refuses its command line and makes nothing. A test build, which leaves a
-    # protection out, says so in its line. One line end at the end of the output is not part of the line.
+    # protection out, says so in its line, and is looked for first: under the shipped name it does not exit 64. One
+    # line end at the end of the output is not part of the line.
     $asked = Invoke-Program $launcher '' 30
     $said = [regex]::Replace($asked.Out, '\r?\n\z', '')
     Write-Line "the launcher with no argument: exit $($asked.Code), $said"
+    if ($said.Contains('left_out=')) {
+        throw "the launcher printed '$said', not a line without left_out=: it is a test build, not the shipped one"
+    }
     if ($asked.Code -ne 64) { throw "the launcher with no argument exited $($asked.Code), not 64" }
     if ($asked.Err -ne '') {
         throw "the launcher with no argument wrote '$($asked.Err.Trim())' to standard error, where nothing was expected"
@@ -234,9 +238,6 @@ try {
     $start = 'SBRUN rc=64 cause=refused reason=usage'
     if ($said -cnotmatch '^SBRUN rc=64 cause=refused reason=usage( |\z)') {
         throw "the launcher with no argument printed '$said', not a line that starts '$start'"
-    }
-    if ($said.Contains('left_out=')) {
-        throw "the launcher printed '$said', not a line without left_out=: it is a test build, not the shipped one"
     }
 
     # No engine may be running before this script starts its own: only exit 4 with the no-engine message lets it go
