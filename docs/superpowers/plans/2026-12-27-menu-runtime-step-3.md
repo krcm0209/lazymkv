@@ -822,8 +822,9 @@ pub fn ask_setup(launcher: &Path, work: &Path, guard: &dyn ProcessGuard, cancel:
   `java_version`; stage `runtime`: `the menu work folder cannot be made`, `the job plan does not fit the runtime
   file` (a v2 file and a plan without the three places); stage `set-up`: `the container profile could not be made
   (call=<NAME> error=<N>)`, `the launcher was busy`, `the launcher gave no answer`; stage `first-session`, v2 only:
-  `the menu runtime did not play a first session (<detail>)`, where the detail is `LastLine::detail()` or `no
-  line`. For a v1 file the first session's sentence is today's.
+  `the menu runtime did not play a first session (<detail>)`, where the detail is `LastLine::detail()`, or the
+  refusal's own words when the session was refused (the words the menu command gives for a refused session), or
+  `no line`. For a v1 file the first session's sentence is today's.
 
 - [ ] **Step 1: Write the failing tests.** In `job.rs`: `the_plan_file_round_trips` with the four keys (strings,
   then all `null`); `a_plan_of_the_first_form_is_refused_as_another_form` (Review Focus 4: today's v1 plan gives
@@ -841,7 +842,11 @@ pub fn ask_setup(launcher: &Path, work: &Path, guard: &dyn ProcessGuard, cancel:
   (call=CreateAppContainerProfile error=5)`, no `launch` line, no agent started);
   `a_failed_first_session_names_the_launchers_cause` (fault `late-setup`: `first-session`, `the menu runtime did
   not play a first session (cause=setup rc=70 call=CreateProcessAsUserW error=267)`);
-  `a_busy_set_up_is_tried_again`. The v1 tests of the file change only their plan's form and four `null` keys.
+  `a_busy_set_up_is_tried_again`; `a_refused_first_session_names_the_refusal` (a line in `uncleaned.txt` that
+  names a folder which cannot be deleted: `the menu runtime did not play a first session (a session's folder
+  could not be removed)`). Until Task 6 the two tests of a job that plays on end at `explore`, since the menu
+  command cannot read a v2 file before it. The v1 tests of the file change only their plan's form and four `null`
+  keys.
 - [ ] **Step 2: Run them; they fail.**
 - [ ] **Step 3: Implement.** The stage `runtime` for a plan with places: make the one folder `menu_work` (its
   parent is there since stage `plan` made HOME; a link or a file of that name is refused), make it a real path,
@@ -870,7 +875,9 @@ pub fn ask_setup(launcher: &Path, work: &Path, guard: &dyn ProcessGuard, cancel:
   the programs' folder, the menu work folder and Java's home; today's sentence of T8-3); in
   `tests/menu_command.rs`, `play_runs_through_the_launcher_of_the_state` (a v2 bind, one `play`: the work folder's
   `fake-launch-args.txt` holds the three options); in `tests/menu_agent_run.rs`, `a_v2_runs_map_names_both_versions` (`made.libbluray ==
-  "1.5.0"`, `made.java == "1.8.0_471"`) and that today's run still writes two `null`s.
+  "1.5.0"`, `made.java == "1.8.0_471"`) and that today's run still writes two `null`s; and in
+  `tests/menu_agent_job.rs` the two v2 tests that ended at `explore`
+  (`a_v2_job_sets_up_once_and_plays_through_the_launcher`, `a_busy_set_up_is_tried_again`) now end `ok` at `finish`.
 - [ ] **Step 2: Run them; they fail.**
 - [ ] **Step 3: Implement.** Every later call of the command builds its `Runtime` from the state's runtime file and
   places. `binding()` in `run.rs` hands the plan's places on.
