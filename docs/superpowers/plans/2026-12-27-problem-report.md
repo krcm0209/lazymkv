@@ -69,8 +69,8 @@ Actions.
 **The owner's answer, 2026-12-27:** "Approve as is": the plan is approved, with (a) in all four, built by a fresh
 subagent for each task and a reviewer after each.
 
-The plan is written for (a) in all four. Another answer would change: 1, the default in Task 8; 2, Task 1's file format; 3,
-the places below and the fetch in Task 7; 4, the words in Task 9.
+The plan is written for (a) in all four. Another answer would change: 1, the default in Task 8; 2, Task 1's file
+format; 3, the places below and the fetch in Task 7; 4, the words in Task 9.
 
 The places of TMDb's number, for question 3: the plan's identity, its plausible results and its session's `show_id`;
 `sessions.json`; `remembered.json`; the answers in `review.json` and `transitions.jsonl`; `lookup-status.txt`;
