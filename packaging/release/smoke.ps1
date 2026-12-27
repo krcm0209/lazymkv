@@ -2,16 +2,20 @@
 # extracts the zip into -Root, makes Administrators (S-1-5-32-544) the owner of the whole tree, gives -Root the
 # protected access list D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA), which lets only SYSTEM and Administrators write,
 # with every file and folder below inheriting it (an owner other than those two would count as able to write, W17),
-# runs bin\lazymkvctl.exe status once and goes on only when it answers that no engine is running (exit 4 with that
-# message), since an engine already running would answer this script's status and selftest and be stopped by its
-# stop, then starts bin\lazymkv-engine.exe --data <Data> hidden with its standard error to a file, waits up to 60 s for
-# bin\lazymkvctl.exe status to answer, runs bin\lazymkvctl.exe selftest and reads its JSON (JavaScript Object
-# Notation). mkvmerge, ffprobe and ffmpeg must each be ok, found in resources, at the expected version; MakeMKV is not
-# required, so the self-test as a whole need not pass. The expected versions are -Mkvmerge and -Ffmpeg when given; when
-# one is not, the script reads it from the manifest one folder up, mkvtoolnix.version or ffmpeg.version of
-# packaging\tools.json, before it extracts the zip, and fails like any other failure if the manifest is missing, cannot
-# be read or has no such version (the review of pull request #21 (X7)). It prints each expected version and where it
-# came from. Then bin\lazymkvctl.exe stop, a wait of up to 30 s for the engine to exit, and a kill if it has not.
+# then runs bin\lazymkv-menu-launch.exe once with no argument and waits up to 30 s: the shipped launcher makes nothing
+# then, exits 64 and prints one line that starts "SBRUN rc=64 cause=refused reason=usage" on standard output and
+# nothing on standard error. A line that holds left_out= is a test build's, which leaves one protection out, and fails
+# the run; the line is printed (MR4-R11). The script then runs bin\lazymkvctl.exe status once and goes on only when it
+# answers that no engine is running (exit 4 with that message), since an engine already running would answer this
+# script's status and selftest and be stopped by its stop, then starts bin\lazymkv-engine.exe --data <Data> hidden
+# with its standard error to a file, waits up to 60 s for bin\lazymkvctl.exe status to answer, runs bin\lazymkvctl.exe
+# selftest and reads its JSON (JavaScript Object Notation). mkvmerge, ffprobe and ffmpeg must each be ok, found in
+# resources, at the expected version; MakeMKV is not required, so the self-test as a whole need not pass. The expected
+# versions are -Mkvmerge and -Ffmpeg when given; when one is not, the script reads it from the manifest one folder up,
+# mkvtoolnix.version or ffmpeg.version of packaging\tools.json, before it extracts the zip, and fails like any other
+# failure if the manifest is missing, cannot be read or has no such version (the review of pull request #21 (X7)). It
+# prints each expected version and where it came from. Then bin\lazymkvctl.exe stop, a wait of up to 30 s for the
+# engine to exit, and a kill if it has not.
 #
 # The owner and the list are set with icacls.exe, which ships with every Windows and behaves the same under Windows
 # PowerShell 5.1 and PowerShell 7, on a hosted runner (the job runs elevated) and in an administrator's SSH (Secure
@@ -183,7 +187,8 @@ try {
     Write-Line "extracted $Zip into $Root ($($entries[0].Name))"
     $engineExe = Join-Path $tree 'bin\lazymkv-engine.exe'
     $ctl = Join-Path $tree 'bin\lazymkvctl.exe'
-    foreach ($program in @($engineExe, $ctl)) {
+    $launcher = Join-Path $tree 'bin\lazymkv-menu-launch.exe'
+    foreach ($program in @($engineExe, $ctl, $launcher)) {
         if (-not (Test-Path -LiteralPath $program -PathType Leaf)) { throw "the tree has no $program" }
     }
 
@@ -215,6 +220,24 @@ try {
         if ($owner -ne 'O:BA') { throw "$($item.FullName) has the owner $(Hide-Names $owner), not O:BA" }
     }
     Write-Line "owner O:BA on $($items.Count) items; -Root's access list: $(Hide-Names $dacl)"
+
+    # MR4-R11: with no argument the launcher refuses its command line and makes nothing. A test build, which leaves a
+    # protection out, says so in its line. One line end at the end of the output is not part of the line.
+    $asked = Invoke-Program $launcher '' 30
+    $said = [regex]::Replace($asked.Out, '\r?\n\z', '')
+    Write-Line "the launcher with no argument: exit $($asked.Code), $said"
+    if ($asked.Code -ne 64) { throw "the launcher with no argument exited $($asked.Code), not 64" }
+    if ($asked.Err -ne '') {
+        throw "the launcher with no argument wrote '$($asked.Err.Trim())' to standard error, where nothing was expected"
+    }
+    if ($said -match '[\r\n]') { throw "the launcher with no argument printed '$said', not one line" }
+    $start = 'SBRUN rc=64 cause=refused reason=usage'
+    if ($said -cnotmatch '^SBRUN rc=64 cause=refused reason=usage( |\z)') {
+        throw "the launcher with no argument printed '$said', not a line that starts '$start'"
+    }
+    if ($said.Contains('left_out=')) {
+        throw "the launcher printed '$said', not a line without left_out=: it is a test build, not the shipped one"
+    }
 
     # No engine may be running before this script starts its own: only exit 4 with the no-engine message lets it go
     # on. Exit 0 is another engine answering; any other exit, or exit 4 for another reason (an engine that refused the

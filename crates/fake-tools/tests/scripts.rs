@@ -1520,3 +1520,63 @@ fn the_assembly_takes_the_launcher_from_its_own_build_alone() {
     let zipped = at("the zip", &|line| line.starts_with("& 7z a -tzip "));
     assert!(checked < zipped, "the zip is made before the tree is checked");
 }
+
+/// MR4-R4 and MR4-R6: the release workflow builds the launcher by its own script before the five programs, so no
+/// other package's build can change its bytes; it calls the menu runtime's workflow once and never the launcher's,
+/// which calls the same one; the package job waits for both calls; a change to the runtime's workflow runs it; and the
+/// runtime's three files are held to the manifest before the assembly. Textual, on every system.
+#[test]
+fn the_release_workflow_builds_the_launcher_first_and_alone() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/release.yml");
+    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let code = code_lines(&text);
+    // The place of the first code line that holds `part`.
+    let at = |part: &str| -> usize {
+        code.iter().position(|line| line.contains(part)).unwrap_or_else(|| panic!("no code line holds {part}"))
+    };
+
+    let five = "cargo build --locked --release -p lazymkv-engine";
+    let launcher = at("packaging/menu-launch/build.sh \"$RUNNER_TEMP/menu-launch\"");
+    assert!(launcher < at(five), "the launcher is built after the five programs");
+    let builds: Vec<&str> = code.iter().copied().filter(|line| line.contains("cargo build")).collect();
+    assert_eq!(builds.len(), 1, "{builds:?}");
+    assert!(!builds[0].contains("lazymkv-menu-launch"), "{}", builds[0]);
+
+    let called = "uses: ./.github/workflows/menu-runtime.yml";
+    assert_eq!(code.iter().filter(|line| **line == called).count(), 1, "{called}");
+    assert!(!code.iter().any(|line| line.starts_with("uses:") && line.contains("menu-launch.yml")));
+    assert_eq!(code[at(called) - 2], "menu-runtime:", "the job that calls the runtime's workflow");
+    at("needs: [ffmpeg, menu-runtime]");
+
+    let paths = &code[at("paths:")..at("workflow_dispatch:")];
+    assert!(paths.iter().any(|line| line.contains("'.github/workflows/menu-runtime.yml'")), "{paths:?}");
+
+    let held = at("bash packaging/release/gate.sh menu-runtime-hashes ");
+    assert!(held < at("& $script -Bin "), "the runtime's files are held to the manifest after the assembly");
+    at("-MenuLaunch (Join-Path $env:RUNNER_TEMP 'menu-launch')");
+    at("-MenuRuntime (Join-Path $env:RUNNER_TEMP 'menu-runtime-windows-x64')");
+}
+
+/// MR4-R11: the smoke run asks the shipped launcher one question, before it starts the engine: with no argument the
+/// launcher must exit 64 with its usage line, and the line must not say that a protection was left out, as a test
+/// build's does. Textual, on every system.
+#[test]
+fn the_smoke_run_asks_the_shipped_launcher() {
+    let path = release_file("smoke.ps1");
+    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let code = code_lines(&text);
+    let started = code
+        .iter()
+        .position(|line| line.starts_with("$engine = Start-Process "))
+        .expect("the smoke run starts the engine");
+    let before = &code[..started];
+    for part in [
+        "'bin\\lazymkv-menu-launch.exe'",
+        "Invoke-Program $launcher '' 30",
+        "-ne 64",
+        "SBRUN rc=64 cause=refused reason=usage( |\\z)",
+        "Contains('left_out=')",
+    ] {
+        assert!(before.iter().any(|line| line.contains(part)), "before the engine is started: {part}");
+    }
+}
