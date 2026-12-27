@@ -463,22 +463,38 @@ fn state_folder(state: &Path) -> &Path {
     state.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."))
 }
 
-/// True when the real path of `path` is the real path of `base` or lies inside it; true too when either cannot be
-/// resolved, which fails on the safe side. Only for comparisons.
+/// True when `path` cannot be trusted against whoever can write in `base`: its real path is the real path of `base` or
+/// lies inside it, or a part of it as spelled is held there (`held_by`). True too when either path cannot be resolved,
+/// which fails on the safe side. Only for comparisons.
 fn lies_in(path: &Path, base: &Path) -> bool {
     match (real_or_nearest(path), real_or_nearest(base)) {
-        (Some(path), Some(base)) => path.starts_with(base),
+        (Some(real), Some(base)) => real.starts_with(&base) || path.ancestors().any(|part| held_by(part, &base)),
         _ => true,
     }
 }
 
+/// True when `part`, a path as spelled, could be led elsewhere by whoever can write in `base`, a real path: it stands
+/// there itself (its parent made real, its last name as it is, so a link is not followed), so it can be swapped for a
+/// link, or it is a link that cannot be resolved, whose end is not known.
+fn held_by(part: &Path, base: &Path) -> bool {
+    let link = fs::symlink_metadata(part).is_ok_and(|meta| meta.file_type().is_symlink());
+    if link && fs::canonicalize(part).is_err() {
+        return true;
+    }
+    // A root, or a part that ends in `..`, has no name of its own to look at.
+    let (Some(parent), Some(name)) = (part.parent(), part.file_name()) else { return false };
+    let parent = if parent.as_os_str().is_empty() { Path::new(".") } else { parent };
+    real_or_nearest(parent).is_none_or(|parent| parent.join(name).starts_with(base))
+}
+
 /// T8-3: nothing the command trusts may stand in the agent's work folder, which the agent can write anywhere, and the
-/// work folder may not lie in the command folder `folder` either (real paths compared, equal paths count as inside):
-/// the runtime file, each stored script and, when the runtime file parses, the folder of the runtime's programs and
-/// the folder of the disc trees and the sessions (in the first form one folder, the runtime's root), and in the second
-/// form the launcher and Java's home too. FW-4: nor may the work folder lie in either of those two folders, which hold
-/// the programs, the sessions the command and the checker trust and the disc trees. A runtime file of the second form
-/// needs the binding's places. Err is a fixed sentence.
+/// work folder may not lie in the command folder `folder` either (`lies_in`: real paths and the paths as spelled are
+/// compared, equal paths count as inside): the runtime file, each stored script and, when the runtime file parses, the
+/// folder of the runtime's programs and the folder of the disc trees and the sessions (in the first form one folder,
+/// the runtime's root), and in the second form the launcher and Java's home too. FW-4: nor may the work folder lie in
+/// either of those two folders, which hold the programs, the sessions the command and the checker trust and the disc
+/// trees, or, in the second form, in Java's home. A runtime file of the second form needs the binding's places. Err is
+/// a fixed sentence.
 fn check_trusted(folder: &Path, binding: &Binding, runtime_bytes: &[u8], scripts: &[&Path]) -> Result<(), String> {
     if lies_in(&binding.work, folder) {
         return Err("the work folder is inside the command folder".to_string());
@@ -494,7 +510,7 @@ fn check_trusted(folder: &Path, binding: &Binding, runtime_bytes: &[u8], scripts
         if folders.into_iter().chain(given.into_iter().flatten()).any(|path| lies_in(path, &binding.work)) {
             return Err("the runtime root is inside the work folder".to_string());
         }
-        if folders.into_iter().any(|path| lies_in(&binding.work, path)) {
+        if folders.into_iter().chain(rt.java_home.as_deref()).any(|path| lies_in(&binding.work, path)) {
             return Err("the work folder is inside the runtime root".to_string());
         }
     }
@@ -1910,6 +1926,8 @@ mod tests {
             // The other way round, for the two folders that hold what is trusted.
             ("rel/menu-runtime/inner", "the work folder is inside the runtime root"),
             ("menu work/inner", "the work folder is inside the runtime root"),
+            // Java's home is trusted too.
+            ("java/inner", "the work folder is inside the runtime root"),
         ] {
             let work = work.split('/').fold(scratch.0.clone(), |path, part| path.join(part));
             let inside = Binding { work, ..good.clone() };
@@ -1918,5 +1936,74 @@ mod tests {
         }
         assert!(!present(&state), "nothing was written");
         bind_explorer(&state, &good, 1).unwrap();
+    }
+
+    #[test]
+    fn a_place_spelled_through_a_link_in_the_work_folder_is_refused_at_the_bind() {
+        let scratch = Scratch::new("command-link-in-work");
+        let good = binding_v2(&scratch);
+        let state = state_in(&scratch);
+        let bin = scratch.0.join("rel").join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&good.work).unwrap();
+        let through = |launcher: PathBuf| {
+            let places = Places { launcher, ..good.places.clone().unwrap() };
+            Binding { places: Some(places), ..good.clone() }
+        };
+        // The agent's work folder holds the link, so the agent can point it elsewhere after the bind.
+        if !crate::testutil::link_dir(&bin, &good.work.join("via")) {
+            eprintln!("skipped: this system cannot make a link here");
+            return;
+        }
+        let refused = Err("the runtime root is inside the work folder".to_string());
+        let linked = through(good.work.join("via").join("launch"));
+        assert_eq!(bind_explorer(&state, &linked, 1), refused);
+        assert_eq!(check_bind(&scratch.0.join("cmd"), &linked, 1, None), refused);
+        assert!(!present(&state), "nothing was written");
+        // A link that stands outside the work folder and leads outside it stays a fine way to spell a place.
+        assert!(crate::testutil::link_dir(&bin, &scratch.0.join("elsewhere")));
+        bind_explorer(&state, &through(scratch.0.join("elsewhere").join("launch")), 1).unwrap();
+    }
+
+    #[test]
+    fn a_place_spelled_through_a_dangling_link_is_refused_at_the_bind() {
+        let scratch = Scratch::new("command-link-dangling");
+        let good = binding_v2(&scratch);
+        let state = state_in(&scratch);
+        let later = good.work.join("later");
+        fs::create_dir_all(&later).unwrap();
+        let away = scratch.0.join("away");
+        if !crate::testutil::link_dir(&later, &away) {
+            eprintln!("skipped: this system cannot make a link here");
+            return;
+        }
+        fs::remove_dir(&later).unwrap();
+        // The link itself, and a path below it: where either ends is for the agent to choose.
+        for launcher in [away.clone(), away.join("bin").join("launch")] {
+            let places = Places { launcher, ..good.places.clone().unwrap() };
+            let bound = Binding { places: Some(places), ..good.clone() };
+            let refused = Err("the runtime root is inside the work folder".to_string());
+            assert_eq!(bind_explorer(&state, &bound, 1), refused, "{:?}", bound.places);
+        }
+        assert!(!present(&state), "nothing was written");
+    }
+
+    #[test]
+    fn check_bind_refuses_a_role_folder_and_a_disc_of_the_second_forms_menu_work_folder() {
+        let scratch = Scratch::new("command-places-folders");
+        let good = binding_v2(&scratch);
+        let dir = scratch.0.join("cmd");
+        let menu_work = good.places.clone().unwrap().work;
+        let disc = Err("the disc is not a folder of the runtime".to_string());
+        assert_eq!(check_bind(&dir, &good, 1, None), disc);
+        fs::create_dir_all(menu_work.join("disc")).unwrap();
+        fs::write(menu_work.join("disc").join("d01"), b"x").unwrap();
+        assert_eq!(check_bind(&dir, &good, 1, None), disc);
+        fs::remove_file(menu_work.join("disc").join("d01")).unwrap();
+        fs::create_dir(menu_work.join("disc").join("d01")).unwrap();
+        assert_eq!(check_bind(&dir, &good, 1, None), Ok(()));
+        fs::create_dir_all(menu_work.join("run").join("job").join("explorer-1")).unwrap();
+        assert_eq!(check_bind(&dir, &good, 1, None), Err("the role's folder exists already".to_string()));
+        assert!(!present(&dir) && !present(&good.work), "nothing was made");
     }
 }
