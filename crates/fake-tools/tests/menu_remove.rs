@@ -11,14 +11,15 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use common::menu::runtime_v2;
-use lazymkv_ctl::menu_remove::{Removal, LAUNCHER, USER_LOCK, WORK_DIR};
+use lazymkv_ctl::menu_remove::{Removal, LAUNCHER, RUNS_DIR, USER_DIR, USER_LOCK, WORK_DIR};
 use lazymkv_ctl::{run_with, Env};
 use lazymkv_dev::evidence::Ctx;
 
 #[test]
 fn the_removal_runs_the_stand_in() {
     let made = runtime_v2("ctl-menu-remove");
-    let top = made.root().parent().unwrap().to_path_buf();
+    // The command spells the work folder by its real path.
+    let top = lazymkv_dev::real_path(made.root().parent().unwrap()).unwrap();
     let local = top.join("local");
     let work = local.join("lazymkv").join(WORK_DIR);
     // What the stand-in noted, read before the folder is deleted.
@@ -53,4 +54,8 @@ fn the_names_are_the_same_in_every_crate() {
     assert_eq!(WORK_DIR, lazymkv_engine::MENU_WORK_DIR);
     let launch = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("menu-launch").join("src").join("launch.rs");
     assert!(fs::read_to_string(launch).unwrap().contains(&format!("\"{USER_LOCK}\"")));
+    // The engine has no public name for the runs' folders' place, so its text is read.
+    let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("engine").join("src").join("menu_map.rs");
+    let place = format!("local.join(\"{USER_DIR}\").join(\"{RUNS_DIR}\")");
+    assert!(fs::read_to_string(engine).unwrap().contains(&place));
 }

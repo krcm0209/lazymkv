@@ -6,13 +6,21 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
+use lazymkv_dev::real_path;
+
 use crate::{argument_error, Env};
 
 /// The launcher's name, without `.exe`.
 pub const LAUNCHER: &str = "lazymkv-menu-launch";
 
-/// The work folder's name, in `lazymkv` in the user's local application data folder.
+/// lazymkv's folder in the user's local application data folder.
+pub const USER_DIR: &str = "lazymkv";
+
+/// The work folder's name, in `USER_DIR`.
 pub const WORK_DIR: &str = "menu-work";
+
+/// The runs' folders' name, beside the work folder; `menu-remove` leaves them.
+pub const RUNS_DIR: &str = "menu-agent";
 
 /// The name of the launcher's lock file for one user, in the user's local application data folder.
 pub const USER_LOCK: &str = "lazymkv-menu-launch.lock";
@@ -30,9 +38,6 @@ pub struct Removal<'a> {
     /// Runs a program with these arguments to its end: its exit code and standard output.
     pub run: &'a dyn Fn(&Path, &[OsString]) -> io::Result<(i32, Vec<u8>)>,
 }
-
-/// The runs' folders' name, beside the work folder; `menu-remove` leaves them.
-const RUNS_DIR: &str = "menu-agent";
 
 /// The launcher's last line when the removal worked.
 const DONE: &str = "SBRUN teardown ok";
@@ -85,21 +90,20 @@ fn remove(removal: &Removal) -> Result<String, (i32, String)> {
     if (removal.writable)(&launcher) || (removal.writable)(exe_dir) {
         return Err(failed(format!("{LAUNCHER} can be changed without administrator rights")));
     }
-    let work = local.join("lazymkv").join(WORK_DIR);
+    let spelled = local.join(USER_DIR).join(WORK_DIR);
     // The launcher's removal needs the work folder.
-    fs::create_dir_all(&work).map_err(|_| failed(format!("the folder {} cannot be made", work.display())))?;
-
-    let args = ["--teardown".into(), "--work".into(), work.clone().into_os_string()];
-    let (code, output) = (removal.run)(&launcher, &args).unwrap_or((-1, Vec::new()));
-    let output = String::from_utf8_lossy(&output);
-    let last = output.lines().rfind(|line| !line.trim().is_empty());
-    if code != 0 || last != Some(DONE) {
-        return Err(failed(refusal(last)));
-    }
+    let made = make_work(&spelled)
+        .ok_or_else(|| failed(format!("the folder {} cannot be made", spelled.display())))?;
+    let work = take_down(removal, &launcher, &spelled).map_err(|sentence| {
+        // A folder that this run made does not stay behind a refusal; only an empty one goes.
+        if made {
+            let _ = fs::remove_dir(&spelled);
+        }
+        failed(sentence)
+    })?;
 
     // `remove_dir_all` follows no link below the folder; a link in the folder's own place is left as it is.
-    let is_folder = fs::symlink_metadata(&work).is_ok_and(|found| found.is_dir());
-    if !is_folder || fs::remove_dir_all(&work).is_err() {
+    if !is_folder(&work) || fs::remove_dir_all(&work).is_err() {
         return Err(failed(format!(
             "the container profile is removed, but the folder {} could not be deleted; delete it as an administrator",
             work.display()
@@ -113,20 +117,54 @@ fn remove(removal: &Removal) -> Result<String, (i32, String)> {
         "removed: the container profile, the lock file and {}\n\
          left: the runs' folders in {}, and the access entry on the menu-runtime folder, which goes with that folder\n",
         work.display(),
-        local.join("lazymkv").join(RUNS_DIR).display()
+        local.join(USER_DIR).join(RUNS_DIR).display()
     ))
 }
 
-/// The sentence for a removal that the launcher's last line, `None` when it gave none, does not call done.
-fn refusal(last: Option<&str>) -> String {
-    let busy = last.is_some_and(|line| {
-        line.starts_with("SBRUN teardown failed ") && line.split_whitespace().any(|word| word == "call=busy")
-    });
-    if busy {
+/// Makes the work folder `work` when nothing is there: whether this run made it. None when it cannot be made, or when
+/// a link or a file stands in its place.
+fn make_work(work: &Path) -> Option<bool> {
+    fs::create_dir_all(work.parent()?).ok()?;
+    match fs::create_dir(work) {
+        Ok(()) => Some(true),
+        Err(error) => (error.kind() == io::ErrorKind::AlreadyExists && is_folder(work)).then_some(false),
+    }
+}
+
+/// Whether `path` is a folder itself, not a link to one.
+fn is_folder(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|found| found.is_dir())
+}
+
+/// Has the launcher remove the profile and its entries, over the work folder's real path, which the launcher compares
+/// letter for letter (MR3-R8): that path, or the sentence of the refusal.
+fn take_down(removal: &Removal, launcher: &Path, spelled: &Path) -> Result<PathBuf, String> {
+    let work = real_path(spelled)
+        .map_err(|_| format!("the folder {} cannot be used: its path cannot be read", spelled.display()))?;
+    let args = ["--teardown".into(), "--work".into(), work.clone().into_os_string()];
+    let (code, output) = (removal.run)(launcher, &args).unwrap_or((-1, Vec::new()));
+    let output = String::from_utf8_lossy(&output);
+    let last = output.lines().rfind(|line| !line.trim().is_empty());
+    if code != 0 || last != Some(DONE) {
+        return Err(refusal(last, &work));
+    }
+    Ok(work)
+}
+
+/// The sentence for a removal that the launcher's last line, `None` when it gave none, does not call done. A failure
+/// that the launcher reports can end every removal alike, as a session's folder that it cannot open does, so that
+/// sentence names the way out: the work folder deleted by an administrator.
+fn refusal(last: Option<&str>, work: &Path) -> String {
+    let failed = last.filter(|line| line.starts_with("SBRUN teardown failed "));
+    if failed.is_some_and(|line| line.split_whitespace().any(|word| word == "call=busy")) {
         return "a menu session is running; run this again when it has ended".to_string();
     }
     let said: String = last.unwrap_or("no answer").chars().take(SAID_MAX).collect();
-    format!("the set-up could not be removed: {said}")
+    let way_out = match failed {
+        Some(_) => format!("; delete the folder {} as an administrator, then run this again", work.display()),
+        None => String::new(),
+    };
+    format!("the set-up could not be removed: {said}{way_out}")
 }
 
 /// Whether nothing is left of the user's lock file: it was gone, or it was the empty plain file that the launcher
@@ -154,10 +192,26 @@ mod tests {
 
     const OK: &str = "SBRUN teardown ok\n";
 
+    /// A link at `at` to the folder `target`: on Windows a junction, which needs no right.
+    fn link(target: &Path, at: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, at).unwrap();
+        #[cfg(windows)]
+        {
+            let mut mklink = std::process::Command::new("cmd");
+            let made = mklink.arg("/c").arg("mklink").arg("/J").arg(at).arg(target).output().unwrap();
+            assert!(made.status.success(), "mklink /J failed");
+        }
+    }
+
     /// One made-up machine: a launcher that cannot be changed beside lazymkvctl in `bin`, the user's folder `local`,
     /// and what the launcher answers (None: it cannot be started).
     struct Machine {
         scratch: Scratch,
+        /// The scratch folder's real path, under which the command's own paths are expected.
+        top: PathBuf,
+        /// What the work folder is swapped for a link to while the launcher runs.
+        swapped_for: Option<PathBuf>,
         raised: bool,
         exe_dir: Option<PathBuf>,
         local: Option<PathBuf>,
@@ -176,12 +230,15 @@ mod tests {
     impl Machine {
         fn new(tag: &str) -> Machine {
             let scratch = Scratch::new(tag);
-            let (bin, local) = (scratch.0.join("bin"), scratch.0.join("local"));
+            let top = lazymkv_dev::real_path(&scratch.0).unwrap();
+            let (bin, local) = (top.join("bin"), top.join("local"));
             fs::create_dir_all(&bin).unwrap();
             fs::create_dir_all(&local).unwrap();
             fs::write(bin.join(format!("{LAUNCHER}{}", std::env::consts::EXE_SUFFIX)), "program").unwrap();
             Machine {
                 scratch,
+                top,
+                swapped_for: None,
                 raised: false,
                 exe_dir: Some(bin),
                 local: Some(local),
@@ -192,15 +249,15 @@ mod tests {
         }
 
         fn launcher(&self) -> PathBuf {
-            self.scratch.0.join("bin").join(format!("{LAUNCHER}{}", std::env::consts::EXE_SUFFIX))
+            self.top.join("bin").join(format!("{LAUNCHER}{}", std::env::consts::EXE_SUFFIX))
         }
 
         fn work(&self) -> PathBuf {
-            self.scratch.0.join("local").join("lazymkv").join(WORK_DIR)
+            self.top.join("local").join("lazymkv").join(WORK_DIR)
         }
 
         fn lock(&self) -> PathBuf {
-            self.scratch.0.join("local").join(USER_LOCK)
+            self.top.join("local").join(USER_LOCK)
         }
 
         fn remove(&self) -> Ran {
@@ -211,6 +268,10 @@ mod tests {
             let writable = |path: &Path| self.writable.iter().any(|p| p == path);
             let start = |program: &Path, args: &[OsString]| -> io::Result<(i32, Vec<u8>)> {
                 self.calls.borrow_mut().push((program.to_path_buf(), args.to_vec()));
+                if let Some(target) = &self.swapped_for {
+                    fs::remove_dir(self.work()).unwrap();
+                    link(target, &self.work());
+                }
                 match &self.answer {
                     Some((code, output)) => Ok((*code, output.clone().into_bytes())),
                     None => Err(io::Error::from(io::ErrorKind::NotFound)),
@@ -247,7 +308,7 @@ mod tests {
         machine.scratch.write("local/lazymkv/menu-agent/job/kept", "x");
         fs::write(machine.lock(), "").unwrap();
         let ran = machine.remove();
-        let runs = machine.scratch.0.join("local").join("lazymkv").join("menu-agent");
+        let runs = machine.top.join("local").join("lazymkv").join("menu-agent");
         assert_eq!((ran.code, ran.err.as_str()), (0, ""));
         assert_eq!(
             ran.out,
@@ -352,7 +413,7 @@ mod tests {
     #[test]
     fn a_launcher_the_user_can_write_is_refused() {
         let mut machine = Machine::new("ctl-menu-remove-writable");
-        for writable in [machine.launcher(), machine.scratch.0.join("bin")] {
+        for writable in [machine.launcher(), machine.top.join("bin")] {
             machine.writable = vec![writable];
             machine.refuses(1, "lazymkv-menu-launch can be changed without administrator rights");
         }
@@ -399,8 +460,47 @@ mod tests {
             machine.scratch.write("local/lazymkv/menu-work/kept", "x");
             fs::write(machine.lock(), "").unwrap();
             machine.answer = answer.map(|(code, output)| (code, output.to_string()));
-            machine.refuses(1, &format!("the set-up could not be removed: {said}"));
+            let way_out = if said.starts_with("SBRUN teardown failed ") {
+                format!("; delete the folder {} as an administrator, then run this again", machine.work().display())
+            } else {
+                String::new()
+            };
+            machine.refuses(1, &format!("the set-up could not be removed: {said}{way_out}"));
             assert!(machine.work().join("kept").is_file() && machine.lock().is_file(), "{answer:?}");
+        }
+    }
+
+    /// Ruling T11-4: a session's folder that the launcher cannot open ends every removal alike, so the sentence names
+    /// the way out, and the run after it ends well.
+    #[test]
+    fn a_failed_teardown_names_the_folder_to_delete_and_the_next_run_ends_well() {
+        let mut machine = Machine::new("ctl-menu-remove-way-out");
+        machine.scratch.write("local/lazymkv/menu-work/run/job/held", "x");
+        machine.answer = Some((70, "SBRUN teardown failed call=walk_depth error=111\n".to_string()));
+        machine.refuses(
+            1,
+            &format!(
+                "the set-up could not be removed: SBRUN teardown failed call=walk_depth error=111; delete the folder {} as an administrator, then run this again",
+                machine.work().display()
+            ),
+        );
+        fs::remove_dir_all(machine.work()).unwrap();
+        machine.answer = Some((0, OK.to_string()));
+        let ran = machine.remove();
+        assert_eq!(ran.code, 0, "{}", ran.err);
+        assert!(!machine.work().exists());
+    }
+
+    #[test]
+    fn a_refused_removal_takes_away_only_the_empty_folder_it_made() {
+        for (there, answer) in [(false, Some((70, "SBRUN teardown failed call=busy error=32\n"))), (false, None), (true, None)] {
+            let mut machine = Machine::new("ctl-menu-remove-refused-folder");
+            if there {
+                fs::create_dir_all(machine.work()).unwrap();
+            }
+            machine.answer = answer.map(|(code, output)| (code, output.to_string()));
+            assert_eq!(machine.remove().code, 1);
+            assert_eq!(machine.work().exists(), there, "{answer:?}");
         }
     }
 
@@ -411,26 +511,60 @@ mod tests {
         machine.refuses(1, &format!("the set-up could not be removed: {}", "é".repeat(200)));
     }
 
-    #[cfg(unix)]
     #[test]
     fn menu_remove_follows_no_link_below_the_work_folder() {
         let machine = Machine::new("ctl-menu-remove-link-inside");
         machine.scratch.write("outside/kept", "x");
         machine.scratch.write("local/lazymkv/menu-work/inside", "x");
-        std::os::unix::fs::symlink(machine.scratch.0.join("outside"), machine.work().join("link")).unwrap();
+        link(&machine.top.join("outside"), &machine.work().join("link"));
         let ran = machine.remove();
         assert_eq!(ran.code, 0, "{}", ran.err);
         assert!(!machine.work().exists());
-        assert!(machine.scratch.0.join("outside").join("kept").is_file());
+        assert!(machine.top.join("outside").join("kept").is_file());
     }
 
-    #[cfg(unix)]
+    /// MR3-R8: the launcher compares the work folder with Windows' own name of it, so a link in a part above is
+    /// resolved before the call.
     #[test]
-    fn menu_remove_does_not_delete_through_a_work_folder_that_is_a_link() {
-        let machine = Machine::new("ctl-menu-remove-link-work");
+    fn menu_remove_hands_on_the_real_path_past_a_link_above() {
+        let mut machine = Machine::new("ctl-menu-remove-link-above");
+        link(&machine.top.join("local"), &machine.top.join("alias"));
+        machine.local = Some(machine.top.join("alias"));
+        let ran = machine.remove();
+        assert_eq!(ran.code, 0, "{}", ran.err);
+        let args = vec!["--teardown".into(), "--work".into(), machine.work().into_os_string()];
+        assert_eq!(*machine.calls.borrow(), [(machine.launcher(), args)]);
+        assert!(ran.out.starts_with(&format!(
+            "removed: the container profile, the lock file and {}\n",
+            machine.work().display()
+        )));
+        assert!(!machine.work().exists());
+    }
+
+    #[test]
+    fn menu_remove_starts_nothing_over_a_work_folder_that_is_a_link_or_a_file() {
+        for linked in [true, false] {
+            let machine = Machine::new("ctl-menu-remove-link-work");
+            machine.scratch.write("outside/kept", "x");
+            fs::create_dir_all(machine.top.join("local").join("lazymkv")).unwrap();
+            if linked {
+                link(&machine.top.join("outside"), &machine.work());
+            } else {
+                fs::write(machine.work(), "a file").unwrap();
+            }
+            machine.refuses(1, &format!("the folder {} cannot be made", machine.work().display()));
+            assert!(machine.calls.borrow().is_empty());
+            assert!(machine.top.join("outside").join("kept").is_file());
+            assert!(fs::symlink_metadata(machine.work()).is_ok(), "what was there stays");
+        }
+    }
+
+    /// The folder is one the user can write: what stands in its place after the launcher ran is looked at again.
+    #[test]
+    fn menu_remove_does_not_delete_through_a_link_put_in_the_work_folders_place() {
+        let mut machine = Machine::new("ctl-menu-remove-swapped");
         machine.scratch.write("outside/kept", "x");
-        fs::create_dir_all(machine.scratch.0.join("local").join("lazymkv")).unwrap();
-        std::os::unix::fs::symlink(machine.scratch.0.join("outside"), machine.work()).unwrap();
+        machine.swapped_for = Some(machine.top.join("outside"));
         machine.refuses(
             1,
             &format!(
@@ -438,7 +572,7 @@ mod tests {
                 machine.work().display()
             ),
         );
-        assert!(machine.scratch.0.join("outside").join("kept").is_file());
+        assert!(machine.top.join("outside").join("kept").is_file());
         assert!(fs::symlink_metadata(machine.work()).is_ok(), "the link stays");
     }
 

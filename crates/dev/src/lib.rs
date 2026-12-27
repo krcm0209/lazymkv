@@ -12,6 +12,9 @@ pub mod stale;
 pub(crate) mod testutil;
 
 use evidence::Ctx;
+/// The real path of a folder as the launcher of the menu runtime wants it spelled, for lazymkvctl's `menu-remove`,
+/// which does not depend on lazymkv-tools.
+pub use lazymkv_tools::menu_run::places::real_path;
 use lazymkv_core::recording::py_repr_str;
 use std::io::Write;
 
