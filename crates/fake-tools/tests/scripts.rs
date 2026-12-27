@@ -7,6 +7,8 @@
 //! Pull request 6's sitting scripts, `scripts/phase0/ffmpeg-check.ps1` and `scripts/phase0/worker-check.ps1`, the
 //! helper functions they share, `scripts/phase0/check-common.ps1` (the review of pull request #21 (X13)), and
 //! `audio-levels.ps1`'s two roots (Task 5) are read on every system and parsed on Windows, never run.
+//! `packaging/release/tree.ps1`, what a release tree holds, is parsed on Windows, and its functions are called there;
+//! the runtime file's text it writes, `packaging/release/fixtures/runtime.json`, is read on every system.
 
 use std::fs;
 #[cfg(windows)]
@@ -353,12 +355,12 @@ fn the_task_script_parses_without_errors() {
 }
 
 /// Notes calls 8 and 13 (pull request 6's Task 4): the release job's assembly script and the zip's smoke script, which
-/// the mini PC also runs under Windows PowerShell 5.1, and `archive.ps1`, a file of functions that is dot-sourced,
-/// parse there without errors; none runs here.
+/// the mini PC also runs under Windows PowerShell 5.1, and `archive.ps1` and `tree.ps1`, files of functions that are
+/// dot-sourced, parse there without errors; none runs here.
 #[cfg(windows)]
 #[test]
 fn the_release_scripts_parse_without_errors() {
-    for name in ["assemble.ps1", "smoke.ps1", "archive.ps1"] {
+    for name in ["assemble.ps1", "smoke.ps1", "archive.ps1", "tree.ps1"] {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\packaging\release").join(name);
         let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
         assert!(text.is_ascii(), "{name}: PowerShell 5.1 reads a file with no byte order mark in the system code page");
@@ -1243,4 +1245,190 @@ fn audio_levels_takes_its_two_roots_only_when_given() {
     }
     #[cfg(not(windows))]
     let _ = path;
+}
+
+/// A file under `packaging/release`.
+fn release_file(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("packaging").join("release").join(name)
+}
+
+/// MR4-R7: the runtime file's text for made-up values, which the writer's test below compares byte for byte: line
+/// feeds alone, no byte order mark, one line feed at the end, and the design's keys and names, the two archives named
+/// for `packaging/tools.json`'s libbluray.
+#[test]
+fn the_runtime_files_text_is_the_designs() {
+    let read = |path: PathBuf| fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let bytes = read(release_file("fixtures/runtime.json"));
+    assert!(!bytes.contains(&b'\r'), "a carriage return");
+    assert!(!bytes.starts_with(&[0xef, 0xbb, 0xbf]), "a byte order mark");
+    assert!(bytes.ends_with(b"}\n") && !bytes.ends_with(b"\n\n"), "not one line feed at the end");
+
+    let manifest = read(release_file("../tools.json"));
+    let manifest: serde_json::Value = serde_json::from_slice(&manifest).expect("tools.json is JSON");
+    let version = manifest["menu_runtime"]["libbluray"]["version"].as_str().expect("libbluray's version");
+    let expected = serde_json::json!({
+        "form": "lazymkv menu runtime v2",
+        "result": "last-line",
+        "driver": "menu-drive.exe",
+        "libbluray": version,
+        "files": {
+            "menu-drive.exe": "1".repeat(64),
+            format!("java/libbluray-j2se-{version}.jar"): "2".repeat(64),
+            format!("java/libbluray-awt-j2se-{version}.jar"): "3".repeat(64),
+        },
+    });
+    let text: serde_json::Value = serde_json::from_slice(&bytes).expect("the fixture is JSON");
+    assert_eq!(text, expected);
+}
+
+/// MR4-R7: what `Get-RuntimeText` writes is the fixture, byte for byte. PowerShell compares the bytes itself, since
+/// `define_and_call` trims what is printed, which would hide the last line feed.
+#[cfg(windows)]
+#[test]
+fn the_assembly_writes_the_runtime_file_byte_for_byte() {
+    let call = format!(
+        "$text = Get-RuntimeText '1.5.0' @(('1' * 64), ('2' * 64), ('3' * 64))\r\n\
+         $have = [Convert]::ToBase64String((New-Object System.Text.UTF8Encoding -ArgumentList $false).GetBytes($text))\r\n\
+         $want = [Convert]::ToBase64String([IO.File]::ReadAllBytes('{fixture}'))\r\n\
+         if ($have -ceq $want) {{ 'equal' }} else {{ 'differ: ' + $have }}",
+        fixture = quoted(&release_file("fixtures/runtime.json")),
+    );
+    let output = define_and_call(&release_file("tree.ps1"), &["Get-RuntimeText", "Get-RuntimeNames"], &[], &call);
+    assert_eq!(output, "equal");
+}
+
+/// `Get-RuntimeText` refuses a count of hashes other than three, a value that is not 64 lower-case hex digits, and a
+/// version that is not digits and dots.
+#[cfg(windows)]
+#[test]
+fn the_runtime_files_writer_refuses_a_wrong_value() {
+    let call = "$a = '1' * 64; $b = '2' * 64; $c = '3' * 64; $upper = 'A' * 64\r\n\
+                try { Get-RuntimeText '1.5.0' @($a, $b) | Out-Null; 'two: returned' } catch { 'two: ' + $_.Exception.Message }\r\n\
+                try { Get-RuntimeText '1.5.0' @($a, $upper, $c) | Out-Null; 'upper: returned' } catch { 'upper: ' + $_.Exception.Message }\r\n\
+                try { Get-RuntimeText '1.5.0-rc1' @($a, $b, $c) | Out-Null; 'version: returned' } catch { 'version: ' + $_.Exception.Message }";
+    let output = define_and_call(&release_file("tree.ps1"), &["Get-RuntimeText", "Get-RuntimeNames"], &[], call);
+    assert_eq!(
+        output.lines().map(str::trim).collect::<Vec<_>>(),
+        [
+            "two: the runtime file takes three SHA-256 values, not 2".to_owned(),
+            format!("upper: '{}' is not a SHA-256 in lower-case hex", "A".repeat(64)),
+            "version: '1.5.0-rc1' is not a libbluray version".to_owned(),
+        ]
+    );
+}
+
+/// MR4-R8: a release tree's 31 files, in ordinal order: 6 in `bin\`, 3 in `resources\`, 4 in `menu-runtime\`, 18 in
+/// `licenses\`, none of them a test program.
+#[cfg(windows)]
+#[test]
+fn the_release_list_holds_thirty_one_files() {
+    let output = define_and_call(
+        &release_file("tree.ps1"),
+        &["Get-ReleaseFiles", "Get-RuntimeNames"],
+        &[],
+        "Get-ReleaseFiles '1.5.0'",
+    );
+    let files = output.lines().map(str::trim).collect::<Vec<_>>();
+    assert_eq!(files.len(), 31, "{output}");
+    for (folder, count) in [(r"bin\", 6), (r"resources\", 3), (r"menu-runtime\", 4), (r"licenses\", 18)] {
+        assert_eq!(files.iter().filter(|file| file.starts_with(folder)).count(), count, "{folder}: {output}");
+    }
+    let mut ordered = files.clone();
+    ordered.sort_unstable();
+    ordered.dedup();
+    assert_eq!(files, ordered, "not in ordinal order, each path once");
+    assert!(files.iter().all(|file| !file.to_ascii_lowercase().contains("test")), "{output}");
+}
+
+/// MR4-R8: `Get-ReleaseProblem` passes a tree with every listed file and nothing else. Otherwise it names the first
+/// file missing, in the list's order, or else the first thing no release ships, in ordinal order: a file (a hidden one
+/// too, or one whose name differs in its letter case), an empty folder, or a junction, which it does not walk through.
+/// The trees are made inside the PowerShell call in a fresh temp folder; each junction is removed alone with `rmdir`.
+#[cfg(windows)]
+#[test]
+fn the_tree_check_finds_a_missing_and_an_extra_file() {
+    let folder = std::env::temp_dir().join(unique("lazymkv-release-tree"));
+    let call = format!(
+        "$root = '{folder}'\r\n\
+         $tree = Join-Path $root 'tree'\r\n\
+         $outside = Join-Path $root 'outside'\r\n\
+         $linked = Join-Path $tree 'menu-runtime\\linked'\r\n\
+         $java = Join-Path $tree 'menu-runtime\\java'\r\n\
+         function Say([string]$label) {{ $label + ': ' + (Get-ReleaseProblem $tree '1.5.0') }}\r\n\
+         function Put([string]$file) {{ Set-Content -LiteralPath (Join-Path $tree $file) -Value '' }}\r\n\
+         function Drop([string]$file) {{ Remove-Item -LiteralPath (Join-Path $tree $file) -Recurse -Force }}\r\n\
+         function Link([string]$at) {{\r\n\
+             cmd /c mklink /J $at $outside | Out-Null\r\n\
+             if ($LASTEXITCODE -ne 0) {{ throw \"mklink /J exited $LASTEXITCODE\" }}\r\n\
+         }}\r\n\
+         New-Item -ItemType Directory -Path $outside -Force | Out-Null\r\n\
+         try {{\r\n\
+             Say 'no tree'\r\n\
+             foreach ($file in (Get-ReleaseFiles '1.5.0')) {{\r\n\
+                 New-Item -ItemType Directory -Path (Split-Path (Join-Path $tree $file)) -Force | Out-Null\r\n\
+                 Put $file\r\n\
+             }}\r\n\
+             Say 'full'\r\n\
+             Drop 'licenses\\asm-LICENSE.txt'\r\n\
+             Say 'no asm'\r\n\
+             Put 'bin\\a-stray.txt'\r\n\
+             Say 'missing first'\r\n\
+             Put 'licenses\\ASM-LICENSE.txt'\r\n\
+             Say 'other case'\r\n\
+             Drop 'bin\\a-stray.txt'\r\n\
+             Drop 'licenses\\ASM-LICENSE.txt'\r\n\
+             Put 'licenses\\asm-LICENSE.txt'\r\n\
+             New-Item -ItemType Directory -Path (Join-Path $tree 'menu-runtime\\test') | Out-Null\r\n\
+             Put 'menu-runtime\\test\\menu-jprobe.jar'\r\n\
+             Say 'test program'\r\n\
+             Drop 'menu-runtime\\test'\r\n\
+             Put 'resources\\hidden.txt'\r\n\
+             (Get-Item -LiteralPath (Join-Path $tree 'resources\\hidden.txt')).Attributes = 'Hidden'\r\n\
+             Say 'hidden'\r\n\
+             Drop 'resources\\hidden.txt'\r\n\
+             New-Item -ItemType Directory -Path (Join-Path $tree 'resources\\empty') | Out-Null\r\n\
+             Say 'empty folder'\r\n\
+             Drop 'resources\\empty'\r\n\
+             Set-Content -LiteralPath (Join-Path $outside 'inside.txt') -Value ''\r\n\
+             Link $linked\r\n\
+             Say 'junction'\r\n\
+             cmd /c rmdir $linked\r\n\
+             Move-Item -Path (Join-Path $java '*') -Destination $outside\r\n\
+             Remove-Item -LiteralPath $java\r\n\
+             Link $java\r\n\
+             Say 'java is a junction'\r\n\
+         }} finally {{\r\n\
+             foreach ($link in $linked, $java) {{\r\n\
+                 $item = Get-Item -LiteralPath $link -Force -ErrorAction SilentlyContinue\r\n\
+                 if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {{ cmd /c rmdir $link }}\r\n\
+             }}\r\n\
+             Remove-Item -LiteralPath $root -Recurse -Force\r\n\
+         }}",
+        folder = quoted(&folder),
+    );
+    let output = define_and_call(
+        &release_file("tree.ps1"),
+        &["Get-ReleaseProblem", "Get-ReleaseFiles", "Get-RuntimeNames"],
+        &[],
+        &call,
+    );
+    let shipped = ", which no release ships";
+    assert_eq!(
+        output.lines().map(str::trim).collect::<Vec<_>>(),
+        [
+            r"no tree: the release tree lacks bin\lazymkv-engine.exe".to_owned(),
+            "full:".to_owned(),
+            r"no asm: the release tree lacks licenses\asm-LICENSE.txt".to_owned(),
+            r"missing first: the release tree lacks licenses\asm-LICENSE.txt".to_owned(),
+            r"other case: the release tree lacks licenses\asm-LICENSE.txt".to_owned(),
+            format!(r"test program: the release tree holds menu-runtime\test\menu-jprobe.jar{shipped}"),
+            format!(r"hidden: the release tree holds resources\hidden.txt{shipped}"),
+            format!(r"empty folder: the release tree holds resources\empty{shipped}"),
+            format!(r"junction: the release tree holds menu-runtime\linked{shipped}"),
+            format!(r"java is a junction: the release tree holds menu-runtime\java{shipped}"),
+        ],
+        "{}",
+        redacted(&output)
+    );
+    assert!(!folder.exists(), "the call left {}", redacted(&folder.display().to_string()));
 }
