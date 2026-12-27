@@ -87,8 +87,9 @@ pub enum Verdict {
     NoStoredEffect,
 }
 
-/// The words a session's refusal ends the replay with (fixed words, no path; FW-5).
-fn refusal_words(refused: SessionRefused) -> String {
+/// The words a session's refusal ends the replay with (fixed words, no path; FW-5), and that the end record of a job
+/// holds for a first session that was refused.
+pub(crate) fn refusal_words(refused: SessionRefused) -> String {
     match refused {
         SessionRefused::Name(words) => words.to_string(),
         SessionRefused::Exists => "the session folder exists".to_string(),

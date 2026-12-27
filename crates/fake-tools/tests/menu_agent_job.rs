@@ -7,8 +7,11 @@
 mod common;
 
 use std::fs;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use common::menu::{profile, runtime, runtime_v2, MenuRoot};
@@ -17,7 +20,7 @@ use lazymkv_core::menu::answer::ANSWER_FORM;
 use lazymkv_core::settings::Settings;
 use lazymkv_engine::testkit::ci_factor;
 use lazymkv_platform::fakes::FakeHost;
-use lazymkv_platform::StdProcessGuard;
+use lazymkv_platform::{native_guard, GuardedChild, KillHandle, ProcessGuard, Spawn, StdProcessGuard};
 use lazymkv_tools::menu_agent::command::AgentCommands;
 use lazymkv_tools::menu_agent::job::{
     job_home, named_env, prune, run_folder, run_job, JobEnd, JobPlan, END_FILE, JOB_FORM, MARK_FILE, MARK_FORM,
@@ -25,6 +28,7 @@ use lazymkv_tools::menu_agent::job::{
 };
 use lazymkv_tools::menu_run::setup::{ask_setup, SetupEnd};
 use lazymkv_tools::menu_run::tree::listing_sig;
+use lazymkv_tools::menu_run::BUSY_TRIES;
 use lazymkv_tools::{CancelToken, Limits, ToolCtx};
 use serde_json::{json, Value};
 
@@ -726,20 +730,83 @@ fn a_busy_set_up_is_tried_again() {
     assert_eq!(calls(&j).get(..3).map(|words| words.join(" ")), Some("setup setup launch".to_string()));
 }
 
+/// How many times the stand-in launcher was asked for a set-up.
+fn set_ups(j: &Job) -> u32 {
+    calls(j).iter().filter(|word| *word == "setup").count() as u32
+}
+
+/// A guard that counts, for each process it starts, its end and the dropping of each of its two output streams.
+struct Counting(Arc<dyn ProcessGuard>, Arc<AtomicUsize>);
+
+/// A child of `Counting`.
+struct CountedChild(Box<dyn GuardedChild>, Arc<AtomicUsize>);
+
+impl ProcessGuard for Counting {
+    fn spawn(&self, spawn: &Spawn) -> io::Result<Box<dyn GuardedChild>> {
+        Ok(Box::new(CountedChild(self.0.spawn(spawn)?, Arc::clone(&self.1))))
+    }
+}
+
+impl GuardedChild for CountedChild {
+    fn take_stdout(&mut self) -> Box<dyn Read + Send> {
+        Box::new(CountedStream(self.0.take_stdout(), Arc::clone(&self.1)))
+    }
+
+    fn take_stderr(&mut self) -> Box<dyn Read + Send> {
+        Box::new(CountedStream(self.0.take_stderr(), Arc::clone(&self.1)))
+    }
+
+    fn killer(&self) -> KillHandle {
+        self.0.killer()
+    }
+
+    fn wait(&mut self) -> io::Result<Option<i32>> {
+        let waited = self.0.wait();
+        self.1.fetch_add(1, Ordering::SeqCst);
+        waited
+    }
+}
+
+/// One stream of a child of `Counting`; it is counted when it is dropped, after its reader kept all of it.
+struct CountedStream(Box<dyn Read + Send>, Arc<AtomicUsize>);
+
+impl Read for CountedStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl Drop for CountedStream {
+    fn drop(&mut self) {
+        self.1.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
 #[test]
 fn a_launcher_that_stays_busy_is_given_up_after_its_tries() {
     let j = job_v2("job-v2-always-busy", None);
     launcher_orders(&j, json!({"busy_first": 1000}));
+    // A new program's first start can be slow, so it is made before the tries are timed.
+    let warm = Command::new(j.m.launcher()).arg("--teardown").arg("--work").arg(j.root()).output().unwrap();
+    assert!(!warm.stdout.is_empty());
+    // The tries end at their count or once that many pauses have passed, whichever comes first. Each try takes its own
+    // time besides the pause, so here the time ends them, after about 0.9 s, short of the count.
     let never = || false;
-    let ask = |pause| ask_setup(j.m.launcher(), j.root(), &StdProcessGuard, &never, pause);
-    // Thirty tries at most, and none once thirty pauses have passed, so a slow machine tries fewer times.
-    assert_eq!(ask(Duration::from_millis(1)), SetupEnd::Busy);
-    assert!((1..=30).contains(&calls(&j).len()), "{:?}", calls(&j));
-    let before = calls(&j).len();
-    let cancel = || true;
-    let end = ask_setup(j.m.launcher(), j.root(), &StdProcessGuard, &cancel, Duration::from_secs(60));
-    assert_ne!(end, SetupEnd::Ok);
-    assert!(calls(&j).len() <= before + 1);
+    let pause = Duration::from_millis(30);
+    assert_eq!(ask_setup(j.m.launcher(), j.root(), &StdProcessGuard, &never, pause), SetupEnd::Busy);
+    assert!((2..=BUSY_TRIES).contains(&set_ups(&j)), "{:?}", calls(&j));
+
+    // The cancel comes only once the first launcher has ended by itself and its whole answer was read, so it cannot end
+    // that launcher; without it the pause would be a minute.
+    let before = set_ups(&j);
+    let ended = Arc::new(AtomicUsize::new(0));
+    let guard = Counting(native_guard(), Arc::clone(&ended));
+    let cancel = || ended.load(Ordering::SeqCst) >= 3;
+    let started = Instant::now();
+    let end = ask_setup(j.m.launcher(), j.root(), &guard, &cancel, Duration::from_secs(60));
+    assert!(started.elapsed() < Duration::from_secs(30), "{:?}", started.elapsed());
+    assert_eq!(end, SetupEnd::Busy);
+    assert_eq!(set_ups(&j), before + 1, "no second try");
 }
 
 #[test]
@@ -768,5 +835,30 @@ fn a_v2_work_folder_may_not_hold_home_nor_home_the_programs() {
     j.home = scratch.join("rel/menu-runtime/home");
     let (end, _) = j.run();
     assert_eq!(outcome(&end), (false, "runtime", "the work folder lies inside the runtime's root"));
+    // HOME lies inside the menu work folder.
+    j.home = j.root().join("home");
+    let (end, _) = j.run();
+    assert_eq!(outcome(&end), (false, "runtime", "the work folder lies inside the runtime's root"));
+    // The menu work folder, which the runner makes, lies inside HOME.
+    j.home = scratch.join("a home");
+    let work = j.home.join("menu work").to_str().unwrap().to_string();
+    let plan = JobPlan { menu_work: Some(work), ..j.plan() };
+    let (end, _) = j.run_plan(&plan, false, CancelToken::default(), &|_: &str| None);
+    assert_eq!(outcome(&end), (false, "runtime", "the runtime's root lies inside the work folder"));
     assert!(calls(&j).is_empty());
+}
+
+#[test]
+fn a_refused_first_session_names_the_refusal() {
+    let j = job_v2("job-v2-unclean", None);
+    // A session is noted whose folder cannot be deleted: a file stands where its job's folder would be.
+    fs::create_dir_all(j.root().join("run")).unwrap();
+    fs::write(j.root().join("run/old"), "a file").unwrap();
+    fs::write(j.root().join("uncleaned.txt"), "old/a/e001\n").unwrap();
+    let (end, _) = j.run();
+    let reason = "the menu runtime did not play a first session (a session's folder could not be removed)";
+    assert_eq!(outcome(&end), (false, "first-session", reason));
+    assert_eq!(j.end_record(), end);
+    assert_eq!(calls(&j), ["setup"], "no session was launched");
+    assert_eq!(j.agent_starts(), 0);
 }

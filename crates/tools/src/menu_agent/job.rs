@@ -26,6 +26,7 @@ use super::command::AgentCommands;
 use super::run::{is_date, run_disc, RunLimits, RunPlan, STAGES};
 use crate::menu_run::rebuild::KEPT_DIR;
 use crate::menu_run::places::real_path;
+use crate::menu_run::replay::refusal_words;
 use crate::menu_run::runtime::{check_files, read_runtime_file, Layout, Places, Runtime};
 use crate::menu_run::session::{run_session, take_lock as take_session_lock, Pictures, SessionRequest, Waits};
 use crate::menu_run::setup::{ask_setup, SetupEnd};
@@ -792,7 +793,7 @@ fn with_tree(
 
 /// Plays the first session `<job>.first/s1` (SC-13): Ok when it ran and left no process. Its job folder below
 /// `ROOT/run` is removed afterwards, whatever its end. Err is the end record's reason, which for a runtime of the
-/// second form holds what the launcher's line says went wrong.
+/// second form holds what the launcher's line says went wrong, or the refusal's words when the session was refused.
 fn first_session(ctx: &ToolCtx, plan: &JobPlan, rt: &Runtime, first: &str) -> Result<(), String> {
     let session = format!("{first}/{FIRST_SESSION}");
     let req = SessionRequest {
@@ -812,8 +813,10 @@ fn first_session(ctx: &ToolCtx, plan: &JobPlan, rt: &Runtime, first: &str) -> Re
     if rt.layout == Layout::V1 {
         return Err(NO_FIRST_SESSION.to_string());
     }
-    let line = played.ok().and_then(|end| end.line);
-    let detail = line.map_or_else(|| "no line".to_string(), |line| line.detail());
+    let detail = match played {
+        Ok(end) => end.line.map_or_else(|| "no line".to_string(), |line| line.detail()),
+        Err(refused) => refusal_words(refused),
+    };
     Err(format!("{NO_FIRST_SESSION} ({detail})"))
 }
 
