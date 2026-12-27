@@ -1,21 +1,24 @@
 //! One session (agent mode step 4, pull request 2, Task 4): one key script played through the runtime's launcher on
 //! one disc tree, and what the session left read back. The session folder is where the contained program may write
 //! (FR-14), so once the launcher has started everything in it is untrusted: it is looked at without following a
-//! link, read only through `read_plain`, and nothing is made or read outside the runtime's root. Paths given to the
-//! launcher are the root as the runtime file spells it, joined with the platform's separator; nothing is
-//! canonicalized. No refusal holds a path of the machine or the content of a file.
+//! link, read only through `read_plain`, and nothing is made or read outside the runtime's work folder and its
+//! programs' folder (one folder, the root, in the first form). Paths given to the launcher are those two folders as the
+//! runtime has them, joined with the platform's separator; nothing is canonicalized here. No refusal holds a path of
+//! the machine or the content of a file.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use lazymkv_platform::{read_plain, ProcessGuard, Spawn, PLAIN_MORE_THAN_ONE_LINK, PLAIN_TOO_LARGE};
 
-use super::launch::{last_line, launch, Cause, Launched};
+use super::launch::{last_line, launch, Cause, LastLine, Launched, POLL};
 use super::ppm::convert_pictures;
-use super::runtime::{check_files, ResultForm, Runtime};
-use super::{plain_name, Profile, DISCS_DIR, GRACE_SECONDS, SESSIONS_DIR};
+use super::runtime::{check_files, Layout, ResultForm, Runtime};
+use super::{
+    plain_name, Profile, BUSY_TRIES, DISCS_DIR, GRACE_SECONDS, OUTSIDE_SECONDS_V2, SESSIONS_DIR, SESSION_PATH_MAX,
+};
 use crate::menu_build::{LOG_MAX_BYTES, SCRIPT_MAX_BYTES};
 
 /// The most seconds a session may be given.
@@ -24,7 +27,7 @@ const MAXSEC_MAX: u32 = 3600;
 const JAVA_NOT_STARTED: i32 = 66;
 /// The exit given to a process the tool ended, in the `exit-code` form.
 const KILLED_EXIT: i32 = -9;
-/// The lock file of a runtime's sessions, in `ROOT/run`.
+/// The lock file of a runtime's sessions, in the work folder's `run`.
 const LOCK_NAME: &str = "session.lock";
 /// The session's copy of the script (FR-9).
 const SCRIPT_NAME: &str = "script.txt";
@@ -36,7 +39,7 @@ const STDOUT_NAME: &str = "stdout.txt";
 const STATE_NAME: &str = "state";
 /// The skipped entry's reason of a session folder that is no longer a real folder (`SessionEnd::replaced`).
 pub const FOLDER_REPLACED: &str = "session folder replaced";
-/// The refusal of a disc tree, or a `ROOT/disc`, that is not a real folder; `menu bind` refuses with it too (FW-7).
+/// The refusal of a disc tree, or a `WORK/disc`, that is not a real folder; `menu bind` refuses with it too (FW-7).
 pub const DISC_NOT_A_FOLDER: &str = "the disc is not a folder of the runtime";
 
 /// Whether a session's pictures are converted and kept, or removed unconverted (ST-11: a replay keeps none).
@@ -48,9 +51,9 @@ pub enum Pictures {
     Drop,
 }
 
-/// One session to play (ST-7): the disc tree `ROOT/disc/DISC`, the session folder `ROOT/run/JOB[/FOLDER]/SESSION`
-/// as names joined by `/`, the script's bytes (copied byte for byte, FR-9), the player's profile (ST-10), the
-/// seconds the driver gets (1 to 3,600) and what becomes of the pictures.
+/// One session to play (ST-7): the disc tree `WORK/disc/DISC`, the session folder `WORK/run/JOB[/FOLDER]/SESSION`
+/// (WORK is the runtime's work folder) as names joined by `/`, the script's bytes (copied byte for byte, FR-9), the
+/// player's profile (ST-10), the seconds the driver gets (1 to 3,600) and what becomes of the pictures.
 #[derive(Clone, Copy, Debug)]
 pub struct SessionRequest<'a> {
     /// The disc tree's plain name.
@@ -82,7 +85,7 @@ pub struct SessionEnd {
     pub left: u32,
     /// The seconds from the start of the launcher to its reaping.
     pub seconds: f64,
-    /// The session folder, under the root as spelled.
+    /// The session folder, under the work folder as the runtime has it.
     pub folder: PathBuf,
     /// The driver's log, at most `LOG_MAX_BYTES`; empty when there is none or it could not be read.
     pub log: Vec<u8>,
@@ -93,10 +96,40 @@ pub struct SessionEnd {
     /// True when the session folder was no longer a real folder after the launch (a link or nothing stood there):
     /// nothing was read back. A replay ends on it (C-M1); a folder that could not be listed is not this.
     pub replaced: bool,
+    /// The launcher's whole last line; `None` when it printed none, and in the `exit-code` form.
+    pub line: Option<LastLine>,
+    /// True when the session's folder could not be rebuilt after the launch.
+    pub uncleaned: bool,
 }
 
-/// Why a session was not played. Nothing was made, except with `NotStarted`, after which the session folder is
-/// removed again.
+/// The times a session's launcher gets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Waits {
+    /// Added to the session's seconds for the launcher's own time cap.
+    pub grace: Duration,
+    /// What the launcher gets outside that cap before it is ended.
+    pub outside: Duration,
+    /// The pause between two tries of a busy launcher.
+    pub busy_pause: Duration,
+}
+
+impl Waits {
+    /// The times for a session of `rt`: a grace of `GRACE_SECONDS`, the same again outside the cap for a last-line
+    /// launcher of the first form and nothing for an `exit-code` one, `OUTSIDE_SECONDS_V2` in the second form, and a
+    /// second between two tries.
+    pub fn of(rt: &Runtime) -> Waits {
+        let grace = Duration::from_secs(u64::from(GRACE_SECONDS));
+        let outside = match (rt.layout, rt.result) {
+            (Layout::V2, _) => Duration::from_secs(u64::from(OUTSIDE_SECONDS_V2)),
+            (Layout::V1, ResultForm::LastLine) => grace,
+            (Layout::V1, ResultForm::ExitCode) => Duration::ZERO,
+        };
+        Waits { grace, outside, busy_pause: Duration::from_secs(1) }
+    }
+}
+
+/// Why a session was not played. Nothing was made, except with `NotStarted` and `TestBuild`, after which the
+/// session folder is removed again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionRefused {
     /// A name, a time, a script or a folder of the request is refused; fixed words.
@@ -108,29 +141,24 @@ pub enum SessionRefused {
     /// The session folder, its script or the launcher could not be made or started; fixed words, or an
     /// `io::ErrorKind`'s words.
     NotStarted(String),
+    /// The launcher is a test build, which leaves a part of the containment out: what it played does not count.
+    TestBuild,
+    /// The folder of an earlier session could not be removed.
+    Unclean,
 }
 
-/// Plays one session with the grace of `GRACE_SECONDS`; see `run_session_with_grace`.
+/// Plays one session with the times of `Waits::of`; see `run_session_with`.
 pub fn run_session(
     rt: &Runtime,
     guard: &dyn ProcessGuard,
     cancel: &dyn Fn() -> bool,
     req: &SessionRequest,
 ) -> Result<SessionEnd, SessionRefused> {
-    run_session_with_grace(rt, guard, cancel, req, Duration::from_secs(u64::from(GRACE_SECONDS)))
+    run_session_with(rt, guard, cancel, req, &Waits::of(rt))
 }
 
-/// Plays one session through the runtime's launcher, in this order: the names are checked; the folders (the disc
-/// tree must be a real folder, no existing part of the session's path below `ROOT/run` may be a link or lie in
-/// another session, and the session folder must not exist); `ROOT/run/session.lock` is taken for the whole launch,
-/// so the sessions of one root never overlap while the launcher runs (a process it left can outlive the lock; A-M4);
-/// the folders are looked at again and the runtime's files are checked against their hashes (A-M3); the session
-/// folder is made with `script.txt` as a byte copy (FR-9); the launcher runs at normal priority (ST-14) in the root,
-/// on Unix with no variable but `PATH=/usr/bin:/bin` (FW-2; on Windows the guard's own rule), with `--time-cap` of
-/// `maxsec` plus `grace` (whole seconds, rounded up) for a last-line launcher, and is ended after `maxsec + grace`
-/// (`exit-code`) or `maxsec + 2 grace` (`last-line`), or at once when `cancel` says so. Then the end is read and the
-/// folder, if it is still a real folder, read back (ST-11 for the pictures, ST-16 for `ran`); one that is not is
-/// `replaced`. The tests shorten `grace`; everything else calls `run_session`.
+/// `run_session` with another grace, which is also what a last-line launcher of the first form gets outside its cap.
+/// Only tests, which shorten it, call this.
 #[doc(hidden)]
 pub fn run_session_with_grace(
     rt: &Runtime,
@@ -139,11 +167,48 @@ pub fn run_session_with_grace(
     req: &SessionRequest,
     grace: Duration,
 ) -> Result<SessionEnd, SessionRefused> {
-    // 1. The names.
+    let mut waits = Waits { grace, ..Waits::of(rt) };
+    if rt.layout == Layout::V1 && rt.result == ResultForm::LastLine {
+        waits.outside = grace;
+    }
+    run_session_with(rt, guard, cancel, req, &waits)
+}
+
+/// Plays one session through the runtime's launcher, in this order: the names are checked, and in the second form the
+/// paths (each must be plain text, and the session folder's at most `SESSION_PATH_MAX` characters); the folders (the
+/// disc tree must be a real folder, no existing part of the session's path below `WORK/run` may be a link or lie in
+/// another session, and the session folder must not exist); `WORK/run/session.lock` is taken for the whole launch, so
+/// the sessions of one work folder never overlap while the launcher runs (a process it left can outlive the lock;
+/// A-M4); the folders are looked at again and the runtime's files are checked against their hashes (A-M3); the session
+/// folder is made with `script.txt` as a byte copy (FR-9); the launcher runs at normal priority (ST-14) in the work
+/// folder, on Unix with no variable but `PATH=/usr/bin:/bin` (FW-2; on Windows the guard's own rule), with `--time-cap`
+/// of `maxsec` plus the grace (whole seconds, rounded up) for a last-line launcher, and is ended after `maxsec`, the
+/// grace and the time outside the cap, or at once when `cancel` says so. A launcher of the second form that answers
+/// that it is busy is started again with the same session folder, `BUSY_TRIES` times in all, and one whose line is a
+/// test build's is refused (MR3-R13, MR3-R14). Then the end is read and the folder, if it is still a real folder, read
+/// back (ST-11 for the pictures, ST-16 for `ran`); one that is not is `replaced`. The tests give their own `waits`;
+/// everything else calls `run_session`.
+pub fn run_session_with(
+    rt: &Runtime,
+    guard: &dyn ProcessGuard,
+    cancel: &dyn Fn() -> bool,
+    req: &SessionRequest,
+    waits: &Waits,
+) -> Result<SessionEnd, SessionRefused> {
+    let v2 = rt.layout == Layout::V2;
+    // 1. The names, and the paths of the second form.
     let parts = check_names(req)?;
-    // 2. The folders.
     let disc_dir = rt.work.join(DISCS_DIR).join(req.disc);
     let folder = parts.iter().fold(rt.work.join(SESSIONS_DIR), |path, part| path.join(part));
+    let args = match rt.layout {
+        Layout::V1 => launcher_args(rt, req, &disc_dir, &folder, waits.grace),
+        Layout::V2 => launcher_args_v2(rt, req, &disc_dir, &folder, waits.grace)
+            .ok_or(SessionRefused::Name("a path of the runtime is not plain text"))?,
+    };
+    if v2 && folder.to_string_lossy().chars().count() > SESSION_PATH_MAX {
+        return Err(SessionRefused::Name("the session's path is too long"));
+    }
+    // 2. The folders.
     check_folders(rt, &disc_dir, &parts)?;
     // 3. The lock, held until the launch has ended.
     let lock = take_lock(&rt.work.join(SESSIONS_DIR))?;
@@ -157,7 +222,7 @@ pub fn run_session_with_grace(
     // 6. The launch, with nothing of this process's environment on Unix (FW-2).
     let spawn = Spawn {
         program: rt.launcher.clone(),
-        args: launcher_args(rt, req, &disc_dir, &folder, grace),
+        args,
         env: Vec::new(),
         below_normal: false,
         cwd: Some(rt.work.clone()),
@@ -165,20 +230,38 @@ pub fn run_session_with_grace(
         bare_env: true,
     };
     let maxsec = Duration::from_secs(u64::from(req.maxsec));
-    let cap = match rt.result {
-        ResultForm::ExitCode => maxsec + grace,
-        ResultForm::LastLine => maxsec + grace * 2,
-    };
-    let launched = match launch(guard, &spawn, cap, cancel) {
-        Ok(launched) => launched,
-        Err(error) => {
-            let _ = fs::remove_dir_all(&folder);
-            return Err(SessionRefused::NotStarted(format!("the launcher cannot be started: {}", error.kind())));
+    let cap = maxsec + waits.grace + waits.outside;
+    let mut tries = 1;
+    let (launched, line) = loop {
+        let launched = match launch(guard, &spawn, cap, cancel) {
+            Ok(launched) => launched,
+            Err(error) => {
+                let _ = fs::remove_dir_all(&folder);
+                return Err(SessionRefused::NotStarted(format!("the launcher cannot be started: {}", error.kind())));
+            }
+        };
+        let line = match rt.result {
+            ResultForm::LastLine => last_line(&launched.stdout),
+            ResultForm::ExitCode => None,
+        };
+        // A busy launcher of the second form started nothing in the session folder, so the same one is used again.
+        let busy = v2 && line.as_ref().is_some_and(LastLine::busy);
+        if !busy || tries >= BUSY_TRIES || !paused(waits.busy_pause, cancel) {
+            break (launched, line);
         }
+        tries += 1;
     };
+    if v2 && line.as_ref().is_some_and(|line| line.left_out.is_some()) {
+        let _ = fs::remove_dir_all(&folder);
+        return Err(SessionRefused::TestBuild);
+    }
     drop(lock);
     // 7. The end.
-    let (exit, cause, left) = end_of(rt.result, &launched);
+    let (exit, cause, left) = end_of(rt.result, &launched, line.as_ref());
+    let ran = match &line {
+        Some(line) if v2 => ran_of(line),
+        _ => ran_by_line(cause, exit),
+    };
     // 9. What is read back, and 8. whether it ran.
     let mut end = SessionEnd {
         ran: false,
@@ -191,9 +274,11 @@ pub fn run_session_with_grace(
         pictures: Vec::new(),
         skipped: Vec::new(),
         replaced: false,
+        line,
+        uncleaned: false,
     };
     if !real_folder(&end.folder) {
-        end.ran = rt.result == ResultForm::LastLine && ran_by_line(cause, exit);
+        end.ran = rt.result == ResultForm::LastLine && ran;
         end.replaced = true;
         end.skipped.push((".".to_string(), FOLDER_REPLACED));
         return Ok(end);
@@ -202,7 +287,7 @@ pub fn run_session_with_grace(
         keep_output(&end.folder, &launched);
     }
     end.ran = match rt.result {
-        ResultForm::LastLine => ran_by_line(cause, exit),
+        ResultForm::LastLine => ran,
         ResultForm::ExitCode => fs::symlink_metadata(end.folder.join(LOG_NAME)).is_ok(),
     };
     match read_plain(&end.folder.join(LOG_NAME), LOG_MAX_BYTES) {
@@ -247,7 +332,7 @@ fn present(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
-/// Rule 2 (ST-7): `ROOT/disc` and the disc tree are real folders; going down from `ROOT/run`, no existing part of
+/// Rule 2 (ST-7): `WORK/disc` and the disc tree are real folders; going down from `WORK/run`, no existing part of
 /// the session's path is a link or anything but a folder, no folder above the session holds `log.txt` or
 /// `script.txt` (a session inside a session), and the session folder does not exist (`Exists`).
 fn check_folders(rt: &Runtime, disc_dir: &Path, parts: &[&str]) -> Result<(), SessionRefused> {
@@ -286,10 +371,10 @@ fn not_started(what: &str, error: &io::Error) -> SessionRefused {
     SessionRefused::NotStarted(format!("{what}: {}", error.kind()))
 }
 
-/// Rule 3: `ROOT/run` (made when missing; the root itself must exist) and its lock file, locked with the standard
-/// library's file lock; waits while another session of the same root holds it. The lock ends when the file is
-/// dropped, so the sessions of one root never overlap while the launcher runs; on Unix a process the launcher started
-/// may live on after the lock is dropped (A-M4).
+/// Rule 3: `WORK/run` (made when missing; the work folder itself must exist) and its lock file, locked with the
+/// standard library's file lock; waits while another session of the same work folder holds it. The lock ends when the
+/// file is dropped, so the sessions of one work folder never overlap while the launcher runs; on Unix a process the
+/// launcher started may live on after the lock is dropped (A-M4).
 fn take_lock(run: &Path) -> Result<File, SessionRefused> {
     match fs::create_dir(run) {
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
@@ -341,17 +426,37 @@ fn make_session(run: &Path, parts: &[&str], script: &[u8]) -> Result<(), Session
     Ok(())
 }
 
-/// Rule 6: `[--time-cap T] OPTIONS DISC_DIR SESSION_DIR DRIVER DISC_DIR SESSION_DIR SESSION_DIR/script.txt -maxsec M
-/// -persist SESSION_DIR/state` and the profile's five options (ST-10). `T` is `maxsec` plus `grace` in whole seconds
-/// rounded up, passed only to a last-line launcher. The runtime file's root is UTF-8, as JSON is, so the paths are
-/// written whole.
+/// The pause before a busy launcher is tried again: true when `pause` has passed, false at once when `cancel` says so.
+fn paused(pause: Duration, cancel: &dyn Fn() -> bool) -> bool {
+    let started = Instant::now();
+    loop {
+        if cancel() {
+            return false;
+        }
+        let left = pause.saturating_sub(started.elapsed());
+        if left.is_zero() {
+            return true;
+        }
+        std::thread::sleep(left.min(POLL));
+    }
+}
+
+/// The launcher's own time cap: `maxsec` plus `grace`, in whole seconds rounded up.
+fn time_cap(maxsec: u32, grace: Duration) -> String {
+    let grace_seconds = grace.as_secs() + u64::from(grace.subsec_nanos() > 0);
+    (u64::from(maxsec) + grace_seconds).to_string()
+}
+
+/// Rule 6 in the first form: `[--time-cap T] OPTIONS DISC_DIR SESSION_DIR DRIVER DISC_DIR SESSION_DIR
+/// SESSION_DIR/script.txt -maxsec M -persist SESSION_DIR/state` and the profile's five options (ST-10). `T`
+/// (`time_cap`) is passed only to a last-line launcher. The first form's one root is UTF-8, as the JSON it comes from
+/// is, so the paths are written whole.
 fn launcher_args(rt: &Runtime, req: &SessionRequest, disc_dir: &Path, folder: &Path, grace: Duration) -> Vec<String> {
     let text = |path: &Path| path.to_string_lossy().into_owned();
     let mut args = Vec::new();
     if rt.result == ResultForm::LastLine {
-        let grace_seconds = grace.as_secs() + u64::from(grace.subsec_nanos() > 0);
         args.push("--time-cap".to_string());
-        args.push((u64::from(req.maxsec) + grace_seconds).to_string());
+        args.push(time_cap(req.maxsec, grace));
     }
     args.extend(rt.launcher_options.iter().cloned());
     let (disc, session) = (text(disc_dir), text(folder));
@@ -363,14 +468,39 @@ fn launcher_args(rt: &Runtime, req: &SessionRequest, disc_dir: &Path, folder: &P
     args
 }
 
+/// Rule 6 in the second form (MR3-R12): `--time-cap T --programs P --work W --java-home J DISC_DIR SESSION_DIR
+/// P/DRIVER DISC_DIR SESSION_DIR SESSION_DIR/script.txt -maxsec M -persist SESSION_DIR/state` and the profile's five
+/// options. The folders come from the caller, not from JSON: `None` when a path is not valid Unicode, so that none is
+/// changed on its way.
+fn launcher_args_v2(
+    rt: &Runtime,
+    req: &SessionRequest,
+    disc_dir: &Path,
+    folder: &Path,
+    grace: Duration,
+) -> Option<Vec<String>> {
+    let text = |path: &Path| path.to_str().map(str::to_string);
+    let mut args = vec!["--time-cap".to_string(), time_cap(req.maxsec, grace)];
+    args.extend(["--programs".to_string(), text(&rt.programs)?, "--work".to_string(), text(&rt.work)?]);
+    // A runtime of the second form always has Java's home (`RuntimeFile::with`).
+    args.extend(["--java-home".to_string(), text(rt.java_home.as_deref()?)?]);
+    let (disc, session) = (text(disc_dir)?, text(folder)?);
+    args.extend([disc.clone(), session.clone(), text(&rt.path_of(&rt.driver))?, disc, session]);
+    args.push(text(&folder.join(SCRIPT_NAME))?);
+    args.extend(["-maxsec".to_string(), req.maxsec.to_string(), "-persist".to_string()]);
+    args.push(text(&folder.join(STATE_NAME))?);
+    args.extend(req.profile.driver_options());
+    Some(args)
+}
+
 /// Rule 7: the exit, the cause and the processes left. With `last-line` they come from the last line; without one the
 /// cause is `Killed` when the tool ended the launcher and `Setup` otherwise, and the exit is the launcher's own or -1.
 /// With `exit-code` the exit is the process's (-9 and `Killed` when the tool ended it) and the cause `Exit`. An output
 /// stream that outlived the launcher counts as at least one process left.
-fn end_of(form: ResultForm, launched: &Launched) -> (i32, Cause, u32) {
+fn end_of(form: ResultForm, launched: &Launched, line: Option<&LastLine>) -> (i32, Cause, u32) {
     let open = u32::from(launched.streams_open);
     match form {
-        ResultForm::LastLine => match last_line(&launched.stdout) {
+        ResultForm::LastLine => match line {
             Some(line) => (line.rc, line.cause, line.left.max(open)),
             None => {
                 let cause = if launched.killed { Cause::Killed } else { Cause::Setup };
@@ -380,6 +510,12 @@ fn end_of(form: ResultForm, launched: &Launched) -> (i32, Cause, u32) {
         ResultForm::ExitCode if launched.killed => (KILLED_EXIT, Cause::Killed, open),
         ResultForm::ExitCode => (launched.exit.unwrap_or(-1), Cause::Exit, open),
     }
+}
+
+/// Whether a line's session ran: not for `refused`, `folders` or `setup`, not for `rc=66`, never with `left_out=`; but
+/// always with `ran=1`, which says that the launcher failed only after the program had ended (MR3-R13).
+pub fn ran_of(line: &LastLine) -> bool {
+    line.left_out.is_none() && (line.ran || ran_by_line(line.cause, line.rc))
 }
 
 /// Rule 8 for a last-line launcher (ST-16): not run when the cause is `Refused`, `Folders` or `Setup`, or the exit 66.
@@ -409,5 +545,22 @@ fn read_reason(error: &io::Error) -> &'static str {
         PLAIN_MORE_THAN_ONE_LINK => "more than one link",
         PLAIN_TOO_LARGE => "too large",
         _ => "not a plain file",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_with_ran_1_ran_whatever_its_cause() {
+        let ran = |rest: &str| ran_of(&last_line(format!("SBRUN rc={rest}").as_bytes()).unwrap());
+        assert!(ran("70 cause=setup call=job_not_empty error=1 left=1 program_rc=0 ran=1"));
+        assert!(!ran("70 cause=setup call=CreateProcessAsUserW error=267 left=0"));
+        assert!(!ran("66 cause=exit left=0"));
+        assert!(!ran("64 cause=refused reason=option") && !ran("65 cause=folders reason=space"));
+        assert!(ran("0 cause=exit left=0") && ran("71 cause=time") && ran("72 cause=write") && ran("73 cause=memory"));
+        assert!(!ran("0 cause=exit left=0 left_out=job"));
+        assert!(!ran("70 cause=setup call=job_not_empty error=1 left=1 left_out=job program_rc=0 ran=1"));
     }
 }

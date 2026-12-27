@@ -18,7 +18,7 @@ use lazymkv_platform::{ProcessGuard, Spawn};
 use super::OUTPUT_MAX;
 
 /// How often `launch` and `launch_recorded` look at the time limit and the cancel.
-const POLL: Duration = Duration::from_millis(20);
+pub(super) const POLL: Duration = Duration::from_millis(20);
 
 /// Why the launcher ended, the seven words of the Windows launcher's last line, and `Killed`, which is this code's
 /// own word for a process it ended itself (no launcher prints it, and `last_line` never gives it).
@@ -42,8 +42,34 @@ pub enum Cause {
     Killed,
 }
 
-/// The Windows launcher's last line, read (ST-6). `left` is 0 and `seconds` is 0.0 when the line does not carry them.
-#[derive(Clone, Copy, Debug, PartialEq)]
+impl Cause {
+    /// The launcher's word for the cause, and `killed` for a process this code ended.
+    pub fn word(self) -> &'static str {
+        match self {
+            Cause::Exit => "exit",
+            Cause::Time => "time",
+            Cause::Write => "write",
+            Cause::Memory => "memory",
+            Cause::Setup => "setup",
+            Cause::Folders => "folders",
+            Cause::Refused => "refused",
+            Cause::Killed => "killed",
+        }
+    }
+}
+
+/// Which window station the launcher gave the program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Station {
+    /// A new one.
+    New,
+    /// One that another process still held.
+    Joined,
+}
+
+/// The Windows launcher's last line, read (ST-6, MR3-R13). `left` is 0 and `seconds` is 0.0 when the line does not
+/// carry them; every other word the line does not carry, or whose value is not plain, is `None` or false.
+#[derive(Clone, Debug, PartialEq)]
 pub struct LastLine {
     /// The result code.
     pub rc: i32,
@@ -53,6 +79,60 @@ pub struct LastLine {
     pub left: u32,
     /// The seconds the launcher reports.
     pub seconds: f64,
+    /// The call that failed.
+    pub call: Option<String>,
+    /// The failed call's error number.
+    pub error: Option<String>,
+    /// Why the launcher refused, or which floor was reached.
+    pub reason: Option<String>,
+    /// The most memory the program had, in MiB.
+    pub peak_mb: Option<u64>,
+    /// What a test build of the launcher leaves out; no other build prints it.
+    pub left_out: Option<String>,
+    /// The program's own code, or the launcher's result, before the launcher itself failed.
+    pub program_rc: Option<i32>,
+    /// The program ran, whatever failed after it.
+    pub ran: bool,
+    /// The free-space floor was reached.
+    pub floor: bool,
+    /// A tree was too deep to count.
+    pub tree: bool,
+    /// A grant could not be taken away.
+    pub revoke_failed: bool,
+    /// The program's code as a Windows status, `0x` and hex digits.
+    pub status: Option<String>,
+    /// The window station, from the moment the launch had one.
+    pub station: Option<Station>,
+    /// The line itself: its printable ASCII, at most `LINE_MAX` bytes.
+    pub text: String,
+}
+
+impl LastLine {
+    /// Another launch of the same user is going on: nothing was started, and the same launch can be tried again.
+    pub fn busy(&self) -> bool {
+        self.cause == Cause::Setup && self.call.as_deref() == Some("busy")
+    }
+
+    /// What the line says went wrong, in the launcher's words: `cause=W rc=N`, then the failed call with its error or
+    /// the reason, `revoke=failed`, and `left=N` when a process was left.
+    pub fn detail(&self) -> String {
+        let mut words = format!("cause={} rc={}", self.cause.word(), self.rc);
+        if let Some(call) = &self.call {
+            words.push_str(&format!(" call={call}"));
+            if let Some(error) = &self.error {
+                words.push_str(&format!(" error={error}"));
+            }
+        } else if let Some(reason) = &self.reason {
+            words.push_str(&format!(" reason={reason}"));
+        }
+        if self.revoke_failed {
+            words.push_str(" revoke=failed");
+        }
+        if self.left != 0 {
+            words.push_str(&format!(" left={}", self.left));
+        }
+        words
+    }
 }
 
 /// The last line of `stdout` that starts with `SBRUN rc=`, read; `None` when there is none, when its `rc` is not a
@@ -62,19 +142,72 @@ pub struct LastLine {
 pub fn last_line(stdout: &[u8]) -> Option<LastLine> {
     let line = stdout.split(|byte| *byte == b'\n').rev().find(|line| line.starts_with(LINE_START))?;
     let text = std::str::from_utf8(line).ok()?.trim_end_matches('\r');
-    let (mut rc, mut cause, mut left, mut seconds) = (None, None, 0, 0.0);
-    for field in text.split(' ').skip(1) {
-        match field.split_once('=') {
-            Some(("rc", value)) => rc = rc_of(value),
-            Some(("cause", value)) => cause = cause_of(value),
-            Some(("left", value)) => left = value.parse().unwrap_or(0),
-            Some(("seconds", value)) => {
-                seconds = value.parse().ok().filter(|seconds: &f64| seconds.is_finite()).unwrap_or(0.0);
+    let (mut rc, mut cause) = (None, None);
+    let mut line = LastLine {
+        rc: 0,
+        cause: Cause::Exit,
+        left: 0,
+        seconds: 0.0,
+        call: None,
+        error: None,
+        reason: None,
+        peak_mb: None,
+        left_out: None,
+        program_rc: None,
+        ran: false,
+        floor: false,
+        tree: false,
+        revoke_failed: false,
+        status: None,
+        station: None,
+        text: text.chars().filter(|c| matches!(c, ' '..='~')).take(LINE_MAX).collect(),
+    };
+    for (key, value) in text.split(' ').skip(1).filter_map(|field| field.split_once('=')) {
+        match key {
+            "rc" => rc = rc_of(value),
+            "cause" => cause = cause_of(value),
+            "left" => line.left = value.parse().unwrap_or(0),
+            "seconds" => {
+                line.seconds = value.parse().ok().filter(|seconds: &f64| seconds.is_finite()).unwrap_or(0.0);
+            }
+            "call" => line.call = word_of(value),
+            "error" => line.error = word_of(value),
+            "reason" => line.reason = word_of(value),
+            "peak_mb" => line.peak_mb = value.parse().ok(),
+            "left_out" => line.left_out = word_of(value),
+            "program_rc" => line.program_rc = rc_of(value),
+            "ran" => line.ran = value == "1",
+            "floor" => line.floor = value == "1",
+            "tree" => line.tree = value == "1",
+            "revoke" => line.revoke_failed = value == "failed",
+            "status" => line.status = word_of(value).filter(|word| is_status(word)),
+            "station" => {
+                line.station = match value {
+                    "new" => Some(Station::New),
+                    "joined" => Some(Station::Joined),
+                    _ => None,
+                };
             }
             _ => {}
         }
     }
-    Some(LastLine { rc: rc?, cause: cause?, left, seconds })
+    Some(LastLine { rc: rc?, cause: cause?, ..line })
+}
+
+/// The most bytes of a last line's text that are kept.
+const LINE_MAX: usize = 1024;
+/// The most characters of a word of the line that is kept.
+const WORD_MAX: usize = 64;
+
+/// A word of the line as it is kept: 1 to `WORD_MAX` characters of `A-Z a-z 0-9 _ . -`; `None` for any other.
+fn word_of(value: &str) -> Option<String> {
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-');
+    ((1..=WORD_MAX).contains(&value.len()) && value.bytes().all(plain)).then(|| value.to_string())
+}
+
+/// True for `0x` and at least one hex digit.
+fn is_status(word: &str) -> bool {
+    word.strip_prefix("0x").is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
 /// What a launcher's last line starts with.
@@ -406,6 +539,74 @@ mod tests {
         assert_eq!((with_reason.rc, with_reason.cause, with_reason.left), (65, Cause::Refused, 3));
         // A status the launcher writes as an unsigned number is the same code as a signed one.
         assert_eq!(last_line(b"SBRUN rc=3221225786 cause=exit").unwrap().rc, 3_221_225_786_u32 as i32);
+    }
+
+    #[test]
+    fn every_word_of_a_line_is_kept() {
+        let text = "SBRUN rc=70 cause=setup call=CreateProcessAsUserW error=267 seconds=1.5 peak_mb=3 left=0 \
+                    program_rc=1 ran=1 floor=1 tree=1 revoke=failed status=0xc0000005 station=joined";
+        let line = last_line(format!("{text}\r\n").as_bytes()).unwrap();
+        let some = |word: &str| Some(word.to_string());
+        let want = LastLine {
+            rc: 70,
+            cause: Cause::Setup,
+            left: 0,
+            seconds: 1.5,
+            call: some("CreateProcessAsUserW"),
+            error: some("267"),
+            reason: None,
+            peak_mb: Some(3),
+            left_out: None,
+            program_rc: Some(1),
+            ran: true,
+            floor: true,
+            tree: true,
+            revoke_failed: true,
+            status: some("0xc0000005"),
+            station: Some(Station::Joined),
+            text: text.to_string(),
+        };
+        assert_eq!(line, want);
+        assert_eq!(line.detail(), "cause=setup rc=70 call=CreateProcessAsUserW error=267 revoke=failed");
+        assert!(!line.busy());
+        let refused = last_line(b"SBRUN rc=64 cause=refused reason=space seconds=0.0 left=2 left_out=job station=new");
+        let refused = refused.unwrap();
+        assert_eq!((refused.reason.as_deref(), refused.left_out.as_deref()), (Some("space"), Some("job")));
+        assert_eq!(refused.station, Some(Station::New));
+        assert_eq!(refused.detail(), "cause=refused rc=64 reason=space left=2");
+        assert!(last_line(b"SBRUN rc=70 cause=setup call=busy error=32").unwrap().busy());
+        assert!(!last_line(b"SBRUN rc=0 cause=exit call=busy").unwrap().busy());
+    }
+
+    #[test]
+    fn a_v1_line_reads_as_before() {
+        let line = last_line(b"SBRUN rc=0 cause=exit left=0 seconds=2.0").unwrap();
+        assert_eq!((line.rc, line.cause, line.left, line.seconds), (0, Cause::Exit, 0, 2.0));
+        let words = [&line.call, &line.error, &line.reason, &line.left_out, &line.status];
+        assert!(words.iter().all(|word| word.is_none()), "{line:?}");
+        assert_eq!((line.peak_mb, line.program_rc, line.station), (None, None, None));
+        assert!(!line.ran && !line.floor && !line.tree && !line.revoke_failed);
+        assert_eq!(line.text, "SBRUN rc=0 cause=exit left=0 seconds=2.0");
+        assert_eq!(line.detail(), "cause=exit rc=0");
+    }
+
+    #[test]
+    fn a_word_that_is_not_plain_is_left_out() {
+        let call = |word: &str| last_line(format!("SBRUN rc=70 cause=setup call={word} error=5").as_bytes()).unwrap();
+        let line = call("a/b");
+        assert_eq!((line.call.as_deref(), line.error.as_deref()), (None, Some("5")));
+        assert_eq!(line.detail(), "cause=setup rc=70");
+        assert_eq!(call("").call, None);
+        assert_eq!(call(&"a".repeat(64)).call, Some("a".repeat(64)));
+        assert_eq!(call(&"a".repeat(65)).call, None);
+        for status in ["c0000005", "0x", "0xg", "5"] {
+            let line = last_line(format!("SBRUN rc=1 cause=exit status={status}").as_bytes()).unwrap();
+            assert_eq!(line.status, None, "{status}");
+        }
+        // The kept text is printable ASCII only, and short.
+        let odd = format!("SBRUN rc=1 cause=exit call=\u{e9}\u{1b}x{}", "y".repeat(2000));
+        let odd = last_line(odd.as_bytes()).unwrap();
+        assert!(odd.text.starts_with("SBRUN rc=1 cause=exit call=xy") && odd.text.len() == 1024, "{}", odd.text);
     }
 
     #[test]

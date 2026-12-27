@@ -21,12 +21,11 @@ use lazymkv_platform::{is_plain_single, read_plain, ProcessGuard, PLAIN_TOO_LARG
 use serde_json::{json, Map, Value};
 
 use super::briefs::{brief, BriefRole};
-use super::launch::Cause;
 use super::ppm::half;
 use super::runtime::{parse_runtime, read_runtime_bytes, sha256_hex};
 use super::session::{run_session, Pictures, SessionEnd, SessionRefused, SessionRequest, DISC_NOT_A_FOLDER};
 use super::shown::shown_lines;
-use super::{plain_name, Profile, DISCS_DIR, SESSIONS_DIR};
+use super::{mark_grace, plain_name, Profile, DISCS_DIR, SESSIONS_DIR};
 use crate::menu_build::picture::{read_png, write_png_new};
 use crate::menu_build::{CheckEntry, SCRIPT_MAX_BYTES};
 
@@ -90,8 +89,6 @@ const NOT_STARTED: &str = "the session could not be started";
 const STATE_MAX_BYTES: u64 = 1024 * 1024;
 /// The most seconds a session may be given (as `run_session` has it).
 const MAXSEC_MAX: u64 = 3600;
-/// The seconds a killed command's session may outlive its `maxsec` (ST-15).
-pub const MARK_GRACE: u64 = 120;
 /// The highest number of a session's name; past it is the session stop.
 const NAME_LAST: u64 = 999;
 /// The key of `names` under which an explorer's numbers are kept.
@@ -981,10 +978,10 @@ struct Next<'a> {
 /// Counts and plays one session (ST-15, ST-16, T5-1, T5-3). The runtime file is read first, once: one that does not
 /// read, whose hash is not the state's `runtime_sha` or whose bytes do not parse is the runtime's stop. Then an
 /// earlier command's mark is waited out; the name's number, `used`, the check's name and the mark `running =
-/// {"session": NAME, "until": START + maxsec + 120}` are saved; the session is played. `used` and the check's name
-/// are taken back, never the number, when `run_session` refuses or the session did not run; a session
-/// that did not run sets `fault` to its cause's word and its exit, a refusal to `not started`, and a session that ran
-/// and left a process to `process left`. The mark is cleared after.
+/// {"session": NAME, "until": START + maxsec + GRACE}`, GRACE being `mark_grace`, are saved; the session is played.
+/// `used` and the check's name are taken back, never the number, when `run_session` refuses or the session did not run;
+/// a session that did not run sets `fault` to its cause's word and its exit, a refusal to `not started`, and a session
+/// that ran and left a process to `process left`. The mark is cleared after.
 fn counted(
     file: &mut File,
     state: &mut State,
@@ -998,13 +995,14 @@ fn counted(
         return Err(Fail::Runtime);
     }
     let rt = parse_runtime(&bytes, &state.binding.runtime, None).map_err(|_| Fail::Runtime)?;
-    wait_for_mark(state, err);
+    let grace = mark_grace(rt.layout);
+    wait_for_mark(state, grace, err);
     state.names.insert(next.key.to_string(), next.number);
     state.used = state.used.saturating_add(1);
     if let Some(id) = next.check {
         state.checks.entry(id.to_string()).or_default().push(next.name.to_string());
     }
-    let until = now_seconds().floor() as u64 + u64::from(state.binding.maxsec) + MARK_GRACE;
+    let until = now_seconds().floor() as u64 + u64::from(state.binding.maxsec) + grace;
     state.running = Some(json!({"session": next.name, "until": until}));
     if save(file, state).is_err() {
         return Err(refused(NOT_STARTED));
@@ -1029,12 +1027,17 @@ fn counted(
             Ok(end)
         }
         Ok(end) => {
-            state.fault = Some(format!("{} {}", cause_word(end.cause), end.exit));
+            state.fault = Some(format!("{} {}", end.cause.word(), end.exit));
             Err(refused(NOT_STARTED))
         }
         Err(SessionRefused::RuntimeChanged(_)) => Err(Fail::Runtime),
         Err(SessionRefused::Exists) => Err(refused(format!("session {} already exists", next.name))),
-        Err(SessionRefused::Name(_) | SessionRefused::NotStarted(_)) => {
+        Err(
+            SessionRefused::Name(_)
+            | SessionRefused::NotStarted(_)
+            | SessionRefused::TestBuild
+            | SessionRefused::Unclean,
+        ) => {
             state.fault = Some(FAULT_NOT_STARTED.to_string());
             Err(refused(NOT_STARTED))
         }
@@ -1060,20 +1063,6 @@ fn take_back(state: &mut State, next: &Next) {
     }
 }
 
-/// The launcher's word for a cause, and `killed` for a process this code ended.
-fn cause_word(cause: Cause) -> &'static str {
-    match cause {
-        Cause::Exit => "exit",
-        Cause::Time => "time",
-        Cause::Write => "write",
-        Cause::Memory => "memory",
-        Cause::Setup => "setup",
-        Cause::Folders => "folders",
-        Cause::Refused => "refused",
-        Cause::Killed => "killed",
-    }
-}
-
 /// The Unix time in seconds; 0 before 1970.
 fn now_seconds() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |since| since.as_secs_f64())
@@ -1081,11 +1070,11 @@ fn now_seconds() -> f64 {
 
 /// ST-15: with a mark set, the command that set it is gone (it would hold the lock), and its session may still run.
 /// Prints `waiting N s for an earlier session to end` once and sleeps until the mark's `until`, never more than
-/// `maxsec + 120` seconds from now whatever the file says, then clears the mark. A mark without a readable `until`
+/// `maxsec + grace` seconds from now whatever the file says, then clears the mark. A mark without a readable `until`
 /// is waited out for the whole bound. Nothing is taken back for the dead command's session.
-fn wait_for_mark(state: &mut State, err: &mut dyn Write) {
+fn wait_for_mark(state: &mut State, grace: u64, err: &mut dyn Write) {
     let Some(mark) = state.running.take() else { return };
-    let left = mark_wait(&mark, state.binding.maxsec, now_seconds());
+    let left = mark_wait(&mark, state.binding.maxsec, grace, now_seconds());
     if left > 0.0 {
         let _ = writeln!(err, "{}", waiting_line(left.ceil() as u64));
         let _ = err.flush();
@@ -1093,10 +1082,10 @@ fn wait_for_mark(state: &mut State, err: &mut dyn Write) {
     }
 }
 
-/// The seconds to wait for `mark` at the Unix time `now` (ST-15): until its `until`, at most `maxsec + 120`; the
+/// The seconds to wait for `mark` at the Unix time `now` (ST-15): until its `until`, at most `maxsec + grace`; the
 /// whole bound for a mark without a readable `until`; 0 or less when its time is over.
-fn mark_wait(mark: &Value, maxsec: u32, now: f64) -> f64 {
-    let bound = (u64::from(maxsec) + MARK_GRACE) as f64;
+fn mark_wait(mark: &Value, maxsec: u32, grace: u64, now: f64) -> f64 {
+    let bound = (u64::from(maxsec) + grace) as f64;
     let until = mark.get("until").and_then(Value::as_f64).filter(|until| until.is_finite());
     until.map_or(bound, |until| (until - now).min(bound))
 }
@@ -1386,12 +1375,12 @@ mod tests {
 
     #[test]
     fn a_mark_is_waited_out_to_its_time_and_never_past_maxsec_and_120_seconds() {
-        assert_eq!(mark_wait(&json!({"session": "e001", "until": 1010}), 300, 1000.0), 10.0);
-        assert!(mark_wait(&json!({"until": 990}), 300, 1000.0) <= 0.0);
-        assert_eq!(mark_wait(&json!({"until": 1e300}), 300, 1000.0), 420.0);
-        assert_eq!(mark_wait(&json!({"until": 5000}), 1, 1000.0), 121.0);
+        assert_eq!(mark_wait(&json!({"session": "e001", "until": 1010}), 300, 120, 1000.0), 10.0);
+        assert!(mark_wait(&json!({"until": 990}), 300, 120, 1000.0) <= 0.0);
+        assert_eq!(mark_wait(&json!({"until": 1e300}), 300, 120, 1000.0), 420.0);
+        assert_eq!(mark_wait(&json!({"until": 5000}), 1, 120, 1000.0), 121.0);
         for odd in [json!({"until": "soon"}), json!({}), json!([1]), json!(true), json!({"until": null})] {
-            assert_eq!(mark_wait(&odd, 60, 1000.0), 180.0, "{odd}");
+            assert_eq!(mark_wait(&odd, 60, 120, 1000.0), 180.0, "{odd}");
         }
     }
 

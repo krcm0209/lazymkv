@@ -94,6 +94,8 @@ fn refusal_words(refused: SessionRefused) -> String {
         SessionRefused::Exists => "the session folder exists".to_string(),
         SessionRefused::NotStarted(words) => words,
         SessionRefused::RuntimeChanged(_) => "the runtime's files changed".to_string(),
+        SessionRefused::TestBuild => "the launcher is a test build".to_string(),
+        SessionRefused::Unclean => "a session's folder could not be removed".to_string(),
     }
 }
 

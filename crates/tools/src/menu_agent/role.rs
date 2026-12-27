@@ -21,11 +21,11 @@ use crate::menu_build::CheckEntry;
 use crate::menu_run::bind::{bind_role, BindPlan};
 use crate::menu_run::briefs::BriefRole;
 use crate::menu_run::command::{
-    close_read_state_within, close_state, Binding, Role, StateView, COMMAND, MARK_GRACE, STATE_FILE,
+    close_read_state_within, close_state, Binding, Role, StateView, COMMAND, STATE_FILE,
 };
 use crate::menu_run::launch::{launch_recorded, Stopped};
 use crate::menu_run::runtime::Runtime;
-use crate::menu_run::SESSIONS_DIR;
+use crate::menu_run::{mark_grace, SESSIONS_DIR};
 
 /// The agent's current folder in a role's folder.
 const WORK_DIR: &str = "work";
@@ -213,7 +213,7 @@ pub fn run_role_with(
 
     // Step 5: the wait after the role. Nothing cuts it short.
     let wait_start = Instant::now();
-    let view = binding.as_ref().map(|binding| wait_after(&state, binding.maxsec, sleep));
+    let view = binding.as_ref().map(|binding| wait_after(&state, binding.maxsec, mark_grace(rt.layout), sleep));
     let waited = wait_start.elapsed().as_secs_f64();
 
     // Steps 6 and 7: what makes the role void.
@@ -292,12 +292,12 @@ fn one_path_entry(entry: &Path) -> bool {
 }
 
 /// The wait after a bound role (SA-11): the state is closed (which waits for a command still running) and read, both
-/// under one lock that is tried for at most `maxsec` plus `MARK_GRACE` (A3-1), the tries' pauses given to `sleep`; when
-/// the lock was not got in that time, nothing more is waited, since the pauses were the wait. When the state could not
-/// be closed or read otherwise, or it still marks a session, `sleep` is then called once with what is left of
-/// `maxsec` plus `MARK_GRACE`. `None` when the state could not be closed or read, its lock not got in time included.
-fn wait_after(state: &Path, maxsec: u32, sleep: &dyn Fn(Duration)) -> Option<StateView> {
-    let bound = Duration::from_secs(u64::from(maxsec) + MARK_GRACE);
+/// under one lock that is tried for at most `maxsec` plus `grace` seconds (A3-1), the tries' pauses given to `sleep`;
+/// when the lock was not got in that time, nothing more is waited, since the pauses were the wait. When the state could
+/// not be closed or read otherwise, or it still marks a session, `sleep` is then called once with what is left of
+/// `maxsec` plus `grace` seconds. `None` when the state could not be closed or read, its lock not got in time included.
+fn wait_after(state: &Path, maxsec: u32, grace: u64, sleep: &dyn Fn(Duration)) -> Option<StateView> {
+    let bound = Duration::from_secs(u64::from(maxsec) + grace);
     let (view, slept) = close_read_state_within(state, bound, sleep);
     let view = view.ok();
     if slept < bound && view.as_ref().is_none_or(|view| view.running) {
@@ -521,7 +521,7 @@ mod tests {
     /// Calls the wait with a `sleep` that only records, and gives what it was called with.
     fn wait_recorded(state: &Path) -> (Option<StateView>, Vec<Duration>) {
         let slept = RefCell::new(Vec::new());
-        let view = wait_after(state, 300, &|time| slept.borrow_mut().push(time));
+        let view = wait_after(state, 300, 120, &|time| slept.borrow_mut().push(time));
         (view, slept.into_inner())
     }
 
@@ -603,7 +603,7 @@ mod tests {
         holder.borrow().as_ref().unwrap().lock().unwrap();
         // The lock is let go at the third pause.
         let slept = RefCell::new(Vec::new());
-        let view = wait_after(&state, 300, &|time| {
+        let view = wait_after(&state, 300, 120, &|time| {
             slept.borrow_mut().push(time);
             if slept.borrow().len() == 3 {
                 holder.borrow_mut().take();
