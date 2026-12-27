@@ -423,3 +423,15 @@ fn a_v2_replay_prints_the_launchers_words() {
         assert_eq!(line.split(' ').count(), 4, "{out}");
     }
 }
+
+#[test]
+fn a_v2_replay_hands_on_the_real_folder_of_a_runtime_file_spelled_with_dots() {
+    let mut m = runtime_v2("replay-v2-dots");
+    let map_dir = made_map(&m, true);
+    // The stand-in refuses a programs' folder with `..` in it, as the launcher does.
+    let programs = m.runtime_file.parent().unwrap().to_path_buf();
+    m.runtime_file = programs.join("..").join("menu-runtime").join("runtime.json");
+    let (code, out, err) = verb_v2(&m, &map_dir, &["--runs", "1"]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(out.lines().last(), Some("REPLAY ok entries=2 equal=2"), "{out}");
+}

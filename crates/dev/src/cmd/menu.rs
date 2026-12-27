@@ -2464,7 +2464,7 @@ mod tests {
         tmp.write("rel/runtime.json", made_up_v2().to_string());
         // A `..` in what is given: the folders are made real, the launcher is only made absolute.
         let more = ["--launcher", "launch", "--menu-work", "java/../menu work", "--java-home", "menu work/../java"];
-        let mut args = vec!["bind", "explorer", "cmd", "--runtime", "rel/runtime.json"];
+        let mut args = vec!["bind", "explorer", "cmd", "--runtime", "java/../rel/runtime.json"];
         args.extend(&BIND_FLAGS[2..]);
         args.extend(more);
         let (code, out, err) = menu_run(&tmp, &args);
@@ -2474,6 +2474,8 @@ mod tests {
         assert_eq!(state["launcher"], json!(tmp.0.join("launch").to_string_lossy()));
         assert_eq!(state["menu_work"], real("menu work"));
         assert_eq!(state["java_home"], real("java"));
+        // The runtime file too: its folder goes to the launcher as the programs' folder.
+        assert_eq!(state["runtime"], real("rel/runtime.json"));
     }
 
     // ---- menu bind (agent mode step 4, pull request 2, Task 8): the verb over made-up files.

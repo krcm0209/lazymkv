@@ -10,7 +10,7 @@
 //! SA-19).
 
 use super::menu::{NAME, USAGE};
-use super::menu_run::{place_options, places_for, PLACE_FLAGS};
+use super::menu_run::{place_options, runtime_places, PLACE_FLAGS};
 use crate::evidence::Ctx;
 use crate::{usage_error, Args};
 use lazymkv_core::ipc::OutputStream;
@@ -250,9 +250,8 @@ pub(super) fn run_run(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mut
         Err(_) => return finish(out, false, "prepare", AGENT_UNREAD),
     };
     let run = ctx.abs(&words[0]);
-    let runtime = ctx.abs(&text("--runtime", ""));
-    let places = match places_for(ctx, &runtime, options.as_ref()) {
-        Ok(places) => places,
+    let (runtime, places) = match runtime_places(ctx, ctx.abs(&text("--runtime", "")), options.as_ref()) {
+        Ok(found) => found,
         Err(reason) => return finish(out, false, "prepare", &reason),
     };
     let disc = text("--disc", "");

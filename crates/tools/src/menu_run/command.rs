@@ -465,7 +465,8 @@ fn state_folder(state: &Path) -> &Path {
 
 /// True when `path` cannot be trusted against whoever can write in `base`: its real path is the real path of `base` or
 /// lies inside it, or a part of it as spelled is held there (`held_by`). True too when either path cannot be resolved,
-/// which fails on the safe side. Only for comparisons.
+/// which fails on the safe side. Only for comparisons. Not seen: a link outside `base` that leads to a link inside it
+/// which leads out again, since no part as spelled stands in `base` and the end lies outside it.
 fn lies_in(path: &Path, base: &Path) -> bool {
     match (real_or_nearest(path), real_or_nearest(base)) {
         (Some(real), Some(base)) => real.starts_with(&base) || path.ancestors().any(|part| held_by(part, &base)),
@@ -474,8 +475,8 @@ fn lies_in(path: &Path, base: &Path) -> bool {
 }
 
 /// True when `part`, a path as spelled, could be led elsewhere by whoever can write in `base`, a real path: it stands
-/// there itself (its parent made real, its last name as it is, so a link is not followed), so it can be swapped for a
-/// link, or it is a link that cannot be resolved, whose end is not known.
+/// below `base` itself (its parent made real, its last name as it is, so a link is not followed), so it can be swapped
+/// for a link, or it is a link that cannot be resolved, whose end is not known.
 fn held_by(part: &Path, base: &Path) -> bool {
     let link = fs::symlink_metadata(part).is_ok_and(|meta| meta.file_type().is_symlink());
     if link && fs::canonicalize(part).is_err() {
@@ -484,7 +485,8 @@ fn held_by(part: &Path, base: &Path) -> bool {
     // A root, or a part that ends in `..`, has no name of its own to look at.
     let (Some(parent), Some(name)) = (part.parent(), part.file_name()) else { return false };
     let parent = if parent.as_os_str().is_empty() { Path::new(".") } else { parent };
-    real_or_nearest(parent).is_none_or(|parent| parent.join(name).starts_with(base))
+    // `base` itself cannot be swapped by who writes in it, so a path may pass through it (`base/../x`).
+    real_or_nearest(parent).map(|parent| parent.join(name)).is_none_or(|at| at != base && at.starts_with(base))
 }
 
 /// T8-3: nothing the command trusts may stand in the agent's work folder, which the agent can write anywhere, and the
@@ -1986,6 +1988,27 @@ mod tests {
             assert_eq!(bind_explorer(&state, &bound, 1), refused, "{:?}", bound.places);
         }
         assert!(!present(&state), "nothing was written");
+    }
+
+    #[test]
+    fn a_place_spelled_through_the_work_folder_itself_is_fine_and_one_through_a_folder_in_it_is_not() {
+        let scratch = Scratch::new("command-through-work");
+        let good = binding_v2(&scratch);
+        let state = state_in(&scratch);
+        fs::create_dir_all(good.work.join("inner")).unwrap();
+        fs::create_dir_all(scratch.0.join("rel").join("bin")).unwrap();
+        let through = |parts: &str| {
+            let launcher = parts.split('/').fold(good.work.clone(), |path, part| path.join(part));
+            Binding { places: Some(Places { launcher, ..good.places.clone().unwrap() }), ..good.clone() }
+        };
+        let refused = Err("the runtime root is inside the work folder".to_string());
+        assert_eq!(bind_explorer(&state, &through("inner/../../rel/bin/launch"), 1), refused);
+        // The work folder itself.
+        let itself = Places { launcher: good.work.clone(), ..good.places.clone().unwrap() };
+        assert_eq!(bind_explorer(&state, &Binding { places: Some(itself), ..good.clone() }, 1), refused);
+        assert!(!present(&state), "nothing was written");
+        // The agent can swap what is in its work folder, not the folder itself.
+        assert_eq!(bind_explorer(&state, &through("../rel/bin/launch"), 1), Ok(()));
     }
 
     #[test]

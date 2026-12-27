@@ -17,9 +17,10 @@
 //! argument fault is a usage error (exit 2). No line holds a path, a label or a log line.
 //!
 //! The three options `--launcher`, `--menu-work` and `--java-home` of `replay`, `bind` and `run` give the places a
-//! runtime file of the second form needs (MR3-R23): all three or none, the two folders made real paths (MR3-R8), and
-//! refused with a file of the first form, which names its own launcher. With such a file of the second form each entry's
-//! line of `replay` ends with the words of its last run's launcher line, `cause=W rc=N peak_mb=M station=S`.
+//! runtime file of the second form needs (MR3-R23): all three or none, the two folders and the runtime file's path made
+//! real (MR3-R8), and refused with a file of the first form, which names its own launcher. With such a file of the
+//! second form each entry's line of `replay` ends with the words of its last run's launcher line, `cause=W rc=N
+//! peak_mb=M station=S`.
 //!
 //! `lazymkv-dev menu bind explorer|checker DIR --runtime FILE --disc NAME --job NAME --work DIR [--program FILE]
 //! [--folder NAME] [--cap N] [--maxsec N] [--map DIR --ids ID,ID,...]
@@ -78,26 +79,36 @@ pub(super) fn place_options(parsed: &mut Args) -> Result<Option<PlaceOptions>, S
     }
 }
 
-/// The places the options give for the runtime file at `runtime`: the launcher made absolute, the work folder and
-/// Java's home made real paths (MR3-R8). `None` without the options; a file of the second form is then refused where it
-/// is read, in its own words. Err is a fixed sentence: the file is of the first form, or a folder cannot be made real.
-/// A file that does not read is left to the verb to refuse. The paths' bounds are not checked here: the launcher
-/// refuses such a path itself.
-pub(super) fn places_for(ctx: &Ctx, runtime: &Path, options: Option<&PlaceOptions>) -> Result<Option<Places>, String> {
+/// The runtime file's path to use and the places the options give for it. Without the options, `runtime` as it is and
+/// no places; a file of the second form is then refused where it is read, in its own words. With them the launcher is
+/// made absolute, and the work folder, Java's home and the path of a file of the second form, whose folder goes to the
+/// launcher as the programs' folder, are made real (MR3-R8). Err is a fixed sentence: the file is of the first form, or
+/// one of the three cannot be made real. A file that does not read (a link as the last part of its path among them) is
+/// left as it is, for the verb to refuse. The paths' bounds are not checked here: the launcher refuses such a path
+/// itself.
+pub(super) fn runtime_places(
+    ctx: &Ctx,
+    runtime: PathBuf,
+    options: Option<&PlaceOptions>,
+) -> Result<(PathBuf, Option<Places>), String> {
     let Some([launcher, work, java_home]) = options else {
-        return Ok(None);
+        return Ok((runtime, None));
     };
-    if read_runtime_file(runtime).is_ok_and(|file| file.layout == Layout::V1) {
-        return Err("a runtime file of the first form names its own launcher".to_string());
-    }
-    let real = |folder: &str, what: &str| {
-        real_path(&ctx.abs(folder)).map_err(|problem| format!("{what} cannot be used: {}", problem.sentence()))
+    let real = |path: &Path, what: &str| {
+        real_path(path).map_err(|problem| format!("{what} cannot be used: {}", problem.sentence()))
     };
-    Ok(Some(Places {
+    let runtime = match read_runtime_file(&runtime).map(|file| file.layout) {
+        Ok(Layout::V1) => return Err("a runtime file of the first form names its own launcher".to_string()),
+        // The file's own path is made real; it is no link, so its folder is the real folder.
+        Ok(Layout::V2) => real(&runtime, "the menu runtime's folder")?,
+        Err(_) => runtime,
+    };
+    let places = Places {
         launcher: ctx.abs(launcher),
-        work: real(work, "the menu work folder")?,
-        java_home: real(java_home, "Java's folder")?,
-    }))
+        work: real(&ctx.abs(work), "the menu work folder")?,
+        java_home: real(&ctx.abs(java_home), "Java's folder")?,
+    };
+    Ok((runtime, Some(places)))
 }
 
 /// argparse's usage line of the verb, under the command's name.
@@ -275,9 +286,8 @@ pub(super) fn run_replay(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &
         let _ = writeln!(out, "REPLAY failed: {reason}");
         1
     };
-    let runtime = ctx.abs(&runtime);
-    let places = match places_for(ctx, &runtime, options.as_ref()) {
-        Ok(places) => places,
+    let (runtime, places) = match runtime_places(ctx, ctx.abs(&runtime), options.as_ref()) {
+        Ok(found) => found,
         Err(reason) => return failed(out, &reason),
     };
     let rt = match read_runtime(&runtime, places.as_ref()) {
@@ -498,9 +508,8 @@ pub(super) fn run_bind(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mu
         let word = if role == Role::Explorer { "explorer" } else { "checker" };
         format!("{word}-1")
     });
-    let runtime = ctx.abs(&text("--runtime"));
-    let places = match places_for(ctx, &runtime, options.as_ref()) {
-        Ok(places) => places,
+    let (runtime, places) = match runtime_places(ctx, ctx.abs(&text("--runtime")), options.as_ref()) {
+        Ok(found) => found,
         Err(reason) => return failed(out, &reason),
     };
     let binding = Binding {

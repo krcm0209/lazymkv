@@ -834,3 +834,26 @@ fn a_role_that_cannot_be_run_after_its_agent_ran_is_still_recorded() {
     let roles: Vec<&String> = lines.iter().filter(|line| line.starts_with("ROLE ")).collect();
     assert_eq!(roles, ["ROLE explorer seconds=0 sessions=0 end=void"], "{lines:?}");
 }
+
+#[test]
+fn the_verb_run_hands_its_places_to_the_run() {
+    let m = runtime_v2("run-verb-places");
+    // A job that is taken in the menu work folder ends the run there, after the runtime was read with its places and
+    // the disc was found in that folder.
+    fs::create_dir_all(m.session_dir("job")).unwrap();
+    let agent = m.scratch.0.join("agent.json");
+    fs::write(&agent, r#"["made-up-agent", "{brief}"]"#).unwrap();
+    let places = m.places().unwrap();
+    let run = m.scratch.0.join("run-folder");
+    let mut argv = vec!["menu", "run", run.to_str().unwrap(), "--disc", "d01", "--job", "job"];
+    argv.extend(["--runtime", m.runtime_file.to_str().unwrap(), "--agent", agent.to_str().unwrap()]);
+    argv.extend(["--launcher", places.launcher.to_str().unwrap(), "--menu-work", places.work.to_str().unwrap()]);
+    argv.extend(["--java-home", places.java_home.to_str().unwrap()]);
+    let argv: Vec<String> = argv.into_iter().map(String::from).collect();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = lazymkv_dev::dispatch(&Ctx::for_test(&m.scratch.0), &argv, &mut out, &mut err);
+    let (out, err) = (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap());
+    let taken = "RUN failed stage=prepare reason=the-job-has-sessions-already\n";
+    assert_eq!((code, out.as_str(), err.as_str()), (1, taken, ""));
+    assert!(!run.exists());
+}
