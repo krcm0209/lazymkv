@@ -372,14 +372,36 @@ One implementation plan per pull request, as phase 3's pull requests 3 to 7 had.
 On the mini PC, from a release zip, filing into the test library with its Shows folder. `retention_days` is 30.
 
 1. **`the-office-2005-s3d3-bluray`**, which TheDiscDB knows by fingerprint. Exactly its six episode titles are ripped, not the 27-minute extra. Seven episodes file in six files, one of them a two-episode file, with no command, or after one hold for a track reason that one answer per group settles. The owner checks Jellyfin: the season shows episodes 12 to 18 with their names.
+   Result (2026-12-22, pull request 5): passed; the six titles filed seven episodes in six files after one hold for a
+   track reason that one answer settled, and Jellyfin shows episodes 12 to 18 with their names.
 2. **One UHD season disc that TheDiscDB lists**, of the owner's choice (D10: UHD is the primary case). It files by itself, or after one hold.
+   Result (2026-12-24, pull request 5): passed; the first disc tried was mapped, and its two episodes filed with no hold
+   and no command.
 3. **Two consecutive discs of a season TheDiscDB does not know**, the owner's 2026 set. Both are put in one after the other and ripped before either is reviewed. The first is held with suggestions; the owner confirms the show, the season and the episodes, and it files. The second's sheet then starts at the next episode, and it files. If TheDiscDB knows the set by then, another disc it does not know is taken, or this item is accepted on stand-ins and the difference recorded.
+   Amended 2026-12-23 by the owner's ruling "Disc 2 alone": the set has only two discs and disc 1 was filed on
+   2026-12-18, so one unknown disc is run after disc 1, and "both ripped before either is reviewed" stays proven on
+   stand-ins. This departs from the words above.
+   Result (2026-12-23, pull request 5): passed on that one disc; the sheet's suggestions started after disc 1's last
+   episode, the owner changed none of the three numbers, and the three episodes filed and completed the season.
 4. **`jard-02`** ends as a filed film. If TheDiscDB knows the disc, this shows only that its kind wins; the kind rule and the film answer on a TV plan are then accepted on stand-ins and on the disc's captured scan without its database answer.
+   Result (2026-12-25, pull request 5): passed by the path where TheDiscDB knows the disc and its kind wins (T45-R6's
+   first path), after a fault of the index guard had failed the first try and was fixed. On the captured scan alone the
+   film answer on a TV plan was shown; the kind by a TMDb match was not, because the search with the disc's own name
+   found nothing (T45-E15), so that rule stays accepted on stand-ins.
 5. **A fix-after on a filed TV job** of item 1 or 3: one episode's number is changed, the file moves, `filed` arrives again, and the owner checks Jellyfin.
+   Result (2026-12-23, pull request 5): passed on item 1's job, with one episode's number changed and then changed back;
+   the file moved both times, `filed` arrived both times, and the owner checked Jellyfin after each.
 
 The cut pre-fill is accepted on a real disc only if one of the owner's plans two unnamed rivals with its database answers, checked with `lazymkv-dev plan` on its capture first (phase 3's item 2 showed that structure alone misleads here). Otherwise it is accepted on recorded scans and stand-ins.
+Result (2026-12-20, pull request 5): none of the 23 recorded plans holds two unnamed rivals (T45-R7), so it is accepted
+on recorded scans and stand-ins.
 
 It passes when every item ends as described, `compare-job` finds no difference on each filed job's own recording with its answers and its sessions, every notification arrives, and nothing was written outside the engine's staging and tuning folders, its own data folder and the test library.
+
+Settled by pull request 5 (2026-12-25, `docs/phase4/acceptance.md`): the acceptance ran from 2026-12-20 to 2026-12-25
+from the zips of three heads, since two faults of lazymkv were fixed during the run. `compare-job` found no difference
+on any filed job. Two notifications of item 4 are recorded from the engine only, because Home Assistant's history was
+not read for them (T45-E16).
 
 ## 16. Spec amendments, applied with pull request 1
 

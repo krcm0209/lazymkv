@@ -70,3 +70,25 @@ None yet. The pre-read guard of 6.2 step 6 stays; the final answer waits for Tas
 Two facts for the spec regardless of the final answer: in a call with the job profile the saving message to stop
 at is `MSG:5015` (its text, "using profile ...", makes that general; 6.2 step 6 and the message table in 9.4),
 and on this disc stopping at that message cost nothing written.
+
+## Addition of 2026-12-25: phase 4's acceptance met a disc with a duplicate title
+
+Everything above is the record of 2026-10-05 and is unchanged. On 2026-12-24 the engine ripped a UHD with a duplicate
+title (`jard-02`, MakeMKV 2.1.0), and the answer there is **no**: the `3307` number is not always the index.
+
+- MakeMKV numbers a title when it adds it. On this disc it adds a playlist as title 0 and then skips it as equal to
+  another (`MSG:3309`), and a skipped title leaves the list. The planned file was "added as title #4" and is title 3
+  of the scan. The guard compared 4 with 3, three times, and failed the job, although nothing had moved.
+- The index is the added number minus the count of titles added with a lower number and then skipped. Over the 75
+  recorded logs that hold both a title list and `3307` lines, the number alone equals the index in 64 and fails in 11
+  (two discs), and the corrected rule holds in all 75. In every recorded log the `3309` lines come before the saving
+  message.
+- The guard now counts such titles out. It also reports a mismatch when it cannot number the list, which is when a
+  `3307` or `3308` line has a missing or unreadable number. All 2116 `3307` lines of 156 recorded logs have one that
+  can be read.
+- With the corrected guard the same disc ripped in one run on 2026-12-25, with no rescan.
+- Still open: a disc with angles. No `MSG:3308` line has been recorded. The engine ripped only the planned title, so
+  the question's "for every title index" was not run on this disc.
+
+The rulings are T45-E12 and T45-E14 in `docs/phase4/acceptance.md`; the spec's 6.2 step 6, 9.4 and section 17 row 2 are
+amended.

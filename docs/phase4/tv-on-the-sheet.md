@@ -1222,6 +1222,10 @@ Pull request 5 (design part 15.2, acceptance on real discs): what this pull requ
 measured order on a real unknown disc (the reading of one real TV sheet, question 3, was made on 2026-12-17), and a
 fix-after on a filed TV job with Jellyfin checked.
 
+2026-12-25: pull request 5 did both. On one real unknown disc the owner changed none of the three suggested numbers, and
+a filed TV job was changed and changed back with Jellyfin checked each time. Two discs ripped before either is reviewed
+stay on stand-ins, by the owner's ruling "Disc 2 alone" (`docs/phase4/acceptance.md`).
+
 Not in this pull request, by the plan's "Not in this plan": a show's number of seasons on the identity list (T43-R9),
 editing a stored session by hand, and reading subtitle dialogue to tell episodes apart.
 
