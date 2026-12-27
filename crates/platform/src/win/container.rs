@@ -73,15 +73,17 @@ pub(crate) fn container_sid(profile: &str) -> io::Result<String> {
 pub(crate) fn folder_entry_present(folder: &Path, sid: &str) -> io::Result<bool> {
     let sid = sid_of(sid)?;
     let list = folder_list(&real_folder(folder)?)?;
-    if list.dacl.is_null() {
+    // The list in a binding whose address is never taken, so that the code scanner sees the null check cover its use.
+    let dacl = list.dacl;
+    if dacl.is_null() {
         return Ok(false);
     }
     // SAFETY: the non-null `dacl` points at the list in the descriptor that `list` owns, alive here.
-    let count = unsafe { (*list.dacl).AceCount };
+    let count = unsafe { (*dacl).AceCount };
     for index in 0..u32::from(count) {
         let mut ace = null_mut();
         // SAFETY: `index` is below the list's AceCount; the call writes the entry's address, inside the list, to `ace`.
-        if unsafe { GetAce(list.dacl, index, &mut ace) } == 0 {
+        if unsafe { GetAce(dacl, index, &mut ace) } == 0 {
             return Err(io::Error::last_os_error());
         }
         // The entry in a binding whose address is never taken, so that the code scanner sees the null check cover its
