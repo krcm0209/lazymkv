@@ -522,7 +522,8 @@ whose pictures lie inside the menu's video clips.
 - *What its design has to answer.* How a job gets only the menu's clips decrypted through MakeMKV, or what a larger copy
   costs in time and space; how large such clips are; whether the containment holds as it is when no Java is started;
   and whether a 4K disc of this kind differs from a Blu-ray in any of it. Which of the 40 discs are 4K without Java is
-  read first.
+  read first. Added 2026-12-27: how many of the TV discs' menus show the names of their episodes, with or without Java
+  (the spec, 16, later feature 9).
 - *The stop:* when a job cannot get the clips without copying the whole disc, the owner decides before anything more is
   built.
 

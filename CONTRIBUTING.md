@@ -222,7 +222,7 @@ Almost every decision in lazymkv has a written reason, and the code points at it
 
 | Where | What is there |
 |---|---|
-| [`docs/superpowers/specs/2026-10-04-lazymkv-design.md`](docs/superpowers/specs/2026-10-04-lazymkv-design.md) | **Start here.** The design: requirements (R1 to R8), the owner's decisions (D1 to D23), the pipeline, every decision rule, naming, states and failures, settings, and the build phases. |
+| [`docs/superpowers/specs/2026-10-04-lazymkv-design.md`](docs/superpowers/specs/2026-10-04-lazymkv-design.md) | **Start here.** The design: requirements (R1 to R8), the owner's decisions (D1 to D25), the pipeline, every decision rule, naming, states and failures, settings, and the build phases. |
 | `docs/superpowers/specs/` | The design of each phase and feature: the engine, unsure discs and failures, menu maps, the agent mode. |
 | `docs/superpowers/plans/` | The step-by-step plan each pull request was built from. |
 | `docs/phase0/` | The experiments on real discs that the rules rest on, one report each. |
@@ -234,9 +234,10 @@ owner's rulings, and `T<n>-R` and `T<n>-E` numbers are rulings made while planni
 they are in that phase's notes. Other letters (`P`, `S`, `W`, `Y`, `Z` and more) belong to one phase's design or notes.
 When in doubt, search the `docs/` folder for the ID.
 
-Where things stand: phases 0 to 3 are done (the evidence, the decision core, the engine, unsure discs and failures).
-Phase 4 is TV and editions, and phase 5 is the desktop app and start at sign-in. Section 16 of the design lists them
-with what each delivers.
+Where things stand: phases 0 to 4 are done (the evidence, the decision core, the engine, unsure discs and failures,
+TV and editions). Next come a short phase of guards against filing wrongly (4b), then the first version of the desktop
+app with an installer and a first test release (5a). Section 16 of the design lists all phases with what each delivers,
+and its part 16.1 holds the plan updates cited as `PU` numbers.
 
 ## Pull requests
 
