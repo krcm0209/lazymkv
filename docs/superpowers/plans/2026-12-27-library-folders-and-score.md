@@ -50,8 +50,9 @@ This is the first piece of phase 5a. Moving the owner's lazymkv to the real Movi
 ## Questions for the owner
 
 **Answered 2026-12-27:** "Yes, as recommended". So 2 to 8 stand as recommended, and the plan is built by subagents,
-one per task, with a review after each. Question 1 is still open; it is asked again before Task 1. Phase 4b was not
-merged that day, so Tasks 7 and 8 are built first (question 8).
+one per task, with a review after each. Question 1 the same day: "Don't go based off how mine are named right now,
+target what Jellyfin recommends". So the folder part is built for the layout of Jellyfin's documentation (LF-R0), not
+for one library. Phase 4b was not merged that day, so Tasks 7 and 8 are built first (question 8).
 
 Each has a recommendation; "Yes, as recommended" takes 2 to 8. Question 1 needs your own words.
 
@@ -92,6 +93,15 @@ ready; a correction is its own commit.
 
 The look:
 
+- **LF-R0. The layout is Jellyfin's** (question 1), from its documentation, read 2026-12-27:
+  [movies](https://jellyfin.org/docs/general/server/media/movies),
+  [shows](https://jellyfin.org/docs/general/server/media/shows) and [metadata provider
+  identifiers](https://jellyfin.org/docs/general/server/metadata/identifiers). A film has its own folder directly
+  under Movies and a show directly under Shows. The folder is `Name (year) [metadata provider id]`, with the year and
+  the ID optional. An ID is `tmdbid-`, `tvdbid-` or `imdbid-`, or the same without `id`, in square brackets,
+  parentheses or curly braces, and there can be several. Season folders are `Season 01` and `Season 00`, and may carry
+  an ID too. A version's file begins with exactly the folder's name. lazymkv's own names (8.9) are already within
+  this, `{tmdb-ID}` included, so they do not change. A folder one level deeper is outside it and is not looked for.
 - **LF-R1. What is read, and when.** In Decide, after the first `reach` of the plan kind's library root and before any
   title is decided, for a job whose identity has its own TMDb record and whose root is set. In this order, the first
   that applies ends it:
@@ -121,13 +131,15 @@ The look:
   unless a picked folder is gone (LF-R1). A folder that is remembered for another film or show under this root matches
   two works: it stays in the list, marked with that work's title, and Enter never takes it.
 - **LF-R5. The same title** (`folders::fit`):
-  - *ID tags:* `{tmdb-N}`, `[tmdbid-N]`, `[tmdbid=N]`, and the same for `imdb`/`imdbid` (with `tt`) and
-    `tvdb`/`tvdbid`, in either bracket, ignoring case. A tag that contradicts an ID the record has rules the folder
-    out, whatever its title. A tag equal to one makes it `SameId`. A tag for an ID the record lacks is ignored.
+  - *ID tags:* `tmdb`, `tvdb` or `imdb`, each with or without `id`, then `-` or `=` and the number, in `[…]`, `(…)` or
+    `{…}`, ignoring case; an IMDb number with or without `tt`. A name can hold several. A tag that contradicts an ID
+    the record has rules the folder out, whatever its title and its other tags. A tag equal to one makes it `SameId`.
+    A tag for an ID the record lacks is ignored.
   - *Edition:* a folder with an `{edition-…}` tag is one cut's own folder and is never offered.
-  - *Title and year:* every `[…]` and `{…}` is removed. With a `(YYYY)`, the last one is the year and the text before
-    it is the title. Otherwise the name is read two ways, and either may match: whole with no year, and cut before its
-    last word of four digits from 1900 to 2099. A name with no space has its `.` and `_` read as spaces first.
+  - *Title and year:* the ID tags and every other `[…]` and `{…}` are removed, and `_` is read as a space. With a
+    `(YYYY)`, the last one is the year and the text before it is the title. Otherwise the name is read two ways, and
+    either may match: whole with no year, and cut before its last word of four digits from 1900 to 2099. A name with
+    no space then has its `.` read as a space too.
   - *Compared* (`title_key`): NFD with the combining marks dropped, a trailing `, The`, `, A` or `, An` dropped in any
     case, `&` read as `and`, `fold_name`, a leading `the`, `a` or `an` dropped, then the spaces removed. The trailing
     article comes first, since `fold_name` removes the comma. It equals the key of the record's title or original
@@ -154,8 +166,8 @@ Filing into an existing folder:
   `plex` style an edition's folder is `<folder> {edition-<Ed>}`. An episode's file name is unchanged; its season
   folder is the one LF-R10 found, else `Season NN`.
 - **LF-R10. Season folders** (question 6): one listing of the picked show folder, names of folders only. `Season N` in
-  any case and with any zeros is season N, `Specials` is season 0. Of two for one season, the namer's own spelling
-  wins, then the first by name.
+  any case and with any zeros is season N, also with ID tags after it, and `Specials` is season 0 like `Season 00`. Of
+  two for one season, the namer's own spelling wins, then the first by name.
 - **LF-R11. What is already in the folder** is not judged beyond today's reads: the final path, and a film folder's
   one listing (LIB-7). A hand-named file of the same film or episode stays, and the new file is filed beside it. File
   makes no picked folder: when it is gone by then (one metadata read before `create_dir_all`), the job is held with
@@ -314,6 +326,7 @@ These counts stay on this computer.
 fn an_id_tag_of_the_work_is_the_same_id_whatever_the_title() {
     let names = [
         "Old Name (1999) {tmdb-900001}", "Old Name [tmdbid-900001]", "x [TMDBID=900001]", "x {imdb-tt9000001}",
+        "Old Name (1999) (tmdbid-900001)", "Old_Name (1999) [tmdbid-900001] [imdbid-9000001]",
     ];
     for name in names {
         assert_eq!(fit(name, &film(), false), Some(Fit::SameId), "{name}");
@@ -324,6 +337,7 @@ fn an_id_tag_of_another_work_is_never_offered() {
     let names = [
         "Synthetic Movie Part and Parcel (2001) {tmdb-900002}",
         "The Synthetic Movie - Part & Parcel (2001) [imdbid-tt9000002]",
+        "The Synthetic Movie - Part & Parcel (2001) [tmdbid-900001] [imdbid-tt9000002]",
     ];
     for name in names {
         assert_eq!(fit(name, &film(), false), None, "{name}");
@@ -335,7 +349,7 @@ fn the_same_title_ignores_the_article_accents_punctuation_and_a_year_one_apart()
         "The Synthetic Movie - Part & Parcel (2001)", "synthetic movie part and parcel (2002)",
         "Synthetic Movie Part and Parcel", "Synthetic Movie Part and Parcel, The (2001) [1080p]",
         "Synthetic.Movie.Part.and.Parcel.2001.1080p", "Pelicula Sintetica (2000)",
-        "The Synthetic Movie - Part & Parcel (2001) {tvdb-5}",
+        "The Synthetic Movie - Part & Parcel (2001) {tvdb-5}", "The_Synthetic_Movie_Part_and_Parcel (2001)",
     ];
     for name in names {
         assert_eq!(fit(name, &film(), false), Some(Fit::SameTitle), "{name}");
@@ -358,8 +372,9 @@ fn another_year_another_title_and_a_cuts_own_folder_do_not_match() {
   `Stand-in 2049`); `a_title_of_punctuation_alone_matches_no_title` (title "!!!" against `??? (2001)`);
   `in_a_root_shared_with_shows_an_id_needs_the_title_too` (`Old Name {tmdb-900001}` gives None, the title with that
   tag gives `SameTitle`); `a_decomposed_name_matches` (`Peli` + U+0301 + `cula Sintética`);
-  `matches_puts_each_name_in_one_list`; `season_folders_read_season_1_and_specials` (`Season 1`, `season 002`,
-  `Specials`, and `Season 01` over `Season 1`; `Season One`, `Extras` and `Season 1 - Bonus` give nothing).
+  `matches_puts_each_name_in_one_list`; `season_folders_read_season_1_and_specials` (`Season 1`, `season 002`, `Season
+  03 [tvdbid-5]`, `Season 00`, `Specials`, and `Season 01` over `Season 1`; `Season One`, `Extras` and `Season 1 -
+  Bonus` give nothing).
 - [ ] **Step 2:** `CARGO test -p lazymkv-core --locked --offline folders`. Expected: FAIL, the module is missing.
 - [ ] **Step 3:** Implement LF-R5 and LF-R10's reading. The tag reader and `title_key` are private functions.
 - [ ] **Step 4:** Run it again. Expected: PASS. Commit: `library folders: which folder names look like a film or
@@ -655,7 +670,7 @@ fn another_year_another_title_and_a_cuts_own_folder_do_not_match() {
   an existing folder), 11 (the folder answer, `folders`, `score`), line 253's "Planned" sentence, D25's list of
   decisions that hold until built, and PU-7 (what is built, and that the move is still the owner's word).
 - [ ] **Step 2: The whole-branch review** (opus, split by the two parts) and one fix wave with the crates' tests.
-- [ ] **Step 3: The notes:** how each part looks, with the stand-in sheets and a made-up score; the rulings LF-R1 to
+- [ ] **Step 3: The notes:** how each part looks, with the stand-in sheets and a made-up score; the rulings LF-R0 to
   R21 and those of the build, each with its cost if wrong; the known limits: a title in another language than TMDb's
   title and original title, a film one level deeper, a loose file in the root, a cut's own folder, a hand-named copy
   of the same film or episode in the folder, a root that never lists within 30 s, a folder that is not matched and so
