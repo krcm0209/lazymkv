@@ -28,8 +28,9 @@ Actions.
   120 columns. The Mac has no clippy and no rustfmt; CI has.
 - **Builds.** The owner wants few local builds. A task builds and tests only the crate it changes, with one target
   folder for the whole plan (the worktree's own; never one shared with another worktree):
-  `env RUSTUP_AUTO_INSTALL=0 PATH="$HOME/.cargo/bin:$PATH" LAZYMKV_OCRS_MODELS="$HOME/.cargo/lazymkv-ocrs-models" cargo
-  test -p CRATE --locked --offline`, written `CARGO test -p CRATE` below. Whole runs are GitHub CI's, on the pull
+  `env CI=1 RUSTUP_AUTO_INSTALL=0 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 PATH="$HOME/.cargo/bin:$PATH"
+  LAZYMKV_OCRS_MODELS="$HOME/.cargo/lazymkv-ocrs-models" cargo test -p CRATE --locked --offline`, written `CARGO test
+  -p CRATE` below, always with the same flags. Whole runs are GitHub CI's, on the pull
   request, on all three systems. The target folder is deleted when the pull request is merged.
 - Every test runs on stand-in or made-up jobs. Tests that read the private recordings skip without them and print
   counts only.
@@ -65,7 +66,10 @@ Actions.
      is public and that the small form does not name the disc.
    - (b) Also a private way, such as an e-mail address. That needs an address you are willing to publish and to read.
 
-The plan is written for (a) in all four. Another answer changes: 1, the default in Task 8; 2, Task 1's file format; 3,
+**The owner's answer, 2026-12-27:** "Approve as is": the plan is approved, with (a) in all four, built by a fresh
+subagent for each task and a reviewer after each.
+
+The plan is written for (a) in all four. Another answer would change: 1, the default in Task 8; 2, Task 1's file format; 3,
 the places below and the fetch in Task 7; 4, the words in Task 9.
 
 The places of TMDb's number, for question 3: the plan's identity, its plausible results and its session's `show_id`;
@@ -417,7 +421,7 @@ The rows that need thought (the rest are `Number` or `Word` by their type):
   - `pub enum Ruling { In(Cleaner), Out(&'static str) }` (`Out` holds the reason in words),
     `pub const RULINGS: &[(&str, Ruling)]`, `pub fn ruling(name: &str) -> Option<&'static Ruling>`
   - `pub struct Made { pub report: Report, pub disc_name: Option<String>, pub cuts: Cuts, pub left_out: Vec<String> }`
-  - `pub fn full_report(files: &JobFiles, pc: &ThisPc, version: &str) -> Made`
+  - `pub fn full_report(files: &JobFiles, pc: &ThisPc, version: &str) -> Result<Made, String>`
   - `pub fn private_values(files: &JobFiles, pc: &ThisPc) -> Private`
   - `pub fn look(text: &str, private: &Private) -> Option<Found>`, `pub enum Found { UserName, ComputerName, Folder,
     Path, Key, Address, TmdbText }`
@@ -471,7 +475,8 @@ are missing.
 
 **Interfaces:**
 - Consumes: `JobFiles`, `ThisPc`, `look`, `Report`.
-- Produces: `pub fn small_report(files: &JobFiles, pc: &ThisPc, version: &str) -> Made` (`disc_name` is None)
+- Produces: `pub fn small_report(files: &JobFiles, pc: &ThisPc, version: &str) -> Result<Made, String>` (`disc_name` is
+  None)
 
 One section, `small.json`, with exactly these keys (PR-R12; "count" is `0`, `1`, `2 to 9` or `10 or more`):
 
