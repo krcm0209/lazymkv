@@ -81,7 +81,8 @@ already keeps every rip's output with its time stamps in the job folder, so the 
 
 ## Questions for the owner
 
-Each has a recommendation; "Yes, as recommended" takes all six. The plan is written for the recommended answers.
+**Answered 2026-12-27:** the owner approved the plan with all six recommended answers, 1 (a), 2 (a), 3 (a), 4 (a),
+5 (a) and 6 (a), and chose the build by subagents. The plan is written for these answers.
 
 1. **The time limit's value** (`read_error_limit_min`).
    - (a) **15 minutes, provisional** (*recommended*): looked at again after the first real failure.
