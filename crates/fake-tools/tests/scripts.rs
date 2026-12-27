@@ -1261,7 +1261,7 @@ fn the_runtime_files_text_is_the_designs() {
     let bytes = read(release_file("fixtures/runtime.json"));
     assert!(!bytes.contains(&b'\r'), "a carriage return");
     assert!(!bytes.starts_with(&[0xef, 0xbb, 0xbf]), "a byte order mark");
-    assert!(bytes.ends_with(b"}\n") && !bytes.ends_with(b"\n\n"), "not one line feed at the end");
+    assert!(bytes.ends_with(b"}\n"), "not one line feed at the end");
 
     let manifest = read(release_file("../tools.json"));
     let manifest: serde_json::Value = serde_json::from_slice(&manifest).expect("tools.json is JSON");
@@ -1298,14 +1298,15 @@ fn the_assembly_writes_the_runtime_file_byte_for_byte() {
 }
 
 /// `Get-RuntimeText` refuses a count of hashes other than three, a value that is not 64 lower-case hex digits, and a
-/// version that is not digits and dots.
+/// version that is not digits and dots or is longer than 16 characters.
 #[cfg(windows)]
 #[test]
 fn the_runtime_files_writer_refuses_a_wrong_value() {
     let call = "$a = '1' * 64; $b = '2' * 64; $c = '3' * 64; $upper = 'A' * 64\r\n\
                 try { Get-RuntimeText '1.5.0' @($a, $b) | Out-Null; 'two: returned' } catch { 'two: ' + $_.Exception.Message }\r\n\
                 try { Get-RuntimeText '1.5.0' @($a, $upper, $c) | Out-Null; 'upper: returned' } catch { 'upper: ' + $_.Exception.Message }\r\n\
-                try { Get-RuntimeText '1.5.0-rc1' @($a, $b, $c) | Out-Null; 'version: returned' } catch { 'version: ' + $_.Exception.Message }";
+                try { Get-RuntimeText '1.5.0-rc1' @($a, $b, $c) | Out-Null; 'version: returned' } catch { 'version: ' + $_.Exception.Message }\r\n\
+                try { Get-RuntimeText '1.1.1.1.1.1.1.1.1' @($a, $b, $c) | Out-Null; 'long: returned' } catch { 'long: ' + $_.Exception.Message }";
     let output = define_and_call(&release_file("tree.ps1"), &["Get-RuntimeText", "Get-RuntimeNames"], &[], call);
     assert_eq!(
         output.lines().map(str::trim).collect::<Vec<_>>(),
@@ -1313,6 +1314,7 @@ fn the_runtime_files_writer_refuses_a_wrong_value() {
             "two: the runtime file takes three SHA-256 values, not 2".to_owned(),
             format!("upper: '{}' is not a SHA-256 in lower-case hex", "A".repeat(64)),
             "version: '1.5.0-rc1' is not a libbluray version".to_owned(),
+            "long: '1.1.1.1.1.1.1.1.1' is not a libbluray version".to_owned(),
         ]
     );
 }
@@ -1341,8 +1343,9 @@ fn the_release_list_holds_thirty_one_files() {
 }
 
 /// MR4-R8: `Get-ReleaseProblem` passes a tree with every listed file and nothing else. Otherwise it names the first
-/// file missing, in the list's order, or else the first thing no release ships, in ordinal order: a file (a hidden one
-/// too, or one whose name differs in its letter case), an empty folder, or a junction, which it does not walk through.
+/// file missing, in the list's order (one whose name differs in its letter case is missing), or else the first thing no
+/// release ships, in ordinal order: a file (a hidden one too), an empty folder, or a junction, which it does not walk
+/// through.
 /// The trees are made inside the PowerShell call in a fresh temp folder; each junction is removed alone with `rmdir`.
 #[cfg(windows)]
 #[test]
@@ -1369,6 +1372,11 @@ fn the_tree_check_finds_a_missing_and_an_extra_file() {
                  Put $file\r\n\
              }}\r\n\
              Say 'full'\r\n\
+             Put 'bin\\a-stray.txt'\r\n\
+             Put 'bin\\Z-stray.txt'\r\n\
+             Say 'two extra'\r\n\
+             Drop 'bin\\a-stray.txt'\r\n\
+             Drop 'bin\\Z-stray.txt'\r\n\
              Drop 'licenses\\asm-LICENSE.txt'\r\n\
              Say 'no asm'\r\n\
              Put 'bin\\a-stray.txt'\r\n\
@@ -1418,6 +1426,7 @@ fn the_tree_check_finds_a_missing_and_an_extra_file() {
         [
             r"no tree: the release tree lacks bin\lazymkv-engine.exe".to_owned(),
             "full:".to_owned(),
+            format!(r"two extra: the release tree holds bin\Z-stray.txt{shipped}"),
             r"no asm: the release tree lacks licenses\asm-LICENSE.txt".to_owned(),
             r"missing first: the release tree lacks licenses\asm-LICENSE.txt".to_owned(),
             r"other case: the release tree lacks licenses\asm-LICENSE.txt".to_owned(),

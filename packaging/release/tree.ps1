@@ -24,7 +24,7 @@ function Get-RuntimeNames([string]$Version) {
 
 # The text of runtime.json (MR4-R7): the keys in the design's order, one space of indent a level, line feeds, and one
 # line feed at the end. It is built from fixed lines, since ConvertTo-Json spaces its text differently in the two
-# PowerShell versions. It is ASCII, so however it is written as UTF-8 it must only get no byte order mark.
+# PowerShell versions. It is ASCII; whoever writes it must add no byte order mark.
 function Get-RuntimeText([string]$Version, [string[]]$Hashes) {
     $names = @(Get-RuntimeNames $Version)
     if ($Hashes.Count -ne $names.Count) { throw "the runtime file takes three SHA-256 values, not $($Hashes.Count)" }
