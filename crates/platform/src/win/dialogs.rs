@@ -4,7 +4,8 @@
 use std::ptr::null_mut;
 
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    MessageBoxW, IDYES, MB_DEFBUTTON2, MB_OK, MB_SETFOREGROUND, MB_YESNO, MESSAGEBOX_RESULT, MESSAGEBOX_STYLE,
+    MessageBoxW, IDYES, MB_DEFBUTTON2, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MESSAGEBOX_RESULT,
+    MESSAGEBOX_STYLE,
 };
 
 use super::wide;
@@ -23,12 +24,14 @@ pub fn ask(title: &str, text: &str) -> bool {
     message_box(title, text, MB_YESNO | MB_DEFBUTTON2) == IDYES
 }
 
-/// Shows a message box with the buttons of `style`, in front, and returns the button pressed, 0 when it is not shown.
+/// Shows a message box with the buttons of `style` and returns the button pressed, 0 when it is not shown. Windows does
+/// not let a program that Task Scheduler started take the front, so MB_SETFOREGROUND alone could leave the box behind
+/// other windows; MB_TOPMOST keeps it above them.
 fn message_box(title: &str, text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
     let (title, text) = (wide(title), wide(text));
     // SAFETY: both texts are NUL-terminated and outlive the call, which only reads them; the null says that the box
     // belongs to no window.
-    unsafe { MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), style | MB_SETFOREGROUND) }
+    unsafe { MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), style | MB_SETFOREGROUND | MB_TOPMOST) }
 }
 
 #[cfg(test)]
@@ -38,7 +41,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, PostMessageW, SendMessageW, DC_HASDEFID, DM_GETDEFID, IDNO, WM_COMMAND,
+        FindWindowW, GetWindowLongW, PostMessageW, SendMessageW, DC_HASDEFID, DM_GETDEFID, GWL_EXSTYLE, IDNO,
+        WM_COMMAND, WS_EX_TOPMOST,
     };
 
     use super::*;
@@ -55,8 +59,8 @@ mod tests {
         Hidden,
     }
 
-    /// Shows a box with `show`, and presses `button` in it, or its default button for None. When no box appears, a line
-    /// says so.
+    /// Shows a box with `show`, checks that it stays above other windows, and presses `button` in it, or its default
+    /// button for None. When no box appears, a line says so.
     fn press<T: Send + 'static>(
         button: Option<MESSAGEBOX_RESULT>,
         show: impl FnOnce(&str) -> T + Send + 'static,
@@ -83,10 +87,19 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(20));
         };
-        // SAFETY: `window` is the box; the message has no parameters and carries no pointer.
-        let default = unsafe { SendMessageW(window, DM_GETDEFID, 0, 0) } as u32;
-        assert_eq!(default >> 16, DC_HASDEFID, "the box names no default button");
-        let default = (default & 0xFFFF) as MESSAGEBOX_RESULT;
+        // The box can be found before Windows has finished it.
+        let start = Instant::now();
+        let default = loop {
+            // SAFETY: `window` is the box; the message has no parameters and carries no pointer.
+            let default = unsafe { SendMessageW(window, DM_GETDEFID, 0, 0) } as u32;
+            // SAFETY: as above; the call reads one number of the window.
+            let above = unsafe { GetWindowLongW(window, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST != 0;
+            if default >> 16 == DC_HASDEFID && above {
+                break (default & 0xFFFF) as MESSAGEBOX_RESULT;
+            }
+            assert!(start.elapsed() < limit, "default button {default:#x}, above other windows: {above}");
+            std::thread::sleep(Duration::from_millis(20));
+        };
         // SAFETY: as above; the message carries the button's id and no pointer.
         let posted = unsafe { PostMessageW(window, WM_COMMAND, button.unwrap_or(default) as usize, 0) };
         assert_ne!(posted, 0, "the message was not posted");

@@ -44,8 +44,10 @@ pub fn prepare_process() {
 }
 
 /// The one running desktop app of a logon session: it holds the mutex and listens for the show event. Dropping it ends
-/// and joins the listening thread, then frees the names. So it must not be dropped inside `on_show`, which runs on that
-/// thread. Def: the desktop app's shell, task 4. Use: the same, task 9.
+/// and joins the listening thread, then frees the names. On quitting it is dropped first: until then a second start's
+/// signal is taken, that start ends, and nothing opens. `on_show` runs on the thread that the drop waits for, so it
+/// must neither drop this value nor wait for the thread that drops it.
+/// Def: the desktop app's shell, task 4. Use: the same, task 9.
 pub struct AppInstance {
     // Dropped in this order, so that no other app starts while this one still takes signals.
     _listener: Listener,
@@ -451,8 +453,11 @@ mod tests {
         if std::env::var_os("LAZYMKV_TEST_HELPER").is_none() {
             return;
         }
+        let drive_entry = || std::env::vars_os().any(|(name, _)| name == "=Z:");
+        assert!(drive_entry(), "the entry of a drive did not reach this process");
         assert!(loads_planted(), "the library is not found even before");
         prepare_process();
+        assert!(drive_entry(), "the entry of a drive was removed");
         let left = names_to_drop(std::env::vars_os().map(|(name, _)| name));
         assert_eq!(left, Vec::<OsString>::new());
         assert!(std::env::var_os("SystemRoot").is_some() && std::env::var_os("PATH").is_some());
@@ -473,6 +478,8 @@ mod tests {
             .args(["--exact", "win::instance::tests::prepared_child", "--ignored", "--nocapture"])
             .env("LAZYMKV_TEST_HELPER", "prepare")
             .env("GPUI_DISABLE_DIRECT_COMPOSITION", "1")
+            // Windows' own entry for the current folder of a drive.
+            .env("=Z:", r"Z:\")
             .env("PATH", path)
             .output()
             .unwrap();

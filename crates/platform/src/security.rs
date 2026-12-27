@@ -223,9 +223,12 @@ pub fn child_environment<I: IntoIterator<Item = (OsString, OsString)>>(
 
 /// The variables the desktop app removes from its own environment: every one of `names` that is not in
 /// `CHILD_ENV_NAMES`. It is `child_environment`'s rule for the app itself, whose libraries read variables that a
-/// program without raised rights can set for it. Def: the desktop app's shell, task 4. Use: `win::prepare_process`.
+/// program without raised rights can set for it. Only the names that start with `=` stay as well: they are Windows' own
+/// entries, such as `=C:`, the current folder of a drive, and std may panic when it is asked to remove one.
+/// Def: the desktop app's shell, task 4. Use: `win::prepare_process`.
 pub fn names_to_drop(names: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
-    names.into_iter().filter(|name| !kept(name)).collect()
+    let windows_own = |name: &OsStr| name.as_encoded_bytes().starts_with(b"=");
+    names.into_iter().filter(|name| !kept(name) && !windows_own(name)).collect()
 }
 
 /// The count `test_name` appends, process-wide, from 0.
@@ -432,6 +435,12 @@ mod tests {
     fn only_windows_own_variables_stay() {
         let names = ["Path", "GPUI_DISABLE_DIRECT_COMPOSITION", "SystemRoot", "RUST_LOG"].map(OsString::from);
         assert_eq!(names_to_drop(names), ["GPUI_DISABLE_DIRECT_COMPOSITION", "RUST_LOG"].map(OsString::from));
+    }
+
+    /// Windows keeps the current folder of each drive, and more, in entries whose name starts with `=`.
+    #[test]
+    fn windows_entries_that_start_with_an_equals_sign_are_left_alone() {
+        assert_eq!(names_to_drop(["=C:", "=::", "=ExitCode"].map(OsString::from)), Vec::<OsString>::new());
     }
 
     #[test]
