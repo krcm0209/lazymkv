@@ -17,9 +17,9 @@ use crate::record::TitleRecord;
 use crate::remembered::{signature, Overrides, StreamSignature, TitleOverrideEntry, TitleRole};
 use crate::review::ReviewReason;
 use crate::review_doc::{
-    did_not_rip, identity_standing, listed_row, named_twice, not_in_copy, not_offered, shown_text, DocEpisode,
-    DocIdentity, DocInputs, DocNaming, DocShow, DocTitle, EpisodeLine, HeldAs, Item, ItemKind, Point, PointKind,
-    ReviewDoc, ReviewWith, SeasonFrom, NOTHING_TO_EXTRACT, NOT_IN_COPY,
+    did_not_rip, identity_standing, label_unanswered_line, listed_row, named_twice, not_in_copy, not_offered,
+    shown_text, DocEpisode, DocIdentity, DocInputs, DocNaming, DocShow, DocTitle, EpisodeLine, HeldAs, Item,
+    ItemKind, Point, PointKind, ReviewDoc, ReviewWith, SeasonFrom, NOTHING_TO_EXTRACT, NOT_IN_COPY,
 };
 use crate::settings::{configured_root, Settings};
 
@@ -685,6 +685,9 @@ fn open_words(answerable: usize, unanswerable: usize) -> String {
 pub(crate) fn identity_rows(out: &mut String, indent: &str, identity: &DocIdentity) {
     for (at, found) in identity.candidates.iter().enumerate() {
         out.push_str(&format!("{indent}{}\n", listed_row(at + 1, found)));
+    }
+    if let Some(reason) = &identity.label_unanswered {
+        out.push_str(&format!("{indent}{}\n", label_unanswered_line(reason)));
     }
     if identity.candidates.is_empty() {
         out.push_str(&format!("{indent}As it stands: {}.\n", identity_standing(identity)));
@@ -2095,6 +2098,26 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         let doc = sheet(&record, &disc, &Given { search: Some(search), ..Given::default() });
         assert_eq!(doc.identity.default, None);
         assert!(doc.identity.candidates.iter().all(|each| !each.last_filed));
+    }
+
+    /// PU14-S4, S5: the rows of the label's search come after a show's list and never take the default, and a search
+    /// TMDb did not answer is said under the list.
+    #[test]
+    fn the_labels_rows_never_take_the_default() {
+        let (disc, record) = three();
+        let search = TmdbSearch { results: vec![result(TmdbKind::Tv, SHOW, "Made Up", "2005-01-01")] };
+        let by_label = TmdbSearch { results: vec![result(TmdbKind::Tv, 900402, "Made Up", "2001-01-01")] };
+        let given = Given { search: Some(search), session_order: vec![900402, SHOW], ..Given::default() };
+        let mut doc = sheet(&record, &disc, &given);
+        crate::review_doc::add_label_results(&mut doc, "MADE UP", Ok(&by_label));
+        let rows: Vec<(i64, bool, bool)> =
+            doc.identity.candidates.iter().map(|each| (each.id, each.last_filed, each.by_label)).collect();
+        assert_eq!((rows, doc.identity.default), (vec![(SHOW, true, false), (900402, false, true)], Some(0)));
+        crate::review_doc::add_label_results(&mut doc, "MADE UP", Err("HTTP 503".to_string()));
+        let mut rows = String::new();
+        identity_rows(&mut rows, "   ", &doc.identity);
+        let said = "\n   TMDb did not answer the search for the disc's label (HTTP 503).\n";
+        assert!(rows.ends_with(said), "{rows}");
     }
 
     /// Z4-7 (Task 11's finding): the stored session's default is for a held sheet. A filed job's sheet keeps the

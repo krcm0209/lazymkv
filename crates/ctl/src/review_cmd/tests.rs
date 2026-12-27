@@ -81,6 +81,7 @@ fn doc_of(points: Vec<Point>, items: Vec<Item>) -> ReviewDoc {
             candidates: Vec::new(),
             searched: false,
             default: None,
+            label_unanswered: None,
         },
         reasons: Vec::new(),
         notes: Vec::new(),
@@ -1324,7 +1325,7 @@ const QUESTION_4_AS_IT_IS: &str = "Which film or show is this? Type a number fro
                                    for, or \"movie\" or \"tv\" and a TMDb ID.     [Enter = leave it as it is]";
 
 fn candidate(kind: TmdbKind, id: i64, title: &str, year: Option<i32>) -> IdentityCandidate {
-    IdentityCandidate { kind, id, title: title.to_string(), year, last_filed: false }
+    IdentityCandidate { kind, id, title: title.to_string(), year, last_filed: false, by_label: false }
 }
 
 /// The identity point of the sheet: it is answered by the ID `identity`.
@@ -2138,6 +2139,7 @@ fn show_doc() -> ReviewDoc {
         ],
         searched: true,
         default: Some(0),
+        label_unanswered: None,
     };
     doc.titles = SHOWN.iter().map(|each| show_title(&show, *each)).collect();
     let mut identity = identity_point();

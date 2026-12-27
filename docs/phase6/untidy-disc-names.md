@@ -1,10 +1,10 @@
 # Phase 6, PU-14: a film or show is found when the disc's name is untidy
 
-These are the notes of the first part of PU-14 (design, section 16.1), built early on the branch
-`claude/lookups-untidy-names-5adeab`, cut from main `4b199eef`. The plan is
-`docs/superpowers/plans/2026-12-27-untidy-disc-names.md`. The owner ruled on this part on 2026-12-25, as finding F15 of
-phase 4's acceptance (`docs/phase4/acceptance.md`). The second part, two suggestions on the review sheet, is not built.
-"Two choices for the owner" below says what waits.
+These are the notes of PU-14 (design, section 16.1), built early, before the rest of phase 6. The first part cleans the
+disc's name. It was built on the branch `claude/lookups-untidy-names-5adeab`, cut from main `4b199eef`, by the plan
+`docs/superpowers/plans/2026-12-27-untidy-disc-names.md`. The owner ruled on it on 2026-12-25, as finding F15 of phase
+4's acceptance (`docs/phase4/acceptance.md`). The second part lists what the volume label finds on the review sheet. It
+was built on the branch `claude/label-search-suggestions`, on top of the first.
 
 ## What changed
 
@@ -71,10 +71,11 @@ so it cannot say how many discs carry one. And the three cleaned names were not 
 which needs the owner's word. During phase 4's acceptance TMDb found nothing for two of the three names, sent with the
 phrase.
 
-## Two choices for the owner
+## The second part: the label suggests films and shows
 
-The design adds two suggestions, on the sheet only: the volume label is searched too, and accents and "&" are evened
-out. On the same 2,782 public scans:
+The owner answered both questions on 2026-12-27 ("Accept all"). **B1:** the volume label is searched too, as a
+suggestion on the review sheet. **B2:** accents and "&" are evened out only to order that list. Why, on the same 2,782
+public scans:
 
 | What is compared with the show's title | Scans it finds |
 |---|---|
@@ -83,12 +84,28 @@ out. On the same 2,782 public scans:
 | Accents and "&" evened out, where both find nothing | 1 more |
 | None of these | 908 |
 
-- **B1. Build the label's search?** It is one more request to TMDb for a disc that nothing else names, and it sends the
-  volume label. Its results are only listed on the sheet, and the job is held as today. Recommended: yes.
-- **B2. Even out accents and "&"?** Recommended: only to order that list, with no request of its own.
+A disc's name often holds more than the title (`Example Show: Season Three (Disc 2)`), while its label is short
+(`EXAMPLE_SHOW_S3D2`). A row on the sheet looks like this:
 
-If the answer is yes, this part gets its own plan and pull request, since it changes the lookup round, the saved answers
-and the sheet.
+```text
+   2. TV show   Example Show (2005)   TMDb 900403   <- found by the disc's label
+```
+
+The plan is `docs/superpowers/plans/2026-12-27-label-search-suggestions.md`. Its rulings:
+
+- **PU14-S1. The search is made while the sheet is built, and is not saved.** So no plan, decision or replay can read
+  it, and a film it finds is filed only when the owner picks it. The first idea was one more step in the lookups with a
+  saved file of its own. That would have changed the status file, the restart and the six-month refetch too. Cost: TMDb
+  is asked again each time such a sheet is opened.
+- **PU14-S2. When it is made.** The plan has no TMDb ID and no plausible result, the sheet is not built for a film or
+  show the owner picked, and the label says something else than the name. A disc whose name was its label is not
+  searched twice, and a placeholder label is never searched.
+- **PU14-S3. One request,** for the label's cleaned form.
+- **PU14-S4. Its rows come after today's rows,** so a number means what it meant. A film or show already listed is not
+  repeated, and at most five are added. Enter never takes one.
+- **PU14-S5. When TMDb does not answer** the sheet is shown without those rows, and one sentence says so.
+
+What is sent: the cleaned label goes to TMDb. Before this, a label was sent only for a disc with no name of its own.
 
 ## The review
 

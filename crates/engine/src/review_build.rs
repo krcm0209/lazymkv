@@ -14,14 +14,15 @@ use std::time::UNIX_EPOCH;
 
 use lazymkv_core::disc::Disc;
 use lazymkv_core::job::{Held, State};
-use lazymkv_clients::{HttpTransport, Lookup, LookupState, Seasons};
+use lazymkv_clients::{reason_text, tmdb_search, HttpTransport, Lookup, LookupState, Outcome, Seasons};
+use lazymkv_core::lookup::name::label_query;
 use lazymkv_core::lookup::tmdb::{TmdbKind, TmdbRecord, TmdbSearch};
 use lazymkv_core::lookup::stale::civil_date;
 use lazymkv_core::plan::season::plan_seasons;
 use lazymkv_core::plan::tv::SeasonSession;
 use lazymkv_core::record::{JobRecord, TuningCopy};
 use lazymkv_core::recording::files::FilesEntry;
-use lazymkv_core::review_doc::{self, DocInputs, ReviewDoc, ReviewWith, RipCheck};
+use lazymkv_core::review_doc::{self, DocInputs, PointKind, ReviewDoc, ReviewWith, RipCheck};
 use lazymkv_core::settings::configured_root;
 use lazymkv_core::subtitle::text::READING;
 use lazymkv_dev::cmd::sheet::{job_record, job_scan, job_search, title_reading};
@@ -132,7 +133,28 @@ fn build_review(job: &ReviewJob, shares: &dyn ShareConnector, now_unix: u64) -> 
         tmdb_missing: sheet.missing.as_deref(),
         ..inputs(job, &scanned, &read)
     };
-    Built { doc: review_doc::build(&inputs), fetched: sheet.fetched }
+    let mut doc = review_doc::build(&inputs);
+    if let Ok(doc) = &mut doc {
+        suggest_by_label(job, &scanned, doc);
+    }
+    Built { doc, fetched: sheet.fetched }
+}
+
+/// Lists on the sheet what TMDb finds for the disc's volume label (PU-14, ruling B1 of 2026-12-27; PU14-S1, S2), when
+/// nothing else names the film or show: the plan has no TMDb ID and no plausible result, the sheet is not built for a
+/// picked one, its identity point takes an answer, and `label_query` gives a query. TMDb is asked once and nothing is
+/// saved, so no plan, decision or replay reads what the label found: only the owner's own pick does anything with it.
+fn suggest_by_label(job: &ReviewJob, scanned: &Disc, doc: &mut ReviewDoc) {
+    let Some(plan) = job.context.record.plan.as_ref() else { return };
+    let named = job.with.identity.is_some() || plan.identity.tmdb.is_some() || !plan.identity.plausible.is_empty();
+    let asked = doc.points.iter().any(|point| point.kind == PointKind::Identity && point.answerable);
+    let name = plan.evidence.name.as_ref().filter(|_| asked && !named);
+    let Some(query) = name.and_then(|name| label_query(name, scanned.volume_label.as_deref())) else { return };
+    match tmdb_search(job.http.as_ref(), job.token.as_deref(), &query) {
+        Outcome::Answered { value, .. } => review_doc::add_label_results(doc, &query, Ok(&value)),
+        Outcome::Miss { .. } => {}
+        Outcome::Pending { reason, .. } => review_doc::add_label_results(doc, &query, Err(reason_text(&reason))),
+    }
 }
 
 /// The record the sheet is built with (phase 4 design, part 8.2; Z4-31, T43-R14, T43-R22). With neither an identity
