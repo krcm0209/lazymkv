@@ -563,7 +563,7 @@ pub fn check_files_in(programs: &Path, files: &BTreeMap<String, String>) -> Resu
   - `WORK/fake-launch.json`, optional, with the keys `setup` (`ok`, `fail`, `garbage`, `silent`, `test-build`), `teardown` (`ok`,
     `fail`) and `busy_first` (a number: that many calls of any form answer busy first).
   - `WORK/fake-launch-calls.txt`: one word a line for every v2 call, `setup`, `teardown` or `launch`.
-  - New words of `fault` in a disc's `fake-menu.json`, v2 only: `revoke` (the line gains `revoke=failed`),
+  - New words of `fault` in a disc's `fake-menu.json`, v2 only: `revoke` (the menu is played, and the line is the launcher's own for a grant it could not take away: `rc=70 cause=setup ... program_rc=0 ran=1 revoke=failed station=new`),
     `test-build` (` left_out=token`), `late-setup` (`rc=70 cause=setup call=CreateProcessAsUserW error=267`, with a
     log written), `leave-files` (leaves a file `left-by-program.bin` and a folder `state/deep` with a file in the session folder), and on Unix `keep-out` (as `leave-files`, and `state` is left without the right to write in it, so the session folder cannot be deleted).
   - In `common/menu.rs`: `pub fn runtime_v2(tag: &str) -> MenuRoot`, which lays `SCRATCH/rel/bin/` (the stand-in
@@ -582,7 +582,7 @@ SBRUN setup failed call=missing error=0                (the work folder is not t
 SBRUN teardown ok                                                                         exit 0
 SBRUN teardown failed call=walk_depth error=0                                             exit 70
 SBRUN rc=70 cause=setup call=busy error=32 seconds=0.0 peak_mb=0 left=0                   exit 70
-SBRUN rc=65 cause=folders reason=WORD seconds=0.0 peak_mb=0 left=0                        exit 65
+SBRUN rc=64 cause=refused reason=WORD seconds=0.0 peak_mb=0 left=0                        exit 64
 SBRUN rc=N cause=WORD seconds=S peak_mb=1 left=L station=new                              a launch's end
 ```
 
@@ -591,13 +591,16 @@ SBRUN rc=N cause=WORD seconds=S peak_mb=1 left=L station=new                    
   `outside` (the disc not strictly below `WORK/disc`, or the session not strictly below `WORK/run`), `deep` (more
   than four parts below the work folder), `program` (not directly in the programs' folder, or no `.exe`) and
   `missing` (the disc tree, the folder above the session, or Java's home is not there). A repeated option's last
-  value stands; an unknown option is `rc=64 cause=refused reason=option`.
+  value stands; an unknown option is `rc=64 cause=refused reason=option`. The fault words of the v1 form work
+  through the v2 form too; `refuse` is then the free-space floor's line, `rc=65 cause=folders reason=space`. (The
+  folder words' line and the `revoke` line were corrected on 2026-12-27 against the launcher's source, which Task
+  2's implementer found to differ from this plan's first text.)
 
 - [ ] **Step 1: Write the failing tests** in `tests/menu_runtime.rs`: `the_v2_form_plays_the_made_up_menu` (a
   launch through `runtime_v2`'s tree ends `cause=exit`, its line ends ` station=new`, `fake-args.txt` holds the
   three folder options, and the session folder was made by the stand-in when it was missing);
   `the_set_up_and_the_removal_answer_in_their_forms` (each row of the block above); `busy_first_answers_busy_that
-  _many_times`; `a_folder_outside_its_place_is_refused_with_65` (one case a word). The four v1 tests of the file
+  _many_times`; `a_folder_outside_its_place_is_refused_with_64` (one case a word). The four v1 tests of the file
   are not edited.
 - [ ] **Step 2: Run them; they fail.**
 - [ ] **Step 3: Implement** the three forms and the helper.
