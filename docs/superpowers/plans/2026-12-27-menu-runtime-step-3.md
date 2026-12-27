@@ -5,8 +5,8 @@
 **Goal:** With nothing set but the agent command, a job with the mode on finds the menu runtime beside the engine,
 finds the user's Java 8, and plays its menu sessions through lazymkv's own launcher, with the programs in the
 release's folder and the work in the user's own. It is shown by the whole job passing with the stand-ins on three
-systems, and by one job on the Windows machine with a runtime staged by hand in the release's layout. Nothing
-reaches a release in this step (that is step 4).
+systems, by one job on the Windows machine with a runtime staged by hand in the release's layout, and by the
+first disc replayed there with Eclipse Temurin 8 (RR-7). Nothing reaches a release in this step (that is step 4).
 
 **Architecture:** The runtime file gets a second form, `lazymkv menu runtime v2`, read beside an unchanged v1. One
 `Runtime` value serves both: it names a programs' folder and a work folder, which are one folder in v1 and two in
@@ -27,9 +27,12 @@ installed there, `scripts/engine-task.ps1`, Windows' own `icacls`, `tar` and Tas
 and 19. Step 2's notes: `docs/menu-agent/runtime-step-2-launcher.md` ("the launcher's notes"), the sections "The
 launcher's command line and its answers, for step 3", "Known limits of the launcher" and "What step 3 takes from
 this one". The runner's contract today: `docs/menu-agent/menu-command.md`. The engine's step today:
-`docs/menu-agent/step-5-engine-step.md`.
+`docs/menu-agent/step-5-engine-step.md`. The design's amendment of 2026-12-27 (RR-7 and RD-29: Eclipse Temurin 8
+as the recommended Java 8, on a condition that this step tests) is on pull request 82, which was open when this plan
+was written. The plan takes it as the owner's answer of that day; Task 14 edits the design on that text once `main`
+holds it.
 
-## Four questions for the owner
+## Five questions for the owner
 
 The plan goes ahead on the recommended answer of each; an answer in review changes it. Every push, pull request,
 download and action on the Windows machine is still asked by name at its own stop (Task 0).
@@ -68,6 +71,18 @@ download and action on the Windows machine is still asked by name at its own sto
    - The cost: one disc whose program manages it costs every later map until the user runs one command. Mending such
      a folder by taking its access list back is left to step 4's four tries on the Windows machine.
 
+5. **Which Java 8 plays the menus on a machine that has two.** The design's order takes the registry's entry before
+   `PATH`. Temurin's installer, with its defaults, only adds itself to `PATH`. So beside an older Java 8 that has a
+   registry entry, a newer Temurin 8 would not be the one that runs. The design leaves the order to this plan
+   (RR-7).
+   - **Recommended: the newest update wins.** With `tool_paths.java` empty, every Java 8 that the registry and
+     `PATH` give is judged, and the one with the highest update number is taken; equal numbers go by the design's
+     order. A Java named in `tool_paths.java` still wins over all (MR3-R7).
+   - The other answer keeps the registry first. Then Temurin is chosen on the Windows machine by naming it in
+     `tool_paths.java`, which also changes the Java the ripping program is told to use.
+   - The cost of the recommended answer: installing a newer Java 8 changes which Java plays the menus, with no
+     setting touched. The plan file and the self-test's row say which one it is.
+
 **Not asked here,** because this step does not need them: the rulings MR2-E1 to MR2-E91 of step 2, whether the
 launcher's known limits are mended now or with its next change (MR2-E51), the other twelve discs with the changed
 launcher, actions pinned by hash, the driver's early end, and Windows device names as picture names (MR2-E15). They
@@ -103,6 +118,8 @@ Found, and used below:
   `rc=64`) are pinned by v1 tests and stay; its new v2 forms answer as the real launcher does.
 - **The driver's log does not record Java's version** (its start line gives libbluray's). So the version in a map
   is the one the engine read (MR3-R20).
+- **Temurin 8 has passed the Java table on the hosted runner** (17 of 17 judged rows, the design's part 10 as
+  amended) and has played no disc's menu on Windows yet.
 - **From memory, to be checked at stop S1:** a Java 8 runtime's home holds a text file `release` with a line
   `JAVA_VERSION="1.8.0_NNN"`; Java's installer writes `JavaHome` under `SOFTWARE\JavaSoft\Java Runtime
   Environment\1.8` (and `...\Java Development Kit\1.8` for a kit) in the machine's 64-bit registry view.
@@ -110,7 +127,7 @@ Found, and used below:
   passes a new inheritable entry on to the files already there; Windows' limit for a working folder is about 248 to
   258 characters.
 
-## This plan's rulings (MR3-R1 to MR3-R27)
+## This plan's rulings (MR3-R1 to MR3-R28)
 
 Each with what it costs if wrong. Rulings made while building are MR3-E1 onwards, in the ledger and the notes.
 
@@ -148,13 +165,17 @@ Each with what it costs if wrong. Rulings made while building are MR3-E1 onwards
   their own that the design did not list: a runtime beside the engine that the user can write, and an access entry
   that could not be set. Cost: two more lines in the documents.
 - **MR3-R7. The menu's Java lookup** (Task 7). The setting `tool_paths.java`, when set, is the only candidate
-  (RD-26). Otherwise the registry's `JavaHome` under the runtime's key `1.8`, then the kit's, then every absolute
-  `PATH` folder named `bin` that holds the Java program, where the user can write neither the folder nor the file.
-  A candidate is a home when it holds `bin\server\jvm.dll`, or its `jre` folder does. The version is the `release`
-  file's `JAVA_VERSION` and must begin `1.8.`; a home found by the registry's `1.8` key without that file counts as
-  `1.8`. 64-bit is read from the header of `jvm.dll` (machine 0x8664). Nothing is started. Cost: a Java 8 that has
-  no `release` file and is named by the setting or found on `PATH` is not taken, and the job says `the Java found
-  does not say its version`.
+  (RD-26). Otherwise the candidates are the registry's `JavaHome` under the runtime's key `1.8`, the kit's, and
+  every absolute `PATH` folder named `bin` that holds the Java program, where the user can write neither the folder
+  nor the file. A candidate is a home when it holds `bin\server\jvm.dll`; when only its `jre` folder does, that
+  folder is the home. The version is the `JAVA_VERSION` of the `release` file in the home, or in the kit's top
+  folder, and must begin `1.8.`; a home found by the registry's `1.8` key without that file counts as `1.8`, update
+  0. 64-bit is read from the header of `jvm.dll` (machine 0x8664). Of the candidates that pass, the highest update
+  number wins, and equal numbers go by the order above (question 5). Nothing is started, and the build's maker is
+  not looked at (RR-7). Temurin's own registry keys are not read: its default installation is found on `PATH`.
+  Cost: a Java 8 that has no `release` file and is named by the setting or found on `PATH` is not taken, and the
+  job says `the Java found does not say its version`; an engine that was running when a Java was installed sees the
+  new `PATH` only after a restart.
 - **MR3-R8. Paths are handed on as Windows names them, and three kinds are refused before the launcher is called.**
   Java's home, the runtime file's folder and the work folder are made real paths (the standard library's
   canonical form with its `\\?\` prefix taken off; a network path is refused). A path with a letter outside ASCII,
@@ -250,10 +271,19 @@ Each with what it costs if wrong. Rulings made while building are MR3-E1 onwards
 - **MR3-R26. The documents say what is true after this step,** not after step 5. "lazymkv ships none" in
   `agent-harness.md` becomes: a tree that carries a runtime beside the engine needs no setting, and until a release
   carries one a user names their own. The spec's table gets a row for the menu runtime as "installed by hand"
-  (step 5 changes it to "shipped"). The README and the item "The release's runtime" of `step-5-engine-step.md`
-  wait for steps 4 and 5. Cost: two of part 17's changes are made later than "the step that builds the thing".
+  (step 5 changes it to "shipped"). The item "The release's runtime" of `step-5-engine-step.md` waits for steps 4
+  and 5, and the README is touched only by Task 18's one sentence. Cost: two of part 17's changes are made later
+  than "the step that builds the thing".
 - **MR3-R27. No drawing is added.** If the documents task finds one is needed, it is an SVG file under
   `docs/images/` in the form of the four there, never a Mermaid block. Cost: none.
+- **MR3-R28. Temurin 8 on the Windows machine (RR-7, RD-29)** (Task 18). It is installed there with its
+  installer's defaults, by the owner or on the owner's word. The lookup is shown to find such an installation
+  where it is the only Java in two ways: a test with a tree shaped as that installation and an empty registry, and
+  a read-only look at the real installation and at the machine's `PATH`. On that machine, which has an older Java 8
+  too, it is chosen by question 5's rule, and the self-test's row names it. The first disc's scripted entries are
+  then replayed once each through the release's layout. Until every entry gives its stored effect the documents say
+  "Java 8 (64-bit)" and name no build. Cost: one more sitting of the Windows machine, and the first disc's kept
+  files and map staged there again.
 
 ## What step 3 takes from step 2, point by point
 
@@ -403,7 +433,7 @@ the code.
 
 **Not touched:** `crates/menu-launch/**`, `crates/menu-proof/**`, `packaging/**`, the root `Cargo.toml`,
 `Cargo.lock`, `rust-toolchain.toml`, `.cargo/config.toml`, `.github/workflows/**`, `scripts/engine-task.ps1`,
-`README.md`, `crates/fake-tools/tests/layer2.rs`, `crates/tools/src/lookup.rs` (the ripping program's Java check
+`README.md` but for Task 18's one sentence, `crates/fake-tools/tests/layer2.rs`, `crates/tools/src/lookup.rs` (the ripping program's Java check
 stays as it is, RD-26).
 
 ---
@@ -415,7 +445,7 @@ action.
 
 | Stop | Before | What is asked |
 |---|---|---|
-| S0 | anything is built | this plan, the four questions, and how it is carried out |
+| S0 | anything is built | this plan, the five questions, and how it is carried out |
 | S1 | Task 7 | one read-only look on the Windows machine: the file names in the top folder of the Java 8 home and whether `release` is there with its `JAVA_VERSION` and `OS_ARCH` lines; the two `JavaHome` registry values; the length of the local application data folder's path and whether it is ASCII. Nothing is written there, and no account name is copied into the repository |
 | S2 | each push | the push of this branch, each time, with what it holds |
 | S3 | Task 15 | opening the pull request as a draft |
@@ -425,7 +455,8 @@ action.
 | S7 | Task 17 | part 2's install: stopping the engine when no job is going, `scripts/engine-task.ps1 -Zip`, the launcher and `menu-runtime\` added by hand, three settings |
 | S8 | Task 17 | the disc: the owner puts the proof disc in (and `rip-again`, if that machine has filed it) |
 | S9 | Task 17 | after the fetch: what is removed and what stays (the proof folder, the settings, the build, the profile through `lazymkvctl menu-remove`) |
-| S10 | Task 18 | marking the pull request ready; the merge is the owner's |
+| S10 | Task 18 | Temurin 8: its installation on the Windows machine with the installer's defaults, by the owner or on the owner's word; a restart of the engine's task; the staging of the first disc's kept files and its map from the private folder; the replay |
+| S11 | Task 19 | marking the pull request ready; the merge is the owner's |
 
 ### Task 1: The runtime file's two forms
 
@@ -832,7 +863,8 @@ pub fn find_menu_java(settings: &Settings, host: &dyn Host, path_var: Option<&Os
   The sentences: `no Java 8 was found: no Java was found`, `no Java 8 was found: found Java <version>` (the version
   cut to 32 printable ASCII characters), `no Java 8 was found: the Java 8 found is not 64-bit`, `no Java 8 was
   found: the Java found does not say its version`. `found` is `Settings`, `InstallFolder` (the registry) or `Path`.
-  When no candidate passes, the answer is the first candidate's reason, or `None` when there was none.
+  When no candidate passes, the answer is the first candidate's reason, or `None` when there was none. The update
+  number is the digits after `_` in the version, 0 when there are none.
 
 - [ ] **Step 1: Write the failing tests,** each on a made-up home in a scratch folder (`bin/server/jvm.dll` with a
   64-bit or 32-bit header, `release`):
@@ -844,7 +876,13 @@ pub fn find_menu_java(settings: &Settings, host: &dyn Host, path_var: Option<&Os
   `a_home_without_a_release_file_counts_only_from_the_registry` (`1.8` from the registry, `NoVersion` from the
   setting); `a_pointer_on_path_outside_a_home_is_not_taken` (a folder not named `bin`, and a `bin` whose parent
   holds no JVM); `a_path_folder_the_user_can_write_is_skipped`; `a_home_is_handed_on_as_its_real_path` (a home
-  reached through `x/../home`); `no_java_at_all_says_so`.
+  reached through `x/../home`); `no_java_at_all_says_so`;
+  `a_default_temurin_installation_is_found_on_path_alone` (MR3-R28: an empty registry, and on `PATH` the `bin` of
+  a kit folder `jdk-8.0.514.7-hotspot` with the Java program in `bin`, the JVM under `jre/bin/server` and `release`
+  in the kit's top folder saying `1.8.0_514`: the home is its `jre` folder, the version `1.8.0_514`, `found` is
+  `Path`); `the_newest_update_of_two_wins` (question 5: the registry's runtime at `1.8.0_471` and that kit on
+  `PATH` give the kit; two of the same update give the registry's; a `PATH` candidate that fails its check does not
+  hide a registry candidate that passes).
 - [ ] **Step 2: Run them; they fail.**
 - [ ] **Step 3: Implement** by MR3-R7. The header's reading: bytes `MZ`, the offset at 0x3C, `PE\0\0`, the machine
   word. `release` is read as a plain file of at most 64 KiB. No process is started: the module does not use
@@ -1142,16 +1180,16 @@ pub fn run(argv: &[String], env: Env, removal: Option<Removal>) -> i32;
 | Document | What changes |
 |---|---|
 | `menu-command.md` | "A runtime" and the paragraph that says no pull request ships a launcher; "The runtime file": the v2 form beside v1, its keys, who gives it its three places; the command line: v2's beside v1's, the times (60 and 180), the busy tries; "The layout": the two folders, `kept`, `uncleaned.txt`, `launch.txt`, the rebuild; "What counts as not run": `left_out=`, `ran=1`; the bind's rule and the state file's 21 keys; `replay`'s options and words; the plan file's new form and keys; the stage `set-up` and the new sentences; the wait of up to 540 seconds for v2; what the runner removes |
-| `agent-harness.md` | "Before you turn it on": the count of points; point 4 by MR3-R26; a new point for Java 8, 64-bit, installed where its installer puts it; a new point that a disc's program can fill the drive until the free-space floor ends it (the design's part 16); the table of lines: the changed first row, the launcher as a fourth program, and a row for each new line of Tasks 5 and 9; the example's `tool_paths` line goes; a section for `lazymkvctl menu-remove` and what stays on the machine |
+| `agent-harness.md` | "Before you turn it on": the count of points; point 4 by MR3-R26; a new point for Java 8, 64-bit, installed where its installer puts it, with no build named (Task 18 names one), and that the engine is restarted after Java is installed; a new point that a disc's program can fill the drive until the free-space floor ends it (the design's part 16); the table of lines: the changed first row, the launcher as a fourth program, and a row for each new line of Tasks 5 and 9; the example's `tool_paths` line goes; a section for `lazymkvctl menu-remove` and what stays on the machine |
 | The spec, 4.4 and its settings table | a row for the menu runtime, "installed by hand" for now; the Java row gains agent mode and "Java 8"; the lookup sentence names the runtime file; `tool_paths.menu_runtime`'s default is the file beside the engine; the self-test's sentence names the four rows |
 | The phase 2 design, 3.6, 11.1 and 11.5 | the lookup's sentence; the Java row; one sentence that the engine also finds `menu-runtime\` beside `bin\` (the tree itself is step 4's) |
 | `docs/phase2/engine.md` | the self-test's sixteen rows |
 | The agent mode design, 8.2, 8.3 and 12 | three dated notes that point at the design and at this step's notes (the runtime's parts, the gate's new order, which Java) |
-| The design | the four sentences above and part 16's echo, each with a dated note; part 10's "which the runner reads" by MR3-R20; part 12's first row by MR3-R6 |
+| The design | the four sentences above and part 16's echo, each with a dated note; part 10's "which the runner reads" by MR3-R20 and its lookup order by question 5; part 12's first row by MR3-R6 |
 | `CONTRIBUTING.md` | the launcher as a sixth program a source build needs beside the engine for a v2 file, and how a source build names a runtime |
 
   The notes file follows steps 1 and 2: what was built, the owner's answers, the rulings as built (MR3-R and
-  MR3-E), every fixed sentence and where it is written, the proofs (Tasks 13, 15 to 17, counts only), what was not
+  MR3-E), every fixed sentence and where it is written, the proofs (Tasks 13, 15 to 18, counts only), what was not
   proven, and "What step 4 takes from this one" (below).
 
 - [ ] **Step 1: Write the documents.** Every sentence is checked against the code as built, not against this
@@ -1213,7 +1251,27 @@ By question 3 this waits until phase 4's pull request is merged and this branch 
 - [ ] **Step 2: S8, the job, the fetch.**
 - [ ] **Step 3: S9, then the results into the notes; commit.**
 
-### Task 18: The review, and the hand-over
+### Task 18: Temurin 8 on the Windows machine (RR-7)
+
+It needs Task 16's proof folder, and can run before or after part 2. By RD-29 it is the first disc, once an entry.
+
+| What happens | What is done |
+|---|---|
+| Stop S10, first | the owner installs Eclipse Temurin 8, 64-bit, with its installer's defaults, on the Windows machine; or says in words that the session may fetch the installer file the owner names from its maker's site, check it against the published SHA-256 and run it |
+| A read-only look | the installation's folder: whether it is a kit or a runtime, where `release` and `jvm.dll` are, its `JAVA_VERSION`; that the machine's `PATH` now holds its `bin`; that the user cannot write that folder. A difference from Task 7's made-up tree is mended in Task 7's test and code first, and pushed (asked) |
+| How it is chosen there | by question 5's rule it is the newer of the two Java 8 on that machine. After a restart of the engine's task (asked at S10) the self-test's `menu_java` row names its home and its version. With the other answer to question 5 it is named in `tool_paths.java` for this task, and the setting is put back afterwards |
+| Stop S10, second | the first disc's kept files, as a disc tree in `disc\` of the user's own work folder, and its map with the stored scripts, from the private folder; hashes compared on both ends |
+| The replay | `lazymkv-dev menu replay` on that map, once an entry, with the proof folder's v2 runtime file and `--launcher`, `--menu-work` and `--java-home`, the last at Temurin's home; started in the logged-on session, not raised |
+| It passes when | every scripted entry of the first disc is `equal` and the last line is `REPLAY ok`, with the count of entries step 2's replay of that disc had; each line's `station` and `peak_mb` are recorded |
+| When it passes | one commit names Temurin 8 as the recommended Java 8 in `agent-harness.md`, and in the README where it speaks of Java |
+| When it does not | the documents keep "Java 8 (64-bit)", and the owner is told which entries differed, with the fetched logs |
+| The fetch, then what stays | the replay's logs are fetched before anything is deleted; the staged files are removed on the owner's word; Temurin stays installed unless the owner says otherwise |
+
+- [ ] **Step 1: S10, the look, the restart and the self-test's row.**
+- [ ] **Step 2: The staging, the replay, the fetch.**
+- [ ] **Step 3: The results into the notes; the documents' commit when it passed.**
+
+### Task 19: The review, and the hand-over
 
 - [ ] **Step 1: A whole-branch review** by fresh reviewers on the larger model, split by area (the runner's files;
   the engine and the platform; `lazymkvctl` and the stand-in; the documents against the code). Each finding is
@@ -1221,7 +1279,7 @@ By question 3 this waits until phase 4's pull request is merged and this branch 
 - [ ] **Step 2: The digest and the untouched paths are checked once more** (Task 13, Step 3).
 - [ ] **Step 3: The notes are completed,** with the rulings made while building (MR3-E1 onwards), each marked as
   not yet ruled on by the owner.
-- [ ] **Step 4: Stop S10:** the pull request's final text is posted and it is marked ready. The merge is the
+- [ ] **Step 4: Stop S11:** the pull request's final text is posted and it is marked ready. The merge is the
   owner's.
 
 ## What this step hands to step 4
