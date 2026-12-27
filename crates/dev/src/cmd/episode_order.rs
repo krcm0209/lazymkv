@@ -402,17 +402,32 @@ fn text_of(path: &Path, encoding: Encoding) -> Option<String> {
     decode_text(&std::fs::read(path).ok()?, encoding, Errors::Replace).ok()
 }
 
-/// One record's row: its log is the `.txt` of the same name beside it.
-fn row_of(record: &Path) -> Result<DiscOrder, Skipped> {
+/// Every record below `dir`, sorted, and how many folders below it could not be listed; Err when `dir` itself cannot
+/// be listed.
+pub(crate) fn records_below(dir: &Path) -> std::io::Result<(Vec<PathBuf>, usize)> {
+    let (mut found, mut unreadable) = (Vec::new(), 0);
+    records(dir, &list_on_disk, &mut found, &mut unreadable)?;
+    found.sort();
+    Ok((found, unreadable))
+}
+
+/// A record's scan log, which is the `.txt` of the same name beside it, and its own text.
+pub(crate) fn read_disc(record: &Path) -> Result<(String, String), Skipped> {
     let log = record.with_extension("txt");
     if !log.is_file() {
         return Err(Skipped::NoLog);
     }
-    let shown = record.file_name().and_then(|name| name.to_str()).unwrap_or("record");
     match (text_of(&log, Encoding::Utf8), text_of(record, Encoding::Utf8Sig)) {
-        (Some(log), Some(json)) => disc_order(&log, &json, shown),
+        (Some(log), Some(json)) => Ok((log, json)),
         _ => Err(Skipped::Unreadable),
     }
+}
+
+/// One record's row.
+fn row_of(record: &Path) -> Result<DiscOrder, Skipped> {
+    let shown = record.file_name().and_then(|name| name.to_str()).unwrap_or("record");
+    let (log, json) = read_disc(record)?;
+    disc_order(&log, &json, shown)
 }
 
 /// `lazymkv-dev episode-order <dir>`: prints `report` of every record below `dir`. Def: P4-PR3-T1.
@@ -424,13 +439,10 @@ pub fn run(_ctx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write
     let [dir] = words.as_slice() else {
         return usage_error(err, "episode-order", USAGE, "expected one folder");
     };
-    let mut found = Vec::new();
-    let mut unreadable_folders = 0;
-    if records(Path::new(dir), &list_on_disk, &mut found, &mut unreadable_folders).is_err() {
+    let Ok((found, unreadable_folders)) = records_below(Path::new(dir)) else {
         let _ = writeln!(err, "episode-order: cannot read the folder {dir}");
         return 2;
-    }
-    found.sort();
+    };
     let mut rows: Vec<Result<DiscOrder, Skipped>> = found.iter().map(|record| row_of(record)).collect();
     rows.extend((0..unreadable_folders).map(|_| Err(Skipped::Unreadable)));
     for line in report(&rows) {
