@@ -115,6 +115,18 @@ has and lacks; all of it still holds. What matters here beyond that:
 AM-1 to AM-4 reverse the crawler design's CO-1 ("Plain code only") for the users who switch the mode on, and for
 nobody else.
 
+Amended 2026-12-27, after steps 1 to 5 were built:
+
+- **AM-5.** Told that the mode reads Java menus only, the owner wrote: "ensure our plans include building out agent mode
+  for Java-less Blu-ray and 4K discs, as well as DVDs." So both are planned steps of this document and no longer things
+  left for later: step 6 and step 7 (part 12).
+- **AM-6.** Every rule on what is kept becomes an option of the user's, asked before the first rip (the spec, D24 and
+  13.1), and the owner wants that configuration "seamless/shared between regular and agent mode". So agent mode gets no
+  choices of its own about what to keep. A map says what a track is, and the user's one set of answers says whether it
+  is kept. Part 10's "a confirmed role drops the track" (AM-3) is then the answer of a user who does not want
+  commentaries; for one who does, the track is kept and the map says what it is. Built in phase 5; until then AM-3
+  holds as written.
+
 ## 5. Goals, non-goals and anti-goals
 
 Goals
@@ -135,7 +147,8 @@ Non-goals (each has a later home in part 16)
 - A model built into lazymkv, and a setting for a model key (AM-1).
 - A tool server for agents that cannot run a command (AM-4).
 - Limiting what the user's agent program may do on the machine. lazymkv starts it; it does not contain it (part 11).
-- Blu-ray discs without a Java menu, and DVDs.
+- Blu-ray discs without a Java menu, and DVDs. Amended 2026-12-27 (AM-5): not in steps 1 to 5; planned as steps 6
+  and 7.
 - Any change to the rule, and any new role.
 - Sharing maps between users, and a map made ahead of time as a routine step.
 
@@ -251,6 +264,10 @@ that selects one of those streams. Every other choice stays in the map at `read`
 A stream's tie is as strong as its weakest choice, so a choice of such a stream that cannot be confirmed leaves the
 stream without a role. That is a miss and never a wrong claim.
 
+Amended 2026-12-27 (AM-6): what can change a decision will depend on the user's answers. Phase 5's design says which
+choices are confirmed for which answers, and whether an agent is started at all for a user whose answers leave its map
+nothing to change, since a run costs time and may cost money.
+
 ### 8.5 Rules that keep it from being wrong
 
 The spike's merge rules carry over as changed by AD-7, and the crawler design's part 7.3 carries over except for its
@@ -330,7 +347,8 @@ were made, and the profile is recorded in the map.
 Amended 2026-12-16 (agent mode's engine step): the settings hold no list of wanted languages, region or country, and
 lazymkv's wanted languages are known only after the lookup. The player's profile is fixed at region `A`, country `us`
 and English for the menu, the audio and the subtitles, as the 13 maps were made, and it is recorded in the map. A
-setting for it is a later step.
+setting for it is a later step. Amended 2026-12-27 (AM-6): it is no setting of its own. The languages come from the
+user's one set of answers, once phase 5 has built it.
 
 ## 9. How a job uses the map
 
@@ -483,6 +501,50 @@ Part 8.3 and part 9 built into the file phase, the setting with its plain-words 
 documentation with a worked example. The mode stays off by default. The owner accepts it on real discs in the drive
 of the mini PC, with their own agent program.
 
+### Steps 6 and 7: the other menus (added 2026-12-27, AM-5)
+
+Steps 1 to 5 serve Blu-ray and 4K discs with a Java menu: 31 of the 40 discs captured for the menu work. The other nine
+are 7 Blu-rays without Java and 2 DVDs. Both steps keep what is built: the user's one setting, the three roles and
+their briefs as far as they fit, the menu tool, the builder's checks (8.5), the map and the rule. What changes is what
+the job keeps and what plays the menu. Each has a design of its own, which the owner approves before anything is built,
+and neither starts before the menu runtime is in a release
+(`docs/superpowers/specs/2026-12-18-menu-runtime-release-design.md`, part 15).
+
+**Step 6: Blu-ray and 4K menus without Java.** Such a menu is made of the disc's own simple commands and of buttons
+whose pictures lie inside the menu's video clips.
+
+- *What is there.* The library that plays the Java menus plays these too, and the driver already has the code that draws
+  their buttons and logs a choice's effect. It has not been tried on such a disc. The disc has a disc ID, so a map can
+  act. No Java is needed, so a user without Java 8 gets these maps.
+- *What is missing.* The job has to keep the menu's clips, readable, while the disc is in the drive. A Java menu's files
+  are copied from the disc as they are, and its clips are served blank; here the clips hold the buttons and are
+  encrypted.
+- *What its design has to answer.* How a job gets only the menu's clips decrypted through MakeMKV, or what a larger copy
+  costs in time and space; how large such clips are; whether the containment holds as it is when no Java is started;
+  and whether a 4K disc of this kind differs from a Blu-ray in any of it. Which of the 40 discs are 4K without Java is
+  read first.
+- *The stop:* when a job cannot get the clips without copying the whole disc, the owner decides before anything more is
+  built.
+
+**Step 7: DVD menus.** A DVD's menu is another system: its own commands, and highlights drawn over a video picture that
+often holds the labels.
+
+- *What is there.* The map format already names `dvd` as a disc's format, and a DVD can flag a track as the director's
+  comments, which lazymkv acts on without a menu (the spec, 8.6). So a DVD gains less than a Blu-ray, and most where
+  the disc sets no flag.
+- *What is missing.* A second driver, on a DVD navigation library, that draws the menu's picture and logs a choice's
+  effect as the first one does; the menu's files, readable, in the job; and a disc ID, without which no map can act
+  (the spec, 5; none is computed for a DVD today).
+- *What its design has to answer.* The library and its licence: the usual one, libdvdnav with libdvdread, is under GPL 2
+  (its `COPYING`, read 2026-12-27), so the driver would be a program of its own under that licence, as mkvmerge is; how
+  an effect names a DVD's title, since the format speaks of playlists; how a DVD's audio and subtitle numbers are tied
+  to the scan's streams; and how a job gets the menu's files, since MakeMKV 2.1.0 copies a DVD only as one image file
+  (`docs/phase3/whole-disc-copy.md`).
+- *The stop:* the library's licence and the new build job, for the owner's yes, before the driver is written.
+
+Each ends as step 5 did: a map made in a job from a real disc in the drive, equal to a key map made beforehand, and the
+owner's look at the result.
+
 ## 13. What stays and what is parked
 
 - **The crawler is stopped.** Its design's steps 2 to 4 are replaced by this document's steps 2 to 5; its status
@@ -512,7 +574,8 @@ of the mini PC, with their own agent program.
 
 Each with what it costs if wrong.
 
-- **AD-1.** The first version covers Java menus only. Cost: Blu-ray discs without Java and DVDs get no map.
+- **AD-1.** The first version covers Java menus only. Cost: Blu-ray discs without Java and DVDs get no map. Amended
+  2026-12-27 (AM-5): until steps 6 and 7.
 - **AD-2.** The mode is switched on by setting the command; there is no second switch. Cost: a user cannot keep the
   command and pause the mode without clearing it.
 - **AD-3.** lazymkv starts the program directly with two placeholders, not through a shell. Cost: a user whose agent
@@ -575,6 +638,9 @@ Each with what it costs if wrong.
 - **AD-26.** A label's two readings may be of the same frame. The crawler design asked for two different pictures.
   Cost: two runs of an agent can share a misreading of one frame. For the role word the text recognition guard is
   then the one check of another kind; for the rest of the label there is none.
+- **AD-27** (2026-12-27). Menus without Java come before DVD menus, and both after the menu runtime is in a release.
+  Cost: a DVD's owner waits longest. Step 6 needs no second driver, and its discs have no commentary flag to fall back
+  on.
 
 ## 16. Left to the builder, and left for later
 
@@ -589,6 +655,6 @@ Left for later, each its own design:
 - A map handed in from another machine, for a user whose ripping machine cannot run the menu.
 - A model built into lazymkv.
 - Asking the person in review for an "off" decision, so that such a choice can give a role in a job.
-- Blu-ray menus without Java, and DVDs.
+- Blu-ray menus without Java, and DVDs. Amended 2026-12-27 (AM-5): planned now, as steps 6 and 7 of part 12.
 - Roles other than commentary and audio description, and subtitles, when the owner rules on them.
 - Sharing a map between users.
