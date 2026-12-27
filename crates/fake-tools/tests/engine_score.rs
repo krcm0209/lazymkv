@@ -312,3 +312,20 @@ fn an_unreadable_settings_file_refuses_the_score() {
         other => panic!("{other:?}"),
     }
 }
+
+/// A jobs folder that cannot be read at the engine's start (here a plain file) refuses the score: nothing says what
+/// was filed. The reason, which holds a path, is in engine.log only.
+#[test]
+fn an_unreadable_jobs_folder_refuses_the_score() {
+    let h = harness(&[DISC]);
+    fs::write(h.data().join("jobs"), "not a folder").unwrap();
+    h.restart();
+    match client(&h).request("score", Value::Null) {
+        Reply::Error { message, problems, .. } => {
+            let expected = "the score cannot be counted: the job folders could not be read when the engine started";
+            assert_eq!(message, expected);
+            assert!(problems.is_empty(), "{problems:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+}

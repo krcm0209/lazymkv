@@ -149,7 +149,8 @@ mod tests {
 
     /// movie-direct's plan, as a film's.
     fn film() -> Plan {
-        let scan = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct/scan.txt");
+        let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        let scan = repository.join("corpus").join("scenarios").join("movie-direct").join("scan.txt");
         let typed = disc(&parse(&fs::read_to_string(scan).unwrap())).unwrap();
         let settings = roots(Some("/m"), None);
         make_plan(&PlanInputs {

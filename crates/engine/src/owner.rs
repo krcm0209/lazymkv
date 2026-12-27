@@ -107,8 +107,8 @@ const REFEED_MINUTES: u32 = 1;
 const WEBHOOK_VALUE_SHAPE: &str = "the value must be an http or https URL with a host";
 
 /// The most review workers that run at a time (T35-R28): `review`, `identity_search`, `discard_preview`, a
-/// `refinalise`'s check of the rip and an approval's fetch of its identity's record. Another such request is refused
-/// with sentence 4 while that many still run. Def: T35-15. Use: T35-15.
+/// `refinalise`'s check of the rip and an approval's fetch of its identity's record. A `score`'s worker is counted with
+/// them (LF-T8). Another such request is refused with sentence 4 while that many still run. Def: T35-15. Use: T35-15.
 pub(crate) const REVIEW_WORKERS_MOST: usize = 8;
 
 /// The actions whose step returns no event, so their result writes no `returned no event` line (design part 5.2, PF-6:
@@ -1695,6 +1695,8 @@ struct Owner {
     jobs: BTreeMap<String, Job>,
     /// The IDs of the job folders the store refused at the start, which the score counts as gaps (LF-R16). Def: LF-T8.
     refused: Vec<String>,
+    /// The jobs folder itself could not be read at the start, so no job is known and `score` is refused. Def: LF-T8.
+    jobs_unread: bool,
     drives: BTreeMap<String, Drive>,
     drive_records: DrivesFile,
     /// False when drives.json was refused: the records are then kept in memory only (design part 7.4).
@@ -1789,8 +1791,8 @@ struct Owner {
     /// Sent the job's id at the end of each refresh, for the testkit (`TestHooks::refresh_done`).
     refresh_done: Option<Sender<String>>,
     /// The running `review` workers (phase 3 design, part 6.2), dropped when they end and left running by a stop,
-    /// which does not wait for them: they only read, and a share can stall a read (design part 4.4). Def: P3-T9.
-    /// Use: P3-T13, P3-T14, P3-T16.
+    /// which does not wait for them: they only read, and a share can stall a read (design part 4.4). A `score`'s
+    /// worker is kept here too (LF-T8). Def: P3-T9. Use: P3-T13, P3-T14, P3-T16.
     reviews: Vec<JoinHandle<()>>,
     /// The `refinalise` requests whose rip check runs, by job (ruling T33-R3), each taken by its `Msg::RefileChecked`.
     /// Kept in memory only: a restart loses them, and nothing of them was saved (ruling T33-R15). Def: T33-12.
@@ -1834,6 +1836,7 @@ impl Owner {
     ) -> Owner {
         let mut jobs = BTreeMap::new();
         let mut refused = Vec::new();
+        let mut jobs_unread = false;
         for loaded in store.load_jobs() {
             match loaded {
                 Ok(record) => {
@@ -1866,7 +1869,10 @@ impl Owner {
                 }
                 Err(job) => {
                     store.log(&format!("a job is refused and left alone: {}", job.reason));
-                    refused.extend(job.id);
+                    match job.id {
+                        Some(id) => refused.push(id),
+                        None => jobs_unread = true,
+                    }
                 }
             }
         }
@@ -1889,6 +1895,7 @@ impl Owner {
             drive_stop,
             jobs,
             refused,
+            jobs_unread,
             drives: BTreeMap::new(),
             drive_records,
             drives_writable,
@@ -3743,7 +3750,8 @@ impl Owner {
     }
 
     /// `score` (PU-7; LF-R20, LF-R21): a settings.json that cannot be read refuses the request with its problem, since
-    /// the defaults would put every disc under other library folders. Else the owner gives what it holds of each job
+    /// the defaults would put every disc under other library folders. So does a jobs folder that could not be read at
+    /// the start, since the counts would say nothing was filed. Else the owner gives what it holds of each job
     /// under the settings now and the refused jobs' IDs, and `spawn_score` reads the job folders on a thread of its
     /// own, kept in `reviews` with the review workers, which a stop does not wait for. Its answer comes back as
     /// `Msg::Scored` and goes to `client` only. It changes nothing. Def: LF-T8.
@@ -3756,6 +3764,11 @@ impl Owner {
                 return self.parts.clients.send(client, line);
             }
         };
+        if self.jobs_unread {
+            // The reason holds a path, so it stays in engine.log.
+            let message = "the score cannot be counted: the job folders could not be read when the engine started";
+            return self.reply(client, id, Err(message.to_string()));
+        }
         if let Err(busy) = self.review_room() {
             return self.reply(client, id, Err(busy));
         }

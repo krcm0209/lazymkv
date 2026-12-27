@@ -472,7 +472,15 @@ fn score_text(score: &Score) -> String {
                 )
             }));
         }
-        None => lines.push("No disc has been filed into these library folders yet.".to_string()),
+        // Discs that were left out may have been filed, so then only the counted ones are spoken of.
+        None => {
+            let none = if score.gaps == 0 && score.elsewhere == 0 {
+                "No disc has been filed into these library folders yet."
+            } else {
+                "None of the discs counted here has been filed yet."
+            };
+            lines.push(none.to_string());
+        }
     }
     if !score.reasons.is_empty() {
         lines.push(String::new());
@@ -483,8 +491,9 @@ fn score_text(score: &Score) -> String {
         }));
     }
     lines.push(String::new());
+    let wait = if score.waiting == 1 { "waits" } else { "wait" };
     lines.push(format!(
-        "Not filed: {} wait for your answer, {} failed, {} at work, {} discarded",
+        "Not filed: {} {wait} for your answer, {} failed, {} at work, {} discarded",
         score.waiting, score.failed, score.at_work, score.discarded
     ));
     lines.push(format!(
@@ -635,6 +644,23 @@ No disc has been filed into these library folders yet.
 
 Not filed: 0 wait for your answer, 0 failed, 0 at work, 0 discarded
 Left out: 0 with a gap in their history, 0 first ripped for other library folders
+A file you rename, move or replace by hand is not counted: lazymkv does not see it.
+These counts stay on this computer.
+";
+        assert_eq!((code, out.as_str()), (0, expected));
+    }
+
+    /// Discs that were only left out may have been filed, so the first line speaks of the counted ones alone; one held
+    /// disc "waits".
+    #[test]
+    fn score_with_only_left_out_discs_filed_says_none_of_the_counted_ones() {
+        let counted = Score { waiting: 1, gaps: 1, elsewhere: 2, ..Score::default() };
+        let (_, code, out, _) = scored(&["score"], &counted);
+        let expected = "\
+None of the discs counted here has been filed yet.
+
+Not filed: 1 waits for your answer, 0 failed, 0 at work, 0 discarded
+Left out: 1 with a gap in their history, 2 first ripped for other library folders
 A file you rename, move or replace by hand is not counted: lazymkv does not see it.
 These counts stay on this computer.
 ";

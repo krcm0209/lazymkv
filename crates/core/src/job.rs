@@ -1183,7 +1183,7 @@ pub fn job_id(fingerprint: &str, earlier: &[&str]) -> String {
 }
 
 /// The n of a job ID's last part: one or more ASCII digits, at most u32::MAX; None for anything else ("", "x", "3-2",
-/// "+4", " 4", a number above u32::MAX). Use: `next_job_id`, the engine's score (LF-T8).
+/// "+4", " 4", a number above u32::MAX). Use: `job_id`, `job_lookup`, the engine's score (LF-T8).
 pub fn job_number(digits: &str) -> Option<u32> {
     if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
