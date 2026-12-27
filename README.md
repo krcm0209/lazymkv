@@ -58,8 +58,8 @@ as you would want to watch it.
 - **Chapters** are kept.
 
 Today these rules are the same for everyone. **They will be yours to choose:** when the desktop app arrives, lazymkv
-will ask what you want to keep before your first rip, in plain words and with a sensible answer already filled in. Every
-track or only some, which languages, commentaries, extras: you decide once, it counts for every disc, with or without
+will ask what you want to keep before your first rip, in plain words and without steering you to an answer. Every track
+or only some, which languages, commentaries, extras: you decide once, it counts for every disc, with or without
 [agent mode](#agent-mode-read-the-discs-own-menu), and you can change your mind at any time.
 
 ## When lazymkv is not sure
