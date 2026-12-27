@@ -39,6 +39,12 @@ pub mod eject;
 /// Windows calls. Def: T3-16. Use: T3-16.
 pub mod drives;
 
+/// The icon beside the clock (the desktop app's design, parts 4, 6 and 10): what it shows, what comes back from it, and
+/// the parts that need no Windows call, compiled and tested on every system. `win::WinTray` makes the Windows calls.
+/// Def: the desktop app's shell, task 3. Use: the same, task 9.
+pub mod tray;
+pub use tray::{Tray, TrayEvent, TrayIcon, TrayIcons, TrayMessage, TrayView, TrayWords};
+
 /// The command line and the environment block of a Windows process start, compiled and tested on every system (SC-2).
 /// `win::user_start` passes them to `CreateProcessW`. Def: the engine step's task 3.
 pub mod cmdline;

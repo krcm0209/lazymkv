@@ -1,6 +1,7 @@
 //! In-memory fakes of the platform traits (design part 4.2), behind the `fakes` feature and in this crate's own tests:
-//! a scripted drive watcher, a recording ejector, a counting keep-awake, fake shares, in-memory secrets, an in-memory
-//! pipe and a fake host. Every engine and client test builds its `Platform` from these (Tasks 22 to 29).
+//! a scripted drive watcher, a recording ejector, a counting keep-awake, a recording icon beside the clock, fake
+//! shares, in-memory secrets, an in-memory pipe and a fake host. Every engine and client test builds its `Platform`
+//! from these (Tasks 22 to 29).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, BufReader, Read, Write};
@@ -14,7 +15,7 @@ use lazymkv_core::job::Tool;
 
 use crate::localtime::format_local_time;
 use crate::{ConnectError, DriveEvent, DriveWatcher, Ejector, Host, IpcConnector, IpcStream, IpcTransport, KeepAwake,
-    KillHandle, Reach, SecretStore, ShareConnector};
+    KillHandle, Reach, SecretStore, ShareConnector, Tray, TrayMessage, TrayView};
 
 /// Locks `mutex`, ignoring a poison left by a panicked test thread, so one failed test does not cascade into others.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -191,6 +192,47 @@ impl KeepAwake for CountingKeepAwake {
         // Stops at zero (Ruling T8-g).
         let mut holders = lock(&self.holders);
         *holders = holders.saturating_sub(1);
+    }
+}
+
+/// What a `FakeTray` was given.
+#[derive(Default)]
+struct TrayState {
+    views: Vec<TrayView>,
+    messages: Vec<TrayMessage>,
+}
+
+/// An icon beside the clock that shows nothing and keeps every view and message it is given, in order. Clones share one
+/// record, so a test hands one over and reads the other. Def: the desktop app's shell, task 3. Use: the same, task 9.
+#[derive(Clone, Default)]
+pub struct FakeTray {
+    state: Arc<Mutex<TrayState>>,
+}
+
+impl FakeTray {
+    /// An icon that was given nothing yet. Def: the desktop app's shell, task 3.
+    pub fn new() -> FakeTray {
+        FakeTray::default()
+    }
+
+    /// Every view passed to `show` so far. Def: the desktop app's shell, task 3.
+    pub fn views(&self) -> Vec<TrayView> {
+        lock(&self.state).views.clone()
+    }
+
+    /// Every message passed to `message` so far. Def: the desktop app's shell, task 3.
+    pub fn messages(&self) -> Vec<TrayMessage> {
+        lock(&self.state).messages.clone()
+    }
+}
+
+impl Tray for FakeTray {
+    fn show(&self, view: &TrayView) {
+        lock(&self.state).views.push(view.clone());
+    }
+
+    fn message(&self, message: &TrayMessage) {
+        lock(&self.state).messages.push(message.clone());
     }
 }
 
@@ -772,7 +814,7 @@ mod tests {
 
     use super::*;
     use crate::{ConnectError, DriveEvent, DriveWatcher, Ejector, GuardedChild, Host, IpcConnector, IpcTransport, KeepAwake,
-        Platform, ProcessGuard, Reach, SecretStore, ShareConnector, Spawn};
+        Platform, ProcessGuard, Reach, SecretStore, ShareConnector, Spawn, Tray, TrayIcon, TrayMessage, TrayView};
 
     const SHORT: Duration = Duration::from_millis(10);
 
@@ -791,6 +833,19 @@ mod tests {
         assert_eq!(drives.next(SHORT), arrived("tok0", "/discs/a"));
         assert_eq!(drives.next(SHORT), Some(DriveEvent::Removed { drive: "tok0".to_string() }));
         assert_eq!(drives.next(SHORT), None);
+    }
+
+    #[test]
+    fn a_fake_tray_keeps_what_it_was_given_for_the_test_to_read() {
+        let tray = FakeTray::new();
+        let handed_over: Box<dyn Tray> = Box::new(tray.clone());
+        let view = |tooltip: &str| TrayView { icon: TrayIcon::Working, tooltip: tooltip.into(), lines: Vec::new() };
+        let message = TrayMessage { title: "a title".into(), text: "a text".into(), tag: "job 1".into() };
+        handed_over.show(&view("10%"));
+        handed_over.message(&message);
+        handed_over.show(&view("20%"));
+        assert_eq!(tray.views(), vec![view("10%"), view("20%")]);
+        assert_eq!(tray.messages(), vec![message]);
     }
 
     #[test]

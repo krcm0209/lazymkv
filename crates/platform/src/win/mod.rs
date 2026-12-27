@@ -26,6 +26,7 @@ mod mutex;
 mod pipe;
 mod shares;
 mod token;
+mod tray;
 mod user_start;
 
 pub use awake::WinKeepAwake;
@@ -43,6 +44,7 @@ pub use mutex::{EngineMutex, MutexRefusal};
 pub use pipe::PipeServer;
 pub use shares::share_connector;
 pub use token::own_token;
+pub use tray::WinTray;
 pub use user_start::DesktopStarter;
 pub(crate) use token::{elevation_type, linked_token, own_session, sid_string, token_of_process, Descriptor};
 #[cfg(test)]

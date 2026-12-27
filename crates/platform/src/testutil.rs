@@ -1,6 +1,7 @@
 //! The test helpers of the plan's Global Constraints, compiled under `cfg(test)` only: the continuous integration (CI)
 //! factor for waits, the `skipped:` and `CUE:` lines written past the test harness's capture, the pipe tests' bounded
-//! wait (`within`) and line read (`line`), and, on Windows, a registry value read through `reg query` (`reg_query`).
+//! wait (`within`) and line read (`line`), an .ico file built from its pictures (`ico`), and, on Windows, a registry
+//! value read through `reg query` (`reg_query`).
 //! A fresh temporary folder is core's `testsupport::Scratch` and an in-memory secret store is `fakes::MemorySecrets`.
 
 use std::io::{BufRead, Write};
@@ -63,6 +64,24 @@ pub(crate) fn line(reader: &mut dyn BufRead) -> String {
     let mut line = String::new();
     reader.read_line(&mut line).expect("a line");
     line
+}
+
+/// An .ico file of `pictures`: each its width as the format writes it, where 0 stands for 256, and its bytes.
+pub(crate) fn ico(pictures: &[(u8, &[u8])]) -> Vec<u8> {
+    let mut directory = vec![0, 0, 1, 0];
+    directory.extend((pictures.len() as u16).to_le_bytes());
+    let mut start = 6 + 16 * pictures.len() as u32;
+    for (width, bytes) in pictures {
+        // The width, the height, no palette, a reserved byte, one plane, 32 bits for each point.
+        directory.extend([*width, *width, 0, 0, 1, 0, 32, 0]);
+        directory.extend((bytes.len() as u32).to_le_bytes());
+        directory.extend(start.to_le_bytes());
+        start += bytes.len() as u32;
+    }
+    pictures.iter().fold(directory, |mut file, (_, bytes)| {
+        file.extend(*bytes);
+        file
+    })
 }
 
 /// The string value `value` of the registry key `key` as `reg query` prints it, unexpanded, read in a child process so
