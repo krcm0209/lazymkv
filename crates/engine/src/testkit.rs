@@ -102,15 +102,17 @@ const QUIET: Duration = Duration::from_millis(300);
 const BUSY_QUIET: Duration = Duration::from_secs(2);
 /// `settle`'s cap.
 const SETTLE_CAP: Duration = Duration::from_secs(10);
-/// How long a scan waits for the recorded lookups' files (R23.2). It is not scaled by `ci_factor` (Ruling R29.c2b):
-/// the recorder starts its time-limit clock before the spawn, so this wait counts against the harness's 10 s scan
-/// limit, and a scan whose lookups never answer, as a second synthetic disc's do, would be killed at that limit.
+/// How long a scan waits for the recorded lookups' files (R23.2), counted in looks `POLL` apart (`looked_for`) and not
+/// by the clock, so that a runner that stands still does not use it up. It is not scaled by `ci_factor` (Ruling
+/// R29.c2b): the recorder starts its time-limit clock before the spawn, so this wait counts against the scan limit, and
+/// a scan whose lookups never answer, as a second synthetic disc's do, waits for all of it.
 const LOOKUP_WAIT_CAP: Duration = Duration::from_secs(5);
 
 /// What the harness's waiting bounds are multiplied by: 4 when the `CI` environment variable is set, as GitHub Actions
 /// sets it, else 1 (Rulings R29.c2, R29.c2a, R29.c2b). A shared CI runner can be several times slower than the mini
-/// PC, so `wait`'s, `run_until`'s and `fire_timers`' caps and the IPC tests' line wait stretch there; `settle`'s quiet
-/// windows and cap and a scan's wait for the recorded lookups (`LOOKUP_WAIT_CAP`) do not. Def: T29. Use: T29.
+/// PC, so `wait`'s, `run_until`'s and `fire_timers`' caps, the harness's limits (`patient_limits`) and the IPC tests'
+/// line wait stretch there; `settle`'s quiet windows and cap do not, nor does a scan's wait for the recorded lookups
+/// (`LOOKUP_WAIT_CAP`), which counts looks in place of clock time. Def: T29. Use: T29.
 pub fn ci_factor() -> u32 {
     if std::env::var_os("CI").is_some() {
         4
@@ -2075,13 +2077,25 @@ impl ProcessGuard for TestGuard {
         if let (true, Some(folder)) = (scan && self.wait.load(Ordering::SeqCst), folder) {
             let urls = lock(&self.urls).of_job(folder);
             let status = folder.join("lookup-status.txt");
-            let deadline = Instant::now() + LOOKUP_WAIT_CAP;
-            while !urls.is_empty() && !answered(&status, &urls) && Instant::now() < deadline {
-                thread::sleep(POLL);
+            if !looked_for(LOOKUP_WAIT_CAP, || thread::sleep(POLL), || urls.is_empty() || answered(&status, &urls)) {
+                // Shown only when the test fails. The disc may now be planned as one no lookup knows.
+                eprintln!("the scan for {} went on without the answers to its lookups", folder.display());
             }
         }
         retry_busy(|| self.inner.spawn(spawn))
     }
+}
+
+/// Whether `found` came true in the looks that fit in `cap` at one per `POLL`, with `pause` between two looks. It
+/// counts the looks and reads no clock: a runner that stands still, even for longer than `cap`, costs one look.
+fn looked_for(cap: Duration, pause: impl Fn(), found: impl Fn() -> bool) -> bool {
+    for _ in 0..cap.as_millis() / POLL.as_millis() {
+        if found() {
+            return true;
+        }
+        pause();
+    }
+    found()
 }
 
 /// The lookup URLs a scan waits for (Ruling T4-R1): the merged `http.json`'s, and, by fingerprint, those
@@ -2290,9 +2304,34 @@ fn merge_settings(defaults: &mut Value, given: Value) {
 
 #[cfg(test)]
 mod tests {
-    use super::{answered, lookup_urls_by_kind, LookupUrls, WaitedUrls};
+    use super::{answered, looked_for, lookup_urls_by_kind, LookupUrls, WaitedUrls, POLL};
     use lazymkv_core::testsupport::Scratch;
+    use std::cell::Cell;
     use std::collections::{BTreeMap, BTreeSet};
+
+    /// A runner that stands still for longer than a scan's whole wait for its lookups takes one look of it, not all, so
+    /// lookups that go on after the pause are still waited for. Without them the disc is planned as unmapped, and a rip
+    /// then asks for a title its scenario has no answer for (a Windows CI job of 2026-12-27).
+    #[test]
+    fn a_pause_longer_than_the_wait_for_lookups_does_not_end_it() {
+        let cap = POLL * 5;
+        let looks = Cell::new(0);
+        let pause = || {
+            if looks.get() == 1 {
+                std::thread::sleep(cap * 2);
+            }
+        };
+        let found_at = |look| {
+            looks.set(0);
+            looked_for(cap, pause, || {
+                looks.set(looks.get() + 1);
+                looks.get() == look
+            })
+        };
+        assert!(found_at(3), "the wait ended with the pause, at look {}", looks.get());
+        assert!(!found_at(100), "a wait for lookups that never answer ends");
+        assert_eq!(looks.get(), 6);
+    }
 
     /// A record a test answered itself (`Harness::answer_record`) is in no scenario's `http.json`, and the round asks
     /// it after the search. A scan waits for its line too, with the scenarios' lookups and with a disc's own, so it
