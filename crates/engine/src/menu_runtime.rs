@@ -67,6 +67,10 @@ impl RuntimeAccess for ContainerAccess {
 pub(crate) struct FoundRuntime {
     /// Its path, as the setting or the engine's configuration spells it.
     pub file: PathBuf,
+    /// The real path of a file of the second form, resolved once, when the file was read: the bound, the plan file and
+    /// the access entry all go by it, so a link that takes the folder's place later is never followed. `Err` holds row
+    /// 8a's reason. A file of the first form is not resolved and stays as it is spelled.
+    pub real: Result<PathBuf, String>,
     /// Whether `tool_paths.menu_runtime` names it; else it is the release's.
     pub named: bool,
     /// What it says.
@@ -90,7 +94,11 @@ pub(crate) fn found_runtime(
         None => (release_file(seam, host)?, false),
     };
     let parsed = read_runtime_file(&file).map_err(|sentence| format!("{FILE_NOT_READ}{sentence}"))?;
-    Ok(FoundRuntime { file, named, parsed })
+    let real = match parsed.layout {
+        Layout::V1 => Ok(file.clone()),
+        Layout::V2 => real(PROGRAMS_FOLDER, &file),
+    };
+    Ok(FoundRuntime { file, real, named, parsed })
 }
 
 /// The release's runtime file, when it is there and the user can change nothing in its folder.
@@ -148,7 +156,7 @@ pub(crate) fn run_places(
 ) -> Result<Places, String> {
     let java = find_menu_java(settings, host, seam.path_var.as_deref(), &*seam.registry);
     let java = java.map_err(|none| none.sentence())?;
-    let runtime = real(PROGRAMS_FOLDER, &found.file)?;
+    let runtime = found.real.clone()?;
     held(PROGRAMS_FOLDER, folder_of(&runtime), PROGRAMS_PATH_MAX)?;
     // Real already, but for the home of a Java that a setting names, which may have come back as it is spelled.
     let java_home = real(JAVA_FOLDER, &java.home)?;
@@ -184,8 +192,7 @@ pub(crate) fn open_to_container(seam: &AgentSeam, found: &FoundRuntime) -> Resul
     if found.named || found.parsed.layout == Layout::V1 {
         return Ok(());
     }
-    let file = real(PROGRAMS_FOLDER, &found.file)?;
-    let folder = folder_of(&file);
+    let folder = folder_of(found.real.as_ref()?);
     let there = seam.access.present(folder).and_then(|there| if there { Ok(()) } else { seam.access.add(folder) });
     there.map_err(|error| format!("{NOT_OPENED} (Windows error {})", error.raw_os_error().unwrap_or(0)))
 }
@@ -345,13 +352,26 @@ pub(crate) mod testparts {
         let made = std::os::windows::fs::symlink_dir(target, at);
         made.is_ok()
     }
+
+    /// Makes a junction at `at` to the folder `target`, which needs no right. `mklink` reads a forward slash as the
+    /// start of a switch, so both paths are joined part by part.
+    #[cfg(windows)]
+    pub fn junction(target: &Path, at: &Path) {
+        let made = std::process::Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(at).arg(target)
+            .output().unwrap();
+        assert!(made.status.success(), "mklink /J failed");
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::testparts::*;
     use super::*;
-    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{channel, Sender};
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+    use std::time::Duration;
 
     use lazymkv_core::settings::AgentCommandSetting;
     use lazymkv_core::testsupport::{Scratch, ScratchExt};
@@ -416,6 +436,28 @@ mod tests {
             assert!(file.is_file());
             assert_eq!(refused(&file, &host()).as_deref(), Some(CHANGEABLE), "the folder itself");
         }
+    }
+
+    /// Making a junction needs no right, so it is the link that a user without any can put there (MR3-R4).
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_in_the_releases_folder_or_in_its_place_is_refused() {
+        let scratch = Scratch::new("menu-runtime-junction");
+        let file = release(&scratch, "release");
+        let folder = file.parent().unwrap().to_path_buf();
+        scratch.write("elsewhere/other.jar", "made up");
+        for at in [folder.join("extra"), folder.join("java").join("extra")] {
+            junction(&scratch.0.join("elsewhere"), &at);
+            assert_eq!(refused(&file, &host()).as_deref(), Some(CHANGEABLE), "{at:?}");
+            fs::remove_dir(&at).unwrap();
+        }
+        assert_eq!(refused(&file, &host()), None, "no junction is left");
+        scratch.write("linked/bin/lazymkv-engine", "program");
+        let place = scratch.0.join("linked").join("menu-runtime");
+        junction(&scratch.0.join("release").join("menu-runtime"), &place);
+        let file = place.join("runtime.json");
+        assert!(file.is_file());
+        assert_eq!(refused(&file, &host()).as_deref(), Some(CHANGEABLE), "the folder itself");
     }
 
     /// A folder that the engine cannot list counts as one that can be changed. A user who may read everything lists it
@@ -484,6 +526,24 @@ mod tests {
     fn a_folder_without_a_real_path_cannot_be_used() {
         let missing = Scratch::new("menu-runtime-unreal").0.join("missing");
         assert_eq!(real(JAVA_FOLDER, &missing).unwrap_err(), "Java's folder cannot be used: its path cannot be read");
+    }
+
+    /// As with a runtime file on a share, which reads but has no path on a drive: its reason keeps its place, after
+    /// the look for Java, and there is no folder for the entry.
+    #[test]
+    fn a_runtime_without_a_real_path_is_refused_after_the_look_for_java() {
+        let scratch = Scratch::new("menu-runtime-shared");
+        let access = Arc::new(Access::default());
+        let seam = AgentSeam { release_runtime: Some(release(&scratch, "release")), ..bare_seam(&access) };
+        let reason = "the menu runtime's folder cannot be used: its path cannot be read";
+        let found = found_runtime(&seam, &host(), &on(None)).unwrap();
+        let found = FoundRuntime { real: Err(reason.to_string()), ..found };
+        let places = |seam: &AgentSeam| run_places(seam, &host(), &on(None), &found, PathBuf::from("launcher")).err();
+        assert!(places(&seam).is_some_and(|other| other != reason), "no Java comes first");
+        let home = java(&scratch, "java", "1.8.0_471", X64);
+        assert_eq!(places(&AgentSeam { registry: registry_of(&home), ..seam.clone() }).as_deref(), Some(reason));
+        assert_eq!(open_to_container(&seam, &found).unwrap_err(), reason);
+        assert_eq!(access.calls(), (0, 0));
     }
 
     /// Both folders are held to 200 characters of their real path. Not on Windows, where a path of that length and what
@@ -562,25 +622,99 @@ mod tests {
         }
     }
 
+    /// A stopped engine has ended the call of its start, so both halves are read after the stop.
     #[test]
     fn the_engine_sets_the_entry_when_it_starts_with_the_mode_on() {
         let scratch = Scratch::new("menu-runtime-engine");
         let access = Arc::new(Access::default());
         let seam = AgentSeam { release_runtime: Some(release(&scratch, "release")), ..bare_seam(&access) };
-        // With the mode off the start sets nothing (the function itself returns at once, as the test above shows).
         let off = Harness::new_scripted(Vec::new(), json!({}));
         off.set_agent_seam(seam.clone());
         off.restart();
-        off.settle();
+        off.stop();
         assert_eq!(access.calls(), (0, 0));
-        // This harness's first start has no release's runtime, which its log says.
         let on = Harness::new_scripted(Vec::new(), json!({"menu_agent_command": ["agent"]}));
-        on.wait("the line of the first start", |on| on.engine_log().contains("agent mode: no menu runtime was found"));
         on.set_agent_seam(seam);
         on.restart();
-        on.wait("the entry", |_| access.calls() == (1, 1));
+        on.stop();
+        assert_eq!(access.calls(), (1, 1));
         let folder = scratch.0.join("release").join("menu-runtime");
-        assert_eq!(fs::canonicalize(&access.adds.lock().unwrap()[0]).unwrap(), fs::canonicalize(folder).unwrap());
-        assert_eq!(on.engine_log().matches("agent mode: ").count(), 1, "{}", on.engine_log());
+        assert_eq!(*access.adds.lock().unwrap(), [real_path(&folder).unwrap()]);
+        // This harness's first start had no release's runtime, which is the only line.
+        let log = on.engine_log();
+        let lines: Vec<&str> = log.lines().filter(|line| line.contains("agent mode: ")).collect();
+        assert!(matches!(lines[..], [line] if line.ends_with("agent mode: no menu runtime was found")), "{log}");
+    }
+
+    /// An entry whose look takes a while and then fails.
+    struct Slow {
+        entered: Mutex<Sender<()>>,
+        ended: AtomicBool,
+    }
+
+    impl RuntimeAccess for Slow {
+        fn present(&self, _: &Path) -> io::Result<bool> {
+            self.entered.lock().unwrap().send(()).unwrap();
+            thread::sleep(Duration::from_millis(500));
+            self.ended.store(true, Ordering::SeqCst);
+            Err(io::Error::from_raw_os_error(5))
+        }
+
+        fn add(&self, _: &Path) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Windows hands an added entry on to everything below the folder, which a process that ends would cut short.
+    #[test]
+    fn a_stop_waits_for_the_entry_of_the_start() {
+        let scratch = Scratch::new("menu-runtime-slow");
+        let (entered, began) = channel();
+        let slow = Arc::new(Slow { entered: Mutex::new(entered), ended: AtomicBool::new(false) });
+        let seam = AgentSeam {
+            release_runtime: Some(release(&scratch, "release")),
+            access: Arc::clone(&slow) as _,
+            ..bare_seam(&Arc::default())
+        };
+        let h = Harness::new_scripted(Vec::new(), json!({"menu_agent_command": ["agent"]}));
+        h.set_agent_seam(seam);
+        h.restart();
+        began.recv_timeout(Duration::from_secs(10)).expect("the start looks at the entry");
+        h.stop();
+        assert!(slow.ended.load(Ordering::SeqCst), "the call has ended");
+        let log = h.engine_log();
+        let last: Vec<&str> = log.lines().rev().take(2).collect();
+        assert!(last[0].ends_with("engine stopped") && last[1].ends_with("(Windows error 5)"), "{log}");
+    }
+
+    /// An entry that panics.
+    struct Broken;
+
+    impl RuntimeAccess for Broken {
+        fn present(&self, _: &Path) -> io::Result<bool> {
+            panic!("made to panic");
+        }
+
+        fn add(&self, _: &Path) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_panic_at_the_entry_of_the_start_is_one_line_and_the_stop_is_clean() {
+        let scratch = Scratch::new("menu-runtime-panic");
+        let seam = AgentSeam {
+            release_runtime: Some(release(&scratch, "release")),
+            access: Arc::new(Broken),
+            ..bare_seam(&Arc::default())
+        };
+        let h = Harness::new_scripted(Vec::new(), json!({"menu_agent_command": ["agent"]}));
+        h.set_agent_seam(seam);
+        h.restart();
+        // It expects that the engine stops without an error.
+        h.stop();
+        let log = h.engine_log();
+        let line = "agent mode: opening the menu runtime's folder to the container panicked: made to panic";
+        assert_eq!(log.matches(line).count(), 1, "{log}");
     }
 }

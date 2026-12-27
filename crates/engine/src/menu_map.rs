@@ -765,7 +765,9 @@ mod tests {
     use lazymkv_tools::menu_agent::job::read_plan;
     use lazymkv_tools::menu_run::places::real_path;
 
-    use crate::menu_runtime::testparts::{java, registry_of, release, v1_file, v2_folder, Access, X64, X86};
+    use crate::menu_runtime::testparts::{
+        java, link_dir, registry_of, release, v1_file, v2_folder, Access, X64, X86,
+    };
 
     /// The fixture map's disc ID, in lower case: the job's.
     const DISC: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -1214,6 +1216,35 @@ mod tests {
         assert_eq!(step(&case).0, NoteChange::Remove);
         assert_eq!(case.access.calls(), (2, 1));
         assert_eq!(case.starter.calls(), 3);
+    }
+
+    /// The wait for the lock can last as long as another job's run. A link that comes into the folder's place meanwhile
+    /// changes nothing of what the plan file and the entry name: the folder that was looked at, so that the platform
+    /// meets the link itself there and refuses it.
+    #[test]
+    fn a_folder_replaced_during_the_wait_for_the_lock_is_not_followed() {
+        let case = release_case("menu-map-swapped", Some(leaves(end_of(true, "finish", "done"), Some(map_of(DISC)))));
+        let elsewhere = v2_folder(&case.scratch, "elsewhere").parent().unwrap().to_path_buf();
+        let folder = real_path(&case.scratch.0.join("release").join("menu-runtime")).unwrap();
+        let mut held = Some(case.seam.lock.lock().unwrap());
+        let mut linked = false;
+        let mut log = |line: &str| {
+            // The line of the wait: the runtime was looked at, and the entry was not.
+            if line == WAITING_LINE {
+                assert_eq!(case.access.calls(), (0, 0));
+                fs::rename(&folder, case.scratch.0.join("looked at")).unwrap();
+                linked = link_dir(&elsewhere, &folder);
+                held.take();
+            }
+        };
+        let (seam, host, settings) = (&case.seam, &case.host, &case.settings);
+        make_for_job(seam, host, &case.job_dir, &case.record, settings, &CancelToken::default(), &mut log);
+        if !linked {
+            return;
+        }
+        assert_eq!(*case.access.looks.lock().unwrap(), std::slice::from_ref(&folder));
+        assert_eq!(*case.access.adds.lock().unwrap(), std::slice::from_ref(&folder));
+        assert_eq!(read_plan(&case.job_dir.join(PLAN_FILE)).unwrap().runtime, folder.join("runtime.json"));
     }
 
     /// Every other test of a runtime file of the first form starts its runner without them too; here the file is named

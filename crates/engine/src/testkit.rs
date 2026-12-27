@@ -808,7 +808,7 @@ impl Harness {
 
     /// Stops the running engine, if any, and joins its threads; a native run still going is stopped as the drop stops
     /// it (Ruling T3-23-c).
-    fn stop(&self) {
+    pub(crate) fn stop(&self) {
         #[cfg(windows)]
         if let Some(outcome) = self.stop_native() {
             assert_eq!(outcome, Ok(0), "the harness's native engine stops");
