@@ -28,12 +28,13 @@
 #     Exits 0 only when <ref> is refs/tags/v<version>, <version> is not 0.0.0, all three parts are verified and the
 #     sources of the libraries inside mkvmerge.exe are listed; else prints "refused: <reason>" and exits 1 (T6-R11, D1).
 #     For a part it names the first that is not verified, in status's order: "refused: menu-runtime: unverified:
-#     <reason>". A broken manifest is exit 2 even when an earlier part is unverified.
+#     <reason>". A manifest broken in one of the three parts is exit 2 even when an earlier part is unverified.
 #     The list is mkvtoolnix.library_sources. It is looked at only after the three parts passed, so what is wrong with
 #     it is not reported while a part is unverified. While it is null or empty, the reason is "the sources of the
 #     libraries inside mkvmerge.exe are not listed". The manifest is broken (exit 2) when the key is missing, when it
-#     holds neither null nor a list, or when an entry lacks a name (a string that is not empty), a url that starts with
-#     https:// or a sha256 of 64 lower-case hex digits. status and the two hash commands say nothing about it.
+#     holds neither null nor a list, or when an entry lacks a name (a string with a character that is no white space), a
+#     url (https:// and more, with no white space) or a sha256 of 64 lower-case hex digits. status and the two hash
+#     commands say nothing about it.
 #   gate.sh menu-runtime-hashes <dir>
 #     Checks the menu runtime's built files against the manifest. menu_runtime.built.files must name exactly the three
 #     files above, each a path relative to <dir> (java/... for the two Java archives); they are read in the manifest's
@@ -279,8 +280,8 @@ library_sources_listed() {
   state="$(jq -r '
     def hex64: type == "string" and length == 64 and (test("[^0-9a-f]") | not);
     def source: type == "object"
-      and (.name | type == "string" and length > 0)
-      and (.url | type == "string" and startswith("https://"))
+      and (.name | type == "string" and test("[^[:space:]]"))
+      and (.url | type == "string" and test("^https://[^[:space:]]+") and (test("[[:space:]]") | not))
       and (.sha256 | hex64);
     if (.mkvtoolnix | type) != "object" or (.mkvtoolnix | has("library_sources") | not) then "missing"
     else .mkvtoolnix.library_sources

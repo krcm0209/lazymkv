@@ -851,9 +851,9 @@ fn the_extraction_returns_the_one_lazymkv_folder_and_replaces_an_earlier_tree() 
     assert!(!folder.exists(), "the call left {}", redacted(&folder.display().to_string()));
 }
 
-/// Pull request 7's notes, call 10: `Get-TreeProblem` passes a tree with the thirteen files of `$treeFiles` and otherwise
-/// names the first one missing, in their order; a folder in a file's place, or no tree at all, lacks it too. The tree
-/// is made inside the PowerShell call in a fresh temp folder that is removed afterwards.
+/// Pull request 7's notes, call 10: `Get-TreeProblem` passes a tree with the thirteen files of `$treeFiles` and
+/// otherwise names the first one missing, in their order; a folder in a file's place, or no tree at all, lacks it too.
+/// The tree is made inside the PowerShell call in a fresh temp folder that is removed afterwards.
 #[cfg(windows)]
 #[test]
 fn the_tree_check_names_the_first_file_a_tree_lacks() {

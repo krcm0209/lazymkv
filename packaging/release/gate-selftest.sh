@@ -32,12 +32,13 @@
 # and publish: no date (FFmpeg's record, the launcher's), a date of the wrong form, no inputs_sha256, a verified that is
 # no object, a null in verified.files, a version of the wrong form, and a launcher's block missing behind an unverified
 # FFmpeg. The last ones change verified.json's list of library sources: empty (refused), no key, no list, and an entry
-# without a name, an https:// url or a sha256 of 64 lower-case hex digits (broken for publish, while status does not
-# look). Behind an unverified FFmpeg the missing key is not looked at.
+# without a name (white space is none), an https:// url (the scheme alone and white space are none) or a sha256 of 64
+# lower-case hex digits (broken for publish, while status does not look). Behind an unverified FFmpeg the missing key is
+# not looked at.
 # Then packaging/ffmpeg/inputs-digest.sh, packaging/menu-runtime/inputs-digest.sh and
 # packaging/menu-launch/inputs-digest.sh each run twice over the real tree and must print the same 64 hex digits both
 # times.
-# Prints "gate self-test: 98 passed" and exits 0 when every case passes; exits 1 at the first failure.
+# Prints "gate self-test: 104 passed" and exits 0 when every case passes; exits 1 at the first failure.
 # Usage: bash packaging/release/gate-selftest.sh
 set -euo pipefail
 [ "$#" -eq 0 ] || { echo "usage: bash packaging/release/gate-selftest.sh" >&2; exit 2; }
@@ -266,8 +267,11 @@ bad_entry sources-no-object '["made-up-library"]' 0
 bad_entry sources-no-name 'del(.[0].name)' 0
 bad_entry sources-empty-name '.[0].name = ""' 0
 bad_entry sources-odd-name '.[0].name = 1' 0
+bad_entry sources-blank-name '.[0].name = " \t\n"' 0
 bad_entry sources-no-url 'del(.[0].url)' 0
 bad_entry sources-plain-url '.[0].url = "http://example.invalid/made-up-library-1.0.tar.xz"' 0
+bad_entry sources-bare-url '.[0].url = "https://"' 0
+bad_entry sources-broken-url '.[0].url = "https://example.invalid/made-up\nlibrary-1.0.tar.xz"' 0
 bad_entry sources-no-sha 'del(.[0].sha256)' 0
 bad_entry sources-short-sha '.[0].sha256 = "ab"' 0
 bad_entry sources-upper-sha '.[0].sha256 = ("A" * 64)' 0
@@ -276,8 +280,9 @@ bad_entry sources-second-entry '. + [{ name: "another-made-up-library" }]' 1
 
 # Each inputs digest, FFmpeg's, the menu runtime's and the launcher's, is 64 hex digits and the same on a second run.
 for digest in ffmpeg/inputs-digest.sh menu-runtime/inputs-digest.sh menu-launch/inputs-digest.sh; do
-  first="$(MANIFEST="$here/../tools.json" bash "$here/../$digest")"
-  second="$(MANIFEST="$here/../tools.json" bash "$here/../$digest")"
+  # ROOT and SOURCES are given empty, as gate.sh does, so that each script reads this checkout.
+  first="$(ROOT='' SOURCES='' MANIFEST="$here/../tools.json" bash "$here/../$digest")"
+  second="$(ROOT='' SOURCES='' MANIFEST="$here/../tools.json" bash "$here/../$digest")"
   case "$first" in
     *[!0-9a-f]*) echo "gate self-test: $digest printed '$first', not hex digits" >&2; exit 1 ;;
   esac
