@@ -553,7 +553,8 @@ on 2026-12-27. Nothing of the later work is built in this pull request.
   that TheDiscDB does not know would be held as unknown. Of 13 disc-name files in the owner's recordings, 3 carry the
   phrase. The choice: leave it; or have the cleaning drop such a phrase and the sign; or search with the volume label
   when the first name finds nothing. Recommended: the cleaning, as a small later change with its test first. The owner's
-  ruling (2026-12-25, "All six (Recommended)"): the cleaning, as later work with its test first.
+  ruling (2026-12-25, "All six (Recommended)"): the cleaning, as later work with its test first. Done since as the first
+  part of PU-14: `docs/phase6/untidy-disc-names.md`.
 
 - **F16. A first plan with another show remembered took TheDiscDB's episode names (a fault; fixed after this pull
   request, with its tests first).**
@@ -672,12 +673,12 @@ review screen of phase 5b, F9 and F15 in phase 6 (PU-13, PU-14). F16 has its own
 - **The real libraries** (design Y4-2), with LIB-7's question about folder names. Phase 4 files into the test library.
 - **Phase 5:** the desktop app and start at sign-in, with the app's review screen over the same document. **In that
   app:** each answer word says what it does (F8).
-- **Not tied to a phase,** each a small change with its test first: a change after filing files only the titles whose
-  result differs (F9); the disc-name cleaning drops a trailing format phrase and its trademark sign (F15). Also the
-  design's "no phase yet" items (part 18). F16 was on this list and is done: a test showed the fault, and it is fixed.
-  F6 was on it and is done: ` & ` stands between the two names. F14 was on it and is done: each stopped run of the index
-  guard keeps its output. F1, which was to be done before phase 5's app sends its first answer, is done too: the engine
-  completes a change that names only some of a show's titles.
+- **Not tied to a phase,** a small change with its test first: a change after filing files only the titles whose result
+  differs (F9). Also the design's "no phase yet" items (part 18).
+- **Done since,** each with its test first. F1, which was to be done before phase 5's app sends its first answer: the
+  engine completes a change that names only some of a show's titles. F6: ` & ` stands between the two names. F14: each
+  stopped run of the index guard keeps its output. F15: `docs/phase6/untidy-disc-names.md`. F16: a test showed the
+  fault, and it is fixed.
 
 ## Tests
 
