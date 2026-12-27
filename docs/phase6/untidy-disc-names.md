@@ -96,31 +96,49 @@ The plan is `docs/superpowers/plans/2026-12-27-label-search-suggestions.md`. Its
 - **PU14-S1. The search is made while the sheet is built, and is not saved.** So no plan, decision or replay can read
   it, and a film it finds is filed only when the owner picks it. The first idea was one more step in the lookups with a
   saved file of its own. That would have changed the status file, the restart and the six-month refetch too. Cost: TMDb
-  is asked again each time such a sheet is opened.
+  is asked again each time such a sheet is built, and the sheet waits for the answer, at most 10 seconds.
 - **PU14-S2. When it is made.** The plan has no TMDb ID and no plausible result, the sheet is not built for a film or
   show the owner picked, and the label says something else than the name. A disc whose name was its label is not
   searched twice, and a placeholder label is never searched.
 - **PU14-S3. One request,** for the label's cleaned form.
-- **PU14-S4. Its rows come after today's rows,** so a number means what it meant. A film or show already listed is not
-  repeated, and at most five are added. Enter never takes one.
+- **PU14-S4. Its rows come after today's rows,** so the number of an older row means what it meant. A film or show
+  already listed is not repeated, and at most five are added. Enter never takes one. First come the results that equal
+  the label with its tags kept (`PIRANHA_3D` is searched as `PIRANHA`, and `Piranha 3D` comes first), then those that
+  equal what was searched, then the rest.
 - **PU14-S5. When TMDb does not answer** the sheet is shown without those rows, and one sentence says so.
+- **PU14-S6. The number of such a row is not sent unseen.** The search is made again for each sheet, so row 7 can be
+  another film the next time. `lazymkvctl review JOB --answer "identity=7" --yes` is therefore refused for such a row.
+  The refusal names the film it is now and the words that take it, for example `identity=movie 900403`. The guided
+  questions, and the printed line without `--yes`, send the film's own ID, so they need no such rule.
 
 What is sent: the cleaned label goes to TMDb. Before this, a label was sent only for a disc with no name of its own.
 
-## The review
+## The reviews
 
-One fresh reviewer read the whole change and ran about 150 difficult names through the old and the new code. Two faults
-in the first version were found and fixed, tests first. A title that ends in a year was cut to another film's name
-(`Blade Runner 2049` to `Blade Runner`; now R8). And `Ultra HD` counted without a sign, so a title that ends in those
-words lost them (now R2). The waiting search of R7 was the third.
+**The first part.** One fresh reviewer read the whole change and ran about 150 difficult names through the old and the
+new code. Two faults in the first version were found and fixed, tests first. A title that ends in a year was cut to
+another film's name (`Blade Runner 2049` to `Blade Runner`; now R8). And `Ultra HD` counted without a sign, so a title
+that ends in those words lost them (now R2). The waiting search of R7 was the third.
+
+**The second part.** One fresh reviewer read the change and followed every reader of the list. Nothing the label finds
+can file by itself. One real fault was found and fixed, tests first: a number typed with `--yes` could name another
+film than the one the owner had read (now S6). Two small ones were in the order of the list: the label's tags were not
+looked at, and a title with a `™` could be missed (now S4).
 
 ## Tests
 
-Nine new tests: six in `name.rs`, two in `lookup/tests.rs` and one in `chain.rs`. No old test changed.
+**The first part.** Nine new tests: six in `name.rs`, two in `lookup/tests.rs` and one in `chain.rs`. No old test
+changed.
 
 - After the review's fixes, on the Mac: all unit tests of `lazymkv-core` (2,494) and `lazymkv-clients` (109) pass.
 - Before those fixes, on the Mac, the whole workspace without `lazymkv-ocr` and the real-`mkvmerge` tests: 5,759 passed,
   0 failed, 6 ignored. It was not run again there after the fixes. The pull request's CI does that on three systems.
+
+**The second part.** Eleven new tests: two in `name.rs`, three in `review_doc.rs`, one in `review_tv.rs`, one in the
+terminal client and four in `engine_unsure.rs`, which run the whole engine. No old test's expectation changed. On the
+Mac, after the review's fixes: all unit tests of `lazymkv-core` (2,500) and `lazymkv-ctl` (200), the 71 unit tests of
+`lazymkv-engine` that touch the review, and 161 whole-engine tests in five files pass, 0 failed. The whole workspace was
+not run there. The pull request's CI does that on three systems.
 
 ## Limits
 
@@ -129,5 +147,8 @@ Nine new tests: six in `name.rs`, two in `lookup/tests.rs` and one in `chain.rs`
 - These stay as they are today: a phrase with no sign, or with `(TM)` or `(R)` in place of one; one followed by a year,
   a region or a disc number in brackets; and one written without a space (`FILM-Ultra HD Blu-ray™`).
 - A title that itself ends in such words and a trademark sign would lose them. No public or recorded name does.
+- The label is not searched for a disc whose TheDiscDB entry has a title but no TMDb ID when the label says the same as
+  the disc's name. It is not searched either when Windows could not read the label and the disc has no name, although
+  MakeMKV's scan may hold one. Both are rare.
 - **Found, not changed:** a plain label that ends in a title's year (`BLADE_RUNNER_2049`) is searched without it, as
   before (section 8.1). R8 covers only names with a phrase.

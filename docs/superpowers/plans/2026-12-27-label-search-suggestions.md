@@ -38,8 +38,11 @@ order that list.
 - **PU14-S3. One request,** for the label's cleaned form.
 - **PU14-S4. The rows** come after today's rows, so a number means what it meant. A film or show already listed is not
   repeated. At most five are added: first those whose title equals the label once accents and "&" are evened out, then
-  the others in TMDb's order. Each says `<- found by the disc's label`. Enter never takes one.
+  the others in TMDb's order. Each says `<- found by the disc's label`. Enter never takes one. After the review: a
+  title that equals the label with its tags kept (`Piranha 3D`) comes before one that equals the cleaned label.
 - **PU14-S5. TMDb does not answer:** the sheet is shown without those rows and says so in one sentence.
+- **PU14-S6. The number of such a row is not sent unseen** (added after the review): the search is made again for each
+  sheet, so `--answer "identity=7" --yes` is refused for such a row, with the film's own ID to give in its place.
 
 ## Review Focus
 
@@ -55,7 +58,7 @@ order that list.
 
 **Files:** Modify and test `crates/core/src/lookup/name.rs`.
 
-**Interfaces:** Produces `pub fn label_query(name: &DiscName, volume_label: Option<&str>) -> Option<String>` and
+**Interfaces:** Produces `pub fn label_to_search(name: &DiscName, volume_label: Option<&str>) -> Option<DiscName>` and
 `pub fn evenly_equal(result: &TmdbSearchResult, name: &str) -> bool` (`plausible` with "&" read as "and" and accents
 dropped on both sides).
 
@@ -73,7 +76,7 @@ dropped on both sides).
 
 **Interfaces:** Consumes `evenly_equal`. Produces `IdentityCandidate.by_label: bool` and
 `DocIdentity.label_unanswered: Option<String>` (neither written when empty), and
-`pub fn add_label_results(doc: &mut ReviewDoc, label: &str, found: Result<&TmdbSearch, String>)`.
+`pub fn add_label_results(doc: &mut ReviewDoc, label: &DiscName, found: Result<&TmdbSearch, String>)`.
 
 - [x] **Step 1: Failing tests.**
   - `the_labels_results_come_after_the_names_and_say_so`: a list of five, and a label search that holds one of them, a
@@ -88,7 +91,7 @@ dropped on both sides).
 
 **Files:** Modify `crates/engine/src/review_build.rs`; test there and in `crates/fake-tools/tests/engine_unsure.rs`.
 
-**Interfaces:** Consumes `label_query` and `add_label_results`.
+**Interfaces:** Consumes `label_to_search` and `add_label_results`.
 
 - [x] **Step 1: Failing tests.**
   - Engine test `the_sheet_lists_what_the_discs_label_finds`: a held film with no identity whose name and label differ:
@@ -100,7 +103,6 @@ dropped on both sides).
 
 ### Task 4: Notes, the design's text, one review
 
-- [x] Bring `docs/phase6/untidy-disc-names.md` and the design (8.1's "Planned" line and PU-14 in 16.1)
-  in line.
-- [ ] One review of the whole branch by a fresh reviewer; fix what it finds, tests first.
+- [x] Bring `docs/phase6/untidy-disc-names.md` and the design (8.1's "Planned" line and PU-14 in 16.1) in line.
+- [x] One review of the whole branch by a fresh reviewer; fix what it finds, tests first.
 - [ ] Ask the owner for the push and a draft pull request, so that CI runs the whole workspace.

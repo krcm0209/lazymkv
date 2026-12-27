@@ -957,6 +957,12 @@ fn the_sheet_lists_what_the_discs_label_finds() {
     assert_eq!((doc.identity.candidates, doc.identity.label_unanswered), (vec![film], None));
     assert_eq!(label_searches(&h), 1);
     assert_unchanged(&h, &id, &transitions, &files);
+    // An approval that names no film holds the job again: the one film the label found is not taken for it.
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    h.wait("the job held again", |h| review_reasons(h, &id).len() == 2);
+    assert_eq!(h.state_of(&id), "NeedsReview");
+    assert!(film_folder(&h).is_empty());
+    assert_eq!(label_searches(&h), 1);
 
     h.http().answer(&film_url(900001), 200, &synthetic_record(&h));
     sheet_of(&mut c, &id, json!({"identity": {"kind": "movie", "id": 900001}}));
@@ -991,6 +997,23 @@ fn a_job_with_plausible_films_does_not_search_the_label() {
     c.snapshot();
     let doc = sheet_of(&mut c, &id, json!({}));
     assert_eq!(doc.identity.candidates.len(), 2);
+    assert!(doc.identity.candidates.iter().all(|row| !row.by_label));
+    assert_eq!(label_searches(&h), 0);
+}
+
+/// PU14-S2: a job whose film is known does not search the label, though its sheet still takes another film.
+#[test]
+fn a_job_with_its_film_known_does_not_search_the_label() {
+    let h = harness(&["movie-direct"]);
+    other_label(&h);
+    h.insert("tok0", "movie-direct");
+    let id = format!("{}-1", h.fingerprint("movie-direct").to_ascii_lowercase());
+    filed(&h, &id);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let doc = sheet_of(&mut c, &id, json!({}));
+    assert!(doc.identity.tmdb.is_some());
+    assert!(doc.points.iter().any(|point| point.kind == PointKind::Identity && point.answerable), "{:?}", doc.points);
     assert!(doc.identity.candidates.iter().all(|row| !row.by_label));
     assert_eq!(label_searches(&h), 0);
 }

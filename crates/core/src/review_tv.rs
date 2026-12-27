@@ -680,8 +680,8 @@ fn open_words(answerable: usize, unanswerable: usize) -> String {
     }
 }
 
-/// The identity point's rows on a show's sheet (sentence 3): its list numbered from 1, each with its mark; with no
-/// list, the identity as it stands.
+/// The identity point's rows on a show's sheet (sentence 3): its list numbered from 1, each with its mark; that TMDb
+/// did not answer for the disc's label, when it did not (PU14-S5); with no list, the identity as it stands.
 pub(crate) fn identity_rows(out: &mut String, indent: &str, identity: &DocIdentity) {
     for (at, found) in identity.candidates.iter().enumerate() {
         out.push_str(&format!("{indent}{}\n", listed_row(at + 1, found)));
@@ -2109,11 +2109,12 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         let by_label = TmdbSearch { results: vec![result(TmdbKind::Tv, 900402, "Made Up", "2001-01-01")] };
         let given = Given { search: Some(search), session_order: vec![900402, SHOW], ..Given::default() };
         let mut doc = sheet(&record, &disc, &given);
-        crate::review_doc::add_label_results(&mut doc, "MADE UP", Ok(&by_label));
+        let label = crate::lookup::name::disc_name(None, Some("MADE_UP")).unwrap();
+        crate::review_doc::add_label_results(&mut doc, &label, Ok(&by_label));
         let rows: Vec<(i64, bool, bool)> =
             doc.identity.candidates.iter().map(|each| (each.id, each.last_filed, each.by_label)).collect();
         assert_eq!((rows, doc.identity.default), (vec![(SHOW, true, false), (900402, false, true)], Some(0)));
-        crate::review_doc::add_label_results(&mut doc, "MADE UP", Err("HTTP 503".to_string()));
+        crate::review_doc::add_label_results(&mut doc, &label, Err("HTTP 503".to_string()));
         let mut rows = String::new();
         identity_rows(&mut rows, "   ", &doc.identity);
         let said = "\n   TMDb did not answer the search for the disc's label (HTTP 503).\n";

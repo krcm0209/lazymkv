@@ -390,26 +390,27 @@ fn even_name(text: &str) -> String {
     fold_name(&plain)
 }
 
-/// `plausible` with accents and "&" evened out on both sides (`even_name`): `AMELIE` fits `Amélie`. It never makes a
-/// result plausible; the review sheet lists such a result of the label's search first (PU14-S4). Pure. Def: PU-14.
-/// Use: `review_doc::add_label_results`.
+/// Whether `result` is `plausible` for `name`, or would be with accents and "&" evened out on both sides (`even_name`):
+/// `AMELIE` fits `Amélie`. It never makes a result plausible; the review sheet lists such a result of the label's
+/// search first (PU14-S4). Pure. Def: PU-14. Use: `review_doc::add_label_results`.
 pub fn evenly_equal(result: &TmdbSearchResult, name: &str) -> bool {
     let wanted = even_name(name);
-    !wanted.is_empty() && (even_name(result.display_title()) == wanted || even_name(result.original()) == wanted)
+    let even = |title: &str| !wanted.is_empty() && even_name(title) == wanted;
+    plausible(result, name) || even(result.display_title()) || even(result.original())
 }
 
-/// What TMDb is searched for when the disc's `name` found nothing, as a suggestion on the review sheet only (PU-14,
-/// ruling B1 of 2026-12-27; PU14-S2, S3): the cleaned form of `volume_label`. None when the name came from the label
-/// itself, when there is no label or it is generic, and when it folds to a form of the name that was searched. Pure.
-/// Def: PU-14. Use: the engine's review worker.
-pub fn label_query(name: &DiscName, volume_label: Option<&str>) -> Option<String> {
+/// The disc's `volume_label`, read as a name, when TMDb is worth asking for it because `name` found nothing: a
+/// suggestion on the review sheet only (PU-14, ruling B1 of 2026-12-27; PU14-S2, S3). Its cleaned form is what is
+/// searched. None when the name came from the label itself, when there is no label or it is generic, and when it folds
+/// to a form of the name that was searched. Pure. Def: PU-14. Use: the engine's review worker.
+pub fn label_to_search(name: &DiscName, volume_label: Option<&str>) -> Option<DiscName> {
     if name.source == NameSource::VolumeLabel {
         return None;
     }
     let label = disc_name(None, volume_label).filter(|label| !label.generic)?;
     let folded = fold_name(&label.cleaned);
     let searched = !name.generic && [&name.cleaned, &name.tagged].iter().any(|form| fold_name(form) == folded);
-    (!searched).then_some(label.cleaned)
+    (!searched).then_some(label)
 }
 
 /// Where the disc's own name came from (8.1 "the bdmt disc name, else the volume label"). Def: T4. Use: T4, T7.
@@ -515,7 +516,9 @@ mod tests {
 
     #[test]
     fn the_label_is_searched_only_when_it_says_something_else() {
-        let query = |name: &str, label: Option<&str>| label_query(&disc_name(Some(name), label).unwrap(), label);
+        let query = |name: &str, label: Option<&str>| {
+            label_to_search(&disc_name(Some(name), label).unwrap(), label).map(|label| label.cleaned)
+        };
         assert_eq!(
             query("Example Show: Season Three", Some("EXAMPLE_SHOW_S3D2")).as_deref(),
             Some("EXAMPLE SHOW")
@@ -534,7 +537,7 @@ mod tests {
         }
         // The label was the name, so it was searched already.
         let named = disc_name(None, Some("EXAMPLE_SHOW")).unwrap();
-        assert_eq!(label_query(&named, Some("EXAMPLE_SHOW")), None);
+        assert_eq!(label_to_search(&named, Some("EXAMPLE_SHOW")), None);
     }
 
     #[test]
@@ -551,6 +554,10 @@ mod tests {
         ] {
             assert!(evenly_equal(&titled(title), name), "{title} {name}");
             assert!(!plausible(&titled(title), name), "{title} {name}: only the list's order knows this");
+        }
+        // Whatever `plausible` takes is taken here too.
+        for (title, name) in [("Example™", "EXAMPLE"), ("Romeo & Juliet", "ROMEO JULIET"), ("Example", "EXAMPLE")] {
+            assert!(plausible(&titled(title), name) && evenly_equal(&titled(title), name), "{title} {name}");
         }
         assert!(!evenly_equal(&titled("Amélie"), "AMELIE 2"));
         assert!(!evenly_equal(&titled("&"), ""));

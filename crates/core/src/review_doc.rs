@@ -11,7 +11,7 @@ use crate::disc::{Disc, Stream, Title};
 use crate::ipc::job_summary;
 use crate::job::{Held, State};
 use crate::lang::is_english;
-use crate::lookup::name::evenly_equal;
+use crate::lookup::name::{evenly_equal, DiscName};
 use crate::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord, TmdbSearch, TmdbSearchResult};
 use crate::lookup::{DescriptionKind, Kind};
 use crate::menu::AudioRole;
@@ -164,8 +164,8 @@ pub struct DocIdentity {
     /// The plan's TMDb identity; None when it has none.
     pub tmdb: Option<TmdbIdentity>,
     /// The list the identity point shows (T34-R12): the plausible results of the job's saved search in the search's
-    /// order, else its first `CANDIDATES_MAX` results; empty with no saved search. An answer may name one by its
-    /// number, counted from 1.
+    /// order, else its first `CANDIDATES_MAX` results; empty with no saved search. After them, on the engine's sheet
+    /// only, what `add_label_results` adds. An answer may name one by its number, counted from 1.
     pub candidates: Vec<IdentityCandidate>,
     /// Whether the job has a saved search (T34-E8): only then does an empty list say TMDb gave no result.
     #[serde(default)]
@@ -188,7 +188,8 @@ pub struct IdentityCandidate {
     /// The show of the last disc filed with this name: the one whose season session was written last (Z4-7, T43-R10).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub last_filed: bool,
-    /// Found by the disc's volume label and not by its name (PU14-S4): `add_label_results` added it.
+    /// `add_label_results` added it: the search for the disc's volume label found it, and the rows of the name's search
+    /// do not hold it (PU14-S4). That search is made again for each sheet, so such a row's number can change.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub by_label: bool,
 }
@@ -212,11 +213,12 @@ impl IdentityCandidate {
 
 /// Adds to `doc`'s identity list what TMDb found for the disc's volume `label` (PU-14, ruling B1 of 2026-12-27;
 /// PU14-S4, S5), as a suggestion the owner may pick: at most `CANDIDATES_MAX` films and shows that are not listed yet,
-/// after the rows that are, so those keep their numbers and the default. The results that equal the label once accents
-/// and "&" are evened out come first (ruling B2), then the others in TMDb's order. With no answer the reason is kept
-/// for the sheet. `build` does not call it, so nothing the engine decides or checks reads these rows. Def: PU-14. Use:
-/// the engine's review worker.
-pub fn add_label_results(doc: &mut ReviewDoc, label: &str, found: Result<&TmdbSearch, String>) {
+/// after the rows that are, so those keep their numbers and the default. Once accents and "&" are evened out (ruling
+/// B2), the results that equal the label with its tags kept come first (`Piranha 3D`, ruling H1), then those that equal
+/// its cleaned form, then the others, each in TMDb's order. With no answer the reason is kept for the sheet. `build`
+/// does not call it, so nothing the engine decides or checks reads these rows. Def: PU-14. Use: the engine's review
+/// worker.
+pub fn add_label_results(doc: &mut ReviewDoc, label: &DiscName, found: Result<&TmdbSearch, String>) {
     let found = match found {
         Ok(found) => found,
         Err(reason) => {
@@ -225,7 +227,7 @@ pub fn add_label_results(doc: &mut ReviewDoc, label: &str, found: Result<&TmdbSe
         }
     };
     let mut results: Vec<&TmdbSearchResult> = found.results.iter().collect();
-    results.sort_by_key(|result| !evenly_equal(result, label));
+    results.sort_by_key(|result| (!evenly_equal(result, &label.tagged), !evenly_equal(result, &label.cleaned)));
     let mut added = 0;
     for candidate in results.into_iter().filter_map(IdentityCandidate::of) {
         let same = |listed: &IdentityCandidate| (listed.kind, listed.id) == (candidate.kind, candidate.id);
@@ -2477,7 +2479,8 @@ fn track_rows(out: &mut String, indent: &str, items: &[&Item], doc: &ReviewDoc, 
 }
 
 /// The identity point's rows (sentence 3): its list numbered from 1, or that TMDb gave none when the job has a saved
-/// search with no result (T34-E8); then the identity as it stands.
+/// search with no result (T34-E8); that TMDb did not answer for the label, when it did not (PU14-S5); then the identity
+/// as it stands.
 fn identity_rows(out: &mut String, indent: &str, identity: &DocIdentity) {
     out.push('\n');
     for (at, found) in identity.candidates.iter().enumerate() {
@@ -4291,13 +4294,37 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
         found
     }
 
+    /// The name a volume label gives.
+    fn label(text: &str) -> DiscName {
+        crate::lookup::name::disc_name(None, Some(text)).unwrap()
+    }
+
+    /// A label whose title ends in a tag word (`Piranha 3D`) is searched without it, so the title with the tag comes
+    /// first, then the title without it, however far down TMDb lists them.
+    #[test]
+    fn a_labels_title_with_its_tag_comes_first() {
+        let disc = film_disc();
+        let mut doc = built(&unknown(&disc), &disc, false, &BTreeMap::new(), Some(&TmdbSearch::default()));
+        let mut found = six_results();
+        found.results.extend(
+            search_of(&[
+                (TmdbKind::Movie, 900021, "Made Up", "1978-01-01"),
+                (TmdbKind::Movie, 900022, "Made Up 3D", "2010-01-01"),
+            ])
+            .results,
+        );
+        add_label_results(&mut doc, &label("MADE_UP_3D"), Ok(&found));
+        let ids: Vec<i64> = doc.identity.candidates.iter().map(|each| each.id).collect();
+        assert_eq!(ids, [900022, 900021, 900001, 900002, 900003]);
+    }
+
     #[test]
     fn the_labels_results_come_after_the_names_and_say_so() {
         let disc = film_disc();
         let held = unknown(&disc);
         let mut doc = built(&held, &disc, false, &BTreeMap::new(), Some(&six_results()));
         let before = doc.identity.candidates.clone();
-        add_label_results(&mut doc, "MADE UP CAFE", Ok(&label_results()));
+        add_label_results(&mut doc, &label("MADE_UP_CAFE"), Ok(&label_results()));
         let listed = &doc.identity.candidates;
         assert_eq!(listed[..5], before[..], "the name's rows keep their numbers");
         let added: Vec<(i64, bool)> = listed[5..].iter().map(|each| (each.id, each.by_label)).collect();
@@ -4314,7 +4341,7 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
         assert_eq!(answers.overrides.identity, Some(TmdbIdentity { kind: TmdbKind::Movie, id: 900011 }));
         // Where the name was not searched, or found nothing, they are the whole list.
         let mut alone = built(&held, &disc, false, &BTreeMap::new(), Some(&TmdbSearch::default()));
-        add_label_results(&mut alone, "MADE UP CAFE", Ok(&label_results()));
+        add_label_results(&mut alone, &label("MADE_UP_CAFE"), Ok(&label_results()));
         assert_eq!((alone.identity.candidates.len(), alone.identity.candidates[0].id), (5, 900013));
         assert!(!render(&alone).contains(NO_SEARCH_RESULT), "{}", render(&alone));
     }
@@ -4325,9 +4352,9 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
         let held = unknown(&disc);
         let sheet = built(&held, &disc, false, &BTreeMap::new(), Some(&TmdbSearch::default()));
         let mut doc = sheet.clone();
-        add_label_results(&mut doc, "MADE UP CAFE", Ok(&TmdbSearch::default()));
+        add_label_results(&mut doc, &label("MADE_UP_CAFE"), Ok(&TmdbSearch::default()));
         assert_eq!(doc, sheet);
-        add_label_results(&mut doc, "MADE UP CAFE", Err("no answer within 10 s".to_string()));
+        add_label_results(&mut doc, &label("MADE_UP_CAFE"), Err("no answer within 10 s".to_string()));
         let text = render(&doc);
         assert!(
             text.contains(

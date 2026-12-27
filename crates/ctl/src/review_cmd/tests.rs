@@ -1619,6 +1619,33 @@ fn the_one_line_form_takes_an_identity() {
     assert_eq!(identity_in(&requests[2]), Some(TmdbIdentity { kind: TmdbKind::Tv, id: 22 }));
 }
 
+/// PU14-S6: the label is searched again for each sheet, so with `--yes` a number of one of its rows is refused, with
+/// the film the number means now and how to give it. Without `--yes` the printed line names the film's ID, so it
+/// stands.
+#[test]
+fn a_number_of_a_labels_row_is_not_sent_unseen() {
+    let mut listed = three_listed();
+    listed.push(IdentityCandidate { by_label: true, ..candidate(TmdbKind::Movie, 44, "Made Up Four", Some(2004)) });
+    let doc = identity_doc(listed);
+    let argv = ["review", JOB, "--answer", "identity=4", "--yes"];
+    let (code, out, err, requests) = review(&argv, &doc, vec![], "", false);
+    assert_eq!((code, out.as_str(), requests), (2, "", vec![review_request()]));
+    let says = "4 is a row found by the disc's label, and that search is made again for each sheet, so its number can \
+                mean another film. It is now: 4. film   Made Up Four (2004)   TMDb 44. To take that one, give --answer \
+                \"identity=movie 44\"";
+    assert!(err.contains(says), "{err}");
+    let (code, out, err, requests) = review(&argv[..4], &doc, vec![], "", false);
+    assert_eq!((code, err.as_str(), requests), (0, "", vec![review_request()]));
+    assert!(out.contains("--answer \"identity=movie 44\" --yes"), "{out}");
+    // Its own ID, and a number of the name's rows, are sent as before.
+    for (given, id) in [("identity=movie 44", 44), ("identity=1", 11)] {
+        let argv = ["review", JOB, "--answer", given, "--yes"];
+        let (code, _, err, requests) = review(&argv, &doc, vec![Say::Ok(Value::Null)], "", false);
+        assert_eq!((code, err.as_str()), (0, ""), "{given}");
+        assert_eq!(identity_in(&requests[1]), Some(TmdbIdentity { kind: TmdbKind::Movie, id }), "{given}");
+    }
+}
+
 #[test]
 fn a_refusal_of_the_engine_is_printed_and_exits_1() {
     let doc = identity_doc(three_listed());
