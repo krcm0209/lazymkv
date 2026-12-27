@@ -84,7 +84,8 @@ Goals:
 Non-goals:
 
 - macOS and Linux. The Mac's runtime stays what it is, a developer's set-up.
-- DVDs, and Blu-ray menus without Java.
+- DVDs, and Blu-ray menus without Java. Amended 2026-12-27: they are planned after this design's five steps, as steps 6
+  and 7 of the agent mode design (its part 12).
 - Java other than 8 (RR-1), Windows on ARM, 32-bit Windows.
 - A Java shipped by lazymkv, a fixed-size volume for sessions (RR-3), code signing (the phase 2 design's P15).
 - Any change to how a map is made, checked or used.
