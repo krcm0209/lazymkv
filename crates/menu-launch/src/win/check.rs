@@ -134,7 +134,7 @@ pub(crate) fn token(p: &Suspended, container: &Sid) -> Result<(), Failure> {
 }
 
 /// One attribute of a token's `TokenSecurityAttributes`, as Microsoft's ntseapi.h declares it
-/// (`TOKEN_SECURITY_ATTRIBUTE_V1`); windows-sys 0.61.2 does not declare it.
+/// (`TOKEN_SECURITY_ATTRIBUTE_V1`); windows-sys 0.101.0 does not declare it.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct SecurityAttributeV1 {
@@ -147,7 +147,7 @@ struct SecurityAttributeV1 {
 }
 
 /// The head of a token's `TokenSecurityAttributes` (`TOKEN_SECURITY_ATTRIBUTES_INFORMATION` of ntseapi.h); not declared
-/// by windows-sys 0.61.2.
+/// by windows-sys 0.101.0.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct SecurityAttributes {
