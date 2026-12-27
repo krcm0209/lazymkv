@@ -1094,7 +1094,9 @@ fn a_mapped_job_given_another_show_alone_files_the_names_its_sheet_shows() {
 
 /// F16 (phase 4 pull request 5's notes): a disc is held as unknown and its job discarded with `remembered`; TheDiscDB
 /// then maps the disc to `SHOW` with a name for every episode, and the disc is put in again. The second job, the first
-/// one planned from the map, is filed with no command. The harness, its ID and a client.
+/// one planned from the map, is filed with no command. Its first lookup round asks the remembered show's record and
+/// season 1, so both are recorded with a wait: a scan that ended before the round would be planned without the map. The
+/// harness, its ID and a client.
 fn mapped_with_a_show_remembered(remembered: TmdbIdentity) -> (Harness, String, Client) {
     let h = harness();
     let first = held(&h);
@@ -1103,7 +1105,14 @@ fn mapped_with_a_show_remembered(remembered: TmdbIdentity) -> (Harness, String, 
     assert_eq!(remembered_file(&h), Some(identity_only(&h, remembered)));
     let map = fs::read(h.tools().join("thediscdb-season-d1.json")).unwrap();
     h.http().answer(&dischash_url(&h.fingerprint(DISC)), 200, &map);
-    answer_other(&h);
+    let read = |file: &str| fs::read(h.tools().join(file)).unwrap();
+    let (record, season) = if remembered == OTHER {
+        (OTHER_RECORD.as_bytes().to_vec(), OTHER_SEASON.as_bytes().to_vec())
+    } else {
+        (read("tmdb-tv-answer.json"), read("tmdb-season-answer.json"))
+    };
+    h.answer_record(remembered, &record);
+    h.answer_season(remembered.id, 1, &season);
     let second = put_in_again(&h, 2);
     assert_eq!(h.state_of(&second), "Filed", "{:?}", h.record(&second).message);
     let plan = h.record(&second).plan.expect("a plan");
