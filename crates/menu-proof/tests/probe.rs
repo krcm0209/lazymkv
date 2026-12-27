@@ -239,7 +239,9 @@ mod windows {
         assert_eq!(probe(&["spin", "0"]), (0, "PROBE spin ok 0\n".into()));
         let started = Instant::now();
         assert_eq!(probe(&["spin", "1"]), (0, "PROBE spin ok 0\n".into()));
-        assert!(started.elapsed().as_millis() >= 1000);
+        // The probe counts its second on GetTickCount64, which steps by up to 16 ms, so it may end that much early.
+        let waited = started.elapsed().as_millis();
+        assert!(waited >= 1000 - 16, "{waited} ms");
     }
 
     #[test]
