@@ -5,6 +5,7 @@ pub mod disc;
 pub mod fingerprint;
 pub mod ipc;
 pub mod job;
+pub mod keep;
 pub mod lang;
 pub mod lookup;
 pub mod menu;
