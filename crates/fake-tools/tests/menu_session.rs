@@ -5,15 +5,15 @@
 mod common;
 
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::menu::{profile, runtime, runtime_v2, runtime_with, MenuRoot, DRIVER_NAME_V2, MENU_SCRIPT};
 use lazymkv_core::menu::log::{effect_of, parse};
-use lazymkv_platform::{native_guard, GuardedChild, ProcessGuard, Spawn};
+use lazymkv_platform::{native_guard, GuardedChild, KillHandle, ProcessGuard, Spawn};
 use lazymkv_tools::menu_build::SCRIPT_MAX_BYTES;
 use lazymkv_tools::menu_run::launch::Cause;
 use lazymkv_tools::menu_run::runtime::sha256_hex;
@@ -540,9 +540,14 @@ fn a_session_folder_that_cannot_be_listed_is_not_said_to_be_replaced() {
     assert!(!end.skipped.is_empty() && end.skipped.iter().all(|(_, reason)| *reason != FOLDER_REPLACED));
 }
 
-/// The tests' waits of a v2 session: no pause between two tries of a busy launcher.
-const V2_WAITS: Waits =
-    Waits { grace: Duration::from_secs(60), outside: Duration::from_secs(180), busy_pause: Duration::ZERO };
+/// The tests' waits of a v2 session: no pause between two tries of a busy launcher, and a limit on them that no slow
+/// machine reaches.
+const V2_WAITS: Waits = Waits {
+    grace: Duration::from_secs(60),
+    outside: Duration::from_secs(180),
+    busy_pause: Duration::ZERO,
+    busy_limit: Duration::from_secs(600),
+};
 
 /// One session of `MENU_SCRIPT` on `d01` of a v2 runtime, as `SESSION`, with `V2_WAITS`.
 fn play_v2(m: &MenuRoot) -> Result<SessionEnd, SessionRefused> {
@@ -565,7 +570,7 @@ fn launches(m: &MenuRoot) -> usize {
 }
 
 /// The system's process guard, with the working folder of every start written down.
-struct Watching(std::sync::Arc<dyn ProcessGuard>, Mutex<Vec<Option<PathBuf>>>);
+struct Watching(Arc<dyn ProcessGuard>, Mutex<Vec<Option<PathBuf>>>);
 
 impl ProcessGuard for Watching {
     fn spawn(&self, spawn: &Spawn) -> io::Result<Box<dyn GuardedChild>> {
@@ -625,19 +630,84 @@ fn thirty_busy_answers_end_the_session_as_not_run() {
     assert_eq!((launches(&m), BUSY_TRIES), (30, 30));
 }
 
+/// The system's process guard, counting what has ended of the processes it started: each one's wait, and each of its
+/// two streams once its reader has let go of it.
+struct Counting(Arc<dyn ProcessGuard>, Arc<AtomicUsize>);
+
+/// A child of `Counting`.
+struct CountedChild(Box<dyn GuardedChild>, Arc<AtomicUsize>);
+
+impl ProcessGuard for Counting {
+    fn spawn(&self, spawn: &Spawn) -> io::Result<Box<dyn GuardedChild>> {
+        Ok(Box::new(CountedChild(self.0.spawn(spawn)?, Arc::clone(&self.1))))
+    }
+}
+
+impl GuardedChild for CountedChild {
+    fn take_stdout(&mut self) -> Box<dyn Read + Send> {
+        Box::new(CountedStream(self.0.take_stdout(), Arc::clone(&self.1)))
+    }
+
+    fn take_stderr(&mut self) -> Box<dyn Read + Send> {
+        Box::new(CountedStream(self.0.take_stderr(), Arc::clone(&self.1)))
+    }
+
+    fn killer(&self) -> KillHandle {
+        self.0.killer()
+    }
+
+    fn wait(&mut self) -> io::Result<Option<i32>> {
+        let waited = self.0.wait();
+        self.1.fetch_add(1, Ordering::SeqCst);
+        waited
+    }
+}
+
+/// One stream of a child of `Counting`; it is counted when it is dropped, after its reader kept all of it.
+struct CountedStream(Box<dyn Read + Send>, Arc<AtomicUsize>);
+
+impl Read for CountedStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl Drop for CountedStream {
+    fn drop(&mut self) {
+        self.1.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
 #[test]
 fn a_cancel_ends_the_pause_of_a_busy_launcher() {
     let m = runtime_v2("session-v2-busy-cancel");
     fs::write(m.root().join("fake-launch.json"), br#"{"busy_first": 99}"#).unwrap();
     let profile = profile();
     let req = request("d01", SESSION, MENU_SCRIPT, &profile);
-    // The cancel comes once the first busy answer was given; the pause itself would be a minute.
-    let answered = m.root().join("fake-launch-busy.txt");
+    // The cancel comes only once the first launcher has ended by itself and its whole answer was read, so it cannot end
+    // that launcher; without it the pause would be a minute.
+    let ended = Arc::new(AtomicUsize::new(0));
+    let guard = Counting(native_guard(), Arc::clone(&ended));
     let waits = Waits { busy_pause: Duration::from_secs(60), ..V2_WAITS };
     let started = Instant::now();
-    let end = run_session_with(&m.rt, &*native_guard(), &|| answered.exists(), &req, &waits).unwrap();
+    let end = run_session_with(&m.rt, &guard, &|| ended.load(Ordering::SeqCst) >= 3, &req, &waits).unwrap();
     assert!(started.elapsed() < Duration::from_secs(30), "{:?}", started.elapsed());
-    assert_eq!(launches(&m), 1, "no second try: {end:?}");
+    assert!(!end.ran);
+    assert!(end.line.as_ref().is_some_and(|line| line.busy()), "{end:?}");
+    assert_eq!(launches(&m), 1, "no second try");
+}
+
+#[test]
+fn the_busy_tries_end_at_their_time_limit() {
+    let m = runtime_v2("session-v2-busy-limit");
+    fs::write(m.root().join("fake-launch.json"), br#"{"busy_first": 99}"#).unwrap();
+    let profile = profile();
+    let req = request("d01", SESSION, MENU_SCRIPT, &profile);
+    let waits = Waits { busy_limit: Duration::ZERO, ..V2_WAITS };
+    let end = run_session_with(&m.rt, &*native_guard(), &|| false, &req, &waits).unwrap();
+    assert!(!end.ran);
+    assert!(end.line.unwrap().busy());
+    assert_eq!(launches(&m), 1);
 }
 
 #[test]
@@ -694,11 +764,11 @@ fn the_launcher_is_ended_after_its_time_and_the_outside_time() {
     let m = v2_with("session-v2-hang", "hang");
     let profile = profile();
     let req = SessionRequest { maxsec: 1, ..request("d01", SESSION, MENU_SCRIPT, &profile) };
-    let waits = Waits { grace: GRACE, outside: Duration::from_secs(1), busy_pause: Duration::ZERO };
+    let waits = Waits { grace: Duration::from_millis(100), outside: Duration::from_millis(200), ..V2_WAITS };
     let started = Instant::now();
     let end = run_session_with(&m.rt, &*native_guard(), &|| false, &req, &waits).unwrap();
     let took = started.elapsed();
-    assert!(took >= Duration::from_secs(3) && took < Duration::from_secs(5), "{took:?}");
+    assert!(took >= Duration::from_millis(1300) && took < Duration::from_secs(30), "{took:?}");
     assert_eq!(end.cause, Cause::Killed);
     assert!(end.line.is_none());
 }

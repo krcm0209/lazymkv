@@ -111,12 +111,14 @@ pub struct Waits {
     pub outside: Duration,
     /// The pause between two tries of a busy launcher.
     pub busy_pause: Duration,
+    /// How long after the first launch a busy launcher may still be tried again.
+    pub busy_limit: Duration,
 }
 
 impl Waits {
     /// The times for a session of `rt`: a grace of `GRACE_SECONDS`, the same again outside the cap for a last-line
-    /// launcher of the first form and nothing for an `exit-code` one, `OUTSIDE_SECONDS_V2` in the second form, and a
-    /// second between two tries.
+    /// launcher of the first form and nothing for an `exit-code` one, `OUTSIDE_SECONDS_V2` in the second form, a second
+    /// between two tries and as many seconds for all of them as there are tries (MR3-R14).
     pub fn of(rt: &Runtime) -> Waits {
         let grace = Duration::from_secs(u64::from(GRACE_SECONDS));
         let outside = match (rt.layout, rt.result) {
@@ -124,7 +126,8 @@ impl Waits {
             (Layout::V1, ResultForm::LastLine) => grace,
             (Layout::V1, ResultForm::ExitCode) => Duration::ZERO,
         };
-        Waits { grace, outside, busy_pause: Duration::from_secs(1) }
+        let busy_pause = Duration::from_secs(1);
+        Waits { grace, outside, busy_pause, busy_limit: busy_pause * BUSY_TRIES }
     }
 }
 
@@ -184,10 +187,10 @@ pub fn run_session_with_grace(
 /// folder, on Unix with no variable but `PATH=/usr/bin:/bin` (FW-2; on Windows the guard's own rule), with `--time-cap`
 /// of `maxsec` plus the grace (whole seconds, rounded up) for a last-line launcher, and is ended after `maxsec`, the
 /// grace and the time outside the cap, or at once when `cancel` says so. A launcher of the second form that answers
-/// that it is busy is started again with the same session folder, `BUSY_TRIES` times in all, and one whose line is a
-/// test build's is refused (MR3-R13, MR3-R14). Then the end is read and the folder, if it is still a real folder, read
-/// back (ST-11 for the pictures, ST-16 for `ran`); one that is not is `replaced`. The tests give their own `waits`;
-/// everything else calls `run_session`.
+/// that it is busy is started again with the same session folder, `BUSY_TRIES` times in all and not past `busy_limit`
+/// after the first start, and one whose line is a test build's is refused (MR3-R13, MR3-R14). Then the end is read and
+/// the folder, if it is still a real folder, read back (ST-11 for the pictures, ST-16 for `ran`); one that is not is
+/// `replaced`. The tests give their own `waits`; everything else calls `run_session`.
 pub fn run_session_with(
     rt: &Runtime,
     guard: &dyn ProcessGuard,
@@ -231,6 +234,7 @@ pub fn run_session_with(
     };
     let maxsec = Duration::from_secs(u64::from(req.maxsec));
     let cap = maxsec + waits.grace + waits.outside;
+    let first = Instant::now();
     let mut tries = 1;
     let (launched, line) = loop {
         let launched = match launch(guard, &spawn, cap, cancel) {
@@ -246,7 +250,9 @@ pub fn run_session_with(
         };
         // A busy launcher of the second form started nothing in the session folder, so the same one is used again.
         let busy = v2 && line.as_ref().is_some_and(LastLine::busy);
-        if !busy || tries >= BUSY_TRIES || !paused(waits.busy_pause, cancel) {
+        // The next try would come past the limit: the wait for it would be for nothing.
+        let late = first.elapsed() + waits.busy_pause >= waits.busy_limit;
+        if !busy || tries >= BUSY_TRIES || late || !paused(waits.busy_pause, cancel) {
             break (launched, line);
         }
         tries += 1;
@@ -558,6 +564,34 @@ fn read_reason(error: &io::Error) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_waits_of_a_runtime_are_its_layouts() {
+        let of = |layout, result| {
+            Waits::of(&Runtime {
+                layout,
+                programs: PathBuf::new(),
+                work: PathBuf::new(),
+                launcher: PathBuf::new(),
+                java_home: None,
+                result,
+                launcher_options: Vec::new(),
+                driver: String::new(),
+                files: Default::default(),
+                libbluray: None,
+            })
+        };
+        let seconds = Duration::from_secs;
+        let waits = |outside| Waits {
+            grace: seconds(60),
+            outside: seconds(outside),
+            busy_pause: seconds(1),
+            busy_limit: seconds(30),
+        };
+        assert_eq!(of(Layout::V1, ResultForm::LastLine), waits(60));
+        assert_eq!(of(Layout::V1, ResultForm::ExitCode), waits(0));
+        assert_eq!(of(Layout::V2, ResultForm::LastLine), waits(180));
+    }
 
     #[test]
     fn a_line_with_ran_1_ran_whatever_its_cause() {
