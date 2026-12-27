@@ -3,6 +3,10 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or
 > superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+**Status:** approved by the owner on 2026-12-27 ("Approve all 13"): the plan with every recommended answer, so Task 8b (a
+length more than 50% off holds the disc, which changes the ruling on F7) is part of it, and it is built by subagents, one
+pull request at a time. Pushes of new branches, pull requests, merges and the mini PC are still asked for by name.
+
 **Goal:** A film that is far too short and an episode with another episode's name are held in place of being filed
 without a question, and every notification is in plain words with the film's or show's name first.
 
@@ -63,7 +67,7 @@ Z4-5 and Z4-6 (`docs/superpowers/specs/2026-12-15-phase-4-design.md`) and findin
 |---|---|---|
 | 1 (this branch) | 1 | the count command, this plan, the counts |
 | 2 | 2 to 5 | PU-1 and the punctuation fix |
-| 3 | 6 to 9 | PU-2 (8b only with the owner's yes to open choice 3) |
+| 3 | 6 to 9, with 8b | PU-2 |
 | 4 | 10 to 13 | PU-3 |
 | 5 | 14 | one real disc held with the new words, and the notes of the phase |
 
@@ -73,6 +77,8 @@ Z4-5 and Z4-6 (`docs/superpowers/specs/2026-12-15-phase-4-design.md`) and findin
 
 - "Menu runtime step 3" changes the engine's `owner.rs`, `steps.rs`, `testkit.rs` and `selftest.rs`. Tasks 5, 10 and 12
   touch `owner.rs`, so pull requests 2 and 4 start after that one is merged. Nothing here touches the other three.
+- "Three small fixes" (krcm0209/lazymkv#90) changes `crates/core/src/decision.rs`, `naming.rs` and the engine's
+  `owner.rs`, which Tasks 3, 5, 7, 8b, 10 and 12 also touch: pull request 2 starts after that one is merged too.
 - PU-6 and PU-14 change `crates/core/src/lookup/`. This plan adds nothing there; it only calls `fold_name`. If that
   function changes, both counts are printed again.
 - PU-15 and PU-16 build their rules in `crates/core/src/plan/` after pull request 3. Their count reads the same data;
@@ -208,7 +214,7 @@ are built. A length rule is added to them only if its own count is under 2% **an
 rule misses. Otherwise a length stays a mark, as ruled in F7.
 
 **Outcome:** the name rule passes, so tasks 6 to 9 stand. The length rule at 50% passes as well and is Task 8b; since it
-changes the ruling on F7, it is built only with the owner's yes to open choice 3.
+changes the ruling on F7, it needed the owner's yes to open choice 3, given on 2026-12-27.
 
 ---
 
@@ -522,7 +528,7 @@ pub struct MisnumberedEpisode {
 
 ---
 
-### Task 8b: An episode's length that is far off holds the disc (pull request 3, only with the owner's yes to choice 3)
+### Task 8b: An episode's length that is far off holds the disc (pull request 3)
 
 **Files:**
 - Modify: `crates/core/src/plan/guards.rs`, `crates/core/src/review.rs` (`EpisodeLengthOff` after `EpisodeMisnumbered`,
@@ -572,7 +578,8 @@ pub fn off_length(season: u32, episodes: &[u32], seconds: Option<u32>, listed: &
 
 **Files:** the spec (8.5's bullets and its "Planned" line, 8.8's table, 11's Assign titles),
 `docs/superpowers/specs/2026-12-15-phase-4-design.md` (Z4-6: one sentence with the link), `docs/phase4/acceptance.md`
-(F7: the count; a length past 50% holds the job if Task 8b was built, else it stays a mark)
+(F7: the count, and the owner's ruling of 2026-12-27: a length more than 50% off holds the job, under that it stays a
+mark)
 
 - [ ] **Step 1: Write them**, with the counts and the command that prints them.
 - [ ] **Step 2: Run** `scripts/phase0/check-names.sh`, exit 0. **Commit** `docs: a mapped episode's number is checked
@@ -761,7 +768,7 @@ quote an old text (`docs/phase3/failures.md`, `docs/phase3/acceptance-sentences.
 
 ## Open choices for the owner
 
-Each has the recommendation this plan is written with. A plain "yes" to the plan takes them all.
+Each has the recommendation this plan is written with. The owner took them all on 2026-12-27 ("Approve all 13").
 
 1. **The floor of 75% for a short film.** Recommended: keep 75%. It is the lowest floor that holds every known half, and
    it asks needlessly about one or two discs of 2,589. 80% gives the same discs; 90% asks about 10 more and finds no
