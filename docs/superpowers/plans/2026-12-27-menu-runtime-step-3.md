@@ -216,7 +216,8 @@ Each with what it costs if wrong. Rulings made while building are MR3-E1 onwards
   `program_rc`, `ran`, `floor`, `tree`, `revoke`, `status`, `station`, and the line's own text. It is written into
   the session folder as `launch.txt`, which the run's `finish` copies with the three files it copies today. A line
   with `left_out=` is a test build's: the session did not run and the session is refused with `the launcher is a
-  test build`. A line with `ran=1` ran, whatever its cause. The state file's `fault` stays two words, as documented.
+  test build`. A line with `ran=1` ran, whatever its cause, unless its `program_rc` is 66: with `ran=1` that
+  word is the result the launcher had before it failed itself, and 66 says that Java did not start. The state file's `fault` stays two words, as documented.
   Cost: one more small file a session.
 - **MR3-R14. `call=busy error=32`: the caller that started the launcher tries again,** every second for at most 30
   seconds, with the same session folder (nothing contained ran in it). After that the session did not run, with the
@@ -660,7 +661,7 @@ impl Waits { pub fn of(rt: &Runtime) -> Waits; }    // 60 s; 60 s (v1 last-line)
 pub fn run_session_with(rt: &Runtime, guard: &dyn ProcessGuard, cancel: &dyn Fn() -> bool,
                         req: &SessionRequest, waits: &Waits) -> Result<SessionEnd, SessionRefused>;
 /// Whether a line's session ran: not for `refused`, `folders` or `setup`, not for `rc=66`, never with `left_out=`;
-/// but always with `ran=1`.
+/// but with `ran=1` always, unless `program_rc=66`.
 pub fn ran_of(line: &LastLine) -> bool;
 // SessionEnd gains: pub line: Option<LastLine>, pub uncleaned: bool (Task 4 sets it)
 // SessionRefused gains: TestBuild, Unclean (Task 4); their words: `the launcher is a test build`,
@@ -692,8 +693,8 @@ pub fn ran_of(line: &LastLine) -> bool;
   - `a_late_failure_did_not_run_and_keeps_its_call`: fault `late-setup` gives `ran == false` and `line.call ==
     Some("CreateProcessAsUserW")`.
   - In `session.rs`'s unit tests, `a_line_with_ran_1_ran_whatever_its_cause`: the rule `ran_of(&LastLine) -> bool`
-    is true for `cause=setup ... ran=1`, false for `cause=setup` without it, false for `rc=66`, and false for any
-    line with `left_out=`.
+    is true for `cause=setup ... program_rc=0 ran=1`, false for `cause=setup ... program_rc=66 ran=1`, false for
+    `cause=setup` without `ran=1`, false for `rc=66`, and false for any line with `left_out=`.
   - `a_session_path_past_200_is_refused_before_the_launch`: a job name of 64 and a session name of 64 under a long
     scratch folder give `Err(Name("the session's path is too long"))` and no `launch` line.
   - `the_launcher_is_ended_after_its_time_and_the_outside_time`: fault `hang` with `maxsec` 1, a grace of 1 s and
