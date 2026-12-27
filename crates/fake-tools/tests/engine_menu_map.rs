@@ -6,10 +6,10 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::menu::{runtime as menu_runtime, MenuRoot};
+use common::menu::{runtime as menu_runtime, runtime_v2, MenuRoot};
 use common::Client;
 use lazymkv_core::ipc::Reply;
 use lazymkv_core::job::Event;
@@ -18,9 +18,11 @@ use lazymkv_core::menu::{FILE_NAME, FIXTURE};
 use lazymkv_core::review::Note;
 use lazymkv_dev::evidence::Ctx;
 use lazymkv_engine::testkit::{ci_factor, EntryThere, Harness};
-use lazymkv_engine::AgentSeam;
+use lazymkv_engine::{AgentSeam, RuntimeAccess};
 use lazymkv_platform::{native_guard, plain_user_starter};
 use lazymkv_tools::menu_agent::job::{job_home, run_folder, END_FILE, PLAN_FILE};
+use lazymkv_tools::menu_java::{HOME_VALUE, JRE_KEY};
+use lazymkv_tools::menu_run::places::real_path;
 use serde_json::{json, Value};
 
 const KEY: &str = "t00-00800";
@@ -272,16 +274,57 @@ fn checker_plan() -> Value {
 
 /// What a job with the mode on needs outside the harness: the stand-in runtime (its root and HOME both in its own
 /// scratch folder, neither inside the other, and the job folder in the harness's), a copy of `fake-agent`, the role
-/// plans beside it, which a test may write again, and the worker in its own folder.
+/// plans beside it, which a test may write again, and the worker in its own folder. With `release`, the runtime is one
+/// of the second form that the engine finds by itself.
 struct Agent {
     m: MenuRoot,
     home: PathBuf,
     agent: PathBuf,
     worker: PathBuf,
+    release: Option<Release>,
+}
+
+/// What the engine's seam says of the machine for a runtime in the release's layout.
+struct Release {
+    /// The home of the one Java that the registry knows; None: it knows nothing.
+    java: Option<String>,
+    access: Arc<CountedAccess>,
+}
+
+/// The access entry of a release's runtime folder, kept in memory: it is there once it was added. It keeps the folder
+/// of every look and of every add.
+#[derive(Default)]
+struct CountedAccess {
+    looks: Mutex<Vec<PathBuf>>,
+    adds: Mutex<Vec<PathBuf>>,
+}
+
+impl RuntimeAccess for CountedAccess {
+    fn present(&self, folder: &Path) -> std::io::Result<bool> {
+        self.looks.lock().unwrap().push(folder.to_path_buf());
+        Ok(self.adds.lock().unwrap().iter().any(|added| added == folder))
+    }
+
+    fn add(&self, folder: &Path) -> std::io::Result<()> {
+        self.adds.lock().unwrap().push(folder.to_path_buf());
+        Ok(())
+    }
 }
 
 fn agent(tag: &str) -> Agent {
-    let m = menu_runtime(tag, "last-line");
+    agent_on(menu_runtime(tag, "last-line"), None)
+}
+
+/// `agent` on a runtime of the second form in the release's layout: no setting names it or a Java. The work folder is
+/// left for the runner to make.
+fn agent_v2(tag: &str) -> Agent {
+    let m = runtime_v2(tag);
+    fs::remove_dir_all(m.root()).unwrap();
+    let java = m.scratch.0.join("java").to_str().unwrap().to_string();
+    agent_on(m, Some(Release { java: Some(java), access: Arc::default() }))
+}
+
+fn agent_on(m: MenuRoot, release: Option<Release>) -> Agent {
     let agent = m.scratch.0.join(format!("fake-agent{EXE}"));
     common::copy_settled(env!("CARGO_BIN_EXE_fake-agent"), &agent);
     let tools = m.scratch.0.join("worker");
@@ -292,7 +335,7 @@ fn agent(tag: &str) -> Agent {
     let canned = json!({"file": "x", "luma": [LABEL], "inverted": []});
     fs::write(tools.join("canned.txt"), format!("{canned}\n")).unwrap();
     let home = m.scratch.0.join("a home");
-    let a = Agent { m, home, agent, worker };
+    let a = Agent { m, home, agent, worker, release };
     a.plan("explorer", &explorer_plan());
     a.plan("checker", &checker_plan());
     a
@@ -308,21 +351,24 @@ impl Agent {
         fs::write(self.plan_file(role), plan.to_string()).unwrap();
     }
 
-    /// The settings of the mode on: `fake-agent PLAN {brief} {work}` for the explorer and the checker, and the
-    /// stand-in runtime.
+    /// The settings of the mode on: `fake-agent PLAN {brief} {work}` for the explorer and the checker, and, but for a
+    /// release's, the stand-in runtime.
     fn settings(&self) -> Value {
         let path = |path: &Path| path.to_str().unwrap().to_string();
         let command = |role: &str| json!([path(&self.agent), path(&self.plan_file(role)), "{brief}", "{work}"]);
-        json!({
-            "menu_agent_command": {"explorer": command("explorer"), "checker": command("checker")},
-            "tool_paths": {"menu_runtime": path(&self.m.runtime_file)},
-        })
+        let commands = json!({"explorer": command("explorer"), "checker": command("checker")});
+        let mut settings = json!({"menu_agent_command": commands});
+        if self.release.is_none() {
+            settings["tool_paths"] = json!({"menu_runtime": path(&self.m.runtime_file)});
+        }
+        settings
     }
 
     /// The step's seam: the plain starter, HOME, the stand-in runner and menu command, the worker, a lock of its own
-    /// and no variable.
+    /// and no variable; for a release's also the launcher, the runtime file, the work folder, the registry's Java and
+    /// the access entry.
     fn seam(&self) -> AgentSeam {
-        AgentSeam {
+        let seam = AgentSeam {
             starter: plain_user_starter(native_guard()),
             home: Some(self.home.clone()),
             runner: Some(PathBuf::from(env!("CARGO_BIN_EXE_fake-menu-run"))),
@@ -336,6 +382,18 @@ impl Agent {
             access: Arc::new(EntryThere),
             lock: Arc::default(),
             env: Arc::new(|_: &str| None),
+        };
+        let Some(release) = &self.release else { return seam };
+        let java = release.java.clone();
+        AgentSeam {
+            launcher: Some(self.m.launcher().to_path_buf()),
+            release_runtime: Some(self.m.runtime_file.clone()),
+            menu_work: Some(self.m.root().to_path_buf()),
+            registry: Arc::new(move |key: &str, value: &str| {
+                java.clone().filter(|_| key == JRE_KEY && value == HOME_VALUE)
+            }),
+            access: Arc::clone(&release.access) as _,
+            ..seam
         }
     }
 
@@ -353,9 +411,13 @@ impl Agent {
 }
 
 /// A harness on `scenarios` (movie-direct first) whose engine was restarted with `a`'s seam, with the mode on when
-/// `on`, and whose disc holds the Java files.
+/// `on`, and whose disc holds the Java files. For a release's runtime no setting names a Java, in place of the harness's
+/// stand-in, so that the engine looks for one itself.
 fn harness_with(a: &Agent, scenarios: &[&str], on: bool) -> Harness {
-    let settings = if on { a.settings() } else { json!({}) };
+    let mut settings = if on { a.settings() } else { json!({}) };
+    if a.release.is_some() {
+        settings["tool_paths"]["java"] = Value::Null;
+    }
     let h = Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), scenarios, settings);
     h.set_agent_seam(a.seam());
     h.restart();
@@ -371,8 +433,13 @@ fn harness_with(a: &Agent, scenarios: &[&str], on: bool) -> Harness {
 /// Puts the made-up menu into the job's `nav` folder before the title is ripped, so before the step: the stand-in
 /// runtime reads it from the disc tree's top folder, and a recording keeps only a disc's real navigation files there.
 fn give_the_made_up_menu(h: &Harness, id: &str) {
+    give_menu(h, id, made_up_menu());
+}
+
+/// `give_the_made_up_menu` with the menu's text given.
+fn give_menu(h: &Harness, id: &str, menu: String) {
     let nav = h.job_dir(id).join("nav");
-    h.on_spawn(&["mkv", "disc:0", KEY], move || fs::write(nav.join("fake-menu.json"), made_up_menu()).unwrap());
+    h.on_spawn(&["mkv", "disc:0", KEY], move || fs::write(nav.join("fake-menu.json"), &menu).unwrap());
 }
 
 /// Inserts the disc and gives the job its made-up menu; returns the job's id.
@@ -609,4 +676,120 @@ fn a_cancelled_job_posts_no_note() {
     wait_filed(&h, &next, "the next job filed");
     assert!(h.job_dir(&next).join(FILE_NAME).is_file());
     assert_eq!(a.starts(&next), 2);
+}
+
+// ---- The whole job with a runtime in the release's layout: nothing is set but the agent's command ----
+
+/// The names in `folder`, in order; none when it is not there.
+fn names_in(folder: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(folder) else { return Vec::new() };
+    let mut names: Vec<String> = entries.map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    names
+}
+
+/// The step wrote `lines` and no other, the last of them is the job's note, and the job got no map.
+fn assert_no_map(h: &Harness, id: &str, lines: &[&str]) {
+    assert_eq!(step_lines(h, id), lines);
+    assert_eq!(notes_of(h, id), lines[lines.len() - 1..]);
+    assert!(!h.job_dir(id).join(FILE_NAME).exists());
+}
+
+#[test]
+fn a_job_with_nothing_set_but_the_command_files_with_its_map() {
+    let a = agent_v2("v2-map");
+    let h = harness_with(&a, &["movie-direct"], true);
+    let id = run_to_filed(&h);
+    let lines = step_lines(&h, &id);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0], STARTED);
+    assert!(lines[1].starts_with("menu map: made in "), "{lines:?}");
+    assert!(!has_note(&h, &id));
+
+    let scratch = &a.m.scratch.0;
+    let real = |path: &Path| real_path(path).unwrap().to_str().unwrap().to_string();
+    let programs = scratch.join("rel").join("menu-runtime");
+    let java = real(&scratch.join("java"));
+    let plan: Value = serde_json::from_slice(&fs::read(h.job_dir(&id).join(PLAN_FILE)).unwrap()).unwrap();
+    assert_eq!(plan["form"], "lazymkv menu agent job v2");
+    assert_eq!(plan["launcher"], a.m.launcher().to_str().unwrap());
+    assert_eq!(plan["java_home"], java.as_str());
+    assert_eq!(plan["menu_work"], a.m.root().to_str().unwrap());
+    assert_eq!(plan["java_version"], "1.8.0_471");
+
+    let access = &a.release.as_ref().unwrap().access;
+    let folder = real_path(&programs).unwrap();
+    assert_eq!(*access.adds.lock().unwrap(), std::slice::from_ref(&folder));
+    assert!(access.looks.lock().unwrap().iter().all(|looked| *looked == folder));
+
+    let work = a.m.root();
+    let calls = fs::read_to_string(work.join("fake-launch-calls.txt")).unwrap();
+    assert!(calls.starts_with("setup\nlaunch\n"), "{calls}");
+    let args = fs::read_to_string(work.join("fake-launch-args.txt")).unwrap();
+    let args: Vec<&str> = args.lines().collect();
+    for pair in [["--programs", &real(&programs)], ["--work", &real(work)], ["--java-home", &java]] {
+        assert!(args.windows(2).any(|words| words == pair), "{pair:?} in {args:?}");
+    }
+
+    let map: Value = serde_json::from_slice(&fs::read(h.job_dir(&id).join(FILE_NAME)).unwrap()).unwrap();
+    assert_eq!(map["made"]["libbluray"], "1.5.0");
+    assert_eq!(map["made"]["java"], "1.8.0_471");
+
+    assert_eq!(names_in(&work.join("disc")), Vec::<String>::new());
+    assert_eq!(names_in(&work.join("run")), ["session.lock"]);
+    for name in ["kept", "uncleaned.txt"] {
+        assert!(!work.join(name).exists(), "{name}");
+    }
+}
+
+#[test]
+fn no_java_8_gives_its_line_and_the_job_goes_on() {
+    let off = agent_v2("v2-java-off");
+    let without = harness_with(&off, &["movie-direct"], false);
+    let plain = job_id(&without);
+    without.insert("tok0", "movie-direct");
+    wait_filed(&without, &plain, "Filed with the mode off");
+    let mut a = agent_v2("v2-java");
+    a.release.as_mut().unwrap().java = None;
+    let h = harness_with(&a, &["movie-direct"], true);
+    let id = run_to_filed(&h);
+    assert_no_map(&h, &id, &["menu map: not made: no Java 8 was found: no Java was found"]);
+    let plain_doc: Value = serde_json::from_str(&decide_text(&without, &plain)).unwrap();
+    assert_eq!(with_mode_settings_off(&decide_text(&h, &id)), plain_doc);
+}
+
+#[test]
+fn a_refused_profile_gives_its_line() {
+    let a = agent_v2("v2-profile");
+    fs::create_dir(a.m.root()).unwrap();
+    fs::write(a.m.root().join("fake-launch.json"), json!({"setup": "fail"}).to_string()).unwrap();
+    let h = harness_with(&a, &["movie-direct"], true);
+    let id = run_to_filed(&h);
+    let line = "menu map: not made: set-up: the container profile could not be made \
+                (call=CreateAppContainerProfile error=5)";
+    assert_no_map(&h, &id, &[STARTED, line]);
+}
+
+#[test]
+fn a_first_session_the_launcher_fails_names_its_cause() {
+    let a = agent_v2("v2-first");
+    let h = harness_with(&a, &["movie-direct"], true);
+    let id = job_id(&h);
+    let mut menu: Value = serde_json::from_str(&made_up_menu()).unwrap();
+    menu["fault"] = json!("late-setup");
+    give_menu(&h, &id, menu.to_string());
+    h.insert("tok0", "movie-direct");
+    wait_filed(&h, &id, "Filed");
+    let line = "menu map: not made: first-session: the menu runtime did not play a first session \
+                (cause=setup rc=70 call=CreateProcessAsUserW error=267)";
+    assert_no_map(&h, &id, &[STARTED, line]);
+}
+
+#[test]
+fn a_tree_without_a_runtime_says_none_was_found() {
+    let a = agent_v2("v2-none");
+    fs::remove_dir_all(a.m.scratch.0.join("rel").join("menu-runtime")).unwrap();
+    let h = harness_with(&a, &["movie-direct"], true);
+    let id = run_to_filed(&h);
+    assert_no_map(&h, &id, &["menu map: not made: no menu runtime was found"]);
 }
