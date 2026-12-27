@@ -3,8 +3,8 @@
 //! starts the real launcher, the real driver or Java. It is called as a launcher is called, reads a made-up menu from
 //! `DISC/fake-menu.json`, plays the script of the session folder line by line and writes `log.txt` in the driver's
 //! line form (the spelling that `lazymkv_core::menu::log` reads) and, in the launcher's form, a last line `SBRUN ...`.
-//! It also speaks the three forms of the launcher of a runtime file of the second form (`is_v2`): a launch, `--setup`
-//! and `--teardown`, whose answers `WORK/fake-launch.json` chooses (`Orders`).
+//! It also speaks the three forms of the launcher of a runtime file of the second form: a launch (`is_v2_launch`),
+//! `--setup` and `--teardown`, whose answers `WORK/fake-launch.json` chooses (`Orders`).
 //! A made-up `fault` makes one thing go wrong, in every session or, with `fault_in`, only in a session whose folder's
 //! last two names, `ROLE/SESSION`, hold that text. It uses the standard library and `serde_json` only, never
 //! canonicalizes a path and starts no thread. Only the fault `orphan` starts a process: a copy of itself that sleeps
@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, BufWriter, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
@@ -41,6 +41,8 @@ const CALLS_NAME: &str = "fake-launch-calls.txt";
 const BUSY_NAME: &str = "fake-launch-busy.txt";
 /// The set-up's line when it worked, as the launcher words it, with a made-up identity.
 const SET_UP_OK: &str = "SBRUN setup ok profile=1 removed_folder=0 removed_key=0 sid=S-1-15-2-1-2-3-4-5-6-7";
+/// The word of the made-up test build: one of the launcher's own.
+const LEFT_OUT: &str = " left_out=job";
 /// The file the `leave-files` and `keep-out` faults leave in the session folder and two folders down.
 const LEFT_NAME: &str = "left-by-program.bin";
 /// The faults only the second form knows.
@@ -493,20 +495,13 @@ fn session_run(args: &[String], launch: &Launch, menu: &Menu, shape: Shape) -> R
         Shape::V2 { made } => (Form::LastLine, made),
     };
     let v2 = matches!(shape, Shape::V2 { .. });
-    let busy_error = if v2 { " call=busy error=32" } else { " call=busy error=0" };
-    // A launch that does not start the program: its line, in the launch's form.
-    let stopped = |rc: u8, cause: &str, extra: &str| {
-        let line = if v2 { result_line } else { last_line };
-        line(u32::from(rc), cause, extra, 0.0, 0)
-    };
+    // The second form has answered `refuse` and `busy` before it comes here.
     if fault == Some("refuse") {
-        // In the second form, room is refused by the launcher's free-space floor.
-        let (rc, cause) = if v2 { (EXIT_FOLDERS, "folders") } else { (EXIT_REFUSED, "refused") };
         match form {
-            Form::LastLine => println!("{}", stopped(rc, cause, " reason=space")),
+            Form::LastLine => println!("{}", last_line(64, "refused", " reason=space", 0.0, 0)),
             Form::ExitCode => eprintln!("sbrun: refused"),
         }
-        return Ok(rc);
+        return Ok(EXIT_REFUSED);
     }
     let session = Path::new(&launch.session);
     let script = match fs::read_to_string(session.join("script.txt")) {
@@ -518,7 +513,7 @@ fn session_run(args: &[String], launch: &Launch, menu: &Menu, shape: Shape) -> R
     given.push('\n');
     fs::write(session.join("fake-args.txt"), given).map_err(|e| format!("fake-args.txt: {e}"))?;
     if fault == Some("busy") {
-        println!("{}", stopped(70, "setup", busy_error));
+        println!("{}", last_line(70, "setup", " call=busy error=0", 0.0, 0));
         return Ok(70);
     }
     let (lines, pictures) = play(menu, launch, &script);
@@ -567,6 +562,8 @@ fn session_run(args: &[String], launch: &Launch, menu: &Menu, shape: Shape) -> R
     let (rc, extra_left): (u8, u32) = match fault {
         Some("jvm") => (66, 0),
         Some("exit3") => (3, 0),
+        // A process left in the second form is the launcher's own failure.
+        Some("left") if v2 => (70, 1),
         Some("left") => (0, 1),
         Some("late-setup") => (70, 0),
         // The grants could not be taken away after the program ended: the launcher's own failure.
@@ -597,13 +594,15 @@ fn end_line(rc: u32, fault: Option<&str>, left: u32) -> String {
     let line = match fault {
         // The program never started.
         Some("late-setup") => result_line(rc, "setup", " call=CreateProcessAsUserW error=267", 0.0, left),
-        // The program's own code is kept, with the word that it ran.
-        Some("revoke") => result_line(rc, "setup", "", 1.0, left),
+        Some("revoke") => result_line(rc, "setup", " call=walk_depth error=111", 1.0, left),
+        Some("left") => result_line(rc, "setup", " call=job_not_empty error=1", 1.0, left),
         _ => result_line(rc, "exit", "", 1.0, left),
     };
     let words = match fault {
-        Some("test-build") => " left_out=token",
+        Some("test-build") => LEFT_OUT,
+        // The program's own code is kept, with the word that it ran.
         Some("revoke") => " program_rc=0 ran=1 revoke=failed",
+        Some("left") => " program_rc=0 ran=1",
         _ => "",
     };
     format!("{line}{words} station=new")
@@ -626,10 +625,9 @@ fn leave_files(session: &Path, keep_out: bool) -> io::Result<()> {
     Ok(())
 }
 
-/// True for a call of the second form: `--setup`, `--teardown`, or a launch with `--programs`.
-fn is_v2(args: &[String]) -> bool {
-    matches!(args.first().map(String::as_str), Some("--setup" | "--teardown"))
-        || args.iter().any(|arg| arg == "--programs")
+/// True for a launch of the second form: it has `--programs`.
+fn is_v2_launch(args: &[String]) -> bool {
+    args.iter().any(|arg| arg == "--programs")
 }
 
 /// What `WORK/fake-launch.json` says; all as when it is not there.
@@ -641,18 +639,21 @@ fn orders(work: &Path) -> Result<Orders, String> {
     }
 }
 
-/// Writes the call's word down and reads what the work folder says, and whether this call is one that is answered
-/// busy. The number of busy answers given is kept in a file, as every call is a process of its own.
-fn called(work: &Path, word: &str) -> Result<(Orders, bool), String> {
+/// Writes the call's word down.
+fn note_call(work: &Path, word: &str) -> Result<(), String> {
     let calls = fs::OpenOptions::new().append(true).create(true).open(work.join(CALLS_NAME));
-    calls.and_then(|mut file| writeln!(file, "{word}")).map_err(|e| format!("{CALLS_NAME}: {e}"))?;
-    let orders = orders(work)?;
+    calls.and_then(|mut file| writeln!(file, "{word}")).map_err(|e| format!("{CALLS_NAME}: {e}"))
+}
+
+/// Whether this call is one that is answered busy, and counted if so. The number of busy answers given is kept in a
+/// file, as every call is a process of its own.
+fn take_busy(work: &Path, orders: &Orders) -> Result<bool, String> {
     let given = fs::read_to_string(work.join(BUSY_NAME)).ok().and_then(|text| text.parse().ok()).unwrap_or(0u32);
     let busy = given < orders.busy_first;
     if busy {
         fs::write(work.join(BUSY_NAME), (given + 1).to_string()).map_err(|e| format!("{BUSY_NAME}: {e}"))?;
     }
-    Ok((orders, busy))
+    Ok(busy)
 }
 
 /// `--setup --work DIR` or `--teardown --work DIR`: one line and its exit code, as `WORK/fake-launch.json` orders.
@@ -670,8 +671,9 @@ fn set_up_form(args: &[String]) -> Result<u8, String> {
     if !work.is_dir() {
         return failed("missing", 0, EXIT_REFUSED);
     }
-    let (orders, busy) = called(work, word)?;
-    if busy {
+    note_call(work, word)?;
+    let orders = orders(work)?;
+    if take_busy(work, &orders)? {
         return failed("busy", 32, 70);
     }
     let order = if word == "setup" { orders.setup } else { orders.teardown };
@@ -680,9 +682,12 @@ fn set_up_form(args: &[String]) -> Result<u8, String> {
         ("setup", "fail") => return failed("CreateAppContainerProfile", 5, 70),
         ("setup", "garbage") => println!("SBRUN setup done"),
         ("setup", "silent") => {}
-        ("setup", "test-build") => println!("{SET_UP_OK} left_out=token"),
+        ("setup", "test-build") => {
+            println!("SBRUN setup failed call=test_build error=0{LEFT_OUT}");
+            return Ok(70);
+        }
         ("teardown", "ok") => println!("SBRUN teardown ok"),
-        ("teardown", "fail") => return failed("walk_depth", 0, 70),
+        ("teardown", "fail") => return failed("walk_depth", 111, 70),
         (_, other) => return Err(format!("{ORDERS_NAME}: {word} {other}")),
     }
     Ok(0)
@@ -705,9 +710,9 @@ fn parse_v2(args: &[String]) -> Result<LaunchV2, &'static str> {
     while let Some(name) = rest.first().filter(|arg| arg.starts_with("--")) {
         let value = rest.get(1).ok_or("option")?;
         match name.as_str() {
-            "--time-cap" | "--mem-cap-mb" | "--write-cap-mb" | "--free-floor-mb" | "--commit-floor-mb" => {
-                value.parse::<u64>().map_err(|_| "option")?;
-            }
+            "--time-cap" => number(value, 1, 86_400)?,
+            "--mem-cap-mb" => number(value, 16, 65_536)?,
+            "--write-cap-mb" | "--free-floor-mb" | "--commit-floor-mb" => number(value, 1, 1_048_576)?,
             "--programs" => programs = Some(PathBuf::from(value)),
             "--work" => work = Some(PathBuf::from(value)),
             "--java-home" => java_home = Some(PathBuf::from(value)),
@@ -720,11 +725,22 @@ fn parse_v2(args: &[String]) -> Result<LaunchV2, &'static str> {
     Ok(LaunchV2 { programs, work, java_home, launch })
 }
 
+/// A number as the launcher reads it: ASCII digits only, within `low..=high`.
+fn number(text: &str, low: u64, high: u64) -> Result<(), &'static str> {
+    let digits = text.bytes().all(|byte| byte.is_ascii_digit());
+    let fits = text.parse().is_ok_and(|value: u64| (low..=high).contains(&value));
+    if digits && fits {
+        Ok(())
+    } else {
+        Err("option")
+    }
+}
+
 /// `path` strictly below `work/top` and at most four parts below `work`, by its names alone.
 fn placed(work: &Path, top: &str, path: &str) -> Result<(), &'static str> {
     let below = Path::new(path).strip_prefix(work.join(top)).map_err(|_| "outside")?;
     let parts = below.components().count();
-    if parts == 0 || !below.components().all(|part| matches!(part, Component::Normal(_))) {
+    if parts == 0 {
         return Err("outside");
     }
     // `top` is the first part.
@@ -734,21 +750,33 @@ fn placed(work: &Path, top: &str, path: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// The launcher's rules for the folders and the program; `Err` holds its word.
+/// The launcher's rules for the folders and the program, in its order; `Err` holds its word.
 fn check_places(call: &LaunchV2) -> Result<(), &'static str> {
     let launch = &call.launch;
+    let folders = [&call.programs, &call.work, &call.java_home].map(|path| path.to_string_lossy());
+    let paths = [&launch.disc, &launch.session, &launch.program].map(String::as_str);
+    // The spelling comes first, for every path; of its rules only the one for `.` and `..` is here.
+    if folders.iter().map(AsRef::as_ref).chain(paths).any(has_dots) {
+        return Err("dots");
+    }
     placed(&call.work, "disc", &launch.disc)?;
     placed(&call.work, "run", &launch.session)?;
-    let program = Path::new(&launch.program);
-    let exe = program.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("exe"));
-    if program.parent() != Some(call.programs.as_path()) || !exe {
-        return Err("program");
-    }
     let above = Path::new(&launch.session).parent().is_some_and(Path::is_dir);
-    if !Path::new(&launch.disc).is_dir() || !above || !call.java_home.is_dir() {
+    let folders = [&call.programs, &call.work, &call.java_home];
+    if !folders.iter().all(|folder| folder.is_dir()) || !Path::new(&launch.disc).is_dir() || !above {
         return Err("missing");
     }
+    let program = Path::new(&launch.program);
+    let exe = program.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("exe"));
+    if program.parent() != Some(call.programs.as_path()) || !exe || !program.is_file() {
+        return Err("program");
+    }
     Ok(())
+}
+
+/// True when a part of `path` is `.` or `..`.
+fn has_dots(path: &str) -> bool {
+    path.split(std::path::is_separator).any(|part| part == "." || part == "..")
 }
 
 /// Runs the made-up session of a launch of the second form and returns the exit code.
@@ -762,19 +790,35 @@ fn run_v2(args: &[String]) -> Result<u8, String> {
         Ok(call) => call,
         Err(word) => return refused(word),
     };
-    if call.work.is_dir() && called(&call.work, "launch")?.1 {
-        println!("{}", result_line(70, "setup", " call=busy error=32", 0.0, 0));
-        return Ok(70);
+    if call.work.is_dir() {
+        note_call(&call.work, "launch")?;
     }
+    // As the launcher: everything is placed, then the lock is taken, then the floors are looked at.
     if let Err(word) = check_places(&call) {
         return refused(word);
+    }
+    let busy = || {
+        println!("{}", result_line(70, "setup", " call=busy error=32", 0.0, 0));
+        Ok(70)
+    };
+    if take_busy(&call.work, &orders(&call.work)?)? {
+        return busy();
+    }
+    let (menu, _) = read_menu(&call.launch.disc)?;
+    match fault_of(&menu, &call.launch.session, Shape::V2 { made: false })? {
+        Some("busy") => return busy(),
+        Some("refuse") => {
+            // No room: the launcher's free-space floor.
+            println!("{}", result_line(u32::from(EXIT_FOLDERS), "folders", " reason=space", 0.0, 0));
+            return Ok(EXIT_FOLDERS);
+        }
+        _ => {}
     }
     let session = Path::new(&call.launch.session);
     let made = !session.exists();
     if made {
         fs::create_dir(session).map_err(|e| format!("session folder: {e}"))?;
     }
-    let (menu, _) = read_menu(&call.launch.disc)?;
     session_run(args, &call.launch, &menu, Shape::V2 { made })
 }
 
@@ -786,7 +830,7 @@ fn main() -> ExitCode {
     }
     let ran = match args.first().map(String::as_str) {
         Some("--setup" | "--teardown") => set_up_form(&args),
-        _ if is_v2(&args) => run_v2(&args),
+        _ if is_v2_launch(&args) => run_v2(&args),
         _ => run_v1(&args),
     };
     match ran {

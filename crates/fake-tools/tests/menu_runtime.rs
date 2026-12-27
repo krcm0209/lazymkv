@@ -467,13 +467,13 @@ fn the_set_up_and_the_removal_answer_in_their_forms() {
     assert_eq!(set_up(&m, "--teardown"), said(0, "SBRUN teardown ok"));
     assert_eq!(calls(&m), ["setup", "teardown"]);
     let refused = "SBRUN setup failed call=CreateAppContainerProfile error=5";
-    let test_build = format!("{ok} left_out=token");
+    let test_build = "SBRUN setup failed call=test_build error=0 left_out=job";
     for (word, expected) in [
         ("ok", said(0, ok)),
         ("fail", said(70, refused)),
         ("garbage", said(0, "SBRUN setup done")),
         ("silent", (Some(0), String::new())),
-        ("test-build", said(0, &test_build)),
+        ("test-build", said(70, test_build)),
     ] {
         say(&m, &format!(r#"{{"setup": "{word}"}}"#));
         assert_eq!(set_up(&m, "--setup"), expected, "{word}");
@@ -481,7 +481,7 @@ fn the_set_up_and_the_removal_answer_in_their_forms() {
     say(&m, r#"{"teardown": "ok"}"#);
     assert_eq!(set_up(&m, "--teardown"), said(0, "SBRUN teardown ok"));
     say(&m, r#"{"teardown": "fail"}"#);
-    assert_eq!(set_up(&m, "--teardown"), said(70, "SBRUN teardown failed call=walk_depth error=0"));
+    assert_eq!(set_up(&m, "--teardown"), said(70, "SBRUN teardown failed call=walk_depth error=111"));
     say(&m, r#"{"busy_first": 1}"#);
     assert_eq!(set_up(&m, "--setup"), said(70, "SBRUN setup failed call=busy error=32"));
 
@@ -526,7 +526,8 @@ fn a_folder_outside_its_place_is_refused_with_64() {
     refused("outside", &|run| run.disc = m.root().join("run").join("d01"));
     refused("outside", &|run| run.session = sessions.clone());
     refused("outside", &|run| run.session = disc.join("s1"));
-    refused("outside", &|run| run.session = sessions.join("..").join("disc").join("s1"));
+    refused("dots", &|run| run.disc = disc.join("..").join("disc").join("d01"));
+    refused("dots", &|run| run.session = sessions.join("..").join("disc").join("s1"));
     refused("deep", &|run| run.disc = disc.join("a").join("b").join("c").join("d"));
     refused("deep", &|run| run.session = sessions.join("job").join("f").join("s").join("t"));
     refused("program", &|run| run.program = run.programs.join("java").join("menu-drive.exe"));
@@ -534,6 +535,15 @@ fn a_folder_outside_its_place_is_refused_with_64() {
     refused("missing", &|run| run.disc = disc.join("d02"));
     refused("missing", &|run| run.session = sessions.join("other").join("s1"));
     refused("missing", &|run| run.java_home = m.scratch.0.join("no-java"));
+    refused("missing", &|run| {
+        run.programs = m.scratch.0.join("no-programs");
+        run.program = run.programs.join("menu-drive.exe");
+    });
+    refused("program", &|run| run.program = run.programs.join("other.exe"));
+    // The folder rules are answered before a busy answer that is due.
+    say(&m, r#"{"busy_first": 1}"#);
+    refused("missing", &|run| run.disc = disc.join("d02"));
+    assert_eq!(set_up(&m, "--setup"), said(70, "SBRUN setup failed call=busy error=32"), "still due");
     assert_eq!(files_in(&good.session), ["script.txt"], "a refused launch writes nothing");
 }
 
@@ -543,7 +553,18 @@ fn the_options_of_the_v2_form_are_read_as_the_launcher_reads_them() {
     let run = V2::new(&m, "s1");
     let line = |word: &str| format!("SBRUN rc=64 cause=refused reason={word} seconds=0.0 peak_mb=0 left=0");
     let with = |lead: &[&str]| lead.iter().map(|a| a.to_string()).chain(run.args()).collect::<Vec<_>>();
-    for lead in [["--mitigations", "x"], ["--time-cap", "x"]] {
+    for lead in [
+        ["--mitigations", "x"],
+        ["--time-cap", "x"],
+        ["--time-cap", "+5"],
+        ["--time-cap", "0"],
+        ["--time-cap", "86401"],
+        ["--mem-cap-mb", "15"],
+        ["--mem-cap-mb", "65537"],
+        ["--write-cap-mb", "0"],
+        ["--free-floor-mb", "1048577"],
+        ["--commit-floor-mb", "0"],
+    ] {
         assert_eq!(answer(&launch(&m, &with(&lead))), said(64, &line("option")), "{lead:?}");
     }
     let mut no_work = run.args();
@@ -571,18 +592,23 @@ fn faulty_v2(tag: &str, fault: &str) -> (MenuRoot, V2, Output) {
 fn the_v2_form_has_its_own_faults_and_keeps_the_others() {
     let end = "seconds=1.0 peak_mb=1 left=0";
     for (fault, code, line) in [
-        ("test-build", 0, format!("SBRUN rc=0 cause=exit {end} left_out=token station=new")),
-        ("left", 0, "SBRUN rc=0 cause=exit seconds=1.0 peak_mb=1 left=1 station=new".to_string()),
+        ("test-build", 0, format!("SBRUN rc=0 cause=exit {end} left_out=job station=new")),
+        (
+            "left",
+            70,
+            "SBRUN rc=70 cause=setup call=job_not_empty error=1 seconds=1.0 peak_mb=1 left=1 program_rc=0 ran=1 \
+             station=new"
+                .to_string(),
+        ),
         ("jvm", 66, format!("SBRUN rc=66 cause=exit {end} station=new")),
-        ("busy", 70, "SBRUN rc=70 cause=setup call=busy error=32 seconds=0.0 peak_mb=0 left=0".to_string()),
-        ("refuse", 65, "SBRUN rc=65 cause=folders reason=space seconds=0.0 peak_mb=0 left=0".to_string()),
     ] {
         let (_m, _run, output) = faulty_v2(&format!("fake-v2-{fault}"), fault);
         assert_eq!(answer(&output), said(code, &line), "{fault}");
     }
 
     let (_m, run, output) = faulty_v2("fake-v2-revoke", "revoke");
-    let line = "SBRUN rc=70 cause=setup seconds=1.0 peak_mb=1 left=0 program_rc=0 ran=1 revoke=failed station=new";
+    let line = "SBRUN rc=70 cause=setup call=walk_depth error=111 seconds=1.0 peak_mb=1 left=0 program_rc=0 ran=1 \
+                revoke=failed station=new";
     assert_eq!(answer(&output), said(70, line));
     let log = lazymkv_core::menu::log::parse(&fs::read(run.session.join("log.txt")).unwrap());
     assert!(lazymkv_core::menu::log::effect_of(&log).is_ok());
@@ -592,6 +618,19 @@ fn the_v2_form_has_its_own_faults_and_keeps_the_others() {
     let line = "SBRUN rc=70 cause=setup call=CreateProcessAsUserW error=267 seconds=0.0 peak_mb=0 left=0 station=new";
     assert_eq!(answer(&output), said(70, line));
     assert!(run.session.join("log.txt").is_file());
+
+    // A launch that ends before the program starts makes no session folder and writes nothing.
+    for (fault, code, line) in [
+        ("busy", 70, "SBRUN rc=70 cause=setup call=busy error=32 seconds=0.0 peak_mb=0 left=0"),
+        ("refuse", 65, "SBRUN rc=65 cause=folders reason=space seconds=0.0 peak_mb=0 left=0"),
+    ] {
+        let (m, mut run, output) = faulty_v2(&format!("fake-v2-{fault}"), fault);
+        assert_eq!(answer(&output), said(code, line), "{fault}");
+        assert_eq!(files_in(&run.session), ["script.txt"], "{fault}");
+        run.session = m.session_dir("job/s2");
+        assert_eq!(answer(&launch(&m, &run.args())), said(code, line), "{fault}");
+        assert!(!run.session.exists(), "{fault}");
+    }
 
     let (_m, run, output) = faulty_v2("fake-v2-leave", "leave-files");
     assert_eq!(answer(&output), said(0, PLAYED));
