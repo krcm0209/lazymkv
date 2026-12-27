@@ -46,7 +46,9 @@ pub struct TrayMessage {
 pub enum TrayEvent {
     /// The icon was clicked or chosen by a key, or "open" was chosen in its menu.
     Open,
-    /// A message was clicked, with the tag of the last message shown: Windows does not say which one was meant.
+    /// A message was clicked, with the tag of the last message Windows took. Windows queues a message that comes while
+    /// another is on the screen, so the click can mean the earlier one; `NIN_BALLOONSHOW` (0x402) would tell which one
+    /// came on. Nothing depends on the tag yet, so that is settled once a tag selects a job (Ruling SH-E9).
     MessageClicked(String),
     /// "Close" was chosen in the icon's menu. The icon stays until the `Tray` is dropped.
     CloseAsked,
@@ -199,6 +201,32 @@ pub(crate) fn tray_anchor(wparam: usize) -> (i32, i32) {
     (signed(wparam), signed(wparam >> 16))
 }
 
+/// The id of the menu's entry that opens the window. The plain lines have 0, which is also Windows' answer when nothing
+/// was chosen.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const MENU_OPEN: u32 = 1;
+/// The id of the menu's entry that closes the icon.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const MENU_CLOSE: u32 = 2;
+
+/// What choosing the menu's entry `id` reports; None when nothing was chosen.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn menu_event(id: u32) -> Option<TrayEvent> {
+    match id {
+        MENU_OPEN => Some(TrayEvent::Open),
+        MENU_CLOSE => Some(TrayEvent::CloseAsked),
+        _ => None,
+    }
+}
+
+/// A message that was not shown yet.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) struct WaitingMessage {
+    pub(crate) message: TrayMessage,
+    /// Whether the taskbar refused it once.
+    refused: bool,
+}
+
 /// What `Tray::show` and `Tray::message` left for the icon's thread: the newest view and the messages not shown yet.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct TrayGiven {
@@ -207,7 +235,7 @@ pub(crate) struct TrayGiven {
     /// Whether the taskbar has not been told of `view` yet.
     changed: bool,
     /// The messages not shown yet, oldest first.
-    messages: VecDeque<TrayMessage>,
+    messages: VecDeque<WaitingMessage>,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -225,12 +253,19 @@ impl TrayGiven {
 
     /// Adds `message` as the newest one.
     pub(crate) fn give(&mut self, message: &TrayMessage) {
-        self.messages.push_back(message.clone());
+        self.messages.push_back(WaitingMessage { message: message.clone(), refused: false });
     }
 
-    /// Puts back a message that `next_message` handed out and the taskbar refused, as the oldest one.
-    pub(crate) fn give_back(&mut self, message: TrayMessage) {
-        self.messages.push_front(message);
+    /// Takes back a message that `next_message` handed out and the taskbar refused. The first time it waits, as the
+    /// oldest one, for a second try once the icon was added again: true. The second time it is dropped: false. The icon
+    /// was just added then, so the message is what the taskbar does not take, and a third try would only make the icon
+    /// come and go.
+    pub(crate) fn give_back(&mut self, waiting: WaitingMessage) -> bool {
+        if waiting.refused {
+            return false;
+        }
+        self.messages.push_front(WaitingMessage { refused: true, ..waiting });
+        true
     }
 
     /// The newest view, for an icon that is added afresh. Of the messages only the last one stays (Ruling SH-E6): the
@@ -247,7 +282,7 @@ impl TrayGiven {
     }
 
     /// The oldest message not shown yet, handed out once.
-    pub(crate) fn next_message(&mut self) -> Option<TrayMessage> {
+    pub(crate) fn next_message(&mut self) -> Option<WaitingMessage> {
         self.messages.pop_front()
     }
 
@@ -352,6 +387,11 @@ mod tests {
         TrayMessage { title: "lazymkv".into(), text: format!("the text of {tag}"), tag: tag.into() }
     }
 
+    /// The next message, without whether it was refused before.
+    fn next(given: &mut TrayGiven) -> Option<TrayMessage> {
+        given.next_message().map(|waiting| waiting.message)
+    }
+
     #[test]
     fn only_the_newest_view_is_taken_and_only_once() {
         let mut given = TrayGiven::new(view("first"));
@@ -367,9 +407,9 @@ mod tests {
         let mut given = TrayGiven::new(view("first"));
         given.give(&message("a"));
         given.give(&message("b"));
-        assert_eq!(given.next_message(), Some(message("a")));
-        assert_eq!(given.next_message(), Some(message("b")));
-        assert_eq!(given.next_message(), None);
+        assert_eq!(next(&mut given), Some(message("a")));
+        assert_eq!(next(&mut given), Some(message("b")));
+        assert_eq!(next(&mut given), None);
     }
 
     /// SH-E6: the last message waits for the icon, the ones before it do not.
@@ -381,20 +421,45 @@ mod tests {
         given.give(&message("b"));
         assert_eq!(given.start_over(), view("second"));
         assert_eq!(given.take_view(), None);
-        assert_eq!(given.next_message(), Some(message("b")));
-        assert_eq!(given.next_message(), None);
+        assert_eq!(next(&mut given), Some(message("b")));
+        assert_eq!(next(&mut given), None);
+    }
+
+    /// Each refusal takes the icon out of the taskbar and adds it again, so a message that is always refused must not
+    /// wait for ever.
+    #[test]
+    fn a_refused_message_gets_one_second_try_and_the_next_message_its_own() {
+        let mut given = TrayGiven::new(view("first"));
+        for tag in ["a", "b"] {
+            given.give(&message(tag));
+            let first = given.next_message().expect("the first try");
+            assert!(given.give_back(first), "{tag} waits for the icon to be added again");
+            given.start_over();
+            let second = given.next_message().expect("the second try");
+            assert_eq!(second.message, message(tag));
+            assert!(!given.give_back(second), "{tag} is dropped");
+            given.start_over();
+            assert_eq!(next(&mut given), None);
+        }
     }
 
     #[test]
-    fn a_message_given_back_waits_unless_a_newer_one_came() {
+    fn a_refused_message_gives_way_to_a_newer_one() {
         let mut given = TrayGiven::new(view("first"));
-        given.give_back(message("a"));
-        given.start_over();
-        assert_eq!(given.next_message(), Some(message("a")));
+        given.give(&message("a"));
+        let refused = given.next_message().expect("the first try");
         given.give(&message("b"));
-        given.give_back(message("a"));
+        assert!(given.give_back(refused));
         given.start_over();
-        assert_eq!(given.next_message(), Some(message("b")));
-        assert_eq!(given.next_message(), None);
+        assert_eq!(next(&mut given), Some(message("b")));
+        assert_eq!(next(&mut given), None);
+    }
+
+    #[test]
+    fn each_entry_of_the_menu_has_its_event() {
+        assert_eq!(menu_event(MENU_OPEN), Some(TrayEvent::Open));
+        assert_eq!(menu_event(MENU_CLOSE), Some(TrayEvent::CloseAsked));
+        // Nothing was chosen, or a plain line, which has the same id.
+        assert_eq!(menu_event(0), None);
     }
 }

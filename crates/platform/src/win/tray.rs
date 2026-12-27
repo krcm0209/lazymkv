@@ -16,21 +16,24 @@ use windows_sys::Win32::Foundation::{ERROR_CLASS_ALREADY_EXISTS, HINSTANCE, HWND
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_RESPECT_QUIET_TIME, NIM_ADD,
-    NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NOTIFYICONDATAW, NOTIFYICONDATAW_0, NOTIFYICON_VERSION_4,
+    NIM_DELETE, NIM_MODIFY, NIM_SETFOCUS, NIM_SETVERSION, NOTIFYICONDATAW, NOTIFYICONDATAW_0, NOTIFYICON_VERSION_4,
     NOTIFY_ICON_MESSAGE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, ChangeWindowMessageFilterEx, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW,
-    DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, EndMenu, GetMessageW, GetSystemMetrics,
-    KillTimer, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow,
-    SetMenuDefaultItem, SetTimer, TrackPopupMenuEx, UnregisterClassW, CW_USEDEFAULT, HICON, HMENU, IDI_APPLICATION,
-    LR_DEFAULTCOLOR, MENU_ITEM_FLAGS, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, MSGFLT_ALLOW, SM_CXSMICON,
-    SM_MENUDROPALIGNMENT, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, WM_APP,
-    WM_CLOSE, WM_DESTROY, WM_NULL, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER, WNDCLASSW,
+    DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, EndMenu, GetForegroundWindow,
+    GetMessageW, GetSystemMetrics, KillTimer, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW,
+    RegisterWindowMessageW, SetForegroundWindow, SetMenuDefaultItem, SetTimer, TrackPopupMenuEx, UnregisterClassW,
+    CW_USEDEFAULT, HICON, HMENU, IDI_APPLICATION, LR_DEFAULTCOLOR, MENU_ITEM_FLAGS, MF_GRAYED, MF_SEPARATOR, MF_STRING,
+    MSG, MSGFLT_ALLOW, SM_CXSMICON, SM_MENUDROPALIGNMENT, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN,
+    TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_DESTROY, WM_NULL, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_THEMECHANGED,
+    WM_TIMER, WNDCLASSW,
 };
 
 use super::wide;
-use crate::tray::{menu_text, nul_ended, pick_icon, tray_anchor, tray_click, TrayClick, TrayGiven};
+use crate::tray::{
+    menu_event, menu_text, nul_ended, pick_icon, tray_anchor, tray_click, TrayClick, TrayGiven, MENU_CLOSE, MENU_OPEN,
+};
 use crate::{Tray, TrayEvent, TrayIcons, TrayMessage, TrayView, TrayWords};
 
 /// The window class of every icon's window. A class belongs to the process, so the icons share it.
@@ -58,11 +61,6 @@ const LOOK: usize = 2;
 /// The time from a change of Windows' settings to its `LookChanged`, in milliseconds, so there is at most one in it.
 const LOOK_EVERY: u32 = 200;
 
-/// The menu's entry that opens the window. TrackPopupMenuEx's 0 means that nothing was chosen.
-const OPEN: u32 = 1;
-/// The menu's entry that closes the icon.
-const CLOSE: u32 = 2;
-
 /// The version of the icon format, the one CreateIconFromResourceEx's description names for every picture.
 const ICON_FORMAT: u32 = 0x0003_0000;
 
@@ -89,7 +87,7 @@ struct Icon {
     given: Arc<Mutex<TrayGiven>>,
     /// Whether the taskbar has the icon, as far as its last answer tells.
     in_taskbar: Cell<bool>,
-    /// The tag of the last message shown.
+    /// The tag of the last message the taskbar took, which `TrayEvent::MessageClicked` gives back.
     tag: RefCell<Option<String>>,
     /// Whether the timer `LOOK` runs.
     look_waits: Cell<bool>,
@@ -328,10 +326,10 @@ impl Menu {
             // SAFETY: the menu is this value's own; a separator has no text, so the null is not read.
             unsafe { AppendMenuW(menu.0, MF_SEPARATOR, 0, null()) };
         }
-        menu.add(MF_STRING, OPEN, &words.open);
-        menu.add(MF_STRING, CLOSE, &words.close);
-        // SAFETY: the menu is this value's own; the 0 says that `OPEN` is an entry's id and not its place.
-        unsafe { SetMenuDefaultItem(menu.0, OPEN, 0) };
+        menu.add(MF_STRING, MENU_OPEN, &words.open);
+        menu.add(MF_STRING, MENU_CLOSE, &words.close);
+        // SAFETY: the menu is this value's own; the 0 says that `MENU_OPEN` is an entry's id and not its place.
+        unsafe { SetMenuDefaultItem(menu.0, MENU_OPEN, 0) };
         Some(menu)
     }
 
@@ -414,26 +412,30 @@ fn given(window: HWND, icon: &Icon) {
     show_messages(window, icon);
 }
 
-/// Shows every message that waits, oldest first. One that the taskbar refuses waits for the icon to be added again.
+/// Shows every message that waits, oldest first. The first refusal of a message can mean that the icon is gone, so the
+/// icon is added again and the message with it; after the second one the message is dropped and the icon stays.
 fn show_messages(window: HWND, icon: &Icon) {
     loop {
         // A statement of its own, so the lock is free again while the taskbar is told.
         let next = lock(&icon.given).next_message();
-        let Some(message) = next else {
+        let Some(waiting) = next else {
             return;
         };
         let data = NOTIFYICONDATAW {
             uFlags: NIF_INFO | NIF_SHOWTIP,
-            szInfo: nul_ended(&message.text),
-            szInfoTitle: nul_ended(&message.title),
+            szInfo: nul_ended(&waiting.message.text),
+            szInfoTitle: nul_ended(&waiting.message.title),
             dwInfoFlags: NIIF_RESPECT_QUIET_TIME,
             ..named(window)
         };
-        if !(icon.taskbar)(NIM_MODIFY, &data) {
-            lock(&icon.given).give_back(message);
+        if (icon.taskbar)(NIM_MODIFY, &data) {
+            *icon.tag.borrow_mut() = Some(waiting.message.tag);
+            continue;
+        }
+        let waits = lock(&icon.given).give_back(waiting);
+        if waits {
             return lost(window, icon);
         }
-        *icon.tag.borrow_mut() = Some(message.tag);
     }
 }
 
@@ -453,7 +455,8 @@ fn clicked(window: HWND, icon: &Icon, wparam: WPARAM, lparam: LPARAM) {
 }
 
 /// Shows the menu and reports what was chosen. A second request while it is open changes nothing. When `STOP` came
-/// meanwhile, this destroys the window, since `STOP` itself was handled inside the menu's loop.
+/// meanwhile, this destroys the window, since `STOP` itself was handled inside the menu's loop. After Esc the keyboard
+/// goes back to the taskbar, where a user without a mouse came from.
 fn open_menu(window: HWND, icon: &Icon, wparam: WPARAM) {
     if icon.menu_open.replace(true) {
         return;
@@ -466,10 +469,15 @@ fn open_menu(window: HWND, icon: &Icon, wparam: WPARAM) {
         unsafe { DestroyWindow(window) };
         return;
     }
-    match chosen {
-        OPEN => (icon.events)(TrayEvent::Open),
-        CLOSE => (icon.events)(TrayEvent::CloseAsked),
-        _ => {}
+    match menu_event(chosen) {
+        Some(event) => (icon.events)(event),
+        None => {
+            // After a click elsewhere the window clicked is in front, and the keyboard stays there.
+            // SAFETY: GetForegroundWindow takes no argument.
+            if unsafe { GetForegroundWindow() } == window {
+                (icon.taskbar)(NIM_SETFOCUS, &named(window));
+            }
+        }
     }
 }
 
@@ -673,12 +681,13 @@ mod tests {
     };
     use windows_sys::Win32::UI::Shell::{NINF_KEY, NIN_BALLOONUSERCLICK, NIN_SELECT};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetMenuDefaultItem, GetMenuItemCount, GetMenuItemID, GetMenuState, GetMenuStringW, IsWindow, SendMessageW,
-        MF_BYPOSITION, WM_CONTEXTMENU, WM_MOUSEMOVE,
+        GetGUIThreadInfo, GetMenuDefaultItem, GetMenuItemCount, GetMenuItemID, GetMenuState, GetMenuStringW,
+        GetWindowThreadProcessId, IsWindow, SendMessageW, GUITHREADINFO, GUI_INMENUMODE, MF_BYPOSITION, WM_CONTEXTMENU,
+        WM_MOUSEMOVE,
     };
 
     use super::*;
-    use crate::testutil::{ci_factor, ico, within};
+    use crate::testutil::{ci_factor, ico, skip, within};
     use crate::win::until_nul;
     use crate::TrayIcon;
 
@@ -686,6 +695,9 @@ mod tests {
     fn limit() -> Duration {
         Duration::from_secs(5) * ci_factor()
     }
+
+    /// A wait in which an icon that counts as lost would be tried again.
+    const PAST_A_RETRY: Duration = Duration::from_millis(RETRY_EVERY as u64 + 500);
 
     /// One thing the taskbar was told.
     #[derive(Debug, PartialEq)]
@@ -712,22 +724,25 @@ mod tests {
     }
 
     /// A taskbar that answers with `answer`, and all it is told.
-    fn taskbar(answer: impl Fn(NOTIFY_ICON_MESSAGE) -> bool + Send + 'static) -> (Taskbar, Receiver<Told>) {
-        let (sender, told) = mpsc::channel();
+    fn taskbar(answer: impl Fn(&Told) -> bool + Send + 'static) -> (Taskbar, Receiver<Told>) {
+        let (sender, all) = mpsc::channel();
         let taskbar: Taskbar = Box::new(move |what, data| {
+            let told = Told::new(what, data);
             // The answer first, so a test that has read what was told can no longer change it.
-            let answered = answer(what);
-            let _ = sender.send(Told::new(what, data));
+            let answered = answer(&told);
+            let _ = sender.send(told);
             answered
         });
-        (taskbar, told)
+        (taskbar, all)
     }
 
-    /// The caller's function, and all it is called with.
-    fn events() -> (Box<dyn Fn(TrayEvent) + Send>, Receiver<TrayEvent>) {
+    /// The caller's function, and all it is called with that is `wanted`.
+    fn events(wanted: fn(&TrayEvent) -> bool) -> (Box<dyn Fn(TrayEvent) + Send>, Receiver<TrayEvent>) {
         let (sender, heard) = mpsc::channel();
         let events = move |event: TrayEvent| {
-            let _ = sender.send(event);
+            if wanted(&event) {
+                let _ = sender.send(event);
+            }
         };
         (Box::new(events), heard)
     }
@@ -763,12 +778,21 @@ mod tests {
         TrayMessage { title: "a title".into(), text: format!("the text of {tag}"), tag: tag.into() }
     }
 
-    /// An icon whose taskbar answers with `answer`, with all the taskbar is told and all the caller hears.
+    /// An icon whose taskbar answers with `answer`, with all the taskbar is told and all the caller hears but
+    /// `LookChanged`: every window on the machine hears of a change of its settings, at any moment of a test.
     fn icon_with(
-        answer: impl Fn(NOTIFY_ICON_MESSAGE) -> bool + Send + 'static,
+        answer: impl Fn(&Told) -> bool + Send + 'static,
+    ) -> (WinTray, Receiver<Told>, Receiver<TrayEvent>) {
+        icon_hearing(|event| *event != TrayEvent::LookChanged, answer)
+    }
+
+    /// `icon_with`, but the caller hears what is `wanted`.
+    fn icon_hearing(
+        wanted: fn(&TrayEvent) -> bool,
+        answer: impl Fn(&Told) -> bool + Send + 'static,
     ) -> (WinTray, Receiver<Told>, Receiver<TrayEvent>) {
         let (taskbar, told) = taskbar(answer);
-        let (events, heard) = events();
+        let (events, heard) = events(wanted);
         let tray = WinTray::with_taskbar(words(), icons(), view("first"), events, taskbar).expect("the icon starts");
         (tray, told, heard)
     }
@@ -814,7 +838,7 @@ mod tests {
     #[test]
     fn new_returns_and_a_drop_ends_the_thread_with_or_without_a_taskbar() {
         let start = || {
-            let (events, _) = events();
+            let (events, _) = events(|_| true);
             within(limit(), move || WinTray::new(words(), icons(), view("first"), events)).expect("the icon starts")
         };
         let (first, second) = (start(), start());
@@ -841,7 +865,7 @@ mod tests {
     fn an_added_icon_is_not_tried_again() {
         let (tray, told, _heard) = icon_with(|_| true);
         expect_added(&told, "first");
-        assert_eq!(told.recv_timeout(Duration::from_millis(2500)), Err(RecvTimeoutError::Timeout));
+        assert_eq!(told.recv_timeout(PAST_A_RETRY), Err(RecvTimeoutError::Timeout));
         drop_in_time(tray);
         assert_eq!(told.try_iter().map(|told| told.what).collect::<Vec<_>>(), vec![NIM_DELETE], "the drop removes it");
     }
@@ -892,12 +916,29 @@ mod tests {
     #[test]
     fn a_message_the_taskbar_refuses_is_shown_once_the_icon_is_added_again() {
         let refused = AtomicBool::new(false);
-        let (tray, told, _heard) = icon_with(move |what| what != NIM_MODIFY || refused.swap(true, Ordering::SeqCst));
+        let (tray, told, _heard) =
+            icon_with(move |told| told.what != NIM_MODIFY || refused.swap(true, Ordering::SeqCst));
         expect_added(&told, "first");
         tray.message(&message("a"));
         assert_eq!(next(&told).text, "the text of a");
         expect_added(&told, "first");
         assert_eq!(next(&told).text, "the text of a");
+        drop_in_time(tray);
+    }
+
+    /// Such a message costs the icon one removal and is then dropped, and the next one gets its own two tries.
+    #[test]
+    fn a_message_the_taskbar_always_refuses_leaves_the_icon_in_peace() {
+        let (tray, told, _heard) = icon_with(|told| told.flags & NIF_INFO == 0);
+        expect_added(&told, "first");
+        for tag in ["a", "b"] {
+            tray.message(&message(tag));
+            let text = message(tag).text;
+            assert_eq!(next(&told).text, text, "the first try");
+            expect_added(&told, "first");
+            assert_eq!(next(&told).text, text, "the second try");
+            assert_eq!(told.recv_timeout(PAST_A_RETRY), Err(RecvTimeoutError::Timeout), "the icon stays");
+        }
         drop_in_time(tray);
     }
 
@@ -928,7 +969,7 @@ mod tests {
     /// The messages are sent, as Windows does: it refuses to post a WM_SETTINGCHANGE.
     #[test]
     fn two_changes_of_the_settings_at_once_are_one_event() {
-        let (tray, _told, heard) = icon_with(|_| true);
+        let (tray, _told, heard) = icon_hearing(|_| true, |_| true);
         // On a machine that paused between the two they were not at once, and the test tries again.
         for _ in 0..10 {
             let start = Instant::now();
@@ -959,13 +1000,34 @@ mod tests {
         drop_in_time(tray);
     }
 
-    /// The menu has a message loop of its own, which nobody at a test machine ends with a click. Where Windows shows no
-    /// menu, the drop finds the thread in its usual loop.
+    /// Waits until `tray`'s thread is inside the loop of an open menu. False when it is not after five seconds, as on a
+    /// machine where Windows shows no menu.
+    fn menu_opens(tray: &WinTray) -> bool {
+        // SAFETY: the window lives as long as `tray`; the null says that the process's id is not wanted.
+        let thread = unsafe { GetWindowThreadProcessId(tray.window as HWND, null_mut()) };
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(5) {
+            let mut state = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+            // SAFETY: `state` has its own size in `cbSize` and outlives the call, which writes at most that much to it.
+            let read = unsafe { GetGUIThreadInfo(thread, &mut state) };
+            if read != 0 && state.flags & GUI_INMENUMODE != 0 {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
+    /// The menu has a message loop of its own, which nobody at a test machine ends with a click.
     #[test]
     fn a_drop_ends_the_thread_while_the_menu_is_open() {
         let (tray, told, heard) = icon_with(|_| true);
         expect_added(&told, "first");
         post_click(&tray, WM_CONTEXTMENU);
+        if !menu_opens(&tray) {
+            drop_in_time(tray);
+            return skip("Windows shows no menu here, so a drop while one is open is not checked");
+        }
         drop_in_time(tray);
         assert_eq!(told.try_iter().map(|told| told.what).collect::<Vec<_>>(), vec![NIM_DELETE]);
         assert_eq!(heard.try_iter().count(), 0, "nothing was chosen");
@@ -989,14 +1051,14 @@ mod tests {
         assert_eq!(state(2) & MF_SEPARATOR, MF_SEPARATOR);
         // SAFETY: the menu lives; the calls read two entries' ids and the default one's.
         let ids = unsafe { [GetMenuItemID(menu.0, 3), GetMenuItemID(menu.0, 4), GetMenuDefaultItem(menu.0, 0, 0)] };
-        assert_eq!(ids, [OPEN, CLOSE, OPEN]);
+        assert_eq!(ids, [MENU_OPEN, MENU_CLOSE, MENU_OPEN]);
     }
 
     #[test]
     fn a_menu_without_plain_lines_starts_with_open() {
         let menu = Menu::new(&[], &words()).expect("a menu");
         // SAFETY: the menu lives; the calls count its entries and read the first one's id.
-        assert_eq!(unsafe { (GetMenuItemCount(menu.0), GetMenuItemID(menu.0, 0)) }, (2, OPEN));
+        assert_eq!(unsafe { (GetMenuItemCount(menu.0), GetMenuItemID(menu.0, 0)) }, (2, MENU_OPEN));
     }
 
     #[test]
