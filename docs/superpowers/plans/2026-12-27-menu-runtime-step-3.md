@@ -735,7 +735,9 @@ pub const UNCLEAN_FILE: &str = "uncleaned.txt";     // WORK/uncleaned.txt: one s
                                                     // names under `run` joined with `/`
 /// Copies the kept files into a new folder under WORK/kept, deletes `session` whole, and moves the new folder to
 /// its name. `Err` when the old folder could not be deleted; then nothing of it was changed back.
-pub fn rebuild_session(work: &Path, session: &Path, line: Option<&str>) -> Result<(), &'static str>;
+pub fn rebuild_session(work: &Path, session: &Path, line: Option<&str>, pictures: &[String])
+    -> Result<(), &'static str>;
+pub const LEFT_OUT_FILE: &str = "left-out.txt";     // in a rebuilt folder: the kept files that were not plain
 pub fn note_uncleaned(work: &Path, session_names: &str) -> io::Result<()>;
 /// Takes one session's line out again; the file goes with its last line.
 pub fn forget_uncleaned(work: &Path, session_names: &str) -> io::Result<()>;
@@ -743,15 +745,20 @@ pub fn forget_uncleaned(work: &Path, session_names: &str) -> io::Result<()>;
 pub fn clear_uncleaned(work: &Path) -> bool;
 ```
 
-  The kept files: `script.txt`, `log.txt`, `stdout.txt`, every file of the top folder whose name ends in `.png`,
+  The kept files: `script.txt`, `log.txt`, `stdout.txt`, the picture files the runner's own conversion wrote in
+  this session (`pictures`, each one plain file name; a `.png` a disc's program wrote itself is not one of them),
   and `launch.txt`, which is written from `line`. Each is read as a plain file with one link, at most 64 MiB, and
-  written new; one that is not plain is left out. Nothing else is copied. A link is never followed, in the copy or
+  written new. One that is missing is left out; one that is there but not plain, or too large, is left out and
+  named in `left-out.txt` in the new folder, one name a line; any other error of the read is tried again and then
+  fails the copy, with the old folder untouched. Nothing else is copied. A link is never followed, in the copy or
   in the deletion.
 
 - [ ] **Step 1: Write the failing tests.** Unit tests of `rebuild.rs`:
-  `a_rebuilt_session_holds_only_the_runners_files` (a folder with the three files, two `.png`, a `.ppm`, a folder
-  `state/deep` with a file, and a link named `x.png` to a file outside: afterwards exactly `script.txt`, `log.txt`,
-  `stdout.txt`, the two `.png` and `launch.txt`, byte for byte, and the file outside is untouched);
+  `a_rebuilt_session_holds_only_the_runners_files` (a folder with the three files, two `.png` named in
+  `pictures`, a third `.png` that is not, a `.ppm`, a folder `state/deep` with a file, and a link named `x.png` to
+  a file outside: afterwards exactly `script.txt`, `log.txt`, `stdout.txt`, the two named `.png` and `launch.txt`,
+  byte for byte, and the file outside is untouched); `a_kept_file_that_is_not_plain_is_named_in_left_out`;
+  `a_read_error_fails_the_copy_and_keeps_the_old_folder` (`#[cfg(unix)]`, a `log.txt` without its read right);
   `a_noted_session_is_cleared_when_it_can_be_deleted`. In `tests/menu_session.rs`:
   `what_a_program_left_is_gone_after_the_session` (fault `leave-files`: the returned folder holds no
   `left-by-program.bin` and no `state`, the log and the pictures are read as before, and `launch.txt` is the
@@ -773,8 +780,11 @@ pub fn clear_uncleaned(work: &Path) -> bool;
   the read-back and the pictures' conversion, still under the lock, the rebuild, and after a rebuild that worked
   the note is taken out again. A rebuild that failed, `left > 0`, or a note that could not be taken out leaves the
   note and sets `uncleaned`. A session that did not run and whose folder was removed is taken out too. The lock is
-  dropped after the rebuild in v2, and where it is dropped today in v1. The runner's clean-up of earlier jobs removes `WORK/kept` whole. `finish`
-  copies `launch.txt` when it is there.
+  dropped after the rebuild in v2, and where it is dropped today in v1. The runner's clean-up of earlier jobs removes `WORK/kept` whole, under the
+  session lock. `finish` copies `launch.txt` when it is there; for a v2 runtime it takes a session's files from the
+  runner's copy under `WORK/kept` when there is one, and a session folder that holds `left-out.txt` says that the
+  logs were not kept (tests `the_logs_of_a_session_come_from_the_runners_copy_when_there_is_one` and
+  `a_left_out_file_says_the_logs_were_not_kept`, beside `finish`'s own tests).
 - [ ] **Step 4: Run the tests of both crates; all pass.**
 - [ ] **Step 5: Commit** (`menu sessions: rebuild a session folder after its launch`).
 
