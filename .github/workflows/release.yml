@@ -22,10 +22,10 @@ name: Release
 #
 # The publish job runs only for a pushed v* tag, never for a run started by hand, even on a tag ref. It alone has
 # contents: write; GH_TOKEN is set on its last step only, and its checkout keeps no credentials. It runs gate.sh
-# publish first, which refuses unless the tag is v<workspace version>, the version is not 0.0.0 and the FFmpeg build,
-# the menu runtime and the launcher are all verified (T6-R11, MR4-R2), and only then creates a draft release, which
-# only the owner can publish (D1). The workspace version stays 0.0.0 in phase 2, so the job refuses every tag until the
-# first real version (call 7).
+# publish first, which refuses unless the tag is v<workspace version>, the version is not 0.0.0, the FFmpeg build, the
+# menu runtime and the launcher are all verified (T6-R11, MR4-R2) and the sources of the libraries inside mkvmerge.exe
+# are listed, and only then creates a draft release, which only the owner can publish (D1). The workspace version stays
+# 0.0.0 in phase 2, so the job refuses every tag until the first real version (call 7).
 #
 # It runs on a pull request that changes packaging/, the crates, the workspace manifests and lock, the toolchain pin,
 # .cargo/, the licence, this workflow or one of the two it calls, by hand, and for a v* tag (T6-R10, widened by the

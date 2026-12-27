@@ -10,7 +10,10 @@
 # matching and the mismatching cases, none.json (no program hash recorded: the values are printed and the exit status
 # is 0) and half.json (only one recorded: a mismatch, exit 1) are run through the hashes branch too (the review of
 # pull request #21 (X12)).
-# Every other fixture that is not named menu-* is verified.json with one change, and is run through status and
+# verified.json lists one made-up source in mkvtoolnix.library_sources, which only publish reads, and only after the
+# three parts passed. no-library-sources.json is verified.json with null there: status says nothing about it, and
+# publish refuses it (exit 1), after the tag too. Every other manifest there that is not named menu-* is verified.json
+# with one change (and without that list, which it never gets far enough to need), and is run through status and
 # publish: runtime-unverified.json, runtime-stale.json, runtime-rehashed.json and runtime-unbuilt.json give the menu
 # runtime's four reasons; launch-unverified.json and launch-stale.json give the launcher's two; no-launch.json,
 # no-runtime.json, runtime-two-names.json, runtime-other-version.json, runtime-verified-two.json and
@@ -22,16 +25,19 @@
 # names two files (both a broken manifest, exit 2). In the four menu-* fixtures the menu runtime and the launcher are
 # not verified, and publish with menu-none.json refuses at the menu runtime, the first of the two.
 # The remaining cases use manifests this script makes at run time in the temporary folder. One is a copy of the real
-# packaging/tools.json, its three records filled with what the three digest scripts print (and made-up program hashes),
-# run with none of the three digest variables set and ROOT and SOURCES naming an empty folder: every part must come out
-# verified, so each part asks its own script, about this checkout. The others are verified.json with one change made by
-# jq, run through status and publish, all broken manifests: no date (FFmpeg's record, the launcher's), a date of the
-# wrong form, no inputs_sha256, a verified that is no object, a null in verified.files, a version of the wrong form, and
-# a launcher's block missing behind an unverified FFmpeg.
+# packaging/tools.json, its three records filled with what the three digest scripts print (and made-up program hashes)
+# and its library_sources with a made-up list, run with none of the three digest variables set and ROOT and SOURCES
+# naming an empty folder: every part must come out verified, so each part asks its own script, about this checkout. The
+# others are verified.json with one change made by jq. First the broken manifests of the three parts, run through status
+# and publish: no date (FFmpeg's record, the launcher's), a date of the wrong form, no inputs_sha256, a verified that is
+# no object, a null in verified.files, a version of the wrong form, and a launcher's block missing behind an unverified
+# FFmpeg. The last ones change verified.json's list of library sources: empty (refused), no key, no list, and an entry
+# without a name, an https:// url or a sha256 of 64 lower-case hex digits (broken for publish, while status does not
+# look). Behind an unverified FFmpeg the missing key is not looked at.
 # Then packaging/ffmpeg/inputs-digest.sh, packaging/menu-runtime/inputs-digest.sh and
 # packaging/menu-launch/inputs-digest.sh each run twice over the real tree and must print the same 64 hex digits both
 # times.
-# Prints "gate self-test: 66 passed" and exits 0 when every case passes; exits 1 at the first failure.
+# Prints "gate self-test: 98 passed" and exits 0 when every case passes; exits 1 at the first failure.
 # Usage: bash packaging/release/gate-selftest.sh
 set -euo pipefail
 [ "$#" -eq 0 ] || { echo "usage: bash packaging/release/gate-selftest.sh" >&2; exit 2; }
@@ -200,7 +206,10 @@ jq --arg ffmpeg "$(own_digest ffmpeg)" --arg runtime "$(own_digest menu-runtime)
   .menu_runtime.built.files |= with_entries(.value = $c) |
   .menu_runtime.built.verified =
     { date: "2026-01-01", inputs_sha256: $runtime, files: .menu_runtime.built.files } |
-  .menu_launch.verified = { date: "2026-01-01", inputs_sha256: $launch }' "$real" > "$work/real.json"
+  .menu_launch.verified = { date: "2026-01-01", inputs_sha256: $launch } |
+  .mkvtoolnix.library_sources =
+    [{ name: "made-up-library", url: "https://example.invalid/made-up-library-1.0.tar.xz", sha256: $c }]' \
+  "$real" > "$work/real.json"
 mkdir "$work/wrong"
 ffmpeg_digest="" runtime_digest="" launch_digest="" digest_tree="$work/wrong"
 check "$work/real.json" "$(status_is $ok $ok $ok)" 0 status
@@ -228,6 +237,42 @@ m="$(made runtime-odd-version '.menu_runtime.libbluray.version = "1.5.x"')"
 broken "$m" "gate: menu_runtime.libbluray.version in $m is '1.5.x', not a version"
 m="$(made later-part-broken '.ffmpeg.built.verified = null | del(.menu_launch)')"
 broken "$m" "gate: the manifest $m has no menu_launch"
+
+# The sources of the libraries inside mkvmerge.exe: publish's own question, asked once the three parts passed.
+unlisted="refused: the sources of the libraries inside mkvmerge.exe are not listed"
+check no-library-sources.json "$(status_is $ok $ok $ok)" 0 status
+check no-library-sources.json "$unlisted" 1 publish refs/tags/v1.2.3 1.2.3
+check no-library-sources.json "refused: the tag is not v1.2.3" 1 publish refs/tags/v1.2.4 1.2.3
+m="$(made sources-empty '.mkvtoolnix.library_sources = []')"
+check "$m" "$(status_is $ok $ok $ok)" 0 status
+check "$m" "$unlisted" 1 publish refs/tags/v1.2.3 1.2.3
+m="$(made sources-behind-unverified '.ffmpeg.built.verified = null | del(.mkvtoolnix.library_sources)')"
+check "$m" "refused: ffmpeg: $never" 1 publish refs/tags/v1.2.3 1.2.3
+# unreadable <name> <jq filter> <what the gate says, before and after the manifest's path>: broken for publish alone.
+unreadable() {
+  m="$(made "$1" "$2")"
+  check "$m" "$(status_is $ok $ok $ok)" 0 status
+  check "$m" "gate: $3 $m $4" 2 publish refs/tags/v1.2.3 1.2.3
+}
+unreadable sources-no-key 'del(.mkvtoolnix.library_sources)' "the manifest" "has no mkvtoolnix.library_sources"
+unreadable sources-no-list '.mkvtoolnix.library_sources = "none"' "mkvtoolnix.library_sources in" \
+  "is neither null nor a list"
+# bad_entry <name> <jq filter over the list> <the entry's index>
+bad_entry() {
+  unreadable "$1" ".mkvtoolnix.library_sources |= ($2)" "mkvtoolnix.library_sources[$3] in" \
+    "lacks a name, an https:// url or a sha256 of 64 lower-case hex digits"
+}
+bad_entry sources-no-object '["made-up-library"]' 0
+bad_entry sources-no-name 'del(.[0].name)' 0
+bad_entry sources-empty-name '.[0].name = ""' 0
+bad_entry sources-odd-name '.[0].name = 1' 0
+bad_entry sources-no-url 'del(.[0].url)' 0
+bad_entry sources-plain-url '.[0].url = "http://example.invalid/made-up-library-1.0.tar.xz"' 0
+bad_entry sources-no-sha 'del(.[0].sha256)' 0
+bad_entry sources-short-sha '.[0].sha256 = "ab"' 0
+bad_entry sources-upper-sha '.[0].sha256 = ("A" * 64)' 0
+bad_entry sources-sha-newline '.[0].sha256 += "\n"' 0
+bad_entry sources-second-entry '. + [{ name: "another-made-up-library" }]' 1
 
 # Each inputs digest, FFmpeg's, the menu runtime's and the launcher's, is 64 hex digits and the same on a second run.
 for digest in ffmpeg/inputs-digest.sh menu-runtime/inputs-digest.sh menu-launch/inputs-digest.sh; do
