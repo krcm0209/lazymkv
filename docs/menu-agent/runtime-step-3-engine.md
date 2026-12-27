@@ -88,7 +88,8 @@ The owner approved the plan on 2026-12-27 with all five recommended answers.
    costs every later map until the user acts. The question named one command, `lazymkvctl menu-remove`, as the way out.
    **As built that command alone does not always end it.** When the launcher itself cannot walk the folder (its known
    limit B-I1), its removal is refused too. The command's sentence then says to delete the menu work folder as an
-   administrator and to run the command again (MR3-E19).
+   administrator and to run the command again (MR3-E19). How to do that safely has not been tried, so `agent-harness.md`
+   gives no command for it yet and says to turn the mode off and report the case.
 5. **Which Java 8 plays the menus on a machine that has two.** The design took the registry's entry before `PATH`.
    Recommended: the newest update wins. The other answer: the registry stays first. **Answer: as recommended.** A Java
    named in `tool_paths.java` still wins over all. The cost: installing a newer Java 8 changes which one plays the
@@ -100,7 +101,8 @@ Java 8 runtime names that home.
 
 ## The plan's rulings (MR3-R1 to MR3-R28)
 
-As built. None of them is the owner's beyond the five answers above.
+As built. None of them is the owner's beyond the five answers above. **"Changed"** after a ruling's name says that the
+text the owner approved was another one: see "What changed in the plan after it was approved", after this list.
 
 **Names and forms**
 
@@ -116,24 +118,26 @@ As built. None of them is the owner's beyond the five answers above.
 
 **The engine**
 
-- **MR3-R4 (the lookup).** A file named in settings wins and is taken as given. The one beside the engine is refused
-  when its folder, or anything in it, is a link, can be written by the user or cannot be read. Cost: each path is judged
-  alone, not the folders above it, as for the other programs.
+- **MR3-R4 (the lookup), changed.** A file named in settings wins and is taken as given. The one beside the engine is
+  refused when its folder, or anything in it, is a link, can be written by the user or cannot be read. Cost: each path
+  is judged alone, not the folders above it, as for the other programs.
 - **MR3-R5 (what the gate reads).** The gate reads the runtime file for its form and its names only. The hashes are the
   runner's check before every session, and the self-test's. Cost: a changed file is seen by the runner and not earlier.
 - **MR3-R6 (the gate's order and sentences).** The order is in `agent-harness.md`. Two cases got a sentence that the
   design did not have: a runtime beside the engine that the user can write, and an access entry that could not be set.
   Cost: two more lines to document.
-- **MR3-R7 (the Java lookup).** The setting is the only candidate when it is set. Otherwise the registry's two entries
-  for Java 8 and every folder of `PATH` are judged, and the highest update wins. A Java is judged by its files: the
-  version by the text file `release`, 64-bit by the header of `jvm.dll`. Nothing is started, and who built it is not
-  looked at. On `PATH` a Java counts only when the user can write none of its folders and files. Cost: a Java 8 without
-  a `release` file is taken only when the registry names it.
-- **MR3-R8 (paths).** The runtime's folder and Java's home are handed on as their real paths, since the launcher refuses
-  a path through a link; the runner makes the menu work folder's path real. A path is refused when it has a letter
-  outside ASCII, when it has a `;`, or when it is too long: more than 100 characters for the menu work folder, 200 for
-  the other two and for a session's folder. Cost: a user whose account name has such a letter, or is very long, gets no
-  maps. The three bounds are the plan's guess at what leaves room under Windows' limit.
+- **MR3-R7 (the Java lookup), changed.** The setting is the only candidate when it is set. Otherwise the registry's two
+  entries for Java 8 and every folder of `PATH` are judged, and the highest update wins. A Java is judged by its files:
+  the version by the text file `release`, 64-bit by the header of `jvm.dll`. Nothing is started, and who built it is not
+  looked at. On `PATH` a Java counts only when the user can write nothing that decides which Java runs: the program, the
+  home, its `bin` and `bin\server`, `jvm.dll`, and the `release` file with its folder. Cost: a Java 8 without a
+  `release` file is taken only when the registry names it.
+- **MR3-R8 (paths), changed.** The runtime's folder and Java's home are handed on as their real paths, since the
+  launcher refuses a path through a link; the runner makes the menu work folder's path real. A path is refused when it
+  has a letter outside ASCII, when it has a `;`, or when it is too long: more than 100 characters for the menu work
+  folder, 200 for the other two and for a session's folder. One that is not valid text is refused too (MR3-E1). Cost: a
+  user whose account name has such a letter, or is very long, gets no maps. The three bounds are the plan's guess at
+  what leaves room under Windows' limit.
 - **MR3-R9 (the plan file).** Four new keys, `launcher`, `java_home`, `java_version` and `menu_work`, all null for the
   first form. The design had foreseen one. Cost: a plan that an older engine left in a job's folder is refused.
 - **MR3-R10 (the access entry).** One entry on the `menu-runtime` folder beside the engine: read and run, for the
@@ -147,41 +151,42 @@ As built. None of them is the owner's beyond the five answers above.
   and has no `left_out=` counts. It is ended after 60 seconds. Cost: about one more process start a job.
 - **MR3-R12 (the launcher's arguments).** Those of step 2's proof; the four limits on memory and space keep the
   launcher's defaults. Cost: none known.
-- **MR3-R13 (the whole last line is kept).** It goes into the session's folder as `launch.txt` and is copied into the
-  run's folder at the end. A line with `left_out=` is a test build's and is refused. With `ran=1` the session ran, since
-  the launcher failed only after the program had ended, except when `program_rc` is 66, which says that Java did not
-  start. Cost: one more small file a session.
-- **MR3-R14 (a busy launcher).** It is started again every second for at most 30 seconds. Cost: something that keeps the
-  user's lock longer costs that job its map.
-- **MR3-R15 (the rebuild).** After every launch lazymkv copies the few files it keeps, deletes the session's folder and
-  puts the copy in its place. The session is written into `uncleaned.txt` before its folder is made, so a runner that is
-  ended in between leaves a name, and the next session deletes that folder first. Cost: question 4; and a session's
-  `state` folder and the driver's cache are gone afterwards.
+- **MR3-R13 (the whole last line is kept), changed.** It goes into the session's folder as `launch.txt` and is copied
+  into the run's folder at the end. A line with `left_out=` is a test build's and is refused. With `ran=1` the session
+  ran, since the launcher failed only after the program had ended, except when `program_rc` is 66, which says that Java
+  did not start. Cost: one more small file a session.
+- **MR3-R14 (a busy launcher), changed.** It is started again every second for at most 30 seconds. Cost: something that
+  keeps the user's lock longer costs that job its map.
+- **MR3-R15 (the rebuild), changed.** After every launch lazymkv copies the few files it keeps, deletes the session's
+  folder and puts the copy in its place. The session is written into `uncleaned.txt` before its folder is made, so a
+  runner that is ended in between leaves a name, and the next session deletes that folder first. Cost: question 4; and a
+  session's `state` folder and the driver's cache are gone afterwards.
 - **MR3-R16 (after `revoke=failed`).** The launcher could not take its grants back. The rebuild is the deletion that its
   notes ask for. Cost: none beyond MR3-R15.
-- **MR3-R17 (180 seconds).** The launcher gets 180 seconds outside its own cap, where a launcher of the first form gets
-  60. Cost: a stuck launcher holds a role two minutes longer. The number is a guess until the Windows machine's sessions
-  are measured (see "What was not proven").
+- **MR3-R17 (180 seconds), changed.** The launcher gets 180 seconds outside its own cap; a launcher of the first form
+  gets 60 seconds. The wait after a role that was ended in a session is the session's seconds and 270 more. Cost: a
+  stuck launcher holds a role two minutes longer. The number is a guess until the Windows machine's sessions are
+  measured (see "What was not proven").
 - **MR3-R18 (the runner's lock).** It stays `run\session.lock`, now in the menu work folder. Cost: none known.
-- **MR3-R19 (the state file).** Three new keys and a new form. What the command trusts may not stand in the agent's work
-  folder, and these three places and the programs' folder joined that rule. Cost: a state file of the first form is
-  refused; none lives longer than its run.
+- **MR3-R19 (the state file), changed.** Three new keys and a new form. What the command trusts may not stand in the
+  agent's work folder, and these three places and the programs' folder joined that rule. Cost: a state file of the first
+  form is refused; none lives longer than its run.
 - **MR3-R20 (a map's `made` block).** It gets libbluray's version from the runtime file, and Java's from the plan file,
   where the engine wrote what it read. The design said the runner reads Java's version, but the session's log does not
   hold it. Cost: the map shows what the file `release` says, not what the running Java reported.
 
 **The command, the tools, the tests and the documents**
 
-- **MR3-R21 (the self-test's rows).** They only read, and all pass while the mode is off. Cost: step 4's smoke run must
-  read a row's path and detail, since a pass alone says nothing there.
-- **MR3-R22 (`lazymkvctl menu-remove`).** It works without the engine and refuses raised rights, since it deletes a
-  folder that the user can write. It leaves the runs' folders and the access entry. Cost: a user at a raised prompt has
-  to open an ordinary one.
+- **MR3-R21 (the self-test's rows), changed.** They only read, and all pass while the mode is off. Cost: step 4's smoke
+  run must read a row's path and detail, since a pass alone says nothing there.
+- **MR3-R22 (`lazymkvctl menu-remove`), changed.** It works without the engine and refuses raised rights, since it
+  deletes a folder that the user can write. It leaves the runs' folders and the access entry. Cost: a user at a raised
+  prompt has to open an ordinary one.
 - **MR3-R23 (the developer's verbs).** `replay`, `bind` and `run` take `--launcher`, `--menu-work` and `--java-home`. A
   replay's lines name the launcher's cause, exit, memory and station. Cost: three more options.
 - **MR3-R24 (the stand-in).** It answers in the launcher's three forms. Cost: a change of the launcher's answers must be
   made there too.
-- **MR3-R25 (the launcher is unchanged).** Its inputs' digest is `main`'s, before and after this step:
+- **MR3-R25 (the launcher is unchanged), changed.** Its inputs' digest is `main`'s, before and after this step:
   `ce18a56e8381a299b4abbf16cf4d63b1fd8bc37bd89603ad74d164b157ec9123`. It is another value than step 2's proof has,
   because pull request 84 moved the crate `windows-sys` on `main`; a launcher with this digest has not been run on the
   Windows machine yet (the launcher's notes say so). Names that the launcher owns are repeated here and held equal by
@@ -191,6 +196,48 @@ As built. None of them is the owner's beyond the five answers above.
 - **MR3-R27 (no drawing).** None was added. Cost: none.
 - **MR3-R28 (Temurin 8).** Until the first disc has been replayed with it on the Windows machine, the documents say
   "Java 8, 64-bit" and name no build. Cost: one more sitting there.
+
+## What changed in the plan after it was approved
+
+The owner approved the plan as it stood in this branch's commit `8878c127`. The table holds the places where what was
+built is not what that text said, or where that text said less than the owner needs to know. Smaller points follow it.
+The owner has not ruled on any of them.
+
+| Place | What the approved text said | What was built | Why |
+|---|---|---|---|
+| MR3-R4: the runtime beside the engine | It is skipped when the user can write one of four things: the folder, the runtime file, a file it names, the folder `java` | It is refused with a line of its own. Everything below the folder is looked at, and a link there refuses it too (MR3-E15) | MR3-R6 and the gate's table of the same text already gave the case that line. Windows passes the access entry on through a link, and a list of places can miss one |
+| MR3-R7: a Java on `PATH` | The user must not be able to write its `bin` folder and the program | Java's home, `bin\server`, `jvm.dll` and the `release` file with its folder are held to that too, and the `PATH` folder is made a real path first | A program without raised rights could else choose which Java plays the menus |
+| MR3-R8: paths | A path is refused for a letter outside ASCII, a `;` or its length | A path that is not valid text is refused too, with a sentence of its own (MR3-E1) | Turned into text it would name another folder |
+| MR3-R13: whether a session ran | With `ran=1` it ran, whatever the cause | Not when `program_rc` is 66 | 66 says that Java did not start, so no menu was played |
+| MR3-R13: `launch.txt` | The launcher's line is written into the session's folder | Not for a session that left a process running (MR3-E7) | That process may hold the folder, so it is not touched |
+| MR3-R15: the list `uncleaned.txt` | A session is written there when its folder could not be deleted, or when it left a process | It is written there before its folder is made, and taken out after a good rebuild. When the list cannot be written, or holds a line that is no session's name, no session is played (MR3-E4) | A runner that is ended in between would leave a folder that nothing names |
+| MR3-R15: which files are kept | Every `.png` of the session's folder, by the text of Task 4, where the ruling said only the converted ones. A file that is not plain is left out without a word | Only the pictures that lazymkv converted (MR3-E5). A file that is refused is named in `left-out.txt`, the run says that not all logs were kept, and that job's session folders stay (MR3-E6) | A disc's program can write a picture of its own, and a log must not go missing in silence |
+| MR3-R15: when the copy fails | The session is written into `uncleaned.txt`, so the next session deletes its folder. That its logs go too is not said | The same. The logs are lost, and the job's record does not say so (MR3-E8) | To count these as "not kept" would leave a job's folders behind after every command that is ended at its time stop |
+| MR3-R14 and MR3-R17: the tries at a busy launcher, and the wait after a role | 30 tries, one a second. The wait is the session's seconds and 240 more | The tries also end 30 seconds after the first (MR3-E2). The wait is 270 more | The tries can put the launch off by 30 seconds, which the wait has to cover; a number of launches alone can take longer |
+| MR3-R19: what may not stand in an agent's work folder | The launcher, the programs' folder, the menu work folder and Java's home | The same, and a link in the work folder counts as inside it wherever it leads. The work folder may not lie inside Java's home either (MR3-E13) | The agent could turn such a link |
+| MR3-R21: the self-test's rows | `menu_runtime`, `menu_launcher` and `menu_java` do not look at the three paths. For a runtime file of the first form only the launcher's row says `not needed` | They hold the runtime's folder, the menu work folder and Java's folder to the gate's rules, so they can fail with those reasons too. For a file of the first form `menu_java` passes as not needed, and so does `menu_access` when no setting names the file (MR3-E18) | With an account name outside ASCII every row would pass while every job is refused. A file of the first form names its own Java |
+| The line of a failed first session | The launcher's own last words, or `no line` | For a session that was refused, the refusal's own sentence (MR3-E12) | It tells a test build, a folder that could not be cleared and a launcher that did not start apart |
+| Question 4 and MR3-R22: the way out | One command, `lazymkvctl menu-remove`, ends the state in which a session's folder cannot be removed | When the launcher cannot walk the folder, the command is refused, and its sentence says to delete the menu work folder as an administrator and to run it again (MR3-E19). How to do that safely has not been tried | In the case of its known limit B-I1 the launcher refuses its removal as well as every launch. The approved text named only the launches |
+| MR3-R25: the launcher's digest | `74064ab91460e912f12438f5863962ac196274d3b5464e494b30e3c2bce74e60` | `main`'s, `ce18a56e8381a299b4abbf16cf4d63b1fd8bc37bd89603ad74d164b157ec9123` | Pull request 84 moved the crate `windows-sys` on `main` meanwhile. The rule itself stands: this step changes nothing that the digest covers |
+
+Smaller points that the approved text left open or put a little differently:
+
+- the session folder of a test build of the launcher is deleted (MR3-E3), and a deletion, a move and a read are tried
+  ten times (MR3-E9);
+- `kept` is emptied under the session lock (MR3-E10), and the runner makes the folder `disc` (MR3-E11);
+- a program in `tool_paths.java` that belongs to no Java folder has a sentence (MR3-E14);
+- the runtime's real path is worked out once (MR3-E16), and the engine's start does not wait for the access entry
+  (MR3-E17);
+- an argument after `menu-remove` gives an argument error and not the usage text, and a work folder that the command
+  made itself goes again when the launcher refuses (MR3-E19);
+- three new sentences: `the work folder could not be written` (a session),
+  `the launcher, Java's folder and the menu work folder must be absolute paths` (the bound command), and
+  `the folder <path> cannot be used: its path cannot be read` (`menu-remove`);
+- the developer's verbs tell a usage error from a refusal and make the folders real paths (MR3-E20), and `menu run`
+  leaves a map's Java version empty (MR3-E21).
+
+The plan's lines of the stand-in's answers, and some tests' names, waits and expectations, were corrected too, most of
+them after the launcher's source; nothing outside the tests depends on them (MR3-E22).
 
 ## Rulings made while building (MR3-E1 to MR3-E22), not yet ruled on by the owner
 
@@ -234,7 +281,7 @@ As built. None of them is the owner's beyond the five answers above.
 - **MR3-E11 (the folder `disc`).** The runner makes `disc` in a new menu work folder. Why: the disc tree's maker expects
   it to be there. Cost: none.
 - **MR3-E12 (the words of a failed first session).** The line says the launcher's own last words, or `no line`, or, for
-  a session that was refused before the launch, the refusal's sentence. A cancel during the set-up is recorded as the
+  a session that was refused, the refusal's sentence. A cancel during the set-up is recorded as the
   launcher's failure. Why: the cause is what a report needs; a cancelled job writes no line at all. Cost: the end record
   of a cancelled run names the wrong cause.
 - **MR3-E13 (links in the agent's work folder).** Every trusted path is looked at as it is spelled and as it resolves. A
@@ -265,9 +312,9 @@ As built. None of them is the owner's beyond the five answers above.
 
 - **MR3-E19 (`menu-remove`).** When the launcher's removal failed, the sentence names the way out: delete the folder as
   an administrator, then run the command again. The command makes the menu work folder when it is gone, because the
-  launcher needs it, and takes an empty one away again when it is refused. It looks at the launcher's locks and not at
-  the runner's. Why: question 4 promised a way out, and in that case the command alone is none. Cost: a user who runs it
-  between two sessions of a job costs that job its map; the document says to run it while no job is running.
+  launcher needs it, and takes the one it made away again when the launcher refuses. It looks at the launcher's locks
+  and not at the runner's. Why: question 4 promised a way out, and in that case the command alone is none. Cost: a user
+  who runs it between two sessions of a job costs that job its map; the document says to run it while no job is running.
 - **MR3-E20 (the verbs' faults).** Some of the three options without the others is an error of the command line. A file
   of the wrong form for the options is a refusal of the verb. The folders are made real paths; their length is left to
   the launcher. Why: a developer may want to see the launcher's own refusal. Cost: none.
@@ -328,10 +375,16 @@ The whole workspace was not run there at the end; CI does that. The code for Win
 - a first session that the launcher fails names the launcher's cause;
 - a tree without a runtime says that none was found.
 
-**CI.** The pushed commits were built and tested on Ubuntu and on Windows; the macOS job got no machine to run on. The
-tests that need Windows ran and passed there: the access entry on real folders (what the list held before stays, a
-second try adds no second entry), a text value of the machine's registry, and links below the runtime's folder. The
-counts are recorded here when the pull request's last run has ended.
+**CI.** What had run when this was written:
+
+- **Up to the engine's gate** (the runner, the bound command, the Java lookup, the access entry, the gate): Ubuntu and
+  Windows passed whole. The tests that need Windows ran there: the access entry on real folders (what the list held
+  before stays, a second try adds no second entry), a text value of the machine's registry, and links below the
+  runtime's folder.
+- **With the self-test's rows and `lazymkvctl menu-remove`:** Ubuntu and macOS passed. The Windows job had not ended.
+- **The developer's verbs, the whole-job tests and the merge of `main` that came last:** no run yet.
+
+The counts are recorded here when the pull request's last run has ended.
 
 **What must not have moved.** The launcher's inputs' digest is the one in MR3-R25, and nothing differs from `main` under
 `crates/menu-launch`, `packaging` and `.github`, nor in the root `Cargo.toml` and `Cargo.lock`.
@@ -357,6 +410,9 @@ counts are recorded here when the pull request's last run has ended.
   (no right to delete the folder), and not tried.
 - **A folder with an access list made to resist deletion** was not tried. It is one of the four tries that step 2 left
   for a Windows machine before a release.
+- **How an administrator deletes the menu work folder safely.** A disc's program may have left links in it. That
+  `rmdir /s /q` removes such a link and not what it points to was not tried, and Microsoft's page of the command does
+  not say it. `agent-harness.md` therefore names no command.
 - **One sentence has no test:** `the menu runtime's folder cannot be used: its path cannot be read`, as the developer's
   verbs say it.
 
@@ -392,7 +448,9 @@ counts are recorded here when the pull request's last run has ended.
   machine (MR3-R25).
 - **The four tries on a Windows machine before a release.** The rebuild answers two of them from the caller's side: what
   a program leaves, and a folder that cannot be deleted. Still to be tried is whether a folder that takes its owner's
-  rights away can be deleted after its access list has been taken back.
+  rights away can be deleted after its access list has been taken back. With it goes one more try: which command deletes
+  the menu work folder as an administrator and leaves what a link in it points to alone. Its result goes into
+  `agent-harness.md`, "Taking the mode's set-up away".
 - **For the installer of phase 5.** The launcher's folder must not be writable by the user. The uninstaller calls
   `lazymkvctl menu-remove` as the user, not raised, and before it deletes the programs. The user's lock file lies
   outside the menu work folder.
@@ -402,7 +460,7 @@ counts are recorded here when the pull request's last run has ended.
 ## Open with the owner
 
 - The rulings MR3-R1 to MR3-R28, beyond the five answers, and MR3-E1 to MR3-E22.
-- Of these, three change what the approved plan said or promised: the way out of question 4 (MR3-E19), the lost logs
-  left as built (MR3-E8), and the walk through the whole runtime folder (MR3-E15).
+- Before all others, the places where what was built is not what the owner approved: "What changed in the plan after it
+  was approved".
 - What step 2 left open: its rulings, whether the launcher's known limits are mended now or with its next change, and
   the other twelve discs with the changed launcher.

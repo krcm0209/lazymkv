@@ -49,7 +49,11 @@ Read these ten points first. Each is true of the code as built.
      until then you name your own runtime file in `tool_paths.menu_runtime`; a file named there is always used in
      place of the one beside the engine. Without either no map is made.
    - **For a runtime file of the second form**, also lazymkv's launcher `lazymkv-menu-launch` beside the engine, and a
-     Java 8 (point 9).
+     Java 8 (point 9). When you name such a file yourself, its folder also needs one access entry, which you set by
+     hand: without it the first session of every job fails. The command is under
+     ["What the mode leaves on your machine"](#what-the-mode-leaves-on-your-machine). Where the launcher, the driver and
+     the two Java archives come from is told in
+     [CONTRIBUTING.md](../../CONTRIBUTING.md#run-the-engine-from-a-source-build) ("Agent mode from a source build").
    - **A user signed in at the desktop**, and the engine running as that same account, in that same sign-in session.
    - **A desktop that does not itself run with raised rights.** Where the desktop's own program has them (the built-in
      Administrator account, or a machine with User Account Control turned off), the start is refused every time.
@@ -72,9 +76,10 @@ Read these ten points first. Each is true of the code as built.
    own installer and leave its folder as the installer proposes. When `tool_paths.java` names a Java, that one is taken,
    and no other is looked for. Otherwise lazymkv looks at the Java 8 that the machine's registry names, and then at the
    folders of `PATH`; the highest update wins, and of two equal ones the one found first. A Java on `PATH` counts only
-   when an ordinary user can change none of its folders and files. **Restart the engine after you install Java**: its
-   `PATH` is the one it was started with. lazymkv reads only Java's files and does not start it to ask its version. A
-   Java that the ripping program uses need not be the one the menus use.
+   when an ordinary user can change nothing that decides which Java runs: the Java program, Java's home folder with its
+   `bin`, `bin\server` and `jvm.dll`, and the file `release` with the folder it is in. **Restart the engine after you
+   install Java**: its `PATH` is the one it was started with. lazymkv reads only Java's files and does not start it to
+   ask its version. A Java that the ripping program uses need not be the one the menus use.
 10. **A disc's program can fill the drive for a short time.** The contained program may write files, and nothing stops a
     single large write. The launcher starts no session with less than 4 GiB free on that drive, looks again while the
     program runs, and ends it when less is left. The space comes back when the session's folder is deleted, right after
@@ -95,9 +100,9 @@ second column.
 | `menu map: not made: the menu runtime file cannot be read: <sentence>` | The runtime file, named or beside the engine, is not there, is not of its form or holds something that is refused; the sentence says what | Mend the file; the sentences are in `docs/menu-agent/menu-command.md` ("The sentences of a file that does not read") |
 | `menu map: not made: <program> is not beside the engine`, with `lazymkv-menu-run`, `lazymkv-menu` or `lazymkv-ocr`, and with a runtime file of the second form also `lazymkv-menu-launch` | That program's file is not in the engine's folder | Put the programs of a release (or of a source build) in the engine's folder; no release holds the launcher yet, `CONTRIBUTING.md` says how to build it |
 | `menu map: not made: <program> can be changed without administrator rights`, with the same names | An ordinary user can write the file or its folder, so a program started for you could be swapped | Make the engine's folder writable only by administrators (`scripts/engine-task.ps1` shows the access list) |
-| `menu map: not made: no Java 8 was found: no Java was found` | No setting, registry entry or `PATH` folder names a Java. One on `PATH` that an ordinary user can change is passed over | Install a 64-bit Java 8 and restart the engine, or name one in `tool_paths.java` |
-| `menu map: not made: no Java 8 was found: found Java <version>` | The Java that was looked at first is not a Java 8 | The same |
-| `menu map: not made: no Java 8 was found: the Java 8 found is not 64-bit` | It is a 32-bit Java 8 | Install the 64-bit one and restart the engine |
+| `menu map: not made: no Java 8 was found: no Java was found` | `tool_paths.java` names a file that is not there: when it is set, no other Java is looked for. Or it is not set, and neither the registry nor a `PATH` folder names a Java; one on `PATH` that an ordinary user can change is passed over | When the setting is set, correct it or empty it. Else install a 64-bit Java 8 and restart the engine, or name one in `tool_paths.java` |
+| `menu map: not made: no Java 8 was found: found Java <version>` | The Java that was looked at first is not a Java 8. When `tool_paths.java` is set, that is the Java it names, and no other is looked for | When the setting is set, name a Java 8 in it or empty it. Else install a 64-bit Java 8 and restart the engine |
+| `menu map: not made: no Java 8 was found: the Java 8 found is not 64-bit` | It is a 32-bit Java 8 | When `tool_paths.java` names it, name a 64-bit one there or empty the setting. Else install the 64-bit one and restart the engine |
 | `menu map: not made: no Java 8 was found: the Java found does not say its version` | Its folder has no `release` file that names a version, or the setting names a program that belongs to no Java folder | Name the Java program inside a Java 8's own `bin` folder, or empty `tool_paths.java` |
 | `menu map: not made: the menu runtime's folder cannot be used: <problem>` | The launcher would refuse the folder's path, or could not reach it. `<problem>` is `its path has a letter outside ASCII`, `its path has a semicolon`, `its path is too long` (more than 200 characters) or `its path cannot be read` | Put the runtime in another folder |
 | `menu map: not made: Java's folder cannot be used: <problem>` | The same for Java's folder, with the same bound | Name another Java 8 in `tool_paths.java` |
@@ -105,7 +110,7 @@ second column.
 | `menu map: not made: the agent command is refused: <sentence>` | `menu_agent_command` fails its check; the sentence says how | Mend the command; the sentences are in `docs/menu-agent/menu-command.md` ("Every fixed sentence a run can end with") |
 | `menu map: not made: the user's own folder is not known (LOCALAPPDATA is not set where the engine runs)` | The engine has no usable `LOCALAPPDATA`, so it cannot place the run's folder | Run the engine as the signed-in user's own account |
 | `menu map: not made: the user's folder already holds a run for this job` | `%LOCALAPPDATA%\lazymkv\menu-agent\<job>` is there without the engine's mark of it; nothing was started | Look at the folder and remove it by hand; the job's next try goes through the checks again |
-| `menu map: not made: the menu runtime's folder could not be opened to the container (Windows error <n>)` | The one access entry on the `menu-runtime` folder beside the engine is not there, and the engine could not look at the folder's access list or add the entry. `<n>` is 0 when Windows gave no number | Run the engine by the task of `scripts/engine-task.ps1`, which gives it raised rights; check who may change the folder's access list |
+| `menu map: not made: the menu runtime's folder could not be opened to the container (Windows error <n>)` | The one access entry on the `menu-runtime` folder beside the engine is not there, and the engine could not look at the folder's access list or add the entry. `<n>` is 0 when Windows gave no number | Start the engine from an elevated PowerShell, as the README says ("Getting started", step 3); check who may change the folder's access list |
 | `menu map: not made: the job folder cannot be written` | The mark, the plan file or the map could not be written into the job's folder | Check the disk and the folder's access |
 | `menu map: waiting for another job's agent run` | Another job's run is going; this job waits for it. Written once | Nothing |
 | `menu map: variables not handed on: <names>` | Names of `menu_agent_env` that were left out, names only: empty, with `=` or a NUL, starting with `LAZYMKV_`, `PATH` or `NoDefaultCurrentDirectoryInExePath`, repeated, not set in the engine's environment, or past the 32nd | Set the variable where the engine runs and restart the engine, or mend the name |
@@ -121,7 +126,7 @@ second column.
 | `menu map: not made: set-up: the container profile could not be made (call=<name> error=<n>)` | The launcher could not set up the container a menu is played in; it names the Windows call and its error | The names are in `docs/menu-agent/runtime-step-2-launcher.md` ("The words of `call=`") |
 | `menu map: not made: set-up: the launcher was busy` | Another launch of the same user went on for 30 seconds | Nothing; a developer's own replay may be running |
 | `menu map: not made: set-up: the launcher gave no answer` | The launcher did not start, was ended after 60 seconds, or answered something else | Check that `lazymkv-menu-launch` beside the engine is the release's own |
-| `menu map: not made: first-session: the menu runtime did not play a first session (<cause>)` | The first session of the disc did not count, and no agent was started. `<cause>` is the launcher's own last words, such as `cause=setup rc=70 call=CreateProcessAsUserW error=267`, or `no line`, or a sentence. A runtime file of the first form gives the line without the parentheses | See "The cause of a failed first session" in `docs/menu-agent/menu-command.md`. With `(a session's folder could not be removed)` see "Taking the mode's set-up away" below |
+| `menu map: not made: first-session: the menu runtime did not play a first session (<cause>)` | The first session of the disc did not count, and no agent was started. `<cause>` is the launcher's own last words, such as `cause=setup rc=70 call=CreateProcessAsUserW error=267`, or `no line`, or a sentence. A runtime file of the first form gives the line without the parentheses | On a runtime folder that you named yourself, first check the access entry: a missing one is one cause ("What the mode leaves on your machine" below). See "The cause of a failed first session" in `docs/menu-agent/menu-command.md`. With `(a session's folder could not be removed)` see "Taking the mode's set-up away" below |
 | `menu map: not made: <stage>: <reason>` | The runner or the run failed at that stage with that fixed sentence, for example `plan: another agent run is going`, `runtime: the runtime's files changed` or `explore: cancelled`. A refusal of the runner before it made a folder shows the same way | Look at the run's folder (`output.txt` and `output.err.txt` of each role) when the stage is a stage of the run; a `plan` or `rights` refusal made no folder, so mend what the sentence says. The sentences are in `docs/menu-agent/menu-command.md` |
 | `menu map: not made: the run left no end record` | The runner ended without writing its end record, or the record cannot be read | Look at the run's folder and check that the runner's programs are intact |
 | `menu map: not made: the run's map does not read: <problem>` | The run ended well but its map file is missing, too large or not a map; the problem is the first the reader found | Report it with the map; no map is used |
@@ -153,7 +158,7 @@ have no row here, although a job needs them.
 |---|---|---|
 | `menu_runtime` | `found, files unchanged` | the reasons of the table above for the runtime file and its folder, and `the runtime's files changed`: a file is missing or has another hash |
 | `menu_launcher` | `beside the engine` | `lazymkv-menu-launch is not beside the engine`, `lazymkv-menu-launch can be changed without administrator rights`, the reasons for the menu work folder, and the one for a user's own folder that is not known |
-| `menu_access` | `the entry is there`, `not set by lazymkv for a runtime named in settings`, `not checked on this system` | `missing; the next job with the mode on sets it, and so does a restart of the engine`, `cannot be read (Windows error <n>)` |
+| `menu_access` | `the entry is there`, `not set by lazymkv for a runtime named in settings`, `not checked on this system` | `missing; the next job with the mode on sets it, and so does a restart of the engine`, `cannot be read (Windows error <n>)`, `the menu runtime's folder cannot be used: its path cannot be read` |
 | `menu_java` | `Java <version>`, with Java's folder as the row's path | the four sentences of `no Java 8 was found` and those for Java's folder |
 
 With a runtime file of the first form `menu_launcher` and `menu_java` pass with
@@ -364,22 +369,51 @@ started anew.
 
 ## What the mode leaves on your machine
 
-With a runtime file of the second form the mode keeps these between jobs. All but the last are the signed-in user's own.
+With a runtime file of the second form the mode leaves these between jobs. All but the entry on the `menu-runtime`
+folder are made with the signed-in user's ordinary rights.
 
 | What | Where | Who makes it |
 |---|---|---|
-| The menu work folder: the disc trees and the sessions while a job runs, two lock files, and `uncleaned.txt` when a session's folder could not be deleted | `%LOCALAPPDATA%\lazymkv\menu-work` | the runner, at the first job |
+| The menu work folder. While a job runs it holds the disc tree and the sessions; between jobs two lock files, and what a job could not clear away (below) | `%LOCALAPPDATA%\lazymkv\menu-work` | the runner, at the first job |
 | The container profile `lazymkv.menu`, one name for every release | Windows' own list of profiles for the user, with a folder and a registry key | the launcher, asked by the runner at each job |
 | The launcher's lock file, empty | `%LOCALAPPDATA%\lazymkv-menu-launch.lock` | the launcher |
 | The runs' folders (point 8) | `%LOCALAPPDATA%\lazymkv\menu-agent` | the runner |
 | One access entry, read and run, for the container | the `menu-runtime` folder beside the engine | the engine, at its start and before a job |
+| At most two access entries, one for the user and one for the container | a window station, the Windows object that holds a sign-in's desktops, when another program of yours had one open and the launcher joined it | the launcher; they go when that window station ends |
+
+**What a job can leave in the menu work folder**, and until when:
+
+- **A job's session folders**, under `run`: when not all of its logs could be kept, when a session left a process
+  running, or when it could not be read whether one did. The same goes for a disc tree, under `disc`, that could not be
+  removed. No later job clears these away, except a session that is in the list of the next point.
+- **`uncleaned.txt`**, the list of the sessions whose folder may still hold what a disc's program made: the folder could
+  not be copied or deleted, the session left a process running, or the runner was ended in the middle. The next session,
+  of any job, first deletes those folders; while one of them cannot be deleted no session is played.
+- **A copy of a session's logs and pictures**, under `kept`: when the session's own folder could not be deleted or
+  replaced. The next job removes it.
+- **The disc tree and the sessions of a job that was cut short**, because the runner was ended or the machine stopped.
+  The next job removes them.
+
+`lazymkvctl menu-remove` (below) takes the whole folder away.
 
 The access entry is the one change that the engine, which has raised rights, makes for this mode outside lazymkv's own
 data. Windows passes it on to every folder and file below, except where an access list is protected against that. It is
 added only to the folder beside the engine, and only when that runtime is used. **On the folder of a runtime of the
 second form that you name yourself you set it**, since lazymkv does not change a folder of your own. Without it the
 first session fails, unless the folder is one that Windows opens to every container, as it does the Program Files
-folders. The identity to name is the `sid=` that `lazymkv-menu-launch --setup --work DIR` prints:
+folders.
+
+To set it, first ask the launcher for the container's identity, with `lazymkv-menu-launch --setup --work DIR`. `DIR`
+must be a folder that is there already; give the menu work folder. In an ordinary Command Prompt of the user the mode
+runs for, in the engine's folder (when the first line says that the folder exists, go on):
+
+```text
+mkdir "%LOCALAPPDATA%\lazymkv\menu-work"
+lazymkv-menu-launch --setup --work "%LOCALAPPDATA%\lazymkv\menu-work"
+```
+
+This is the set-up that every job asks for too. The identity is the word after `sid=` in the line it prints. Then, in an
+elevated prompt, with that identity and the folder that holds your runtime file:
 
 ```text
 icacls "C:\Tools\my-runtime" /grant "*S-1-15-2-...:(OI)(CI)(RX)"
@@ -420,13 +454,24 @@ A refusal is one line on standard error, after `lazymkvctl: `:
 | `lazymkv-menu-launch can be changed without administrator rights` | 1 | The same |
 | `the folder <path> cannot be made`, `the folder <path> cannot be used: its path cannot be read` | 1 | Look at what stands at that path. The launcher needs the folder for its removal, so it is made when it is gone |
 | `a menu session is running; run this again when it has ended` | 1 | Wait |
-| `the set-up could not be removed: <the launcher's last line>; delete the folder <path> as an administrator, then run this again` | 1 | Do as it says. The part after the semicolon is there only when the launcher said that its removal failed; else the sentence ends with the launcher's line, or with `no answer` |
-| `the container profile is removed, but the folder <path> could not be deleted; delete it as an administrator` | 1 | Do as it says |
+| `the set-up could not be removed: <the launcher's last line>; delete the folder <path> as an administrator, then run this again` | 1 | See below the table. The part after the semicolon is there only when the launcher said that its removal failed; else the sentence ends with the launcher's line, or with `no answer` |
+| `the container profile is removed, but the folder <path> could not be deleted; delete it as an administrator` | 1 | See below the table |
 | `the lock file <path> is still there` | 1 | Look at it. lazymkv's own is an empty file and can be deleted; another program's file of that name is not touched |
 
 An argument after `menu-remove` is an error of the command line, exit 2.
 
 **When every job says `(a session's folder could not be removed)`.** A disc's program made something in its session's
-folder that cannot be deleted. lazymkv then plays no session for that user until the folder is gone, so that no later
-disc meets what it left. Run `lazymkvctl menu-remove`. When it says that the folder must be deleted as an administrator,
-delete `%LOCALAPPDATA%\lazymkv\menu-work` in a raised prompt, then run the command once more.
+folder that cannot be deleted, or the list `uncleaned.txt` is damaged. lazymkv then plays no session for that user, so
+that no later disc meets what was left; every job goes on without a map. Run `lazymkvctl menu-remove`.
+
+**When `menu-remove` says that a folder must be deleted as an administrator:**
+
+- **Which folder.** Exactly the one whose path the sentence prints. Do not write `%LOCALAPPDATA%` in its place: in a
+  raised prompt of another account that name leads to that account's folder.
+- **How: this document gives no command yet.** A disc's program may have left links in the folder, and a deletion with
+  administrator rights that goes through a link deletes what the link points to. Which of Windows' own commands removes
+  only the link has not been tried. Nor has any been tried on a folder whose access list was made to resist deletion;
+  it may be refused there, with administrator rights too.
+- **Until then** leave the folder where it is, turn the mode off (point 5) and report the case. lazymkv uses the
+  folder for agent mode only.
+- **Once the folder is gone**, run `lazymkvctl menu-remove` again. It takes away what is left.

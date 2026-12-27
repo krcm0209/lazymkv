@@ -305,7 +305,9 @@ No part of the runtime is barred from shipping.
   to Java, outside any Java home, is not taken.
 - **Who reads the version.** The engine, before a run, and without starting Java raised; from what is the plan's.
   The engine hands the home to the runner in the job's plan file, which gets a new form for the one new key. The
-  first session's own log records the version that Java reports.
+  first session's own log records the version that Java reports. (amended 2026-12-27 by step 3, MR3-R9 and MR3-R20: the
+  form has four new keys, and no session's log records Java's version; a map names the version that the engine read. See
+  `docs/menu-agent/runtime-step-3-engine.md`)
 - **It must be where the container can read.** The container reads Windows' own folders and the Program Files
   trees and nothing of the user's. Java's installer puts it there. lazymkv adds no access entry to a Java folder
   (RD-10); a Java elsewhere fails the first session and the job says so.
@@ -364,7 +366,8 @@ lazymkv-<version>\
 - **The lookup** for the runtime file follows the spec's order: the setting, then the release. With
   `tool_paths.menu_runtime` empty, the engine takes `menu-runtime\runtime.json` beside its own `bin\`. That folder,
   or a file in it, that a process of the user without raised rights could write is skipped, as `resources\` is
-  (RD-8). So a user sets nothing but the agent command, and a named file still wins.
+  (RD-8). (amended 2026-12-27 by step 3: such a folder is refused with a line of its own and not skipped; see the note
+  below the table in part 12) So a user sets nothing but the agent command, and a named file still wins.
 - **The work folder** is the user's own: `%LOCALAPPDATA%\lazymkv\menu-work\`, beside the run folders agent mode keeps
   today. The runner makes it. It holds the disc trees, the sessions, the runner's session lock and the launcher's own
   lock, laid out as `menu-command.md` says. A second lock of the launcher's, one for each user, is a file outside it:
@@ -633,7 +636,8 @@ Each with what it costs if wrong.
   programs (part 15, step 4) gain one more.
 - **RD-7.** A v2 runtime file without `root` and `launcher`; v1 stays readable. Cost: two forms to read and test.
 - **RD-8.** With the setting empty, the engine takes the release's runtime file, and skips a folder the user can
-  write. Cost: a user who extracted the zip into their own folder gets "no menu runtime was found".
+  write. Cost: a user who extracted the zip into their own folder gets "no menu runtime was found". (amended 2026-12-27
+  by step 3: it is refused with a line of its own and not skipped; see the note below the table in part 12)
 - **RD-9.** Exactly Java 8, 64-bit, any update. Cost: a user whose only Java is newer gets no agent mode.
 - **RD-10.** lazymkv never adds an access entry to a Java folder. Cost: a Java outside Program Files does not work.
 - **RD-11.** Replaced by RR-6. What is left of it as a call: the engine sets the entry only on the release's own
