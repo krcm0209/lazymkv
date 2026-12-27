@@ -1652,3 +1652,33 @@ fn search_queries_follow_the_entry_or_the_two_name_forms() {
     let entry = LookupInputs { name: Some(&piranha), discdb_by_fingerprint: Some(&knowing), ..LookupInputs::default() };
     assert_eq!(search_queries(&entry), ["Knowing"], "S47: the entry's title alone (T4-R5)");
 }
+
+#[test]
+fn a_film_whose_name_carries_a_format_phrase_reaches_step_4() {
+    // PU-14 (F15): the phrase leaves the name, so one search on the film's own title is asked, and its one result fits.
+    let name = disc_name(Some("John Wick - Ultra HD Blu-ray™"), Some("JOHN_WICK_UHD")).expect("a name");
+    assert_eq!(search_queries(&LookupInputs { name: Some(&name), ..LookupInputs::default() }), ["John Wick"]);
+    let results = search(&JOHN_WICK_RESULTS);
+    let record = movie_record(245891, "John Wick", "2014-10-22", Some(101));
+    let inputs = LookupInputs { name: Some(&name), search: Some(&results), record: Some(&record), ..LookupInputs::default() };
+    let identity = identify(&inputs, Kind::Movie, &features(&[JOHN_WICK_MAIN_S]), &Settings::default());
+    assert_eq!((identity.step, identity.confidence, identity.tmdb), (IdentityStep::TmdbOne, 0.90, Some(movie(245891))));
+    assert_eq!(identity.evidence[0], "name 'John Wick - Ultra HD Blu-ray™' cleaned to 'John Wick'");
+}
+
+#[test]
+fn a_title_that_ends_in_a_year_before_a_format_phrase_is_not_taken_for_the_shorter_title() {
+    // Both names are searched, and the one with the year is then the only plausible result (ruling H1).
+    let name = disc_name(Some("Blade Runner 2049 - Ultra HD Blu-ray™"), None).expect("a name");
+    let queries = search_queries(&LookupInputs { name: Some(&name), ..LookupInputs::default() });
+    assert_eq!(queries, ["Blade Runner", "Blade Runner 2049"]);
+    let results = search(&[
+        ("movie", 900001, "Blade Runner", "Blade Runner", "1982-06-25"),
+        ("movie", 900002, "Blade Runner 2049", "Blade Runner 2049", "2017-10-04"),
+    ]);
+    let record = movie_record(900002, "Blade Runner 2049", "2017-10-04", Some(164));
+    let inputs = LookupInputs { name: Some(&name), search: Some(&results), record: Some(&record), ..LookupInputs::default() };
+    let identity = identify(&inputs, Kind::Movie, &features(&[164 * 60]), &Settings::default());
+    assert_eq!((identity.step, identity.tmdb), (IdentityStep::TmdbOne, Some(movie(900002))));
+    assert_eq!(identity.plausible, [movie(900002)]);
+}
