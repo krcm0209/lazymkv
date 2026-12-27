@@ -8,7 +8,8 @@
 //! helper functions they share, `scripts/phase0/check-common.ps1` (the review of pull request #21 (X13)), and
 //! `audio-levels.ps1`'s two roots (Task 5) are read on every system and parsed on Windows, never run.
 //! `packaging/release/tree.ps1`, what a release tree holds, is parsed on Windows, and its functions are called there;
-//! the runtime file's text it writes, `packaging/release/fixtures/runtime.json`, is read on every system.
+//! the runtime file's text it writes, `packaging/release/fixtures/runtime.json`, is read on every system. On Windows,
+//! `engine-task.ps1`'s list of a tree's files is held against its list.
 //! `packaging/release/assemble.ps1`, `packaging/release/smoke.ps1` and `.github/workflows/release.yml` are read as
 //! text on every system.
 
@@ -188,21 +189,73 @@ fn the_run_folders_list_is_the_data_folders_with_execute_for_the_owner() {
     assert!(!text.contains(&folder_sddl("$sid")), "the script still sets the data folder's list");
 }
 
+/// libbluray's version, from `packaging/tools.json`: the two Java archives' names hold it.
+fn libbluray_version() -> String {
+    let path = release_file("../tools.json");
+    let manifest = fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let manifest: serde_json::Value = serde_json::from_slice(&manifest).expect("tools.json is JSON");
+    manifest["menu_runtime"]["libbluray"]["version"].as_str().expect("libbluray's version").to_owned()
+}
+
 /// Call 18, T5-R35: the OCR worker is copied into the run folder with the other programs, and a release tree without
 /// it refuses the deploy; SC-7 and SC-22: so are agent mode's runner and menu tool, which the engine's step needs
-/// beside the engine.
+/// beside the engine; MR4-R13: so is the menu launcher, and a tree holds the menu runtime too. The archives' names are
+/// held to `packaging/tools.json`'s libbluray, so a new libbluray fails here until the script follows.
 #[test]
 fn the_task_script_requires_lazymkv_ocr() {
     let (_, text) = script();
     let required = "$required = 'lazymkv-engine.exe', 'lazymkvctl.exe', 'lazymkv-ocr.exe', 'lazymkv-menu-run.exe', \
-                    'lazymkv-menu.exe'";
-    assert!(text.contains(required), "the five programs");
-    let tree = "$treeFiles = 'bin\\lazymkv-engine.exe', 'bin\\lazymkvctl.exe', 'bin\\lazymkv-ocr.exe', \
-                'bin\\lazymkv-menu-run.exe', 'bin\\lazymkv-menu.exe', 'resources\\mkvmerge.exe', \
-                'resources\\ffprobe.exe', 'resources\\ffmpeg.exe'";
-    assert!(text.contains(tree), "the release tree's eight files");
-    assert!(!text.contains("three programs"), "a comment still counts three programs");
+                    'lazymkv-menu.exe', 'lazymkv-menu-launch.exe'";
+    assert!(code_lines(&text).contains(&required), "the six programs");
+    let version = libbluray_version();
+    let tree = format!(
+        "$treeFiles = 'bin\\lazymkv-engine.exe', 'bin\\lazymkvctl.exe', 'bin\\lazymkv-ocr.exe', \
+         'bin\\lazymkv-menu-run.exe', 'bin\\lazymkv-menu.exe', 'bin\\lazymkv-menu-launch.exe', \
+         'resources\\mkvmerge.exe', 'resources\\ffprobe.exe', 'resources\\ffmpeg.exe', \
+         'menu-runtime\\runtime.json', 'menu-runtime\\menu-drive.exe', \
+         'menu-runtime\\java\\libbluray-j2se-{version}.jar', 'menu-runtime\\java\\libbluray-awt-j2se-{version}.jar'"
+    );
+    assert!(code_lines(&text).contains(&tree.as_str()), "the release tree's thirteen files: {tree}");
+    for stale in ["three programs", "five programs", "eight files"] {
+        assert!(!text.contains(stale), "a comment still counts {stale}");
+    }
     assert!(!text.contains("$optional"), "the script still lists an optional program");
+}
+
+/// MR4-R13: after an extraction the writers check meets the menu runtime's two folders too, since a writer of either
+/// could put its own runtime in place. Textual, on every system.
+#[test]
+fn the_task_script_checks_the_runtimes_folders_for_writers() {
+    let (_, text) = script();
+    let installed = "$installed = @($into, $tree, $bin, (Join-Path $tree 'resources'), (Join-Path $tree 'menu-runtime'), \
+                     (Join-Path $tree 'menu-runtime\\java')) + @($treeFiles | ForEach-Object { Join-Path $tree $_ })";
+    assert!(code_lines(&text).contains(&installed), "the installed folders and files: {installed}");
+}
+
+/// MR4-R13: on the machine that deploys, the script has no `packaging` folder, so it holds its own list of a tree's
+/// files. It is `Get-ReleaseFiles`' list without the licence files, letter case included, both sorted ordinally.
+#[cfg(windows)]
+#[test]
+fn the_task_scripts_tree_is_the_releases_without_its_licences() {
+    let (path, _) = script();
+    let call = format!(
+        ". '{list}'\r\n\
+         [string[]]$have = $treeFiles\r\n\
+         [string[]]$want = @(Get-ReleaseFiles '{version}' | Where-Object {{ -not $_.StartsWith('licenses\\', [StringComparison]::Ordinal) }})\r\n\
+         [Array]::Sort($have, [StringComparer]::Ordinal)\r\n\
+         [Array]::Sort($want, [StringComparer]::Ordinal)\r\n\
+         $have\r\n\
+         '--'\r\n\
+         $want",
+        list = quoted(&release_file("tree.ps1")),
+        version = libbluray_version(),
+    );
+    let output = define_and_call(&path, &[], &["treeFiles"], &call);
+    let lines = output.lines().map(str::trim).collect::<Vec<_>>();
+    let divider = lines.iter().position(|line| *line == "--").unwrap_or_else(|| panic!("no divider: {output}"));
+    let (have, want) = (&lines[..divider], &lines[divider + 1..]);
+    assert_eq!(want.len(), 13, "{output}");
+    assert_eq!(have, want);
 }
 
 /// Pull request 7's notes, call 10 (T7-R4): `-Zip` and `-Sha256` are declared empty and refused one without the other,
@@ -798,7 +851,7 @@ fn the_extraction_returns_the_one_lazymkv_folder_and_replaces_an_earlier_tree() 
     assert!(!folder.exists(), "the call left {}", redacted(&folder.display().to_string()));
 }
 
-/// Pull request 7's notes, call 10: `Get-TreeProblem` passes a tree with the eight files of `$treeFiles` and otherwise
+/// Pull request 7's notes, call 10: `Get-TreeProblem` passes a tree with the thirteen files of `$treeFiles` and otherwise
 /// names the first one missing, in their order; a folder in a file's place, or no tree at all, lacks it too. The tree
 /// is made inside the PowerShell call in a fresh temp folder that is removed afterwards.
 #[cfg(windows)]
@@ -808,10 +861,12 @@ fn the_tree_check_names_the_first_file_a_tree_lacks() {
     let folder = std::env::temp_dir().join(unique("lazymkv-tree-check"));
     let call = format!(
         "$tree = '{folder}'\r\n\
-         foreach ($sub in 'bin', 'resources') {{ New-Item -ItemType Directory -Path (Join-Path $tree $sub) -Force | Out-Null }}\r\n\
+         foreach ($sub in 'bin', 'resources', 'menu-runtime\\java') {{ New-Item -ItemType Directory -Path (Join-Path $tree $sub) -Force | Out-Null }}\r\n\
          try {{\r\n\
              foreach ($file in $treeFiles) {{ Set-Content -LiteralPath (Join-Path $tree $file) -Value '' }}\r\n\
              'full: ' + (Get-TreeProblem $tree)\r\n\
+             Remove-Item -LiteralPath (Join-Path $tree 'menu-runtime\\runtime.json')\r\n\
+             'no runtime file: ' + (Get-TreeProblem $tree)\r\n\
              Remove-Item -LiteralPath (Join-Path $tree 'resources\\ffprobe.exe')\r\n\
              'no ffprobe: ' + (Get-TreeProblem $tree)\r\n\
              Remove-Item -LiteralPath (Join-Path $tree 'bin\\lazymkvctl.exe')\r\n\
@@ -831,6 +886,7 @@ fn the_tree_check_names_the_first_file_a_tree_lacks() {
         lines,
         [
             "full:",
+            r"no runtime file: the release tree lacks menu-runtime\runtime.json",
             r"no ffprobe: the release tree lacks resources\ffprobe.exe",
             r"no ctl: the release tree lacks bin\lazymkvctl.exe",
             r"engine folder: the release tree lacks bin\lazymkv-engine.exe",
@@ -842,7 +898,7 @@ fn the_tree_check_names_the_first_file_a_tree_lacks() {
     assert!(!folder.exists(), "the call left {}", redacted(&folder.display().to_string()));
 }
 
-/// The review of Task 4 of pull request 7 (finding 1): `Get-PlantedProblem` passes a run folder holding the five
+/// The review of Task 4 of pull request 7 (finding 1): `Get-PlantedProblem` passes a run folder holding the six
 /// programs, a real `release` folder and a `release.zip` file, and refuses one whose `release` is a junction, one with
 /// an unknown name, a `release` that is a file and a `release.zip` that is a folder; and `Remove-Earlier` refuses a
 /// junction, or a folder holding one, and removes a real folder. The junctions' target keeps its file throughout. The
