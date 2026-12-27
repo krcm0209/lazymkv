@@ -24,9 +24,13 @@ Z4-5 and Z4-6 (`docs/superpowers/specs/2026-12-15-phase-4-design.md`) and findin
   "The counts" below.** Pushing, opening a pull request, downloads and anything on the mini PC are asked for by name.
 - Tests first: each test is seen to fail for the stated cause before the code is written.
 - The Mac's command prefix, written `CARGO` below and always typed in full:
-  `env CI=1 RUSTUP_AUTO_INSTALL=0 PATH="$HOME/.cargo/bin:$PATH" LAZYMKV_OCRS_MODELS="$HOME/.cargo/lazymkv-ocrs-models"
-  cargo`. A task runs its own crate's tests; the whole workspace runs once per pull request, on CI. No `cargo fmt`, no
-  clippy (neither is on the Mac). Never share a target folder between worktrees.
+  `env CI=1 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 RUSTUP_AUTO_INSTALL=0 PATH="$HOME/.cargo/bin:$PATH"
+  LAZYMKV_OCRS_MODELS="$HOME/.cargo/lazymkv-ocrs-models" cargo`. The same flags on every call; others compile everything
+  again. No `cargo fmt`, no clippy (neither is on the Mac).
+- As few builds on the Mac as possible (the owner, 2026-12-27). A task builds the crates it changes, and of `fake-tools`
+  only the test files it names, by name. Never `--workspace`, no release build, no target folder shared with another
+  worktree, and none below 15 GB of free disk. The whole suite runs on CI, on the pull request, on three systems. A
+  reviewer builds nothing. The target folder is deleted when a pull request is merged.
 - Commits are signed, as `krcm0209 <17315774+krcm0209@users.noreply.github.com>`, with no attribution line in a commit
   or a pull request's text. After each, `git log -1 --format='%G? %an <%ae> %cn <%ce>%n%B'` shows `G`, that identity
   and no agent line. The controller makes every commit; an implementer never commits.
@@ -65,6 +69,17 @@ Z4-5 and Z4-6 (`docs/superpowers/specs/2026-12-15-phase-4-design.md`) and findin
 
 2, 3 and 4 each start from `main` after the one before it is merged: all three touch `review_doc.rs` or the reasons.
 
+**Beside other work** (as of 2026-12-27):
+
+- "Menu runtime step 3" changes the engine's `owner.rs`, `steps.rs`, `testkit.rs` and `selftest.rs`. Tasks 5, 10 and 12
+  touch `owner.rs`, so pull requests 2 and 4 start after that one is merged. Nothing here touches the other three.
+- PU-6 and PU-14 change `crates/core/src/lookup/`. This plan adds nothing there; it only calls `fold_name`. If that
+  function changes, both counts are printed again.
+- PU-15 and PU-16 build their rules in `crates/core/src/plan/` after pull request 3. Their count reads the same data;
+  the two share `records_below` and `read_disc` of `crates/dev/src/cmd/episode_order.rs`.
+- PU-7 (library folders) is planned after this phase and adds the reason `folder_found`; PU-8 plans a waiting reason
+  `answers`. Each adds its row to Task 10's tables; the test there that walks every reason fails until it does.
+
 ## The counts
 
 Printed by `lazymkv-dev guards films` and `lazymkv-dev guards episodes` (Task 1), over TheDiscDB's data repository at
@@ -91,7 +106,8 @@ in place of 11, "The Train Job" 2 in place of 1, "Bushwhacked" 3 in place of 2.
 - [x] **Step 1: The command, tests first.** 24 tests in `crates/dev/tests/guards.rs`; the crate's suite passes.
 - [ ] **Step 2: Fetch the film half (after the owner's yes).** Widen the sparse checkout of `~/lazymkv-thediscdb-data`,
   at the same commit, to `data/movie`'s `disc*.json`, `disc*.txt`, `metadata.json`, `release.json`, `tmdb.json` and
-  `data/series`'s `metadata.json`, `release.json`, `tmdb.json`. No pictures.
+  `data/series`'s `metadata.json`, `release.json`, `tmdb.json`: about 800 MB, no pictures. Only files are added: the
+  commit stays, and the series' `disc*.json` and `disc*.txt` stay where they are, since another count reads them.
 - [ ] **Step 3: Count the films.** Run `guards films <dir> --list`. Read by hand every disc held at 75% that is not a
   known half, and sort it: right to hold, or needless. Compare with the study (47 of 3,682 held, 34 halves, about 2
   needless); a difference is explained, not smoothed over.
@@ -110,12 +126,13 @@ rule misses. Otherwise a length stays a mark, as ruled in F7.
 ### Task 2: One comparison of names, and a title that differs only in punctuation names no cut (pull request 2)
 
 **Files:**
-- Modify: `crates/core/src/lookup/name.rs` (beside `fold_name`), `crates/core/src/plan/movie.rs:485` (`item_edition`),
+- Create: `crates/core/src/plan/guards.rs`
+- Modify: `crates/core/src/plan/mod.rs` (the module), `crates/core/src/plan/movie.rs:485` (`item_edition`),
   `crates/dev/src/cmd/guards.rs` (its `letters` goes)
-- Test: the test modules of `name.rs` and `movie.rs`
+- Test: the test modules of `guards.rs` and `movie.rs`
 
 **Interfaces:**
-- Produces: `pub fn letters_and_digits(text: &str) -> String` in `lookup::name`: `fold_name` with its spaces removed.
+- Produces: `pub fn letters_and_digits(text: &str) -> String` in `plan::guards`: `fold_name` with its spaces removed.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -149,8 +166,7 @@ fn an_item_title_that_differs_from_the_films_in_punctuation_only_names_no_editio
 ### Task 3: The film rule and its review reason (pull request 2)
 
 **Files:**
-- Create: `crates/core/src/plan/guards.rs`
-- Modify: `crates/core/src/plan/mod.rs` (the module), `crates/core/src/review.rs` (the enum after `TitleAmbiguous`,
+- Modify: `crates/core/src/plan/guards.rs`, `crates/core/src/review.rs` (the enum after `TitleAmbiguous`,
   `ALL` now 18, `as_str`), `crates/core/src/decision.rs` (`FileDecision`, `decide`), the places a `FileDecision` is
   written out in full (`review_doc.rs:2642`, `review_tv.rs:2293`, `job/tests.rs:1069`,
   `crates/dev/src/cmd/sheet.rs:516`), `crates/core/src/review_doc.rs` (`sentence`, `kind_of`: the titles point),
@@ -295,8 +311,8 @@ fn the_short_films_line_is_the_specs() {
   that is now held gets a fitting `runtime` in its own fixture, never an exemption in the rule.
 - [ ] **Step 4: Change the documents.** The "Planned" sentence of 8.3 rule 4 becomes the rule; 8.8's table gets the row
   `film_too_short` | 8.3; T34-R7 gets one sentence: since phase 4b, the length of a film the owner names is checked.
-- [ ] **Step 5: Run** the whole of `CARGO test -p fake-tools --locked --offline -- --test-threads=2`.
-  Expected: PASS. **Commit** `feat: the length check runs on a late answer and on a film named in review`
+- [ ] **Step 5: Run** the two test files again, and leave every other file of `fake-tools` to CI. Expected: PASS.
+  **Commit** `feat: the length check runs on a late answer and on a film named in review`
 
 ---
 
@@ -524,8 +540,8 @@ or "There are N more questions." when more are left, then "Answer with: lazymkvc
 - [ ] **Step 3: Implement.** `notify_job` reads the disc's name with `arrival::chain_inputs(job_dir)` (local files only)
   when the plan gives no sure title. `record.message` is not changed anywhere, so the about 200 test lines that pin it
   stay; only the tests of a notification's text change.
-- [ ] **Step 4: Run** `CARGO test -p lazymkv-engine --locked --offline`, then the six fake-tools files with
-  `--test-threads=2`. Expected: PASS. **Commit** `feat: every message in plain words with the title first`
+- [ ] **Step 4: Run** `CARGO test -p lazymkv-engine --locked --offline`, then in the six fake-tools files the tests whose
+  expected text changed, by name. Expected: PASS; the rest of the six is CI's. **Commit** `feat: every message in plain words with the title first`
 
 ---
 
