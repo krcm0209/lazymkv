@@ -582,6 +582,9 @@ mod refresh {
         h.shares().set_reach(&root, Reach::Unreachable("the share did not answer".into()));
         let id = job_in(&h, "NeedsReview");
         refreshed(&h, &id, 1);
+        // The dataset copy that cannot reach the root either writes a note, which asks for a second refresh: counted
+        // after `before`, its end would pass for the one the cleanup pass asks for.
+        h.wait("the failed refreshes ended", |h| !h.busy());
         let line = "tuning recordings refresh failed: tuning_root was not reached: the share did not answer";
         let job_log = |h: &Harness| fs::read_to_string(h.job_dir(&id).join("job.log")).unwrap_or_default();
         assert!(job_log(&h).contains(line), "{}", job_log(&h));
@@ -591,7 +594,7 @@ mod refresh {
         fs::write(h.job_dir(&id).join("tmdb.json"), copy("2026-01-01")).unwrap();
         let before = h.refreshes(&id);
         h.run_cleanup(); // the next trigger: the pass deleted a TMDb copy of the job
-        refreshed(&h, &id, before + 1);
+        h.wait("a refresh ended and none runs", |h| h.refreshes(&id) > before && !h.busy());
         assert!(mirror(&h, &id).join("state.json").is_file());
         assert!(fs::read_to_string(mirror(&h, &id).join("job.log")).unwrap().contains(line));
     }

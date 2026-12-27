@@ -406,7 +406,7 @@ fn lock_child(
 
 /// Marks the file `h` (open with DELETE) for deletion: it goes when its last handle closes.
 pub(crate) fn delete_on_close(h: &Handle) -> Result<(), Failure> {
-    let gone = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let gone = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     let (p, n) = ((&gone as *const FILE_DISPOSITION_INFO).cast(), size_of::<FILE_DISPOSITION_INFO>() as u32);
     // SAFETY: `h` is an open handle; `p` points at the structure of the class given, its size passed.
     if unsafe { SetFileInformationByHandle(h.raw(), FileDispositionInfo, p, n) } == 0 {

@@ -31,7 +31,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use lazymkv_clients::{
-    dischash_url, discid_url, record_url, search_url, HttpTransport, OfflineTransport, RecordedTransport, DISCDB, TMDB,
+    dischash_url, discid_url, record_url, search_url, season_url, HttpTransport, OfflineTransport, RecordedTransport,
+    DISCDB, TMDB,
 };
 use lazymkv_core::disc::bdmt_name;
 use lazymkv_core::fingerprint::content_hash;
@@ -1051,6 +1052,17 @@ impl Harness {
         lock(&self.lookup_urls).records.insert(format!("tmdb {}/{}", record.kind.as_str(), record.id));
     }
 
+    /// `answer_record` for a season: records `body` as the 200 answer of `show`'s season `season` (`season_url`), and
+    /// from then on every scan waits for that season's status line, `season-<season>`, as well (Ruling T4-R1). A show's
+    /// record alone does not end the round: the seasons it lists are asked next, and a scan started between the
+    /// record's line and the season's `000` line is planned with the book counted empty, as `answer_record` tells.
+    /// Def: phase 4, finding F16.
+    pub fn answer_season(&self, show: i64, season: u32, body: &[u8]) {
+        self.deliver();
+        self.http.answer(&season_url(show, season), 200, body);
+        lock(&self.lookup_urls).records.insert(format!("season-{season}"));
+    }
+
     /// `answer_disc`'s and `miss_disc`'s recording: `disc`'s fingerprint URL answers `dischash`, its disc ID URL 404
     /// and each search of its name `search_body`. Gives the fingerprint, the lookups a scan waits for (`dischash`,
     /// `discid` when the disc has an ID, and the searches) and the season its name gives.
@@ -2029,8 +2041,8 @@ struct WaitedUrls {
     scenario: LookupUrls,
     /// A disc's own, by its fingerprint.
     discs: BTreeMap<String, LookupUrls>,
-    /// The status keys (`tmdb <kind>/<id>`) of the records `Harness::answer_record` answered, which every scan waits
-    /// for as well.
+    /// The status keys of the records `Harness::answer_record` answered (`tmdb <kind>/<id>`) and of the seasons
+    /// `Harness::answer_season` did (`season-<n>`), which every scan waits for as well.
     records: BTreeSet<String>,
 }
 

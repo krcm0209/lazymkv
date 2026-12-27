@@ -12,10 +12,11 @@ use std::path::{Path, PathBuf};
 use common::{
     answer_film_result, answer_show, doc_title, episodes, not_wanted, numbers_on, two_discs, Client, SECOND, SHOW,
 };
-use lazymkv_clients::{record_url, season_url, TransportError};
+use lazymkv_clients::{dischash_url, record_url, season_url, TransportError};
 use lazymkv_core::job::Event;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::plan::tv::SeasonSession;
+use lazymkv_core::plan::PlannedRole;
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::{PointKind, ReviewDoc};
 use lazymkv_engine::testkit::Harness;
@@ -1089,6 +1090,86 @@ fn a_mapped_job_given_another_show_files_the_names_its_sheet_shows() {
 #[test]
 fn a_mapped_job_given_another_show_alone_files_the_names_its_sheet_shows() {
     files_what_the_other_shows_sheet_shows(json!({"identity": OTHER}));
+}
+
+/// F16 (phase 4 pull request 5's notes): a disc is held as unknown and its job discarded with `remembered`; TheDiscDB
+/// then maps the disc to `SHOW` with a name for every episode, and the disc is put in again. The second job, the first
+/// one planned from the map, is filed with no command. Its first lookup round asks the remembered show's record and
+/// season 1, so both are recorded with a wait: a scan that ended before the round would be planned without the map. The
+/// harness, its ID and a client.
+fn mapped_with_a_show_remembered(remembered: TmdbIdentity) -> (Harness, String, Client) {
+    let h = harness();
+    let first = held(&h);
+    let mut c = client(&h);
+    discard_remembering(&mut c, &h, &first, remembered);
+    assert_eq!(remembered_file(&h), Some(identity_only(&h, remembered)));
+    let map = fs::read(h.tools().join("thediscdb-season-d1.json")).unwrap();
+    h.http().answer(&dischash_url(&h.fingerprint(DISC)), 200, &map);
+    let read = |file: &str| fs::read(h.tools().join(file)).unwrap();
+    let (record, season) = if remembered == OTHER {
+        (OTHER_RECORD.as_bytes().to_vec(), OTHER_SEASON.as_bytes().to_vec())
+    } else {
+        (read("tmdb-tv-answer.json"), read("tmdb-season-answer.json"))
+    };
+    h.answer_record(remembered, &record);
+    h.answer_season(remembered.id, 1, &season);
+    let second = put_in_again(&h, 2);
+    assert_eq!(h.state_of(&second), "Filed", "{:?}", h.record(&second).message);
+    let plan = h.record(&second).plan.expect("a plan");
+    assert_eq!(plan.identity.tmdb, Some(remembered));
+    let numbers: Vec<(Option<u32>, Vec<u32>, bool)> = plan
+        .titles
+        .iter()
+        .map(|title| match &title.role {
+            PlannedRole::Episode(episode) => (episode.season, episode.episodes.clone(), title.suggested),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let mapped = [(Some(1), vec![1], false), (Some(1), vec![2, 3], false), (Some(1), vec![4], false)];
+    assert_eq!(numbers, mapped, "the map's season and numbers");
+    (h, second, c)
+}
+
+/// The file of each title of the filed job as its sheet shows it, and as the job filed it, by title key.
+fn shown_and_filed(h: &Harness, c: &mut Client, id: &str) -> [BTreeMap<String, Option<PathBuf>>; 2] {
+    let doc = sheet(c, id, json!({}));
+    let shown = doc.titles.iter().map(|title| {
+        let file = title.episode.as_ref().and_then(|line| line.file.as_ref());
+        (title.key.clone(), file.map(PathBuf::from))
+    });
+    let record = h.record(id);
+    let filed = record.titles.iter().map(|title| {
+        let file = title.filed.as_ref().map(|filed| PathBuf::from(&filed.path));
+        (title.key.clone(), file)
+    });
+    [shown.collect(), filed.collect()]
+}
+
+/// Design 8.9, F16: a mapped disc planned for the first time while another show is remembered for it takes the map's
+/// season and numbers under that show, and no episode name of the show the map names, in its files and on its sheet.
+#[test]
+fn a_mapped_disc_first_planned_with_another_show_remembered_files_no_name_of_the_mapped_show() {
+    let (h, id, mut c) = mapped_with_a_show_remembered(OTHER);
+    let folder = "Stand-in Again (2012) {tmdb-900208}/Season 01/Stand-in Again (2012)";
+    let files: BTreeSet<String> =
+        ["S01E01 - Alpha", "S01E02-E03", "S01E04 - Delta"].map(|code| format!("{folder} - {code}.mkv")).into();
+    assert_eq!(files_under(&h.shows()), files);
+    let [shown, filed] = shown_and_filed(&h, &mut c, &id);
+    assert_eq!(shown.len(), 3, "{shown:?}");
+    assert_eq!(filed, shown);
+}
+
+/// The same with the show the map names remembered: every name of the map stays, the two-episode title's among them.
+#[test]
+fn a_mapped_disc_first_planned_with_its_own_show_remembered_files_the_maps_names() {
+    let (h, id, mut c) = mapped_with_a_show_remembered(SHOW);
+    let files: BTreeSet<String> = [("S01E01", "First"), ("S01E02-E03", "Second and Third"), ("S01E04", "Fourth")]
+        .map(|(code, name)| episode_file(code, Some(name)))
+        .into();
+    assert_eq!(files_under(&h.shows()), files);
+    let [shown, filed] = shown_and_filed(&h, &mut c, &id);
+    assert_eq!(shown.len(), 3, "{shown:?}");
+    assert_eq!(filed, shown);
 }
 
 /// Review Focus 5: titles 0 and 2 trade episodes 1 and 4 in one fix-after. Each new path is the other title's old path,

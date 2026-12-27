@@ -65,6 +65,12 @@ a space. It reads the place of Java from a file beside itself.
 
 RR-5 and RR-6 answer two questions that a reviewer's reading of this document raised.
 
+Amended 2026-12-27: a seventh answer, given after steps 1 and 2 were merged.
+
+- **RR-7, the recommended Java.** Eclipse Temurin 8, a free build of OpenJDK, becomes the Java 8 that the documents
+  recommend, on the condition that it has first played one real disc's menu on the Windows machine. RR-1 stands: Java
+  is found and never shipped, and exactly Java 8 is accepted. Part 10 says what is known and what is not.
+
 ## 4. Goals, non-goals and anti-goals
 
 Goals:
@@ -78,7 +84,8 @@ Goals:
 Non-goals:
 
 - macOS and Linux. The Mac's runtime stays what it is, a developer's set-up.
-- DVDs, and Blu-ray menus without Java.
+- DVDs, and Blu-ray menus without Java. Amended 2026-12-27: they are planned after this design's five steps, as steps 6
+  and 7 of the agent mode design (its part 12).
 - Java other than 8 (RR-1), Windows on ARM, 32-bit Windows.
 - A Java shipped by lazymkv, a fixed-size volume for sessions (RR-3), code signing (the phase 2 design's P15).
 - Any change to how a map is made, checked or used.
@@ -305,6 +312,30 @@ No part of the runtime is barred from shipping.
   process, they fail closed, and a Windows update or another Java 8 update can break them. Every run plays one
   session of 60 seconds before the agent is started, so a break costs maps and never tokens.
 
+Amended 2026-12-27 (RR-7): which Java 8 the documents recommend.
+
+- **Eclipse Temurin 8, 64-bit,** once the condition below is met. It is a recommendation and not a rule: any 64-bit
+  Java 8 is accepted, whoever built it, and lazymkv does not check the vendor.
+- **Why this one.** It is free for any use (GPL 2 with the Classpath Exception), while Oracle licenses its own Java 8
+  from update 211 on, outside a paid contract, for personal, development and a few other uses only. It is still
+  maintained: the newest update is 8u514 of November 2026, and Adoptium names December 2032 as the earliest end, later
+  than for Java 17 (January 2029). It has an ordinary Windows installer. All of it was read on 2026-12-27 on Adoptium's
+  support, installation and FAQ pages and in Oracle's licensing FAQ.
+- **What is shown.** The hosted runner's Java 8 is Temurin. On 8u514 the Java table gave 17 passed, 0 failed, 3 reported
+  and 1 skipped of 21, with the changed launcher and on both stations
+  ([run 51837908838](https://github.com/krcm0209/lazymkv/actions/runs/51837908838)). So it starts inside the
+  containment, with the three preparations.
+- **What is not shown.** No disc's menu has been played with it on Windows. Every replay on the Windows machine used
+  the Java 8 that was installed there, 1.8.0_471.
+- **The condition.** Step 3 replays the first disc with Temurin 8 on the Windows machine (part 15). Until every entry
+  gives its stored effect, the documents say "Java 8 (64-bit)" and name no build. If one does not, the recommendation
+  is dropped and the owner is told what differed.
+- **What the lookup must handle.** Temurin's installer adds its `bin` to `PATH` by default. It writes the registry
+  entry that the lookup tries before `PATH` only when the user picks that feature. So a default installation is found
+  by the lookup's last step, and an engine that was already running sees the new `PATH` only after a restart. On a
+  machine that also has Oracle's Java 8, the registry's entry wins, so the older of the two may be the one that runs;
+  `tool_paths.java` names the other. Step 3's plan decides whether that order stays.
+
 ## 11. Where it sits, and how the engine finds it
 
 ```text
@@ -463,7 +494,8 @@ be blocked where Smart App Control is on, as the phase 2 design says of the engi
 ## 15. The steps
 
 Each step has its own plan and its own pull request, and the plan is approved by the owner before anything is
-built. Inside every step, each push, pull request, download and action on the Windows machine is asked by name.
+built. Inside every step, each push, pull request, download and action on the Windows machine is asked by name. Since
+2026-12-27 steps 3 to 5 have a place in the main plan: before the installer of phase 5a (the spec, 16).
 
 **Step 1: the driver and the Java archives, built in CI.** The driver's and the prep code's source move from the
 trial's branch into `packaging/menu-runtime/`, with every name the public repository must not hold taken out. The
@@ -492,6 +524,11 @@ that removes it, the job's lines, the self-test's rows, the two versions in a ma
 *The stop before it:* the plan.
 *It ends with:* the whole job with the mode on passing with the stand-ins, and one job on the Windows machine with a
 runtime staged by hand in the release's layout.
+*Amended 2026-12-27 (RR-7):* it also ends with the first disc's entries replayed on the Windows machine with Temurin 8,
+installed there with its installer's defaults. Installing it is asked of the owner by name. That machine has another
+Java 8 already, whose registry entry the lookup would take first, so the plan says how Temurin is chosen there and how
+the lookup is shown to find it where it is the only Java. When every entry gives its stored effect, `agent-harness.md`
+and the README name Temurin 8 as the recommended Java 8.
 
 **Step 4: the release ships it.** The assembly step adds `menu-runtime\`, writes the runtime file, the licence
 files and the sources' list; the smoke run; the gate's two parts of `verified`. Every place that fixes what a tree
@@ -552,7 +589,7 @@ Made by the step that builds the thing, not by this design's commit.
 - `docs/menu-agent/menu-command.md`: the v2 form, the two folders, the launcher as lazymkv's own program, the plan
   file's new form.
 - `docs/menu-agent/agent-harness.md` and the README: "lazymkv ships none" goes; Java 8 and the disk-space limit
-  come in.
+  come in. Amended 2026-12-27: Java 8 is named with Temurin 8 as the recommended build, once RR-7's condition is met.
 - `docs/menu-agent/step-5-engine-step.md`, "What no step holds yet": the first item goes.
 
 ## 18. The designer's calls, for the owner to check
@@ -614,6 +651,9 @@ Each with what it costs if wrong.
 - **RD-28.** After a change that is not a new libbluray or FreeType version (a pinned package, the build script),
   the check that sets `verified` again is the two tables and the first disc, as RR-5 says for the launcher. Cost:
   a changed compiler package is not replayed on all 13 discs.
+- **RD-29** (2026-12-27). RR-7's test is the first disc, once an entry, in step 3. Cost: a menu that behaves otherwise
+  under Temurin on another disc is first seen on a user's machine. A difference that comes and goes fails the replays
+  and costs a map; only one that repeats every time could reach a map.
 
 ## 19. Left to the builder, and left for later
 

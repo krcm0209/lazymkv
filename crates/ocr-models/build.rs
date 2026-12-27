@@ -16,6 +16,9 @@ fn download(url: &str) -> Result<Vec<u8>, String> {
     let failed = |why: String| {
         format!("lazymkv-ocr-models: {url} could not be downloaded ({why}); set {MODELS_VAR} to a folder holding {DETECTION_NAME} and {RECOGNITION_NAME}")
     };
+    // ureq is built without a provider of its own (DB-E3). An error says one is installed already, by the first call.
+    #[allow(deprecated)] // rustls 0.23.48 marks ring's provider so for its lack of post-quantum key exchange
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let response = ureq::get(url).call().map_err(|error| failed(error.to_string()))?;
     response.into_body().with_config().limit(16 * 1024 * 1024).read_to_vec().map_err(|error| failed(error.to_string()))
 }

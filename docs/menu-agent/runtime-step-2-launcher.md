@@ -1315,6 +1315,23 @@ the decision "Change the launcher inside PR 81" and a yes to each push, download
 - **MR2-E89 (two sentences of the design's part 13 are amended with these notes).** Why: a merged design that states
   the old rule would contradict the merged code. Cost: two sentences to take back or to reword.
 
+## After the merge: `windows-sys` 0.101.0 (2026-12-27)
+
+Dependabot's pull request #52 moves `windows-sys` from 0.61.2 to 0.101.0 and `windows-link` from 0.2.1 to 0.101.0, both
+published on 2026-11-30, neither yanked, both MIT OR Apache-2.0 as before. The owner's answer of 2026-12-27 was
+"Separate PR", told beforehand that the proof of 2026-12-25 does not cover the launcher built from it.
+
+- **What changed for this repository.** The declarations of the 738 `windows-sys` names that the three crates' sources
+  mention were compared between the two versions. One differs in a way that matters: `FILE_DISPOSITION_INFO`'s
+  `DeleteFile` is a `u8` and no longer a `bool`. The launcher now writes `1` where it wrote `true`, the same byte. No
+  constant's value and no function's signature differs.
+- **What else moved in the launcher's sources.** Three comments say which declarations `windows-sys` lacks. 0.101.0
+  lacks them too, so the comments now name it.
+- **The launcher's inputs' digest is now**
+  `ce18a56e8381a299b4abbf16cf4d63b1fd8bc37bd89603ad74d164b157ec9123`. A build with this digest has not been run on the
+  Windows machine. CI builds it and runs both tables on a hosted runner. **Before a release ships the launcher, the
+  tables are to be run on the Windows machine again**, as for any change of the digest.
+
 ## The teardown (S9)
 
 On 2026-12-23, on the owner's "Yes, tear down", to a question that named each deletion. This was the earlier
@@ -1393,6 +1410,8 @@ deleted, and the machine was read clean.
 
 For step 4:
 
+- The launcher's digest moved after the proof, with `windows-sys` 0.101.0 (above), so the proof on the Windows machine
+  is to be repeated before `verified` is filled.
 - The launcher's digest script exists; the manifest's key for its value and the gate's check are step 4's. `verified`
   is still empty in the manifest. The gate must go by the inputs' digest, not by the file's hash, or the build must
   first be made to give the same file each time.

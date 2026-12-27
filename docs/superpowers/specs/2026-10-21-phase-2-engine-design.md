@@ -321,7 +321,7 @@ The table lists the direct dependencies phase 2 adds, which the owner approved o
 |---|---|---|---|---|
 | `windows-sys` | exact | `platform` | Windows API declarations (part 4.3) | MIT OR Apache-2.0 |
 | `ureq` | caret | `clients`; the build script of `lazymkv-ocr-models` (amended by pull request 5's notes, call 23) | Blocking HTTP client (part 8.1) | MIT OR Apache-2.0 |
-| `rustls` | through `ureq` | `clients` | TLS | Apache-2.0 OR ISC OR MIT |
+| `rustls` | caret, for its `ring` feature; on the line `ureq` uses (amended 2026-12-27, DB-E3; first through `ureq`) | `clients`; the build script of `lazymkv-ocr-models` | TLS | Apache-2.0 OR ISC OR MIT |
 | `ring` | through `rustls` | `clients` | rustls's crypto provider | Apache-2.0 AND ISC |
 | `webpki-roots` | through `ureq` | `clients` | Mozilla's root certificates, compiled in | CDLA-Permissive-2.0 for 1.x, which holds while `ureq` pulls in 1.x; 0.25 and 0.26 were MPL-2.0 |
 | `miniz_oxide` | caret, resolved to the version `png` already pulls in (0.8) | `core` | The zlib inflater for Matroska content compression (part 10.3) | MIT OR Zlib OR Apache-2.0 |

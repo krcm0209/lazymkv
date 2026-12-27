@@ -9,3 +9,5 @@ lazymkv-core = { path = "../core" }
 serde.workspace = true
 serde_json.workspace = true
 ureq.workspace = true
+# The ring provider handed to ureq (design part 8.1; DB-E3).
+rustls.workspace = true

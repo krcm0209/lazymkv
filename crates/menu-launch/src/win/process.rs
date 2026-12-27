@@ -154,7 +154,7 @@ fn lpac_attr(attrs: &mut Vec<Attr>) {
 fn lpac_attr(_attrs: &mut Vec<Attr>) {}
 
 /// The three mitigations, always on: extension points disabled, no image from a remote place, no image of a low
-/// label. Their bits are those of Microsoft's winnt.h, which windows-sys 0.61.2 does not declare:
+/// label. Their bits are those of Microsoft's winnt.h, which windows-sys 0.101.0 does not declare:
 /// `PROCESS_CREATION_MITIGATION_POLICY_EXTENSION_POINT_DISABLE_ALWAYS_ON` = 1 << 32,
 /// `PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_NO_REMOTE_ALWAYS_ON` = 1 << 52,
 /// `PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_NO_LOW_LABEL_ALWAYS_ON` = 1 << 56.

@@ -412,7 +412,8 @@ The owner accepted T45-E1 to T45-E16 as recorded on 2026-12-25, and T45-E17 to T
 ## Findings, with the owner's rulings
 
 Four of these are faults of lazymkv that are fixed in this pull request (F2, F4, F11, F12). One is a fault left open
-(F1). One is a possible fault that was read in the code and not tested (F16). The others are observations.
+(F1). One was read in the code and not tested in this pull request; a test then showed it, and it is fixed (F16). The
+others are observations.
 
 The owner ruled on F1 to F15 on 2026-12-25, in four answers: "Accept all four (Recommended)" for the four fixes,
 "All six (Recommended)" for six later changes (F1, F6, F8, F9, F14 and F15), and "Leave all five (Recommended)" for
@@ -525,7 +526,8 @@ on 2026-12-27. Nothing of the later work is built in this pull request.
   when the first name finds nothing. Recommended: the cleaning, as a small later change with its test first. The owner's
   ruling (2026-12-25, "All six (Recommended)"): the cleaning, as later work with its test first.
 
-- **F16. A first plan with another show remembered may take TheDiscDB's episode names (read in the code, not tested).**
+- **F16. A first plan with another show remembered took TheDiscDB's episode names (a fault; fixed after this pull
+  request, with its tests first).**
   Found by reading on 2026-12-25, while the review's fault was fixed. A disc that TheDiscDB maps, planned for the first
   time while another show is remembered for it (a job discarded with its show remembered), appears to take TheDiscDB's
   titles with their names under the remembered show. The second reviewer read the same. The sheet would show the same
@@ -533,6 +535,14 @@ on 2026-12-27. Nothing of the later work is built in this pull request.
   it would be the wrong names of the review's fault on a rarer path, with no hold. The choice: leave it; or settle it by
   a test and fix it if the test shows it. Recommended: later work, with the test first. The owner's ruling (2026-12-27,
   "Later work, test first (Recommended)"): later work, with the test first.
+
+  The tests were written on 2026-12-27, and they showed the fault: on the stand-in, a disc that TheDiscDB maps to one
+  show, put in while another show was remembered for it, was filed by itself under the other show with the first show's
+  three episode names. Now the map gives its names only when the show the owner gave, remembered or in review, is the
+  one TheDiscDB names. Under another show each title keeps its season and numbers, and its file is named as on a disc no
+  database maps. With the same show remembered every name stays. Three tests are at plan level, one of them on
+  TheDiscDB's two records of a disc, and two are whole jobs whose filed names equal their sheet's. A consequence: when
+  TheDiscDB's records have no TMDb ID, nothing says that its names are the given show's, so none is kept.
 
 ## The whole-branch review (2026-12-25)
 
@@ -625,6 +635,10 @@ commit"), kept two levels above any job folder. It is not pushed without the own
 
 ## What is left for later
 
+Since 2026-12-27 the main design gives these a place (its section 16): F1 (PU-9) and the real libraries (PU-7) in phase
+5a, F8 in the review screen of phase 5b, F9 and F15 in phase 6 (PU-13, PU-14). F16 has its own fix,
+[krcm0209/lazymkv#85](https://github.com/krcm0209/lazymkv/pull/85). F6 and F14 stay without a phase.
+
 - **The real libraries** (design Y4-2), with LIB-7's question about folder names. Phase 4 files into the test library.
 - **Phase 5:** the desktop app and start at sign-in, with the app's review screen over the same document. F1 is best
   fixed before it.
@@ -632,9 +646,8 @@ commit"), kept two levels above any job folder. It is not pushed without the own
   a job's titles (F1). **In that app:** each answer word says what it does (F8).
 - **Not tied to a phase,** each a small change with its test first: a separator in a two-episode file's name (F6); a
   change after filing files only the titles whose result differs (F9); each stopped run of the index guard keeps its
-  output (F14); the disc-name cleaning drops a trailing format phrase and its trademark sign (F15); a test of a first
-  plan of a mapped disc under another remembered show, and a fix only if the test shows the fault (F16). Also the
-  design's "no phase yet" items (part 18).
+  output (F14); the disc-name cleaning drops a trailing format phrase and its trademark sign (F15). Also the design's
+  "no phase yet" items (part 18). F16 was on this list and is done: a test showed the fault, and it is fixed.
 
 ## Tests
 

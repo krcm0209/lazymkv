@@ -19,11 +19,14 @@ fancy-regex = "0.20"
 unicode-normalization = "0.1"
 # The Windows API declarations, used by lazymkv-platform, lazymkv-menu-launch and lazymkv-menu-proof and pinned
 # exactly (design parts 4.3, 4.5, 4.7; P33).
-windows-sys = "=0.61.2"
+windows-sys = "=0.101.0"
 # The blocking HTTP (Hypertext Transfer Protocol) client of the lookups and the notifier: rustls on the ring provider
 # with webpki-roots compiled in, default features off except TLS (Transport Layer Security); used by lazymkv-clients
-# and by lazymkv-ocr-models' build script (design parts 4.7, 8.1 and 10.11; P33, A1; T5-R36).
-ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
+# and by lazymkv-ocr-models' build script (design parts 4.7, 8.1 and 10.11; P33, A1; T5-R36). Since 3.6.0 ureq's own
+# `rustls` feature brings aws-lc-rs, so ureq is taken without a provider and its two users hand it ring's (DB-E3).
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+# ureq's rustls, named for its ring provider alone; it must stay on the rustls line ureq uses (DB-E3).
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 # The OCR engine and the runtime of its two models, used by lazymkv-ocr only and pinned exactly: ocrs 0.14.0 needs
 # rten 0.28, and a second rten minor in the tree would be an incompatible copy (design parts 4.5, 4.7 and 10.7; notes
 # call 1, A1, A2; U1).
