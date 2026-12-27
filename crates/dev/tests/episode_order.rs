@@ -488,6 +488,7 @@ fn a_dvds_play_all_title_makes_the_disc_right_and_tv() {
     ]);
     let expected = PlayAllDisc {
         format: DiscFormat::Dvd,
+        film: false,
         episodes: 4,
         right_today: false,
         right_with: true,
@@ -563,4 +564,51 @@ fn the_report_prints_the_play_all_rules_counts_and_names_no_show() {
     assert_eq!(kind[0], ["dvd", "any", "3", "0", "3", "3", "0", "3", "3"], "{out}");
     assert_eq!(kind.len(), 8, "{out}");
     assert!(!out.contains("Made"), "{out}");
+}
+
+/// The same made-up disc with title 1 as the record's main movie.
+fn as_film(rows: &[Row<'_>]) -> (String, String) {
+    let made = made_up_disc::made_up(true, "MADE_UP", rows);
+    let record = made.record.unwrap().replacen(r#""Type": "Extra""#, r#""Type": "MainMovie""#, 1);
+    (made.log.unwrap(), record)
+}
+
+#[test]
+fn a_disc_with_a_main_movie_and_no_episode_is_a_film_disc() {
+    let read = |rows: &[Row<'_>]| {
+        let (log, record) = as_film(rows);
+        play_all_disc(&log, &record, "made-up", PROPOSED).unwrap()
+    };
+    // A film given in two halves as well is as long as the two together: rule 3.1 by length would call it TV.
+    let film = read(&[(100, None), (50, None), (50, None)]);
+    assert!(film.film);
+    assert_eq!(film.structure, SaysTv { today: false, with: false, with_rule_3_1: true });
+    // Three documentaries as long as the film together: 8.2 calls it TV once the film is out.
+    assert_eq!(
+        read(&[(90, None), (30, None), (30, None), (30, None)]).structure,
+        SaysTv { today: false, with: true, with_rule_3_1: true }
+    );
+    assert!(!read(&[(100, None), (22, Some((1, "1")))]).film, "a disc with an episode");
+    assert!(!dvd_with(&[(100, None), (50, None)]).film, "a disc with no main movie");
+}
+
+#[test]
+fn the_report_counts_the_film_discs_the_rule_would_make_tv() {
+    let dir = scratch("films");
+    let discs: [&[Row<'_>]; 3] =
+        [&[(100, None), (50, None), (50, None)], &[(90, None), (30, None), (30, None), (30, None)], &[(100, None)]];
+    for (at, rows) in discs.into_iter().enumerate() {
+        let (log, record) = as_film(rows);
+        fs::write(dir.join(format!("disc0{at}.txt")), log).unwrap();
+        fs::write(dir.join(format!("disc0{at}.json")), record).unwrap();
+    }
+    let (code, out, err) = call(&[&dir.to_string_lossy()]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    // Format, the parts; the film discs; TV by the titles today, with the rule in 8.2, with it in rule 3.1 too; the
+    // same with the name's season marker.
+    let films = table(&out, "films");
+    assert_eq!(films.len(), 8, "{out}");
+    assert_eq!(films[0], ["dvd", "any", "3", "0", "1", "2", "0", "1", "2"], "{out}");
+    assert_eq!(films[3], ["all", "any", "3", "0", "1", "2", "0", "1", "2"], "{out}");
+    assert_eq!(table(&out, "tv by")[3][2], "0", "a film disc is no disc of episodes: {out}");
 }

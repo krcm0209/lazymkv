@@ -2,10 +2,11 @@
 //! beside it) it counts, per disc format, how often a disc's episodes fall in order when suggestions follow the titles
 //! by title number and when they follow the source (phase 4 design part 8; plan rulings T43-R1 to T43-R5), and then
 //! how often a disc is wholly right under each form of the picture rule that suggests titles as not wanted (phase 4
-//! design part 8.3; plan rulings LO-R2 and LO-R3). Two more tables count the play-all rule by length that PU-16 of the
-//! design's section 16.1 proposes, which `core` does not have yet: the discs that become wholly right or are lost, the
-//! titles caught, and the discs whose own structure and name make them TV (8.2, 8.3 rule 3.1). A report of counts only.
-//! Exit 0; 2 for a usage error or a folder that cannot be read.
+//! design part 8.3; plan rulings LO-R2 and LO-R3). Three more tables count the play-all rule by length that PU-16 of
+//! the design's section 16.1 proposes, which `core` does not have yet: the discs that become wholly right or are lost
+//! with the titles caught, and the discs whose own structure and name make them TV (8.2, 8.3 rule 3.1), once over the
+//! discs of episodes and once over the film discs. A report of counts only. Exit 0; 2 for a usage error or a folder
+//! that cannot be read.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -410,7 +411,7 @@ pub struct PlayAllRule {
     pub alike: bool,
 }
 
-/// The slack the design proposes, which the report's last table uses.
+/// The slack the design proposes, which the report's last two tables use.
 const PROPOSED_SLACK: u32 = 3;
 
 /// The forms the report counts.
@@ -487,6 +488,8 @@ pub struct SaysTv {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlayAllDisc {
     pub format: DiscFormat,
+    /// The record labels a title as the main movie and none as an episode.
+    pub film: bool,
     /// Suggested groups that TheDiscDB labels as episodes with a number.
     pub episodes: usize,
     /// Wholly right with today's rules: the picture rule in the form of the disc's format (`tv::leave_out`).
@@ -552,8 +555,12 @@ fn play_all_of(read: &ReadDisc, rule: PlayAllRule) -> PlayAllDisc {
         let with = tv(&parts) || by_segments;
         SaysTv { today: tv(&all) || by_segments, with, with_rule_3_1: with || !whole.is_empty() }
     };
+    let labelled = |kind: ItemType| {
+        read.record.titles.iter().filter_map(|title| title.item.as_ref()).any(|item| item.item_type == kind)
+    };
     PlayAllDisc {
         format,
+        film: labelled(ItemType::MainMovie) && !labelled(ItemType::Episode),
         episodes: suggested.iter().filter(|group| read.episode_of(group.titles[0]).is_some()).count(),
         right_today: read.wholly_right(&suggested, &by_picture(&suggested), &[]),
         right_with: read.wholly_right(&suggested, &left, &repeats),
@@ -619,42 +626,70 @@ fn parts_word(alike: bool) -> &'static str {
 /// One disc's show folder and its counts with each form of `PLAY_ALL_RULES`, in that order.
 type PlayAllCounts = (PathBuf, Vec<PlayAllDisc>);
 
-/// The two tables of the play-all rule by length, over the discs with one or more episodes among the suggested groups.
-/// The first has one row per form and format: the discs, those wholly right today and with the rule, gained and lost;
-/// the titles caught that are no episode, that repeat episodes other titles hold, and that are episodes; the discs and
-/// the shows with a title caught. The second has the forms of the proposed slack: the discs, and those that are
-/// TV today, with the rule in 8.2, and with it in 8.3's rule 3.1 too, by the titles alone and then with the name's
-/// season marker. Counts only: a show is counted, never named. Def: PU-16.
+/// The formats of a table's rows, then None for all of them together.
+fn row_formats() -> impl Iterator<Item = Option<DiscFormat>> {
+    [Some(DiscFormat::Dvd), Some(DiscFormat::BluRay), Some(DiscFormat::Uhd), None].into_iter()
+}
+
+/// The word of a row: its format's name, or "all".
+fn row_word(format: Option<DiscFormat>) -> &'static str {
+    format.map_or("all", format_name)
+}
+
+/// The tables of the play-all rule by length. The first is over the discs with one or more episodes among the
+/// suggested groups and has one row per form and format: the discs, those wholly right today and with the rule, gained
+/// and lost; the titles caught that are no episode, that repeat episodes other titles hold, and that are episodes; the
+/// discs and the shows with a title caught. Then `kind_table` over the same discs and over the film discs. Counts
+/// only: a show is counted, never named. Def: PU-16.
 fn play_all_tables(rows: &[PlayAllCounts]) -> Vec<String> {
-    let formats = || [DiscFormat::Dvd, DiscFormat::BluRay, DiscFormat::Uhd].into_iter().map(Some).chain([None]);
-    let word = |format: Option<DiscFormat>| format.map_or("all", format_name);
-    let of = |format: Option<DiscFormat>, at: usize| {
-        rows.iter()
-            .filter_map(move |(show, counts)| counts.get(at).map(|disc| (show.as_path(), disc)))
-            .filter(move |(_, disc)| disc.episodes > 0 && format.is_none_or(|format| disc.format == format))
-    };
     let mut lines = vec![format!(
         "{:<8} {:>5} {:<5} {:>5} {:>5} {:>5} {:>6} {:>5} {:>7} {:>7} {:>8} {:>6} {:>5}",
-        "play-all", "slack", "parts", "discs", "today", "right", "gained", "lost", "extras", "repeats", "episodes", "caught",
+        "play-all",
+        "slack",
+        "parts",
+        "discs",
+        "today",
+        "right",
+        "gained",
+        "lost",
+        "extras",
+        "repeats",
+        "episodes",
+        "caught",
         "shows"
     )];
     for (at, rule) in PLAY_ALL_RULES.into_iter().enumerate() {
-        for format in formats() {
+        for format in row_formats() {
             let mut row = PlayAllRow::default();
-            of(format, at).for_each(|(show, disc)| row.add(show, disc));
-            lines.push(row.line(word(format), rule));
+            rows.iter()
+                .filter_map(|(show, counts)| Some((show, counts.get(at)?)))
+                .filter(|(_, disc)| disc.episodes > 0 && format.is_none_or(|format| disc.format == format))
+                .for_each(|(show, disc)| row.add(show, disc));
+            lines.push(row.line(row_word(format), rule));
         }
     }
     lines.push(String::new());
-    lines.push(format!(
-        "{:<8} {:<5} {:>5}   {:>6} {:>6} {:>6}   {:>6} {:>6} {:>6}",
-        "tv by", "parts", "discs", "titles", "8.2", "3.1", "name", "8.2", "3.1"
-    ));
+    lines.extend(kind_table("tv by", rows, |disc| disc.episodes > 0));
+    lines.push(String::new());
+    lines.extend(kind_table("films", rows, |disc| disc.film));
+    lines
+}
+
+/// The discs that pass `of`, and how many of them the code calls TV when no database, no TMDb match and no owner gives
+/// the kind: today, with the rule in 8.2, and with it in 8.3's rule 3.1 too, by the titles alone and then with the
+/// name's season marker. One row per format for each form of the proposed slack. Over discs of episodes a higher count
+/// is better, over film discs a lower one. Def: PU-16.
+fn kind_table(heading: &str, rows: &[PlayAllCounts], of: fn(&PlayAllDisc) -> bool) -> Vec<String> {
+    let mut lines = vec![format!(
+        "{heading:<8} {:<5} {:>5}   {:>6} {:>6} {:>6}   {:>6} {:>6} {:>6}",
+        "parts", "discs", "titles", "8.2", "3.1", "name", "8.2", "3.1"
+    )];
     for (at, rule) in PLAY_ALL_RULES.into_iter().enumerate().filter(|(_, rule)| rule.slack == PROPOSED_SLACK) {
-        for format in formats() {
+        for format in row_formats() {
             let mut discs = 0;
             let mut sums = [0usize; 6];
-            for (_, disc) in of(format, at) {
+            let counted = rows.iter().filter_map(|(_, counts)| counts.get(at));
+            for disc in counted.filter(|disc| of(disc) && format.is_none_or(|format| disc.format == format)) {
                 discs += 1;
                 let (titles, name) = (disc.structure, disc.with_name);
                 let flags =
@@ -664,7 +699,7 @@ fn play_all_tables(rows: &[PlayAllCounts]) -> Vec<String> {
             let [a, b, c, d, e, f] = sums;
             lines.push(format!(
                 "{:<8} {:<5} {discs:>5}   {a:>6} {b:>6} {c:>6}   {d:>6} {e:>6} {f:>6}",
-                word(format),
+                row_word(format),
                 parts_word(rule.alike)
             ));
         }
