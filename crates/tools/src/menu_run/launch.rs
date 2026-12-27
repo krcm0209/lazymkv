@@ -200,7 +200,7 @@ const LINE_MAX: usize = 1024;
 const WORD_MAX: usize = 64;
 
 /// A word of the line as it is kept: 1 to `WORD_MAX` characters of `A-Z a-z 0-9 _ . -`; `None` for any other.
-fn word_of(value: &str) -> Option<String> {
+pub(super) fn word_of(value: &str) -> Option<String> {
     let plain = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-');
     ((1..=WORD_MAX).contains(&value.len()) && value.bytes().all(plain)).then(|| value.to_string())
 }

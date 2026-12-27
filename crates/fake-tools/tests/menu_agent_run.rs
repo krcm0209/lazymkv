@@ -221,6 +221,8 @@ impl Disc {
         let plan = RunPlan {
             run,
             runtime: &self.m.runtime_file,
+            places: None,
+            java_version: None,
             disc: "d01",
             job: "job1",
             slug: "made-up-1",

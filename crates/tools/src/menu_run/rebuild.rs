@@ -218,14 +218,16 @@ fn read_kept(path: &Path) -> io::Result<Kept> {
 }
 
 /// The whole copies under `WORK/kept` of the sessions `JOB/FOLDER/SESSION` of `job`, by folder and session: those of
-/// the sessions whose folder could not be rebuilt. Nothing is followed through a link.
-pub(crate) fn kept_copies(work: &Path, job: &str) -> BTreeMap<(String, String), PathBuf> {
+/// the sessions whose folder could not be rebuilt. Nothing is followed through a link. An error when `WORK/kept` is a
+/// real folder that cannot be listed, since copies may then be there unseen.
+pub(crate) fn kept_copies(work: &Path, job: &str) -> io::Result<BTreeMap<(String, String), PathBuf>> {
     let kept = work.join(KEPT_DIR);
     let mut copies = BTreeMap::new();
     if !real_folder(&kept) {
-        return copies;
+        return Ok(copies);
     }
-    for entry in fs::read_dir(&kept).into_iter().flatten().flatten() {
+    for entry in fs::read_dir(&kept)? {
+        let entry = entry?;
         let Ok(name) = entry.file_name().into_string() else { continue };
         let parts: Vec<&str> = name.split('+').collect();
         if let [of, folder, session] = parts[..] {
@@ -234,7 +236,7 @@ pub(crate) fn kept_copies(work: &Path, job: &str) -> BTreeMap<(String, String), 
             }
         }
     }
-    copies
+    Ok(copies)
 }
 
 /// The text of the list; `None` when there is none. A list that is not a plain file of text is an error.
@@ -417,14 +419,14 @@ mod tests {
     fn only_a_whole_copy_of_the_jobs_own_is_found() {
         let scratch = Scratch::new("rebuild-copies");
         let work = scratch.0.join("work");
-        assert!(kept_copies(&work, "j1").is_empty());
+        assert!(kept_copies(&work, "j1").unwrap().is_empty());
         // A copy that was cut short has `~` after its name; the others are another job's, a first session's and a file.
         for name in ["j1+a+e001", "j1+a+e002~", "j2+a+e001", "j1+s1", "j1+a+b+c"] {
             scratch.write(&format!("work/kept/{name}/log.txt"), "log");
         }
         scratch.write("work/kept/j1+a+e003", "a file");
         link_dir(&work.join("kept/j2+a+e001"), &work.join("kept/j1+a+e004"));
-        let found: Vec<_> = kept_copies(&work, "j1").into_iter().collect();
+        let found: Vec<_> = kept_copies(&work, "j1").unwrap().into_iter().collect();
         let own = ("a".to_string(), "e001".to_string());
         assert_eq!(found, [(own, work.join("kept/j1+a+e001"))]);
     }

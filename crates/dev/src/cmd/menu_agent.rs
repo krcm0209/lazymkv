@@ -252,6 +252,8 @@ pub(super) fn run_run(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mut
     let plan = RunPlan {
         run: &run,
         runtime: &runtime,
+        places: None,
+        java_version: None,
         disc: &disc,
         job: &job,
         slug: &slug,

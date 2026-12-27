@@ -492,7 +492,7 @@ fn make_session(run: &Path, parts: &[&str], script: &[u8]) -> Result<(), Session
 }
 
 /// The pause before a busy launcher is tried again: true when `pause` has passed, false at once when `cancel` says so.
-fn paused(pause: Duration, cancel: &dyn Fn() -> bool) -> bool {
+pub(super) fn paused(pause: Duration, cancel: &dyn Fn() -> bool) -> bool {
     let started = Instant::now();
     loop {
         if cancel() {

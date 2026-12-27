@@ -3,9 +3,9 @@
 //! the runtime file and the check of its files (`runtime.rs`), the launch through the platform's process guard
 //! (`launch.rs`), the folders the second form of a runtime is given (`places.rs`), a session's pictures (`ppm.rs`), the
 //! log lines an agent is shown (`shown.rs`), one session played through a launcher (`session.rs`), its folder made anew
-//! after a launch of the second form (`rebuild.rs`), the agent's one command, `lazymkv-menu` (`command.rs`) and the
-//! replayer (`replay.rs`). No error text holds a label, a reading, a log line or a name from a disc; only the agent's
-//! command prints the shown log lines, to the agent that asked.
+//! after a launch of the second form (`rebuild.rs`), the second form's set-up (`setup.rs`), the agent's one command,
+//! `lazymkv-menu` (`command.rs`), and the replayer (`replay.rs`). No error text holds a label, a reading, a log line or
+//! a name from a disc; only the agent's command prints the shown log lines, to the agent that asked.
 
 pub mod bind;
 pub mod briefs;
@@ -17,6 +17,7 @@ pub mod rebuild;
 pub mod replay;
 pub mod runtime;
 pub mod session;
+pub mod setup;
 pub mod shown;
 pub mod tree;
 

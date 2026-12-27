@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use common::menu::{profile, runtime, MenuRoot};
+use common::menu::{profile, runtime, runtime_v2, MenuRoot};
 use lazymkv_core::ipc::OutputStream;
 use lazymkv_core::menu::answer::ANSWER_FORM;
 use lazymkv_core::settings::Settings;
@@ -23,6 +23,7 @@ use lazymkv_tools::menu_agent::job::{
     job_home, named_env, prune, run_folder, run_job, JobEnd, JobPlan, END_FILE, JOB_FORM, MARK_FILE, MARK_FORM,
     PLAN_FILE, STOP_FILE,
 };
+use lazymkv_tools::menu_run::setup::{ask_setup, SetupEnd};
 use lazymkv_tools::menu_run::tree::listing_sig;
 use lazymkv_tools::{CancelToken, Limits, ToolCtx};
 use serde_json::{json, Value};
@@ -128,7 +129,17 @@ fn job(tag: &str) -> Job {
 }
 
 fn job_with(tag: &str, fault: Option<&str>) -> Job {
-    let m = runtime(tag, "last-line");
+    job_on(runtime(tag, "last-line"), fault)
+}
+
+/// A job on a runtime of the second form, whose work folder is not there yet: the runner makes it.
+fn job_v2(tag: &str, fault: Option<&str>) -> Job {
+    let m = runtime_v2(tag);
+    fs::remove_dir_all(m.root()).unwrap();
+    job_on(m, fault)
+}
+
+fn job_on(m: MenuRoot, fault: Option<&str>) -> Job {
     let job_dir = m.scratch.0.join("a job folder");
     fs::create_dir_all(job_dir.join("nav/BDMV")).unwrap();
     fs::create_dir_all(job_dir.join("menu-files/BDMV/JAR")).unwrap();
@@ -169,6 +180,8 @@ impl Job {
     }
 
     fn plan(&self) -> JobPlan {
+        let text = |path: &Path| path.to_str().unwrap().to_string();
+        let places = self.m.places();
         JobPlan {
             job: JOB.to_string(),
             job_dir: self.job_dir.clone(),
@@ -182,6 +195,10 @@ impl Job {
             worker: self.worker.clone(),
             keep_days: 7,
             profile: profile(),
+            launcher: places.as_ref().map(|places| text(&places.launcher)),
+            java_home: places.as_ref().map(|places| text(&places.java_home)),
+            java_version: places.as_ref().map(|_| "1.8.0_471".to_string()),
+            menu_work: places.as_ref().map(|places| text(&places.work)),
         }
     }
 
@@ -624,4 +641,132 @@ fn a_job_marks_its_own_folder() {
     assert!(!end.ok);
     let mark: Value = serde_json::from_slice(&fs::read(job_home(&j.home, JOB).join(MARK_FILE)).unwrap()).unwrap();
     assert_eq!(mark, json!({"form": MARK_FORM, "job": JOB}));
+}
+
+/// The words the stand-in launcher wrote down, one a call.
+fn calls(j: &Job) -> Vec<String> {
+    let text = fs::read_to_string(j.root().join("fake-launch-calls.txt")).unwrap_or_default();
+    text.lines().map(str::to_string).collect()
+}
+
+/// Makes the work folder of a v2 job and says how the stand-in launcher answers.
+fn launcher_orders(j: &Job, orders: Value) {
+    fs::create_dir_all(j.root()).unwrap();
+    fs::write(j.root().join("fake-launch.json"), orders.to_string()).unwrap();
+}
+
+#[test]
+fn a_v2_job_sets_up_once_and_plays_through_the_launcher() {
+    let j = job_v2("job-v2", None);
+    assert!(!j.root().exists());
+    let (end, lines) = j.run();
+    assert!(j.root().is_dir(), "the runner made the work folder");
+    let calls = calls(&j);
+    assert_eq!(calls.get(..2), Some(&["setup".to_string(), "launch".to_string()][..]), "{calls:?} {end:?} {lines:?}");
+    assert_eq!(calls.iter().filter(|word| *word == "setup").count(), 1);
+    // The menu command does not take a v2 runtime's places yet, so the run goes no further than the explorer: the
+    // job passed the set-up and the first session.
+    assert_eq!(end.stage, "explore", "{end:?} {lines:?}");
+    assert_eq!(j.end_record(), end);
+    assert!(!j.root().join("uncleaned.txt").exists() && !j.root().join("kept").exists());
+    assert!(!j.tree().exists(), "the tree was removed");
+}
+
+#[test]
+fn a_refused_profile_ends_the_job_at_set_up() {
+    let j = job_v2("job-v2-refused", None);
+    launcher_orders(&j, json!({"setup": "fail"}));
+    let (end, _) = j.run();
+    let reason = "the container profile could not be made (call=CreateAppContainerProfile error=5)";
+    assert_eq!(outcome(&end), (false, "set-up", reason));
+    assert_eq!(j.end_record(), end);
+    assert_eq!(calls(&j), ["setup"]);
+    assert_eq!(j.agent_starts(), 0);
+    assert!(!j.tree().exists());
+}
+
+#[test]
+fn every_other_answer_of_the_set_up_ends_the_job_there() {
+    for (order, reason) in [
+        ("garbage", "the launcher gave no answer"),
+        ("silent", "the launcher gave no answer"),
+        ("test-build", "the container profile could not be made (call=test_build error=0)"),
+    ] {
+        let j = job_v2(&format!("job-v2-{order}"), None);
+        launcher_orders(&j, json!({"setup": order}));
+        let (end, _) = j.run();
+        assert_eq!(outcome(&end), (false, "set-up", reason), "{order}");
+        assert_eq!(calls(&j), ["setup"], "{order}");
+    }
+}
+
+#[test]
+fn a_failed_first_session_names_the_launchers_cause() {
+    let j = job_v2("job-v2-late-setup", Some("late-setup"));
+    let (end, _) = j.run();
+    let reason = "the menu runtime did not play a first session \
+                  (cause=setup rc=70 call=CreateProcessAsUserW error=267)";
+    assert_eq!(outcome(&end), (false, "first-session", reason));
+    assert_eq!(j.agent_starts(), 0);
+}
+
+#[test]
+fn a_first_session_without_a_line_says_so() {
+    let j = job_v2("job-v2-no-line", Some("no-line"));
+    let (end, _) = j.run();
+    assert_eq!(outcome(&end), (false, "first-session", "the menu runtime did not play a first session (no line)"));
+}
+
+#[test]
+fn a_busy_set_up_is_tried_again() {
+    let j = job_v2("job-v2-busy", None);
+    launcher_orders(&j, json!({"busy_first": 1}));
+    let (end, _) = j.run();
+    assert_eq!(end.stage, "explore", "{end:?}");
+    assert_eq!(calls(&j).get(..3).map(|words| words.join(" ")), Some("setup setup launch".to_string()));
+}
+
+#[test]
+fn a_launcher_that_stays_busy_is_given_up_after_its_tries() {
+    let j = job_v2("job-v2-always-busy", None);
+    launcher_orders(&j, json!({"busy_first": 1000}));
+    let never = || false;
+    let ask = |pause| ask_setup(j.m.launcher(), j.root(), &StdProcessGuard, &never, pause);
+    // Thirty tries at most, and none once thirty pauses have passed, so a slow machine tries fewer times.
+    assert_eq!(ask(Duration::from_millis(1)), SetupEnd::Busy);
+    assert!((1..=30).contains(&calls(&j).len()), "{:?}", calls(&j));
+    let before = calls(&j).len();
+    let cancel = || true;
+    let end = ask_setup(j.m.launcher(), j.root(), &StdProcessGuard, &cancel, Duration::from_secs(60));
+    assert_ne!(end, SetupEnd::Ok);
+    assert!(calls(&j).len() <= before + 1);
+}
+
+#[test]
+fn a_v2_runtime_needs_a_plan_with_places_and_a_work_folder_it_can_make() {
+    let j = job_v2("job-v2-places", None);
+    let none = JobPlan { launcher: None, java_home: None, java_version: None, menu_work: None, ..j.plan() };
+    let (end, _) = j.run_plan(&none, false, CancelToken::default(), &|_: &str| None);
+    assert_eq!(outcome(&end), (false, "runtime", "the job plan does not fit the runtime file"));
+    fs::remove_dir_all(job_home(&j.home, JOB)).unwrap();
+    fs::write(j.root(), "a file").unwrap();
+    let (end, _) = j.run();
+    assert_eq!(outcome(&end), (false, "runtime", "the menu work folder cannot be made"));
+    assert_eq!(j.end_record(), end);
+    assert!(calls(&j).is_empty());
+}
+
+#[test]
+fn a_v2_work_folder_may_not_hold_home_nor_home_the_programs() {
+    let mut j = job_v2("job-v2-inside", None);
+    let scratch = j.m.scratch.0.clone();
+    // HOME is the release's folder, which holds the programs' folder.
+    j.home = scratch.join("rel");
+    let (end, _) = j.run();
+    assert_eq!(outcome(&end), (false, "runtime", "the runtime's root lies inside the work folder"));
+    // HOME lies inside the programs' folder.
+    j.home = scratch.join("rel/menu-runtime/home");
+    let (end, _) = j.run();
+    assert_eq!(outcome(&end), (false, "runtime", "the work folder lies inside the runtime's root"));
+    assert!(calls(&j).is_empty());
 }

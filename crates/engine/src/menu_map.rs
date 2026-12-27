@@ -406,6 +406,11 @@ fn make_with(
         worker,
         keep_days: settings.retention_days,
         profile: profile(),
+        // A runtime file of the second form needs these; the engine has none to give yet.
+        launcher: None,
+        java_home: None,
+        java_version: None,
+        menu_work: None,
     };
     let (plan_file, stop_file) = (job_dir.join(PLAN_FILE), job_dir.join(STOP_FILE));
     if write_atomic(&plan_file, &plan.to_json()).is_err() {

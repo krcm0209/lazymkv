@@ -34,7 +34,7 @@ use crate::menu_run::command::{Binding, CHECK_RUNS_DEFAULT, COMMAND, EXPLORER_CA
 use crate::menu_run::launch::Stopped;
 use crate::menu_run::replay::{replay_map, replay_runs, ReplayPlan, LEFT_RUNNING};
 use crate::menu_run::rebuild::{kept_copies, LEFT_OUT_FILE};
-use crate::menu_run::runtime::{check_files, read_runtime, Layout, Runtime};
+use crate::menu_run::runtime::{check_files, read_runtime, Layout, Places, Runtime};
 use crate::menu_run::session::{run_session, Pictures, SessionRequest, DISC_NOT_A_FOLDER};
 use crate::menu_run::{plain_name, Profile, DISCS_DIR, LAUNCH_NAME, SESSIONS_DIR, SESSION_SECONDS};
 use crate::record::ToolCtx;
@@ -203,6 +203,11 @@ pub struct RunPlan<'a> {
     pub run: &'a Path,
     /// The runtime file.
     pub runtime: &'a Path,
+    /// The launcher, the work folder and Java's home, which a runtime file of the second form needs; `None` for one of
+    /// the first form, which names its own.
+    pub places: Option<&'a Places>,
+    /// The version of the Java in `places`.
+    pub java_version: Option<&'a str>,
     /// The disc tree's plain name below `ROOT/disc`.
     pub disc: &'a str,
     /// The job's plain name below `ROOT/run`; `ROOT/run/JOB` must not exist.
@@ -290,7 +295,7 @@ fn prepare(plan: &RunPlan) -> Result<Runtime, String> {
     if !is_date(plan.date) {
         return Err(BAD_DATE.to_string());
     }
-    let rt = read_runtime(plan.runtime, None)?;
+    let rt = read_runtime(plan.runtime, plan.places)?;
     check_files(&rt).map_err(|_| RUNTIME_CHANGED.to_string())?;
     let discs = rt.work.join(DISCS_DIR);
     if !real_folder(&discs) || !real_folder(&discs.join(plan.disc)) {
@@ -909,12 +914,16 @@ enum Copied {
 ///
 /// With a runtime of the second form a session's files are taken from the runner's copy under `WORK/kept` when there is
 /// one, also when the session folder itself is gone, and a folder that holds `left-out.txt` counts as one whose files
-/// were not all kept.
+/// were not all kept, as does a `WORK/kept` that cannot be listed.
 fn copy_logs(rt: &Runtime, job: &str, run: &Path) -> (bool, bool) {
     let v2 = rt.layout == Layout::V2;
-    let mut copies = if v2 { kept_copies(&rt.work, job) } else { BTreeMap::new() };
-    let job = rt.work.join(SESSIONS_DIR).join(job);
     let (mut kept, mut unwritable) = (true, false);
+    let listed = if v2 { kept_copies(&rt.work, job) } else { Ok(BTreeMap::new()) };
+    let mut copies = listed.unwrap_or_else(|_| {
+        kept = false;
+        BTreeMap::new()
+    });
+    let job = rt.work.join(SESSIONS_DIR).join(job);
     let mut sources: Vec<(OsString, OsString, PathBuf)> = Vec::new();
     match fs::symlink_metadata(&job) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -1081,6 +1090,30 @@ mod tests {
         // The first form knows no such copies.
         assert_eq!(copy_logs(&runtime_at(Layout::V1, work), "job", &scratch.0.join("run1")), (true, false));
         assert_eq!(names_in(&scratch.0.join("run1/sessions/explorer-1")), ["e002"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_kept_folder_that_cannot_be_listed_says_the_logs_were_not_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = Scratch::new("run-copy-unlisted");
+        scratch.write("work/run/job/explorer-1/e001/log.txt", "log");
+        scratch.write("work/kept/job+explorer-1+e002/log.txt", "kept");
+        let kept = scratch.0.join("work/kept");
+        let mode = |mode| fs::set_permissions(&kept, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o300);
+        // An account that may list it all the same, as root, cannot make this case.
+        if fs::read_dir(&kept).is_ok() {
+            crate::testutil::skip("a folder without its read right can still be listed");
+            mode(0o700);
+            return;
+        }
+        let run = scratch.0.join("run");
+        fs::create_dir(&run).unwrap();
+        let copied = copy_logs(&runtime_at(Layout::V2, scratch.0.join("work")), "job", &run);
+        mode(0o700);
+        assert_eq!(copied, (false, false));
+        assert!(run.join("sessions/explorer-1/e001/log.txt").is_file(), "the rest is still copied");
     }
 
     #[test]
