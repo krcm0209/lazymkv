@@ -25,6 +25,8 @@ hands to step 4", on step 3's branch until it is merged. The release as it stand
 
 ## Seven questions for the owner
 
+**Answered on 2026-12-27:** the owner approved the plan with the recommended answer to all seven, built by subagents.
+
 The plan goes ahead on the recommended answer of each. Every push, pull request and download is still asked by name
 at its own stop (Task 0). Questions 4 and 5 are items 21 and 22 of part 15 of the phase 2 design; their facts are in
 "The two licence questions" below.
