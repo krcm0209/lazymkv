@@ -97,6 +97,9 @@ static ADDRESSES: LazyLock<[Regex; 2]> = LazyLock::new(|| {
         ),
     ]
 });
+/// An e-mail address in a name of the disc. Its host ends in a dot and two or more letters: MakeMKV writes
+/// `Main10@L5.1` and `Main@L4.1@High`, which `ADDRESSES` would take for `user@machine`.
+static MAIL: LazyLock<Regex> = LazyLock::new(|| pattern(r#"[^\s@]@[^\s@<>()\[\]{}"'`,;:=|]*\.\p{L}{2,}"#));
 /// A date, with the time of day after it if there is one (PR-R7). The number before a year is no zero, so Windows'
 /// `10.0.26100` is no date.
 static DATE: LazyLock<Regex> = LazyLock::new(|| {
@@ -165,8 +168,8 @@ fn hides_path(raw: &str, written: &str, relative: bool) -> bool {
     raw != written && holds_path(&raw.replace("\\\"", "\""), relative)
 }
 
-/// The rest of a line about the disc: `numbers` numbers and one quoted value, else None. A value that holds a path is
-/// cut, but not for slashes inside a name, such as `V/H/S`.
+/// The rest of a line about the disc: `numbers` numbers and one quoted value, else None. A value that holds a path or
+/// an e-mail address is cut, but not for slashes inside a name, such as `V/H/S`.
 fn disc_value(rest: &str, numbers: usize, cuts: &mut Cuts) -> Option<String> {
     let fields = split_fields(rest);
     let (value, before) = fields.split_last()?;
@@ -179,7 +182,7 @@ fn disc_value(rest: &str, numbers: usize, cuts: &mut Cuts) -> Option<String> {
         return None;
     }
     let mut written = quoted(value);
-    if holds_path(value, false) || hides_path(raw, &written, false) {
+    if holds_path_or_mail(value) || hides_path(raw, &written, false) {
         cuts.paths += 1;
         written = quoted(CUT);
     }
@@ -284,8 +287,13 @@ fn is_fixed_text(format: &str) -> bool {
 }
 
 /// Whether a text holds an address.
-fn holds_address(text: &str) -> bool {
+pub(super) fn holds_address(text: &str) -> bool {
     ADDRESSES.iter().any(|shape| shape.is_match(text))
+}
+
+/// Whether a name of the disc holds a path or an e-mail address (PR-R3).
+pub(super) fn holds_path_or_mail(name: &str) -> bool {
+    holds_path(name, false) || MAIL.is_match(name)
 }
 
 /// Whether an address is one of `makemkv.com`.
@@ -343,7 +351,7 @@ fn is_apostrophe(text: &str, at: usize) -> bool {
 }
 
 /// Whether a text holds a path or a web address. `relative` is as in `next_path`.
-fn holds_path(text: &str, relative: bool) -> bool {
+pub(super) fn holds_path(text: &str, relative: bool) -> bool {
     text.contains("://") || text.split(['\n', '\r']).any(|line| next_path(line, 0, relative).is_some())
 }
 
@@ -643,10 +651,10 @@ pub fn streamhash(text: &str) -> String {
 }
 
 /// A `bdmt` file written anew with the one name that `disc::bdmt_name` reads from it (PR-R3). None when it has no name.
-/// None also when the name holds a path, as `makemkv` finds one in a disc's value: then the file stays out of the
-/// report whole. Nothing is counted here, so the caller has to say that the file was left out.
+/// None also when the name holds a path or an e-mail address, as `makemkv` finds one in a disc's value: then the file
+/// stays out of the report whole. Nothing is counted here, so the caller has to say that the file was left out.
 pub fn bdmt(text: &str) -> Option<String> {
-    let name = bdmt_name(text).filter(|name| !holds_path(name, false))?;
+    let name = bdmt_name(text).filter(|name| !holds_path_or_mail(name))?;
     let mut escaped = String::with_capacity(name.len());
     for c in name.chars() {
         match c {
@@ -1019,6 +1027,23 @@ mod tests {
         let (clean, cuts) = robot(bad);
         assert_eq!(clean, "");
         assert_eq!(cuts, Cuts { unknown: 6, ..Cuts::default() });
+    }
+
+    /// One such name would make the last look leave the whole scan out.
+    #[test]
+    fn a_name_of_the_disc_with_an_e_mail_address_is_cut_and_a_codecs_name_is_not() {
+        for name in ["zq.person@zqmail.example", "Zq by zq.person@zqmail.example, 2"] {
+            let (clean, cuts) = robot(&format!("CINFO:2,0,\"{name}\"\nTINFO:0,2,0,\"{name}\"\n"));
+            assert_eq!(clean, "CINFO:2,0,\"[cut]\"\nTINFO:0,2,0,\"[cut]\"\n", "{name}");
+            assert_eq!(cuts, Cuts { paths: 2, ..Cuts::default() }, "{name}");
+            assert_eq!(bdmt(&format!("<di:name>{name}</di:name>")), None, "{name}");
+        }
+        for name in ["Main10@L5.1", "Main@L4.1@High", "Zq @ Home"] {
+            let line = format!("SINFO:0,0,7,0,\"{name}\"\n");
+            assert_eq!(robot(&line), (line.clone(), Cuts::default()));
+            let clean = bdmt(&format!("<di:name>{name}</di:name>")).unwrap();
+            assert_eq!(bdmt_name(&clean).as_deref(), Some(name));
+        }
     }
 
     #[test]

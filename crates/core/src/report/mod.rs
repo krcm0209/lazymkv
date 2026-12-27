@@ -2,7 +2,9 @@
 //! (PU-11). Pure: no I/O (input and output).
 
 pub mod lines;
+mod tables;
 mod text;
+pub mod values;
 
 pub use text::{read, write};
 
