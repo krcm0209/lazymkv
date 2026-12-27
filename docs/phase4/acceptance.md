@@ -458,6 +458,20 @@ on 2026-12-27. Nothing of the later work is built in this pull request.
   as built (spec 8.9), and was seen on a real disc for the first time. Why it matters: the name is hard to read in a
   folder. The choice: leave it, or put a separator such as ` & ` in the slash's place. Recommended: a separator, as a
   small later change. The owner's ruling (2026-12-25, "All six (Recommended)"): a separator, as later work.
+
+  Built on 2026-12-27, with its tests first: ` & ` takes the slash's place, so the file ends
+  `S03E12-E13 - <first name> & <second name>.mkv` (spec 8.9). In TheDiscDB's public data (commit `b54d1922`), 192 episode titles have a range of
+  episode numbers, and 59 of them have a slash: in 58 it stands between names, with spaces around it or without, and in
+  one it is inside a word pair. The rule reads all 59 rightly. Of the other 13459 episode titles 16 have a slash, half
+  of them inside the episode's own name, so a file of one episode is named as before. The limits:
+  - The rule reads the slashes, not the names. When no slash has spaces around it and their number does not give one
+    name to each episode, the name keeps the old form (`One/Two` for three episodes), and so does a slash without spaces
+    before a lower-case letter. Two episodes that share one name with such a slash before a capital letter get ` & ` in
+    it.
+  - A file already filed keeps its name. Only a change sent to its job files it again, under the new name. A second rip
+    of that disc finds no file at the new path, so it is filed beside the old file with no question.
+  - A job decided by an older build and still held shows the old name on its sheet until its next decision, and is filed
+    under the new one. `compare-job` over an older recording with such a title reports the two paths as a difference.
 - **F7. A length that does not fit is only a mark (observation c).** The sheet marks the title of episodes 12 and 13 and
   the title of episode 18 as longer than TMDb's minutes. Both are right, and no reason was raised. Why it matters: it
   shows that the mark can be wrong about a right title, so it should not hold a job. The choice: leave it a mark, or
@@ -637,17 +651,19 @@ commit"), kept two levels above any job folder. It is not pushed without the own
 
 Since 2026-12-27 the main design gives these a place (its section 16): F1 (PU-9) and the real libraries (PU-7) in phase
 5a, F8 in the review screen of phase 5b, F9 and F15 in phase 6 (PU-13, PU-14). F16 has its own fix,
-[krcm0209/lazymkv#85](https://github.com/krcm0209/lazymkv/pull/85). F6 and F14 stay without a phase.
+[krcm0209/lazymkv#85](https://github.com/krcm0209/lazymkv/pull/85). F6 is built since 2026-12-27; F14 stays without a
+phase.
 
 - **The real libraries** (design Y4-2), with LIB-7's question about folder names. Phase 4 files into the test library.
 - **Phase 5:** the desktop app and start at sign-in, with the app's review screen over the same document. F1 is best
   fixed before it.
 - **Before phase 5's app sends its first answer:** the engine refuses or completes a change that names only some of
   a job's titles (F1). **In that app:** each answer word says what it does (F8).
-- **Not tied to a phase,** each a small change with its test first: a separator in a two-episode file's name (F6); a
-  change after filing files only the titles whose result differs (F9); each stopped run of the index guard keeps its
-  output (F14); the disc-name cleaning drops a trailing format phrase and its trademark sign (F15). Also the design's
-  "no phase yet" items (part 18). F16 was on this list and is done: a test showed the fault, and it is fixed.
+- **Not tied to a phase,** each a small change with its test first: a change after filing files only the titles whose
+  result differs (F9); each stopped run of the index guard keeps its output (F14); the disc-name cleaning drops a
+  trailing format phrase and its trademark sign (F15). Also the design's
+  "no phase yet" items (part 18). F16 was on this list and is done: a test showed the fault, and it is fixed. F6 was
+  on it and is done: ` & ` stands between the two names.
 
 ## Tests
 
