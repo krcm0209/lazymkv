@@ -66,7 +66,7 @@ pub(crate) fn container_sid(profile: &str) -> io::Result<String> {
         return Err(windows_error(ERROR_INVALID_DATA));
     }
     let sid = DerivedSid(sid);
-    sid_string(sid.0)
+    sid_string(sid.0).map_err(numbered)
 }
 
 /// `crate::folder_entry_present`.
@@ -143,7 +143,8 @@ pub(crate) fn add_folder_entry(folder: &Path, sid: &str) -> io::Result<()> {
     }
     let _merged = LocalMemory(merged.cast());
     // Only the list is named, neither PROTECTED_ nor UNPROTECTED_DACL_SECURITY_INFORMATION, so a protected list stays
-    // protected and any other goes on inheriting; Windows gives the inherited entries to everything below.
+    // protected and any other goes on inheriting. Windows gives the inherited entries to everything below, except where
+    // a list is protected.
     // SAFETY: `name` is NUL-terminated and `merged` is the non-null list `_merged` owns; both outlive the call. The
     // owner, group and system list are not set, so their pointers are null.
     let status = unsafe {
@@ -223,7 +224,7 @@ fn sid_of(text: &str) -> io::Result<LocalMemory> {
         return Err(windows_error(ERROR_INVALID_DATA));
     }
     let sid = LocalMemory(sid);
-    if sid_string(sid.0)? != text {
+    if sid_string(sid.0).map_err(numbered)? != text {
         return Err(windows_error(ERROR_INVALID_SID));
     }
     Ok(sid)
@@ -242,6 +243,16 @@ fn whole(text: impl AsRef<OsStr>, refusal: WIN32_ERROR) -> io::Result<Vec<u16>> 
 /// The error with the Windows error number `code`.
 fn windows_error(code: WIN32_ERROR) -> io::Error {
     io::Error::from_raw_os_error(code as i32)
+}
+
+/// `error` itself when it has a Windows error number, else `ERROR_INVALID_DATA`: `sid_string` gives an error without
+/// one when Windows reports success but returns no string.
+fn numbered(error: io::Error) -> io::Error {
+    if error.raw_os_error().is_some() {
+        error
+    } else {
+        windows_error(ERROR_INVALID_DATA)
+    }
 }
 
 /// The error of the failed `result`: the Windows error number it was made from (`HRESULT_FROM_WIN32`, 0x8007....), or
@@ -410,6 +421,34 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_is_completed_where_a_lesser_one_stands() {
+        let dir = Scratch::new("container-lesser");
+        // BU is Users.
+        let others = format!("(A;OICI;0x1200a9;;;{ANOTHER}){}(A;OICI;FR;;;BU)", own_entry());
+        let cases = [
+            ("read without execute", format!("(A;OICI;FR;;;{IDENTITY})")),
+            ("not inherited", format!("(A;;0x1200a9;;;{IDENTITY})")),
+            ("not on the folder itself", format!("(A;OICIIO;0x1200a9;;;{IDENTITY})")),
+        ];
+        for (index, (what, lesser)) in cases.iter().enumerate() {
+            let folder = dir.0.join(index.to_string());
+            fs::create_dir(&folder).unwrap();
+            set_protected_list(&folder, &format!("D:P{lesser}{others}"));
+            let before = read_path(&folder).unwrap().entries;
+            assert!(!folder_entry_present(&folder, IDENTITY).unwrap(), "{what}, before the add: {before:?}");
+            add_folder_entry(&folder, IDENTITY).unwrap();
+            let after = read_path(&folder).unwrap().entries;
+            assert!(folder_entry_present(&folder, IDENTITY).unwrap(), "{what}, after the add: {after:?}");
+            let of_others = |entries: Vec<AclEntry>| -> Vec<AclEntry> {
+                entries.into_iter().filter(|entry| entry.sid != IDENTITY).collect()
+            };
+            let (before, after) = (of_others(before), of_others(after));
+            assert_eq!(before.len(), 3, "{what}: the three other entries were set");
+            assert_eq!(after, before, "{what}: the other identities' entries");
+        }
+    }
+
+    #[test]
     fn a_junction_a_file_or_an_absent_folder_is_refused_and_nothing_changes() {
         let dir = Scratch::new("container-link");
         let target = dir.0.join("target");
@@ -468,5 +507,12 @@ mod tests {
     fn a_failed_hresult_gives_the_windows_code_it_holds() {
         assert_eq!(hresult_error(E_INVALIDARG).raw_os_error(), Some(ERROR_INVALID_PARAMETER as i32));
         assert_eq!(hresult_error(E_FAIL).raw_os_error(), Some(E_FAIL));
+    }
+
+    #[test]
+    fn an_error_without_a_windows_number_gets_one() {
+        let without = io::Error::new(io::ErrorKind::InvalidData, "Windows returned no SID string");
+        assert_eq!(numbered(without).raw_os_error(), Some(ERROR_INVALID_DATA as i32));
+        assert_eq!(numbered(windows_error(ERROR_INVALID_SID)).raw_os_error(), Some(ERROR_INVALID_SID as i32));
     }
 }

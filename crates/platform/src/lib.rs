@@ -391,8 +391,9 @@ pub fn container_sid(profile: &str) -> io::Result<String> {
 
 /// True when `folder`'s own list has an allowed entry for `sid` that holds `READ_EXECUTE`, applies to the folder and is
 /// inherited by folders and files at any depth. An entry the folder itself inherited counts; a denied entry is not
-/// looked at. A link, a junction or a file in place of `folder` is an error. Elsewhere than Windows always true, since
-/// nothing is missing there. Def: menu runtime step 3, Task 8.
+/// looked at. It says nothing about what lies below `folder`, where a file or folder whose own list is protected
+/// inherits nothing. A link, a junction or a file in place of `folder` is an error. Elsewhere than Windows always true,
+/// since nothing is missing there. Def: menu runtime step 3, Task 8.
 pub fn folder_entry_present(folder: &Path, sid: &str) -> io::Result<bool> {
     #[cfg(windows)]
     {
@@ -405,10 +406,11 @@ pub fn folder_entry_present(folder: &Path, sid: &str) -> io::Result<bool> {
     }
 }
 
-/// Adds that entry and leaves every other entry, and what the folder inherits, as it is; Windows gives it to everything
-/// below. A link, a junction or a file in place of `folder` is refused, and so is a folder with no list at all, since
-/// a list of this one entry would keep everyone else out. Elsewhere than Windows an error of kind `Unsupported`.
-/// Def: menu runtime step 3, Task 8.
+/// Adds that entry. Windows combines it with the entries `sid` already has on the folder, a denied one included; the
+/// entries of every other identity, and what the folder inherits, stay as they are. Everything below gets it too,
+/// except a file or folder whose own list is protected. A link, a junction or a file in place of `folder` is refused,
+/// and so is a folder with no list at all, since a list of this one entry would keep everyone else out. Elsewhere than
+/// Windows an error of kind `Unsupported`. Def: menu runtime step 3, Task 8.
 pub fn add_folder_entry(folder: &Path, sid: &str) -> io::Result<()> {
     #[cfg(windows)]
     {
