@@ -1,7 +1,7 @@
 # The desktop app: tray icon, guided set-up and status
 
 Date: 2026-12-27.
-Status: draft, for the owner. Nothing is built. Reviewed once by a fresh reader, whose findings are worked in. The open points are in part 16 (TO-1 to TO-6), the designer's own calls in part 17 (TC-1 to TC-32).
+Status: approved by the owner on 2026-12-27, with the recommended answer to each of the six points in part 16 (TO-1 to TO-6). Nothing is built. Reviewed once by a fresh reader, whose findings are worked in. The six points and their answers are in part 16, the designer's own calls in part 17 (TC-1 to TC-32).
 
 "The spec" is `docs/superpowers/specs/2026-10-04-lazymkv-design.md`. This document works out its section 13 for phase 5a (PU-9). "The keep design" is `docs/superpowers/specs/2026-12-27-what-to-keep-design.md`, written at the same time in another session. It owns the texts of the questions on what to keep and the two expected times.
 
@@ -130,7 +130,7 @@ WCAG is written for web pages. For a desktop program it is applied as the W3C's 
 
 **Contrast themes.** GPUI 0.3.0 has no code for them on Windows (searched in its source). `platform` reads the setting and Windows' own colors and tells the app when they change. The app then uses those colors, without glow, carpet or colored fills.
 
-**Text size.** GPUI reads Windows' text size setting. How far it carries is tried in the first pull request. The app also has Ctrl and plus, Ctrl and minus, from 100% to 200%.
+**Text size.** GPUI 0.3.0 does not read Windows' text size setting (corrected while the first plan was written). `platform` reads it and tells the app when it changes. The app also has Ctrl and plus, Ctrl and minus, from 100% to 200%. Both together go up to 225%.
 
 ## 6. The parts
 
@@ -146,7 +146,7 @@ WCAG is written for web pages. For a desktop program it is applied as the W3C's 
 
 **One place for words.** What lazymkv says about a job is made in the engine, in the words of PU-3 (phase 4b), and what it says about a check in `core`. Both are the same in the app, in `lazymkvctl` and in a message. The app's own words (titles of steps, buttons, hints) are in one file of `app-model`.
 
-**Versions.** `gpui-kit =1.1.0`, `gpui =0.3.0`, pinned exactly. An upgrade is a pull request of its own. The app and the engine take their own version from one constant in `core`, since both link it.
+**Versions.** `gpui-kit =1.1.0`, `gpui =0.3.0`, pinned exactly, without the kit's styled layer: its unstyled one has the buttons, fields and dialogs, and the look is ours. An upgrade is a pull request of its own. The app and the engine take their own version from one constant in `core`, since both link it.
 
 ## 7. Starting, closing, stopping
 
@@ -432,7 +432,7 @@ Links are fixed addresses in the program. They open in the user's browser with o
 | `app-model` against the engine's fake pipe | CI on three systems | connecting, losing and finding the engine again; messages in any order; an unknown message |
 | `ui` with GPUI's test window (`#[gpui_kit::test]`) | CI on Windows | every page in every state at 1280, 640 and 320 px and at double scale: nothing overlaps, nothing is cut off, no sideways scrolling; the whole set-up by keyboard alone; each control has a role and a name |
 
-GPUI's test window compares no pixels on Windows, and it does not cover typing with an input method, the clipboard or announcements. Those are checked by hand.
+GPUI's test window compares no pixels on Windows and counts every letter as equally wide, so real letters are looked at in the running program. It also does not cover typing with an input method, the clipboard or announcements. Those are checked by hand.
 
 A build feature `demo`, never in a release, feeds the app with made-up states. It serves for looking at screens without a disc.
 
@@ -441,9 +441,9 @@ A build feature `demo`, never in a release, feeds the app with made-up states. I
 The trial's build on the mini PC took 13 minutes for a debug build and 19 for a release build, and left 0.31 GB of memory free. So the app is not built there, and not on the Mac either.
 
 - A new job on `windows-latest` builds `ui`, runs its tests and keeps the program as an artifact. It runs only when `crates/ui`, `app-model`, `core` or `platform` changed, with a cache of its own.
-- `release.yml` builds `lazymkv.exe` beside the five programs of today.
+- `release.yml` builds `lazymkv.exe` beside the five programs of today, from the third pull request on, when the app has something to show.
 - The job that collects the licences of all crates reads today's lock file only. It gets a second run for `ui`. If one of GPUI's crates has a licence that is not on the accepted list in `about.toml`, the owner decides.
-- What the job needs (the MSVC tools, the Windows SDK with `fxc.exe`, CMake) should be on GitHub's Windows image. This and the job's time are not verified. The first pull request measures them.
+- What the job needs (the MSVC tools and the Windows SDK with `fxc.exe`) should be on GitHub's Windows image. This and the job's time are not verified. The first pull request measures them.
 - While a task is built, a person or an agent compiles `app-model` only, in one target folder for the whole piece of work.
 
 ### 13.3 By hand, once for each release
@@ -452,7 +452,7 @@ With Windows' Narrator: the set-up from start to end, and a status that changes.
 
 ### 13.4 On the mini PC, asked for by name
 
-First pull request: does a message appear from an elevated app; does the task start without a question; does a browser opened from the app stay open when the app ends; does the icon come back after Explorer restarts; does GPUI follow Windows' text size; memory and processor time.
+First pull request: does a message appear from an elevated app; does the task start without a question; does a browser opened from the app stay open when the app ends; does the icon come back after Explorer restarts; does the app follow Windows' text size; memory and processor time.
 
 Limits, from the October trial with room to spare: at most 120 MB of memory; with the window closed at most 0.5% of the processor; with the window open during a copy at most 5%.
 
@@ -478,7 +478,9 @@ Each has its own plan. None starts before the owner has approved this design and
 4. **The set-up.** After 3 and after the keep design's questions (its pull request 3).
 5. **Help, and the checks of 13.3.** Then the test of 13.5, once the installer exists.
 
-## 16. Open points for the owner
+## 16. The owner's six points
+
+The owner answered all six on 2026-12-27 as recommended ("Approve as recommended"). Still to be named by the owner: the person for TO-1.
 
 - **TO-1. The test with a stranger (13.5).** Is it a condition for release 0.1, and do you know somebody? *Recommended: yes. It is the only proof that the set-up can be understood.*
 - **TO-2. The TV folder.** Must every user name one? *Recommended: yes, with a button that makes one next to the movies. It costs an empty folder. Without it a disc with episodes is copied and then cannot be put away, and today the only way out is to copy it again.*
@@ -542,7 +544,7 @@ They change with the pull request that builds each point, not before.
 - That a message from the tray icon appears when the app is elevated (13.4).
 - That a program with ordinary rights may start a task with highest rights without a question (13.4).
 - That GitHub's Windows image has all that GPUI's release build needs, and how long the job takes (13.2).
-- How GPUI follows Windows' text size, and that a screen reader reads the app well (13.3, 13.4).
+- That Windows tells the app when its text size changes, and that a screen reader reads the app well (13.3, 13.4).
 - The way to MakeMKV's key ("Help", then "Register") in version 2.1.0, what each of its five messages about the key means and which one a fresh install prints, and the form and the names on TMDb's pages. All are looked up before pull request 4 writes the words.
 - That MakeMKV's window can be started from the elevated app and read its key from the same place.
 - That Windows' folder dialog shows network computers to an elevated program.
