@@ -94,6 +94,34 @@ File it now?  y yes   n not yet   x discard the job     [Enter = n]
 The subtitle lines in this example are made up. You do not need the disc for a review, and you
 can change your mind after a film is filed for as long as its rip is kept (seven days unless you change it).
 
+## Agent mode: read the disc's own menu
+
+The menu is often the only place on a disc that says which version of the film **Play** starts and what each audio and
+subtitle track is for. But a menu is made for a person with a remote. Agent mode hands the remote to an AI agent you
+already use. While you are away, it explores the menu and lazymkv builds a map from it: every choice it found, what the
+menu calls it, and which track or version of the film it selects.
+
+Today lazymkv acts on the map in one way: a track the menu names as a commentary or an audio description is dropped
+without a question to you. Everything else in the map is kept with the job as evidence, for later decisions to build on.
+
+- **Your agent, your plan.** You choose the agent program, and it uses the sign-in it already has. A subscription plan
+  works, and if you rip many discs it is generally much cheaper than paying by use.
+- **Checked, not trusted.** What a choice does is taken from the menu player's own log, never from the agent's word. A
+  track is dropped only when two separate runs of the agent agree on its name and lazymkv's own text recognition finds
+  the word too.
+- **Entirely optional.** It is off until you name an agent. Without one, or when the agent comes back with nothing,
+  lazymkv decides as it always does.
+
+> [!NOTE]
+> **Agent mode is built, but you cannot switch it on yet:** the part that plays a disc's menu is not in the release zip.
+> On the one real disc it has been through from start to finish, it mapped **Play** and every audio and subtitle
+> choice correctly, and settled a commentary that lazymkv would otherwise have asked about.
+
+Once that part ships, you will need Java 8 (64-bit), an agent program that runs from the command line and can look at
+pictures, and one setting that names it. DVDs are not covered. The agent runs with your own rights on your PC, and what
+it sees of a menu goes to its maker's service; the details are in
+[Before you turn it on](docs/menu-agent/agent-harness.md#before-you-turn-it-on).
+
 ## Where everything runs
 
 <p align="center">
@@ -136,6 +164,7 @@ name you type; this is tested on stand-in discs only.
 | Desktop app | **Not yet.** Everything is done with `lazymkvctl`. |
 | Download | **Not yet.** No release has been published; you build the release zip yourself (below). |
 | Start at sign-in | **Not yet**, except through `scripts/engine-task.ps1`, which is written for the maintainer's machine ([Scripts you can ignore](CONTRIBUTING.md#scripts-you-can-ignore)). You start the engine after signing in. |
+| Agent mode | **Built, not usable yet.** Proven on one real disc; the part that plays a disc's menu is not in the release zip yet. See [Agent mode](#agent-mode-read-the-discs-own-menu). |
 | Linux and macOS | **Later.** The engine runs on Windows only. |
 
 ## Getting started
