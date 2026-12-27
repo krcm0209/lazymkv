@@ -175,8 +175,8 @@ Each with what it costs if wrong. Rulings made while building are MR3-E1 onwards
 - **MR3-R7. The menu's Java lookup** (Task 7). The setting `tool_paths.java`, when set, is the only candidate
   (RD-26). Otherwise the candidates are the registry's `JavaHome` under the runtime's key `1.8`, the kit's, and
   every absolute `PATH` folder named `bin` that holds the Java program, where the user can write neither the folder
-  nor the file, nor the home that follows from it, its `bin\server`, `jvm.dll` or the folder its `release` is read
-  from. The `PATH` folder is made a real path before it is judged, so what is judged is what is handed on. A
+  nor the file, nor the home that follows from it, its `bin`, its `bin\server`, `jvm.dll`, or its `release` and the
+  folder that stands in. The `PATH` folder is made a real path before it is judged, so what is judged is what is handed on. A
   candidate is a home when it holds `bin\server\jvm.dll`; when only its `jre` folder does, that
   folder is the home. The version is the `JAVA_VERSION` of the `release` file in the home, or in the kit's top
   folder, and must begin `1.8.`; a home found by the registry's `1.8` key without that file counts as `1.8`, update
