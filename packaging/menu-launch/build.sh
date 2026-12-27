@@ -24,6 +24,7 @@ fail() { echo "menu-launch build: $*" >&2; exit 1; }
 refused='RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_TARGET_.*_RUSTFLAGS|CARGO_PROFILE_RELEASE_.*'
 refused="$refused|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CARGO_BUILD_RUSTC_WRAPPER"
 refused="$refused|CARGO_BUILD_TARGET|CARGO_TARGET_DIR|CARGO_BUILD_TARGET_DIR"
+refused="$refused|CARGO_BUILD_RUSTC|CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER|CARGO_INCREMENTAL"
 set_here="$(compgen -e | grep -E "^($refused)\$" || true)"
 [ -z "$set_here" ] \
   || fail "these variables would change the shipped launcher's build: $(echo "$set_here" | tr '\n' ' ')"
