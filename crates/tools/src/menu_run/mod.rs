@@ -51,7 +51,9 @@ pub const OUTPUT_MAX: usize = 8 * 1024 * 1024;
 pub const PICTURES_MAX: usize = 500;
 
 /// The seconds a killed command's session may outlive its `maxsec` (ST-15): the launcher's grace and what it gets
-/// outside its cap, and in the second form a second for each try of a busy launcher too.
+/// outside its cap, and in the second form a second for each try of a busy launcher too. What a session in the second
+/// form may wait for held files, five seconds before its launch and five after it (`menu_run/rebuild.rs`), is not
+/// counted: they add only when every other time is at its end too.
 pub fn mark_grace(layout: Layout) -> u64 {
     match layout {
         Layout::V1 => u64::from(GRACE_SECONDS) * 2,

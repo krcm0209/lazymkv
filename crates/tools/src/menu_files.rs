@@ -94,7 +94,7 @@ pub fn keep_menu_files(
     // Every file handle is closed inside `copy_one`, so the rename below is safe on Windows.
     // KF-E7: where the system holds a folder that has just-written files (Windows), the rename is tried again.
     let outcome = copy_all(root, &planned, &temp, should_stop).and_then(|()| {
-        rename_retrying(&mut || fs::rename(&temp, &kept), &rename_is_held, RENAME_PAUSE, should_stop)
+        rename_retrying(&mut || fs::rename(&temp, &kept), &is_held, RENAME_PAUSE, should_stop)
     });
     match outcome {
         Ok(()) => MenuFilesKept::Kept { files: planned.len(), bytes },
@@ -138,9 +138,10 @@ fn rename_retrying(
     }
 }
 
-/// KF-E7: on Windows a folder cannot be renamed while a file under it is open (a virus scanner opens just-written
-/// files), which shows as os error 5, 32 or 33. On other systems nothing is held, so the rename is tried once.
-fn rename_is_held(error: &io::Error) -> bool {
+/// KF-E7: on Windows a folder cannot be renamed or deleted while a file under it is open (a virus scanner opens
+/// just-written files), which shows as os error 5, 32 or 33. On other systems nothing is held, so here the rename is
+/// tried once. The rebuild of a session's folder asks the same test (`menu_run/rebuild.rs`).
+pub(crate) fn is_held(error: &io::Error) -> bool {
     cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33))
 }
 

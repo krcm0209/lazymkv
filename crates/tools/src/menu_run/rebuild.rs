@@ -6,6 +6,7 @@
 //! one whose runner was ended in between is found too. Everything here runs under the session lock. Nothing follows a
 //! link, and nothing outside `WORK/run`, `WORK/kept` and the list is changed, whatever the list or a session holds.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -18,6 +19,7 @@ use lazymkv_platform::{
 
 use super::session::{real_folder, LOG_NAME, SCRIPT_NAME, STDOUT_NAME};
 use super::{plain_name, LAUNCH_NAME, SESSIONS_DIR};
+use crate::menu_files::is_held;
 
 /// The folder of the work folder in which a rebuilt session folder is made.
 pub const KEPT_DIR: &str = "kept";
@@ -38,10 +40,14 @@ const MOVE_FAILED: &str = "the session's files could not be put back";
 const KEPT_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// The most bytes of the list that are read.
 const LIST_MAX_BYTES: u64 = 1024 * 1024;
-/// How often a deletion, a move or a read is tried, and the pause between two tries: another program (a virus scanner,
-/// say) may hold a fresh file open for a moment.
+/// How often a deletion, a move or a read is tried after an error, and the pause between two tries.
 const TRIES: u32 = 10;
 const TRY_PAUSE: Duration = Duration::from_millis(10);
+/// The time that one rebuild, or one clearing of the list, waits in all for files and folders that the system holds
+/// (KF-E7's rule: another program, a virus scanner say, may hold a fresh file open for a moment).
+pub const HELD_LIMIT: Duration = Duration::from_secs(5);
+/// The pause between two tries of what the system holds.
+const HELD_PAUSE: Duration = Duration::from_millis(100);
 
 /// The names of a session, two or three plain names joined with `/`; `None` for any other text.
 pub(super) fn session_parts(names: &str) -> Option<Vec<&str>> {
@@ -63,31 +69,79 @@ pub(super) fn kept_folder(work: &Path, names: &str) -> PathBuf {
     work.join(KEPT_DIR).join(names.replace('/', "+"))
 }
 
-/// Does `work` until it is done, at most `TRIES` times.
-fn tried(work: impl Fn() -> bool) -> bool {
-    (0..TRIES).any(|n| {
-        if n > 0 {
-            std::thread::sleep(TRY_PAUSE);
-        }
-        work()
-    })
+/// The tries of one rebuild, or of one clearing of the list. An error that says the system holds the file or folder
+/// (`is_held`, KF-E7's test: a virus scanner has it open, say) is tried again every `HELD_PAUSE`, and all such pauses
+/// of one `Patience` come out of one limit. Any other error is tried `TRIES` times, `TRY_PAUSE` apart.
+struct Patience<'a> {
+    /// What is left of the limit for held files.
+    left: Cell<Duration>,
+    is_held: &'a dyn Fn(&io::Error) -> bool,
 }
 
-/// Removes what is at `path`: a folder whole, and a file or a link itself, never what a link points to. True when
-/// nothing is there any more.
-fn removed(path: &Path) -> bool {
-    match fs::symlink_metadata(path) {
-        Err(error) => return error.kind() == io::ErrorKind::NotFound,
-        Ok(meta) if meta.is_dir() => drop(fs::remove_dir_all(path)),
-        // A link to a folder is removed as a folder on Windows; `remove_dir` takes nothing that holds an entry.
-        Ok(_) => drop(fs::remove_file(path).or_else(|_| fs::remove_dir(path))),
+impl<'a> Patience<'a> {
+    fn new(held_limit: Duration, is_held: &'a dyn Fn(&io::Error) -> bool) -> Patience<'a> {
+        Patience { left: Cell::new(held_limit), is_held }
     }
-    fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+
+    /// The system's own rule, with `held_limit` in all for what it holds.
+    fn of(held_limit: Duration) -> Patience<'static> {
+        Patience::new(held_limit, &is_held)
+    }
+
+    /// Does `work` until it is done: true then, false when its tries or the time for held files are used up.
+    fn tried(&self, mut work: impl FnMut() -> io::Result<()>) -> bool {
+        let mut tries = 0;
+        loop {
+            let Err(error) = work() else { return true };
+            let pause = if (self.is_held)(&error) {
+                let left = self.left.get();
+                let pause = left.min(HELD_PAUSE);
+                self.left.set(left - pause);
+                if pause.is_zero() {
+                    return false;
+                }
+                pause
+            } else {
+                tries += 1;
+                if tries == TRIES {
+                    return false;
+                }
+                TRY_PAUSE
+            };
+            std::thread::sleep(pause);
+        }
+    }
+}
+
+/// Removes what is at `path`: a folder whole, and a file or a link itself, never what a link points to. `Ok` when
+/// nothing is there any more; else the error that says why it is, as the system gave it.
+fn removed(path: &Path) -> io::Result<()> {
+    let done = match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
+        // A link to a folder is removed as a folder on Windows; `remove_dir` takes nothing that holds an entry. Its
+        // error says more than the first only when it says that the thing is held.
+        Ok(_) => fs::remove_file(path).or_else(|first| {
+            fs::remove_dir(path).map_err(|second| if is_held(&second) { second } else { first })
+        }),
+    };
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => done.and(Err(error)),
+        Ok(_) => done.and(Err(io::ErrorKind::Other.into())),
+    }
 }
 
 /// Removes the folder of the session `names`: true when it is not there any more. A text that is no session's names, or
-/// a folder above the session that is a link or a file, removes nothing (false).
-pub(super) fn remove_session(work: &Path, names: &str) -> bool {
+/// a folder above the session that is a link or a file, removes nothing (false). A held file is waited for, at most
+/// `held_limit` in all.
+pub(super) fn remove_session(work: &Path, names: &str, held_limit: Duration) -> bool {
+    removed_session(work, names, &Patience::of(held_limit))
+}
+
+/// `remove_session` with the tries of a rebuild or a clearing that goes on after it.
+fn removed_session(work: &Path, names: &str, patience: &Patience) -> bool {
     let Some(parts) = session_parts(names) else { return false };
     let mut path = work.join(SESSIONS_DIR);
     for part in parts {
@@ -98,7 +152,7 @@ pub(super) fn remove_session(work: &Path, names: &str) -> bool {
             _ => return false,
         }
     }
-    tried(|| removed(&path))
+    patience.tried(|| removed(&path))
 }
 
 /// Copies the kept files into a new folder under WORK/kept, deletes `session` whole, and moves the new folder to its
@@ -110,20 +164,23 @@ pub(super) fn remove_session(work: &Path, names: &str) -> bool {
 /// left out; one that is there but refused is left out and named in `left-out.txt`, and so are the three texts of a
 /// `session` that is itself no real folder, of which nothing is read. Any other error of a read is tried again and then
 /// fails the copy. After `Err` the whole copy stays under WORK/kept, except when it was the copy that failed
-/// (`COPY_FAILED`): then there is none, and the session folder was not touched.
+/// (`COPY_FAILED`): then there is none, and the session folder was not touched. The deletions and the two renames
+/// together wait at most `held_limit` for what the system holds.
 pub fn rebuild_session(
     work: &Path,
     session: &Path,
     line: Option<&str>,
     pictures: &[String],
+    held_limit: Duration,
 ) -> Result<(), &'static str> {
     let names = names_of(work, session).ok_or(COPY_FAILED)?;
     let kept = kept_folder(work, &names);
-    copy_kept(session, &kept, line, pictures).map_err(|_| COPY_FAILED)?;
-    if !remove_session(work, &names) {
+    let patience = Patience::of(held_limit);
+    copy_kept(session, &kept, line, pictures, &patience).map_err(|_| COPY_FAILED)?;
+    if !removed_session(work, &names, &patience) {
         return Err(DELETE_FAILED);
     }
-    if !tried(|| fs::rename(&kept, session).is_ok()) {
+    if !patience.tried(|| fs::rename(&kept, session)) {
         return Err(MOVE_FAILED);
     }
     // It goes only when it is empty.
@@ -133,7 +190,13 @@ pub fn rebuild_session(
 
 /// Makes the folder `kept` with the kept files of `session`. It is written under its name and `PART_END` and takes its
 /// own name last, so that a folder of that name is always whole, also when the runner is ended in between.
-fn copy_kept(session: &Path, kept: &Path, line: Option<&str>, pictures: &[String]) -> io::Result<()> {
+fn copy_kept(
+    session: &Path,
+    kept: &Path,
+    line: Option<&str>,
+    pictures: &[String],
+    patience: &Patience,
+) -> io::Result<()> {
     let parent = kept.parent().ok_or(io::ErrorKind::InvalidInput)?;
     match fs::create_dir(parent) {
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
@@ -143,15 +206,16 @@ fn copy_kept(session: &Path, kept: &Path, line: Option<&str>, pictures: &[String
     part.push(PART_END);
     let part = PathBuf::from(part);
     // The copy of an earlier session of the same name is of no more use.
-    if !real_folder(parent) || !removed(kept) || !removed(&part) {
+    let gone = |path: &Path| patience.tried(|| removed(path));
+    if !real_folder(parent) || !gone(kept) || !gone(&part) {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
     fs::create_dir(&part)?;
     let written = write_kept(session, &part, line, pictures);
-    if written.is_ok() && tried(|| fs::rename(&part, kept).is_ok()) {
+    if written.is_ok() && patience.tried(|| fs::rename(&part, kept)) {
         return Ok(());
     }
-    removed(&part);
+    gone(&part);
     written.and(Err(io::ErrorKind::PermissionDenied.into()))
 }
 
@@ -274,20 +338,113 @@ pub fn forget_uncleaned(work: &Path, session_names: &str) -> io::Result<()> {
 /// Tries to delete every session `uncleaned.txt` names; true when none is left (and the file is gone). A line that is
 /// not two or three plain names, or whose path goes through a link, deletes nothing and counts as a session that is
 /// left, so the list then stays until its owner has looked at it; an empty line names nothing. While one session is
-/// left the list stays as it is.
-pub fn clear_uncleaned(work: &Path) -> bool {
+/// left the list stays as it is. All the deletions together wait at most `held_limit` for what the system holds.
+pub fn clear_uncleaned(work: &Path, held_limit: Duration) -> bool {
     let text = match read_list(work) {
         Ok(Some(text)) => text,
         Ok(None) => return true,
         Err(_) => return false,
     };
     let lines = text.lines().filter(|line| !line.is_empty());
-    let all_gone = lines.fold(true, |all, names| remove_session(work, names) && all);
+    let patience = Patience::of(held_limit);
+    let all_gone = lines.fold(true, |all, names| removed_session(work, names, &patience) && all);
     all_gone && fs::remove_file(work.join(UNCLEAN_FILE)).is_ok()
 }
 
 #[cfg(test)]
 mod tests {
+    /// An error as the system gives it for a held file; the rule's tests name it held on every system.
+    fn held() -> io::Error {
+        io::Error::from_raw_os_error(5)
+    }
+
+    fn five_is_held(error: &io::Error) -> bool {
+        error.raw_os_error() == Some(5)
+    }
+
+    fn patience(limit_ms: u64) -> Patience<'static> {
+        Patience::new(Duration::from_millis(limit_ms), &five_is_held)
+    }
+
+    /// How often `tried` called an operation that fails `failures` times with `error`, and what it answered.
+    fn tries_of(patience: &Patience, failures: u32, error: fn() -> io::Error) -> (u32, bool) {
+        let mut calls = 0;
+        let done = patience.tried(|| {
+            calls += 1;
+            if calls <= failures {
+                Err(error())
+            } else {
+                Ok(())
+            }
+        });
+        (calls, done)
+    }
+
+    #[test]
+    fn a_held_file_is_waited_for_past_the_ten_tries() {
+        assert_eq!(tries_of(&patience(2000), 12, held), (13, true));
+    }
+
+    #[test]
+    fn the_time_for_held_files_ends_and_is_one_for_all_operations() {
+        let patience = patience(250);
+        // Pauses of 100, 100 and the 50 that are left.
+        assert_eq!(tries_of(&patience, u32::MAX, held), (4, false));
+        // The next operation of the same rebuild has no time of its own.
+        assert_eq!(tries_of(&patience, u32::MAX, held), (1, false));
+    }
+
+    #[test]
+    fn an_error_that_is_not_held_is_tried_ten_times_and_takes_none_of_the_time() {
+        let patience = patience(100);
+        let other = || io::Error::from_raw_os_error(2);
+        assert_eq!(tries_of(&patience, u32::MAX, other), (10, false));
+        assert_eq!(tries_of(&patience, u32::MAX, held), (2, false));
+    }
+
+    /// Opens `path` as a scanner holds a file: others may read it, and nobody may delete or rename it.
+    #[cfg(windows)]
+    fn hold(path: &Path, time: Duration) -> std::thread::JoinHandle<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        let file = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(path).unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(time);
+            drop(file);
+        })
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_held_for_a_moment_does_not_stop_a_rebuild() {
+        let scratch = Scratch::new("rebuild-held");
+        let work = scratch.0.join("work");
+        let session = work.join("run/j1/a/e001");
+        let log = scratch.write_path("work/run/j1/a/e001/log.txt", "log");
+        let holder = hold(&log, Duration::from_millis(300));
+        assert_eq!(rebuild_session(&work, &session, None, &[], HELD_LIMIT), Ok(()));
+        holder.join().unwrap();
+        assert_eq!(names_in(&session), ["log.txt"]);
+        // With no time for it, the same hold stops the rebuild: the file really was held.
+        let holder = hold(&log, Duration::from_millis(300));
+        assert_eq!(rebuild_session(&work, &session, None, &[], Duration::ZERO), Err(DELETE_FAILED));
+        holder.join().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_held_for_a_moment_does_not_stop_the_clearing() {
+        let scratch = Scratch::new("rebuild-held-clear");
+        let work = scratch.0.join("work");
+        let left = scratch.write_path("work/run/j1/a/e001/state/left", "left");
+        note_uncleaned(&work, "j1/a/e001").unwrap();
+        let holder = hold(&left, Duration::from_millis(300));
+        assert!(clear_uncleaned(&work, HELD_LIMIT));
+        holder.join().unwrap();
+        assert!(!work.join("run/j1/a/e001").exists() && !work.join(UNCLEAN_FILE).exists());
+    }
+
+
     use super::*;
     use crate::testutil::{link_dir, link_file};
     use lazymkv_core::testsupport::{Scratch, ScratchExt};
@@ -320,7 +477,7 @@ mod tests {
         // A picture the runner did not convert, and names that are not one plain name.
         scratch.write("work/run/j1/a/e001/c1.png", "a disc's own picture");
         let pictures = ["a1.png", "a1_half.png", "gone.png", "state/deep/file", "../e002/log.txt"].map(String::from);
-        assert_eq!(rebuild_session(&work, &session, Some("SBRUN rc=0 cause=exit"), &pictures), Ok(()));
+        assert_eq!(rebuild_session(&work, &session, Some("SBRUN rc=0 cause=exit"), &pictures, HELD_LIMIT), Ok(()));
         assert_eq!(
             names_in(&session),
             ["a1.png", "a1_half.png", "launch.txt", "log.txt", "script.txt", "stdout.txt"]
@@ -334,7 +491,7 @@ mod tests {
         assert!(work.join("run/j1/a/e002/log.txt").is_file());
         assert!(!work.join(KEPT_DIR).exists(), "the empty folder goes again");
         // Without a line there is no `launch.txt`.
-        assert_eq!(rebuild_session(&work, &session, None, &pictures), Ok(()));
+        assert_eq!(rebuild_session(&work, &session, None, &pictures, HELD_LIMIT), Ok(()));
         assert_eq!(names_in(&session), ["a1.png", "a1_half.png", "log.txt", "script.txt", "stdout.txt"]);
     }
 
@@ -348,7 +505,7 @@ mod tests {
         if !link_dir(&scratch.0.join("outside"), &session) {
             return;
         }
-        assert_eq!(rebuild_session(&work, &session, Some("SBRUN rc=0"), &[]), Ok(()));
+        assert_eq!(rebuild_session(&work, &session, Some("SBRUN rc=0"), &[], HELD_LIMIT), Ok(()));
         assert!(fs::symlink_metadata(&session).unwrap().is_dir());
         // Its own files could not be read, and that is said.
         assert_eq!(names_in(&session), ["launch.txt", "left-out.txt"]);
@@ -364,12 +521,12 @@ mod tests {
         scratch.write("work/run/j1/a/e001/left", "left");
         scratch.write("work/kept", "a file where the folder would be");
         let session = work.join("run/j1/a/e001");
-        assert_eq!(rebuild_session(&work, &session, None, &[]), Err(COPY_FAILED));
+        assert_eq!(rebuild_session(&work, &session, None, &[], HELD_LIMIT), Err(COPY_FAILED));
         assert_eq!(names_in(&session), ["left", "log.txt"]);
         // Nothing outside `run` is a session.
         scratch.write("work/disc/d01/x/log.txt", "disc");
         for other in ["disc/d01/x", "run/j1", "run", "run/j1/../../disc/d01"] {
-            assert_eq!(rebuild_session(&work, &work.join(other), None, &[]), Err(COPY_FAILED), "{other}");
+            assert_eq!(rebuild_session(&work, &work.join(other), None, &[], HELD_LIMIT), Err(COPY_FAILED), "{other}");
         }
         assert!(work.join("disc/d01/x/log.txt").is_file() && session.join("left").is_file());
     }
@@ -388,7 +545,7 @@ mod tests {
         large.set_len(KEPT_MAX_BYTES + 1).unwrap();
         drop(large);
         let pictures = ["a1.png".to_string(), "gone.png".to_string()];
-        assert_eq!(rebuild_session(&work, &session, None, &pictures), Ok(()));
+        assert_eq!(rebuild_session(&work, &session, None, &pictures, HELD_LIMIT), Ok(()));
         assert_eq!(names_in(&session), ["left-out.txt", "script.txt"]);
         assert_eq!(fs::read_to_string(session.join(LEFT_OUT_FILE)).unwrap(), "log.txt\nstdout.txt\na1.png\n");
         assert_eq!(fs::read(scratch.0.join("outside/log.txt")).unwrap(), b"outside");
@@ -408,7 +565,7 @@ mod tests {
             crate::testutil::skip("this account can read a file without permissions");
             return;
         }
-        assert_eq!(rebuild_session(&work, &session, Some("SBRUN rc=0"), &[]), Err(COPY_FAILED));
+        assert_eq!(rebuild_session(&work, &session, Some("SBRUN rc=0"), &[], HELD_LIMIT), Err(COPY_FAILED));
         assert_eq!(names_in(&session), ["log.txt", "script.txt"]);
         assert!(names_in(&work.join(KEPT_DIR)).is_empty(), "no part of a copy stays");
         fs::set_permissions(&log, fs::Permissions::from_mode(0o644)).unwrap();
@@ -437,7 +594,7 @@ mod tests {
         let work = scratch.0.join("work");
         let list = work.join(UNCLEAN_FILE);
         fs::create_dir_all(&work).unwrap();
-        assert!(clear_uncleaned(&work), "nothing is noted");
+        assert!(clear_uncleaned(&work, HELD_LIMIT), "nothing is noted");
         scratch.write("work/run/j1/a/e001/state/file", "left");
         scratch.write("work/run/j1/a/e002/log.txt", "not noted");
         scratch.write("work/run/j1.first/s1/log.txt", "left");
@@ -445,7 +602,7 @@ mod tests {
             note_uncleaned(&work, names).unwrap();
         }
         assert_eq!(fs::read_to_string(&list).unwrap(), "j1/a/e001\nj1.first/s1\ngone/a/e009\n");
-        assert!(clear_uncleaned(&work));
+        assert!(clear_uncleaned(&work, HELD_LIMIT));
         assert!(!list.exists());
         assert!(!work.join("run/j1/a/e001").exists() && !work.join("run/j1.first/s1").exists());
         assert!(work.join("run/j1/a/e002/log.txt").is_file());
@@ -493,15 +650,15 @@ mod tests {
         }
         for line in lines {
             fs::write(&list, format!("{line}\n")).unwrap();
-            assert!(!clear_uncleaned(&work), "{line:?}");
+            assert!(!clear_uncleaned(&work, HELD_LIMIT), "{line:?}");
             assert_eq!(fs::read_to_string(&list).unwrap(), format!("{line}\n"));
         }
         assert!(scratch.0.join("outside/e001/log.txt").is_file());
         assert!(work.join("disc/d01/log.txt").is_file() && work.join("run/j1/a/e001/x/log.txt").is_file());
         // An empty line names nothing; bytes that are not text name nothing that is known.
         fs::write(&list, "\r\n\n").unwrap();
-        assert!(clear_uncleaned(&work) && !list.exists());
+        assert!(clear_uncleaned(&work, HELD_LIMIT) && !list.exists());
         fs::write(&list, b"\xff\n").unwrap();
-        assert!(!clear_uncleaned(&work));
+        assert!(!clear_uncleaned(&work, HELD_LIMIT));
     }
 }

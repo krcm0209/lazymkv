@@ -17,7 +17,7 @@ use super::launch::{last_line, launch, Cause, LastLine, Launched, POLL};
 use super::ppm::convert_pictures;
 use super::rebuild::{
     clear_uncleaned, forget_uncleaned, kept_folder, note_uncleaned, rebuild_session, remove_session, session_parts,
-    COPY_FAILED,
+    COPY_FAILED, HELD_LIMIT,
 };
 use super::runtime::{check_files, Layout, ResultForm, Runtime};
 use super::{
@@ -119,12 +119,15 @@ pub struct Waits {
     pub busy_pause: Duration,
     /// How long after the first launch a busy launcher may still be tried again.
     pub busy_limit: Duration,
+    /// How long one clearing of `uncleaned.txt`, and one rebuild of the session folder, wait for a held file.
+    pub held_limit: Duration,
 }
 
 impl Waits {
     /// The times for a session of `rt`: a grace of `GRACE_SECONDS`, the same again outside the cap for a last-line
     /// launcher of the first form and nothing for an `exit-code` one, `OUTSIDE_SECONDS_V2` in the second form, a second
-    /// between two tries and as many seconds for all of them as there are tries (MR3-R14).
+    /// between two tries and as many seconds for all of them as there are tries (MR3-R14), and `HELD_LIMIT` for what
+    /// the system holds.
     pub fn of(rt: &Runtime) -> Waits {
         let grace = Duration::from_secs(u64::from(GRACE_SECONDS));
         let outside = match (rt.layout, rt.result) {
@@ -133,7 +136,7 @@ impl Waits {
             (Layout::V1, ResultForm::ExitCode) => Duration::ZERO,
         };
         let busy_pause = Duration::from_secs(1);
-        Waits { grace, outside, busy_pause, busy_limit: busy_pause * BUSY_TRIES }
+        Waits { grace, outside, busy_pause, busy_limit: busy_pause * BUSY_TRIES, held_limit: HELD_LIMIT }
     }
 }
 
@@ -225,7 +228,7 @@ pub fn run_session_with(
     // 3. The lock, held until the launch has ended, and in the second form until the folder is rebuilt; there no
     // earlier session's folder may be left with what its program made.
     let lock = take_lock(&rt.work.join(SESSIONS_DIR))?;
-    if v2 && !clear_uncleaned(&rt.work) {
+    if v2 && !clear_uncleaned(&rt.work, waits.held_limit) {
         return Err(SessionRefused::Unclean);
     }
     // 4. The folder, looked at again (one that appeared meanwhile is found), and the runtime, checked after the wait
@@ -262,7 +265,7 @@ pub fn run_session_with(
         let launched = match launch(guard, &spawn, cap, cancel) {
             Ok(launched) => launched,
             Err(error) => {
-                drop_session(rt, req.session, &folder);
+                drop_session(rt, req.session, &folder, waits.held_limit);
                 return Err(SessionRefused::NotStarted(format!("the launcher cannot be started: {}", error.kind())));
             }
         };
@@ -280,7 +283,7 @@ pub fn run_session_with(
         tries += 1;
     };
     if v2 && line.as_ref().is_some_and(|line| line.left_out.is_some()) {
-        drop_session(rt, req.session, &folder);
+        drop_session(rt, req.session, &folder, waits.held_limit);
         return Err(SessionRefused::TestBuild);
     }
     // The first form lets go of the lock here, the second when this function returns.
@@ -311,7 +314,7 @@ pub fn run_session_with(
         end.replaced = true;
         end.skipped.push((".".to_string(), FOLDER_REPLACED));
         if v2 {
-            clean_up(&rt.work, req.session, &mut end);
+            clean_up(&rt.work, req.session, waits.held_limit, &mut end);
         }
         return Ok(end);
     }
@@ -333,18 +336,18 @@ pub fn run_session_with(
     }
     end.skipped.extend(skipped);
     if v2 {
-        clean_up(&rt.work, req.session, &mut end);
+        clean_up(&rt.work, req.session, waits.held_limit, &mut end);
     }
     Ok(end)
 }
 
 /// Removes the folder of a session that is refused after it was made. In the second form its line is taken out too,
 /// unless the folder could not be removed.
-fn drop_session(rt: &Runtime, names: &str, folder: &Path) {
+fn drop_session(rt: &Runtime, names: &str, folder: &Path, held_limit: Duration) {
     match rt.layout {
         Layout::V1 => drop(fs::remove_dir_all(folder)),
         Layout::V2 => {
-            if remove_session(&rt.work, names) {
+            if remove_session(&rt.work, names, held_limit) {
                 let _ = forget_uncleaned(&rt.work, names);
             }
         }
@@ -354,7 +357,7 @@ fn drop_session(rt: &Runtime, names: &str, folder: &Path) {
 /// The last step in the second form (MR3-R15): the session's folder is rebuilt and its line taken out of the list. One
 /// that left a process is not rebuilt, since that process may still hold the folder. When the line stays, `uncleaned`
 /// is set; after a rebuild that failed the end names the runner's copy, if there is one.
-fn clean_up(work: &Path, names: &str, end: &mut SessionEnd) {
+fn clean_up(work: &Path, names: &str, held_limit: Duration, end: &mut SessionEnd) {
     end.uncleaned = true;
     if end.left > 0 {
         return;
@@ -362,7 +365,8 @@ fn clean_up(work: &Path, names: &str, end: &mut SessionEnd) {
     // The files `convert_pictures` wrote for each stem; with `Pictures::Drop` there is none.
     let pictures: Vec<String> =
         end.pictures.iter().flat_map(|stem| [format!("{stem}.png"), format!("{stem}_half.png")]).collect();
-    match rebuild_session(work, &end.folder, end.line.as_ref().map(|line| line.text.as_str()), &pictures) {
+    let line = end.line.as_ref().map(|line| line.text.as_str());
+    match rebuild_session(work, &end.folder, line, &pictures, held_limit) {
         Ok(()) => end.uncleaned = forget_uncleaned(work, names).is_err(),
         // There is no copy, and the session folder is as the launch left it.
         Err(COPY_FAILED) => {}
@@ -646,6 +650,7 @@ mod tests {
             outside: seconds(outside),
             busy_pause: seconds(1),
             busy_limit: seconds(30),
+            held_limit: seconds(5),
         };
         assert_eq!(of(Layout::V1, ResultForm::LastLine), waits(60));
         assert_eq!(of(Layout::V1, ResultForm::ExitCode), waits(0));

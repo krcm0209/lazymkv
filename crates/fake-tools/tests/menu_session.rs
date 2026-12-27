@@ -547,6 +547,7 @@ const V2_WAITS: Waits = Waits {
     outside: Duration::from_secs(180),
     busy_pause: Duration::ZERO,
     busy_limit: Duration::from_secs(600),
+    held_limit: Duration::from_secs(5),
 };
 
 /// One session of `MENU_SCRIPT` on `d01` of a v2 runtime, as `SESSION`, with `V2_WAITS`.
