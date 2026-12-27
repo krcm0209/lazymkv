@@ -42,6 +42,9 @@ pub struct Removal<'a> {
 /// The launcher's last line when the removal worked.
 const DONE: &str = "SBRUN teardown ok";
 
+/// The launcher's exit for a failure of its removal. A refusal, which comes before it does anything, has another one.
+const LAUNCHER_FAILED: i32 = 70;
+
 /// The most characters of the launcher's last line that a sentence repeats.
 const SAID_MAX: usize = 200;
 
@@ -94,7 +97,7 @@ fn remove(removal: &Removal) -> Result<String, (i32, String)> {
     // The launcher's removal needs the work folder.
     let made = make_work(&spelled)
         .ok_or_else(|| failed(format!("the folder {} cannot be made", spelled.display())))?;
-    let work = take_down(removal, &launcher, &spelled).map_err(|sentence| {
+    let work = take_down(removal, &launcher, &spelled, made).map_err(|sentence| {
         // A folder that this run made does not stay behind a refusal; only an empty one goes.
         if made {
             let _ = fs::remove_dir(&spelled);
@@ -137,31 +140,39 @@ fn is_folder(path: &Path) -> bool {
 }
 
 /// Has the launcher remove the profile and its entries, over the work folder's real path, which the launcher compares
-/// letter for letter (MR3-R8): that path, or the sentence of the refusal.
-fn take_down(removal: &Removal, launcher: &Path, spelled: &Path) -> Result<PathBuf, String> {
-    let work = real_path(spelled)
-        .map_err(|_| format!("the folder {} cannot be used: its path cannot be read", spelled.display()))?;
+/// letter for letter (MR3-R8): that path, or the sentence of the refusal. `made` says that this run made the folder.
+fn take_down(removal: &Removal, launcher: &Path, spelled: &Path, made: bool) -> Result<PathBuf, String> {
+    let work = real_path(spelled).map_err(|_| {
+        let spelled = spelled.display();
+        format!("the folder {spelled} cannot be used: its path cannot be read, or it is on the network")
+    })?;
     let args = ["--teardown".into(), "--work".into(), work.clone().into_os_string()];
-    let (code, output) = (removal.run)(launcher, &args).unwrap_or((-1, Vec::new()));
+    let (code, output) = (removal.run)(launcher, &args).map_err(|error| {
+        let number = error.raw_os_error().unwrap_or(0);
+        format!("the set-up could not be removed: {LAUNCHER} could not be started (error {number})")
+    })?;
     let output = String::from_utf8_lossy(&output);
     let last = output.lines().rfind(|line| !line.trim().is_empty());
     if code != 0 || last != Some(DONE) {
-        return Err(refusal(last, &work));
+        // The way out helps only where the folder stays: not after a refusal, and not for a folder made just now.
+        let way_out = code == LAUNCHER_FAILED && !made;
+        return Err(refusal(last, way_out.then_some(work.as_path())));
     }
     Ok(work)
 }
 
 /// The sentence for a removal that the launcher's last line, `None` when it gave none, does not call done. A failure
-/// that the launcher reports can end every removal alike, as a session's folder that it cannot open does, so that
-/// sentence names the way out: the work folder deleted by an administrator.
-fn refusal(last: Option<&str>, work: &Path) -> String {
+/// that the launcher reports can end every removal alike, as a session's folder that it cannot open does, so the
+/// sentence for one names the way out: the work folder `in_the_way` deleted by an administrator. It is `None` where
+/// that would help nobody.
+fn refusal(last: Option<&str>, in_the_way: Option<&Path>) -> String {
     let failed = last.filter(|line| line.starts_with("SBRUN teardown failed "));
     if failed.is_some_and(|line| line.split_whitespace().any(|word| word == "call=busy")) {
         return "a menu session is running; run this again when it has ended".to_string();
     }
     let said: String = last.unwrap_or("no answer").chars().take(SAID_MAX).collect();
-    let way_out = match failed {
-        Some(_) => format!("; delete the folder {} as an administrator, then run this again", work.display()),
+    let way_out = match failed.and(in_the_way) {
+        Some(work) => format!("; delete the folder {} as an administrator, then run this again", work.display()),
         None => String::new(),
     };
     format!("the set-up could not be removed: {said}{way_out}")
@@ -187,7 +198,7 @@ mod tests {
     use lazymkv_core::testsupport::{Scratch, ScratchExt};
     use lazymkv_dev::evidence::Ctx;
 
-    use super::{Removal, LAUNCHER, USER_LOCK, WORK_DIR};
+    use super::{take_down, Removal, LAUNCHER, USER_LOCK, WORK_DIR};
     use crate::{run, run_with, Env};
 
     const OK: &str = "SBRUN teardown ok\n";
@@ -210,6 +221,8 @@ mod tests {
         scratch: Scratch,
         /// The scratch folder's real path, under which the command's own paths are expected.
         top: PathBuf,
+        /// The system's error number when the launcher cannot be started.
+        start_error: Option<i32>,
         /// What the work folder is swapped for a link to while the launcher runs.
         swapped_for: Option<PathBuf>,
         raised: bool,
@@ -238,6 +251,7 @@ mod tests {
             Machine {
                 scratch,
                 top,
+                start_error: None,
                 swapped_for: None,
                 raised: false,
                 exe_dir: Some(bin),
@@ -274,7 +288,10 @@ mod tests {
                 }
                 match &self.answer {
                     Some((code, output)) => Ok((*code, output.clone().into_bytes())),
-                    None => Err(io::Error::from(io::ErrorKind::NotFound)),
+                    None => Err(match self.start_error {
+                        Some(number) => io::Error::from_raw_os_error(number),
+                        None => io::ErrorKind::NotFound.into(),
+                    }),
                 }
             };
             let removal = Removal {
@@ -438,6 +455,97 @@ mod tests {
         assert!(machine.work().join("kept").is_file());
     }
 
+    /// A refusal (exit 64) comes before the launcher does anything, so deleting the folder would help nobody: an
+    /// account folder with a letter outside ASCII would be refused the same way for ever.
+    #[test]
+    fn a_refused_teardown_names_no_way_out() {
+        for there in [false, true] {
+            let mut machine = Machine::new("ctl-menu-remove-refusal");
+            if there {
+                fs::create_dir_all(machine.work()).unwrap();
+            }
+            machine.answer = Some((64, "SBRUN teardown failed call=ascii error=0\n".to_string()));
+            machine.refuses(1, "the set-up could not be removed: SBRUN teardown failed call=ascii error=0");
+        }
+    }
+
+    /// A folder that this run made is gone again, so there is nothing to delete.
+    #[test]
+    fn a_failed_teardown_over_a_folder_this_run_made_names_no_way_out() {
+        let mut machine = Machine::new("ctl-menu-remove-failed-made");
+        machine.answer = Some((70, "SBRUN teardown failed call=walk_depth error=111\n".to_string()));
+        machine.refuses(1, "the set-up could not be removed: SBRUN teardown failed call=walk_depth error=111");
+        assert!(!machine.work().exists());
+    }
+
+    #[test]
+    fn a_launcher_that_does_not_start_is_said_so_with_the_systems_number() {
+        for (number, said) in [(Some(5), 5), (None, 0)] {
+            let mut machine = Machine::new("ctl-menu-remove-no-start");
+            machine.scratch.write("local/lazymkv/menu-work/kept", "x");
+            (machine.answer, machine.start_error) = (None, number);
+            machine.refuses(
+                1,
+                &format!("the set-up could not be removed: lazymkv-menu-launch could not be started (error {said})"),
+            );
+            assert!(machine.work().join("kept").is_file());
+        }
+    }
+
+    /// A path that leads to the network is the other way to have no real path; no test can make one here.
+    #[test]
+    fn a_work_folder_without_a_real_path_is_said_to_be_unreadable_or_on_the_network() {
+        let machine = Machine::new("ctl-menu-remove-unreal");
+        let gone = machine.top.join("gone");
+        let never = |_: &Path, _: &[OsString]| -> io::Result<(i32, Vec<u8>)> { panic!("nothing is started") };
+        let removal = Removal { raised: false, exe_dir: None, local: None, writable: &|_| false, run: &never };
+        let said = format!(
+            "the folder {} cannot be used: its path cannot be read, or it is on the network",
+            gone.display()
+        );
+        assert_eq!(take_down(&removal, &machine.launcher(), &gone, false), Err(said));
+    }
+
+    /// What Windows' own `rmdir /s /q` does with links below the folder it deletes. The documents give no command for a
+    /// work folder that must be deleted as an administrator until this has answered: it must remove a link and never
+    /// what the link points to.
+    #[cfg(windows)]
+    #[test]
+    fn rmdir_removes_a_link_and_not_what_it_points_to() {
+        use std::os::windows::fs::{symlink_dir, symlink_file};
+        use std::os::windows::process::CommandExt;
+
+        let scratch = Scratch::new("ctl-rmdir-links");
+        let top = lazymkv_dev::real_path(&scratch.0).unwrap();
+        let (work, outside) = (top.join("work"), top.join("outside"));
+        let held = b"the bytes outside\r\n\0";
+        fs::create_dir_all(work.join("below")).unwrap();
+        fs::create_dir_all(outside.join("deeper")).unwrap();
+        fs::write(work.join("plain"), "x").unwrap();
+        fs::write(work.join("below").join("plain"), "x").unwrap();
+        fs::write(outside.join("file"), held).unwrap();
+        fs::write(outside.join("deeper").join("file"), held).unwrap();
+        link(&outside, &work.join("junction"));
+        link(&outside, &work.join("below").join("junction"));
+        // A symlink needs a right that not every account has; then that part is left out.
+        if symlink_dir(&outside, work.join("folder-link")).is_err() {
+            eprintln!("skipped: no folder symlink can be made here");
+        }
+        if symlink_file(outside.join("file"), work.join("file-link")).is_err() {
+            eprintln!("skipped: no file symlink can be made here");
+        }
+        // The command's only target lies in the scratch folder, and its path needs no more than quotes.
+        let target = work.to_str().unwrap();
+        assert!(work.starts_with(&top) && work != top && !target.contains(['"', '%']), "{target}");
+        let mut cmd = std::process::Command::new("cmd.exe");
+        cmd.args(["/d", "/c", "rmdir", "/s", "/q"]).raw_arg(format!("\"{target}\""));
+        let ran = cmd.output().unwrap();
+        assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+        assert!(fs::symlink_metadata(&work).is_err_and(|error| error.kind() == io::ErrorKind::NotFound));
+        assert_eq!(fs::read(outside.join("file")).unwrap(), held);
+        assert_eq!(fs::read(outside.join("deeper").join("file")).unwrap(), held);
+    }
+
     #[test]
     fn every_line_but_teardown_ok_leaves_the_folder() {
         for (answer, said) in [
@@ -451,7 +559,6 @@ mod tests {
             ),
             (Some((0, "")), "no answer"),
             (Some((0, "\n  \n")), "no answer"),
-            (None, "no answer"),
             (Some((70, "SBRUN teardown ok\n")), "SBRUN teardown ok"),
             (Some((0, "SBRUN teardown ok left_out=x\n")), "SBRUN teardown ok left_out=x"),
             (Some((0, "SBRUN teardown ok\nmore\n")), "more"),
