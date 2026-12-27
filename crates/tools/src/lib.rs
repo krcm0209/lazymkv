@@ -15,6 +15,9 @@ pub mod menu_agent;
 /// Building a menu map from an agent's answers (agent mode step 4). Def: MB-4.
 pub mod menu_build;
 mod menu_files;
+/// Finding the Java 8 that plays a disc's menu in agent mode, without starting anything (MR3-R7). Def: menu runtime
+/// step 3, Task 7.
+pub mod menu_java;
 /// Sessions through a contained runtime and the disc tree they play (agent mode step 4, pull request 2).
 pub mod menu_run;
 /// The mkvmerge drivers: the identification, the remux and step 10's subtitle extraction (design parts 5.3, 5.7,

@@ -356,6 +356,21 @@ pub fn process_session() -> Option<u32> {
     }
 }
 
+/// A text value of the machine's registry, 64-bit view: the value `value` of the key `key` below
+/// `HKEY_LOCAL_MACHINE`; `None` when it is not there or is not text (`REG_SZ`), and always elsewhere than Windows.
+/// Def: menu runtime step 3, Task 7. Use: `menu_java::find_menu_java`.
+pub fn machine_registry_text(key: &str, value: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        win::machine_registry_text(key, value)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (key, value);
+        None
+    }
+}
+
 /// Keeps the machine from sleeping while a job runs (spec 4.3, design part 4.2). Calls nest: the machine may sleep
 /// again once every `acquire` has had its `release`. Def: T8. Use: T22.
 pub trait KeepAwake: Send + Sync {
