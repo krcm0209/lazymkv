@@ -6,9 +6,11 @@
 use std::io;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rustls::crypto::ring;
 use ureq::config::AutoHeaderValue;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use ureq::Agent;
@@ -56,8 +58,13 @@ impl UreqTransport {
 
     /// A transport whose every request and connection gives up after `timeout` (design part 8.1; the tests pass a
     /// short one). Def: T4-7. Use: T4-10, T4-17, T4-19.
+    #[allow(deprecated)] // rustls 0.23.48 marks ring's provider so for its lack of post-quantum key exchange (DB-E3)
     pub fn with_timeout(timeout: Duration) -> UreqTransport {
-        let tls = TlsConfig::builder().provider(TlsProvider::Rustls).root_certs(RootCerts::WebPki).build();
+        let tls = TlsConfig::builder()
+            .provider(TlsProvider::Rustls)
+            .unversioned_rustls_crypto_provider(Arc::new(ring::default_provider()))
+            .root_certs(RootCerts::WebPki)
+            .build();
         let config = Agent::config_builder()
             .timeout_global(Some(timeout))
             .http_status_as_error(false)
@@ -350,6 +357,22 @@ mod tests {
         assert_eq!(resolved, Err(TransportError::Timeout));
         // A "gives up in time" bound, well under the resolver's 5 s.
         assert!(started.elapsed() < QUICK * 6, "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn an_https_request_opens_a_tls_handshake_on_the_ring_provider() {
+        // ureq takes no provider of its own here (DB-E3); without the one `with_timeout` hands it, it panics before
+        // it sends a byte. The listener reads the first record's type, 22 for a handshake, and answers nothing.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://127.0.0.1:{}{HOOK}", listener.local_addr().unwrap().port());
+        let first = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut byte = [0u8; 1];
+            stream.read_exact(&mut byte).map(|()| byte[0]).ok()
+        });
+        let error = UreqTransport::with_timeout(REFUSAL).get(&url, &[]).unwrap_err();
+        assert_eq!(first.join().unwrap(), Some(22));
+        assert!(!format!("{error:?}").contains("hook-sentinel"), "{error:?}");
     }
 
     #[test]

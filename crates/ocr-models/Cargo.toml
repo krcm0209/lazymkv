@@ -12,4 +12,5 @@ sha2.workspace = true
 # The download of the two pinned models when LAZYMKV_OCRS_MODELS is unset, which only CI's models job does (notes
 # calls 2 and 3; T5-R36, T5-R41).
 ureq.workspace = true
+rustls.workspace = true
 sha2.workspace = true
