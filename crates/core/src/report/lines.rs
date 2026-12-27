@@ -44,9 +44,9 @@ fn pattern(text: &str) -> Regex {
 
 /// `MSG:1005`'s banner, such as `MakeMKV v2.0.0 win(x64-release)` (PR-R5).
 static BANNER: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[A-Za-z0-9 .()-]+$"));
-/// `MSG:2003`'s error text, such as `Scsi error - MEDIUM ERROR:L-EC UNCORRECTABLE ERROR` or `OS error -
-/// STATUS_DEVICE_DATA_ERROR` (PR-R5; the texts of spec 9.4 and 10.2).
-static READ_ERROR: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[A-Za-z0-9 :_-]+$"));
+/// `MSG:2003`'s error text, such as `Scsi error - MEDIUM ERROR:L-EC UNCORRECTABLE ERROR`, `OS error -
+/// STATUS_DEVICE_DATA_ERROR` or `Posix error - Input/output error` (PR-R5; the texts of spec 9.4 and 10.2).
+static READ_ERROR: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[A-Za-z0-9 :_,().+/-]+$"));
 /// A number (PR-R5).
 static NUMBER: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[0-9]+$"));
 /// What MakeMKV says of a title: numbers with commas, `H:MM:SS`, or a file name of the disc such as `00800.mpls` or
@@ -58,7 +58,7 @@ static TITLE: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 /// What MakeMKV says of a track it changed: `H:MM:SS`, or a phrase (PR-R5).
-static TRACK: LazyLock<Regex> = LazyLock::new(|| pattern(r"^(?:[0-9]+:[0-9]{2}:[0-9]{2}|[A-Za-z0-9 #-]+)$"));
+static TRACK: LazyLock<Regex> = LazyLock::new(|| pattern(r"^(?:[0-9]+:[0-9]{2}:[0-9]{2}|[A-Za-z0-9 #,().+/-]+)$"));
 
 /// A path on the disc, at the start of a text: capitals, digits, `_` and `.`, and the small letters of a Blu-ray's own
 /// file types. No part starts with a `.`, so none leads out of the disc's folder.
@@ -160,12 +160,13 @@ fn quoted(field: &str) -> String {
 }
 
 /// Whether raw fields hold a path that `split_fields` took the backslashes out of. Only fields that are not as MakeMKV
-/// writes them can: `written` is how it would write what was read.
-fn hides_path(raw: &str, written: &str) -> bool {
-    raw != written && holds_path(&raw.replace("\\\"", "\""))
+/// writes them can: `written` is how it would write what was read. `relative` is as in `next_path`.
+fn hides_path(raw: &str, written: &str, relative: bool) -> bool {
+    raw != written && holds_path(&raw.replace("\\\"", "\""), relative)
 }
 
-/// The rest of a line about the disc: `numbers` numbers and one quoted value, else None.
+/// The rest of a line about the disc: `numbers` numbers and one quoted value, else None. A value that holds a path is
+/// cut, but not for slashes inside a name, such as `V/H/S`.
 fn disc_value(rest: &str, numbers: usize, cuts: &mut Cuts) -> Option<String> {
     let fields = split_fields(rest);
     let (value, before) = fields.split_last()?;
@@ -178,7 +179,7 @@ fn disc_value(rest: &str, numbers: usize, cuts: &mut Cuts) -> Option<String> {
         return None;
     }
     let mut written = quoted(value);
-    if holds_path(value) || hides_path(raw, &written) {
+    if holds_path(value, false) || hides_path(raw, &written, false) {
         cuts.paths += 1;
         written = quoted(CUT);
     }
@@ -207,7 +208,7 @@ fn message(rest: &str, cuts: &mut Cuts) -> Option<String> {
     let (format, params) = match after.split_first() {
         Some((format, params)) => {
             let raw = fields[3..].iter().fold(head.clone(), |line, field| line + "," + &quoted(field));
-            if is_fixed_text(format) && !hides_path(rest, &raw) {
+            if is_fixed_text(format) && !hides_path(rest, &raw, true) {
                 (format.as_str(), params)
             } else {
                 cuts.paths += 1;
@@ -234,15 +235,17 @@ fn message(rest: &str, cuts: &mut Cuts) -> Option<String> {
 }
 
 /// Whether parameter `number` (from 1) of the message `code` passes: the table names it, and it has the shape the table
-/// asks for (PR-R5). The table names every parameter that a rule of lazymkv reads.
+/// asks for (PR-R5). A phrase passes only without a path and an address. The table names every parameter that a rule of
+/// lazymkv reads.
 fn passes(code: u32, number: usize, param: &str) -> bool {
+    let is_phrase = |shape: &Regex| shape.is_match(param) && !holds_path(param, true) && !holds_address(param);
     match (code, number) {
         (1005, 1) => BANNER.is_match(param),
-        (2003, 1) => READ_ERROR.is_match(param),
+        (2003, 1) => is_phrase(&READ_ERROR),
         (2003, 2) => DISC_PATH.find(param).is_some_and(|path| path.end() == param.len()),
         (2003, 3) | (5004 | 5005 | 5036 | 5037, _) => NUMBER.is_match(param),
         (3025 | 3028 | 3307 | 3308 | 3309, _) => TITLE.is_match(param),
-        (4007 | 4008 | 4047, _) => TRACK.is_match(param),
+        (4007 | 4008 | 4047, _) => is_phrase(&TRACK),
         _ => false,
     }
 }
@@ -277,7 +280,7 @@ fn is_fixed_text(format: &str) -> bool {
         let address = &found[0];
         if is_makemkvs(address) { String::new() } else { address.to_string() }
     });
-    !holds_path(&rest) && !holds_address(&rest)
+    !holds_path(&rest, true) && !holds_address(&rest)
 }
 
 /// Whether a text holds an address.
@@ -298,10 +301,12 @@ fn is_makemkvs(address: &str) -> bool {
 /// `naming::sanitise` does.
 ///
 /// A name that itself holds a quote, a slash, an address or a date is cut first, since the other rules would take only
-/// a part of it. A name without a letter or a digit is not looked for.
+/// a part of it. A folder is not: cut first, it would take the start from the path that goes on after it, and the rest
+/// of the path would stay. A name without a letter or a digit is not looked for.
 pub fn sentence(text: &str, private: &[String], cuts: &mut Cuts) -> String {
     let (first, last): (Vec<&String>, Vec<&String>) = private.iter().partition(|name| {
-        name.contains(|c| SLASHES.contains(&c) || is_quote(c)) || holds_address(name) || DATE.is_match(name)
+        !is_folder(name.trim())
+            && (name.contains(|c| SLASHES.contains(&c) || is_quote(c)) || holds_address(name) || DATE.is_match(name))
     });
     let text = without_names(text, &first, HELD).0;
     let mut out = String::with_capacity(text.len());
@@ -318,6 +323,12 @@ pub fn sentence(text: &str, private: &[String], cuts: &mut Cuts) -> String {
     out.replace(HELD, CUT)
 }
 
+/// Whether a private name is a path from its first character on, or ends as a folder does. A title such as `AC/DC` or
+/// `V/H/S` is none.
+fn is_folder(name: &str) -> bool {
+    name.ends_with(SLASHES) || next_path(name, 0, false) == Some(0)
+}
+
 /// Whether `c` is a quote of any kind.
 fn is_quote(c: char) -> bool {
     QUOTES.iter().any(|&(open, close)| c == open || c == close)
@@ -331,15 +342,16 @@ fn is_apostrophe(text: &str, at: usize) -> bool {
         && text[..at].ends_with(char::is_alphanumeric)
 }
 
-/// Whether a text holds a path or a web address, as `sentence` finds one.
-fn holds_path(text: &str) -> bool {
-    text.contains("://") || text.split(['\n', '\r']).any(|line| next_path(line, 0).is_some())
+/// Whether a text holds a path or a web address. `relative` is as in `next_path`.
+fn holds_path(text: &str, relative: bool) -> bool {
+    text.contains("://") || text.split(['\n', '\r']).any(|line| next_path(line, 0, relative).is_some())
 }
 
 /// Where the next path of a line starts, from `from` on. A path is a drive letter with `:\` or `:/`, two slashes in a
-/// row, `/` with a first part and another slash, a word that starts with `/` or `~`, or anything with a `\`; it starts
-/// where its word does. A path on the disc, a codec's name and a web address are none.
-fn next_path(line: &str, from: usize) -> Option<usize> {
+/// row, a word that starts with `/` or `~`, or anything with a `\`; it starts where its word does. With `relative`, as
+/// a sentence needs it, `/` with a first part and another slash is one too (`films/Zq/x`); a name of the disc can hold
+/// that (`V/H/S`). A path on the disc, a codec's name and a web address are none.
+fn next_path(line: &str, from: usize, relative: bool) -> Option<usize> {
     let (mut from, mut at) = (from, from);
     while let Some(found) = line[at..].find(SLASHES) {
         let slash = at + found;
@@ -356,10 +368,12 @@ fn next_path(line: &str, from: usize) -> Option<usize> {
         }
         let before = line[word..slash].trim_start_matches(is_hiding_mark);
         let after = &line[slash + 1..];
-        let first_part = after.find(SLASHES).map(|end| &after[..end]);
+        let first_part = after.find(SLASHES).map(|end| &after[..end]).filter(|_| relative);
         // MakeMKV writes `<b>` and `</b>` around the headings among a disc's values.
         let closes_bold = line[..slash].ends_with('<') && after.starts_with("b>");
-        let starts_a_word = before.is_empty() || before.starts_with('~') || before.ends_with(':');
+        // After a private name that was cut already, a path goes on.
+        let starts_a_word =
+            before.is_empty() || before.starts_with('~') || before.ends_with(':') || before.ends_with(HELD);
         let is_path = line[slash..].starts_with('\\')
             || first_part.is_some_and(|part| !part.starts_with(char::is_whitespace) && !part.contains(['<', '>']))
             || (starts_a_word && !closes_bold && names_a_part(after));
@@ -420,7 +434,7 @@ fn without_paths(line: &str, cuts: &mut Cuts) -> String {
     let (mut from, mut paths) = (0, 0);
     let mut tags = TAG.find_iter(line).map(|tag| tag.start()).peekable();
     loop {
-        let start = next_path(&line[..end], from);
+        let start = next_path(&line[..end], from, true);
         while tags.next_if(|tag| *tag < from).is_some() {}
         if tags.peek().is_some_and(|tag| *tag < start.unwrap_or(end)) {
             cuts.paths += 1;
@@ -628,10 +642,11 @@ pub fn streamhash(text: &str) -> String {
     stream_hashes(text).into_iter().map(|(k, md5)| format!("{k},a,MD5={md5}\n")).collect()
 }
 
-/// A `bdmt` file written anew with the one name that `disc::bdmt_name` reads from it (PR-R3). None when it has no name,
-/// or one that holds a path.
+/// A `bdmt` file written anew with the one name that `disc::bdmt_name` reads from it (PR-R3). None when it has no name.
+/// None also when the name holds a path, as `makemkv` finds one in a disc's value: then the file stays out of the
+/// report whole. Nothing is counted here, so the caller has to say that the file was left out.
 pub fn bdmt(text: &str) -> Option<String> {
-    let name = bdmt_name(text).filter(|name| !holds_path(name))?;
+    let name = bdmt_name(text).filter(|name| !holds_path(name, false))?;
     let mut escaped = String::with_capacity(name.len());
     for c in name.chars() {
         match c {
@@ -819,6 +834,35 @@ mod tests {
     }
 
     #[test]
+    fn a_read_errors_text_and_a_tracks_phrase_keep_their_punctuation() {
+        let line = |error: &str| {
+            format!(
+                "MSG:2003,0,3,\"Error '{error}' occurred while reading '/BDMV/STREAM/00001.m2ts' at offset '6144'\",\
+                 \"Error '%1' occurred while reading '%2' at offset '%3'\",\"{error}\",\
+                 \"/BDMV/STREAM/00001.m2ts\",\"6144\"\n"
+            )
+        };
+        for error in [
+            "Scsi error - NOT READY:LOGICAL UNIT NOT READY, CAUSE NOT REPORTABLE",
+            "Scsi error - ILLEGAL REQUEST:READ OF SCRAMBLED SECTOR WITHOUT AUTHENTICATION",
+            "Posix error - Input/output error",
+            "OS error - The request failed (code 1.2+3).",
+        ] {
+            let text = line(error);
+            assert_eq!(robot(&text), (text.clone(), Cuts::default()));
+            assert_eq!(read_errors(&text)[0].message, error);
+        }
+        let (clean, cuts) = robot(&line("OS error - D:/Zq/x"));
+        assert_eq!(clean, line(CUT));
+        assert_eq!(cuts, Cuts { unknown: 1, ..Cuts::default() });
+        for code in [4007, 4008, 4047] {
+            let phrase = "DTS-HD MA 5.1+core track #2 (24/7), removed.";
+            let text = format!("MSG:{code},0,1,\"{phrase}\",\"%1\",\"{phrase}\"\n");
+            assert_eq!(robot(&text), (text.clone(), Cuts::default()));
+        }
+    }
+
+    #[test]
     fn a_message_keeps_its_fixed_text_and_loses_a_path() {
         let format = "Error '%1' occurred while writing '%2' at offset '%3'";
         let line = format!(
@@ -868,7 +912,12 @@ mod tests {
             (3307, "Zqperson.mpls"),
             (3307, "00800.mpls Zq"),
             (3307, "Zq"),
-            (4047, "at Zq/x"),
+            (4047, "at /Zq/x"),
+            (4007, "at a/Zq/x"),
+            (4008, "at 10.1.2.3"),
+            (2003, "OS error - C:/Zq/x"),
+            (2003, "Posix error - /Zqx, not found"),
+            (2003, "Error (www.zq.example)"),
             (5005, "1 Zq"),
             (5005, ""),
             (2003, "Zq's error"),
@@ -957,6 +1006,9 @@ mod tests {
             "//Zqnas/x",
             "/home/Zq/x",
             "file:///Zq",
+            "smb://Zqnas",
+            "~/Zqx",
+            "V/H/S, C:/Zq",
         ] {
             let (clean, cuts) = robot(&format!("CINFO:2,0,\"film at {path}\"\n"));
             assert_eq!(clean, "CINFO:2,0,\"[cut]\"\n", "{path}");
@@ -967,6 +1019,17 @@ mod tests {
         let (clean, cuts) = robot(bad);
         assert_eq!(clean, "");
         assert_eq!(cuts, Cuts { unknown: 6, ..Cuts::default() });
+    }
+
+    #[test]
+    fn a_name_of_the_disc_with_slashes_in_it_is_no_path() {
+        for name in ["V/H/S", "AC/DC Live / Zq", "Disc 1/2 / Disque 1/2"] {
+            let line = format!("CINFO:2,0,\"{name}\"\nTINFO:0,30,0,\"{name} - 1 chapter(s)\"\n");
+            assert_eq!(robot(&line), (line.clone(), Cuts::default()));
+            let clean = bdmt(&format!("<di:name>{name}</di:name>")).unwrap();
+            assert_eq!(bdmt_name(&clean).as_deref(), Some(name));
+        }
+        assert_eq!(cleaned("V/H/S is held", &[]).0, "[cut]");
     }
 
     #[test]
@@ -1046,10 +1109,34 @@ mod tests {
                 (format!("{path}\r\nThe next line"), "[cut]\r\nThe next line"),
                 (format!("{path}\rThe next line"), "[cut]\rThe next line"),
             ] {
-                let (got, cuts) = cleaned(&text, &[]);
-                assert_eq!(got, clean, "{text}");
-                assert_eq!(cuts, Cuts { paths: 1, ..Cuts::default() }, "{text}");
+                let expected = (clean.to_string(), Cuts { paths: 1, ..Cuts::default() });
+                assert_eq!(cleaned(&text, &[]), expected, "{text}");
+                // A folder of the path as a private value: each one above it, with and without the separator at its
+                // end, and one beside it whose name is the start of its name.
+                for (at, c) in path.char_indices().filter(|(_, c)| SLASHES.contains(c) || c.is_whitespace()) {
+                    for folder in [&path[..at], &path[..at + c.len_utf8()]] {
+                        assert_eq!(cleaned(&text, &[folder]), expected, "{text}, private {folder}");
+                    }
+                }
             }
+        }
+    }
+
+    #[test]
+    fn a_private_folder_takes_the_rest_of_the_path_with_it() {
+        for (text, private, clean) in [
+            (r"D:\Zq Person rips\job\x.mkv could not be read", r"D:\", "[cut]"),
+            (r"\\Zqnas\media\Zq Home (1999).mkv is held", r"\\Zqnas\media\", "[cut]"),
+            (r"D:\Media Zqperson Two\x is held", r"D:\Media", "[cut]"),
+            ("/srv/Zq/staging/Zq Home.mkv: denied (os error 13)", "/srv/Zq/staging", "[cut] (os error 13)"),
+            ("/srv/Zq/staging/Zq Home.mkv: denied (os error 13)", "/srv/Zq/staging/", "[cut] (os error 13)"),
+            ("Zqrips/staging/Zq Home.mkv: denied (os error 13)", "Zqrips/staging", "[cut] (os error 13)"),
+            ("Zqrips/staging/Zq Home.mkv: denied (os error 13)", "Zqrips/staging/", "[cut] (os error 13)"),
+            (r"The folder (D:\Media) is full", r"d:\media", "The folder ([cut]) is full"),
+        ] {
+            let (got, cuts) = cleaned(text, &[private]);
+            assert_eq!(got, clean, "{text}, private {private}");
+            assert_eq!(cuts, Cuts { paths: 1, ..Cuts::default() }, "{text}, private {private}");
         }
     }
 
@@ -1203,6 +1290,9 @@ mod tests {
             ("at 10.1.2.3 of 10", "10", "at [cut] of [cut]"),
             ("Zq 'n' Zw is it", "Zq 'n' Zw", "[cut] is it"),
             ("Zq a/b/c is it", "Zq a/b/c", "[cut] is it"),
+            ("AC/DC is it", "AC/DC", "[cut] is it"),
+            ("V/H/S is it", "V/H/S", "[cut] is it"),
+            ("Zq AC\\DC is it", "Zq AC\\DC", "[cut] is it"),
             ("C:\\Zqup\\x or Zqup", "Zqup", "[cut]"),
             ("nothing here", "", "nothing here"),
         ] {
@@ -1329,7 +1419,9 @@ mod tests {
         assert_eq!(bdmt_name(&clean).as_deref(), Some("Zw & <Zé> &copy;\nTwo"));
         assert_eq!(bdmt_name(&clean), bdmt_name(xml));
         assert_eq!(bdmt("<disclib>Zq</disclib>"), None);
-        assert_eq!(bdmt("<di:name>C:\\Users\\Zq\\film</di:name>"), None);
+        for path in ["C:\\Users\\Zq\\film", "V/H/S at /Zqx", "file://Zq"] {
+            assert_eq!(bdmt(&format!("<di:name>{path}</di:name>")), None, "{path}");
+        }
     }
 
     #[test]
