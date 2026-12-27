@@ -5,23 +5,34 @@
 //! Compiled only on Windows.
 
 use std::ffi::{c_void, OsStr};
+use std::io;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::ptr::null_mut;
+use std::sync::Arc;
+use std::thread::JoinHandle;
 
-use windows_sys::Win32::Foundation::{GetLastError, LocalFree, ERROR_SUCCESS};
+use windows_sys::Win32::Foundation::{GetLastError, LocalFree, ERROR_SUCCESS, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Diagnostics::Debug::{GetErrorMode, SetErrorMode, SEM_FAILCRITICALERRORS};
 use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY, REG_ROUTINE_FLAGS};
+use windows_sys::Win32::System::Threading::SetEvent;
+
+use pipe::{manual_event, wait_any};
 
 mod awake;
 mod client;
 mod console;
 mod creds;
+mod dialogs;
 mod drives;
 mod eject;
 mod files;
 mod folder;
 mod host;
+mod instance;
 mod job;
+mod links;
+mod look;
 mod mutex;
 mod pipe;
 mod shares;
@@ -33,13 +44,17 @@ pub use awake::WinKeepAwake;
 pub use client::PipeConnector;
 pub use console::{hide_console_window, on_console_stop, set_input_echo};
 pub use creds::CredentialStore;
+pub use dialogs::{ask, tell};
 pub use drives::WinDrives;
 pub use eject::WinEjector;
 pub(crate) use files::{mark_sparse, move_no_replace, move_replacing};
 pub use folder::{program_data, protect_data_folder};
 pub(crate) use folder::profile_folder;
 pub use host::WinHost;
+pub use instance::{prepare_process, raise_self, signal_app, AppInstance, InstanceRefusal, Raise};
 pub use job::JobProcessGuard;
+pub use links::open_link;
+pub use look::{system_look, TextSizeWatch};
 pub use mutex::{EngineMutex, MutexRefusal};
 pub use pipe::PipeServer;
 pub use shares::share_connector;
@@ -97,6 +112,42 @@ impl Drop for LocalMemory {
         // here.
         unsafe { LocalFree(self.0) };
     }
+}
+
+/// A thread that waits for events until this value drops, which ends the thread and joins it. So the value must not be
+/// dropped on that thread. Def: the desktop app's shell, task 4. Use: `AppInstance`, `TextSizeWatch`.
+pub(crate) struct Listener {
+    /// The event that asks the thread to end.
+    stop: Arc<OwnedHandle>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Listener {
+    /// Starts `run` on a thread called `name`. `run` gets the event that asks it to end, and waits for its own events
+    /// with `came`, which knows both.
+    pub(crate) fn start(name: &str, run: impl FnOnce(&OwnedHandle) + Send + 'static) -> io::Result<Listener> {
+        let stop = Arc::new(manual_event()?);
+        let seen = Arc::clone(&stop);
+        let thread = std::thread::Builder::new().name(name.into()).spawn(move || run(&seen))?;
+        Ok(Listener { stop, thread: Some(thread) })
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        // SAFETY: `stop` is this value's own open event.
+        unsafe { SetEvent(self.stop.as_raw_handle()) };
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Waits for `event` on a `Listener`'s thread: true once it is set; false once `stop` is, also when both are, and when
+/// Windows refuses the wait, so that the thread ends then instead of running in circles.
+/// Def: the desktop app's shell, task 4. Use: `AppInstance`, `TextSizeWatch`.
+pub(crate) fn came(stop: &OwnedHandle, event: &OwnedHandle) -> bool {
+    wait_any(&[stop.as_raw_handle(), event.as_raw_handle()]) == WAIT_OBJECT_0 + 1
 }
 
 /// The string value `value` of the key `key` below the predefined root `root`, as UTF-16 units up to its first NUL,

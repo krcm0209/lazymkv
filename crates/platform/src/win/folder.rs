@@ -172,6 +172,16 @@ pub(crate) fn registry_folder(key: &str, value: &str) -> Option<PathBuf> {
 /// The drive of the Windows folder, such as `C:`, as UTF-16 units; None when the folder cannot be read or does not
 /// start with a drive letter and a colon.
 fn system_drive() -> Option<Vec<u16>> {
+    let is_letter = |unit: u16| u8::try_from(unit).is_ok_and(|byte| byte.is_ascii_alphabetic());
+    match windows_folder()?[..] {
+        [letter, colon, ..] if is_letter(letter) && colon == u16::from(b':') => Some(vec![letter, colon]),
+        _ => None,
+    }
+}
+
+/// The Windows folder, such as `C:\Windows`, as UTF-16 units, from Windows itself and not from the environment; None
+/// when it cannot be read. Def: T3-3. Use: T3-3; the desktop app's shell, task 4 (`open_link`).
+pub(super) fn windows_folder() -> Option<Vec<u16>> {
     // SAFETY: with no buffer and a size of 0, the call writes nothing and returns the size it needs, NUL included.
     let needed = unsafe { GetSystemWindowsDirectoryW(null_mut(), 0) };
     if needed == 0 {
@@ -186,11 +196,8 @@ fn system_drive() -> Option<Vec<u16>> {
     if length == 0 || length >= folder.len() {
         return None;
     }
-    let is_letter = |unit: u16| u8::try_from(unit).is_ok_and(|byte| byte.is_ascii_alphabetic());
-    match folder[..length] {
-        [letter, colon, ..] if is_letter(letter) && colon == u16::from(b':') => Some(vec![letter, colon]),
-        _ => None,
-    }
+    folder.truncate(length);
+    Some(folder)
 }
 
 /// Creates the last component of `path` with a descriptor that makes it owned by Administrators and protected from its

@@ -45,6 +45,15 @@ pub mod drives;
 pub mod tray;
 pub use tray::{Tray, TrayEvent, TrayIcon, TrayIcons, TrayMessage, TrayView, TrayWords};
 
+/// The look of Windows that the desktop app follows (its design, part 5.2): the colors of a contrast theme and the size
+/// of text. `win::system_look` and `win::TextSizeWatch` read them. Def: the desktop app's shell, task 4. Use: the
+/// app's model, and the same, task 9.
+pub mod look;
+
+/// Which web addresses the desktop app opens. `win::open_link` opens them. Def: the desktop app's shell, task 4. Use:
+/// the same, task 9.
+pub mod links;
+
 /// The command line and the environment block of a Windows process start, compiled and tested on every system (SC-2).
 /// `win::user_start` passes them to `CreateProcessW`. Def: the engine step's task 3.
 pub mod cmdline;

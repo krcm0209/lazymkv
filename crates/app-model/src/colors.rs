@@ -1,25 +1,6 @@
 //! The app's colors, their contrast, and what a contrast theme of Windows puts in their place (design parts 5.1, 5.2).
 
-/// The colors of Windows that a contrast theme sets, each as red, green and blue.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SystemColors {
-    /// The ground of a window (`COLOR_WINDOW`).
-    pub window: (u8, u8, u8),
-    /// Text on that ground (`COLOR_WINDOWTEXT`).
-    pub window_text: (u8, u8, u8),
-    /// Links (`COLOR_HOTLIGHT`).
-    pub hot_light: (u8, u8, u8),
-    /// The ground of what is selected (`COLOR_HIGHLIGHT`).
-    pub highlight: (u8, u8, u8),
-    /// Text on what is selected (`COLOR_HIGHLIGHTTEXT`).
-    pub highlight_text: (u8, u8, u8),
-    /// What is switched off (`COLOR_GRAYTEXT`); [`look`] does not use it yet.
-    pub gray_text: (u8, u8, u8),
-    /// The ground of a button (`COLOR_BTNFACE`).
-    pub button_face: (u8, u8, u8),
-    /// Text on a button (`COLOR_BTNTEXT`).
-    pub button_text: (u8, u8, u8),
-}
+use lazymkv_platform::look::SystemColors;
 
 /// A color as red, green and blue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
