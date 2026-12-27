@@ -235,7 +235,8 @@ Each with what it costs if wrong. Rulings made while building are MR3-E1 onwards
 - **MR3-R16. After `revoke=failed`** the rebuild is the deletion the launcher's notes ask for. The line is kept in
   `launch.txt`; when the folder went, the next launch may start. Cost: none beyond MR3-R15.
 - **MR3-R17. The time the launcher gets outside its own cap is 180 seconds in v2** (60 today): the runner ends it
-  after `M` + 60 + 180. The role's wait after a session it cannot read follows: `M` + 240 in v2 (`M` + 120 in v1,
+  after `M` + 60 + 180. The role's wait after a session it cannot read follows: `M` + 270 in v2, which is the 60, the 180 and the 30
+  seconds the busy tries may take before the launch (`M` + 120 in v1,
   as today). MR3-R15 also keeps what the launcher's sweep walks small. The Windows job measures the largest
   difference between the runner's clock and the line's `seconds`, and the notes record it against this number. Cost:
   a stuck launcher holds a role two minutes longer.
@@ -626,7 +627,7 @@ pub const OUTSIDE_SECONDS_V2: u32 = 180;
 pub const BUSY_TRIES: u32 = 30;
 pub const SESSION_PATH_MAX: usize = 200;
 pub const LAUNCH_NAME: &str = "launch.txt";
-pub fn mark_grace(layout: Layout) -> u64;            // V1: 120, V2: 240
+pub fn mark_grace(layout: Layout) -> u64;            // V1: 120, V2: 270
 
 // places.rs
 pub const WORK_PATH_MAX: usize = 100;
@@ -666,6 +667,8 @@ pub fn ran_of(line: &LastLine) -> bool;
 // `a session's folder could not be removed`
 ```
 
+  A v2 path that is not valid Unicode is refused before the launch with `Name("a path of the runtime is not plain
+  text")`: the platform's start takes its arguments as text, and no path goes through a lossy conversion.
   The sentences of `PathProblem`: `its path has a letter outside ASCII`, `its path has a semicolon`, `its path is
   too long`, `its path cannot be read`. A word of the line is kept only when it is 1 to 64 characters of
   `A-Z a-z 0-9 _ . -` and `x`-prefixed hex for `status`; any other value is left out.
@@ -1197,7 +1200,7 @@ pub fn run(argv: &[String], env: Env, removal: Option<Removal>) -> i32;
 
 | Document | What changes |
 |---|---|
-| `menu-command.md` | "A runtime" and the paragraph that says no pull request ships a launcher; "The runtime file": the v2 form beside v1, its keys, who gives it its three places; the command line: v2's beside v1's, the times (60 and 180), the busy tries; "The layout": the two folders, `kept`, `uncleaned.txt`, `launch.txt`, the rebuild; "What counts as not run": `left_out=`, `ran=1`; the bind's rule and the state file's 21 keys; `replay`'s options and words; the plan file's new form and keys; the stage `set-up` and the new sentences; the wait of up to 540 seconds for v2; what the runner removes |
+| `menu-command.md` | "A runtime" and the paragraph that says no pull request ships a launcher; "The runtime file": the v2 form beside v1, its keys, who gives it its three places; the command line: v2's beside v1's, the times (60 and 180), the busy tries; "The layout": the two folders, `kept`, `uncleaned.txt`, `launch.txt`, the rebuild; "What counts as not run": `left_out=`, `ran=1`; the bind's rule and the state file's 21 keys; `replay`'s options and words; the plan file's new form and keys; the stage `set-up` and the new sentences; the wait of up to 570 seconds for v2; what the runner removes |
 | `agent-harness.md` | "Before you turn it on": the count of points; point 4 by MR3-R26; a new point for Java 8, 64-bit, installed where its installer puts it, with no build named (Task 18 names one), and that the engine is restarted after Java is installed; a new point that a disc's program can fill the drive until the free-space floor ends it (the design's part 16); the table of lines: the changed first row, the launcher as a fourth program, and a row for each new line of Tasks 5 and 9; the example's `tool_paths` line goes; a section for `lazymkvctl menu-remove` and what stays on the machine |
 | The spec, 4.4 and its settings table | a row for the menu runtime, "installed by hand" for now; the Java row gains agent mode and "Java 8"; the lookup sentence names the runtime file; `tool_paths.menu_runtime`'s default is the file beside the engine; the self-test's sentence names the four rows |
 | The phase 2 design, 3.6, 11.1 and 11.5 | the lookup's sentence; the Java row; one sentence that the engine also finds `menu-runtime\` beside `bin\` (the tree itself is step 4's) |
