@@ -24,9 +24,11 @@ pub fn pipe_sddl(owner_sid: &str) -> String {
     format!("D:P(A;;GRGW;;;{owner_sid})(A;;GRGW;;;SY)S:(ML;;NWNR;;;HI)")
 }
 
-/// The rights a second start of the desktop app gets on the show event: to set it, to read who owns it, and to wait on
-/// it. Def: the desktop app's shell, task 4. Use: `show_event_sddl`, `win::signal_app`.
-pub(crate) const SHOW_EVENT_RIGHTS: u32 = 0x12_0002;
+/// The rights a second start of the desktop app gets on the show event: to set it (EVENT_MODIFY_STATE) and to read who
+/// owns it (READ_CONTROL). The right to wait on it (SYNCHRONIZE) is left out on purpose: each signal ends one wait, so
+/// a program that could wait would take signals away from the app, whose window then would not open.
+/// Def: the desktop app's shell, task 4. Use: `show_event_sddl`, `win::signal_app`.
+pub(crate) const SHOW_EVENT_RIGHTS: u32 = 0x2_0002;
 
 /// The descriptor of the event that asks the running desktop app to show its window (its design, part 7.1): owner
 /// Administrators, full access for SYSTEM and Administrators, and `SHOW_EVENT_RIGHTS` for `owner_sid`, whose programs
@@ -422,7 +424,7 @@ mod tests {
     fn an_ordinary_program_of_the_user_may_only_signal() {
         assert_eq!(
             show_event_sddl("S-1-5-21-1"),
-            "O:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x120002;;;S-1-5-21-1)S:(ML;;NW;;;ME)"
+            "O:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x20002;;;S-1-5-21-1)S:(ML;;NW;;;ME)"
         );
     }
 

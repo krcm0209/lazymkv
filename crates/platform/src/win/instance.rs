@@ -233,7 +233,7 @@ mod tests {
     use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 
     use lazymkv_core::testsupport::Scratch;
-    use windows_sys::Win32::Foundation::{FreeLibrary, WAIT_TIMEOUT};
+    use windows_sys::Win32::Foundation::{FreeLibrary, WAIT_FAILED, WAIT_TIMEOUT};
     use windows_sys::Win32::Security::Authorization::SE_KERNEL_OBJECT;
     use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
     use windows_sys::Win32::System::Threading::{WaitForSingleObject, EVENT_ALL_ACCESS};
@@ -381,9 +381,11 @@ mod tests {
         drop(kept);
     }
 
+    /// The user's rights are written out here, so that a change of `SHOW_EVENT_RIGHTS` cannot widen them unseen.
     #[test]
     fn the_event_lets_an_ordinary_program_of_the_user_only_signal() {
         const GENERIC_ALL: u32 = 0x1000_0000;
+        const SET_AND_READ_OWNER: u32 = 0x2_0002;
         let user = own_token().unwrap().user_sid;
         let names = names();
         let (_app, _shown) = app(&names);
@@ -398,10 +400,21 @@ mod tests {
                 == [
                     (0, EVENT_ALL_ACCESS, SYSTEM_SID),
                     (0, EVENT_ALL_ACCESS, ADMINISTRATORS_SID),
-                    (0, SHOW_EVENT_RIGHTS, user.as_str())
+                    (0, SET_AND_READ_OWNER, user.as_str())
                 ],
             "the event's list is not the one of show_event_sddl"
         );
+    }
+
+    /// `opened` asks for those rights and no more, so its handle can do what an ordinary program's can.
+    #[test]
+    fn a_program_that_may_signal_cannot_wait_for_the_signal() {
+        let names = names();
+        let (_app, _shown) = app(&names);
+        let event = opened(&names.show_event);
+        // SAFETY: the event is open; a wait of 0 ms only tests it.
+        let waited = unsafe { WaitForSingleObject(event.as_raw_handle(), 0) };
+        assert_eq!((waited, last_error()), (WAIT_FAILED, ERROR_ACCESS_DENIED));
     }
 
     #[test]
