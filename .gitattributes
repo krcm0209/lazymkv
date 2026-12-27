@@ -10,3 +10,9 @@ LICENSE -text
 packaging/** text eol=lf
 # Agent mode's three briefs are built into the program as checked out, so LF on every checkout, Windows included.
 crates/tools/src/menu_run/briefs/*.md text eol=lf
+# The launcher's sources and the files that pin its build feed the launcher inputs' digest, so LF on every checkout.
+crates/menu-launch/** text eol=lf
+Cargo.lock text eol=lf
+Cargo.toml text eol=lf
+rust-toolchain.toml text eol=lf
+.cargo/config.toml text eol=lf

@@ -7,10 +7,12 @@
 # both builds use one compiler; the self-test fails when the two blocks disagree on any of them or when the FFmpeg
 # block does not pin one of them.
 # Each case is one jq program over the manifest that prints nothing when the case holds and one line naming what is
-# wrong, with the value found, when it does not. The next seven cases run inputs-digest.sh over a temporary folder
+# wrong, with the value found, when it does not. The next nine cases run inputs-digest.sh over a temporary folder
 # of five made-up files and a copy of the manifest: the digest is stable, moves when any of the five files or the
-# apt pins change, stays put when the recorded built hashes or the FFmpeg version change, and the script fails when a
-# file or a pinned value is missing. The last six cases run RepackJar.java, the program that repacks a Java archive
+# apt pins change, stays put when the recorded built hashes or the FFmpeg version change, the script fails when a
+# file or a pinned value is missing, a byte moved from the end of one file to the start of the next moves the digest,
+# and build.sh's own line that runs the script hashes the real files whatever SOURCES its caller has. The last six
+# cases run RepackJar.java, the program that repacks a Java archive
 # so that its bytes depend on its entries and one date alone: two archives made from the same files in another order
 # and at other times repack to the same bytes, a date two seconds later gives other bytes, the entries come out in the
 # fixed order, every file's bytes are kept, and an archive without a manifest or an output file that exists already
@@ -19,7 +21,7 @@
 # looks for no Java elsewhere). The self-test stops at the first failing case. Besides bash and jq it needs a
 # SHA-256 tool (sha256sum or shasum), which the digest script uses, and unzip, cmp and sort.
 # MANIFEST names the manifest (default packaging/tools.json, found from this script's own folder).
-# Prints "menu-runtime self-test: 18 passed" and exits 0 when every case passes; else prints
+# Prints "menu-runtime self-test: 20 passed" and exits 0 when every case passes; else prints
 # "menu-runtime self-test: case <n> failed: <what is wrong>" on stderr and exits 1.
 # Usage: bash packaging/menu-runtime/selftest.sh
 set -euo pipefail
@@ -221,6 +223,43 @@ run_digest
 [ "$digest_status" -eq 1 ] || fail_case "with menu_runtime.freetype null the script exited $digest_status, not 1: $digest_out"
 passed=$((passed + 1))
 
+# 13. A byte moved from the end of one file to the start of the next changes the digest: each file is hashed with
+# its name and length, so the files joined end to end are not all that counts.
+fresh_inputs
+printf 'made-up contents of build.sh\nX' > "$work/src/build.sh"
+printf 'made-up contents of RepackJar.java\n' > "$work/src/RepackJar.java"
+digest_ok; before="$digest"
+cat "$work/src/build.sh" "$work/src/RepackJar.java" > "$work/joined-before"
+printf 'made-up contents of build.sh\n' > "$work/src/build.sh"
+printf 'Xmade-up contents of RepackJar.java\n' > "$work/src/RepackJar.java"
+cat "$work/src/build.sh" "$work/src/RepackJar.java" > "$work/joined-after"
+cmp -s "$work/joined-before" "$work/joined-after" || fail_case "the two files joined differ, so the case proves nothing"
+digest_ok
+[ "$digest" != "$before" ] \
+  || fail_case "a byte moved from the end of build.sh to the start of RepackJar.java left the digest $before"
+passed=$((passed + 1))
+
+# 14. A SOURCES of the caller's does not change what build.sh hashes. build.sh cannot run off its runner, so its one
+# line that runs inputs-digest.sh is taken from it and run here, as build.sh would run it, with SOURCES naming the
+# made-up folder: it must print the digest of the real five files, which the script prints without SOURCES.
+digest_lines="$(grep -F 'inputs-digest.sh"' "$here/build.sh" | grep -v '^[[:space:]]*#')" || true
+[ -n "$digest_lines" ] || fail_case "build.sh has no line that runs inputs-digest.sh"
+[ "$(printf '%s\n' "$digest_lines" | wc -l | tr -d ' ')" -eq 1 ] \
+  || fail_case "build.sh has more than one line that runs inputs-digest.sh: $digest_lines"
+digest_command="${digest_lines%% > *}"
+[ "$digest_command" != "$digest_lines" ] || fail_case "build.sh's line '$digest_lines' does not write to a file with >"
+real_digest="$(unset SOURCES; MANIFEST="$manifest" bash "$digest_script" 2>&1)" \
+  || fail_case "inputs-digest.sh failed: $real_digest"
+fresh_inputs
+build_status=0
+# The command is build.sh's own text, run in a subshell where here and manifest name what they name in build.sh.
+build_digest="$(export SOURCES="$work/src"; eval "$digest_command" 2>&1)" || build_status=$?
+[ "$build_status" -eq 0 ] \
+  || fail_case "build.sh's line, run with SOURCES=$work/src, exited $build_status: $build_digest"
+[ "$build_digest" = "$real_digest" ] \
+  || fail_case "build.sh's line, run with SOURCES=$work/src, printed $build_digest, not the real files' $real_digest"
+passed=$((passed + 1))
+
 # The repack cases. They need a Java of version 11 or later, named by JAVA_HOME; without one they fail here. The
 # variables through which the java launcher takes options from outside are unset: with one set, java prints a line
 # "Picked up ..." on standard error before anything else, which would move the version line and add a line to every
@@ -295,19 +334,19 @@ refused() {
   esac
 }
 
-# 13. The two archives differ in times and entry order; repacked with the same date they are equal.
+# 15. The two archives differ in times and entry order; repacked with the same date they are equal.
 repack_ok "$work/in1.jar" "$work/r1.jar" "$epoch"
 repack_ok "$work/in2.jar" "$work/r2.jar" "$epoch"
 cmp -s "$work/in1.jar" "$work/in2.jar" && fail_case "the two input archives are equal, so the case proves nothing"
 cmp -s "$work/r1.jar" "$work/r2.jar" || fail_case "the repacked archives differ though the date is the same ($(cmp "$work/r1.jar" "$work/r2.jar" 2>&1 | head -n 1))"
 passed=$((passed + 1))
 
-# 14. A date two seconds later gives other bytes.
+# 16. A date two seconds later gives other bytes.
 repack_ok "$work/in1.jar" "$work/r3.jar" "$((epoch + 2))"
 cmp -s "$work/r1.jar" "$work/r3.jar" && fail_case "a date two seconds later left the archive unchanged"
 passed=$((passed + 1))
 
-# 15. The names come out as META-INF/, META-INF/MANIFEST.MF, then every other name sorted.
+# 17. The names come out as META-INF/, META-INF/MANIFEST.MF, then every other name sorted.
 {
   printf 'META-INF/\nMETA-INF/MANIFEST.MF\n'
   unzip -Z1 "$work/r1.jar" | grep -v -x -e 'META-INF/' -e 'META-INF/MANIFEST.MF' | LC_ALL=C sort
@@ -316,7 +355,7 @@ unzip -Z1 "$work/r1.jar" > "$work/names.got"
 cmp -s "$work/names.want" "$work/names.got" || fail_case "the names are $(tr '\n' ' ' < "$work/names.got")but should be $(tr '\n' ' ' < "$work/names.want")"
 passed=$((passed + 1))
 
-# 16. Every file's bytes in the result equal the folder's, and the manifest's equal the input's.
+# 18. Every file's bytes in the result equal the folder's, and the manifest's equal the input's.
 for f in a/one.txt a/two.txt b/three.bin; do
   unzip -p "$work/r1.jar" "$f" | cmp -s - "$jt/$f" || fail_case "the bytes of $f in the result differ from the file's"
 done
@@ -324,7 +363,7 @@ unzip -p "$work/in1.jar" META-INF/MANIFEST.MF > "$work/mf.want"
 unzip -p "$work/r1.jar" META-INF/MANIFEST.MF | cmp -s - "$work/mf.want" || fail_case "the bytes of META-INF/MANIFEST.MF in the result differ from the input's"
 passed=$((passed + 1))
 
-# 17. An archive without a manifest is refused and no output file is left.
+# 19. An archive without a manifest is refused and no output file is left.
 "$jar" --create --file "$work/nomf.jar" --no-manifest -C "$jt" a
 # The listing is kept in a file first: grep -q stops reading at the first match, and under pipefail the broken pipe
 # that unzip may then meet would fail the pipeline, so that the guard was skipped though the name was there.
@@ -334,7 +373,7 @@ refused "$work/nomf.jar" "$work/nomf-out.jar" "an archive without a manifest"
 [ ! -e "$work/nomf-out.jar" ] || fail_case "an archive without a manifest was refused but the output file exists"
 passed=$((passed + 1))
 
-# 18. An output file that exists is refused and is left as it was.
+# 20. An output file that exists is refused and is left as it was.
 printf 'keep this\n' > "$work/keep.jar"
 refused "$work/in1.jar" "$work/keep.jar" "an output file that exists"
 [ "$(cat "$work/keep.jar")" = "keep this" ] || fail_case "the existing output file was changed to '$(cat "$work/keep.jar")'"

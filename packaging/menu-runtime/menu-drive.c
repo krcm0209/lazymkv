@@ -75,6 +75,15 @@ static void logf_(const char *fmt, ...)
     pthread_mutex_unlock(&g_log_mx);
 }
 
+/* A failed allocation ends the run at once with a status of its own and the log line "out of memory" (the log is
+   flushed by logf_; nothing else runs, since the failure may be on any thread, Java's included). */
+#define EXIT_NOMEM 6
+static void out_of_memory(void)
+{
+    if (g_log) logf_("out of memory\n");
+    _Exit(EXIT_NOMEM);
+}
+
 /* ---- virtual blank clips (file hook) ---- */
 typedef struct { int64_t size, pos; } VFILE;
 static uint8_t g_unit[6144];             /* 32 null packets = one aligned unit */
@@ -165,7 +174,7 @@ static BD_FILE_H *hook_open(const char *fn, const char *mode)
         }
         BD_FILE_H *f = calloc(1, sizeof *f);
         VFILE *v = calloc(1, sizeof *v);
-        if (!f || !v) { free(f); free(v); return NULL; }
+        if (!f || !v) out_of_memory();
         v->size = (int64_t)st.st_size;
         f->internal = v;
         f->close = v_close; f->seek = v_seek; f->tell = v_tell; f->eof = v_eof;
@@ -369,6 +378,7 @@ static void plane_init(PLANE *p, int w, int h)
     if (p->w != w || p->h != h || !p->px) {
         free(p->px);
         p->px = calloc((size_t)w * h, 4);
+        if (!p->px && (size_t)w * h != 0) out_of_memory();
         p->w = w; p->h = h;
     } else {
         memset(p->px, 0, (size_t)w * h * 4);
@@ -511,6 +521,7 @@ static PIC compose(void)
     pthread_mutex_lock(&g_pl_mx);
     for (int i = 0; i < 3; i++) if (g_argb[i].px && g_argb[i].w > W) { W = g_argb[i].w; H = g_argb[i].h; }
     uint8_t *rgb = calloc((size_t)W * H, 3);
+    if (!rgb) out_of_memory();
     PLANE *order[5] = { &g_argb[2], &g_yuv[0], &g_argb[0], &g_yuv[1], &g_argb[1] };
     for (int k = 0; k < 5; k++) {
         PLANE *p = order[k];
@@ -783,6 +794,21 @@ static int settle_pic(double quiet, double mx, long minpx, double *took, long *n
     return ok;
 }
 
+/* A picture's name (shot NAME, keyshot KEY NAME) becomes a file name in the out folder: 1 to 64 characters of
+   A-Z a-z 0-9 . _ -, not starting with a dot, so that no name reaches outside the out folder. */
+static int picture_name_ok(const char *s)
+{
+    size_t n = strlen(s);
+    if (n < 1 || n > 64 || s[0] == '.') return 0;
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' ||
+              c == '-'))
+            return 0;
+    }
+    return 1;
+}
+
 static int key_code(const char *n)
 {
     struct { const char *n; int k; } t[] = {
@@ -997,6 +1023,7 @@ int main(int argc, char **argv)
         else if (!strcmp(cmd, "keyshot")) {
             int k = key_code(a1);
             if (k < 0 || n < 3) { logf_("keyshot needs KEY NAME [QUIETMS] [MAXMS] (got %s %s)\n", a1, a2); continue; }
+            if (!picture_name_ok(a2)) { logf_("bad picture name\n"); continue; }
             double quiet = n >= 4 ? atof(a3) / 1000.0 : 1.0;
             double mx = n >= 5 ? atof(a4) / 1000.0 : 8.0;
             int r = bd_user_input(bd, -1, (uint32_t)k);
@@ -1010,6 +1037,7 @@ int main(int argc, char **argv)
             screenshot(a2, lab);
         }
         else if (!strcmp(cmd, "shot")) {
+            if (!picture_name_ok(a1)) { logf_("bad picture name\n"); continue; }
             char lab[200];
             snprintf(lab, sizeof lab, "line %d shot %s", lineno, a1);
             screenshot(a1, lab);

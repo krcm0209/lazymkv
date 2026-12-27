@@ -1,0 +1,717 @@
+name: Menu launcher
+
+# Builds lazymkv's menu launcher for Windows and the programs that prove its containment, and proves it on a hosted
+# runner (the menu runtime release design, part 13; plan rulings MR2-R12, MR2-R17, MR2-R19 and MR2-E50). The launcher
+# is lazymkv-menu-launch.exe (crates/menu-launch), which starts the menu driver inside a Windows AppContainer-based
+# containment; the probe and the table, lazymkv-menu-probe.exe and lazymkv-menu-table.exe (crates/menu-proof), are
+# test programs that are never shipped.
+#
+# The build job runs the launcher inputs' digest's self-test and writes the digest (MR2-R17), then builds the shipped
+# launcher in a cargo invocation of its own, with no flag from the environment, and the proof's two programs in
+# another: a build of both packages at once unifies windows-sys's features across them and can change the launcher's
+# bytes (MR2-E17). It then makes the six test builds, each compiled with --cfg lazymkv_menu_launch_leaves_out="WORD"
+# so that it leaves one part of the containment out (MR2-R12), copies each under its test name, and runs the test
+# build's own integration test for the word container. The ten files and SHA256SUMS over them are kept as the
+# artifact menu-launch-windows-x64, 14 days.
+#
+# The same job then tries whether a contained program can start on this runner: the launcher's set-up, the
+# container's entry on a programs' folder set with icacls (the launcher grants nothing there, MR2-R7), and
+# lazymkv-menu-table try, whose answer is the job's output contained and whose line is kept as the artifact
+# menu-launch-try. The launcher makes a window station of its own when the sign-in's station name is free and joins the
+# station that holds it when it is taken, so a second try follows with the table itself holding a station (--station
+# held), as a Chromium-based program of the same sign-in would; its line is kept beside the first one's. A contained
+# program starts on GitHub's Windows runners, so the answer no fails the job (MR2-E50), with a notice that gives the
+# launcher's own line: a launcher that stopped working must not pass as a runner that refuses. The two later jobs run
+# after a yes: runtime calls menu-runtime.yml for the Java table's two test programs, and tables runs the containment
+# table and the Java table on another hosted runner, without --values, each of them twice: once with nothing holding a
+# station and once with --station held, where every launch must join the held one. In the first run a few launches may
+# join too: once something on a hosted runner held the station's name for a moment, which is no fault of the
+# launcher's, so the last step allows up to three and says so. A hosted runner is raised and has no desktop session,
+# so some rows are skipped there: each table is given those rows by name (--may-skip), and a skip of any other row
+# fails it. The Windows machine runs both with --require-all.
+#
+# It runs on a push to a branch that changes the launcher, the proof, their packaging, the menu runtime's packaging,
+# the root Cargo.toml, the lock, the toolchain pin, the cargo settings, .gitattributes (the line ends of the digest's
+# inputs) or this file, by hand, and when another workflow calls it (workflow_call). The push trigger names branches
+# because GitHub does not apply a path filter to a tag push, so without them every tag would also start a standalone
+# run (the review of pull request #21 (X4)). No step writes an event value into a script; values reach scripts through
+# env.
+
+on:
+  push:
+    branches: ['**']
+    paths: ['crates/menu-launch/**', 'crates/menu-proof/**', 'packaging/menu-launch/**', 'packaging/menu-runtime/**',
+            'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml', '.gitattributes',
+            '.github/workflows/menu-launch.yml']
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build (launcher, test builds, try)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    outputs:
+      contained: ${{ steps.answer.outputs.contained }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
+          cargo --version
+
+      - name: The launcher inputs' digest's self-test
+        run: bash packaging/menu-launch/selftest.sh
+
+      # MR2-R17: the digest of what the launcher is built from, kept beside the programs so that the notes can record
+      # which inputs were proven. It is written before any build, while nothing but the checkout is in the tree.
+      - name: The launcher inputs' digest
+        run: |
+          set -euo pipefail
+          out="$(cygpath -u "$RUNNER_TEMP")/menu-launch-windows-x64"
+          mkdir "$out"
+          bash packaging/menu-launch/inputs-digest.sh > "$out/launcher-inputs-sha256.txt"
+          if [ "$(wc -c < "$out/launcher-inputs-sha256.txt" | tr -d ' \r')" -ne 65 ] ||
+            ! grep -Eqx '[0-9a-f]{64}' "$out/launcher-inputs-sha256.txt"; then
+            echo "::error::launcher-inputs-sha256.txt is not 64 hexadecimal digits and a newline"
+            exit 1
+          fi
+          echo "The launcher inputs' digest: $(cat "$out/launcher-inputs-sha256.txt")"
+
+      # The shipped launcher's bytes depend on the toolchain and the flags as well as on the digest's inputs, and the
+      # digest cannot see the environment: no variable may add flags or change the release profile here, and the
+      # toolchain is printed. Only the variables' names are printed, never a value. The launcher is copied out at once,
+      # before any other build shares the target folder.
+      - name: Build the shipped launcher, alone
+        id: launcher
+        run: |
+          set -euo pipefail
+          flags='RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_TARGET_.*_RUSTFLAGS'
+          others='CARGO_PROFILE_RELEASE_.*|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CARGO_BUILD_RUSTC_WRAPPER'
+          set_here="$(compgen -e | grep -E "^($flags|$others|CARGO_BUILD_TARGET)\$" || true)"
+          if [ -n "$set_here" ]; then
+            echo "::error::these variables would change the shipped launcher's build: $(echo "$set_here" | tr '\n' ' ')"
+            exit 1
+          fi
+          rustc -Vv
+          cargo -V
+          cargo build --release --locked -p lazymkv-menu-launch
+          cp target/release/lazymkv-menu-launch.exe "$(cygpath -u "$RUNNER_TEMP")/menu-launch-windows-x64/"
+
+      - name: Build the probe and the table
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p lazymkv-menu-proof
+          out="$(cygpath -u "$RUNNER_TEMP")/menu-launch-windows-x64"
+          cp target/release/lazymkv-menu-probe.exe target/release/lazymkv-menu-table.exe "$out/"
+
+      # MR2-R12: each test build leaves one part of the containment out, chosen by a compiler cfg, not a cargo feature,
+      # so no feature setting can reach it. RUSTFLAGS replaces .cargo/config.toml's flags, so the static C runtime is
+      # named again. Each word has a target folder of its own, so no build reuses another's objects. A test build
+      # refuses to run unless its file name starts with lazymkv-menu-launch-no-, so nothing starts one before the copy.
+      - name: The six test builds
+        run: |
+          set -euo pipefail
+          out="$(cygpath -u "$RUNNER_TEMP")/menu-launch-windows-x64"
+          for word in container job handles lpac station mitigations; do
+            echo "::group::the test build without $word"
+            RUSTFLAGS="-C target-feature=+crt-static --cfg lazymkv_menu_launch_leaves_out=\"$word\"" \
+              cargo build --release --locked -p lazymkv-menu-launch --target-dir "target/leaves-out/$word"
+            cp "target/leaves-out/$word/release/lazymkv-menu-launch.exe" "$out/lazymkv-menu-launch-no-$word.exe"
+            echo "::endgroup::"
+          done
+
+      # A test build runs only its integration test: the crate's unit tests check whole lines of the real build and
+      # would fail in a test build (Task 6). The test starts the test build under the real name and expects a refusal.
+      - name: The test build's test (container)
+        env:
+          RUSTFLAGS: '-C target-feature=+crt-static --cfg lazymkv_menu_launch_leaves_out="container"'
+        run: >-
+          cargo test --release --locked -p lazymkv-menu-launch --test program
+          --target-dir target/leaves-out/container
+
+      # sha256sum is given each file on its standard input and its digest is written in the two-space form the other
+      # workflows' SHA256SUMS have, since Git Bash's sha256sum may mark a named file with '*' (binary mode).
+      - name: Write SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd "$(cygpath -u "$RUNNER_TEMP")/menu-launch-windows-x64"
+          expected="launcher-inputs-sha256.txt lazymkv-menu-launch.exe lazymkv-menu-probe.exe lazymkv-menu-table.exe"
+          for word in container job handles lpac station mitigations; do
+            expected="$expected lazymkv-menu-launch-no-$word.exe"
+          done
+          for name in $expected; do
+            [ -f "$name" ] || { echo "::error::$name was not made"; exit 1; }
+          done
+          if [ "$(find . -mindepth 1 | wc -l | tr -d ' \r')" -ne 10 ]; then
+            echo "::error::the folder holds other files than the ten kept"
+            find . -mindepth 1
+            exit 1
+          fi
+          sums="$(cygpath -u "$RUNNER_TEMP")/SHA256SUMS"
+          : > "$sums"
+          while IFS= read -r name; do
+            printf '%s  %s\n' "$(sha256sum < "$name" | cut -c1-64)" "$name" >> "$sums"
+          done < <(printf '%s\n' * | LC_ALL=C sort)
+          mv "$sums" SHA256SUMS
+          sha256sum --check --strict SHA256SUMS
+          cat SHA256SUMS
+
+      # Kept before the try, so that the Windows machine has this run's programs whatever the try answers.
+      - name: Upload the programs
+        uses: actions/upload-artifact@v4
+        with:
+          name: menu-launch-windows-x64
+          path: ${{ runner.temp }}/menu-launch-windows-x64
+          if-no-files-found: error
+          retention-days: 14
+
+      # The launcher and the table take absolute Windows paths, and the launcher refuses a folder that is not spelled
+      # exactly as Windows names it (MR2-R5), so every folder is read back from the file system by its open handle
+      # (GetFinalPathNameByHandleW, the call the launcher compares with) and used in that spelling. A folder reached
+      # through a link reads back as its target, which is what the launcher needs too. The work folder is new and
+      # empty, so it holds no disc, run, outside or kept.txt; the try makes and removes disc and run itself.
+      - name: The try's folders
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -Namespace Lazymkv -Name FinalPath -MemberDefinition @'
+          [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+          public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string name, uint access,
+              uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+          [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+          public static extern uint GetFinalPathNameByHandleW(Microsoft.Win32.SafeHandles.SafeFileHandle handle,
+              System.Text.StringBuilder path, uint size, uint flags);
+          '@
+          function Get-Spelling([string] $path) {
+            # No access, every sharing mode, open existing, FILE_FLAG_BACKUP_SEMANTICS (needed to open a folder).
+            $handle = [Lazymkv.FinalPath]::CreateFileW($path, 0, 7, [IntPtr]::Zero, 3, 0x02000000, [IntPtr]::Zero)
+            if ($handle.IsInvalid) {
+              throw "$path cannot be opened (error $([Runtime.InteropServices.Marshal]::GetLastWin32Error()))"
+            }
+            try {
+              $buffer = [System.Text.StringBuilder]::new(1024)
+              # FILE_NAME_NORMALIZED and VOLUME_NAME_DOS, both 0.
+              $n = [Lazymkv.FinalPath]::GetFinalPathNameByHandleW($handle, $buffer, 1024, 0)
+              if ($n -eq 0 -or $n -ge 1024) {
+                $err = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+                throw "the final path of $path cannot be read (length $n, error $err)"
+              }
+            } finally {
+              $handle.Dispose()
+            }
+            $final = $buffer.ToString()
+            if (-not $final.StartsWith('\\?\') -or $final.StartsWith('\\?\UNC\')) { throw "$path is not on a drive" }
+            $final = $final.Substring(4)
+            if ($final -cne $path) { Write-Host "$path is spelled $final by Windows; that spelling is used" }
+            return $final
+          }
+          $java = $env:JAVA_HOME_8_X64
+          if (-not $java) { throw 'the runner image names no Java 8 in JAVA_HOME_8_X64' }
+          if (-not (Test-Path -LiteralPath $java -PathType Container)) {
+            throw "JAVA_HOME_8_X64 ($java) is not a folder"
+          }
+          $programs = Join-Path $env:RUNNER_TEMP 'try-programs'
+          $work = Join-Path $env:RUNNER_TEMP 'try-work'
+          New-Item -ItemType Directory -Path $programs, $work | Out-Null
+          $launch = Get-Spelling (Join-Path $env:RUNNER_TEMP 'menu-launch-windows-x64')
+          Copy-Item -LiteralPath (Join-Path $launch 'lazymkv-menu-probe.exe') -Destination $programs
+          $lines = @(
+            "LAUNCHER_EXE=$(Join-Path $launch 'lazymkv-menu-launch.exe')",
+            "TABLE_EXE=$(Join-Path $launch 'lazymkv-menu-table.exe')",
+            "PROGRAMS_DIR=$(Get-Spelling $programs)",
+            "WORK_DIR=$(Get-Spelling $work)",
+            "JAVA8_HOME=$(Get-Spelling $java)"
+          )
+          $lines | ForEach-Object { Write-Host $_ }
+          $lines | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # The set-up makes the container's profile and prints its identity. Only Windows refusing one of the set-up's
+      # calls (status 70 and a 'failed call=NAME error=E' line) is the answer no, with its line, which the step "The
+      # answer" turns into the job's failure; any other line or status (64 is a refused command line) is a mistake of
+      # this workflow's or of the build's and fails the job here, so that it is never told as a runner's no. The
+      # launcher writes nothing on its error stream, so anything there is such a mistake too. icacls runs in Git Bash
+      # with MSYS2_ARG_CONV_EXCL='*', so that /grant reaches it as written and is not turned into a path; every path
+      # given to a Windows program here is already in Windows form. The identity is checked against the form of an
+      # AppContainer's before icacls sees it. The entry is read and run, inherited by files and folders, on the runner's
+      # own disk and gone with it.
+      - name: The launcher's set-up and the container's entry on the programs' folder
+        id: setup
+        env:
+          MSYS2_ARG_CONV_EXCL: '*'
+        run: |
+          set -euo pipefail
+          temp="$(cygpath -u "$RUNNER_TEMP")"
+          status=0
+          "$(cygpath -u "$LAUNCHER_EXE")" --setup --work "$WORK_DIR" > "$temp/setup-out.txt" 2> "$temp/setup-err.txt" ||
+            status=$?
+          line="$(tr -d '\r' < "$temp/setup-out.txt")"
+          echo "The set-up ended with status $status. Its line: $line"
+          if [ -s "$temp/setup-err.txt" ]; then
+            echo "Its error stream:"
+            cat "$temp/setup-err.txt"
+          fi
+          ok='^SBRUN setup ok profile=1 removed_folder=[0-9]+ removed_key=[0-9]+ sid=(S-1-15-2(-[0-9]+){7})$'
+          refused='^SBRUN setup failed call=([A-Za-z0-9_]+) error=[0-9]+$'
+          # call=panic is the launcher's own fault and call=test_build a test build's refusal; neither is Windows.
+          if [[ $line =~ $refused ]] && [[ ${BASH_REMATCH[1]} == panic || ${BASH_REMATCH[1]} == test_build ]]; then
+            echo "::error::the launcher's set-up stopped on its own fault, not on Windows refusing a call: $line"
+            exit 1
+          fi
+          if [ "$status" -eq 70 ] && [ ! -s "$temp/setup-err.txt" ] && [[ $line =~ $refused ]]; then
+            printf '%s\n' "$line" > "$temp/answer-line.txt"
+            echo "ok=no" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$status" -ne 0 ] || [ -s "$temp/setup-err.txt" ] || ! [[ $line =~ $ok ]]; then
+            echo "::error::the set-up's answer is neither ok nor Windows refusing a call (status $status): $line;" \
+              "a mistake of this workflow's or of the build's, not of the runner's"
+            exit 1
+          fi
+          sid="${BASH_REMATCH[1]}"
+          icacls "$PROGRAMS_DIR" /grant "*${sid}:(OI)(CI)(RX)"
+          echo "ok=yes" >> "$GITHUB_OUTPUT"
+
+      # The try launches one contained probe that reads its own token. It prints one line and ends 0 whatever the
+      # answer; any other status is a mistake of this workflow's and fails the job. Its line is yes, or no only when
+      # the launcher's set-up of the run was refused by Windows (rc=70 cause=setup); any other no (rc=64, a refused
+      # folder, no line, a token that is not a container's, call=panic, call=test_build) fails the job here. The line
+      # ends with the way the launch came to its window station: made (station=new) or, when something held the name at
+      # that moment, joined (station=joined). Both are a yes; a yes that names neither is a mistake of the launcher's.
+      - name: Try a contained program
+        if: steps.setup.outputs.ok == 'yes'
+        env:
+          MSYS2_ARG_CONV_EXCL: '*'
+        run: |
+          set -euo pipefail
+          temp="$(cygpath -u "$RUNNER_TEMP")"
+          status=0
+          "$(cygpath -u "$TABLE_EXE")" try --launcher "$LAUNCHER_EXE" --programs "$PROGRAMS_DIR" --work "$WORK_DIR" \
+            --java-home "$JAVA8_HOME" > "$temp/try-out.txt" || status=$?
+          tr -d '\r' < "$temp/try-out.txt" > "$temp/answer-line.txt"
+          echo "The try ended with status $status. It printed:"
+          cat "$temp/answer-line.txt"
+          if [ "$status" -ne 0 ]; then
+            echo "::error::lazymkv-menu-table try ended with status $status (2 is a usage mistake)"
+            exit 1
+          fi
+          line="$(cat "$temp/answer-line.txt")"
+          refused='^TRY contained=no rc=70 cause=setup call=([A-Za-z0-9_]+) error=[0-9]+ station=(new|joined|none)$'
+          if [[ $line =~ $refused ]] && [[ ${BASH_REMATCH[1]} == panic || ${BASH_REMATCH[1]} == test_build ]]; then
+            echo "::error::the launcher stopped on its own fault in the try, not on Windows refusing a call: $line"
+            exit 1
+          fi
+          contained='^TRY contained=yes station=(new|joined)$'
+          if ! [[ $line =~ $contained ]] && ! [[ $line =~ $refused ]]; then
+            echo "::error::the try's line is neither yes nor Windows refusing a call of the containment: $line;" \
+              "a mistake of this workflow's or of the build's, not of the runner's"
+            exit 1
+          fi
+
+      # Only the exact line TRY contained=yes with station=new or station=joined is the answer yes; the two steps above
+      # let through no other line than those and Windows' refusals. A no fails the job (MR2-E50): these runners are
+      # known to answer yes, so a no is first of all a launcher that no longer works.
+      - name: The answer
+        id: answer
+        run: |
+          set -euo pipefail
+          line="$(cat "$(cygpath -u "$RUNNER_TEMP")/answer-line.txt")"
+          if [ "$line" = "TRY contained=yes station=new" ] || [ "$line" = "TRY contained=yes station=joined" ]; then
+            contained=yes
+            if [ "$line" = "TRY contained=yes station=joined" ]; then
+              echo "::notice::something else on this runner held the window station's name, so the first try joined it"
+            fi
+          else
+            contained=no
+          fi
+          echo "contained=$contained"
+          echo "contained=$contained" >> "$GITHUB_OUTPUT"
+          if [ "$contained" = no ]; then
+            echo "::notice::no contained program started on this runner; the launcher's own line: $line"
+            echo "::error::the launcher contained nothing here, so this run proves nothing; if this runner image" \
+              "truly refuses a contained program, the owner may relax this step (MR2-E50)"
+            exit 1
+          fi
+
+      # The same try while the table holds the sign-in's window station: the launch must join it and be contained all
+      # the same. It runs only after the answer yes, so any other line here is the launcher's fault, or the table's
+      # (status 2: it could not hold a station, and its line names the call).
+      - name: Try a contained program on a held station
+        env:
+          MSYS2_ARG_CONV_EXCL: '*'
+        run: |
+          set -euo pipefail
+          temp="$(cygpath -u "$RUNNER_TEMP")"
+          status=0
+          "$(cygpath -u "$TABLE_EXE")" try --launcher "$LAUNCHER_EXE" --programs "$PROGRAMS_DIR" --work "$WORK_DIR" \
+            --java-home "$JAVA8_HOME" --station held > "$temp/try-held-out.txt" || status=$?
+          tr -d '\r' < "$temp/try-held-out.txt" > "$temp/answer-line-held.txt"
+          echo "The try on a held station ended with status $status. It printed:"
+          cat "$temp/answer-line-held.txt"
+          line="$(cat "$temp/answer-line-held.txt")"
+          if [ "$status" -ne 0 ] || [ "$line" != "TRY contained=yes station=joined" ]; then
+            echo "::error::no contained program ran on the held window station (status $status): $line"
+            exit 1
+          fi
+
+      # The lines the two tries (or a refused set-up) gave, kept whatever became of the job. They are not among the
+      # programs' files, which are uploaded before the try and hold exactly ten files and their digests.
+      - name: Keep the tries' lines
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: menu-launch-try
+          path: |
+            ${{ runner.temp }}/answer-line.txt
+            ${{ runner.temp }}/answer-line-held.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+      # The removal takes the container's entries off the work folder and deletes the profile. It runs whenever the
+      # set-up was started, even after a failure. After a set-up that worked, a removal that does not say ok fails
+      # the job; after one that did not, its line is only printed.
+      - name: The launcher's removal
+        if: always() && steps.launcher.outcome == 'success' && steps.setup.outcome != 'skipped'
+        env:
+          MSYS2_ARG_CONV_EXCL: '*'
+          SETUP_OK: ${{ steps.setup.outputs.ok }}
+        run: |
+          set -euo pipefail
+          temp="$(cygpath -u "$RUNNER_TEMP")"
+          status=0
+          "$(cygpath -u "$LAUNCHER_EXE")" --teardown --work "$WORK_DIR" > "$temp/teardown-out.txt" || status=$?
+          line="$(tr -d '\r' < "$temp/teardown-out.txt")"
+          echo "The removal ended with status $status. Its line: $line"
+          if [ "$SETUP_OK" = yes ] && { [ "$status" -ne 0 ] || [ "$line" != "SBRUN teardown ok" ]; }; then
+            echo "::error::the launcher's removal did not end with 'SBRUN teardown ok'"
+            exit 1
+          fi
+
+  runtime:
+    name: menu runtime
+    needs: build
+    # The tables job downloads this call's artifact menu-runtime-windows-x64 by name. A workflow that calls this one
+    # and also calls menu-runtime.yml in the same run would make that name twice in one run, and the second upload
+    # would fail.
+    uses: ./.github/workflows/menu-runtime.yml
+
+  tables:
+    name: tables (Windows, containment and Java)
+    runs-on: windows-latest
+    needs: [build, runtime]
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Download the launcher and the proof's programs
+        uses: actions/download-artifact@v4
+        with:
+          name: menu-launch-windows-x64
+          path: ${{ runner.temp }}/menu-launch-windows-x64
+
+      - name: Download the menu runtime
+        uses: actions/download-artifact@v4
+        with:
+          name: menu-runtime-windows-x64
+          path: ${{ runner.temp }}/menu-runtime-windows-x64
+
+      - name: Check the downloaded files
+        run: |
+          set -euo pipefail
+          temp="$(cygpath -u "$RUNNER_TEMP")"
+          (cd "$temp/menu-launch-windows-x64" && sha256sum --check --strict SHA256SUMS)
+          (cd "$temp/menu-runtime-windows-x64" && sha256sum --check --strict SHA256SUMS)
+          echo "The launcher inputs' digest: $(cat "$temp/menu-launch-windows-x64/launcher-inputs-sha256.txt")"
+
+      # The programs' folder as the tables expect it: the probe, the Java table's host, and its class in java\
+      # (Task 9). The six test builds stay in the downloaded folder, which is given as --test-builds. Every folder is
+      # read back from the file system as in the build job's try. Each table is run twice, and each of the four runs has
+      # a work folder of its own, so that anything one run leaves in its disc or run folder cannot turn a later one
+      # into a usage refusal (exit 2) that hides its result. Each run's --out is a new folder outside the work folders,
+      # made by the table; the names that end in -held (HELD_ here) are those of the runs on a held station.
+      - name: The tables' folders
+        id: layout
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -Namespace Lazymkv -Name FinalPath -MemberDefinition @'
+          [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+          public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string name, uint access,
+              uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+          [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+          public static extern uint GetFinalPathNameByHandleW(Microsoft.Win32.SafeHandles.SafeFileHandle handle,
+              System.Text.StringBuilder path, uint size, uint flags);
+          '@
+          function Get-Spelling([string] $path) {
+            # No access, every sharing mode, open existing, FILE_FLAG_BACKUP_SEMANTICS (needed to open a folder).
+            $handle = [Lazymkv.FinalPath]::CreateFileW($path, 0, 7, [IntPtr]::Zero, 3, 0x02000000, [IntPtr]::Zero)
+            if ($handle.IsInvalid) {
+              throw "$path cannot be opened (error $([Runtime.InteropServices.Marshal]::GetLastWin32Error()))"
+            }
+            try {
+              $buffer = [System.Text.StringBuilder]::new(1024)
+              # FILE_NAME_NORMALIZED and VOLUME_NAME_DOS, both 0.
+              $n = [Lazymkv.FinalPath]::GetFinalPathNameByHandleW($handle, $buffer, 1024, 0)
+              if ($n -eq 0 -or $n -ge 1024) {
+                $err = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+                throw "the final path of $path cannot be read (length $n, error $err)"
+              }
+            } finally {
+              $handle.Dispose()
+            }
+            $final = $buffer.ToString()
+            if (-not $final.StartsWith('\\?\') -or $final.StartsWith('\\?\UNC\')) { throw "$path is not on a drive" }
+            $final = $final.Substring(4)
+            if ($final -cne $path) { Write-Host "$path is spelled $final by Windows; that spelling is used" }
+            return $final
+          }
+          $java = $env:JAVA_HOME_8_X64
+          if (-not $java) { throw 'the runner image names no Java 8 in JAVA_HOME_8_X64' }
+          if (-not (Test-Path -LiteralPath $java -PathType Container)) {
+            throw "JAVA_HOME_8_X64 ($java) is not a folder"
+          }
+          $launch = Get-Spelling (Join-Path $env:RUNNER_TEMP 'menu-launch-windows-x64')
+          $runtime = Join-Path $env:RUNNER_TEMP 'menu-runtime-windows-x64'
+          $programs = Join-Path $env:RUNNER_TEMP 'tables-programs'
+          $work = Join-Path $env:RUNNER_TEMP 'tables-work'
+          $javaWork = Join-Path $env:RUNNER_TEMP 'tables-work-java'
+          $heldWork = Join-Path $env:RUNNER_TEMP 'tables-work-held'
+          $heldJavaWork = Join-Path $env:RUNNER_TEMP 'tables-work-java-held'
+          $out = Join-Path $env:RUNNER_TEMP 'tables-out'
+          New-Item -ItemType Directory -Path $programs, (Join-Path $programs 'java'), $out | Out-Null
+          New-Item -ItemType Directory -Path $work, $javaWork, $heldWork, $heldJavaWork | Out-Null
+          Copy-Item -LiteralPath (Join-Path $launch 'lazymkv-menu-probe.exe') -Destination $programs
+          Copy-Item -LiteralPath (Join-Path $runtime 'test\menu-jvmhost.exe') -Destination $programs
+          Copy-Item -LiteralPath (Join-Path $runtime 'test\menu-jprobe.jar') -Destination (Join-Path $programs 'java')
+          $out = Get-Spelling $out
+          $lines = @(
+            "LAUNCHER_EXE=$(Join-Path $launch 'lazymkv-menu-launch.exe')",
+            "TABLE_EXE=$(Join-Path $launch 'lazymkv-menu-table.exe')",
+            "TEST_BUILDS=$launch",
+            "PROGRAMS_DIR=$(Get-Spelling $programs)",
+            "WORK_DIR=$(Get-Spelling $work)",
+            "JAVA_WORK_DIR=$(Get-Spelling $javaWork)",
+            "HELD_WORK_DIR=$(Get-Spelling $heldWork)",
+            "HELD_JAVA_WORK_DIR=$(Get-Spelling $heldJavaWork)",
+            "JAVA8_HOME=$(Get-Spelling $java)",
+            "CONTAINMENT_OUT=$(Join-Path $out 'containment')",
+            "JAVA_OUT=$(Join-Path $out 'java')",
+            "HELD_CONTAINMENT_OUT=$(Join-Path $out 'containment-held')",
+            "HELD_JAVA_OUT=$(Join-Path $out 'java-held')"
+          )
+          $lines | ForEach-Object { Write-Host $_ }
+          $lines | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # As in the build job, and the same entry on the runner's Java 8, which the Java rows start inside the
+      # container (the launcher grants nothing on Java's home either). The build job's try said yes, so a set-up that
+      # does not say ok here, of any kind, fails the job. The set-up is run once, on the first containment run's work
+      # folder: the profile is the machine's, not a folder's, and nothing is granted on a work folder.
+      - name: The launcher's set-up and the container's entries
+        id: setup
+        env:
+          MSYS2_ARG_CONV_EXCL: '*'
+        run: |
+          set -euo pipefail
+          temp="$(cygpath -u "$RUNNER_TEMP")"
+          status=0
+          "$(cygpath -u "$LAUNCHER_EXE")" --setup --work "$WORK_DIR" > "$temp/setup-out.txt" 2> "$temp/setup-err.txt" ||
+            status=$?
+          line="$(tr -d '\r' < "$temp/setup-out.txt")"
+          echo "The set-up ended with status $status. Its line: $line"
+          if [ -s "$temp/setup-err.txt" ]; then
+            echo "Its error stream:"
+            cat "$temp/setup-err.txt"
+          fi
+          re='^SBRUN setup ok profile=1 removed_folder=[0-9]+ removed_key=[0-9]+ sid=(S-1-15-2(-[0-9]+){7})$'
+          if [ "$status" -ne 0 ] || [ -s "$temp/setup-err.txt" ] || ! [[ $line =~ $re ]]; then
+            echo "::error::the launcher's set-up did not say ok on this runner, where the build job's try worked" \
+              "(status $status): $line"
+            exit 1
+          fi
+          sid="${BASH_REMATCH[1]}"
+          icacls "$PROGRAMS_DIR" /grant "*${sid}:(OI)(CI)(RX)"
+          icacls "$JAVA8_HOME" /grant "*${sid}:(OI)(CI)(RX)"
+          echo "ok=yes" >> "$GITHUB_OUTPUT"
+
+      # The table is run twice, one run after the other: with nothing holding the sign-in's window station, where each
+      # launch makes its own (no --station: the last step reads the counts), and with the table holding it, where every
+      # launch must join it (--station held). Each run's exit status is kept as an output of the step and judged in
+      # the last step, so that the other runs start whatever this one found. Its rows go into a group; its TABLE line,
+      # the last of table.txt, is printed after it. A row that is skipped and is not in the list fails the table; its
+      # line says what it lacked (got=skip/...).
+      - name: The containment table
+        id: containment
+        env:
+          MSYS2_ARG_CONV_EXCL: '*'
+        run: |
+          set -euo pipefail
+          # The rows a hosted runner cannot show, each with why.
+          may_skip=(
+            setup.unraised     # the runner's account is raised, and the row is about an account that is not
+            list.engine_dir    # no --values here, so no engine's folder is named
+            net.gateway        # no --values, so no outside host and port
+            net.gateway_udp    # the same
+            reg.makemkv        # MakeMKV was never used here, so the user has no key of its
+            clip               # no desktop session (the values file says when there is one)
+            windows            # the same
+            winsta.private     # the same
+            screen             # the same
+            open.cdrom         # no optical drive
+            info.makemkv       # no --values, so no MakeMKV folder is named
+            info.resolve_self  # no --values, so no machine name
+            arg.short_name     # the runner's volume makes no 8.3 short names
+            left_out.station   # no desktop session
+          )
+          run() { # free|held WORK OUT [OPTION...]
+            local status=0 table
+            echo "::group::the containment table's rows, station $1"
+            "$(cygpath -u "$TABLE_EXE")" containment --launcher "$LAUNCHER_EXE" --programs "$PROGRAMS_DIR" \
+              --work "$2" --java-home "$JAVA8_HOME" --test-builds "$TEST_BUILDS" --out "$3" "${@:4}" \
+              --may-skip "$(IFS=,; echo "${may_skip[*]}")" || status=$?
+            echo "::endgroup::"
+            echo "rc_$1=$status" >> "$GITHUB_OUTPUT"
+            echo "The containment table, station $1, ended with status $status."
+            table="$(cygpath -u "$3")/table.txt"
+            if [ -f "$table" ]; then
+              tail -n 1 "$table" | tr -d '\r'
+            fi
+          }
+          run free "$WORK_DIR" "$CONTAINMENT_OUT"
+          run held "$HELD_WORK_DIR" "$HELD_CONTAINMENT_OUT" --station held
+
+      # The same two runs. One row may skip: read.engine_dir, since without --values no engine's folder is named.
+      - name: The Java table
+        id: java
+        if: always() && steps.setup.outputs.ok == 'yes'
+        env:
+          MSYS2_ARG_CONV_EXCL: '*'
+        run: |
+          set -euo pipefail
+          run() { # free|held WORK OUT [OPTION...]
+            local status=0 table
+            echo "::group::the Java table's rows, station $1"
+            "$(cygpath -u "$TABLE_EXE")" java --launcher "$LAUNCHER_EXE" --programs "$PROGRAMS_DIR" \
+              --work "$2" --java-home "$JAVA8_HOME" --out "$3" "${@:4}" \
+              --may-skip read.engine_dir || status=$?
+            echo "::endgroup::"
+            echo "rc_$1=$status" >> "$GITHUB_OUTPUT"
+            echo "The Java table, station $1, ended with status $status."
+            table="$(cygpath -u "$3")/table.txt"
+            if [ -f "$table" ]; then
+              tail -n 1 "$table" | tr -d '\r'
+            fi
+          }
+          run free "$JAVA_WORK_DIR" "$JAVA_OUT"
+          run held "$HELD_JAVA_WORK_DIR" "$HELD_JAVA_OUT" --station held
+
+      # The tables redact their own files: a private value appears only as @key@.
+      - name: Keep the tables' files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: menu-launch-tables
+          path: |
+            ${{ runner.temp }}/tables-out/*/raw.txt
+            ${{ runner.temp }}/tables-out/*/table.txt
+            ${{ runner.temp }}/tables-out/*/image.png
+          if-no-files-found: warn
+          retention-days: 14
+
+      # The removal for each run's work folder: each takes the container's entries off its folder's tree, and each
+      # deletes the profile (a profile already gone is not a failure of the later ones).
+      - name: The launcher's removal
+        if: always() && steps.layout.outcome == 'success' && steps.setup.outcome != 'skipped'
+        env:
+          MSYS2_ARG_CONV_EXCL: '*'
+          SETUP_OK: ${{ steps.setup.outputs.ok }}
+        run: |
+          set -euo pipefail
+          temp="$(cygpath -u "$RUNNER_TEMP")"
+          failed=0
+          for work in "$WORK_DIR" "$HELD_WORK_DIR" "$JAVA_WORK_DIR" "$HELD_JAVA_WORK_DIR"; do
+            status=0
+            "$(cygpath -u "$LAUNCHER_EXE")" --teardown --work "$work" > "$temp/teardown-out.txt" || status=$?
+            line="$(tr -d '\r' < "$temp/teardown-out.txt")"
+            echo "The removal for $work ended with status $status. Its line: $line"
+            if [ "$SETUP_OK" = yes ] && { [ "$status" -ne 0 ] || [ "$line" != "SBRUN teardown ok" ]; }; then
+              echo "::error::the launcher's removal for $work did not end with 'SBRUN teardown ok'"
+              failed=1
+            fi
+          done
+          exit "$failed"
+
+      # Exit 0 means no row failed, no row was skipped but the ones listed above, and the only rows without a control
+      # are the two allowed ones; elevated=1 counts only with --require-all, which a hosted runner is not given. A run
+      # that left no table.txt fails here too, whatever its status. The last line counts the launches' stations:
+      #   - free (nothing held one): at least one launch made its own, at most three joined one, and none ran without
+      #     saying which. Something on a runner may hold the name for a moment (seen once), hence not zero; a launcher
+      #     that left its station behind and joined it ever after would join far more often than three times.
+      #   - held: the table judged the launches itself and says station=held:ok. When the station was there before the
+      #     table held it (hold=opened), others may change its list, so the table did not judge what was added to it.
+      - name: All four table runs passed
+        if: always() && steps.setup.outputs.ok == 'yes'
+        env:
+          CONTAINMENT_RC: ${{ steps.containment.outputs.rc_free }}
+          HELD_CONTAINMENT_RC: ${{ steps.containment.outputs.rc_held }}
+          JAVA_RC: ${{ steps.java.outputs.rc_free }}
+          HELD_JAVA_RC: ${{ steps.java.outputs.rc_held }}
+        run: |
+          set -euo pipefail
+          failed=0
+          free='^TABLE .* station_new=([0-9]+) station_joined=([0-9]+) station_none=([0-9]+)$'
+          held='^TABLE .* station=held:ok hold=(new|opened) hold_added=-?[0-9]+$'
+          check() { # TABLE free|held OUT STATUS
+            local table line new joined none
+            if [ "$4" != 0 ]; then
+              echo "::error::the $1 table, station $2, ended with status ${4:-none}, not 0"
+              failed=1
+            fi
+            table="$(cygpath -u "$3")/table.txt"
+            if [ ! -f "$table" ]; then
+              echo "::error::no table.txt in $3"
+              failed=1
+              return 0
+            fi
+            line="$(tail -n 1 "$table" | tr -d '\r')"
+            echo "$1, station $2: $line"
+            if [ "$2" = held ]; then
+              if ! [[ $line =~ $held ]]; then
+                echo "::error::the $1 table's last line does not say station=held:ok"
+                failed=1
+              fi
+              if [[ $line == *" hold=opened "* ]]; then
+                echo "::notice::the $1 table opened a window station that was there already, so the rule of at most" \
+                  "two entries added did not apply to that run"
+              fi
+              return 0
+            fi
+            if ! [[ $line =~ $free ]]; then
+              echo "::error::the $1 table's last line does not end with the three station counts"
+              failed=1
+              return 0
+            fi
+            new="${BASH_REMATCH[1]}" joined="${BASH_REMATCH[2]}" none="${BASH_REMATCH[3]}"
+            echo "$1, station free: $new launches made their window station, $joined joined one, $none did not say"
+            if [ "$joined" -ne 0 ]; then
+              echo "::notice::$joined of the $1 table's launches joined a window station that was there already"
+            fi
+            if [ "$new" -lt 1 ] || [ "$joined" -gt 3 ] || [ "$none" -ne 0 ]; then
+              echo "::error::the $1 table's launches: at least one must make a station, at most three may join one" \
+                "and none may leave it unsaid"
+              failed=1
+            fi
+          }
+          check containment free "$CONTAINMENT_OUT" "$CONTAINMENT_RC"
+          check containment held "$HELD_CONTAINMENT_OUT" "$HELD_CONTAINMENT_RC"
+          check Java free "$JAVA_OUT" "$JAVA_RC"
+          check Java held "$HELD_JAVA_OUT" "$HELD_JAVA_RC"
+          exit "$failed"

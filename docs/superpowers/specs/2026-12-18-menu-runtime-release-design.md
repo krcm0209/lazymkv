@@ -386,9 +386,11 @@ starts no contained program, so whether the containment works is known only from
 
 - The driver runs in a container of the less-privileged kind with no capability, from a restricted copy of the
   caller's token (the Administrators group and the logon group for deny only, no privilege but the traverse one),
-  on a window station and a desktop of its own, in a job of one process with every user-interface restriction, with
+  on a desktop of its own, on a window station the launcher makes or, when the sign-in's station name is already
+  taken, joins, in a job of one process with every user-interface restriction, with
   the child-process ban and the three process mitigations, with no console, with only its three standard handles,
   with an environment built from nothing, and with the session folder as its working folder.
+  (amended 2026-12-25 by step 2: see `docs/menu-agent/runtime-step-2-launcher.md`)
 - The container may read the disc tree and list its folders; read, write, make and delete inside the session
   folder; read and run the runtime; nothing else lazymkv gives it. No file of the disc tree or the session folder
   can be run. The grants on the disc tree and the session folder are made before a launch and taken away after it,
@@ -398,8 +400,9 @@ starts no contained program, so whether the containment works is known only from
 - The caps: time; memory, by the job's limit and by a floor on the machine's free commit; written bytes, by the
   job's count, by the session folder's size and by a floor on the drive's free space. The trial's values stand
   (1024 MiB, a 2048 MiB commit floor, 2048 MiB written, a 4096 MiB free floor) until a step measures otherwise.
-- One launch at a time. System libraries are loaded from Windows' own folder only. When any call that sets up the
-  containment fails, the driver is never resumed.
+- One launch at a time for a user. (amended 2026-12-25 by step 2: see
+  `docs/menu-agent/runtime-step-2-launcher.md`) System libraries are loaded from Windows' own folder only. When any
+  call that sets up the containment fails, the driver is never resumed.
 - The last line of its standard output is the trial's `SBRUN rc=N cause=WORD ...` line, which the menu tool reads
   today, and the driver's own output never reaches that stream.
 - Nothing inside a session folder is followed: no link, no file with more than one name.
