@@ -11,6 +11,7 @@
 //! reading, a log line or anything an agent wrote; they hold ids, counts, numbers, stage words and fixed sentences.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -32,7 +33,8 @@ use crate::menu_run::briefs::BriefRole;
 use crate::menu_run::command::{Binding, CHECK_RUNS_DEFAULT, COMMAND, EXPLORER_CAP_DEFAULT};
 use crate::menu_run::launch::Stopped;
 use crate::menu_run::replay::{replay_map, replay_runs, ReplayPlan, LEFT_RUNNING};
-use crate::menu_run::runtime::{check_files, read_runtime, Runtime};
+use crate::menu_run::rebuild::{kept_copies, LEFT_OUT_FILE};
+use crate::menu_run::runtime::{check_files, read_runtime, Layout, Runtime};
 use crate::menu_run::session::{run_session, Pictures, SessionRequest, DISC_NOT_A_FOLDER};
 use crate::menu_run::{plain_name, Profile, DISCS_DIR, LAUNCH_NAME, SESSIONS_DIR, SESSION_SECONDS};
 use crate::record::ToolCtx;
@@ -778,7 +780,7 @@ impl Run<'_> {
     /// through folders of the run folder proven real (not links); `run.json` gets its last form.
     fn finish(mut self, outcome: Result<(&'static str, String), Stop>) -> RunEnd {
         let job = self.sessions_dir();
-        let (kept, unwritable) = copy_logs(&job, self.plan.run);
+        let (kept, unwritable) = copy_logs(&self.rt, self.plan.job, self.plan.run);
         let keep = self.plan.keep_sessions || self.record.process_left;
         let removed = kept && !keep && remove_job(&job, &self.rt.work.join(SESSIONS_DIR));
         let copy = format!("{COMMAND}{}", std::env::consts::EXE_SUFFIX);
@@ -904,37 +906,58 @@ enum Copied {
 /// such a folder is a copy that failed. Gives (every session's files were kept, the run folder could not be written).
 /// A job folder that does not exist keeps nothing and loses nothing; one that is not a real folder, and an entry of it
 /// or of a role's folder that is not a real folder, count as files that could not be copied, so nothing is removed.
-fn copy_logs(job: &Path, run: &Path) -> (bool, bool) {
-    match fs::symlink_metadata(job) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return (true, false),
-        Ok(meta) if meta.is_dir() => {}
+///
+/// With a runtime of the second form a session's files are taken from the runner's copy under `WORK/kept` when there is
+/// one, also when the session folder itself is gone, and a folder that holds `left-out.txt` counts as one whose files
+/// were not all kept.
+fn copy_logs(rt: &Runtime, job: &str, run: &Path) -> (bool, bool) {
+    let v2 = rt.layout == Layout::V2;
+    let mut copies = if v2 { kept_copies(&rt.work, job) } else { BTreeMap::new() };
+    let job = rt.work.join(SESSIONS_DIR).join(job);
+    let (mut kept, mut unwritable) = (true, false);
+    let mut sources: Vec<(OsString, OsString, PathBuf)> = Vec::new();
+    match fs::symlink_metadata(&job) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Ok(meta) if meta.is_dir() => {
+            let Ok(folders) = fs::read_dir(&job) else { return (false, false) };
+            for folder in folders {
+                let Some((folder_name, folder)) = real_entry(folder) else {
+                    kept = false;
+                    continue;
+                };
+                let Ok(sessions) = fs::read_dir(&folder) else {
+                    kept = false;
+                    continue;
+                };
+                for session in sessions {
+                    match real_entry(session) {
+                        Some((name, session)) => sources.push((folder_name.clone(), name, session)),
+                        None => kept = false,
+                    }
+                }
+            }
+        }
         _ => return (false, false),
     }
-    let Ok(folders) = fs::read_dir(job) else { return (false, false) };
+    for (folder, session, source) in &mut sources {
+        let names = folder.to_str().zip(session.to_str()).map(|(folder, session)| (folder.into(), session.into()));
+        if let Some(copy) = names.and_then(|names| copies.remove(&names)) {
+            *source = copy;
+        }
+    }
+    sources.extend(copies.into_iter().map(|((folder, session), copy)| (folder.into(), session.into(), copy)));
     let to = run.join(LOGS_DIR);
     let mut made = MadeFolders::default();
-    let (mut kept, mut unwritable) = (true, false);
-    for folder in folders {
-        let Some((folder_name, folder)) = real_entry(folder) else {
+    for (folder, session, source) in sources {
+        if v2 && fs::symlink_metadata(source.join(LEFT_OUT_FILE)).is_ok() {
             kept = false;
-            continue;
-        };
-        let Ok(sessions) = fs::read_dir(&folder) else {
-            kept = false;
-            continue;
-        };
-        for session in sessions {
-            let Some((session_name, session)) = real_entry(session) else {
-                kept = false;
-                continue;
-            };
-            let levels = [to.clone(), to.join(&folder_name), to.join(&folder_name).join(&session_name)];
-            for name in LOG_FILES {
-                match copy_one(&session.join(name), &levels, &mut made, name) {
-                    Copied::Done | Copied::Absent => {}
-                    Copied::Unreadable => kept = false,
-                    Copied::Unwritable => (kept, unwritable) = (false, true),
-                }
+        }
+        let levels = [to.clone(), to.join(&folder), to.join(&folder).join(&session)];
+        for name in LOG_FILES {
+            match copy_one(&source.join(name), &levels, &mut made, name) {
+                Copied::Done | Copied::Absent => {}
+                Copied::Unreadable => kept = false,
+                Copied::Unwritable => (kept, unwritable) = (false, true),
             }
         }
     }
@@ -960,7 +983,7 @@ impl MadeFolders {
 }
 
 /// The name and path of a listed entry when it is a real folder.
-fn real_entry(entry: io::Result<fs::DirEntry>) -> Option<(std::ffi::OsString, PathBuf)> {
+fn real_entry(entry: io::Result<fs::DirEntry>) -> Option<(OsString, PathBuf)> {
     let entry = entry.ok()?;
     let path = entry.path();
     real_folder(&path).then(|| (entry.file_name(), path))
@@ -1005,22 +1028,74 @@ fn remove_job(job: &Path, runs: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::runtime_at;
+    use lazymkv_core::testsupport::{Scratch, ScratchExt};
+
+    /// The names of what is in `dir`, in order.
+    fn names_in(dir: &Path) -> Vec<String> {
+        let entries = fs::read_dir(dir).unwrap();
+        let mut names: Vec<String> =
+            entries.map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
 
     #[test]
     fn a_sessions_launch_line_is_copied_when_it_is_there() {
-        use lazymkv_core::testsupport::{Scratch, ScratchExt};
         let scratch = Scratch::new("run-copy-launch");
         for name in ["log.txt", "script.txt", "stdout.txt", "launch.txt", "a1.png"] {
-            scratch.write(&format!("job/explorer-1/e001/{name}"), name);
+            scratch.write(&format!("work/run/job/explorer-1/e001/{name}"), name);
         }
-        scratch.write("job/explorer-1/e002/log.txt", "log");
+        scratch.write("work/run/job/explorer-1/e002/log.txt", "log");
         let run = scratch.0.join("run");
         fs::create_dir(&run).unwrap();
-        assert_eq!(copy_logs(&scratch.0.join("job"), &run), (true, false));
-        let (first, second) = (run.join("sessions/explorer-1/e001"), run.join("sessions/explorer-1/e002"));
-        assert_eq!(fs::read(first.join("launch.txt")).unwrap(), b"launch.txt");
-        assert!(first.join("stdout.txt").is_file() && !first.join("a1.png").exists());
-        assert!(second.join("log.txt").is_file() && !second.join("launch.txt").exists());
+        assert_eq!(copy_logs(&runtime_at(Layout::V2, scratch.0.join("work")), "job", &run), (true, false));
+        let sessions = run.join("sessions/explorer-1");
+        assert_eq!(names_in(&sessions.join("e001")), ["launch.txt", "log.txt", "script.txt", "stdout.txt"]);
+        assert_eq!(fs::read(sessions.join("e001/launch.txt")).unwrap(), b"launch.txt");
+        assert_eq!(names_in(&sessions.join("e002")), ["log.txt"]);
+    }
+
+    #[test]
+    fn the_logs_of_a_session_come_from_the_runners_copy_when_there_is_one() {
+        let scratch = Scratch::new("run-copy-kept");
+        let work = scratch.0.join("work");
+        // Half deleted; whole; and gone altogether, as the next session leaves one that was noted.
+        scratch.write("work/run/job/explorer-1/e001/state/left", "left");
+        scratch.write("work/run/job/explorer-1/e002/log.txt", "log 2");
+        for name in ["e001", "e003"] {
+            scratch.write(&format!("work/kept/job+explorer-1+{name}/log.txt"), format!("kept {name}"));
+            scratch.write(&format!("work/kept/job+explorer-1+{name}/launch.txt"), "line");
+        }
+        scratch.write("work/kept/other+explorer-1+e004/log.txt", "another job's");
+        for folder in ["run2", "run1"] {
+            fs::create_dir(scratch.0.join(folder)).unwrap();
+        }
+        let sessions = scratch.0.join("run2/sessions/explorer-1");
+        assert_eq!(copy_logs(&runtime_at(Layout::V2, work.clone()), "job", &scratch.0.join("run2")), (true, false));
+        assert_eq!(names_in(&sessions), ["e001", "e002", "e003"]);
+        assert_eq!(names_in(&sessions.join("e001")), ["launch.txt", "log.txt"]);
+        assert_eq!(fs::read(sessions.join("e001/log.txt")).unwrap(), b"kept e001");
+        assert_eq!(fs::read(sessions.join("e002/log.txt")).unwrap(), b"log 2");
+        assert_eq!(fs::read(sessions.join("e003/log.txt")).unwrap(), b"kept e003");
+        // The first form knows no such copies.
+        assert_eq!(copy_logs(&runtime_at(Layout::V1, work), "job", &scratch.0.join("run1")), (true, false));
+        assert_eq!(names_in(&scratch.0.join("run1/sessions/explorer-1")), ["e002"]);
+    }
+
+    #[test]
+    fn a_left_out_file_says_the_logs_were_not_kept() {
+        let scratch = Scratch::new("run-copy-left-out");
+        scratch.write("w1/run/job/explorer-1/e001/script.txt", "script");
+        scratch.write("w1/run/job/explorer-1/e001/left-out.txt", "log.txt\n");
+        scratch.write("w2/run/job/explorer-1/e001/log.txt", "log");
+        scratch.write("w2/kept/job+explorer-1+e001/left-out.txt", "log.txt\n");
+        for (work, layout, kept) in [("w1", Layout::V2, false), ("w2", Layout::V2, false), ("w1", Layout::V1, true)] {
+            let run = scratch.0.join(format!("{work}-{layout:?}"));
+            fs::create_dir(&run).unwrap();
+            assert_eq!(copy_logs(&runtime_at(layout, scratch.0.join(work)), "job", &run), (kept, false), "{work}");
+        }
+        assert!(scratch.0.join("w1-V2/sessions/explorer-1/e001/script.txt").is_file(), "the rest is still copied");
     }
 
     #[test]

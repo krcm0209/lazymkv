@@ -39,6 +39,9 @@ const SLEEPER_SECONDS: u64 = 20;
 const ORDERS_NAME: &str = "fake-launch.json";
 const CALLS_NAME: &str = "fake-launch-calls.txt";
 const BUSY_NAME: &str = "fake-launch-busy.txt";
+/// The arguments of the last launch of the second form, one a line, in the work folder: a rebuilt session folder does
+/// not keep its `fake-args.txt`.
+const ARGS_NAME: &str = "fake-launch-args.txt";
 /// The set-up's line when it worked, as the launcher words it, with a made-up identity.
 const SET_UP_OK: &str = "SBRUN setup ok profile=1 removed_folder=0 removed_key=0 sid=S-1-15-2-1-2-3-4-5-6-7";
 /// The word of the made-up test build: one of the launcher's own.
@@ -487,6 +490,11 @@ fn run_v1(args: &[String]) -> Result<u8, String> {
     session_run(args, &launch, &menu, Shape::V1(form))
 }
 
+/// The arguments as they are written down, one a line.
+fn given(args: &[String]) -> String {
+    args.join("\n") + "\n"
+}
+
 /// Plays the session of a launch that was read, in either form, and returns the exit code.
 fn session_run(args: &[String], launch: &Launch, menu: &Menu, shape: Shape) -> Result<u8, String> {
     let fault = fault_of(menu, &launch.session, shape)?;
@@ -509,9 +517,7 @@ fn session_run(args: &[String], launch: &Launch, menu: &Menu, shape: Shape) -> R
         Err(error) if made && error.kind() == io::ErrorKind::NotFound => String::new(),
         read => read.map_err(|e| format!("script.txt: {e}"))?,
     };
-    let mut given = args.join("\n");
-    given.push('\n');
-    fs::write(session.join("fake-args.txt"), given).map_err(|e| format!("fake-args.txt: {e}"))?;
+    fs::write(session.join("fake-args.txt"), given(args)).map_err(|e| format!("fake-args.txt: {e}"))?;
     if fault == Some("busy") {
         println!("{}", last_line(70, "setup", " call=busy error=0", 0.0, 0));
         return Ok(70);
@@ -792,6 +798,7 @@ fn run_v2(args: &[String]) -> Result<u8, String> {
     };
     if call.work.is_dir() {
         note_call(&call.work, "launch")?;
+        fs::write(call.work.join(ARGS_NAME), given(args)).map_err(|e| format!("{ARGS_NAME}: {e}"))?;
     }
     // As the launcher: everything is placed, then the lock is taken, then the floors are looked at.
     if let Err(word) = check_places(&call) {

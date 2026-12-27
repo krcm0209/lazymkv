@@ -6,14 +6,17 @@
 //! one whose runner was ended in between is found too. Everything here runs under the session lock. Nothing follows a
 //! link, and nothing outside `WORK/run`, `WORK/kept` and the list is changed, whatever the list or a session holds.
 
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use lazymkv_platform::{read_plain, write_atomic};
+use lazymkv_platform::{
+    read_plain, write_atomic, PLAIN_MORE_THAN_ONE_LINK, PLAIN_NOT_A_PLAIN_FILE, PLAIN_TOO_LARGE,
+};
 
-use super::session::{LOG_NAME, SCRIPT_NAME, STDOUT_NAME};
+use super::session::{real_folder, LOG_NAME, SCRIPT_NAME, STDOUT_NAME};
 use super::{plain_name, LAUNCH_NAME, SESSIONS_DIR};
 
 /// The folder of the work folder in which a rebuilt session folder is made.
@@ -21,6 +24,10 @@ pub const KEPT_DIR: &str = "kept";
 /// The list of the sessions whose folder may still hold what a disc's program made, in the work folder: one a line, its
 /// two or three names under `run` joined with `/`.
 pub const UNCLEAN_FILE: &str = "uncleaned.txt";
+/// The file of a rebuilt session folder that names the kept files which were there but could not be kept, one a line.
+pub const LEFT_OUT_FILE: &str = "left-out.txt";
+/// The end of the name of a copy that is not whole yet; no plain name holds it.
+const PART_END: &str = "~";
 /// The one failure of `rebuild_session` after which the session folder is untouched and there is no copy.
 pub(super) const COPY_FAILED: &str = "the session's files could not be copied";
 /// The session folder could not be deleted whole; the copy stays.
@@ -31,8 +38,8 @@ const MOVE_FAILED: &str = "the session's files could not be put back";
 const KEPT_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// The most bytes of the list that are read.
 const LIST_MAX_BYTES: u64 = 1024 * 1024;
-/// How often a deletion or a move is tried, and the pause between two tries: another program (a virus scanner, say) may
-/// hold a fresh file open for a moment.
+/// How often a deletion, a move or a read is tried, and the pause between two tries: another program (a virus scanner,
+/// say) may hold a fresh file open for a moment.
 const TRIES: u32 = 10;
 const TRY_PAUSE: Duration = Duration::from_millis(10);
 
@@ -54,11 +61,6 @@ fn names_of(work: &Path, session: &Path) -> Option<String> {
 /// with `+`, which no plain name holds.
 pub(super) fn kept_folder(work: &Path, names: &str) -> PathBuf {
     work.join(KEPT_DIR).join(names.replace('/', "+"))
-}
-
-/// True when `path` is a folder and not a link to one.
-fn real_folder(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
 }
 
 /// Does `work` until it is done, at most `TRIES` times.
@@ -102,20 +104,22 @@ pub(super) fn remove_session(work: &Path, names: &str) -> bool {
 /// Copies the kept files into a new folder under WORK/kept, deletes `session` whole, and moves the new folder to its
 /// name. `Err` when the old folder could not be deleted; then nothing of it was changed back.
 ///
-/// The kept files are `script.txt`, `log.txt`, `stdout.txt`, every file of the top folder whose name ends in `.png`,
-/// and `launch.txt`, which holds `line` and is not made without one. Each is read as a plain file with one link, of at
-/// most 64 MiB; one that is not is left out. Of a `session` that is itself no real folder nothing is read. After `Err`
-/// the copy stays under WORK/kept, except when it was the copy that failed (`COPY_FAILED`): then there is none, and the
-/// session folder was not touched.
-pub fn rebuild_session(work: &Path, session: &Path, line: Option<&str>) -> Result<(), &'static str> {
+/// The kept files are `script.txt`, `log.txt`, `stdout.txt`, `pictures` (the names of the files that the runner's own
+/// conversion wrote in this session; one that is not a plain name is not copied) and `launch.txt`, which holds `line`
+/// and is not made without one. Each is read as a plain file with one link, of at most 64 MiB. One that is missing is
+/// left out; one that is there but refused is left out and named in `left-out.txt`, and so are the three texts of a
+/// `session` that is itself no real folder, of which nothing is read. Any other error of a read is tried again and then
+/// fails the copy. After `Err` the whole copy stays under WORK/kept, except when it was the copy that failed
+/// (`COPY_FAILED`): then there is none, and the session folder was not touched.
+pub fn rebuild_session(
+    work: &Path,
+    session: &Path,
+    line: Option<&str>,
+    pictures: &[String],
+) -> Result<(), &'static str> {
     let names = names_of(work, session).ok_or(COPY_FAILED)?;
     let kept = kept_folder(work, &names);
-    if copy_kept(session, &kept, line).is_err() {
-        if real_folder(&work.join(KEPT_DIR)) {
-            removed(&kept);
-        }
-        return Err(COPY_FAILED);
-    }
+    copy_kept(session, &kept, line, pictures).map_err(|_| COPY_FAILED)?;
     if !remove_session(work, &names) {
         return Err(DELETE_FAILED);
     }
@@ -127,35 +131,110 @@ pub fn rebuild_session(work: &Path, session: &Path, line: Option<&str>) -> Resul
     Ok(())
 }
 
-/// Makes the folder `kept` new and writes the kept files of `session` in it.
-fn copy_kept(session: &Path, kept: &Path, line: Option<&str>) -> io::Result<()> {
+/// Makes the folder `kept` with the kept files of `session`. It is written under its name and `PART_END` and takes its
+/// own name last, so that a folder of that name is always whole, also when the runner is ended in between.
+fn copy_kept(session: &Path, kept: &Path, line: Option<&str>, pictures: &[String]) -> io::Result<()> {
     let parent = kept.parent().ok_or(io::ErrorKind::InvalidInput)?;
     match fs::create_dir(parent) {
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
         _ => {}
     }
+    let mut part = kept.as_os_str().to_os_string();
+    part.push(PART_END);
+    let part = PathBuf::from(part);
     // The copy of an earlier session of the same name is of no more use.
-    if !real_folder(parent) || !removed(kept) {
+    if !real_folder(parent) || !removed(kept) || !removed(&part) {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
-    fs::create_dir(kept)?;
+    fs::create_dir(&part)?;
+    let written = write_kept(session, &part, line, pictures);
+    if written.is_ok() && tried(|| fs::rename(&part, kept).is_ok()) {
+        return Ok(());
+    }
+    removed(&part);
+    written.and(Err(io::ErrorKind::PermissionDenied.into()))
+}
+
+/// Writes the kept files of `session` into the new folder `to`.
+fn write_kept(session: &Path, to: &Path, line: Option<&str>, pictures: &[String]) -> io::Result<()> {
     let write = |name: &str, bytes: &[u8]| {
-        let mut file = OpenOptions::new().write(true).create_new(true).open(kept.join(name))?;
+        let mut file = OpenOptions::new().write(true).create_new(true).open(to.join(name))?;
         file.write_all(bytes)
     };
+    let texts = [SCRIPT_NAME, LOG_NAME, STDOUT_NAME];
+    let mut left_out = String::new();
     if real_folder(session) {
-        let mut names = vec![SCRIPT_NAME.to_string(), LOG_NAME.to_string(), STDOUT_NAME.to_string()];
-        if let Ok(entries) = fs::read_dir(session) {
-            let listed = entries.flatten().filter_map(|entry| entry.file_name().into_string().ok());
-            names.extend(listed.filter(|name| name.ends_with(".png")));
+        let pictures = pictures.iter().map(String::as_str).filter(|name| plain_name(name));
+        for name in texts.into_iter().chain(pictures) {
+            match read_kept(&session.join(name))? {
+                Kept::Bytes(bytes) => write(name, &bytes)?,
+                Kept::Missing => {}
+                Kept::Refused => left_out.push_str(&format!("{name}\n")),
+            }
         }
-        for name in names {
-            if let Ok(bytes) = read_plain(&session.join(&name), KEPT_MAX_BYTES) {
-                write(&name, &bytes)?;
+    } else {
+        left_out = texts.map(|name| format!("{name}\n")).concat();
+    }
+    if !left_out.is_empty() {
+        write(LEFT_OUT_FILE, left_out.as_bytes())?;
+    }
+    line.map_or(Ok(()), |line| write(LAUNCH_NAME, line.as_bytes()))
+}
+
+/// What a kept file's place holds.
+enum Kept {
+    /// The file's bytes.
+    Bytes(Vec<u8>),
+    /// Nothing.
+    Missing,
+    /// Something that is not a plain file with one link of at most 64 MiB.
+    Refused,
+}
+
+/// Reads one kept file. An error that says nothing of what is there (another program holds the file, say) is tried
+/// again before it is given.
+fn read_kept(path: &Path) -> io::Result<Kept> {
+    let mut tries = 1;
+    loop {
+        let error = match read_plain(path, KEPT_MAX_BYTES) {
+            Ok(bytes) => return Ok(Kept::Bytes(bytes)),
+            Err(error) => error,
+        };
+        if error.kind() == io::ErrorKind::NotFound {
+            return Ok(Kept::Missing);
+        }
+        // Windows gives a folder, or a link to one, as an error of the open.
+        let not_a_file = fs::symlink_metadata(path).is_ok_and(|meta| !meta.is_file());
+        let text = error.to_string();
+        if not_a_file || [PLAIN_NOT_A_PLAIN_FILE, PLAIN_MORE_THAN_ONE_LINK, PLAIN_TOO_LARGE].contains(&text.as_str()) {
+            return Ok(Kept::Refused);
+        }
+        if tries == TRIES {
+            return Err(error);
+        }
+        tries += 1;
+        std::thread::sleep(TRY_PAUSE);
+    }
+}
+
+/// The whole copies under `WORK/kept` of the sessions `JOB/FOLDER/SESSION` of `job`, by folder and session: those of
+/// the sessions whose folder could not be rebuilt. Nothing is followed through a link.
+pub(crate) fn kept_copies(work: &Path, job: &str) -> BTreeMap<(String, String), PathBuf> {
+    let kept = work.join(KEPT_DIR);
+    let mut copies = BTreeMap::new();
+    if !real_folder(&kept) {
+        return copies;
+    }
+    for entry in fs::read_dir(&kept).into_iter().flatten().flatten() {
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        let parts: Vec<&str> = name.split('+').collect();
+        if let [of, folder, session] = parts[..] {
+            if of == job && plain_name(folder) && plain_name(session) && real_folder(&entry.path()) {
+                copies.insert((folder.to_string(), session.to_string()), entry.path());
             }
         }
     }
-    line.map_or(Ok(()), |line| write(LAUNCH_NAME, line.as_bytes()))
+    copies
 }
 
 /// The text of the list; `None` when there is none. A list that is not a plain file of text is an error.
@@ -236,8 +315,10 @@ mod tests {
         let outside = scratch.0.join("outside");
         link_file(&outside.join("x.png"), &session.join("x.png"));
         link_dir(&outside, &session.join("state/linked"));
-        fs::hard_link(outside.join("x.png"), session.join("y.png")).unwrap();
-        assert_eq!(rebuild_session(&work, &session, Some("SBRUN rc=0 cause=exit")), Ok(()));
+        // A picture the runner did not convert, and names that are not one plain name.
+        scratch.write("work/run/j1/a/e001/c1.png", "a disc's own picture");
+        let pictures = ["a1.png", "a1_half.png", "gone.png", "state/deep/file", "../e002/log.txt"].map(String::from);
+        assert_eq!(rebuild_session(&work, &session, Some("SBRUN rc=0 cause=exit"), &pictures), Ok(()));
         assert_eq!(
             names_in(&session),
             ["a1.png", "a1_half.png", "launch.txt", "log.txt", "script.txt", "stdout.txt"]
@@ -251,7 +332,7 @@ mod tests {
         assert!(work.join("run/j1/a/e002/log.txt").is_file());
         assert!(!work.join(KEPT_DIR).exists(), "the empty folder goes again");
         // Without a line there is no `launch.txt`.
-        assert_eq!(rebuild_session(&work, &session, None), Ok(()));
+        assert_eq!(rebuild_session(&work, &session, None, &pictures), Ok(()));
         assert_eq!(names_in(&session), ["a1.png", "a1_half.png", "log.txt", "script.txt", "stdout.txt"]);
     }
 
@@ -265,9 +346,11 @@ mod tests {
         if !link_dir(&scratch.0.join("outside"), &session) {
             return;
         }
-        assert_eq!(rebuild_session(&work, &session, Some("SBRUN rc=0")), Ok(()));
+        assert_eq!(rebuild_session(&work, &session, Some("SBRUN rc=0"), &[]), Ok(()));
         assert!(fs::symlink_metadata(&session).unwrap().is_dir());
-        assert_eq!(names_in(&session), ["launch.txt"]);
+        // Its own files could not be read, and that is said.
+        assert_eq!(names_in(&session), ["launch.txt", "left-out.txt"]);
+        assert_eq!(fs::read_to_string(session.join(LEFT_OUT_FILE)).unwrap(), "script.txt\nlog.txt\nstdout.txt\n");
         assert_eq!(names_in(&scratch.0.join("outside")), ["log.txt"]);
     }
 
@@ -279,14 +362,71 @@ mod tests {
         scratch.write("work/run/j1/a/e001/left", "left");
         scratch.write("work/kept", "a file where the folder would be");
         let session = work.join("run/j1/a/e001");
-        assert_eq!(rebuild_session(&work, &session, None), Err(COPY_FAILED));
+        assert_eq!(rebuild_session(&work, &session, None, &[]), Err(COPY_FAILED));
         assert_eq!(names_in(&session), ["left", "log.txt"]);
         // Nothing outside `run` is a session.
         scratch.write("work/disc/d01/x/log.txt", "disc");
         for other in ["disc/d01/x", "run/j1", "run", "run/j1/../../disc/d01"] {
-            assert_eq!(rebuild_session(&work, &work.join(other), None), Err(COPY_FAILED), "{other}");
+            assert_eq!(rebuild_session(&work, &work.join(other), None, &[]), Err(COPY_FAILED), "{other}");
         }
         assert!(work.join("disc/d01/x/log.txt").is_file() && session.join("left").is_file());
+    }
+
+    #[test]
+    fn a_kept_file_that_is_not_plain_is_named_in_left_out() {
+        let scratch = Scratch::new("rebuild-left-out");
+        let work = scratch.0.join("work");
+        let session = work.join("run/j1/a/e001");
+        scratch.write("outside/log.txt", "outside");
+        scratch.write("work/run/j1/a/e001/script.txt", "key ENTER\n");
+        scratch.write("work/run/j1/a/e001/stdout.txt/file", "a folder of a kept name");
+        scratch.write("work/run/j1/a/e001/left-out.txt", "a disc's own words");
+        fs::hard_link(scratch.0.join("outside/log.txt"), session.join("log.txt")).unwrap();
+        let large = fs::File::create(session.join("a1.png")).unwrap();
+        large.set_len(KEPT_MAX_BYTES + 1).unwrap();
+        drop(large);
+        let pictures = ["a1.png".to_string(), "gone.png".to_string()];
+        assert_eq!(rebuild_session(&work, &session, None, &pictures), Ok(()));
+        assert_eq!(names_in(&session), ["left-out.txt", "script.txt"]);
+        assert_eq!(fs::read_to_string(session.join(LEFT_OUT_FILE)).unwrap(), "log.txt\nstdout.txt\na1.png\n");
+        assert_eq!(fs::read(scratch.0.join("outside/log.txt")).unwrap(), b"outside");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_error_fails_the_copy_and_keeps_the_old_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = Scratch::new("rebuild-read-error");
+        let work = scratch.0.join("work");
+        let session = work.join("run/j1/a/e001");
+        scratch.write("work/run/j1/a/e001/script.txt", "key ENTER\n");
+        let log = scratch.write_path("work/run/j1/a/e001/log.txt", "log");
+        fs::set_permissions(&log, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(&log).is_ok() {
+            crate::testutil::skip("this account can read a file without permissions");
+            return;
+        }
+        assert_eq!(rebuild_session(&work, &session, Some("SBRUN rc=0"), &[]), Err(COPY_FAILED));
+        assert_eq!(names_in(&session), ["log.txt", "script.txt"]);
+        assert!(names_in(&work.join(KEPT_DIR)).is_empty(), "no part of a copy stays");
+        fs::set_permissions(&log, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(fs::read(&log).unwrap(), b"log");
+    }
+
+    #[test]
+    fn only_a_whole_copy_of_the_jobs_own_is_found() {
+        let scratch = Scratch::new("rebuild-copies");
+        let work = scratch.0.join("work");
+        assert!(kept_copies(&work, "j1").is_empty());
+        // A copy that was cut short has `~` after its name; the others are another job's, a first session's and a file.
+        for name in ["j1+a+e001", "j1+a+e002~", "j2+a+e001", "j1+s1", "j1+a+b+c"] {
+            scratch.write(&format!("work/kept/{name}/log.txt"), "log");
+        }
+        scratch.write("work/kept/j1+a+e003", "a file");
+        link_dir(&work.join("kept/j2+a+e001"), &work.join("kept/j1+a+e004"));
+        let found: Vec<_> = kept_copies(&work, "j1").into_iter().collect();
+        let own = ("a".to_string(), "e001".to_string());
+        assert_eq!(found, [(own, work.join("kept/j1+a+e001"))]);
     }
 
     #[test]

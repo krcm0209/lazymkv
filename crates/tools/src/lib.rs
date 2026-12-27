@@ -79,6 +79,22 @@ pub(crate) mod testutil {
         made.map_err(|e| skip(&format!("a link could not be made ({:?})", e.kind()))).is_ok()
     }
 
+    /// A made-up runtime of which only the form and the work folder mean something.
+    pub fn runtime_at(layout: crate::menu_run::runtime::Layout, work: PathBuf) -> crate::menu_run::runtime::Runtime {
+        crate::menu_run::runtime::Runtime {
+            layout,
+            programs: PathBuf::new(),
+            work,
+            launcher: PathBuf::new(),
+            java_home: None,
+            result: crate::menu_run::runtime::ResultForm::LastLine,
+            launcher_options: Vec::new(),
+            driver: String::new(),
+            files: Default::default(),
+            libbluray: None,
+        }
+    }
+
     /// A fresh, empty folder under the system temporary folder, named by `tag`, the process id and a count.
     pub fn temp_dir(tag: &str) -> PathBuf {
         static COUNT: AtomicUsize = AtomicUsize::new(0);

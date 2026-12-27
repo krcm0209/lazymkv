@@ -24,7 +24,7 @@ use super::command::AgentCommands;
 use super::run::{is_date, run_disc, RunLimits, RunPlan, STAGES};
 use crate::menu_run::rebuild::KEPT_DIR;
 use crate::menu_run::runtime::{check_files, read_runtime, Layout, Runtime};
-use crate::menu_run::session::{run_session, Pictures, SessionRequest};
+use crate::menu_run::session::{run_session, take_lock as take_session_lock, Pictures, SessionRequest};
 use crate::menu_run::tree::{listing_sig, make_tree, PART_SUFFIX};
 use crate::menu_run::{plain_name, Profile, DISCS_DIR, SESSIONS_DIR};
 use crate::record::{CancelToken, Limits, ToolCtx};
@@ -415,10 +415,16 @@ fn remove_leftovers(root: &Path, name: &str) -> bool {
 }
 
 /// Removes the copies of sessions whose folder could not be rebuilt, `WORK/kept`, whole. Only a runtime of the second
-/// form has them; in the first form's root nothing is touched. A link of that name is left alone.
+/// form has them; in the first form's root nothing is touched. A link of that name is left alone. The session lock is
+/// held meanwhile, since a session of another HOME on the same work folder may be making its copy there; without the
+/// lock the copies stay for the next job.
 fn remove_kept(rt: &Runtime) {
-    if rt.layout == Layout::V2 {
-        remove_real_folder(&rt.work.join(KEPT_DIR));
+    let kept = rt.work.join(KEPT_DIR);
+    if rt.layout != Layout::V2 || !real_folder(&kept) {
+        return;
+    }
+    if let Ok(_lock) = take_session_lock(&rt.work.join(SESSIONS_DIR)) {
+        remove_real_folder(&kept);
     }
 }
 
@@ -886,24 +892,13 @@ mod tests {
         }
         assert!(inside(&folder, &scratch.0) && inside(&scratch.0, &scratch.0) && !inside(&scratch.0, &folder));
     }
+
     #[test]
     fn the_kept_copies_are_removed_for_a_runtime_of_the_second_form_alone() {
-        use crate::menu_run::runtime::ResultForm;
-        use crate::testutil::link_dir;
+        use crate::testutil::{link_dir, runtime_at};
         use lazymkv_core::testsupport::{Scratch, ScratchExt};
         let scratch = Scratch::new("job-kept");
-        let runtime = |layout, work: &str| Runtime {
-            layout,
-            programs: PathBuf::new(),
-            work: scratch.0.join(work),
-            launcher: PathBuf::new(),
-            java_home: None,
-            result: ResultForm::LastLine,
-            launcher_options: Vec::new(),
-            driver: String::new(),
-            files: Default::default(),
-            libbluray: None,
-        };
+        let runtime = |layout, work: &str| runtime_at(layout, scratch.0.join(work));
         scratch.write("w1/kept/j1+a+e001/log.txt", "log");
         remove_kept(&runtime(Layout::V1, "w1"));
         assert!(scratch.0.join("w1/kept/j1+a+e001/log.txt").is_file());
@@ -914,5 +909,27 @@ mod tests {
         }
         remove_kept(&runtime(Layout::V2, "w1"));
         assert!(!scratch.0.join("w1/kept").exists());
+    }
+    #[test]
+    fn the_kept_copies_wait_for_the_session_lock_and_stay_without_it() {
+        use crate::testutil::runtime_at;
+        use lazymkv_core::testsupport::{Scratch, ScratchExt};
+        let scratch = Scratch::new("job-kept-lock");
+        let kept = |work: &str| scratch.0.join(work).join("kept/j1+a+e001/log.txt");
+        scratch.write("w1/kept/j1+a+e001/log.txt", "log");
+        let held = take_session_lock(&scratch.0.join("w1/run")).unwrap();
+        std::thread::scope(|scope| {
+            let cleaning = scope.spawn(|| remove_kept(&runtime_at(Layout::V2, scratch.0.join("w1"))));
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(kept("w1").is_file(), "another session may be making its copy");
+            drop(held);
+            cleaning.join().unwrap();
+        });
+        assert!(!scratch.0.join("w1/kept").exists());
+        // The lock cannot be taken: a file stands where the sessions' folder would be.
+        scratch.write("w2/kept/j1+a+e001/log.txt", "log");
+        scratch.write("w2/run", "a file");
+        remove_kept(&runtime_at(Layout::V2, scratch.0.join("w2")));
+        assert!(kept("w2").is_file());
     }
 }

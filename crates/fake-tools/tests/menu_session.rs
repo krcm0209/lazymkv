@@ -914,7 +914,7 @@ fn a_v2_session_folder_replaced_by_a_link_is_made_anew() {
     assert!(end.replaced && !end.uncleaned);
     assert!(end.log.is_empty() && end.pictures.is_empty());
     assert!(fs::symlink_metadata(&end.folder).unwrap().is_dir());
-    assert_eq!(files_in(&end.folder), ["launch.txt"]);
+    assert_eq!(files_in(&end.folder), ["launch.txt", "left-out.txt"]);
     assert!(m.session_dir(&format!("{SESSION}-moved")).join("a1.ppm").is_file(), "nothing went through the link");
 }
 

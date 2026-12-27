@@ -359,7 +359,10 @@ fn clean_up(work: &Path, names: &str, end: &mut SessionEnd) {
     if end.left > 0 {
         return;
     }
-    match rebuild_session(work, &end.folder, end.line.as_ref().map(|line| line.text.as_str())) {
+    // The files `convert_pictures` wrote for each stem; with `Pictures::Drop` there is none.
+    let pictures: Vec<String> =
+        end.pictures.iter().flat_map(|stem| [format!("{stem}.png"), format!("{stem}_half.png")]).collect();
+    match rebuild_session(work, &end.folder, end.line.as_ref().map(|line| line.text.as_str()), &pictures) {
         Ok(()) => end.uncleaned = forget_uncleaned(work, names).is_err(),
         // There is no copy, and the session folder is as the launch left it.
         Err(COPY_FAILED) => {}
@@ -385,7 +388,7 @@ fn check_names<'a>(req: &SessionRequest<'a>) -> Result<Vec<&'a str>, SessionRefu
 }
 
 /// True when `path` is a folder and not a link to one.
-fn real_folder(path: &Path) -> bool {
+pub(super) fn real_folder(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
 }
 
@@ -437,7 +440,7 @@ fn not_started(what: &str, error: &io::Error) -> SessionRefused {
 /// standard library's file lock; waits while another session of the same work folder holds it. The lock ends when the
 /// file is dropped, so the sessions of one work folder never overlap while the launcher runs; on Unix a process the
 /// launcher started may live on after the lock is dropped (A-M4).
-fn take_lock(run: &Path) -> Result<File, SessionRefused> {
+pub(crate) fn take_lock(run: &Path) -> Result<File, SessionRefused> {
     match fs::create_dir(run) {
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
             return Err(not_started("the sessions folder cannot be made", &error));

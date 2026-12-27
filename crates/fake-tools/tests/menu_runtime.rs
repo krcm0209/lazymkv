@@ -443,6 +443,8 @@ fn the_v2_form_plays_the_made_up_menu() {
     assert_eq!(answer(&launch(&m, &args)), said(0, PLAYED));
     let written = fs::read_to_string(run.session.join("fake-args.txt")).unwrap();
     assert_eq!(written.lines().map(String::from).collect::<Vec<_>>(), args);
+    let last = || fs::read_to_string(m.root().join("fake-launch-args.txt")).unwrap();
+    assert_eq!(last(), written);
     for (option, folder) in [("--programs", &run.programs), ("--work", &run.work), ("--java-home", &run.java_home)] {
         assert!(written.contains(&format!("{option}\n{}\n", folder.display())), "{option}: {written}");
     }
@@ -456,6 +458,7 @@ fn the_v2_form_plays_the_made_up_menu() {
     assert!(!fresh.session.exists());
     assert_eq!(answer(&launch(&m, &fresh.args())), said(0, PLAYED));
     assert!(fresh.session.join("fake-args.txt").is_file() && fresh.session.join("log.txt").is_file());
+    assert_eq!(last().lines().map(String::from).collect::<Vec<_>>(), fresh.args(), "the last launch's");
     assert_eq!(calls(&m), ["launch", "launch"]);
 }
 
