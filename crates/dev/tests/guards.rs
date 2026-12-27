@@ -497,8 +497,11 @@ fn a_missing_verb_folder_or_answers_folder_is_a_usage_error() {
     assert_eq!(call(&["films"]).0, 2);
     assert_eq!(call(&["episodes", "."]).0, 2);
     assert_eq!(call(&["fetch", "."]).0, 2);
-    let missing = scratch("absent").join("absent").to_string_lossy().into_owned();
+    let there = scratch("absent");
+    let missing = there.join("absent").to_string_lossy().into_owned();
     assert_eq!(call(&["films", &missing]).0, 2);
+    let (code, _, err) = call(&["episodes", &there.to_string_lossy(), "--answers", &missing]);
+    assert_eq!((code, err), (2, format!("guards: cannot read the folder {missing}\n")));
 }
 
 #[test]

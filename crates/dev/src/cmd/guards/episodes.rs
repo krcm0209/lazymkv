@@ -235,7 +235,6 @@ fn code(season: Option<u32>, numbers: &[u32]) -> String {
 
 /// The report over every TV disc below `dir`, with TMDb's answers in `answers`.
 pub(super) fn report(dir: &Path, answers: &Path, list: bool, out: &mut dyn Write) -> std::io::Result<i32> {
-    std::fs::read_dir(answers)?;
     let (discs, left_out) = read_all(dir, |log, json, media, _| {
         let id = media.external_ids.tmdb.as_deref().and_then(|id| id.trim().parse::<i64>().ok());
         let answer = id.and_then(|id| std::fs::read_to_string(answers.join(format!("{id}.json"))).ok());

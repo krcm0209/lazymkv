@@ -171,16 +171,18 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write)
         return refused(err, "expected films, episodes or fetch and one folder");
     };
     let dir = Path::new(dir);
+    let unreadable = |err: &mut dyn Write, folder: &Path| {
+        let _ = writeln!(err, "guards: cannot read the folder {}", folder.display());
+        2
+    };
     let done = match (verb.as_str(), answers.as_deref().map(Path::new)) {
         ("films", None) => films::report(dir, list, out),
         ("films", Some(_)) => return refused(err, "films takes no --answers"),
+        ("episodes", Some(answers)) if !answers.is_dir() => return unreadable(err, answers),
         ("episodes", Some(answers)) => episodes::report(dir, answers, list, out),
         ("fetch", Some(answers)) => fetch::fetch(ctx, dir, answers, out, err),
         ("episodes" | "fetch", None) => return refused(err, "--answers is needed"),
         _ => return refused(err, "expected films, episodes or fetch"),
     };
-    done.unwrap_or_else(|_| {
-        let _ = writeln!(err, "guards: cannot read the folder {}", dir.display());
-        2
-    })
+    done.unwrap_or_else(|_| unreadable(err, dir))
 }
