@@ -1693,6 +1693,8 @@ struct Owner {
     shown: Arc<Mutex<BTreeMap<String, JobRecord>>>,
     drive_stop: Arc<AtomicBool>,
     jobs: BTreeMap<String, Job>,
+    /// The IDs of the job folders the store refused at the start, which the score counts as gaps (LF-R16). Def: LF-T8.
+    refused: Vec<String>,
     drives: BTreeMap<String, Drive>,
     drive_records: DrivesFile,
     /// False when drives.json was refused: the records are then kept in memory only (design part 7.4).
@@ -1831,6 +1833,7 @@ impl Owner {
         refresh_done: Option<Sender<String>>,
     ) -> Owner {
         let mut jobs = BTreeMap::new();
+        let mut refused = Vec::new();
         for loaded in store.load_jobs() {
             match loaded {
                 Ok(record) => {
@@ -1861,7 +1864,10 @@ impl Owner {
                     let job = Job { record, settings, generation: 0, disc: None, lookups, edits: Vec::new() };
                     jobs.insert(job.record.id.clone(), job);
                 }
-                Err(error) => store.log(&format!("a job is refused and left alone: {error}")),
+                Err(job) => {
+                    store.log(&format!("a job is refused and left alone: {}", job.reason));
+                    refused.extend(job.id);
+                }
             }
         }
         let slots = SlotQueue::new(store.settings().0.file_phase_concurrency as usize);
@@ -1882,6 +1888,7 @@ impl Owner {
             shown,
             drive_stop,
             jobs,
+            refused,
             drives: BTreeMap::new(),
             drive_records,
             drives_writable,
@@ -3735,21 +3742,29 @@ impl Owner {
         self.reviews.push(spawn_preview(job_id.to_string(), staging_root, shares, answer));
     }
 
-    /// `score` (PU-7; LF-R20, LF-R21): the owner gives what it holds of each job under the settings now, and
-    /// `spawn_score` reads the job folders on a thread of its own, kept in `reviews` with the review workers, which a
-    /// stop does not wait for. Its answer comes back as `Msg::Scored` and goes to `client` only. It changes nothing.
-    /// Def: LF-T8.
+    /// `score` (PU-7; LF-R20, LF-R21): a settings.json that cannot be read refuses the request with its problem, since
+    /// the defaults would put every disc under other library folders. Else the owner gives what it holds of each job
+    /// under the settings now and the refused jobs' IDs, and `spawn_score` reads the job folders on a thread of its
+    /// own, kept in `reviews` with the review workers, which a stop does not wait for. Its answer comes back as
+    /// `Msg::Scored` and goes to `client` only. It changes nothing. Def: LF-T8.
     fn score(&mut self, client: u64, id: Option<u64>) {
+        let now = match self.store.settings_file() {
+            Ok((now, _)) => now,
+            Err(unreadable) => {
+                let message = "the score cannot be counted: the settings file cannot be read";
+                let line = reply_error(id, message, &[unreadable]);
+                return self.parts.clients.send(client, line);
+            }
+        };
         if let Err(busy) = self.review_room() {
             return self.reply(client, id, Err(busy));
         }
-        let now = self.store.settings().0;
         let jobs = self.jobs.values().map(|job| HeldJob::of(&job.record, &job.settings, &now)).collect();
         let sender = self.sender.clone();
         let answer = move |answer| {
             let _ = sender.send(Msg::Scored { client, id, answer });
         };
-        self.reviews.push(spawn_score(jobs, Arc::clone(&self.store), answer));
+        self.reviews.push(spawn_score(jobs, self.refused.clone(), Arc::clone(&self.store), answer));
     }
 
     /// Room for one more review worker (T35-R28): the ended workers are dropped from `reviews` first, then

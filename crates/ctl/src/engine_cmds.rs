@@ -444,7 +444,8 @@ fn answered(answer: &Answer, result: Value, selftest: Option<Value>, out: &mut d
 
 /// `score` in words (PU-7, design 16.1): the filed discs by row, why lazymkv asked, the discs not filed and those left
 /// out. The day is the sheet's (`day_month`) with its year, in UTC. The labels and the numbers of the rows and reasons
-/// share their columns' widths, which grow with the longest reason and the largest number.
+/// share their columns: the reasons are padded to the rows' labels, or to the longest reason when that is longer, and
+/// the numbers grow with the largest one.
 fn score_text(score: &Score) -> String {
     const LABEL: usize = "without a question".len();
     let rows: [(&str, Row); 3] = [
@@ -476,7 +477,7 @@ fn score_text(score: &Score) -> String {
     if !score.reasons.is_empty() {
         lines.push(String::new());
         lines.push("Why lazymkv asked (one disc can have several reasons):".to_string());
-        let longest = score.reasons.iter().map(|(reason, _)| reason.as_str().len()).max().unwrap_or_default();
+        let longest = score.reasons.iter().map(|(reason, _)| reason.as_str().len()).fold(LABEL, usize::max);
         lines.extend(score.reasons.iter().map(|(reason, discs)| {
             format!("  {:longest$}    {discs:>count$}", reason.as_str())
         }));
@@ -662,6 +663,20 @@ Why lazymkv asked (one disc can have several reasons):
   read_errors                    1
 ";
         assert!(out.starts_with(expected), "{out}");
+    }
+
+    /// Reasons shorter than the rows' labels are padded to them, so the numbers stay in one column.
+    #[test]
+    fn score_reasons_line_up_with_the_rows_when_they_are_short() {
+        let counted = Score {
+            since_unix: Some(1_798_934_400),
+            after_question: row(3, 0, 0),
+            reasons: vec![(ReviewReason::ReadErrors, 3)],
+            ..Score::default()
+        };
+        let (_, _, out, _) = scored(&["score"], &counted);
+        assert!(out.contains("  after a failure       0    0 corrected"), "{out}");
+        assert!(out.contains("\n  read_errors           3\n"), "{out}");
     }
 
     #[test]

@@ -4,13 +4,15 @@
 mod common;
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, MAIN_SEPARATOR};
 
 use common::{
-    dropping_the_first_kept, file_with_both_subtitles, file_with_one_subtitle, held, refiling_end, Client, FINAL,
+    dropping_the_first_kept, file_with_both_subtitles, file_with_one_subtitle, held, refiling_end, Client,
+    ProbeHold, FINAL,
 };
+use lazymkv_core::ipc::Reply;
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::score::{Row, Score};
 use lazymkv_engine::testkit::Harness;
@@ -85,7 +87,7 @@ fn an_engine_with_no_job_counts_nothing() {
     assert_eq!(score(&mut client(&h)), Score::default());
 }
 
-/// A filed disc is without a question; corrected later and then ripped again, it keeps its row (LF-R17, R19).
+/// A filed disc is without a question; ripped again, it keeps its row (LF-R17, R19).
 #[test]
 fn a_disc_filed_at_once_keeps_its_row_when_it_is_ripped_again() {
     let h = harness(&[DISC]);
@@ -177,12 +179,17 @@ fn a_held_disc_that_is_discarded_counts_as_discarded() {
 }
 
 /// A score asked while the job moves on never finds a gap, and nor does one after the job has ended (the history and
-/// the state are read together).
+/// the state are read together). The job is held in its probe for one answer, so at least one is taken at work.
 #[test]
 fn a_job_that_moves_on_is_no_gap() {
     let h = harness(&[DISC]);
     let c = RefCell::new(client(&h));
+    let probe = ProbeHold::new(&h);
     h.insert("tok0", DISC);
+    h.deliver();
+    assert!(probe.wait_reached(), "the probe never started");
+    assert_eq!(score(&mut c.borrow_mut()), Score { at_work: 1, ..Score::default() });
+    probe.release();
     let id = job_id(&h, 1);
     h.wait("Filed, asking for the score all the way", |h| {
         let counted = score(&mut c.borrow_mut());
@@ -235,15 +242,73 @@ fn another_movies_root_makes_the_filed_discs_elsewhere() {
     assert_eq!(score(&mut c), Score { elsewhere: 1, ..Score::default() });
 }
 
-/// The answer holds counts and reasons, no title, path or job ID (LF-R21).
+/// Every object key and every string value in `value`, however deep.
+fn words_of(value: &Value, keys: &mut BTreeSet<String>, strings: &mut Vec<String>) {
+    match value {
+        Value::String(text) => strings.push(text.clone()),
+        Value::Array(values) => values.iter().for_each(|value| words_of(value, keys, strings)),
+        Value::Object(object) => object.iter().for_each(|(key, value)| {
+            keys.insert(key.clone());
+            words_of(value, keys, strings);
+        }),
+        _ => {}
+    }
+}
+
+/// The answer holds counts and reasons, no title, path or job ID (LF-R21): its keys are those of a score, and its only
+/// strings are review reasons.
 #[test]
 fn the_answer_holds_no_title_path_or_job_id() {
     let h = harness(&[DISC, "movie-direct-two-subs"]);
-    let id = held(&h, DISC);
-    let answer = client(&h).ok("score", Value::Null).to_string();
-    let fingerprint = h.fingerprint(DISC);
-    let library = h.library().display().to_string();
-    for secret in [id.as_str(), fingerprint.as_str(), library.as_str(), "Synthetic", "900001"] {
-        assert!(!answer.to_lowercase().contains(&secret.to_lowercase()), "{secret} in {answer}");
+    held(&h, DISC);
+    let answer = client(&h).ok("score", Value::Null);
+    let (mut keys, mut strings) = (BTreeSet::new(), Vec::new());
+    words_of(&answer, &mut keys, &mut strings);
+    let (mut of_a_score, mut none) = (BTreeSet::new(), Vec::new());
+    words_of(&serde_json::to_value(Score::default()).unwrap(), &mut of_a_score, &mut none);
+    of_a_score.extend(["discs", "corrected", "ripped_again"].map(String::from));
+    assert_eq!(keys, of_a_score);
+    assert_eq!(strings, ["subtitle_ambiguous"]);
+    assert!(strings.iter().all(|text| text.parse::<ReviewReason>().is_ok()), "{answer}");
+}
+
+/// Makes the job's state.json unreadable and starts the engine again, so the store refuses the job.
+fn refuse(h: &Harness, id: &str) {
+    fs::write(h.job_dir(id).join("state.json"), "not JSON").unwrap();
+    h.restart();
+}
+
+/// LF-R16: a job whose state.json is refused at the engine's start is a gap, and so is its disc with a later job that
+/// filed, which is in no row.
+#[test]
+fn a_refused_job_makes_its_disc_a_gap() {
+    let h = harness(&[DISC]);
+    let first = filed(&h);
+    fs::remove_file(h.library().join(FINAL)).unwrap();
+    refuse(&h, &first);
+    assert_eq!(score(&mut client(&h)), Score { gaps: 1, ..Score::default() });
+
+    h.remove("tok0");
+    h.insert("tok0", DISC);
+    let second = job_id(&h, 2);
+    h.wait("the second job is Filed", |h| h.state_of(&second) == "Filed");
+    h.settle();
+    assert_eq!(score(&mut client(&h)), Score { gaps: 1, ..Score::default() });
+}
+
+/// An unreadable settings.json refuses the score with its problem, rather than counting against the defaults.
+#[test]
+fn an_unreadable_settings_file_refuses_the_score() {
+    let h = harness(&[DISC]);
+    filed(&h);
+    let mut c = client(&h);
+    fs::write(h.data().join("settings.json"), "not JSON").unwrap();
+    match c.request("score", Value::Null) {
+        Reply::Error { message, problems, .. } => {
+            assert_eq!(message, "the score cannot be counted: the settings file cannot be read");
+            assert_eq!(problems.len(), 1, "{problems:?}");
+            assert_eq!(problems[0].key, "settings.json");
+        }
+        other => panic!("{other:?}"),
     }
 }
