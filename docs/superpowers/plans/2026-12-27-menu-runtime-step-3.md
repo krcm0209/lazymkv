@@ -742,7 +742,10 @@ pub fn clear_uncleaned(work: &Path) -> bool;
   line); `an_unremovable_session_stops_the_next_launch` (`#[cfg(unix)]`, fault `keep-out`: the first session returns
   `uncleaned == true` and `uncleaned.txt` names it, the next gives `Err(SessionRefused::Unclean)` with no `launch`
   line, and after the test gives `state` its write right back the next one runs and `uncleaned.txt` is gone);
-  `a_session_that_left_a_process_is_noted_and_not_rebuilt` (fault `orphan`); `a_v1_session_folder_is_left_as_today`.
+  `a_session_that_left_a_process_is_noted_and_not_rebuilt` (fault `orphan`);
+  `a_failed_revoke_ran_and_its_folder_is_rebuilt` (MR3-R16, fault `revoke`: `ran == true`, `line` says
+  `revoke_failed`, `launch.txt` holds the line with `revoke=failed`, nothing the program left is there, and the next
+  session runs); `a_v1_session_folder_is_left_as_today`.
 - [ ] **Step 2: Run them; they fail.**
 - [ ] **Step 3: Implement.** In `run_session_with`, for v2 only: at the start, under the session lock,
   `clear_uncleaned`, else `Unclean`; after the read-back and the pictures' conversion, still under the lock, the
