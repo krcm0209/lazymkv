@@ -6,6 +6,9 @@
 use std::io::{BufRead, Read, Write};
 
 use lazymkv_core::ipc::{read_reply, Envelope, OutputStream, Reply, MAX_LINE_BYTES, PROTOCOL_VERSION};
+use lazymkv_core::lookup::stale::civil_date;
+use lazymkv_core::review_doc::day_month;
+use lazymkv_core::score::{Row, Score};
 use lazymkv_core::settings::SettingsProblem;
 use lazymkv_dev::evidence::Ctx;
 use lazymkv_dev::pyjson::{dumps, Style};
@@ -17,7 +20,7 @@ use crate::{argument_error, relayed_paths, retune_spec, Env, NOT_ELEVATED, NOT_R
 
 /// Design part 9.6's engine commands as (name, synopsis after "usage: lazymkvctl "), in its table order.
 /// Def: T28. Use: T28.
-pub(crate) const ENGINE_COMMANDS: [(&str, &str); 14] = [
+pub(crate) const ENGINE_COMMANDS: [(&str, &str); 15] = [
     ("status", "status"), ("watch", "watch"), ("history", "history [--before JOB]"),
     ("settings", "settings get | settings set FILE"), ("secret", "secret set NAME | secret unset NAME"),
     ("selftest", "selftest"),
@@ -25,6 +28,7 @@ pub(crate) const ENGINE_COMMANDS: [(&str, &str); 14] = [
     ("stop", "stop [--force]"), ("review", "review JOB [--all] [--json] [--answer ID=WORD ...] [--yes]"),
     ("discard", "discard JOB [--yes] [--remember \"KIND ID\"]"),
     ("sessions", "sessions | sessions close ID | sessions forget ID"),
+    ("score", "score | score --json"),
 ];
 
 /// The argument error of a request whose line, newline excluded, is longer than MAX_LINE_BYTES (engine.md "Pull
@@ -39,6 +43,8 @@ const NO_SELFTEST: &str = "lazymkvctl: the engine replied without a self-test re
 const NO_EXIT_CODE: &str = "lazymkvctl: the engine's reply has no exit_code";
 /// The message of exit 4 when a `command_output` push of the request lacks a known `stream` or a `line`.
 const BAD_OUTPUT: &str = "lazymkvctl: the engine's command_output has no stream and line";
+/// The message of exit 4 when `score`'s `ok` carries no counts.
+const NO_SCORE: &str = "lazymkvctl: the engine's reply is not a score";
 
 /// Runs one engine command of design part 9.6; argv[0] is an ENGINE_COMMANDS name. Exits 0 on `ok`, 1 on `error`,
 /// 2 on an argument error, 4 when no engine answered (T28-d). Def: T28. Use: T28.
@@ -135,6 +141,8 @@ enum Answer {
     Selftest,
     /// The relayed command's `exit_code`; an `error` reply exits 2 instead of 1 (RP24).
     ExitCode,
+    /// The reply's `result` in words (`score_text`); exit 0, or NO_SCORE and exit 4.
+    Score,
 }
 
 /// The checked exchange of engine command `name` over `words` (design part 9.6's table). Every check, the settings
@@ -180,6 +188,12 @@ fn exchange_of(name: &str, words: &[String], ctx: &Ctx, stdin: &mut dyn Read) ->
             Ok(Exchange::ask("shutdown", json!({ "force": force }), Answer::Nothing))
         }
         "sessions" => sessions(words),
+        "score" => {
+            let mut args = Args::new(words, &["--json"]);
+            let answer = if args.switch("--json") { Answer::Result } else { Answer::Score };
+            nothing_left(args)?;
+            Ok(Exchange::ask("score", Value::Null, answer))
+        }
         _ => Err(format!("{name} is not an engine command")),
     }
 }
@@ -415,7 +429,70 @@ fn answered(answer: &Answer, result: Value, selftest: Option<Value>, out: &mut d
                 4
             }
         },
+        Answer::Score => match serde_json::from_value::<Score>(result) {
+            Ok(score) => {
+                let _ = write!(out, "{}", score_text(&score));
+                0
+            }
+            Err(_) => {
+                let _ = writeln!(err, "{NO_SCORE}");
+                4
+            }
+        },
     }
+}
+
+/// `score` in words (PU-7, design 16.1): the filed discs by row, why lazymkv asked, the discs not filed and those left
+/// out. The day is the sheet's (`day_month`) with its year, in UTC. The labels and the numbers of the rows and reasons
+/// share their columns' widths, which grow with the longest reason and the largest number.
+fn score_text(score: &Score) -> String {
+    const LABEL: usize = "without a question".len();
+    let rows: [(&str, Row); 3] = [
+        ("without a question", score.without_question),
+        ("after a question", score.after_question),
+        ("after a failure", score.after_failure),
+    ];
+    let digits = |numbers: &[u32]| numbers.iter().map(|number| number.to_string().len()).max().unwrap_or_default();
+    let discs = rows.map(|(_, row)| row.discs);
+    let reason_discs: Vec<u32> = score.reasons.iter().map(|&(_, discs)| discs).collect();
+    let count = digits(&discs).max(digits(&reason_discs));
+    let corrected = digits(&rows.map(|(_, row)| row.corrected));
+    let again = digits(&rows.map(|(_, row)| row.ripped_again));
+    let mut lines = Vec::new();
+    match score.since_unix {
+        Some(since) => {
+            let (year, _, _) = civil_date(since);
+            let total: u32 = discs.iter().sum();
+            lines.push(format!("Discs filed since {} {year}: {total}", day_month(since)));
+            lines.extend(rows.iter().map(|(label, row)| {
+                format!(
+                    "  {label:LABEL$}    {:>count$}    {:>corrected$} corrected later, {:>again$} ripped again",
+                    row.discs, row.corrected, row.ripped_again
+                )
+            }));
+        }
+        None => lines.push("No disc has been filed into these library folders yet.".to_string()),
+    }
+    if !score.reasons.is_empty() {
+        lines.push(String::new());
+        lines.push("Why lazymkv asked (one disc can have several reasons):".to_string());
+        let longest = score.reasons.iter().map(|(reason, _)| reason.as_str().len()).max().unwrap_or_default();
+        lines.extend(score.reasons.iter().map(|(reason, discs)| {
+            format!("  {:longest$}    {discs:>count$}", reason.as_str())
+        }));
+    }
+    lines.push(String::new());
+    lines.push(format!(
+        "Not filed: {} wait for your answer, {} failed, {} at work, {} discarded",
+        score.waiting, score.failed, score.at_work, score.discarded
+    ));
+    lines.push(format!(
+        "Left out: {} with a gap in their history, {} first ripped for other library folders",
+        score.gaps, score.elsewhere
+    ));
+    lines.push("A file you rename, move or replace by hand is not counted: lazymkv does not see it.".to_string());
+    lines.push("These counts stay on this computer.".to_string());
+    lines.join("\n") + "\n"
 }
 
 /// An `error` reply as T28-e prints it: `lazymkvctl: <message>`, then `lazymkvctl: <key>: <problem>` per problem.
@@ -436,6 +513,8 @@ mod tests {
     use super::{Answer, Exchange, REQUEST_TOO_LONG};
     use crate::{run, Env, NOT_ELEVATED, NOT_RUNNING, NO_TRANSPORT, REFUSED};
     use lazymkv_core::ipc::{push_line, reply_error, reply_ok, OutputStream, Push, MAX_LINE_BYTES};
+    use lazymkv_core::review::ReviewReason;
+    use lazymkv_core::score::{Row, Score};
     use lazymkv_core::settings::SettingsProblem;
     use lazymkv_core::testsupport::{Scratch, ScratchExt};
     use lazymkv_dev::evidence::Ctx;
@@ -491,6 +570,117 @@ mod tests {
 
     fn request_of(line: &str) -> Value {
         serde_json::from_str(line.trim_end()).unwrap()
+    }
+
+    /// Runs `lazymkvctl <argv>` against a peer that answers `score` with `counted`; returns the request and the output.
+    fn scored(argv: &[&str], counted: &Score) -> (Value, i32, String, String) {
+        let scratch = Scratch::new("ctl-score");
+        let (ipc, connector) = MemoryIpc::new();
+        let reply = reply_ok(Some(1), serde_json::to_value(counted).unwrap());
+        let server = peer(ipc, vec![SNAPSHOT.to_string()], Some(vec![reply]));
+        let (code, out, err) = call(argv, Some(&connector), b"", &scratch.0);
+        (request_of(&finish(server, connector)), code, out, err)
+    }
+
+    fn row(discs: u32, corrected: u32, ripped_again: u32) -> Row {
+        Row { discs, corrected, ripped_again }
+    }
+
+    /// Made-up counts; the first filing is in the last second of 3 January 2027, UTC.
+    fn made_up_score() -> Score {
+        Score {
+            since_unix: Some(1_798_934_400 + 86_399),
+            without_question: row(17, 1, 1),
+            after_question: row(5, 0, 0),
+            after_failure: row(1, 0, 0),
+            reasons: vec![(ReviewReason::SubtitleAmbiguous, 4), (ReviewReason::PathCollision, 2)],
+            waiting: 2,
+            failed: 1,
+            at_work: 0,
+            discarded: 1,
+            gaps: 0,
+            elsewhere: 11,
+        }
+    }
+
+    #[test]
+    fn score_prints_the_counts_in_words() {
+        let (request, code, out, err) = scored(&["score"], &made_up_score());
+        assert_eq!((request["type"].as_str(), &request["payload"]), (Some("score"), &Value::Null));
+        assert_eq!((code, err.as_str()), (0, ""));
+        let expected = "\
+Discs filed since 3 Jan 2027: 23
+  without a question    17    1 corrected later, 1 ripped again
+  after a question       5    0 corrected later, 0 ripped again
+  after a failure        1    0 corrected later, 0 ripped again
+
+Why lazymkv asked (one disc can have several reasons):
+  subtitle_ambiguous     4
+  path_collision         2
+
+Not filed: 2 wait for your answer, 1 failed, 0 at work, 1 discarded
+Left out: 0 with a gap in their history, 11 first ripped for other library folders
+A file you rename, move or replace by hand is not counted: lazymkv does not see it.
+These counts stay on this computer.
+";
+        assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn score_with_nothing_filed_and_nothing_asked_says_so() {
+        let (_, code, out, _) = scored(&["score"], &Score::default());
+        let expected = "\
+No disc has been filed into these library folders yet.
+
+Not filed: 0 wait for your answer, 0 failed, 0 at work, 0 discarded
+Left out: 0 with a gap in their history, 0 first ripped for other library folders
+A file you rename, move or replace by hand is not counted: lazymkv does not see it.
+These counts stay on this computer.
+";
+        assert_eq!((code, out.as_str()), (0, expected));
+    }
+
+    /// The columns grow with the largest number, and the reasons are padded to the longest one printed.
+    #[test]
+    fn score_columns_grow_with_the_numbers() {
+        let counted = Score {
+            since_unix: Some(1_798_934_400),
+            without_question: row(104, 12, 3),
+            after_question: row(2, 0, 0),
+            reasons: vec![(ReviewReason::RememberedStreamsDiffer, 2), (ReviewReason::ReadErrors, 1)],
+            ..Score::default()
+        };
+        let (_, _, out, _) = scored(&["score"], &counted);
+        let expected = "\
+Discs filed since 3 Jan 2027: 106
+  without a question    104    12 corrected later, 3 ripped again
+  after a question        2     0 corrected later, 0 ripped again
+  after a failure         0     0 corrected later, 0 ripped again
+
+Why lazymkv asked (one disc can have several reasons):
+  remembered_streams_differ      2
+  read_errors                    1
+";
+        assert!(out.starts_with(expected), "{out}");
+    }
+
+    #[test]
+    fn score_json_prints_the_engines_answer() {
+        let (request, code, out, err) = scored(&["score", "--json"], &made_up_score());
+        assert_eq!(request["type"], "score");
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert!(out.starts_with("{\n \"since_unix\": 1799020799,\n"), "{out}");
+        assert_eq!(serde_json::from_str::<Score>(&out).unwrap(), made_up_score());
+    }
+
+    #[test]
+    fn score_takes_only_json() {
+        let scratch = Scratch::new("ctl-score-usage");
+        for argv in [&["score", "all"][..], &["score", "--json", "x"], &["score", "--all"]] {
+            let (code, out, err) = call(argv, None, b"", &scratch.0);
+            assert_eq!((code, out.as_str()), (2, ""), "{argv:?}");
+            assert!(err.starts_with("usage: lazymkvctl score | score --json\n"), "{err}");
+        }
     }
 
     #[test]

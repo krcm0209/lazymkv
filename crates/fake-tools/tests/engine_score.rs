@@ -1,0 +1,249 @@
+//! The `score` request over the stand-in tools (PU-7, design 16.1; rulings LF-R16 to R21): whole jobs are run, and the
+//! engine counts them from their transitions.jsonl files.
+
+mod common;
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, MAIN_SEPARATOR};
+
+use common::{
+    dropping_the_first_kept, file_with_both_subtitles, file_with_one_subtitle, held, refiling_end, Client, FINAL,
+};
+use lazymkv_core::review::ReviewReason;
+use lazymkv_core::score::{Row, Score};
+use lazymkv_engine::testkit::Harness;
+use serde_json::{json, Value};
+
+/// The disc of the base scenario.
+const DISC: &str = "movie-direct";
+
+fn settings() -> Value {
+    json!({"keep_tuning_evidence": false, "drive_settle_s": 0, "drive_ready_timeout_s": 1})
+}
+
+fn harness(scenarios: &[&str]) -> Harness {
+    Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), scenarios, settings())
+}
+
+fn client(h: &Harness) -> Client {
+    let mut c = Client::open(h);
+    c.snapshot();
+    c
+}
+
+/// The engine's answer to `score`.
+fn score(c: &mut Client) -> Score {
+    serde_json::from_value(c.ok("score", Value::Null)).expect("the engine's answer is a score")
+}
+
+/// The ID of the disc's `number`th job.
+fn job_id(h: &Harness, number: u32) -> String {
+    format!("{}-{number}", h.fingerprint(DISC).to_ascii_lowercase())
+}
+
+/// Inserts the disc and waits until its first job is Filed: the job's ID.
+fn filed(h: &Harness) -> String {
+    h.insert("tok0", DISC);
+    let id = job_id(h, 1);
+    h.wait("Filed", |h| h.state_of(&id) == "Filed");
+    h.settle();
+    id
+}
+
+fn row(discs: u32) -> Row {
+    Row { discs, ..Row::default() }
+}
+
+/// When the job was first filed, as its history says.
+fn filed_at(h: &Harness, id: &str) -> u64 {
+    let lines = h.transitions(id);
+    lines.iter().find(|line| line.new.as_str() == "Filed").expect("a Filed line").time_unix
+}
+
+/// Every file under the data folder's `jobs`, with its bytes.
+fn job_files(h: &Harness) -> BTreeMap<String, Vec<u8>> {
+    fn walk(dir: &Path, found: &mut BTreeMap<String, Vec<u8>>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, found);
+            } else {
+                found.insert(path.to_string_lossy().into_owned(), fs::read(&path).unwrap());
+            }
+        }
+    }
+    let mut found = BTreeMap::new();
+    walk(&h.data().join("jobs"), &mut found);
+    found
+}
+
+#[test]
+fn an_engine_with_no_job_counts_nothing() {
+    let h = harness(&[DISC]);
+    assert_eq!(score(&mut client(&h)), Score::default());
+}
+
+/// A filed disc is without a question; corrected later and then ripped again, it keeps its row (LF-R17, R19).
+#[test]
+fn a_disc_filed_at_once_keeps_its_row_when_it_is_ripped_again() {
+    let h = harness(&[DISC]);
+    let id = filed(&h);
+    let mut c = client(&h);
+    let since = Some(filed_at(&h, &id));
+    let expected = Score { since_unix: since, without_question: row(1), ..Score::default() };
+    assert_eq!(score(&mut c), expected);
+
+    fs::remove_file(h.library().join(FINAL)).unwrap();
+    c.ok("rip_again", json!({"job": id}));
+    h.remove("tok0");
+    h.insert("tok0", DISC);
+    let second = job_id(&h, 2);
+    h.wait("the second job is Filed", |h| h.state_of(&second) == "Filed");
+    h.settle();
+    let without_question = Row { discs: 1, corrected: 0, ripped_again: 1 };
+    assert_eq!(score(&mut c), Score { without_question, ..expected });
+}
+
+/// A held disc waits for the owner; approved and filed it is after a question, with the reason it was held for; a
+/// correction is counted and the disc keeps its row (LF-R17 to R19). The request writes nothing (LF-R21).
+#[test]
+fn a_held_disc_then_filed_then_corrected() {
+    let h = harness(&[DISC, "movie-direct-two-subs"]);
+    let id = held(&h, DISC);
+    h.settle();
+    let mut c = client(&h);
+    let reasons = vec![(ReviewReason::SubtitleAmbiguous, 1)];
+    assert_eq!(score(&mut c), Score { waiting: 1, reasons: reasons.clone(), ..Score::default() });
+
+    file_with_both_subtitles(&h, &id);
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    h.wait("Filed", |h| h.state_of(&id) == "Filed");
+    h.settle();
+    let after_approval = Score {
+        since_unix: Some(filed_at(&h, &id)),
+        after_question: row(1),
+        reasons,
+        ..Score::default()
+    };
+    assert_eq!(score(&mut c), after_approval);
+
+    let doc = serde_json::from_value(c.ok("review", json!({"job": id}))).unwrap();
+    let overrides = dropping_the_first_kept(&h, &id, &doc);
+    file_with_one_subtitle(&h, &id);
+    c.ok("review_action", json!({"job": id, "action": "refinalise", "overrides": overrides}));
+    assert_eq!(refiling_end(&h, &id, 1), "Filed", "{:?}", h.record(&id).message);
+    h.settle();
+    let after_question = Row { discs: 1, corrected: 1, ripped_again: 0 };
+    let (files, log) = (job_files(&h), h.engine_log());
+    assert_eq!(score(&mut c), Score { after_question, ..after_approval });
+    assert_eq!(job_files(&h), files, "a job folder was written");
+    assert_eq!(h.engine_log(), log, "something was logged");
+}
+
+/// A job cancelled in its remux and retried filed after a failure (LF-R17).
+#[test]
+fn a_disc_that_failed_and_was_retried_is_after_a_failure() {
+    let h = harness(&[DISC, "movie-direct-remux-hang"]);
+    h.insert("tok0", DISC);
+    let id = job_id(&h, 1);
+    h.wait("Remuxing", |h| h.state_of(&id) == "Remuxing");
+    let mut c = client(&h);
+    c.ok("cancel", json!({"job": id}));
+    h.wait("Failed", |h| h.state_of(&id) == "Failed");
+    h.settle();
+    assert_eq!(score(&mut c), Score { failed: 1, ..Score::default() });
+
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("corpus").join("scenarios");
+    fs::copy(base.join(DISC).join("mkvmerge.json"), h.tools().join("mkvmerge.json")).unwrap();
+    c.ok("retry", json!({"job": id}));
+    h.wait("Filed", |h| h.state_of(&id) == "Filed");
+    h.settle();
+    let expected = Score { since_unix: Some(filed_at(&h, &id)), after_failure: row(1), ..Score::default() };
+    assert_eq!(score(&mut c), expected);
+}
+
+#[test]
+fn a_held_disc_that_is_discarded_counts_as_discarded() {
+    let h = harness(&[DISC, "movie-direct-two-subs"]);
+    let id = held(&h, DISC);
+    let mut c = client(&h);
+    c.ok("discard", json!({"job": id}));
+    h.wait("Discarded", |h| h.state_of(&id) == "Discarded");
+    h.settle();
+    let reasons = vec![(ReviewReason::SubtitleAmbiguous, 1)];
+    assert_eq!(score(&mut c), Score { discarded: 1, reasons, ..Score::default() });
+}
+
+/// A score asked while the job moves on never finds a gap, and nor does one after the job has ended (the history and
+/// the state are read together).
+#[test]
+fn a_job_that_moves_on_is_no_gap() {
+    let h = harness(&[DISC]);
+    let c = RefCell::new(client(&h));
+    h.insert("tok0", DISC);
+    let id = job_id(&h, 1);
+    h.wait("Filed, asking for the score all the way", |h| {
+        let counted = score(&mut c.borrow_mut());
+        assert_eq!(counted.gaps, 0, "{:?}", h.transitions(&id));
+        counted.without_question.discs == 1
+    });
+}
+
+#[test]
+fn an_engine_restarted_in_the_middle_of_a_job_leaves_no_gap() {
+    for state in ["Detected", "Fingerprinted", "Scanned", "Planned", "Ripping", "RipVerified", "Ejected", "Inspecting",
+                  "Decided", "Remuxing", "Verified"] {
+        let h = harness(&[DISC]);
+        h.insert("tok0", DISC);
+        h.run_until(state);
+        h.restart();
+        h.run_until("Filed");
+        h.restart();
+        let counted = score(&mut client(&h));
+        let id = job_id(&h, 1);
+        assert_eq!((counted.gaps, counted.without_question), (0, row(1)), "{state}: {:?}", h.transitions(&id));
+    }
+}
+
+/// A history with a line cut out of its middle is one gap, and in no other row (LF-R16).
+#[test]
+fn a_history_with_a_line_cut_out_is_a_gap() {
+    let h = harness(&[DISC]);
+    let id = filed(&h);
+    let path = h.job_dir(&id).join("transitions.jsonl");
+    let text = fs::read_to_string(&path).unwrap();
+    let cut: String =
+        text.lines().enumerate().filter(|(index, _)| *index != 3).map(|(_, line)| format!("{line}\n")).collect();
+    fs::write(&path, cut).unwrap();
+    assert_eq!(score(&mut client(&h)), Score { gaps: 1, ..Score::default() });
+}
+
+/// Another Movies folder in the settings puts the discs filed before into `elsewhere`; the same folder written with a
+/// trailing separator does not (LF-R20).
+#[test]
+fn another_movies_root_makes_the_filed_discs_elsewhere() {
+    let h = harness(&[DISC]);
+    filed(&h);
+    let mut c = client(&h);
+    let same = format!("{}{MAIN_SEPARATOR}", h.library().display());
+    c.ok("settings_set", json!({ "movies_root": same }));
+    assert_eq!(score(&mut c).without_question, row(1));
+    let other = h.data().parent().unwrap().join("Other Movies");
+    c.ok("settings_set", json!({ "movies_root": other.to_str().unwrap() }));
+    assert_eq!(score(&mut c), Score { elsewhere: 1, ..Score::default() });
+}
+
+/// The answer holds counts and reasons, no title, path or job ID (LF-R21).
+#[test]
+fn the_answer_holds_no_title_path_or_job_id() {
+    let h = harness(&[DISC, "movie-direct-two-subs"]);
+    let id = held(&h, DISC);
+    let answer = client(&h).ok("score", Value::Null).to_string();
+    let fingerprint = h.fingerprint(DISC);
+    let library = h.library().display().to_string();
+    for secret in [id.as_str(), fingerprint.as_str(), library.as_str(), "Synthetic", "900001"] {
+        assert!(!answer.to_lowercase().contains(&secret.to_lowercase()), "{secret} in {answer}");
+    }
+}

@@ -549,6 +549,22 @@ mod tests {
     }
 
     #[test]
+    fn a_reason_of_a_discarded_job_and_of_the_filed_one_counts_once() {
+        let first = joined(&[&held(&[CopyHashErrors]), &[Event::ReviewDiscarded]]);
+        let counted = score(&[job("a", 1, &first), job("a", 2, &held_then_filed(&[CopyHashErrors]))]);
+        assert_eq!(counted.after_question, row(1, 0, 0));
+        assert_eq!(counted.reasons, vec![(CopyHashErrors, 1)]);
+    }
+
+    #[test]
+    fn since_is_the_second_jobs_filing_when_it_filed_before_the_first() {
+        let jobs = [job_at("a", 1, 900, &at_once()), job_at("a", 2, 500, &at_once())];
+        let counted = score(&jobs);
+        assert_eq!(counted.without_question, row(1, 0, 1));
+        assert_eq!(counted.since_unix, Some(500 + at_once().len() as u64));
+    }
+
+    #[test]
     fn a_score_round_trips_through_json() {
         let counted = score(&[job("a", 1, &held_then_filed(&[CopyHashErrors]))]);
         let text = serde_json::to_string(&counted).unwrap();

@@ -78,6 +78,7 @@ use crate::restart::{holds_slot, plan_restart, reads_drive, rebuild_book};
 use crate::review_build::{spawn_review, Built, ReviewJob};
 use crate::review_store::{self, label_entries, LabelEntry, Reviewed};
 use crate::room::{deleted_early, Ask, EngineDesk, RoomDesk, RoomEnd, RoomGrant};
+use crate::score::{spawn_score, HeldJob};
 use crate::selftest::{
     first_selftest, not_checked, CheckEnv, JudgedTools, MakeMkv, MakeMkvState, RecheckJob, RoomLog,
 };
@@ -308,6 +309,9 @@ pub(crate) enum Msg {
     /// `fetched` is the record the worker fetched for `job`'s sheet, kept in memory for the approval that follows
     /// (T43-R14). Def: P3-T9. Use: P3-T13, P3-T14, P3-T16. Changed: phase 4 pull request 3, Task 7.
     ReviewBuilt { client: u64, id: Option<u64>, job: String, answer: Result<Value, String>, fetched: Option<Fetched> },
+    /// A `score` worker ended (LF-R21): the answer to the request `id` of `client`, the counts or why there are none.
+    /// Def: LF-T8. Use: `Owner::score`.
+    Scored { client: u64, id: Option<u64>, answer: Result<Value, String> },
     /// A `discard_preview` worker ended (phase 3 design, part 6.8; ruling T32-R7): the answer to the request `id` of
     /// `client`, `{"bytes": n, "files": n}` or `{"unknown": "<reason>"}`. Def: P3-T10. Use: P3-T15, P3-T16.
     DiscardPreviewed { client: u64, id: Option<u64>, answer: Value },
@@ -2177,6 +2181,7 @@ impl Owner {
             Msg::DiscardPreviewed { client, id, answer } => self.reply(client, id, Ok(answer)),
             Msg::RefileChecked { client, id, job, checked } => self.refile_checked(client, id, &job, checked),
             Msg::IdentitySearched { client, id, answer } => self.reply(client, id, answer),
+            Msg::Scored { client, id, answer } => self.reply(client, id, answer),
             Msg::IdentityFetched { client, id, job, fetched } => self.identity_fetched(client, id, &job, fetched),
             Msg::RoomAsk { for_job, volume, free, ask, reply } => {
                 let _ = reply.send(self.room_for(&for_job, &volume, free, &ask));
@@ -2227,6 +2232,8 @@ impl Owner {
             Msg::DiscardPreviewed { client, id, answer } => self.reply(client, id, Ok(answer)),
             // A search sent before the shutdown began still answers its request, as a review does: it saved nothing.
             Msg::IdentitySearched { client, id, answer } => self.reply(client, id, answer),
+            // So does a score counted before the shutdown began: it changed nothing.
+            Msg::Scored { client, id, answer } => self.reply(client, id, answer),
             // A re-filing checked during a forced shutdown is refused: nothing of it was saved (ruling T33-R3).
             Msg::RefileChecked { client, id, job, .. } => {
                 self.refiles.remove(&job);
@@ -3728,6 +3735,23 @@ impl Owner {
         self.reviews.push(spawn_preview(job_id.to_string(), staging_root, shares, answer));
     }
 
+    /// `score` (PU-7; LF-R20, LF-R21): the owner gives what it holds of each job under the settings now, and
+    /// `spawn_score` reads the job folders on a thread of its own, kept in `reviews` with the review workers, which a
+    /// stop does not wait for. Its answer comes back as `Msg::Scored` and goes to `client` only. It changes nothing.
+    /// Def: LF-T8.
+    fn score(&mut self, client: u64, id: Option<u64>) {
+        if let Err(busy) = self.review_room() {
+            return self.reply(client, id, Err(busy));
+        }
+        let now = self.store.settings().0;
+        let jobs = self.jobs.values().map(|job| HeldJob::of(&job.record, &job.settings, &now)).collect();
+        let sender = self.sender.clone();
+        let answer = move |answer| {
+            let _ = sender.send(Msg::Scored { client, id, answer });
+        };
+        self.reviews.push(spawn_score(jobs, Arc::clone(&self.store), answer));
+    }
+
     /// Room for one more review worker (T35-R28): the ended workers are dropped from `reviews` first, then
     /// `REVIEW_WORKERS_MOST` that still run refuse the request with sentence 4. Called before a request that starts a
     /// review worker keeps anything of it, after its own refusals. Def: T35-15. Use: T35-15.
@@ -4187,6 +4211,7 @@ impl Owner {
             Request::DiscardPreview { job } => return self.discard_preview(client, id, &job),
             Request::IdentitySearch { job, query } => return self.identity_search(client, id, &job, query),
             Request::Sessions => self.sessions(),
+            Request::Score => return self.score(client, id),
             Request::SessionAction { id: session, action } => self.session_action(&session, &action),
             Request::UiQuit => Err(UI_QUIT_REFUSED.to_string()),
         };

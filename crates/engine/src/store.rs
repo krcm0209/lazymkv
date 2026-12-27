@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
+use lazymkv_core::job::State;
 use lazymkv_core::plan::tv::SeasonSession;
 use lazymkv_core::record::{
     check_format, DrivesFile, JobRecord, Transition, DRIVES_FORMAT, JOB_FORMAT, REMEMBERED_FORMAT, SESSION_FORMAT,
@@ -232,6 +233,22 @@ impl Store {
         let _writing = self.writing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let state = self.job_dir(&record.id).join(STATE_FILE);
         replace_state(&state, &pretty(record).map_err(|error| located(&state, error))?)
+    }
+
+    /// The job's state in state.json and the lines of its transitions.jsonl, read under the `writing` lock, so a job
+    /// that moves on meanwhile cannot leave the two apart. A last line without its newline, which a crash tore, is
+    /// dropped. None when either file cannot be read or a line does not parse. Def: LF-T8. Use: score.rs.
+    pub(crate) fn history(&self, id: &str) -> Option<(State, Vec<Transition>)> {
+        let _writing = self.writing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let dir = self.job_dir(id);
+        let (record, _) = read_checked::<JobRecord>(&dir.join(STATE_FILE), JOB_FORMAT).ok()??;
+        let bytes = fs::read(dir.join(TRANSITIONS_FILE)).ok()?;
+        let lines = bytes
+            .split_inclusive(|&byte| byte == b'\n')
+            .filter(|line| line.ends_with(b"\n"))
+            .map(|line| serde_json::from_slice(line).ok())
+            .collect::<Option<Vec<Transition>>>()?;
+        Some((record.state, lines))
     }
 
     /// `<data>/drives.json` through `check_format(DRIVES_FORMAT)` (design part 7.4). An Err is "<path>: <reason>". An
@@ -967,6 +984,25 @@ mod tests {
         fs::write(dir.join("state.json"), br#"{"format": "lazymkv job v2"}"#).unwrap();
         assert_eq!(store.write_record(&done).unwrap_err().kind(), io::ErrorKind::InvalidData);
         assert_eq!(fs::read(dir.join("state.json")).unwrap(), br#"{"format": "lazymkv job v2"}"#);
+    }
+
+    /// LF-R16: the state and the lines as one; a last line a crash tore is dropped, any other bad line gives nothing.
+    #[test]
+    fn history_reads_the_state_and_the_whole_lines() {
+        let tmp = Temp::new("history");
+        let store = store_in(&tmp.0);
+        assert_eq!(store.history("abc-1"), None, "no job");
+        store.persist(&record(State::Detected, 7), &first()).unwrap();
+        let expected = Some((State::Detected, vec![first()]));
+        assert_eq!(store.history("abc-1"), expected);
+        let path = store.job_dir("abc-1").join("transitions.jsonl");
+        let whole = fs::read_to_string(&path).unwrap();
+        fs::write(&path, format!("{whole}{{\"time_unix\":8,")).unwrap();
+        assert_eq!(store.history("abc-1"), expected, "a torn last line");
+        fs::write(&path, format!("{{\"time_unix\":8,\n{whole}")).unwrap();
+        assert_eq!(store.history("abc-1"), None, "a line that does not parse");
+        fs::remove_file(&path).unwrap();
+        assert_eq!(store.history("abc-1"), None, "no transitions.jsonl");
     }
 
     /// RP-8: a crash in the middle of an append leaves the last line without its newline; the next append ends it
