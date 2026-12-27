@@ -37,6 +37,7 @@ mod review_store;
 /// Room made from filed jobs' rips before a job waits for space (design part 9.5; T35-R21 to T35-R25). Def: T35-13.
 mod room;
 mod selftest;
+mod selftest_menu;
 mod space;
 mod staged;
 mod step10;

@@ -25,7 +25,7 @@ pub const LAUNCHER_NAME: &str = "lazymkv-menu-launch";
 pub const MENU_WORK_DIR: &str = "menu-work";
 
 /// No setting names a runtime file and the release's is not there.
-const NO_RUNTIME: &str = "no menu runtime was found";
+pub(crate) const NO_RUNTIME: &str = "no menu runtime was found";
 /// The release's runtime folder is a link, or something in it is a link, can be written by the user or cannot be read.
 const RELEASE_CHANGEABLE: &str = "the menu runtime beside the engine can be changed without administrator rights";
 /// Before the sentence of a runtime file that does not read.
@@ -182,7 +182,7 @@ fn not_usable(what: &str, problem: PathProblem) -> String {
 }
 
 /// The folder a runtime file is in.
-fn folder_of(file: &Path) -> &Path {
+pub(crate) fn folder_of(file: &Path) -> &Path {
     file.parent().unwrap_or(Path::new(""))
 }
 

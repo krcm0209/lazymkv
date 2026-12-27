@@ -554,7 +554,7 @@ fn said(log: &mut dyn FnMut(&str), line: String) -> NoteChange {
 
 /// The program `name` at `path` (SC-7): Err is the gate's reason when it is not a file or when `host.user_writable`
 /// calls it or its folder writable, as `find_tool` judges a file (W17).
-fn beside(host: &dyn Host, name: &str, path: Option<&Path>) -> Result<PathBuf, String> {
+pub(crate) fn beside(host: &dyn Host, name: &str, path: Option<&Path>) -> Result<PathBuf, String> {
     match path.filter(|path| path.is_file()) {
         None => Err(format!("{name} {NOT_BESIDE}")),
         Some(path) if host.user_writable(path) || path.parent().is_some_and(|folder| host.user_writable(folder)) => {

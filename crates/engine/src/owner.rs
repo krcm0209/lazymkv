@@ -411,6 +411,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         Some(id) => room_store.job_log(id, &line),
         None => room_store.log(&line),
     });
+    let agent = hooks.agent_seam.unwrap_or_else(|| AgentSeam::native(&config));
     let env = CheckEnv {
         data: config.data.clone(),
         resources: config.resources.clone(),
@@ -427,11 +428,11 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         judged: Arc::clone(&judged),
         room: Arc::clone(&room),
         room_log,
+        agent: agent.clone(),
     };
     let settings = store.settings().0;
     // MR3-R10: on a thread of its own, so the start neither waits for the access entry nor fails with it. A panic is
     // caught and logged, as an eject's is.
-    let agent = hooks.agent_seam.unwrap_or_else(|| AgentSeam::native(&config));
     let (seam, host, own, log) = (agent.clone(), Arc::clone(&platform.host), settings.clone(), Arc::clone(&store));
     let access_entry = thread::spawn(move || {
         let set = || set_access_at_start(&seam, &*host, &own, &mut |line| log.log(line));
