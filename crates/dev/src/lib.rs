@@ -47,6 +47,7 @@ pub const COMMANDS: &[(&str, Command, &str)] = &[
     ("compare-job", cmd::compare_job::run as Command, "<job folder> --plan FILE [--decide KEY=FILE ...] [--plan-and-audio]"),
     ("sheet", cmd::sheet::run as Command, "<job folder> [--text DIR (one title's reading: a job with one title)] [--held] [--all]"),
     ("episode-order", cmd::episode_order::run as Command, "<dir>"),
+    ("episode-replay", cmd::episode_replay::run as Command, "<dir>"),
     #[cfg(feature = "ocr-trial")]
     ("ocr-trial", cmd::ocr_trial::run as Command, cmd::ocr_trial::SYNOPSIS),
 ];

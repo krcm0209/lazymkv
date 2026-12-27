@@ -32,5 +32,7 @@ pub mod compare_job;
 pub mod sheet;
 /// The measurement of the order of episode suggestions over TheDiscDB's series (phase 4 pull request 3, Task 1).
 pub mod episode_order;
+/// The suggested episode numbers counted disc by disc over TheDiscDB's series (PU-15 of the design's section 16.1).
+pub mod episode_replay;
 #[cfg(feature = "ocr-trial")]
 pub mod ocr_trial;
