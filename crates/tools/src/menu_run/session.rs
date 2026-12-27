@@ -582,8 +582,8 @@ fn end_of(form: ResultForm, launched: &Launched, line: Option<&LastLine>) -> (i3
 }
 
 /// Whether a line's session ran: never with `left_out=`. With `ran=1` the launcher failed only after the program had
-/// ended, and `program_rc=` is the result it had before that; without `ran=1` a `program_rc=` is the program's own code,
-/// kept under a `write` verdict. With either the session ran unless that number is 66, a Java that did not start
+/// ended, and `program_rc=` is the result it had before that; without `ran=1` a `program_rc=` is the program's own
+/// code, kept under a `write` verdict. With either the session ran unless that number is 66, a Java that did not start
 /// (MR3-R13). With neither it did not run for `refused`, `folders` or `setup`, nor for `rc=66`.
 pub fn ran_of(line: &LastLine) -> bool {
     if line.left_out.is_some() {

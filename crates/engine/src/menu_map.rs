@@ -1239,6 +1239,7 @@ mod tests {
         };
         let (seam, host, settings) = (&case.seam, &case.host, &case.settings);
         make_for_job(seam, host, &case.job_dir, &case.record, settings, &CancelToken::default(), &mut log);
+        assert!(held.is_none(), "the job never waited for the lock");
         if !linked {
             return;
         }

@@ -411,8 +411,8 @@ impl Agent {
 }
 
 /// A harness on `scenarios` (movie-direct first) whose engine was restarted with `a`'s seam, with the mode on when
-/// `on`, and whose disc holds the Java files. For a release's runtime no setting names a Java, in place of the harness's
-/// stand-in, so that the engine looks for one itself.
+/// `on`, and whose disc holds the Java files. For a release's runtime no setting names a Java, in place of the
+/// harness's stand-in, so that the engine looks for one itself.
 fn harness_with(a: &Agent, scenarios: &[&str], on: bool) -> Harness {
     let mut settings = if on { a.settings() } else { json!({}) };
     if a.release.is_some() {
@@ -735,11 +735,10 @@ fn a_job_with_nothing_set_but_the_command_files_with_its_map() {
     assert_eq!(map["made"]["libbluray"], "1.5.0");
     assert_eq!(map["made"]["java"], "1.8.0_471");
 
+    // The whole top level: no `kept`, no list `uncleaned.txt` and nothing else.
+    assert_eq!(names_in(work), ["disc", "fake-launch-args.txt", "fake-launch-calls.txt", "run"]);
     assert_eq!(names_in(&work.join("disc")), Vec::<String>::new());
     assert_eq!(names_in(&work.join("run")), ["session.lock"]);
-    for name in ["kept", "uncleaned.txt"] {
-        assert!(!work.join(name).exists(), "{name}");
-    }
 }
 
 #[test]

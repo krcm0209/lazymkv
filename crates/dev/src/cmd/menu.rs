@@ -2355,7 +2355,10 @@ mod tests {
         [
             ("replay", vec!["replay", MAP_DIR, "--runtime", "runtime.json", "--disc", "d01", "--job", "job"]),
             ("bind", bind),
-            ("run", vec!["run", "r", "--runtime", "runtime.json", "--disc", "d01", "--job", "job", "--agent", "a.json"]),
+            (
+                "run",
+                vec!["run", "r", "--runtime", "runtime.json", "--disc", "d01", "--job", "job", "--agent", "a.json"],
+            ),
         ]
     }
 

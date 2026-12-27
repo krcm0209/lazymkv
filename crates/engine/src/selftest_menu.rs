@@ -39,7 +39,7 @@ const FIRST_FORM: &str = "not needed by a runtime file of the first form";
 /// The folder of a runtime that a setting names is the owner's own.
 const NAMED_NOT_SET: &str = "not set by lazymkv for a runtime named in settings";
 const ENTRY_THERE: &str = "the entry is there";
-const ENTRY_MISSING: &str = "missing; the next job with the mode on sets it, and so does a restart of the engine";
+const ENTRY_MISSING: &str = "missing; with the mode on, the next job or the engine's start sets it";
 /// Off Windows there is no access entry.
 const ENTRY_NOT_CHECKED: &str = "not checked on this system";
 
@@ -274,7 +274,7 @@ mod tests {
         Some(path.display().to_string())
     }
 
-    const MISSING: &str = "missing; the next job with the mode on sets it, and so does a restart of the engine";
+    const MISSING: &str = "missing; with the mode on, the next job or the engine's start sets it";
     const FIRST_FORM: &str = "not needed by a runtime file of the first form";
 
     #[test]
