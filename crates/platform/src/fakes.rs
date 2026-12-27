@@ -1,7 +1,7 @@
 //! In-memory fakes of the platform traits (design part 4.2), behind the `fakes` feature and in this crate's own tests:
-//! a scripted drive watcher, a recording ejector, a counting keep-awake, a recording icon beside the clock, fake
-//! shares, in-memory secrets, an in-memory pipe and a fake host. Every engine and client test builds its `Platform`
-//! from these (Tasks 22 to 29).
+//! a scripted drive watcher, a recording ejector, a counting keep-awake, a recording icon beside the clock, tasks that
+//! start nothing, fake shares, in-memory secrets, an in-memory pipe and a fake host. Every engine and client test
+//! builds its `Platform` from these (Tasks 22 to 29).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, BufReader, Read, Write};
@@ -14,8 +14,8 @@ use std::time::Duration;
 use lazymkv_core::job::Tool;
 
 use crate::localtime::format_local_time;
-use crate::{ConnectError, DriveEvent, DriveWatcher, Ejector, Host, IpcConnector, IpcStream, IpcTransport, KeepAwake,
-    KillHandle, Reach, SecretStore, ShareConnector, Tray, TrayMessage, TrayView};
+use crate::{Autostart, ConnectError, DriveEvent, DriveWatcher, Ejector, Host, IpcConnector, IpcStream, IpcTransport,
+    KeepAwake, KillHandle, Reach, RunError, SecretStore, ShareConnector, TaskKind, Tray, TrayMessage, TrayView};
 
 /// Locks `mutex`, ignoring a poison left by a panicked test thread, so one failed test does not cascade into others.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -233,6 +233,82 @@ impl Tray for FakeTray {
 
     fn message(&self, message: &TrayMessage) {
         lock(&self.state).messages.push(message.clone());
+    }
+}
+
+/// One call of a `FakeAutostart`. Def: the desktop app's shell, task 5. Use: the same, task 9.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutostartCall {
+    /// `install`.
+    Install,
+    /// `remove`.
+    Remove,
+    /// `run` of this task.
+    Run(TaskKind),
+}
+
+/// Whether a `FakeAutostart` has its tasks, what it was asked and how its next call fails.
+#[derive(Default)]
+struct AutostartState {
+    registered: bool,
+    calls: Vec<AutostartCall>,
+    fail: Option<String>,
+}
+
+/// Tasks that start nothing: they are there after `install` and gone after `remove`, and `run` says `Missing` while
+/// they are not there. It keeps every call. Clones share one record, so a test hands one over and reads the other.
+/// Def: the desktop app's shell, task 5. Use: the same, task 9.
+#[derive(Clone, Default)]
+pub struct FakeAutostart {
+    state: Arc<Mutex<AutostartState>>,
+}
+
+impl FakeAutostart {
+    /// An autostart with no task registered. Def: the desktop app's shell, task 5.
+    pub fn new() -> FakeAutostart {
+        FakeAutostart::default()
+    }
+
+    /// Every call so far, in order, failed ones included. Def: the desktop app's shell, task 5.
+    pub fn calls(&self) -> Vec<AutostartCall> {
+        lock(&self.state).calls.clone()
+    }
+
+    /// Makes the next call fail with `message` and change nothing. Later ones succeed again.
+    /// Def: the desktop app's shell, task 5.
+    pub fn fail_next(&self, message: &str) {
+        lock(&self.state).fail = Some(message.to_string());
+    }
+
+    /// Records `call`; the state after it, or the failure a test asked for.
+    fn called(&self, call: AutostartCall) -> Result<MutexGuard<'_, AutostartState>, String> {
+        let mut state = lock(&self.state);
+        state.calls.push(call);
+        match state.fail.take() {
+            Some(message) => Err(message),
+            None => Ok(state),
+        }
+    }
+}
+
+impl Autostart for FakeAutostart {
+    fn install(&self) -> Result<(), String> {
+        self.called(AutostartCall::Install)?.registered = true;
+        Ok(())
+    }
+
+    fn remove(&self) -> Result<(), String> {
+        self.called(AutostartCall::Remove)?.registered = false;
+        Ok(())
+    }
+
+    fn run(&self, kind: TaskKind) -> Result<(), RunError> {
+        let state = self.called(AutostartCall::Run(kind)).map_err(RunError::Failed)?;
+        if state.registered {
+            Ok(())
+        } else {
+            Err(RunError::Missing)
+        }
     }
 }
 
@@ -813,8 +889,9 @@ mod tests {
     use lazymkv_core::job::Tool;
 
     use super::*;
-    use crate::{ConnectError, DriveEvent, DriveWatcher, Ejector, GuardedChild, Host, IpcConnector, IpcTransport, KeepAwake,
-        Platform, ProcessGuard, Reach, SecretStore, ShareConnector, Spawn, Tray, TrayIcon, TrayMessage, TrayView};
+    use crate::{Autostart, ConnectError, DriveEvent, DriveWatcher, Ejector, GuardedChild, Host, IpcConnector,
+        IpcTransport, KeepAwake, Platform, ProcessGuard, Reach, RunError, SecretStore, ShareConnector, Spawn, TaskKind,
+        Tray, TrayIcon, TrayMessage, TrayView};
 
     const SHORT: Duration = Duration::from_millis(10);
 
@@ -846,6 +923,33 @@ mod tests {
         handed_over.show(&view("20%"));
         assert_eq!(tray.views(), vec![view("10%"), view("20%")]);
         assert_eq!(tray.messages(), vec![message]);
+    }
+
+    #[test]
+    fn a_fake_autostart_has_no_tasks_until_they_are_registered() {
+        let tasks = FakeAutostart::new();
+        let handed_over: Box<dyn Autostart> = Box::new(tasks.clone());
+        assert_eq!(handed_over.run(TaskKind::App), Err(RunError::Missing));
+        assert_eq!(handed_over.install(), Ok(()));
+        assert_eq!(handed_over.run(TaskKind::Engine), Ok(()));
+        assert_eq!(handed_over.remove(), Ok(()));
+        assert_eq!(handed_over.run(TaskKind::App), Err(RunError::Missing));
+        let (app, engine) = (AutostartCall::Run(TaskKind::App), AutostartCall::Run(TaskKind::Engine));
+        assert_eq!(tasks.calls(), [app, AutostartCall::Install, engine, AutostartCall::Remove, app]);
+    }
+
+    #[test]
+    fn a_fake_autostart_fails_on_request_and_then_changes_nothing() {
+        let tasks = FakeAutostart::new();
+        tasks.fail_next("refused");
+        assert_eq!(tasks.install(), Err("refused".to_string()));
+        assert_eq!(tasks.run(TaskKind::App), Err(RunError::Missing));
+        assert_eq!(tasks.install(), Ok(()));
+        tasks.fail_next("stuck");
+        assert_eq!(tasks.run(TaskKind::App), Err(RunError::Failed("stuck".to_string())));
+        tasks.fail_next("kept");
+        assert_eq!(tasks.remove(), Err("kept".to_string()));
+        assert_eq!(tasks.run(TaskKind::App), Ok(()));
     }
 
     #[test]

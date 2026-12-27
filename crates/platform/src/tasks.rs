@@ -1,0 +1,641 @@
+//! The desktop app's two tasks in Task Scheduler (its design, part 7.1; Ruling SH-R13): `engine`, which starts the
+//! engine at sign-in, and `app`, which starts the app with raised rights when it is asked to. Here is what needs no
+//! Windows call, compiled and tested on every system: the XML of a task, the check of the program it starts, the order
+//! of the steps, and the run of schtasks.exe to its end. `win::SchTasks` puts them together.
+
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::security::task_sddl;
+use crate::tray::fit_units;
+use crate::{did_not_answer, within, write_atomic, Host, ProcessGuard, Spawn};
+
+/// One of the two tasks. Def: the desktop app's shell, task 5. Use: the same, task 9.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskKind {
+    /// Starts the engine 30 seconds after the user signs in.
+    Engine,
+    /// Starts the desktop app with raised rights, only when it is asked to.
+    App,
+}
+
+impl TaskKind {
+    /// The task's name in its folder of Task Scheduler.
+    fn name(self) -> &'static str {
+        match self {
+            TaskKind::Engine => "engine",
+            TaskKind::App => "app",
+        }
+    }
+
+    /// The file name of the program it starts.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn program(self) -> &'static str {
+        match self {
+            TaskKind::Engine => "lazymkv-engine.exe",
+            TaskKind::App => "lazymkv.exe",
+        }
+    }
+}
+
+/// Why `Autostart::run` started nothing. Def: the desktop app's shell, task 5. Use: the same, task 9.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RunError {
+    /// Task Scheduler has no such task, or does not show it to this program.
+    Missing,
+    /// It is there and was not started, or schtasks.exe gave no answer. The text says why.
+    Failed(String),
+}
+
+/// The tasks that belong together. Tests and the trial program have a set of their own.
+/// Def: the desktop app's shell, task 5. Use: the same, task 9.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskSet {
+    /// Their folder in Task Scheduler.
+    pub folder: String,
+    /// Which of the two there are.
+    pub kinds: Vec<TaskKind>,
+    /// The full name of an older task that they replace.
+    pub earlier: Option<String>,
+}
+
+impl TaskSet {
+    /// The tasks of the released app, which replace the one that `scripts/engine-task.ps1` makes.
+    /// Def: the desktop app's shell, task 5. Use: the same, task 9.
+    pub fn release() -> TaskSet {
+        TaskSet {
+            folder: "lazymkv".into(),
+            kinds: vec![TaskKind::Engine, TaskKind::App],
+            earlier: Some("lazymkv-engine".into()),
+        }
+    }
+}
+
+/// The steps with schtasks.exe. `call` runs it with the arguments it is given.
+#[cfg_attr(not(windows), allow(dead_code))]
+impl TaskSet {
+    /// The full name of the task `kind`.
+    fn task(&self, kind: TaskKind) -> String {
+        format!(r"{}\{}", self.folder, kind.name())
+    }
+
+    /// Registers `specs`, in place of tasks of the same names, and then removes the earlier task. The engine's task
+    /// comes after the others: so a step that fails before the end leaves one task that starts an engine at sign-in,
+    /// never none and, unless only the last removal fails, never two. The XML files are in `data` while they are read.
+    /// Err names the step that failed.
+    pub(crate) fn register(&self, specs: &[TaskSpec], data: &Path, call: Call) -> Result<(), String> {
+        let (engine, others): (Vec<&TaskSpec>, Vec<&TaskSpec>) =
+            specs.iter().partition(|spec| spec.kind == TaskKind::Engine);
+        for spec in others.into_iter().chain(engine) {
+            let file = data.join(format!("task-{}.xml", spec.kind.name()));
+            let path = file.to_str().ok_or_else(|| format!("the path {} is not Unicode", file.display()))?;
+            write_atomic(&file, &utf16_file(&task_xml(spec)))
+                .map_err(|error| format!("{} could not be written: {error}", file.display()))?;
+            let task = self.task(spec.kind);
+            let what = format!("the task {task} could not be registered");
+            let made = step(call, &what, &["/Create", "/TN", &task, "/XML", path, "/F"]);
+            // One that stays does no harm: it holds no secret, and the next run writes over it.
+            let _ = std::fs::remove_file(&file);
+            made?;
+        }
+        self.earlier.as_deref().map_or(Ok(()), |earlier| remove(call, earlier))
+    }
+
+    /// Removes the set's tasks, each one that is there. The earlier task is not touched. One that cannot be removed
+    /// does not keep the next; Err names every such one.
+    pub(crate) fn unregister(&self, call: Call) -> Result<(), String> {
+        let failed: Vec<String> =
+            self.kinds.iter().filter_map(|&kind| remove(call, &self.task(kind)).err()).collect();
+        if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(failed.join("; "))
+        }
+    }
+
+    /// Asks Task Scheduler to start the task `kind`. Ok says that it took the request, not that the program runs.
+    pub(crate) fn start(&self, kind: TaskKind, call: Call) -> Result<(), RunError> {
+        let task = self.task(kind);
+        if !is_there(call, &task).map_err(RunError::Failed)? {
+            return Err(RunError::Missing);
+        }
+        step(call, &format!("the task {task} could not be started"), &["/Run", "/TN", &task]).map_err(RunError::Failed)
+    }
+}
+
+/// One run of schtasks.exe with these arguments. Err when it could not be started or did not end by itself.
+type Call<'a> = &'a dyn Fn(&[&str]) -> Result<Ended, String>;
+
+/// Whether Task Scheduler has the task `task`. schtasks.exe tells by its exit code alone, which does not say why.
+fn is_there(call: Call, task: &str) -> Result<bool, String> {
+    let ended = call(&["/Query", "/TN", task]).map_err(|error| format!("the task {task} was not looked up: {error}"))?;
+    Ok(ended.code == Some(0))
+}
+
+/// Removes the task `task` if it is there.
+fn remove(call: Call, task: &str) -> Result<(), String> {
+    if !is_there(call, task)? {
+        return Ok(());
+    }
+    step(call, &format!("the task {task} could not be removed"), &["/Delete", "/TN", task, "/F"])
+}
+
+/// One call that must succeed. Err begins with `what`.
+fn step(call: Call, what: &str, arguments: &[&str]) -> Result<(), String> {
+    let ended = call(arguments).map_err(|error| format!("{what}: {error}"))?;
+    match ended.code {
+        Some(0) => Ok(()),
+        Some(code) => Err(format!("{what}: schtasks.exe ended with code {code}: {}", ended.said)),
+        None => Err(format!("{what}: schtasks.exe ended without a code: {}", ended.said)),
+    }
+}
+
+/// What one task starts, and for whom. Def: the desktop app's shell, task 5. Use: `task_xml`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskSpec {
+    /// Which task it is.
+    pub kind: TaskKind,
+    /// The program, as a full Windows path.
+    pub program: PathBuf,
+    /// Its arguments, as the text of a command line.
+    pub arguments: String,
+    /// The SID (security identifier) of the user whose task it is, in its string form.
+    pub user_sid: String,
+}
+
+/// The task `spec` in the XML of Task Scheduler (Microsoft's MS-TSCH, part 2.5, version 1.2, which Windows knows since
+/// Vista). The order of the elements matters inside a trigger only, where the schema has a sequence. Both tasks run in
+/// the user's own session with the highest rights, on a battery too and without the usual end after three days. The
+/// engine's is the one `scripts/engine-task.ps1` registers: 30 seconds after sign-in, priority 7, one at a time. The
+/// app's has no trigger, priority 5, which is normal (Ruling SH-R5), and allows a second instance, which shows the
+/// window of the first (Ruling SH-R4). Def: the desktop app's shell, task 5. Use: `TaskSet::register`.
+pub fn task_xml(spec: &TaskSpec) -> String {
+    let program = spec.program.to_string_lossy();
+    // Not Path::parent, which knows no backslash on Linux and macOS.
+    let folder = xml_text(program.rsplit_once('\\').map_or("", |(folder, _)| folder));
+    let (program, arguments, user) = (xml_text(&program), xml_text(&spec.arguments), xml_text(&spec.user_sid));
+    let descriptor = xml_text(&task_sddl(&spec.user_sid));
+    let (trigger, instances, priority) = match spec.kind {
+        TaskKind::Engine => {
+            let at_sign_in = format!(
+                "<LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId><Delay>PT30S</Delay></LogonTrigger>"
+            );
+            (at_sign_in, "IgnoreNew", 7)
+        }
+        TaskKind::App => (String::new(), "Parallel", 5),
+    };
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\
+         <Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\
+         <RegistrationInfo><SecurityDescriptor>{descriptor}</SecurityDescriptor></RegistrationInfo>\
+         <Triggers>{trigger}</Triggers>\
+         <Principals><Principal id=\"Author\"><UserId>{user}</UserId>\
+         <LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>\
+         <Settings><MultipleInstancesPolicy>{instances}</MultipleInstancesPolicy>\
+         <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\
+         <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\
+         <ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>{priority}</Priority></Settings>\
+         <Actions Context=\"Author\"><Exec><Command>{program}</Command><Arguments>{arguments}</Arguments>\
+         <WorkingDirectory>{folder}</WorkingDirectory></Exec></Actions></Task>"
+    )
+}
+
+/// `text` as the text of an XML element.
+fn xml_text(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// `text` as a file in UTF-16, little-endian, that begins with the byte order mark, as schtasks.exe reads it.
+/// Def: the desktop app's shell, task 5. Use: `TaskSet::register`.
+pub fn utf16_file(text: &str) -> Vec<u8> {
+    std::iter::once(0xFEFF).chain(text.encode_utf16()).flat_map(u16::to_le_bytes).collect()
+}
+
+/// Refuses `program` when a program without raised rights could change it, or a folder above it up to, not including,
+/// the drive's root (Ruling SH-R13): it could then put its own in place and start that with the highest rights, without
+/// a question. Err names the file or folder.
+///
+/// Only a path that begins with a drive and a backslash is accepted, since of another the folders above it are not
+/// known. One with `%`, `$` or `/` is refused too: Task Scheduler puts the values of variables in place of `%NAME%`,
+/// and those a program of the user can set, and of `$(Arg0)`; and Windows takes `/` for a backslash.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn refuse_changeable(program: &Path, host: &dyn Host) -> Result<(), String> {
+    /// Where the first backslash is, the one of the drive's root.
+    const ROOT: usize = 2;
+    let plain = |path: &&str| {
+        matches!(path.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic())
+            && !path.contains(['%', '$', '/'])
+    };
+    let Some(mut path) = program.to_str().filter(plain) else {
+        return Err(format!("{} is not a plain path on a drive, so no task is made for it", program.display()));
+    };
+    loop {
+        if host.user_writable(Path::new(path)) {
+            return Err(format!("an ordinary program could change {path}, so no task is made for it (SH-R13)"));
+        }
+        match path.rfind('\\') {
+            Some(end) if end > ROOT => path = &path[..end],
+            _ => return Ok(()),
+        }
+    }
+}
+
+/// How a program ended, and what it said.
+#[derive(Debug)]
+pub(crate) struct Ended {
+    /// Its exit code; None when it ended without one.
+    pub(crate) code: Option<i32>,
+    /// What it wrote, as `one_line` makes it.
+    pub(crate) said: String,
+}
+
+/// Starts `spawn` through `guard` and waits for its end. Both its streams are read all the time, so it never waits on a
+/// full pipe. After `limit` it is ended, and that is an error, as is a program that does not start.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn run_to_end(guard: &dyn ProcessGuard, spawn: &Spawn, limit: Duration) -> Result<Ended, String> {
+    let name = spawn.program.file_name().unwrap_or_default().to_string_lossy();
+    let mut child = guard.spawn(spawn).map_err(|error| format!("{name} could not be started: {error}"))?;
+    let killer = child.killer();
+    let to_its_end = move || {
+        let errors = child.take_stderr();
+        let errors = std::thread::spawn(move || beginning(errors));
+        let output = beginning(child.take_stdout());
+        let said = one_line(&errors.join().unwrap_or_default(), &output);
+        child.wait().map(|code| Ended { code, said })
+    };
+    match within(limit, to_its_end) {
+        Some(ended) => ended.map_err(|error| format!("the end of {name} could not be read: {error}")),
+        None => {
+            let ended = if killer.kill().is_ok() { "was ended" } else { "could not be ended" };
+            Err(format!("{} and {ended}", did_not_answer(&name, limit)))
+        }
+    }
+}
+
+/// The first 4096 bytes of `stream`, which is read to its end.
+fn beginning(mut stream: Box<dyn Read + Send>) -> Vec<u8> {
+    let mut kept = Vec::new();
+    // An error ends the reading; what came before it is kept.
+    let _ = stream.by_ref().take(4096).read_to_end(&mut kept);
+    let _ = io::copy(&mut stream, &mut io::sink());
+    kept
+}
+
+/// What a program wrote to standard error and standard output, as one line of at most 300 UTF-16 units. A console
+/// program of Windows writes in the letters of its console, so only the plain ones are sure to be right.
+fn one_line(errors: &[u8], output: &[u8]) -> String {
+    let text = format!("{} {}", String::from_utf8_lossy(errors), String::from_utf8_lossy(output));
+    let gap = |letter: char| letter.is_whitespace() || letter.is_control();
+    let words: Vec<&str> = text.split(gap).filter(|word| !word.is_empty()).collect();
+    fit_units(&words.join(" "), 300)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::collections::BTreeSet;
+    use std::fs;
+    use std::io::{self, Read};
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use lazymkv_core::testsupport::Scratch;
+
+    use super::*;
+    use crate::fakes::{kill_handle, FakeHost};
+    use crate::process::tests::helper;
+    use crate::testutil::ci_factor;
+    use crate::{GuardedChild, KillHandle, ProcessGuard, Spawn, StdProcessGuard};
+
+    fn spec(kind: TaskKind, program: &str, arguments: &str) -> TaskSpec {
+        TaskSpec { kind, program: program.into(), arguments: arguments.into(), user_sid: "S-1-5-21-1".into() }
+    }
+
+    fn any() -> TaskSpec {
+        spec(TaskKind::App, r"C:\Program Files\lazymkv\bin\lazymkv.exe", "--elevated")
+    }
+
+    #[test]
+    fn the_engine_starts_at_sign_in_and_the_app_only_when_asked() {
+        let program = r"C:\Program Files\lazymkv\bin\lazymkv-engine.exe";
+        let engine = task_xml(&spec(TaskKind::Engine, program, "--no-window"));
+        for part in [
+            "<LogonTrigger><Enabled>true</Enabled><UserId>S-1-5-21-1</UserId><Delay>PT30S</Delay></LogonTrigger>",
+            "<LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel>",
+            "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>", "<Priority>7</Priority>",
+            "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>", "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>",
+            "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>",
+            "<WorkingDirectory>C:\\Program Files\\lazymkv\\bin</WorkingDirectory>"] {
+            assert!(engine.contains(part), "{part}");
+        }
+        let app = task_xml(&spec(TaskKind::App, r"C:\Program Files\lazymkv\bin\lazymkv.exe", "--elevated"));
+        assert!(!app.contains("LogonTrigger"));
+        assert!(app.contains("<MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>"));
+        assert!(app.contains("<Priority>5</Priority>"));
+    }
+
+    #[test]
+    fn a_task_can_be_started_but_not_changed_by_an_ordinary_program() {
+        let descriptor = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;S-1-5-21-1)";
+        assert!(task_xml(&any()).contains(&format!("<SecurityDescriptor>{descriptor}</SecurityDescriptor>")));
+    }
+
+    #[test]
+    fn a_folder_with_special_letters_is_written_safely() {
+        let xml = task_xml(&spec(TaskKind::App, r"C:\Zoé & <Söhne>\lazymkv.exe", "--elevated"));
+        assert!(xml.contains(r"<Command>C:\Zoé &amp; &lt;Söhne&gt;\lazymkv.exe</Command>"));
+        assert_eq!(utf16_file("é")[..], [0xFF, 0xFE, 0xE9, 0x00]);
+    }
+
+    /// Without these the app would end after three days, or when a laptop is unplugged.
+    #[test]
+    fn the_app_has_no_time_limit_and_runs_on_a_battery_too() {
+        let app = task_xml(&any());
+        for part in ["<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
+            "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>",
+            "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>",
+            "<Arguments>--elevated</Arguments>", "<RunLevel>HighestAvailable</RunLevel>"] {
+            assert!(app.contains(part), "{part}");
+        }
+    }
+
+    #[test]
+    fn everything_from_outside_is_escaped() {
+        let odd = TaskSpec { user_sid: "<a>".into(), ..spec(TaskKind::Engine, r"C:\R&D\x.exe", r#"--probe "a<b&c""#) };
+        let xml = task_xml(&odd);
+        assert!(xml.contains(r#"<Arguments>--probe "a&lt;b&amp;c"</Arguments>"#), "{xml}");
+        assert!(xml.contains(r"<WorkingDirectory>C:\R&amp;D</WorkingDirectory>"), "{xml}");
+        assert_eq!(xml.matches("&lt;a&gt;").count(), 3, "the trigger, the principal and the descriptor: {xml}");
+        assert!(!xml.contains("<a>"), "{xml}");
+    }
+
+    #[test]
+    fn the_parts_of_a_task_follow_one_another() {
+        let xml = task_xml(&any());
+        let parts = [r#"<?xml version="1.0" encoding="UTF-16"?><Task "#, "<RegistrationInfo>", "<Triggers>",
+            "<Principals>", "<Settings>", "<Actions ", "</Task>"];
+        let places: Vec<usize> = parts.iter().map(|part| xml.find(part).unwrap_or_else(|| panic!("{part}"))).collect();
+        assert_eq!(places[0], 0);
+        assert!(places.is_sorted(), "{places:?}");
+        assert!(xml.ends_with("</Task>"));
+    }
+
+    #[test]
+    fn the_release_has_both_tasks_and_replaces_the_earlier_one() {
+        let set = TaskSet::release();
+        assert_eq!((set.folder.as_str(), set.earlier.as_deref()), ("lazymkv", Some("lazymkv-engine")));
+        assert_eq!(set.kinds, [TaskKind::Engine, TaskKind::App]);
+    }
+
+    /// Ruling SH-R13.
+    #[test]
+    fn a_program_that_could_be_changed_is_refused_by_the_name_of_what_could_be() {
+        let program = Path::new(r"C:\Program Files\lazymkv\bin\lazymkv.exe");
+        let refusal = |writable: &str| {
+            let host = FakeHost::new("2026-12-27", 0);
+            host.set_writable(Path::new(writable));
+            refuse_changeable(program, &host)
+        };
+        for place in [r"C:\Program Files\lazymkv\bin\lazymkv.exe", r"C:\Program Files\lazymkv\bin",
+            r"C:\Program Files\lazymkv", r"C:\Program Files"] {
+            let error = refusal(place).unwrap_err();
+            assert!(error.starts_with(&format!("an ordinary program could change {place}, ")), "{error}");
+        }
+        // Not the drive's root, where Windows lets every user make a folder.
+        for elsewhere in [r"C:\", "C:", r"C:\Program Files\other"] {
+            assert_eq!(refusal(elsewhere), Ok(()), "{elsewhere}");
+        }
+    }
+
+    /// Only of a plain path is every folder above it known, and is what Task Scheduler starts what was checked.
+    #[test]
+    fn a_path_that_is_not_plain_is_refused() {
+        let host = FakeHost::new("2026-12-27", 0);
+        for odd in [r"bin\lazymkv.exe", r"\\server\share\lazymkv.exe", r"\\?\C:\bin\lazymkv.exe", "C:lazymkv.exe",
+            r"C:\a/b\lazymkv.exe", r"C:\%TEMP%\lazymkv.exe", r"C:\$(Arg0)\lazymkv.exe", ""] {
+            assert!(refuse_changeable(Path::new(odd), &host).is_err(), "{odd}");
+        }
+        assert_eq!(refuse_changeable(Path::new(r"d:\Zoé & Co (1)\lazymkv.exe"), &host), Ok(()));
+    }
+
+    /// Stands in for schtasks.exe: the tasks that are there, every call so far, and the calls that fail.
+    #[derive(Default)]
+    struct Scheduler {
+        tasks: RefCell<BTreeSet<String>>,
+        calls: RefCell<Vec<String>>,
+        /// A call that starts with one of these ends with code 1 and changes nothing.
+        refuses: Vec<&'static str>,
+        /// No call gets an answer.
+        silent: bool,
+    }
+
+    impl Scheduler {
+        fn with(tasks: &[&str]) -> Scheduler {
+            Scheduler { tasks: RefCell::new(tasks.iter().map(|task| task.to_string()).collect()), ..Default::default() }
+        }
+
+        fn refusing(self, refuses: &[&'static str]) -> Scheduler {
+            Scheduler { refuses: refuses.to_vec(), ..self }
+        }
+
+        fn call(&self, arguments: &[&str]) -> Result<Ended, String> {
+            let line = arguments.join(" ");
+            self.calls.borrow_mut().push(line.clone());
+            if self.silent {
+                return Err("no answer".into());
+            }
+            let mut tasks = self.tasks.borrow_mut();
+            let done = !self.refuses.iter().any(|refused| line.starts_with(refused))
+                && match *arguments {
+                    ["/Create", "/TN", name, "/XML", file, "/F"] => {
+                        assert!(fs::read(file).unwrap().starts_with(&[0xFF, 0xFE, b'<', 0]), "{file}");
+                        tasks.insert(name.to_string());
+                        true
+                    }
+                    ["/Query" | "/Run", "/TN", name] => tasks.contains(name),
+                    ["/Delete", "/TN", name, "/F"] => tasks.remove(name),
+                    _ => panic!("schtasks.exe does not know {line}"),
+                };
+            let (code, said) = if done { (0, "SUCCESS") } else { (1, "ERROR: no") };
+            Ok(Ended { code: Some(code), said: said.into() })
+        }
+
+        fn tasks(&self) -> Vec<String> {
+            self.tasks.borrow().iter().cloned().collect()
+        }
+    }
+
+    /// `TaskSet::release` registered with `scheduler`, and what is left in the folder for the XML files.
+    fn registered(scheduler: &Scheduler) -> (Result<(), String>, usize) {
+        let data = Scratch::new("tasks-xml");
+        let set = TaskSet::release();
+        let specs: Vec<TaskSpec> = set.kinds.iter().map(|&kind| TaskSpec { kind, ..any() }).collect();
+        let done = set.register(&specs, &data.0, &|arguments| scheduler.call(arguments));
+        (done, fs::read_dir(&data.0).unwrap().count())
+    }
+
+    const EARLIER: &str = "lazymkv-engine";
+    const BOTH: [&str; 2] = [r"lazymkv\app", r"lazymkv\engine"];
+
+    #[test]
+    fn both_tasks_are_made_and_the_earlier_one_goes_last() {
+        let scheduler = Scheduler::with(&[EARLIER, "another"]);
+        assert_eq!(registered(&scheduler), (Ok(()), 0));
+        assert_eq!(scheduler.tasks(), ["another", BOTH[0], BOTH[1]]);
+        let calls = scheduler.calls.borrow();
+        assert_eq!(calls.last().unwrap(), "/Delete /TN lazymkv-engine /F");
+        assert_eq!(calls.iter().filter(|call| call.starts_with("/Delete")).count(), 1);
+    }
+
+    #[test]
+    fn registering_again_without_an_earlier_task_is_fine() {
+        let scheduler = Scheduler::with(&BOTH);
+        assert_eq!(registered(&scheduler), (Ok(()), 0));
+        assert_eq!(scheduler.tasks(), BOTH);
+    }
+
+    /// Whichever step fails, one task starts an engine at sign-in: not none, and not two.
+    #[test]
+    fn a_task_that_cannot_be_made_leaves_the_earlier_one_as_the_only_engine() {
+        for (refused, name, left) in [
+            (r"/Create /TN lazymkv\app", BOTH[0], vec![EARLIER]),
+            (r"/Create /TN lazymkv\engine", BOTH[1], vec![EARLIER, BOTH[0]]),
+        ] {
+            let scheduler = Scheduler::with(&[EARLIER]).refusing(&[refused]);
+            let (done, files) = registered(&scheduler);
+            let error = format!("the task {name} could not be registered: schtasks.exe ended with code 1: ERROR: no");
+            assert_eq!(done, Err(error));
+            assert_eq!((scheduler.tasks(), files), (left.iter().map(|task| task.to_string()).collect(), 0));
+        }
+    }
+
+    #[test]
+    fn an_earlier_task_that_stays_is_an_error() {
+        let (done, _) = registered(&Scheduler::with(&[EARLIER]).refusing(&["/Delete"]));
+        assert!(done.unwrap_err().starts_with("the task lazymkv-engine could not be removed: "));
+    }
+
+    #[test]
+    fn an_xml_file_that_cannot_be_written_registers_nothing() {
+        let data = Scratch::new("tasks-no-folder");
+        let scheduler = Scheduler::default();
+        let missing = data.0.join("absent");
+        let done = TaskSet::release().register(&[any()], &missing, &|arguments| scheduler.call(arguments));
+        let file = missing.join("task-app.xml");
+        assert!(done.unwrap_err().starts_with(&format!("{} could not be written: ", file.display())));
+        assert!(scheduler.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn removing_takes_only_the_sets_own_tasks() {
+        let scheduler = Scheduler::with(&[EARLIER, BOTH[0], BOTH[1]]);
+        for _ in 0..2 {
+            assert_eq!(TaskSet::release().unregister(&|arguments| scheduler.call(arguments)), Ok(()));
+            assert_eq!(scheduler.tasks(), [EARLIER]);
+        }
+    }
+
+    #[test]
+    fn a_task_that_cannot_be_removed_does_not_keep_the_other() {
+        let scheduler = Scheduler::with(&BOTH).refusing(&[r"/Delete /TN lazymkv\engine"]);
+        let error = TaskSet::release().unregister(&|arguments| scheduler.call(arguments)).unwrap_err();
+        assert!(error.starts_with(r"the task lazymkv\engine could not be removed: "), "{error}");
+        assert_eq!(scheduler.tasks(), [BOTH[1]]);
+    }
+
+    #[test]
+    fn a_missing_task_is_told_from_one_that_does_not_start() {
+        let set = TaskSet::release();
+        let start = |scheduler: &Scheduler| set.start(TaskKind::App, &|arguments| scheduler.call(arguments));
+        assert_eq!(start(&Scheduler::with(&BOTH)), Ok(()));
+        assert_eq!(start(&Scheduler::with(&[BOTH[1]])), Err(RunError::Missing));
+        let refused = r"the task lazymkv\app could not be started: schtasks.exe ended with code 1: ERROR: no";
+        assert_eq!(start(&Scheduler::with(&BOTH).refusing(&["/Run"])), Err(RunError::Failed(refused.into())));
+    }
+
+    /// A schtasks.exe that gives no answer does not say that a task is missing.
+    #[test]
+    fn no_answer_is_a_failure_everywhere() {
+        let silent = Scheduler { silent: true, ..Scheduler::with(&BOTH) };
+        let set = TaskSet::release();
+        assert!(matches!(set.start(TaskKind::App, &|arguments| silent.call(arguments)), Err(RunError::Failed(_))));
+        assert!(set.unregister(&|arguments| silent.call(arguments)).is_err());
+        assert!(registered(&silent).0.is_err());
+    }
+
+    /// The longest wait for something that must happen.
+    fn limit() -> Duration {
+        Duration::from_secs(30) * ci_factor()
+    }
+
+    #[test]
+    fn a_program_that_writes_a_lot_is_read_to_its_end() {
+        let ended = run_to_end(&StdProcessGuard, &helper("flood"), limit()).unwrap();
+        assert_eq!(ended.code, Some(0));
+        assert!(ended.said.starts_with("eeee") && ended.said.ends_with('…'), "{}", ended.said);
+        assert_eq!(ended.said.encode_utf16().count(), 300);
+    }
+
+    #[test]
+    fn a_failure_gives_its_code_and_what_was_said() {
+        let spawn = Spawn { args: vec!["--no-such-option".into()], ..helper("echo") };
+        let ended = run_to_end(&StdProcessGuard, &spawn, limit()).unwrap();
+        assert_ne!(ended.code, Some(0));
+        assert!(ended.said.contains("no-such-option"), "{}", ended.said);
+        let absent = Spawn { program: PathBuf::from("lazymkv-no-such-program"), ..Spawn::default() };
+        let error = run_to_end(&StdProcessGuard, &absent, limit()).unwrap_err();
+        assert!(error.starts_with("lazymkv-no-such-program could not be started: "), "{error}");
+    }
+
+    #[test]
+    fn what_was_said_becomes_one_short_line_whatever_the_letters() {
+        assert_eq!(one_line(b"ERROR: \x82t\x82 \r\n\r\n", b"\0 more\t text \n"), "ERROR: \u{fffd}t\u{fffd} more text");
+        assert_eq!(one_line(b"", b""), "");
+    }
+
+    /// A child that ends only when it is killed.
+    struct Stuck(Arc<AtomicBool>);
+
+    impl ProcessGuard for Stuck {
+        fn spawn(&self, _: &Spawn) -> io::Result<Box<dyn GuardedChild>> {
+            Ok(Box::new(Stuck(Arc::clone(&self.0))))
+        }
+    }
+
+    impl GuardedChild for Stuck {
+        fn take_stdout(&mut self) -> Box<dyn Read + Send> {
+            Box::new(io::empty())
+        }
+
+        fn take_stderr(&mut self) -> Box<dyn Read + Send> {
+            Box::new(io::empty())
+        }
+
+        fn killer(&self) -> KillHandle {
+            let killed = Arc::clone(&self.0);
+            kill_handle(move || {
+                killed.store(true, Ordering::SeqCst);
+                Ok(())
+            })
+        }
+
+        fn wait(&mut self) -> io::Result<Option<i32>> {
+            while !self.0.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(Some(1))
+        }
+    }
+
+    #[test]
+    fn a_program_that_does_not_end_is_ended() {
+        let killed = Arc::new(AtomicBool::new(false));
+        let spawn = Spawn { program: PathBuf::from("stuck.exe"), ..Spawn::default() };
+        let error = run_to_end(&Stuck(Arc::clone(&killed)), &spawn, Duration::from_millis(100)).unwrap_err();
+        assert_eq!(error, "stuck.exe did not answer within 0.1 s and was ended");
+        assert!(killed.load(Ordering::SeqCst));
+    }
+}

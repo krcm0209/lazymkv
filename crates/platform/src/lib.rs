@@ -54,6 +54,13 @@ pub mod look;
 /// the same, task 9.
 pub mod links;
 
+/// The app's two tasks in Task Scheduler (its design, part 7.1; Ruling SH-R13): what is written into them, the order of
+/// the steps that make, remove and start them, and the check of the programs they start, compiled and tested on every
+/// system. `win::SchTasks` does it with Windows' schtasks.exe. Def: the desktop app's shell, task 5. Use: the same,
+/// task 9.
+pub mod tasks;
+pub use tasks::{RunError, TaskKind, TaskSet, TaskSpec};
+
 /// The command line and the environment block of a Windows process start, compiled and tested on every system (SC-2).
 /// `win::user_start` passes them to `CreateProcessW`. Def: the engine step's task 3.
 pub mod cmdline;
@@ -472,13 +479,18 @@ pub trait IpcConnector {
     fn connect(&self) -> Result<IpcStream, ConnectError>;
 }
 
-/// Registers the engine to start at sign-in (spec 4.3, design part 4.2). Declared only in this pull request; the
-/// Windows implementation is phase 5's. Def: T8. Use: phase 5.
+/// The tasks that start the engine at sign-in and the desktop app with raised rights (spec 4.3, design part 4.2; the
+/// desktop app's design, part 7.1). `win::SchTasks` is the real one, `fakes::FakeAutostart` keeps what it was asked.
+/// The texts of its errors are technical details; the app puts its own sentence before them.
+/// Def: T8; the desktop app's shell, task 5. Use: the same, task 9.
 pub trait Autostart {
-    /// Registers the engine to start at sign-in.
+    /// Registers the tasks, in place of those that are there, which needs raised rights.
     fn install(&self) -> Result<(), String>;
-    /// Removes the registration.
+    /// Removes the tasks, which needs raised rights. Ok also when they are not there.
     fn remove(&self) -> Result<(), String>;
+    /// Starts the task `kind` now, which any program of the user may do. Ok says that the start was accepted, not that
+    /// the program runs.
+    fn run(&self, kind: TaskKind) -> Result<(), RunError>;
 }
 
 /// What the engine asks of the machine it runs on (spec 4.3, design part 4.2): the clock, the calendar date and the

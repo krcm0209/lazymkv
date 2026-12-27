@@ -38,6 +38,14 @@ pub fn show_event_sddl(owner_sid: &str) -> String {
     format!("O:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;{SHOW_EVENT_RIGHTS:#x};;;{owner_sid})S:(ML;;NW;;;ME)")
 }
 
+/// The descriptor of a task in Task Scheduler (the desktop app's design, part 7.1): full access for SYSTEM and
+/// Administrators; `owner_sid`, whose programs without raised rights start the app through its task, may read and start
+/// it, but not change or remove it, since it starts a program with the highest rights.
+/// Def: the desktop app's shell, task 5. Use: `tasks::task_xml`.
+pub fn task_sddl(owner_sid: &str) -> String {
+    format!("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;{owner_sid})")
+}
+
 /// The data folder's access list: protected from the parent's, inherited by everything below, full control for
 /// SYSTEM and Administrators, read for `reader_sid` (design part 3.5, Ruling W6). Def: T3-2. Use: T3-3, T3-24.
 pub fn folder_sddl(reader_sid: &str) -> String {
