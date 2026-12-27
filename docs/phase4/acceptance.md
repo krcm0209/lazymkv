@@ -524,7 +524,8 @@ on 2026-12-27. Nothing of the later work is built in this pull request.
   that TheDiscDB does not know would be held as unknown. Of 13 disc-name files in the owner's recordings, 3 carry the
   phrase. The choice: leave it; or have the cleaning drop such a phrase and the sign; or search with the volume label
   when the first name finds nothing. Recommended: the cleaning, as a small later change with its test first. The owner's
-  ruling (2026-12-25, "All six (Recommended)"): the cleaning, as later work with its test first.
+  ruling (2026-12-25, "All six (Recommended)"): the cleaning, as later work with its test first. Done since as the first
+  part of PU-14: `docs/phase6/untidy-disc-names.md`.
 
 - **F16. A first plan with another show remembered took TheDiscDB's episode names (a fault; fixed after this pull
   request, with its tests first).**
@@ -646,8 +647,8 @@ Since 2026-12-27 the main design gives these a place (its section 16): F1 (PU-9)
   a job's titles (F1). **In that app:** each answer word says what it does (F8).
 - **Not tied to a phase,** each a small change with its test first: a separator in a two-episode file's name (F6); a
   change after filing files only the titles whose result differs (F9); each stopped run of the index guard keeps its
-  output (F14); the disc-name cleaning drops a trailing format phrase and its trademark sign (F15). Also the design's
-  "no phase yet" items (part 18). F16 was on this list and is done: a test showed the fault, and it is fixed.
+  output (F14). Also the design's "no phase yet" items (part 18). F15 was on this list and is done
+  (`docs/phase6/untidy-disc-names.md`). F16 was too: a test showed the fault, and it is fixed.
 
 ## Tests
 
