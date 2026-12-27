@@ -23,7 +23,7 @@ use serde::Deserialize;
 const EXIT_REFUSED: u8 = 64;
 /// The exit code of the stand-in for a menu file it cannot read, or a fault it does not know.
 const EXIT_BAD_MENU: u8 = 65;
-/// The exit code of the second form for a folder that is not in its place.
+/// The exit code of the second form for the free-space floor (the `refuse` fault).
 const EXIT_FOLDERS: u8 = 65;
 /// The exit code for a link that cannot be made, so that a test can skip.
 const EXIT_NO_LINK: u8 = 77;
@@ -500,11 +500,13 @@ fn session_run(args: &[String], launch: &Launch, menu: &Menu, shape: Shape) -> R
         line(u32::from(rc), cause, extra, 0.0, 0)
     };
     if fault == Some("refuse") {
+        // In the second form, room is refused by the launcher's free-space floor.
+        let (rc, cause) = if v2 { (EXIT_FOLDERS, "folders") } else { (EXIT_REFUSED, "refused") };
         match form {
-            Form::LastLine => println!("{}", stopped(EXIT_REFUSED, "refused", " reason=space")),
+            Form::LastLine => println!("{}", stopped(rc, cause, " reason=space")),
             Form::ExitCode => eprintln!("sbrun: refused"),
         }
-        return Ok(EXIT_REFUSED);
+        return Ok(rc);
     }
     let session = Path::new(&launch.session);
     let script = match fs::read_to_string(session.join("script.txt")) {
@@ -567,6 +569,8 @@ fn session_run(args: &[String], launch: &Launch, menu: &Menu, shape: Shape) -> R
         Some("exit3") => (3, 0),
         Some("left") => (0, 1),
         Some("late-setup") => (70, 0),
+        // The grants could not be taken away after the program ended: the launcher's own failure.
+        Some("revoke") if v2 => (70, 0),
         _ => (0, 0),
     };
     match form {
@@ -593,11 +597,13 @@ fn end_line(rc: u32, fault: Option<&str>, left: u32) -> String {
     let line = match fault {
         // The program never started.
         Some("late-setup") => result_line(rc, "setup", " call=CreateProcessAsUserW error=267", 0.0, left),
+        // The program's own code is kept, with the word that it ran.
+        Some("revoke") => result_line(rc, "setup", "", 1.0, left),
         _ => result_line(rc, "exit", "", 1.0, left),
     };
     let words = match fault {
         Some("test-build") => " left_out=token",
-        Some("revoke") => " revoke=failed",
+        Some("revoke") => " program_rc=0 ran=1 revoke=failed",
         _ => "",
     };
     format!("{line}{words} station=new")
@@ -747,20 +753,21 @@ fn check_places(call: &LaunchV2) -> Result<(), &'static str> {
 
 /// Runs the made-up session of a launch of the second form and returns the exit code.
 fn run_v2(args: &[String]) -> Result<u8, String> {
-    let refused = |rc: u8, cause: &str, word: &str| {
-        println!("{}", result_line(u32::from(rc), cause, &format!(" reason={word}"), 0.0, 0));
-        Ok(rc)
+    let refused = |word: &str| {
+        let extra = format!(" reason={word}");
+        println!("{}", result_line(u32::from(EXIT_REFUSED), "refused", &extra, 0.0, 0));
+        Ok(EXIT_REFUSED)
     };
     let call = match parse_v2(args) {
         Ok(call) => call,
-        Err(word) => return refused(EXIT_REFUSED, "refused", word),
+        Err(word) => return refused(word),
     };
     if call.work.is_dir() && called(&call.work, "launch")?.1 {
         println!("{}", result_line(70, "setup", " call=busy error=32", 0.0, 0));
         return Ok(70);
     }
     if let Err(word) = check_places(&call) {
-        return refused(EXIT_FOLDERS, "folders", word);
+        return refused(word);
     }
     let session = Path::new(&call.launch.session);
     let made = !session.exists();

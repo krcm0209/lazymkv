@@ -511,7 +511,7 @@ fn busy_first_answers_busy_that_many_times() {
 }
 
 #[test]
-fn a_folder_outside_its_place_is_refused_with_65() {
+fn a_folder_outside_its_place_is_refused_with_64() {
     let m = runtime_v2("fake-v2-folders");
     let good = V2::new(&m, "s1");
     let disc = m.root().join("disc");
@@ -519,8 +519,8 @@ fn a_folder_outside_its_place_is_refused_with_65() {
     let refused = |word: &str, change: &dyn Fn(&mut V2)| {
         let mut run = V2::new(&m, "s1");
         change(&mut run);
-        let line = format!("SBRUN rc=65 cause=folders reason={word} seconds=0.0 peak_mb=0 left=0");
-        assert_eq!(answer(&launch(&m, &run.args())), said(65, &line), "{:?}", run.args());
+        let line = format!("SBRUN rc=64 cause=refused reason={word} seconds=0.0 peak_mb=0 left=0");
+        assert_eq!(answer(&launch(&m, &run.args())), said(64, &line), "{:?}", run.args());
     };
     refused("outside", &|run| run.disc = disc.clone());
     refused("outside", &|run| run.disc = m.root().join("run").join("d01"));
@@ -571,16 +571,22 @@ fn faulty_v2(tag: &str, fault: &str) -> (MenuRoot, V2, Output) {
 fn the_v2_form_has_its_own_faults_and_keeps_the_others() {
     let end = "seconds=1.0 peak_mb=1 left=0";
     for (fault, code, line) in [
-        ("revoke", 0, format!("SBRUN rc=0 cause=exit {end} revoke=failed station=new")),
         ("test-build", 0, format!("SBRUN rc=0 cause=exit {end} left_out=token station=new")),
         ("left", 0, "SBRUN rc=0 cause=exit seconds=1.0 peak_mb=1 left=1 station=new".to_string()),
         ("jvm", 66, format!("SBRUN rc=66 cause=exit {end} station=new")),
         ("busy", 70, "SBRUN rc=70 cause=setup call=busy error=32 seconds=0.0 peak_mb=0 left=0".to_string()),
-        ("refuse", 64, "SBRUN rc=64 cause=refused reason=space seconds=0.0 peak_mb=0 left=0".to_string()),
+        ("refuse", 65, "SBRUN rc=65 cause=folders reason=space seconds=0.0 peak_mb=0 left=0".to_string()),
     ] {
         let (_m, _run, output) = faulty_v2(&format!("fake-v2-{fault}"), fault);
         assert_eq!(answer(&output), said(code, &line), "{fault}");
     }
+
+    let (_m, run, output) = faulty_v2("fake-v2-revoke", "revoke");
+    let line = "SBRUN rc=70 cause=setup seconds=1.0 peak_mb=1 left=0 program_rc=0 ran=1 revoke=failed station=new";
+    assert_eq!(answer(&output), said(70, line));
+    let log = lazymkv_core::menu::log::parse(&fs::read(run.session.join("log.txt")).unwrap());
+    assert!(lazymkv_core::menu::log::effect_of(&log).is_ok());
+    assert!(run.session.join("a1.ppm").is_file() && run.session.join("stdout.txt").is_file());
 
     let (_m, run, output) = faulty_v2("fake-v2-late", "late-setup");
     let line = "SBRUN rc=70 cause=setup call=CreateProcessAsUserW error=267 seconds=0.0 peak_mb=0 left=0 station=new";
