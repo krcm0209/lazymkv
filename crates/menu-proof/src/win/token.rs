@@ -1,5 +1,6 @@
-//! What the process itself holds and is: its token, an environment variable, the handles it was started with, its
-//! standard input, its mitigation policies, and a wait.
+//! What the process itself holds and is: its token and the identities in it, one privilege switched on for a moment, an
+//! environment variable, the working folder, the handles it was started with, its standard input, its mitigation
+//! policies, and a wait.
 
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
@@ -7,13 +8,17 @@ use std::ptr::{null, null_mut};
 use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation, ProcessHandleInformation};
 use windows_sys::Win32::Foundation::{
     ERROR_BROKEN_PIPE, ERROR_ENVVAR_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_DATA, ERROR_INVALID_HANDLE,
-    ERROR_INVALID_SID, HANDLE, INVALID_HANDLE_VALUE, STATUS_INFO_LENGTH_MISMATCH, STATUS_NO_MEMORY, UNICODE_STRING,
+    ERROR_INVALID_SID, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE, LUID, STATUS_INFO_LENGTH_MISMATCH,
+    STATUS_NO_MEMORY, UNICODE_STRING,
 };
 use windows_sys::Win32::Security::{
-    CreateWellKnownSid, EqualSid, GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation,
-    TokenCapabilities, TokenGroups, TokenIntegrityLevel, TokenIsAppContainer, TokenIsLessPrivilegedAppContainer,
-    TokenPrivileges, TokenSecurityAttributes, WinBuiltinAdministratorsSid, SECURITY_MAX_SID_SIZE, SID_AND_ATTRIBUTES,
-    TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_PRIVILEGES, TOKEN_QUERY,
+    AdjustTokenPrivileges, CopySid, CreateWellKnownSid, EqualSid, GetSidSubAuthority, GetSidSubAuthorityCount,
+    GetTokenInformation, LookupPrivilegeValueW, TokenAppContainerSid, TokenCapabilities, TokenGroups,
+    TokenIntegrityLevel, TokenIsAppContainer, TokenIsLessPrivilegedAppContainer, TokenPrivileges,
+    TokenSecurityAttributes, TokenUser, WinBuiltinAdministratorsSid, WinCreatorOwnerRightsSid, LUID_AND_ATTRIBUTES,
+    PSID, SECURITY_APP_PACKAGE_AUTHORITY, SECURITY_MAX_SID_SIZE, SE_PRIVILEGE_ENABLED, SE_TAKE_OWNERSHIP_NAME,
+    SID_AND_ATTRIBUTES, TOKEN_ACCESS_MASK, TOKEN_ADJUST_PRIVILEGES, TOKEN_APPCONTAINER_INFORMATION, TOKEN_GROUPS,
+    TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER, WELL_KNOWN_SID_TYPE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, GetFileInformationByHandle, GetFileType, GetFinalPathNameByHandleW, ReadFile,
@@ -24,14 +29,16 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::Environment::{GetCurrentDirectoryW, GetEnvironmentVariableW};
 use windows_sys::Win32::System::JobObjects::IsProcessInJob;
-use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
+use windows_sys::Win32::System::SystemServices::{
+    SECURITY_APP_PACKAGE_BASE_RID, SECURITY_BUILTIN_PACKAGE_ANY_RESTRICTED_PACKAGE, SE_GROUP_ENABLED, SID_REVISION,
+};
 use windows_sys::Win32::System::Threading::{
     GetProcessMitigationPolicy, OpenProcessToken, ProcessChildProcessPolicy, ProcessExtensionPointDisablePolicy,
     ProcessImageLoadPolicy, ProcessStrictHandleCheckPolicy, PROCESS_BASIC_INFORMATION, PROCESS_MITIGATION_POLICY,
 };
 
 use super::{clear_error, last_error, now_ms, or, same_ignoring_case, sleep_ms, this_process, until_nul, z, zs, Handle};
-use crate::probe::Report;
+use crate::probe::{Report, Who};
 
 /// `spin SECONDS`: wait, 250 ms at a time.
 pub(crate) fn spin(seconds: u64) -> Report {
@@ -73,10 +80,31 @@ pub(crate) fn stdin() -> Report {
     Report::ok(Some(n))
 }
 
+/// The longest value or working folder read, in units.
+const UNITS: u32 = 32768;
+
+/// The process's working folder, without a backslash at its end unless it is a drive's root; the error code on
+/// failure.
+pub(super) fn working_folder() -> Result<Vec<u16>, u32> {
+    let mut cwd = vec![0u16; UNITS as usize];
+    // SAFETY: `cwd` holds UNITS units.
+    let c = unsafe { GetCurrentDirectoryW(UNITS, cwd.as_mut_ptr()) };
+    if c == 0 {
+        return Err(last_error());
+    }
+    if c >= UNITS {
+        return Err(ERROR_INSUFFICIENT_BUFFER);
+    }
+    cwd.truncate(c as usize);
+    while cwd.len() > 3 && cwd.last() == Some(&u16::from(b'\\')) {
+        cwd.pop();
+    }
+    Ok(cwd)
+}
+
 /// `env NAME`: the value's length (never the value) and whether it is the working folder or below it, letters A to Z
 /// compared without their case.
 pub(crate) fn env(name: &[u16]) -> Report {
-    const UNITS: u32 = 32768;
     let name = z(name);
     let mut value = vec![0u16; UNITS as usize];
     clear_error();
@@ -88,21 +116,12 @@ pub(crate) fn env(name: &[u16]) -> Report {
     if n >= UNITS {
         return Report::fail(ERROR_INSUFFICIENT_BUFFER);
     }
-    let mut cwd = vec![0u16; UNITS as usize];
-    // SAFETY: `cwd` holds UNITS units.
-    let c = unsafe { GetCurrentDirectoryW(UNITS, cwd.as_mut_ptr()) };
-    if c == 0 {
-        return Report::fail(last_error());
-    }
-    if c >= UNITS {
-        return Report::fail(ERROR_INSUFFICIENT_BUFFER);
-    }
+    let cwd = match working_folder() {
+        Ok(c) => c,
+        Err(e) => return Report::fail(e),
+    };
     let value = until_nul(&value);
-    let mut cwd = until_nul(&cwd);
-    while cwd.len() > 3 && cwd.last() == Some(&u16::from(b'\\')) {
-        cwd = cwd.get(..cwd.len() - 1).unwrap_or(cwd);
-    }
-    let inside = value.get(..cwd.len()).is_some_and(|head| same_ignoring_case(head, cwd))
+    let inside = value.get(..cwd.len()).is_some_and(|head| same_ignoring_case(head, &cwd))
         && matches!(value.get(cwd.len()), None | Some(&0x5C));
     Report::ok_with(Some(i64::from(n)), format!("inside={}", u8::from(inside)))
 }
@@ -117,7 +136,7 @@ struct WorkingFolder {
 const PATH_UNITS: u32 = 260 * 4;
 
 /// The final path of `h`, empty when it cannot be read.
-fn final_path(h: HANDLE) -> Vec<u16> {
+pub(super) fn final_path(h: HANDLE) -> Vec<u16> {
     let mut buf = vec![0u16; PATH_UNITS as usize];
     let flags = FILE_NAME_NORMALIZED | VOLUME_NAME_DOS;
     // SAFETY: `h` is a handle value (an invalid one only fails); `buf` holds PATH_UNITS units.
@@ -130,7 +149,7 @@ fn final_path(h: HANDLE) -> Vec<u16> {
 }
 
 /// The identity of the file or folder behind `h`, when the handle may be read.
-fn identity(h: HANDLE) -> Option<BY_HANDLE_FILE_INFORMATION> {
+pub(super) fn identity(h: HANDLE) -> Option<BY_HANDLE_FILE_INFORMATION> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: `h` is a handle value (an invalid one only fails); `info` receives the answer.
     (unsafe { GetFileInformationByHandle(h, &mut info) } != 0).then_some(info)
@@ -584,14 +603,150 @@ fn integrity(token: &Handle) -> Result<&'static str, u32> {
     })
 }
 
-/// Whether the token holds Administrators enabled.
-fn admin(token: &Handle) -> Result<bool, u32> {
-    let mut sid = [0u8; SECURITY_MAX_SID_SIZE as usize];
+/// The parts of the longest identity, as 32-bit words.
+const SID_WORDS: usize = SECURITY_MAX_SID_SIZE as usize / 4;
+
+/// An identity (a SID) in memory of its own, aligned as a call wants it. Always a whole, valid one; never printed.
+#[derive(Clone, Copy)]
+pub(super) struct Sid([u32; SID_WORDS]);
+
+impl Sid {
+    /// A copy of the identity at `sid`.
+    ///
+    /// # Safety
+    /// `sid` points at a valid identity.
+    unsafe fn copy(sid: PSID) -> Result<Sid, u32> {
+        let mut words = [0u32; SID_WORDS];
+        // SAFETY: `words` holds the length passed; `sid` is valid by the caller's contract.
+        if unsafe { CopySid(SECURITY_MAX_SID_SIZE, words.as_mut_ptr().cast(), sid) } == 0 {
+            return Err(last_error());
+        }
+        Ok(Sid(words))
+    }
+
+    /// The identity for a call that only reads it.
+    pub(super) fn raw(&self) -> PSID {
+        self.0.as_ptr().cast_mut().cast()
+    }
+
+    /// The words in use: the revision, the count of parts and the authority in two, then the parts.
+    pub(super) fn words(&self) -> &[u32] {
+        let [_, parts, _, _] = self.0[0].to_ne_bytes();
+        self.0.get(..2 + usize::from(parts)).unwrap_or(&self.0)
+    }
+}
+
+/// One of the identities Windows makes by a number; the error code on failure.
+pub(super) fn well_known(which: WELL_KNOWN_SID_TYPE) -> Result<Sid, u32> {
+    let mut words = [0u32; SID_WORDS];
     let mut len = SECURITY_MAX_SID_SIZE;
-    // SAFETY: `sid` holds `len` bytes and receives the identity; no domain is passed.
-    if unsafe { CreateWellKnownSid(WinBuiltinAdministratorsSid, null_mut(), sid.as_mut_ptr().cast(), &mut len) } == 0 {
+    // SAFETY: `words` holds `len` bytes and receives the identity; no domain is passed.
+    if unsafe { CreateWellKnownSid(which, null_mut(), words.as_mut_ptr().cast(), &mut len) } == 0 {
         return Err(last_error());
     }
+    Ok(Sid(words))
+}
+
+/// All restricted packages, `S-1-15-2-2`, which `CreateWellKnownSid` has no number for.
+fn restricted_packages() -> Sid {
+    let parts = [SECURITY_APP_PACKAGE_BASE_RID as u32, SECURITY_BUILTIN_PACKAGE_ANY_RESTRICTED_PACKAGE as u32];
+    let [a, b, c, d, e, f] = SECURITY_APP_PACKAGE_AUTHORITY.Value;
+    let mut words = [0u32; SID_WORDS];
+    words[0] = u32::from_ne_bytes([SID_REVISION as u8, parts.len() as u8, a, b]);
+    words[1] = u32::from_ne_bytes([c, d, e, f]);
+    words[2..4].copy_from_slice(&parts);
+    Sid(words)
+}
+
+/// The identities a made access list may name: the user and the container of the process's own token, and two that are
+/// the same everywhere.
+pub(super) struct Identities {
+    user: Sid,
+    container: Option<Sid>,
+    restricted_packages: Sid,
+    owner_rights: Sid,
+}
+
+impl Identities {
+    pub(super) fn of(&self, who: Who) -> Option<&Sid> {
+        match who {
+            Who::User => Some(&self.user),
+            Who::Container => self.container.as_ref(),
+            Who::RestrictedPackages => Some(&self.restricted_packages),
+            Who::OwnerRights => Some(&self.owner_rights),
+        }
+    }
+}
+
+/// The identities, the first two read from the process's own token; the error code on failure.
+pub(super) fn identities() -> Result<Identities, u32> {
+    let token = own_token(TOKEN_QUERY)?;
+    let user = info(&token, TokenUser)?;
+    // SAFETY: the buffer holds a TOKEN_USER.
+    let sid = unsafe { (*user.ptr().cast::<TOKEN_USER>()).User.Sid };
+    // SAFETY: the token's user is a valid identity inside the buffer, which `user` keeps.
+    let user = unsafe { Sid::copy(sid) }?;
+    // an ordinary token has no container and is not asked
+    let container = if flag(&token, TokenIsAppContainer)? != 0 {
+        let info = info(&token, TokenAppContainerSid)?;
+        // SAFETY: the buffer holds a TOKEN_APPCONTAINER_INFORMATION.
+        let sid = unsafe { (*info.ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>()).TokenAppContainer };
+        if sid.is_null() {
+            return Err(ERROR_INVALID_SID);
+        }
+        // SAFETY: not null, so the container's identity, valid and inside the buffer, which `info` keeps.
+        Some(unsafe { Sid::copy(sid) }?)
+    } else {
+        None
+    };
+    let owner_rights = well_known(WinCreatorOwnerRightsSid)?;
+    Ok(Identities { user, container, restricted_packages: restricted_packages(), owner_rights })
+}
+
+/// The privilege to take the ownership of any object, switched on in the process's own token; put back as it was when
+/// dropped. A token holds it only when the program was started raised: this asks for no rights the program lacks.
+pub(super) struct TakeOwnership {
+    token: Handle,
+    before: TOKEN_PRIVILEGES,
+}
+
+impl TakeOwnership {
+    pub(super) fn on() -> Result<TakeOwnership, u32> {
+        let token = own_token(TOKEN_QUERY | TOKEN_ADJUST_PRIVILEGES)?;
+        let mut which = LUID::default();
+        // SAFETY: the name is a NUL-terminated constant; a null system means this one; `which` receives the number.
+        if unsafe { LookupPrivilegeValueW(null(), SE_TAKE_OWNERSHIP_NAME, &mut which) } == 0 {
+            return Err(last_error());
+        }
+        let on = LUID_AND_ATTRIBUTES { Luid: which, Attributes: SE_PRIVILEGE_ENABLED };
+        let want = TOKEN_PRIVILEGES { PrivilegeCount: 1, Privileges: [on] };
+        let mut before = TOKEN_PRIVILEGES::default();
+        let mut got = 0u32;
+        let len = std::mem::size_of::<TOKEN_PRIVILEGES>() as u32;
+        clear_error();
+        // SAFETY: the token is open with both rights; `want` names one privilege; `before` holds the `len` bytes
+        // passed, room for the one privilege's state; `got` receives its length.
+        let ok = unsafe { AdjustTokenPrivileges(token.raw(), 0, &want, len, &mut before, &mut got) };
+        // the call also succeeds when the token does not hold the privilege, and says so with an error code
+        let e = last_error();
+        if ok == 0 || e != ERROR_SUCCESS {
+            return Err(or(e, ERROR_INVALID_DATA));
+        }
+        Ok(TakeOwnership { token, before })
+    }
+}
+
+impl Drop for TakeOwnership {
+    fn drop(&mut self) {
+        // SAFETY: the token is open with the right to adjust; `before` is the state the first call gave (no privilege
+        // at all when it was on already); nothing is asked back. A failure leaves nothing to undo.
+        unsafe { AdjustTokenPrivileges(self.token.raw(), 0, &self.before, 0, null_mut(), null_mut()) };
+    }
+}
+
+/// Whether the token holds Administrators enabled.
+fn admin(token: &Handle) -> Result<bool, u32> {
+    let sid = well_known(WinBuiltinAdministratorsSid)?;
     let info = info(token, TokenGroups)?;
     let groups = info.ptr().cast::<TOKEN_GROUPS>();
     // SAFETY: the buffer holds a TOKEN_GROUPS.
@@ -603,7 +758,7 @@ fn admin(token: &Handle) -> Result<bool, u32> {
         // SAFETY: the buffer holds `count` SID_AND_ATTRIBUTES from `first`.
         let group = unsafe { &*first.add(i) };
         // SAFETY: both identities are valid: one in the token's information, one made above.
-        let same = unsafe { EqualSid(group.Sid, sid.as_mut_ptr().cast()) } != 0;
+        let same = unsafe { EqualSid(group.Sid, sid.raw()) } != 0;
         if same && group.Attributes & SE_GROUP_ENABLED as u32 != 0 {
             enabled = true;
         }
@@ -611,11 +766,11 @@ fn admin(token: &Handle) -> Result<bool, u32> {
     Ok(enabled)
 }
 
-/// The process's own token, open for queries; the error code on failure.
-fn own_token() -> Result<Handle, u32> {
+/// The process's own token, open for `access`; the error code on failure.
+pub(super) fn own_token(access: TOKEN_ACCESS_MASK) -> Result<Handle, u32> {
     let mut raw: HANDLE = null_mut();
     // SAFETY: the pseudo-handle names this process; `raw` receives the token.
-    if unsafe { OpenProcessToken(this_process(), TOKEN_QUERY, &mut raw) } == 0 {
+    if unsafe { OpenProcessToken(this_process(), access, &mut raw) } == 0 {
         return Err(last_error());
     }
     // SAFETY: the token OpenProcessToken returned is this function's alone.
@@ -632,7 +787,7 @@ fn in_a_job() -> Option<bool> {
 /// The line `mark` writes: the first two facts as `token` finds them, and whether the process is in a job. A fact
 /// that cannot be found does not keep the others from being told.
 pub(crate) fn mark_line() -> String {
-    let token = own_token().ok();
+    let token = own_token(TOKEN_QUERY).ok();
     let appcontainer = token.as_ref().and_then(|t| flag(t, TokenIsAppContainer).ok()).map(|v| v != 0);
     let integrity = token.as_ref().and_then(|t| integrity(t).ok());
     crate::probe::mark_line(appcontainer, integrity, in_a_job())
@@ -643,7 +798,7 @@ pub(crate) fn mark_line() -> String {
 /// q=open|appc|integrity|caps|privs|admin` (refused for access denied, as the trial's said).
 pub(crate) fn token() -> Report {
     let failed = |e: u32, which: &str| Report::fail_with(e, format!("q={which}"));
-    let token = match own_token() {
+    let token = match own_token(TOKEN_QUERY) {
         Ok(t) => t,
         Err(e) => return failed(e, "open"),
     };

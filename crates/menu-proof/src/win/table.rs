@@ -14,7 +14,8 @@ use super::reg::Key;
 use super::{this_process, until_nul, zs, Handle};
 use crate::probe::Hive;
 
-/// Whether the table's own token is raised (`TokenElevation`); None when it cannot be read.
+/// Whether the process's own token is raised (`TokenElevation`): the table's, and the probe's for `clear`. None when it
+/// cannot be read.
 pub(crate) fn elevated() -> Option<bool> {
     let mut raw: HANDLE = null_mut();
     // SAFETY: the process pseudo-handle needs no closing; `raw` receives a new token handle, owned at once below.

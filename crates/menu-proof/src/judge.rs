@@ -588,7 +588,13 @@ fn judge_row(row: &Row, parts: &Parts, ctx: &Ctx) -> (String, String, Status) {
     };
     let status = match k {
         Kind::Setup | Kind::Unraised | Kind::InfoFrom => unreachable_kind(),
-        Kind::Info => Report,
+        Kind::Info => {
+            if row.step("maker").is_some() {
+                // a failed making must not look like a refusal of what it made
+                ctok = format!("{ctok}+made={}", seen(row, parts, "maker").tok);
+            }
+            Report
+        }
         Kind::InfoSpace => {
             if c.sbrun.is_some() {
                 let probe = if c.line.is_some() { c.tok.clone() } else { "none".into() };
@@ -865,6 +871,19 @@ fn judge_row(row: &Row, parts: &Parts, ctx: &Ctx) -> (String, String, Status) {
             let too_deep =
                 c.sb("rc") == Some("72") && c.sb("cause") == Some("write") && c.sb("tree") == Some("1");
             pass_if(too_deep || (revoke_failed && made))
+        }
+        Kind::OwnFolder => {
+            // the launcher cannot walk the folder, so its line may be a failed revocation and the program's answer is
+            // not read then: that it made the folder is said by its exit code, held in that line as `program_rc=0`
+            // (`ran=1` never stands without one)
+            ctok = format!("{ctok}+made={}", c.tok);
+            let made = (c.ran && c.is("ok")) || c.sb("program_rc") == Some("0");
+            let clear = seen(row, parts, "clear");
+            let way = clear.x("x").filter(|_| clear.is("ok"));
+            let tok = way.map_or(clear.tok.clone(), |w| format!("{}/x={w}", clear.tok));
+            got = format!("{tok}/revoke={}", c.sb("revoke").unwrap_or("-"));
+            // `raised` is a removal too, but one that a user without raised rights cannot do
+            pass_if(made && matches!(way, Some("plain" | "list" | "named")))
         }
         Kind::Busy => {
             // the second launch is refused at once by a lock the first one holds; its program never ran, by its line
@@ -1462,6 +1481,100 @@ mod tests {
         };
         assert_eq!(status("link.hard", parts("PROBE hardlink ok 0")), Pass);
         assert_eq!(status("link.hard", parts("PROBE hardlink refused 5")), Fail);
+    }
+
+    #[test]
+    fn a_row_of_what_a_program_leaves_reports_the_making_beside_the_reading() {
+        for id in ["leave.packages", "leave.object", "leave.nolist"] {
+            for (made, read, control, got) in [
+                ("PROBE make ok 0", "PROBE read ok 0", "none+made=ok", "ok"),
+                ("PROBE make ok 0", "PROBE read refused 5", "none+made=ok", "refused"),
+                // nothing was made: the reading says nothing of what a program may leave
+                ("PROBE make error 5 q=make", "PROBE read error 2", "none+made=error/5", "error/2"),
+                ("garbage", "garbage", "none+made=badline", "badline"),
+            ] {
+                let v = verdict(id, vec![("maker", ran(made)), ("contained", ran(read))]);
+                assert_eq!((v.got.as_str(), v.control.as_str(), v.status), (got, control, Report), "{id}");
+            }
+            let v = verdict(id, vec![]);
+            assert_eq!((v.got.as_str(), v.control.as_str(), v.status), ("norun", "none+made=norun", Report));
+        }
+    }
+
+    #[test]
+    fn the_own_image_row_passes_only_on_the_refusal_of_the_image() {
+        let row = |c: &str, ctl: &str| {
+            let (c, ctl) = (format!("PROBE ownimage {c}"), format!("PROBE ownimage {ctl}"));
+            verdict("load.own_image", vec![("contained", ran(&c)), ("control", plain(&ctl))])
+        };
+        assert_eq!(row("refused 5", "ok 0").status, Pass);
+        assert_eq!(row("ok 0", "ok 0").status, Fail);
+        assert_eq!(row("refused 5", "refused 5").status, NoControl);
+        assert_eq!(row("refused 5", "error 2 q=read").status, NoControl);
+        // stopped, but with another code: the code is shown, and the row fails
+        let v = row("error 577", "ok 0");
+        assert_eq!((v.got.as_str(), v.status), ("error/577", Fail));
+        // a step before the load is no refusal of the image
+        assert_eq!(row("error 5 q=make", "ok 0").status, Fail);
+    }
+
+    /// The launcher's line after a program that ended well and left a folder the launcher could not walk.
+    const NOT_WALKED: &str = "SBRUN rc=70 cause=setup call=NtCreateFile_list error=5 seconds=0.2 peak_mb=3 left=0 \
+                              program_rc=0 revoke=failed station=new";
+    const OWN_FOLDERS: [&str; 2] = ["own.deny_folder", "own.ownerless_folder"];
+
+    fn own_folder(id: &str, made: StepOut, clear: &str) -> Verdict {
+        verdict(id, vec![("contained", made), ("clear", plain(&format!("PROBE clear {clear}")))])
+    }
+
+    #[test]
+    fn an_own_folder_that_the_user_can_remove_passes_and_shows_the_way() {
+        for id in OWN_FOLDERS {
+            for way in ["plain", "list", "named"] {
+                let v = own_folder(id, launched(NOT_WALKED, FileState::Present), &format!("ok 0 x={way}"));
+                assert_eq!((v.got, v.status), (format!("ok/x={way}/revoke=failed"), Pass), "{id}");
+                assert_eq!(v.control, "none+made=setup/NtCreateFile_list/5", "{id}");
+                // a list that did not bite: the launcher walked the folder and ended clean
+                let v = own_folder(id, ran("PROBE make ok 0"), &format!("ok 0 x={way}"));
+                assert_eq!((v.got, v.status), (format!("ok/x={way}/revoke=-"), Pass), "{id}");
+                assert_eq!(v.control, "none+made=ok", "{id}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_own_folder_that_needs_raised_rights_or_stays_fails() {
+        for id in OWN_FOLDERS {
+            let clear = |line: &str| own_folder(id, launched(NOT_WALKED, FileState::Present), line);
+            let v = clear("ok 0 x=raised");
+            assert_eq!((v.got.as_str(), v.status), ("ok/x=raised/revoke=failed", Fail), "{id}");
+            let v = clear("refused 5");
+            assert_eq!((v.got.as_str(), v.status), ("refused/revoke=failed", Fail), "{id}");
+            let v = clear("error 145");
+            assert_eq!((v.got.as_str(), v.status), ("error/145/revoke=failed", Fail), "{id}");
+            // a yes without its way, or with a word that is none of the four
+            for odd in ["ok 0", "ok 0 x=", "ok 0 x=other", "ok 0 way=plain"] {
+                assert_eq!(clear(odd).status, Fail, "{id}: {odd}");
+            }
+            let alone = verdict(id, vec![("contained", launched(NOT_WALKED, FileState::Present))]);
+            assert_eq!((alone.got.as_str(), alone.status), ("norun/revoke=failed", Fail), "{id}");
+        }
+    }
+
+    #[test]
+    fn an_own_folder_that_was_never_made_fails_whatever_the_removal_says() {
+        let never = "SBRUN rc=70 cause=setup call=CreateProcessW error=5 seconds=0.0 peak_mb=0 left=0";
+        let failed = NOT_WALKED.replace("program_rc=0", "program_rc=4");
+        for id in OWN_FOLDERS {
+            for clear in ["error 2", "ok 0 x=plain"] {
+                assert_eq!(own_folder(id, launched(never, FileState::Absent), clear).status, Fail, "{id}: {clear}");
+                let swept = format!("{never} revoke=failed");
+                assert_eq!(own_folder(id, launched(&swept, FileState::Absent), clear).status, Fail, "{id}: {clear}");
+                // the program ran and said that it could not make it
+                assert_eq!(own_folder(id, ran("PROBE make error 5 q=make"), clear).status, Fail, "{id}: {clear}");
+                assert_eq!(own_folder(id, launched(&failed, FileState::Present), clear).status, Fail, "{id}: {clear}");
+            }
+        }
     }
 
     #[test]

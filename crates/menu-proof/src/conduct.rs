@@ -1263,7 +1263,7 @@ mod tests {
         assert!(lines.contains(&"ROW net.gateway want=blocked got=skip/outside_host,desktop control=skip SKIP"));
         assert!(lines.last().unwrap().starts_with("TABLE pass="));
         // the two launcher's lines of the sample are not whole: neither names a station
-        assert!(lines.last().unwrap().ends_with(" rows=125 elevated=0 station_new=0 station_joined=0 station_none=2"));
+        assert!(lines.last().unwrap().ends_with(" rows=132 elevated=0 station_new=0 station_joined=0 station_none=2"));
         let mut out = Vec::new();
         assert_eq!(judge_file(Table::Java, &path, &Skips::default(), &mut out), 2);
         let mut out = Vec::new();
@@ -1442,7 +1442,7 @@ mod tests {
         // each fresh session folder is there for the argument rows' check
         let is_fresh = |i: &Item| matches!(i, Item::Dir(p) if p.starts_with(r"run\r\"));
         let fresh = layout(Table::Containment).into_iter().filter(is_fresh);
-        assert_eq!(fresh.count(), 38);
+        assert_eq!(fresh.count(), 44);
     }
 
     #[test]
