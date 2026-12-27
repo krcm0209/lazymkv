@@ -49,8 +49,103 @@ it, not in it. Of the discs it would decide, three more counts are made:
 
 **One disc, one count.** Maps of one disc are told by `disc_id_sha1`. The first map found counts, with the folders read
 in the order they are given, so the checked maps are given first. Further maps of the same disc are only compared: how
-many of them name another playlist for Play, or none. A disc scanned more than once counts once, by the folder that holds
-the recorded lookup answers when one does.
+many of them name another playlist for Play, or none. A disc scanned more than once counts once, by the folder that
+holds the recorded lookup answers when one does.
 
 **Copied whole.** Over every recorded disc, with or without a map: how many are open films, and how many would be copied
 whole at the default `direct_candidates_max`.
+
+Two amendments, made after the first run and before the counts below:
+
+- PBC-2: when the planner refuses a disc's best folder, the disc's next folder is planned. Fourteen private recordings
+  hold a `tmdb.json` with the film's language only, which `plan` refuses, so 11 of the 18 mapped discs were first left
+  unplanned; all of them also have a capture with a scan.
+- PBC-3: a disc that is TV by the scan's structure alone, with no listed title shorter than 75 minutes, is counted on a
+  line of its own. Without a lookup, a film in three near-equal versions looks like TV to 8.2, and the rule above would
+  have hidden the very discs PU-17 is about. The 75 minutes were chosen after seeing the discs.
+
+A third came from the review of the command (PBC-4). It changed none of the counts below:
+
+- a disc is one Play would decide only when Play's playlist is exactly one of the listed titles;
+- the line of PBC-3 also takes a film listed whole and in its halves (8.3's play-all rule), and says how many of its
+  discs list more titles than `direct_candidates_max`: as a film such a disc would be copied whole, but as TV it is not;
+- the command tells how many discs were planned from a further folder, are known by a fingerprint only, or lie in a
+  folder that could not be listed.
+
+## The count of 2026-12-27
+
+`lazymkv-dev play-count --maps DIR ... --scans DIR ...` (`crates/dev/src/cmd/play_count.rs`) prints it, counts only. It
+was run on the Mac at main `4b199eef`, over every recorded scan, the 13 checked maps and the 18 maps of the last run of
+agent mode's trial. An earlier run's map of one of the same discs was left out.
+
+The maps: 18 discs, all UHD films. 13 have a checked map; 5 have only the map the agent program made in the trial.
+Every one has a Play with one playlist.
+
+The first column takes the checked map where there is one. The second takes the agent program's own maps for the same 18
+discs, which is what a user of agent mode would have.
+
+| | Checked maps first | Agent's maps alone |
+|---|---|---|
+| Discs with a map | 18 | 18 |
+| No Play in the map | 0 | 0 |
+| Play starts something that is not the film | 0 | 1 |
+| The planner settled the film and Play agrees | 15 | 14 |
+| The planner left two or more titles open | 3 | 3 |
+| Play would decide between them | **3** | **3** |
+
+In the one miss the agent's map names a playlist of 28 seconds, too short to be a title of the scan, so the sheet would
+have said nothing there.
+
+The three it would decide:
+
+- Each is a choice between **two** titles of the same length to within a second. None is a film among many decoys.
+- In all three Play is confirmed by replays, and no other choice in the map starts the other title.
+- One had TheDiscDB's answer, which marks both titles as main movies of the same content. That disc was a real job, held
+  for review, and the owner's answer was the title Play starts.
+- Two were planned from the scan alone. No lookup was recorded for them, so a real job might have settled them. This
+  count has no confirmed answer for them.
+
+The recorded discs, with or without a map: 44, of which 37 are films and 7 are TV as planned.
+
+| | Discs |
+|---|---|
+| Films with two or more titles open | 3, the same three |
+| Films that would be copied whole | 0 |
+| TV by structure alone that is likely a film in several versions (PBC-3) | 2, neither with a map |
+| Of those two, with enough titles to be copied whole as a film | 0 |
+
+28 of the 37 films were planned without a TheDiscDB answer. Of the 9 with one recorded, 1 is open. A further capture
+looks like the two of PBC-3 by its scan alone, and there TheDiscDB's answer settled the film at 0.98.
+
+13 of the 44 discs were planned from a further folder (PBC-2); no refused folder held an answer of TheDiscDB. Two discs
+are known by a fingerprint only.
+
+## What this shows, and what it cannot
+
+- Play agreed with the planner on 15 discs and with the owner on 1; for 2 there is no confirmed answer here. It never
+  named a title known to be wrong. That is partly by design: the agent's instructions (`explorer.md`, step 2) tell it to
+  give the film's playlist for Play and not a short one that the disc plays first.
+- It would seldom be asked: on 3 of 18 discs, and on 1 of the 9 films whose lookups were recorded.
+- The case PU-17 is described for, a disc copied whole because of its many decoys, did not occur once in 44 discs. So
+  nothing here speaks for making the map before the sheet, which is the costly half of PU-17. For the three open discs
+  that half is not needed: they are ripped directly, and there the map is made before Decide and so before the sheet.
+- 18 maps are few. They were made to study commentary and audio description tracks, not films among decoys, and all are
+  UHDs of one owner. The count cannot say how often other users' discs have decoys, nor whether Play finds the film on
+  such a disc, nor anything about Blu-ray discs and DVDs.
+- The plans were made without the TMDb search a real job makes, so a few discs may be planned otherwise there.
+- Three scan folders do not say which disc they are of and are not counted. Two are captures without a disc ID; each
+  plans as a settled film. The third is a second scan kept beside a recorded one.
+
+## Recommendation
+
+**Wait for more maps.** Do not build PU-17 in phase 6 on this count, and do not drop it. The owner decides.
+
+PU-17 says that with a low count it is not built, and no number for "low" was set before the count. 3 of 18 is read as
+low here because each of the three is a choice between two titles, only one of them is known to have needed the owner,
+and no disc is the case PU-17 describes. It is not a reason to drop PU-17, because the discs counted hardly test that
+case.
+
+Run the command again when there are new maps. Two things would speak for building it: a second disc whose lookups were
+answered and whose film is still open, or the first film with enough titles to be copied whole. The two discs of PBC-3
+are the best next maps, since they are the only recorded discs without a map that look hard. Making them needs paid
+agent runs.

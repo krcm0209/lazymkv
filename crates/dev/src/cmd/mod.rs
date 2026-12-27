@@ -32,5 +32,7 @@ pub mod compare_job;
 pub mod sheet;
 /// The measurement of the order of episode suggestions over TheDiscDB's series (phase 4 pull request 3, Task 1).
 pub mod episode_order;
+/// The count of what the disc's own Play button would decide (PU-17's first step).
+pub mod play_count;
 #[cfg(feature = "ocr-trial")]
 pub mod ocr_trial;
