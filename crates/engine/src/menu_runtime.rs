@@ -156,15 +156,34 @@ pub(crate) fn run_places(
 ) -> Result<Places, String> {
     let java = find_menu_java(settings, host, seam.path_var.as_deref(), &*seam.registry);
     let java = java.map_err(|none| none.sentence())?;
-    let runtime = found.real.clone()?;
-    held(PROGRAMS_FOLDER, folder_of(&runtime), PROGRAMS_PATH_MAX)?;
-    // Real already, but for the home of a Java that a setting names, which may have come back as it is spelled.
-    let java_home = real(JAVA_FOLDER, &java.home)?;
-    held(JAVA_FOLDER, &java_home, PROGRAMS_PATH_MAX)?;
+    let runtime = held_runtime(found)?;
+    let java_home = held_java_home(&java.home)?;
     if let Some(work) = &seam.menu_work {
-        held(WORK_FOLDER, work, WORK_PATH_MAX)?;
+        held_work_folder(work)?;
     }
     Ok(Places { runtime, launcher, java_home, java_version: java.version, menu_work: seam.menu_work.clone() })
+}
+
+// The three folders of row 8a, one at a time: a job holds them together (`run_places`), the self-test each in its row.
+
+/// The real path of `found`'s runtime file, its folder held to the gate's rules.
+pub(crate) fn held_runtime(found: &FoundRuntime) -> Result<PathBuf, String> {
+    let runtime = found.real.clone()?;
+    held(PROGRAMS_FOLDER, folder_of(&runtime), PROGRAMS_PATH_MAX)?;
+    Ok(runtime)
+}
+
+/// The real path of Java's home, held to the gate's rules. It is real already, but for the home of a Java that a
+/// setting names, which may have come back as it is spelled.
+pub(crate) fn held_java_home(home: &Path) -> Result<PathBuf, String> {
+    let home = real(JAVA_FOLDER, home)?;
+    held(JAVA_FOLDER, &home, PROGRAMS_PATH_MAX)?;
+    Ok(home)
+}
+
+/// Holds the menu work folder to the gate's rules.
+pub(crate) fn held_work_folder(work: &Path) -> Result<(), String> {
+    held(WORK_FOLDER, work, WORK_PATH_MAX)
 }
 
 /// The real path of `path`, which is, or is in, `what`.

@@ -83,7 +83,7 @@ const CHANGEABLE: &str = "can be changed without administrator rights";
 /// Before `AgentCommands::check`'s sentence.
 const REFUSED: &str = "the agent command is refused: ";
 /// HOME is not known (SC-4).
-const NO_HOME: &str = "the user's own folder is not known (LOCALAPPDATA is not set where the engine runs)";
+pub(crate) const NO_HOME: &str = "the user's own folder is not known (LOCALAPPDATA is not set where the engine runs)";
 /// The mark, the plan file or the map cannot be written into the job folder.
 const UNWRITABLE: &str = "the job folder cannot be written";
 /// The runner did not end within its time (SC-15).

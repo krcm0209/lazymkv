@@ -51,6 +51,8 @@ const DRIVE_LIST_FILE: &str = "drive-list.txt";
 /// The root probe's file, and its name after the rename (spec 7).
 const PROBE_FILE: &str = "lazymkv-selftest.probe";
 const PROBE_RENAMED: &str = "lazymkv-selftest.probe.renamed";
+/// The detail of a check that the check's cancel token kept from running.
+const CANCELLED_UNRUN: &str = "the self-test was cancelled before this check ran";
 /// The detail of a check that has not run since the engine started (S80).
 const NOT_CHECKED: &str = "not checked since the engine started";
 
@@ -672,7 +674,7 @@ impl CheckEnv {
     fn tool_check(&self, settings: &Settings, tool: Tool) -> SelfTestCheck {
         let name = tool.as_str();
         if self.cancel.is_cancelled() {
-            return check(name, false, "the self-test was cancelled before this check ran".to_string());
+            return check(name, false, CANCELLED_UNRUN.to_string());
         }
         let mut found = match self.locate(tool, settings) {
             None => check(name, false, format!("{name} was not found")),
@@ -724,7 +726,12 @@ impl CheckEnv {
         for name in WEBHOOK_SECRETS {
             checks.push(webhook_check(self.http.as_ref(), name, self.secrets.get(name).as_deref()));
         }
-        checks.extend(menu_checks(&self.agent, self.host.as_ref(), settings));
+        // They hash the runtime's files, and the engine's stop waits for this thread.
+        if self.cancel.is_cancelled() {
+            checks.extend(MENU_CHECKS.map(|name| check(name, false, CANCELLED_UNRUN.to_string())));
+        } else {
+            checks.extend(menu_checks(&self.agent, self.host.as_ref(), settings));
+        }
         SelfTest { checks }
     }
 
@@ -911,19 +918,13 @@ fn space_freed(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use lazymkv_clients::RecordedTransport;
-    use lazymkv_core::settings::AgentCommandSetting;
-    use lazymkv_core::testsupport::{Scratch, ScratchExt};
-    use lazymkv_platform::fakes::{FakeHost, FakeShares};
-    use lazymkv_platform::{GuardedChild, Spawn};
-    use lazymkv_tools::menu_run::places::real_path;
-    use lazymkv_tools::menu_run::runtime::{sha256_hex, RUNTIME_FORM, RUNTIME_FORM_V2};
-    use std::sync::atomic::AtomicUsize;
+    use lazymkv_core::testsupport::Scratch;
+    use lazymkv_platform::fakes::FakeShares;
 
-    use crate::menu_map::AgentSeam;
-    use crate::menu_runtime::testparts::{bare_seam, java, registry_of, release, Access, X64};
+    use crate::menu_runtime::testparts::bare_seam;
 
     const HOOK: &str = "http://ha.local:8123/api/webhook/hook-sentinel-7f3a";
 
@@ -1453,7 +1454,7 @@ mod tests {
     }
 
     /// A CheckEnv over fakes and `data`, with a memory of judged tools of its own.
-    fn fake_env(data: &Path) -> CheckEnv {
+    pub(crate) fn fake_env(data: &Path) -> CheckEnv {
         CheckEnv {
             data: data.to_path_buf(),
             resources: None,
@@ -1472,242 +1473,6 @@ mod tests {
             room_log: Arc::new(|_, _| {}),
             agent: bare_seam(&Arc::default()),
         }
-    }
-
-    /// A guard that counts the programs it is asked to start, and starts none.
-    #[derive(Default)]
-    struct CountedStarts(AtomicUsize);
-
-    impl ProcessGuard for CountedStarts {
-        fn spawn(&self, _: &Spawn) -> io::Result<Box<dyn GuardedChild>> {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            Err(io::ErrorKind::Unsupported.into())
-        }
-    }
-
-    /// A release tree that the four rows of agent mode pass: a runtime of the second form whose files have the hashes
-    /// its file says, the launcher beside the engine, a Java 8 in the registry and the access entry in place.
-    struct Release {
-        scratch: Scratch,
-        /// The release's runtime file, as the engine spells it.
-        file: PathBuf,
-        launcher: PathBuf,
-        /// Java's home, a real path.
-        java_home: PathBuf,
-        access: Arc<Access>,
-        seam: AgentSeam,
-        starts: Arc<CountedStarts>,
-    }
-
-    impl Release {
-        fn new(name: &str) -> Release {
-            let scratch = Scratch::new(name);
-            let file = release(&scratch, "release");
-            let hash = sha256_hex(b"made up");
-            let value = json!({
-                "form": RUNTIME_FORM_V2, "result": "last-line", "driver": "menu-drive.exe", "libbluray": "1.5.0",
-                "files": {"menu-drive.exe": hash, "java/player.jar": hash},
-            });
-            fs::write(&file, value.to_string()).unwrap();
-            let launcher = scratch.write_path("release/bin/lazymkv-menu-launch", "program");
-            let home = java(&scratch, "java", "1.8.0_471", X64);
-            let access = Arc::new(Access::default());
-            *access.there.lock().unwrap() = true;
-            let seam = AgentSeam {
-                release_runtime: Some(file.clone()),
-                launcher: Some(launcher.clone()),
-                registry: registry_of(&home),
-                ..bare_seam(&access)
-            };
-            let java_home = real_path(&home).unwrap();
-            Release { scratch, file, launcher, java_home, access, seam, starts: Arc::default() }
-        }
-
-        /// The four rows of a self-test on `host` with `settings`.
-        fn rows_on(&self, host: FakeHost, settings: &Settings) -> Vec<SelfTestCheck> {
-            let env = CheckEnv {
-                host: Arc::new(host),
-                processes: Arc::clone(&self.starts) as _,
-                agent: self.seam.clone(),
-                ..fake_env(&self.scratch.0)
-            };
-            let mut checks = env.selftest(settings, false, &|| {}).checks;
-            checks.split_off(checks.len() - 4)
-        }
-
-        fn rows(&self, settings: &Settings) -> Vec<SelfTestCheck> {
-            self.rows_on(host(), settings)
-        }
-    }
-
-    fn host() -> FakeHost {
-        FakeHost::new("2026-12-27", 1_800_000_000)
-    }
-
-    fn mode_on() -> Settings {
-        let command = AgentCommandSetting::One(vec!["agent".to_string()]);
-        Settings { menu_agent_command: command, ..Settings::default() }
-    }
-
-    /// `settings`, which now names `file` as its runtime.
-    fn naming(mut settings: Settings, file: &Path) -> Settings {
-        settings.tool_paths.menu_runtime = Some(file.display().to_string());
-        settings
-    }
-
-    /// Each row's `ok` and detail.
-    fn said(rows: &[SelfTestCheck]) -> Vec<(bool, &str)> {
-        rows.iter().map(|row| (row.ok, row.detail.as_str())).collect()
-    }
-
-    fn shown(path: &Path) -> Option<String> {
-        Some(path.display().to_string())
-    }
-
-    const MISSING: &str = "missing; the next job with the mode on sets it, and so does a restart of the engine";
-    const FIRST_FORM: &str = "not needed by a runtime file of the first form";
-
-    #[test]
-    fn the_four_rows_pass_for_a_release_tree_with_the_mode_on() {
-        let release = Release::new("selftest-menu-on");
-        let rows = release.rows(&mode_on());
-        let row = |name: &str, detail: &str| super::check(name, true, detail.to_string());
-        let runtime = SelfTestCheck {
-            path: shown(&release.file),
-            found: Some("resources".to_string()),
-            ..row("menu_runtime", "found, files unchanged")
-        };
-        let launcher = SelfTestCheck { path: shown(&release.launcher), ..row("menu_launcher", "beside the engine") };
-        let java = SelfTestCheck {
-            path: shown(&release.java_home),
-            version: Some("1.8.0_471".to_string()),
-            ..row("menu_java", "Java 1.8.0_471")
-        };
-        assert_eq!(rows, [runtime, launcher, row("menu_access", "the entry is there"), java]);
-        let folder = real_path(&release.scratch.0.join("release").join("menu-runtime")).unwrap();
-        assert_eq!(*release.access.looks.lock().unwrap(), [folder]);
-    }
-
-    #[test]
-    fn the_four_rows_pass_with_the_mode_off_and_say_what_they_found() {
-        let release = Release::new("selftest-menu-off");
-        let on = release.rows(&mode_on());
-        *release.access.there.lock().unwrap() = false;
-        let off = release.rows(&Settings::default());
-        let missing = format!("agent mode is off; {MISSING}");
-        assert_eq!(said(&off), [
-            (true, "agent mode is off; found, files unchanged"),
-            (true, "agent mode is off; beside the engine"),
-            (true, missing.as_str()),
-            (true, "agent mode is off; Java 1.8.0_471"),
-        ]);
-        for (off, on) in off.iter().zip(&on) {
-            assert_eq!((&off.name, &off.path, &off.version, &off.found), (&on.name, &on.path, &on.version, &on.found));
-        }
-        fs::remove_file(&release.file).unwrap();
-        let none = "agent mode is off; no menu runtime was found";
-        assert_eq!(said(&release.rows(&Settings::default())), [(true, none); 4]);
-        assert_eq!(said(&release.rows(&mode_on())), [(false, "no menu runtime was found"); 4]);
-    }
-
-    #[test]
-    fn a_runtime_that_is_refused_leaves_the_other_rows_without_one() {
-        let release = Release::new("selftest-menu-refused");
-        let host = host();
-        host.set_writable(&release.file);
-        assert_eq!(said(&release.rows_on(host, &mode_on())), [
-            (false, "the menu runtime beside the engine can be changed without administrator rights"),
-            (false, "no menu runtime was found"),
-            (false, "no menu runtime was found"),
-            (false, "no menu runtime was found"),
-        ]);
-    }
-
-    #[test]
-    fn a_changed_file_fails_the_runtime_row() {
-        let release = Release::new("selftest-menu-changed");
-        release.scratch.write("release/menu-runtime/java/player.jar", "other");
-        let rows = release.rows(&mode_on());
-        assert_eq!((rows[0].ok, rows[0].detail.as_str()), (false, "the runtime's files changed"));
-        assert_eq!((rows[0].path.clone(), rows[0].found.as_deref()), (shown(&release.file), Some("resources")));
-        assert!(rows[1..].iter().all(|row| row.ok), "{rows:?}");
-    }
-
-    #[test]
-    fn a_missing_entry_fails_the_access_row_and_is_not_added() {
-        let release = Release::new("selftest-menu-no-entry");
-        *release.access.there.lock().unwrap() = false;
-        let rows = release.rows(&mode_on());
-        assert_eq!((rows[2].ok, rows[2].detail.as_str()), (false, MISSING));
-        assert_eq!(release.access.calls(), (1, 0));
-    }
-
-    /// The system's refusal keeps its number; off Windows there is no entry to look at.
-    #[test]
-    fn the_access_row_says_when_it_cannot_look() {
-        let release = Release::new("selftest-menu-look");
-        let faults = [
-            (io::Error::from(io::ErrorKind::Unsupported), true, "not checked on this system"),
-            (io::Error::from_raw_os_error(5), false, "cannot be read (Windows error 5)"),
-            (io::Error::other("no number"), false, "cannot be read (Windows error 0)"),
-        ];
-        for (fault, ok, detail) in faults {
-            *release.access.look_fault.lock().unwrap() = Some(fault);
-            let rows = release.rows(&mode_on());
-            assert_eq!((rows[2].ok, rows[2].detail.as_str()), (ok, detail));
-        }
-        assert_eq!(release.access.calls(), (3, 0));
-    }
-
-    #[test]
-    fn a_missing_launcher_or_java_fails_its_own_row() {
-        let release = Release::new("selftest-menu-no-programs");
-        fs::remove_file(&release.launcher).unwrap();
-        fs::remove_dir_all(&release.java_home).unwrap();
-        assert_eq!(said(&release.rows(&mode_on())), [
-            (true, "found, files unchanged"),
-            (false, "lazymkv-menu-launch is not beside the engine"),
-            (true, "the entry is there"),
-            (false, "no Java 8 was found: no Java was found"),
-        ]);
-    }
-
-    /// A runtime that a setting names is the owner's own, and one of the first form names its own launcher and Java:
-    /// neither has the entry looked for.
-    #[test]
-    fn a_named_runtime_and_one_of_the_first_form_need_less() {
-        let release = Release::new("selftest-menu-v1");
-        let scratch = &release.scratch;
-        scratch.write("root/launch", "launcher");
-        scratch.write("root/drive", "driver");
-        let value = json!({
-            "form": RUNTIME_FORM, "root": scratch.0.join("root"), "launcher": "launch", "result": "last-line",
-            "launcher_options": [], "driver": "drive",
-            "files": {"launch": sha256_hex(b"launcher"), "drive": sha256_hex(b"driver")},
-        });
-        let own = scratch.write_path("own/runtime.json", value.to_string());
-        let not_set = "not set by lazymkv for a runtime named in settings";
-        let rows = release.rows(&naming(mode_on(), &own));
-        assert_eq!(said(&rows), [(true, "found, files unchanged"), (true, FIRST_FORM), (true, not_set),
-                                 (true, FIRST_FORM)]);
-        assert_eq!((rows[0].path.clone(), rows[0].found.as_deref()), (shown(&own), Some("settings")));
-        let rows = release.rows(&naming(mode_on(), &release.file));
-        assert_eq!((rows[2].ok, rows[2].detail.as_str()), (true, not_set), "a named file of the second form");
-        fs::write(&release.file, value.to_string()).unwrap();
-        assert_eq!(said(&release.rows(&mode_on())), [(true, "found, files unchanged"), (true, FIRST_FORM),
-                                                     (true, FIRST_FORM), (true, FIRST_FORM)]);
-        assert_eq!(release.access.calls(), (0, 0));
-    }
-
-    #[test]
-    fn no_row_starts_a_program() {
-        let release = Release::new("selftest-menu-starts");
-        for settings in [mode_on(), Settings::default()] {
-            let names: Vec<String> = release.rows(&settings).into_iter().map(|row| row.name).collect();
-            assert_eq!(names, ["menu_runtime", "menu_launcher", "menu_access", "menu_java"]);
-        }
-        // The seam's own starter panics when it is called.
-        assert_eq!(release.starts.0.load(Ordering::SeqCst), 0);
     }
 
     /// T35-R20: on the owner thread `tool_found` reads the memory of judged tools only. A needed tool remembered below
