@@ -147,7 +147,7 @@ pub fn replay_map(
     if ![plan.disc, plan.job, plan.folder].into_iter().all(plain_name) {
         return Err("a name of the replay is not a plain name".to_string());
     }
-    let sessions = rt.root.join(SESSIONS_DIR).join(plan.job).join(plan.folder);
+    let sessions = rt.work.join(SESSIONS_DIR).join(plan.job).join(plan.folder);
     if fs::symlink_metadata(&sessions).is_ok() {
         return Err("the replay folder exists".to_string());
     }

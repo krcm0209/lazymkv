@@ -288,13 +288,13 @@ fn prepare(plan: &RunPlan) -> Result<Runtime, String> {
     if !is_date(plan.date) {
         return Err(BAD_DATE.to_string());
     }
-    let rt = read_runtime(plan.runtime)?;
+    let rt = read_runtime(plan.runtime, None)?;
     check_files(&rt).map_err(|_| RUNTIME_CHANGED.to_string())?;
-    let discs = rt.root.join(DISCS_DIR);
+    let discs = rt.work.join(DISCS_DIR);
     if !real_folder(&discs) || !real_folder(&discs.join(plan.disc)) {
         return Err(DISC_NOT_A_FOLDER.to_string());
     }
-    if fs::symlink_metadata(rt.root.join(SESSIONS_DIR).join(plan.job)).is_ok() {
+    if fs::symlink_metadata(rt.work.join(SESSIONS_DIR).join(plan.job)).is_ok() {
         return Err(JOB_TAKEN.to_string());
     }
     plan.commands.check()?;
@@ -308,7 +308,7 @@ fn prepare(plan: &RunPlan) -> Result<Runtime, String> {
 /// so that a second run of the same job is refused in its own stage 1 while this one runs. False when `ROOT/run` is
 /// not a real folder or `ROOT/run/JOB` cannot be made new.
 fn claim_job(rt: &Runtime, job: &str) -> bool {
-    let runs = rt.root.join(SESSIONS_DIR);
+    let runs = rt.work.join(SESSIONS_DIR);
     if fs::create_dir(&runs).is_err_and(|error| error.kind() != io::ErrorKind::AlreadyExists) {
         return false;
     }
@@ -498,7 +498,7 @@ impl Run<'_> {
 
     /// The job's sessions folder, `ROOT/run/JOB`, as the runtime spells its root.
     fn sessions_dir(&self) -> PathBuf {
-        self.rt.root.join(SESSIONS_DIR).join(self.plan.job)
+        self.rt.work.join(SESSIONS_DIR).join(self.plan.job)
     }
 
     /// Makes the role folder `name` in the run folder.
@@ -618,7 +618,7 @@ impl Run<'_> {
 
     /// The map's `made` (SA-18).
     fn made(&self) -> Value {
-        let driver = self.rt.files.get(self.rt.driver.to_string_lossy().as_ref());
+        let driver = self.rt.files.get(&self.rt.driver);
         json!({
             "by": "agent-explorer",
             "checked_by": "agent-checker",
@@ -780,7 +780,7 @@ impl Run<'_> {
         let job = self.sessions_dir();
         let (kept, unwritable) = copy_logs(&job, self.plan.run);
         let keep = self.plan.keep_sessions || self.record.process_left;
-        let removed = kept && !keep && remove_job(&job, &self.rt.root.join(SESSIONS_DIR));
+        let removed = kept && !keep && remove_job(&job, &self.rt.work.join(SESSIONS_DIR));
         let copy = format!("{COMMAND}{}", std::env::consts::EXE_SUFFIX);
         for role in [EXPLORER_DIR, CHECKER_DIR] {
             let (role_dir, cmd) = (self.plan.run.join(role), self.plan.run.join(role).join(CMD_DIR));

@@ -595,25 +595,25 @@ fn work(
     now_unix: u64,
     on_line: &mut dyn FnMut(&str),
 ) -> Outcome {
-    let rt = match read_runtime(&plan.runtime) {
+    let rt = match read_runtime(&plan.runtime, None) {
         Ok(rt) => rt,
         Err(reason) => return (false, "runtime", reason),
     };
-    if inside(&plan.home, &rt.root) {
+    if inside(&plan.home, &rt.work) {
         return failed("runtime", HOME_INSIDE_ROOT);
     }
-    if inside(&rt.root, &plan.home) {
+    if inside(&rt.work, &plan.home) {
         return failed("runtime", ROOT_INSIDE_HOME);
     }
     if inside(&plan.job_dir, &plan.home) {
         return failed("runtime", JOB_INSIDE_HOME);
     }
     // Under the lock, with the root known: what earlier jobs of this HOME left.
-    prune_but(&plan.home, &rt.root, plan.keep_days, now_unix, Some(&plan.job), on_line);
+    prune_but(&plan.home, &rt.work, plan.keep_days, now_unix, Some(&plan.job), on_line);
     if check_files(&rt).is_err() {
         return failed("runtime", RUNTIME_CHANGED);
     }
-    let tree = rt.root.join(DISCS_DIR).join(&plan.job);
+    let tree = rt.work.join(DISCS_DIR).join(&plan.job);
     if let Err(reason) = make_tree(&plan.job_dir, &tree) {
         return (false, "tree", reason);
     }
@@ -680,7 +680,7 @@ fn first_session(ctx: &ToolCtx, plan: &JobPlan, rt: &Runtime, first: &str) -> bo
     };
     let cancel = || ctx.cancel.is_cancelled();
     let played = run_session(rt, ctx.guard, &cancel, &req).is_ok_and(|end| end.ran && end.left == 0);
-    remove_real_folder(&rt.root.join(SESSIONS_DIR).join(first));
+    remove_real_folder(&rt.work.join(SESSIONS_DIR).join(first));
     played
 }
 

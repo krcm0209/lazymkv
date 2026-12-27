@@ -293,7 +293,7 @@ fn a_whole_run_on_a_made_up_menu_ends_with_a_replayed_map() {
     let record = d.record();
     assert_eq!((record["status"].as_str(), record["sessions_removed"].as_bool()), (Some("ok"), Some(true)));
     assert_eq!(record["logs_kept"].as_bool(), Some(true));
-    assert!(!d.m.rt.root.join("run/job1").exists());
+    assert!(!d.m.rt.work.join("run/job1").exists());
     assert!(run.join("sessions/explorer-1/e001/log.txt").is_file());
     assert!(run.join("sessions/play/v-play-1/log.txt").is_file());
     assert!(run.join("sessions/checker-1/v-c001-1/log.txt").is_file());

@@ -466,7 +466,7 @@ fn a_runtime_file_changed_or_removed_after_the_bind_stops_with_69() {
     let mut bytes = fs::read(&b.m.runtime_file).unwrap();
     bytes.push(b' ');
     fs::write(&b.m.runtime_file, &bytes).unwrap();
-    assert!(read_runtime(&b.m.runtime_file).is_ok());
+    assert!(read_runtime(&b.m.runtime_file, None).is_ok());
     assert_eq!(menu(&b.state, &["play", "scripts/a.txt"]), stopped);
     untouched(&b);
     // A valid runtime file that names another launcher, whose hash is right.
@@ -477,7 +477,7 @@ fn a_runtime_file_changed_or_removed_after_the_bind_stops_with_69() {
     value["launcher"] = json!("bin/other");
     value["files"]["bin/other"] = json!(sha256_hex(&fs::read(&other).unwrap()));
     fs::write(&b.m.runtime_file, serde_json::to_vec(&value).unwrap()).unwrap();
-    assert!(read_runtime(&b.m.runtime_file).is_ok());
+    assert!(read_runtime(&b.m.runtime_file, None).is_ok());
     assert_eq!(menu(&b.state, &["play", "scripts/a.txt"]), stopped);
     untouched(&b);
     // A runtime file removed.

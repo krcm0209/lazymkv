@@ -463,11 +463,11 @@ fn check_trusted(folder: &Path, binding: &Binding, runtime_bytes: &[u8], scripts
     if lies_in(&binding.runtime, &binding.work) {
         return Err("the runtime file is inside the work folder".to_string());
     }
-    if let Ok(rt) = parse_runtime(runtime_bytes) {
-        if lies_in(&rt.root, &binding.work) {
+    if let Ok(rt) = parse_runtime(runtime_bytes, &binding.runtime, None) {
+        if lies_in(&rt.work, &binding.work) {
             return Err("the runtime root is inside the work folder".to_string());
         }
-        if lies_in(&binding.work, &rt.root) {
+        if lies_in(&binding.work, &rt.work) {
             return Err("the work folder is inside the runtime root".to_string());
         }
     }
@@ -556,12 +556,12 @@ pub fn check_bind(dir: &Path, binding: &Binding, cap: u32, map: Option<&Path>) -
         return Err("the command folder must not be inside the work folder".to_string());
     }
     check_trusted(dir, binding, &bytes, map.as_slice())?;
-    if let Ok(rt) = parse_runtime(&bytes) {
-        let role_folder = rt.root.join(SESSIONS_DIR).join(&binding.job).join(&binding.folder);
+    if let Ok(rt) = parse_runtime(&bytes, &binding.runtime, None) {
+        let role_folder = rt.work.join(SESSIONS_DIR).join(&binding.job).join(&binding.folder);
         if present(&role_folder) {
             return Err("the role's folder exists already".to_string());
         }
-        let discs = rt.root.join(DISCS_DIR);
+        let discs = rt.work.join(DISCS_DIR);
         if !real_folder(&discs) || !real_folder(&discs.join(&binding.disc)) {
             return Err(DISC_NOT_A_FOLDER.to_string());
         }
@@ -997,7 +997,7 @@ fn counted(
     if sha256_hex(&bytes) != state.runtime_sha {
         return Err(Fail::Runtime);
     }
-    let rt = parse_runtime(&bytes).map_err(|_| Fail::Runtime)?;
+    let rt = parse_runtime(&bytes, &state.binding.runtime, None).map_err(|_| Fail::Runtime)?;
     wait_for_mark(state, err);
     state.names.insert(next.key.to_string(), next.number);
     state.used = state.used.saturating_add(1);

@@ -385,7 +385,7 @@ struct Listing {
 /// folder that is not a real folder or cannot be listed, is `the session folder holds something else`. More explorer
 /// folders than the limit is `more sessions than the limit`.
 fn list_sessions(rt: &Runtime, binding: &Binding, role: Role, bound: &Bound) -> Listing {
-    let folder = rt.root.join(SESSIONS_DIR).join(&binding.job).join(&binding.folder);
+    let folder = rt.work.join(SESSIONS_DIR).join(&binding.job).join(&binding.folder);
     let mut listing = Listing::default();
     let entries = match fs::symlink_metadata(&folder) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return listing,
@@ -641,13 +641,18 @@ mod tests {
     #[test]
     fn a_relative_role_folder_is_refused_and_nothing_is_made() {
         let dir = PathBuf::from("lazymkv-role-relative-made-up");
+        let root = std::env::temp_dir().join("lazymkv-role-relative-root");
         let rt = Runtime {
-            root: std::env::temp_dir().join("lazymkv-role-relative-root"),
-            launcher: PathBuf::from("bin/l"),
+            layout: crate::menu_run::runtime::Layout::V1,
+            programs: root.clone(),
+            work: root.clone(),
+            launcher: root.join("bin").join("l"),
+            java_home: None,
             result: crate::menu_run::runtime::ResultForm::ExitCode,
             launcher_options: Vec::new(),
-            driver: PathBuf::from("bin/d"),
+            driver: "bin/d".to_string(),
             files: BTreeMap::new(),
+            libbluray: None,
         };
         let program = std::env::temp_dir().join("lazymkv-made-up-agent").to_string_lossy().into_owned();
         let command = [program, "{brief}".to_string()];

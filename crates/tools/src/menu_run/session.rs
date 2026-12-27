@@ -142,25 +142,25 @@ pub fn run_session_with_grace(
     // 1. The names.
     let parts = check_names(req)?;
     // 2. The folders.
-    let disc_dir = rt.root.join(DISCS_DIR).join(req.disc);
-    let folder = parts.iter().fold(rt.root.join(SESSIONS_DIR), |path, part| path.join(part));
+    let disc_dir = rt.work.join(DISCS_DIR).join(req.disc);
+    let folder = parts.iter().fold(rt.work.join(SESSIONS_DIR), |path, part| path.join(part));
     check_folders(rt, &disc_dir, &parts)?;
     // 3. The lock, held until the launch has ended.
-    let lock = take_lock(&rt.root.join(SESSIONS_DIR))?;
+    let lock = take_lock(&rt.work.join(SESSIONS_DIR))?;
     // 4. The folder, looked at again (one that appeared meanwhile is found), and the runtime, checked after the wait
     // for the lock so that the check and the start are close together (A-M3). A refusal here drops the lock and has
     // made no session folder.
     check_folders(rt, &disc_dir, &parts)?;
     check_files(rt).map_err(SessionRefused::RuntimeChanged)?;
     // 5. The session folder.
-    make_session(&rt.root.join(SESSIONS_DIR), &parts, req.script)?;
+    make_session(&rt.work.join(SESSIONS_DIR), &parts, req.script)?;
     // 6. The launch, with nothing of this process's environment on Unix (FW-2).
     let spawn = Spawn {
-        program: rt.path_of(&rt.launcher),
+        program: rt.launcher.clone(),
         args: launcher_args(rt, req, &disc_dir, &folder, grace),
         env: Vec::new(),
         below_normal: false,
-        cwd: Some(rt.root.clone()),
+        cwd: Some(rt.work.clone()),
         memory_limit: None,
         bare_env: true,
     };
@@ -251,10 +251,10 @@ fn present(path: &Path) -> bool {
 /// the session's path is a link or anything but a folder, no folder above the session holds `log.txt` or
 /// `script.txt` (a session inside a session), and the session folder does not exist (`Exists`).
 fn check_folders(rt: &Runtime, disc_dir: &Path, parts: &[&str]) -> Result<(), SessionRefused> {
-    if !real_folder(&rt.root.join(DISCS_DIR)) || !real_folder(disc_dir) {
+    if !real_folder(&rt.work.join(DISCS_DIR)) || !real_folder(disc_dir) {
         return Err(SessionRefused::Name(DISC_NOT_A_FOLDER));
     }
-    let mut path = rt.root.join(SESSIONS_DIR);
+    let mut path = rt.work.join(SESSIONS_DIR);
     for depth in 0..=parts.len() {
         if depth > 0 {
             path.push(parts[depth - 1]);

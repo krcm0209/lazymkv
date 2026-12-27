@@ -208,12 +208,12 @@ pub(super) fn run_replay(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &
         let _ = writeln!(out, "REPLAY failed: {reason}");
         1
     };
-    let rt = match read_runtime(&ctx.abs(&runtime)) {
+    let rt = match read_runtime(&ctx.abs(&runtime), None) {
         Ok(rt) => rt,
         Err(reason) => return failed(out, &reason),
     };
     let map_dir = ctx.abs(&words[0]);
-    let sessions = rt.root.join(SESSIONS_DIR).join(&job);
+    let sessions = rt.work.join(SESSIONS_DIR).join(&job);
     // A job that is not a plain name is refused by `replay_map`; no folder outside the runtime is looked at for it.
     let folder = if plain_name(&job) { free_replay_folder(&sessions) } else { "replay-1".to_string() };
     let plan = ReplayPlan {

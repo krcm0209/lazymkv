@@ -86,7 +86,7 @@ pub fn runtime_with(tag: &str, result: &str, fault: Option<&str>) -> MenuRoot {
         "files": { launcher_name(): stand_in_hash(), DRIVER_NAME: sha256_hex(b"") },
     });
     fs::write(&runtime_file, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
-    let rt = read_runtime(&runtime_file).unwrap();
+    let rt = read_runtime(&runtime_file, None).unwrap();
     let made = MenuRoot { scratch, rt, runtime_file, result: result.to_string() };
     made.add_disc("d01", fault);
     made
@@ -95,7 +95,7 @@ pub fn runtime_with(tag: &str, result: &str, fault: Option<&str>) -> MenuRoot {
 impl MenuRoot {
     /// The runtime's root, as the runtime file spells it.
     pub fn root(&self) -> &Path {
-        &self.rt.root
+        &self.rt.work
     }
 
     /// Adds the disc `ROOT/disc/NAME` with the made-up menu, in the runtime's result form, and `fault`.
