@@ -1,0 +1,325 @@
+//! The app's colors, their contrast, and what a contrast theme of Windows puts in their place (design parts 5.1, 5.2).
+
+/// The colors of Windows that a contrast theme sets, each as red, green and blue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SystemColors {
+    pub window: (u8, u8, u8),
+    pub window_text: (u8, u8, u8),
+    pub hot_light: (u8, u8, u8),
+    pub highlight: (u8, u8, u8),
+    pub highlight_text: (u8, u8, u8),
+    pub gray_text: (u8, u8, u8),
+    pub button_face: (u8, u8, u8),
+    pub button_text: (u8, u8, u8),
+}
+
+/// A color as red, green and blue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rgb(pub u8, pub u8, pub u8);
+
+/// The contrast of two colors by WCAG 2.2, from 1.0 to 21.0, in either order.
+pub fn contrast(a: Rgb, b: Rgb) -> f64 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// The relative luminance of WCAG 2.2.
+fn luminance(Rgb(red, green, blue): Rgb) -> f64 {
+    let linear = |channel: u8| {
+        let value = f64::from(channel) / 255.0;
+        if value <= 0.04045 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
+}
+
+/// The colors the app draws with, by name (design part 5.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Palette {
+    /// The window's ground.
+    pub black: Rgb,
+    /// The ground of a card.
+    pub card: Rgb,
+    /// The ground around the sign.
+    pub sign_black: Rgb,
+    /// The ground of the carpet at the bottom.
+    pub carpet: Rgb,
+    /// Popcorn white: text.
+    pub text: Rgb,
+    /// Side notes.
+    pub dusk: Rgb,
+    /// The teal tube: what works, links, the second button.
+    pub teal: Rgb,
+    /// Bulb gold: progress and digits.
+    pub gold: Rgb,
+    /// The pink tube: the frame of what needs the user.
+    pub pink: Rgb,
+    /// Exit coral: problems.
+    pub coral: Rgb,
+    /// A tube that is off: the edges of fields and cards.
+    pub tube_off: Rgb,
+    /// The lit sign.
+    pub cream: Rgb,
+    /// The letters on the sign.
+    pub ink: Rgb,
+    /// The small line on the lit sign.
+    pub red: Rgb,
+    /// The sign that is not lit.
+    pub unlit: Rgb,
+    /// The main button.
+    pub button: Rgb,
+    /// The letters on the main button.
+    pub button_ink: Rgb,
+}
+
+/// The app's own colors.
+pub const NEON: Palette = Palette {
+    black: Rgb(0x0E, 0x0B, 0x12),
+    card: Rgb(0x1A, 0x15, 0x22),
+    sign_black: Rgb(0x08, 0x06, 0x0B),
+    carpet: Rgb(0x15, 0x0D, 0x26),
+    text: Rgb(0xF7, 0xF1, 0xE6),
+    dusk: Rgb(0xC9, 0xBF, 0xD6),
+    teal: Rgb(0x3B, 0xE3, 0xD0),
+    gold: Rgb(0xFF, 0xC5, 0x3D),
+    pink: Rgb(0xFF, 0x5A, 0x78),
+    coral: Rgb(0xFF, 0x9C, 0x8F),
+    tube_off: Rgb(0x8A, 0x7F, 0x9C),
+    cream: Rgb(0xFF, 0xF3, 0xD6),
+    ink: Rgb(0x15, 0x10, 0x1C),
+    red: Rgb(0xB3, 0x12, 0x2E),
+    unlit: Rgb(0xCF, 0xC8, 0xBC),
+    button: Rgb(0xFF, 0xC5, 0x3D),
+    button_ink: Rgb(0x15, 0x10, 0x1C),
+};
+
+/// How the app looks now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Look {
+    pub palette: Palette,
+    /// Whether glow, carpet and colored fills are drawn.
+    pub decorated: bool,
+}
+
+/// The app's own look, or with a contrast theme that theme's colors and no decoration.
+pub fn look(contrast_theme: Option<&SystemColors>) -> Look {
+    let Some(theme) = contrast_theme else {
+        return Look { palette: NEON, decorated: true };
+    };
+    let rgb = |(red, green, blue): (u8, u8, u8)| Rgb(red, green, blue);
+    let window = rgb(theme.window);
+    let window_text = rgb(theme.window_text);
+    let hot_light = rgb(theme.hot_light);
+    let highlight = rgb(theme.highlight);
+    let highlight_text = rgb(theme.highlight_text);
+    let palette = Palette {
+        black: window,
+        card: window,
+        sign_black: window,
+        carpet: window,
+        text: window_text,
+        dusk: window_text,
+        teal: hot_light,
+        gold: hot_light,
+        pink: window_text,
+        coral: window_text,
+        tube_off: window_text,
+        cream: highlight,
+        ink: highlight_text,
+        red: highlight_text,
+        unlit: highlight,
+        button: rgb(theme.button_face),
+        button_ink: rgb(theme.button_text),
+    };
+    Look { palette, decorated: false }
+}
+
+/// Two colors the app puts one on the other, and the lowest contrast they may have.
+#[derive(Clone, Copy, Debug)]
+pub struct Pair {
+    pub name: &'static str,
+    pub front: Rgb,
+    pub back: Rgb,
+    pub limit: f64,
+}
+
+/// Every pair the app draws: text at 4.5, the frames of pink and of a tube that is off at 3. Red is not on the unlit
+/// sign, where it reaches only 4.15 in the app's own colors: the small line of an unlit sign is ink. In a contrast
+/// theme no other text stands on teal or gold.
+pub fn pairs(palette: &Palette) -> Vec<Pair> {
+    macro_rules! pair {
+        ($front:ident on $back:ident, $limit:expr) => {
+            Pair {
+                name: concat!(stringify!($front), " on ", stringify!($back)),
+                front: palette.$front,
+                back: palette.$back,
+                limit: $limit,
+            }
+        };
+    }
+    macro_rules! on_grounds {
+        ($front:ident, $limit:expr) => {
+            [
+                pair!($front on black, $limit),
+                pair!($front on card, $limit),
+                pair!($front on sign_black, $limit),
+                pair!($front on carpet, $limit),
+            ]
+        };
+    }
+    let mut pairs = [
+        on_grounds!(text, 4.5),
+        on_grounds!(dusk, 4.5),
+        on_grounds!(teal, 4.5),
+        on_grounds!(gold, 4.5),
+        on_grounds!(coral, 4.5),
+        on_grounds!(pink, 3.0),
+        on_grounds!(tube_off, 3.0),
+    ]
+    .concat();
+    pairs.extend([
+        pair!(ink on cream, 4.5),
+        pair!(ink on unlit, 4.5),
+        pair!(button_ink on button, 4.5),
+        pair!(red on cream, 4.5),
+    ]);
+    pairs
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    fn assert_readable(palette: &Palette, theme: &str) {
+        for pair in pairs(palette) {
+            let found = contrast(pair.front, pair.back);
+            assert!(found >= pair.limit, "{theme}: {}: {found:.2} is below {}", pair.name, pair.limit);
+        }
+    }
+
+    #[test]
+    fn every_pair_meets_its_limit() {
+        assert_readable(&NEON, "neon");
+        assert!((contrast(NEON.text, NEON.card) - 15.91).abs() < 0.01);
+        assert!((contrast(NEON.pink, NEON.card) - 5.95).abs() < 0.01);
+    }
+
+    #[test]
+    fn without_a_contrast_theme_the_look_is_the_neon_one() {
+        assert_eq!(look(None), Look { palette: NEON, decorated: true });
+    }
+
+    #[test]
+    fn a_contrast_theme_brings_its_own_colors_and_no_decoration() {
+        // The colors of a dark contrast theme of Windows.
+        let theme = SystemColors {
+            window: (0, 0, 0),
+            window_text: (255, 255, 255),
+            hot_light: (255, 255, 0),
+            highlight: (26, 235, 255),
+            highlight_text: (0, 0, 0),
+            gray_text: (63, 242, 63),
+            button_face: (0, 0, 0),
+            button_text: (255, 255, 255),
+        };
+        let look = look(Some(&theme));
+        assert!(!look.decorated);
+        assert_eq!((look.palette.black, look.palette.card), (Rgb(0, 0, 0), Rgb(0, 0, 0)));
+        assert_eq!((look.palette.text, look.palette.teal), (Rgb(255, 255, 255), Rgb(255, 255, 0)));
+        assert_eq!(look.palette.red, look.palette.ink);
+        assert_readable(&look.palette, "dark");
+    }
+
+    /// The text of a `.theme` file, which is UTF-16 with a byte order mark or ANSI; the lines read here are ASCII.
+    fn theme_text(bytes: &[u8]) -> String {
+        match bytes.strip_prefix(&[0xFF, 0xFE]) {
+            Some(rest) => {
+                let units: Vec<u16> = rest.chunks_exact(2).map(|two| u16::from_le_bytes([two[0], two[1]])).collect();
+                String::from_utf16_lossy(&units)
+            }
+            None => String::from_utf8_lossy(bytes).into_owned(),
+        }
+    }
+
+    /// The colors of a theme's `[Control Panel\Colors]` section, whose lines read like `Window=0 0 0`.
+    fn theme_colors(text: &str, theme: &str) -> SystemColors {
+        let section: Vec<(&str, &str)> = text
+            .lines()
+            .map(str::trim)
+            .skip_while(|line| !line.eq_ignore_ascii_case(r"[Control Panel\Colors]"))
+            .skip(1)
+            .take_while(|line| !line.starts_with('['))
+            .filter_map(|line| line.split_once('='))
+            .collect();
+        let color = |name: &str| {
+            let (_, value) = section
+                .iter()
+                .find(|(key, _)| key.trim().eq_ignore_ascii_case(name))
+                .unwrap_or_else(|| panic!("{theme}: no color {name}"));
+            let parts: Vec<u8> = value
+                .split_whitespace()
+                .map(|part| part.parse().unwrap_or_else(|_| panic!("{theme}: {name}={value}")))
+                .collect();
+            match parts[..] {
+                [red, green, blue] => (red, green, blue),
+                _ => panic!("{theme}: {name}={value}"),
+            }
+        };
+        SystemColors {
+            window: color("Window"),
+            window_text: color("WindowText"),
+            hot_light: color("HotTrackingColor"),
+            highlight: color("Hilight"),
+            highlight_text: color("HilightText"),
+            gray_text: color("GrayText"),
+            button_face: color("ButtonFace"),
+            button_text: color("ButtonText"),
+        }
+    }
+
+    #[test]
+    fn a_theme_file_is_read_in_either_encoding() {
+        let text = "[Theme]\r\nWindow=9 9 9\r\n[Control Panel\\Colors]\r\nWindow=0 0 1\r\nWindowText=0 0 2\r\n\
+                    HotTrackingColor=0 0 3\r\nHilight=0 0 4\r\nHilightText=0 0 5\r\nGrayText=0 0 6\r\n\
+                    ButtonFace=0 0 7\r\nButtonText=0 0 8\r\n[VisualStyles]\r\n";
+        let utf16: Vec<u8> = [0xFF, 0xFE].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        for bytes in [text.as_bytes(), &utf16] {
+            let colors = theme_colors(&theme_text(bytes), "made up");
+            assert_eq!((colors.window, colors.window_text, colors.hot_light), ((0, 0, 1), (0, 0, 2), (0, 0, 3)));
+            assert_eq!((colors.highlight, colors.highlight_text, colors.gray_text), ((0, 0, 4), (0, 0, 5), (0, 0, 6)));
+            assert_eq!((colors.button_face, colors.button_text), ((0, 0, 7), (0, 0, 8)));
+        }
+    }
+
+    /// Windows' own contrast themes, read from its folder `Resources\Ease of Access Themes`; elsewhere it prints
+    /// "skipped".
+    #[test]
+    fn every_contrast_theme_of_windows_is_readable() {
+        let folder = std::env::var_os("SystemRoot")
+            .filter(|_| cfg!(windows))
+            .map(|root| Path::new(&root).join("Resources").join("Ease of Access Themes"));
+        let Some(folder) = folder.filter(|folder| folder.is_dir()) else {
+            println!("skipped: no folder of Windows' contrast themes here");
+            return;
+        };
+        let mut checked = 0;
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if !path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("theme")) {
+                continue;
+            }
+            let theme = path.file_name().unwrap().to_string_lossy().into_owned();
+            let colors = theme_colors(&theme_text(&std::fs::read(&path).unwrap()), &theme);
+            assert_readable(&look(Some(&colors)).palette, &theme);
+            checked += 1;
+        }
+        if checked == 0 {
+            println!("skipped: the folder of Windows' contrast themes holds no theme");
+        }
+    }
+}
