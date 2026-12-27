@@ -3,9 +3,9 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or
 > superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** waits for the owner's approval and the three answers below. Nothing is built. Recommended way to build it:
-one session does the tasks in order, and one fresh reviewer reads the whole branch at the end, because each task uses
-the one before it.
+**Status:** approved by the owner on 2026-12-27 ("Accept all"), with U1, U2 and U3 as proposed. Nothing is built. It
+is built after step 3 of the menu runtime and PU-3 are merged, by one session that does the tasks in order, because each
+task uses the one before it. One fresh reviewer reads the whole branch at the end.
 
 **Goal:** When TheDiscDB answers but lazymkv cannot read the answers for about a day, the job goes on without it, is
 held for review, and says that lazymkv needs an update.
@@ -20,7 +20,7 @@ do not each wait a day.
 
 **Spec:** `docs/superpowers/specs/2026-10-04-lazymkv-design.md`, sections 8.1, 8.8, 10.1 and 13, and PU-6 in 16.1.
 
-## Three answers wanted from the owner
+## The owner's three answers (2026-12-27, all as proposed)
 
 - **U1. How long?** Proposed: 24 hours from the first answer that could not be read. The job asks every hour meanwhile.
   Shorter means a held disc sooner when TheDiscDB only had a bad evening. Longer means finished rips wait on the staging
