@@ -1,5 +1,8 @@
 //! The stand-in menu runtime (agent mode step 4, pull request 2, Task 2): called as a launcher is called, it plays a
-//! made-up menu and writes a log in the driver's line form, which `lazymkv_core::menu::log` must read.
+//! made-up menu and writes a log in the driver's line form, which `lazymkv_core::menu::log` must read. It also speaks
+//! the launcher's three forms of a runtime file of the second form.
+
+mod common;
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
@@ -7,6 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
+
+use common::menu::{menu_json, runtime_v2, MenuRoot, MENU_SCRIPT};
 
 const SCRIPT: &str = "key DOWN\nkey ENTER 1 0\nuntil PLAYLIST 800 30000\nshot a1\nstate\n";
 
@@ -355,4 +360,250 @@ fn the_orphan_fault_returns_at_once_while_a_sleeper_keeps_its_output_open() {
         });
         assert!(rx.recv_timeout(Duration::from_secs(1)).is_err(), "{result}: the sleeper keeps the stream open");
     }
+}
+
+/// The arguments of a launch in the second form, on the made-up runtime.
+struct V2 {
+    programs: PathBuf,
+    work: PathBuf,
+    java_home: PathBuf,
+    disc: PathBuf,
+    session: PathBuf,
+    program: PathBuf,
+}
+
+impl V2 {
+    /// A launch of disc `d01` in the session `job/name`, whose folder and script are made.
+    fn new(m: &MenuRoot, name: &str) -> V2 {
+        let session = m.session_dir(&format!("job/{name}"));
+        fs::create_dir_all(&session).unwrap();
+        fs::write(session.join("script.txt"), MENU_SCRIPT).unwrap();
+        V2 {
+            programs: m.rt.programs.clone(),
+            work: m.root().to_path_buf(),
+            java_home: m.places().unwrap().java_home,
+            disc: m.root().join("disc").join("d01"),
+            session,
+            program: m.rt.path_of(&m.rt.driver),
+        }
+    }
+
+    fn args(&self) -> Vec<String> {
+        let text = |path: &Path| path.to_str().unwrap().to_string();
+        let mut args = vec!["--time-cap".to_string(), "360".to_string()];
+        for (option, folder) in
+            [("--programs", &self.programs), ("--work", &self.work), ("--java-home", &self.java_home)]
+        {
+            args.extend([option.to_string(), text(folder)]);
+        }
+        let (disc, session) = (text(&self.disc), text(&self.session));
+        args.extend([disc.clone(), session.clone(), text(&self.program), disc, session]);
+        args.push(text(&self.session.join("script.txt")));
+        let tail = "-maxsec 300 -persist persist -region A -country US -menulang eng -audiolang eng -pglang eng";
+        args.extend(tail.split(' ').map(String::from));
+        args
+    }
+}
+
+/// Starts the runtime's launcher.
+fn launch(m: &MenuRoot, args: &[String]) -> Output {
+    Command::new(m.launcher()).args(args).output().unwrap()
+}
+
+/// The exit code and the whole standard output.
+fn answer(output: &Output) -> (Option<i32>, String) {
+    (output.status.code(), String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// One line and its exit code, as `answer` gives them.
+fn said(code: i32, line: &str) -> (Option<i32>, String) {
+    (Some(code), format!("{line}\n"))
+}
+
+fn set_up(m: &MenuRoot, form: &str) -> (Option<i32>, String) {
+    answer(&launch(m, &[form.to_string(), "--work".to_string(), m.root().to_str().unwrap().to_string()]))
+}
+
+fn say(m: &MenuRoot, json: &str) {
+    fs::write(m.root().join("fake-launch.json"), json).unwrap();
+}
+
+fn calls(m: &MenuRoot) -> Vec<String> {
+    let text = fs::read_to_string(m.root().join("fake-launch-calls.txt")).unwrap();
+    text.lines().map(String::from).collect()
+}
+
+const PLAYED: &str = "SBRUN rc=0 cause=exit seconds=1.0 peak_mb=1 left=0 station=new";
+
+#[test]
+fn the_v2_form_plays_the_made_up_menu() {
+    let m = runtime_v2("fake-v2-play");
+    let run = V2::new(&m, "s1");
+    let args = run.args();
+    assert_eq!(answer(&launch(&m, &args)), said(0, PLAYED));
+    let written = fs::read_to_string(run.session.join("fake-args.txt")).unwrap();
+    assert_eq!(written.lines().map(String::from).collect::<Vec<_>>(), args);
+    for (option, folder) in [("--programs", &run.programs), ("--work", &run.work), ("--java-home", &run.java_home)] {
+        assert!(written.contains(&format!("{option}\n{}\n", folder.display())), "{option}: {written}");
+    }
+    let log = lazymkv_core::menu::log::parse(&fs::read(run.session.join("log.txt")).unwrap());
+    assert_eq!(lazymkv_core::menu::log::effect_of(&log).unwrap().playlist.as_str(), "00800");
+    assert!(run.session.join("a1.ppm").is_file() && run.session.join("stdout.txt").is_file());
+
+    // A session folder that is missing is made, and there is no script to play.
+    let mut fresh = V2::new(&m, "s2");
+    fresh.session = m.session_dir("job/s3");
+    assert!(!fresh.session.exists());
+    assert_eq!(answer(&launch(&m, &fresh.args())), said(0, PLAYED));
+    assert!(fresh.session.join("fake-args.txt").is_file() && fresh.session.join("log.txt").is_file());
+    assert_eq!(calls(&m), ["launch", "launch"]);
+}
+
+#[test]
+fn the_set_up_and_the_removal_answer_in_their_forms() {
+    let m = runtime_v2("fake-v2-set-up");
+    let ok = "SBRUN setup ok profile=1 removed_folder=0 removed_key=0 sid=S-1-15-2-1-2-3-4-5-6-7";
+    assert_eq!(set_up(&m, "--setup"), said(0, ok));
+    assert_eq!(set_up(&m, "--teardown"), said(0, "SBRUN teardown ok"));
+    assert_eq!(calls(&m), ["setup", "teardown"]);
+    let refused = "SBRUN setup failed call=CreateAppContainerProfile error=5";
+    let test_build = format!("{ok} left_out=token");
+    for (word, expected) in [
+        ("ok", said(0, ok)),
+        ("fail", said(70, refused)),
+        ("garbage", said(0, "SBRUN setup done")),
+        ("silent", (Some(0), String::new())),
+        ("test-build", said(0, &test_build)),
+    ] {
+        say(&m, &format!(r#"{{"setup": "{word}"}}"#));
+        assert_eq!(set_up(&m, "--setup"), expected, "{word}");
+    }
+    say(&m, r#"{"teardown": "ok"}"#);
+    assert_eq!(set_up(&m, "--teardown"), said(0, "SBRUN teardown ok"));
+    say(&m, r#"{"teardown": "fail"}"#);
+    assert_eq!(set_up(&m, "--teardown"), said(70, "SBRUN teardown failed call=walk_depth error=0"));
+    say(&m, r#"{"busy_first": 1}"#);
+    assert_eq!(set_up(&m, "--setup"), said(70, "SBRUN setup failed call=busy error=32"));
+
+    fs::remove_dir_all(m.root()).unwrap();
+    assert_eq!(set_up(&m, "--setup"), said(64, "SBRUN setup failed call=missing error=0"));
+    assert_eq!(set_up(&m, "--teardown"), said(64, "SBRUN teardown failed call=missing error=0"));
+    assert!(!m.root().exists(), "neither form makes the work folder");
+    for (form, word) in [("--setup", "setup"), ("--teardown", "teardown")] {
+        let line = format!("SBRUN {word} failed call=usage error=0");
+        assert_eq!(answer(&launch(&m, &[form.to_string()])), said(64, &line));
+    }
+}
+
+#[test]
+fn busy_first_answers_busy_that_many_times() {
+    let m = runtime_v2("fake-v2-busy");
+    say(&m, r#"{"busy_first": 3}"#);
+    let mut run = V2::new(&m, "s1");
+    run.session = m.session_dir("job/s2");
+    assert_eq!(set_up(&m, "--setup"), said(70, "SBRUN setup failed call=busy error=32"));
+    assert_eq!(set_up(&m, "--teardown"), said(70, "SBRUN teardown failed call=busy error=32"));
+    let busy = "SBRUN rc=70 cause=setup call=busy error=32 seconds=0.0 peak_mb=0 left=0";
+    assert_eq!(answer(&launch(&m, &run.args())), said(70, busy));
+    assert!(!run.session.exists(), "a busy launch makes nothing");
+    assert_eq!(answer(&launch(&m, &run.args())), said(0, PLAYED));
+    assert_eq!(calls(&m), ["setup", "teardown", "launch", "launch"]);
+}
+
+#[test]
+fn a_folder_outside_its_place_is_refused_with_65() {
+    let m = runtime_v2("fake-v2-folders");
+    let good = V2::new(&m, "s1");
+    let disc = m.root().join("disc");
+    let sessions = m.root().join("run");
+    let refused = |word: &str, change: &dyn Fn(&mut V2)| {
+        let mut run = V2::new(&m, "s1");
+        change(&mut run);
+        let line = format!("SBRUN rc=65 cause=folders reason={word} seconds=0.0 peak_mb=0 left=0");
+        assert_eq!(answer(&launch(&m, &run.args())), said(65, &line), "{:?}", run.args());
+    };
+    refused("outside", &|run| run.disc = disc.clone());
+    refused("outside", &|run| run.disc = m.root().join("run").join("d01"));
+    refused("outside", &|run| run.session = sessions.clone());
+    refused("outside", &|run| run.session = disc.join("s1"));
+    refused("outside", &|run| run.session = sessions.join("..").join("disc").join("s1"));
+    refused("deep", &|run| run.disc = disc.join("a").join("b").join("c").join("d"));
+    refused("deep", &|run| run.session = sessions.join("job").join("f").join("s").join("t"));
+    refused("program", &|run| run.program = run.programs.join("java").join("menu-drive.exe"));
+    refused("program", &|run| run.program = run.programs.join("menu-drive"));
+    refused("missing", &|run| run.disc = disc.join("d02"));
+    refused("missing", &|run| run.session = sessions.join("other").join("s1"));
+    refused("missing", &|run| run.java_home = m.scratch.0.join("no-java"));
+    assert_eq!(files_in(&good.session), ["script.txt"], "a refused launch writes nothing");
+}
+
+#[test]
+fn the_options_of_the_v2_form_are_read_as_the_launcher_reads_them() {
+    let m = runtime_v2("fake-v2-options");
+    let run = V2::new(&m, "s1");
+    let line = |word: &str| format!("SBRUN rc=64 cause=refused reason={word} seconds=0.0 peak_mb=0 left=0");
+    let with = |lead: &[&str]| lead.iter().map(|a| a.to_string()).chain(run.args()).collect::<Vec<_>>();
+    for lead in [["--mitigations", "x"], ["--time-cap", "x"]] {
+        assert_eq!(answer(&launch(&m, &with(&lead))), said(64, &line("option")), "{lead:?}");
+    }
+    let mut no_work = run.args();
+    let at = no_work.iter().position(|a| a == "--work").unwrap();
+    no_work.drain(at..at + 2);
+    assert_eq!(answer(&launch(&m, &no_work)), said(64, &line("usage")));
+    assert_eq!(files_in(&run.session), ["script.txt"]);
+    // A repeated option's last value stands.
+    let caps = ["--mem-cap-mb", "16", "--write-cap-mb", "1", "--free-floor-mb", "1", "--commit-floor-mb", "1"];
+    let lead: Vec<&str> = ["--java-home", "nowhere"].into_iter().chain(caps).collect();
+    assert_eq!(answer(&launch(&m, &with(&lead))), said(0, PLAYED));
+}
+
+/// One launch of disc `d01` with the fault.
+fn faulty_v2(tag: &str, fault: &str) -> (MenuRoot, V2, Output) {
+    let m = runtime_v2(tag);
+    let path = m.root().join("disc").join("d01").join("fake-menu.json");
+    fs::write(path, menu_json("last-line", Some(fault))).unwrap();
+    let run = V2::new(&m, "s1");
+    let output = launch(&m, &run.args());
+    (m, run, output)
+}
+
+#[test]
+fn the_v2_form_has_its_own_faults_and_keeps_the_others() {
+    let end = "seconds=1.0 peak_mb=1 left=0";
+    for (fault, code, line) in [
+        ("revoke", 0, format!("SBRUN rc=0 cause=exit {end} revoke=failed station=new")),
+        ("test-build", 0, format!("SBRUN rc=0 cause=exit {end} left_out=token station=new")),
+        ("left", 0, "SBRUN rc=0 cause=exit seconds=1.0 peak_mb=1 left=1 station=new".to_string()),
+        ("jvm", 66, format!("SBRUN rc=66 cause=exit {end} station=new")),
+        ("busy", 70, "SBRUN rc=70 cause=setup call=busy error=32 seconds=0.0 peak_mb=0 left=0".to_string()),
+        ("refuse", 64, "SBRUN rc=64 cause=refused reason=space seconds=0.0 peak_mb=0 left=0".to_string()),
+    ] {
+        let (_m, _run, output) = faulty_v2(&format!("fake-v2-{fault}"), fault);
+        assert_eq!(answer(&output), said(code, &line), "{fault}");
+    }
+
+    let (_m, run, output) = faulty_v2("fake-v2-late", "late-setup");
+    let line = "SBRUN rc=70 cause=setup call=CreateProcessAsUserW error=267 seconds=0.0 peak_mb=0 left=0 station=new";
+    assert_eq!(answer(&output), said(70, line));
+    assert!(run.session.join("log.txt").is_file());
+
+    let (_m, run, output) = faulty_v2("fake-v2-leave", "leave-files");
+    assert_eq!(answer(&output), said(0, PLAYED));
+    assert!(run.session.join("left-by-program.bin").is_file());
+    assert!(run.session.join("state").join("deep").join("left-by-program.bin").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_keep_out_fault_leaves_a_folder_that_cannot_be_deleted() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_m, run, output) = faulty_v2("fake-v2-keep-out", "keep-out");
+    assert_eq!(answer(&output), said(0, PLAYED));
+    let state = run.session.join("state");
+    let mode = fs::metadata(&state).unwrap().permissions().mode() & 0o777;
+    let removed = fs::remove_dir_all(&run.session);
+    // Given back first, so that the scratch folder can be removed whatever the assertions say.
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(mode, 0o500);
+    assert!(removed.is_err());
 }

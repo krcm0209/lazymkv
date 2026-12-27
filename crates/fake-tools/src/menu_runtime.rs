@@ -3,6 +3,8 @@
 //! starts the real launcher, the real driver or Java. It is called as a launcher is called, reads a made-up menu from
 //! `DISC/fake-menu.json`, plays the script of the session folder line by line and writes `log.txt` in the driver's
 //! line form (the spelling that `lazymkv_core::menu::log` reads) and, in the launcher's form, a last line `SBRUN ...`.
+//! It also speaks the three forms of the launcher of a runtime file of the second form (`is_v2`): a launch, `--setup`
+//! and `--teardown`, whose answers `WORK/fake-launch.json` chooses (`Orders`).
 //! A made-up `fault` makes one thing go wrong, in every session or, with `fault_in`, only in a session whose folder's
 //! last two names, `ROLE/SESSION`, hold that text. It uses the standard library and `serde_json` only, never
 //! canonicalizes a path and starts no thread. Only the fault `orphan` starts a process: a copy of itself that sleeps
@@ -11,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, BufWriter, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
@@ -21,6 +23,8 @@ use serde::Deserialize;
 const EXIT_REFUSED: u8 = 64;
 /// The exit code of the stand-in for a menu file it cannot read, or a fault it does not know.
 const EXIT_BAD_MENU: u8 = 65;
+/// The exit code of the second form for a folder that is not in its place.
+const EXIT_FOLDERS: u8 = 65;
 /// The exit code for a link that cannot be made, so that a test can skip.
 const EXIT_NO_LINK: u8 = 77;
 /// The size of the filler of the `loud` fault.
@@ -29,6 +33,30 @@ const LOUD_BYTES: usize = 9 * 1024 * 1024;
 const SLEEPER: &str = "--fake-menu-runtime-sleeper";
 /// How long the `orphan` fault's copy sleeps before it exits on its own.
 const SLEEPER_SECONDS: u64 = 20;
+
+/// The file of the work folder that says how the second form answers, and the files the stand-in keeps beside it: one
+/// word a line for every call, and the number of busy answers already given.
+const ORDERS_NAME: &str = "fake-launch.json";
+const CALLS_NAME: &str = "fake-launch-calls.txt";
+const BUSY_NAME: &str = "fake-launch-busy.txt";
+/// The set-up's line when it worked, as the launcher words it, with a made-up identity.
+const SET_UP_OK: &str = "SBRUN setup ok profile=1 removed_folder=0 removed_key=0 sid=S-1-15-2-1-2-3-4-5-6-7";
+/// The file the `leave-files` and `keep-out` faults leave in the session folder and two folders down.
+const LEFT_NAME: &str = "left-by-program.bin";
+/// The faults only the second form knows.
+const V2_FAULTS: [&str; 5] = ["revoke", "test-build", "late-setup", "leave-files", "keep-out"];
+
+/// What `WORK/fake-launch.json` says; a key left out means a set-up or removal that works and no busy answer.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Orders {
+    /// `ok`, `fail`, `garbage`, `silent` or `test-build`.
+    setup: Option<String>,
+    /// `ok` or `fail`.
+    teardown: Option<String>,
+    /// So many calls, of any form, answer busy first.
+    busy_first: u32,
+}
 
 /// The made-up menu in `DISC/fake-menu.json`.
 #[derive(Debug, Deserialize)]
@@ -69,6 +97,7 @@ enum Form {
 struct Launch {
     disc: String,
     session: String,
+    program: String,
     maxsec: String,
 }
 
@@ -92,7 +121,12 @@ fn parse_launch(args: &[String]) -> Option<Launch> {
             _ => break,
         }
     }
-    let [disc, session, _program, disc_again, session_again, script, tail @ ..] = rest else { return None };
+    parse_positions(rest)
+}
+
+/// Reads what follows the options, the same in either form of launch.
+fn parse_positions(rest: &[String]) -> Option<Launch> {
+    let [disc, session, program, disc_again, session_again, script, tail @ ..] = rest else { return None };
     if disc != disc_again || session != session_again || Path::new(script) != Path::new(session).join("script.txt") {
         return None;
     }
@@ -106,7 +140,8 @@ fn parse_launch(args: &[String]) -> Option<Launch> {
         }
     }
     tail[1].parse::<f64>().ok()?;
-    Some(Launch { disc: disc.clone(), session: session.clone(), maxsec: tail[1].clone() })
+    let (disc, session, program) = (disc.clone(), session.clone(), program.clone());
+    Some(Launch { disc, session, program, maxsec: tail[1].clone() })
 }
 
 /// One line of the log: the time as the driver writes it (`[%9.3f] `) and the text.
@@ -294,10 +329,15 @@ fn play(menu: &Menu, launch: &Launch, script: &str) -> (Vec<String>, Vec<(String
     (player.lines, player.pictures)
 }
 
-/// The launcher's last line.
-fn last_line(rc: u32, cause: &str, extra: &str, seconds: f64, left: u32) -> String {
+/// A launch's line up to its count of processes left: all of it that the two forms share.
+fn result_line(rc: u32, cause: &str, extra: &str, seconds: f64, left: u32) -> String {
     let peak = u32::from(seconds > 0.0);
-    format!("SBRUN rc={rc} cause={cause}{extra} seconds={seconds:.1} peak_mb={peak} left={left} switches=mitigations")
+    format!("SBRUN rc={rc} cause={cause}{extra} seconds={seconds:.1} peak_mb={peak} left={left}")
+}
+
+/// The launcher's last line in the first form.
+fn last_line(rc: u32, cause: &str, extra: &str, seconds: f64, left: u32) -> String {
+    format!("{} switches=mitigations", result_line(rc, cause, extra, seconds, left))
 }
 
 fn write_text(path: &Path, lines: &[String]) -> io::Result<()> {
@@ -402,47 +442,89 @@ fn session_names(session: &str) -> String {
     names[names.len().saturating_sub(2)..].join("/")
 }
 
-/// Runs the made-up session and returns the exit code.
-fn run(args: &[String]) -> Result<u8, String> {
-    let launch = parse_launch(args).ok_or_else(|| "not in the launcher's form".to_string())?;
-    let menu_path = Path::new(&launch.disc).join("fake-menu.json");
-    let text = fs::read_to_string(&menu_path).map_err(|e| format!("fake-menu.json: {e}"))?;
+/// Which form the launch that plays a session has.
+#[derive(Clone, Copy, Debug)]
+enum Shape {
+    /// The first form, whose menu says how the result is told.
+    V1(Form),
+    /// The second form, always a last line. `made` when the session folder was missing and the stand-in made it.
+    V2 { made: bool },
+}
+
+/// The menu of the disc tree `disc`, and how its result is told in the first form.
+fn read_menu(disc: &str) -> Result<(Menu, Form), String> {
+    let path = Path::new(disc).join("fake-menu.json");
+    let text = fs::read_to_string(&path).map_err(|e| format!("fake-menu.json: {e}"))?;
     let menu: Menu = serde_json::from_str(&text).map_err(|e| format!("fake-menu.json: {e}"))?;
     let form = match menu.result.as_str() {
         "last-line" => Form::LastLine,
         "exit-code" => Form::ExitCode,
         other => return Err(format!("result {other}")),
     };
-    let faulted = menu.fault_in.as_deref().is_none_or(|part| session_names(&launch.session).contains(part));
+    Ok((menu, form))
+}
+
+/// The menu's fault, when it applies to this session and the launch's form knows it.
+fn fault_of<'a>(menu: &'a Menu, session: &str, shape: Shape) -> Result<Option<&'a str>, String> {
+    let faulted = menu.fault_in.as_deref().is_none_or(|part| session_names(session).contains(part));
     let fault = menu.fault.as_deref().filter(|_| faulted);
     let known = [None, Some("refuse"), Some("busy"), Some("jvm"), Some("exit3"), Some("hang"), Some("no-line")];
     let more = [Some("left"), Some("log-link"), Some("big-ppm"), Some("loud"), Some("orphan")];
     let folder_faults = [Some("env"), Some("swap-folder"), Some("link-folder"), Some("lock-folder")];
-    if !known.contains(&fault) && !more.contains(&fault) && !folder_faults.contains(&fault) {
+    let second = matches!(shape, Shape::V2 { .. }) && fault.is_some_and(|word| V2_FAULTS.contains(&word));
+    if !known.contains(&fault) && !more.contains(&fault) && !folder_faults.contains(&fault) && !second {
         return Err(format!("fault {fault:?}"));
     }
+    Ok(fault)
+}
+
+/// Runs the made-up session of a launch in the first form and returns the exit code.
+fn run_v1(args: &[String]) -> Result<u8, String> {
+    let launch = parse_launch(args).ok_or_else(|| "not in the launcher's form".to_string())?;
+    let (menu, form) = read_menu(&launch.disc)?;
+    session_run(args, &launch, &menu, Shape::V1(form))
+}
+
+/// Plays the session of a launch that was read, in either form, and returns the exit code.
+fn session_run(args: &[String], launch: &Launch, menu: &Menu, shape: Shape) -> Result<u8, String> {
+    let fault = fault_of(menu, &launch.session, shape)?;
+    let (form, made) = match shape {
+        Shape::V1(form) => (form, false),
+        Shape::V2 { made } => (Form::LastLine, made),
+    };
+    let v2 = matches!(shape, Shape::V2 { .. });
+    let busy_error = if v2 { " call=busy error=32" } else { " call=busy error=0" };
+    // A launch that does not start the program: its line, in the launch's form.
+    let stopped = |rc: u8, cause: &str, extra: &str| {
+        let line = if v2 { result_line } else { last_line };
+        line(u32::from(rc), cause, extra, 0.0, 0)
+    };
     if fault == Some("refuse") {
         match form {
-            Form::LastLine => println!("{}", last_line(64, "refused", " reason=space", 0.0, 0)),
+            Form::LastLine => println!("{}", stopped(EXIT_REFUSED, "refused", " reason=space")),
             Form::ExitCode => eprintln!("sbrun: refused"),
         }
         return Ok(EXIT_REFUSED);
     }
     let session = Path::new(&launch.session);
-    let script = fs::read_to_string(session.join("script.txt")).map_err(|e| format!("script.txt: {e}"))?;
+    let script = match fs::read_to_string(session.join("script.txt")) {
+        // A session folder the stand-in has just made holds no script: there is nothing to play.
+        Err(error) if made && error.kind() == io::ErrorKind::NotFound => String::new(),
+        read => read.map_err(|e| format!("script.txt: {e}"))?,
+    };
     let mut given = args.join("\n");
     given.push('\n');
     fs::write(session.join("fake-args.txt"), given).map_err(|e| format!("fake-args.txt: {e}"))?;
     if fault == Some("busy") {
-        println!("{}", last_line(70, "setup", " call=busy error=0", 0.0, 0));
+        println!("{}", stopped(70, "setup", busy_error));
         return Ok(70);
     }
-    let (lines, pictures) = play(&menu, &launch, &script);
+    let (lines, pictures) = play(menu, launch, &script);
     let first_only = fault == Some("hang") || fault == Some("jvm");
     let written = if first_only {
-        write_session(&launch, fault, &lines[..1], &[])
+        write_session(launch, fault, &lines[..1], &[])
     } else {
-        write_session(&launch, fault, &lines, &pictures)
+        write_session(launch, fault, &lines, &pictures)
     };
     if let Err(code) = written {
         return Ok(code);
@@ -463,7 +545,10 @@ fn run(args: &[String]) -> Result<u8, String> {
     if form == Form::LastLine {
         fs::write(session.join("stdout.txt"), format!("{own}\n")).map_err(|e| format!("stdout.txt: {e}"))?;
     }
-    if let Err(code) = change_folder(&launch, fault) {
+    if fault == Some("leave-files") || fault == Some("keep-out") {
+        leave_files(session, fault == Some("keep-out")).map_err(|e| format!("left files: {e}"))?;
+    }
+    if let Err(code) = change_folder(launch, fault) {
         return Ok(code);
     }
     if fault == Some("orphan") {
@@ -481,6 +566,7 @@ fn run(args: &[String]) -> Result<u8, String> {
         Some("jvm") => (66, 0),
         Some("exit3") => (3, 0),
         Some("left") => (0, 1),
+        Some("late-setup") => (70, 0),
         _ => (0, 0),
     };
     match form {
@@ -490,11 +576,199 @@ fn run(args: &[String]) -> Result<u8, String> {
         }
         Form::LastLine => {
             if fault != Some("no-line") {
-                println!("{}", last_line(u32::from(rc), "exit", "", 1.0, extra_left));
+                let rc = u32::from(rc);
+                let line = match shape {
+                    Shape::V1(_) => last_line(rc, "exit", "", 1.0, extra_left),
+                    Shape::V2 { .. } => end_line(rc, fault, extra_left),
+                };
+                println!("{line}");
             }
             Ok(rc)
         }
     }
+}
+
+/// The last line of a launch of the second form that came to its end: the optional words, then the window station's.
+fn end_line(rc: u32, fault: Option<&str>, left: u32) -> String {
+    let line = match fault {
+        // The program never started.
+        Some("late-setup") => result_line(rc, "setup", " call=CreateProcessAsUserW error=267", 0.0, left),
+        _ => result_line(rc, "exit", "", 1.0, left),
+    };
+    let words = match fault {
+        Some("test-build") => " left_out=token",
+        Some("revoke") => " revoke=failed",
+        _ => "",
+    };
+    format!("{line}{words} station=new")
+}
+
+/// What a disc's program could leave: a file in the session folder and one in `state/deep`. With `keep_out`, on Unix,
+/// `state` loses the right to write in it, so that the session folder cannot be deleted.
+fn leave_files(session: &Path, keep_out: bool) -> io::Result<()> {
+    let deep = session.join("state").join("deep");
+    fs::create_dir_all(&deep)?;
+    fs::write(session.join(LEFT_NAME), b"left")?;
+    fs::write(deep.join(LEFT_NAME), b"left")?;
+    #[cfg(unix)]
+    if keep_out {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(session.join("state"), fs::Permissions::from_mode(0o500))?;
+    }
+    #[cfg(not(unix))]
+    let _ = keep_out;
+    Ok(())
+}
+
+/// True for a call of the second form: `--setup`, `--teardown`, or a launch with `--programs`.
+fn is_v2(args: &[String]) -> bool {
+    matches!(args.first().map(String::as_str), Some("--setup" | "--teardown"))
+        || args.iter().any(|arg| arg == "--programs")
+}
+
+/// What `WORK/fake-launch.json` says; all as when it is not there.
+fn orders(work: &Path) -> Result<Orders, String> {
+    match fs::read_to_string(work.join(ORDERS_NAME)) {
+        Ok(text) => serde_json::from_str(&text).map_err(|e| format!("{ORDERS_NAME}: {e}")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Orders::default()),
+        Err(error) => Err(format!("{ORDERS_NAME}: {error}")),
+    }
+}
+
+/// Writes the call's word down and reads what the work folder says, and whether this call is one that is answered
+/// busy. The number of busy answers given is kept in a file, as every call is a process of its own.
+fn called(work: &Path, word: &str) -> Result<(Orders, bool), String> {
+    let calls = fs::OpenOptions::new().append(true).create(true).open(work.join(CALLS_NAME));
+    calls.and_then(|mut file| writeln!(file, "{word}")).map_err(|e| format!("{CALLS_NAME}: {e}"))?;
+    let orders = orders(work)?;
+    let given = fs::read_to_string(work.join(BUSY_NAME)).ok().and_then(|text| text.parse().ok()).unwrap_or(0u32);
+    let busy = given < orders.busy_first;
+    if busy {
+        fs::write(work.join(BUSY_NAME), (given + 1).to_string()).map_err(|e| format!("{BUSY_NAME}: {e}"))?;
+    }
+    Ok((orders, busy))
+}
+
+/// `--setup --work DIR` or `--teardown --work DIR`: one line and its exit code, as `WORK/fake-launch.json` orders.
+fn set_up_form(args: &[String]) -> Result<u8, String> {
+    let word = if args[0] == "--setup" { "setup" } else { "teardown" };
+    let failed = |call: &str, error: u32, code: u8| {
+        println!("SBRUN {word} failed call={call} error={error}");
+        Ok(code)
+    };
+    let [_, option, work] = args else { return failed("usage", 0, EXIT_REFUSED) };
+    if option != "--work" {
+        return failed("usage", 0, EXIT_REFUSED);
+    }
+    let work = Path::new(work);
+    if !work.is_dir() {
+        return failed("missing", 0, EXIT_REFUSED);
+    }
+    let (orders, busy) = called(work, word)?;
+    if busy {
+        return failed("busy", 32, 70);
+    }
+    let order = if word == "setup" { orders.setup } else { orders.teardown };
+    match (word, order.as_deref().unwrap_or("ok")) {
+        ("setup", "ok") => println!("{SET_UP_OK}"),
+        ("setup", "fail") => return failed("CreateAppContainerProfile", 5, 70),
+        ("setup", "garbage") => println!("SBRUN setup done"),
+        ("setup", "silent") => {}
+        ("setup", "test-build") => println!("{SET_UP_OK} left_out=token"),
+        ("teardown", "ok") => println!("SBRUN teardown ok"),
+        ("teardown", "fail") => return failed("walk_depth", 0, 70),
+        (_, other) => return Err(format!("{ORDERS_NAME}: {word} {other}")),
+    }
+    Ok(0)
+}
+
+/// A launch of the second form, as its options and places give it.
+struct LaunchV2 {
+    programs: PathBuf,
+    work: PathBuf,
+    java_home: PathBuf,
+    launch: Launch,
+}
+
+/// Reads `[--time-cap S] [--mem-cap-mb N] [--write-cap-mb N] [--free-floor-mb N] [--commit-floor-mb N] --programs DIR
+/// --work DIR --java-home DIR` and the places of the first form's launch. A repeated option's last value stands. `Err`
+/// holds the launcher's word for the refusal.
+fn parse_v2(args: &[String]) -> Result<LaunchV2, &'static str> {
+    let (mut programs, mut work, mut java_home) = (None, None, None);
+    let mut rest = args;
+    while let Some(name) = rest.first().filter(|arg| arg.starts_with("--")) {
+        let value = rest.get(1).ok_or("option")?;
+        match name.as_str() {
+            "--time-cap" | "--mem-cap-mb" | "--write-cap-mb" | "--free-floor-mb" | "--commit-floor-mb" => {
+                value.parse::<u64>().map_err(|_| "option")?;
+            }
+            "--programs" => programs = Some(PathBuf::from(value)),
+            "--work" => work = Some(PathBuf::from(value)),
+            "--java-home" => java_home = Some(PathBuf::from(value)),
+            _ => return Err("option"),
+        }
+        rest = &rest[2..];
+    }
+    let (Some(programs), Some(work), Some(java_home)) = (programs, work, java_home) else { return Err("usage") };
+    let launch = parse_positions(rest).ok_or("usage")?;
+    Ok(LaunchV2 { programs, work, java_home, launch })
+}
+
+/// `path` strictly below `work/top` and at most four parts below `work`, by its names alone.
+fn placed(work: &Path, top: &str, path: &str) -> Result<(), &'static str> {
+    let below = Path::new(path).strip_prefix(work.join(top)).map_err(|_| "outside")?;
+    let parts = below.components().count();
+    if parts == 0 || !below.components().all(|part| matches!(part, Component::Normal(_))) {
+        return Err("outside");
+    }
+    // `top` is the first part.
+    if parts + 1 > 4 {
+        return Err("deep");
+    }
+    Ok(())
+}
+
+/// The launcher's rules for the folders and the program; `Err` holds its word.
+fn check_places(call: &LaunchV2) -> Result<(), &'static str> {
+    let launch = &call.launch;
+    placed(&call.work, "disc", &launch.disc)?;
+    placed(&call.work, "run", &launch.session)?;
+    let program = Path::new(&launch.program);
+    let exe = program.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("exe"));
+    if program.parent() != Some(call.programs.as_path()) || !exe {
+        return Err("program");
+    }
+    let above = Path::new(&launch.session).parent().is_some_and(Path::is_dir);
+    if !Path::new(&launch.disc).is_dir() || !above || !call.java_home.is_dir() {
+        return Err("missing");
+    }
+    Ok(())
+}
+
+/// Runs the made-up session of a launch of the second form and returns the exit code.
+fn run_v2(args: &[String]) -> Result<u8, String> {
+    let refused = |rc: u8, cause: &str, word: &str| {
+        println!("{}", result_line(u32::from(rc), cause, &format!(" reason={word}"), 0.0, 0));
+        Ok(rc)
+    };
+    let call = match parse_v2(args) {
+        Ok(call) => call,
+        Err(word) => return refused(EXIT_REFUSED, "refused", word),
+    };
+    if call.work.is_dir() && called(&call.work, "launch")?.1 {
+        println!("{}", result_line(70, "setup", " call=busy error=32", 0.0, 0));
+        return Ok(70);
+    }
+    if let Err(word) = check_places(&call) {
+        return refused(EXIT_FOLDERS, "folders", word);
+    }
+    let session = Path::new(&call.launch.session);
+    let made = !session.exists();
+    if made {
+        fs::create_dir(session).map_err(|e| format!("session folder: {e}"))?;
+    }
+    let (menu, _) = read_menu(&call.launch.disc)?;
+    session_run(args, &call.launch, &menu, Shape::V2 { made })
 }
 
 fn main() -> ExitCode {
@@ -503,7 +777,12 @@ fn main() -> ExitCode {
         std::thread::sleep(Duration::from_secs(SLEEPER_SECONDS));
         return ExitCode::SUCCESS;
     }
-    match run(&args) {
+    let ran = match args.first().map(String::as_str) {
+        Some("--setup" | "--teardown") => set_up_form(&args),
+        _ if is_v2(&args) => run_v2(&args),
+        _ => run_v1(&args),
+    };
+    match ran {
         Ok(code) => ExitCode::from(code),
         Err(message) => {
             eprintln!("fake-menu-runtime: {message}");

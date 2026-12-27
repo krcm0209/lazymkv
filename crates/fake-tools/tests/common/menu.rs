@@ -2,6 +2,7 @@
 //! of the stand-in `fake-menu-runtime` under the launcher's name and an empty file as the driver, `ROOT/disc/d01`
 //! holds a made-up `fake-menu.json`, and a runtime file beside the root names both with their true SHA-256. The tests
 //! of the session, of the agent's command and of the replayer start sessions on it. Nothing here names a real disc.
+//! `runtime_v2` lays out the second form of a runtime, in the release's layout.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,9 +10,11 @@ use std::sync::OnceLock;
 
 use lazymkv_core::testsupport::Scratch;
 use lazymkv_tools::menu_run::command::STATE_FILE;
-use lazymkv_tools::menu_run::runtime::{read_runtime, sha256_hex, Runtime, RUNTIME_FORM};
+use lazymkv_tools::menu_run::runtime::{read_runtime, sha256_hex, Places, Runtime, RUNTIME_FORM, RUNTIME_FORM_V2};
 use lazymkv_tools::menu_run::Profile;
 use serde_json::json;
+
+use super::copy_settled;
 
 /// The launcher's relative name in a made-up runtime (with the system's program suffix).
 pub fn launcher_name() -> String {
@@ -92,8 +95,72 @@ pub fn runtime_with(tag: &str, result: &str, fault: Option<&str>) -> MenuRoot {
     made
 }
 
+/// The driver's name in a made-up runtime of the second form.
+pub const DRIVER_NAME_V2: &str = "menu-drive.exe";
+
+/// The two archives of a made-up runtime of the second form.
+const ARCHIVES: [&str; 2] = ["java/libbluray-j2se-1.5.0.jar", "java/libbluray-awt-j2se-1.5.0.jar"];
+
+/// A made-up runtime of the second form, in the release's layout below the scratch folder: the launcher (a copy of the
+/// stand-in) in `rel/bin`, the runtime file, the driver and the two archives in `rel/menu-runtime`, the work folder
+/// `menu work` (with a space, on purpose) with the disc `d01`, which has no fault, and a Java home `java`.
+pub fn runtime_v2(tag: &str) -> MenuRoot {
+    let scratch = Scratch::new(tag);
+    let rel = scratch.0.join("rel");
+    let (bin, programs) = (rel.join("bin"), rel.join("menu-runtime"));
+    let java_home = scratch.0.join("java");
+    for folder in [&bin, &programs.join("java"), &java_home.join("bin").join("server")] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let launcher = bin.join(format!("lazymkv-menu-launch{}", std::env::consts::EXE_SUFFIX));
+    copy_settled(env!("CARGO_BIN_EXE_fake-menu-runtime"), &launcher);
+    let mut files = serde_json::Map::new();
+    for name in [DRIVER_NAME_V2].into_iter().chain(ARCHIVES) {
+        let bytes = format!("made-up bytes of {name}\n").into_bytes();
+        fs::write(name.split('/').fold(programs.clone(), |path, part| path.join(part)), &bytes).unwrap();
+        files.insert(name.to_string(), sha256_hex(&bytes).into());
+    }
+    let runtime_file = programs.join("runtime.json");
+    let value = json!({
+        "form": RUNTIME_FORM_V2,
+        "result": "last-line",
+        "driver": DRIVER_NAME_V2,
+        "libbluray": "1.5.0",
+        "files": files,
+    });
+    fs::write(&runtime_file, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+    fs::write(java_home.join("bin").join("server").join("jvm.dll"), jvm_header()).unwrap();
+    fs::write(java_home.join("release"), "JAVA_VERSION=\"1.8.0_471\"\n").unwrap();
+    let places = Places { launcher, work: scratch.0.join("menu work"), java_home };
+    let rt = read_runtime(&runtime_file, Some(&places)).unwrap();
+    let made = MenuRoot { scratch, rt, runtime_file, result: "last-line".to_string() };
+    made.add_disc("d01", None);
+    made
+}
+
+/// The start of a 64-bit program library: `MZ`, at 0x3C the place of `PE`, and the machine word of x86-64.
+fn jvm_header() -> Vec<u8> {
+    let mut bytes = vec![0; 0x46];
+    bytes[..2].copy_from_slice(b"MZ");
+    bytes[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+    bytes[0x40..0x44].copy_from_slice(b"PE\0\0");
+    bytes[0x44..].copy_from_slice(&0x8664u16.to_le_bytes());
+    bytes
+}
+
 impl MenuRoot {
-    /// The runtime's root, as the runtime file spells it.
+    /// The places of a runtime of the second form; `None` for the first form, whose file names its own.
+    pub fn places(&self) -> Option<Places> {
+        let java_home = self.rt.java_home.clone()?;
+        Some(Places { launcher: self.rt.launcher.clone(), work: self.rt.work.clone(), java_home })
+    }
+
+    /// The launcher's full path.
+    pub fn launcher(&self) -> &Path {
+        &self.rt.launcher
+    }
+
+    /// The runtime's root, as the runtime file spells it; the work folder of the second form.
     pub fn root(&self) -> &Path {
         &self.rt.work
     }
