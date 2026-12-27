@@ -83,6 +83,14 @@ download and action on the Windows machine is still asked by name at its own sto
    - The cost of the recommended answer: installing a newer Java 8 changes which Java plays the menus, with no
      setting touched. The plan file and the self-test's row say which one it is.
 
+**The owner's answers, 2026-12-27.** "Approve, subagents", to the question whether the plan is approved with the
+five recommended answers and carried out by subagents. So: (1) the launcher's folder is kept unwritable and the
+launcher is not changed; (2) the four sentences are accepted; (3) part 2 waits for pull request 80, and the build
+then stays installed; (4) yes; (5) the newest update wins. Stop S1 was asked the same day and answered "Yes, look
+now". What the look found on the Windows machine: the Java 8 home holds `release`, with `JAVA_VERSION="1.8.0_471"`
+and `OS_ARCH="amd64"`; the runtime's registry key `1.8` has `JavaHome`, and the kit's key is not there; the local
+application data folder's path is 27 characters, all ASCII. So MR3-R7's two facts from memory hold there.
+
 **Not asked here,** because this step does not need them: the rulings MR2-E1 to MR2-E91 of step 2, whether the
 launcher's known limits are mended now or with its next change (MR2-E51), the other twelve discs with the changed
 launcher, actions pinned by hash, the driver's early end, and Windows device names as picture names (MR2-E15). They
