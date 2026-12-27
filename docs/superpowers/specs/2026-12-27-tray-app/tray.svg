@@ -46,7 +46,7 @@
   <text x="350" y="52" class="h2">Its menu</text>
   <rect class="card" x="350" y="72" width="262" height="158" rx="8"/>
   <text x="370" y="102" class="s m">The Paper Lighthouse: 62%</text>
-  <text x="370" y="122" class="s m">Disc comes out at about 20:40</text>
+  <text x="370" y="122" class="s m">Disc comes out at about 8:40 PM</text>
   <path class="line" d="M350 138L612 138"/>
   <text x="370" y="168" class="b">Open lazymkv</text>
   <path class="line" d="M350 184L612 184"/>
@@ -56,8 +56,8 @@
   <rect class="bar" x="396" y="274" width="16" height="16" rx="3"/>
   <rect class="bar" x="426" y="274" width="16" height="16" rx="3"/>
   <circle class="f-acc" cx="500" cy="282" r="8"/><circle class="win" cx="500" cy="282" r="2.6"/>
-  <text x="596" y="279" class="xs end">19:48</text>
-  <text x="596" y="294" class="xs end">27/12/2026</text>
+  <text x="596" y="279" class="xs end">8:18 PM</text>
+  <text x="596" y="294" class="xs end">12/27/2026</text>
   <text x="350" y="326" class="s m">Beside the clock, from sign-in on.</text>
   <text x="648" y="52" class="h2">A Windows message</text>
   <rect class="card" x="648" y="72" width="280" height="116" rx="10"/>
@@ -65,13 +65,12 @@
   <text x="688" y="101" class="xs m">lazymkv</text>
   <text x="668" y="130" class="b">The Paper Lighthouse</text>
   <text x="668" y="152" class="s">It is in your library now.</text>
-  <text x="668" y="172" class="s m">Ready to watch since 22:08.</text>
+  <text x="668" y="172" class="s m">Ready to watch since 9:05 PM.</text>
   <rect class="card" x="648" y="204" width="280" height="130" rx="10"/>
   <circle class="f-warn" cx="672" cy="228" r="7"/><circle class="win" cx="672" cy="228" r="2.2"/>
   <text x="688" y="233" class="xs m">lazymkv</text>
   <text x="668" y="262" class="b">Seven Quiet Kettles, disc 2</text>
   <text x="668" y="284" class="s">The disc is out. Which season is it?</text>
-  <rect class="card" x="668" y="296" width="90" height="28" rx="6"/>
-  <text x="713.0" y="315.0" class="mid">Answer</text>
+  <text x="668" y="312" class="s m">Click to answer.</text>
   <text x="40" y="392" class="m">Closing the window leaves the icon. Nothing you close here stops a disc.</text>
 </svg>
