@@ -564,7 +564,7 @@ pub fn check_files_in(programs: &Path, files: &BTreeMap<String, String>) -> Resu
     `fail`) and `busy_first` (a number: that many calls of any form answer busy first).
   - `WORK/fake-launch-calls.txt`: one word a line for every v2 call, `setup`, `teardown` or `launch`.
   - New words of `fault` in a disc's `fake-menu.json`, v2 only: `revoke` (the menu is played, and the line is the launcher's own for a grant it could not take away: `rc=70 cause=setup ... program_rc=0 ran=1 revoke=failed station=new`),
-    `test-build` (` left_out=token`), `late-setup` (`rc=70 cause=setup call=CreateProcessAsUserW error=267`, with a
+    `test-build` (` left_out=WORD`, one of the launcher's own words), `late-setup` (`rc=70 cause=setup call=CreateProcessAsUserW error=267`, with a
     log written), `leave-files` (leaves a file `left-by-program.bin` and a folder `state/deep` with a file in the session folder), and on Unix `keep-out` (as `leave-files`, and `state` is left without the right to write in it, so the session folder cannot be deleted).
   - In `common/menu.rs`: `pub fn runtime_v2(tag: &str) -> MenuRoot`, which lays `SCRATCH/rel/bin/` (the stand-in
     copied as the launcher, with `copy_settled`), `SCRATCH/rel/menu-runtime/` (`runtime.json` of the v2 form,
@@ -580,14 +580,16 @@ SBRUN setup failed call=CreateAppContainerProfile error=5                       
 SBRUN setup failed call=busy error=32                                                     exit 70
 SBRUN setup failed call=missing error=0                (the work folder is not there)     exit 64
 SBRUN teardown ok                                                                         exit 0
-SBRUN teardown failed call=walk_depth error=0                                             exit 70
+SBRUN teardown failed call=walk_depth error=111                                             exit 70
 SBRUN rc=70 cause=setup call=busy error=32 seconds=0.0 peak_mb=0 left=0                   exit 70
 SBRUN rc=64 cause=refused reason=WORD seconds=0.0 peak_mb=0 left=0                        exit 64
 SBRUN rc=N cause=WORD seconds=S peak_mb=1 left=L station=new                              a launch's end
 ```
 
-  `garbage` prints `SBRUN setup done` with exit 0; `silent` prints nothing with exit 0; `test-build` prints the `ok`
-  line with ` left_out=token` at its end and exit 0. The folder words are
+  `garbage` prints `SBRUN setup done` with exit 0; `silent` prints nothing with exit 0; `test-build` prints what a
+  test build of the launcher answers a set-up with, `SBRUN setup failed call=test_build error=0 left_out=WORD`, exit
+  70. Through the v2 form the fault `left` ends as the launcher does when a process was left:
+  `rc=70 cause=setup call=job_not_empty error=1 ... left=1 program_rc=0 ran=1 station=new`. The folder words are
   `outside` (the disc not strictly below `WORK/disc`, or the session not strictly below `WORK/run`), `deep` (more
   than four parts below the work folder), `program` (not directly in the programs' folder, or no `.exe`) and
   `missing` (the disc tree, the folder above the session, or Java's home is not there). A repeated option's last
@@ -742,7 +744,7 @@ pub fn clear_uncleaned(work: &Path) -> bool;
   line); `an_unremovable_session_stops_the_next_launch` (`#[cfg(unix)]`, fault `keep-out`: the first session returns
   `uncleaned == true` and `uncleaned.txt` names it, the next gives `Err(SessionRefused::Unclean)` with no `launch`
   line, and after the test gives `state` its write right back the next one runs and `uncleaned.txt` is gone);
-  `a_session_that_left_a_process_is_noted_and_not_rebuilt` (fault `orphan`);
+  `a_session_that_left_a_process_is_noted_and_not_rebuilt` (fault `left`);
   `a_failed_revoke_ran_and_its_folder_is_rebuilt` (MR3-R16, fault `revoke`: `ran == true`, `line` says
   `revoke_failed`, `launch.txt` holds the line with `revoke=failed`, nothing the program left is there, and the next
   session runs); `a_v1_session_folder_is_left_as_today`.
@@ -797,8 +799,10 @@ pub fn ask_setup(launcher: &Path, work: &Path, guard: &dyn ProcessGuard, cancel:
   `the job plan is of another form`, exit code 15); `a_plan_with_one_place_but_not_all_is_refused` (`JOB plan
   refused: launcher`). In `setup.rs`: `every_line_but_ok_is_a_failure` (`setup_answer` for `SBRUN setup done` with exit 0,
   an empty output, `SBRUN setup failed call=CreateAppContainerProfile error=5` with exit 70, the `ok` line with
-  ` left_out=token`, the `ok` line with exit 70, `SBRUN setup failed call=busy error=32`: `NoAnswer`, `NoAnswer`,
-  `Failed{..}`, `NoAnswer`, `NoAnswer`, `Busy`; only the `ok` line with exit 0 gives `Ok`). In
+  ` left_out=token`, the `ok` line with exit 70, `SBRUN setup failed call=busy error=32`, and a test build's own
+  `SBRUN setup failed call=test_build error=0 left_out=token` with exit 70: `NoAnswer`, `NoAnswer`, `Failed{..}`,
+  `NoAnswer`, `NoAnswer`, `Busy`, `Failed{..}` with the call `test_build`; only the `ok` line with exit 0 gives
+  `Ok`). In
   `tests/menu_agent_job.rs`, v2 siblings of the good job and three failures:
   `a_v2_job_sets_up_once_and_plays_through_the_launcher` (`fake-launch-calls.txt` begins `setup`, `launch`; the
   work folder was made by the runner; the end record is `ok`; no `uncleaned.txt`, no `kept`);
@@ -1110,7 +1114,7 @@ pub fn run(argv: &[String], env: Env, removal: Option<Removal>) -> i32;
   work folder still there); `a_missing_work_folder_is_made_and_the_removal_still_runs` (Review Focus 5: the call's
   arguments are `--teardown`, `--work`, the path; exit 0; the folder is gone afterwards);
   `a_second_removal_ends_well` (Review Focus 5); `a_busy_answer_says_a_session_is_running`;
-  `every_line_but_teardown_ok_leaves_the_folder` (`SBRUN teardown failed call=walk_depth error=0`, an empty
+  `every_line_but_teardown_ok_leaves_the_folder` (`SBRUN teardown failed call=walk_depth error=111`, an empty
   output, `SBRUN teardown ok` with exit 70, a line with ` left_out=x`);
   `a_launcher_the_user_can_write_is_refused`; the two pinned texts (the help block, `OWN_COMMANDS` with four
   names). In `crates/fake-tools/tests/menu_remove.rs`: `the_removal_runs_the_stand_in` (a `run` closure that
