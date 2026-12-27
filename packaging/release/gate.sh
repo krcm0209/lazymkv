@@ -40,14 +40,17 @@
 # MANIFEST names the manifest (default packaging/tools.json). INPUTS_SHA256, MENU_RUNTIME_INPUTS_SHA256 and
 # MENU_LAUNCH_INPUTS_SHA256 are the digests of the three parts' build inputs (defaults: what inputs-digest.sh of
 # packaging/ffmpeg, packaging/menu-runtime and packaging/menu-launch prints, the first two for MANIFEST, the third for
-# this checkout). Every jq output goes through tr -d '\r', since jq on Windows (Git Bash) ends its lines with CRLF
-# (T6-R6). Works with GNU sha256sum or with shasum -a 256.
-# A broken manifest or a missing file is an error: exit 2 with what is wrong. A manifest is broken when it lacks
-# ffmpeg.built, menu_runtime.built.files or menu_launch, so no part can be skipped by leaving it out; when a recorded
-# SHA-256 value is neither null nor 64 lower-case hex digits; when menu_runtime's version is not digits and dots, or
-# built.files or built.verified.files does not name exactly the three files; and when a verified that is not null
-# lacks one of the fields above or holds one of the wrong form (the date is YYYY-MM-DD; FFmpeg's date is not read).
-# ffmpeg.built.verified and menu_runtime.built.verified are read only once that part's build is recorded.
+# this checkout). The gate runs those scripts with ROOT and SOURCES empty, so the digests it computes are always of
+# the checkout it is in. Every jq output goes through tr -d '\r', since jq on Windows (Git Bash) ends its lines with
+# CRLF (T6-R6). Works with GNU sha256sum or with shasum -a 256.
+# A broken manifest or a missing file is an error: exit 2 with what is wrong. status and publish read all three parts:
+# for them a manifest is broken when it lacks ffmpeg.built, menu_runtime.built.files or menu_launch, so no part can be
+# skipped by leaving it out; when a recorded SHA-256 value is neither null nor 64 lower-case hex digits; when
+# menu_runtime's version is not digits and dots, or built.files or built.verified.files does not name exactly the three
+# files; and when a verified that is not null lacks one of the fields above or holds one of the wrong form (the date is
+# YYYY-MM-DD). ffmpeg.built.verified and menu_runtime.built.verified are read only once that part's build is recorded.
+# hashes and menu-runtime-hashes read only their own values (ffmpeg.built's two hashes; menu_runtime's built.files and
+# libbluray.version), so what is wrong elsewhere in the manifest does not stop them.
 # Usage: bash packaging/release/gate.sh status | hashes <ffmpeg.exe> <ffprobe.exe> | publish <ref> <version>
 #        | menu-runtime-hashes <dir>
 set -euo pipefail
@@ -145,7 +148,9 @@ file_sha256() {
 inputs_digest() {
   local inputs="${!1:-}"
   if [ -z "$inputs" ]; then
-    inputs="$(MANIFEST="$manifest" bash "$here/../$2/inputs-digest.sh")" || error "$2/inputs-digest.sh failed"
+    # ROOT and SOURCES are the scripts' own variables for their self-tests: empty, each takes this checkout.
+    inputs="$(ROOT='' SOURCES='' MANIFEST="$manifest" bash "$here/../$2/inputs-digest.sh")" ||
+      error "$2/inputs-digest.sh failed"
   fi
   is_hex64 "$inputs" || error "$1 is '$inputs', not 64 lower-case hex digits"
   printf '%s' "$inputs"
@@ -169,9 +174,8 @@ judge_ffmpeg() {
   elif [ "$verified" = null ]; then
     reason="$never_verified"
   else
-    local verified_inputs verified_ffmpeg verified_ffprobe
-    verified_inputs="$(recorded .ffmpeg.built.verified.inputs_sha256)"
-    [ "$verified_inputs" != null ] || error "ffmpeg.built.verified in $manifest is set but holds no inputs_sha256"
+    local verified_ffmpeg verified_ffprobe
+    verified_inputs_of ffmpeg.built.verified
     verified_ffmpeg="$(recorded .ffmpeg.built.verified.ffmpeg_exe_sha256)"
     [ "$verified_ffmpeg" != null ] || error "ffmpeg.built.verified in $manifest is set but holds no ffmpeg_exe_sha256"
     verified_ffprobe="$(recorded .ffmpeg.built.verified.ffprobe_exe_sha256)"

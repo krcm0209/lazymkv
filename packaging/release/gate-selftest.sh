@@ -21,10 +21,17 @@
 # other values (both a mismatch, exit 1); no-runtime.json has no menu_runtime block at all and runtime-two-names.json
 # names two files (both a broken manifest, exit 2). In the four menu-* fixtures the menu runtime and the launcher are
 # not verified, and publish with menu-none.json refuses at the menu runtime, the first of the two.
+# The remaining cases use manifests this script makes at run time in the temporary folder. One is a copy of the real
+# packaging/tools.json, its three records filled with what the three digest scripts print (and made-up program hashes),
+# run with none of the three digest variables set and ROOT and SOURCES naming an empty folder: every part must come out
+# verified, so each part asks its own script, about this checkout. The others are verified.json with one change made by
+# jq, run through status and publish, all broken manifests: no date (FFmpeg's record, the launcher's), a date of the
+# wrong form, no inputs_sha256, a verified that is no object, a null in verified.files, a version of the wrong form, and
+# a launcher's block missing behind an unverified FFmpeg.
 # Then packaging/ffmpeg/inputs-digest.sh, packaging/menu-runtime/inputs-digest.sh and
 # packaging/menu-launch/inputs-digest.sh each run twice over the real tree and must print the same 64 hex digits both
 # times.
-# Prints "gate self-test: 48 passed" and exits 0 when every case passes; exits 1 at the first failure.
+# Prints "gate self-test: 66 passed" and exits 0 when every case passes; exits 1 at the first failure.
 # Usage: bash packaging/release/gate-selftest.sh
 set -euo pipefail
 [ "$#" -eq 0 ] || { echo "usage: bash packaging/release/gate-selftest.sh" >&2; exit 2; }
@@ -65,12 +72,22 @@ stale="unverified: the build's inputs changed after it was verified"
 rehashed="unverified: the recorded programs changed after they were verified"
 
 passed=0
-# check <fixture> <expected output> <expected exit> <gate arguments...>
+# What check runs the gate with: the three digests, and the folder ROOT and SOURCES name (empty: each script's own).
+ffmpeg_digest="$a64"
+runtime_digest="$e64"
+launch_digest="$f64"
+digest_tree=""
+# check <fixture, or a manifest's absolute path> <expected output> <expected exit> <gate arguments...>
 check() {
-  local fixture="$1" want_out="$2" want_status="$3" out status
+  local fixture="$1" want_out="$2" want_status="$3" path out status
   shift 3
-  if out="$(MANIFEST="$fixtures/$fixture" INPUTS_SHA256="$a64" MENU_RUNTIME_INPUTS_SHA256="$e64" \
-    MENU_LAUNCH_INPUTS_SHA256="$f64" bash "$gate" "$@" 2>&1 | tr -d '\r')"; then
+  case "$fixture" in
+    /*) path="$fixture" ;;
+    *) path="$fixtures/$fixture" ;;
+  esac
+  if out="$(MANIFEST="$path" INPUTS_SHA256="$ffmpeg_digest" MENU_RUNTIME_INPUTS_SHA256="$runtime_digest" \
+    MENU_LAUNCH_INPUTS_SHA256="$launch_digest" ROOT="$digest_tree" SOURCES="$digest_tree" \
+    bash "$gate" "$@" 2>&1 | tr -d '\r')"; then
     status=0
   else
     status=$?
@@ -171,6 +188,46 @@ broken runtime-other-version.json "$(not_three runtime-other-version.json menu_r
 broken runtime-verified-two.json "$(not_three runtime-verified-two.json menu_runtime.built.verified.files 1.5.0)"
 broken launch-wrong-form.json "gate: .menu_launch.verified.inputs_sha256 in $fixtures/launch-wrong-form.json is 'ab',\
  neither null nor 64 lower-case hex digits"
+
+# No digest given: the gate runs the three scripts itself. ROOT and SOURCES name an empty folder, which it must not use.
+real="$here/../tools.json"
+# own_digest <part>: what the part's script prints for this checkout.
+own_digest() { ROOT='' SOURCES='' MANIFEST="$real" bash "$here/../$1/inputs-digest.sh"; }
+jq --arg ffmpeg "$(own_digest ffmpeg)" --arg runtime "$(own_digest menu-runtime)" \
+  --arg launch "$(own_digest menu-launch)" --arg c "$c64" --arg d "$d64" '
+  .ffmpeg.built = { ffmpeg_exe_sha256: $c, ffprobe_exe_sha256: $d,
+    verified: { date: "2026-01-01", inputs_sha256: $ffmpeg, ffmpeg_exe_sha256: $c, ffprobe_exe_sha256: $d } } |
+  .menu_runtime.built.files |= with_entries(.value = $c) |
+  .menu_runtime.built.verified =
+    { date: "2026-01-01", inputs_sha256: $runtime, files: .menu_runtime.built.files } |
+  .menu_launch.verified = { date: "2026-01-01", inputs_sha256: $launch }' "$real" > "$work/real.json"
+mkdir "$work/wrong"
+ffmpeg_digest="" runtime_digest="" launch_digest="" digest_tree="$work/wrong"
+check "$work/real.json" "$(status_is $ok $ok $ok)" 0 status
+check "$work/real.json" "" 0 publish refs/tags/v1.2.3 1.2.3
+ffmpeg_digest="$a64" runtime_digest="$e64" launch_digest="$f64" digest_tree=""
+
+# made <name> <jq filter>: makes $work/<name>.json, verified.json changed by the filter, and prints its path.
+made() {
+  jq "$2" "$fixtures/verified.json" > "$work/$1.json"
+  printf '%s' "$work/$1.json"
+}
+m="$(made ffmpeg-no-date 'del(.ffmpeg.built.verified.date)')"
+broken "$m" "gate: ffmpeg.built.verified in $m is set but holds no date"
+m="$(made launch-no-date 'del(.menu_launch.verified.date)')"
+broken "$m" "gate: menu_launch.verified in $m is set but holds no date"
+m="$(made runtime-odd-date '.menu_runtime.built.verified.date = "soon"')"
+broken "$m" "gate: menu_runtime.built.verified.date in $m is 'soon', not YYYY-MM-DD"
+m="$(made launch-no-inputs 'del(.menu_launch.verified.inputs_sha256)')"
+broken "$m" "gate: menu_launch.verified in $m is set but holds no inputs_sha256"
+m="$(made launch-no-object '.menu_launch.verified = "yes"')"
+broken "$m" "gate: menu_launch.verified in $m is neither null nor an object"
+m="$(made runtime-null-file '.menu_runtime.built.verified.files["menu-drive.exe"] = null')"
+broken "$m" "gate: menu_runtime.built.verified.files in $m holds no value for menu-drive.exe"
+m="$(made runtime-odd-version '.menu_runtime.libbluray.version = "1.5.x"')"
+broken "$m" "gate: menu_runtime.libbluray.version in $m is '1.5.x', not a version"
+m="$(made later-part-broken '.ffmpeg.built.verified = null | del(.menu_launch)')"
+broken "$m" "gate: the manifest $m has no menu_launch"
 
 # Each inputs digest, FFmpeg's, the menu runtime's and the launcher's, is 64 hex digits and the same on a second run.
 for digest in ffmpeg/inputs-digest.sh menu-runtime/inputs-digest.sh menu-launch/inputs-digest.sh; do
