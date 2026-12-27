@@ -23,8 +23,8 @@ use crate::lookup::discdb::{match_titles, DiscDbRecord};
 use crate::lookup::name::DiscName;
 use crate::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord};
 use crate::lookup::{
-    identify, kind_match, record_to_fetch, Identity, IdentityStep, KindMatch, LookupInputs, RuntimeFacts,
-    REMEMBERED_CONFIDENCE,
+    discdb_identity, identify, kind_match, record_to_fetch, Identity, IdentityStep, KindMatch, LookupInputs,
+    RuntimeFacts, REMEMBERED_CONFIDENCE,
 };
 pub use crate::lookup::{KindMatchRecord, KIND_LOOKUP_PENDING};
 use crate::plan::movie::{is_theatrical, Feature, LibraryFacts, MoviePlan, StructureOutcome, TitleRule};
@@ -284,7 +284,8 @@ pub struct PlanInputs<'a> {
 /// `wanted_languages(identity.original_language)` for every title rule (English only when the original language is
 /// unknown or English); rule 4; a remembered decision (`remembered::apply_titles`) or the owner's Assign titles
 /// (`overrides.titles`, which win) replace the planned titles and set title confidence to 1.00, and Set identity or a
-/// remembered identity sets identity confidence to 1.00; `overrides.season` fills a planned episode whose season is
+/// remembered identity sets identity confidence to 1.00; TheDiscDB's map gives no episode name when the owner's
+/// identity is not the one TheDiscDB names (8.9, F16); `overrides.season` fills a planned episode whose season is
 /// None (else the disc name's season does); the mode; reviews and notes gathered (8.8: identity and title confidence
 /// are fixed here). `Plan.titles` order (which fixes the keys' NN through `title_key(position, ..)`): movies in feature
 /// order (database index order for rule 1, then each labelled cut TheDiscDB does not list in rule 2's cut order (OR5);
@@ -420,7 +421,7 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
             }
         }
     }
-    let mapped_tv = if planned_kind == Kind::Tv {
+    let mut mapped_tv = if planned_kind == Kind::Tv {
         discdb.and_then(|record| tv::by_discdb(record, &matches, &groups, disc.is_dvd))
     } else {
         None
@@ -479,6 +480,16 @@ pub fn plan(inputs: &PlanInputs<'_>) -> Result<Plan, String> {
     // T44-R13: the hold of a film only the match made a film, put on the film's plan before its titles are taken.
     if let (true, Some(found)) = (held_by_match, found_movie.as_mut()) {
         found.hold_ambiguous(HELD_BY_TMDB_MATCH.to_string());
+    }
+
+    // 8.9 (F16): the map's episode names are for the show TheDiscDB names only. Under another identity the owner gave,
+    // in review or remembered, each episode keeps its season and numbers and no name, as in a plan made again
+    // (`unnamed`).
+    let given = lookups.reviewed.or(lookups.remembered);
+    if let (true, Some(found)) = (given.is_some() && given != discdb_identity(&lookups), mapped_tv.as_mut()) {
+        for item in &mut found.episodes {
+            item.episode.name = None;
+        }
     }
 
     // 8.5: the map, or the suggestions from the season session's next unassigned episode.
@@ -4420,6 +4431,91 @@ mod tests {
         assert_eq!(again.titles.iter().map(|title| title.role.clone()).collect::<Vec<_>>(), unnamed_episodes());
         let twice = made_again(&disc, &again, &answers).unwrap();
         assert_eq!(twice, again);
+    }
+
+    /// The first plan of a disc TheDiscDB maps to the show 87108 with a name for every episode, made while `tmdb` is
+    /// remembered for the disc with no title (a job discarded with its show remembered).
+    fn mapped_with_identity_only(tmdb: TmdbIdentity) -> Plan {
+        let log = pinned_log(CHERNOBYL_1, CHERNOBYL_1_API);
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let remembered = Remembered { fingerprint: log.fingerprint.clone(), tmdb, titles: Vec::new() };
+        let mut planned_inputs = inputs(&log.disc, log.lookups(), &settings, &library);
+        planned_inputs.fingerprint = Some(log.fingerprint.as_str());
+        planned_inputs.remembered = Some(&remembered);
+        run(&planned_inputs)
+    }
+
+    #[test]
+    fn a_mapped_disc_first_planned_under_another_remembered_show_takes_the_numbers_and_no_name() {
+        let plan = mapped_with_identity_only(show_id(900402));
+        assert_eq!((plan.identity.step, plan.identity.tmdb), (IdentityStep::Remembered, Some(show_id(900402))));
+        assert_eq!(
+            plan.titles,
+            vec![
+                planned("t00-00801", 1, episode(Some(1), &[1], None), 3534, 28_652_482_560, Some("00801.mpls")),
+                planned("t01-00802", 8, episode(Some(1), &[2], None), 3896, 31_796_779_008, Some("00802.mpls")),
+                planned("t02-00803", 7, episode(Some(1), &[3], None), 3707, 30_230_642_688, Some("00803.mpls")),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_mapped_disc_first_planned_under_its_own_remembered_show_keeps_every_name() {
+        let plan = mapped_with_identity_only(show_id(87108));
+        assert_eq!((plan.identity.step, plan.identity.tmdb), (IdentityStep::Remembered, Some(show_id(87108))));
+        assert_eq!(plan.titles, pinned_log(CHERNOBYL_1, CHERNOBYL_1_API).plan().titles);
+        let named = |title: &PlannedTitle| matches!(&title.role, PlannedRole::Episode(found) if found.name.is_some());
+        assert!(plan.titles.iter().all(named), "{:?}", plan.titles);
+    }
+
+    #[test]
+    fn the_map_keeps_its_names_only_for_the_show_thediscdb_names() {
+        // The record the map is read from is the fingerprint's. `of_map` and `of_disc_id` are the TMDb IDs of the two
+        // records, and `given` the show the owner gives, remembered or in review.
+        let log = pinned_log(CHERNOBYL_1, CHERNOBYL_1_API);
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let with_id = |id: Option<&str>| {
+            let mut record = log.record.clone();
+            record.media.as_mut().expect("the answer has media").external_ids.tmdb = id.map(str::to_string);
+            record
+        };
+        let named = |of_map: Option<&str>, of_disc_id: Option<Option<&str>>, given: i64, reviewed: bool| -> bool {
+            let (map, by_disc_id) = (with_id(of_map), of_disc_id.map(with_id));
+            let lookups = LookupInputs {
+                discdb_by_fingerprint: Some(&map),
+                discdb_by_disc_id: by_disc_id.as_ref(),
+                ..log.name_only()
+            };
+            let remembered =
+                Remembered { fingerprint: log.fingerprint.clone(), tmdb: show_id(given), titles: Vec::new() };
+            let answers = Overrides { identity: Some(show_id(given)), ..Overrides::default() };
+            let mut planned_inputs = inputs(&log.disc, lookups, &settings, &library);
+            match reviewed {
+                true => planned_inputs.overrides = Some(&answers),
+                false => planned_inputs.remembered = Some(&remembered),
+            }
+            let plan = run(&planned_inputs);
+            assert_eq!(plan.identity.tmdb, Some(show_id(given)));
+            let names: Vec<bool> = plan
+                .titles
+                .iter()
+                .map(|title| matches!(&title.role, PlannedRole::Episode(episode) if episode.name.is_some()))
+                .collect();
+            assert!(names == [true; 3] || names == [false; 3], "{:?}", plan.titles);
+            names[0]
+        };
+        for reviewed in [false, true] {
+            assert!(named(Some("87108"), None, 87108, reviewed));
+            assert!(!named(Some("87108"), None, 900402, reviewed));
+            // The disc ID's record names the show the fingerprint's leaves out: both describe the one disc.
+            assert!(named(None, Some(Some("87108")), 87108, reviewed));
+            assert!(!named(None, Some(Some("87108")), 900402, reviewed));
+            // The two records name two shows: the map, and so its names, are the fingerprint's record's.
+            assert!(named(Some("87108"), Some(Some("900402")), 87108, reviewed));
+            assert!(!named(Some("87108"), Some(Some("900402")), 900402, reviewed));
+            // TheDiscDB names no show, so nothing says the names are the given show's.
+            assert!(!named(None, None, 87108, reviewed));
+        }
     }
 
     #[test]

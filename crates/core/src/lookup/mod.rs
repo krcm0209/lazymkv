@@ -610,6 +610,13 @@ pub fn entry_search_title(inputs: &LookupInputs<'_>) -> Option<String> {
     record.title_and_year().map(|(title, _)| title)
 }
 
+/// The TMDb identity TheDiscDB names for the disc: the TMDb ID of the record `discdb_match` picks, whatever identity
+/// the owner gave; None when no record is in hand or the picked one has no TMDb ID. Pure. Def: phase 4, finding F16.
+/// Use: `plan::plan`, where the map keeps its episode names for this identity only (spec 8.9).
+pub(crate) fn discdb_identity(inputs: &LookupInputs<'_>) -> Option<tmdb::TmdbIdentity> {
+    discdb_match(inputs, &mut Vec::new())?.1.tmdb_identity()
+}
+
 /// The queries of a search page (design part 8.2 items 2 and 3, 8.4; J8, S47): the entry title alone when
 /// `entry_search_title` names one (Ruling T4-R5); else, for a disc name that is not generic, its cleaned name, then its
 /// tagged name when the two differ once folded (`name::fold_name`); else none. Pure. Def: T4-8. Use: T4-9.
