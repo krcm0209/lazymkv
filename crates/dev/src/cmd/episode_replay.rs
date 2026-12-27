@@ -3,28 +3,28 @@
 //! the discs in, and counts per disc format the titles and discs whose suggested episode numbers are the record's. The
 //! suggestions are lazymkv's own (`tv::unmapped`, the function `plan::plan` calls). Each disc is counted three times:
 //! with the release's earlier discs known (their episodes held by the season's session), with none known (from episode
-//! 1), and with none known and its first episode asked. A second table counts what the disc's own number says about
-//! where it starts. TMDb's running times are not in the data, so a title of two episodes is suggested as one, and the
-//! running-time rule leaves nothing out. A report of counts only: no title, path or disc name. Exit 0; 2 for a usage
-//! error or a folder that cannot be read.
+//! 1), and with none known and its first episode asked. The season is taken as known each time, as the sheet asks for
+//! it first. A second table counts what the disc's own number says about where it starts. TMDb's running times are not
+//! in the data, so a title of two episodes is suggested as one, and the running-time rule leaves nothing out. A report
+//! of counts only: no title, path or disc name. Exit 0; 2 for a usage error or a folder that cannot be read.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use lazymkv_core::disc::Disc;
-use lazymkv_core::lookup::discdb::{parse_dischash, DiscDbItem, DiscDbRecord, ItemType};
+use lazymkv_core::lookup::discdb::{parse_dischash, DiscDbRecord};
 use lazymkv_core::lookup::name::disc_name;
 use lazymkv_core::plan::kind::{candidate_filter, episode_length_groups, groups, Group};
 use lazymkv_core::plan::tv::{
-    assign, disc_format, in_order, parse_episode_numbers, suggest_by_runtime, suggest_order, unmapped,
+    assign, disc_format, in_order, suggest_by_runtime, suggest_order, unmapped,
     without_play_all, DiscFormat, SeasonSession,
 };
 use lazymkv_core::recording::Encoding;
 use lazymkv_core::settings::Settings;
 
 use crate::cmd::episode_order::{
-    format_name, list_on_disk, named_format, read_disc, records, text_of, ReadDisc, Skipped,
+    label, list_on_disk, named_format, read_disc, records, row_formats, row_word, text_of, ReadDisc, Skipped,
 };
 use crate::evidence::Ctx;
 use crate::{usage_error, Args};
@@ -61,7 +61,8 @@ pub struct Replayed {
     pub later: bool,
     /// An earlier disc of the release, in the same format, holds an episode of any season.
     pub show_known: bool,
-    /// The disc number in the disc's own name.
+    /// The disc number in the disc's own name, which here is its volume label: the scan logs do not hold the name a
+    /// Blu-ray's `bdmt` file gives, which the engine prefers.
     pub number: Option<u32>,
     /// The lowest episode number of the disc's season among its suggested titles; 0 when none is an episode.
     pub first_episode: u32,
@@ -75,32 +76,6 @@ pub struct Replayed {
     pub unknown: Right,
     /// With none known and `first_episode` given as the answer to the sheet's question.
     pub asked: Right,
-}
-
-/// The episode numbers of a record's episode text, sorted: `parse_episode_numbers`, and lists of it with commas or
-/// ampersands (`1 & 2`, `22,24,23,25-28`); empty when any part cannot be read. Def: PU-15.
-pub fn label_numbers(text: &str) -> Vec<u32> {
-    let mut numbers = Vec::new();
-    for part in text.split([',', '&']) {
-        let read = parse_episode_numbers(part);
-        if read.is_empty() {
-            return Vec::new();
-        }
-        numbers.extend(read);
-    }
-    numbers.sort_unstable();
-    numbers.dedup();
-    numbers
-}
-
-/// An `Episode` item's season (0 when it gives none that can be read, as `episode-order` reads it) and its numbers;
-/// None for any other item.
-pub(crate) fn label(item: &DiscDbItem) -> Option<(u32, Vec<u32>)> {
-    if item.item_type != ItemType::Episode {
-        return None;
-    }
-    let season = item.season.as_deref().and_then(|text| parse_episode_numbers(text).first().copied());
-    Some((season.unwrap_or(0), label_numbers(item.episode.as_deref().unwrap_or(""))))
 }
 
 /// The groups the planner suggests from: the candidate filter at the default settings, its groups, the play-all groups
@@ -184,8 +159,10 @@ fn rightness(
 }
 
 /// The discs of one release in the order they are put in, each replayed as `Replayed` says. A release that holds a
-/// season in two formats is replayed once per format, since an owner reads one of them. What a disc holds is every
-/// episode its record names, scanned or not, as the owner's answers would file them. Def: PU-15.
+/// season in two formats is replayed once per format, since an owner reads one of them. What a disc holds for the discs
+/// after it is every episode among its suggested titles, as the owner's answers would file them: an episode too short
+/// or too long to be suggested is not ripped from a disc no database knows. A disc with no scan to read holds every
+/// episode its record names. Def: PU-15.
 pub fn replay(discs: &[Inserted]) -> Vec<Result<Replayed, Skipped>> {
     let mut sessions: BTreeMap<(Option<DiscFormat>, u32), SeasonSession> = BTreeMap::new();
     discs
@@ -200,8 +177,12 @@ pub fn replay(discs: &[Inserted]) -> Vec<Result<Replayed, Skipped>> {
                 Some(log) => read_disc(log, json, "record"),
                 None => Err(Skipped::NoLog),
             };
-            let replayed = read.map(|read| one_disc(&read, set, &sessions));
-            for (season, number) in held(&record) {
+            let labels = match &read {
+                Ok(read) => labels_of(read, &episode_length_groups(&suggested_groups(&read.scanned))),
+                Err(_) => labels_of_record(&record),
+            };
+            let replayed = read.map(|read| one_disc(&read, &labels, set, &sessions));
+            for (season, number) in held(&labels) {
                 let session = sessions.entry((set, season)).or_insert_with(|| SeasonSession::new(1, season, None));
                 assign(session, "earlier", &[(number, 0)]);
             }
@@ -210,28 +191,32 @@ pub fn replay(discs: &[Inserted]) -> Vec<Result<Replayed, Skipped>> {
         .collect()
 }
 
-/// Every (season, episode number) the record's titles name.
-fn held(record: &DiscDbRecord) -> BTreeSet<(u32, u32)> {
-    let labels = record.titles.iter().filter_map(|title| title.item.as_ref()).filter_map(label);
-    labels.flat_map(|(season, numbers)| numbers.into_iter().map(move |number| (season, number))).collect()
+/// The labels of every title the record names, by its index there.
+fn labels_of_record(record: &DiscDbRecord) -> Labels {
+    record.titles.iter().map(|title| (title.index, title.item.as_ref().and_then(label))).collect()
+}
+
+/// Every (season, episode number) the labels name.
+fn held(labels: &Labels) -> BTreeSet<(u32, u32)> {
+    let named = labels.values().flatten();
+    named.flat_map(|(season, numbers)| numbers.iter().map(move |number| (*season, *number))).collect()
 }
 
 /// One disc replayed against the sessions of the discs before it, of the same `set` (the record's format).
 fn one_disc(
     read: &ReadDisc,
+    labels: &Labels,
     set: Option<DiscFormat>,
     sessions: &BTreeMap<(Option<DiscFormat>, u32), SeasonSession>,
 ) -> Replayed {
     let scanned = &read.scanned;
-    let kept = suggested_groups(scanned);
-    let labels = labels_of(read, &episode_length_groups(&kept));
     let episodes = labels.values().flatten().count();
-    let season = season_of(&labels);
+    let season = season_of(labels);
     let session = season.and_then(|season| sessions.get(&(set, season)));
     let own = labels.values().flatten().filter(|(own, _)| Some(*own) == season);
     let first_episode = own.flat_map(|(_, numbers)| numbers).min().copied().unwrap_or(0);
     let right = |start: Option<u32>, session: Option<&SeasonSession>| {
-        season.map_or(Right::default(), |season| rightness(scanned, &labels, season, start, session))
+        season.map_or(Right::default(), |season| rightness(scanned, labels, season, start, session))
     };
     Replayed {
         format: disc_format(scanned),
@@ -283,8 +268,8 @@ impl Tally {
     }
 }
 
-/// One row of the second table: the discs, those that start at episode 1 and those that start later; from episode 1 the
-/// discs right and the discs right by order alone; and the discs right with the first episode asked.
+/// One row of the second table: the discs, those that start at episode 1 and the others (later, or a few at episode 0);
+/// from episode 1 the discs right and the discs right by order alone; and the discs right with the first episode asked.
 #[derive(Clone, Copy, Default)]
 struct Starts {
     discs: usize,
@@ -325,8 +310,6 @@ fn number_word(number: Option<u32>) -> &'static str {
     }
 }
 
-const FORMATS: [DiscFormat; 3] = [DiscFormat::Dvd, DiscFormat::BluRay, DiscFormat::Uhd];
-
 /// The report's lines, counts only. The first table has two rows per format, `first` for a disc with no earlier disc
 /// of its season and `later` for the others: the discs, their titles labelled as episodes, and three times (the earlier
 /// discs known, none known, none known and the first episode asked) the titles and discs right and the discs right by
@@ -335,8 +318,6 @@ const FORMATS: [DiscFormat; 3] = [DiscFormat::Dvd, DiscFormat::BluRay, DiscForma
 /// known after an earlier disc of the show. Then the skipped discs. Def: PU-15.
 pub fn report(rows: &[Result<Replayed, Skipped>]) -> Vec<String> {
     let discs: Vec<&Replayed> = rows.iter().flatten().filter(|disc| disc.episodes > 0).collect();
-    let formats = || FORMATS.into_iter().map(Some).chain([None]);
-    let word = |format: Option<DiscFormat>| format.map_or("all", format_name);
     let of = |format: Option<DiscFormat>| {
         discs.iter().filter(move |disc| format.is_none_or(|format| disc.format == format)).copied()
     };
@@ -351,17 +332,17 @@ pub fn report(rows: &[Result<Replayed, Skipped>]) -> Vec<String> {
             right = format!("{:>7} {:>6} {:>6}", "titles", "discs", "order")
         ),
     ];
-    for format in formats() {
+    for format in row_formats() {
         for (which, later) in [("first", false), ("later", true)] {
             let mut tally = Tally::default();
             of(format).filter(|disc| disc.later == later).for_each(|disc| tally.add(disc));
-            lines.push(tally.line(word(format), which));
+            lines.push(tally.line(row_word(format), which));
         }
     }
     lines.push(String::new());
     lines.push(format!(
         "{:<8} {:<8} {:<6} {:>6} {:>8} {:>8} {:>8} {:>8} {:>8}",
-        "case", "format", "number", "discs", "at-1", "after-1", "right-1", "order-1", "asked"
+        "case", "format", "number", "discs", "at-1", "other", "right-1", "order-1", "asked"
     ));
     let in_case = |case: &str, disc: &Replayed| match case {
         "opening" => !disc.show_known,
@@ -369,14 +350,14 @@ pub fn report(rows: &[Result<Replayed, Skipped>]) -> Vec<String> {
         _ => true,
     };
     for case in ["alone", "opening", "in-turn"] {
-        for format in formats() {
+        for format in row_formats() {
             for number in ["none", "1", "2+"] {
                 let mut starts = Starts::default();
                 of(format)
                     .filter(|disc| in_case(case, disc))
                     .filter(|disc| number_word(disc.number) == number)
                     .for_each(|disc| starts.add(disc));
-                lines.push(starts.line(case, word(format), number));
+                lines.push(starts.line(case, row_word(format), number));
             }
         }
     }

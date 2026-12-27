@@ -27,7 +27,6 @@ use lazymkv_core::recording::{decode_text, text_mode, Encoding, Errors};
 use lazymkv_core::robot::parse;
 use lazymkv_core::settings::Settings;
 
-use crate::cmd::episode_replay::label;
 use crate::evidence::Ctx;
 use crate::{usage_error, Args};
 
@@ -92,6 +91,32 @@ pub(crate) fn named_format(text: &str) -> Option<DiscFormat> {
 /// True when the pairs rise strictly.
 fn rising(pairs: &[(u32, u32)]) -> bool {
     pairs.windows(2).all(|two| two[0] < two[1])
+}
+
+/// The episode numbers of a record's episode text, sorted: `parse_episode_numbers`, and lists of it with commas or
+/// ampersands (`1 & 2`, `22,24,23,25-28`); empty when any part cannot be read. Def: PU-15.
+pub fn label_numbers(text: &str) -> Vec<u32> {
+    let mut numbers = Vec::new();
+    for part in text.split([',', '&']) {
+        let read = parse_episode_numbers(part);
+        if read.is_empty() {
+            return Vec::new();
+        }
+        numbers.extend(read);
+    }
+    numbers.sort_unstable();
+    numbers.dedup();
+    numbers
+}
+
+/// An `Episode` item's season (0 when it gives none that can be read, as `episode-order` reads it) and its numbers;
+/// None for any other item.
+pub(crate) fn label(item: &DiscDbItem) -> Option<(u32, Vec<u32>)> {
+    if item.item_type != ItemType::Episode {
+        return None;
+    }
+    let season = item.season.as_deref().and_then(|text| parse_episode_numbers(text).first().copied());
+    Some((season.unwrap_or(0), label_numbers(item.episode.as_deref().unwrap_or(""))))
 }
 
 /// A disc's scan, its record and the record's titles matched to the scan's. Def: PU-15. Use: `episode-replay` too.
@@ -427,13 +452,17 @@ const PLAY_ALL_RULES: [PlayAllRule; 6] = [
 /// The titles that are a play-all by length (PU-16's rule): a group of `ordered` whose length is within the rule's
 /// slack of the sum of two or more other groups that follow one another among the episode-length ones. Found again
 /// without the ones found until none is, as `tv::without_play_all` does, so that a play-all between two parts does not
-/// part them. `ordered` is in the order of the suggestions; the groups' first titles are returned in that order. Def:
-/// PU-16, to move to `core` with the rule.
+/// part them; the ones found still count as parts of a longer one where they lie. `ordered` is in the order of the
+/// suggestions; the groups' first titles are returned in that order. Def: PU-16, to move to `core` with the rule.
 pub fn play_all_by_length(ordered: &[&Group], rule: PlayAllRule) -> Vec<u32> {
-    let mut rest: Vec<&Group> = ordered.iter().copied().filter(|group| !group.titles.is_empty()).collect();
-    let mut found = Vec::new();
-    while let Some(index) = (0..rest.len()).find(|&index| is_sum_of_a_run(&rest, index, rule)) {
-        found.push(rest.remove(index).titles[0]);
+    let all: Vec<&Group> = ordered.iter().copied().filter(|group| !group.titles.is_empty()).collect();
+    let (whole, mut rest): (Vec<_>, Vec<_>) =
+        all.iter().copied().enumerate().partition(|(index, _)| is_sum_of_a_run(&all, *index, rule));
+    let mut found: Vec<u32> = whole.iter().map(|(_, group)| group.titles[0]).collect();
+    loop {
+        let left: Vec<&Group> = rest.iter().map(|(_, group)| *group).collect();
+        let Some(index) = (0..left.len()).find(|&index| is_sum_of_a_run(&left, index, rule)) else { break };
+        found.push(rest.remove(index).1.titles[0]);
     }
     let place = |title: &u32| ordered.iter().position(|group| group.titles.first() == Some(title));
     found.sort_by_key(place);
@@ -464,7 +493,7 @@ fn is_sum_of_a_run(groups: &[&Group], whole: usize, rule: PlayAllRule) -> bool {
 /// The suggested titles the play-all rule catches on one disc, by what the record says they are. Def: PU-16.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Caught {
-    /// No episode: rightly caught.
+    /// No episode, or an `Episode` item whose numbers cannot be read: rightly caught.
     pub others: usize,
     /// Labelled with episodes that the titles not caught hold as well: rightly caught.
     pub repeats: usize,
@@ -476,7 +505,8 @@ pub struct Caught {
 /// owner gives the kind. Def: PU-16.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SaysTv {
-    /// By the code as it is.
+    /// By the code as it is. The label rule, which the plan tries on a film before rule 3.1, is not asked: a disc with
+    /// Java labels may be counted TV by its play-all where the plan keeps it a film.
     pub today: bool,
     /// With the play-all titles by length left out of 8.2's test.
     pub with: bool,
@@ -494,7 +524,8 @@ pub struct PlayAllDisc {
     pub episodes: usize,
     /// Wholly right with today's rules: the picture rule in the form of the disc's format (`tv::leave_out`).
     pub right_today: bool,
-    /// Wholly right with the play-all titles by length left out first.
+    /// Wholly right with the play-all titles by length left out first; never when one of them is an episode, also one
+    /// whose label `right_today` cannot read (`4 & 5`).
     pub right_with: bool,
     pub caught: Caught,
     /// By the titles alone.
@@ -563,7 +594,7 @@ fn play_all_of(read: &ReadDisc, rule: PlayAllRule) -> PlayAllDisc {
         film: labelled(ItemType::MainMovie) && !labelled(ItemType::Episode),
         episodes: suggested.iter().filter(|group| read.episode_of(group.titles[0]).is_some()).count(),
         right_today: read.wholly_right(&suggested, &by_picture(&suggested), &[]),
-        right_with: read.wholly_right(&suggested, &left, &repeats),
+        right_with: tally.episodes == 0 && read.wholly_right(&suggested, &left, &repeats),
         caught: tally,
         structure: says(None),
         with_name: says(name.as_ref()),
@@ -627,12 +658,12 @@ fn parts_word(alike: bool) -> &'static str {
 type PlayAllCounts = (PathBuf, Vec<PlayAllDisc>);
 
 /// The formats of a table's rows, then None for all of them together.
-fn row_formats() -> impl Iterator<Item = Option<DiscFormat>> {
+pub(crate) fn row_formats() -> impl Iterator<Item = Option<DiscFormat>> {
     [Some(DiscFormat::Dvd), Some(DiscFormat::BluRay), Some(DiscFormat::Uhd), None].into_iter()
 }
 
 /// The word of a row: its format's name, or "all".
-fn row_word(format: Option<DiscFormat>) -> &'static str {
+pub(crate) fn row_word(format: Option<DiscFormat>) -> &'static str {
     format.map_or("all", format_name)
 }
 

@@ -15,12 +15,12 @@ use lazymkv_core::recording::text_mode;
 use lazymkv_core::remembered::Overrides;
 use lazymkv_core::robot::parse;
 use lazymkv_core::settings::Settings;
-use lazymkv_dev::cmd::episode_order::Skipped;
-use lazymkv_dev::cmd::episode_replay::{label_numbers, replay, run, suggested_numbers, Inserted, Replayed, Right};
+use lazymkv_dev::cmd::episode_order::{label_numbers, Skipped};
+use lazymkv_dev::cmd::episode_replay::{replay, run, suggested_numbers, Inserted, Replayed, Right};
 use lazymkv_dev::evidence::Ctx;
 
 mod made_up_disc;
-use made_up_disc::{made_up, Row};
+use made_up_disc::{made_up, untidy_blu_ray, Row};
 
 /// A Blu-ray of 43-minute episodes of season 1 with these numbers, in title order.
 fn blu_ray(label: &str, numbers: &[u32]) -> Inserted {
@@ -120,6 +120,29 @@ fn a_disc_that_crosses_two_seasons_is_read_as_the_season_of_most_of_its_episodes
 }
 
 #[test]
+fn the_first_episode_is_the_lowest_of_the_season_the_disc_is_read_as() {
+    let crossing = made_up(false, "SHOW_D2", &[(43, Some((1, "3"))), (43, Some((2, "5"))), (43, Some((2, "6")))]);
+    assert_eq!(replayed(&[crossing])[0].first_episode, 5);
+}
+
+#[test]
+fn an_episode_too_short_to_be_ripped_is_not_held_for_the_discs_after_it() {
+    // Episode 1 is shorter than 15 minutes: lazymkv does not rip it from a disc no database knows, so the owner cannot
+    // answer it, and the season's next free episode stays 1.
+    let first = made_up(false, "SHOW_D1", &[(14, Some((1, "1"))), (43, Some((1, "2"))), (43, Some((1, "3")))]);
+    let found = replayed(&[first, blu_ray("SHOW_D2", &[4, 5])]);
+    assert_eq!((found[1].later, found[1].known), (true, right(0, false, false)));
+}
+
+#[test]
+fn a_blu_ray_is_replayed_by_its_playlists_without_its_play_all_and_its_smaller_extra() {
+    let found = replayed(&[untidy_blu_ray("SHOW_D1"), blu_ray("SHOW_D2", &[4, 5])]);
+    assert_eq!(found[0].known, right(3, true, true));
+    assert_eq!((found[0].episodes, found[0].others), (3, 1));
+    assert_eq!(found[1].known, right(2, true, true));
+}
+
+#[test]
 fn a_disc_with_no_episode_among_its_suggested_titles_has_no_first_episode() {
     let found = replayed(&[made_up(false, "SHOW", &[(43, None), (10, Some((1, "1")))])]);
     assert_eq!((found[0].episodes, found[0].others, found[0].first_episode), (0, 1, 0));
@@ -141,8 +164,9 @@ fn pinned() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/thediscdb/series")
 }
 
-/// The numbers the command counts are the planner's own: for the pinned discs, with nothing known and with a session,
-/// `plan::plan` for the same show and season suggests the same numbers for the same titles.
+/// The numbers the command counts are the planner's own: for the pinned discs and a Blu-ray with a play-all and an
+/// extra, with nothing known and with a session, `plan::plan` for the same show and season suggests the same numbers
+/// for the same titles.
 #[test]
 fn the_counted_suggestions_are_the_planners() {
     let settings = Settings::default();
@@ -152,13 +176,14 @@ fn the_counted_suggestions_are_the_planners() {
     let mut held = SeasonSession::new(1, 1, None);
     assign(&mut held, "earlier", &[(1, 0), (2, 0), (3, 0)]);
     let mut compared = 0;
-    for path in [
-        "Firefly (2002)/2003-dvd-the-complete-series/disc01.txt",
-        "Firefly (2002)/2003-dvd-the-complete-series/disc02.txt",
-        "Chernobyl (2019)/2020-4k-US/disc01.txt",
-        "Chernobyl (2019)/2020-4k-US/disc02.txt",
+    let read = |path: &'static str| (path, fs::read_to_string(pinned().join(path)).unwrap());
+    for (path, log) in [
+        read("Firefly (2002)/2003-dvd-the-complete-series/disc01.txt"),
+        read("Firefly (2002)/2003-dvd-the-complete-series/disc02.txt"),
+        read("Chernobyl (2019)/2020-4k-US/disc01.txt"),
+        read("Chernobyl (2019)/2020-4k-US/disc02.txt"),
+        ("the untidy Blu-ray", untidy_blu_ray("SHOW").log.unwrap()),
     ] {
-        let log = fs::read_to_string(pinned().join(path)).unwrap();
         let scanned = disc(&parse(&text_mode(&log))).unwrap();
         let name = disc_name(None, scanned.volume_label.as_deref());
         for sessions in [vec![], vec![held.clone()]] {
@@ -191,7 +216,7 @@ fn the_counted_suggestions_are_the_planners() {
             compared += 1;
         }
     }
-    assert_eq!(compared, 8);
+    assert_eq!(compared, 10);
 }
 
 fn call(args: &[&str]) -> (i32, String, String) {

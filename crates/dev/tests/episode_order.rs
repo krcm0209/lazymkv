@@ -460,6 +460,12 @@ fn a_play_all_that_lies_between_the_parts_of_another_is_taken_out_first() {
 }
 
 #[test]
+fn a_play_all_may_be_a_part_of_another() {
+    // Title 3 is titles 1 and 2, and title 4 is all three.
+    assert_eq!(play_alls(&[22 * M, 22 * M, 44 * M, 88 * M], 3), [3, 4]);
+}
+
+#[test]
 fn parts_alike_are_at_most_15_percent_apart() {
     // Two reels of deleted scenes that happen to add up to an episode are no parts of a play-all.
     assert_eq!(play_alls(&[44 * M, 16 * M, 28 * M], 3), [1]);
@@ -511,6 +517,34 @@ fn a_double_episode_as_long_as_two_others_is_lost() {
     let found = dvd_with(&[(22, Some((1, "1"))), (22, Some((1, "2"))), (22, Some((1, "3"))), (44, Some((1, "4-5")))]);
     assert_eq!(found.caught, Caught { others: 0, repeats: 0, episodes: 1 });
     assert_eq!((found.right_today, found.right_with), (true, false));
+}
+
+#[test]
+fn a_caught_title_whose_label_lists_two_episodes_makes_no_disc_right() {
+    // `4 & 5` is a label the first tables cannot read; the title is an episode all the same.
+    let found = dvd_with(&[(22, Some((1, "1"))), (22, Some((1, "2"))), (22, Some((1, "3"))), (44, Some((1, "4 & 5")))]);
+    assert_eq!(found.caught, Caught { others: 0, repeats: 0, episodes: 1 });
+    assert_eq!((found.right_today, found.right_with), (false, false));
+}
+
+#[test]
+fn a_blu_ray_is_judged_by_its_segments_its_pictures_and_its_playlists() {
+    let made = made_up_disc::untidy_blu_ray("MADE_UP");
+    let found = play_all_disc(&made.log.unwrap(), &made.record.unwrap(), "made-up", PROPOSED).unwrap();
+    // The segments' play-all is no suggestion, the smaller picture is left out, and the playlists give the order. Only
+    // rule 3.1's play-all by segments makes the disc TV today: its length breaks 8.2's 15%.
+    let tv = SaysTv { today: true, with: true, with_rule_3_1: true };
+    let expected = PlayAllDisc {
+        format: DiscFormat::BluRay,
+        film: false,
+        episodes: 3,
+        right_today: true,
+        right_with: true,
+        caught: Caught::default(),
+        structure: tv,
+        with_name: tv,
+    };
+    assert_eq!(found, expected);
 }
 
 #[test]
