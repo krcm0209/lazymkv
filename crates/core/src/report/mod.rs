@@ -1,6 +1,7 @@
 //! The problem report: one job's files as one readable text file that a person can read and attach to a bug report
 //! (PU-11). Pure: no I/O (input and output).
 
+pub mod lines;
 mod text;
 
 pub use text::{read, write};
@@ -33,4 +34,16 @@ pub struct Report {
     pub intro: String,
     /// The sections, in the order they stand in the file.
     pub sections: Vec<Section>,
+}
+
+/// What cleaning took out of a report's texts, for the words to the person who sends it (PU-11).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Cuts {
+    /// The paths and addresses.
+    pub paths: u32,
+    /// The names of this PC and TMDb's titles.
+    pub names: u32,
+    /// The values that lazymkv does not know: dropped lines, cut parameters of MakeMKV's messages, and the quoted
+    /// pieces and dates of a sentence.
+    pub unknown: u32,
 }
