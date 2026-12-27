@@ -173,10 +173,11 @@ gives the map's effect), `differs`, `no-effect`, `not-run` or `no-stored-effect`
 equal=K` or `REPLAY failed entries=N equal=K`. With a runtime file of the second form each entry's line ends with the
 words of its last run's launcher line, ` cause=W rc=N peak_mb=M station=new|joined` (a word the line did not hold is
 left out). With or without --apply, the one line `REPLAY failed: REASON`, with no entry line before it, ends the
-replay at once when it cannot start, when a session is refused before it starts (REASON is the refusal's own fixed words, such as `the disc is not a folder of the runtime`), when a session folder is
-replaced, and when a session leaves a process running (`REPLAY failed: a session left a process running`). A session
-that started and did not run is a `not-run` entry. No path, label or log line is printed. The map is only written
-with --apply.
+replay at once when it cannot start, when a session is refused before it starts
+(REASON is the refusal's own fixed words, such as `the disc is not a folder of the runtime`), when a session folder
+is replaced, and when a session leaves a process running (`REPLAY failed: a session left a process running`). A
+session that started and did not run is a `not-run` entry. No path, label or log line is printed. The map is only
+written with --apply.
 
 positional arguments:
   MAP         the map folder (its menu-map.json is read)
