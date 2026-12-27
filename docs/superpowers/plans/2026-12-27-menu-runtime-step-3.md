@@ -656,8 +656,8 @@ impl LastLine {
 }
 
 // session.rs
-pub struct Waits { pub grace: Duration, pub outside: Duration, pub busy_pause: Duration }
-impl Waits { pub fn of(rt: &Runtime) -> Waits; }    // 60 s; 60 s (v1 last-line), 0 (v1 exit-code), 180 s (v2); 1 s
+pub struct Waits { pub grace: Duration, pub outside: Duration, pub busy_pause: Duration, pub busy_limit: Duration }
+impl Waits { pub fn of(rt: &Runtime) -> Waits; }    // 60 s; 60 s (v1 last-line), 0 (v1 exit-code), 180 s (v2); 1 s; 30 s
 pub fn run_session_with(rt: &Runtime, guard: &dyn ProcessGuard, cancel: &dyn Fn() -> bool,
                         req: &SessionRequest, waits: &Waits) -> Result<SessionEnd, SessionRefused>;
 /// Whether a line's session ran: not for `refused`, `folders` or `setup`, not for `rc=66`, never with `left_out=`;
@@ -697,15 +697,19 @@ pub fn ran_of(line: &LastLine) -> bool;
     `cause=setup` without `ran=1`, false for `rc=66`, and false for any line with `left_out=`.
   - `a_session_path_past_200_is_refused_before_the_launch`: a job name of 64 and a session name of 64 under a long
     scratch folder give `Err(Name("the session's path is too long"))` and no `launch` line.
-  - `the_launcher_is_ended_after_its_time_and_the_outside_time`: fault `hang` with `maxsec` 1, a grace of 1 s and
-    an outside time of 1 s ends within 5 s as `killed`.
+  - `the_launcher_is_ended_after_its_time_and_the_outside_time`: fault `hang` with `maxsec` 1, a grace of 100 ms
+    and an outside time of 200 ms ends as `killed`, not before 1.3 s and well within 30 s.
+  - `the_busy_tries_end_at_their_time_limit`: `busy_first: 99`, a pause of zero and a `busy_limit` of zero give
+    one `launch` line and a session that did not run.
+  - In `session.rs`'s unit tests, `the_waits_of_a_runtime_are_its_layouts`: `Waits::of` for a v1 last-line, a v1
+    exit-code and a v2 runtime gives the values above.
   - `the_launcher_gets_the_documented_command_line` (v1) is not edited.
 - [ ] **Step 3: Run them; they fail.**
 - [ ] **Step 4: Implement.** `last_line` keeps every `key=value` word it knows; `run_session` and
   `run_session_with_grace` stay as they are named today and call `run_session_with` with `Waits::of(rt)` (the
   second with its grace, which stays the outside time of a v1 last-line launcher too, as today). For v2: the path
   check, the arguments of MR3-R12, the busy loop around the launch (the pause through `waits.busy_pause`, ended by
-  `cancel`), the end after `maxsec + grace + outside`, `ran` by `ran_of`, and `TestBuild`. `command.rs` and `role.rs` take their bound from `mark_grace(rt.layout)` in place of
+  `cancel`, by `BUSY_TRIES` launches or by `waits.busy_limit` since the first launch, whichever comes first), the end after `maxsec + grace + outside`, `ran` by `ran_of`, and `TestBuild`. `command.rs` and `role.rs` take their bound from `mark_grace(rt.layout)` in place of
   `MARK_GRACE`.
 - [ ] **Step 5: Run the tests of `lazymkv-tools` and `fake-tools`; all pass.**
 - [ ] **Step 6: Commit** (`menu sessions: the v2 command line, and the launcher's whole answer`).
