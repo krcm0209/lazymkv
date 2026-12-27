@@ -1,13 +1,13 @@
 # Phase 4, pull request 5: acceptance
 
-These are the notes of pull request 5 of phase 4, the draft pull request krcm0209/lazymkv#80, branch
-`phase-4-acceptance`. It was cut on 2026-12-20 at `dd33a191` (main `a75adedd` and the plan). The design is
+These are the notes of pull request 5 of phase 4, pull request krcm0209/lazymkv#80 (a draft while the run lasted),
+branch `phase-4-acceptance`. It was cut on 2026-12-20 at `dd33a191` (main `a75adedd` and the plan). The design is
 `docs/superpowers/specs/2026-12-15-phase-4-design.md` ("the design"), parts 14 and 15.2, and the plan is
 `docs/superpowers/plans/2026-12-19-phase-4-pr5-acceptance.md` ("the plan"). The notes of the earlier pull requests are
 `docs/phase4/known-tv.md` (2), `docs/phase4/tv-on-the-sheet.md` (3), `docs/phase4/titles-left-out.md` (the extra one)
 and `docs/phase4/cuts-and-leftovers.md` (4). These notes are written for the owner and for whoever builds phase 5.
 "Ruling" below means a decision with its reason and its cost if it is wrong. The plan's rulings are named T45-R1 to
-T45-R15 and the rulings made while the work ran T45-E1 to T45-E20. The findings are numbered F1 to F16, in the order
+T45-R15 and the rulings made while the work ran T45-E1 to T45-E21. The findings are numbered F1 to F16, in the order
 they were found. The run was recorded in a ledger in the git-ignored folder
 `.superpowers/sdd/2026-12-19-phase-4-pr5-acceptance/`; these notes carry everything of it that matters. The private
 recordings of the run (job folders, listings, tool output) are kept out of this repository.
@@ -318,6 +318,13 @@ Each answer as the ledger has it, with its date and what it answered.
 - 2026-12-25, "All six (Recommended)": the six later changes (F1, F6, F8's first point, F9, F14, F15).
 - 2026-12-25, "Leave all five (Recommended)": the five observations left as they are (F3, F5, F7, F10, F13).
 - 2026-12-25, "Accept all (Recommended)": the execution rulings T45-E1 to T45-E16.
+- 2026-12-27, "Yes, push both": the push of these notes with the review's commits, and of one more commit of
+  documents with CI's counts.
+- 2026-12-27, "Yes, commit": the run's private recordings as one commit in the private evidence clone, not pushed.
+- 2026-12-27, "CI is green", and then "Record two counts (Recommended)": the macOS job had no runner (see "Tests").
+- 2026-12-27, "Later work, test first (Recommended)": F16.
+- 2026-12-27, "Accept all (Recommended)": the narrowing of F2's fix and the execution rulings T45-E17 to T45-E20.
+- 2026-12-27, "Post and mark ready (Recommended)": the pull request's final text, and marking it ready for review.
 
 ## Rulings
 
@@ -342,10 +349,10 @@ Each answer as the ledger has it, with its date and what it answered.
 - **T45-R15 (a title that is not an episode).** Met on disc 2 of the 2026 set: three titles offered as not wanted, and
   left so.
 
-### The execution rulings (T45-E1 to T45-E20)
+### The execution rulings (T45-E1 to T45-E21)
 
-The owner accepted T45-E1 to T45-E16 as recorded on 2026-12-25 ("Accept all (Recommended)"). T45-E17 to T45-E20
-were made after that answer and are not ruled on.
+The owner accepted T45-E1 to T45-E16 as recorded on 2026-12-25, and T45-E17 to T45-E20 on 2026-12-27 ("Accept all
+(Recommended)" both times). T45-E21 was answered by the owner the same day.
 
 - **T45-E1.** The comparison of a changed mapped job sends what `lazymkvctl review` sends: every title as it stands,
   one changed. Why: the sheet is the only client. If wrong: one test's payload.
@@ -385,18 +392,22 @@ were made after that answer and are not ruled on.
   wanted a fix in this pull request.
 - **T45-E16.** Item 4's notifications of 2026-12-25 are recorded on the engine's evidence, since Home Assistant's
   history could not be read. If wrong: a notification that Home Assistant accepted and did not show goes unseen here.
-- **T45-E17.** The whole-branch review ran before the push of these notes, not after it as the plan's Task 9 has it,
-  so that one push carries the notes and the review's fixes and CI runs once. If wrong: nothing; CI's counts are read
-  on the final head either way. Not ruled on.
-- **T45-E18.** The plan's limit of 120 columns is kept in these notes and in every wrapped file. The amended table
-  rows and one-line paragraphs of the spec and the README's table row are longer, as those files already are. If
-  wrong: those lines to wrap. Not ruled on.
+- **T45-E17.** The whole-branch review ran before the push of these notes, not after it as the plan's Task 9 has it, so
+  that one push carries the notes and the review's fixes and CI runs once. If wrong: nothing; CI's counts are read on
+  the final head either way.
+- **T45-E18.** The plan's limit of 120 columns is kept in these notes and in every wrapped file. The amended table rows
+  and one-line paragraphs of the spec and the README's table row are longer, as those files already are. If wrong: those
+  lines to wrap.
 - **T45-E19.** The whole-branch review's fault is fixed in this pull request, although the owner had accepted F2's fix
   as built an hour before. Why: this branch introduced it, and it files a wrong name with no hold. If wrong: code after
-  the acceptance that no item ran on, and a build on the mini PC that does not have it. Not ruled on.
+  the acceptance that no item ran on, and a build on the mini PC that does not have it.
 - **T45-E20.** The older case, an answer with the show alone, is fixed with it under the same condition. Why: a failing
   whole-job test showed it, and the two ways of answering another show would otherwise file different names. If wrong: a
-  behaviour of pull request 3 changed that this plan did not ask for; one condition to take out. Not ruled on.
+  behaviour of pull request 3 changed that this plan did not ask for; one condition to take out.
+- **T45-E21.** The push of the commit with CI's counts was held and the owner asked, because the macOS job had been
+  cancelled without a runner while the owner's word was "CI is green". Why: a push is approved on what is true. If
+  wrong: one more question. The owner's answer (2026-12-27, "Record two counts (Recommended)"): the two counts are
+  recorded and the job is not run again.
 
 ## Findings, with the owner's rulings
 
@@ -405,8 +416,8 @@ Four of these are faults of lazymkv that are fixed in this pull request (F2, F4,
 
 The owner ruled on F1 to F15 on 2026-12-25, in four answers: "Accept all four (Recommended)" for the four fixes,
 "All six (Recommended)" for six later changes (F1, F6, F8, F9, F14 and F15), and "Leave all five (Recommended)" for
-five observations (F3, F5, F7, F10 and F13). The fourth answer accepted the execution rulings. Nothing of the later
-work is built in this pull request.
+five observations (F3, F5, F7, F10 and F13). The fourth answer accepted the execution rulings. The owner ruled on F16
+on 2026-12-27. Nothing of the later work is built in this pull request.
 
 - **F1. A change that names one title of an unanswered job is accepted and then fails (T45-E2).** Seen on stand-ins on
   2026-12-20: the request `refinalise` with one title, on a job that TheDiscDB mapped and nobody has answered, is
@@ -421,8 +432,8 @@ work is built in this pull request.
   files. After the fix the five unchanged files kept their names through both changes of item 5. The choice: accept the
   fix, or take it out. Recommended: accept it. The owner's ruling (2026-12-25, "Accept all four (Recommended)"): the fix
   is accepted. After that answer the whole-branch review found that the fix as built also kept the name when the owner's
-  answer names another show. `bc71a08e` narrows it to the same show (see "The whole-branch review"). The narrowing is
-  not ruled on.
+  answer names another show. `bc71a08e` narrows it to the same show (see "The whole-branch review"). The owner accepted
+  the narrowing on 2026-12-27 ("Accept all (Recommended)").
 - **F3. A TV job planned while a lookup still runs has no `sessions.json`.** Seen in CI on Windows, in the search for
   T45-E7's cause. The first plan is then made without the show's record, and nothing writes that file later. The engine
   and a replay read the same folder, so they agree. Why it matters: such a job's folder does not show which stored
@@ -520,8 +531,8 @@ work is built in this pull request.
   titles with their names under the remembered show. The second reviewer read the same. The sheet would show the same
   names, since the remembered show is the plan's own identity. No test shows it and nothing was changed. Why it matters:
   it would be the wrong names of the review's fault on a rarer path, with no hold. The choice: leave it; or settle it by
-  a test and fix it if the test shows it. Recommended: later work, with the test first. The owner's ruling: not yet
-  ruled on.
+  a test and fix it if the test shows it. Recommended: later work, with the test first. The owner's ruling (2026-12-27,
+  "Later work, test first (Recommended)"): later work, with the test first.
 
 ## The whole-branch review (2026-12-25)
 
@@ -545,12 +556,13 @@ Critical finding, two Important and six Minor.
 - **The fix was reviewed again,** by a second reviewer on the two commits alone: every finding is addressed, and the fix
   broke nothing.
 - **Seen while fixing, and left:** F16 above, and three consequences of the rule that are listed under "Known limits".
+- **The owner's answer (2026-12-27, "Accept all (Recommended)"):** the narrowing and T45-E17 to T45-E20 are accepted.
 
 ## Open with the owner
 
-Marking the pull request ready for review. Not ruled on: F16; the narrowing of F2's fix by the whole-branch review;
-T45-E17 to T45-E20. One point was not put to the owner: F8's second, an answer that keeps a track and labels it a
-commentary. Everything else was answered on 2026-12-25 (see "The owner's words").
+Nothing waits for a ruling. On 2026-12-27 the owner ruled on F16, accepted the narrowing of F2's fix and T45-E17 to
+T45-E20, and said to post the pull request's final text and to mark it ready for review. One point was not put to the
+owner: F8's second, an answer that keeps a track and labels it a commentary. Merging is the owner's.
 
 ## Known limits
 
@@ -608,6 +620,9 @@ The engine was left up, its task running, with nothing active and the drive empt
 On 2026-12-25 the owner answered "Leave all (Recommended)" to what to remove. So nothing was removed, `retention_days`
 stays 30, and the library roots stay the test library's.
 
+The private recordings of the run are one commit in the private evidence clone since 2026-12-27 (the owner's "Yes,
+commit"), kept two levels above any job folder. It is not pushed without the owner's word.
+
 ## What is left for later
 
 - **The real libraries** (design Y4-2), with LIB-7's question about folder names. Phase 4 files into the test library.
@@ -617,8 +632,9 @@ stays 30, and the library roots stay the test library's.
   a job's titles (F1). **In that app:** each answer word says what it does (F8).
 - **Not tied to a phase,** each a small change with its test first: a separator in a two-episode file's name (F6); a
   change after filing files only the titles whose result differs (F9); each stopped run of the index guard keeps its
-  output (F14); the disc-name cleaning drops a trailing format phrase and its trademark sign (F15). Also the design's
-  "no phase yet" items (part 18). F16 waits for the owner's ruling.
+  output (F14); the disc-name cleaning drops a trailing format phrase and its trademark sign (F15); a test of a first
+  plan of a mapped disc under another remembered show, and a fix only if the test shows the fault (F16). Also the
+  design's "no phase yet" items (part 18).
 
 ## Tests
 
@@ -645,6 +661,14 @@ systems.
 CI on `2967c083` (run 51661723922), the last head before these notes, counted the same way: Ubuntu 5618 passed, 0
 failed, 6 ignored; macOS 5568 passed, 0 failed, 6 ignored; Windows 5675 passed, 0 failed, 15 ignored.
 
-After that head come these notes (`b7a9fc33`), the review's two commits (`bc71a08e` and `1cef99e0`), which add six
-tests and one case, and the notes' closing commit. CI's counts on that head are added by one more commit of documents
-when its run has ended.
+After that head come these notes (`b7a9fc33`), the review's two commits (`bc71a08e` and `1cef99e0`), which add six tests
+and one case, and the notes' closing commit (`a14226ac`).
+
+CI on `a14226ac` (run 52141411853), counted the same way: Ubuntu 5624 passed, 0 failed, 6 ignored; Windows 5681 passed,
+0 failed, 15 ignored. Each is six more than on `2967c083`. The macOS job has no count: it was cancelled 15 minutes after
+the run began, with no runner and before any step, which is not a test failure. Every other check of that head passed.
+The owner's answer (2026-12-27, "Record two counts (Recommended)"): the two counts are recorded and the job is not run
+again. The Mac's own whole run on `1cef99e0` is the fifth row of the table above.
+
+The commit that adds these counts and the owner's answers of 2026-12-27 comes after `a14226ac` and changes documents
+only.
