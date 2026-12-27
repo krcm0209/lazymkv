@@ -63,7 +63,7 @@ Z4-5 and Z4-6 (`docs/superpowers/specs/2026-12-15-phase-4-design.md`) and findin
 |---|---|---|
 | 1 (this branch) | 1 | the count command, this plan, the counts |
 | 2 | 2 to 5 | PU-1 and the punctuation fix |
-| 3 | 6 to 9 | PU-2 |
+| 3 | 6 to 9 | PU-2 (8b only with the owner's yes to open choice 3) |
 | 4 | 10 to 13 | PU-3 |
 | 5 | 14 | one real disc held with the new words, and the notes of the phase |
 
@@ -127,7 +127,50 @@ those are the film's own title in other punctuation, on 63 discs ("Spider-Man Ac
 
 ### Episodes (PU-2)
 
-**Not counted yet:** TMDb's episode lists are fetched with the owner's own token (Task 1, step 4).
+Counted 2026-12-27, with TMDb's episode lists fetched the same day by the owner with their own token. 2,772 TV discs were
+read, and 7 left out (1 with no scan log, 6 unreadable). TheDiscDB numbers the episodes of 2,676. For 65 of those a season
+or the whole show is not at TMDb, or TMDb gave no answer. 2,523 would be filed today without a question. On 1,977 of them
+every name is the listed episode's own; these are the "right discs" below.
+
+| Rule | Held, of those filed today | Right discs among them | Share of all right discs | Not right, and missed by the name rule |
+|---|---|---|---|---|
+| **Name of another episode** | **96** | **0** | **0.0%** | |
+| Length off by more than 15% | 229 | 85 | 4.3% | 117 |
+| Length off by more than 25% | 114 | 20 | 1.0% | 68 |
+| Length off by more than 33% | 92 | 12 | 0.6% | 60 |
+| **Length off by more than 50%** | **63** | **6** | **0.3%** | **47** |
+| Length off by more than 75% | 44 | 3 | 0.2% | 36 |
+| Length off by more than 100% | 21 | 0 | 0.0% | 19 |
+| Length of exactly one other episode | 33 | 14 | 0.7% | 13 |
+
+Measured beside the disc's other titles, a length rule finds less for the same needless holds (at 50%: 36 in place of 47,
+6 right discs both times).
+
+**The name rule passes the stop rule.** Its 0 is true by the way a right disc is defined, so it proves nothing alone: a
+disc whose number is right and whose name is wrong would be held needlessly and not show in the table. All 96 discs (27
+shows) were therefore read by hand, by name, number and length, and none looks like that:
+
+- Most are a season shifted by one, because TheDiscDB counts a double episode as two and TMDb as one
+  (Star Trek: Deep Space Nine, Star Trek: Voyager, Knight Rider, Miami Vice, Monk), or a season in the disc's own order
+  (Firefly, Farscape, Seinfeld, Cowboy Bebop).
+- Where the length can tell the two episodes apart (15 titles over all mapped discs), it fits the name's episode on 14.
+  The other one, Sons of Anarchy season 4, has two different titles numbered 4, so there the number is wrong too.
+
+No one watched the discs: this rests on TheDiscDB's names, TMDb's names and the lengths.
+
+**The length rule at 50% passes it too.** The 47 discs that only it holds, read by hand:
+
+- **Filed wrongly today, 36.** 16 discs of one Doctor Who box, whose extras of up to 24 minutes are numbered as episodes;
+  four ReZERO discs that hold two episodes in each title under one number; The Good Place, 30 Rock, Avatar: The Last
+  Airbender, The West Wing, Shogun and others with two or more episodes under one number; three play-all titles of The
+  Jetsons; a deleted scene of Gotham and a feature of Seinfeld numbered as the episode.
+- **Right, so held needlessly, 9.** Extended episodes (Battlestar Galactica, "Unfinished Business", twice) and shows whose
+  length at TMDb is not the disc's (The War, The Six Million Dollar Man, Wyrd Sisters, SpongeBob SquarePants, one Doctor
+  Who disc).
+- **Not clear, 2.** Friends season 5 disc 11 (one double episode in two files) and "The Daleks in Color".
+
+With the 6 right discs of the table that makes 15 to 17 needless holds, under 0.9% of the right discs. At 33% it holds 13
+discs more, several of them extended cuts or the halves of a double episode, which are right, so 50% is the better place.
 
 What one test already shows by running (`the_pinned_firefly_disc_would_be_filed_under_the_wrong_numbers_today`): the
 Firefly DVD of the spec's example is filed today with no question and with all three numbers wrong. "Serenity" gets 1
@@ -154,15 +197,18 @@ in place of 11, "The Train Job" 2 in place of 1, "Bushwhacked" 3 in place of 2.
 - [x] **Step 3: Count the films.** Run `guards films <dir> --list`. Read by hand every disc held at 75% that is not a
   known half, and sort it: right to hold, or needless. Compare with the study (47 of 3,682 held, 34 halves, about 2
   needless); a difference is explained, not smoothed over.
-- [ ] **Step 4: Fetch the episode lists (after the owner's yes).** The owner runs one command and types their own TMDb
+- [x] **Step 4: Fetch the episode lists (after the owner's yes).** The owner runs one command and types their own TMDb
   token at its hidden prompt. The answers stay outside the repository.
-- [ ] **Step 5: Count the episodes.** Run `guards episodes <dir> --answers DIR --list`.
-- [ ] **Step 6: Write the counts into "The counts"**: films held at each floor, halves among them, needless ones; right
+- [x] **Step 5: Count the episodes.** Run `guards episodes <dir> --answers DIR --list`.
+- [x] **Step 6: Write the counts into "The counts"**: films held at each floor, halves among them, needless ones; right
   TV discs held by the name rule and by each length rule, as a count and a percentage. Commit.
 
 **Stop rule:** if the name rule holds 2% or more of the right TV discs, tasks 6 to 9 go back to the owner before they
 are built. A length rule is added to them only if its own count is under 2% **and** it holds wrong discs that the name
 rule misses. Otherwise a length stays a mark, as ruled in F7.
+
+**Outcome:** the name rule passes, so tasks 6 to 9 stand. The length rule at 50% passes as well and is Task 8b; since it
+changes the ruling on F7, it is built only with the owner's yes to open choice 3.
 
 ---
 
@@ -361,7 +407,7 @@ fn the_short_films_line_is_the_specs() {
 
 ### Task 6: The name rule in core (pull request 3)
 
-**Precondition:** the count of Task 1 is in "The counts" and the name rule is under 2%.
+**Precondition:** met. The count of Task 1 is in "The counts" and the name rule is under 2%.
 
 **Files:**
 - Modify: `crates/core/src/plan/guards.rs`; `crates/dev/src/cmd/guards/episodes.rs` (its `name_verdict` and `Listed` go)
@@ -476,11 +522,57 @@ pub struct MisnumberedEpisode {
 
 ---
 
+### Task 8b: An episode's length that is far off holds the disc (pull request 3, only with the owner's yes to choice 3)
+
+**Files:**
+- Modify: `crates/core/src/plan/guards.rs`, `crates/core/src/review.rs` (`EpisodeLengthOff` after `EpisodeMisnumbered`,
+  `ALL` now 20), `crates/core/src/decision.rs`, `crates/core/src/review_doc.rs` (`sentence`, `kind_of`, the titles
+  point's lines), the four places of Task 3, `crates/dev/src/cmd/guards/episodes.rs` (`held_by_length` calls the rule)
+- Test: the test modules of `guards.rs`, `decision.rs`, `review_doc.rs`; `crates/fake-tools/tests/engine_tv_sheet.rs`
+
+**Interfaces:**
+- Consumes: the helper of Task 7 that gives a mapped title's season and answer; `hours_and_minutes` (Task 4).
+- Produces: `ReviewReason::EpisodeLengthOff` (`episode_length_off`); `FileDecision.off_length: Option<OffLength>`, with
+  the serde attributes of `unlisted`; in `plan::guards`:
+
+```rust
+/// PU-2: a listed episode whose length is further than this from TMDb's is held.
+pub const EPISODE_LENGTH_BAND_PERCENT: u32 = 50;
+
+/// A mapped episode title whose running time is far from its episodes' minutes at TMDb.
+pub struct OffLength { pub season: u32, pub episodes: Vec<u32>, pub seconds: u32, pub listed_min: u32 }
+
+/// None when the length is within `band` percent of the sum of the episodes' minutes (exactly on it counts as within),
+/// or when the title's length or the minutes of any of its episodes are not known (0 counts as not known).
+pub fn off_length(season: u32, episodes: &[u32], seconds: Option<u32>, listed: &[TmdbEpisode], band: u32) -> Option<OffLength>
+```
+
+- [ ] **Step 1: Write the failing tests**
+  - `a_length_is_off_only_past_the_band`: 47 minutes listed, band 50: 12 min is off with `seconds: 720, listed_min: 47`;
+    70 min is not (149%); 71 min is (151%). Two episodes of 47 are measured against 94.
+  - `a_length_that_is_not_known_is_never_off`: no seconds; one of two episodes with no minutes; 0 minutes.
+  - On the decision: `a_mapped_episode_far_off_its_length_is_held`: `[EpisodeLengthOff]`, `NeedsReview`, the title's
+    confidence still 0.98; `an_owners_a_remembered_and_a_suggested_title_are_not_measured`;
+    `a_title_with_another_episodes_name_is_held_for_the_name_alone`: the length is compared with a wrong number there, so
+    it is not said.
+  - On the document: the number stands and `approve` files it as it is. The titles point's line is `t00-00801: this title
+    runs 12 min, and TMDb gives season 1, episode 1 47 min.`
+- [ ] **Step 2: Run them.** `CARGO test -p lazymkv-core --locked --offline -- off_length far_off`. Expected: does not
+  compile, then empty `reviews`.
+- [ ] **Step 3: Implement.** The static sentence is: `"An episode's running time is far from what TMDb gives for its
+  number. The title may be an extra, or hold more than one episode."`
+- [ ] **Step 4: Write the engine test** `an_extra_numbered_as_an_episode_is_held_and_filed_when_approved`: held with
+  `[EpisodeLengthOff]`; `approve` files it under the number it has.
+- [ ] **Step 5: Run** both crates' tests, then `guards episodes` once more. Expected: PASS, and the counts are those
+  written above. **Commit** `feat: an episode far off its running time is held`
+
+---
+
 ### Task 9: The documents of PU-2 (pull request 3)
 
 **Files:** the spec (8.5's bullets and its "Planned" line, 8.8's table, 11's Assign titles),
 `docs/superpowers/specs/2026-12-15-phase-4-design.md` (Z4-6: one sentence with the link), `docs/phase4/acceptance.md`
-(F7: the count, and that a length stays a mark)
+(F7: the count; a length past 50% holds the job if Task 8b was built, else it stays a mark)
 
 - [ ] **Step 1: Write them**, with the counts and the command that prints them.
 - [ ] **Step 2: Run** `scripts/phase0/check-names.sh`, exit 0. **Commit** `docs: a mapped episode's number is checked
@@ -561,6 +653,7 @@ or "There are N more questions." when more are left, then "Answer with: lazymkvc
 | `tv_unmapped` | I need to know which season and episodes these are. |
 | `episode_unlisted` | TMDb does not list one of the episode numbers. |
 | `episode_misnumbered` | An episode's name does not fit its number. |
+| `episode_length_off` (Task 8b) | An episode is much shorter or longer than TMDb says. |
 | `original_language_missing` | No sound track is in the original language. |
 | `no_wanted_audio` | No sound track is in a language you want. |
 | `audio_reference_unclear` | I could not tell which sound track is the main one. |
@@ -673,9 +766,11 @@ Each has the recommendation this plan is written with. A plain "yes" to the plan
 1. **The floor of 75% for a short film.** Recommended: keep 75%. It is the lowest floor that holds every known half, and
    it asks needlessly about one or two discs of 2,589. 80% gives the same discs; 90% asks about 10 more and finds no
    further half.
-2. **The goal of under 2% needless holds for TV.** Recommended: keep it, for each rule by itself.
-3. **May a length hold a TV disc?** Recommended: no; it stays a mark, as you ruled in F7, unless the count meets the stop
-   rule of Task 1.
+2. **The goal of under 2% needless holds for TV.** Recommended: keep it, for each rule by itself. The name rule asks about
+   96 of 2,523 discs that are filed by themselves today (3.8%), and none of them looks needless.
+3. **May a length hold a TV disc?** This would change your ruling on F7 ("left a mark"). Recommended: yes, but only when a
+   title is more than 50% off TMDb's length. It asks about 47 more discs; 36 of them are filed wrongly today and 9 are
+   right. Under 50% a length stays a mark, as you ruled. Your no takes out Task 8b and nothing else.
 4. **How names are compared.** Recommended: letters and digits only, the same season only. A small spelling difference
    ("Pt. 2" and "Part 2") then fits nobody and raises nothing, so the rule stays quiet when it is unsure.
 5. **A wrongly numbered disc and `approve`.** Recommended: `approve` is refused until the numbers are answered; Enter on
