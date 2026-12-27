@@ -512,10 +512,17 @@ fn end_of(form: ResultForm, launched: &Launched, line: Option<&LastLine>) -> (i3
     }
 }
 
-/// Whether a line's session ran: not for `refused`, `folders` or `setup`, not for `rc=66`, never with `left_out=`; but
-/// always with `ran=1`, which says that the launcher failed only after the program had ended (MR3-R13).
+/// Whether a line's session ran: never with `left_out=`. With `ran=1` the launcher failed only after the program had
+/// ended, and `program_rc=` is the result it had before that: the session ran unless that is 66, a Java that did not
+/// start (MR3-R13). Without `ran=1` it did not run for `refused`, `folders` or `setup`, nor for `rc=66`.
 pub fn ran_of(line: &LastLine) -> bool {
-    line.left_out.is_none() && (line.ran || ran_by_line(line.cause, line.rc))
+    if line.left_out.is_some() {
+        return false;
+    }
+    if line.ran {
+        return line.program_rc != Some(JAVA_NOT_STARTED);
+    }
+    ran_by_line(line.cause, line.rc)
 }
 
 /// Rule 8 for a last-line launcher (ST-16): not run when the cause is `Refused`, `Folders` or `Setup`, or the exit 66.
@@ -556,6 +563,9 @@ mod tests {
     fn a_line_with_ran_1_ran_whatever_its_cause() {
         let ran = |rest: &str| ran_of(&last_line(format!("SBRUN rc={rest}").as_bytes()).unwrap());
         assert!(ran("70 cause=setup call=job_not_empty error=1 left=1 program_rc=0 ran=1"));
+        assert!(ran("70 cause=setup call=job_not_empty error=1 left=1 program_rc=71 ran=1"));
+        // Java never started, and then the launcher failed too.
+        assert!(!ran("70 cause=setup call=job_not_empty error=1 left=1 program_rc=66 ran=1"));
         assert!(!ran("70 cause=setup call=CreateProcessAsUserW error=267 left=0"));
         assert!(!ran("66 cause=exit left=0"));
         assert!(!ran("64 cause=refused reason=option") && !ran("65 cause=folders reason=space"));
