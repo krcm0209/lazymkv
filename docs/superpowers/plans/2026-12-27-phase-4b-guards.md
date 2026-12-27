@@ -83,8 +83,51 @@ Z4-5 and Z4-6 (`docs/superpowers/specs/2026-12-15-phase-4-design.md`) and findin
 ## The counts
 
 Printed by `lazymkv-dev guards films` and `lazymkv-dev guards episodes` (Task 1), over TheDiscDB's data repository at
-commit `b54d1922080fb1947912500db126cf95dcdfaa45`. **Not run yet:** the film half of that data and TMDb's episode lists
-are not on the Mac, and both are downloads the owner is asked for by name.
+commit `b54d1922080fb1947912500db126cf95dcdfaa45`.
+
+### Films (PU-1), counted 2026-12-27
+
+2,864 film discs were read, and 5 left out (3 unreadable, 2 with no title that matches). For 2,650 TheDiscDB names the
+main movie. 2,589 would be filed today without a question. 32 are known halves: two discs of one release, neither of
+which holds the film alone and which hold it together.
+
+| Floor | Held, of those filed today | Known halves among them | Others |
+|---|---|---|---|
+| 50% | 9 | 6 | 3 |
+| 60% | 21 | 17 | 4 |
+| 65% | 26 | 21 | 5 |
+| 70% | 34 | 28 | 6 |
+| **75%** | **41** | **32 (all)** | **9** |
+| 80% | 41 | 32 | 9 |
+| 85% | 43 | 32 | 11 |
+| 90% | 51 | 32 | 19 |
+| 95% | 67 | 32 | 35 |
+
+At 75% the rule asks about 41 of 2,589 discs (1.6%). The 9 that are no known halves were read by hand:
+
+- **Right to hold, 7.** Two bonus discs and a disc of extras would each be filed as the film ("Ben-Hur" 2026 disc 3, a
+  title of 2 minutes; "The Two Towers" disc 5; "The Woman King" disc 2, 9 minutes). "Snake Eyes" would be filed as
+  "Face/Off", and "The Count of Monte Cristo" as a cut of "Zorro", both from double features. "Xenosaga Episode I" (three
+  chapters) and a concert in two titles would be filed as cuts of themselves.
+- **Needless, 1.** "Brazil", Criterion disc 3: the short "Love Conquers All" version, rightly named.
+- **Not known, 1.** "Death on the Nile" (1978), Kino Lorber: 1 h 41 min on the disc, 2 h 20 min at TMDb. The records do
+  not say which is wrong.
+
+So one or two of 2,589 are held needlessly, under 0.1%. No floor below 75% has all the halves; the longest half is 72%
+of its film. 80% gives the same discs as 75%.
+
+The other 151 discs under 75% are held today already; TheDiscDB names no main movie on any of them.
+
+The study of 2026-12-27 counted 47 held discs of 3,682, with 34 halves. Its programs and its data are not kept, and this
+commit of the data holds 2,869 film discs in all, so the two cannot be compared disc by disc. They agree in what matters:
+every known half is held, and about two discs needlessly.
+
+**The punctuation fault** (Task 2): TheDiscDB's name for the main movie is taken for a cut's name 572 times, and 63 of
+those are the film's own title in other punctuation, on 63 discs ("Spider-Man Across the Spider-Verse" among them).
+
+### Episodes (PU-2)
+
+**Not counted yet:** TMDb's episode lists are fetched with the owner's own token (Task 1, step 4).
 
 What one test already shows by running (`the_pinned_firefly_disc_would_be_filed_under_the_wrong_numbers_today`): the
 Firefly DVD of the spec's example is filed today with no question and with all three numbers wrong. "Serenity" gets 1
@@ -104,11 +147,11 @@ in place of 11, "The Train Job" 2 in place of 1, "Bushwhacked" 3 in place of 2.
   `guards fetch <dir> --answers DIR` (the token from `TMDB_TOKEN`; it can be stopped and started again).
 
 - [x] **Step 1: The command, tests first.** 24 tests in `crates/dev/tests/guards.rs`; the crate's suite passes.
-- [ ] **Step 2: Fetch the film half (after the owner's yes).** Widen the sparse checkout of `~/lazymkv-thediscdb-data`,
+- [x] **Step 2: Fetch the film half (after the owner's yes).** Widen the sparse checkout of `~/lazymkv-thediscdb-data`,
   at the same commit, to `data/movie`'s `disc*.json`, `disc*.txt`, `metadata.json`, `release.json`, `tmdb.json` and
   `data/series`'s `metadata.json`, `release.json`, `tmdb.json`: about 800 MB, no pictures. Only files are added: the
   commit stays, and the series' `disc*.json` and `disc*.txt` stay where they are, since another count reads them.
-- [ ] **Step 3: Count the films.** Run `guards films <dir> --list`. Read by hand every disc held at 75% that is not a
+- [x] **Step 3: Count the films.** Run `guards films <dir> --list`. Read by hand every disc held at 75% that is not a
   known half, and sort it: right to hold, or needless. Compare with the study (47 of 3,682 held, 34 halves, about 2
   needless); a difference is explained, not smoothed over.
 - [ ] **Step 4: Fetch the episode lists (after the owner's yes).** The owner runs one command and types their own TMDb
@@ -627,8 +670,9 @@ quote an old text (`docs/phase3/failures.md`, `docs/phase3/acceptance-sentences.
 
 Each has the recommendation this plan is written with. A plain "yes" to the plan takes them all.
 
-1. **The floor of 75% for a short film.** Recommended: keep 75% unless the count shows a better place; the count prints
-   nine floors from 50% to 95%.
+1. **The floor of 75% for a short film.** Recommended: keep 75%. It is the lowest floor that holds every known half, and
+   it asks needlessly about one or two discs of 2,589. 80% gives the same discs; 90% asks about 10 more and finds no
+   further half.
 2. **The goal of under 2% needless holds for TV.** Recommended: keep it, for each rule by itself.
 3. **May a length hold a TV disc?** Recommended: no; it stays a mark, as you ruled in F7, unless the count meets the stop
    rule of Task 1.
