@@ -271,8 +271,13 @@ under `session.lock`, lazymkv puts a new folder in the place of the old one:
 3. It moves the copy to the old folder's name, and takes the session's line out of `uncleaned.txt`.
 
 Afterwards the folder holds nothing that the disc's program made beyond the files named above: no `state` folder, no
-cache of the driver's, no access list. A deletion, a move and a read are each tried 10 times, 10 milliseconds apart,
-since another program may hold a fresh file open for a moment.
+cache of the driver's, no access list.
+
+On Windows a folder cannot be renamed or deleted while another program, a virus scanner say, has a file in it open. When
+Windows says so (its errors 5, 32 and 33), a deletion or a move is tried again every 100 milliseconds. One rebuild waits
+at most five seconds in all for that, and so does one clearing of the list before a session. A cancel is not looked at
+during those seconds. Any other error of a deletion or a move, and an error of a read, is tried 10 times, 10
+milliseconds apart.
 
 **When it does not work.** The session's name stays in `uncleaned.txt`, and the next session of that `WORK`, of this job
 or a later one, tries the deletion first. While it fails, every session is refused with `a session's folder could not be
@@ -294,9 +299,10 @@ driver could not prepare Java). Without a last line (`exit-code`), a session did
 and its time ran out) and `setup` otherwise (a launcher that ended without its line did not run). A session that did not
 run is not counted against the agent and is written into the state as a fault (below).
 
-The second form reads two more words of the line (`ran_of`, MR3-R13). `left_out=` is a test build's mark: the session is
-refused. `ran=1` says that the launcher failed only after the program had ended: the session ran, whatever the cause,
-unless `program_rc`, the result the launcher had before its own failure, is 66.
+The second form reads three more words of the line (`ran_of`, MR3-R13). `left_out=` is a test build's mark: the session
+is refused. `ran=1` says that the launcher failed only after the program had ended: the session ran, whatever the cause,
+unless `program_rc`, the result the launcher had before its own failure, is 66. `program_rc` without `ran=1` is the
+program's own code: that session ran too, whatever the cause, unless the code is 66.
 
 ## The command
 
@@ -711,7 +717,8 @@ RUN/reader/                         the reader's folder: work/ (BRIEF.md, ids.tx
 RUN/guard/                          frames.txt (the list of the guard's pictures), lines.jsonl (what the worker read)
                                     and worker.out; only when a frame was read
 RUN/sessions/FOLDER/SESSION/        a copy of log.txt, script.txt and stdout.txt of every session of the job, and of
-                                    launch.txt, the launcher's last line, with a runtime of the second form
+                                    launch.txt, the launcher's last line, with a runtime of the second form, for a
+                                    session whose folder was rebuilt or has the runner's copy
 ```
 
 `FOLDER` and `SESSION` are the session folders' own names (`explorer-1/e001`, `checker-1/v-c001-1`, `play/v-play-1`,
@@ -766,7 +773,10 @@ At the end of a run, also of one that failed after its first stage, the `finish`
 `script.txt`, `stdout.txt` and `launch.txt` of every session of the job into `RUN/sessions`, each read as a plain file
 of at most 64 MiB, written new, read back and compared; a file that is not there is passed over. With a runtime of the
 second form a session's files are taken from `WORK/kept` when the runner's copy is still there, and the logs count as
-not all kept when a session holds `left-out.txt` or when `WORK/kept` cannot be listed. One case is not seen: a session
+not all kept when a session holds `left-out.txt`, or when `WORK/kept` cannot be listed or `uncleaned.txt` cannot be
+read. `launch.txt` is taken only from the runner's copy and from a folder that was rebuilt, which is one that
+`uncleaned.txt` does not name: anywhere else, and with a runtime of the first form, a file of that name is the disc's
+program's own, and it is neither copied nor counted. One case is not seen: a session
 whose copy failed, or whose command was ended before the rebuild, is deleted with its logs by the next session, and the
 record does not say so. A run refused in its first stage made nothing and has no `finish`. Each folder below
 `RUN/sessions` is made new by the copy and looked at again before a file is written in it, so a link planted in the run
@@ -891,7 +901,7 @@ ends the job there with a fixed sentence:
 | `rights` | Refuses to work when this process has raised rights. No end record: nothing was made, so `end.json` never holds `rights`. Exit code 10 | `the runner has raised rights` |
 | `plan` | The job's name must be a plain name, and so must `<job>.first`. The plan is checked whole (below), before anything is made. HOME is made. `HOME/run.lock` is locked without waiting. `HOME/<job>` is made and, first of all in it, the runner's mark `runner.json`. No end record is written for a refusal in this stage, so `end.json` never holds `plan`. Exit codes 11 to 14 and 16 | `the job's name is refused`, `the job plan is refused`, `the work folder cannot be made`, `another agent run is going`, `a folder of this job exists already` |
 | `runtime` | Reads the runtime file. For one of the second form it makes the menu work folder, that one folder only: its parent must be there, and a link or a file of that name is refused. Refuses a HOME inside the runtime's root, a root inside HOME and a job folder inside HOME (in the second form the programs' folder and the menu work folder each count as a root); removes what earlier jobs of this HOME left (below); checks the runtime's files against their hashes | the runtime file's refusals, `the job plan does not fit the runtime file` (the second form, and a plan without its places), `the menu work folder cannot be made`, `the work folder lies inside the runtime's root`, `the runtime's root lies inside the work folder`, `the job folder lies inside the work folder`, `the runtime's files changed` |
-| `set-up` | The second form only (MR3-R11). Runs `LAUNCHER --setup --work WORK`, which makes the container's profile, or finds it there, and takes the container's entries off the profile's own folder and key. It is asked for at every job. Each try is ended after 60 seconds; a busy launcher is tried again as for a session. Only exit 0 with a last line that begins `SBRUN setup ok ` and holds no `left_out=` counts | `the container profile could not be made (call=NAME error=E)`, `the launcher was busy`, `the launcher gave no answer` (no such line, an `ok` line with another exit code, or a launcher that did not start or was ended) |
+| `set-up` | The second form only (MR3-R11). Runs `LAUNCHER --setup --work WORK`, which makes the container's profile, or finds it there, and takes the container's entries off the profile's own folder and key. It is asked for at every job. Each try is ended after 60 seconds; a busy launcher is tried again as for a session. Only exit 0 with a last line that begins `SBRUN setup ok ` and holds no `left_out=` counts. A line of a launch (`SBRUN rc=`) with `call=` and `error=`, which the launcher prints when it fails before it knows what it was asked for, is read as that failure | `the container profile could not be made (call=NAME error=E)`, `the launcher was busy`, `the launcher gave no answer` (no such line, an `ok` line with another exit code, or a launcher that did not start or was ended) |
 | `tree` | Makes `ROOT/disc/<job>` from the job folder's `nav` and `menu-files` and `files.json` (the same tree `menu tree` makes), and computes the listing signature | the tree's sentences |
 | `first-session` | Plays one session of 60 seconds, `<job>.first/s1`, with the script `wait 3000` then `state`. It counts when it ran and left no process. No agent is started unless it counts | `the menu runtime did not play a first session`; with a runtime of the second form the sentence goes on with the cause in parentheses (below) |
 | the run's stages | `run_disc` as the verb `menu run` runs it, with the plan's commands, the player's profile (region `A`, country `us`, `eng` for the menu, audio and subtitles) and the variables the plan names that are set in the runner's own environment, the disc ID and the listing signature in the map, and no `--keep-sessions` | the sentences of "Every fixed sentence a run can end with" |

@@ -50,7 +50,8 @@ Read these ten points first. Each is true of the code as built.
      place of the one beside the engine. Without either no map is made.
    - **For a runtime file of the second form**, also lazymkv's launcher `lazymkv-menu-launch` beside the engine, and a
      Java 8 (point 9). When you name such a file yourself, its folder also needs one access entry, which you set by
-     hand: without it the first session of every job fails. The command is under
+     hand: without it the first session of every job fails, unless the folder is one that Windows opens to every
+     container, as it does the folders under Program Files. The command is under
      ["What the mode leaves on your machine"](#what-the-mode-leaves-on-your-machine). Where the launcher, the driver and
      the two Java archives come from is told in
      [CONTRIBUTING.md](../../CONTRIBUTING.md#run-the-engine-from-a-source-build) ("Agent mode from a source build").
@@ -71,7 +72,10 @@ Read these ten points first. Each is true of the code as built.
 8. **Where to see what happened.** The job's `job.log`, in the lines that begin `menu map:` (the table below). The
    job's note `menu_map_not_used` carries the line's reason when the step made no map. The run's own folder is
    `%LOCALAPPDATA%\lazymkv\menu-agent\<job>\run`: the agent program's output, the sessions' logs and pictures of the
-   menus. It is kept for `retention_days` days after its newest file and removed by the next run.
+   menus. It is kept for `retention_days` days after its newest file and removed by the next run. One thing no run
+   removes: when a job was cut short while you used a runtime file of the first form, and lazymkv has used another
+   runtime since, that job's disc tree and sessions stay under `disc` and `run` in the old runtime file's folder.
+   Delete them yourself.
 9. **Java 8, 64-bit, for a runtime file of the second form.** lazymkv ships no Java. Install a 64-bit Java 8 with its
    own installer and leave its folder as the installer proposes. When `tool_paths.java` names a Java, that one is taken,
    and no other is looked for. Otherwise lazymkv looks at the Java 8 that the machine's registry names, and then at the
@@ -158,7 +162,7 @@ have no row here, although a job needs them.
 |---|---|---|
 | `menu_runtime` | `found, files unchanged` | the reasons of the table above for the runtime file and its folder, and `the runtime's files changed`: a file is missing or has another hash |
 | `menu_launcher` | `beside the engine` | `lazymkv-menu-launch is not beside the engine`, `lazymkv-menu-launch can be changed without administrator rights`, the reasons for the menu work folder, and the one for a user's own folder that is not known |
-| `menu_access` | `the entry is there`, `not set by lazymkv for a runtime named in settings`, `not checked on this system` | `missing; the next job with the mode on sets it, and so does a restart of the engine`, `cannot be read (Windows error <n>)`, `the menu runtime's folder cannot be used: its path cannot be read` |
+| `menu_access` | `the entry is there`, `not set by lazymkv for a runtime named in settings`, `not checked on this system` | `missing; with the mode on, the next job or the engine's start sets it`, `cannot be read (Windows error <n>)`, `the menu runtime's folder cannot be used: its path cannot be read` |
 | `menu_java` | `Java <version>`, with Java's folder as the row's path | the four sentences of `no Java 8 was found` and those for Java's folder |
 
 With a runtime file of the first form `menu_launcher` and `menu_java` pass with
@@ -452,9 +456,10 @@ A refusal is one line on standard error, after `lazymkvctl: `:
 | `the user's own folder is not known (LOCALAPPDATA is not set)` | 1 | Run it in your own signed-in session |
 | `lazymkv-menu-launch is not beside lazymkvctl` | 1 | Run the `lazymkvctl` of the installed tree |
 | `lazymkv-menu-launch can be changed without administrator rights` | 1 | The same |
-| `the folder <path> cannot be made`, `the folder <path> cannot be used: its path cannot be read` | 1 | Look at what stands at that path. The launcher needs the folder for its removal, so it is made when it is gone |
+| `the folder <path> cannot be made`, `the folder <path> cannot be used: its path cannot be read, or it is on the network` | 1 | Look at what stands at that path. The launcher needs the folder for its removal, so it is made when it is gone |
 | `a menu session is running; run this again when it has ended` | 1 | Wait |
-| `the set-up could not be removed: <the launcher's last line>; delete the folder <path> as an administrator, then run this again` | 1 | See below the table. The part after the semicolon is there only when the launcher said that its removal failed; else the sentence ends with the launcher's line, or with `no answer` |
+| `the set-up could not be removed: <the launcher's last line>; delete the folder <path> as an administrator, then run this again` | 1 | See below the table. The part after the semicolon is there only when the launcher said that its removal failed and the menu work folder was there before the command; else the sentence ends with the launcher's line, or with `no answer` |
+| `the set-up could not be removed: lazymkv-menu-launch could not be started (error <n>)` | 1 | `<n>` is Windows' error number. Check that the program beside `lazymkvctl` is the release's own |
 | `the container profile is removed, but the folder <path> could not be deleted; delete it as an administrator` | 1 | See below the table |
 | `the lock file <path> is still there` | 1 | Look at it. lazymkv's own is an empty file and can be deleted; another program's file of that name is not touched |
 
@@ -472,6 +477,6 @@ that no later disc meets what was left; every job goes on without a map. Run `la
   administrator rights that goes through a link deletes what the link points to. Which of Windows' own commands removes
   only the link has not been tried. Nor has any been tried on a folder whose access list was made to resist deletion;
   it may be refused there, with administrator rights too.
-- **Until then** leave the folder where it is, turn the mode off (point 5) and report the case. lazymkv uses the
-  folder for agent mode only.
+- **Until this document gives a command**, leave the folder where it is, turn the mode off (point 5) and open an issue
+  on the project's page. lazymkv uses the folder for agent mode only.
 - **Once the folder is gone**, run `lazymkvctl menu-remove` again. It takes away what is left.
