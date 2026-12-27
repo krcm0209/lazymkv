@@ -540,7 +540,12 @@ on 2026-12-27. Nothing of the later work is built in this pull request.
   write over the title's `rip.txt`, so of the three stopped runs of 2026-12-24 only the third's output is kept. Why it
   matters: it is evidence for a fault like F12. Here one run was enough to find the cause. The choice: leave it, or keep
   each run's output under its own name. Recommended: a small later change, not tied to a phase. The owner's ruling
-  (2026-12-25, "All six (Recommended)"): later work, not tied to a phase.
+  (2026-12-25, "All six (Recommended)"): later work, not tied to a phase. **Done 2026-12-27:** before the guard's next
+  run, the stopped run's `rip.txt` and the files beside it are renamed to `rip-stopped-1.txt`, then `rip-stopped-2.txt`,
+  and `job.log` says so. `rip.txt` is always the last run's, so everything that reads it is unchanged; after three
+  stopped runs it is the third's. The guard of an extraction from the disc's copy had the same fault with `extract.txt`,
+  and it is fixed the same way (`extract-stopped-1.txt`). An output that cannot be renamed is written over as before,
+  with a line in `job.log`; the title goes on.
 - **F15. A format phrase in the disc's name made the TMDb search find nothing (T45-E15).** The disc's own name on
   `jard-02` is the film's name followed by a hyphen and a two-word format phrase with a trademark sign. Spec 8.1's
   cleaning removes only the format tags on its list, and this phrase is not on it, so TMDb was asked for the whole and
@@ -661,18 +666,18 @@ commit"), kept two levels above any job folder. It is not pushed without the own
 
 Since 2026-12-27 the main design gives these a place (its section 16): the real libraries (PU-7) in phase 5a, F8 in the
 review screen of phase 5b, F9 and F15 in phase 6 (PU-13, PU-14). F16 has its own fix,
-[krcm0209/lazymkv#85](https://github.com/krcm0209/lazymkv/pull/85). F1 (PU-9) is fixed and F6 is built since 2026-12-27;
-F14 stays without a phase.
+[krcm0209/lazymkv#85](https://github.com/krcm0209/lazymkv/pull/85). F1 (PU-9) is fixed, and F6 and F14 are built, since
+2026-12-27.
 
 - **The real libraries** (design Y4-2), with LIB-7's question about folder names. Phase 4 files into the test library.
 - **Phase 5:** the desktop app and start at sign-in, with the app's review screen over the same document. **In that
   app:** each answer word says what it does (F8).
 - **Not tied to a phase,** each a small change with its test first: a change after filing files only the titles whose
-  result differs (F9); each stopped run of the index guard keeps its output (F14); the disc-name cleaning drops a
-  trailing format phrase and its trademark sign (F15). Also the design's "no phase yet" items (part 18). F16 was on this
-  list and is done: a test showed the fault, and it is fixed. F6 was on it and is done: ` & ` stands between the two
-  names. F1, which was to be done before phase 5's app sends its first answer, is done too: the engine completes a
-  change that names only some of a show's titles.
+  result differs (F9); the disc-name cleaning drops a trailing format phrase and its trademark sign (F15). Also the
+  design's "no phase yet" items (part 18). F16 was on this list and is done: a test showed the fault, and it is fixed.
+  F6 was on it and is done: ` & ` stands between the two names. F14 was on it and is done: each stopped run of the index
+  guard keeps its output. F1, which was to be done before phase 5's app sends its first answer, is done too: the engine
+  completes a change that names only some of a show's titles.
 
 ## Tests
 
