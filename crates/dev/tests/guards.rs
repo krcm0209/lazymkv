@@ -396,15 +396,17 @@ fn the_episodes_report_counts_the_discs_each_rule_holds_and_the_right_ones_among
     put_disc(&work.join("a"), 2, &[row(45, "Three", "3"), row(100, "Four", "4")]);
     put_disc(&work.join("b"), 1, &[row(45, "Two", "1"), row(45, "One", "2")]);
     put_disc(&work.join("b"), 2, &[row(45, "A Bonus", "1")]);
+    // An extra numbered as an episode: its name is nobody's, and only its length tells.
+    put_disc(&work.join("b"), 3, &[row(12, "Another Bonus", "1")]);
     let shown = (dir.to_string_lossy().into_owned(), answers.to_string_lossy().into_owned());
     let (code, out, err) = call(&["episodes", &shown.0, "--answers", &shown.1]);
     assert_eq!((code, err.as_str()), (0, ""));
-    assert_eq!(counts(&out, "TV discs read:"), ["4"], "{out}");
-    assert_eq!(counts(&out, "filed today without a question:"), ["4"], "{out}");
+    assert_eq!(counts(&out, "TV discs read:"), ["5"], "{out}");
+    assert_eq!(counts(&out, "filed today without a question:"), ["5"], "{out}");
     assert_eq!(counts(&out, "right discs (every name is the listed episode's own):"), ["2"], "{out}");
-    // rule, held, right ones among them, and their share of the right discs
-    assert_eq!(counts(&out, "name of another episode"), ["1", "0", "0.0%"], "{out}");
-    assert_eq!(counts(&out, "length off by more than 50%"), ["1", "1", "50.0%"], "{out}");
+    // rule, held, right ones among them, their share of the right discs, and the others that the name rule misses
+    assert_eq!(counts(&out, "name of another episode"), ["1", "0", "0.0%", "0"], "{out}");
+    assert_eq!(counts(&out, "length off by more than 50%"), ["2", "1", "50.0%", "1"], "{out}");
     for band in LENGTH_BANDS {
         assert!(out.contains(&format!("length off by more than {band}%")), "{band}: {out}");
     }
@@ -412,6 +414,8 @@ fn the_episodes_report_counts_the_discs_each_rule_holds_and_the_right_ones_among
     let (_, out, _) = call(&["episodes", &shown.0, "--answers", &shown.1, "--list"]);
     let line = out.lines().find(|line| line.contains("b/disc01")).unwrap_or_else(|| panic!("{out}"));
     assert!(line.contains("S01E01 is named as E02") && line.contains("S01E02 is named as E01"), "{out}");
+    let missed = out.split("that no name holds").nth(1).unwrap_or_else(|| panic!("{out}"));
+    assert!(missed.contains("b/disc03: S01E01 (12 min, 27% of TMDb's)") && !missed.contains("b/disc02"), "{out}");
 }
 
 #[test]

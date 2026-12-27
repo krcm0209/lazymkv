@@ -20,7 +20,7 @@ use crate::cmd::episode_order::Skipped;
 
 /// How far off a length may be before a candidate length rule holds the disc, in percent.
 pub const LENGTH_BANDS: [u32; 6] = [15, 25, 33, 50, 75, 100];
-/// The band whose right discs `--list` shows, to read why a right disc's length is far off.
+/// The band whose discs `--list` shows, to read why a right disc's length is far off and what the name rule misses.
 const LISTED_BAND: u32 = 50;
 
 /// One episode as TMDb's season lists it.
@@ -252,11 +252,15 @@ pub(super) fn report(dir: &Path, answers: &Path, list: bool, out: &mut dyn Write
     let _ = writeln!(out, "with a name that is no episode's: {}", count(&|disc| disc.files_today && nobody(disc)));
     let _ = writeln!(out);
     let _ = writeln!(out, "of the discs filed today, what each rule would hold:");
-    let _ = writeln!(out, "{:<62} {:>5} {:>12} {:>16}", "rule", "held", "right discs", "of all right");
+    let missed = |disc: &TvDisc| disc.files_today && !disc.names_right() && !disc.held_by_name();
+    let columns = ["held", "right discs", "of all right", "no name holds"];
+    let _ =
+        writeln!(out, "{:<62} {:>5} {:>12} {:>13} {:>14}", "rule", columns[0], columns[1], columns[2], columns[3]);
     let mut row = |name: String, rule: &dyn Fn(&TvDisc) -> bool| {
         let held = count(&|disc| disc.files_today && rule(disc));
         let needless = count(&|disc| right(disc) && rule(disc));
-        let _ = writeln!(out, "{name:<62} {held:>5} {needless:>12} {:>16}", share(needless, rights));
+        let beyond = count(&|disc| missed(disc) && rule(disc));
+        let _ = writeln!(out, "{name:<62} {held:>5} {needless:>12} {:>13} {beyond:>14}", share(needless, rights));
     };
     row("name of another episode".to_string(), &|disc| disc.held_by_name());
     for band in LENGTH_BANDS {
@@ -293,16 +297,20 @@ pub(super) fn report(dir: &Path, answers: &Path, list: bool, out: &mut dyn Write
                 .collect();
             let _ = writeln!(out, "  {}: {}", entry.shown(dir), titles.join("; "));
         }
-        let _ = writeln!(out, "right discs with a length more than {LISTED_BAND}% off:");
-        for (entry, disc) in discs.iter().filter(|(_, disc)| right(disc) && disc.held_by_length(LISTED_BAND)) {
-            let titles: Vec<String> = disc
-                .episodes
-                .iter()
-                .filter(|episode| episode.ratio.is_some_and(|ratio| off(ratio, LISTED_BAND)))
-                .map(|e| format!("{} ({} min, {})", code(e.season, &e.numbers), minutes(e), percent(e)))
-                .collect();
-            let _ = writeln!(out, "  {}: {}", entry.shown(dir), titles.join("; "));
-        }
+        let mut far_off = |heading: String, which: &dyn Fn(&TvDisc) -> bool| {
+            let _ = writeln!(out, "{heading}");
+            for (entry, disc) in discs.iter().filter(|(_, disc)| which(disc) && disc.held_by_length(LISTED_BAND)) {
+                let titles: Vec<String> = disc
+                    .episodes
+                    .iter()
+                    .filter(|episode| episode.ratio.is_some_and(|ratio| off(ratio, LISTED_BAND)))
+                    .map(|e| format!("{} ({} min, {})", code(e.season, &e.numbers), minutes(e), percent(e)))
+                    .collect();
+                let _ = writeln!(out, "  {}: {}", entry.shown(dir), titles.join("; "));
+            }
+        };
+        far_off(format!("right discs with a length more than {LISTED_BAND}% off:"), &right);
+        far_off(format!("discs that no name holds, with a length more than {LISTED_BAND}% off:"), &missed);
     }
     Ok(0)
 }
