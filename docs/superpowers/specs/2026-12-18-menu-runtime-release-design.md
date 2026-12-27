@@ -494,7 +494,8 @@ be blocked where Smart App Control is on, as the phase 2 design says of the engi
 ## 15. The steps
 
 Each step has its own plan and its own pull request, and the plan is approved by the owner before anything is
-built. Inside every step, each push, pull request, download and action on the Windows machine is asked by name.
+built. Inside every step, each push, pull request, download and action on the Windows machine is asked by name. Since
+2026-12-27 steps 3 to 5 have a place in the main plan: before the installer of phase 5a (the spec, 16).
 
 **Step 1: the driver and the Java archives, built in CI.** The driver's and the prep code's source move from the
 trial's branch into `packaging/menu-runtime/`, with every name the public repository must not hold taken out. The

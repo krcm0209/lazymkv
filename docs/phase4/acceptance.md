@@ -625,6 +625,10 @@ commit"), kept two levels above any job folder. It is not pushed without the own
 
 ## What is left for later
 
+Since 2026-12-27 the main design gives these a place (its section 16): F1 (PU-9) and the real libraries (PU-7) in phase
+5a, F8 in the review screen of phase 5b, F9 and F15 in phase 6 (PU-13, PU-14). F16 has its own fix,
+[krcm0209/lazymkv#85](https://github.com/krcm0209/lazymkv/pull/85). F6 and F14 stay without a phase.
+
 - **The real libraries** (design Y4-2), with LIB-7's question about folder names. Phase 4 files into the test library.
 - **Phase 5:** the desktop app and start at sign-in, with the app's review screen over the same document. F1 is best
   fixed before it.
