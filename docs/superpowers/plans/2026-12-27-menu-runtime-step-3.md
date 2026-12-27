@@ -231,7 +231,8 @@ Each with what it costs if wrong. Rulings made while building are MR3-E1 onwards
   folder, the driver's cache, any access list) is there when the next contained program starts. When the old folder
   cannot be deleted, or the session left a process, its name goes into `uncleaned.txt` in the work folder; every
   later session of that work folder first tries the deletion again and is refused with `a session's folder could
-  not be removed` while it fails. Cost: question 4; and a session's `state` folder and the driver's cache are no
+  not be removed` while it fails. The name is written there before the session's folder is made and taken out
+  after the rebuild, so a runner that is ended in between leaves a name, and the next session deletes that folder. Cost: question 4; and a session's `state` folder and the driver's cache are no
   longer there to look at afterwards.
 - **MR3-R16. After `revoke=failed`** the rebuild is the deletion the launcher's notes ask for. The line is kept in
   `launch.txt`; when the folder went, the next launch may start. Cost: none beyond MR3-R15.
@@ -728,11 +729,14 @@ pub fn ran_of(line: &LastLine) -> bool;
 
 ```rust
 pub const KEPT_DIR: &str = "kept";                  // WORK/kept: where a rebuilt folder is made
-pub const UNCLEAN_FILE: &str = "uncleaned.txt";     // WORK/uncleaned.txt: one session a line, as `JOB/FOLDER/SESSION`
+pub const UNCLEAN_FILE: &str = "uncleaned.txt";     // WORK/uncleaned.txt: one session a line, its two or three
+                                                    // names under `run` joined with `/`
 /// Copies the kept files into a new folder under WORK/kept, deletes `session` whole, and moves the new folder to
 /// its name. `Err` when the old folder could not be deleted; then nothing of it was changed back.
 pub fn rebuild_session(work: &Path, session: &Path, line: Option<&str>) -> Result<(), &'static str>;
 pub fn note_uncleaned(work: &Path, session_names: &str) -> io::Result<()>;
+/// Takes one session's line out again; the file goes with its last line.
+pub fn forget_uncleaned(work: &Path, session_names: &str) -> io::Result<()>;
 /// Tries to delete every session `uncleaned.txt` names; true when none is left (and the file is gone).
 pub fn clear_uncleaned(work: &Path) -> bool;
 ```
@@ -755,12 +759,19 @@ pub fn clear_uncleaned(work: &Path) -> bool;
   `a_session_that_left_a_process_is_noted_and_not_rebuilt` (fault `left`);
   `a_failed_revoke_ran_and_its_folder_is_rebuilt` (MR3-R16, fault `revoke`: `ran == true`, `line` says
   `revoke_failed`, `launch.txt` holds the line with `revoke=failed`, nothing the program left is there, and the next
+  session runs); `a_session_ended_before_its_rebuild_is_deleted_by_the_next` (a folder `run/j1/a/s1` with a file
+  and the line `j1/a/s1` in `uncleaned.txt`, as a runner ended mid-session leaves them: the next session runs, and
+  the folder and the file are gone); `a_first_session_of_two_names_is_noted_and_cleared` (`#[cfg(unix)]`, a
+  two-name session with fault `keep-out`: its line has two names, and after the write right is back the next
   session runs); `a_v1_session_folder_is_left_as_today`.
 - [ ] **Step 2: Run them; they fail.**
 - [ ] **Step 3: Implement.** In `run_session_with`, for v2 only: at the start, under the session lock,
-  `clear_uncleaned`, else `Unclean`; after the read-back and the pictures' conversion, still under the lock, the
-  rebuild; a failure or `left > 0` notes the session and sets `uncleaned`. The lock is dropped after the rebuild in
-  v2, and where it is dropped today in v1. The runner's clean-up of earlier jobs removes `WORK/kept` whole. `finish`
+  `clear_uncleaned`, else `Unclean`; then the session is noted, before its folder is made (a note that cannot be
+  written refuses the session with `Name("the work folder could not be written")`, and nothing is made); after
+  the read-back and the pictures' conversion, still under the lock, the rebuild, and after a rebuild that worked
+  the note is taken out again. A rebuild that failed, `left > 0`, or a note that could not be taken out leaves the
+  note and sets `uncleaned`. A session that did not run and whose folder was removed is taken out too. The lock is
+  dropped after the rebuild in v2, and where it is dropped today in v1. The runner's clean-up of earlier jobs removes `WORK/kept` whole. `finish`
   copies `launch.txt` when it is there.
 - [ ] **Step 4: Run the tests of both crates; all pass.**
 - [ ] **Step 5: Commit** (`menu sessions: rebuild a session folder after its launch`).
