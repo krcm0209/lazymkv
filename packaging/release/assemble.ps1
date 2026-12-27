@@ -4,40 +4,55 @@
 # release gate (step 3), and only the publish job of a v<version> tag ever makes a draft release of what it writes.
 # It calls no bash, since from PowerShell on a Windows runner that name can resolve to the Windows Subsystem for Linux.
 #
-#   1. Fetches the MKVToolNix portable archive and the three source archives (MKVToolNix, FFmpeg, zlib) named in
-#      packaging/tools.json with curl.exe, and fails unless each SHA-256 (Secure Hash Algorithm 256) is the pinned one.
+#   1. Fetches the MKVToolNix portable archive and the five source archives (MKVToolNix, FFmpeg, zlib, libbluray,
+#      FreeType) named in packaging/tools.json with curl.exe, and fails unless each SHA-256 (Secure Hash Algorithm 256)
+#      is the pinned one.
 #   2. Extracts mkvmerge.exe alone into resources\ with 7-Zip and runs mkvmerge --version from there: its first line
 #      must start "mkvmerge v<manifest version> ". Steps 1 and 2 use archive.ps1 beside this script, which ffmpeg.yml
 #      also uses: its Get-Mkvmerge fetches the portable archive and extracts mkvmerge.exe in one call, so step 2 runs
-#      before step 1 fetches the three source archives.
+#      before step 1 fetches the five source archives.
 #   3. Copies the minimal FFmpeg build's ffmpeg.exe and ffprobe.exe into resources\; the workflow checked their hashes.
-#   4. Copies the five programs into bin\ and fails if any of them holds the name VCRUNTIME140 or MSVCP140, read as
-#      bytes, since the zip carries no Visual C++ runtime; then writes licenses\ (call 8): lazymkv's LICENSE and the
-#      crate notices as bytes; the ocrs models' part's body as lazymkvctl licenses --models writes it to a file;
-#      MKVToolNix's COPYING from its checked source archive; FFmpeg's two licence files, zlib's LICENSE, the build
-#      settings and the mingw-w64 runtime notice from the FFmpeg artifact; and SOURCES.txt, one
-#      "<sha256>  <asset name>" line per source archive.
+#   4. Copies the five programs of -Bin and the menu launcher of -MenuLaunch into bin\ and fails if any of the six
+#      holds the name VCRUNTIME140 or MSVCP140, read as bytes, since the zip carries no Visual C++ runtime. Copies the
+#      menu runtime's three files of -MenuRuntime into menu-runtime\, fails unless each copy has the SHA-256 that the
+#      manifest names for it in menu_runtime.built.files, and writes menu-runtime\runtime.json from those values.
+#      Then writes licenses\ (call 8): lazymkv's LICENSE and the crate notices as bytes; the ocrs models' part's body
+#      as lazymkvctl licenses --models writes it to a file; MKVToolNix's COPYING from its checked source archive;
+#      FFmpeg's two licence files, zlib's LICENSE, the build settings and the mingw-w64 runtime notice from the FFmpeg
+#      artifact; the menu runtime's eight files libbluray-COPYING.txt, asm-LICENSE.txt, freetype-LICENSE.TXT,
+#      freetype-FTL.TXT, freetype-other-notices.txt, gcc-runtime-copyright.txt, menu-runtime-notice.txt and
+#      menu-runtime-build-settings.txt; and SOURCES.txt, one "<sha256>  <asset name>" line per source archive. The
+#      menu runtime's artifact holds a mingw-w64 runtime notice too: the two must be equal as bytes, and one is shipped.
 #   5. Call 8's check, on bytes read as UTF-8: lazymkvctl licenses run from the tree exits 0, prints the committed
 #      crates/ctl/crate-notices.txt exactly once, one "Bundled tool licence: <name>" heading for each file of
 #      licenses\ that is not one of the three repository texts, and none for those three (T6-R9).
 #   6. The signing step, empty for now (design part 11.6): the release is unsigned (P15).
-#   7. Zips the tree with 7-Zip into lazymkv-<version>-windows-x64.zip (call 7), has the tree's lazymkvctl
-#      export-models write the two model files, each checked against the manifest's SHA-256, copies the other assets
-#      and writes SHA256SUMS over every file.
+#   7. Holds the whole tree to tree.ps1's list (Get-ReleaseProblem): a file that is missing, or anything that no
+#      release ships, fails the script. Then zips the tree with 7-Zip into lazymkv-<version>-windows-x64.zip (call 7),
+#      has the tree's lazymkvctl export-models write the two model files, each checked against the manifest's SHA-256,
+#      copies the other assets and writes SHA256SUMS over every file.
 #
 # <version> is the lazymkv-engine package's version from cargo metadata, the workspace version. -Bin holds the five
-# release programs (target\release), -Ffmpeg the downloaded artifact ffmpeg-windows-x64. -Out must not exist or be
-# empty; it ends holding exactly the nine files of the artifact lazymkv-release-dry-run. The tree, the downloads and
-# the unpacked archives go to the folder "<Out>-work" beside it, which must not exist. Where bytes matter, a native
-# program writes its output to a file through cmd.exe and the script reads the file with [IO.File]::ReadAllBytes,
-# because a PowerShell pipeline re-encodes native output and changes its line ends.
+# release programs (target\release), -Ffmpeg the downloaded artifact ffmpeg-windows-x64, -MenuLaunch the folder that
+# packaging/menu-launch/build.sh wrote, and -MenuRuntime the downloaded artifact menu-runtime-windows-x64. The
+# release's launcher comes only from -MenuLaunch, which holds that one file. -Bin may hold a file of the same name from
+# another build, and it is never read: a build together with other packages can change the launcher's bytes, so it
+# would not be the build that is proven (MR4-R4). Of -MenuRuntime only the three files and nine notices are taken; its
+# test programs and lists never enter the tree. -Out must not exist or be empty; it ends holding exactly the eleven
+# files of the artifact lazymkv-release-dry-run. The tree, the downloads and the unpacked archives go to the folder
+# "<Out>-work" beside it, which must not exist. Where bytes matter, a native program writes its output to a file through
+# cmd.exe and the script reads the file with [IO.File]::ReadAllBytes, because a PowerShell pipeline re-encodes native
+# output and changes its line ends.
 #
 # PowerShell 7 on the hosted Windows runner only; it needs curl.exe, 7z and cargo on PATH.
-# Usage: pwsh -File packaging/release/assemble.ps1 -Bin <dir> -Ffmpeg <dir> -Out <dir>
+# Usage: pwsh -File packaging/release/assemble.ps1 -Bin <dir> -Ffmpeg <dir> -MenuLaunch <dir> -MenuRuntime <dir>
+#        -Out <dir>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Bin,
     [Parameter(Mandatory = $true)][string]$Ffmpeg,
+    [Parameter(Mandatory = $true)][string]$MenuLaunch,
+    [Parameter(Mandatory = $true)][string]$MenuRuntime,
     [Parameter(Mandatory = $true)][string]$Out
 )
 
@@ -103,9 +118,13 @@ function Read-Utf8([string]$Path) {
 # The pinned archives' functions, shared with ffmpeg.yml's smoke job: Get-Sha256, Get-UrlLeaf, Get-Pinned,
 # Get-ArchiveEntries, Select-TopEntry and Get-Mkvmerge (the review of pull request #21 (X8)).
 . (Join-Path $PSScriptRoot 'archive.ps1')
+# What a release tree holds: Get-RuntimeNames, Get-RuntimeText and Get-ReleaseProblem.
+. (Join-Path $PSScriptRoot 'tree.ps1')
 
 $Bin = Get-FullPath $Bin
 $Ffmpeg = Get-FullPath $Ffmpeg
+$MenuLaunch = Get-FullPath $MenuLaunch
+$MenuRuntime = Get-FullPath $MenuRuntime
 $Out = Get-FullPath $Out
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $manifest = [IO.File]::ReadAllText((Join-Path $repo 'packaging\tools.json')) | ConvertFrom-Json
@@ -130,6 +149,30 @@ foreach ($file in $artifactFiles) {
     if (-not (Test-Path -LiteralPath (Join-Path $Ffmpeg $file) -PathType Leaf)) { throw "$Ffmpeg holds no $file" }
 }
 
+# The launcher's folder is the shared build script's output: the one file, not a link, and nothing beside it.
+$launcherName = 'lazymkv-menu-launch.exe'
+$launcher = Join-Path $MenuLaunch $launcherName
+if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) { throw "$MenuLaunch holds no $launcherName" }
+$launcherEntries = @(Get-ChildItem -LiteralPath $MenuLaunch -Force)
+if ($launcherEntries.Count -ne 1 -or $launcherEntries[0].Name -cne $launcherName -or
+    $launcherEntries[0].Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+    throw "$MenuLaunch holds '$($launcherEntries.Name -join ', ')', not the one file $launcherName"
+}
+
+# The menu runtime's artifact holds more than what is taken from it; what is taken must be there.
+$libblurayVersion = [string]$manifest.menu_runtime.libbluray.version
+$runtimeNames = @(Get-RuntimeNames $libblurayVersion)
+$runtimeLicences = @('libbluray-COPYING.txt', 'asm-LICENSE.txt', 'freetype-LICENSE.TXT', 'freetype-FTL.TXT',
+    'freetype-other-notices.txt', 'gcc-runtime-copyright.txt', 'menu-runtime-notice.txt',
+    'menu-runtime-build-settings.txt')
+$runtimeFiles = @($runtimeNames | ForEach-Object { $_.Replace('/', '\') }) + $runtimeLicences +
+    @('mingw-w64-runtime-copyright.txt')
+foreach ($file in $runtimeFiles) {
+    if (-not (Test-Path -LiteralPath (Join-Path $MenuRuntime $file) -PathType Leaf)) {
+        throw "$MenuRuntime holds no $file"
+    }
+}
+
 if (Test-Path -LiteralPath $Out) {
     if (@(Get-ChildItem -LiteralPath $Out -Force).Count -ne 0) { throw "the out folder $Out is not empty" }
 } else {
@@ -144,7 +187,11 @@ $tree = Join-Path $work $treeName
 $treeBin = Join-Path $tree 'bin'
 $resources = Join-Path $tree 'resources'
 $licenses = Join-Path $tree 'licenses'
-foreach ($folder in @($downloads, $unpacked, $treeBin, $resources, $licenses)) { New-Folder $folder }
+$treeRuntime = Join-Path $tree 'menu-runtime'
+$treeJava = Join-Path $treeRuntime 'java'
+foreach ($folder in @($downloads, $unpacked, $treeBin, $resources, $treeRuntime, $treeJava, $licenses)) {
+    New-Folder $folder
+}
 
 # Steps 1 and 2 for the portable archive, by archive.ps1's Get-Mkvmerge (the review of pull request #21 (X8)): the
 # archive is fetched into downloads\ and checked before anything reads it, and mkvmerge.exe alone is extracted into
@@ -154,12 +201,17 @@ if (@($mkvmerge).Count -ne 1 -or -not (Test-Path -LiteralPath $mkvmerge -PathTyp
     throw "Get-Mkvmerge returned '$mkvmerge', not the one file resources\mkvmerge.exe"
 }
 
-# Step 1 for the three source archives, each checked before anything reads it.
+# Step 1 for the five source archives, each checked before anything reads it.
 $mkvVersion = [string]$manifest.mkvtoolnix.version
 $sources = @(
     [pscustomobject]@{ Pin = $manifest.mkvtoolnix.source; Name = "mkvtoolnix-$mkvVersion.tar.xz" },
     [pscustomobject]@{ Pin = $manifest.ffmpeg.source; Name = "ffmpeg-$($manifest.ffmpeg.version).tar.xz" },
-    [pscustomobject]@{ Pin = $manifest.ffmpeg.zlib; Name = "zlib-$($manifest.ffmpeg.zlib.version).tar.xz" }
+    [pscustomobject]@{ Pin = $manifest.ffmpeg.zlib; Name = "zlib-$($manifest.ffmpeg.zlib.version).tar.xz" },
+    [pscustomobject]@{ Pin = $manifest.menu_runtime.libbluray; Name = "libbluray-$libblurayVersion.tar.xz" },
+    [pscustomobject]@{
+        Pin = $manifest.menu_runtime.freetype
+        Name = "freetype-$($manifest.menu_runtime.freetype.version).tar.xz"
+    }
 )
 foreach ($source in $sources) {
     $leaf = Get-UrlLeaf $source.Pin.url
@@ -172,16 +224,17 @@ foreach ($program in @('ffmpeg.exe', 'ffprobe.exe')) {
     Copy-Bytes (Join-Path $Ffmpeg $program) (Join-Path $resources $program)
 }
 
-# Step 4: the programs, then licenses\.
+# Step 4: the programs and the launcher, then menu-runtime\, then licenses\.
 foreach ($program in $programs) {
     Copy-Bytes (Join-Path $Bin $program) (Join-Path $treeBin $program)
 }
+Copy-Bytes $launcher (Join-Path $treeBin $launcherName)
 
-# None of the five programs may import the Visual C++ runtime, which the zip does not carry and Windows does not
+# None of the six programs may import the Visual C++ runtime, which the zip does not carry and Windows does not
 # ship; .cargo/config.toml links it statically (the review of pull request #21 (X1)). The check reads the import
 # names as bytes, each file decoded one character per byte (ISO 8859-1), since the runner has no dumpbin on PATH.
 $latin1 = [Text.Encoding]::GetEncoding(28591)
-foreach ($program in $programs) {
+foreach ($program in ($programs + @($launcherName))) {
     $programText = $latin1.GetString([IO.File]::ReadAllBytes((Join-Path $treeBin $program)))
     foreach ($runtime in @('VCRUNTIME140', 'MSVCP140')) {
         if ($programText.IndexOf($runtime, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
@@ -189,7 +242,37 @@ foreach ($program in $programs) {
         }
     }
 }
-Write-Host 'bin\: none of the five programs imports VCRUNTIME140 or MSVCP140'
+Write-Host 'bin\: none of the six programs imports VCRUNTIME140 or MSVCP140'
+
+# menu-runtime\: the driver and the two archives. The manifest names exactly these three files (MR4-R3). The copies are
+# hashed, not the sources, and held to the manifest, and runtime.json is written from their hashes (MR4-R7).
+$built = $manifest.menu_runtime.built.files
+[string[]]$manifestNames = @($built.PSObject.Properties | ForEach-Object { $_.Name })
+[string[]]$builtNames = $runtimeNames
+[Array]::Sort($manifestNames, [StringComparer]::Ordinal)
+[Array]::Sort($builtNames, [StringComparer]::Ordinal)
+if (($manifestNames -join '|') -cne ($builtNames -join '|')) {
+    throw "menu_runtime.built.files names '$($manifestNames -join ', ')', not '$($builtNames -join ', ')'"
+}
+$hashes = @()
+foreach ($name in $runtimeNames) {
+    $path = $name.Replace('/', '\')
+    $copy = Join-Path $treeRuntime $path
+    Copy-Bytes (Join-Path $MenuRuntime $path) $copy
+    $want = [string]$built.PSObject.Properties[$name].Value
+    if ($want -eq '') { throw "menu_runtime.built.files holds no SHA-256 for $name" }
+    $got = Get-Sha256 $copy
+    if ($got -cne $want) { throw "menu-runtime\$path has SHA-256 $got, not the manifest's $want" }
+    $hashes += $got
+}
+$runtimeBytes = $utf8.GetBytes((Get-RuntimeText $libblurayVersion $hashes))
+$runtimeFile = Join-Path $treeRuntime 'runtime.json'
+[IO.File]::WriteAllBytes($runtimeFile, $runtimeBytes)
+$readBack = [IO.File]::ReadAllBytes($runtimeFile)
+if ([Convert]::ToBase64String($readBack) -cne [Convert]::ToBase64String($runtimeBytes)) {
+    throw "$runtimeFile does not read back as written"
+}
+Write-Host "menu-runtime\: the driver and the two archives as the manifest names them, and runtime.json"
 
 Copy-Bytes (Join-Path $repo 'LICENSE') (Join-Path $licenses 'lazymkv-LICENSE.txt')
 $noticesPath = Join-Path $repo 'crates\ctl\crate-notices.txt'
@@ -235,6 +318,18 @@ Copy-Bytes (Join-Path $Ffmpeg 'ffmpeg-build-settings.txt') (Join-Path $licenses 
 Copy-Bytes (Join-Path $Ffmpeg 'LICENSE') (Join-Path $licenses 'zlib-LICENSE.txt')
 Copy-Bytes (Join-Path $Ffmpeg 'mingw-w64-runtime-copyright.txt') (Join-Path $licenses 'mingw-w64-runtime-copyright.txt')
 
+# The menu runtime's licence files (MR4-R9). Both artifacts hold the mingw-w64 runtime notice, from the same pinned
+# package, and licenses\ has room for one, so the two must be equal as bytes.
+$ffmpegNotice = [IO.File]::ReadAllBytes((Join-Path $Ffmpeg 'mingw-w64-runtime-copyright.txt'))
+$runtimeNotice = [IO.File]::ReadAllBytes((Join-Path $MenuRuntime 'mingw-w64-runtime-copyright.txt'))
+if ([Convert]::ToBase64String($ffmpegNotice) -cne [Convert]::ToBase64String($runtimeNotice)) {
+    throw ('the artifacts ffmpeg-windows-x64 and menu-runtime-windows-x64 hold different ' +
+        'mingw-w64-runtime-copyright.txt files, and the zip ships one')
+}
+foreach ($file in $runtimeLicences) {
+    Copy-Bytes (Join-Path $MenuRuntime $file) (Join-Path $licenses $file)
+}
+
 $sourceLines = ''
 foreach ($source in $sources) {
     $sourceLines += "$(Get-Sha256 (Join-Path $downloads $source.Name))  $($source.Name)`n"
@@ -246,11 +341,12 @@ Write-Host -NoNewline $sourceLines
 # Step 5: call 8's check, lazymkvctl licenses run from the assembled tree (T6-R9).
 $repositoryTexts = @('lazymkv-LICENSE.txt', 'ocrs-models.txt', 'crate-notices.txt')
 $bundledTexts = @('mkvtoolnix-COPYING.txt', 'ffmpeg-COPYING.LGPLv2.1.txt', 'ffmpeg-LICENSE.md',
-    'ffmpeg-build-settings.txt', 'zlib-LICENSE.txt', 'mingw-w64-runtime-copyright.txt', 'SOURCES.txt')
+    'ffmpeg-build-settings.txt', 'zlib-LICENSE.txt', 'mingw-w64-runtime-copyright.txt', 'SOURCES.txt') +
+    $runtimeLicences
 $present = @(Get-ChildItem -LiteralPath $licenses -Force | ForEach-Object { $_.Name } | Sort-Object)
 $listed = @(($repositoryTexts + $bundledTexts) | Sort-Object)
 if (($present -join '|') -ne ($listed -join '|')) {
-    throw "licenses\ holds '$($present -join ', ')', not the ten files '$($listed -join ', ')'"
+    throw "licenses\ holds '$($present -join ', ')', not the eighteen files '$($listed -join ', ')'"
 }
 $check = Join-Path $work 'licenses-from-tree.txt'
 Push-Location -LiteralPath $tree
@@ -279,7 +375,10 @@ Write-Host "call 8: the crate notices printed once, $headings bundled headings, 
 # Step 6: the signing step (design part 11.6).
 Write-Host 'signing: the release is unsigned (P15)'
 
-# Step 7: the zip, the model files, the other assets and SHA256SUMS.
+# Step 7: the check of the whole tree, the zip, the model files, the other assets and SHA256SUMS. Nothing is written
+# into the tree after the check.
+$problem = Get-ReleaseProblem $tree $libblurayVersion
+if ($problem -ne '') { throw $problem }
 $zipName = "lazymkv-$version-windows-x64.zip"
 $zip = Join-Path $Out $zipName
 & 7z a -tzip $zip $tree -y
@@ -303,7 +402,7 @@ Copy-Bytes $modelsText (Join-Path $Out 'ocrs-models.txt')
 [Array]::Sort($names, [StringComparer]::Ordinal)
 [Array]::Sort($wanted, [StringComparer]::Ordinal)
 if (($names -join '|') -ne ($wanted -join '|')) {
-    throw "$Out holds '$($names -join ', ')', not the eight assets '$($wanted -join ', ')'"
+    throw "$Out holds '$($names -join ', ')', not the ten assets '$($wanted -join ', ')'"
 }
 $sums = ''
 foreach ($name in $names) {

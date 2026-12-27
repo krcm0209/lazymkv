@@ -1441,3 +1441,82 @@ fn the_tree_check_finds_a_missing_and_an_extra_file() {
     );
     assert!(!folder.exists(), "the call left {}", redacted(&folder.display().to_string()));
 }
+
+/// Whether `line` holds the variable `name` (written with its `$`), not followed by a further letter, digit or
+/// underscore. Letter case is ignored, as PowerShell ignores it.
+fn names_variable(line: &str, name: &str) -> bool {
+    let line = line.to_ascii_lowercase();
+    let name = name.to_ascii_lowercase();
+    line.match_indices(&name).any(|(at, _)| {
+        line[at + name.len()..].chars().next().map_or(true, |next| !(next.is_ascii_alphanumeric() || next == '_'))
+    })
+}
+
+/// MR4-R4, MR4-R7 and MR4-R8: the assembly takes the launcher from `-MenuLaunch` alone, never from `-Bin`, which may
+/// hold a file of the same name from another build. It writes `runtime.json` only after the copies passed the
+/// manifest's hashes, and holds the whole tree to the release's list once, after the last file is in it and before the
+/// zip. Textual, on every system.
+#[test]
+fn the_assembly_takes_the_launcher_from_its_own_build_alone() {
+    let path = release_file("assemble.ps1");
+    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let code = code_lines(&text);
+    // The place of the one code line that `matches`.
+    let at = |what: &str, matches: &dyn Fn(&str) -> bool| -> usize {
+        let found: Vec<usize> = code.iter().enumerate().filter(|(_, line)| matches(line)).map(|(at, _)| at).collect();
+        assert_eq!(found.len(), 1, "{what}: {:?}", found.iter().map(|at| code[*at]).collect::<Vec<_>>());
+        found[0]
+    };
+
+    let programs = at("the programs from -Bin", &|line| {
+        names_variable(line, "$programs") && (line.contains("$programs =") || line.contains("$programs +="))
+    });
+    assert_eq!(
+        code[programs],
+        "$programs = @('lazymkv-engine.exe', 'lazymkv-ocr.exe', 'lazymkvctl.exe', 'lazymkv-menu.exe', \
+         'lazymkv-menu-run.exe')"
+    );
+    // Every use of -Bin: none of them can reach the launcher, which is not one of $programs.
+    let from_bin: Vec<&str> = code.iter().copied().filter(|line| names_variable(line, "$Bin")).collect();
+    assert_eq!(
+        from_bin,
+        [
+            "[Parameter(Mandatory = $true)][string]$Bin,",
+            "$Bin = Get-FullPath $Bin",
+            "if (-not (Test-Path -LiteralPath (Join-Path $Bin $program) -PathType Leaf)) \
+             { throw \"$Bin holds no $program\" }",
+            "Copy-Bytes (Join-Path $Bin $program) (Join-Path $treeBin $program)",
+            "Write-NativeOutput (Join-Path $Bin 'lazymkvctl.exe') 'licenses --models' $modelsText",
+        ]
+    );
+    for (i, line) in code.iter().enumerate().filter(|(_, line)| line.contains("(Join-Path $Bin $program)")) {
+        assert_eq!(code[i - 1], "foreach ($program in $programs) {", "the loop of: {line}");
+    }
+    at("the launcher's name", &|line| line.contains("'lazymkv-menu-launch.exe'"));
+    at("the launcher's source", &|line| line == "$launcher = Join-Path $MenuLaunch $launcherName");
+    at("the launcher's copy", &|line| line == "Copy-Bytes $launcher (Join-Path $treeBin $launcherName)");
+
+    let held = at("the manifest's hashes", &|line| {
+        line.starts_with("if ($got -cne $want) { throw \"menu-runtime\\$path has SHA-256")
+    });
+    let written = at("runtime.json", &|line| line == "[IO.File]::WriteAllBytes($runtimeFile, $runtimeBytes)");
+    assert!(held < written, "runtime.json is written before the copies are held to the manifest");
+
+    let checked = at("the tree's check", &|line| line.contains("Get-ReleaseProblem"));
+    assert_eq!(code[checked], "$problem = Get-ReleaseProblem $tree $libblurayVersion");
+    assert_eq!(code[checked + 1], "if ($problem -ne '') { throw $problem }");
+    // Whatever copies or writes a file, apart from the assets put into -Out, and step 5, which runs from the tree.
+    let last_into_tree = code
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| {
+            let writes = ["Copy-Bytes ", "[IO.File]::WriteAllBytes(", "Write-NativeOutput "];
+            writes.iter().any(|call| line.starts_with(call)) && !names_variable(line, "$Out")
+        })
+        .map(|(at, _)| at)
+        .last()
+        .expect("the assembly copies files");
+    assert!(last_into_tree < checked, "the tree is checked before: {}", code[last_into_tree]);
+    let zipped = at("the zip", &|line| line.starts_with("& 7z a -tzip "));
+    assert!(checked < zipped, "the zip is made before the tree is checked");
+}
