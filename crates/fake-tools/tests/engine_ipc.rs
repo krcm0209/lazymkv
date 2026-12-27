@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
-use common::{file_with_both_subtitles, file_with_one_subtitle, Client, WAIT};
+use common::{end_hangs_after_10_s, file_with_both_subtitles, file_with_one_subtitle, Client, WAIT};
 use lazymkv_clients::{record_url, search_url, OFFLINE};
 use lazymkv_core::decision::Disposition;
 use lazymkv_core::ipc::{read_reply, Reply, CANCELLED, MAX_LINE_BYTES};
@@ -2757,12 +2757,13 @@ fn a_tool_below_its_minimum_fails_its_check_and_an_unreadable_version_passes_wit
 }
 
 /// The review of pull request #21 (X3): a found tool whose version run did not complete fails its check with no
-/// version, its path and place kept. mkvmerge prints its version line and then hangs, so the header limit, the
-/// harness's 10 s, kills it and the line it printed is not reported; java's path names a file that is not a program,
+/// version, its path and place kept. mkvmerge prints its version line and then hangs, so the header limit, 10 s here,
+/// kills it and the line it printed is not reported; java's path names a file that is not a program,
 /// so it cannot start. This test takes more than 10 s.
 #[test]
 fn a_tool_whose_version_run_did_not_complete_fails_its_check() {
     let h = stand_in(&[DISC_A], settings());
+    end_hangs_after_10_s(&h);
     fs::write(h.tools().join("mkvmerge.json"),
         r#"{"responses":[{"args_contain":["--version"],"stdout":"mkvmerge-version.txt","hang_after_line":1}]}"#)
         .unwrap();
@@ -2903,12 +2904,13 @@ const SELF_TEST_LISTING_DOES_NOT_EXIT: &str = r#"{"responses":[
  {"args_contain":["info","disc:9999"],"stdout":"drive-list.txt"},
  {"args_contain":["info","disc:9999"],"stdout":"drive-list.txt","hang_after_line":100}]}"#;
 
-/// Ruling W20 (engine.md:581 (c)): the MakeMKV check at engine start passes `limits.header`, the harness's 10 s, so a
+/// Ruling W20 (engine.md:581 (c)): the MakeMKV check at engine start passes `limits.header`, 10 s here, so a
 /// `makemkvcon` that hangs at service start ends there and the engine then serves its clients. A listing the limit
 /// killed is partial, so its version is neither reported nor observed. This test takes more than 10 s.
 #[test]
 fn a_hanging_start_check_ends_at_the_header_limit_and_the_engine_serves() {
     let h = stand_in(&[DISC_A], settings());
+    end_hangs_after_10_s(&h);
     let recorded = |h: &Harness| -> Value {
         serde_json::from_slice(&fs::read(h.data().join("selftest/makemkv-check.json")).unwrap()).unwrap()
     };
@@ -2939,6 +2941,7 @@ fn a_hanging_self_test_listing_frees_the_disc_phase_token_at_the_limit() {
     let unset = json!({"ffprobe": null, "ffmpeg": null, "java": null});
     let h = stand_in(&[DISC_A], json!({"keep_tuning_evidence": false, "drive_settle_s": 0,
                                        "drive_ready_timeout_s": 1, "tool_paths": unset}));
+    end_hangs_after_10_s(&h);
     fs::write(h.tools().join("makemkvcon64.json"), SELF_TEST_LISTING_HANGS).unwrap();
     let mut c = Client::open(&h);
     c.snapshot();
@@ -2968,11 +2971,12 @@ fn a_hanging_self_test_listing_frees_the_disc_phase_token_at_the_limit() {
 }
 
 /// M2's half that pull request 2 left optional (engine.md:594; Ruling W20): a check's listing that printed its final
-/// `MSG:5010` and then did not exit is killed by the exit wait, the harness's 10 s, and the check is not ok and says so.
+/// `MSG:5010` and then did not exit is killed by the exit wait, 10 s here, and the check is not ok and says so.
 /// Its listing was whole, so its version is reported. This test takes more than 10 s.
 #[test]
 fn a_check_killed_by_the_exit_wait_is_not_ok() {
     let h = stand_in(&[DISC_A], settings());
+    end_hangs_after_10_s(&h);
     fs::write(h.tools().join("makemkvcon64.json"), SELF_TEST_LISTING_DOES_NOT_EXIT).unwrap();
     let mut c = Client::open(&h);
     c.snapshot();

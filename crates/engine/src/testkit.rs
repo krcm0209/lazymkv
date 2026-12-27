@@ -1786,18 +1786,77 @@ fn join_native(run: JoinHandle<i32>) -> Result<thread::Result<i32>, JoinHandle<i
     Ok(run.join())
 }
 
+/// The limits a harness starts with (`set_limits` gives others): none may end a healthy run. 10 s, four times that
+/// under CI (`ci_factor`), because the clocks of a run go on while a shared runner stands still, which one did for 22 s
+/// on 2026-12-27. A test that waits until a limit ends a run sets a shorter one.
+pub fn patient_limits() -> Limits {
+    let patient = Duration::from_secs(10) * ci_factor();
+    Limits {
+        header: patient,
+        scan: patient,
+        exit_wait: patient,
+        after_kill: Duration::from_millis(50),
+        stall: patient,
+        no_line: patient,
+        read_error_rate: 20,
+    }
+}
+
+impl Harness {
+    /// Each job's state and message, and what its tools wrote on standard error (`<out>.stderr` in the job folder),
+    /// one file at a time with its path in that folder. `drop` prints it when the test failed, as the job folders go
+    /// with the harness. It reads files only and never panics, since a panic in `drop` would end the whole test program.
+    pub fn failure_report(&self) -> String {
+        let mut report = String::new();
+        for job in entries(&self.data.join("jobs")) {
+            let id = job.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            match read_record(&job) {
+                Some(record) => report += &format!("{id}: {}, {:?}\n", record.state.as_str(), record.message),
+                None => report += &format!("{id}: no readable state.json\n"),
+            }
+            let mut folders = vec![job.clone()];
+            while let Some(folder) = folders.pop() {
+                for path in entries(&folder) {
+                    if path.is_dir() {
+                        folders.push(path);
+                    } else if path.extension().is_some_and(|extension| extension == "stderr") {
+                        let said = String::from_utf8_lossy(&fs::read(&path).unwrap_or_default()).into_owned();
+                        let name = path.strip_prefix(&job).unwrap_or(&path).display();
+                        if !said.trim().is_empty() {
+                            report += &format!("  {name}: {}\n", said.trim_end());
+                        }
+                    }
+                }
+            }
+        }
+        report
+    }
+}
+
+/// The paths in `folder`, sorted; none when it cannot be read.
+fn entries(folder: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> =
+        fs::read_dir(folder).map(|found| found.flatten().map(|entry| entry.path()).collect()).unwrap_or_default();
+    paths.sort();
+    paths
+}
+
 impl Drop for Harness {
     /// Stops a running engine and removes the scratch folder. An engine thread that panicked fails the test here, as
     /// `run_until` and `restart` do, unless the test is already panicking (ruling at the final review). A native run
     /// still going is stopped first with a forced `shutdown` through its pipe, and an exit code other than 0 fails the
     /// test the same way (Ruling T3-23-c). A held console is released first (`release_console`), so no console mirror
-    /// is left waiting (review round 1 of pull request 3, V5).
+    /// is left waiting (review round 1 of pull request 3, V5). A test that is already panicking prints `failure_report`
+    /// before its job folders go.
     fn drop(&mut self) {
         self.unhold_console();
         #[cfg(windows)]
         let native = self.stop_native();
         let engine = lock(&self.engine).take();
         let stopped = engine.map(EngineHandle::stop);
+        if thread::panicking() {
+            eprintln!("the harness's jobs at the failure:\n{}", self.failure_report());
+        }
         let _ = fs::remove_dir_all(&self.root);
         if let Some(Err(error)) = stopped {
             if !thread::panicking() {
@@ -1900,15 +1959,7 @@ impl Folders {
             faults: Arc::default(),
             engine: Mutex::default(),
             services: Mutex::new(ServicesMode::Recorded),
-            limits: Mutex::new(Limits {
-                header: Duration::from_secs(10),
-                scan: Duration::from_secs(10),
-                exit_wait: Duration::from_secs(10),
-                after_kill: Duration::from_millis(50),
-                stall: Duration::from_secs(10),
-                no_line: Duration::from_secs(10),
-                read_error_rate: 20,
-            }),
+            limits: Mutex::new(patient_limits()),
             share_limit: Mutex::default(),
             cleanup_minutes: Mutex::default(),
             cleanup_period: Mutex::default(),

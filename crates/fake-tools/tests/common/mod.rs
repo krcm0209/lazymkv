@@ -24,7 +24,7 @@ use lazymkv_core::record::{JobRecord, TitleRecord};
 use lazymkv_core::review_doc::{answers_of, Item, ItemKind, ReviewDoc};
 use lazymkv_core::tracks::subtitle::SubtitleTrack;
 use lazymkv_core::tracks::SubtitleRole;
-use lazymkv_engine::testkit::{ci_factor, retry_busy, Harness};
+use lazymkv_engine::testkit::{ci_factor, patient_limits, retry_busy, Harness};
 use lazymkv_platform::{IpcConnector, Reach, Spawn};
 use lazymkv_tools::Limits;
 use serde_json::{json, Value};
@@ -498,16 +498,28 @@ pub fn hanging(h: &Harness, needle: &str, lines: u64) -> String {
 /// test stops the engine; set and started by a restart before any disc goes in. Moved here from engine_disc_phase.rs
 /// by Task 10 of phase 3's pull request 6, which holds an extraction.
 pub fn hold_without_watchdogs(h: &Harness) {
-    h.set_limits(Limits {
-        header: Duration::from_secs(10),
-        scan: Duration::from_secs(600),
-        exit_wait: Duration::from_secs(600),
-        after_kill: Duration::from_millis(50),
-        stall: Duration::from_secs(600),
-        no_line: Duration::from_secs(600),
-        read_error_rate: 20,
-    });
+    let held = Duration::from_secs(600);
+    h.set_limits(Limits { scan: held, exit_wait: held, stall: held, no_line: held, ..patient_limits() });
     h.restart();
+}
+
+/// Starts the harness again with limits of 10 s, for a test that waits until one of them ends a run that hangs on
+/// purpose. The harness's own limits are longer under CI, where they must outlast a pause of the machine. The stand-in
+/// makemkvcon's count of runs is put back, so the drive listing of this start does not take the hanging response.
+pub fn end_hangs_after_10_s(h: &Harness) {
+    let limit = Duration::from_secs(10);
+    h.set_limits(Limits {
+        header: limit,
+        scan: limit,
+        exit_wait: limit,
+        stall: limit,
+        no_line: limit,
+        ..patient_limits()
+    });
+    let calls = h.tools().join("makemkvcon64.calls.json");
+    let counted = fs::read(&calls).unwrap();
+    h.restart();
+    fs::write(&calls, counted).unwrap();
 }
 
 /// The first spawn whose arguments hold every one of its needles, held until `lose` has made a root unreachable.

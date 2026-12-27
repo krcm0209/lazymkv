@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::{copy_only, hanging, hold_without_watchdogs, wait_taken};
+use common::{copy_only, end_hangs_after_10_s, hanging, hold_without_watchdogs, wait_taken};
 use lazymkv_clients::record_url;
 use lazymkv_core::job::{Action, Event, Failure, FailureClass, Held, NotifyEvent, OutputCause, State, Tool, WaitReason};
 use lazymkv_core::record::Transition;
@@ -16,7 +16,7 @@ use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::lookup::IdentityStep;
 use lazymkv_core::plan::Mode;
 use lazymkv_core::review::{Note, ReviewReason};
-use lazymkv_engine::testkit::{ci_factor, Harness};
+use lazymkv_engine::testkit::{ci_factor, patient_limits, Harness};
 use lazymkv_engine::SHARE_CHECK_MINUTES;
 use lazymkv_platform::{Host, Reach};
 use serde_json::{json, Value};
@@ -554,13 +554,11 @@ fn a_copy_that_fails_on_read_errors_fails_and_a_second_time_falls_back() {
 fn a_share_lost_during_the_copy_waits_and_copies_again() {
     let h = copy_harness(Some("movie-direct-copy-hang"));
     h.set_limits(Limits {
-        header: Duration::from_secs(10),
         scan: Duration::from_secs(600),
         exit_wait: Duration::from_secs(600),
-        after_kill: Duration::from_millis(50),
         stall: Duration::from_millis(100),
         no_line: Duration::from_secs(600),
-        read_error_rate: 20,
+        ..patient_limits()
     });
     h.restart();
     h.insert("tok0", "movie-direct");
@@ -596,13 +594,9 @@ fn a_share_lost_during_the_copy_waits_and_copies_again() {
 fn a_silent_copy_is_killed_and_fails_as_a_read_error() {
     let h = copy_harness(Some("movie-direct-copy-hang"));
     h.set_limits(Limits {
-        header: Duration::from_secs(10),
-        scan: Duration::from_secs(10),
         exit_wait: Duration::from_secs(2) * ci_factor(),
-        after_kill: Duration::from_millis(50),
         stall: Duration::from_millis(100),
-        no_line: Duration::from_secs(10),
-        read_error_rate: 20,
+        ..patient_limits()
     });
     h.restart();
     h.insert("tok0", "movie-direct");
@@ -759,11 +753,12 @@ fn an_ident_exit_2_in_ripping_fails_the_rip_as_unknown_without_a_rerip() {
     assert!(!log.contains("verification failed"), "{log}");
 }
 
-/// Review round 1, V9: a header read past its time limit is the rip's failure too. The harness's header limit is 10 s,
-/// so this test takes more than 10 s.
+/// Review round 1, V9: a header read past its time limit is the rip's failure too. The header limit is 10 s, so this
+/// test takes more than 10 s.
 #[test]
 fn an_ident_past_the_header_limit_in_ripping_fails_the_rip_as_unknown() {
     let h = harness(&[], json!({}));
+    end_hangs_after_10_s(&h);
     let scenario = r#"{"responses":[
  {"args_contain":["-J","title_t00.mkv"],"stdout":"ident-raw.json","hang_after_line":0},
  {"args_contain":["--gui-mode","-o"],"stdout":"remux-mkvmerge.txt","creates":[{"arg_after":"-o","copy_from":"placeholder.mkv"}]},
@@ -1331,10 +1326,11 @@ fn a_missing_drive_index_fails_the_scan_naming_the_drive() {
 
 /// Design part 5.3 and spec 10.4 (ruling at the final review): a drive listing that printed its final `MSG:5010` and
 /// then hangs is killed by the exit wait and fails the scan as Unknown saying so; nothing is scanned with its index.
-/// The harness's exit wait is 10 s, so this test takes more than 10 s.
+/// The exit wait is 10 s, so this test takes more than 10 s.
 #[test]
 fn a_drive_listing_killed_by_the_exit_wait_fails_the_scan() {
     let h = harness(&[], json!({}));
+    end_hangs_after_10_s(&h);
     // The MakeMKV check at the engine's start used the first listing response; the job's listing prints every line of
     // drive-list.txt and then hangs.
     let scenario = r#"{"responses":[
@@ -1372,11 +1368,11 @@ fn a_missing_appdata_tar_waits_for_makemkvcon() {
 }
 
 /// RP-5: the engine, not the driver, retries a scan past its limit, after a fresh drive listing. The hanging scan is
-/// killed only at the harness's 10 s scan limit, so this test takes more than 10 s and waits with `run_until`'s 60 s
-/// cap (PF-5).
+/// killed only at a scan limit of 10 s, so this test takes more than 10 s and waits with `run_until`'s 60 s cap (PF-5).
 #[test]
 fn a_scan_past_its_limit_is_killed_listed_again_and_retried_once() {
     let h = harness(&["movie-direct-scan-hang"], json!({}));
+    end_hangs_after_10_s(&h);
     h.settle();
     let before = runs(&h, "makemkvcon64", "0");
     h.insert("tok0", "movie-direct");
