@@ -4,6 +4,11 @@
 /// The program's name.
 pub const NAME: &str = "lazymkv";
 
+/// The title of the status page.
+pub const PAGE_STATUS: &str = "Status";
+/// The title of the Help page.
+pub const PAGE_HELP: &str = "Help";
+
 /// The icon's menu: show the window.
 pub const MENU_OPEN: &str = "Open lazymkv";
 /// The icon's menu: end the app, not the engine.

@@ -3,13 +3,21 @@
 /// The colors of Windows that a contrast theme sets, each as red, green and blue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SystemColors {
+    /// The ground of a window (`COLOR_WINDOW`).
     pub window: (u8, u8, u8),
+    /// Text on that ground (`COLOR_WINDOWTEXT`).
     pub window_text: (u8, u8, u8),
+    /// Links (`COLOR_HOTLIGHT`).
     pub hot_light: (u8, u8, u8),
+    /// The ground of what is selected (`COLOR_HIGHLIGHT`).
     pub highlight: (u8, u8, u8),
+    /// Text on what is selected (`COLOR_HIGHLIGHTTEXT`).
     pub highlight_text: (u8, u8, u8),
+    /// What is switched off (`COLOR_GRAYTEXT`); [`look`] does not use it yet.
     pub gray_text: (u8, u8, u8),
+    /// The ground of a button (`COLOR_BTNFACE`).
     pub button_face: (u8, u8, u8),
+    /// Text on a button (`COLOR_BTNTEXT`).
     pub button_text: (u8, u8, u8),
 }
 
@@ -61,6 +69,8 @@ pub struct Palette {
     pub coral: Rgb,
     /// A tube that is off: the edges of fields and cards.
     pub tube_off: Rgb,
+    /// The ring around the control that has the focus: every focus ring is drawn with it.
+    pub ring: Rgb,
     /// The lit sign.
     pub cream: Rgb,
     /// The letters on the sign.
@@ -88,6 +98,7 @@ pub const NEON: Palette = Palette {
     pink: Rgb(0xFF, 0x5A, 0x78),
     coral: Rgb(0xFF, 0x9C, 0x8F),
     tube_off: Rgb(0x8A, 0x7F, 0x9C),
+    ring: Rgb(0xFF, 0xF3, 0xD6),
     cream: Rgb(0xFF, 0xF3, 0xD6),
     ink: Rgb(0x15, 0x10, 0x1C),
     red: Rgb(0xB3, 0x12, 0x2E),
@@ -99,6 +110,7 @@ pub const NEON: Palette = Palette {
 /// How the app looks now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Look {
+    /// The colors to draw with.
     pub palette: Palette,
     /// Whether glow, carpet and colored fills are drawn.
     pub decorated: bool,
@@ -127,6 +139,7 @@ pub fn look(contrast_theme: Option<&SystemColors>) -> Look {
         pink: window_text,
         coral: window_text,
         tube_off: window_text,
+        ring: window_text,
         cream: highlight,
         ink: highlight_text,
         red: highlight_text,
@@ -140,15 +153,19 @@ pub fn look(contrast_theme: Option<&SystemColors>) -> Look {
 /// Two colors the app puts one on the other, and the lowest contrast they may have.
 #[derive(Clone, Copy, Debug)]
 pub struct Pair {
+    /// The two palette fields, as "front on back".
     pub name: &'static str,
+    /// The color on top: of text, a frame or a ring.
     pub front: Rgb,
+    /// The ground under it.
     pub back: Rgb,
+    /// The lowest contrast the two may have.
     pub limit: f64,
 }
 
-/// Every pair the app draws: text at 4.5, the frames of pink and of a tube that is off at 3. Red is not on the unlit
-/// sign, where it reaches only 4.15 in the app's own colors: the small line of an unlit sign is ink. In a contrast
-/// theme no other text stands on teal or gold.
+/// Every pair the app draws: text at 4.5; the frames of pink and of a tube that is off, and the focus ring, at 3.
+/// Red is not on the unlit sign, where it reaches only 4.15 in the app's own colors: the small line of an unlit sign
+/// is ink. In a contrast theme no other text stands on teal or gold.
 pub fn pairs(palette: &Palette) -> Vec<Pair> {
     macro_rules! pair {
         ($front:ident on $back:ident, $limit:expr) => {
@@ -178,6 +195,7 @@ pub fn pairs(palette: &Palette) -> Vec<Pair> {
         on_grounds!(coral, 4.5),
         on_grounds!(pink, 3.0),
         on_grounds!(tube_off, 3.0),
+        on_grounds!(ring, 3.0),
     ]
     .concat();
     pairs.extend([
@@ -191,6 +209,7 @@ pub fn pairs(palette: &Palette) -> Vec<Pair> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
     use std::path::Path;
 
     use super::*;
@@ -207,6 +226,59 @@ mod tests {
         assert_readable(&NEON, "neon");
         assert!((contrast(NEON.text, NEON.card) - 15.91).abs() < 0.01);
         assert!((contrast(NEON.pink, NEON.card) - 5.95).abs() < 0.01);
+    }
+
+    #[test]
+    fn no_pair_is_lost() {
+        // Seven text and edge colors and the ring on four grounds, and four pairs on the sign and the button.
+        assert_eq!(pairs(&NEON).len(), 36);
+        let rings: Vec<_> = pairs(&NEON).into_iter().filter(|pair| pair.front == NEON.ring).collect();
+        let ring_pairs: Vec<_> = rings.iter().filter(|pair| pair.name.starts_with("ring on ")).collect();
+        assert_eq!(ring_pairs.iter().map(|pair| pair.back).collect::<Vec<_>>(), [
+            NEON.black,
+            NEON.card,
+            NEON.sign_black,
+            NEON.carpet
+        ]);
+        assert!(ring_pairs.iter().all(|pair| pair.limit == 3.0));
+        assert_eq!(NEON.ring, Rgb(0xFF, 0xF3, 0xD6));
+    }
+
+    #[test]
+    fn each_color_of_a_contrast_theme_goes_to_its_places() {
+        // Eight made-up colors, all different, so that a swapped mapping shows.
+        let theme = SystemColors {
+            window: (1, 1, 1),
+            window_text: (2, 2, 2),
+            hot_light: (3, 3, 3),
+            highlight: (4, 4, 4),
+            highlight_text: (5, 5, 5),
+            gray_text: (6, 6, 6),
+            button_face: (7, 7, 7),
+            button_text: (8, 8, 8),
+        };
+        let grey = |value| Rgb(value, value, value);
+        let expected = Palette {
+            black: grey(1),
+            card: grey(1),
+            sign_black: grey(1),
+            carpet: grey(1),
+            text: grey(2),
+            dusk: grey(2),
+            teal: grey(3),
+            gold: grey(3),
+            pink: grey(2),
+            coral: grey(2),
+            tube_off: grey(2),
+            ring: grey(2),
+            cream: grey(4),
+            ink: grey(5),
+            red: grey(5),
+            unlit: grey(4),
+            button: grey(7),
+            button_ink: grey(8),
+        };
+        assert_eq!(look(Some(&theme)), Look { palette: expected, decorated: false });
     }
 
     #[test]
@@ -296,19 +368,20 @@ mod tests {
         }
     }
 
-    /// Windows' own contrast themes, read from its folder `Resources\Ease of Access Themes`; elsewhere it prints
-    /// "skipped".
+    /// Windows' own contrast themes, read from its folder `Resources\Ease of Access Themes`. On Windows it fails when
+    /// no theme was checked; elsewhere it says on standard error that it is skipped.
     #[test]
     fn every_contrast_theme_of_windows_is_readable() {
-        let folder = std::env::var_os("SystemRoot")
-            .filter(|_| cfg!(windows))
-            .map(|root| Path::new(&root).join("Resources").join("Ease of Access Themes"));
-        let Some(folder) = folder.filter(|folder| folder.is_dir()) else {
-            println!("skipped: no folder of Windows' contrast themes here");
+        if !cfg!(windows) {
+            // Not `println!`, which the test harness captures.
+            let _ = std::io::stderr().write_all(b"skipped: Windows' contrast themes are only on Windows\n");
             return;
-        };
+        }
+        let root = std::env::var_os("SystemRoot").expect("Windows sets SystemRoot");
+        let folder = Path::new(&root).join("Resources").join("Ease of Access Themes");
+        let entries = std::fs::read_dir(&folder).unwrap_or_else(|e| panic!("{}: {e}", folder.display()));
         let mut checked = 0;
-        for entry in std::fs::read_dir(&folder).unwrap() {
+        for entry in entries {
             let path = entry.unwrap().path();
             if !path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("theme")) {
                 continue;
@@ -318,8 +391,6 @@ mod tests {
             assert_readable(&look(Some(&colors)).palette, &theme);
             checked += 1;
         }
-        if checked == 0 {
-            println!("skipped: the folder of Windows' contrast themes holds no theme");
-        }
+        assert!(checked > 0, "no theme was checked in {}", folder.display());
     }
 }

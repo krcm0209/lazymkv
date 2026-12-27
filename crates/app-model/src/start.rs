@@ -1,4 +1,4 @@
-//! How the app starts: what its arguments ask for, and what the process's token allows (design parts 3, 5, 6).
+//! How the app starts: what its arguments ask for, and what the process's token allows (design parts 7.1, 7.3).
 
 use lazymkv_platform::security::{ElevationType, TokenFacts};
 
@@ -18,7 +18,9 @@ pub struct Args {
 /// What to do with the tasks that start lazymkv with Windows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskWish {
+    /// Make the tasks.
     Install,
+    /// Remove them.
     Remove,
 }
 

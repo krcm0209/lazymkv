@@ -1,9 +1,13 @@
 //! The pages of the window.
 
+use crate::words;
+
 /// A page of the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
+    /// What lazymkv is doing.
     Status,
+    /// Help.
     Help,
 }
 
@@ -14,8 +18,8 @@ impl Page {
     /// The page's title.
     pub fn title(self) -> &'static str {
         match self {
-            Page::Status => "Status",
-            Page::Help => "Help",
+            Page::Status => words::PAGE_STATUS,
+            Page::Help => words::PAGE_HELP,
         }
     }
 }
@@ -23,9 +27,11 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::words;
 
     #[test]
     fn the_status_page_comes_before_help() {
-        assert_eq!(Page::ALL.map(Page::title), ["Status", "Help"]);
+        assert_eq!(Page::ALL.map(Page::title), [words::PAGE_STATUS, words::PAGE_HELP]);
+        assert_eq!((words::PAGE_STATUS, words::PAGE_HELP), ("Status", "Help"));
     }
 }

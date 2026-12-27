@@ -1,5 +1,5 @@
 //! lazymkv-app-model: what the desktop app decides and says, with no GPUI and no Windows call, so that every system
-//! compiles and tests it: how the app starts, its colors, its size, its pages and its words (design parts 3, 5, 6).
+//! compiles and tests it: how the app starts, its colors, its size, its pages and its words (design parts 5, 6, 7).
 
 pub mod colors;
 pub mod pages;
