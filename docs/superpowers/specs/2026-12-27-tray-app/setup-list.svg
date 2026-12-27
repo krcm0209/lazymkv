@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 640" width="960" role="img" aria-labelledby="title desc">
+  <title id="title">Set-up, everything on one page</title>
+  <desc id="desc">The set-up window as one page of six rows, each with its state and a button; the user opens them in any order.</desc>
+  <style>
+    :root {
+      --desk: #dfe5ec; --win: #f9fafb; --line: #d1d9e0; --card: #ffffff; --fg: #1f2328; --muted: #59636e;
+      --accent: #0969da; --accent-soft: #ddf4ff; --ok: #1a7f37; --ok-soft: #dafbe1; --on: #ffffff;
+      --warn: #9a6700; --warn-soft: #fff8c5; --bad: #d1242f; --bad-soft: #ffebe9; --rail: #eef1f4; --bar: #e4e8ec;
+      font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "Noto Sans", Helvetica, Arial, sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --desk: #0a0d12; --win: #12171e; --line: #3d444d; --card: #1a2029; --fg: #f0f6fc; --muted: #9198a1;
+        --accent: #4493f8; --accent-soft: #162b47; --ok: #3fb950; --ok-soft: #14301f; --on: #0d1117;
+        --warn: #d29922; --warn-soft: #33290f; --bad: #f85149; --bad-soft: #3a1a1c; --rail: #0d1117; --bar: #2a313a;
+      }
+    }
+    text { fill: var(--fg); font-size: 14px; }
+    .h1 { font-size: 24px; font-weight: 600; } .h2 { font-size: 17px; font-weight: 600; }
+    .b { font-weight: 600; } .m { fill: var(--muted); } .s { font-size: 13px; } .xs { font-size: 12px; }
+    .ok { fill: var(--ok); } .warn { fill: var(--warn); } .bad { fill: var(--bad); } .acc { fill: var(--accent); }
+    .on { fill: var(--on); } .mid { text-anchor: middle; } .end { text-anchor: end; }
+    .desk { fill: var(--desk); } .win { fill: var(--win); stroke: var(--line); } .rail { fill: var(--rail); }
+    .card { fill: var(--card); stroke: var(--line); } .line { stroke: var(--line); fill: none; }
+    .bar { fill: var(--bar); } .f-ok { fill: var(--ok); } .f-warn { fill: var(--warn); } .f-bad { fill: var(--bad); }
+    .f-acc { fill: var(--accent); } .f-muted { fill: var(--muted); }
+    .ico { fill: none; stroke: var(--on); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    .icg { fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+    .ring { fill: none; stroke: var(--accent); stroke-width: 3; stroke-linecap: round; }
+  </style>
+  <rect class="desk" width="960" height="640" rx="14"/>
+  <rect class="win" x="24" y="24" width="912" height="592" rx="10"/>
+  <circle class="f-acc" cx="46" cy="43" r="7"/><circle class="win" cx="46" cy="43" r="2.2"/>
+  <text x="62" y="48" class="s">lazymkv</text>
+  <path class="icg" d="M826 43h9M866 39h8v8h-8zM906 39l8 8m0-8l-8 8"/>
+  <text x="56" y="104" class="h1">Six things before your first disc</text>
+  <text x="56" y="130" class="m">Do them in any order. lazymkv takes discs once every row is green.</text>
+  <rect class="card" x="56" y="152" width="848" height="60" rx="8"/>
+  <circle class="f-ok" cx="84" cy="182" r="10"/>
+  <path class="ico" d="M80 182l3 3 5-6"/>
+  <text x="110" y="178" class="b">MakeMKV</text>
+  <text x="110" y="198" class="s m">Version 2.1.0, with a working key.</text>
+  <rect class="card" x="796" y="165" width="92" height="34" rx="6"/>
+  <text x="842.0" y="187.0" class="mid">Change</text>
+  <rect class="card" x="56" y="222" width="848" height="60" rx="8"/>
+  <circle class="f-bad" cx="84" cy="252" r="10"/>
+  <path class="ico" d="M81 249l6 6m0-6l-6 6"/>
+  <text x="110" y="248" class="b">Folders</text>
+  <text x="110" y="268" class="s bad">TV shows: homeserver asks for a user name and a password.</text>
+  <rect class="f-acc" x="796" y="235" width="92" height="34" rx="6"/>
+  <text x="842.0" y="257.0" class="mid on b">Fix</text>
+  <rect class="card" x="56" y="292" width="848" height="60" rx="8"/>
+  <circle class="bar" cx="84" cy="322" r="10"/>
+  <text x="84" y="326" class="mid xs m">3</text>
+  <text x="110" y="318" class="b">Film names</text>
+  <text x="110" y="338" class="s m">Not done yet. Needs a free account at TMDb.</text>
+  <rect class="card" x="796" y="305" width="92" height="34" rx="6"/>
+  <text x="842.0" y="327.0" class="mid">Set up</text>
+  <rect class="card" x="56" y="362" width="848" height="60" rx="8"/>
+  <circle class="bar" cx="84" cy="392" r="10"/>
+  <text x="84" y="396" class="mid xs m">4</text>
+  <text x="110" y="388" class="b">What to keep</text>
+  <text x="110" y="408" class="s m">Not done yet. Languages, commentaries, extras.</text>
+  <rect class="card" x="796" y="375" width="92" height="34" rx="6"/>
+  <text x="842.0" y="397.0" class="mid">Choose</text>
+  <rect class="card" x="56" y="432" width="848" height="60" rx="8"/>
+  <circle class="bar" cx="84" cy="462" r="10"/>
+  <text x="84" y="466" class="mid xs m">5</text>
+  <text x="110" y="458" class="b">Messages</text>
+  <text x="110" y="478" class="s m">Not done yet. How lazymkv tells you a film is ready.</text>
+  <rect class="card" x="796" y="445" width="92" height="34" rx="6"/>
+  <text x="842.0" y="467.0" class="mid">Set up</text>
+  <rect class="card" x="56" y="502" width="848" height="60" rx="8"/>
+  <circle class="bar" cx="84" cy="532" r="10"/>
+  <text x="84" y="536" class="mid xs m">6</text>
+  <text x="110" y="528" class="b">Last check</text>
+  <text x="110" y="548" class="s m">Runs when the rows above are done.</text>
+</svg>
