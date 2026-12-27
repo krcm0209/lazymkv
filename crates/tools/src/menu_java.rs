@@ -163,12 +163,14 @@ fn is_named(folder: &Path, name: &str) -> bool {
     folder.file_name().is_some_and(|own| own.eq_ignore_ascii_case(name))
 }
 
-/// Whether the user can write a file or folder that decides which Java `home` is: the home, the folder of its virtual
-/// machine and that file, and the `release` file that says its version with the folder it is in.
+/// Whether the user can write a file or folder that decides which Java `home` is: the home, its `bin` (the driver's
+/// library path), the folder of its virtual machine and that file, and the `release` file that says its version with
+/// the folder it is in.
 fn home_writable(host: &dyn Host, home: &Home) -> bool {
     let jvm = jvm(&home.path);
-    let server = jvm.parent().unwrap_or(&home.path);
-    if [home.path.as_path(), server, &jvm].into_iter().any(|path| host.user_writable(path)) {
+    let bin = home.path.join("bin");
+    let server = bin.join("server");
+    if [&home.path, &bin, &server, &jvm].into_iter().any(|path| host.user_writable(path)) {
         return true;
     }
     stated_version(home)
@@ -483,7 +485,7 @@ mod tests {
             assert_eq!(alone, Err(NoJava::None), "{writable:?}");
         };
         let server = jre.join("bin").join("server");
-        for writable in [jre.clone(), server, jvm(&jre), top.clone(), top.join("release")] {
+        for writable in [jre.clone(), jre.join("bin"), server, jvm(&jre), top.clone(), top.join("release")] {
             passed_over(writable);
         }
         // A `release` in the home itself is judged as the kit's is, and the kit's folder then says nothing.
