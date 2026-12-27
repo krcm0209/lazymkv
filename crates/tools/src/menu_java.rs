@@ -1,7 +1,6 @@
 //! Finds the Java 8 that plays a disc's menu in agent mode (MR3-R7). The engine runs with raised rights, so nothing is
 //! started: a Java is judged by its files alone. The ripping program's Java check is another one (`find_tool`).
 
-use std::env::consts::EXE_SUFFIX;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -11,9 +10,8 @@ use lazymkv_core::job::Tool;
 use lazymkv_core::settings::Settings;
 use lazymkv_platform::{read_plain, Host};
 
-use crate::lookup::{exe_name, Found};
+use crate::lookup::{exe_name, find_tool, Found};
 use crate::menu_run::places::real_path;
-use crate::record::with_suffix;
 
 /// The registry key, below `HKEY_LOCAL_MACHINE`, of an installed Java 8 runtime.
 pub const JRE_KEY: &str = r"SOFTWARE\JavaSoft\Java Runtime Environment\1.8";
@@ -66,9 +64,18 @@ impl NoJava {
     }
 }
 
+/// A Java home, as it was found.
+struct Home {
+    /// The folder that holds the virtual machine.
+    path: PathBuf,
+    /// The kit's top folder, when the home is a kit's `jre` folder. Told from the folder's spelling, since the `jre`
+    /// of a kit may be a link to elsewhere.
+    kit: Option<PathBuf>,
+}
+
 /// Finds the Java 8 that plays the menus (MR3-R7). A Java named in `tool_paths.java` is the only candidate. Otherwise
 /// the candidates are the registry's runtime, the registry's kit and every `PATH` folder named `bin` that holds the
-/// Java program, where the user can write neither the folder nor the program. Of those that pass, the one with the
+/// Java program, where the user can write nothing that decides which Java runs. Of those that pass, the one with the
 /// highest update number is taken, the earlier one of two equal ones. When none passes, the first candidate's reason
 /// comes back.
 pub fn find_menu_java(
@@ -77,25 +84,30 @@ pub fn find_menu_java(
     path_var: Option<&OsStr>,
     registry: &dyn Fn(&str, &str) -> Option<String>,
 ) -> Result<MenuJava, NoJava> {
-    if let Some(named) = settings.tool_paths.java.as_deref().filter(|named| !named.trim().is_empty()) {
-        return named_java(named);
+    if settings.tool_paths.java.as_deref().is_some_and(|named| !named.trim().is_empty()) {
+        // A named program is all `find_tool` looks at, so it reaches no other source.
+        let program = find_tool(Tool::Java, settings, None, host, None).map(|location| location.path);
+        return named_java(program.filter(|program| program.is_file()).ok_or(NoJava::None)?);
     }
     let registered = [JRE_KEY, JDK_KEY]
         .into_iter()
         .filter_map(|key| registry(key, HOME_VALUE))
         .map(PathBuf::from)
         .filter(|folder| folder.is_absolute())
-        .filter_map(|folder| home_in(&folder))
+        .filter_map(|folder| home_in(&folder).and_then(real_home))
         .map(|home| (home, Found::InstallFolder));
     let on_path = path_var
         .into_iter()
         .flat_map(std::env::split_paths)
         .filter(|folder| folder.is_absolute())
+        // The folder behind any link is judged, since that is what is handed on.
+        .filter_map(|folder| real_path(&folder).ok())
         .filter(|folder| {
             let program = folder.join(exe_name(Tool::Java));
             program.is_file() && !host.user_writable(folder) && !host.user_writable(&program)
         })
-        .filter_map(|folder| home_of_bin(&folder))
+        .filter_map(|folder| home_of_bin(&folder).and_then(real_home))
+        .filter(|home| !home_writable(host, home))
         .map(|home| (home, Found::Path));
 
     let mut best: Option<MenuJava> = None;
@@ -114,68 +126,91 @@ pub fn find_menu_java(
     best.ok_or_else(|| first_refusal.unwrap_or(NoJava::None))
 }
 
-/// The Java whose program `tool_paths.java` names, taken as `find_tool` takes a named program.
-fn named_java(named: &str) -> Result<MenuJava, NoJava> {
-    let mut program = PathBuf::from(named);
-    if !program.is_file() && !EXE_SUFFIX.is_empty() {
-        program = with_suffix(&program, EXE_SUFFIX);
-    }
-    if !program.is_file() {
-        return Err(NoJava::None);
-    }
+/// The Java whose program `tool_paths.java` names.
+fn named_java(program: PathBuf) -> Result<MenuJava, NoJava> {
     // A program that stands in no Java home has no version to say.
-    let home = program.parent().and_then(home_of_bin).ok_or(NoJava::NoVersion)?;
+    let mut home = program.parent().and_then(home_of_bin).ok_or(NoJava::NoVersion)?;
+    // A named Java whose home cannot be made a real path goes on as spelled: the engine's next check makes it real
+    // again and has the words for what is wrong with it.
+    if let Ok(real) = real_path(&home.path) {
+        home.path = real;
+    }
     judge(home, Found::Settings)
 }
 
 /// The home of the Java whose programs are in `folder`, when `folder` is named `bin`.
-fn home_of_bin(folder: &Path) -> Option<PathBuf> {
-    let named_bin = folder.file_name().is_some_and(|name| name.eq_ignore_ascii_case("bin"));
-    folder.parent().filter(|_| named_bin).and_then(home_in)
+fn home_of_bin(folder: &Path) -> Option<Home> {
+    folder.parent().filter(|_| is_named(folder, "bin")).and_then(home_in)
 }
 
-/// The real path of the Java home at `folder`: `folder` itself when it holds the virtual machine, else its `jre`
-/// folder when that one does, as in a development kit.
-fn home_in(folder: &Path) -> Option<PathBuf> {
-    let home = [folder.to_path_buf(), folder.join("jre")].into_iter().find(|home| jvm(home).is_file())?;
-    real_path(&home).ok()
+/// The Java home at `folder`: `folder` itself when it holds the virtual machine, else its `jre` folder when that one
+/// does, as in a development kit.
+fn home_in(folder: &Path) -> Option<Home> {
+    if jvm(folder).is_file() {
+        let kit = folder.parent().filter(|_| is_named(folder, "jre")).map(Path::to_path_buf);
+        return Some(Home { path: folder.to_path_buf(), kit });
+    }
+    let jre = folder.join("jre");
+    jvm(&jre).is_file().then(|| Home { path: jre, kit: Some(folder.to_path_buf()) })
+}
+
+/// `home` with its folder made a real path; `None` when it cannot be.
+fn real_home(home: Home) -> Option<Home> {
+    Some(Home { path: real_path(&home.path).ok()?, ..home })
+}
+
+fn is_named(folder: &Path, name: &str) -> bool {
+    folder.file_name().is_some_and(|own| own.eq_ignore_ascii_case(name))
+}
+
+/// Whether the user can write a file or folder that decides which Java `home` is: the home, the folder of its virtual
+/// machine and that file, and the `release` file that says its version with the folder it is in.
+fn home_writable(host: &dyn Host, home: &Home) -> bool {
+    let jvm = jvm(&home.path);
+    let server = jvm.parent().unwrap_or(&home.path);
+    if [home.path.as_path(), server, &jvm].into_iter().any(|path| host.user_writable(path)) {
+        return true;
+    }
+    stated_version(home)
+        .is_some_and(|(folder, _)| host.user_writable(folder) || host.user_writable(&folder.join("release")))
 }
 
 fn jvm(home: &Path) -> PathBuf {
     home.join("bin").join("server").join("jvm.dll")
 }
 
-/// Judges the Java home at `home`: its version first, then whether it is 64-bit.
-fn judge(home: PathBuf, found: Found) -> Result<MenuJava, NoJava> {
-    let version = match stated_version(&home) {
+/// Judges the Java home `home`: its version first, then whether it is 64-bit.
+fn judge(home: Home, found: Found) -> Result<MenuJava, NoJava> {
+    let version = match stated_version(&home).map(|(_, version)| version) {
         Some(version) if !version.starts_with("1.8.") => return Err(NoJava::Other(printable(&version))),
         Some(version) if version.len() > "1.8.".len() && version == printable(&version) => version,
         // The registry's key says `1.8` of its own installation.
         None if found == Found::InstallFolder => "1.8".to_string(),
         _ => return Err(NoJava::NoVersion),
     };
-    if !is_64_bit(&jvm(&home)).unwrap_or(false) {
+    // A virtual machine whose header cannot be read is reported as not 64-bit.
+    if !is_64_bit(&jvm(&home.path)).unwrap_or(false) {
         return Err(NoJava::NotSixtyFour);
     }
-    Ok(MenuJava { home, version, found })
+    Ok(MenuJava { home: home.path, version, found })
 }
 
-/// What the `release` file says the version is: the one in `home`, else the one in the kit's top folder when `home` is
-/// a kit's `jre` folder.
-fn stated_version(home: &Path) -> Option<String> {
-    let in_a_kit = home.file_name().is_some_and(|name| name.eq_ignore_ascii_case("jre"));
-    let kit = home.parent().filter(|_| in_a_kit);
-    std::iter::once(home).chain(kit).find_map(release_version)
+/// What a `release` file says the version of `home` is, and the folder of that file: the home's own, else the one in
+/// the kit's top folder.
+fn stated_version(home: &Home) -> Option<(&Path, String)> {
+    std::iter::once(home.path.as_path())
+        .chain(home.kit.as_deref())
+        .find_map(|folder| release_version(folder).map(|version| (folder, version)))
 }
 
 /// The `JAVA_VERSION` of `folder`'s `release` file, without its quotes; `None` when the file cannot be read as a plain
-/// file of at most 64 KiB or says no version.
+/// file of at most 64 KiB or says no version. `1.8` alone is no version: it names no release of Java 8.
 fn release_version(folder: &Path) -> Option<String> {
     let bytes = read_plain(&folder.join("release"), RELEASE_MAX).ok()?;
     let text = String::from_utf8_lossy(&bytes);
     let value = text.lines().find_map(|line| line.strip_prefix("JAVA_VERSION="))?;
     let value = value.trim().trim_matches('"');
-    (!printable(value).is_empty()).then(|| value.to_string())
+    (!printable(value).is_empty() && value != "1.8").then(|| value.to_string())
 }
 
 /// The printable ASCII characters of `version`, at most 32.
@@ -206,7 +241,7 @@ fn is_64_bit(path: &Path) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::temp_dir;
+    use crate::testutil::{link_dir, temp_dir};
     use lazymkv_core::settings::ToolPaths;
     use std::fs;
 
@@ -422,7 +457,7 @@ mod tests {
 
     #[test]
     fn a_path_folder_the_user_can_write_is_skipped() {
-        let root = temp_dir("menu-java-writable");
+        let root = real_path(&temp_dir("menu-java-writable")).unwrap();
         let home = runtime(&root, "jre8", Some("1.8.0_471"));
         let bin = home.join("bin");
         for writable in [bin.clone(), bin.join(exe_name(Tool::Java))] {
@@ -430,6 +465,99 @@ mod tests {
             assert_eq!(found, Err(NoJava::None));
         }
         assert_eq!(find(&Settings::default(), &[], &[bin]), java(&home, "1.8.0_471", Found::Path));
+    }
+
+    /// What decides which Java runs is judged too, not the `PATH` folder and its program alone.
+    #[test]
+    fn a_path_candidate_with_a_writable_home_is_skipped() {
+        let root = real_path(&temp_dir("menu-java-writable-home")).unwrap();
+        let top = kit(&root, "jdk-8", "1.8.0_514");
+        let jre = top.join("jre");
+        let other = runtime(&root, "jre8", Some("1.8.0_471"));
+        let both = [top.join("bin"), other.join("bin")];
+        let passed_over = |writable: PathBuf| {
+            let host = TestHost(vec![writable.clone()]);
+            let found = find_judged(&Settings::default(), &host, &[], &both);
+            assert_eq!(found, java(&other, "1.8.0_471", Found::Path), "{writable:?}");
+            let alone = find_judged(&Settings::default(), &host, &[], &both[..1]);
+            assert_eq!(alone, Err(NoJava::None), "{writable:?}");
+        };
+        let server = jre.join("bin").join("server");
+        for writable in [jre.clone(), server, jvm(&jre), top.clone(), top.join("release")] {
+            passed_over(writable);
+        }
+        // A `release` in the home itself is judged as the kit's is, and the kit's folder then says nothing.
+        put_release(&jre, "1.8.0_514");
+        passed_over(jre.join("release"));
+        let found = find_judged(&Settings::default(), &TestHost(vec![top.clone()]), &[], &both[..1]);
+        assert_eq!(found, java(&jre, "1.8.0_514", Found::Path));
+        // The registry's keys and the setting are not judged.
+        let host = TestHost(vec![jre.clone(), jvm(&jre)]);
+        let found = find_judged(&Settings::default(), &host, &[(JDK_KEY, &top)], &[]);
+        assert_eq!(found, java(&jre, "1.8.0_514", Found::InstallFolder));
+        let found = find_judged(&named(&top.join("bin").join(exe_name(Tool::Java))), &host, &[], &[]);
+        assert_eq!(found, java(&jre, "1.8.0_514", Found::Settings));
+    }
+
+    #[test]
+    fn a_path_folder_is_judged_as_the_folder_behind_its_links() {
+        let root = real_path(&temp_dir("menu-java-linked-bin")).unwrap();
+        let home = runtime(&root, "jre8", Some("1.8.0_471"));
+        let link = root.join("shortcut");
+        if !link_dir(&home.join("bin"), &link) {
+            return;
+        }
+        let on_path = [link];
+        assert_eq!(find(&Settings::default(), &[], &on_path), java(&home, "1.8.0_471", Found::Path));
+        let host = TestHost(vec![home.join("bin")]);
+        assert_eq!(find_judged(&Settings::default(), &host, &[], &on_path), Err(NoJava::None));
+    }
+
+    #[test]
+    fn a_kit_whose_jre_is_a_link_still_says_its_version() {
+        let root = real_path(&temp_dir("menu-java-linked-jre")).unwrap();
+        let elsewhere = root.join("elsewhere").join("runtime");
+        put_jvm(&elsewhere, X64);
+        put_program(&elsewhere);
+        let top = root.join("jdk-8");
+        put_program(&top);
+        put_release(&top, "1.8.0_514");
+        if !link_dir(&elsewhere, &top.join("jre")) {
+            return;
+        }
+        let found = find(&Settings::default(), &[], &[top.join("bin")]);
+        assert_eq!(found, java(&elsewhere, "1.8.0_514", Found::Path));
+        let program = top.join("jre").join("bin").join(exe_name(Tool::Java));
+        assert_eq!(find(&named(&program), &[], &[]), java(&elsewhere, "1.8.0_514", Found::Settings));
+    }
+
+    #[test]
+    fn a_release_that_says_only_1_8_says_no_version() {
+        let root = temp_dir("menu-java-bare-version");
+        let home = runtime(&root, "jre8", Some("1.8"));
+        let program = home.join("bin").join(exe_name(Tool::Java));
+        assert_eq!(find(&named(&program), &[], &[]), Err(NoJava::NoVersion));
+        let found = find(&Settings::default(), &[(JRE_KEY, &home)], &[]);
+        assert_eq!(found, java(&home, "1.8", Found::InstallFolder));
+    }
+
+    #[test]
+    fn a_registry_candidate_that_fails_does_not_hide_one_on_path() {
+        let root = temp_dir("menu-java-registry-fails");
+        let small = runtime(&root, "small", Some("1.8.0_471"));
+        put_jvm(&small, X86);
+        let good = runtime(&root, "good", Some("1.8.0_100"));
+        let found = find(&Settings::default(), &[(JRE_KEY, &small)], &[good.join("bin")]);
+        assert_eq!(found, java(&good, "1.8.0_100", Found::Path));
+    }
+
+    #[test]
+    fn of_two_registry_keys_with_one_update_the_runtimes_wins() {
+        let root = temp_dir("menu-java-two-keys");
+        let jre = runtime(&root, "jre1.8.0_471", Some("1.8.0_471"));
+        let top = kit(&root, "jdk1.8.0_471", "1.8.0_471");
+        let found = find(&Settings::default(), &[(JDK_KEY, &top), (JRE_KEY, &jre)], &[]);
+        assert_eq!(found, java(&jre, "1.8.0_471", Found::InstallFolder));
     }
 
     #[test]
