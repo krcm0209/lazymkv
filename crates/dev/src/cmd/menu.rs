@@ -1,8 +1,10 @@
 //! `lazymkv-dev menu show <map> | check <map> --scan <scan> [--evidence DIR] | off <map> | publish <map> --to ROOT |
 //! keep ROOT --out DIR | build INPUTS --out DIR | tree JOB --out DIR | replay MAP --runtime FILE --disc NAME --job NAME
-//! [--runs N] [--only ID] [--apply] | bind explorer|checker DIR --runtime FILE --disc NAME --job NAME --work DIR
-//! [--program FILE] [--folder NAME] [--cap N] [--maxsec N] [--map DIR --ids ID,ID,...] | run RUN --runtime FILE
-//! --disc NAME --job NAME --agent FILE [--slug NAME] [--keep-sessions] ... | user-start PROGRAM [ARG...]` (`keep` runs
+//! [--runs N] [--only ID] [--apply] [--launcher FILE --menu-work DIR --java-home DIR] | bind explorer|checker DIR
+//! --runtime FILE --disc NAME --job NAME --work DIR [--program FILE] [--folder NAME] [--cap N] [--maxsec N]
+//! [--map DIR --ids ID,ID,...] [--launcher FILE --menu-work DIR --java-home DIR] | run RUN --runtime FILE
+//! --disc NAME --job NAME --agent FILE [--slug NAME] [--keep-sessions] ... [--launcher FILE --menu-work DIR
+//! --java-home DIR] | user-start PROGRAM [ARG...]` (`keep` runs
 //! a rip job's copy of the Java menu's files on any folder, see `run_keep`; `build` makes a map folder from stored
 //! answers and sessions, see `run_build`; `tree` makes a playable disc tree from a job's kept files, `replay` plays a
 //! map's scripts again and `bind` binds a role of the agent's command, see `menu_run.rs`; `run` runs one disc with
@@ -948,6 +950,7 @@ mod tests {
     use lazymkv_platform::StdProcessGuard;
     use lazymkv_tools::menu_run::briefs::{brief, BriefRole};
     use lazymkv_tools::menu_run::command::{main_with, read_state, Role, StateView, CHECK_RUNS_DEFAULT, STATE_FILE};
+    use lazymkv_tools::menu_run::places::real_path;
 
     /// The made-up map's `disc.disc_id_sha1`.
     const FIXTURE_ID: &str = "0123456789ABCDEF0123456789ABCDEF01234567";
@@ -1691,7 +1694,8 @@ mod tests {
         let tmp = Scratch::new("menu-run-usage");
         let usage = "usage: lazymkv-dev menu run [-h] RUN --runtime FILE --disc NAME --job NAME --agent FILE \
                      [--slug NAME] [--disc-id SHA1] [--listing-sig SIG] [--region R] [--country C] [--menu-lang L] \
-                     [--audio-lang L] [--pg-lang L] [--program FILE] [--worker FILE] [--keep-sessions]\n";
+                     [--audio-lang L] [--pg-lang L] [--program FILE] [--worker FILE] [--keep-sessions] \
+                     [--launcher FILE --menu-work DIR --java-home DIR]\n";
         let (code, out, err) = menu_run(&tmp, &["run", "r", "--runtime", "x", "--disc", "d", "--job", "j"]);
         assert_eq!((code, out.as_str()), (2, ""));
         assert_eq!(err, format!("{usage}lazymkv-dev menu run: error: the following arguments are required: --agent\n"));
@@ -2310,7 +2314,7 @@ mod tests {
     fn menu_replay_missing_and_bad_arguments_are_usage_errors_and_help_prints_its_usage() {
         let tmp = Scratch::new("menu-replay-usage");
         let usage = "usage: lazymkv-dev menu replay [-h] MAP --runtime FILE --disc NAME --job NAME [--runs N] \
-                     [--only ID] [--apply]\n";
+                     [--only ID] [--apply] [--launcher FILE --menu-work DIR --java-home DIR]\n";
         let (code, out, err) = menu_run(&tmp, &["replay", "map", "--disc", "d01", "--job", "job"]);
         assert_eq!((code, out.as_str()), (2, ""));
         let missing = "lazymkv-dev menu replay: error: the following arguments are required: --runtime\n";
@@ -2338,6 +2342,138 @@ mod tests {
         let (code, out, err) = menu_run(&tmp, &args);
         assert_eq!((code, err.as_str()), (1, ""));
         assert!(out.starts_with("REPLAY failed") && out.ends_with('\n') && out.lines().count() == 1, "{out}");
+    }
+
+    // ---- menu replay, bind and run: the three options of a runtime file of the second form.
+
+    const PLACE_OPTIONS: [&str; 6] = ["--launcher", "launch", "--menu-work", "menu work", "--java-home", "java"];
+
+    /// The arguments of each of the three verbs up to its own required ones, with the runtime file `runtime.json`.
+    fn verb_args() -> [(&'static str, Vec<&'static str>); 3] {
+        let mut bind = vec!["bind", "explorer", "cmd"];
+        bind.extend(BIND_FLAGS);
+        [
+            ("replay", vec!["replay", MAP_DIR, "--runtime", "runtime.json", "--disc", "d01", "--job", "job"]),
+            ("bind", bind),
+            ("run", vec!["run", "r", "--runtime", "runtime.json", "--disc", "d01", "--job", "job", "--agent", "a.json"]),
+        ]
+    }
+
+    /// The one line the verb `verb` ends with when it refuses for `reason`.
+    fn verb_refusal(verb: &str, reason: &str) -> String {
+        match verb {
+            "replay" => format!("REPLAY failed: {reason}\n"),
+            "bind" => format!("BIND failed: {reason}\n"),
+            _ => format!("RUN failed stage=prepare reason={}\n", reason.replace(' ', "-")),
+        }
+    }
+
+    /// `bind_world` with what each of the three verbs reads before it looks at its places.
+    fn places_world(tag: &str, runtime: &Value) -> Scratch {
+        let tmp = bind_world(tag);
+        tmp.write("runtime.json", runtime.to_string());
+        tmp.write("a.json", r#"["made-up-agent", "{brief}"]"#);
+        tmp
+    }
+
+    fn made_up_v1(tmp: &Scratch) -> Value {
+        let hash = "0".repeat(64);
+        json!({
+            "form": "lazymkv menu runtime v1", "root": tmp.0.join("rt").to_string_lossy(), "launcher": "bin/l",
+            "result": "exit-code", "launcher_options": [], "driver": "bin/d",
+            "files": {"bin/l": hash, "bin/d": hash},
+        })
+    }
+
+    fn made_up_v2() -> Value {
+        json!({
+            "form": "lazymkv menu runtime v2", "result": "last-line", "driver": "menu-drive.exe",
+            "libbluray": "1.5.0", "files": {"menu-drive.exe": "0".repeat(64)},
+        })
+    }
+
+    #[test]
+    fn the_three_options_go_together() {
+        // No file of the verb exists here: the fault is found before any is read.
+        let tmp = Scratch::new("menu-places-together");
+        for (verb, args) in verb_args() {
+            for some in [&PLACE_OPTIONS[..2], &PLACE_OPTIONS[2..4], &PLACE_OPTIONS[4..], &PLACE_OPTIONS[..4]] {
+                let mut args = args.clone();
+                args.extend(some);
+                let (code, out, err) = menu_run(&tmp, &args);
+                assert_eq!((code, out.as_str()), (2, ""), "{verb} {some:?}: {err}");
+                assert!(err.starts_with(&format!("usage: lazymkv-dev menu {verb} [-h] ")), "{err}");
+                let message = "error: --launcher, --menu-work and --java-home go together\n";
+                assert!(err.ends_with(&format!("lazymkv-dev menu {verb}: {message}")), "{verb} {some:?}: {err}");
+            }
+            let mut args = args.clone();
+            args.push("--java-home");
+            let (code, _, err) = menu_run(&tmp, &args);
+            assert_eq!(code, 2);
+            assert!(err.ends_with("error: argument --java-home: expected one argument\n"), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_v1_file_refuses_them() {
+        let tmp = places_world("menu-places-v1", &json!({}));
+        tmp.write("runtime.json", made_up_v1(&tmp).to_string());
+        for (verb, mut args) in verb_args() {
+            args.extend(PLACE_OPTIONS);
+            let (code, out, err) = menu_run(&tmp, &args);
+            let reason = "a runtime file of the first form names its own launcher";
+            assert_eq!((code, out, err.as_str()), (1, verb_refusal(verb, reason), ""), "{verb}");
+        }
+        assert!(!tmp.0.join("cmd").exists() && !tmp.0.join("work").exists() && !tmp.0.join("r").exists());
+    }
+
+    #[test]
+    fn a_v2_file_without_them_is_refused_in_the_files_own_words() {
+        let tmp = places_world("menu-places-none", &made_up_v2());
+        for (verb, args) in verb_args() {
+            let (code, out, err) = menu_run(&tmp, &args);
+            let reason = "the runtime file needs a launcher, a work folder and Java's folder";
+            assert_eq!((code, out, err.as_str()), (1, verb_refusal(verb, reason), ""), "{verb}");
+        }
+        assert!(!tmp.0.join("cmd").exists() && !tmp.0.join("work").exists() && !tmp.0.join("r").exists());
+    }
+
+    #[test]
+    fn a_menu_work_folder_or_a_java_home_that_cannot_be_read_is_refused() {
+        let tmp = places_world("menu-places-unreal", &made_up_v2());
+        let work = "the menu work folder cannot be used: its path cannot be read";
+        let java = "Java's folder cannot be used: its path cannot be read";
+        for (there, reason) in [("java", work), ("menu work", java)] {
+            fs::create_dir(tmp.0.join(there)).unwrap();
+            for (verb, mut args) in verb_args() {
+                args.extend(PLACE_OPTIONS);
+                let (code, out, err) = menu_run(&tmp, &args);
+                assert_eq!((code, out, err.as_str()), (1, verb_refusal(verb, reason), ""), "{verb}");
+            }
+            fs::remove_dir(tmp.0.join(there)).unwrap();
+        }
+    }
+
+    #[test]
+    fn bind_hands_the_places_on_as_real_paths() {
+        let tmp = places_world("menu-places-bind", &made_up_v2());
+        for folder in ["menu work/disc/d01", "java"] {
+            fs::create_dir_all(tmp.0.join(folder)).unwrap();
+        }
+        // In a folder of its own: the programs' folder is the runtime file's, and the agent's work folder is beside it.
+        tmp.write("rel/runtime.json", made_up_v2().to_string());
+        // A `..` in what is given: the folders are made real, the launcher is only made absolute.
+        let more = ["--launcher", "launch", "--menu-work", "java/../menu work", "--java-home", "menu work/../java"];
+        let mut args = vec!["bind", "explorer", "cmd", "--runtime", "rel/runtime.json"];
+        args.extend(&BIND_FLAGS[2..]);
+        args.extend(more);
+        let (code, out, err) = menu_run(&tmp, &args);
+        assert_eq!((code, out.as_str(), err.as_str()), (0, "BIND ok\n", ""));
+        let state: Value = serde_json::from_slice(&fs::read(tmp.0.join("cmd").join(STATE_FILE)).unwrap()).unwrap();
+        let real = |name: &str| json!(real_path(&tmp.0.join(name)).unwrap().to_string_lossy());
+        assert_eq!(state["launcher"], json!(tmp.0.join("launch").to_string_lossy()));
+        assert_eq!(state["menu_work"], real("menu work"));
+        assert_eq!(state["java_home"], real("java"));
     }
 
     // ---- menu bind (agent mode step 4, pull request 2, Task 8): the verb over made-up files.
@@ -2579,7 +2715,7 @@ mod tests {
         let tmp = bind_world("menu-bind-usage");
         let usage = "usage: lazymkv-dev menu bind [-h] {explorer,checker} DIR --runtime FILE --disc NAME --job NAME \
                      --work DIR [--program FILE] [--folder NAME] [--cap N] [--maxsec N] [--map DIR] \
-                     [--ids ID,ID,...]\n";
+                     [--ids ID,ID,...] [--launcher FILE --menu-work DIR --java-home DIR]\n";
         let (code, out, err) = menu_run(&tmp, &["bind"]);
         assert_eq!((code, out.as_str()), (2, ""));
         let missing = "the following arguments are required: ROLE, DIR, --runtime, --disc, --job, --work";

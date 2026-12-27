@@ -67,6 +67,16 @@ pub enum Station {
     Joined,
 }
 
+impl Station {
+    /// The launcher's word for the station.
+    pub fn word(self) -> &'static str {
+        match self {
+            Station::New => "new",
+            Station::Joined => "joined",
+        }
+    }
+}
+
 /// The Windows launcher's last line, read (ST-6, MR3-R13). `left` is 0 and `seconds` is 0.0 when the line does not
 /// carry them; every other word the line does not carry, or whose value is not plain, is `None` or false.
 #[derive(Clone, Debug, PartialEq)]

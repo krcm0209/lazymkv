@@ -1,6 +1,7 @@
 //! `lazymkv-dev menu run RUN --runtime FILE --disc NAME --job NAME --agent FILE [--slug NAME] [--disc-id SHA1]
 //! [--listing-sig SIG] [--region R] [--country C] [--menu-lang L] [--audio-lang L] [--pg-lang L] [--program FILE]
-//! [--worker FILE] [--keep-sessions]` (agent mode step 5, Task 9): runs one disc with the user's own agent program
+//! [--worker FILE] [--keep-sessions] [--launcher FILE --menu-work DIR --java-home DIR]` (agent mode step 5, Task 9;
+//! the last three are `menu_run`'s): runs one disc with the user's own agent program
 //! through `lazymkv_tools::menu_agent::run::run_disc` and prints the run's `ROLE` and `STAGE` lines as they come,
 //! then one last line, `RUN ok stage=STAGE reason=WORDS` (exit 0) or `RUN failed stage=STAGE reason=WORDS` (exit 1),
 //! the reason's spaces written as dashes. An argument fault is a usage error (exit 2). An agent file that cannot be
@@ -9,6 +10,7 @@
 //! SA-19).
 
 use super::menu::{NAME, USAGE};
+use super::menu_run::{place_options, places_for, PLACE_FLAGS};
 use crate::evidence::Ctx;
 use crate::{usage_error, Args};
 use lazymkv_core::ipc::OutputStream;
@@ -29,7 +31,8 @@ use std::path::PathBuf;
 /// argparse's usage line of the verb `run`, under the command's name.
 pub(super) const RUN_USAGE: &str = "menu run [-h] RUN --runtime FILE --disc NAME --job NAME --agent FILE \
      [--slug NAME] [--disc-id SHA1] [--listing-sig SIG] [--region R] [--country C] [--menu-lang L] [--audio-lang L] \
-     [--pg-lang L] [--program FILE] [--worker FILE] [--keep-sessions]";
+     [--pg-lang L] [--program FILE] [--worker FILE] [--keep-sessions] \
+     [--launcher FILE --menu-work DIR --java-home DIR]";
 
 /// What `run -h` prints after the usage line.
 pub(super) const RUN_HELP: &str = "
@@ -63,6 +66,9 @@ optional arguments:
   --worker FILE        the text recognition worker (default: lazymkv-ocr beside lazymkv-dev); it need not exist
                        when no frame is to be read
   --keep-sessions      leave the job's session folders after their logs are copied
+  --launcher FILE, --menu-work DIR, --java-home DIR
+                       the launcher, the folder that stands for ROOT and Java's home, which a runtime file of the
+                       second form needs; all three or none, and none with a file of the first form
 
 exit status: 0 when the run ended well (last line RUN ok); 1 when it failed (last line RUN failed); 2 for an argument
 error.
@@ -184,7 +190,7 @@ fn last_line(ok: bool, stage: &str, reason: &str) -> String {
 /// `menu run RUN ...`: see the module's comment. `rest` is what follows the word `run`.
 pub(super) fn run_run(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     const VERB: &str = "menu run";
-    let mut parsed = Args::new(rest, &FLAGS);
+    let mut parsed = Args::new(rest, &[FLAGS.as_slice(), &PLACE_FLAGS].concat());
     let mut flags = Vec::new();
     for name in &FLAGS[..14] {
         match parsed.flag(name) {
@@ -193,6 +199,10 @@ pub(super) fn run_run(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mut
         }
     }
     let keep_sessions = parsed.switch("--keep-sessions");
+    let options = match place_options(&mut parsed) {
+        Ok(options) => options,
+        Err(message) => return usage_error(err, VERB, RUN_USAGE, &message),
+    };
     let words = match parsed.positionals() {
         Ok(words) => words,
         Err(message) => return usage_error(err, NAME, USAGE, &message),
@@ -241,6 +251,10 @@ pub(super) fn run_run(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mut
     };
     let run = ctx.abs(&words[0]);
     let runtime = ctx.abs(&text("--runtime", ""));
+    let places = match places_for(ctx, &runtime, options.as_ref()) {
+        Ok(places) => places,
+        Err(reason) => return finish(out, false, "prepare", &reason),
+    };
     let disc = text("--disc", "");
     let job = text("--job", "");
     let slug = text("--slug", &disc);
@@ -252,7 +266,7 @@ pub(super) fn run_run(ctx: &Ctx, rest: &[String], out: &mut dyn Write, err: &mut
     let plan = RunPlan {
         run: &run,
         runtime: &runtime,
-        places: None,
+        places: places.as_ref(),
         java_version: None,
         disc: &disc,
         job: &job,

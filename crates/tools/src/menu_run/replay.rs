@@ -16,6 +16,7 @@ use lazymkv_core::menu::Effect;
 use lazymkv_platform::{read_plain, ProcessGuard};
 use serde_json::Value;
 
+use super::launch::LastLine;
 use super::runtime::Runtime;
 use super::session::{run_session, Pictures, SessionRefused, SessionRequest};
 use super::{plain_name, Profile, SESSIONS_DIR};
@@ -61,6 +62,8 @@ pub struct RunOutcome {
     /// The effect the session's log gives, or the reason it gives none (the log's own fixed words, or `another
     /// script`).
     pub effect: Result<Effect, String>,
+    /// The launcher's whole last line, as `SessionEnd::line` has it.
+    pub line: Option<LastLine>,
 }
 
 /// The runs of one entry: its id (`play` or a choice's) and its runs in order.
@@ -205,6 +208,7 @@ pub fn replay_map(
                 } else {
                     Err("another script".to_string())
                 },
+                line: end.line,
             });
         }
         done.push(EntryRuns { id: id.clone(), runs });
