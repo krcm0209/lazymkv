@@ -123,7 +123,7 @@ fn group_of_language(language: &Language, own: Option<&Group>) -> Option<Group> 
 mod tests {
     use super::*;
     use crate::keep::{Answers, Language, SoundLanguages};
-    use crate::lang::wanted_languages;
+    use crate::lang::{wanted_languages, B_TO_T, ISO639};
     use crate::settings::Settings;
 
     fn sound(list: SoundLanguages, first: Language, original: Option<&str>) -> Languages {
@@ -215,5 +215,46 @@ mod tests {
             }
         }
         assert_eq!(own_language(&wanted_languages(Some("en"))), Some(vec!["eng".to_string()]));
+    }
+
+    #[test]
+    fn a_first_language_that_is_not_kept_shifts_no_place() {
+        let kept = sound(SoundLanguages::List(vec![Language::Own, code("eng")]), code("deu"), Some("es"));
+        assert!(!kept.contains("deu"));
+        assert_eq!(["deu", "spa", "eng"].map(|three| kept.place(three, &[])), [None, Some(0), Some(1)]);
+    }
+
+    #[test]
+    fn a_language_the_disc_does_not_list_stands_after_those_it_does() {
+        let every = sound(SoundLanguages::Every, code("deu"), Some("es"));
+        let disc = ["eng", "spa"];
+        let places = ["deu", "eng", "spa", "fra"].map(|three| every.place(three, &disc));
+        assert_eq!(places, [Some(0), Some(1), Some(2), Some(3)]);
+    }
+
+    #[test]
+    fn before_choices_holds_exactly_the_wanted_languages() {
+        let codes: Vec<&str> = ISO639
+            .iter()
+            .flat_map(|(_, three)| three.iter().copied())
+            .chain(B_TO_T.iter().flat_map(|(bibliographic, terminology)| [*bibliographic, *terminology]))
+            .chain(["en", "EN"])
+            .collect();
+        for film in ISO639.iter().map(|(two, _)| Some(*two)).chain([None, Some("xx"), Some("qq")]) {
+            let wanted = wanted_languages(film);
+            for original_language_first in [true, false] {
+                let settings = Settings { original_language_first, ..Settings::default() };
+                let kept = Languages::of_sound(&Answers::before_choices(&settings), &wanted);
+                for code in &codes {
+                    assert_eq!(kept.contains(code), wanted.contains(code), "{film:?} {original_language_first} {code}");
+                }
+                let english = usize::from(original_language_first && !wanted.original.is_empty());
+                assert_eq!(kept.place("eng", &[]), Some(english), "{film:?} {original_language_first}");
+                for code in &wanted.original {
+                    let own = usize::from(!original_language_first);
+                    assert_eq!(kept.place(code, &[]), Some(own), "{film:?} {original_language_first} {code}");
+                }
+            }
+        }
     }
 }

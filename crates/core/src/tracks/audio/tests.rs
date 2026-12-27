@@ -424,13 +424,16 @@ fn g2_compares_bit_rate_only_when_the_first_track_is_lossy_too() {
 
 #[test]
 fn the_guards_apply_whatever_prefer_most_channels_says() {
-    // `guards` takes no answer, so none can change what it does.
-    let lossy = ranked(2, AC3, 6, Some(256), None, false);
-    let lossless = ranked(1, LPCM, 2, None, Some(24), true);
-    assert_eq!(streams_of(&guards(vec![lossy, lossless])), vec![1, 2]);
-    let stereo = ranked(2, AC3, 2, Some(192), None, false);
-    let mono = ranked(1, AC3, 1, Some(192), None, true);
-    assert_eq!(streams_of(&guards(vec![stereo, mono])), vec![1, 2]);
+    // The stereo track outranks the mono one, on channels, with the setting on and off; G2 still puts the mono track,
+    // the first of its language, before it.
+    let title = title_of(&[video(), dd("eng", "1", "192 Kb/s"), dd("eng", "2", "192 Kb/s")]);
+    for prefer_most_channels in [true, false] {
+        let answers = Answers::before_choices(&Settings { prefer_most_channels, ..Settings::default() });
+        let decision = decide_audio(&title, &wanted_languages(Some("en")), &AudioFacts::default(), &answers);
+        assert_eq!(order_of(&decision), vec![1, 2]);
+        let key = |track| rank_key(track, answers.first_track);
+        assert!(key(&decision.kept[1]) < key(&decision.kept[0]), "{prefer_most_channels}");
+    }
 }
 
 /// `attrs` with one more attribute, which overrides an earlier one with the same id.
