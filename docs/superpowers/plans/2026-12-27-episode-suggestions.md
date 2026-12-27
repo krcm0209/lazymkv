@@ -3,8 +3,10 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or
 > superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** Task 1 (the counts) is done. The two rules wait for the owner's answers to "Open choices", and are built
-only after phase 4b's pull requests are merged, since those change the same files.
+**Status:** Task 1 (the counts) is done. The owner approved the plan on 2026-12-27 with the recommended answer to each
+of the nine choices ("Approve all nine"), built by subagents. The two rules are built only after phase 4b's pull
+request 3 (PU-2) is merged, since it changes the same files. Pull request krcm0209/lazymkv#93 changes `review_doc.rs`
+and `review_tv.rs` too: read both again before Task 2.
 
 **Goal:** The review sheet of a TV disc no database knows asks which episode comes first when the disc says it is a
 later one, and a DVD's play-all title is suggested as not wanted and no longer makes the disc look like a film.
@@ -31,9 +33,9 @@ decided. The measuring commands then call the same functions, and must print the
   DVDs of episodes are taken for TV today. The rule in 8.2 alone makes that 509; in 8.3's rule 3.1 as well, 534. Of 408
   film DVDs, 11 are taken for TV today and 13 would be; the two more are collections of TV episodes.
 
-## Open choices
+## The nine choices
 
-Each has a recommended answer. "Approve all" takes them all.
+The owner approved the recommended answer to each on 2026-12-27.
 
 | | Choice | Recommendation | Why, and what it costs |
 |---|---|---|---|
@@ -53,7 +55,7 @@ owner types the numbers in place of Enter.
 
 ## Global Constraints
 
-- Nothing is built before the owner's answers, nor before phase 4b's pull request 3 (PU-2) is merged. Each pull request
+- Nothing is built before phase 4b's pull request 3 (PU-2) is merged. Each pull request
   starts from the `main` that holds the one before it. Pushes, pull requests, merges, downloads and anything on the
   mini PC are asked for by name.
 - Tests first: each test is seen to fail for the stated cause before the code is written.
