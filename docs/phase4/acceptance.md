@@ -356,8 +356,8 @@ The owner accepted T45-E1 to T45-E16 as recorded on 2026-12-25, and T45-E17 to T
 
 - **T45-E1.** The comparison of a changed mapped job sends what `lazymkvctl review` sends: every title as it stands,
   one changed. Why: the sheet is the only client. If wrong: one test's payload.
-- **T45-E2.** The fault F1 is not fixed here. Why: no path of the acceptance reaches it. If wrong: a later client
-  meets a job that ends `Failed` after an accepted answer.
+- **T45-E2.** The fault F1 is not fixed here (it is fixed since 2026-12-27). Why: no path of the acceptance reaches it.
+  If wrong: a later client meets a job that ends `Failed` after an accepted answer.
 - **T45-E3.** A title whose answered episode equals the plan's keeps the plan's episode name (F2). Why: the change of
   one episode should move one file. If wrong: one small commit to take out. Narrowed after the owner's answer to the
   same show only (T45-E19).
@@ -411,9 +411,9 @@ The owner accepted T45-E1 to T45-E16 as recorded on 2026-12-25, and T45-E17 to T
 
 ## Findings, with the owner's rulings
 
-Four of these are faults of lazymkv that are fixed in this pull request (F2, F4, F11, F12). One is a fault left open
-(F1). One was read in the code and not tested in this pull request; a test then showed it, and it is fixed (F16). The
-others are observations.
+Four of these are faults of lazymkv that are fixed in this pull request (F2, F4, F11, F12). One is a fault that this
+pull request left open (F1); it is fixed since 2026-12-27. One was read in the code and not tested in this pull request;
+a test then showed it, and it is fixed (F16). The others are observations.
 
 The owner ruled on F1 to F15 on 2026-12-25, in four answers: "Accept all four (Recommended)" for the four fixes,
 "All six (Recommended)" for six later changes (F1, F6, F8, F9, F14 and F15), and "Leave all five (Recommended)" for
@@ -427,6 +427,16 @@ on 2026-12-27. Nothing of the later work is built in this pull request.
   have the engine refuse or complete such a request before another client exists, or leave it. Recommended: fix it
   before phase 5's app sends its first answer. The owner's ruling (2026-12-25, "All six (Recommended)"): later work, to
   be done before phase 5's app sends its first answer.
+
+  Fixed on 2026-12-27, with its tests first: the engine completes such a request. The cause was one missing step. An
+  approval and a `refinalise` pass the same check, which accepts a show's answers that leave out a title whose line
+  stands (T43-R11, T43-E55), and an approval then names every such title as it stands before it saves. A `refinalise`
+  saved the answers as they were sent. It now goes through the approval's own function (`named_answers`). Why complete
+  and not refuse: the check already says that these answers are enough, a title whose numbers a database gave needs no
+  word from the owner, and one request then means the same before and after filing. What cannot be completed is refused
+  as before, and nothing is saved: a show's title whose line is a suggestion or empty (sentence 20), and a film's sheet
+  with a title left out (T34-R8, sentence 14). The requests that carry title answers are `approve` at the gate,
+  `approve` after a copy (a title left out is not wanted, T44-R19) and `refinalise`; a test pins each.
 - **F2. A change after filing renamed files the owner had not changed (T45-E3, T45-E6; fixed, `dfbc7841`).** Seen on
   stand-ins: on a mapped job, changing one episode's number made every other file lose the name TheDiscDB gave it. A
   two-episode file lost its name, and a one-episode file took TMDb's. Why it matters: a small correction renamed good
@@ -649,21 +659,20 @@ commit"), kept two levels above any job folder. It is not pushed without the own
 
 ## What is left for later
 
-Since 2026-12-27 the main design gives these a place (its section 16): F1 (PU-9) and the real libraries (PU-7) in phase
-5a, F8 in the review screen of phase 5b, F9 and F15 in phase 6 (PU-13, PU-14). F16 has its own fix,
-[krcm0209/lazymkv#85](https://github.com/krcm0209/lazymkv/pull/85). F6 is built since 2026-12-27; F14 stays without a
-phase.
+Since 2026-12-27 the main design gives these a place (its section 16): the real libraries (PU-7) in phase 5a, F8 in the
+review screen of phase 5b, F9 and F15 in phase 6 (PU-13, PU-14). F16 has its own fix,
+[krcm0209/lazymkv#85](https://github.com/krcm0209/lazymkv/pull/85). F1 (PU-9) is fixed and F6 is built since 2026-12-27;
+F14 stays without a phase.
 
 - **The real libraries** (design Y4-2), with LIB-7's question about folder names. Phase 4 files into the test library.
-- **Phase 5:** the desktop app and start at sign-in, with the app's review screen over the same document. F1 is best
-  fixed before it.
-- **Before phase 5's app sends its first answer:** the engine refuses or completes a change that names only some of
-  a job's titles (F1). **In that app:** each answer word says what it does (F8).
+- **Phase 5:** the desktop app and start at sign-in, with the app's review screen over the same document. **In that
+  app:** each answer word says what it does (F8).
 - **Not tied to a phase,** each a small change with its test first: a change after filing files only the titles whose
   result differs (F9); each stopped run of the index guard keeps its output (F14); the disc-name cleaning drops a
-  trailing format phrase and its trademark sign (F15). Also the design's
-  "no phase yet" items (part 18). F16 was on this list and is done: a test showed the fault, and it is fixed. F6 was
-  on it and is done: ` & ` stands between the two names.
+  trailing format phrase and its trademark sign (F15). Also the design's "no phase yet" items (part 18). F16 was on this
+  list and is done: a test showed the fault, and it is fixed. F6 was on it and is done: ` & ` stands between the two
+  names. F1, which was to be done before phase 5's app sends its first answer, is done too: the engine completes a
+  change that names only some of a show's titles.
 
 ## Tests
 

@@ -5008,9 +5008,11 @@ impl Owner {
     /// for their identity and season with `tmdb` (a record fetched for them) or the record in hand, then named for
     /// every title (`review_doc::naming_every_title`): on a show's sheet, every ripped title they leave out takes the
     /// line the sheet shows; at a hold after the copy, a film's or a show's, every title they leave out is not wanted
-    /// (T36-R9, T44-R19). On a film's sheet held at the gate they are kept as given. Err is `local_doc`'s or `check`'s
-    /// refusal. Def: phase 4 pull request 3, Task 7 (from phase 3 pull request 6, Task 9's `approval`). Changed: phase
-    /// 4 pull request 4, Task 8 (words only).
+    /// (T36-R9, T44-R19). On a film's sheet held at the gate, or filed, they are kept as given, since `check` refuses
+    /// answers that leave out one of its titles. Err is `local_doc`'s or `check`'s refusal. Every request that carries
+    /// title answers is saved through it: an approval (`take_approval`) and a re-filing (`refile_kept`, F1). Def: phase
+    /// 4 pull request 3, Task 7 (from phase 3 pull request 6, Task 9's `approval`). Changed: phase 4 pull request 4,
+    /// Task 8 (words only).
     fn named_answers(&self, job_id: &str, answers: Overrides, tmdb: Option<TmdbRecord>) -> Result<Overrides, String> {
         let job = self.jobs.get(job_id).ok_or_else(|| no_job(job_id))?;
         let facts = self.doc_facts(job_id, answered_with(&answers), tmdb).ok_or_else(|| no_job(job_id))?;
@@ -5174,10 +5176,12 @@ impl Owner {
     /// refused gives its refusal (sentence 18, ruling T34-R11); a staging share that did not answer gives
     /// `rip_unchecked`, a rip past its retention `rip_deleted`, a rip deleted early to make room `rip_deleted_early`
     /// (T35-R24) and a title folder with no ripped file `rip_missing`, and nothing is written. With the rip kept, the
-    /// answers, labels, reasons, time and fetched record are kept in `refile_saves`, the job waits for the file-phase
+    /// answers are checked again and named for every title with the record they need (`named_answers`, as an approval's
+    /// are: finding F1 of phase 4's acceptance), whose refusal refuses the request; then they, the labels, the
+    /// reasons, the time and the fetched record are kept in `refile_saves`, the job waits for the file-phase
     /// slot with ReFinalise (`wait_for_slot`) and the answer is `ok`. Nothing is written yet: the grant saves them
     /// (`save_refile`, ruling T33-E19), in the same code path whether the slot is free at once or granted later.
-    /// Def: T33-12. Changed: phase 3 pull request 4, Task 11; T35-4.
+    /// Def: T33-12. Changed: phase 3 pull request 4, Task 11; T35-4; F1.
     fn refile_checked(
         &mut self,
         client: u64,
@@ -5210,6 +5214,9 @@ impl Owner {
             RipState::DeletedEarly { on_unix } => return Err(rip_deleted_early(job_id, on_unix)),
             RipState::Kept => {}
         }
+        // F1: a show's titles that the answers leave out are named as they stand, as `take_approval` names them; the
+        // plan is made again from review.json, which must then name every title.
+        pending.answers = self.named_answers(job_id, pending.answers, fetched.as_ref().map(|held| held.record.clone()))?;
         pending.fetched = fetched;
         let approved_reasons = pending.reasons.clone();
         self.refile_saves.insert(job_id.to_string(), pending);

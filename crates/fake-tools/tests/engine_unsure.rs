@@ -392,6 +392,37 @@ fn assert_refused(h: &Harness, overrides: serde_json::Value, refusal: &str) {
     assert!(film_folder(h).is_empty());
 }
 
+/// What an answer for title 0 of the rivals alone is refused with (sentence 14): a film's title has no role that could
+/// be filled in without asking.
+const TITLE_1_UNSAID: &str =
+    "the answers do not say what title 1 (t01-00801) is: once one title has a role, every title needs one";
+
+/// F1 (phase 4 pull request 5's notes) on a film's sheet: an approval that names only some of the titles is refused.
+#[test]
+fn an_approval_that_names_one_of_two_films_titles_is_refused_and_nothing_is_saved() {
+    let h = harness(&["movie-direct", "movie-direct-rivals"]);
+    assert_refused(&h, json!({"titles": [{"title": 0, "role": "feature"}]}), TITLE_1_UNSAID);
+}
+
+/// The same for a change after filing: the filed job, its answers and its files stay as they were.
+#[test]
+fn a_change_that_names_one_of_two_filed_films_titles_is_refused_and_nothing_changes() {
+    let h = harness(&["movie-direct", "movie-direct-rivals"]);
+    let id = approved(&h, film_and_cut());
+    filed(&h, &id);
+    h.settle();
+    let review = || std::fs::read(h.job_dir(&id).join("review.json")).unwrap();
+    let (before, answers, files) = (h.transitions(&id), review(), film_folder(&h));
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let overrides = json!({"titles": [{"title": 0, "role": "feature"}]});
+    let request = json!({"job": id, "action": "refinalise", "overrides": overrides});
+    assert_eq!(c.err("review_action", request), TITLE_1_UNSAID);
+    h.settle();
+    assert_eq!(h.state_of(&id), "Filed");
+    assert_eq!((h.transitions(&id), review(), film_folder(&h)), (before, answers, files));
+}
+
 #[test]
 fn answers_that_leave_nothing_to_file_are_refused_and_nothing_is_saved() {
     let h = harness(&["movie-direct", "movie-direct-rivals"]);
