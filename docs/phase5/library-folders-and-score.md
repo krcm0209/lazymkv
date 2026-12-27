@@ -64,7 +64,7 @@ were made while it was built, and the owner has not ruled on them:
 | The date is the earliest filing of any counted disc | it heads all the rows | the date in the first line |
 | A disc's jobs are taken in the order of their numbers, not by time | a disc whose first job asked did ask, also when a second job filed first | one disc in the wrong row |
 | A job folder that could not be read at the start is a gap | it may hide a question | a gap for a folder that is no disc's |
-| An unreadable `settings.json`, or a jobs folder that could not be read at the start, refuses the request | the counts would be wrong, with a wrong reason | no counts until it is mended |
+| An unreadable `settings.json`, or a jobs folder that could not be read at the start, refuses the request | the counts would be wrong, with a wrong reason | no counts until it is mended and, for the jobs folder, the engine is started again |
 | `None of the discs counted here has been filed yet.` when no counted disc is filed but some are left out | the approved sentence would be false: a film first ripped for a test library and ripped again for the real one is in the library, but not counted | one sentence |
 
 ## Known limits
@@ -79,8 +79,8 @@ were made while it was built, and the owner has not ruled on them:
 - A disc that only had to wait counts as "without a question", also when the owner had to free some space.
 - A rip the owner cancelled and tried again counts as "after a failure".
 - An answer to a filed job that only adds labels counts as "corrected later".
-- A job whose own copy of the settings cannot be read counts as one for today's folders. A later version that removes a
-  setting must check this, since every job made before it would then count here.
+- A job whose own copy of the settings cannot be read counts as one for the folders set when the engine started. A later
+  version that removes a setting must check this, since every job made before it would then lose its own folders.
 - A broken job folder that is deleted while the engine runs stays a gap until the engine starts again.
 - The score shares its workers with the review sheets. While eight of them are at work it is refused with the sentence
   they use, and can be asked again.
