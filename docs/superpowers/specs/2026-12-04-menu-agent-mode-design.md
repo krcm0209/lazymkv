@@ -120,6 +120,12 @@ Amended 2026-12-27, after steps 1 to 5 were built:
 - **AM-5.** Told that the mode reads Java menus only, the owner wrote: "ensure our plans include building out agent mode
   for Java-less Blu-ray and 4K discs, as well as DVDs." So both are planned steps of this document and no longer things
   left for later: step 6 and step 7 (part 12).
+- **AM-6.** Every rule on what is kept becomes an option of the user's, asked before the first rip (the spec, D24 and
+  13.1), and the owner wants that configuration "seamless/shared between regular and agent mode". So agent mode gets no
+  choices of its own about what to keep. A map says what a track is, and the user's one set of answers says whether it
+  is kept. Part 10's "a confirmed role drops the track" (AM-3) is then the answer of a user who does not want
+  commentaries; for one who does, the track is kept and the map says what it is. Built in phase 5; until then AM-3
+  holds as written.
 
 ## 5. Goals, non-goals and anti-goals
 
@@ -258,6 +264,10 @@ that selects one of those streams. Every other choice stays in the map at `read`
 A stream's tie is as strong as its weakest choice, so a choice of such a stream that cannot be confirmed leaves the
 stream without a role. That is a miss and never a wrong claim.
 
+Amended 2026-12-27 (AM-6): what can change a decision will depend on the user's answers. Phase 5's design says which
+choices are confirmed for which answers, and whether an agent is started at all for a user whose answers leave its map
+nothing to change, since a run costs time and may cost money.
+
 ### 8.5 Rules that keep it from being wrong
 
 The spike's merge rules carry over as changed by AD-7, and the crawler design's part 7.3 carries over except for its
@@ -337,7 +347,8 @@ were made, and the profile is recorded in the map.
 Amended 2026-12-16 (agent mode's engine step): the settings hold no list of wanted languages, region or country, and
 lazymkv's wanted languages are known only after the lookup. The player's profile is fixed at region `A`, country `us`
 and English for the menu, the audio and the subtitles, as the 13 maps were made, and it is recorded in the map. A
-setting for it is a later step.
+setting for it is a later step. Amended 2026-12-27 (AM-6): it is no setting of its own. The languages come from the
+user's one set of answers, once phase 5 has built it.
 
 ## 9. How a job uses the map
 

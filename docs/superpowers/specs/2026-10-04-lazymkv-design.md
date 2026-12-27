@@ -7,7 +7,7 @@ Status: design approved section by section by the owner; revised after an indepe
 
 lazymkv replaces the MakeMKV GUI. The owner inserts a disc, walks away, and comes back to an ejected disc (an open tray, or a slot-loading drive's disc pushed out) and a correctly named file in a Jellyfin/Plex library. It drives `makemkvcon` (the owner holds a MakeMKV licence) and decides titles and tracks from the owner's rules and public databases.
 
-Non-goals: transcoding, ripping extras, managing the media servers, bundling or modifying MakeMKV, driving MakeMKV's undocumented GUI protocol.
+Non-goals: transcoding, ripping extras (until phase 5, which makes them a choice: D24), managing the media servers, bundling or modifying MakeMKV, driving MakeMKV's undocumented GUI protocol.
 
 ## 2. Owner requirements and decisions
 
@@ -51,6 +51,7 @@ Decisions (D) made during design:
 - D21. (Owner, 2026-10-06.) The audio content rule carries a keep-only veto: when the title's programme reference (the original-language track that 8.6 ranks first) is not the first track of its language on the disc, and that first track is lossless or has more than two channels, the rule confirms no commentary on the title; every candidate is kept and the job carries the review reason audio_reference_unclear. Position never decides what a track is (D15); here it only withholds a drop when the reference choice looks inverted (EXP-13-design.md section 9, question 1). Cost accepted by the owner: a review on discs that place an original mono or stereo mix before a 5.1 remix.
 - D22. (Owner, 2026-10-06.) The OCR engine is ocrs (pure Rust, MIT/Apache code), with its two models embedded in the executable as plain bytes (CC-BY-SA-4.0: the licence text and attribution ship with the app, `lazymkvctl licenses` prints them and `lazymkvctl export-models <dir>` writes the unmodified model files out, and the UI program offers the same from phase 5 (ARCH-17), so no technological measure restricts them) and nothing downloaded at run time (D17). Embedding, not separate files, keeps `cargo install` complete for the binary. The build downloads the two model files from ocrs's model bucket by pinned URL and SHA-256, or takes them from a local copy named by `LAZYMKV_OCRS_MODELS`, and every lazymkv release carries the exact embedded files with their licence text and attribution (P20). The release package carries ffmpeg, ffprobe and mkvmerge in its `resources` folder (4.4); `cargo install` users name them through the tool-path settings or a `PATH` folder only administrators can write. Chosen after the trial in docs/phase0/ocr-engine-research.md: on the same 600 frames it gave the experiment 14 rule the same measures as Tesseract; it is about ten times slower on a full 1080p frame. The app decodes the PGS/VobSub bitmaps itself and runs ocrs's recognition on line boxes found from the bitmap's rows, using ocrs's detector only on irregular events (P18); Tesseract replaces ocrs only if the trial of the phase 2 design's part 10 misses P17's bar. A pure-Rust engine also keeps `cargo install` seamless for the binary (the end-user path remains the release package that carries ffmpeg, ffprobe and mkvmerge). Tesseract on the mini PC remains phase 0's measuring tool.
 - D23. (Owner, 2026-10-06.) What a track is follows from its content, never from the disc's packaging or from labels a user types in: the app asks the user for no track information up front, and phase 0 does not use packaging as ground truth. For subtitles the read text is the truth (an SDH track has sound cues and speaker labels; a plain track has none); for audio, a human listens only where the measures leave a track ambiguous. Experiment tallies count a track whose content a reader has checked; "the packaging says" is an observation at most. Since 2026-11-24 one source besides content is ruled: a menu map's role with a strong tie confirms a commentary or an audio description whatever the content rule says (D12; menu maps design 5.4a). Every other case still follows this decision.
+- D24. (Owner, 2026-12-27.) What is kept is each user's choice. In the owner's words: "I ultimately want everything fully configurable for lazymkv users", for example "if they want all tracks, or only those meeting certain criteria"; "anything that is coded in an opinionated way today regarding what is kept or not, should be a configuration option, where we prompt the user to configure these before their first rip"; the configuration is to be "as simple and fool-proof as possible, avoiding technical slang or terms a normal person might not understand", and "seamless/shared between regular and agent mode". So R1 to R6, D2, D12 to D14 and D20 are the owner's own choices, not rules for everyone. They hold as written until phase 5 builds the options, and are the answers offered first from then on. D23 stands beside it: an option says what a user wants kept, never what a track is. Section 13.1 lists the options.
 
 Rulings cited as OR1 to OR16 are the owner's of 2026-10-17, and RP10 and later the phase 1 rulings (F1 to F15 are the fixes of the review of pull request #3), all recorded in `docs/phase1/decision-core.md`; RP1 to RP9 are the Rust port's (`docs/superpowers/specs/2026-10-13-rust-port-design.md`). SR1 to SR9 are the controller's sub-rulings of 2026-10-17, ER1 to ER4 its execution rulings, G1 to G15 and H1 to H8 the answers to pull request #4's review, and J1 to J15 the answers to its second review, all in `docs/phase1/decision-core.md`. P1 to P37 are the owner's answers of 2026-10-21 to the phase 2 design's questions, recorded in `docs/superpowers/specs/2026-10-21-phase-2-engine-design.md`; K1 to K15 are the rulings on the review of pull request #5, in the same document's part 2.8, and L1 to L15 those on its second review, in part 2.10. A2 of 2026-11-23 is the owner's ruling made during pull request 7's acceptance sitting, recorded in section 3 of `docs/superpowers/specs/2026-11-23-phase-2-pr7-design-notes.md`. Y1 to Y5 are the owner's answers of 2026-11-24 to the phase 3 design's questions, recorded in its part 2, and Z1 to Z28 the designer's calls in the same document's part 16, both in `docs/superpowers/specs/2026-11-24-phase-3-design.md`.
 
@@ -674,6 +675,47 @@ Delivery: a 10-second timeout, three attempts with backoff. The attempts are kep
 
 Progress is updated at most once a second.
 
+### 13.1 What to keep: the user's choices (D24)
+
+Planned for phase 5 and not built. Phase 5's design works it out; these points are fixed for it.
+
+- **Asked before the first rip.** The first set-up asks what to keep, and no disc is ripped until the questions are answered. Accepting the offered answers is an answer. A disc put in earlier waits, and lazymkv says what it is waiting for.
+- **One set of answers.** They are part of the engine's settings (section 14). The app and `lazymkvctl` change the same ones, and every job follows them, with agent mode on or off. Flags, databases, lazymkv's own measures and a menu map only say what a track is; the answers say whether it is kept.
+- **Plain words.** A question can be answered without knowing what a codec or a track flag is: "subtitles for the deaf and hard of hearing", not "SDH". Each has an answer already chosen, and a sentence that says what the user will get.
+- **Hard to get wrong.** A few whole answers come first, such as "everything on the disc" and "the film in my languages", and the single choices below stand behind them. An answer that would leave a film without sound is refused, with the reason. Everything can be changed later.
+- **Everything else can be reached too.** Every key of section 14 can be changed in the app. The technical ones have a page of their own, with what each does and a way back to its default.
+
+The rules on what is kept that are fixed in code today, each of which becomes an option:
+
+| Choice | Today |
+|---|---|
+| Languages of the sound | English, and the film's original language (R4) |
+| Every track of a language, or only the best | every track (R3) |
+| Commentaries | dropped once confirmed (R6, D12) |
+| Sound that describes the picture for blind viewers | dropped once confirmed (R6, D12) |
+| Music-only and effects-only tracks | dropped once confirmed (D14) |
+| Sound of a picture-in-picture window | dropped (8.6) |
+| The simpler copy of a track that some discs carry for older equipment | dropped (8.6) |
+| The same track twice | one copy is kept (D13) |
+| Languages of the subtitles | English (R5) |
+| Subtitles for the deaf and hard of hearing | kept beside the regular ones (R5, D20) |
+| Subtitles only for the parts in another language | at most one is kept (8.7) |
+| Commentary, trivia and sing-along subtitles | dropped (R6, D20) |
+| Further subtitles of the same dialogue, and short ones that fit no other kind | dropped (8.7) |
+| Extras: featurettes, trailers, deleted scenes | not ripped; a TV disc's special features are suggested as not wanted (R1, 8.5) |
+| Several cuts of one film | all are kept (D2) |
+| 3D picture | left out (9.3) |
+
+Phase 5's plan goes through every reason in `core` for leaving something out (`AudioDrop`, `SubtitleDrop`, `LeftOut` and the title rules of 8.3 to 8.5) and names the option that governs it, or says why it is no matter of taste: an empty stream, a menu loop, a playlist that only repeats the film.
+
+What phase 5's design has to answer:
+
+- **Other languages.** The text reading and the rules built on it are for English (D19, 8.7), and so are most of the words looked for in a menu. For subtitles in another language lazymkv has the disc's own marks and no more, and the question has to say so.
+- **What is still asked in review.** A point whose answer cannot change what is kept should not hold a job: a likely commentary, for a user who keeps commentaries.
+- **Extras.** Where they are filed and what they are called, since a disc rarely names them. The owner did not name extras; they are in the table because R1 is a rule of this kind.
+- **Order of authority.** An answer given for one disc in review goes before the general choice (section 11). A job keeps the settings it started with (4.5), so a change counts from the next disc.
+- **Installations that have ripped before.** They have no answers yet. Whether they keep today's rules until the user has looked, or wait as a new one does.
+
 ## 14. Settings
 
 | Key | Default | Meaning |
@@ -715,6 +757,8 @@ Progress is updated at most once a second.
 
 How the three agent mode settings are used, with a made-up worked example, is in `docs/menu-agent/agent-harness.md`.
 
+The choices of what is kept are not in this table yet; section 13.1 lists them (D24).
+
 Fixed values, not settings: the 3% and 15% runtime checks, the 2-second duration match, the 10% and 150-event subtitle limits, the 256 kb/s guard, the space margins, the OCR time cap (2.03 s per event, at least 60 s per stream; P26).
 
 ## 15. Testing
@@ -749,6 +793,8 @@ Each phase gets its own implementation plan and ends with something that runs an
 | 3. Unsure discs and failures | Whole-disc copy mode, the review data model and its commands through `lazymkvctl` (discard and approve with changes among them; phase 2 has only approve unchanged, P2, P25), failure classes, waiting states, watchdogs, resume, and the retention cleanup's deletion when space is short (section 7, P4), designed in `docs/superpowers/specs/2026-11-24-phase-3-design.md` and built in the order of its Y5. Acceptance is on real discs from a release zip with `retention_days` 30, as that design's part 14.2 lists: `fama-05` reviewed, filed with one English subtitle track over its earlier file and then changed after filing, a disc with two cuts held once and filed as two editions, phase 2's two cancelled jobs discarded, a share drop by the pulled network cable that the job recovers from by itself (Y4), and a whole-disc copy if it was built; it passes when every item ends as described, `compare-job` finds no difference on each filed job's recording with its answers, every notification arrives, and nothing was written outside the engine's staging and tuning folders and the test library, while read errors, stalls, a hung `makemkvcon` and deletion when space is short are accepted on stand-ins. Acceptance ran from 2026-12-10 to 2026-12-14 and every item ended as described, item 2 on a two-cuts disc of the owner's collection held for its identity since none of the recorded candidates planned two cuts (accepted as run by the owner on 2026-12-14, OR-1), with no `compare-job` difference on items 1, 2 and 5 and three on item 4, all the copy label of a "keep both" answer that the replay cannot reproduce (a known limit, which the owner accepted on 2026-12-14, OR-2), with every notification arrived but item 4's `waiting`, which could not be sent while the network cable was out and which the engine recorded as not delivered, and with nothing written outside those folders (`docs/phase3/acceptance.md`) |
 | 4. Editions and TV | Cuts as editions; TheDiscDB-mapped TV; season sessions, designed in `docs/superpowers/specs/2026-12-15-phase-4-design.md` and built in the order of its Y4-5: known TV, TV on the review sheet, cuts and leftovers, acceptance. A disc TheDiscDB maps files its episodes with no command; any other TV disc is ripped, held and filed from the review sheet, where the owner confirms the show, the season and each title's suggested episode (Y4-1); two cuts that nothing names are still asked, with the film proposed from TMDb's running time (Y4-3). One disc is one job, whose episodes are filed together or held together (Y4-4). Filing stays in the test library, which gains a Shows folder beside its Movies folder (Y4-2). Acceptance is on real discs from a release zip with `retention_days` 30, as that design's part 15.2 lists: `the-office-2005-s3d3-bluray`, whose six episode titles file seven episodes in six files; one UHD season disc that TheDiscDB lists; two consecutive discs of a season TheDiscDB does not know, both ripped before either is reviewed; `jard-02`, which ends as a filed film; and a fix-after on a filed TV job. It passes when every item ends as described, `compare-job` finds no difference on each filed job's own recording with its answers and its sessions, every notification arrives, and nothing was written outside the engine's staging and tuning folders, its own data folder and the test library (Y4-6) |
 | 5. UI | The GPUI Kit tray app (section 13) and the Task Scheduler autostart |
+
+Phase 5 also makes every rule on what is kept a choice of the user's, asked in plain words before the first rip and shared by regular and agent mode (D24, section 13.1). The choices are built in `core` and the engine before the screens that show them.
 
 Later features, in rough order of value:
 

@@ -57,6 +57,11 @@ as you would want to watch it.
   has both, and forced subtitles are flagged as forced. Commentary subtitles are never kept.
 - **Chapters** are kept.
 
+Today these rules are the same for everyone. **They will be yours to choose:** when the desktop app arrives, lazymkv
+will ask what you want to keep before your first rip, in plain words and with a sensible answer already filled in. Every
+track or only some, which languages, commentaries, extras: you decide once, it counts for every disc, with or without
+[agent mode](#agent-mode-read-the-discs-own-menu), and you can change your mind at any time.
+
 ## When lazymkv is not sure
 
 Most of the work is deciding, and sometimes a disc does not give enough to go on: two titles that could both be the
@@ -267,7 +272,7 @@ Then:
 - **Replacing a film.** After lazymkv replaces a file at the same path, refresh that film's metadata in Jellyfin.
   Jellyfin otherwise keeps the old file's list of tracks, and playing with one of them fails.
 - **Languages.** The wanted languages are English and the film's original language, and only English subtitles are
-  kept. These are not settings yet.
+  kept. These are not settings yet; [they will be](#what-ends-up-in-the-file).
 - **Tuning evidence.** The settings above turn `keep_tuning_evidence` off, which is the simple choice. With it on
   (the default), lazymkv also measures every audio track, which is what lets it ask about a likely commentary, and
   keeps what it measured so that its rules can be tuned later. That needs a `tuning_root` folder outside staging and
