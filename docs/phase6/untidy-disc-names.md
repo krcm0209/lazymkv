@@ -1,0 +1,116 @@
+# Phase 6, PU-14: a film or show is found when the disc's name is untidy
+
+These are the notes of the first part of PU-14 (design, section 16.1), built early on the branch
+`claude/lookups-untidy-names-5adeab`, cut from main `4b199eef`. The plan is
+`docs/superpowers/plans/2026-12-27-untidy-disc-names.md`. The owner ruled on this part on 2026-12-25, as finding F15 of
+phase 4's acceptance (`docs/phase4/acceptance.md`). The second part, two suggestions on the review sheet, is not built.
+"Two choices for the owner" below says what waits.
+
+## What changed
+
+Some discs carry a name such as `EXAMPLE FILM - Ultra HD Blu-ray™`. lazymkv asked TMDb for the whole of it, and TMDb
+found nothing. Now the format phrase at the end is dropped before the search, with its trademark sign and the hyphen
+before it, so TMDb is asked for `EXAMPLE FILM`.
+
+The change is in `crates/core/src/lookup/name.rs`. The search and the comparison of its results both read the cleaned
+name, so they follow by themselves. A disc found this way is judged like any other: one plausible result and a fitting
+running time give 0.90 (section 8.1, step 4), which files by itself. One small change in `crates/clients/src/chain.rs`
+goes with it (R7).
+
+## The rules (rulings PU14-R1 to R8)
+
+- **R1. What a phrase is.** The last words of the name, all from this list: `Ultra HD` (also `Ultra-HD`, `UltraHD`),
+  `4K`, `UHD`, `Blu-ray`, `Bluray`, `BD`, `DVD`; `Disc` straight after a Blu-ray word; `3D` or `S3D` after another word
+  of the list. Each may carry ™ or ® and may stand in brackets, in any case. A disc number or a season marker after the
+  phrase does not hide it.
+- **R2. When it counts.** Only when it holds a trademark sign. `Example - Ultra HD` and `EXAMPLE_UHD` keep today's rule.
+  Why: a title may end in the words themselves, such as a scenic disc named `Fireplace 4K Ultra HD`, and it is found
+  today. All three recorded phrases carry the sign. If wrong: a disc with the phrase and no sign is still not found.
+- **R3. It goes from both forms** that are searched, the cleaned name and the name with its tags kept (ruling H1).
+  Otherwise `The Story of Us - Ultra HD™` would find nothing, because the cleaned form also loses `Us`.
+- **R4. The separators before it go too:** a hyphen, a dash, a colon or a bar standing alone. One with no phrase after
+  it stays, as today. A phrase starts after the last separator, so in `Example 4K - Ultra HD™` the `4K` stays.
+- **R5. `3D` never starts a phrase,** so `PIRANHA 3D Blu-ray™` is still searched as Piranha 3D.
+- **R6. A placeholder with a phrase is still a placeholder.** `UNTITLED - Blu-ray™` is never searched. The first version
+  of the change missed this: it would have searched for a film named Untitled. The measurement below found it.
+- **R7. A job that was already searched keeps its answers** when the new version is installed. A new rip of the disc is
+  searched with the new name. A search that still waits for TMDb is asked with the new name too. If that name has no
+  letter (`1917 - Ultra HD Blu-ray™` is now read as `1917`, which section 8.1 never searches), the waiting search is
+  dropped. Without that the job would have waited for ever.
+- **R8. A bare year before a phrase stays in the form with the tags.** `Blade Runner 2049 - Ultra HD™` is searched as
+  `Blade Runner` and as `Blade Runner 2049`, and a result that equals the longer name wins (ruling H1). A release year
+  costs one more request and nothing else. A year in brackets leaves both forms.
+
+The season and the disc number are still read from the whole name.
+
+## The measurement
+
+Made on 2026-12-27 with a scratch program that is not in the repository. It printed what the code makes of each name,
+before and after the change. No request was sent to TMDb.
+
+| Names | How many | What changed |
+|---|---|---|
+| Public: every disc name and volume label of the 2,782 scans in TheDiscDB's data | 4,067 | none |
+| Recorded: the names and labels of `corpus/` and of the owner's private recordings | 37 | 3, each the phrase alone |
+| Made up: each public name with four phrases that carry no sign | 16,268 | none |
+| Made up: each public name with ten phrases that carry a sign | 40,670 | see below |
+
+- **No recorded name that finds its title today loses it.** Only names that carry a phrase can change at all, and no
+  public name carries one. So the public scans whose name equals the show's title are the same before and after: 1,601
+  by the disc's name and 1,521 by the volume label.
+- **The three recorded names.** Two become the film's name exactly. The third becomes the film's name followed by the
+  name of its cut in brackets (`EXAMPLE FILM (Unrated)`), and TMDb's title does not hold that. Only the volume label
+  would find it.
+- **The made-up names with a sign.** 40,426 give exactly what the name without the phrase gives. In the other 244 the
+  cleaned form is the same and only the form with the tags differs: 120 end in a year, which now stays (R8), and 124
+  end in a plain tag with no separator before the phrase (`EXAMPLE_UHD_ULTRA_HD™`), which counts as part of it. The
+  season and the disc number are the same in all of them.
+
+What this does not show. The public data holds shows only. Its names come from MakeMKV, which drops the phrase itself,
+so it cannot say how many discs carry one. And the three cleaned names were not sent to TMDb: that is a live request,
+which needs the owner's word. During phase 4's acceptance TMDb found nothing for two of the three names, sent with the
+phrase.
+
+## Two choices for the owner
+
+The design adds two suggestions, on the sheet only: the volume label is searched too, and accents and "&" are evened
+out. On the same 2,782 public scans:
+
+| What is compared with the show's title | Scans it finds |
+|---|---|
+| The disc's name, as today | 1,601 |
+| The volume label, where the name finds nothing | 272 more |
+| Accents and "&" evened out, where both find nothing | 1 more |
+| None of these | 908 |
+
+- **B1. Build the label's search?** It is one more request to TMDb for a disc that nothing else names, and it sends the
+  volume label. Its results are only listed on the sheet, and the job is held as today. Recommended: yes.
+- **B2. Even out accents and "&"?** Recommended: only to order that list, with no request of its own.
+
+If the answer is yes, this part gets its own plan and pull request, since it changes the lookup round, the saved answers
+and the sheet.
+
+## The review
+
+One fresh reviewer read the whole change and ran about 150 difficult names through the old and the new code. Two faults
+in the first version were found and fixed, tests first. A title that ends in a year was cut to another film's name
+(`Blade Runner 2049` to `Blade Runner`; now R8). And `Ultra HD` counted without a sign, so a title that ends in those
+words lost them (now R2). The waiting search of R7 was the third.
+
+## Tests
+
+Nine new tests: six in `name.rs`, two in `lookup/tests.rs` and one in `chain.rs`. No old test changed.
+
+- After the review's fixes, on the Mac: all unit tests of `lazymkv-core` (2,494) and `lazymkv-clients` (109) pass.
+- Before those fixes, on the Mac, the whole workspace without `lazymkv-ocr` and the real-`mkvmerge` tests: 5,759 passed,
+  0 failed, 6 ignored. It was not run again there after the fixes. The pull request's CI does that on three systems.
+
+## Limits
+
+- A phrase in the middle of a name stays. Words that are not on the list stay too: `EXAMPLE FILM - Limited Edition
+  Blu-ray™` is searched as `EXAMPLE FILM - Limited Edition`, which finds nothing, as today.
+- These stay as they are today: a phrase with no sign, or with `(TM)` or `(R)` in place of one; one followed by a year,
+  a region or a disc number in brackets; and one written without a space (`FILM-Ultra HD Blu-ray™`).
+- A title that itself ends in such words and a trademark sign would lose them. No public or recorded name does.
+- **Found, not changed:** a plain label that ends in a title's year (`BLADE_RUNNER_2049`) is searched without it, as
+  before (section 8.1). R8 covers only names with a phrase.
