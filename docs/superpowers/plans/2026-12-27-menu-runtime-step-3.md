@@ -162,8 +162,9 @@ Each with what it costs if wrong. Rulings made while building are MR3-E1 onwards
 
 - **MR3-R4. The lookup.** A non-empty `tool_paths.menu_runtime` wins and is taken as given, v1 or v2, as every tool
   path in settings is. Otherwise the engine takes `<its folder>\..\menu-runtime\runtime.json` when that is a file;
-  it is skipped when the user could write the folder `menu-runtime`, the file, a file it names or the folder
-  `java`. The launcher is needed only for a v2 file and is held to the gate's rule for the runner (a file beside the
+  it is refused when the folder `menu-runtime` is a link, or when anything in it is a link or could be written by
+  the user (everything below it is looked at, no link is followed, since Windows passes the new entry on through a
+  junction below). The launcher is needed only for a v2 file and is held to the gate's rule for the runner (a file beside the
   engine; neither it nor its folder writable by the user). Cost: the writability test judges each path alone, not
   the folders above it, as for the other programs today.
 - **MR3-R5. The engine reads the runtime file at the gate, for its form and its file names only.** The hashes stay
@@ -1053,8 +1054,9 @@ pub(crate) fn binary_paths(exe: &Path) -> BinaryPaths;
   - Extend `each_gate_writes_its_line_and_starts_nothing` with a row for each new reason above (twelve rows: the
     two of row 5, one of row 6, the launcher missing and writable, three of Java, three of 8a, the entry's error).
     Each asserts the exact line, zero starts, and zero `add` calls but in the last.
-  - `a_release_runtime_the_user_can_write_is_skipped`: one case each for the folder, the file, a named file and
-    the folder `java`.
+  - `a_release_runtime_the_user_can_write_is_refused`: one case each for the folder, the file, a named file, the
+    folder `java`, a file that the runtime file does not name, a link below the folder, and the folder itself being a
+    link.
   - `a_named_runtime_wins_over_the_releases`.
   - `a_work_folder_outside_ascii_gets_its_line_and_starts_nothing` (Review Focus 1): `menu map: not made: the menu
     work folder cannot be used: its path has a letter outside ASCII`.
