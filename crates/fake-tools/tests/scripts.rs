@@ -1505,7 +1505,7 @@ fn the_assembly_takes_the_launcher_from_its_own_build_alone() {
     let checked = at("the tree's check", &|line| line.contains("Get-ReleaseProblem"));
     assert_eq!(code[checked], "$problem = Get-ReleaseProblem $tree $libblurayVersion");
     assert_eq!(code[checked + 1], "if ($problem -ne '') { throw $problem }");
-    // Whatever copies or writes a file, apart from the assets put into -Out, and step 5, which runs from the tree.
+    // Whatever copies or writes a file, step 5's output included, but not the assets put into -Out.
     let last_into_tree = code
         .iter()
         .enumerate()

@@ -37,8 +37,9 @@
 # packaging/menu-launch/build.sh wrote, and -MenuRuntime the downloaded artifact menu-runtime-windows-x64. The
 # release's launcher comes only from -MenuLaunch, which holds that one file. -Bin may hold a file of the same name from
 # another build, and it is never read: a build together with other packages can change the launcher's bytes, so it
-# would not be the build that is proven (MR4-R4). Of -MenuRuntime only the three files and nine notices are taken; its
-# test programs and lists never enter the tree. -Out must not exist or be empty; it ends holding exactly the eleven
+# would not be the build that is proven (MR4-R4). Of -MenuRuntime the three files and eight notices are copied; the
+# ninth notice, the mingw-w64 runtime's, is only compared, and FFmpeg's copy is shipped. Its test programs and lists
+# never enter the tree. -Out must not exist or be empty; it ends holding exactly the eleven
 # files of the artifact lazymkv-release-dry-run. The tree, the downloads and the unpacked archives go to the folder
 # "<Out>-work" beside it, which must not exist. Where bytes matter, a native program writes its output to a file through
 # cmd.exe and the script reads the file with [IO.File]::ReadAllBytes, because a PowerShell pipeline re-encodes native
