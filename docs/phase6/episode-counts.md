@@ -23,22 +23,22 @@ discs of the season known, with none known, and with none known but the disc's f
 
 | Discs | Format | Discs | Titles | Earlier discs known: titles, discs right | None known: titles, discs right | First episode typed: titles, discs right |
 |---|---|---|---|---|---|---|
-| First of a season | DVD | 168 | 778 | 557, 99 | 557, 99 | 605, 112 |
-| | Blu-ray | 568 | 3,162 | 2,308, 371 | 2,308, 371 | 2,338, 377 |
+| First of a season | DVD | 169 | 782 | 557, 99 | 557, 99 | 606, 112 |
+| | Blu-ray | 573 | 3,173 | 2,309, 371 | 2,309, 371 | 2,343, 380 |
 | | UHD | 65 | 317 | 280, 54 | 280, 54 | 284, 55 |
-| Later | DVD | 436 | 1,708 | 1,445, 299 | 0, 0 | 1,540, 319 |
-| | Blu-ray | 1,277 | 6,011 | 4,525, 811 | 67, 5 | 4,746, 852 |
+| Later | DVD | 435 | 1,704 | 1,439, 298 | 0, 0 | 1,539, 319 |
+| | Blu-ray | 1,272 | 6,000 | 4,506, 799 | 66, 5 | 4,741, 849 |
 | | UHD | 120 | 469 | 393, 90 | 12, 0 | 410, 94 |
-| All | all | 2,634 | 12,445 | 9,508, 1,724 | 3,224, 529 | 9,923, 1,809 |
+| All | all | 2,634 | 12,445 | 9,484, 1,711 | 3,224, 529 | 9,923, 1,809 |
 
-- With the earlier discs known, 1,724 of 2,634 discs (65%) and 9,508 of 12,445 titles (76%) are right.
-- With none known, a later disc is almost never right: 5 of 1,833.
-- Typing one number, the first episode, repairs most of that: 1,265 of 1,833.
-- By order alone, setting aside which titles are no episodes, 1,434 of 1,833 later discs are right (78%).
+- With the earlier discs known, 1,711 of 2,634 discs (65%) and 9,484 of 12,445 titles (76%) are right.
+- With none known, a later disc is almost never right: 5 of 1,827.
+- Typing one number, the first episode, repairs most of that: 1,262 of 1,827.
+- By order alone, setting aside which titles are no episodes, 1,415 of 1,827 later discs are right (77%).
 
 **What the disc's own number says.** Every disc, taken as if no other were known:
 
-| Number in the disc's name | Discs | Start at episode 1 | Start later | Right from episode 1 | Right with the first episode typed |
+| Number in the disc's name | Discs | Start at episode 1 | Start elsewhere | Right from episode 1 | Right with the first episode typed |
 |---|---|---|---|---|---|
 | none | 626 | 209 | 417 | 148 | 436 |
 | 1 | 556 | 538 | 18 | 364 | 374 |
@@ -46,11 +46,11 @@ discs of the season known, with none known, and with none known but the disc's f
 
 So a disc that calls itself "disc 2" or higher starts at episode 1 in 26 of 1,452 cases (2%). 20 of those 26 are in sets
 that count their discs on through the seasons, so that "disc 5" opens season 2: in turn, 24 such discs open a season and
-20 of them start at episode 1. A disc with no number in its name starts at episode 1 in 207 of 234 cases when it is the
-first disc of its season in the set.
+20 of them start at episode 1. A disc with no number in its name starts at episode 1 in 207 of 237 cases when nothing of
+its season is known from the set's earlier discs.
 
 **Against the study.** The study counted 1,213 of 1,584 later Blu-ray discs right by order alone (77%). This count gives
-970 of 1,277 (76%) for the later discs of a season, and 1,219 of 1,630 (75%) for every Blu-ray disc after the first of
+952 of 1,272 (75%) for the later discs of a season, and 1,201 of 1,625 (74%) for every Blu-ray disc after the first of
 its set, which is probably how the study counted. The study's programs are not in the repository.
 
 ## PU-16: a title as long as two or more others in a row
@@ -68,7 +68,7 @@ are the ones it printed before.
 | Blu-ray | 1,839 | 1,263 | 1,263 (2 gained, 2 lost) | 1,263 (2 gained, 2 lost) |
 | UHD | 182 | 150 | 150 (0, 0) | 150 (0, 0) |
 
-On DVDs 1 s gives the same 476, and 5 s gives 475 (14 gained, 3 lost).
+On DVDs 1 s gives the same 476, and 5 s gives 474 (13 gained, 3 lost).
 
 **Titles caught on DVDs at 3 s:**
 
@@ -99,11 +99,25 @@ episodes. This count is over 601 DVDs: 33 right catches on 29 discs of 16 shows,
 does not contradict 0 of 636. The study's catches are denser (10% of its discs, 5% here); which 140 discs it took is not
 recorded, so the reason is not known.
 
+## The second count
+
+An independent review counted both again with a program of its own, written from the design's words. The play-all counts
+agree, except that it has one film Blu-ray more. The first table agreed too, except for five Blu-rays whose records
+lazymkv's reader refuses. The review found two faults, both corrected above since: at 5 s a caught title labelled
+`4 & 5` counted as a gain, and an earlier disc held episodes the engine would not have ripped.
+
 ## Limits
 
 - The data holds no TMDb running times. So a title of two episodes is suggested as one, and the rule that leaves a title
   out by running times never acts. With TMDb's answer the real numbers are somewhat better.
 - A disc's place in its set is the number of its file in TheDiscDB, and every earlier disc counts as answered correctly.
+  It holds the episodes among its suggested titles: one shorter than 15 or longer than 120 minutes is not ripped from a
+  disc no database knows, so its number is still free when the next disc comes, as it is in the engine.
+- The season is taken as known. The sheet asks for it first when the disc's name does not give it.
+- The disc's own number is read from its volume label. lazymkv prefers the name in a Blu-ray's own files, which this
+  data does not hold, so the row "none" is probably too large for Blu-ray.
+- "Today" in the kind tables leaves out the rule for Java menu labels, which lazymkv tries first on a film disc. By the
+  review's reading that touches about three Blu-ray or UHD film discs and no DVD.
 - A release that holds a season in two formats is replayed once per format.
 - One disc has no scan log and 9 records or logs cannot be read; on 2 no title matched. These are in no count.
 - The two commands count slightly different discs (2,634 and 2,622), because `episode-replay` also reads labels such as

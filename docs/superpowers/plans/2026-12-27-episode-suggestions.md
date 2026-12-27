@@ -39,7 +39,7 @@ Each has a recommended answer. "Approve all" takes them all.
 |---|---|---|---|
 | C1 | When the sheet asks for the first episode | When the disc's name says disc 2 or higher and no earlier disc of the season is known | 98% of such discs start later. The 26 that do start at episode 1 cost one typed digit |
 | C2 | Sets whose disc numbers run on through the seasons ("disc 5" opens season 2) | Ask there too | 20 of 24 such discs start at episode 1, but they are few, and the exception would need the show's other seasons to be known |
-| C3 | A disc with no number in its name | Leave as it is: offer episode 1, and say that no earlier disc is known | 207 of 234 such discs start at 1 when they come first of their season. Asking always would be a needless question for them |
+| C3 | A disc with no number in its name | Leave as it is: offer episode 1, and say that no earlier disc is known | 207 of 237 such discs start at 1 when nothing of their season is known. Asking always would be a needless question for them |
 | C4 | A gap: disc 4 is in, only disc 1 was seen | Leave as it is: go on after the last known episode | A season session does not keep disc numbers, and no count was made of it |
 | C5 | Which formats the play-all rule covers | DVD only | On Blu-ray it loses as many as it gains, and the segments already show a play-all there |
 | C6 | How close the lengths must be | 3 s, as the design says | 1 s gives the same discs; 5 s loses three discs instead of one |
@@ -257,8 +257,8 @@ pub const PLAY_ALL_SLACK_S: u32 = 3;
 
 /// The first titles of a DVD's play-alls by length (PU-16): a group as long, within PLAY_ALL_SLACK_S, as two or more
 /// other groups that follow one another in title order, only the episode-length ones counted, the longest of them at
-/// most TV_SPREAD_PERCENT longer than the shortest. Found again without the ones found until none is. Empty when
-/// `dvd` is false.
+/// most TV_SPREAD_PERCENT longer than the shortest. Found again without the ones found until none is; the ones found
+/// still count as parts of a longer one. Empty when `dvd` is false.
 pub fn play_all_by_length(groups: &[Group], dvd: bool) -> Vec<u32>;
 ```
 
@@ -267,8 +267,8 @@ pub fn play_all_by_length(groups: &[Group], dvd: bool) -> Vec<u32>;
   that is still free fits its length by itself (`fits`, C9).
 
 - [ ] **Step 1: Write the failing tests.** Move the cases of `crates/dev/tests/episode_order.rs` for
-  `play_all_by_length` (sums, the 3 s limit, parts side by side, short parts, a play-all between the parts of another,
-  15%) to `kind.rs`, and add:
+  `play_all_by_length` (sums, the 3 s limit, parts side by side, short parts, a play-all between the parts of another
+  or as one of them, 15%) to `kind.rs`, and add:
   - `kind.rs`, `a_play_all_by_length_is_only_looked_for_on_a_dvd`: the same groups with `dvd: false` give nothing.
   - `tv.rs`, `a_dvds_play_all_is_suggested_as_not_wanted_and_the_numbers_go_on`: titles of 88, 22, 22, 22 and 22 minutes
     on a DVD: `[PlayAll, 1, 2, 3, 4]`.
