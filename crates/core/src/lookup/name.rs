@@ -11,7 +11,8 @@
 //! number is a piece `disc` or `d` followed by a digit piece. A piece of a tag token or of a tag part belongs to no
 //! marker, so the `S` and the `D` of the format tag `S3D` (stereoscopic 3D) start none (spec 8.2, ruling OR6). Cleaning
 //! drops a part whose every piece belongs to a marker, and the region and format tags; the name with its tags kept
-//! (`tagged`, ruling H1) drops the same parts but keeps the tags.
+//! (`tagged`, ruling H1) drops the same parts but keeps the tags. Both drop a trailing format phrase, such as
+//! `- Ultra HD Blu-ray™` (PU-14).
 
 use std::collections::BTreeSet;
 
@@ -166,13 +167,83 @@ fn is_year(token: &str) -> bool {
         && matches!(digits.parse::<u32>(), Ok(1900..=2099))
 }
 
+/// The words a trailing format phrase is made of, upper-case, beside `ULTRA` followed by `HD`, `DISC` after a Blu-ray
+/// word and `3D` or `S3D` after any of them (PU-14, PU14-R1).
+const PHRASE_WORDS: [&str; 8] = ["ULTRA-HD", "ULTRAHD", "4K", "UHD", "BLU-RAY", "BLURAY", "BD", "DVD"];
+
+/// A trademark sign.
+fn is_sign(character: char) -> bool {
+    matches!(character, '™' | '®')
+}
+
+/// A token of separators alone: a hyphen, a dash, a colon or a bar.
+fn is_separator(token: &str) -> bool {
+    !token.is_empty() && token.chars().all(|character| matches!(character, '-' | '–' | '—' | ':' | '|'))
+}
+
+/// Whether `tokens` are one format phrase and nothing else (PU14-R1, R2): it starts with a word of `PHRASE_WORDS` or
+/// with `Ultra HD`, every further token is such a word, `Disc` right after a Blu-ray word, `3D` or `S3D`, a sign, or a
+/// token cleaning drops for its marker (`in_marker`), and the phrase holds a trademark sign. A word may stand in
+/// brackets and carry a sign. A separator fits only with nothing but such markers after it (`Blu-ray™ - Disc 1`), so
+/// in `Example 4K - Ultra HD™` the `4K` stays the title's.
+fn is_format_phrase(tokens: &[String], in_marker: &[bool]) -> bool {
+    let words: Vec<String> = tokens
+        .iter()
+        .map(|token| token.trim_matches(|c| matches!(c, '(' | ')' | '[' | ']') || is_sign(c)).to_ascii_uppercase())
+        .collect();
+    let mut index = 0;
+    while index < tokens.len() {
+        let started = index > 0;
+        let word = words[index].as_str();
+        let two_words = word == "ULTRA" && words.get(index + 1).is_some_and(|next| next == "HD");
+        let only_markers_follow =
+            || (index + 1..tokens.len()).all(|next| in_marker[next] || is_separator(&tokens[next]));
+        let fits = two_words
+            || PHRASE_WORDS.contains(&word)
+            || (started && (in_marker[index] || matches!(word, "" | "3D" | "S3D")))
+            || (started && is_separator(&tokens[index]) && only_markers_follow())
+            || (started && word == "DISC" && matches!(words[index - 1].as_str(), "BLU-RAY" | "BLURAY"));
+        if !fits {
+            return false;
+        }
+        index += if two_words { 2 } else { 1 };
+    }
+    tokens.iter().any(|token| token.contains(is_sign))
+}
+
+/// The tokens of `raw` that may be its title's, and whether a phrase was dropped: every token but a trailing format
+/// phrase, the separators before it and what follows it (PU-14, finding F15 of phase 4's acceptance). A disc number or
+/// a season marker after the phrase does not hide it, since cleaning drops those. All the tokens when the name has no
+/// such phrase.
+fn title_tokens(raw: &str) -> (Vec<String>, bool) {
+    let mut tokens = tokens(raw);
+    let pieces = pieces(&tokens);
+    let in_marker: BTreeSet<usize> =
+        markers(&pieces).iter().flat_map(|marker| [marker.word, marker.digits]).collect();
+    let marker_only: Vec<bool> = (0..tokens.len())
+        .map(|token| {
+            let mut own = pieces.iter().enumerate().filter(|(_, piece)| piece.token == token).peekable();
+            own.peek().is_some() && own.all(|(index, _)| in_marker.contains(&index))
+        })
+        .collect();
+    let phrase = (0..tokens.len()).find(|&start| is_format_phrase(&tokens[start..], &marker_only[start..]));
+    if let Some(start) = phrase {
+        tokens.truncate(start);
+        while tokens.last().is_some_and(|token| is_separator(token)) {
+            tokens.pop();
+        }
+    }
+    (tokens, phrase.is_some())
+}
+
 /// What cleaning keeps of `tokens`, token by token: the token's index, its text without its region and format tags (the
 /// cleaned text, empty for a token that is a tag) and its text with them (ruling H1). A hyphen part whose every piece
 /// belongs to a marker is dropped from both, and a token whose text with its tags is then empty is not kept (`D1-` in
 /// `SHOW D1- X`, ruling J6). The trailing year is dropped from both too: the last token with a cleaned text, when that
 /// text is a year and an earlier token has one as well, so a year before a trailing tag (`ALIEN_1979_UHD`) goes as
-/// cleaning removes it. Spec 8.1 "Cleaning".
-fn kept_tokens(tokens: &[String]) -> Vec<(usize, String, String)> {
+/// cleaning removes it. After a dropped format phrase (`phrase`) a year with no brackets stays in the text with the
+/// tags, since it may be the title's own (`Blade Runner 2049 - Ultra HD™`, PU14-R8). Spec 8.1 "Cleaning".
+fn kept_tokens(tokens: &[String], phrase: bool) -> Vec<(usize, String, String)> {
     let pieces = pieces(tokens);
     let in_marker: BTreeSet<usize> =
         markers(&pieces).iter().flat_map(|marker| [marker.word, marker.digits]).collect();
@@ -208,7 +279,12 @@ fn kept_tokens(tokens: &[String]) -> Vec<(usize, String, String)> {
     let cleaned: Vec<usize> = (0..kept.len()).filter(|&index| !kept[index].1.is_empty()).collect();
     if let [_, .., last] = cleaned.as_slice() {
         if is_year(&kept[*last].1) {
-            kept.remove(*last);
+            let bare = kept[*last].1.chars().all(|character| character.is_ascii_digit());
+            if phrase && bare {
+                kept[*last].1.clear();
+            } else {
+                kept.remove(*last);
+            }
         }
     }
     kept
@@ -219,7 +295,9 @@ fn kept_tokens(tokens: &[String]) -> Vec<(usize, String, String)> {
 /// BLU-RAY, BDROM, DVD, DVD9, NTSC, PAL, US, UK, EU, WW, DOM, INT, R1 to R6, RETAIL, and S3D and 3D, the stereoscopic
 /// 3D tags of ruling OR6) and a trailing year (1900 to 2099 as the last token) removed; repeated spaces collapsed;
 /// trimmed. A bare number that is not a tag stays (`EXPENDABLES_3` gives `EXPENDABLES 3`). A marker or a tag that is a
-/// whole hyphen part goes too (`MOVIE-D2` gives `MOVIE`, `X-MEN-UHD` gives `X-MEN`, `HUGO-S3D` gives `HUGO`); a tag
+/// whole hyphen part goes too (`MOVIE-D2` gives `MOVIE`, `X-MEN-UHD` gives `X-MEN`, `HUGO-S3D` gives `HUGO`); a
+/// trailing format phrase that holds a trademark sign goes with its sign and the separators before it
+/// (`EXAMPLE FILM - Ultra HD Blu-ray™` gives `EXAMPLE FILM`; PU-14, finding F15 of phase 4's acceptance); a tag
 /// may sit in round or square brackets; a year that is the only token left stays. When exactly one token of the name is
 /// a region tag, nothing kept holds a letter (after the trailing-year step) and nothing kept comes before the tag, the
 /// name is that tag without its brackets, since a disc labelled `US` is the film Us: `US`, `(US)`, `US_UHD`, `US_2019`
@@ -229,9 +307,9 @@ fn kept_tokens(tokens: &[String]) -> Vec<(usize, String, String)> {
 /// `THE FILES`). A title whose tags are part of it (`PIRANHA_3D`, Piranha 3D) loses them here; `tagged` keeps them for
 /// plausibility (ruling H1). Def: T4. Use: T4.
 pub fn clean(raw: &str) -> String {
-    let tokens = tokens(raw);
+    let (tokens, phrase) = title_tokens(raw);
     // Each kept token's cleaned text with the index of its token (G8a reads the order).
-    let kept: Vec<(usize, String)> = kept_tokens(&tokens)
+    let kept: Vec<(usize, String)> = kept_tokens(&tokens, phrase)
         .into_iter()
         .filter(|(_, cleaned, _)| !cleaned.is_empty())
         .map(|(token, cleaned, _)| (token, cleaned))
@@ -251,12 +329,15 @@ pub fn clean(raw: &str) -> String {
 
 /// Spec 8.1, ruling H1 (2026-10-19): the disc's own name with its region and format tags kept, which plausibility tries
 /// before the cleaned name. Underscores read as spaces, and the disc numbers, season markers and trailing year that
-/// `clean` removes go as it removes them; every region and format tag stays as written (with its brackets), and the
-/// whole-label rule of G8 is not applied. `PIRANHA_3D` gives `PIRANHA 3D`, `The Last of Us` gives itself,
+/// `clean` removes go as it removes them, and so does a trailing format phrase (PU-14: `The Story of Us - Ultra HD™`
+/// gives `The Story of Us`), before which a bare year stays (`Blade Runner 2049 - Ultra HD™` gives
+/// `Blade Runner 2049`); every other region and format tag stays as written (with its brackets), and the whole-label
+/// rule of G8 is not applied. `PIRANHA_3D` gives `PIRANHA 3D`, `The Last of Us` gives itself,
 /// `ALIEN_1979_UHD` gives `ALIEN UHD`, `US_UHD` gives `US UHD`; a name without tags gives its cleaned form, also when a
 /// marker leaves an empty hyphen part (`SHOW D1- X` gives `SHOW X`, ruling J6). Def: H1. Use: H1 (`disc_name`).
 pub fn tagged(raw: &str) -> String {
-    kept_tokens(&tokens(raw)).into_iter().map(|(_, _, with_tags)| with_tags).collect::<Vec<String>>().join(" ")
+    let (tokens, phrase) = title_tokens(raw);
+    kept_tokens(&tokens, phrase).into_iter().map(|(_, _, with_tags)| with_tags).collect::<Vec<String>>().join(" ")
 }
 
 /// Spec 8.1's generic or placeholder names ("for example `DVD_VIDEO`, `DISC_1`, `LOGICAL_VOLUME_ID`, `VOLUME_SET_ID`")
@@ -266,9 +347,10 @@ pub const GENERIC_NAMES: [&str; 8] =
 
 /// Spec 8.1: `DVD_VIDEO`, `DISC_1`, `LOGICAL_VOLUME_ID`, `VOLUME_SET_ID`, `BLURAY`, `BDROM`, `UNTITLED`, `UNDEFINED`, a
 /// cleaned name that is empty, or one with no letter. The raw name is compared upper-case, its underscores and spaces
-/// read alike (`dvd video` is `DVD_VIDEO`); a generic name is never searched (identity step 6). Def: T4. Use: T4.
+/// read alike (`dvd video` is `DVD_VIDEO`) and a trailing format phrase left out (`UNTITLED - Blu-ray™`, PU-14); a
+/// generic name is never searched (identity step 6). Def: T4. Use: T4.
 pub fn is_generic(raw: &str, cleaned: &str) -> bool {
-    let key = tokens(raw).join("_").to_ascii_uppercase();
+    let key = title_tokens(raw).0.join("_").to_ascii_uppercase();
     GENERIC_NAMES.contains(&key.as_str()) || !cleaned.chars().any(char::is_alphabetic)
 }
 
@@ -693,6 +775,112 @@ mod tests {
         for raw in ["SMILE", "Pan's Labyrinth", "EXPENDABLES_3", "BLADE_RUNNER_2049", "2001 A SPACE ODYSSEY", "", "SHOW D1- X"] {
             assert_eq!(tagged(raw), clean(raw), "{raw}");
         }
+    }
+
+    #[test]
+    fn a_trailing_format_phrase_is_removed_with_its_sign_and_separator() {
+        // PU-14 (F15): the phrase goes from the cleaned name and from the name with its tags kept.
+        for raw in [
+            "Example Film - Ultra HD Blu-ray™",
+            "Example Film - Ultra HD™",
+            "Example Film - Blu-ray™",
+            "Example Film - 4K Ultra HD™",
+            "Example Film – 4K Ultra HD Blu-ray™",
+            "Example Film (Ultra HD™)",
+            "Example Film [Blu-ray™]",
+            "Example_Film_ULTRA_HD™",
+            "Example Film Ultra-HD™",
+            "Example Film UltraHD®",
+            "Example Film | Blu-ray™",
+            "Example Film \u{2014} DVD™",
+            "Example Film - Blu-ray 3D™",
+            "Example Film - Blu-ray Disc™",
+            "Example Film : DVD®",
+            "Example Film - Ultra HD ™",
+            "Example Film - Blu-ray™ Disc 1",
+            "Example Film - Blu-ray™ - Disc 1",
+            "Example Film - Blu-ray™ - S1D1",
+            "Example Film (2009) - Ultra HD™",
+        ] {
+            assert_eq!((clean(raw).as_str(), tagged(raw).as_str()), ("Example Film", "Example Film"), "{raw}");
+        }
+        // A separator written against the title's last word is that word's.
+        assert_eq!(clean("Example Film: Blu-ray®"), "Example Film:");
+        let name = disc_name(Some("Example Film - Ultra HD Blu-ray™"), None).unwrap();
+        assert!(!name.has_tagged_form(), "one search, not two");
+        // The season and the disc number are still read from the whole name.
+        let name = disc_name(Some("Example Show Season 2 - Blu-ray™ - Disc 3"), None).unwrap();
+        assert_eq!((name.cleaned.as_str(), name.season, name.disc), ("Example Show", Some(2), Some(3)));
+    }
+
+    #[test]
+    fn a_bare_year_before_a_format_phrase_stays_in_the_name_with_its_tags() {
+        // A title may end in a year. Cut to `Blade Runner` alone, the disc could take the other film's name.
+        for (raw, cleaned, with_tags) in [
+            ("Blade Runner 2049 - Ultra HD Blu-ray™", "Blade Runner", "Blade Runner 2049"),
+            ("DEATH_RACE_2000 - Blu-ray™", "DEATH RACE", "DEATH RACE 2000"),
+            ("US 2019 - Ultra HD™", "US", "US 2019"),
+            ("Example Film (2009) - Ultra HD™", "Example Film", "Example Film"),
+        ] {
+            assert_eq!((clean(raw).as_str(), tagged(raw).as_str()), (cleaned, with_tags), "{raw}");
+        }
+        // With no phrase a trailing year leaves both forms, as before.
+        assert_eq!(tagged("BLADE_RUNNER_2049"), "BLADE RUNNER");
+    }
+
+    #[test]
+    fn a_format_phrase_leaves_the_title_before_it_alone() {
+        assert_eq!(clean("Us - Ultra HD Blu-ray™"), "Us");
+        assert_eq!(tagged("Us - Ultra HD Blu-ray™"), "Us");
+        assert_eq!(tagged("The Story of Us - Ultra HD™"), "The Story of Us");
+        for raw in ["PIRANHA 3D - Blu-ray™", "PIRANHA 3D Blu-ray™"] {
+            assert_eq!((clean(raw).as_str(), tagged(raw).as_str()), ("PIRANHA", "PIRANHA 3D"), "{raw}");
+        }
+        assert_eq!(clean("Example Film (Unrated) - Ultra HD™"), "Example Film (Unrated)");
+    }
+
+    #[test]
+    fn only_a_trailing_phrase_with_a_trademark_sign_counts() {
+        for raw in [
+            "EXAMPLE HD", "EXAMPLE ULTRA", "ULTRA HD EXAMPLE", "Example™", "Example® Film™", "Example Disc™",
+            "Example Ultra HD", "Example - Ultra HD", "Example (Ultra HD)", "Step Up 3D™",
+        ] {
+            assert_eq!((clean(raw).as_str(), tagged(raw).as_str()), (raw, raw), "{raw}");
+        }
+        // Without a sign `Ultra HD` may be the title's own words, so the name with its tags keeps them.
+        assert_eq!(tagged("Fireplace 4K Ultra HD"), "Fireplace 4K Ultra HD");
+        // A phrase starts after the last separator: what stands before it may be the title's.
+        let raw = "Example 4K - Ultra HD™";
+        assert_eq!((clean(raw).as_str(), tagged(raw).as_str()), ("Example", "Example 4K"));
+        // Plain tags keep the rule they had (ruling H1).
+        assert_eq!((clean("EXAMPLE - UHD").as_str(), tagged("EXAMPLE - UHD").as_str()), ("EXAMPLE -", "EXAMPLE - UHD"));
+        assert_eq!((clean("EXAMPLE - 3D").as_str(), tagged("EXAMPLE - 3D").as_str()), ("EXAMPLE -", "EXAMPLE - 3D"));
+        // A separator with no phrase stays.
+        assert_eq!(clean("Example Show - Season 1 Disc 2"), "Example Show -");
+    }
+
+    #[test]
+    fn a_name_that_is_only_a_format_phrase_is_generic() {
+        for raw in ["Ultra HD Blu-ray™", "Blu-ray™", "ULTRA_HD™", "4K Ultra HD®", "Blu-ray Disc™"] {
+            assert_eq!(clean(raw), "", "{raw}");
+            assert!(is_generic(raw, &clean(raw)), "{raw}");
+        }
+        // A title of digits has no letter (spec 8.1), so it is not searched, with a phrase as without one.
+        for raw in ["1917", "1917 - Ultra HD Blu-ray™"] {
+            assert_eq!(clean(raw), "1917", "{raw}");
+            assert!(is_generic(raw, &clean(raw)), "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_generic_name_with_a_format_phrase_is_still_generic() {
+        // Else a disc named `UNTITLED - Blu-ray™` would be searched for a film named Untitled.
+        for name in GENERIC_NAMES {
+            for raw in [format!("{name} - Blu-ray™"), format!("{name}_ULTRA_HD™")] {
+                assert!(is_generic(&raw, &clean(&raw)), "{raw}");
+            }
+        }
+        assert!(!is_generic("KNOWING - Blu-ray™", &clean("KNOWING - Blu-ray™")));
     }
 
     #[test]

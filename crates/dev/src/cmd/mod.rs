@@ -32,5 +32,7 @@ pub mod compare_job;
 pub mod sheet;
 /// The measurement of the order of episode suggestions over TheDiscDB's series (phase 4 pull request 3, Task 1).
 pub mod episode_order;
+/// The counts of phase 4b's guards against a wrong filing over TheDiscDB's data (design 16.1, PU-1 and PU-2).
+pub mod guards;
 #[cfg(feature = "ocr-trial")]
 pub mod ocr_trial;
