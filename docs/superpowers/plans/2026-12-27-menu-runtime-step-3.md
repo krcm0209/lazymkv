@@ -175,7 +175,9 @@ Each with what it costs if wrong. Rulings made while building are MR3-E1 onwards
 - **MR3-R7. The menu's Java lookup** (Task 7). The setting `tool_paths.java`, when set, is the only candidate
   (RD-26). Otherwise the candidates are the registry's `JavaHome` under the runtime's key `1.8`, the kit's, and
   every absolute `PATH` folder named `bin` that holds the Java program, where the user can write neither the folder
-  nor the file. A candidate is a home when it holds `bin\server\jvm.dll`; when only its `jre` folder does, that
+  nor the file, nor the home that follows from it, its `bin\server`, `jvm.dll` or the folder its `release` is read
+  from. The `PATH` folder is made a real path before it is judged, so what is judged is what is handed on. A
+  candidate is a home when it holds `bin\server\jvm.dll`; when only its `jre` folder does, that
   folder is the home. The version is the `JAVA_VERSION` of the `release` file in the home, or in the kit's top
   folder, and must begin `1.8.`; a home found by the registry's `1.8` key without that file counts as `1.8`, update
   0. 64-bit is read from the header of `jvm.dll` (machine 0x8664). Of the candidates that pass, the highest update
@@ -277,8 +279,9 @@ Each with what it costs if wrong. Rulings made while building are MR3-E1 onwards
 - **MR3-R25. Nothing the launcher's digest covers is touched:** nothing under `crates/menu-launch/`, not the root
   `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` or `.cargo/config.toml`. The digest is `main`'s, before and
   after: `ce18a56e8381a299b4abbf16cf4d63b1fd8bc37bd89603ad74d164b157ec9123` since pull request 84 moved
-  `windows-sys` (it was `74064ab9...4e60` when this plan was written). Task 13 checks it. Names the launcher owns (`lazymkv.menu`, `lazymkv-menu-launch.lock`) are repeated as constants and held equal by tests
-  that read the launcher's source text. Cost: two names written twice.
+  `windows-sys` (it was `74064ab9...4e60` when this plan was written). Task 13 checks it. Names the launcher owns
+  (`lazymkv.menu`, `lazymkv-menu-launch.lock`) are repeated as constants and held equal by tests that read the
+  launcher's source text. Cost: two names written twice.
 - **MR3-R26. The documents say what is true after this step,** not after step 5. "lazymkv ships none" in
   `agent-harness.md` becomes: a tree that carries a runtime beside the engine needs no setting, and until a release
   carries one a user names their own. The spec's table gets a row for the menu runtime as "installed by hand"
