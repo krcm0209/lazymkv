@@ -232,6 +232,7 @@ mod tests {
             name: name.to_string(),
             default,
             original,
+            kind: None,
         }
     }
 

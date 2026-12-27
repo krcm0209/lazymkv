@@ -475,6 +475,7 @@ SINFO:0,3,6,0,"PGS"
                 name: "Dolby Digital 2.0".to_string(),
                 default: true,
                 original: true,
+                kind: None,
             }],
             dropped: vec![],
             reference: Some(1),

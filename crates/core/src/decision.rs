@@ -12,6 +12,7 @@
 use std::collections::BTreeMap;
 
 use crate::disc::{Disc, Title};
+use crate::keep::Answers;
 use crate::lang::wanted_languages;
 use crate::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord};
 use crate::lookup::REMEMBERED_CONFIDENCE;
@@ -203,7 +204,8 @@ pub const COPY_LABEL_MAX: u32 = 99;
 /// 6.4 step 11 and 8.8: decide_audio (with the wanted languages of the identity the job is filed under: whenever that
 /// identity's TMDb record is given, `wanted_languages` of the record's original language, so a record fetched after
 /// planning (a lookup that was pending, or the owner's Set identity) gives its original language; the plan's without a
-/// record; R4, 8.6 "Languages") and decide_subtitles (facts with `reviewed` set from
+/// record; R4, 8.6 "Languages"; its answers are `Answers::before_choices` of the settings, today's rules) and
+/// decide_subtitles (facts with `reviewed` set from
 /// `overrides.audio_of(title.number)` and `overrides.subtitles_of(title.number)`), layout, the path (movie_path for a
 /// feature, tv_path for an episode, by the filed role: the owner's Assign titles when it names any title, which then wins
 /// whole as in a re-plan (Err for a planned title it ignores or does not name), else the planned role; no path when the
@@ -283,7 +285,7 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
         Some(record) => wanted_languages(record.original_language.as_deref()),
         None => plan.wanted.clone(),
     };
-    let audio = decide_audio(title, &wanted, &audio_facts, settings);
+    let audio = decide_audio(title, &wanted, &audio_facts, &Answers::before_choices(settings));
     let subtitles = decide_subtitles(title, &subtitle_facts, settings);
     let track_layout = layout(title, &audio, &subtitles);
 

@@ -15,7 +15,10 @@ use crate::lang::wanted_languages;
 use crate::lookup::discdb::{parse_dischash, DiscDbRecord};
 use crate::remembered::signature;
 use crate::robot::parse;
+use crate::settings::Settings;
 use crate::testsupport::scan_text;
+
+mod choices;
 
 /// The text of a file under the repository's `corpus` folder.
 fn corpus(path: &str) -> String {
@@ -97,15 +100,18 @@ fn the_audio_confidence_is_0_95_and_g1s_line_is_256_kbps() {
 
 #[test]
 fn the_language_groups_and_alignments_spell_as_serde_writes_them() {
-    for (group, text) in
-        [(LangGroup::Original, "original"), (LangGroup::English, "english"), (LangGroup::NoLanguage, "no_language")]
-    {
+    for (group, text) in [
+        (LangGroup::Original, "original"),
+        (LangGroup::English, "english"),
+        (LangGroup::Other, "other"),
+        (LangGroup::NoLanguage, "no_language"),
+    ] {
         assert_eq!(group.as_str(), text);
         assert_eq!(serde_json::to_value(group).unwrap(), json!(text));
         assert_eq!(serde_json::from_value::<LangGroup>(json!(text)).unwrap(), group);
         assert_eq!(text.parse::<LangGroup>(), Ok(group));
     }
-    assert_eq!(LangGroup::ALL, [LangGroup::Original, LangGroup::English, LangGroup::NoLanguage]);
+    assert_eq!(LangGroup::ALL, [LangGroup::Original, LangGroup::English, LangGroup::Other, LangGroup::NoLanguage]);
     assert_eq!(
         "English".parse::<LangGroup>(),
         Err("\"English\" is not a language group (spec 8.6 step 5)".to_string())
@@ -130,6 +136,8 @@ fn a_drop_reason_is_written_with_its_why_tag() {
         (AudioDrop::UnwantedLanguage, json!({"why": "unwanted_language"})),
         (AudioDrop::Remembered, json!({"why": "remembered"})),
         (AudioDrop::Reviewed, json!({"why": "reviewed"})),
+        (AudioDrop::NotFirst, json!({"why": "not_first"})),
+        (AudioDrop::SaidCommentary, json!({"why": "said_commentary"})),
     ];
     for (reason, value) in cases {
         assert_eq!(serde_json::to_value(&reason).unwrap(), value);
@@ -301,6 +309,7 @@ fn ranked(
         name: String::new(),
         default: false,
         original: true,
+        kind: None,
     }
 }
 
@@ -311,64 +320,64 @@ fn streams_of(tracks: &[AudioTrack]) -> Vec<u32> {
 
 #[test]
 fn the_rank_key_orders_channels_tier_object_depth_rate_lossy_bitrate_then_position() {
-    let settings = Settings::default();
+    let answers = today();
     let ac3 = ranked(3, AC3, 6, Some(640), None, false);
-    assert_eq!(rank_key(&ac3, &settings), (-6, 2, 1, 0, -48000, -640, 3));
+    assert_eq!(rank_key(&ac3, answers.first_track), (-6, 2, 1, 0, -48000, -640, 3));
     let mut atmos = ranked(1, TRUEHD, 8, Some(128), Some(24), true);
     atmos.object = Some(ObjectAudio::Atmos);
-    assert_eq!(rank_key(&atmos, &settings), (-8, 0, 0, -24, -48000, 0, 1));
-    assert!(rank_key(&atmos, &settings) < rank_key(&ac3, &settings));
+    assert_eq!(rank_key(&atmos, answers.first_track), (-8, 0, 0, -24, -48000, 0, 1));
+    assert!(rank_key(&atmos, answers.first_track) < rank_key(&ac3, answers.first_track));
 }
 
 #[test]
 fn with_prefer_most_channels_off_tier_comes_before_channels() {
-    let settings = Settings { prefer_most_channels: false, ..Settings::default() };
+    let answers = Answers::before_choices(&Settings { prefer_most_channels: false, ..Settings::default() });
     let ac3 = ranked(3, AC3, 6, Some(640), None, false);
-    assert_eq!(rank_key(&ac3, &settings), (2, -6, 1, 0, -48000, -640, 3));
+    assert_eq!(rank_key(&ac3, answers.first_track), (2, -6, 1, 0, -48000, -640, 3));
     let mut atmos = ranked(1, TRUEHD, 8, Some(128), Some(24), true);
     atmos.object = Some(ObjectAudio::Atmos);
-    assert_eq!(rank_key(&atmos, &settings), (0, -8, 0, -24, -48000, 0, 1));
+    assert_eq!(rank_key(&atmos, answers.first_track), (0, -8, 0, -24, -48000, 0, 1));
     // A lossless stereo track beats a lossy 5.1 only with the setting off.
     let lpcm = ranked(1, LPCM, 2, None, Some(24), true);
-    assert!(rank_key(&lpcm, &settings) < rank_key(&ac3, &settings));
-    assert!(rank_key(&ac3, &Settings::default()) < rank_key(&lpcm, &Settings::default()));
+    assert!(rank_key(&lpcm, answers.first_track) < rank_key(&ac3, answers.first_track));
+    assert!(rank_key(&ac3, today().first_track) < rank_key(&lpcm, today().first_track));
 }
 
 #[test]
 fn an_unknown_tier_sorts_after_low_and_a_lossy_track_without_bitrate_after_every_lossy_track_with_one() {
-    let settings = Settings::default();
+    let answers = today();
     let aac = ranked(1, AAC, 2, Some(128), None, true);
     let opus = ranked(2, OPUS, 2, Some(128), None, false);
     let no_rate = ranked(3, AC3, 2, None, None, false);
     let low_rate = ranked(4, AC3, 2, Some(32), None, false);
     assert_eq!(aac.tier, Some(Tier::Low));
     assert_eq!(opus.tier, None);
-    assert_eq!(rank_key(&aac, &settings), (-2, 3, 1, 0, -48000, -128, 1));
-    assert_eq!(rank_key(&opus, &settings), (-2, 4, 1, 0, -48000, -128, 2));
-    assert_eq!(rank_key(&no_rate, &settings), (-2, 2, 1, 0, -48000, 1, 3));
-    assert!(rank_key(&aac, &settings) < rank_key(&opus, &settings));
-    assert!(rank_key(&low_rate, &settings) < rank_key(&no_rate, &settings));
+    assert_eq!(rank_key(&aac, answers.first_track), (-2, 3, 1, 0, -48000, -128, 1));
+    assert_eq!(rank_key(&opus, answers.first_track), (-2, 4, 1, 0, -48000, -128, 2));
+    assert_eq!(rank_key(&no_rate, answers.first_track), (-2, 2, 1, 0, -48000, 1, 3));
+    assert!(rank_key(&aac, answers.first_track) < rank_key(&opus, answers.first_track));
+    assert!(rank_key(&low_rate, answers.first_track) < rank_key(&no_rate, answers.first_track));
 }
 
 #[test]
 fn g1_puts_a_lossless_track_before_a_lossy_one_at_256_kbps_or_less() {
     let lossy = ranked(2, AC3, 6, Some(256), None, false);
     let lossless = ranked(1, LPCM, 2, None, Some(24), true);
-    assert_eq!(streams_of(&guards(vec![lossy, lossless], &Settings::default())), vec![1, 2]);
+    assert_eq!(streams_of(&guards(vec![lossy, lossless])), vec![1, 2]);
 }
 
 #[test]
 fn g1_puts_a_lossless_track_before_a_lossy_one_without_bitrate() {
     let lossy = ranked(2, AC3, 6, None, None, false);
     let lossless = ranked(1, LPCM, 2, None, Some(24), true);
-    assert_eq!(streams_of(&guards(vec![lossy, lossless], &Settings::default())), vec![1, 2]);
+    assert_eq!(streams_of(&guards(vec![lossy, lossless])), vec![1, 2]);
 }
 
 #[test]
 fn g1_leaves_a_lossy_track_above_256_kbps_before_a_lossless_one() {
     let lossy = ranked(2, AC3, 6, Some(257), None, false);
     let lossless = ranked(1, LPCM, 2, None, Some(24), true);
-    assert_eq!(streams_of(&guards(vec![lossy, lossless], &Settings::default())), vec![2, 1]);
+    assert_eq!(streams_of(&guards(vec![lossy, lossless])), vec![2, 1]);
 }
 
 #[test]
@@ -380,29 +389,28 @@ fn g1_moves_every_weak_track_after_the_last_lossless_one_and_keeps_the_rest_in_o
         ranked(4, LPCM, 2, None, Some(16), false),
         ranked(5, AC3, 2, Some(192), None, false),
     ];
-    assert_eq!(streams_of(&guards(ranked_tracks, &Settings::default())), vec![3, 1, 4, 2, 5]);
+    assert_eq!(streams_of(&guards(ranked_tracks)), vec![3, 1, 4, 2, 5]);
 }
 
 #[test]
 fn g2_places_the_first_track_first_when_the_top_lossy_stereo_track_beats_it_on_channels_only() {
     let stereo = ranked(2, AC3, 2, Some(192), None, false);
     let mono = ranked(1, AC3, 1, Some(192), None, true);
-    assert_eq!(streams_of(&guards(vec![stereo, mono], &Settings::default())), vec![1, 2]);
+    assert_eq!(streams_of(&guards(vec![stereo, mono])), vec![1, 2]);
 }
 
 #[test]
 fn g2_does_not_apply_when_the_top_track_wins_a_later_criterion_is_lossless_has_more_channels_or_is_first() {
-    let settings = Settings::default();
     let mono = || ranked(1, AC3, 1, Some(192), None, true);
     let higher_rate = ranked(2, AC3, 2, Some(224), None, false);
-    assert_eq!(streams_of(&guards(vec![higher_rate, mono()], &settings)), vec![2, 1]);
+    assert_eq!(streams_of(&guards(vec![higher_rate, mono()])), vec![2, 1]);
     let lossless = ranked(2, LPCM, 2, None, Some(16), false);
-    assert_eq!(streams_of(&guards(vec![lossless, mono()], &settings)), vec![2, 1]);
+    assert_eq!(streams_of(&guards(vec![lossless, mono()])), vec![2, 1]);
     let surround = ranked(2, AC3, 6, Some(192), None, false);
-    assert_eq!(streams_of(&guards(vec![surround, mono()], &settings)), vec![2, 1]);
+    assert_eq!(streams_of(&guards(vec![surround, mono()])), vec![2, 1]);
     let first = ranked(1, AC3, 2, Some(192), None, true);
     let later_mono = ranked(2, AC3, 1, Some(192), None, false);
-    assert_eq!(streams_of(&guards(vec![first, later_mono], &settings)), vec![1, 2]);
+    assert_eq!(streams_of(&guards(vec![first, later_mono])), vec![1, 2]);
 }
 
 #[test]
@@ -411,18 +419,18 @@ fn g2_compares_bit_rate_only_when_the_first_track_is_lossy_too() {
     // (its tier and depth are worse); bit rate ranks lossy tracks only (8.6 step 3.5), so it does not count.
     let stereo = ranked(2, AC3, 2, Some(320), None, false);
     let mono = ranked(1, LPCM, 1, None, Some(16), true);
-    assert_eq!(streams_of(&guards(vec![stereo, mono], &Settings::default())), vec![1, 2]);
+    assert_eq!(streams_of(&guards(vec![stereo, mono])), vec![1, 2]);
 }
 
 #[test]
 fn the_guards_apply_whatever_prefer_most_channels_says() {
-    let off = Settings { prefer_most_channels: false, ..Settings::default() };
+    // `guards` takes no answer, so none can change what it does.
     let lossy = ranked(2, AC3, 6, Some(256), None, false);
     let lossless = ranked(1, LPCM, 2, None, Some(24), true);
-    assert_eq!(streams_of(&guards(vec![lossy, lossless], &off)), vec![1, 2]);
+    assert_eq!(streams_of(&guards(vec![lossy, lossless])), vec![1, 2]);
     let stereo = ranked(2, AC3, 2, Some(192), None, false);
     let mono = ranked(1, AC3, 1, Some(192), None, true);
-    assert_eq!(streams_of(&guards(vec![stereo, mono], &off)), vec![1, 2]);
+    assert_eq!(streams_of(&guards(vec![stereo, mono])), vec![1, 2]);
 }
 
 /// `attrs` with one more attribute, which overrides an earlier one with the same id.
@@ -462,10 +470,15 @@ fn lpcm(language: &'static str, channels: &'static str, depth: &'static str, rat
     with(with(audio(language, "A_LPCM", "LPCM", "LPCM", channels, ""), 17, rate), 18, depth)
 }
 
-/// The decision with no facts (planning time) and the default settings, for a work whose TMDb original language is
+/// Today's rules with the default settings, as answers.
+fn today() -> Answers {
+    Answers::before_choices(&Settings::default())
+}
+
+/// The decision with no facts (planning time) and today's answers, for a work whose TMDb original language is
 /// `original`.
 fn decide(title: &Title, original: Option<&str>) -> AudioDecision {
-    decide_audio(title, &wanted_languages(original), &AudioFacts::default(), &Settings::default())
+    decide_audio(title, &wanted_languages(original), &AudioFacts::default(), &today())
 }
 
 /// The kept streams, in final order.
@@ -523,7 +536,7 @@ fn knowings_feature_keeps_its_english_5_1_and_drops_the_flagged_commentary_and_t
     let disc = pinned_disc(&corpus(&format!("{KNOWING}.txt")));
     let record = db_title(&pinned_record(KNOWING), 0);
     let facts = AudioFacts { discdb: Some(&record), ..AudioFacts::default() };
-    let decision = decide_audio(&disc.titles[&0], &wanted_languages(Some("en")), &facts, &Settings::default());
+    let decision = decide_audio(&disc.titles[&0], &wanted_languages(Some("en")), &facts, &today());
     assert_eq!(
         decision,
         AudioDecision {
@@ -543,6 +556,7 @@ fn knowings_feature_keeps_its_english_5_1_and_drops_the_flagged_commentary_and_t
                 name: "Dolby Digital 5.1".to_string(),
                 default: true,
                 original: true,
+                kind: None,
             }],
             dropped: vec![(2, AudioDrop::UnwantedLanguage), (3, AudioDrop::Flagged { flags: 1 })],
             reference: Some(1),
@@ -564,7 +578,7 @@ fn a_commentary_thediscdb_describes_is_dropped_when_the_disc_does_not_flag_it() 
     let title = knowing_feature(&unflagged);
     let record = db_title(&pinned_record(KNOWING), 0);
     let facts = AudioFacts { discdb: Some(&record), ..AudioFacts::default() };
-    let decision = decide_audio(&title, &wanted_languages(Some("en")), &facts, &Settings::default());
+    let decision = decide_audio(&title, &wanted_languages(Some("en")), &facts, &today());
     assert_eq!(
         decision.dropped,
         vec![(2, AudioDrop::UnwantedLanguage), (3, AudioDrop::Described { kind: DescriptionKind::Commentary })]
@@ -581,7 +595,7 @@ fn smiles_feature_keeps_truehd_atmos_7_1_then_dolby_digital_5_1() {
     let disc = pinned_disc(&corpus(&format!("{SMILE}.txt")));
     let record = db_title(&pinned_record(SMILE), 14);
     let facts = AudioFacts { discdb: Some(&record), ..AudioFacts::default() };
-    let decision = decide_audio(&disc.titles[&14], &wanted_languages(Some("en")), &facts, &Settings::default());
+    let decision = decide_audio(&disc.titles[&14], &wanted_languages(Some("en")), &facts, &today());
     let mut dropped = vec![(2, AudioDrop::Derived)];
     dropped.extend((4..=9).map(|stream| (stream, AudioDrop::UnwantedLanguage)));
     dropped.push((10, AudioDrop::Described { kind: DescriptionKind::Commentary }));
@@ -605,6 +619,7 @@ fn smiles_feature_keeps_truehd_atmos_7_1_then_dolby_digital_5_1() {
                     name: "TrueHD Atmos 7.1".to_string(),
                     default: true,
                     original: true,
+                    kind: None,
                 },
                 AudioTrack {
                     stream: 3,
@@ -622,6 +637,7 @@ fn smiles_feature_keeps_truehd_atmos_7_1_then_dolby_digital_5_1() {
                     name: "Dolby Digital 5.1".to_string(),
                     default: false,
                     original: true,
+                    kind: None,
                 },
             ],
             dropped,
@@ -692,7 +708,7 @@ fn every_flag_of_step_1_drops_its_stream() {
 fn an_exact_duplicate_by_md5_is_dropped_and_the_first_copy_kept() {
     let title = office_title_1();
     let facts = AudioFacts { md5: twin_md5(), ..AudioFacts::default() };
-    let decision = decide_audio(&title, &wanted_languages(Some("en")), &facts, &Settings::default());
+    let decision = decide_audio(&title, &wanted_languages(Some("en")), &facts, &today());
     assert_eq!(
         decision,
         AudioDecision {
@@ -712,6 +728,7 @@ fn an_exact_duplicate_by_md5_is_dropped_and_the_first_copy_kept() {
                 name: "DTS-HD MA 5.1".to_string(),
                 default: true,
                 original: true,
+                kind: None,
             }],
             dropped: vec![(2, AudioDrop::Derived), (3, AudioDrop::Duplicate { of: 1 }), (4, AudioDrop::Derived)],
             reference: Some(1),
@@ -737,7 +754,7 @@ fn the_copy_of_a_stream_dropped_for_its_language_is_kept_so_one_copy_survives() 
         md5: BTreeMap::from([(1, "x".to_string()), (2, "x".to_string())]),
         ..AudioFacts::default()
     };
-    let decision = decide_audio(&title, &wanted_languages(Some("en")), &facts, &Settings::default());
+    let decision = decide_audio(&title, &wanted_languages(Some("en")), &facts, &today());
     // Stream 1 is dropped for its language, so stream 2 duplicates no kept copy (D13: one copy is kept).
     assert_eq!(decision.dropped, vec![(1, AudioDrop::UnwantedLanguage)]);
     assert_eq!(order_of(&decision), vec![2]);
@@ -765,7 +782,7 @@ fn thediscdb_descriptions_drop_audio_description_isolated_score_and_music_and_ef
     }))
     .unwrap();
     let facts = AudioFacts { discdb: Some(&record), ..AudioFacts::default() };
-    let decision = decide_audio(&title, &wanted_languages(Some("en")), &facts, &Settings::default());
+    let decision = decide_audio(&title, &wanted_languages(Some("en")), &facts, &today());
     assert_eq!(
         decision.dropped,
         vec![
@@ -823,8 +840,8 @@ fn original_language_first_puts_the_spanish_track_first_and_makes_it_the_default
 #[test]
 fn with_original_language_first_off_english_comes_first_and_the_spanish_track_keeps_its_original_flag() {
     let title = knowing_feature(&corpus(&format!("{KNOWING}.txt")));
-    let settings = Settings { original_language_first: false, ..Settings::default() };
-    let decision = decide_audio(&title, &wanted_languages(Some("es")), &AudioFacts::default(), &settings);
+    let answers = Answers::before_choices(&Settings { original_language_first: false, ..Settings::default() });
+    let decision = decide_audio(&title, &wanted_languages(Some("es")), &AudioFacts::default(), &answers);
     assert_eq!(order_of(&decision), vec![1, 2]);
     assert_eq!(defaults(&decision), vec![true, false]);
     assert_eq!(originals(&decision), vec![false, true]);
@@ -861,8 +878,8 @@ fn with_prefer_most_channels_on_a_lossy_7_1_leads_a_lossless_5_1_with_both_notes
 #[test]
 fn with_prefer_most_channels_off_the_lossless_5_1_leads_and_nothing_is_noted() {
     let title = title_of(&[video(), truehd("eng", "6"), eac3("eng", "8", "1024 Kb/s")]);
-    let settings = Settings { prefer_most_channels: false, ..Settings::default() };
-    let decision = decide_audio(&title, &wanted_languages(Some("en")), &AudioFacts::default(), &settings);
+    let answers = Answers::before_choices(&Settings { prefer_most_channels: false, ..Settings::default() });
+    let decision = decide_audio(&title, &wanted_languages(Some("en")), &AudioFacts::default(), &answers);
     assert_eq!(order_of(&decision), vec![1, 2]);
     assert_eq!(decision.notes, Vec::new());
 }
@@ -912,7 +929,7 @@ fn an_object_based_track_ranks_first_when_ffprobe_reports_it_and_not_at_planning
         ffprobe_profile: BTreeMap::from([(1, "TrueHD".to_string()), (2, "Dolby TrueHD + Dolby Atmos".to_string())]),
         ..AudioFacts::default()
     };
-    let decision = decide_audio(&title, &wanted_languages(Some("en")), &probed, &Settings::default());
+    let decision = decide_audio(&title, &wanted_languages(Some("en")), &probed, &today());
     assert_eq!(order_of(&decision), vec![2, 1]);
     assert_eq!(names(&decision), vec!["TrueHD Atmos 7.1", "TrueHD 7.1"]);
     // A profile that names no extension does not rank the track first (3.3 reads ffprobe only), but its name and
@@ -921,7 +938,7 @@ fn an_object_based_track_ranks_first_when_ffprobe_reports_it_and_not_at_planning
         ffprobe_profile: BTreeMap::from([(1, "TrueHD".to_string()), (2, "TrueHD".to_string())]),
         ..AudioFacts::default()
     };
-    let decision = decide_audio(&title, &wanted_languages(Some("en")), &plain, &Settings::default());
+    let decision = decide_audio(&title, &wanted_languages(Some("en")), &plain, &today());
     assert_eq!(order_of(&decision), vec![1, 2]);
     assert_eq!(names(&decision), vec!["TrueHD 7.1", "TrueHD Atmos 7.1"]);
     assert_eq!(decision.kept[1].object, Some(ObjectAudio::Atmos));
@@ -936,7 +953,7 @@ fn an_ffprobe_extension_wins_over_attribute_7_for_the_object_and_the_name() {
         ffprobe_profile: BTreeMap::from([(1, "TrueHD".to_string()), (2, "Dolby TrueHD + Dolby Atmos".to_string())]),
         ..AudioFacts::default()
     };
-    let decision = decide_audio(&title, &wanted_languages(Some("en")), &probed, &Settings::default());
+    let decision = decide_audio(&title, &wanted_languages(Some("en")), &probed, &today());
     assert_eq!(order_of(&decision), vec![2, 1]);
     assert_eq!(names(&decision), vec!["TrueHD Atmos 7.1", "TrueHD 7.1"]);
     assert_eq!(decision.kept[0].object, Some(ObjectAudio::Atmos));
@@ -948,7 +965,7 @@ fn an_ffprobe_extension_wins_over_attribute_7_for_the_object_and_the_name() {
     assert_eq!(names(&planned), vec!["TrueHD Atmos 7.1"]);
     assert_eq!(planned.kept[0].object, Some(ObjectAudio::Atmos));
     let probed = AudioFacts { ffprobe_profile: BTreeMap::from([(1, "DTS:X".to_string())]), ..AudioFacts::default() };
-    let decision = decide_audio(&title, &wanted_languages(Some("en")), &probed, &Settings::default());
+    let decision = decide_audio(&title, &wanted_languages(Some("en")), &probed, &today());
     assert_eq!(decision.kept[0].object, Some(ObjectAudio::DtsX));
     assert_eq!(names(&decision), vec!["TrueHD DTS:X 7.1"]);
 }
@@ -967,7 +984,7 @@ fn a_dts_x_track_is_named_after_the_dts_hd_ma_core_its_extension_and_its_layout(
         ffprobe_profile: BTreeMap::from([(1, "DTS-HD MA".to_string()), (2, "DTS-HD MA + DTS:X".to_string())]),
         ..AudioFacts::default()
     };
-    let decision = decide_audio(&title, &wanted_languages(Some("en")), &probed, &Settings::default());
+    let decision = decide_audio(&title, &wanted_languages(Some("en")), &probed, &today());
     assert_eq!(order_of(&decision), vec![2, 1]);
     // The layout is the stream's own: six channels read 5.1.
     let five_one = title_of(&[video(), dts_x("eng", "6")]);
@@ -1157,7 +1174,7 @@ fn with_verdicts(verdicts: &[(u32, Verdict)], reference: Option<u32>, veto_holds
         veto_holds,
         ..AudioFacts::default()
     };
-    decide_audio(&verdict_title(), &wanted_languages(Some("en")), &facts, &Settings::default())
+    decide_audio(&verdict_title(), &wanted_languages(Some("en")), &facts, &today())
 }
 
 #[test]
@@ -1276,7 +1293,7 @@ fn a_verdict_on_a_no_language_stream_is_not_judged() {
         verdict_reference: Some(1),
         ..AudioFacts::default()
     };
-    let decision = decide_audio(&title, &wanted_languages(Some("en")), &facts, &Settings::default());
+    let decision = decide_audio(&title, &wanted_languages(Some("en")), &facts, &today());
     assert_eq!(decision.reference, Some(1));
     assert_eq!(decision.reviews, Vec::new());
     assert_eq!(order_of(&decision), vec![1, 2]);
@@ -1292,14 +1309,14 @@ fn verdicts_on_a_title_without_a_reference_are_not_judged() {
         verdict_reference: Some(1),
         ..AudioFacts::default()
     };
-    let decision = decide_audio(&unlabelled, &wanted_languages(Some("en")), &facts, &Settings::default());
+    let decision = decide_audio(&unlabelled, &wanted_languages(Some("en")), &facts, &today());
     assert_eq!(decision.reference, None);
     assert_eq!(decision.verdict_reference, Some(1));
     assert_eq!(decision.reviews, Vec::new());
     assert_eq!(order_of(&decision), vec![1, 2]);
     // Nothing kept: only step 6's gap is raised.
     let french = title_of(&[video(), dd("fra", "6", "448 Kb/s"), dd("fra", "2", "224 Kb/s")]);
-    let decision = decide_audio(&french, &wanted_languages(Some("en")), &facts, &Settings::default());
+    let decision = decide_audio(&french, &wanted_languages(Some("en")), &facts, &today());
     assert_eq!(decision.reference, None);
     assert_eq!(decision.reviews, vec![ReviewReason::NoWantedAudio]);
 }
@@ -1312,7 +1329,7 @@ fn a_verdict_on_a_dropped_stream_is_ignored() {
         verdict_reference: Some(1),
         ..AudioFacts::default()
     };
-    let decision = decide_audio(&title, &wanted_languages(Some("en")), &facts, &Settings::default());
+    let decision = decide_audio(&title, &wanted_languages(Some("en")), &facts, &today());
     assert_eq!(decision.dropped, vec![(2, AudioDrop::UnwantedLanguage), (3, AudioDrop::Flagged { flags: 1 })]);
     assert_eq!(decision.reviews, Vec::new());
     assert_eq!(decision.notes, Vec::new());
@@ -1325,7 +1342,7 @@ fn with_overrides(
     reviewed: Option<&BTreeMap<u32, AudioOverride>>,
 ) -> AudioDecision {
     let facts = AudioFacts { remembered, reviewed, ..AudioFacts::default() };
-    decide_audio(title, &wanted_languages(Some("en")), &facts, &Settings::default())
+    decide_audio(title, &wanted_languages(Some("en")), &facts, &today())
 }
 
 #[test]
@@ -1345,7 +1362,7 @@ fn a_remembered_drop_or_commentary_drops_the_stream_it_names() {
     let office = office_title_1();
     let office_entries = vec![AudioOverrideEntry { signature: signature(&office.streams, 1), action: AudioOverride::Drop }];
     let facts = AudioFacts { md5: twin_md5(), remembered: Some(office_entries.as_slice()), ..AudioFacts::default() };
-    let twins = decide_audio(&office, &wanted_languages(Some("en")), &facts, &Settings::default());
+    let twins = decide_audio(&office, &wanted_languages(Some("en")), &facts, &today());
     assert_eq!(twins.dropped, vec![(1, AudioDrop::Remembered), (2, AudioDrop::Derived), (4, AudioDrop::Derived)]);
     assert_eq!(order_of(&twins), vec![3]);
 }
@@ -1498,9 +1515,9 @@ fn menu_facts() -> AudioFacts<'static> {
     }
 }
 
-/// The decision of `title` for an English work with `facts` and the default settings.
+/// The decision of `title` for an English work with `facts` and today's answers.
 fn decide_with(title: &Title, facts: &AudioFacts<'_>) -> AudioDecision {
-    decide_audio(title, &wanted_languages(Some("en")), facts, &Settings::default())
+    decide_audio(title, &wanted_languages(Some("en")), facts, &today())
 }
 
 /// The listed confirmations as (stream, outcome).

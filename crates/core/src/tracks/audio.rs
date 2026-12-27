@@ -2,13 +2,14 @@
 //! language's tracks are ranked and guarded (steps 3 and 4), their order and flags (step 5), the notes and review
 //! reasons of step 6, and how the content rule's verdicts reach the decision ("Content", D15, D21, RP7). Step 1's
 //! TheDiscDB descriptions come through `align_descriptions` and `descriptions`, which Tasks 9 and 10 reuse for
-//! subtitles. D13's exact duplicates are found by packet MD5 (6.4 step 10a); D9's defaults are the settings
-//! `prefer_most_channels` and `original_language_first`; spec 5's remembered decisions and spec 11's review
-//! overrides fix what they cover. A menu map's confirmed commentary or audio description drops its track whatever the
-//! content rule's verdict (menu maps design 5.4a, MR-1, MR-3, MR-4; the owner's rulings of 2026-11-24, MA-1 to MA-3 of
-//! the menu-alone plan). Written from the spec (RP20): `rank_key` and `guards` are the product's copy of steps 3 and 4
-//! over scan facts, beside the Python-exact `audio::reference` that the content rule's goldens use. Used by Tasks 9,
-//! 11, 13 and 16.
+//! subtitles. D13's exact duplicates are found by packet MD5 (6.4 step 10a). Which languages are kept, their order and
+//! which track of a language ranks first come from the user's answers (`keep::Answers`; the what-to-keep design, parts
+//! 5.1, 6 and 9.2), of which `Answers::before_choices` holds D9's two settings; `AudioDrop::choice` names the choice
+//! behind each reason. Spec 5's remembered decisions and spec 11's review overrides fix what they cover. A menu map's
+//! confirmed commentary or audio description drops its track whatever the content rule's verdict (menu maps design
+//! 5.4a, MR-1, MR-3, MR-4; the owner's rulings of 2026-11-24, MA-1 to MA-3 of the menu-alone plan). Written from the
+//! spec (RP20): `rank_key` and `guards` are the product's copy of steps 3 and 4 over scan facts, beside the
+//! Python-exact `audio::reference` that the content rule's goldens use. Used by Tasks 9, 11, 13 and 16.
 
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -16,13 +17,14 @@ use std::str::FromStr;
 use crate::audio::rule::Verdict;
 use crate::codec::{channel_layout, object_audio, tier, Codec, ObjectAudio, Tier};
 use crate::disc::{Flags, Stream, StreamKind, Title};
+use crate::keep::{Answers, FirstTrack, Governs, Key, Languages};
 use crate::lang::{is_english, is_no_language, norm_lang, Wanted};
 use crate::lookup::discdb::{DiscDbTitle, DiscDbTrack};
 use crate::lookup::{description_kinds, DescriptionKind, REMEMBERED_CONFIDENCE};
 use crate::menu::AudioRole;
 use crate::remembered::{apply_audio, AudioOverride, AudioOverrideEntry};
 use crate::review::{sorted_unique, Note, Noted, ReviewReason};
-use crate::settings::Settings;
+use crate::tracks::SoundKind;
 
 /// Facts the file phase measured for one title, keyed by SCAN stream number (the dev crate and phase 2 map file tracks
 /// back through verify::stream_of_track). At planning time it is `AudioFacts::default()`: no MD5, no profile, no
@@ -76,8 +78,9 @@ pub struct MenuConfirmation {
 }
 
 /// Why an audio stream was dropped, in spec 8.6 step 1's bullet order (D13, RP7, spec 5 and 11 overrides), then the
-/// menu's drop (menu maps design 5.4a, MR-1, MR-3, MR-4, MA-1, MA-2); written with its reason under "why"
-/// (`{"why": "flagged", "flags": 1}`). Def: T8. Use: T13, T16.
+/// menu's drop (menu maps design 5.4a, MR-1, MR-3, MR-4, MA-1, MA-2), then the two reasons of the what-to-keep design
+/// (part 5.1); written with its reason under "why" (`{"why": "flagged", "flags": 1}`). `choice` names the choice behind
+/// it. Def: T8. Use: T13, T16.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case", tag = "why")]
 pub enum AudioDrop {
@@ -102,7 +105,7 @@ pub enum AudioDrop {
         /// The first of those kinds the description names.
         kind: DescriptionKind,
     },
-    /// A language that is not wanted (R4).
+    /// A language that is not among the chosen ones (R4; `keep::Languages`).
     UnwantedLanguage,
     /// A remembered decision drops it or marks it as commentary (spec 5).
     Remembered,
@@ -115,6 +118,48 @@ pub enum AudioDrop {
         /// The menu's role: commentary or audio_description.
         role: AudioRole,
     },
+    /// Not the first programme track of its language, while one track for each language is kept (`sound_tracks`).
+    NotFirst,
+    /// The user said that it is a commentary, and commentaries are left out.
+    SaidCommentary,
+}
+
+impl AudioDrop {
+    /// The user's choices behind this reason, or why it is no matter of taste. The what-to-keep design, part 5.1.
+    pub fn choice(&self) -> Governs {
+        match self {
+            AudioDrop::Derived => Governs::Choice(&[Key::SimplerCopy]),
+            // Bits 1 and 2 are commentaries, bit 4 is sound for blind viewers; at least one of the three is set.
+            AudioDrop::Flagged { flags } => {
+                let commentary = flags & (Flags::DIRECTORS_COMMENTS | Flags::ALT_DIRECTORS_COMMENTS) != 0;
+                match (commentary, flags & Flags::VISUALLY_IMPAIRED != 0) {
+                    (true, true) => Governs::Choice(&[Key::Commentaries, Key::SoundForBlind]),
+                    (false, true) => Governs::Choice(&[Key::SoundForBlind]),
+                    (true, false) | (false, false) => Governs::Choice(&[Key::Commentaries]),
+                }
+            }
+            AudioDrop::Secondary => Governs::Choice(&[Key::PictureInPicture]),
+            AudioDrop::Duplicate { .. } => Governs::Choice(&[Key::SameTrackTwice]),
+            AudioDrop::Described { kind } => match kind {
+                DescriptionKind::Commentary => Governs::Choice(&[Key::Commentaries]),
+                DescriptionKind::AudioDescription => Governs::Choice(&[Key::SoundForBlind]),
+                DescriptionKind::IsolatedScore | DescriptionKind::MusicAndEffects => Governs::Choice(&[Key::MusicOnly]),
+                DescriptionKind::Sdh | DescriptionKind::Dialogue => {
+                    Governs::Fact("no sound track is left out for this description")
+                }
+            },
+            AudioDrop::UnwantedLanguage => Governs::Choice(&[Key::SoundLanguages]),
+            AudioDrop::Remembered => Governs::Fact("the user's word for this very disc, from an earlier rip of it"),
+            AudioDrop::Reviewed => Governs::Fact("the user's word for this very disc, from its review"),
+            AudioDrop::Menu { role } => match role {
+                AudioRole::Commentary => Governs::Choice(&[Key::Commentaries]),
+                AudioRole::AudioDescription => Governs::Choice(&[Key::SoundForBlind]),
+                AudioRole::Programme => Governs::Fact("no sound track is left out for this role"),
+            },
+            AudioDrop::NotFirst => Governs::Choice(&[Key::SoundTracks]),
+            AudioDrop::SaidCommentary => Governs::Choice(&[Key::Commentaries]),
+        }
+    }
 }
 
 /// What became of a menu confirmation in `decide_audio` (menu maps design 5.4a, MR-1, MR-3, MR-4, MR-11; MA-1 to MA-3
@@ -169,8 +214,8 @@ pub struct MenuApplied {
     pub outcome: MenuOutcome,
 }
 
-/// Which language group a kept track belongs to (8.6 step 5's order); the derived order is Original, English,
-/// NoLanguage. Def: T8. Use: T11, T13.
+/// Which language group a kept track belongs to (8.6 "Languages"; KP1-R2 for `Other`); the derived order is Original,
+/// English, Other, NoLanguage. The tracks are ordered by `keep::Languages`, not by the group. Def: T8. Use: T11, T13.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LangGroup {
@@ -178,19 +223,23 @@ pub enum LangGroup {
     Original,
     /// English (attribute 3 "eng" or "en").
     English,
-    /// No language code, or a code that names none ("und"): kept and placed last (8.6 "Languages", step 5).
+    /// Another chosen language (the what-to-keep design, part 9.2).
+    Other,
+    /// No language code, or a code that names none ("und"): kept and placed last (8.6 "Languages", step 5). A track an
+    /// override keeps in a language that is none of the above stands here too.
     NoLanguage,
 }
 
 impl LangGroup {
     /// Every group, in the derived order. Spec 8.6 step 5.
-    pub const ALL: [LangGroup; 3] = [LangGroup::Original, LangGroup::English, LangGroup::NoLanguage];
+    pub const ALL: [LangGroup; 4] = [LangGroup::Original, LangGroup::English, LangGroup::Other, LangGroup::NoLanguage];
 
-    /// "original", "english" or "no_language", the string serde writes. Spec 8.6 step 5.
+    /// "original", "english", "other" or "no_language", the string serde writes. Spec 8.6 step 5.
     pub fn as_str(self) -> &'static str {
         match self {
             LangGroup::Original => "original",
             LangGroup::English => "english",
+            LangGroup::Other => "other",
             LangGroup::NoLanguage => "no_language",
         }
     }
@@ -215,7 +264,7 @@ pub struct AudioTrack {
     pub stream: u32,
     /// Attribute 3 lower-cased (None when absent).
     pub language: Option<String>,
-    /// The language group (8.6 step 5).
+    /// The language group (8.6 "Languages").
     pub group: LangGroup,
     /// `codec::codec` of attributes 5, 6 and 7: the rank (8.6 steps 3 and 4) reads it.
     pub codec: Codec,
@@ -243,6 +292,10 @@ pub struct AudioTrack {
     pub default: bool,
     /// The original flag (8.6 step 5: the original-language tracks; for an English work the English ones).
     pub original: bool,
+    /// What the track is when it is not the film's own sound (the what-to-keep design, part 9.4); None, and not
+    /// written, for the film's own sound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<SoundKind>,
 }
 
 /// Track confidence for audio (8.6: "0.95, because nothing is dropped on a guess"). Def: T8. Use: T13.
@@ -293,8 +346,8 @@ pub struct AudioDecision {
     pub kept: Vec<AudioTrack>,
     /// Every dropped audio stream with its reason, in scan order; a menu drop (`AudioDrop::Menu`) among them.
     pub dropped: Vec<(u32, AudioDrop)>,
-    /// The programme reference (8.6 "Content"): the first original-language track of the rule's order, else the first
-    /// English one; None when no original-language or English track is kept (no-language tracks are never the
+    /// The programme reference (8.6 "Content"): the first track of the rule's order in the film's own language, else
+    /// the first one in a chosen language; None when no track in either is kept (no-language tracks are never the
     /// reference).
     pub reference: Option<u32>,
     /// `facts.verdict_reference`, copied so the document shows what the verdicts were measured against.
@@ -439,16 +492,15 @@ fn tier_rank(tier: Option<Tier>) -> i64 {
 }
 
 /// 8.6 step 3's sort key (ascending): (channels descending, tier, object descending, sample size descending, sample rate
-/// descending, bitrate descending for lossy only, disc position); with settings.prefer_most_channels off, tier comes before
-/// channels. An unknown tier sorts after Low; a lossy track without bitrate text sorts after every lossy track with one.
-/// Reads `prefer_most_channels` (D9). The product's copy beside audio::reference::rank (Global Constraints). Def: T8.
-/// Use: T8.
-pub fn rank_key(track: &AudioTrack, settings: &Settings) -> (i64, i64, i64, i64, i64, i64, i64) {
+/// descending, bitrate descending for lossy only, disc position) for `FirstTrack::Speakers`; for `FirstTrack::Quality`
+/// tier comes before channels. An unknown tier sorts after Low; a lossy track without bitrate text sorts after every
+/// lossy track with one. `first` is the answer `first_track` (D9's `prefer_most_channels` before the choices). The
+/// product's copy beside audio::reference::rank (Global Constraints). Def: T8. Use: T8.
+pub fn rank_key(track: &AudioTrack, first: FirstTrack) -> (i64, i64, i64, i64, i64, i64, i64) {
     let c = criteria(track);
-    if settings.prefer_most_channels {
-        (c.channels, c.tier, c.object, c.sample_size, c.sample_rate, c.bitrate, c.position)
-    } else {
-        (c.tier, c.channels, c.object, c.sample_size, c.sample_rate, c.bitrate, c.position)
+    match first {
+        FirstTrack::Speakers => (c.channels, c.tier, c.object, c.sample_size, c.sample_rate, c.bitrate, c.position),
+        FirstTrack::Quality => (c.tier, c.channels, c.object, c.sample_size, c.sample_rate, c.bitrate, c.position),
     }
 }
 
@@ -515,9 +567,9 @@ fn g2(mut tracks: Vec<AudioTrack>) -> Vec<AudioTrack> {
 /// G1: a lossy track at G1_MAX_KBPS or less (or with no bitrate) never before a lossless track of the same language. G2: a
 /// lossy top track with <= 2 channels that is not first of its language and beats the first on channel count but on no later
 /// criterion gives way to the first. Returns the language's tracks reordered. `ranked` is one language's tracks in rank
-/// order with `first_of_language` set; G1 applies before G2. The guards apply whatever the D9 setting says (spec 8.6 step
-/// 4), so no setting is read. Def: T8. Use: T8.
-pub fn guards(ranked: Vec<AudioTrack>, _settings: &Settings) -> Vec<AudioTrack> {
+/// order with `first_of_language` set; G1 applies before G2. The guards apply whatever `first_track` says (spec 8.6
+/// step 4), so no answer is read. Def: T8. Use: T8.
+pub fn guards(ranked: Vec<AudioTrack>) -> Vec<AudioTrack> {
     g2(g1(ranked))
 }
 
@@ -535,22 +587,24 @@ const DROPPED_DESCRIPTIONS: [DescriptionKind; 4] = [
 /// Spec 8.6 steps 1 to 6 and "Content" (RP7), in order: drop (derived 2048; flags 1, 2, 4; secondary 512; duplicates by
 /// equal MD5, one copy kept: `Duplicate { of }` names the first earlier stream with that MD5 that was kept; described
 /// Commentary, AudioDescription, IsolatedScore or MusicAndEffects through `descriptions` when the alignment is unique;
-/// unwanted language; a remembered or review Drop or Commentary); keep the rest and any no-language stream; rank with
-/// `rank_key`; guards G1 and G2; order by language (original first when settings.original_language_first and the
-/// original is not English, else English first; no language last), default on the very first track, original flag on
-/// the original-language tracks (the English ones for an English work); notes possible_commentary,
-/// lossless_original_available, no_english_audio, lossy_before_lossless (D9); reviews original_language_missing,
-/// no_wanted_audio; verdicts apply only when `facts.verdict_reference` and the decision's `reference` are both Some (a
-/// title without a kept original-language or English track has nothing to judge, spec 8.6 "Content"): when they differ
-/// (spec 15: evidence measured against another reference than the rule's own choice), or `facts.veto_holds` is true
-/// (D21: the rule confirms no commentary on the title), only audio_reference_unclear is raised and no verdict is mapped;
-/// otherwise, for the kept streams in a wanted language (Original or English group; no-language streams are not judged,
-/// spec 8.6 "Content"), ReferenceUnclear adds audio_reference_unclear, Commentary and CommentaryCrossLanguage add
-/// commentary_detected (nothing dropped, D15), AdPattern, NoteCommentary and NoteAd add notes; a remembered or review
-/// Keep { order, default } fixes the order and the default. Confidence 0.95, or
-/// lookup::REMEMBERED_CONFIDENCE (1.00) when every audio stream of the title has a remembered or review override. At
-/// planning time `facts` is empty and the ffprobe criterion is skipped (8.3). Reads the settings `prefer_most_channels`
-/// and `original_language_first` (D9).
+/// a language `keep::Languages` does not hold; a remembered or review Drop or Commentary); keep the rest and any
+/// no-language stream; rank with `rank_key`; guards G1 and G2; order by language (`Languages::place`: the answer
+/// `first_language`, then the order of the answer `sound_languages`; no language last), default on the very first
+/// track, original flag on the original-language tracks (the English ones for an English work); notes
+/// possible_commentary, lossless_original_available, no_english_audio, lossy_before_lossless (D9); reviews
+/// original_language_missing, no_wanted_audio; verdicts apply only when `facts.verdict_reference` and the decision's
+/// `reference` are both Some (a title without a kept track in the film's own or a chosen language has nothing to judge,
+/// spec 8.6 "Content"): when they differ (spec 15: evidence measured against another reference than the rule's own
+/// choice), or `facts.veto_holds` is true (D21: the rule confirms no commentary on the title), only
+/// audio_reference_unclear is raised and no verdict is mapped; otherwise, for the kept streams in a language (every
+/// group but NoLanguage, whose streams are not judged, spec 8.6 "Content"), ReferenceUnclear adds
+/// audio_reference_unclear, Commentary and CommentaryCrossLanguage add commentary_detected (nothing dropped, D15),
+/// AdPattern, NoteCommentary and NoteAd add notes; a remembered or review Keep { order, default } fixes the order and
+/// the default. Confidence 0.95, or lookup::REMEMBERED_CONFIDENCE (1.00) when every audio stream of the title has a
+/// remembered or review override. At planning time `facts` is empty and the ffprobe criterion is skipped (8.3). Reads
+/// the answers `sound_languages`, `first_language` and `first_track` (the what-to-keep design, part 6); the rest is
+/// decided as `Answers::before_choices` says, whatever the other answers are. `work` says what the film's own language
+/// is.
 ///
 /// Then the menu (menu maps design 5.4a; the owner's rulings of 2026-11-24; engine menu maps design parts 12 and 13):
 /// a confirmation in `facts.menu` of a commentary or an audio description (MR-1; a programme role is ignored and not
@@ -570,15 +624,16 @@ const DROPPED_DESCRIPTIONS: [DescriptionKind; 4] = [
 /// D13's duplicates and the confidence are untouched (MR-14), and the verdicts apply to the tracks that remain as they
 /// do to any title. Without confirmations the decision is the one without the menu, `menu` empty. Def: T8. Use: T13,
 /// T16.
-pub fn decide_audio(title: &Title, wanted: &Wanted, facts: &AudioFacts<'_>, settings: &Settings) -> AudioDecision {
+pub fn decide_audio(title: &Title, work: &Wanted, facts: &AudioFacts<'_>, answers: &Answers) -> AudioDecision {
     let audio = title.streams_of(StreamKind::Audio);
+    let languages = TitleLanguages::of(&audio, work, answers);
     let (description_alignment, described) = descriptions(title, facts.discdb);
     let mut dropped = Vec::new();
     let mut kept_streams: Vec<&Stream> = Vec::new();
     let mut packets: Vec<(u32, String)> = Vec::new();
     let overrides = overrides_of(title, facts);
     for stream in &audio {
-        let rule = rule_drop(stream, wanted, facts, &described, &packets);
+        let rule = rule_drop(stream, &languages, facts, &described, &packets);
         match settle(rule, overrides.get(&stream.number)) {
             Some(why) => dropped.push((stream.number, why)),
             None => {
@@ -589,7 +644,7 @@ pub fn decide_audio(title: &Title, wanted: &Wanted, facts: &AudioFacts<'_>, sett
             }
         }
     }
-    let mut arranged = arrange(&kept_streams, wanted, facts, settings, &overrides);
+    let mut arranged = arrange(&kept_streams, work, facts, answers, &languages, &overrides);
     let mut menu = menu_outcomes(facts, &arranged, &overrides);
     let candidates: Vec<u32> =
         menu.iter().filter(|applied| applied.outcome == MenuOutcome::Dropped).map(|applied| applied.stream).collect();
@@ -614,7 +669,7 @@ pub fn decide_audio(title: &Title, wanted: &Wanted, facts: &AudioFacts<'_>, sett
         } else {
             let remaining: Vec<&Stream> =
                 kept_streams.iter().copied().filter(|stream| !candidates.contains(&stream.number)).collect();
-            let second = arrange(&remaining, wanted, facts, settings, &overrides);
+            let second = arrange(&remaining, work, facts, answers, &languages, &overrides);
             // MA-2 before MR-4: a title without a reference has None in both arrangements, so only this protects it.
             // It can no longer be reached (Ruling FR-1): a title with a reference keeps it, which is never a candidate,
             // and one without keeps Play's stream, which EO-3 has made sure is kept and not a candidate. It stays as a
@@ -662,6 +717,29 @@ pub fn decide_audio(title: &Title, wanted: &Wanted, facts: &AudioFacts<'_>, sett
     }
 }
 
+/// The sound languages kept for one title, with the language codes of all its audio streams in scan order: that order
+/// is the languages' own when every language is kept, and a stream that is dropped does not change it.
+struct TitleLanguages<'a> {
+    kept: Languages,
+    disc: Vec<&'a str>,
+}
+
+impl<'a> TitleLanguages<'a> {
+    /// The languages `answers` keep of a title with these audio streams.
+    fn of(audio: &[&'a Stream], work: &Wanted, answers: &Answers) -> TitleLanguages<'a> {
+        TitleLanguages {
+            kept: Languages::of_sound(answers, work),
+            disc: audio.iter().filter_map(|stream| stream.language.as_deref()).collect(),
+        }
+    }
+
+    /// The place of a track's language, 0 for the first (`Languages::place`); None for a track without a language or in
+    /// one that is not kept.
+    fn place(&self, track: &AudioTrack) -> Option<usize> {
+        self.kept.place(track.language.as_deref()?, &self.disc)
+    }
+}
+
 /// One arrangement of the streams step 1 kept: the kept tracks in final order with their flags, the reference, the
 /// notes and the reviews (not yet sorted).
 struct Arrangement {
@@ -680,18 +758,19 @@ struct Arrangement {
 /// candidates (design 5.4a), so both arrangements come from the same steps.
 fn arrange(
     streams: &[&Stream],
-    wanted: &Wanted,
+    work: &Wanted,
     facts: &AudioFacts<'_>,
-    settings: &Settings,
+    answers: &Answers,
+    languages: &TitleLanguages<'_>,
     overrides: &BTreeMap<u32, (AudioOverride, Source)>,
 ) -> Arrangement {
-    let tracks: Vec<AudioTrack> = streams.iter().map(|stream| track_of(stream, wanted, facts)).collect();
-    let ordered = rank_and_order(tracks, wanted, settings);
-    let reference = reference_of(&ordered);
-    let mut kept = finish(keep_orders(ordered, overrides), wanted);
+    let tracks: Vec<AudioTrack> = streams.iter().map(|stream| track_of(stream, work, facts, languages)).collect();
+    let ordered = rank_and_order(tracks, languages, answers.first_track);
+    let reference = reference_of(&ordered, work, languages);
+    let mut kept = finish(keep_orders(ordered, overrides), work);
     override_defaults(&mut kept, overrides);
-    let mut notes = notes_of(&kept);
-    let mut reviews = gaps(&kept, wanted);
+    let mut notes = notes_of(&kept, languages);
+    let mut reviews = gaps(&kept, work);
     apply_verdicts(facts, reference, &kept, &mut notes, &mut reviews);
     Arrangement { kept, reference, notes, reviews }
 }
@@ -819,7 +898,7 @@ fn menu_outcome(stream: u32, first: &Arrangement, overrides: &BTreeMap<u32, (Aud
 /// is kept), so a duplicate names a kept copy and one copy always survives (D13).
 fn rule_drop(
     stream: &Stream,
-    wanted: &Wanted,
+    languages: &TitleLanguages<'_>,
     facts: &AudioFacts<'_>,
     described: &BTreeMap<u32, Vec<DescriptionKind>>,
     packets: &[(u32, String)],
@@ -845,28 +924,32 @@ fn rule_drop(
         return Some(AudioDrop::Described { kind });
     }
     match stream.language.as_deref() {
-        Some(code) if !is_no_language(Some(code)) && !wanted.contains(code) => Some(AudioDrop::UnwantedLanguage),
-        _ => None,
+        Some(code) if is_no_language(Some(code)) || languages.kept.contains(code) => None,
+        Some(_) => Some(AudioDrop::UnwantedLanguage),
+        None => None,
     }
 }
 
-/// The language group of a kept stream's attribute 3 (8.6 "Languages"): the original language's codes, English, or no
-/// language (no code, a code naming none, or an unwanted code kept by an override).
-fn group_of(language: Option<&str>, wanted: &Wanted) -> LangGroup {
+/// The language group of a kept stream's attribute 3 (8.6 "Languages"), by the language alone: the original language's
+/// codes, English, another chosen language, or no language (no code, a code naming none, or a code of a language that
+/// is none of these, kept by an override).
+fn group_of(language: Option<&str>, work: &Wanted, languages: &Languages) -> LangGroup {
     match language {
-        Some(code) if !is_no_language(Some(code)) && wanted.is_original(code) => LangGroup::Original,
-        Some(code) if !is_no_language(Some(code)) && is_english(code) => LangGroup::English,
+        Some(code) if is_no_language(Some(code)) => LangGroup::NoLanguage,
+        Some(code) if work.is_original(code) => LangGroup::Original,
+        Some(code) if is_english(code) => LangGroup::English,
+        Some(code) if languages.contains(code) => LangGroup::Other,
         _ => LangGroup::NoLanguage,
     }
 }
 
 /// A kept stream as a track: its facts, its object from ffprobe's profile only (the ranking's 3.3), the flags and the
 /// name filled by `finish`.
-fn track_of(stream: &Stream, wanted: &Wanted, facts: &AudioFacts<'_>) -> AudioTrack {
+fn track_of(stream: &Stream, work: &Wanted, facts: &AudioFacts<'_>, languages: &TitleLanguages<'_>) -> AudioTrack {
     AudioTrack {
         stream: stream.number,
         language: stream.language.clone(),
-        group: group_of(stream.language.as_deref(), wanted),
+        group: group_of(stream.language.as_deref(), work, &languages.kept),
         codec: stream.codec.clone(),
         file_codec: stream.file_codec.clone(),
         channels: stream.channels.unwrap_or(0),
@@ -879,42 +962,45 @@ fn track_of(stream: &Stream, wanted: &Wanted, facts: &AudioFacts<'_>) -> AudioTr
         name: String::new(),
         default: false,
         original: false,
+        kind: None,
     }
 }
 
-/// Spec 8.6 step 5's language order: the original language first when `original_language_first` is on and the work is
-/// not English, else English first; no language last.
-fn group_order(wanted: &Wanted, settings: &Settings) -> [LangGroup; 3] {
-    if settings.original_language_first && !wanted.original_is_english {
-        [LangGroup::Original, LangGroup::English, LangGroup::NoLanguage]
-    } else {
-        [LangGroup::English, LangGroup::Original, LangGroup::NoLanguage]
-    }
-}
-
-/// Steps 3 to 5: per language in step 5's order, "first of its language" set (8.6 "Position"), ranked with `rank_key`,
-/// then guarded.
-fn rank_and_order(tracks: Vec<AudioTrack>, wanted: &Wanted, settings: &Settings) -> Vec<AudioTrack> {
+/// Steps 3 to 5: per language in the order of `Languages::place`, then the tracks without a kept language in one group;
+/// in each, "first of its language" set (8.6 "Position"), ranked with `rank_key`, then guarded.
+fn rank_and_order(tracks: Vec<AudioTrack>, languages: &TitleLanguages<'_>, first: FirstTrack) -> Vec<AudioTrack> {
     let mut ordered = Vec::with_capacity(tracks.len());
-    for group in group_order(wanted, settings) {
-        let mut members: Vec<AudioTrack> = tracks.iter().filter(|track| track.group == group).cloned().collect();
-        let first = members.iter().map(|track| track.stream).min();
+    // The flag before the place: None would sort before every place.
+    let mut groups: BTreeMap<(bool, Option<usize>), Vec<AudioTrack>> = BTreeMap::new();
+    for track in tracks {
+        let place = languages.place(&track);
+        groups.entry((place.is_none(), place)).or_default().push(track);
+    }
+    for mut members in groups.into_values() {
+        let earliest = members.iter().map(|track| track.stream).min();
         for track in &mut members {
-            track.first_of_language = Some(track.stream) == first;
+            track.first_of_language = Some(track.stream) == earliest;
         }
-        members.sort_by_key(|track| rank_key(track, settings));
-        ordered.extend(guards(members, settings));
+        members.sort_by_key(|track| rank_key(track, first));
+        ordered.extend(guards(members));
     }
     ordered
 }
 
-/// The programme reference (8.6 "Content"): the first original-language track of the rule's order, else the first
-/// English one; None when neither is kept.
-fn reference_of(ordered: &[AudioTrack]) -> Option<u32> {
+/// Whether a track is in the work's own language: the English group for an English work (TMDb's code "en"), else the
+/// Original group, which a work whose language is unknown, "xx" or missing from the ISO 639 table does not have.
+fn in_own_language(track: &AudioTrack, work: &Wanted) -> bool {
+    let english_work = work.original_two_letter.as_deref().is_some_and(is_english);
+    track.group == if english_work { LangGroup::English } else { LangGroup::Original }
+}
+
+/// The programme reference (8.6 "Content"; the what-to-keep design, part 9.2): the first track of the rule's order in
+/// the work's own language, else the first one in a chosen language; None when neither is kept.
+fn reference_of(ordered: &[AudioTrack], work: &Wanted, languages: &TitleLanguages<'_>) -> Option<u32> {
     ordered
         .iter()
-        .find(|track| track.group == LangGroup::Original)
-        .or_else(|| ordered.iter().find(|track| track.group == LangGroup::English))
+        .find(|track| in_own_language(track, work))
+        .or_else(|| ordered.iter().find(|track| languages.place(track).is_some()))
         .map(|track| track.stream)
 }
 
@@ -935,21 +1021,15 @@ fn track_name(codec: &Codec, object: Option<ObjectAudio>, channels: u32) -> Stri
 
 /// Step 5's flags and 8.10's names on the final order: attribute 7's object for a track whose ffprobe profile names
 /// none (no profile, or one without a known extension: the spellings are unverified, EXP-06), the name (from the file
-/// codec, `AudioTrack.file_codec`), the default flag
-/// on the very first track, and the original flag on the original-language tracks, or on the English ones for an
-/// English work (TMDb's code "en"). A work whose original language is unknown, "xx" or missing from the ISO 639 table
-/// is not an English work and has no Original group, so none of its tracks gets the original flag (8.6 step 5).
-fn finish(mut ordered: Vec<AudioTrack>, wanted: &Wanted) -> Vec<AudioTrack> {
-    let english_work = wanted.original_two_letter.as_deref().is_some_and(is_english);
+/// codec, `AudioTrack.file_codec`), the default flag on the very first track, and the original flag on the tracks in
+/// the work's own language (`in_own_language`: a work whose original language is unknown, "xx" or missing from the ISO
+/// 639 table has none, so none of its tracks gets the flag, 8.6 step 5).
+fn finish(mut ordered: Vec<AudioTrack>, work: &Wanted) -> Vec<AudioTrack> {
     for (position, track) in ordered.iter_mut().enumerate() {
         track.object = track.object.or(track.codec.object);
         track.name = track_name(&track.file_codec, track.object, track.channels);
         track.default = position == 0;
-        track.original = if english_work {
-            track.group == LangGroup::English
-        } else {
-            track.group == LangGroup::Original
-        };
+        track.original = in_own_language(track, work);
     }
     ordered
 }
@@ -959,13 +1039,10 @@ fn language_word(track: &AudioTrack) -> &str {
     track.language.as_deref().filter(|code| !is_no_language(Some(*code))).unwrap_or("no-language")
 }
 
-/// The kept tracks of one group, in final order.
-fn group_members(kept: &[AudioTrack], group: LangGroup) -> Vec<&AudioTrack> {
-    kept.iter().filter(|track| track.group == group).collect()
-}
-
-/// Step 6's notes and D9's note on the final order, in the spec's bullet order.
-fn notes_of(kept: &[AudioTrack]) -> Vec<Noted> {
+/// Step 6's notes and D9's note on the final order, in the spec's bullet order. The tracks of one language are compared
+/// with each other (`Languages::place`; those without a kept language as one), not those of one `LangGroup`, since two
+/// languages can both be `Other`.
+fn notes_of(kept: &[AudioTrack], languages: &TitleLanguages<'_>) -> Vec<Noted> {
     let mut notes = Vec::new();
     for track in kept {
         if !track.codec.lossless && track.channels <= 2 && !track.first_of_language {
@@ -981,14 +1058,15 @@ fn notes_of(kept: &[AudioTrack]) -> Vec<Noted> {
             });
         }
     }
-    let mut groups: Vec<LangGroup> = Vec::new();
+    let mut by_language: Vec<(Option<usize>, Vec<&AudioTrack>)> = Vec::new();
     for track in kept {
-        if !groups.contains(&track.group) {
-            groups.push(track.group);
+        let place = languages.place(track);
+        match by_language.iter_mut().find(|(seen, _)| *seen == place) {
+            Some((_, members)) => members.push(track),
+            None => by_language.push((place, vec![track])),
         }
     }
-    for &group in &groups {
-        let members = group_members(kept, group);
+    for (_, members) in &by_language {
         let top = members[0];
         if top.codec.lossless {
             continue;
@@ -1017,8 +1095,7 @@ fn notes_of(kept: &[AudioTrack]) -> Vec<Noted> {
             detail: "no English audio stream is kept; the original-language audio is".to_string(),
         });
     }
-    for &group in &groups {
-        let members = group_members(kept, group);
+    for (_, members) in &by_language {
         for (index, track) in members.iter().enumerate() {
             if track.codec.lossless {
                 continue;
@@ -1061,11 +1138,11 @@ fn push_note(notes: &mut Vec<Noted>, note: Note, stream: u32, detail: String) {
 }
 
 /// Spec 8.6 "Content" with RP7's mapping. Nothing without a measured reference. Nothing when the decision has no
-/// reference (no wanted-language track: nothing to judge, spec 8.6 Content). Verdicts measured against another stream
-/// than the decision's `reference` are not applied and raise audio_reference_unclear (spec 15). When D21's veto holds the
-/// rule confirms no commentary on the title: audio_reference_unclear and nothing else. Otherwise, for the kept streams
-/// in a wanted language (Original or English group; no-language streams are not judged, spec 8.6 Content):
-/// reference-unclear raises audio_reference_unclear; commentary and commentary-cross-language raise
+/// reference (no track in the film's own or a chosen language: nothing to judge, spec 8.6 Content). Verdicts measured
+/// against another stream than the decision's `reference` are not applied and raise audio_reference_unclear (spec 15).
+/// When D21's veto holds the rule confirms no commentary on the title: audio_reference_unclear and nothing else.
+/// Otherwise, for the kept streams in a language (every group but NoLanguage, whose streams are not judged, spec 8.6
+/// Content): reference-unclear raises audio_reference_unclear; commentary and commentary-cross-language raise
 /// commentary_detected and drop nothing (D15); ad-pattern and note-ad note possible_audio_description; note-commentary
 /// notes possible_commentary; duplicate, keep and not-judged add nothing (D13's drop is by MD5).
 fn apply_verdicts(
