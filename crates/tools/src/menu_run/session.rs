@@ -582,13 +582,14 @@ fn end_of(form: ResultForm, launched: &Launched, line: Option<&LastLine>) -> (i3
 }
 
 /// Whether a line's session ran: never with `left_out=`. With `ran=1` the launcher failed only after the program had
-/// ended, and `program_rc=` is the result it had before that: the session ran unless that is 66, a Java that did not
-/// start (MR3-R13). Without `ran=1` it did not run for `refused`, `folders` or `setup`, nor for `rc=66`.
+/// ended, and `program_rc=` is the result it had before that; without `ran=1` a `program_rc=` is the program's own code,
+/// kept under a `write` verdict. With either the session ran unless that number is 66, a Java that did not start
+/// (MR3-R13). With neither it did not run for `refused`, `folders` or `setup`, nor for `rc=66`.
 pub fn ran_of(line: &LastLine) -> bool {
     if line.left_out.is_some() {
         return false;
     }
-    if line.ran {
+    if line.ran || line.program_rc.is_some() {
         return line.program_rc != Some(JAVA_NOT_STARTED);
     }
     ran_by_line(line.cause, line.rc)
@@ -664,6 +665,10 @@ mod tests {
         assert!(ran("70 cause=setup call=job_not_empty error=1 left=1 program_rc=71 ran=1"));
         // Java never started, and then the launcher failed too.
         assert!(!ran("70 cause=setup call=job_not_empty error=1 left=1 program_rc=66 ran=1"));
+        // `program_rc=` without `ran=1` is the program's own code, kept when the cause became `setup` after a write
+        // verdict: the program ran, unless its code says that Java did not start.
+        assert!(ran("70 cause=setup left=0 program_rc=0 tree=1 revoke=failed"));
+        assert!(!ran("70 cause=setup left=0 program_rc=66 tree=1 revoke=failed"));
         assert!(!ran("70 cause=setup call=CreateProcessAsUserW error=267 left=0"));
         assert!(!ran("66 cause=exit left=0"));
         assert!(!ran("64 cause=refused reason=option") && !ran("65 cause=folders reason=space"));

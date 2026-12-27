@@ -7,7 +7,7 @@
 //! link, and nothing outside `WORK/run`, `WORK/kept` and the list is changed, whatever the list or a session holds.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -310,6 +310,12 @@ fn read_list(work: &Path) -> io::Result<Option<String>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// The sessions the list names, each as its names joined with `/`: those whose folder is not known to be free of a
+/// program's files. No list is none. An error when the list cannot be read.
+pub(crate) fn uncleaned_sessions(work: &Path) -> io::Result<BTreeSet<String>> {
+    Ok(read_list(work)?.unwrap_or_default().lines().map(str::to_string).collect())
 }
 
 /// Writes the session `session_names` into the list, once. An error when it is no session's names or the list cannot be

@@ -30,7 +30,8 @@ pub enum SetupEnd {
 }
 
 /// The answer's reading alone: `Ok` only for exit 0 and a last `SBRUN` line that begins `SBRUN setup ok ` and holds no
-/// `left_out=`, which only a test build prints.
+/// `left_out=`, which only a test build prints. A failure is read from the set-up's own line, and from a run's line
+/// (`SBRUN rc=`), which the launcher prints when it fails before it knows what it was asked for.
 pub fn setup_answer(exit: Option<i32>, stdout: &[u8]) -> SetupEnd {
     let line = stdout.split(|byte| *byte == b'\n').rev().find(|line| line.starts_with(LINE_START));
     let Some(text) = line.and_then(|line| std::str::from_utf8(line).ok()) else { return SetupEnd::NoAnswer };
@@ -39,7 +40,8 @@ pub fn setup_answer(exit: Option<i32>, stdout: &[u8]) -> SetupEnd {
         let ok = exit == Some(0) && !text.contains("left_out=");
         return if ok { SetupEnd::Ok } else { SetupEnd::NoAnswer };
     }
-    let Some(words) = text.strip_prefix("SBRUN setup failed ") else { return SetupEnd::NoAnswer };
+    let failed = text.strip_prefix("SBRUN setup failed ").or_else(|| text.strip_prefix("SBRUN rc="));
+    let Some(words) = failed else { return SetupEnd::NoAnswer };
     let word = |key: &str| words.split(' ').find_map(|field| field.strip_prefix(key)).and_then(word_of);
     match (word("call="), word("error=")) {
         (Some(call), _) if call == "busy" => SetupEnd::Busy,
@@ -105,6 +107,12 @@ mod tests {
             failed("test_build", "0")
         );
         assert_eq!(answer(0, OK), SetupEnd::Ok);
+        // The launcher's failure before it knows the form is a line of a run.
+        let run = "SBRUN rc=70 cause=setup call=SetDefaultDllDirectories error=87 seconds=0.0 peak_mb=0 left=0";
+        assert_eq!(answer(70, run), failed("SetDefaultDllDirectories", "87"));
+        // One without both words says nothing of what failed.
+        assert_eq!(answer(70, "SBRUN rc=70 cause=setup call=panic seconds=0.0"), SetupEnd::NoAnswer);
+        assert_eq!(answer(64, "SBRUN rc=64 cause=refused reason=ascii seconds=0.0"), SetupEnd::NoAnswer);
         // The last `SBRUN` line counts, and a call that was ended has no exit.
         assert_eq!(answer(0, &format!("{OK}\nSBRUN setup done")), SetupEnd::NoAnswer);
         assert_eq!(setup_answer(None, OK.as_bytes()), SetupEnd::NoAnswer);
