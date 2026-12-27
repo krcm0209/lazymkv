@@ -15,6 +15,10 @@ use lazymkv_platform::{read_plain, ProcessGuard, Spawn, PLAIN_MORE_THAN_ONE_LINK
 
 use super::launch::{last_line, launch, Cause, LastLine, Launched, POLL};
 use super::ppm::convert_pictures;
+use super::rebuild::{
+    clear_uncleaned, forget_uncleaned, kept_folder, note_uncleaned, rebuild_session, remove_session, session_parts,
+    COPY_FAILED,
+};
 use super::runtime::{check_files, Layout, ResultForm, Runtime};
 use super::{
     plain_name, Profile, BUSY_TRIES, DISCS_DIR, GRACE_SECONDS, OUTSIDE_SECONDS_V2, SESSIONS_DIR, SESSION_PATH_MAX,
@@ -30,11 +34,11 @@ const KILLED_EXIT: i32 = -9;
 /// The lock file of a runtime's sessions, in the work folder's `run`.
 const LOCK_NAME: &str = "session.lock";
 /// The session's copy of the script (FR-9).
-const SCRIPT_NAME: &str = "script.txt";
+pub(super) const SCRIPT_NAME: &str = "script.txt";
 /// The driver's log in the session folder.
-const LOG_NAME: &str = "log.txt";
+pub(super) const LOG_NAME: &str = "log.txt";
 /// Where the launcher's kept output is written in the `exit-code` form.
-const STDOUT_NAME: &str = "stdout.txt";
+pub(super) const STDOUT_NAME: &str = "stdout.txt";
 /// The driver's persistent storage in the session folder.
 const STATE_NAME: &str = "state";
 /// The skipped entry's reason of a session folder that is no longer a real folder (`SessionEnd::replaced`).
@@ -85,7 +89,8 @@ pub struct SessionEnd {
     pub left: u32,
     /// The seconds from the start of the launcher to its reaping.
     pub seconds: f64,
-    /// The session folder, under the work folder as the runtime has it.
+    /// The session folder, under the work folder as the runtime has it; after a rebuild that failed the runner's own
+    /// copy of its files under `WORK/kept`, when that was made.
     pub folder: PathBuf,
     /// The driver's log, at most `LOG_MAX_BYTES`; empty when there is none or it could not be read.
     pub log: Vec<u8>,
@@ -98,7 +103,8 @@ pub struct SessionEnd {
     pub replaced: bool,
     /// The launcher's whole last line; `None` when it printed none, and in the `exit-code` form.
     pub line: Option<LastLine>,
-    /// True when the session's folder could not be rebuilt after the launch.
+    /// True when the session still stands in the list `WORK/uncleaned.txt` (second form only): its folder could not be
+    /// rebuilt, it left a process, or its line could not be taken out. The next session deletes its folder first.
     pub uncleaned: bool,
 }
 
@@ -190,7 +196,10 @@ pub fn run_session_with_grace(
 /// that it is busy is started again with the same session folder, `BUSY_TRIES` times in all and not past `busy_limit`
 /// after the first start, and one whose line is a test build's is refused (MR3-R13, MR3-R14). Then the end is read and
 /// the folder, if it is still a real folder, read back (ST-11 for the pictures, ST-16 for `ran`); one that is not is
-/// `replaced`. The tests give their own `waits`; everything else calls `run_session`.
+/// `replaced`. In the second form the lock is held to the end: under it the folders of the sessions in
+/// `WORK/uncleaned.txt` are deleted first (`Unclean` when one stays), the session is written there before its folder is
+/// made, and after the read-back its folder is rebuilt and its line taken out (MR3-R15; `rebuild.rs`). The tests give
+/// their own `waits`; everything else calls `run_session`.
 pub fn run_session_with(
     rt: &Runtime,
     guard: &dyn ProcessGuard,
@@ -213,15 +222,28 @@ pub fn run_session_with(
     }
     // 2. The folders.
     check_folders(rt, &disc_dir, &parts)?;
-    // 3. The lock, held until the launch has ended.
+    // 3. The lock, held until the launch has ended, and in the second form until the folder is rebuilt; there no
+    // earlier session's folder may be left with what its program made.
     let lock = take_lock(&rt.work.join(SESSIONS_DIR))?;
+    if v2 && !clear_uncleaned(&rt.work) {
+        return Err(SessionRefused::Unclean);
+    }
     // 4. The folder, looked at again (one that appeared meanwhile is found), and the runtime, checked after the wait
     // for the lock so that the check and the start are close together (A-M3). A refusal here drops the lock and has
     // made no session folder.
     check_folders(rt, &disc_dir, &parts)?;
     check_files(rt).map_err(SessionRefused::RuntimeChanged)?;
-    // 5. The session folder.
-    make_session(&rt.work.join(SESSIONS_DIR), &parts, req.script)?;
+    // 5. The session folder, in the second form noted before it is made.
+    if v2 && note_uncleaned(&rt.work, req.session).is_err() {
+        return Err(SessionRefused::Name("the work folder could not be written"));
+    }
+    if let Err(refused) = make_session(&rt.work.join(SESSIONS_DIR), &parts, req.script) {
+        // A folder that was there already is not this session's to delete.
+        if v2 && (refused == SessionRefused::Exists || !present(&folder)) {
+            let _ = forget_uncleaned(&rt.work, req.session);
+        }
+        return Err(refused);
+    }
     // 6. The launch, with nothing of this process's environment on Unix (FW-2).
     let spawn = Spawn {
         program: rt.launcher.clone(),
@@ -240,7 +262,7 @@ pub fn run_session_with(
         let launched = match launch(guard, &spawn, cap, cancel) {
             Ok(launched) => launched,
             Err(error) => {
-                let _ = fs::remove_dir_all(&folder);
+                drop_session(rt, req.session, &folder);
                 return Err(SessionRefused::NotStarted(format!("the launcher cannot be started: {}", error.kind())));
             }
         };
@@ -258,10 +280,11 @@ pub fn run_session_with(
         tries += 1;
     };
     if v2 && line.as_ref().is_some_and(|line| line.left_out.is_some()) {
-        let _ = fs::remove_dir_all(&folder);
+        drop_session(rt, req.session, &folder);
         return Err(SessionRefused::TestBuild);
     }
-    drop(lock);
+    // The first form lets go of the lock here, the second when this function returns.
+    let _lock = v2.then_some(lock);
     // 7. The end.
     let (exit, cause, left) = end_of(rt.result, &launched, line.as_ref());
     let ran = match &line {
@@ -287,6 +310,9 @@ pub fn run_session_with(
         end.ran = rt.result == ResultForm::LastLine && ran;
         end.replaced = true;
         end.skipped.push((".".to_string(), FOLDER_REPLACED));
+        if v2 {
+            clean_up(&rt.work, req.session, &mut end);
+        }
         return Ok(end);
     }
     if rt.result == ResultForm::ExitCode {
@@ -306,7 +332,39 @@ pub fn run_session_with(
         end.pictures = done;
     }
     end.skipped.extend(skipped);
+    if v2 {
+        clean_up(&rt.work, req.session, &mut end);
+    }
     Ok(end)
+}
+
+/// Removes the folder of a session that is refused after it was made. In the second form its line is taken out too,
+/// unless the folder could not be removed.
+fn drop_session(rt: &Runtime, names: &str, folder: &Path) {
+    match rt.layout {
+        Layout::V1 => drop(fs::remove_dir_all(folder)),
+        Layout::V2 => {
+            if remove_session(&rt.work, names) {
+                let _ = forget_uncleaned(&rt.work, names);
+            }
+        }
+    }
+}
+
+/// The last step in the second form (MR3-R15): the session's folder is rebuilt and its line taken out of the list. One
+/// that left a process is not rebuilt, since that process may still hold the folder. When the line stays, `uncleaned`
+/// is set; after a rebuild that failed the end names the runner's copy, if there is one.
+fn clean_up(work: &Path, names: &str, end: &mut SessionEnd) {
+    end.uncleaned = true;
+    if end.left > 0 {
+        return;
+    }
+    match rebuild_session(work, &end.folder, end.line.as_ref().map(|line| line.text.as_str())) {
+        Ok(()) => end.uncleaned = forget_uncleaned(work, names).is_err(),
+        // There is no copy, and the session folder is as the launch left it.
+        Err(COPY_FAILED) => {}
+        Err(_) => end.folder = kept_folder(work, names),
+    }
 }
 
 /// Rule 1: the disc is one plain name, the session two or three, the time 1 to 3,600 seconds and the script at most
@@ -315,10 +373,8 @@ fn check_names<'a>(req: &SessionRequest<'a>) -> Result<Vec<&'a str>, SessionRefu
     if !plain_name(req.disc) {
         return Err(SessionRefused::Name("the disc is not a plain name"));
     }
-    let parts: Vec<&str> = req.session.split('/').collect();
-    if !(2..=3).contains(&parts.len()) || !parts.iter().all(|part| plain_name(part)) {
-        return Err(SessionRefused::Name("the session is not two or three plain names"));
-    }
+    let parts =
+        session_parts(req.session).ok_or(SessionRefused::Name("the session is not two or three plain names"))?;
     if !(1..=MAXSEC_MAX).contains(&req.maxsec) {
         return Err(SessionRefused::Name("the session's time is not 1 to 3,600 seconds"));
     }

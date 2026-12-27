@@ -22,7 +22,8 @@ use serde_json::{json, Map, Value};
 
 use super::command::AgentCommands;
 use super::run::{is_date, run_disc, RunLimits, RunPlan, STAGES};
-use crate::menu_run::runtime::{check_files, read_runtime, Runtime};
+use crate::menu_run::rebuild::KEPT_DIR;
+use crate::menu_run::runtime::{check_files, read_runtime, Layout, Runtime};
 use crate::menu_run::session::{run_session, Pictures, SessionRequest};
 use crate::menu_run::tree::{listing_sig, make_tree, PART_SUFFIX};
 use crate::menu_run::{plain_name, Profile, DISCS_DIR, SESSIONS_DIR};
@@ -413,6 +414,14 @@ fn remove_leftovers(root: &Path, name: &str) -> bool {
     paths.iter().map(|path| remove_real_folder(path)).fold(true, |all, gone| all && gone)
 }
 
+/// Removes the copies of sessions whose folder could not be rebuilt, `WORK/kept`, whole. Only a runtime of the second
+/// form has them; in the first form's root nothing is touched. A link of that name is left alone.
+fn remove_kept(rt: &Runtime) {
+    if rt.layout == Layout::V2 {
+        remove_real_folder(&rt.work.join(KEPT_DIR));
+    }
+}
+
 /// Removes what an earlier job of this HOME left under the runtime's root, and each HOME/<job> whose newest file is
 /// older than `keep_days` days. The caller must hold HOME's lock: this function takes none. Never follows a link;
 /// never touches a name that is not a folder of HOME.
@@ -610,6 +619,7 @@ fn work(
     }
     // Under the lock, with the root known: what earlier jobs of this HOME left.
     prune_but(&plan.home, &rt.work, plan.keep_days, now_unix, Some(&plan.job), on_line);
+    remove_kept(&rt);
     if check_files(&rt).is_err() {
         return failed("runtime", RUNTIME_CHANGED);
     }
@@ -875,5 +885,34 @@ mod tests {
             assert!(!marked(&scratch.0.join("j3"), "j3"), "a link is no mark");
         }
         assert!(inside(&folder, &scratch.0) && inside(&scratch.0, &scratch.0) && !inside(&scratch.0, &folder));
+    }
+    #[test]
+    fn the_kept_copies_are_removed_for_a_runtime_of_the_second_form_alone() {
+        use crate::menu_run::runtime::ResultForm;
+        use crate::testutil::link_dir;
+        use lazymkv_core::testsupport::{Scratch, ScratchExt};
+        let scratch = Scratch::new("job-kept");
+        let runtime = |layout, work: &str| Runtime {
+            layout,
+            programs: PathBuf::new(),
+            work: scratch.0.join(work),
+            launcher: PathBuf::new(),
+            java_home: None,
+            result: ResultForm::LastLine,
+            launcher_options: Vec::new(),
+            driver: String::new(),
+            files: Default::default(),
+            libbluray: None,
+        };
+        scratch.write("w1/kept/j1+a+e001/log.txt", "log");
+        remove_kept(&runtime(Layout::V1, "w1"));
+        assert!(scratch.0.join("w1/kept/j1+a+e001/log.txt").is_file());
+        fs::create_dir_all(scratch.0.join("w2")).unwrap();
+        if link_dir(&scratch.0.join("w1/kept"), &scratch.0.join("w2/kept")) {
+            remove_kept(&runtime(Layout::V2, "w2"));
+            assert!(scratch.0.join("w1/kept/j1+a+e001/log.txt").is_file(), "a link is not followed");
+        }
+        remove_kept(&runtime(Layout::V2, "w1"));
+        assert!(!scratch.0.join("w1/kept").exists());
     }
 }

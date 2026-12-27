@@ -34,7 +34,7 @@ use crate::menu_run::launch::Stopped;
 use crate::menu_run::replay::{replay_map, replay_runs, ReplayPlan, LEFT_RUNNING};
 use crate::menu_run::runtime::{check_files, read_runtime, Runtime};
 use crate::menu_run::session::{run_session, Pictures, SessionRequest, DISC_NOT_A_FOLDER};
-use crate::menu_run::{plain_name, Profile, DISCS_DIR, SESSIONS_DIR, SESSION_SECONDS};
+use crate::menu_run::{plain_name, Profile, DISCS_DIR, LAUNCH_NAME, SESSIONS_DIR, SESSION_SECONDS};
 use crate::record::ToolCtx;
 
 /// The `form` of `run.json` (SA-15).
@@ -74,7 +74,7 @@ const REPLAY_FOLDER: &str = "replay-1";
 /// The id of Play.
 const PLAY: &str = "play";
 /// The files of a session folder that are copied into the run folder (SA-15).
-const LOG_FILES: [&str; 3] = ["log.txt", "script.txt", "stdout.txt"];
+const LOG_FILES: [&str; 4] = ["log.txt", "script.txt", "stdout.txt", LAUNCH_NAME];
 /// The most bytes of one session file that are copied: 64 MiB (SA-15).
 const LOG_COPY_MAX: u64 = 64 * 1024 * 1024;
 
@@ -897,7 +897,7 @@ enum Copied {
     Unwritable,
 }
 
-/// Copies the three files of every session folder `JOB/FOLDER/SESSION` into `RUN/sessions/FOLDER/SESSION` (SA-15):
+/// Copies the `LOG_FILES` of every session folder `JOB/FOLDER/SESSION` into `RUN/sessions/FOLDER/SESSION` (SA-15):
 /// each read through `read_plain` (at most 64 MiB), written new, read back and compared; an absent file is skipped.
 /// Each folder of the copies is made new by this call (`create_dir`, never through something that exists) and proven
 /// a real folder again before a file is written in it, so a link planted in the run folder is never written through:
@@ -1005,6 +1005,23 @@ fn remove_job(job: &Path, runs: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sessions_launch_line_is_copied_when_it_is_there() {
+        use lazymkv_core::testsupport::{Scratch, ScratchExt};
+        let scratch = Scratch::new("run-copy-launch");
+        for name in ["log.txt", "script.txt", "stdout.txt", "launch.txt", "a1.png"] {
+            scratch.write(&format!("job/explorer-1/e001/{name}"), name);
+        }
+        scratch.write("job/explorer-1/e002/log.txt", "log");
+        let run = scratch.0.join("run");
+        fs::create_dir(&run).unwrap();
+        assert_eq!(copy_logs(&scratch.0.join("job"), &run), (true, false));
+        let (first, second) = (run.join("sessions/explorer-1/e001"), run.join("sessions/explorer-1/e002"));
+        assert_eq!(fs::read(first.join("launch.txt")).unwrap(), b"launch.txt");
+        assert!(first.join("stdout.txt").is_file() && !first.join("a1.png").exists());
+        assert!(second.join("log.txt").is_file() && !second.join("launch.txt").exists());
+    }
 
     #[test]
     fn a_builder_reason_is_kept_only_when_it_is_a_fixed_sentence() {
