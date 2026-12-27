@@ -10,7 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use common::menu::{profile, runtime, MenuRoot};
+use common::menu::{profile, runtime, runtime_v2, MenuRoot};
 use lazymkv_core::ipc::OutputStream;
 use lazymkv_core::menu::answer::ANSWER_FORM;
 use lazymkv_core::menu::settle::entry_by_id;
@@ -33,6 +33,8 @@ const LABEL: &str = "Zebra commentary";
 const OTHER_LABEL: &str = "Zebra stereo";
 /// A made-up reading that does not agree with the label.
 const ODD_READING: &str = "Quagga";
+/// The made-up version of Java a run on a runtime of the second form is given.
+const JAVA_VERSION: &str = "1.8.0_471";
 /// The made-up section of both choices.
 const SECTION: &str = "Audio";
 
@@ -137,7 +139,11 @@ fn disc_with(tag: &str, fault: Option<&str>) -> Disc {
 
 /// A made-up disc whose `fault` goes wrong only in a session whose folder's last two names hold `fault_in`, when given.
 fn disc_faulted(tag: &str, fault: Option<&str>, fault_in: Option<&str>) -> Disc {
-    let m = runtime(tag, "last-line");
+    disc_on(runtime(tag, "last-line"), fault, fault_in)
+}
+
+/// The made-up disc of `disc_faulted` on the made-up runtime `m`, of either form.
+fn disc_on(m: MenuRoot, fault: Option<&str>, fault_in: Option<&str>) -> Disc {
     fs::write(m.root().join("disc/d01/fake-menu.json"), menu(fault, fault_in)).unwrap();
     let agent = m.scratch.0.join(format!("fake-agent{EXE}"));
     common::copy_settled(env!("CARGO_BIN_EXE_fake-agent"), &agent);
@@ -218,11 +224,12 @@ impl Disc {
             on_progress: &|_: f64| {},
         };
         let program = Path::new(env!("CARGO_BIN_EXE_fake-menu-command"));
+        let places = self.m.places();
         let plan = RunPlan {
             run,
             runtime: &self.m.runtime_file,
-            places: None,
-            java_version: None,
+            places: places.as_ref(),
+            java_version: places.as_ref().map(|_| JAVA_VERSION),
             disc: "d01",
             job: "job1",
             slug: "made-up-1",
@@ -288,6 +295,7 @@ fn a_whole_run_on_a_made_up_menu_ends_with_a_replayed_map() {
     let map = d.map();
     assert_eq!([level(&map, "play"), level(&map, "c001")], ["replayed", "replayed"]);
     assert_eq!(map["made"]["by"], "agent-explorer");
+    assert_eq!((map["made"].get("libbluray"), map["made"].get("java")), (Some(&Value::Null), Some(&Value::Null)));
     assert_eq!(map["made"]["profile"]["menu_lang"], "eng");
     let made = (map["made"]["checked_by"].as_str(), map["made"]["date"].as_str());
     assert_eq!(made, (Some("agent-checker"), Some("2026-12-15")));
@@ -322,6 +330,15 @@ fn a_whole_run_on_a_made_up_menu_ends_with_a_replayed_map() {
     assert_eq!(record["lines"].as_array().unwrap().len(), 4);
     assert_eq!(record["roles"]["explorer"]["end"], "answer");
     assert_eq!(record["roles"]["checker"]["sessions"], 2);
+}
+
+#[test]
+fn a_v2_runs_map_names_both_versions() {
+    let d = disc_on(runtime_v2("run-v2"), None, None);
+    let (end, lines) = d.run();
+    assert_eq!(outcome(&end), (true, "finish", "done"), "{lines:?}");
+    let made = &d.map()["made"];
+    assert_eq!((&made["libbluray"], &made["java"]), (&json!("1.5.0"), &json!(JAVA_VERSION)));
 }
 
 #[test]

@@ -668,9 +668,7 @@ fn a_v2_job_sets_up_once_and_plays_through_the_launcher() {
     let calls = calls(&j);
     assert_eq!(calls.get(..2), Some(&["setup".to_string(), "launch".to_string()][..]), "{calls:?} {end:?} {lines:?}");
     assert_eq!(calls.iter().filter(|word| *word == "setup").count(), 1);
-    // The menu command does not take a v2 runtime's places yet, so the run goes no further than the explorer: the
-    // job passed the set-up and the first session.
-    assert_eq!(end.stage, "explore", "{end:?} {lines:?}");
+    assert_eq!(outcome(&end), (true, "finish", "done"), "{lines:?}");
     assert_eq!(j.end_record(), end);
     assert!(!j.root().join("uncleaned.txt").exists() && !j.root().join("kept").exists());
     assert!(!j.tree().exists(), "the tree was removed");
@@ -726,7 +724,7 @@ fn a_busy_set_up_is_tried_again() {
     let j = job_v2("job-v2-busy", None);
     launcher_orders(&j, json!({"busy_first": 1}));
     let (end, _) = j.run();
-    assert_eq!(end.stage, "explore", "{end:?}");
+    assert_eq!(outcome(&end), (true, "finish", "done"));
     assert_eq!(calls(&j).get(..3).map(|words| words.join(" ")), Some("setup setup launch".to_string()));
 }
 
@@ -790,11 +788,12 @@ fn a_launcher_that_stays_busy_is_given_up_after_its_tries() {
     let warm = Command::new(j.m.launcher()).arg("--teardown").arg("--work").arg(j.root()).output().unwrap();
     assert!(!warm.stdout.is_empty());
     // The tries end at their count or once that many pauses have passed, whichever comes first. Each try takes its own
-    // time besides the pause, so here the time ends them, after about 0.9 s, short of the count.
+    // time besides the pause, so here the time ends them, after about 0.9 s, short of the count. How few tries that
+    // leaves depends on how long a launch takes, down to one when the first is slow.
     let never = || false;
     let pause = Duration::from_millis(30);
     assert_eq!(ask_setup(j.m.launcher(), j.root(), &StdProcessGuard, &never, pause), SetupEnd::Busy);
-    assert!((2..=BUSY_TRIES).contains(&set_ups(&j)), "{:?}", calls(&j));
+    assert!((1..BUSY_TRIES).contains(&set_ups(&j)), "{:?}", calls(&j));
 
     // The cancel comes only once the first launcher has ended by itself and its whole answer was read, so it cannot end
     // that launcher; without it the pause would be a minute.

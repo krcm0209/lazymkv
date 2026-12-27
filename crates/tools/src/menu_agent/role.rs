@@ -511,6 +511,7 @@ mod tests {
                 pg_lang: "eng".to_string(),
             },
             maxsec: 300,
+            places: None,
         };
         fs::create_dir_all(scratch.0.join("cmd")).unwrap();
         let state = scratch.0.join("cmd").join(STATE_FILE);
@@ -699,6 +700,7 @@ mod tests {
                 pg_lang: "eng".to_string(),
             },
             maxsec: 60,
+            places: None,
         };
         let bound = Bound { program: Path::new("/p"), binding, limit: 2, map: None, entries: &entries };
         assert_eq!(checker_name("v-c001-1", &bound), Some(("c001", 1)));

@@ -525,6 +525,7 @@ impl Run<'_> {
             work: dir.join(WORK_DIR),
             profile: self.plan.profile.clone(),
             maxsec: SESSION_SECONDS,
+            places: self.plan.places.cloned(),
         }
     }
 
@@ -631,8 +632,8 @@ impl Run<'_> {
             "checked_by": "agent-checker",
             "date": self.plan.date,
             "driver_sha256": driver,
-            "libbluray": null,
-            "java": null,
+            "libbluray": self.rt.libbluray,
+            "java": self.plan.java_version,
             "profile": self.plan.profile.to_value(),
         })
     }

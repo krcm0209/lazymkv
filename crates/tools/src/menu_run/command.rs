@@ -22,7 +22,7 @@ use serde_json::{json, Map, Value};
 
 use super::briefs::{brief, BriefRole};
 use super::ppm::half;
-use super::runtime::{parse_runtime, read_runtime_bytes, sha256_hex};
+use super::runtime::{parse_runtime, parse_runtime_file, read_runtime_bytes, sha256_hex, Places};
 use super::session::{run_session, Pictures, SessionEnd, SessionRefused, SessionRequest, DISC_NOT_A_FOLDER};
 use super::shown::shown_lines;
 use super::{mark_grace, plain_name, Profile, DISCS_DIR, SESSIONS_DIR};
@@ -34,7 +34,7 @@ pub const COMMAND: &str = "lazymkv-menu";
 /// The name of a role's state file, which stands beside the role's copy of the program (T5-2).
 pub const STATE_FILE: &str = "lazymkv-menu.state.json";
 /// The `form` a state file must carry (ST-8).
-pub const STATE_FORM: &str = "lazymkv menu command state v1";
+pub const STATE_FORM: &str = "lazymkv menu command state v2";
 /// The exit of a session whose result code is 0, and of `status` (ST-9).
 pub const EXIT_OK: i32 = 0;
 /// The exit of a session whose result code is not 0 (ST-9).
@@ -110,9 +110,9 @@ const FAULT_LEFT: &str = "process left";
 /// The fault of a session `run_session` refused (ST-16).
 const FAULT_NOT_STARTED: &str = "not started";
 /// The keys of a state file, and no others.
-const KEYS: [&str; 18] = [
+const KEYS: [&str; 21] = [
     "form", "role", "runtime", "disc", "job", "folder", "work", "profile", "maxsec", "cap", "entries", "used", "names",
-    "checks", "running", "closed", "fault", "runtime_sha",
+    "checks", "running", "closed", "fault", "runtime_sha", "launcher", "java_home", "menu_work",
 ];
 
 /// The role a state file binds the command to (ST-8).
@@ -135,8 +135,8 @@ impl Role {
 }
 
 /// What a role's sessions are played with (ST-8, ST-10): the runtime file, the disc tree's name, the job and the
-/// role's folder (the session is `JOB/FOLDER/NAME`), the agent's work folder, the player's profile and the driver's
-/// seconds (1 to 3,600).
+/// role's folder (the session is `JOB/FOLDER/NAME`), the agent's work folder, the player's profile, the driver's
+/// seconds (1 to 3,600) and the places a runtime file of the second form needs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Binding {
     /// The runtime file, an absolute path.
@@ -153,6 +153,9 @@ pub struct Binding {
     pub profile: Profile,
     /// The driver's `-maxsec` of every session.
     pub maxsec: u32,
+    /// The launcher, the menu work folder and Java's home, absolute paths; `None` for a runtime file of the first
+    /// form, which names its own.
+    pub places: Option<Places>,
 }
 
 /// What step 5's runner reads of a state file (ST-15, ST-16, T5-1).
@@ -230,11 +233,26 @@ fn absolute(value: &Value) -> Option<PathBuf> {
     value.as_str().map(PathBuf::from).filter(|path| path.is_absolute())
 }
 
+/// The places a state holds: its three keys all `null` (none), or all three absolute paths. `None` for anything else.
+fn places_of(object: &Map<String, Value>) -> Option<Option<Places>> {
+    let [launcher, work, java_home] = ["launcher", "menu_work", "java_home"].map(|key| &object[key]);
+    if launcher.is_null() && work.is_null() && java_home.is_null() {
+        return Some(None);
+    }
+    let places = Places { launcher: absolute(launcher)?, work: absolute(work)?, java_home: absolute(java_home)? };
+    Some(Some(places))
+}
+
 /// Err when `binding` has a path that is not absolute, a name that is not plain, an invalid profile or a time outside
 /// 1 to 3,600 seconds.
 fn check_binding(binding: &Binding) -> Result<(), String> {
     if !binding.runtime.is_absolute() || !binding.work.is_absolute() {
         return Err("the runtime file and the work folder must be absolute paths".to_string());
+    }
+    if let Some(places) = &binding.places {
+        if ![&places.launcher, &places.work, &places.java_home].iter().all(|path| path.is_absolute()) {
+            return Err("the launcher, Java's folder and the menu work folder must be absolute paths".to_string());
+        }
     }
     if ![&binding.disc, &binding.job, &binding.folder].iter().all(|name| plain_name(name)) {
         return Err("the disc, the job and the folder must be plain names".to_string());
@@ -288,6 +306,7 @@ impl State {
             work: absolute(&object["work"])?,
             profile: Profile::from_value(&object["profile"]).ok()?,
             maxsec: maxsec as u32,
+            places: places_of(object)?,
         };
         let mut entries = BTreeMap::new();
         for (id, entry) in object["entries"].as_object()? {
@@ -332,6 +351,8 @@ impl State {
                 (id.clone(), json!({"script": script, "label_shot": entry.label_shot}))
             })
             .collect();
+        let places = self.binding.places.as_ref();
+        let place = |of: fn(&Places) -> &PathBuf| places.map(|places| of(places).to_string_lossy());
         json!({
             "form": STATE_FORM,
             "role": self.role.word(),
@@ -351,6 +372,9 @@ impl State {
             "closed": self.closed,
             "fault": self.fault,
             "runtime_sha": self.runtime_sha,
+            "launcher": place(|places| &places.launcher),
+            "java_home": place(|places| &places.java_home),
+            "menu_work": place(|places| &places.work),
         })
     }
 
@@ -450,9 +474,11 @@ fn lies_in(path: &Path, base: &Path) -> bool {
 
 /// T8-3: nothing the command trusts may stand in the agent's work folder, which the agent can write anywhere, and the
 /// work folder may not lie in the command folder `folder` either (real paths compared, equal paths count as inside):
-/// the runtime file, the runtime's root (when the runtime file parses) and each stored script. FW-4: nor may the work
-/// folder lie in the runtime's root, which holds the sessions the command and the checker trust and the disc trees.
-/// Err is a fixed sentence.
+/// the runtime file, each stored script and, when the runtime file parses, the folder of the runtime's programs and
+/// the folder of the disc trees and the sessions (in the first form one folder, the runtime's root), and in the second
+/// form the launcher and Java's home too. FW-4: nor may the work folder lie in either of those two folders, which hold
+/// the programs, the sessions the command and the checker trust and the disc trees. A runtime file of the second form
+/// needs the binding's places. Err is a fixed sentence.
 fn check_trusted(folder: &Path, binding: &Binding, runtime_bytes: &[u8], scripts: &[&Path]) -> Result<(), String> {
     if lies_in(&binding.work, folder) {
         return Err("the work folder is inside the command folder".to_string());
@@ -460,11 +486,15 @@ fn check_trusted(folder: &Path, binding: &Binding, runtime_bytes: &[u8], scripts
     if lies_in(&binding.runtime, &binding.work) {
         return Err("the runtime file is inside the work folder".to_string());
     }
-    if let Ok(rt) = parse_runtime(runtime_bytes, &binding.runtime, None) {
-        if lies_in(&rt.work, &binding.work) {
+    if let Ok(file) = parse_runtime_file(runtime_bytes, &binding.runtime) {
+        let rt = file.with(binding.places.as_ref())?;
+        let folders = [rt.programs.as_path(), rt.work.as_path()];
+        // Java's home is there for the second form alone; the first form's launcher stands in its root.
+        let given = rt.java_home.as_deref().map(|java_home| [rt.launcher.as_path(), java_home]);
+        if folders.into_iter().chain(given.into_iter().flatten()).any(|path| lies_in(path, &binding.work)) {
             return Err("the runtime root is inside the work folder".to_string());
         }
-        if lies_in(&binding.work, &rt.work) {
+        if folders.into_iter().any(|path| lies_in(&binding.work, path)) {
             return Err("the work folder is inside the runtime root".to_string());
         }
     }
@@ -538,11 +568,11 @@ pub fn bind_checker(state: &Path, binding: &Binding, runs_per_id: u32, entries: 
 
 /// What a bind checks before it makes or writes anything (T8-1, T8-3): the binding as `bind_explorer` and
 /// `bind_checker` check it, a `cap` of at least 1, a runtime file that reads, a command folder `dir`, which need not
-/// exist yet, that is not inside the work folder, and `check_trusted` (the work folder, the runtime file, the runtime's
-/// root and the checker's `map` folder are not where they must not be). When the runtime file parses, also FW-7: the
-/// role's folder `ROOT/run/JOB/FOLDER` must not exist yet (anything there, even a link, is refused as `the role's
-/// folder exists already`), and `ROOT/disc` and the disc tree must be real folders, refused with the words
-/// `run_session` has for it. Err is a fixed sentence without a path.
+/// exist yet, that is not inside the work folder, and `check_trusted` (the work folder, the runtime file, what the
+/// runtime and its places name and the checker's `map` folder are not where they must not be). When the runtime file
+/// parses, also FW-7: the role's folder `WORK/run/JOB/FOLDER`, `WORK` being the runtime's work folder, must not exist
+/// yet (anything there, even a link, is refused as `the role's folder exists already`), and `WORK/disc` and the disc
+/// tree must be real folders, refused with the words `run_session` has for it. Err is a fixed sentence without a path.
 pub fn check_bind(dir: &Path, binding: &Binding, cap: u32, map: Option<&Path>) -> Result<(), String> {
     check_binding(binding)?;
     if cap < 1 {
@@ -553,7 +583,7 @@ pub fn check_bind(dir: &Path, binding: &Binding, cap: u32, map: Option<&Path>) -
         return Err("the command folder must not be inside the work folder".to_string());
     }
     check_trusted(dir, binding, &bytes, map.as_slice())?;
-    if let Ok(rt) = parse_runtime(&bytes, &binding.runtime, None) {
+    if let Ok(rt) = parse_runtime(&bytes, &binding.runtime, binding.places.as_ref()) {
         let role_folder = rt.work.join(SESSIONS_DIR).join(&binding.job).join(&binding.folder);
         if present(&role_folder) {
             return Err("the role's folder exists already".to_string());
@@ -994,7 +1024,8 @@ fn counted(
     if sha256_hex(&bytes) != state.runtime_sha {
         return Err(Fail::Runtime);
     }
-    let rt = parse_runtime(&bytes, &state.binding.runtime, None).map_err(|_| Fail::Runtime)?;
+    let places = state.binding.places.as_ref();
+    let rt = parse_runtime(&bytes, &state.binding.runtime, places).map_err(|_| Fail::Runtime)?;
     let grace = mark_grace(rt.layout);
     wait_for_mark(state, grace, err);
     state.names.insert(next.key.to_string(), next.number);
@@ -1227,6 +1258,7 @@ fn write_frame(end: &SessionEnd, shot: Option<&str>, shots: &Path, picture: &str
 mod tests {
     use super::*;
     use crate::menu_run::briefs::{brief, BriefRole};
+    use crate::menu_run::runtime::{Places, RUNTIME_FORM_V2};
     use lazymkv_core::testsupport::Scratch;
     use lazymkv_platform::StdProcessGuard;
 
@@ -1247,6 +1279,7 @@ mod tests {
                 pg_lang: "eng".to_string(),
             },
             maxsec: 300,
+            places: None,
         }
     }
 
@@ -1336,7 +1369,7 @@ mod tests {
             ("entries", json!({"x01": {"script": "/s", "label_shot": null}})),
             ("closed", json!("no")),
             ("fault", json!(7)),
-            ("form", json!("lazymkv menu command state v2")),
+            ("form", json!("lazymkv menu command state v3")),
             ("runtime_sha", json!("abc")),
             ("runtime_sha", json!(sha256_hex(b"{}").to_uppercase())),
             ("runtime_sha", json!(null)),
@@ -1767,5 +1800,123 @@ mod tests {
         assert_eq!(state_beside(Path::new("/a/b/lazymkv-menu")), Some(PathBuf::from("/a/b").join(STATE_FILE)));
         assert_eq!(state_beside(Path::new("/")), None);
         assert!(read_state(&scratch.0.join("absent.json")).is_err());
+    }
+
+    /// A binding on a runtime file of the second form at `scratch/rel/menu-runtime`, with the launcher in
+    /// `scratch/rel/bin`, the menu work folder `scratch/menu work` and Java's home `scratch/java`. Only the runtime
+    /// file is made: the binds here look at the places and never start anything.
+    fn binding_v2(scratch: &Scratch) -> Binding {
+        let programs = scratch.0.join("rel").join("menu-runtime");
+        fs::create_dir_all(&programs).unwrap();
+        let value = json!({
+            "form": RUNTIME_FORM_V2,
+            "result": "last-line",
+            "driver": "menu-drive.exe",
+            "libbluray": "1.5.0",
+            "files": {"menu-drive.exe": sha256_hex(b"")},
+        });
+        fs::write(programs.join("runtime.json"), serde_json::to_vec(&value).unwrap()).unwrap();
+        let places = Places {
+            launcher: scratch.0.join("rel").join("bin").join("launch"),
+            work: scratch.0.join("menu work"),
+            java_home: scratch.0.join("java"),
+        };
+        Binding { runtime: programs.join("runtime.json"), places: Some(places), ..binding(scratch) }
+    }
+
+    #[test]
+    fn a_state_of_the_first_form_is_refused() {
+        let scratch = Scratch::new("command-first-form");
+        let state = state_in(&scratch);
+        bind_explorer(&state, &binding(&scratch), 3).unwrap();
+        let mut value: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+        value["form"] = json!("lazymkv menu command state v1");
+        let mut old = value.clone();
+        for key in ["launcher", "java_home", "menu_work"] {
+            old.as_object_mut().unwrap().remove(key);
+        }
+        // The first form as it was written, and its name on the second form's keys.
+        for value in [old, value] {
+            let bytes = serde_json::to_vec(&value).unwrap();
+            fs::write(&state, &bytes).unwrap();
+            for args in [["status"].as_slice(), &["play", "scripts/a.txt"], &["check", "c001"]] {
+                let not_bound = (EXIT_REFUSED, String::new(), "lazymkv-menu: not bound to a job\n".to_string());
+                assert_eq!(menu(&state, args), not_bound, "{args:?}");
+            }
+            let words = Err("the state file does not read as the form".to_string());
+            assert_eq!(read_state(&state).map(|_| ()), words);
+            assert_eq!(close_state(&state), words);
+            assert_eq!(fs::read(&state).unwrap(), bytes, "nothing was written");
+        }
+    }
+
+    #[test]
+    fn a_states_places_are_all_there_or_none() {
+        let scratch = Scratch::new("command-places-state");
+        let state = state_in(&scratch);
+        bind_explorer(&state, &binding_v2(&scratch), 3).unwrap();
+        let good: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+        for key in ["launcher", "java_home", "menu_work"] {
+            for wrong in [Value::Null, json!("relative"), json!(1)] {
+                let mut value = good.clone();
+                value[key] = wrong.clone();
+                fs::write(&state, serde_json::to_vec(&value).unwrap()).unwrap();
+                assert_eq!(menu(&state, &["status"]).0, EXIT_REFUSED, "{key} {wrong}");
+            }
+        }
+        fs::write(&state, serde_json::to_vec(&good).unwrap()).unwrap();
+        assert_eq!(menu(&state, &["status"]).1, "sessions used 0 of 3\n");
+    }
+
+    #[test]
+    fn a_bind_refuses_relative_places_and_a_second_form_without_them() {
+        let scratch = Scratch::new("command-places-bind");
+        let good = binding_v2(&scratch);
+        let state = state_in(&scratch);
+        let places = good.places.clone().unwrap();
+        let relative = PathBuf::from("relative");
+        for bad in [
+            Places { launcher: relative.clone(), ..places.clone() },
+            Places { work: relative.clone(), ..places.clone() },
+            Places { java_home: relative.clone(), ..places.clone() },
+        ] {
+            let bad = Binding { places: Some(bad), ..good.clone() };
+            let words = "the launcher, Java's folder and the menu work folder must be absolute paths";
+            assert_eq!(bind_explorer(&state, &bad, 1), Err(words.to_string()));
+        }
+        let none = Binding { places: None, ..good.clone() };
+        let words = Err("the runtime file needs a launcher, a work folder and Java's folder".to_string());
+        assert_eq!(bind_explorer(&state, &none, 1), words);
+        let entry = CheckEntry { id: "c001".into(), script: scratch.0.join("s"), label_shot: None };
+        assert_eq!(bind_checker(&state, &none, 1, &[entry]), words);
+        assert_eq!(check_bind(&scratch.0.join("cmd"), &none, 1, None), words);
+        assert!(!present(&state), "nothing was written");
+    }
+
+    #[test]
+    fn a_place_inside_the_agents_work_folder_is_refused_at_the_bind() {
+        let scratch = Scratch::new("command-places-inside");
+        let good = binding_v2(&scratch);
+        let state = state_in(&scratch);
+        let root = "the runtime root is inside the work folder";
+        for (work, words) in [
+            // The launcher alone.
+            ("rel/bin", root),
+            // The programs' folder, in which the runtime file always stands, so that file is named first.
+            ("rel/menu-runtime", "the runtime file is inside the work folder"),
+            // The menu work folder alone, then Java's home alone.
+            ("menu work", root),
+            ("java", root),
+            // The other way round, for the two folders that hold what is trusted.
+            ("rel/menu-runtime/inner", "the work folder is inside the runtime root"),
+            ("menu work/inner", "the work folder is inside the runtime root"),
+        ] {
+            let work = work.split('/').fold(scratch.0.clone(), |path, part| path.join(part));
+            let inside = Binding { work, ..good.clone() };
+            assert_eq!(bind_explorer(&state, &inside, 1), Err(words.to_string()), "{:?}", inside.work);
+            assert_eq!(check_bind(&scratch.0.join("cmd"), &inside, 1, None), Err(words.to_string()));
+        }
+        assert!(!present(&state), "nothing was written");
+        bind_explorer(&state, &good, 1).unwrap();
     }
 }
