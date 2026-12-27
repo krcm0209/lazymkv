@@ -17,6 +17,7 @@ use windows_sys::Win32::System::Registry::{
 mod awake;
 mod client;
 mod console;
+mod container;
 mod creds;
 mod drives;
 mod eject;
@@ -33,6 +34,7 @@ mod user_start;
 pub use awake::WinKeepAwake;
 pub use client::PipeConnector;
 pub use console::{hide_console_window, on_console_stop, set_input_echo};
+pub(crate) use container::{add_folder_entry, container_sid, folder_entry_present};
 pub use creds::CredentialStore;
 pub use drives::WinDrives;
 pub use eject::WinEjector;

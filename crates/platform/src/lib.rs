@@ -371,6 +371,56 @@ pub fn machine_registry_text(key: &str, value: &str) -> Option<String> {
     }
 }
 
+/// The rights the access entry of ruling MR3-R10 gives: read and execute, as Windows writes them for a file or a
+/// folder (`FILE_GENERIC_READ | FILE_GENERIC_EXECUTE`). Def: menu runtime step 3, Task 8.
+pub const READ_EXECUTE: u32 = 0x0012_00A9;
+
+/// The identity that follows from a container profile's name, as text (`S-1-15-2-...`); the profile need not exist.
+/// Elsewhere than Windows an error of kind `Unsupported`. Def: menu runtime step 3, Task 8.
+pub fn container_sid(profile: &str) -> io::Result<String> {
+    #[cfg(windows)]
+    {
+        win::container_sid(profile)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = profile;
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// True when `folder`'s own list has an allowed entry for `sid` that holds `READ_EXECUTE`, applies to the folder and is
+/// inherited by folders and files at any depth. An entry the folder itself inherited counts; a denied entry is not
+/// looked at. A link, a junction or a file in place of `folder` is an error. Elsewhere than Windows always true, since
+/// nothing is missing there. Def: menu runtime step 3, Task 8.
+pub fn folder_entry_present(folder: &Path, sid: &str) -> io::Result<bool> {
+    #[cfg(windows)]
+    {
+        win::folder_entry_present(folder, sid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (folder, sid);
+        Ok(true)
+    }
+}
+
+/// Adds that entry and leaves every other entry, and what the folder inherits, as it is; Windows gives it to everything
+/// below. A link, a junction or a file in place of `folder` is refused, and so is a folder with no list at all, since
+/// a list of this one entry would keep everyone else out. Elsewhere than Windows an error of kind `Unsupported`.
+/// Def: menu runtime step 3, Task 8.
+pub fn add_folder_entry(folder: &Path, sid: &str) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        win::add_folder_entry(folder, sid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (folder, sid);
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
 /// Keeps the machine from sleeping while a job runs (spec 4.3, design part 4.2). Calls nest: the machine may sleep
 /// again once every `acquire` has had its `release`. Def: T8. Use: T22.
 pub trait KeepAwake: Send + Sync {
@@ -809,6 +859,17 @@ mod tests {
     #[test]
     fn this_process_is_not_raised_elsewhere_than_windows() {
         assert!(!process_is_raised());
+    }
+
+    /// MR3-R10: elsewhere than Windows no container exists, so no entry is ever missing and none can be added.
+    #[cfg(not(windows))]
+    #[test]
+    fn elsewhere_than_windows_no_access_entry_is_missing_and_none_is_added() {
+        let sid = "S-1-15-2-1";
+        assert_eq!(container_sid("lazymkv.menu").unwrap_err().kind(), io::ErrorKind::Unsupported);
+        let scratch = Scratch::new("container-elsewhere");
+        assert!(folder_entry_present(&scratch.0, sid).unwrap());
+        assert_eq!(add_folder_entry(&scratch.0, sid).unwrap_err().kind(), io::ErrorKind::Unsupported);
     }
 
     /// T5-R54: a literal that ends with `..Spawn::default()` adds nothing of its own.
