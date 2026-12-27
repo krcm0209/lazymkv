@@ -15,6 +15,9 @@ mod ipc_server;
 mod menu_keep;
 /// Agent mode's engine step: the job's menu map made by the runner with the user's own rights (SC-1 to SC-21).
 mod menu_map;
+/// Where a job's menu runtime, its launcher and its Java 8 are found, and the access entry on the release's runtime
+/// folder (agent mode's menu runtime, step 3).
+mod menu_runtime;
 /// The engine on Windows (design parts 3.1 to 3.8). Def: T3-23. Use: T3-23.
 #[cfg(windows)]
 pub mod native;
@@ -53,7 +56,7 @@ use std::time::Duration;
 use lazymkv_dev::Args;
 use lazymkv_tools::Limits;
 
-pub use menu_map::AgentSeam;
+pub use menu_map::{AgentSeam, RuntimeAccess, LAUNCHER_NAME, MENU_PROFILE, MENU_WORK_DIR};
 pub use notify::{NotifySink, WebhookSink, ATTEMPT_WAITS_S, NOTIFY_DRAIN_S};
 pub use owner::{start, EngineHandle, JobContext, Services, ShutdownHandle, StepResult, StepRunner};
 pub use timers::{StdTimers, Timers};
@@ -96,6 +99,12 @@ pub struct EngineConfig {
     /// The menu tool `lazymkv-menu` the runner binds for the agent: `native::binary_paths`' sibling in a native run;
     /// None in the testkit harness. Def: the engine step's task 7.
     pub menu: Option<PathBuf>,
+    /// The launcher `lazymkv-menu-launch`, which plays a runtime of the second form: `native::binary_paths`' sibling in
+    /// a native run; None in the testkit harness. Def: menu runtime step 3, Task 9.
+    pub menu_launch: Option<PathBuf>,
+    /// The release's runtime file, `menu-runtime/runtime.json` beside the engine's folder (MR3-R4), whether it is there
+    /// or not; None in the testkit harness. Def: menu runtime step 3, Task 9.
+    pub menu_runtime: Option<PathBuf>,
 }
 
 /// The binary's usage line; `--no-window` and `--data` are both optional (design part 3.1; Ruling W1; OR-10).

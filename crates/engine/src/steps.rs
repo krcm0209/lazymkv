@@ -1022,8 +1022,7 @@ pub(crate) struct RealSteps {
     /// Tells the owner thread that the drive of a job's step is struggling, with the job's ID and the step's
     /// generation (`Msg::Struggling`; T35-R12, T35-E9); None tells nobody. Def: T35-9. Use: T35-9.
     struggling: Option<StruggleFn>,
-    /// What MakeMenuMap needs from outside the job (SC-2, SC-4, SC-14): `AgentSeam::native` over the configuration's
-    /// programs, or a test's own (`with_agent_seam`). Def: the engine step's task 7.
+    /// What MakeMenuMap needs from outside the job (SC-2, SC-4, SC-14). Def: the engine step's task 7.
     agent: AgentSeam,
 }
 
@@ -1036,7 +1035,8 @@ impl RealSteps {
     /// scan's MSG:3344 verdict (design part 5.4 step 4); the owner keeps the same Arc for Task 26's self-test, which
     /// reads Java use from the last scan (design part 9.4). `makemkv` is the engine's MakeMKV state, which every drive
     /// listing feeds (S79). `judged` is the engine's memory of judged tool files, which the checks share (T35-R20).
-    /// `room` is where CheckSpace asks for room, the desk the checks share (T35-R25).
+    /// `room` is where CheckSpace asks for room, the desk the checks share (T35-R25). `agent` is MakeMenuMap's seam:
+    /// the native one, or a test's own (`Harness::set_agent_seam`).
     /// Def: T23, T35-12, T35-13. Use: T23, T26, T35-12, T35-13.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
@@ -1050,6 +1050,7 @@ impl RealSteps {
         makemkv: Arc<MakeMkv>,
         judged: Arc<JudgedTools>,
         room: Arc<dyn RoomDesk>,
+        agent: AgentSeam,
     ) -> RealSteps {
         RealSteps {
             resources: config.resources.clone(),
@@ -1075,15 +1076,8 @@ impl RealSteps {
             file_rename: None,
             file_replace: None,
             struggling: None,
-            agent: AgentSeam::native(&config.data, config.menu_run.clone(), config.menu.clone(), config.ocr.clone()),
+            agent,
         }
-    }
-
-    /// The runner with `seam` in place of the native seam for MakeMenuMap, for tests (`Harness::set_agent_seam`).
-    /// Def: the engine step's task 7.
-    pub(crate) fn with_agent_seam(mut self, seam: AgentSeam) -> RealSteps {
-        self.agent = seam;
-        self
     }
 
     /// The runner with `struggling` told of each struggling drive (T35-R12). Def: T35-9. Use: T35-9.

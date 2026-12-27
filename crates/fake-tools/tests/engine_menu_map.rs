@@ -17,7 +17,7 @@ use lazymkv_core::menu::answer::ANSWER_FORM;
 use lazymkv_core::menu::{FILE_NAME, FIXTURE};
 use lazymkv_core::review::Note;
 use lazymkv_dev::evidence::Ctx;
-use lazymkv_engine::testkit::{ci_factor, Harness};
+use lazymkv_engine::testkit::{ci_factor, EntryThere, Harness};
 use lazymkv_engine::AgentSeam;
 use lazymkv_platform::{native_guard, plain_user_starter};
 use lazymkv_tools::menu_agent::job::{job_home, run_folder, END_FILE, PLAN_FILE};
@@ -328,6 +328,12 @@ impl Agent {
             runner: Some(PathBuf::from(env!("CARGO_BIN_EXE_fake-menu-run"))),
             menu: Some(PathBuf::from(env!("CARGO_BIN_EXE_fake-menu-command"))),
             worker: Some(self.worker.clone()),
+            launcher: None,
+            release_runtime: None,
+            menu_work: None,
+            path_var: None,
+            registry: Arc::new(|_: &str, _: &str| None),
+            access: Arc::new(EntryThere),
             lock: Arc::default(),
             env: Arc::new(|_: &str| None),
         }

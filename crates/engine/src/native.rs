@@ -33,7 +33,7 @@ use lazymkv_platform::{
 
 use crate::{
     start, start_args, EngineConfig, NotifySink, Services, ShutdownHandle, StdTimers, WebhookSink, CLEANUP_MINUTES,
-    USAGE,
+    LAUNCHER_NAME, USAGE,
 };
 
 /// A start whose token is not elevated (design part 3.2; Ruling W3). Def: T3-23. Use: T3-23.
@@ -223,29 +223,26 @@ fn run(data: Option<String>, options: NativeOptions) -> Result<(), String> {
         host: Arc::new(WinHost::new()),
     };
     let services = Services { platform, http, notify, timers: Arc::new(StdTimers), steps: None };
-    let (resources, ctl, ocr, menu_run, menu) = match std::env::current_exe() {
-        Ok(exe) => {
-            let (resources, ctl, ocr, menu_run, menu) = binary_paths(&exe);
-            (Some(resources), Some(ctl), Some(ocr), Some(menu_run), Some(menu))
-        }
-        Err(_) => (None, None, None, None, None),
-    };
+    let paths = std::env::current_exe().ok().map(|exe| binary_paths(&exe));
+    let beside = |path: fn(&BinaryPaths) -> &PathBuf| paths.as_ref().map(|paths| path(paths).clone());
     let console: Box<dyn Write + Send> = match console {
         Some(console) => console,
         None => Box::new(io::stderr()),
     };
     let config = EngineConfig {
         data,
-        resources,
+        resources: beside(|paths| &paths.resources),
         limits_override: None,
         path_var: std::env::var_os("PATH"),
-        ctl,
+        ctl: beside(|paths| &paths.ctl),
         console: Some(console),
         cleanup_minutes,
-        ocr,
+        ocr: beside(|paths| &paths.ocr),
         ocr_cap_override: None,
-        menu_run,
-        menu,
+        menu_run: beside(|paths| &paths.menu_run),
+        menu: beside(|paths| &paths.menu),
+        menu_launch: beside(|paths| &paths.menu_launch),
+        menu_runtime: beside(|paths| &paths.menu_runtime),
     };
     let engine = start(config, services).map_err(|error| could_not_start(&error))?;
     *lock(&slot) = Some(engine.shutdown_handle());
@@ -323,15 +320,41 @@ pub(crate) fn mutex_refusal_text(mutex: &str, refusal: &MutexRefusal) -> String 
     }
 }
 
-/// The binary's `resources` folder and its four siblings from the path of the running executable (design parts 9.5,
-/// 10.7, 11.5; Ruling W26; SC-1): `(<exe folder>\..\resources, <exe folder>\lazymkvctl<EXE_SUFFIX>,
-/// <exe folder>\lazymkv-ocr<EXE_SUFFIX>, <exe folder>\lazymkv-menu-run<EXE_SUFFIX>,
-/// <exe folder>\lazymkv-menu<EXE_SUFFIX>)`. Def: T3-23, T5-15, the engine step's task 7. Use: T3-23, T5-15.
-pub(crate) fn binary_paths(exe: &Path) -> (PathBuf, PathBuf, PathBuf, PathBuf, PathBuf) {
+/// Where a release's files stand, from the path of the running executable (`binary_paths`); none is looked for.
+/// Def: menu runtime step 3, Task 9.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct BinaryPaths {
+    /// The `resources` folder beside the executable's folder.
+    pub resources: PathBuf,
+    /// `lazymkvctl` beside the executable, as the four programs after it.
+    pub ctl: PathBuf,
+    /// `lazymkv-ocr`.
+    pub ocr: PathBuf,
+    /// `lazymkv-menu-run`.
+    pub menu_run: PathBuf,
+    /// `lazymkv-menu`.
+    pub menu: PathBuf,
+    /// The launcher, `LAUNCHER_NAME`.
+    pub menu_launch: PathBuf,
+    /// The runtime file in the folder `menu-runtime` beside the executable's folder (MR3-R1).
+    pub menu_runtime: PathBuf,
+}
+
+/// The release's files around the running executable `exe` (design parts 9.5, 10.7, 11.5; Ruling W26; SC-1; MR3-R4):
+/// each program in the executable's own folder with `EXE_SUFFIX`, and `resources` and `menu-runtime` as
+/// `<exe folder>\..\<name>`. Def: T3-23, T5-15, the engine step's task 7. Use: T3-23, T5-15.
+pub(crate) fn binary_paths(exe: &Path) -> BinaryPaths {
     let folder = exe.parent().unwrap_or(Path::new(""));
     let sibling = |name: &str| folder.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-    let (ctl, ocr) = (sibling("lazymkvctl"), sibling("lazymkv-ocr"));
-    (folder.join("..").join("resources"), ctl, ocr, sibling("lazymkv-menu-run"), sibling("lazymkv-menu"))
+    BinaryPaths {
+        resources: folder.join("..").join("resources"),
+        ctl: sibling("lazymkvctl"),
+        ocr: sibling("lazymkv-ocr"),
+        menu_run: sibling("lazymkv-menu-run"),
+        menu: sibling("lazymkv-menu"),
+        menu_launch: sibling(LAUNCHER_NAME),
+        menu_runtime: folder.join("..").join("menu-runtime").join("runtime.json"),
+    }
 }
 
 #[cfg(test)]
@@ -374,16 +397,16 @@ mod tests {
     }
 
     #[test]
-    fn binary_paths_gives_the_sibling_worker() {
-        assert_eq!(
-            binary_paths(Path::new(r"C:\lazymkv\run\lazymkv-engine.exe")),
-            (
-                PathBuf::from(r"C:\lazymkv\run\..\resources"),
-                PathBuf::from(r"C:\lazymkv\run\lazymkvctl.exe"),
-                PathBuf::from(r"C:\lazymkv\run\lazymkv-ocr.exe"),
-                PathBuf::from(r"C:\lazymkv\run\lazymkv-menu-run.exe"),
-                PathBuf::from(r"C:\lazymkv\run\lazymkv-menu.exe"),
-            )
-        );
+    fn binary_paths_gives_the_siblings_and_the_two_folders() {
+        let expected = BinaryPaths {
+            resources: PathBuf::from(r"C:\lazymkv\bin\..\resources"),
+            ctl: PathBuf::from(r"C:\lazymkv\bin\lazymkvctl.exe"),
+            ocr: PathBuf::from(r"C:\lazymkv\bin\lazymkv-ocr.exe"),
+            menu_run: PathBuf::from(r"C:\lazymkv\bin\lazymkv-menu-run.exe"),
+            menu: PathBuf::from(r"C:\lazymkv\bin\lazymkv-menu.exe"),
+            menu_launch: PathBuf::from(r"C:\lazymkv\bin\lazymkv-menu-launch.exe"),
+            menu_runtime: PathBuf::from(r"C:\lazymkv\bin\..\menu-runtime\runtime.json"),
+        };
+        assert_eq!(binary_paths(Path::new(r"C:\lazymkv\bin\lazymkv-engine.exe")), expected);
     }
 }
