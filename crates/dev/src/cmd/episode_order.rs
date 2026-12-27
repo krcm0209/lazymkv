@@ -166,7 +166,7 @@ impl ReadDisc {
 
 /// Reads a scan log's text and a record's text; `shown` is the record's name in a refusal. A record none of whose
 /// titles match the scan is skipped.
-pub(crate) fn read_disc(log: &str, json: &str, shown: &str) -> Result<ReadDisc, Skipped> {
+pub(crate) fn parse_disc(log: &str, json: &str, shown: &str) -> Result<ReadDisc, Skipped> {
     let scanned = disc(&parse(&text_mode(log))).map_err(|_| Skipped::Unreadable)?;
     let record = match parse_dischash(json, shown) {
         Ok(Some(record)) => record,
@@ -184,7 +184,7 @@ pub(crate) fn read_disc(log: &str, json: &str, shown: &str) -> Result<ReadDisc, 
 /// groups dropped (not on a DVD), then the episode-length groups. A group is an episode when the record title matched
 /// to its first title is an `Episode` item whose episode text gives at least one number. Def: P4-PR3-T1.
 pub fn disc_order(log: &str, json: &str, shown: &str) -> Result<DiscOrder, Skipped> {
-    read_disc(log, json, shown).map(|read| order_of(&read))
+    parse_disc(log, json, shown).map(|read| order_of(&read))
 }
 
 /// `disc_order` of a disc already read.
@@ -537,7 +537,7 @@ pub struct PlayAllDisc {
 /// The counts of this form of the play-all rule for one disc, from its scan log's text and its record's text. Def:
 /// PU-16.
 pub fn play_all_disc(log: &str, json: &str, shown: &str, rule: PlayAllRule) -> Result<PlayAllDisc, Skipped> {
-    read_disc(log, json, shown).map(|read| play_all_of(&read, rule))
+    parse_disc(log, json, shown).map(|read| play_all_of(&read, rule))
 }
 
 /// `play_all_disc` of a disc already read.
@@ -742,7 +742,7 @@ fn kind_table(heading: &str, rows: &[PlayAllCounts], of: fn(&PlayAllDisc) -> boo
 pub(crate) type Lister = dyn Fn(&Path) -> std::io::Result<Vec<(PathBuf, bool)>>;
 
 /// The listing of a folder on disk.
-pub(crate) fn list_on_disk(dir: &Path) -> std::io::Result<Vec<(PathBuf, bool)>> {
+fn list_on_disk(dir: &Path) -> std::io::Result<Vec<(PathBuf, bool)>> {
     let mut entries = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
@@ -755,7 +755,7 @@ pub(crate) fn list_on_disk(dir: &Path) -> std::io::Result<Vec<(PathBuf, bool)>> 
 /// Every `discNN.json` below `dir`, pushed to `found`. A folder below `dir` that cannot be listed adds one to
 /// `unreadable` and the walk goes on, so no path below `dir` is ever reported; Err only when `dir` itself cannot be
 /// listed.
-pub(crate) fn records(
+fn records(
     dir: &Path,
     list: &Lister,
     found: &mut Vec<PathBuf>,
@@ -786,21 +786,33 @@ pub(crate) fn text_of(path: &Path, encoding: Encoding) -> Option<String> {
     decode_text(&std::fs::read(path).ok()?, encoding, Errors::Replace).ok()
 }
 
-/// One record's order and its play-all counts, one per form of the rule: its log is the `.txt` of the same name beside
-/// it.
-fn row_of(record: &Path) -> Result<(DiscOrder, Vec<PlayAllDisc>), Skipped> {
+/// Every record below `dir`, sorted, and how many folders below it could not be listed; Err when `dir` itself cannot
+/// be listed.
+pub(crate) fn records_below(dir: &Path) -> std::io::Result<(Vec<PathBuf>, usize)> {
+    let (mut found, mut unreadable) = (Vec::new(), 0);
+    records(dir, &list_on_disk, &mut found, &mut unreadable)?;
+    found.sort();
+    Ok((found, unreadable))
+}
+
+/// A record's scan log, which is the `.txt` of the same name beside it, and its own text.
+pub(crate) fn read_disc(record: &Path) -> Result<(String, String), Skipped> {
     let log = record.with_extension("txt");
     if !log.is_file() {
         return Err(Skipped::NoLog);
     }
-    let shown = record.file_name().and_then(|name| name.to_str()).unwrap_or("record");
     match (text_of(&log, Encoding::Utf8), text_of(record, Encoding::Utf8Sig)) {
-        (Some(log), Some(json)) => {
-            let read = read_disc(&log, &json, shown)?;
-            Ok((order_of(&read), PLAY_ALL_RULES.map(|rule| play_all_of(&read, rule)).to_vec()))
-        }
+        (Some(log), Some(json)) => Ok((log, json)),
         _ => Err(Skipped::Unreadable),
     }
+}
+
+/// One record's order and its play-all counts, one per form of the rule.
+fn row_of(record: &Path) -> Result<(DiscOrder, Vec<PlayAllDisc>), Skipped> {
+    let shown = record.file_name().and_then(|name| name.to_str()).unwrap_or("record");
+    let (log, json) = read_disc(record)?;
+    let read = parse_disc(&log, &json, shown)?;
+    Ok((order_of(&read), PLAY_ALL_RULES.map(|rule| play_all_of(&read, rule)).to_vec()))
 }
 
 /// `lazymkv-dev episode-order <dir>`: prints `report` of every record below `dir`, then the play-all rule's tables. A
@@ -813,13 +825,10 @@ pub fn run(_ctx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write
     let [dir] = words.as_slice() else {
         return usage_error(err, "episode-order", USAGE, "expected one folder");
     };
-    let mut found = Vec::new();
-    let mut unreadable_folders = 0;
-    if records(Path::new(dir), &list_on_disk, &mut found, &mut unreadable_folders).is_err() {
+    let Ok((found, unreadable_folders)) = records_below(Path::new(dir)) else {
         let _ = writeln!(err, "episode-order: cannot read the folder {dir}");
         return 2;
-    }
-    found.sort();
+    };
     let mut rows: Vec<Result<DiscOrder, Skipped>> = Vec::with_capacity(found.len());
     let mut play_all: Vec<PlayAllCounts> = Vec::new();
     for record in &found {

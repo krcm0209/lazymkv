@@ -34,5 +34,7 @@ pub mod sheet;
 pub mod episode_order;
 /// The suggested episode numbers counted disc by disc over TheDiscDB's series (PU-15 of the design's section 16.1).
 pub mod episode_replay;
+/// The counts of phase 4b's guards against a wrong filing over TheDiscDB's data (design 16.1, PU-1 and PU-2).
+pub mod guards;
 #[cfg(feature = "ocr-trial")]
 pub mod ocr_trial;

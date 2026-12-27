@@ -24,7 +24,7 @@ use lazymkv_core::recording::Encoding;
 use lazymkv_core::settings::Settings;
 
 use crate::cmd::episode_order::{
-    label, list_on_disk, named_format, read_disc, records, row_formats, row_word, text_of, ReadDisc, Skipped,
+    label, named_format, parse_disc, records_below, row_formats, row_word, text_of, ReadDisc, Skipped,
 };
 use crate::evidence::Ctx;
 use crate::{usage_error, Args};
@@ -174,7 +174,7 @@ pub fn replay(discs: &[Inserted]) -> Vec<Result<Replayed, Skipped>> {
             };
             let set = record.format.as_deref().and_then(named_format);
             let read = match inserted.log.as_deref() {
-                Some(log) => read_disc(log, json, "record"),
+                Some(log) => parse_disc(log, json, "record"),
                 None => Err(Skipped::NoLog),
             };
             let labels = match &read {
@@ -389,12 +389,10 @@ pub fn run(_ctx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write
     let [dir] = words.as_slice() else {
         return usage_error(err, "episode-replay", USAGE, "expected one folder");
     };
-    let mut found = Vec::new();
-    let mut unreadable_folders = 0;
-    if records(Path::new(dir), &list_on_disk, &mut found, &mut unreadable_folders).is_err() {
+    let Ok((found, unreadable_folders)) = records_below(Path::new(dir)) else {
         let _ = writeln!(err, "episode-replay: cannot read the folder {dir}");
         return 2;
-    }
+    };
     let mut releases: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
     for record in found {
         releases.entry(record.parent().map(Path::to_path_buf).unwrap_or_default()).or_default().push(record);
