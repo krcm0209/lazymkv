@@ -216,6 +216,12 @@ its claims are worth.
 5. **The engine's step:** starts the agent for each role, runs the builder and the replayer, puts the map into the
    job folder, and hands it to Decide.
 
+Amended 2026-12-27 (the menu runtime's step 3): on Windows part 1 is now four things. The driver and two Java archives,
+built by lazymkv's CI; the containment, which is lazymkv's own launcher `lazymkv-menu-launch`; a runtime file that lists
+the driver and the archives; and a Java 8 that the user installs. What they are is in
+`docs/superpowers/specs/2026-12-18-menu-runtime-release-design.md`, and how lazymkv finds and uses them in
+`docs/menu-agent/runtime-step-3-engine.md`.
+
 ### 8.3 What happens for one disc
 
 1. **Is there anything to do?** The step runs only when all of these hold: the user set an agent command; the disc
@@ -253,6 +259,15 @@ Java runtime is found; the containment is available" can be known only by trying
 runner plays one session of 60 seconds and starts no agent unless it ran and left no process. Step 6 is the engine's: it
 reads back the runner's end record and the map as files of a folder the user can write, checks them, and writes
 `menu-map.json` into the job folder only when the map reads and names the job's own disc.
+
+Amended 2026-12-27 (the menu runtime's step 3; `docs/menu-agent/runtime-step-3-engine.md`): the order of step 1 has more
+conditions. "A runtime file is named" is now "a runtime file is found and reads": the one `tool_paths.menu_runtime`
+names, or the one beside the engine. After the three programs, and only for a runtime file of the second form, come: the
+launcher stands beside the engine and the user cannot write it; a Java 8 is found; and the paths of the runtime's
+folder, of Java's folder and of the menu work folder are ones the launcher takes. The last condition of all, after the
+lock and the look at the user's folder, is that the container may read the runtime's folder; the engine adds the one
+access entry when it is missing. The runner then has one more stage, `set-up`, before it plays the session of 60
+seconds.
 
 ### 8.4 Only what can change a decision is confirmed (AD-9)
 
@@ -479,6 +494,9 @@ The crawler design's part 9, unchanged in substance, and built on the mini PC on
 - One disc's menu first; then the scripts of the 13 maps replayed on the mini PC, whose effects must equal the Mac's.
   Timing is measured on its processor.
 - Which Java: the one the user installed for MakeMKV. The lowest version that is safe is decided here.
+  Amended 2026-12-27 (the menu runtime's step 3): any 64-bit Java 8 that the user installed, whoever built it, and no
+  other version. It need not be the one MakeMKV uses. See part 10 of
+  `docs/superpowers/specs/2026-12-18-menu-runtime-release-design.md` and `docs/menu-agent/runtime-step-3-engine.md`.
 
 The stop: when no containment on Windows meets that list, nothing ships on Windows, and the owner is told what
 failed.

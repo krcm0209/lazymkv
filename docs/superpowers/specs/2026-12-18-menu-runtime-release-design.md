@@ -168,8 +168,9 @@ Where the programs sit on a user's machine:
 - The work is not under the programs' folder. The runner gives the launcher a work folder of the user's own
   (part 11).
 - `files` is checked before every session, as today.
-- `libbluray` is the library's version. With Java's version, which the runner reads, it fills the two versions a
-  map's `made` block lacks today.
+- `libbluray` is the library's version. With Java's version, which the engine reads and hands to the runner in the plan
+  file, it fills the two versions a map's `made` block lacks today. (amended 2026-12-27 by step 3, MR3-R20: see
+  `docs/menu-agent/runtime-step-3-engine.md`; the text said that the runner reads Java's version)
 - The v1 form stays readable and keeps today's contract whole, for a developer's own runtime and for the tests'
   stand-in (RD-7): its `root` with the work under it, its own `launcher` and `launcher_options`, and today's
   arguments, as `menu-command.md` describes them. The runner therefore knows two layouts and two argument lists
@@ -336,6 +337,11 @@ Amended 2026-12-27 (RR-7): which Java 8 the documents recommend.
   machine that also has Oracle's Java 8, the registry's entry wins, so the older of the two may be the one that runs;
   `tool_paths.java` names the other. Step 3's plan decides whether that order stays.
 
+Amended 2026-12-27 (step 3, the owner's answer to its question 5): that order does not stay. When `tool_paths.java`
+names no Java, the lookup judges every Java 8 it finds, in the registry and on `PATH`, and takes the one with the
+highest update; of two equal ones the registry's goes first. So the newer of two installations runs, whichever way it is
+found. The plan file's new form has four new keys and not one (MR3-R9). See `docs/menu-agent/runtime-step-3-engine.md`.
+
 ## 11. Where it sits, and how the engine finds it
 
 ```text
@@ -359,9 +365,12 @@ lazymkv-<version>\
   `tool_paths.menu_runtime` empty, the engine takes `menu-runtime\runtime.json` beside its own `bin\`. That folder,
   or a file in it, that a process of the user without raised rights could write is skipped, as `resources\` is
   (RD-8). So a user sets nothing but the agent command, and a named file still wins.
-- **The work folder** is the user's own: `%LOCALAPPDATA%\lazymkv\menu-work\`, beside the run folders agent mode
-  keeps today. The runner makes it. It holds the disc trees, the sessions and the lock, laid out as
-  `menu-command.md` says. A user's folder can hold a space, so the launcher takes such paths (part 13).
+- **The work folder** is the user's own: `%LOCALAPPDATA%\lazymkv\menu-work\`, beside the run folders agent mode keeps
+  today. The runner makes it. It holds the disc trees, the sessions, the runner's session lock and the launcher's own
+  lock, laid out as `menu-command.md` says. A second lock of the launcher's, one for each user, is a file outside it:
+  `lazymkv-menu-launch.lock` in the user's local application data folder. (amended 2026-12-27 by step 3, accepted by the
+  owner: see `docs/menu-agent/runtime-step-3-engine.md`) A user's folder can hold a space, so the launcher takes such
+  paths (part 13).
 - **Who installs.** A user extracts the zip into a folder only administrators can write, such as one under Program
   Files, and starts the engine raised (the README). `scripts/engine-task.ps1` is the maintainer's route on one
   machine: it is not in the zip, and it installs outside Program Files. No install program exists before phase 5.
@@ -389,23 +398,32 @@ without raised rights. If Windows refuses it there, the step stops and the owner
 then is the raised engine making the profile, which reaches the right user only when the engine runs as the user
 who is logged on.
 
-**What stays on the machine:** the profile (one name, the same for every release, RD-12), the work folder, and
-the one access entry on `menu-runtime\`.
+**What stays on the machine:** the profile (one name, the same for every release, RD-12), the work folder, the user's
+empty lock file in the local application data folder, the one access entry on `menu-runtime\`, and at most two entries
+on a window station that the launcher joined, which go when that station ends. (amended 2026-12-27 by step 3, accepted
+by the owner: see `docs/menu-agent/runtime-step-3-engine.md`)
 
-**Who removes it.** One command of `lazymkvctl`, run by the user without raised rights: it takes the container's
-entries off the work folder, deletes the profile and removes the work folder (RD-13). The uninstaller of phase 5
-calls it. The access entry on `menu-runtime\` goes when the folder does.
+**Who removes it.** One command of `lazymkvctl`, run by the user without raised rights: it makes the work folder when it
+is gone, takes the container's entries off it, deletes the profile and the user's lock file, and removes the work folder
+(RD-13). (amended 2026-12-27 by step 3, accepted by the owner: see `docs/menu-agent/runtime-step-3-engine.md`) The
+uninstaller of phase 5 calls it. The access entry on `menu-runtime\` goes when the folder does.
 
 **What a user sees when it cannot be made.** The job goes on without a map, as today, and `job.log` gets one line
 in the form the step has, `menu map: not made: <reason>`. The wording is the plan's; the cases are:
 
 | Case | What the line says | What the user does |
 |---|---|---|
-| No runtime beside the engine (a cargo build, or a folder the user can write) | no menu runtime was found | installs the release as the spec says |
+| No runtime beside the engine (a cargo build) | no menu runtime was found | installs the release as the spec says |
+| The runtime beside the engine is in a folder the user can write | the menu runtime beside the engine can be changed without administrator rights | installs the release into a folder only administrators can write |
+| The engine could not set the access entry | the menu runtime's folder could not be opened to the container, with Windows' code | runs the engine raised, as the spec says |
 | A file of the runtime changed | the runtime's files changed (as today) | installs again |
 | No Java, or not Java 8, or not 64-bit | no Java 8 was found, and which version was | installs Java 8, or names it in `tool_paths.java` |
 | Windows refused the profile | the container profile could not be made, with Windows' code | nothing in lazymkv; the code goes into a report |
 | The container cannot read the runtime or Java, or the preparations no longer work | the menu runtime did not play a first session (as today), with the launcher's cause in the run's end record | restarts the engine, which sets the access entry again; installs Java where its installer puts it |
+
+Amended 2026-12-27 by step 3 (MR3-R6): the table's first row was one row for two cases. A runtime folder that the user
+can write is not passed over in silence, as part 11 and RD-8 say, but refused with a sentence of its own. The third row
+is new. Every line as built is in `docs/menu-agent/agent-harness.md`.
 
 The self-test gains rows for what can be known without starting a contained program: the runtime found and its
 files unchanged, the launcher beside the engine, the access entry there, Java 8 found. The engine is raised and
@@ -432,8 +450,12 @@ starts no contained program, so whether the containment works is known only from
   job's count, by the session folder's size and by a floor on the drive's free space. The trial's values stand
   (1024 MiB, a 2048 MiB commit floor, 2048 MiB written, a 4096 MiB free floor) until a step measures otherwise.
 - One launch at a time for a user. (amended 2026-12-25 by step 2: see
-  `docs/menu-agent/runtime-step-2-launcher.md`) System libraries are loaded from Windows' own folder only. When any
-  call that sets up the containment fails, the driver is never resumed.
+  `docs/menu-agent/runtime-step-2-launcher.md`) System libraries that the launcher loads once it runs are loaded from
+  Windows' own folder only. One library, `userenv.dll`, is loaded for it by Windows before that and is looked for beside
+  the launcher first, so the rule holds only where the user cannot write the launcher's folder; the engine's gate and
+  `lazymkvctl` refuse a launcher whose file or folder the user can write. (amended 2026-12-27 by step 3, accepted by the
+  owner: see `docs/menu-agent/runtime-step-3-engine.md`) When any call that sets up the containment fails, the driver is
+  never resumed.
 - The last line of its standard output is the trial's `SBRUN rc=N cause=WORD ...` line, which the menu tool reads
   today, and the driver's own output never reaches that stream.
 - Nothing inside a session folder is followed: no link, no file with more than one name.
@@ -480,10 +502,11 @@ the zip, each release gains libbluray's source archive (0.5 MiB) and FreeType's 
 - Windows, in cargo's tests: the launcher's rules on arguments and paths, the reading of both runtime file forms,
   the lookup, the Java version rule, the set-up's refusals. The tests' stand-in runtime keeps playing its made-up
   menu for everything above the launcher.
-- Windows, the table: whether a contained program can start on a hosted runner at all is not known. The trial
-  found it starts only from a logged-on desktop session, and a runner's job is not one. Step 2 tries it. If it
-  starts, the table and the made-up Java class run on every change to the launcher. If it does not, CI says so in a
-  line, and the containment is tested where it can be: on the Windows machine, before `verified` is set.
+- Windows, the table: a contained program does start on a hosted runner, where a job runs raised and has no desktop
+  session (step 2 found it). The table and the made-up Java class run there on every change to the launcher. 14 rows of
+  the containment table and one of the Java table need what a runner's job lacks; they are skipped there and are
+  required on the Windows machine, before `verified` is set. (amended 2026-12-27 by step 3, accepted by the owner: see
+  `docs/menu-agent/runtime-step-3-engine.md`)
 - The release's smoke run: the engine's self-test finds the runtime and its files unchanged.
 
 **Out of scope:** macOS and Linux; DVDs; menus without Java; Java other than 8; Windows on ARM and 32-bit; a
@@ -571,7 +594,8 @@ Java 11 and Java 17 are each a later step of the same shape as the Java table's 
 - **The preparations** for Java 8 can be broken by an update (part 10).
 - **A raised engine changes an access list (RR-6).** One entry, on its own folder, for an identity that can only
   read and run there. It stays until the folder is deleted.
-- **A hosted runner may not run the table,** so the containment's regression test may live on the owner's machine.
+- **A hosted runner skips 15 rows,** so those rows' regression test lives on the owner's machine. (amended 2026-12-27 by
+  step 3, accepted by the owner: see `docs/menu-agent/runtime-step-3-engine.md`)
 - **Unsigned programs** (the phase 2 design's P15).
 - **The compilers differ from the trial's,** for the driver. Step 2's replays are the check.
 
