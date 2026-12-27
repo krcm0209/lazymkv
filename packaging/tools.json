@@ -41,6 +41,7 @@
         "java/libbluray-awt-j2se-1.5.0.jar": "1846b443f04ac9afe75dbc4ec2ce0a95b3394fe973db58ceb6e2d0da4f3bd53f" },
       "verified": null }
   },
+  "menu_launch": { "verified": null },
   "mkvtoolnix": {
     "version": "104.0",
     "portable": { "url": "https://mkvtoolnix.download/windows/releases/104.0/mkvtoolnix-64-bit-104.0.7z",
