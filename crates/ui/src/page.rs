@@ -1,0 +1,193 @@
+//! The one page of the window: the name and the ways to its parts at the top, the part shown now, and the carpet.
+
+use gpui_kit::base::{ScrollBounce, TestTextExt as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render, Role,
+    ScrollHandle, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Text, Window, canvas, div,
+    point, px, relative,
+};
+use lazymkv_app_model::pages::Page;
+use lazymkv_app_model::words;
+
+use crate::parts::{ButtonKind, Picture, RING, button, card, carpet, sign};
+use crate::skin::{Skin, TEXT_FONT, color, rem};
+
+/// Below this width, in pixels at 100%, the cards stand in one column.
+const NARROW: f32 = 980.0;
+
+/// The name's file at the size it has on the page, in pixels at 100% (assets/README.md): its width and height, and
+/// the margin on each side that holds the glow.
+const NAME_FILE: (f32, f32) = (168.72, 67.26);
+const NAME_MARGIN: f32 = 15.96;
+
+/// What the window shows.
+pub struct MainPage {
+    page: Page,
+    scroll: ScrollHandle,
+    name: Picture,
+    carpet: Picture,
+    _scroll_keys: Subscription,
+}
+
+impl MainPage {
+    /// The page as it is when the window opens. [`crate::register`] ran before.
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let this_window = window.window_handle();
+        // A key that nothing else took, also while nothing has the focus. Below the two buttons at the top there is
+        // only text, so with a large text size the keyboard could not reach it otherwise.
+        let scroll_keys = cx.observe_keystrokes(move |page, event, window, cx| {
+            let free = event.action.is_none() && !event.keystroke.modifiers.modified();
+            if free && window.window_handle() == this_window {
+                page.scroll_by_key(&event.keystroke.key, window.rem_size(), cx);
+            }
+        });
+        MainPage {
+            page: Page::Status,
+            scroll: ScrollHandle::new(),
+            name: Picture::new(include_bytes!("../assets/name.svg")),
+            carpet: Picture::new(include_bytes!("../assets/carpet.svg")),
+            _scroll_keys: scroll_keys,
+        }
+    }
+
+    fn show(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.page = page;
+        self.scroll.set_offset(Point::default());
+        cx.notify();
+    }
+
+    /// Scrolls as a browser does with these keys.
+    fn scroll_by_key(&mut self, key: &str, rem_size: Pixels, cx: &mut Context<Self>) {
+        let line = rem_size * 3.0;
+        let screen = self.scroll.bounds().size.height - line;
+        let (top, last) = (-self.scroll.offset().y, self.scroll.max_offset().y);
+        let top = match key {
+            "up" => top - line,
+            "down" => top + line,
+            "pageup" => top - screen,
+            "pagedown" => top + screen,
+            "home" => px(0.0),
+            "end" => last,
+            _ => return,
+        };
+        self.scroll.set_offset(point(px(0.0), -top.clamp(px(0.0), last)));
+        cx.notify();
+    }
+
+    /// The name, Status and Help, in this order for the eye, the keyboard and a screen reader. What does not fit beside
+    /// the name goes below it; Help is always at the right.
+    fn header(&self, side: f32, skin: &Skin, cx: &Context<Self>) -> Div {
+        let to_page = |id: &'static str, kind: ButtonKind, page: Page| {
+            let view = cx.weak_entity();
+            button(id, kind, page.title(), skin, move |_, cx| {
+                // An error means that the page is gone, and its button with it.
+                let _ = view.update(cx, |view, cx| view.show(page, cx));
+            })
+        };
+        let status = to_page("status", ButtonKind::Nav { current: self.page == Page::Status }, Page::Status);
+        let help = to_page("help", ButtonKind::Quiet, Page::Help);
+        div()
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .items_center()
+            .gap_x(rem(32.0))
+            .gap_y(rem(10.0))
+            .pt(rem(16.0))
+            .px(rem(side))
+            .pb(rem(14.0))
+            .child(self.name(skin))
+            .child(
+                div()
+                    .flex()
+                    .flex_auto()
+                    .items_center()
+                    .justify_between()
+                    // The faces of the buttons stand on the page's lines, not the boxes of their focus rings.
+                    .m(rem(-RING))
+                    .child(status)
+                    .child(help),
+            )
+    }
+
+    /// The name: its picture, with the letters on the page's left line and the glow around them, or plain letters in a
+    /// contrast theme.
+    fn name(&self, skin: &Skin) -> Stateful<Div> {
+        let name = div().id("name").role(Role::Image).aria_label(words::NAME).relative().flex_none();
+        if !skin.look.decorated {
+            return name
+                .text_size(rem(38.0))
+                .line_height(relative(1.1))
+                .font_weight(FontWeight::BOLD)
+                .text_color(color(skin.look.palette.text))
+                .child(Text::new_inaccessible(words::NAME.into()).test_text(words::NAME));
+        }
+        let picture = self.name.clone();
+        name.w(rem(NAME_FILE.0 - 2.0 * NAME_MARGIN)).h(rem(NAME_FILE.1 - 2.0 * NAME_MARGIN)).child(
+            canvas(|_, _, _| (), move |bounds, (), window, cx| picture.paint(bounds, window, cx))
+                .absolute()
+                .left(rem(-NAME_MARGIN))
+                .top(rem(-NAME_MARGIN))
+                .w(rem(NAME_FILE.0))
+                .h(rem(NAME_FILE.1)),
+        )
+    }
+
+    fn main(&self, side: f32, narrow: bool, skin: &Skin) -> Div {
+        let main = div()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .gap(rem(24.0))
+            .pt(rem(8.0))
+            .px(rem(side))
+            .pb(rem(30.0));
+        match self.page {
+            Page::Status => main
+                .child(sign(words::SIGN_SMALL, words::SIGN_TITLE, true, skin))
+                .child(cards(narrow, [card("today", 2, words::CARD_HEADING, words::CARD_TEXT, skin)])),
+            Page::Help => {
+                main.child(cards(narrow, [card("help-text", 1, words::PAGE_HELP, words::HELP_TEXT, skin)]))
+            }
+        }
+    }
+}
+
+impl Render for MainPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let skin = *cx.global::<Skin>();
+        // Before anything is laid out: every size on the page is in rems, so it grows with the text.
+        window.set_rem_size(px(16.0 * skin.factor));
+        let width = f32::from(window.viewport_size().width) / skin.factor;
+        let side = (width * 0.025).clamp(14.0, 32.0);
+        let palette = &skin.look.palette;
+        let content = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_h_full()
+            .child(self.header(side, &skin, cx))
+            .child(self.main(side, width < NARROW, &skin))
+            .when(skin.look.decorated, |page| page.child(carpet(&self.carpet, &skin)));
+        let page = div()
+            .id("page")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .bg(color(palette.black))
+            .text_color(color(palette.text))
+            .font_family(TEXT_FONT)
+            .text_size(rem(18.0))
+            .line_height(relative(1.45))
+            .child(content);
+        // The kit's element around it scrolls to the control that gets the focus; on Windows it adds nothing else.
+        ScrollBounce::new("scroll", &self.scroll, page)
+    }
+}
+
+/// The cards beside each other, or one below the other in a narrow window.
+fn cards<const COUNT: usize>(narrow: bool, cards: [Stateful<Div>; COUNT]) -> Div {
+    let row = div().flex().gap(rem(22.0));
+    if narrow { row.flex_col().children(cards) } else { row.children(cards.map(|card| card.flex_1().min_w_0())) }
+}

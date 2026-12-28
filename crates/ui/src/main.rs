@@ -17,6 +17,11 @@ fn main() -> std::process::ExitCode {
         .with_windowing(WindowingRequest::Headless)
         .run(move |cx| {
             gpui_kit::init(cx);
+            if lazymkv_ui::register(cx).is_err() {
+                ends_with.set(ExitCode::FAILURE);
+                cx.quit();
+                return;
+            }
             cx.on_window_closed(|cx, _| cx.quit()).detach();
             // Asked for only now: GPUI ends a program that starts with graphics and does not get them, and here a
             // refusal is an error that can be handled (Ruling SH-R8).

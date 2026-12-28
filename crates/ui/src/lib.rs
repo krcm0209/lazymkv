@@ -1,27 +1,21 @@
 //! What the desktop app draws, on GPUI (the desktop app's design, part 6). What it decides and says is in
 //! `lazymkv-app-model`; its Windows calls are in `lazymkv-platform`.
 
-use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Task,
-    TitlebarOptions, Window, WindowOptions, div,
-};
+use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, Task, TitlebarOptions, WindowOptions};
 use lazymkv_app_model::words;
 
-/// Stands where the page comes: the program's name and nothing else.
-pub struct NameOnly;
+mod page;
+pub mod parts;
+mod skin;
 
-impl Render for NameOnly {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        // `text!`, since a screen reader is not told of a bare string.
-        div().size_full().bg(gpui_kit::white()).child(gpui_kit::text!(words::NAME))
-    }
-}
+pub use page::MainPage;
+pub use skin::{Skin, register};
 
-/// Opens the app's window. `gpui_kit::init` ran before, and the app has its graphics.
-pub fn open_window(cx: &mut App) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<NameOnly>)>> {
+/// Opens the app's window. `gpui_kit::init` and [`register`] ran before, and the app has its graphics.
+pub fn open_window(cx: &mut App) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<MainPage>)>> {
     let titlebar = TitlebarOptions { title: Some(words::NAME.into()), ..Default::default() };
     let options = WindowOptions { titlebar: Some(titlebar), ..Default::default() };
-    gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| NameOnly))
+    gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| MainPage::new(window, cx)))
 }
 
 #[cfg(test)]
@@ -30,15 +24,16 @@ mod tests {
 
     use super::*;
 
-    /// The window's title is the `label` of the tree's root; the text on the page is a `value`.
+    /// The window's title is the `label` of the tree's root, and the name on the page is the `label` of a picture.
     #[gpui_kit::test]
     async fn the_window_shows_the_programs_name(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
+        cx.update(register).expect("the fonts are taken");
         let (window, _) = cx.update(open_window).await.expect("the window opens");
         let mut cx = VisualTestContext::from_window(window, cx);
         cx.simulate_accessibility_activation();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let tree = cx.update(|window, _| window.debug_a11y_tree_json()).expect("the tree a screen reader is given");
-        assert!(tree.contains(&format!("\"value\": \"{}\"", words::NAME)), "{tree}");
+        assert_eq!(tree.matches(&format!("\"label\": \"{}\"", words::NAME)).count(), 2, "{tree}");
     }
 }
