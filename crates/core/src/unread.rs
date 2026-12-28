@@ -114,8 +114,8 @@ pub fn unfinished_text(record: &JobRecord, ejected: bool) -> Option<String> {
     Some(format!("{unread}; {kept}; {disc}"))
 }
 
-/// The message of a job whose whole-disc copy failed on a read error for the first time, after the eject (PU5-R11).
-/// `ejected` is false when the eject failed. Def: PU5-T2. Use: the engine's Eject in Copying, PU5-T6.
+/// The message of a job whose whole-disc copy failed on a read error and did not fall back to direct mode, after the
+/// eject (PU5-R11). `ejected` is false when the eject failed. Def: PU5-T2. Use: the engine's Eject in Copying, PU5-T6.
 pub fn uncopied_text(ejected: bool) -> String {
     format!("the disc could not be copied; {}", disc_text(ejected))
 }

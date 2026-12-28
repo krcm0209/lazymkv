@@ -48,7 +48,7 @@ use lazymkv_core::settings::{configured_root, path_inside, same_path, version_tr
 use lazymkv_core::subtitle::text::READING;
 use lazymkv_core::toolver;
 use lazymkv_core::tracks::subtitle::step10_runs;
-use lazymkv_core::unread::{is_done, next_title, unfinished_text, unread_text};
+use lazymkv_core::unread::{is_done, next_title, uncopied_text, unfinished_text, unread_text};
 use lazymkv_core::ustar::{ustar_entry, DEFAULT_PROFILE_NAME};
 use lazymkv_core::verify::{
     failure_reviews, removed_scan_streams, rip_title, selected_streams, verify_final, verify_rip, VerifyReport,
@@ -2330,20 +2330,21 @@ impl Step<'_> {
     }
 
     /// Eject (design part 5.6 step 8): Ok gives Ejected; Err gives EjectFailed with the ejector's message, also in
-    /// job.log. In Ripping the disc has an unread title and none left to try (PU5-R11): either event then carries
-    /// `unfinished_text`, the message of the job that fails with it and waits for its disc, and the ejector's own
-    /// message is in job.log alone. Changed: PU5-T5.
+    /// job.log. In Ripping the disc has an unread title and none left to try, and in Copying its copy could not be read
+    /// (PU5-R11): either event then carries `unfinished_text` or `uncopied_text`, the message of the job that fails
+    /// with it and waits for its disc, and the ejector's own message is in job.log alone. Changed: PU5-T5, PU5-T6.
     fn eject(&self) -> Outcome {
         let record = &self.job.record;
-        let unfinished = |ejected| match record.state {
+        let unread = |ejected| match record.state {
             State::Ripping => unfinished_text(record, ejected),
+            State::Copying => Some(uncopied_text(ejected)),
             _ => None,
         };
         match self.steps.ejector.eject(&record.drive) {
-            Ok(()) => Ok(StepResult { event: Some(Event::Ejected), message: unfinished(true) }),
+            Ok(()) => Ok(StepResult { event: Some(Event::Ejected), message: unread(true) }),
             Err(message) => {
                 self.log(&format!("the eject failed: {message}"));
-                Ok(with(Event::EjectFailed, unfinished(false).unwrap_or(message)))
+                Ok(with(Event::EjectFailed, unread(false).unwrap_or(message)))
             }
         }
     }
@@ -2626,8 +2627,8 @@ impl Step<'_> {
     ///    A `BDMV` not found is believed only when the share answers again right after (T36-E26); else the copy is
     ///    left as it is, classed by that second answer.
     /// 3. Otherwise, an incomplete copy or a `BDMV` not found on a share that answered, the disc is copied whole
-    ///    (`copy_whole`) into `<staging>/<id>/backup`. A copy that fails on a read error is counted, and the second
-    ///    one falls back (`read_failure`).
+    ///    (`copy_whole`) into `<staging>/<id>/backup`. A copy that fails on a read error is counted and deleted; the
+    ///    first one ejects the disc, and the second one falls back (`read_failure`).
     /// 4. The copy is scanned with the disc scan's flags into `<job dir>/copy-scan.txt` (T36-E10), while the disc is
     ///    still in. A scan that fails is `scan_unusable`'s: with the staging share lost the job waits for it, a failure
     ///    of a class that waits is the step's own, and any other takes the fallback with sentence 5.
@@ -2808,22 +2809,20 @@ impl Step<'_> {
         Ok(())
     }
 
-    /// A copy that failed on a read error, with `failure` and the driver's `message` (T36-R15): the record's
-    /// `copy_read_failures` goes up by one. The first such failure, or any with nothing to fall back to, gives
-    /// CopyFailed { second: false }, so the job fails as MediaReadError with the disc left in and copies again when it
-    /// is inserted again. A later one with a fallback deletes the failed copy's folder `dir` (a copy whose `backup.txt`
-    /// says complete is never deleted, T36-R11), posts the fallback with sentence 7 and gives CopyFailed { second:
-    /// true }, which the reducer answers with Planned { Direct }. Def: T36-8.
-    fn read_failure(&self, plan: &Plan, failure: Failure, message: String, dir: &Path) -> StepResult {
+    /// A copy that failed on a read error, with `failure` and the driver's `message` (T36-R15): `message` goes to
+    /// job.log as `the copy failed on a read error: <message>`, the record's `copy_read_failures` goes up by one, and
+    /// the failed copy's folder `dir` is deleted, since the job may wait for weeks (PU5-R8); a copy whose `backup.txt`
+    /// says complete is never deleted (T36-R11). The first such failure, or any with nothing to fall back to, gives
+    /// CopyFailed { second: false }, which the reducer answers with Eject (PU5-R11), so the job fails as MediaReadError
+    /// after the eject and copies again when the disc is inserted again. A later one with a fallback posts the fallback
+    /// with sentence 7 and gives CopyFailed { second: true }, which the reducer answers with Planned { Direct }.
+    /// Neither answer keeps a message, so the event carries none. Def: T36-8. Changed: PU5-T6.
+    fn read_failure(&self, plan: &Plan, failure: Failure, message: &str, dir: &Path) -> StepResult {
+        self.log(&format!("the copy failed on a read error: {message}"));
         let before = self.job.record.copy_read_failures;
         if !self.post_edit(|record| record.copy_read_failures = record.copy_read_failures.saturating_add(1)) {
             return cancelled();
         }
-        let max = self.job.settings.direct_candidates_max;
-        let fallback = if before == 0 { None } else { direct_fallback(plan, max, FallBack::SecondReadError) };
-        let Some((fallen, line)) = fallback else {
-            return with(Event::CopyFailed { failure, second: false }, message);
-        };
         if !copy_is_complete(&self.job.job_dir) {
             match fs::remove_dir_all(dir) {
                 Ok(()) => self.log(&format!("the copy in {} failed and is deleted", dir.display())),
@@ -2831,10 +2830,15 @@ impl Step<'_> {
                 Err(error) => self.log(&shown(dir, error)),
             }
         }
+        let max = self.job.settings.direct_candidates_max;
+        let fallback = if before == 0 { None } else { direct_fallback(plan, max, FallBack::SecondReadError) };
+        let Some((fallen, line)) = fallback else {
+            return event(Event::CopyFailed { failure, second: false });
+        };
         if let Err(result) = self.post_fallback(fallen, &line) {
             return result;
         }
-        with(Event::CopyFailed { failure, second: true }, message)
+        event(Event::CopyFailed { failure, second: true })
     }
 
     /// The whole-disc copy of CopyDisc (spec 6.3): `backup.txt` removed, then the copy folder `dir` emptied or made,
@@ -2843,9 +2847,9 @@ impl Step<'_> {
     /// drive written to job.log as `the copy: the drive is struggling: <why>` and told to the owner thread, once per
     /// kind (T35-R12). Ok with whether the copy had hash errors (`MSG:5079`); Err with the step's result otherwise: a
     /// folder that cannot be emptied or made is classed by the share check (`staging_write_failure`), a licence
-    /// message gives LicenceMessage, a copy that failed on a read error is `read_failure`'s, and any other failed copy
-    /// gives CopyFailed { second: false } with its class and sentence (a lost staging share's sends the job to
-    /// AwaitingShare). Def: T36-7; `read_failure` since T36-8.
+    /// message gives LicenceMessage, a copy that failed on a read error is `read_failure`'s, which deletes it, and any
+    /// other failed copy gives CopyFailed { second: false } with its class and sentence (a lost staging share's sends
+    /// the job to AwaitingShare) and leaves the folder. Def: T36-7; `read_failure` since T36-8.
     fn copy_whole(&self, plan: &Plan, program: &Path, flags: &MakemkvFlags, dir: &Path) -> Result<bool, StepResult> {
         let failed = |failure| Event::CopyFailed { failure, second: false };
         let out = self.job.job_dir.join(COPY_OUTPUT);
@@ -2894,7 +2898,7 @@ impl Step<'_> {
             CopyOutcome::Copied { hash_errors } => Ok(hash_errors),
             CopyOutcome::Licence { message } => Err(with(Event::LicenceMessage, message)),
             CopyOutcome::Failed { failure, message } if failure.class == FailureClass::MediaReadError => {
-                Err(self.read_failure(plan, failure, message, dir))
+                Err(self.read_failure(plan, failure, &message, dir))
             }
             CopyOutcome::Failed { failure, message } => Err(with(failed(failure), message)),
         }

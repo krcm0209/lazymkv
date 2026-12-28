@@ -11,6 +11,7 @@ use common::{copy_only, end_hangs_after_10_s, hanging, hold_without_watchdogs, w
 use lazymkv_clients::record_url;
 use lazymkv_core::job::{Action, Event, Failure, FailureClass, Held, NotifyEvent, OutputCause, State, Tool, WaitReason};
 use lazymkv_core::record::Transition;
+use lazymkv_tools::makemkv::RIP_SILENT;
 use lazymkv_tools::Limits;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::lookup::IdentityStep;
@@ -515,22 +516,49 @@ fn a_plan_with_no_candidate_fails_with_its_copy_kept() {
     assert!(h.ejector().calls().is_empty(), "the disc is left in");
 }
 
-/// T36-R15, spec 6.3: a copy that fails on read errors fails as MediaReadError with the disc left in, and counts the
-/// failure. The disc inserted again copies again; the second read failure deletes the partial copy and takes the
-/// fallback with sentence 7, and the job goes on as a Direct job.
-#[test]
-fn a_copy_that_fails_on_read_errors_fails_and_a_second_time_falls_back() {
-    let h = fallback_harness("movie-direct-copy-read-errors", 1);
+/// The reason the copy of `movie-direct-copy-read-errors` fails with.
+const COPY_FAILED: &str = "the copy failed (MSG:5069): Backup failed";
+
+/// The job.log line of a copy that failed on read errors with `reason`.
+fn unread_line(reason: &str) -> String {
+    format!("the copy failed on a read error: {reason}")
+}
+
+/// Inserts movie-direct, waits until its job is Failed and settles, and asserts that the job ended on its copy's first
+/// read failure, with `reason` in job.log: the failure counted, the disc ejected once, `failed` alone sent, with the
+/// message that the disc could not be copied (PU5-R11), and the removal the eject caused not fed. The job's ID.
+fn copy_unread(h: &Harness, reason: &str) -> String {
     h.insert("tok0", "movie-direct");
-    let id = movie_id(&h);
+    let id = movie_id(h);
     h.wait("Failed", |h| h.state_of(&id) == "Failed");
     h.settle();
     let record = h.record(&id);
     assert_eq!(record.state, State::Failed { class: FailureClass::MediaReadError, from: Box::new(State::Copying) });
+    let message = "the disc could not be copied; the disc was ejected; clean it and put it in again";
+    assert_eq!(record.message.as_deref(), Some(message));
     assert_eq!(record.copy_read_failures, 1);
-    assert!(h.ejector().calls().is_empty(), "the disc is left in");
-    let first = h.transitions(&id).pop().unwrap();
-    assert!(matches!(first.event, Some(Event::CopyFailed { second: false, .. })), "{first:?}");
+    assert_eq!(h.ejector().calls(), ["tok0"]);
+    let failure = Failure { class: FailureClass::MediaReadError, output: None };
+    let lines = h.transitions(&id);
+    let [.., failed, ejected] = lines.as_slice() else { panic!("{lines:?}") };
+    assert_eq!(failed.event, Some(Event::CopyFailed { failure, second: false }));
+    assert_eq!((&failed.new, failed.actions.as_slice()), (&State::Copying, &[Action::Eject][..]));
+    assert_eq!(ejected.event, Some(Event::Ejected));
+    let sent: Vec<(NotifyEvent, String)> = h.notifications().into_iter().map(|n| (n.event, n.message)).collect();
+    let told = NotifyEvent::Failed { class: FailureClass::MediaReadError };
+    assert_eq!(sent, [(told, format!("{message}; try the other drive"))]);
+    let log = job_log_of(h, &id);
+    assert!(log.contains(&unread_line(reason)), "{log}");
+    id
+}
+
+/// T36-R15, spec 6.3, PU5-R11: a copy that fails on read errors is counted, and the disc comes out with a message. The
+/// disc inserted again copies again; the second read failure deletes the partial copy and takes the fallback with
+/// sentence 7 while the disc is in, and the job goes on as a Direct job.
+#[test]
+fn a_copy_that_fails_on_read_errors_ejects_and_a_second_time_falls_back() {
+    let h = fallback_harness("movie-direct-copy-read-errors", 1);
+    let id = copy_unread(&h, COPY_FAILED);
     h.remove("tok0");
     h.insert("tok0", "movie-direct");
     wait_ripped_directly(&h, &id);
@@ -538,13 +566,88 @@ fn a_copy_that_fails_on_read_errors_fails_and_a_second_time_falls_back() {
     let fell = lines.iter().find(|line| line.new == State::Planned { mode: Mode::Direct }).unwrap();
     let read_error = Failure { class: FailureClass::MediaReadError, output: None };
     assert_eq!(fell.event, Some(Event::CopyFailed { failure: read_error, second: true }));
+    assert!(!fell.actions.contains(&Action::Eject), "{fell:?}");
     assert_fell_back(&h, &id);
     assert_eq!(h.record(&id).copy_read_failures, 2);
     assert_eq!(runs(&h, "makemkvcon64", "2"), 2, "two backup runs");
     assert!(!h.staging().join(&id).join("backup").exists(), "the partial copy is deleted");
     let log = job_log_of(&h, &id);
+    assert_eq!(log.matches(&unread_line(COPY_FAILED)).count(), 2, "{log}");
     assert!(log.contains("the copy failed a second time on a read error: direct mode for 1 titles"), "{log}");
     assert!(h.staging().join(&id).join("rip").join(KEY).join("title_t00.mkv").is_file());
+    assert_eq!(h.ejector().calls(), ["tok0", "tok0"], "after the first copy and after the rip");
+}
+
+/// PU5-R8: the job may wait for weeks, so nothing of a copy that failed on read errors stays on staging. The stand-in's
+/// failed copy leaves a file, so there was a folder to delete.
+#[test]
+fn nothing_of_a_failed_copy_is_left_on_staging() {
+    let h = copy_harness(Some("movie-direct-copy-read-errors"));
+    let id = copy_unread(&h, COPY_FAILED);
+    let copy = h.staging().join(&id).join("backup");
+    assert!(!copy.exists(), "{:?}", files_under(&copy));
+    let log = job_log_of(&h, &id);
+    assert_eq!(log.matches(&format!("the copy in {} failed and is deleted", copy.display())).count(), 1, "{log}");
+}
+
+/// PU5-R11: the drive does not open after the failed copy. The message says to take the disc out by hand,
+/// `eject_failed` is sent as well, and the drive's own reason is in job.log alone.
+#[test]
+fn a_failed_copy_whose_disc_stays_in_says_to_take_it_out_by_hand() {
+    let h = copy_harness(Some("movie-direct-copy-read-errors"));
+    h.ejector().fail_next("stuck");
+    h.insert("tok0", "movie-direct");
+    let id = movie_id(&h);
+    h.wait("Failed", |h| h.state_of(&id) == "Failed");
+    h.settle();
+    let record = h.record(&id);
+    assert_eq!(record.state, State::Failed { class: FailureClass::MediaReadError, from: Box::new(State::Copying) });
+    let message = "the disc could not be copied; the disc could not be ejected; take it out by hand, clean it and put \
+                   it in again";
+    assert_eq!(record.message.as_deref(), Some(message));
+    let sent: Vec<NotifyEvent> = h.notifications().into_iter().map(|n| n.event).collect();
+    assert_eq!(sent, [NotifyEvent::Failed { class: FailureClass::MediaReadError }, NotifyEvent::EjectFailed]);
+    let log = job_log_of(&h, &id);
+    assert!(log.contains("the eject failed: stuck"), "{log}");
+}
+
+/// PU5-R4: a job that fell back from a copy gets one pass, since the copy has read the disc twice: the film's one title
+/// is tried once, and the disc comes out a second time with the title's message.
+#[test]
+fn a_film_fallen_back_from_a_copy_gets_one_pass() {
+    let mut settings = copy_only();
+    settings["direct_candidates_max"] = json!(1);
+    // The rip's scenario gives its output file; the copy's, laid on last, gives the answers until they are changed.
+    let variants =
+        ["movie-direct-copy-plan", "movie-direct-copy", "movie-direct-read-errors", "movie-direct-copy-read-errors"];
+    let h = harness(&variants, settings);
+    let id = copy_unread(&h, COPY_FAILED);
+    let rip = |answers: &Value| {
+        let needles = json!(["mkv", "disc:0", KEY]);
+        let responses = answers["responses"].as_array().unwrap();
+        responses.iter().position(|response| response["args_contain"] == needles).unwrap()
+    };
+    let scenarios = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios");
+    let failing = json_of(&scenarios.join("movie-direct-read-errors/makemkvcon64.json"));
+    let path = h.tools().join("makemkvcon64.json");
+    let mut answers = json_of(&path);
+    let at = rip(&answers);
+    answers["responses"][at] = failing["responses"][rip(&failing)].clone();
+    fs::write(&path, answers.to_string()).unwrap();
+    h.remove("tok0");
+    h.insert("tok0", "movie-direct");
+    let failed = |h: &Harness| h.transitions(&id).iter().filter(|line| line.new.as_str() == "Failed").count();
+    h.wait("the second failure", |h| failed(h) == 2);
+    h.settle();
+    let record = h.record(&id);
+    assert_eq!(record.state, State::Failed { class: FailureClass::MediaReadError, from: Box::new(State::Ripping) });
+    let message = "title 0 (119 min) could not be read; the disc was ejected; clean it and put it in again";
+    assert_eq!(record.message.as_deref(), Some(message));
+    assert_fell_back(&h, &id);
+    assert_eq!((record.copy_read_failures, record.titles[0].read_failures, record.unread), (2, 1, true));
+    let rips = h.spawns().into_iter().filter(|spawn| spawn.args.iter().any(|arg| arg == "mkv"));
+    assert_eq!(rips.count(), 1);
+    assert_eq!(h.ejector().calls(), ["tok0", "tok0"]);
 }
 
 /// Review focus 4: the staging share stops answering in the middle of the copy. The copy is ended with sentence 3 and
@@ -588,8 +691,9 @@ fn a_share_lost_during_the_copy_waits_and_copies_again() {
     assert!(log.contains(&format!("the copy in {} was not complete and is deleted", copy.display())), "{log}");
 }
 
-/// Design part 9.2, T36-R15: a copy that prints no line for `exit_wait_min` is killed and, with the staging share
-/// healthy, fails as a read error from Copying with the disc left in, the first such failure counted.
+/// Design part 9.2, T36-R15, PU5-R9: a copy that prints no line for `exit_wait_min` is killed and, with the staging
+/// share healthy, is a read failure like any other: the first one is counted and the disc comes out. The driver's
+/// sentence is in job.log.
 #[test]
 fn a_silent_copy_is_killed_and_fails_as_a_read_error() {
     let h = copy_harness(Some("movie-direct-copy-hang"));
@@ -599,16 +703,7 @@ fn a_silent_copy_is_killed_and_fails_as_a_read_error() {
         ..patient_limits()
     });
     h.restart();
-    h.insert("tok0", "movie-direct");
-    let id = movie_id(&h);
-    h.wait("Failed", |h| h.state_of(&id) == "Failed");
-    h.settle();
-    let record = h.record(&id);
-    assert_eq!(record.state, State::Failed { class: FailureClass::MediaReadError, from: Box::new(State::Copying) });
-    let silent = "makemkvcon printed no line for exit_wait_min and was killed: process did not exit";
-    assert_eq!(record.message.as_deref(), Some(silent));
-    assert_eq!(record.copy_read_failures, 1);
-    assert!(h.ejector().calls().is_empty(), "the disc is left in");
+    copy_unread(&h, RIP_SILENT);
 }
 
 /// T36-R22: a cancelled copy fails as Unknown from Copying with the disc left in; a retry empties the copy cut short

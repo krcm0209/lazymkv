@@ -1254,7 +1254,6 @@ fn a_copy_ejected_sends_disc_done_and_waits_to_be_held() {
         step(&State::RipVerified { after_copy: true }, &Event::Ejected),
         (State::Ejected { after_copy: true }, vec![notify(NotifyEvent::DiscDone)])
     );
-    assert!(rejects(&State::Copying, &Event::Ejected));
 }
 
 #[test]
@@ -1293,13 +1292,35 @@ fn a_copy_whose_scan_failed_switches_to_direct_mode_with_a_note_and_checks_space
 }
 
 #[test]
-fn a_first_read_failure_of_the_copy_fails_the_job_with_media_read_error() {
+fn a_first_read_failure_of_the_copy_ejects_the_disc() {
     assert_eq!(
         step(&State::Copying, &Event::CopyFailed { failure: failure(FailureClass::MediaReadError), second: false }),
-        (
-            State::Failed { class: FailureClass::MediaReadError, from: boxed(State::Copying) },
-            vec![notify(NotifyEvent::Failed { class: FailureClass::MediaReadError })]
-        )
+        (State::Copying, vec![Action::Eject])
+    );
+}
+
+#[test]
+fn a_copy_that_cannot_be_read_is_ejected_and_waits_for_its_disc() {
+    let class = FailureClass::MediaReadError;
+    let unread = Event::CopyFailed { failure: failure(class), second: false };
+    let failed = notify(NotifyEvent::Failed { class });
+    for (ejected, told) in [
+        (Event::Ejected, vec![failed.clone()]),
+        (Event::EjectFailed, vec![failed, notify(NotifyEvent::EjectFailed)]),
+    ] {
+        let (end, actions) = walk(State::Copying, &[unread.clone(), ejected]);
+        assert_eq!(end, State::Failed { class, from: boxed(State::Copying) });
+        assert_eq!(actions, [vec![Action::Eject], told]);
+    }
+}
+
+/// T36-R22: `cancel` gives class Unknown, and only a read error ejects.
+#[test]
+fn a_cancelled_copy_leaves_the_disc_in() {
+    let class = FailureClass::Unknown;
+    assert_eq!(
+        step(&State::Copying, &Event::CopyFailed { failure: failure(class), second: false }),
+        (State::Failed { class, from: boxed(State::Copying) }, vec![notify(NotifyEvent::Failed { class })])
     );
 }
 
@@ -2238,12 +2259,17 @@ fn reinserting_the_disc_resumes_only_a_media_read_error() {
 fn reinserting_the_disc_after_a_copy_read_failure_restarts_the_copy_from_scratch() {
     let (end, actions) = walk(
         State::Copying,
-        &[Event::CopyFailed { failure: failure(FailureClass::MediaReadError), second: false }, Event::MediaArrived],
+        &[
+            Event::CopyFailed { failure: failure(FailureClass::MediaReadError), second: false },
+            Event::Ejected,
+            Event::MediaArrived,
+        ],
     );
     assert_eq!(end, State::Copying);
     assert_eq!(
         actions,
         [
+            vec![Action::Eject],
             vec![notify(NotifyEvent::Failed { class: FailureClass::MediaReadError })],
             vec![Action::EmptyCopyDirectory, Action::CopyDisc, notify(NotifyEvent::Resumed)],
         ]

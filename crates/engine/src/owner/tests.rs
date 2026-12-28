@@ -1050,6 +1050,36 @@ fn copy_phase() -> Vec<(&'static str, StepScript)> {
     ]
 }
 
+/// PU5-R11, design part 5.2: the eject after a copy's first read failure panics. The job does not stay in Copying with
+/// no step: it fails as MediaReadError, as after any failed eject there, gives the token back, and its disc put in
+/// again copies again.
+#[test]
+fn a_panicking_eject_after_an_unread_copy_leaves_the_job_to_its_disc() {
+    let class = FailureClass::MediaReadError;
+    let mut script = copy_phase();
+    script[3] = ("CopyDisc", ok(Event::CopyFailed { failure: failure(class), second: false }));
+    script[4] = ("Eject", StepScript::Panic("scripted eject panic"));
+    script.push(("RunScan", StepScript::Hang));
+    script.push(("CopyDisc", StepScript::Hang));
+    let h = Harness::new_scripted(script, json!({}));
+    h.insert("tok0", "disc-a");
+    let a = id_of(&h, "disc-a");
+    h.wait("Failed", |h| reached(h, &a, "Failed"));
+    h.settle();
+    let record = h.record(&a);
+    assert_eq!(record.state, State::Failed { class, from: Box::new(State::Copying) });
+    assert_eq!(record.message.as_deref(), Some("the step panicked: scripted eject panic"));
+    let sent: Vec<NotifyEvent> = h.notifications().into_iter().map(|sent| sent.event).collect();
+    assert_eq!(sent, [NotifyEvent::Failed { class }, NotifyEvent::EjectFailed]);
+    h.insert("tok1", "disc-b");
+    h.wait("disc-b scanning", |h| h.steps().calls().last().map(String::as_str) == Some("RunScan"));
+    h.remove("tok1");
+    h.remove("tok0");
+    h.insert("tok0", "disc-a");
+    h.wait("the copy again", |h| h.steps().calls().last().map(String::as_str) == Some("CopyDisc"));
+    assert_eq!(h.record(&a).state, State::Copying);
+}
+
 /// The hold after the copy: the job's transition HoldForReview from Ejected after the copy.
 fn the_hold(h: &Harness, id: &str) -> Transition {
     let lines = h.transitions(id);

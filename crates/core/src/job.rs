@@ -496,11 +496,11 @@ pub enum Event {
     TitleExtracted,
     /// 6.3 step 8: a title's extraction failed, with its 10.2 class.
     ExtractFailed { failure: Failure },
-    /// 6.2 step 8 and 6.3 step 7: the disc was ejected; also the eject of a disc with an unread title, in Ripping
-    /// (PU5-R11).
+    /// 6.2 step 8 and 6.3 step 7: the disc was ejected; also the eject of a disc with an unread title, in Ripping, and
+    /// of one whose copy could not be read, in Copying (PU5-R11).
     Ejected,
-    /// 6.2 step 8 and 6.3 step 7: the eject failed; the disc is removed by hand (10.3, 12). Also in Ripping, as Ejected
-    /// (PU5-R11).
+    /// 6.2 step 8 and 6.3 step 7: the eject failed; the disc is removed by hand (10.3, 12). Also in Ripping and in
+    /// Copying, as Ejected (PU5-R11).
     EjectFailed,
     /// 6.3 step 7: the copy job enters NeedsReview with these reasons.
     HoldForReview { reasons: Vec<ReviewReason> },
@@ -619,7 +619,8 @@ pub enum Action {
     ExtractTitle,
     /// 6.2 step 7 (a rip or an extraction) or 6.4 step 14 (the partial final file).
     VerifyFile,
-    /// 6.2 step 8, 6.3 step 7; in Ripping, the disc that has an unread title and none left to try (PU5-R11).
+    /// 6.2 step 8, 6.3 step 7; in Ripping, the disc that has an unread title and none left to try, and in Copying, the
+    /// disc whose copy could not be read (PU5-R11).
     Eject,
     /// 6.4 step 9.
     Probe,
@@ -820,7 +821,6 @@ fn any_state(state: &State, event: &Event) -> Option<(State, Vec<Action>)> {
 /// result, failed or not, leaves the job Failed { MediaReadError, from: Ripping } with `failed` sent (and
 /// `eject_failed` when the eject failed), which the disc inserted again resumes (spec 10.1 and 10.2; PU5-R1, PU5-R11).
 fn direct_line(state: &State, event: &Event) -> Option<(State, Vec<Action>)> {
-    let unfinished = || outcome(Failure { class: FailureClass::MediaReadError, output: None }, state);
     let next = match (state, event) {
         (State::Detected, Event::FingerprintDone) => (State::Fingerprinted, vec![Action::RunScan]),
         (State::Fingerprinted, Event::ScanDone) => (State::Scanned, vec![Action::Plan]),
@@ -829,12 +829,8 @@ fn direct_line(state: &State, event: &Event) -> Option<(State, Vec<Action>)> {
         (State::Ripping, Event::TitleRipped) => (State::Ripping, vec![Action::VerifyFile]),
         (State::Ripping, Event::TitleUnreadable) => (State::Ripping, vec![Action::RipTitle]),
         (State::Ripping, Event::DiscUnfinished) => (State::Ripping, vec![Action::Eject]),
-        (State::Ripping, Event::Ejected) => unfinished(),
-        (State::Ripping, Event::EjectFailed) => {
-            let (failed, mut actions) = unfinished();
-            actions.push(notify(NotifyEvent::EjectFailed));
-            (failed, actions)
-        }
+        (State::Ripping, Event::Ejected) => unread_disc_out(state, true),
+        (State::Ripping, Event::EjectFailed) => unread_disc_out(state, false),
         (State::Ripping, Event::TitleVerified { last: false })
         | (State::Ripping, Event::TitleVerifyFailed { second: true, last: false })
         | (State::Ripping, Event::TitleVerifyFailed { second: false, .. }) => (State::Ripping, vec![Action::RipTitle]),
@@ -912,11 +908,24 @@ fn outcome(failure: Failure, from: &State) -> (State, Vec<Action>) {
     }
 }
 
+/// The end of the eject of a disc that could not be read, in Ripping or Copying (PU5-R11): Failed { MediaReadError,
+/// from: `state` }, which the disc inserted again resumes, with `failed` sent, and `eject_failed` after it when the
+/// eject failed (`ejected` false). Def: PU5-T6. Use: `direct_line`, `copy_line`.
+fn unread_disc_out(state: &State, ejected: bool) -> (State, Vec<Action>) {
+    let (failed, mut actions) = outcome(Failure { class: FailureClass::MediaReadError, output: None }, state);
+    if !ejected {
+        actions.push(notify(NotifyEvent::EjectFailed));
+    }
+    (failed, actions)
+}
+
 /// Whole-disc copy mode (6.3, 10.1 and D18): a Copy plan copies the disc; a copy whose scan lists titles enters
 /// RipVerified { after_copy: true } and ejects (10.1's main line "Ripping (or Copying) → RipVerified → Ejected", so a
 /// restart or a Return before the eject ejects and never empties the finished copy to copy again), and is held for
 /// review; a copy whose scan failed, or a second read failure of the copy, switches to Direct mode with a note and checks
-/// space for the titles (6.3 step 6a); a first copy failure is an Outcome (a read failure: Failed { MediaReadError }).
+/// space for the titles (6.3 step 6a); a read failure with `second` false ejects the disc from Copying, and the eject's
+/// result, failed or not, fails the job as in Ripping (`unread_disc_out`; PU5-R11), so the disc inserted again copies
+/// again; any other copy failure is an Outcome with the disc left in, a cancelled copy's (class Unknown) among them.
 /// After approval each assigned title is extracted and verified as in 6.2 step 7 (6.3 step 8: a first verification failure
 /// extracts the same title again), and the last one goes on to Inspecting.
 fn copy_line(state: &State, event: &Event) -> Option<(State, Vec<Action>)> {
@@ -932,12 +941,16 @@ fn copy_line(state: &State, event: &Event) -> Option<(State, Vec<Action>)> {
             (State::RipVerified { after_copy: true }, vec![Action::Eject])
         }
         (State::Copying, Event::CopyDone { scan_listed_titles: false, .. }) => direct_fallback(),
-        (State::Copying, Event::CopyFailed { failure, second: true })
-            if failure.class == FailureClass::MediaReadError =>
-        {
-            direct_fallback()
+        (State::Copying, Event::CopyFailed { failure, second }) if failure.class == FailureClass::MediaReadError => {
+            if *second {
+                direct_fallback()
+            } else {
+                (State::Copying, vec![Action::Eject])
+            }
         }
         (State::Copying, Event::CopyFailed { failure, .. }) => outcome(*failure, state),
+        (State::Copying, Event::Ejected) => unread_disc_out(state, true),
+        (State::Copying, Event::EjectFailed) => unread_disc_out(state, false),
         (State::RipVerified { after_copy: true }, Event::Ejected) => {
             (State::Ejected { after_copy: true }, vec![notify(NotifyEvent::DiscDone)])
         }
