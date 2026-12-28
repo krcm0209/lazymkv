@@ -9,7 +9,11 @@ name: App
 # It keeps the program as the artifact lazymkv-app and the trial program, the one with `demo`, as lazymkv-app-trial.
 # The trial program is never in a release. The tests draw into the toolkit's own test window, since a hosted runner has
 # no desktop session. The time of each step that runs cargo is in the job's summary, with the size of what was built.
-# The plain test run also saves pictures of what the app draws, as the artifact lazymkv-app-pictures, to look at.
+# Each test run also saves pictures of what the app draws, to look at: lazymkv-app-pictures from the plain one, and
+# lazymkv-app-trial-pictures from the one with `demo`, which has the trial's card as well.
+#
+# Last, the trial program is really started, by .github/scripts/app-start.ps1, which says what that proves and what it
+# does not. Its results are in the job's summary; a picture of the screen and the app's log are in lazymkv-app-start.
 #
 # It runs when something it builds from changes. A cache holds cargo's downloads and crates/ui/target, so that a run
 # with the same crates compiles only our own. Its key is made from the app's Cargo.lock and Cargo.toml, the toolchain
@@ -27,6 +31,7 @@ on:
       - 'rust-toolchain.toml'
       - '.cargo/**'
       - '.github/workflows/app.yml'
+      - '.github/scripts/app-start.ps1'
   pull_request:
     paths:
       - 'crates/ui/**'
@@ -37,6 +42,7 @@ on:
       - 'rust-toolchain.toml'
       - '.cargo/**'
       - '.github/workflows/app.yml'
+      - '.github/scripts/app-start.ps1'
   workflow_dispatch:
 
 concurrency:
@@ -99,9 +105,19 @@ jobs:
       - name: Test with the feature demo
         env:
           RUST_MIN_STACK: '8388608'
+          LAZYMKV_PICTURES: ${{ runner.temp }}/app-trial-pictures
         run: |
           cargo test --locked --no-fail-fast --features demo
           echo "- Test with demo: $SECONDS s" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the pictures with the trial's card
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lazymkv-app-trial-pictures
+          path: ${{ runner.temp }}/app-trial-pictures
+          retention-days: 14
+          if-no-files-found: ignore
 
       # Both builds write target/release/lazymkv.exe, so each program is copied out at once.
       - name: Build the program
@@ -159,3 +175,23 @@ jobs:
           path: ${{ runner.temp }}/app-trial/lazymkv.exe
           retention-days: 14
           if-no-files-found: error
+
+      # After both programs are kept, so that a failure here can be looked into with the same program. The script has
+      # a limit for each of its waits, which are under 4 minutes together.
+      - name: Start the trial program
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $start = Join-Path $env:GITHUB_WORKSPACE '.github/scripts/app-start.ps1'
+          $program = Join-Path $env:RUNNER_TEMP 'app-trial/lazymkv.exe'
+          & $start -Program $program -Kept (Join-Path $env:RUNNER_TEMP 'app-start') |
+            Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Keep the picture of the start and the app's log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lazymkv-app-start
+          path: ${{ runner.temp }}/app-start
+          retention-days: 14
+          if-no-files-found: ignore
