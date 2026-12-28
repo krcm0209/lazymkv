@@ -3,8 +3,8 @@
 //! stored; `Keep::answers` makes `Answers` of it once no question is open.
 
 use super::{
-    Answers, Cuts, DeafSubtitles, FirstSubtitles, FirstTrack, KeepOrLeave, Key, Language, SoundLanguages, SoundTracks,
-    SubtitleLanguages,
+    questions, Answers, Cuts, DeafSubtitles, FirstSubtitles, FirstTrack, KeepOrLeave, Key, Language, Question,
+    SoundLanguages, SoundTracks, SubtitleLanguages,
 };
 use crate::lang::{find, language_name};
 use serde::de::Error;
@@ -55,15 +55,21 @@ impl Keep {
         Key::ALL.into_iter().filter(|key| self.is_shown(*key)).collect()
     }
 
-    /// The questions that are shown and not answered, in the order of `Key`.
+    /// The questions that are shown and not answered, in the order of `Key`, without those of `unasked`.
     pub fn open(&self) -> Vec<Key> {
-        self.shown().into_iter().filter(|key| self.value(*key).is_none()).collect()
+        self.open_in(questions())
+    }
+
+    /// The questions of a later version of lazymkv that are shown and not answered, for a user who had answered every
+    /// question before them (the design's part 9.7, KP3-R4). They stop nothing: `answers` has what lazymkv did before.
+    pub fn unasked(&self) -> Vec<Key> {
+        self.unasked_in(questions())
     }
 
     /// The answers, with the design's value for each question that is not shown (part 6). Err holds the open questions.
     /// It does not look at `problems`.
     pub fn answers(&self) -> Result<Answers, Vec<Key>> {
-        self.resolved().ok_or_else(|| self.open())
+        self.answers_in(questions())
     }
 
     /// What makes this set one that the settings refuse, each as a sentence for the user (the design's part 7, "The
@@ -101,8 +107,8 @@ impl Keep {
 
     /// Stores one answer from the text that `value` gives, a list with commas between ("own,deu"); None takes the
     /// answer back. A word of the design's table is taken in any case, and so is a language, by its code or its name.
-    /// Err, for a word that is none of the key's, changes nothing. A language that nobody knows is no Err: `problems`
-    /// names it.
+    /// Err, for a word that is none of the key's and for an empty text where one language is needed, changes nothing. A
+    /// language that nobody knows is no Err: `problems` names it.
     pub fn set(&mut self, key: Key, value: Option<&str>) -> Result<(), String> {
         let stored = value.map_or(Ok(Value::Null), |text| stored_value(key, text))?;
         let mut group = serde_json::to_value(&*self).map_err(|err| err.to_string())?;
@@ -118,6 +124,38 @@ impl Keep {
             Value::Array(list) => Some(list.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(",")),
             _ => None,
         }
+    }
+
+    /// `open` for a set of questions.
+    fn open_in(&self, questions: &[Question]) -> Vec<Key> {
+        let group = self.with_before(questions);
+        group.shown().into_iter().filter(|key| group.value(*key).is_none()).collect()
+    }
+
+    /// `unasked` for a set of questions.
+    fn unasked_in(&self, questions: &[Question]) -> Vec<Key> {
+        let group = self.with_before(questions);
+        let unasked = |key: &Key| self.value(*key).is_none() && group.value(*key).is_some();
+        group.shown().into_iter().filter(unasked).collect()
+    }
+
+    /// `answers` for a set of questions.
+    fn answers_in(&self, questions: &[Question]) -> Result<Answers, Vec<Key>> {
+        self.with_before(questions).resolved().ok_or_else(|| self.open_in(questions))
+    }
+
+    /// The group with `before` as the answer to each unanswered question that came after the last one was answered
+    /// (KP3-R4). One without a `before` stays open.
+    fn with_before(&self, questions: &[Question]) -> Keep {
+        let mut group = self.clone();
+        for question in questions {
+            let later = self.asked.is_some_and(|asked| asked < question.since);
+            if later && self.value(question.key).is_none() {
+                // `before` is one of the question's own answers. One that is not would leave the question open.
+                let _ = group.set(question.key, question.before);
+            }
+        }
+        group
     }
 
     /// Whether a question is shown. Only an answer that is there hides one (KP3-R3).
@@ -296,6 +334,8 @@ fn stored_value(key: Key, text: &str) -> Result<Value, String> {
         Key::SoundLanguages | Key::SubtitleLanguages => {
             Ok(text.split(',').map(str::trim).filter(|language| !language.is_empty()).collect())
         }
+        Key::FirstLanguage if text.is_empty() => Err(NOT_FIRST_LANGUAGE.to_string()),
+        Key::FirstSubtitles if text.is_empty() => Err(NOT_FIRST_SUBTITLES.to_string()),
         Key::FirstLanguage | Key::FirstSubtitles => Ok(Value::from(text)),
         _ => {
             let quoted: Vec<String> = words(key).iter().map(|word| format!("\"{word}\"")).collect();
@@ -364,7 +404,7 @@ impl serde::Serialize for SoundLanguages {
 impl<'de> serde::Deserialize<'de> for SoundLanguages {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<SoundLanguages, D::Error> {
         let read = match Value::deserialize(deserializer)? {
-            Value::String(text) if text == "every" => Some(SoundLanguages::Every),
+            Value::String(text) if text.eq_ignore_ascii_case("every") => Some(SoundLanguages::Every),
             Value::Array(list) => Language::read_list(&list).map(SoundLanguages::List),
             _ => None,
         };
@@ -385,8 +425,8 @@ impl serde::Serialize for SubtitleLanguages {
 impl<'de> serde::Deserialize<'de> for SubtitleLanguages {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<SubtitleLanguages, D::Error> {
         let read = match Value::deserialize(deserializer)? {
-            Value::String(text) if text == "every" => Some(SubtitleLanguages::Every),
-            Value::String(text) if text == "none" => Some(SubtitleLanguages::None),
+            Value::String(text) if text.eq_ignore_ascii_case("every") => Some(SubtitleLanguages::Every),
+            Value::String(text) if text.eq_ignore_ascii_case("none") => Some(SubtitleLanguages::None),
             Value::Array(list) => Language::read_list(&list).map(SubtitleLanguages::List),
             _ => None,
         };
@@ -416,7 +456,7 @@ impl<'de> serde::Deserialize<'de> for FirstSubtitles {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keep::todays_answers;
+    use crate::keep::{todays_answers, Offer};
     use crate::settings::Settings;
 
     /// The design's table of part 6: every key with its values as JSON. A key of languages has one of each form.
@@ -483,6 +523,14 @@ mod tests {
             assert_eq!(read(key, r#"["de","GER","own","Own"]"#), read(key, r#"["deu","own"]"#));
         }
         assert_eq!(read(Key::FirstLanguage, r#""GER""#).unwrap().first_language, Some(code("deu")));
+        for (key, word, any_case) in [
+            (Key::FirstSubtitles, r#""none""#, r#""None""#),
+            (Key::SubtitleLanguages, r#""none""#, r#""None""#),
+            (Key::SubtitleLanguages, r#""every""#, r#""Every""#),
+            (Key::SoundLanguages, r#""every""#, r#""Every""#),
+        ] {
+            assert_eq!(read(key, any_case), read(key, word));
+        }
         for (key, wrong, sentence) in [
             (Key::SoundLanguages, r#""deu""#, r#"is "every", or a list of "own" and language codes"#),
             (Key::SoundLanguages, "[5]", r#"is "every", or a list of "own" and language codes"#),
@@ -545,7 +593,13 @@ mod tests {
             assert_eq!(answers.first_language, code("deu"));
         }
 
-        let none = todays_with(&[(Key::SubtitleLanguages, Some("none")), (Key::SpecialSubtitles, Some("keep"))]);
+        // No subtitles: under each hidden key stands something other than its hidden value.
+        let none = todays_with(&[
+            (Key::SubtitleLanguages, Some("none")),
+            (Key::SubtitlesForDeaf, Some("ordinary")),
+            (Key::SpecialSubtitles, Some("keep")),
+            (Key::FurtherSubtitles, Some("keep")),
+        ]);
         let expected = Answers {
             subtitle_languages: SubtitleLanguages::None,
             first_subtitles: FirstSubtitles::None,
@@ -553,6 +607,17 @@ mod tests {
             ..today.clone()
         };
         assert_eq!(none.answers().unwrap(), expected);
+        let hidden = [
+            Key::FirstSubtitles, Key::SubtitlesForDeaf, Key::ForeignParts, Key::SpecialSubtitles, Key::FurtherSubtitles,
+        ];
+        let others: Vec<Key> = Key::ALL[..18].iter().copied().filter(|key| !hidden.contains(key)).collect();
+        assert_eq!(none.shown(), others);
+        let mut without = none.clone();
+        for key in hidden {
+            without.set(key, None).unwrap();
+        }
+        assert_eq!((without.shown(), without.open()), (others, vec![]));
+        assert_eq!(without.answers().unwrap(), expected);
 
         let not_yet = todays_with(&[(Key::Extras, Some("keep")), (Key::Picture3d, Some("keep"))]);
         assert_eq!(not_yet.answers().unwrap(), today);
@@ -576,6 +641,39 @@ mod tests {
         let one = todays_with(&[(Key::SoundLanguages, Some("deu")), (Key::FirstLanguage, None)]);
         assert_eq!(one.open(), []);
         assert_eq!(Keep { sound_languages: Some(SoundLanguages::Every), ..one }.open(), [Key::FirstLanguage]);
+    }
+
+    /// KP3-R4, with a made-up set in which the question on versions came second.
+    #[test]
+    fn a_later_question_stops_nobody_who_had_answered_everything() {
+        let mut set = questions().to_vec();
+        for question in set.iter_mut().filter(|question| question.key == Key::Cuts) {
+            (question.since, question.before) = (2, Some("longest"));
+        }
+        let group = |asked, scope| Keep { asked, scope: Some(scope), cuts: None, ..todays_answers() };
+        let today = todays_answers().answers().unwrap();
+
+        let earlier = group(Some(1), Scope::Choose);
+        assert_eq!((earlier.open_in(&set), earlier.unasked_in(&set)), (vec![], vec![Key::Cuts]));
+        assert_eq!(earlier.answers_in(&set), Ok(Answers { cuts: Cuts::Longest, ..today.clone() }));
+        for asked in [None, Some(2)] {
+            let open = group(asked, Scope::Choose);
+            assert_eq!((open.open_in(&set), open.unasked_in(&set)), (vec![Key::Cuts], vec![]));
+            assert_eq!(open.answers_in(&set), Err(vec![Key::Cuts]));
+        }
+        for asked in [None, Some(1), Some(2)] {
+            let everything = group(asked, Scope::Everything);
+            assert_eq!((everything.open_in(&set), everything.unasked_in(&set)), (vec![], vec![]));
+            assert_eq!(everything.answers_in(&set).unwrap().cuts, Cuts::Every);
+        }
+
+        // Beside it a question of the first set is open as before, and an answer that is there counts.
+        let other = Keep { commentaries: None, ..earlier.clone() };
+        assert_eq!((other.open_in(&set), other.unasked_in(&set)), (vec![Key::Commentaries], vec![Key::Cuts]));
+        assert_eq!(other.answers_in(&set), Err(vec![Key::Commentaries]));
+        assert_eq!((todays_answers().unasked_in(&set), todays_answers().answers_in(&set)), (vec![], Ok(today)));
+        // Every question of today's set came with the first one.
+        assert_eq!((earlier.open(), earlier.unasked()), (vec![Key::Cuts], vec![]));
     }
 
     #[test]
@@ -669,6 +767,46 @@ mod tests {
         ] {
             assert_eq!(keep.set(key, Some("maybe")), Err(sentence.to_string()));
         }
+        for (key, sentence) in [
+            (Key::FirstLanguage, "first_language is \"own\" or one language code"),
+            (Key::FirstSubtitles, "first_subtitles is \"none\", \"own\" or one language code"),
+        ] {
+            for empty in ["", " "] {
+                assert_eq!(keep.set(key, Some(empty)), Err(sentence.to_string()));
+            }
+        }
         assert_eq!(keep, before);
+    }
+
+    /// A value that is added to an enum, to `words` or to the answers of its question, and not to the other two, fails
+    /// here. What serde knows stands in its refusal: "unknown variant `maybe`, expected one of `every`, `longest`, ..".
+    #[test]
+    fn serde_set_and_the_questions_know_the_same_words() {
+        let of_languages = [Key::SoundLanguages, Key::FirstLanguage, Key::FirstSubtitles, Key::SubtitleLanguages];
+        for key in Key::ALL.into_iter().filter(|key| !of_languages.contains(key)) {
+            let refused = read(key, r#""maybe""#).unwrap_err();
+            let named: Vec<&str> = refused.split('`').skip(1).step_by(2).collect();
+            assert_eq!(named, [&["maybe"][..], words(key)].concat(), "{refused}");
+        }
+        for question in questions() {
+            let offered: Vec<&str> = question
+                .offers
+                .iter()
+                .filter_map(|offer| match offer {
+                    Offer::Answer { value, .. } => Some(*value),
+                    Offer::AnyLanguage | Offer::KeptLanguages => None,
+                })
+                .collect();
+            if of_languages.contains(&question.key) {
+                assert!(offered.contains(&"own") && words(question.key).iter().all(|word| offered.contains(word)));
+            } else {
+                assert_eq!(offered, words(question.key));
+            }
+            for value in offered {
+                let mut keep = Keep::default();
+                keep.set(question.key, Some(value)).unwrap();
+                assert_eq!((keep.value(question.key).as_deref(), keep.problems()), (Some(value), vec![]));
+            }
+        }
     }
 }

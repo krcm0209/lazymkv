@@ -3,10 +3,14 @@
 //! Pure: nothing here reads a file or a clock.
 
 mod languages;
+mod questions;
+mod say_back;
 mod stored;
 mod titles;
 
 pub use languages::{own_language, Languages};
+pub use questions::{questions, Offer, Page, Question, INTRO, NOT_YET, SET};
+pub use say_back::say_back;
 pub use stored::{Keep, Scope};
 pub use titles::TitleRow;
 
