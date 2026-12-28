@@ -85,12 +85,12 @@ const MENU: &str = "the map of the disc's menu, and what an agent program wrote"
 const HALF_WRITTEN: &str = "half-written files";
 const GOOD_REMUX: &str = "the output of a remux that did not fail";
 
-const NOT_READ: &str = "it could not be read";
-const NOT_UTF8: &str = "it is not UTF-8 text";
-const NOT_JSON: &str = "it is not whole JSON";
-const ODD: &str = "it does not hold what lazymkv writes there";
+pub(super) const NOT_READ: &str = "it could not be read";
+pub(super) const NOT_UTF8: &str = "it is not UTF-8 text";
+pub(super) const NOT_JSON: &str = "it is not whole JSON";
+pub(super) const ODD: &str = "it does not hold what lazymkv writes there";
 const NO_NAME: &str = "it gives no name of the disc that may go in";
-const NO_VERSION: &str = "it gives no version that lazymkv can read";
+pub(super) const NO_VERSION: &str = "it gives no version that lazymkv can read";
 const COPY_IS_HERE: &str = " A copy of what it held is in its place.";
 
 /// The row of the exit files. Such a file goes in only beside the output of a call that another row names whole.
@@ -316,20 +316,24 @@ pub fn full_report(files: &JobFiles, pc: &ThisPc, version: &str) -> Result<Made,
     let in_intro = look_plain(&intro, &private);
     let report = Report { form: Form::Full, intro, sections };
     match in_intro.or_else(|| look(&write(&report), &private)) {
-        Some(found) => Err(format!(
-            "No report was made: after cleaning, its text still held {found}. This is a fault in lazymkv."
-        )),
+        Some(found) => Err(no_report(found)),
         None => Ok(Made { report, disc_names, cuts, left_out }),
     }
 }
 
+/// The sentence for a person when the finished text of a report still held something private (PR-R2): no report is
+/// made.
+pub(super) fn no_report(found: Found) -> String {
+    format!("No report was made: after cleaning, its text still held {found}. This is a fault in lazymkv.")
+}
+
 /// What is wrong with a part in which the last look found something.
-fn still_held(found: Found) -> String {
+pub(super) fn still_held(found: Found) -> String {
     format!("after cleaning it still held {found}")
 }
 
 /// The sentence for a part that was left out.
-fn left_out_line(part: &str, fault: &str) -> String {
+pub(super) fn left_out_line(part: &str, fault: &str) -> String {
     format!("{part} was left out: {fault}.")
 }
 
@@ -557,7 +561,7 @@ fn states(state: &Value, out: &mut Vec<String>) {
 }
 
 /// `a`, `a and b`, or `a, b and c`.
-fn listed(names: &[String]) -> String {
+pub(super) fn listed(names: &[String]) -> String {
     match names {
         [] => String::new(),
         [name] => name.clone(),

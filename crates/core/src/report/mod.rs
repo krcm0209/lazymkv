@@ -4,12 +4,14 @@
 mod full;
 pub mod lines;
 mod look;
+mod small;
 mod tables;
 mod text;
 pub mod values;
 
 pub use full::{full_report, ruling, Cleaner, JobFiles, Made, Ruling, ThisPc, RULINGS};
 pub use look::{look, private_values, Found, Private};
+pub use small::small_report;
 pub use text::{read, write};
 
 /// Which of the two forms of the report a file holds (PU-11); the first line of the file names it.
