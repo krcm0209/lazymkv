@@ -5,7 +5,7 @@ These are the notes of the desktop app's first pull request, krcm0209/lazymkv#98
 `docs/superpowers/plans/2026-12-27-tray-app-shell.md` ("the plan"). The owner approved the plan on 2026-12-27.
 
 A "ruling" is a decision with its reason and its cost if it is wrong. The plan's own are SH-R1 to SH-R13, those made
-while it was built SH-E1 to SH-E42. Both are in tables below.
+while it was built SH-E1 to SH-E44. Both are in tables below.
 
 ## What this pull request delivers
 
@@ -66,7 +66,7 @@ the two lock files. The job `notices` also makes the licence notices of the app'
 3. It builds both programs and checks that neither needs the Visual C++ runtime.
 4. It really starts the trial program, with `.github/scripts/app-start.ps1`, on the runner's own desktop. The script
    tries a second start, closing and opening the window, a screen reader's presses, and the top bar with a real mouse
-   and real keys, down to the colors under the mouse.
+   and real keys, down to the colors under the mouse and the mouse's own picture.
 
 | Step | First run, without a cache | Run on `cc870217`, with the cache |
 |---|---|---|
@@ -135,16 +135,29 @@ What the sitting changed:
 
 ### Second sitting
 
-Still to come. It looks at:
+On 2026-12-28, with the program of `cc870217`, on the same PC.
 
-- the double-click and the web page: do both come to the front;
-- the carpet: whole, and on the page's color;
-- the looks under the mouse and while pressed: are they plain enough;
-- the places that Windows offers for the window on Maximize, also at the very top edge of the button;
-- Windows with the arrow keys;
-- moving the window, a double-click and a right-click on the bar;
-- a new scale of the screen while the window fills it;
-- a screen reader's voice on the page and on the window's three buttons.
+| # | What was tried | What came of it |
+|---|---|---|
+| 1 | A double-click on the program, with Explorer in front | The window came to the front, and the carpet was whole |
+| 2 | "Open a web page" | The browser came to the front |
+| 3 | The looks of the buttons under the mouse and while pressed | Plain enough, so the colors stay (SH-E34) |
+| 4 | The places that Windows offers for the window on Maximize, also at the button's very top edge | They came both times, and the window snapped. But after the mouse had been at the window's edge beside the buttons, the arrows for the size stayed on Maximize and no places came |
+| 5 | Windows with the arrow keys | All of it works, and the full screen looks right. At half a screen the owner did not like the faint line below the bar, nor that Help had left the bar |
+| 6 | Moving the window by the bar, a double-click twice, a right-click | All three work |
+| 7 | Windows' scale to 125% and back while the window fills the screen | Right both times (SH-E40) |
+| 8 | Narrator. The PC has no speaker, so its words were read in its speech recap | "Status, button, Current page", then Help, Minimize, Maximize and Close, each with "button" |
+
+After the sitting the task and the folder were removed, and the PC was as before.
+
+What the sitting changed:
+
+| Found | Cause | Now |
+|---|---|---|
+| The arrows stayed on Maximize, and the places did not come | Windows asks what is under the mouse before it tells the window of a move, and GPUI answers for the last place that it was told of. When the mouse rests after one quick move, the answer for the place before stays | the window tells GPUI of the mouse's place before it asks (SH-E43) |
+| At half a screen Help was not in the bar, and a line was below it | the bar had one limit with the cards, 980 px, and half of a screen that is 1920 wide has 960 | the bar has one row down to 640 px, and there is no line (SH-E44) |
+
+Neither of the two has been looked at on a PC since. For the first one there is a check in the start test.
 
 ## Rulings
 
@@ -227,6 +240,8 @@ no cost was named.
 | SH-E40 | A window that fills the screen gets its right place again when the screen's scale changes. Else a part of Close could be cut off. | A few lines. |
 | SH-E41 | The window's menu at a right-click is opened with a message that Microsoft does not document. Other programs with a bar of their own open this menu themselves too. | Only that menu. Alt+Space does not depend on it. |
 | SH-E42 | A button is lit also after a quick move of the mouse from the page to the bar. A picture of the start test showed that it was not. | – |
+| SH-E43 | The window tells GPUI where the mouse is before it asks what is there, since GPUI's own answer is one move late. Snapping as good as with Windows' own bar was the owner's condition. The other way was to let Windows ask again after a late answer. That comes too late for the first one and needs a guard against a circle. | A few lines in the hook on the window that is there for SH-E39. |
+| SH-E44 | The bar keeps its one row down to a width of 640 px and not 980, and no line is between the two rows below that. Half of a screen that is 1920 wide is the most common width of a snapped window, and all of the row fits there. | One number for each later page that makes the row longer. |
 
 ## The app's lock file
 
@@ -323,13 +338,12 @@ So both files give our own crates the same version of every crate they name. The
 - A right press on the bar that is let go outside the window is remembered until the next button is let go in it.
 - One call in the test of the message boxes has no time limit of its own. A box that hangs would hold the test until the
   job's limit.
-- A real change of the screen's scale and a second screen have not been tried. The start test only sends Windows'
-  message for it.
+- A second screen has not been tried, so neither has a window that goes to a screen with another scale.
 
 ## Tests
 
 - On the Mac, `-p lazymkv-app-model`: 37 passed, and 1 for the lock files.
-- On the Mac, `-p lazymkv-platform --lib --features fakes`: 184 passed, 1 ignored.
+- On the Mac, `-p lazymkv-platform --lib --features fakes`: 186 passed, 1 ignored.
 - In `app.yml` on `cc870217`: 45 passed plain and 51 with `demo`, and the start test.
 - In `ci.yml` on `6a2f9f52`: green on three systems, with 6322 tests on Windows. In some runs GitHub had no machine for
   the macOS job, so it did not start.
