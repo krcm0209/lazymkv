@@ -614,8 +614,8 @@ in mkvtoolnix-$version.tar.xz, another file of it. The program also holds parts 
 is gcc-runtime-copyright.txt. The holders of the copyright in the libraries under the GPL and the LGPL are named in
 their sources.
 
-Parts of GCC's C++ library, in headers like its stl_vector.h, ask for these two notices beside a program. The years of
-the second run up to 1999 in others of its headers.
+Parts of GCC's C++ library, in headers like its stl_vector.h, ask for these two notices beside a program. In others of
+its headers the years of the second notice go up to 1999.
 
     Copyright (c) 1994
     Hewlett-Packard Company

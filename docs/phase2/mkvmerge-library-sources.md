@@ -53,9 +53,9 @@ other eleven. The zip has 32 files, 19 of them in `licenses\`; the new one is `m
 - **The libraries' archive** holds one folder, `mkvmerge-104.0-library-sources`: the 15 archives as their publishers
   made them, the recipes as `mxe-122c9fd6c.tar`, `SOURCES.txt` and `README.txt`. It is not compressed again. By the
   files' sizes it is about 360 MB.
-- **The texts' file** holds a first paragraph and 26 blocks: the 15 libraries of `library_sources` and the 11 of
-  `own_libraries`, which are inside MKVToolNix's own source. A block gives the library's name, its licence, where its
-  source is and its texts, byte for byte.
+- **The texts' file** holds a first paragraph, the notices and the credit of LS-E9, and 26 blocks: the 15 libraries of
+  `library_sources` and the 11 of `own_libraries`, which are inside MKVToolNix's own source. A block gives the
+  library's name, its licence, where its source is and its texts, byte for byte.
 
 The texts' file begins with this, and after it come the notices of LS-E9:
 
