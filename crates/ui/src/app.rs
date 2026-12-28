@@ -5,7 +5,7 @@
 //! threads of their own, a second start, a window that opened or closed, and the answers of message boxes. The other
 //! threads only put something into the channel, which never waits, so this one can end them at any time.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::rc::Rc;
@@ -23,7 +23,7 @@ use lazymkv_platform::{Host as _, Tray as _, TrayEvent, TrayIcon, TrayIcons, Tra
 
 use crate::build::{self, Probe};
 use crate::skin::Skin;
-use crate::start::{cannot_start, refuse};
+use crate::start::{cannot_start, data_folder, refuse};
 
 /// How long a second start waits for the app that has the names. It can have them and not listen yet.
 const SECOND_START: Duration = Duration::from_secs(2);
@@ -51,8 +51,8 @@ enum Happened {
     Opened(Result<AnyWindowHandle, String>),
     /// The window was closed.
     Closed,
-    /// The answer to the question whether to close the icon.
-    CloseAnswered(bool),
+    /// What the user did with a message box.
+    Answered(Event),
     /// Time to look whether the taskbar has the icon by now.
     #[cfg(feature = "demo")]
     LookForIcon,
@@ -77,14 +77,19 @@ pub(crate) fn run(quiet: bool, user_sid: &str, probe: Probe) -> ExitCode {
         Err(InstanceRefusal::NameTaken) => return refuse(words::NAME_TAKEN),
         Err(InstanceRefusal::Os(error)) => return cannot_start(&error.to_string()),
     };
-    let records = Records::open(user_sid, probe);
+    let (records, no_log) = Records::open(user_sid, probe);
+    // The app runs without a log too, so the box is on a thread of its own and nothing waits for it.
+    if let Some(reason) = no_log.filter(|_| !quiet) {
+        say(words::with_detail(words::NO_LOG, &reason), None);
+    }
     let Ok(application) = std::panic::catch_unwind(gpui_kit::application) else {
+        records.could_not_start();
         drop(instance);
         return refuse(words::CANNOT_START);
     };
     // Why the app could not start, when it could not.
     let refusal = Rc::new(RefCell::new(None));
-    let (refused, ending) = (refusal.clone(), records.clone());
+    let refused = refusal.clone();
     application.with_quit_mode(QuitMode::Explicit).with_windowing(WindowingRequest::Headless).run(move |cx| {
         gpui_kit::init(cx);
         match Running::start(quiet, instance, records, sender, cx) {
@@ -96,13 +101,10 @@ pub(crate) fn run(quiet: bool, user_sid: &str, probe: Probe) -> ExitCode {
         }
     });
     // GPUI is done, so a box can come up on this thread again.
-    if let Some(detail) = refusal.take() {
-        ending.line("could not start"); // the detail is not known to be free of paths
-        return cannot_start(&detail);
+    match refusal.take() {
+        Some(detail) => cannot_start(&detail),
+        None => ExitCode::SUCCESS,
     }
-    ending.line("ended");
-    ending.probe.line("ended");
-    ExitCode::SUCCESS
 }
 
 /// A function for a thread of `platform`'s, which puts what `make` gives into the channel and never waits.
@@ -125,23 +127,29 @@ fn now() -> String {
     host.local_time(host.now_ms())
 }
 
-/// What the app writes down, all of it in its data folder.
+/// What the app writes down, all of it in the folder it has of its own. It writes only while it holds the names, so
+/// that two apps never write there at once.
 #[derive(Clone)]
 struct Records {
-    /// The data folder, or None when it was refused. Then nothing at all is written (Ruling SH-R9).
+    /// The folder, or None when it was refused. Then nothing at all is written (Ruling SH-R9).
     folder: Option<PathBuf>,
     log: Option<AppLog>,
     probe: Probe,
+    /// Whether the end is written down.
+    ended: Rc<Cell<bool>>,
 }
 
 impl Records {
-    /// Begins the log, once the data folder is one that no ordinary program can change, and has crashes written there.
-    /// Only the one running app calls this.
-    fn open(user_sid: &str, probe: Probe) -> Records {
-        let program = std::env::current_exe().ok();
-        let folder = program
-            .and_then(|program| build::data_folder(&program))
-            .filter(|folder| win::protect_data_folder(folder, user_sid).is_ok());
+    /// Begins the log, once the folder is one that no ordinary program can change, and has crashes written there. Also
+    /// gives the reason when there is no such folder. Only the one running app calls this.
+    fn open(user_sid: &str, probe: Probe) -> (Records, Option<String>) {
+        let protected = data_folder()
+            .ok_or_else(|| words::NO_LOG_FOLDER.to_owned())
+            .and_then(|folder| win::protect_app_folder(&folder, user_sid).map(|()| folder));
+        let (folder, refusal) = match protected {
+            Ok(folder) => (Some(folder), None),
+            Err(reason) => (None, Some(reason)),
+        };
         let log = folder.as_deref().map(|folder| AppLog::start(folder, &now()));
         if let Some(log) = log.clone() {
             std::panic::set_hook(Box::new(move |panic| {
@@ -150,13 +158,26 @@ impl Records {
             }));
         }
         let probe = if folder.is_some() { probe } else { Probe::default() };
-        Records { folder, log, probe }
+        (Records { folder, log, probe, ended: Rc::default() }, refusal)
     }
 
     /// Adds a line to the log. No path, no title and no name of a user may be in it.
     fn line(&self, text: &str) {
         if let Some(log) = &self.log {
             log.line(&now(), text);
+        }
+    }
+
+    /// The last line of an app that cannot start. The reason is only told, since it is not known to be free of paths.
+    fn could_not_start(&self) {
+        self.line("could not start");
+    }
+
+    /// The last line of an app that ran. The end is written down once, whichever way it comes.
+    fn ended(&self) {
+        if !self.ended.replace(true) {
+            self.line("ended");
+            self.probe.line("ended");
         }
     }
 }
@@ -179,7 +200,7 @@ struct Running {
 
 impl Running {
     /// Gives GPUI the fonts and Windows' look, adds the icon and, unless `quiet`, asks for the window. The Err is a
-    /// technical detail.
+    /// technical detail; it is in the log that the app could not start before `instance` lets the names go.
     fn start(
         quiet: bool,
         instance: AppInstance,
@@ -187,11 +208,17 @@ impl Running {
         sender: Sender<Happened>,
         cx: &mut App,
     ) -> Result<Running, String> {
-        crate::register(cx).map_err(|error| format!("{error:#}"))?;
+        crate::register(cx).map_err(|error| {
+            records.could_not_start();
+            format!("{error:#}")
+        })?;
         let words = TrayWords { open: words::MENU_OPEN.into(), close: words::MENU_CLOSE.into() };
         let icon_tells = sender.clone();
         let events = Box::new(move |event| put(&icon_tells, Happened::Icon(event)));
-        let tray = WinTray::new(words, ICONS, view(TrayIcon::Ready), events).map_err(|error| error.to_string())?;
+        let tray = WinTray::new(words, ICONS, view(TrayIcon::Ready), events).map_err(|error| {
+            records.could_not_start();
+            error.to_string()
+        })?;
         // The look is read after both that tell of its changes are there, so that none is missed.
         let text_size = TextSizeWatch::new(Box::new(telling(&sender, || Happened::TextSize))).ok();
         if text_size.is_none() {
@@ -200,6 +227,13 @@ impl Running {
         take_look(cx);
         let closed = telling(&sender, || Happened::Closed);
         cx.on_window_closed(move |_, _| closed()).detach();
+        // When the user signs out, GPUI calls this and then ends the process, and nothing after it runs.
+        let ending = records.clone();
+        cx.on_app_quit(move |_| {
+            ending.ended();
+            std::future::ready(())
+        })
+        .detach();
         let shell = Shell::new(records.folder.as_deref().is_some_and(kept::closed_once));
         records.probe.line("started");
         let mut running = Running {
@@ -270,7 +304,7 @@ impl Running {
                 self.records.probe.line("window closed");
                 Event::WindowClosed
             }
-            Happened::CloseAnswered(yes) => Event::CloseAnswered(yes),
+            Happened::Answered(event) => event,
             #[cfg(feature = "demo")]
             Happened::LookForIcon => {
                 self.look_for_icon(cx);
@@ -294,9 +328,9 @@ impl Running {
                         let _ = window.update(cx, |_, window, _| window.activate_window());
                     }
                 }
-                Command::AskClose => ask_close(Answer { yes: false, sender: self.sender.clone() }),
+                Command::AskClose => ask_close(Answer::no(&self.sender)),
                 Command::Quit => return false,
-                Command::Tell(sentence) => say(sentence.into()),
+                Command::Tell(sentence) => say(sentence.into(), Some(Answer::told(&self.sender))),
                 Command::Message(text) => self.message(text),
                 Command::RememberClosed => {
                     if let Some(folder) = &self.records.folder {
@@ -331,8 +365,10 @@ impl Running {
 
     /// Takes the app apart, before GPUI ends.
     fn end(self) {
-        let Running { instance, tray, text_size, .. } = self;
-        // First of all, so that a new start does not signal an app that ends, but becomes the app itself.
+        let Running { instance, tray, text_size, records, .. } = self;
+        // While the names are held: after that the log can be the next app's.
+        records.ended();
+        // Before all that takes time, so that a new start does not signal an app that ends, but becomes the app itself.
         drop(instance);
         // On a thread of its own, since a drop joins the icon's thread. When it takes too long the program ends all the
         // same, and Explorer removes the icon by itself later.
@@ -372,9 +408,13 @@ fn view(icon: TrayIcon) -> TrayView {
 }
 
 /// Shows `text` in a box of Windows' on a thread of its own: on GPUI's, the box would call back into GPUI. Without a
-/// thread there is no box, and nothing else would come up either.
-fn say(text: String) {
-    let _ = thread::Builder::new().name("lazymkv-box".into()).spawn(move || win::tell(words::NAME, &text));
+/// thread there is no box, and nothing else would come up either. `answer` is sent when the box is gone.
+fn say(text: String, answer: Option<Answer>) {
+    let say = move || {
+        let _sent_at_the_end = answer;
+        win::tell(words::NAME, &text);
+    };
+    let _ = thread::Builder::new().name("lazymkv-box".into()).spawn(say);
 }
 
 /// Asks whether to close the icon, on a thread of its own as `say` does.
@@ -383,21 +423,33 @@ fn ask_close(answer: Answer) {
         // The whole value moves in here. A closure that only sets its field would leave the rest of it behind, and that
         // would answer at once.
         let mut answer = answer;
-        answer.yes = win::ask(words::NAME, words::CLOSE_QUESTION);
+        answer.event = Event::CloseAnswered(win::ask(words::NAME, words::CLOSE_QUESTION));
     };
     let _ = thread::Builder::new().name("lazymkv-question".into()).spawn(ask);
 }
 
-/// The answer to the question whether to close the icon. It is sent when this value is dropped, so there is one in
-/// every case: a No when the thread could not be started or its box failed.
+/// What the shell is told once a message box is gone. It is sent when this value is dropped, so it comes in every case,
+/// also when the thread could not be started or its box failed.
 struct Answer {
-    yes: bool,
+    event: Event,
     sender: Sender<Happened>,
+}
+
+impl Answer {
+    /// To the question whether to close the icon: a No, until the user has said something else.
+    fn no(sender: &Sender<Happened>) -> Answer {
+        Answer { event: Event::CloseAnswered(false), sender: sender.clone() }
+    }
+
+    /// To a sentence that asks nothing.
+    fn told(sender: &Sender<Happened>) -> Answer {
+        Answer { event: Event::Told, sender: sender.clone() }
+    }
 }
 
 impl Drop for Answer {
     fn drop(&mut self) {
-        put(&self.sender, Happened::CloseAnswered(self.yes));
+        put(&self.sender, Happened::Answered(self.event));
     }
 }
 
@@ -448,5 +500,34 @@ impl Running {
             Wish::End => return false,
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As when the thread for a box cannot be started, or its box fails.
+    #[test]
+    fn an_answer_comes_also_when_there_was_no_box() {
+        let (sender, happened) = async_channel::unbounded();
+        drop(Answer::no(&sender));
+        assert!(matches!(happened.try_recv(), Ok(Happened::Answered(Event::CloseAnswered(false)))));
+        drop(Answer::told(&sender));
+        assert!(matches!(happened.try_recv(), Ok(Happened::Answered(Event::Told))));
+        assert!(happened.is_empty());
+    }
+
+    #[test]
+    fn the_end_is_written_down_once() {
+        let folder = std::env::temp_dir().join(format!("lazymkv-ui-ended-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let log = Some(AppLog::start(&folder, "now"));
+        let records = Records { folder: None, log, probe: Probe::default(), ended: Rc::default() };
+        records.ended();
+        records.clone().ended();
+        let written = std::fs::read_to_string(folder.join("app.log")).unwrap();
+        assert_eq!(written.lines().filter(|line| line.ends_with(" ended")).count(), 1, "{written}");
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

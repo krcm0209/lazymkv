@@ -32,6 +32,10 @@ pub const NEEDS_RIGHTS: &str =
 pub const NO_WINDOW: &str = "lazymkv can't open its window. The icon still works. Restarting the PC often helps.";
 /// The app cannot start, for a reason that no other sentence names; a detail follows it.
 pub const CANNOT_START: &str = "lazymkv could not start. Restarting the PC often helps.";
+/// The app has no folder for its log; a detail follows it. The app runs all the same.
+pub const NO_LOG: &str = "lazymkv can't keep its log, which helps to find faults. Everything else works.";
+/// The detail of [`NO_LOG`] when Windows does not name the place for that folder.
+pub const NO_LOG_FOLDER: &str = "Windows does not say where the log's folder belongs.";
 /// The name the app holds to run once is held by another program.
 pub const NAME_TAKEN: &str = "Another program uses lazymkv's name. Restart the PC and start lazymkv again.";
 

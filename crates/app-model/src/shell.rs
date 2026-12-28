@@ -20,6 +20,8 @@ pub enum Event {
     CloseAsked,
     /// The answer to [`Command::AskClose`]; true ends the app.
     CloseAnswered(bool),
+    /// What [`Command::Tell`] said is no longer on screen.
+    Told,
 }
 
 impl Event {
@@ -45,7 +47,7 @@ pub enum Command {
     AskClose,
     /// End the app.
     Quit,
-    /// Say this where the user must see it.
+    /// Say this where the user must see it, and report [`Event::Told`] once it is gone.
     Tell(&'static str),
     /// Show this as a Windows message from the icon.
     Message(&'static str),
@@ -68,6 +70,8 @@ pub struct Shell {
     closed_once: bool,
     /// The close question is on screen.
     asking: bool,
+    /// What [`Command::Tell`] said is on screen.
+    telling: bool,
     /// [`Command::Quit`] was given.
     quit: bool,
 }
@@ -75,7 +79,7 @@ pub struct Shell {
 impl Shell {
     /// `closed_once`: the window was closed in an earlier run.
     pub fn new(closed_once: bool) -> Shell {
-        Shell { window: Window::Closed, closed_once, asking: false, quit: false }
+        Shell { window: Window::Closed, closed_once, asking: false, telling: false, quit: false }
     }
 
     /// The start of the app; `quiet` shows only the icon.
@@ -101,9 +105,18 @@ impl Shell {
                 self.window = Window::Open;
                 Vec::new()
             }
+            // Said once at a time: where no window can open, each click on the icon fails again.
             (Event::OpenFailed, Window::Opening) => {
                 self.window = Window::Closed;
-                vec![Command::Tell(words::NO_WINDOW)]
+                if std::mem::replace(&mut self.telling, true) {
+                    Vec::new()
+                } else {
+                    vec![Command::Tell(words::NO_WINDOW)]
+                }
+            }
+            (Event::Told, _) => {
+                self.telling = false;
+                Vec::new()
             }
             // Gone before it was reported open: nobody saw it, so nothing is said.
             (Event::WindowClosed, Window::Opening) => {
@@ -174,6 +187,20 @@ mod tests {
         shell.on(Event::Open);
         assert_eq!(shell.on(Event::OpenFailed), [Command::Tell(words::NO_WINDOW)]);
         assert_eq!(shell.on(Event::Open), [Command::OpenWindow]);
+    }
+
+    #[test]
+    fn a_window_that_fails_again_is_not_said_twice_at_a_time() {
+        let mut shell = Shell::new(true);
+        shell.on(Event::Open);
+        assert_eq!(shell.on(Event::OpenFailed), [Command::Tell(words::NO_WINDOW)]);
+        for _ in 0..2 {
+            assert_eq!(shell.on(Event::Open), [Command::OpenWindow]); // each click tries
+            assert_eq!(shell.on(Event::OpenFailed), []); // the box is still there
+        }
+        assert_eq!(shell.on(Event::Told), []);
+        shell.on(Event::Open);
+        assert_eq!(shell.on(Event::OpenFailed), [Command::Tell(words::NO_WINDOW)]);
     }
 
     #[test]

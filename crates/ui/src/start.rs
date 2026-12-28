@@ -2,7 +2,7 @@
 //! rights, and then runs the app, hands over to one with raised rights, makes the tasks, or says why it cannot.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -18,7 +18,7 @@ use crate::{app, build};
 ///
 /// The boxes come up on this thread, since GPUI does not run on it yet.
 pub fn start(arguments: impl IntoIterator<Item = String>) -> ExitCode {
-    let (probe, arguments) = build::take_probe(arguments.into_iter().collect());
+    let (probe, arguments) = build::take_probe(arguments.into_iter().collect(), data_folder().as_deref());
     let args = match parse_args(arguments) {
         Ok(args) => args,
         Err(refusal) => {
@@ -77,13 +77,18 @@ fn change_tasks(wish: TaskWish) -> ExitCode {
     }
 }
 
+/// The folder for what the app keeps, whether it is there or not. None when its place is not known.
+pub(crate) fn data_folder() -> Option<PathBuf> {
+    build::data_folder(&std::env::current_exe().ok()?)
+}
+
 /// This program's tasks in Task Scheduler, for the programs in its own folder.
 fn scheduler() -> io::Result<SchTasks> {
     let program = std::env::current_exe()?;
     Ok(SchTasks {
         set: build::tasks(),
         programs: program.parent().map(Path::to_path_buf).unwrap_or_default(),
-        app_arguments: build::app_arguments(build::data_folder(&program).as_deref()),
+        app_arguments: build::app_arguments(data_folder().as_deref()),
         host: Arc::new(WinHost::new()),
     })
 }

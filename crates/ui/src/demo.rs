@@ -43,15 +43,26 @@ pub fn app_arguments(data: Option<&Path>) -> String {
     }
 }
 
-/// Takes `--probe FILE` out of the arguments. Without a file it stays there, and is then refused like any other
-/// argument that the program does not know.
-pub fn take_probe(mut arguments: Vec<String>) -> (Probe, Vec<String>) {
-    let place = arguments.iter().position(|argument| argument == "--probe").filter(|place| place + 1 < arguments.len());
+/// Takes `--probe FILE` out of the arguments, where the file is one directly in `data`: this program has raised rights,
+/// and must not write wherever an ordinary program tells it to. Any other `--probe` stays there, and is then refused
+/// like every argument that the program does not know.
+pub fn take_probe(mut arguments: Vec<String>, data: Option<&Path>) -> (Probe, Vec<String>) {
+    let place = arguments.iter().position(|argument| argument == "--probe");
+    let place = place.filter(|place| arguments.get(place + 1).is_some_and(|file| directly_in(Path::new(file), data)));
     let file = place.map(|place| {
         arguments.remove(place);
         PathBuf::from(arguments.remove(place))
     });
     (Probe(file), arguments)
+}
+
+/// Whether `file` names something directly in the folder `data`. Windows does not tell capitals in a name apart.
+fn directly_in(file: &Path, data: Option<&Path>) -> bool {
+    let (Some(_), Some(folder), Some(data)) = (file.file_name(), file.parent(), data) else {
+        return false;
+    };
+    let lower = |path: &Path| PathBuf::from(path.as_os_str().to_ascii_lowercase());
+    lower(folder) == lower(data)
 }
 
 /// The file of `--probe`, which gets a line for each thing that happened. Without one nothing is written.
@@ -172,10 +183,15 @@ fn wish_button(id: &'static str, label: &str, wish: Wish, skin: &Skin) -> Button
 
 #[cfg(test)]
 mod tests {
+    use lazymkv_app_model::start::parse_args;
+    use lazymkv_app_model::words;
+
     use super::*;
 
+    /// The arguments split by a program whose data folder is `trial`'s `data`.
     fn split(arguments: &[&str]) -> (Probe, Vec<String>) {
-        take_probe(arguments.iter().map(|argument| argument.to_string()).collect())
+        let arguments = arguments.iter().map(|argument| argument.to_string()).collect();
+        take_probe(arguments, Some(&Path::new("trial").join("data")))
     }
 
     #[test]
@@ -200,11 +216,25 @@ mod tests {
 
     #[test]
     fn the_probe_leaves_the_other_arguments() {
-        let probe = Probe(Some("a file".into()));
-        let others = vec!["--elevated".to_string(), "--quiet".to_string()];
-        assert_eq!(split(&["--elevated", "--probe", "a file", "--quiet"]), (probe, others));
+        for file in ["trial/data/probe.txt", "Trial/Data/probe.txt"] {
+            let others = vec!["--elevated".to_string(), "--quiet".to_string()];
+            assert_eq!(split(&["--elevated", "--probe", file, "--quiet"]), (Probe(Some(file.into())), others));
+        }
         assert_eq!(split(&["--quiet"]), (Probe(None), vec!["--quiet".to_string()]));
-        assert_eq!(split(&["--probe"]), (Probe(None), vec!["--probe".to_string()]));
+    }
+
+    #[test]
+    fn a_probe_outside_the_data_folder_is_refused_like_an_unknown_argument() {
+        let outside = ["trial/probe.txt", "trial/data/below/probe.txt", "trial/data/..", "trial/data/../probe.txt"];
+        for file in outside.into_iter().chain(["trial/data", "probe.txt", ""]) {
+            let (probe, left) = split(&["--elevated", "--probe", file]);
+            assert_eq!(probe, Probe(None), "{file}");
+            assert_eq!(parse_args(left), Err(words::unknown_argument("--probe")), "{file}");
+        }
+        let (probe, left) = split(&["--probe"]);
+        assert_eq!((probe, parse_args(left)), (Probe(None), Err(words::unknown_argument("--probe"))));
+        let asked = vec!["--probe".to_string(), "trial/data/probe.txt".to_string()];
+        assert_eq!(take_probe(asked.clone(), None), (Probe(None), asked));
     }
 
     #[test]
