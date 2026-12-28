@@ -858,3 +858,31 @@ pub(crate) fn space(path: &[u16], mb: u64, allocate: bool) -> Report {
         Err(e) => Report::step(e, "close"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::os::windows::ffi::OsStrExt;
+
+    use super::*;
+
+    /// The raised way takes away an `ownerless` folder as `make` makes it, which no other test reaches. Only a raised
+    /// process holds the two privileges it needs.
+    #[test]
+    fn the_raised_way_removes_an_ownerless_folder() {
+        if super::super::table::elevated() != Some(true) {
+            println!("skipped: the process is not raised");
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("lazymkv-menu-raised-{}", std::process::id()));
+        std::fs::create_dir(&base).unwrap();
+        // Spelled as Windows names it, since the way compares the path with the folder's own final path.
+        let real = std::fs::canonicalize(&base).unwrap();
+        let real = real.to_str().unwrap();
+        let folder = std::path::Path::new(real.strip_prefix(r"\\?\").unwrap_or(real)).join("ownerless");
+        let path: Vec<u16> = folder.as_os_str().encode_wide().collect();
+        assert_eq!(make(&path, Made::Ownerless), Report::ok(None));
+        assert_eq!(remove_raised(&path), Ok(()));
+        // Only an empty folder is removed, so the made one is gone.
+        std::fs::remove_dir(&base).unwrap();
+    }
+}
