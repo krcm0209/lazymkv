@@ -303,9 +303,9 @@ fn the_two_holds_are_after_copy_and_disposition_gate() {
 }
 
 #[test]
-fn the_waiting_reasons_are_spec_12s_six_in_its_order() {
+fn the_waiting_reasons_are_spec_12s_six_in_its_order_and_the_open_answers() {
     let spelt: Vec<&str> = WaitReason::ALL.into_iter().map(WaitReason::as_str).collect();
-    assert_eq!(spelt, ["share", "space", "makemkv", "network", "lookup", "tool"]);
+    assert_eq!(spelt, ["share", "space", "makemkv", "network", "lookup", "tool", "answers"]);
     for reason in WaitReason::ALL {
         assert_eq!(json(&reason), format!("\"{}\"", reason.as_str()));
         assert_eq!(reason.as_str().parse::<WaitReason>(), Ok(reason));

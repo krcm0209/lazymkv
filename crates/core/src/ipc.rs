@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use serde_json::{json, Map, Value};
 
 use crate::job::{FailureClass, NotifyEvent, State};
+use crate::keep::Key;
 use crate::lookup::tmdb::TmdbIdentity;
 use crate::plan::season::episodes_sentence;
 use crate::plan::Plan;
@@ -417,7 +418,7 @@ pub enum OutputStream {
 #[derive(Clone, Debug, PartialEq)]
 #[allow(clippy::large_enum_variant)] // built, written and dropped at once; the sheet fixes the unboxed variants
 pub enum Push {
-    /// `snapshot`: everything a client shows, sent when it connects.
+    /// `snapshot`: everything a client shows, sent when it connects and when what waits for the user changes.
     Snapshot(Snapshot),
     /// `job_update`: a job changed.
     JobUpdate(JobUpdate),
@@ -599,7 +600,8 @@ pub struct JobUpdate {
     pub collisions: Option<Vec<String>>,
 }
 
-/// The `snapshot` push (design part 9.3): everything a client shows when it connects. Def: T7. Use: T26, T28.
+/// The `snapshot` push (design part 9.3): everything a client shows when it connects. It is sent again to every client
+/// when `keep_open` or `discs_waiting` changes. Def: T7. Use: T26, T28.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Snapshot {
     /// The jobs, as summaries.
@@ -613,6 +615,23 @@ pub struct Snapshot {
     pub secrets: BTreeMap<String, SecretState>,
     /// The last self-test.
     pub selftest: SelfTest,
+    /// The questions on what to keep that are open (`Keep::open`; the what-to-keep design, part 8).
+    #[serde(default)]
+    pub keep_open: Vec<Key>,
+    /// The discs that wait in a drive without a job, by drive (the what-to-keep design, part 8).
+    #[serde(default)]
+    pub discs_waiting: Vec<DiscWaiting>,
+}
+
+/// A disc that is in a drive and starts no job (the what-to-keep design, part 8).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DiscWaiting {
+    /// The drive the disc is in.
+    pub drive: String,
+    /// The disc's volume label, None when it has none.
+    pub label: Option<String>,
+    /// Why it waits, a sentence for the user.
+    pub reason: String,
 }
 
 /// Whether a secret is set, and for a webhook URL its host, never the secret itself (design parts 9.3, 9.4).
@@ -1036,18 +1055,37 @@ mod tests {
     }
 
     #[test]
-    fn a_snapshot_push_has_its_five_keys_in_order() {
+    fn a_snapshot_push_has_its_seven_keys_in_order() {
         let snapshot = Snapshot { jobs: vec![job_summary(&record(State::Filed, None))], settings: Settings::default(),
             problems: Settings::default().validate(),
             secrets: BTreeMap::from([("tmdb_token".to_string(), SecretState { set: false, host: None })]),
-            selftest: SelfTest::default() };
+            selftest: SelfTest::default(), keep_open: vec![Key::Cuts],
+            discs_waiting: vec![DiscWaiting { drive: "tok0".to_string(), label: None, reason: "why".to_string() }] };
         let Ok(Reply::Push(envelope)) = read_reply(&push_line(&Push::Snapshot(snapshot.clone()), Some(1))) else {
             panic!("not a push")
         };
         assert_eq!((envelope.kind.as_str(), envelope.id), ("snapshot", None));
         let keys: Vec<&str> = envelope.payload.as_object().unwrap().keys().map(String::as_str).collect();
-        assert_eq!(keys, ["jobs", "settings", "problems", "secrets", "selftest"]);
+        assert_eq!(keys, ["jobs", "settings", "problems", "secrets", "selftest", "keep_open", "discs_waiting"]);
         assert_eq!(serde_json::from_value::<Snapshot>(envelope.payload).unwrap(), snapshot);
+    }
+
+    /// The what-to-keep design, part 8. An engine from before it sends neither key.
+    #[test]
+    fn a_snapshot_names_the_open_questions_and_the_discs_that_wait() {
+        let mut value = json!({"jobs": [], "settings": Settings::default(), "problems": [], "secrets": {},
+            "selftest": {"checks": []}});
+        let older: Snapshot = serde_json::from_value(value.clone()).unwrap();
+        value["keep_open"] = json!([]);
+        value["discs_waiting"] = json!([]);
+        assert_eq!(serde_json::to_value(&older).unwrap(), value);
+        value["keep_open"] = json!(Key::ALL.map(Key::as_str));
+        value["discs_waiting"] = json!([
+            {"drive": "tok0", "label": "A_DISC", "reason": "lazymkv has to know first what to keep."},
+            {"drive": "tok1", "label": null, "reason": "staging_root is not set."}
+        ]);
+        let read: Snapshot = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&read).unwrap(), value);
     }
 
     #[test]

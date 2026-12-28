@@ -67,7 +67,7 @@ fn status_prints_the_snapshot() {
     assert_eq!((code, err.as_str()), (0, ""));
     let snapshot = json_of(&out);
     let keys: Vec<&str> = snapshot.as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(keys, ["jobs", "settings", "problems", "secrets", "selftest"]);
+    assert_eq!(keys, ["jobs", "settings", "problems", "secrets", "selftest", "keep_open", "discs_waiting"]);
     assert_eq!(snapshot["jobs"][0]["id"], id.as_str());
     assert_eq!(snapshot["jobs"][0]["state"], json!({"state": "Filed"}));
     assert!(snapshot["selftest"]["checks"].is_array());

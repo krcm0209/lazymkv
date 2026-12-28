@@ -16,8 +16,9 @@ pub use titles::TitleRow;
 
 use crate::settings::Settings;
 
-/// Every key of the `keep` group, in the order of the design's part 6.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Every key of the `keep` group, in the order of the design's part 6. Its JSON is `as_str`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Key {
     /// Everything on the disc, or what the other keys choose.
     Scope,
@@ -54,6 +55,7 @@ pub enum Key {
     Cuts,
     /// The titles of a disc that are not the film.
     Extras,
+    #[serde(rename = "picture_3d")]
     Picture3d,
 }
 

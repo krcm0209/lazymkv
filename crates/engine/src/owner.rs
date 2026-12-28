@@ -23,13 +23,15 @@ use lazymkv_clients::{
 };
 use lazymkv_core::disc::disc;
 use lazymkv_core::ipc::{
-    is_secret_name, job_summary, push_line, reply_error, reply_ok, share_credential, JobSummary, JobUpdate,
-    Notification, OutputStream, Progress, Push, Request, SelfTest, Snapshot, CANCELLED, SECRET_NAMES,
+    is_secret_name, job_summary, push_line, reply_error, reply_ok, share_credential, DiscWaiting, JobSummary,
+    JobUpdate, Notification, OutputStream, Progress, Push, Request, SelfTest, Snapshot, CANCELLED, SECRET_NAMES,
     WEBHOOK_SECRETS,
 };
 use lazymkv_core::job::{
     job_id, job_lookup, new_job, reduce, Action, Event, FailureClass, Held, JobLookup, NotifyEvent, State, Tool,
+    WaitReason,
 };
+use lazymkv_core::keep::Key;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord};
 use lazymkv_core::plan::season::{episode_numbers_text, plan_seasons, sessions_in_force};
 use lazymkv_core::plan::tv::{self, SeasonSession};
@@ -40,7 +42,7 @@ use lazymkv_core::remembered::{overrides_from_value, Overrides, Remembered, Titl
 use lazymkv_core::review::{Note, Noted, ReviewReason};
 use lazymkv_core::review_doc::{self, DocInputs, ReviewDoc, ReviewLabel, ReviewWith, RipCheck};
 use lazymkv_core::robot::parse;
-use lazymkv_core::settings::{configured_root, Settings, SettingsProblem};
+use lazymkv_core::settings::{configured_root, ChangeRefused, Settings, SettingsProblem};
 use lazymkv_core::snapshot::DiscMeta;
 use lazymkv_core::subtitle::text::READING;
 use lazymkv_dev::cmd::sheet::{job_record, job_search};
@@ -125,6 +127,11 @@ pub(crate) const CHECK_HOLDER: &str = "the MakeMKV check";
 /// has reported (design part 5.3: "After any kill the engine waits 10 s before the next `makemkvcon` call"; the pause
 /// runs inside the killed step): never a job ID, as `CHECK_HOLDER`. Def: T22. Use: T22.
 pub(crate) const KILLED_HOLDER: &str = "the killed MakeMKV step";
+
+/// Why a new disc waits while a question on what to keep is open (the what-to-keep design, part 8).
+const ANSWERS_OPEN: &str = "lazymkv has to know first what to keep.";
+/// Why a new disc waits while `setup_done` is not on (KP3-R16).
+const SETUP_OPEN: &str = "the set-up is not finished yet.";
 
 /// The start of the message of a step, recording or eject that panicked (R22.11): the owner writes an engine.log line
 /// naming the job for every result whose message holds it. Def: T22. Use: T22.
@@ -1242,6 +1249,36 @@ fn left_out_of_cleanup(state: &State, copy_runs: bool, refiling: bool) -> bool {
     (*state == State::Discarded && copy_runs) || refiling
 }
 
+/// Why no new disc may start, None when one may: one line for each condition, the first that holds speaks (the
+/// what-to-keep design, part 8). Only a new job asks it.
+fn new_disc_waits(settings: &Settings) -> Option<&'static str> {
+    [answers_open(settings), setup_open(settings)].into_iter().flatten().next()
+}
+
+/// `ANSWERS_OPEN` while a question on what to keep is open.
+fn answers_open(settings: &Settings) -> Option<&'static str> {
+    (!open_questions(settings).is_empty()).then_some(ANSWERS_OPEN)
+}
+
+/// `SETUP_OPEN` while `setup_done` is not on.
+fn setup_open(settings: &Settings) -> Option<&'static str> {
+    (settings.setup_done != Some(true)).then_some(SETUP_OPEN)
+}
+
+/// The open questions of an installation's settings: every one that a fresh installation has when there is no group.
+fn open_questions(settings: &Settings) -> Vec<Key> {
+    settings.keep.clone().unwrap_or_default().open()
+}
+
+/// What engine.log says of a reason of `new_disc_waits`, after `<drive>: no job starts: `.
+fn logged_reason(reason: &str) -> &str {
+    match reason {
+        ANSWERS_OPEN => "the questions on what to keep are open",
+        SETUP_OPEN => "the set-up is not finished",
+        other => other,
+    }
+}
+
 /// The plan's identity title, the `title` of a job's notifications (S42).
 fn title_of(record: &JobRecord) -> Option<String> {
     record.plan.as_ref().and_then(|plan| plan.identity.title.clone())
@@ -1424,6 +1461,11 @@ struct Drive {
     root: Option<PathBuf>,
     /// Set while an eject of this drive runs: its removal is not fed (design part 5.2's Eject row).
     ejecting: bool,
+    /// The disc in it when no job starts for it, with the reason (the what-to-keep design, part 8).
+    waits: Option<DiscWaiting>,
+    /// Whether the notification of a disc that waits for the answers was sent for this insertion (KP3-R6): cleared by
+    /// `on_arrived` and `on_removed` alone.
+    told: bool,
 }
 
 /// A step or recording thread the owner started and has not heard back from.
@@ -1782,6 +1824,8 @@ struct Owner {
     /// The jobs folder itself could not be read at the start, so no job is known and `score` is refused. Def: LF-T8.
     jobs_unread: bool,
     drives: BTreeMap<String, Drive>,
+    /// The `keep_open` and `discs_waiting` the clients know, from their snapshot or a later one (KP3-R7).
+    waits_told: (Vec<Key>, Vec<DiscWaiting>),
     drive_records: DrivesFile,
     /// False when drives.json was refused: the records are then kept in memory only (design part 7.4).
     drives_writable: bool,
@@ -1960,7 +2004,9 @@ impl Owner {
                 }
             }
         }
-        let slots = SlotQueue::new(store.settings().0.file_phase_concurrency as usize);
+        let settings = store.settings().0;
+        let slots = SlotQueue::new(settings.file_phase_concurrency as usize);
+        let waits_told = (open_questions(&settings), Vec::new());
         let (drive_records, drives_writable) = match store.drives() {
             Ok(drives) => (drives, true),
             Err(error) => {
@@ -1981,6 +2027,7 @@ impl Owner {
             refused,
             jobs_unread,
             drives: BTreeMap::new(),
+            waits_told,
             drive_records,
             drives_writable,
             token: DiscToken::default(),
@@ -2768,6 +2815,7 @@ impl Owner {
         self.rescans.retain(|(rescanned, _)| *rescanned != drive);
         let slot = self.drive(&drive);
         slot.number += 1;
+        slot.told = false;
         slot.root = Some(root.clone());
         let number = slot.number;
         self.token.remove_drive(&drive);
@@ -2783,13 +2831,14 @@ impl Owner {
     }
 
     /// A walked arrival (design part 5.4 steps 2 and 3). A failure is never dropped: it is logged and sends `failed`
-    /// with no job. A stale success is dropped with a log line; a current one is recorded in drives.json and routed,
-    /// except that the walk a `settings_set` started only notes a disc whose drive record holds its fingerprint with
-    /// `handled` true (design part 9.4, L1a).
+    /// with no job, and the disc in the drive is listed as waiting no more. A stale success is dropped with a log line;
+    /// a current one is recorded in drives.json and routed, except that the walk a `settings_set` started only notes a
+    /// disc whose drive record holds its fingerprint with `handled` true (design part 9.4, L1a).
     fn on_arrival(&mut self, outcome: Result<Arrival, (String, String)>) {
         match outcome {
             Err((drive, sentence)) => {
                 self.store.log(&format!("{drive}: {sentence}"));
+                self.drive(&drive).waits = None;
                 let failed = NotifyEvent::Failed { class: FailureClass::Unknown };
                 self.send(Notification {
                     event: failed,
@@ -2800,6 +2849,7 @@ impl Owner {
                     message: sentence,
                     time: self.parts.host.now_unix(),
                 });
+                self.push_waits();
             }
             Ok(arrival) if !self.is_current(&arrival) => {
                 self.store.log(&format!("{}: the disc was removed before its arrival was handled", arrival.drive));
@@ -2816,21 +2866,49 @@ impl Owner {
         }
     }
 
-    /// Design part 5.4 step 3: the settings gate, then `job_lookup` over the jobs of the fingerprint. A settings.json
-    /// that cannot be read is named before the unset `staging_root` of its stand-in defaults, as the snapshot names it
-    /// (review round 1, V13).
+    /// Design part 5.4 step 3 (`start_or_wait`), and what it leaves of the disc (the what-to-keep design, part 8): one
+    /// for which no job starts is listed with its reason, and any other is listed no more. A disc that waits for the
+    /// answers on what to keep sends one notification for each insertion, however often it is routed (KP3-R6).
     fn route(&mut self, arrival: Arrival) {
+        let (drive, fingerprint) = (arrival.drive.clone(), arrival.meta.fingerprint.clone());
+        let label = Some(arrival.label.clone()).filter(|label| !label.is_empty());
+        self.drive(&drive).waits = None;
+        if let Some(reason) = self.start_or_wait(arrival) {
+            let slot = self.drive(&drive);
+            let tell = reason == ANSWERS_OPEN && !slot.told;
+            slot.told |= tell;
+            slot.waits = Some(DiscWaiting { drive: drive.clone(), label, reason });
+            if tell {
+                self.send(Notification {
+                    event: NotifyEvent::Waiting { reason: WaitReason::Answers },
+                    job_id: None,
+                    fingerprint,
+                    title: None,
+                    message: notify::answers_wait(&drive),
+                    drive: Some(drive),
+                    time: self.parts.host.now_unix(),
+                });
+            }
+        }
+        self.push_waits();
+    }
+
+    /// The settings gate, then `job_lookup` over the jobs of the fingerprint; a disc that would start a new job asks
+    /// `new_disc_waits` first, and asks it again when it comes from the token's queue. Some is why no job starts, for
+    /// `Drive.waits`. A settings.json that cannot be read is named before the unset `staging_root` of its stand-in
+    /// defaults, as the snapshot names it (review round 1, V13).
+    fn start_or_wait(&mut self, arrival: Arrival) -> Option<String> {
         let drive = arrival.drive.clone();
         let (settings, problems) = match self.store.settings_file() {
             Ok(read) => read,
-            Err(unreadable) => return self.no_job_starts(&drive, &unreadable),
+            Err(unreadable) => return Some(self.no_job_starts(&drive, &unreadable)),
         };
         if settings.staging_root.is_none() {
             self.store.log(&format!("{drive}: no job starts: staging_root is unset"));
-            return;
+            return Some("staging_root is not set.".to_string());
         }
         if let Some(problem) = problems.first() {
-            return self.no_job_starts(&drive, problem);
+            return Some(self.no_job_starts(&drive, problem));
         }
         let fingerprint = arrival.meta.fingerprint.clone().unwrap_or_default();
         let earlier: Vec<(String, State, bool)> = self
@@ -2859,7 +2937,7 @@ impl Owner {
             JobLookup::Resume(id) => {
                 if !self.token.take(&id) {
                     self.token.wait(Waiting::Arrival(arrival));
-                    return;
+                    return None;
                 }
                 if let Some(job) = self.jobs.get_mut(&id) {
                     job.note_disc(&drive);
@@ -2868,6 +2946,10 @@ impl Owner {
                 self.feed(&id, Event::MediaArrived, None);
             }
             JobLookup::NewJob => {
+                if let Some(reason) = new_disc_waits(&settings) {
+                    self.store.log(&format!("{drive}: no job starts: {}", logged_reason(reason)));
+                    return Some(reason.to_string());
+                }
                 let id = job_id(&fingerprint, &self.known_ids().iter().map(String::as_str).collect::<Vec<_>>());
                 if self.token.take(&id) {
                     self.create_job(id, arrival, settings);
@@ -2876,12 +2958,30 @@ impl Owner {
                 }
             }
         }
+        None
     }
 
-    /// The engine.log line `<drive>: no job starts: the settings have a problem: <key>: <problem>` (design part 9.4).
-    fn no_job_starts(&self, drive: &str, problem: &SettingsProblem) {
+    /// The engine.log line `<drive>: no job starts: the settings have a problem: <key>: <problem>` (design part 9.4),
+    /// and the reason the disc is listed with.
+    fn no_job_starts(&self, drive: &str, problem: &SettingsProblem) -> String {
         let (key, text) = (&problem.key, &problem.problem);
         self.store.log(&format!("{drive}: no job starts: the settings have a problem: {key}: {text}"));
+        format!("a setting has a problem: {key}: {text}")
+    }
+
+    /// The discs that wait without a job, by drive.
+    fn discs_waiting(&self) -> Vec<DiscWaiting> {
+        self.drives.values().filter_map(|slot| slot.waits.clone()).collect()
+    }
+
+    /// Sends every client a snapshot when the open questions or the discs that wait are not those of the last one
+    /// (KP3-R7).
+    fn push_waits(&mut self) {
+        let waits = (open_questions(&self.store.settings().0), self.discs_waiting());
+        if waits != self.waits_told {
+            self.waits_told = waits;
+            self.parts.clients.broadcast(&push_line(&Push::Snapshot(self.snapshot()), None));
+        }
     }
 
     /// The drive holding the disc of `id` when it is a disc-phase job with its disc in a drive: such a job is not
@@ -4019,19 +4119,22 @@ impl Owner {
         }
     }
 
-    /// Design part 5.4's removal: the drive leaves the queue and its record empties. An ejecting drive is not fed.
-    /// The token holder whose disc it held, in a disc-phase state, has its running step cancelled and dropped and is
-    /// fed MediaRemoved; any other job whose disc was in the drive only has it marked absent. When the cancelled step
-    /// runs a `makemkvcon`, the token passes to `KILLED_HOLDER` until that step has reported, so the next
-    /// `makemkvcon` call waits for the killed one's after-kill pause (design part 5.3).
+    /// Design part 5.4's removal: the drive leaves the queue, its record empties and its disc waits no more. An
+    /// ejecting drive is not fed. The token holder whose disc it held, in a disc-phase state, has its running step
+    /// cancelled and dropped and is fed MediaRemoved; any other job whose disc was in the drive only has it marked
+    /// absent. When the cancelled step runs a `makemkvcon`, the token passes to `KILLED_HOLDER` until that step has
+    /// reported, so the next `makemkvcon` call waits for the killed one's after-kill pause (design part 5.3).
     fn on_removed(&mut self, drive: &str) {
         self.rescans.retain(|(rescanned, _)| rescanned != drive);
         let slot = self.drive(drive);
         slot.number += 1;
         slot.root = None;
+        slot.waits = None;
+        slot.told = false;
         let ejecting = slot.ejecting;
         self.token.remove_drive(drive);
         self.record_drive(drive, None, false);
+        self.push_waits();
         let holder = self.token.holder().map(str::to_string);
         let held: Vec<String> = self
             .jobs
@@ -4273,7 +4376,8 @@ impl Owner {
     }
 
     /// The snapshot (design part 9.2, S77): `snapshot_jobs`, the settings in force, `Settings::validate`'s problems and
-    /// the unset `staging_root`'s, the secrets' states and the last self-test.
+    /// the unset `staging_root`'s, the secrets' states, the last self-test, the open questions on what to keep and the
+    /// discs that wait.
     fn snapshot(&self) -> Snapshot {
         let (settings, mut problems) = self.store.settings();
         if settings.staging_root.is_none() {
@@ -4281,7 +4385,8 @@ impl Owner {
         }
         let secrets = secret_states(self.parts.secrets.as_ref(), &self.share_secrets);
         let jobs = snapshot_jobs(&self.records(), self.struggling.jobs());
-        Snapshot { jobs, settings, problems, secrets, selftest: self.selftest.clone() }
+        let (keep_open, discs_waiting) = (open_questions(&settings), self.discs_waiting());
+        Snapshot { jobs, settings, problems, secrets, selftest: self.selftest.clone(), keep_open, discs_waiting }
     }
 
     /// Sends `client` the `ok` of `answer`'s result, or its `error` with no problems.
@@ -4513,16 +4618,17 @@ impl Owner {
         }
     }
 
-    /// `settings_set` (design part 9.4, ENG-19): `changes` over the settings in force, one level deep, so an object
-    /// value such as `tool_paths` changes only the keys it names (ruling at the final review), read through
-    /// `Settings::from_json`. An unreadable result is refused with its error, one with problems with `settings_set
-    /// refused: <n> problems` and the problems; then nothing changes. Otherwise settings.json is written, the slot
-    /// takes the new `file_phase_concurrency`, the reply carries the new settings, and every disc already in a drive is
-    /// an arrival, but one whose drive record says it was handled (L1, L1a). Each job keeps its own settings. A
-    /// settings.json that cannot be read is refused with `settings_set refused: 1 problems` and the store's
-    /// `settings.json` problem, and is left as it is: nothing is merged or written, the slot keeps its capacity and no
-    /// disc becomes an arrival (review round 1, V13; design part 7.4: reported, never overwritten). The owner fixes or
-    /// removes the file by hand; an absent file is the defaults.
+    /// `settings_set` (design part 9.4, ENG-19): the settings in force with `changes` (`Settings::changed`). An
+    /// unreadable result is refused with its error, one with problems or a key that has left section 14 with
+    /// `settings_set refused: <n> problems` and the problems; then nothing changes. Otherwise settings.json is written,
+    /// the slot takes the new `file_phase_concurrency`, the reply carries the new settings, and every disc already in a
+    /// drive is an arrival, but one whose drive record says it was handled (L1, L1a). A disc that waited for the
+    /// answers on what to keep is listed no more once none is open, so the clients hear of that and of the answers in
+    /// one snapshot (the what-to-keep design, part 8). Each job keeps its own settings. A settings.json that cannot be
+    /// read is refused with `settings_set refused: 1 problems` and the store's `settings.json` problem, and is left as
+    /// it is: nothing is merged or written, the slot keeps its capacity and no disc becomes an arrival (review round 1,
+    /// V13; design part 7.4: reported, never overwritten). The owner fixes or removes the file by hand; an absent file
+    /// is the defaults.
     fn settings_set(&mut self, client: u64, id: Option<u64>, changes: Map<String, Value>) {
         let current = match self.store.settings_file() {
             Ok((current, _)) => current,
@@ -4531,25 +4637,21 @@ impl Owner {
                 return self.parts.clients.send(client, line);
             }
         };
-        let mut merged = serde_json::to_value(&current).unwrap_or_else(|_| Value::Object(Map::new()));
-        if let Value::Object(object) = &mut merged {
-            for (key, value) in changes {
-                if let (Some(Value::Object(current)), Value::Object(inner)) = (object.get_mut(&key), &value) {
-                    current.extend(inner.clone());
-                    continue;
-                }
-                object.insert(key, value);
-            }
-        }
-        let line = match Settings::from_json(&merged.to_string()) {
-            Err(error) => reply_error(id, &error, &[]),
-            Ok((_, problems)) if !problems.is_empty() => reply_error(id, &settings_refused(problems.len()), &problems),
-            Ok((settings, _)) => match self.store.write_settings(&settings) {
+        let line = match current.changed(changes) {
+            Err(ChangeRefused::Unreadable(error)) => reply_error(id, &error, &[]),
+            Err(ChangeRefused::Problems(problems)) => reply_error(id, &settings_refused(problems.len()), &problems),
+            Ok(settings) => match self.store.write_settings(&settings) {
                 Err(error) => reply_error(id, &format!("settings.json could not be written: {error}"), &[]),
                 Ok(()) => {
                     self.slots.set_capacity(settings.file_phase_concurrency as usize);
                     let result = serde_json::to_value(&settings).unwrap_or(Value::Null);
                     self.parts.clients.send(client, reply_ok(id, result));
+                    if answers_open(&settings).is_none() {
+                        for slot in self.drives.values_mut() {
+                            slot.waits.take_if(|waits| waits.reason == ANSWERS_OPEN);
+                        }
+                    }
+                    self.push_waits();
                     self.grant_next();
                     self.present_discs_arrive(&settings);
                     return;

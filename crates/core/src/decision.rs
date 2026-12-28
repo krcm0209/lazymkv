@@ -4748,6 +4748,26 @@ mod tests {
             assert_eq!((&wanted_now.reviews[..], wanted_now.subtitles.in_doubt), (AMBIGUOUS, vec![2]));
         }
 
+        /// A file from before the questions has an entry for every track its job knew, and one from before the lists of
+        /// streams cannot say that another track is new. Nobody approved that one.
+        #[test]
+        fn a_track_that_a_file_from_before_does_not_know_is_asked_about() {
+            // One track too many, and the answers keep two of the three.
+            let movie = Movie::of_equal_subtitles(3);
+            let (today, nothing) = (todays_answers(), Overrides::default());
+            let first = movie.decided(&today, None, &nothing);
+            assert_eq!((kept_subtitle_streams(&first), &first.reviews[..]), (vec![2, 3], AMBIGUOUS));
+            let mut file = movie.stored(&first, &nothing, &Made { keep: None, ..made(&today, &[], &[]) });
+            file.titles[0].streams = None;
+            assert_eq!(subtitles_of(&movie, &file).len(), 3);
+            let again = movie.decided(&today, Some(&file), &nothing);
+            assert!(again.reviews.is_empty(), "{:?}", again.reviews);
+            file.titles[0].subtitles.retain(|entry| stream_of(&movie, &entry.signature) != 3);
+            let later = movie.decided(&today, Some(&file), &nothing);
+            assert_eq!(kept_subtitle_streams(&later), [2, 3]);
+            assert_eq!((&later.reviews[..], later.subtitles.in_doubt), (AMBIGUOUS, vec![3]));
+        }
+
         #[test]
         fn a_doubt_stays_open_for_a_kept_track_that_nobody_decided_on() {
             // One track too many, and the answers keep two of the three.
