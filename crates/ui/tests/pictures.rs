@@ -197,7 +197,7 @@ struct UnlitSign;
 impl Render for UnlitSign {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let skin = *cx.global::<Skin>();
-        window.set_rem_size(px(16.0 * skin.factor));
+        window.set_rem_size(px(16.0 * skin.factor()));
         let Rgb(red, green, blue) = skin.look.palette.black;
         div()
             .size_full()

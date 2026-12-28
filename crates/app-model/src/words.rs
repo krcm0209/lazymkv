@@ -10,6 +10,8 @@ pub const ONLY_WINDOWS: &str = "The lazymkv app runs on Windows only.";
 pub const PAGE_STATUS: &str = "Status";
 /// The title of the Help page.
 pub const PAGE_HELP: &str = "Help";
+/// What a screen reader says after the name of the button of the page that is shown.
+pub const CURRENT_PAGE: &str = "Current page";
 
 /// The icon's menu: show the window.
 pub const MENU_OPEN: &str = "Open lazymkv";

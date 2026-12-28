@@ -1,10 +1,12 @@
 //! The app's buttons.
 
 use gpui_kit::base::{Button, TestTextExt as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, FontWeight, InteractiveElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _,
     Styled as _, Text, Window, div, relative, transparent_black,
 };
+use lazymkv_app_model::words;
 
 use crate::skin::{Skin, color, rem};
 
@@ -91,7 +93,10 @@ pub fn button(
         .on_click(move |_, window, cx| on_click(window, cx))
         .child(face.child(shown));
     match kind {
-        ButtonKind::Nav { current } => button.aria_selected(current),
+        // Windows tells a screen reader "selected" only of tabs, lists and trees, so a button needs it in words.
+        ButtonKind::Nav { current } => {
+            button.aria_selected(current).when(current, |button| button.aria_description(words::CURRENT_PAGE))
+        }
         _ => button,
     }
 }

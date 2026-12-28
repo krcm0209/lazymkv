@@ -35,7 +35,8 @@ impl MainPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let this_window = window.window_handle();
         // A key that nothing else took, also while nothing has the focus. Below the two buttons at the top there is
-        // only text, so with a large text size the keyboard could not reach it otherwise.
+        // only text, so with a large text size the keyboard could not reach it otherwise. A later control that takes
+        // one of these keys, such as a list, must stop it itself (`cx.stop_propagation()`), or the page scrolls too.
         let scroll_keys = cx.observe_keystrokes(move |page, event, window, cx| {
             let free = event.action.is_none() && !event.keystroke.modifiers.modified();
             if free && window.window_handle() == this_window {
@@ -86,7 +87,9 @@ impl MainPage {
             })
         };
         let status = to_page("status", ButtonKind::Nav { current: self.page == Page::Status }, Page::Status);
-        let help = to_page("help", ButtonKind::Quiet, Page::Help);
+        // Help looks the same on its own page, but a screen reader is told of it as of the others.
+        let help = to_page("help", ButtonKind::Quiet, Page::Help)
+            .when(self.page == Page::Help, |help| help.aria_description(words::CURRENT_PAGE));
         div()
             .flex()
             .flex_none()
@@ -158,8 +161,8 @@ impl Render for MainPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let skin = *cx.global::<Skin>();
         // Before anything is laid out: every size on the page is in rems, so it grows with the text.
-        window.set_rem_size(px(16.0 * skin.factor));
-        let width = f32::from(window.viewport_size().width) / skin.factor;
+        window.set_rem_size(px(16.0 * skin.factor()));
+        let width = f32::from(window.viewport_size().width) / skin.factor();
         let side = (width * 0.025).clamp(14.0, 32.0);
         let palette = &skin.look.palette;
         let content = div()
@@ -181,7 +184,8 @@ impl Render for MainPage {
             .text_size(rem(18.0))
             .line_height(relative(1.45))
             .child(content);
-        // The kit's element around it scrolls to the control that gets the focus; on Windows it adds nothing else.
+        // The kit's element around it scrolls to the control that gets the focus. It also takes the mouse wheel and
+        // scrolls the page with it, in place of GPUI's own way. Despite its name nothing bounces on Windows.
         ScrollBounce::new("scroll", &self.scroll, page)
     }
 }
@@ -190,4 +194,45 @@ impl Render for MainPage {
 fn cards<const COUNT: usize>(narrow: bool, cards: [Stateful<Div>; COUNT]) -> Div {
     let row = div().flex().gap(rem(22.0));
     if narrow { row.flex_col().children(cards) } else { row.children(cards.map(|card| card.flex_1().min_w_0())) }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::base::Root;
+    use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext, size};
+    use lazymkv_app_model::colors::look;
+
+    use super::*;
+
+    /// The page in a small window with Windows' text size at 200%. Nothing in these tests draws it but GPUI itself,
+    /// which draws a test's window only once it is marked as changed.
+    fn open(cx: &mut TestAppContext) -> (Entity<MainPage>, VisualTestContext) {
+        cx.update(gpui_kit::init);
+        cx.update(crate::register).expect("GPUI takes the app's fonts");
+        cx.set_global(Skin::new(look(None), 200));
+        let mut page = None;
+        let window = cx.open_window(size(px(640.0), px(480.0)), |window, cx| {
+            let made = cx.new(|cx| MainPage::new(window, cx));
+            page = Some(made.clone());
+            Root::new(made, window, cx)
+        });
+        (page.expect("the window has the page"), VisualTestContext::from_window(window.into(), cx))
+    }
+
+    #[gpui_kit::test]
+    fn another_page_is_drawn_at_once(cx: &mut TestAppContext) {
+        let (page, mut cx) = open(cx);
+        assert!(cx.debug_bounds("sign").is_some());
+        page.update(&mut cx, |page, cx| page.show(Page::Help, cx));
+        assert!(cx.debug_bounds("sign").is_none());
+    }
+
+    #[gpui_kit::test]
+    fn a_scrolled_page_is_drawn_at_once(cx: &mut TestAppContext) {
+        let (page, mut cx) = open(cx);
+        let before = cx.debug_bounds("carpet").expect("the carpet");
+        page.update(&mut cx, |page, cx| page.scroll_by_key("end", px(32.0), cx));
+        let after = cx.debug_bounds("carpet").expect("the carpet");
+        assert!(after.top() < before.top(), "{before:?}, then {after:?}");
+    }
 }

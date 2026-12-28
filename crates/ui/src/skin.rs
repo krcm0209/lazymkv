@@ -40,8 +40,6 @@ const FONTS: [&[u8]; 6] = [
 pub struct Skin {
     /// The colors, and whether glow and carpet are drawn.
     pub look: Look,
-    /// What every size is multiplied by: Windows' text size times the app's own zoom.
-    pub factor: f32,
     text_percent: u32,
     zoom: Zoom,
 }
@@ -51,19 +49,17 @@ impl Global for Skin {}
 impl Skin {
     /// This look at Windows' text size in percent, with the app's own zoom at 100%.
     pub fn new(look: Look, text_percent: u32) -> Skin {
-        let zoom = Zoom::default();
-        Skin { look, factor: scale::factor(text_percent, zoom), text_percent, zoom }
+        Skin { look, text_percent, zoom: Zoom::default() }
+    }
+
+    /// What every size is multiplied by: Windows' text size times the app's own zoom.
+    pub fn factor(&self) -> f32 {
+        scale::factor(self.text_percent, self.zoom)
     }
 
     /// Takes over Windows' text size in percent, and keeps the app's own zoom.
     pub fn set_text_percent(&mut self, text_percent: u32) {
         self.text_percent = text_percent;
-        self.factor = scale::factor(self.text_percent, self.zoom);
-    }
-
-    fn set_zoom(&mut self, zoom: Zoom) {
-        self.zoom = zoom;
-        self.factor = scale::factor(self.text_percent, self.zoom);
     }
 }
 
@@ -91,7 +87,7 @@ pub fn register(cx: &mut App) -> gpui_kit::Result<()> {
 
 fn change_zoom(cx: &mut App, step: fn(Zoom) -> Zoom) {
     let skin = cx.global_mut::<Skin>();
-    skin.set_zoom(step(skin.zoom));
+    skin.zoom = step(skin.zoom);
 }
 
 /// A size in pixels at 100%, as a length that grows with the text: the page makes one rem 16 px times the factor.
@@ -112,12 +108,12 @@ mod tests {
     #[test]
     fn text_size_and_zoom_change_without_losing_each_other() {
         let mut skin = Skin::new(look(None), 150);
-        assert_eq!(skin.factor, 1.5);
-        skin.set_zoom(skin.zoom.larger().larger());
-        assert_eq!(skin.factor, 1.875); // 150% times 125%
+        assert_eq!(skin.factor(), 1.5);
+        skin.zoom = skin.zoom.larger().larger();
+        assert_eq!(skin.factor(), 1.875); // 150% times 125%
         skin.set_text_percent(100);
-        assert_eq!(skin.factor, 1.25);
-        skin.set_zoom(Zoom::default());
-        assert_eq!(skin.factor, 1.0);
+        assert_eq!(skin.factor(), 1.25);
+        skin.zoom = Zoom::default();
+        assert_eq!(skin.factor(), 1.0);
     }
 }

@@ -25,7 +25,7 @@ pub fn sign(small: &str, title: &str, lit: bool, skin: &Skin) -> Sign {
 
 impl RenderOnce for Sign {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
-        let width = f32::from(window.viewport_size().width) / self.skin.factor;
+        let width = f32::from(window.viewport_size().width) / self.skin.factor();
         self.drawn(width)
     }
 }
@@ -97,7 +97,7 @@ impl Sign {
             .when(lit && decorated, |tube| {
                 // GPUI's radius is the blur's deviation, which is half of what CSS calls the radius: here 26 px.
                 let glow = color(palette.pink).opacity(0.5);
-                tube.shadow(vec![BoxShadow::new(px(0.0), px(0.0), glow).blur_radius(px(13.0 * skin.factor))])
+                tube.shadow(vec![BoxShadow::new(px(0.0), px(0.0), glow).blur_radius(px(13.0 * skin.factor()))])
             })
             .child(inner_tube)
     }

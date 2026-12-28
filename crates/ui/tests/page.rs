@@ -61,8 +61,11 @@ fn sees(cx: &mut VisualTestContext, text: &str) -> bool {
     shown(cx).iter().any(|shown| shown.text() == text && shown.visible())
 }
 
-/// What a screen reader is given, in its order: each part's role, and its name or else its value.
-fn read(cx: &mut VisualTestContext) -> Vec<(String, String)> {
+/// A part of the page as a screen reader is given it: its role, its name or else its value, and its description.
+type Part = [String; 3];
+
+/// What a screen reader is given, in its order.
+fn read(cx: &mut VisualTestContext) -> Vec<Part> {
     cx.simulate_accessibility_activation();
     draw(cx);
     let tree = cx.update(|window, _| window.debug_a11y_tree_json()).expect("the tree a screen reader is given");
@@ -72,19 +75,25 @@ fn read(cx: &mut VisualTestContext) -> Vec<(String, String)> {
     parts
 }
 
-fn walk(nodes: &Value, id: &str, parts: &mut Vec<(String, String)>) {
+fn walk(nodes: &Value, id: &str, parts: &mut Vec<Part>) {
     let node = &nodes[id];
     let aria = &node["aria"];
     let role = aria["role"].as_str().expect("a role");
     let name = aria["label"].as_str().or(aria["value"].as_str()).unwrap_or_default();
-    parts.push((role.to_owned(), name.to_owned()));
+    let description = aria["description"].as_str().unwrap_or_default();
+    parts.push([role, name, description].map(str::to_owned));
     for child in node["children"].as_array().into_iter().flatten() {
         walk(nodes, child.as_str().expect("the id of a part"), parts);
     }
 }
 
 fn factor(cx: &mut VisualTestContext) -> f32 {
-    cx.update(|_, cx| cx.global::<Skin>().factor)
+    cx.update(|_, cx| cx.global::<Skin>().factor())
+}
+
+/// How high the first button is.
+fn height(cx: &mut VisualTestContext) -> f32 {
+    f32::from(controls(cx)[0].bounds().size.height)
 }
 
 #[gpui_kit::test]
@@ -113,9 +122,10 @@ fn nothing_is_cut_off_at_any_width(cx: &mut TestAppContext) {
             let bounds = control.bounds();
             assert!(control.label().is_some_and(|label| !label.is_empty()), "{at}: {control:?}");
             assert!(bounds.left() >= px(0.0) && bounds.right() <= px(width), "{at}: {control:?}");
-            // The face of 44 px with the 6 px of the focus ring's box over and under it.
-            let least = 56.0 * text_percent as f32 / 100.0;
-            assert!(bounds.size.height >= px(least - 0.5), "{at}: {control:?}");
+            // The face of 44 px, with 3 px of ring and 3 px of room over and under it. GPUI rounds each of these four
+            // to whole pixels of the screen, which are half a px here, so each can lose a quarter of one.
+            let least = 56.0 * text_percent as f32 / 100.0 - 4.0 * 0.25;
+            assert!(bounds.size.height >= px(least), "{at}: {control:?}");
         }
         for (index, control) in controls.iter().enumerate() {
             for other in &controls[index + 1..] {
@@ -186,9 +196,10 @@ fn the_keyboard_scrolls_the_page(cx: &mut TestAppContext) {
     assert!(!sees(&mut cx, words::PAGE_HELP));
     let carpet = cx.debug_bounds("carpet").expect("the carpet");
     assert!((f32::from(carpet.bottom()) - 480.0).abs() < 1.0, "{carpet:?}");
-    // A button that gets the focus comes back into view.
+    // A button that gets the focus comes back into view, all of it.
     press(&mut cx, "tab");
-    assert!(sees(&mut cx, words::PAGE_STATUS));
+    let bounds = focused(&mut cx).bounds();
+    assert!(bounds.top() > px(-0.5) && bounds.bottom() < px(480.5), "{bounds:?} is out of view");
     for _ in 0..12 {
         press(&mut cx, "pagedown");
         if sees(&mut cx, words::CARD_TEXT) {
@@ -204,34 +215,31 @@ fn the_keyboard_scrolls_the_page(cx: &mut TestAppContext) {
 fn a_screen_reader_gets_names_and_no_decoration(cx: &mut TestAppContext) {
     start(cx);
     let status = [
-        ("Window", ""), // the test's window has no title
-        ("Image", words::NAME),
-        ("Button", words::PAGE_STATUS),
-        ("Button", words::PAGE_HELP),
-        ("Label", words::SIGN_SMALL),
-        ("Heading", words::SIGN_TITLE),
-        ("Heading", words::CARD_HEADING),
-        ("Label", words::CARD_TEXT),
+        ["Window", "", ""], // the test's window has no title
+        ["Image", words::NAME, ""],
+        ["Button", words::PAGE_STATUS, words::CURRENT_PAGE],
+        ["Button", words::PAGE_HELP, ""],
+        ["Label", words::SIGN_SMALL, ""],
+        ["Heading", words::SIGN_TITLE, ""],
+        ["Heading", words::CARD_HEADING, ""],
+        ["Label", words::CARD_TEXT, ""],
     ];
     let help = [
-        ("Window", ""),
-        ("Image", words::NAME),
-        ("Button", words::PAGE_STATUS),
-        ("Button", words::PAGE_HELP),
-        ("Heading", words::PAGE_HELP),
-        ("Label", words::HELP_TEXT),
+        ["Window", "", ""],
+        ["Image", words::NAME, ""],
+        ["Button", words::PAGE_STATUS, ""],
+        ["Button", words::PAGE_HELP, words::CURRENT_PAGE],
+        ["Heading", words::PAGE_HELP, ""],
+        ["Label", words::HELP_TEXT, ""],
     ];
-    let owned = |parts: &[(&str, &str)]| -> Vec<(String, String)> {
-        parts.iter().map(|(role, name)| ((*role).to_owned(), (*name).to_owned())).collect()
-    };
     // In a contrast theme the name is letters and no picture, and is still told as one.
     for look in [look(None), theme::contrast_look()] {
         let mut cx = open(cx, 1280.0, 700.0, 100, look);
-        assert_eq!(read(&mut cx), owned(&status));
+        assert_eq!(read(&mut cx), status);
         press(&mut cx, "tab");
         press(&mut cx, "tab");
         press(&mut cx, "enter");
-        assert_eq!(read(&mut cx), owned(&help));
+        assert_eq!(read(&mut cx), help);
     }
 }
 
@@ -239,7 +247,6 @@ fn a_screen_reader_gets_names_and_no_decoration(cx: &mut TestAppContext) {
 fn ctrl_plus_and_minus_change_the_size(cx: &mut TestAppContext) {
     start(cx);
     let mut cx = open(cx, 1280.0, 700.0, 100, look(None));
-    let height = |cx: &mut VisualTestContext| f32::from(controls(cx)[0].bounds().size.height);
     let usual = height(&mut cx);
     press(&mut cx, "ctrl-=");
     press(&mut cx, "ctrl-=");
@@ -251,6 +258,18 @@ fn ctrl_plus_and_minus_change_the_size(cx: &mut TestAppContext) {
     assert_eq!(factor(&mut cx), 1.1);
     press(&mut cx, "ctrl--");
     assert_eq!(factor(&mut cx), 1.0);
+}
+
+/// Neither `press` nor `draw` is used after the change, since both draw the page whether it was marked as changed or
+/// not. GPUI draws a test's window by itself only when it was.
+#[gpui_kit::test]
+fn a_new_text_size_is_drawn_at_once(cx: &mut TestAppContext) {
+    start(cx);
+    let mut cx = open(cx, 1280.0, 700.0, 100, look(None));
+    let usual = height(&mut cx);
+    cx.update(|_, cx| cx.global_mut::<Skin>().set_text_percent(200));
+    let now = height(&mut cx);
+    assert!((now / usual - 2.0).abs() < 0.03, "{usual}, then {now}");
 }
 
 /// That the sign has no glow is tested beside it, in `src/parts/sign.rs`.
