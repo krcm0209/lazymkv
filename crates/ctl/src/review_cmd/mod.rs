@@ -10,7 +10,6 @@ mod episodes;
 mod guided;
 mod identity;
 mod one_line;
-mod peer;
 #[cfg(test)]
 mod tests;
 
@@ -25,14 +24,14 @@ use lazymkv_dev::Args;
 use serde_json::json;
 
 use crate::engine_cmds::{ENGINE_COMMANDS, print_json};
+use crate::peer::Peer;
 use crate::{argument_error, Env};
 
 pub(crate) use discard::discard;
 use one_line::approval;
-use peer::Peer;
 
 /// The line that ends a review nothing came of: the owner said "not yet", or the input ended.
-const NOTHING_CHANGED: &str = "Nothing was changed.";
+pub(crate) const NOTHING_CHANGED: &str = "Nothing was changed.";
 /// The line after the engine's `ok` to the answers (ruling T32-R6): it says how to watch the job, and does not wait for
 /// the remux.
 const ACCEPTED: &str = "Accepted. The job is queued to file; watch it with: lazymkvctl watch";
@@ -86,7 +85,7 @@ const CUT_NAME: &str =
 const UNREADABLE_DOCUMENT: &str = "lazymkvctl: the engine's review document is not one this version of lazymkvctl reads";
 /// The message of exit 4 for a line of the engine that is not a message; serde's text is left out, since it can quote
 /// the line, which can hold the owner's subtitle lines.
-const UNREADABLE_REPLY: &str = "the engine's reply could not be read";
+pub(crate) const UNREADABLE_REPLY: &str = "the engine's reply could not be read";
 
 /// What the words after `review` ask for.
 struct Options {

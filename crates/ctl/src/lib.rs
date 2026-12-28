@@ -9,9 +9,11 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 mod engine_cmds;
+mod keep_cmd;
 pub mod licenses;
 pub mod menu_remove;
 pub mod models;
+mod peer;
 mod review_cmd;
 mod share_login;
 
@@ -31,7 +33,8 @@ pub struct Env<'a> {
     pub out: &'a mut dyn Write,
     /// Standard error.
     pub err: &'a mut dyn Write,
-    /// Whether standard input is a terminal: only then does `review` ask its questions (phase 3 design, part 6.3).
+    /// Whether standard input is a terminal: only then do `review` (phase 3 design, part 6.3) and `keep ask` ask their
+    /// questions.
     pub interactive: bool,
 }
 
@@ -127,6 +130,9 @@ pub fn run_with(argv: &[String], env: Env, vault: Option<Vault>, removal: Option
     }
     if name == "discard" {
         return review_cmd::discard(argv, env);
+    }
+    if name == "keep" {
+        return keep_cmd::run(argv, env);
     }
     if engine_cmds::ENGINE_COMMANDS.iter().any(|(command, _)| command == name) {
         return engine_cmds::run(argv, env);

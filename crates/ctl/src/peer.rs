@@ -1,23 +1,28 @@
+//! One connection to the engine for a command that asks it more than one thing, or reads its snapshot: `review`,
+//! `discard` and `keep`.
+
 use std::io::{BufRead, Write};
 
-use lazymkv_core::ipc::{read_reply, Envelope, Reply, PROTOCOL_VERSION};
+use lazymkv_core::ipc::{read_reply, Envelope, Reply, Snapshot, PROTOCOL_VERSION};
 use lazymkv_core::settings::SettingsProblem;
 use lazymkv_platform::IpcStream;
 use serde_json::Value;
 
 use crate::engine_cmds::{open, print_refusal, CLOSED};
+use crate::review_cmd::UNREADABLE_REPLY;
 
-use super::UNREADABLE_REPLY;
+/// The message of exit 4 for a snapshot that does not read, as from a later engine; serde's text is left out.
+const UNREADABLE_SNAPSHOT: &str = "lazymkvctl: the engine's snapshot is not one this version of lazymkvctl reads";
 
 /// The connection to the engine, and the id of the next request.
-pub(super) struct Peer {
+pub(crate) struct Peer {
     reader: Box<dyn BufRead + Send>,
     writer: Box<dyn Write + Send>,
     next_id: u64,
 }
 
 /// Why a request got no `ok`.
-pub(super) enum Failure {
+pub(crate) enum Failure {
     /// The connection closed, or a line could not be read: exit 4, with this text on standard error.
     Gone(String),
     /// The engine answered `error`: exit 1.
@@ -26,7 +31,7 @@ pub(super) enum Failure {
 
 impl Failure {
     /// Prints the failure on `err` as `engine_cmds` does and returns its exit code.
-    pub(super) fn report(self, err: &mut dyn Write) -> i32 {
+    pub(crate) fn report(self, err: &mut dyn Write) -> i32 {
         match self {
             Failure::Gone(message) => {
                 let _ = writeln!(err, "{message}");
@@ -42,14 +47,14 @@ impl Failure {
 
 impl Peer {
     /// Connects; Err is the message of exit 4 when there is no engine to reach.
-    pub(super) fn connect(connector: Option<&dyn lazymkv_platform::IpcConnector>) -> Result<Peer, &'static str> {
+    pub(crate) fn connect(connector: Option<&dyn lazymkv_platform::IpcConnector>) -> Result<Peer, &'static str> {
         let IpcStream { reader, writer } = open(connector)?;
         Ok(Peer { reader, writer, next_id: 1 })
     }
 
     /// Sends one request and returns the `result` of the engine's `ok` to it. Every other line is skipped: a push, and
     /// the reply to any other id.
-    pub(super) fn ask(&mut self, kind: &str, payload: Value) -> Result<Value, Failure> {
+    pub(crate) fn ask(&mut self, kind: &str, payload: Value) -> Result<Value, Failure> {
         let id = self.next_id;
         self.next_id += 1;
         let envelope = Envelope { v: PROTOCOL_VERSION, kind: kind.to_string(), id: Some(id), payload };
@@ -63,21 +68,38 @@ impl Peer {
             return Err(Failure::Gone(CLOSED.to_string()));
         }
         loop {
-            let mut line = String::new();
-            match self.reader.read_line(&mut line) {
-                Ok(0) => return Err(Failure::Gone(CLOSED.to_string())),
-                Ok(_) => {}
-                Err(error) => return Err(Failure::Gone(format!("lazymkvctl: {error}"))),
-            }
-            match read_reply(line.trim_end()) {
-                Err(message) => return Err(Failure::Gone(format!("lazymkvctl: {}", unreadable(&message)))),
-                Ok(Reply::Ok { id: Some(answered), result }) if answered == id => return Ok(result),
-                Ok(Reply::Error { id: Some(answered), message, problems }) if answered == id => {
+            match self.read()? {
+                Reply::Ok { id: Some(answered), result } if answered == id => return Ok(result),
+                Reply::Error { id: Some(answered), message, problems } if answered == id => {
                     return Err(Failure::Refused { message, problems });
                 }
-                Ok(_) => {}
+                _ => {}
             }
         }
+    }
+
+    /// The snapshot every connection starts with (design part 9.3). A line before it is skipped.
+    pub(crate) fn snapshot(&mut self) -> Result<Snapshot, Failure> {
+        loop {
+            match self.read()? {
+                Reply::Push(envelope) if envelope.kind == "snapshot" => {
+                    let snapshot = serde_json::from_value(envelope.payload);
+                    return snapshot.map_err(|_| Failure::Gone(UNREADABLE_SNAPSHOT.to_string()));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The engine's next line; Err when the connection closed or the line cannot be read.
+    fn read(&mut self) -> Result<Reply, Failure> {
+        let mut line = String::new();
+        match self.reader.read_line(&mut line) {
+            Ok(0) => return Err(Failure::Gone(CLOSED.to_string())),
+            Ok(_) => {}
+            Err(error) => return Err(Failure::Gone(format!("lazymkvctl: {error}"))),
+        }
+        read_reply(line.trim_end()).map_err(|message| Failure::Gone(format!("lazymkvctl: {}", unreadable(&message))))
     }
 }
 
