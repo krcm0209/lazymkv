@@ -435,7 +435,7 @@ fn raw(handle: &OwnedHandle) -> HANDLE {
 }
 
 /// A new manual-reset event, not set.
-fn manual_event() -> io::Result<OwnedHandle> {
+pub(super) fn manual_event() -> io::Result<OwnedHandle> {
     // SAFETY: the attributes and the name may be null, for a default descriptor, a handle no child inherits and an
     // unnamed event.
     let event = unsafe { CreateEventW(null(), 1, 0, null()) };
@@ -460,7 +460,7 @@ fn is_set(event: HANDLE) -> bool {
 }
 
 /// Waits without end until one of `handles` is set: `WAIT_OBJECT_0` plus the lowest index set, or `WAIT_FAILED`.
-fn wait_any(handles: &[HANDLE]) -> WAIT_EVENT {
+pub(super) fn wait_any(handles: &[HANDLE]) -> WAIT_EVENT {
     // SAFETY: the array holds `handles.len()` open handles and outlives the call.
     unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, INFINITE) }
 }

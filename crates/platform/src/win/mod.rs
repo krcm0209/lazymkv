@@ -5,54 +5,79 @@
 //! Compiled only on Windows.
 
 use std::ffi::{c_void, OsStr};
+use std::io;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::ptr::null_mut;
+use std::sync::Arc;
+use std::thread::JoinHandle;
 
-use windows_sys::Win32::Foundation::{GetLastError, LocalFree, ERROR_SUCCESS};
+use windows_sys::Win32::Foundation::{GetLastError, LocalFree, ERROR_SUCCESS, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Diagnostics::Debug::{GetErrorMode, SetErrorMode, SEM_FAILCRITICALERRORS};
 use windows_sys::Win32::System::Registry::{
     RegGetValueW, HKEY, HKEY_LOCAL_MACHINE, REG_ROUTINE_FLAGS, RRF_NOEXPAND, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY,
 };
+use windows_sys::Win32::System::Threading::SetEvent;
+use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
+
+use pipe::{manual_event, wait_any};
 
 mod awake;
 mod client;
 mod console;
 mod container;
 mod creds;
+mod dialogs;
 mod drives;
 mod eject;
 mod files;
 mod folder;
 mod host;
+mod instance;
 mod job;
+mod links;
+mod look;
 mod mutex;
 mod pipe;
 mod shares;
+mod task_service;
+mod tasks;
 mod token;
+mod top_bar;
+mod tray;
 mod user_start;
+mod window;
 
 pub use awake::WinKeepAwake;
 pub use client::PipeConnector;
 pub use console::{hide_console_window, on_console_stop, set_input_echo};
 pub(crate) use container::{add_folder_entry, container_sid, folder_entry_present};
 pub use creds::CredentialStore;
+pub use dialogs::{ask, tell};
 pub use drives::WinDrives;
 pub use eject::WinEjector;
 pub(crate) use files::{mark_sparse, move_no_replace, move_replacing};
-pub use folder::{program_data, protect_data_folder, set_windows_folder_variables};
+pub use folder::{program_data, protect_app_folder, protect_data_folder, set_windows_folder_variables};
 pub(crate) use folder::profile_folder;
 pub use host::WinHost;
+pub use instance::{prepare_process, raise_self, signal_app, AppInstance, InstanceRefusal, Raise};
 pub use job::JobProcessGuard;
+pub use links::open_link;
+pub use look::{system_look, TextSizeWatch};
 pub use mutex::{EngineMutex, MutexRefusal};
 pub use pipe::PipeServer;
 pub use shares::share_connector;
+pub use tasks::SchTasks;
 pub use token::own_token;
+pub use top_bar::complete_top_bar;
+pub use tray::WinTray;
 pub use user_start::DesktopStarter;
+pub use window::{open_window_menu, restore_window};
 pub(crate) use token::{elevation_type, linked_token, own_session, sid_string, token_of_process, Descriptor};
 #[cfg(test)]
 pub(crate) use host::{owned, set_medium_integrity};
 #[cfg(test)]
-pub(crate) use token::{read_descriptor, read_handle, read_path, AclEntry};
+pub(crate) use token::{read_descriptor, read_handle, read_path, AclEntry, ReadBack};
 
 /// winnt.h's `MAXIMUM_ALLOWED`: an access check returns every right granted (design part 3.6). Def: T3-7. Use: T3-7.
 pub(crate) const MAXIMUM_ALLOWED: u32 = 0x0200_0000;
@@ -66,6 +91,16 @@ pub(crate) const SE_GROUP_INTEGRITY: u32 = 0x20;
 pub fn fail_critical_errors() {
     // SAFETY: both calls take and return flags only.
     unsafe { SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS) };
+}
+
+/// Lets every other program bring a window to the front, until the user's next input. Windows takes this only from a
+/// program that may do so itself, such as the one that has the front or one that it started. So this is called right
+/// before another program is to show a window that the user asked for here. A refusal is no error: the other program's
+/// button in the taskbar then blinks.
+/// Def: the desktop app's shell, task 10. Use: `signal_app`, `open_link`, and the start that hands over to the task.
+pub fn pass_front_on() {
+    // SAFETY: the call takes a number, here the one that stands for every process.
+    unsafe { AllowSetForegroundWindow(ASFW_ANY) };
 }
 
 /// `text` as UTF-16 code units with a terminating NUL, for the wide-string arguments of Win32 calls (design part
@@ -99,6 +134,42 @@ impl Drop for LocalMemory {
         // here.
         unsafe { LocalFree(self.0) };
     }
+}
+
+/// A thread that waits for events until this value drops, which ends the thread and joins it. So the value must not be
+/// dropped on that thread. Def: the desktop app's shell, task 4. Use: `AppInstance`, `TextSizeWatch`.
+pub(crate) struct Listener {
+    /// The event that asks the thread to end.
+    stop: Arc<OwnedHandle>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Listener {
+    /// Starts `run` on a thread called `name`. `run` gets the event that asks it to end, and waits for its own events
+    /// with `came`, which knows both.
+    pub(crate) fn start(name: &str, run: impl FnOnce(&OwnedHandle) + Send + 'static) -> io::Result<Listener> {
+        let stop = Arc::new(manual_event()?);
+        let seen = Arc::clone(&stop);
+        let thread = std::thread::Builder::new().name(name.into()).spawn(move || run(&seen))?;
+        Ok(Listener { stop, thread: Some(thread) })
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        // SAFETY: `stop` is this value's own open event.
+        unsafe { SetEvent(self.stop.as_raw_handle()) };
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Waits for `event` on a `Listener`'s thread: true once it is set; false once `stop` is, also when both are, and when
+/// Windows refuses the wait, so that the thread ends then instead of running in circles.
+/// Def: the desktop app's shell, task 4. Use: `AppInstance`, `TextSizeWatch`.
+pub(crate) fn came(stop: &OwnedHandle, event: &OwnedHandle) -> bool {
+    wait_any(&[stop.as_raw_handle(), event.as_raw_handle()]) == WAIT_OBJECT_0 + 1
 }
 
 /// The string value `value` of the key `key` below the predefined root `root`, as UTF-16 units up to its first NUL,

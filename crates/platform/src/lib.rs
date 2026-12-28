@@ -39,6 +39,34 @@ pub mod eject;
 /// Windows calls. Def: T3-16. Use: T3-16.
 pub mod drives;
 
+/// The icon beside the clock (the desktop app's design, parts 4, 6 and 10): what it shows, what comes back from it, and
+/// the parts that need no Windows call, compiled and tested on every system. `win::WinTray` makes the Windows calls.
+/// Def: the desktop app's shell, task 3. Use: the same, task 9.
+pub mod tray;
+pub use tray::{Tray, TrayEvent, TrayIcon, TrayIcons, TrayMessage, TrayView, TrayWords};
+
+/// The look of Windows that the desktop app follows (its design, part 5.2): the colors of a contrast theme and the size
+/// of text. `win::system_look` and `win::TextSizeWatch` read them. Def: the desktop app's shell, task 4. Use: the
+/// app's model, and the same, task 9.
+pub mod look;
+
+/// What the desktop app's window needs beside GPUI, since the app draws its top bar itself (its design, part 5.2): the
+/// parts that need no Windows call, compiled and tested on every system. `win::top_bar` makes the Windows calls.
+/// Def: the desktop app's shell, task 10b. Use: the same.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod top_bar;
+
+/// Which web addresses the desktop app opens. `win::open_link` opens them. Def: the desktop app's shell, task 4. Use:
+/// the same, task 9.
+pub mod links;
+
+/// The app's two tasks in Task Scheduler (its design, part 7.1; Ruling SH-R13): what is written into them, the order of
+/// the steps that make, remove and start them, and the check of the programs they start, compiled and tested on every
+/// system. `win::SchTasks` does it with Task Scheduler's own interface and Windows' schtasks.exe. Def: the desktop
+/// app's shell, task 5. Use: the same, task 9.
+pub mod tasks;
+pub use tasks::{RunError, TaskKind, TaskSet, TaskSpec};
+
 /// The command line and the environment block of a Windows process start, compiled and tested on every system (SC-2).
 /// `win::user_start` passes them to `CreateProcessW`. Def: the engine step's task 3.
 pub mod cmdline;
@@ -526,13 +554,19 @@ pub trait IpcConnector {
     fn connect(&self) -> Result<IpcStream, ConnectError>;
 }
 
-/// Registers the engine to start at sign-in (spec 4.3, design part 4.2). Declared only in this pull request; the
-/// Windows implementation is phase 5's. Def: T8. Use: phase 5.
+/// The tasks that start the engine at sign-in and the desktop app with raised rights (spec 4.3, design part 4.2; the
+/// desktop app's design, part 7.1). `win::SchTasks` is the real one, `fakes::FakeAutostart` keeps what it was asked.
+/// The texts of its errors are technical details; the app puts its own sentence before them.
+/// Def: T8; the desktop app's shell, task 5. Use: the same, task 9.
 pub trait Autostart {
-    /// Registers the engine to start at sign-in.
+    /// Registers the tasks, in place of those that are there, which needs raised rights. Each one is removed first, so
+    /// after an error one may be missing until the next installation.
     fn install(&self) -> Result<(), String>;
-    /// Removes the registration.
+    /// Removes the tasks, which needs raised rights. Ok also when they are not there.
     fn remove(&self) -> Result<(), String>;
+    /// Starts the task `kind` now. The app's any program of the user may start; the engine's needs raised rights, and
+    /// `Failed` comes without them. Ok says that the start was accepted, not that the program runs.
+    fn run(&self, kind: TaskKind) -> Result<(), RunError>;
 }
 
 /// What the engine asks of the machine it runs on (spec 4.3, design part 4.2): the clock, the calendar date and the

@@ -38,12 +38,15 @@ name: Release
 # It runs on a pull request that changes packaging/, the crates, the workspace manifests and lock, the toolchain pin,
 # .cargo/, the licence, this workflow or one of the three it calls, by hand, and for a v* tag (T6-R10, widened by the
 # review of pull request #21 (X5)): assemble.ps1 and smoke.ps1 depend on what the programs print and do, so a change
-# in the crates can break the release and would otherwise first show on a tag push.
+# in the crates can break the release and would otherwise first show on a tag push. A change of the desktop app alone,
+# crates/ui and crates/app-model, does not run it: the release holds nothing of the app yet. The pull request that puts
+# the app into the release takes these two exceptions out again.
 # No step writes an event value into a script; values reach scripts through env.
 
 on:
   pull_request:
-    paths: ['packaging/**', 'crates/**', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/**', 'LICENSE',
+    paths: ['packaging/**', 'crates/**', '!crates/ui/**', '!crates/app-model/**',
+            'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/**', 'LICENSE',
             '.github/workflows/release.yml', '.github/workflows/ffmpeg.yml', '.github/workflows/menu-runtime.yml',
             '.github/workflows/mkvmerge-libraries.yml']
   workflow_dispatch:

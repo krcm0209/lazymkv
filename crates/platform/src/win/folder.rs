@@ -38,7 +38,7 @@ const PROFILE_LIST_KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Pr
 /// the environment.
 const SYSTEM_DRIVE: &str = "%SystemDrive%";
 /// The two variables that name the Windows folder.
-const WINDOWS_FOLDER: [&str; 2] = ["SystemRoot", "windir"];
+pub(super) const WINDOWS_FOLDER: [&str; 2] = ["SystemRoot", "windir"];
 
 /// Makes `path` the engine's data folder (design part 3.5, MISS-ARCH-18; Rulings W6, T3-3-a to T3-3-c). An absent
 /// folder is created owned by Administrators. A link, a junction, a file, or a folder owned by any account but
@@ -50,6 +50,18 @@ const WINDOWS_FOLDER: [&str; 2] = ["SystemRoot", "windir"];
 /// `reader_sid` is the owner's account, the engine's own token user. Err is a sentence for standard error, with SIDs,
 /// never account names. Def: T3-3. Use: T3-23.
 pub fn protect_data_folder(path: &Path, reader_sid: &str) -> Result<(), String> {
+    protect_folder(path, reader_sid, "the engine")
+}
+
+/// `protect_data_folder` for the small folder the desktop app has of its own, so that a refusal says that the app will
+/// not use it (Ruling SH-E32). `reader_sid` is the app's own token user.
+/// Def: the desktop app's shell, task 9. Use: the same.
+pub fn protect_app_folder(path: &Path, reader_sid: &str) -> Result<(), String> {
+    protect_folder(path, reader_sid, "the app")
+}
+
+/// Both of them. `whose` is the program that the folder is for, as the refusals name it.
+fn protect_folder(path: &Path, reader_sid: &str, whose: &str) -> Result<(), String> {
     let unreadable = |error: io::Error| format!("{} could not be read: {error}", path.display());
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
@@ -70,7 +82,7 @@ pub fn protect_data_folder(path: &Path, reader_sid: &str) -> Result<(), String> 
     // change.
     if !is_real_folder(&metadata) {
         return Err(format!(
-            "{} is a link, a junction or a file, not a folder; the engine will not use it (design part 3.5)",
+            "{} is a link, a junction or a file, not a folder; {whose} will not use it (design part 3.5)",
             path.display()
         ));
     }
@@ -78,14 +90,14 @@ pub fn protect_data_folder(path: &Path, reader_sid: &str) -> Result<(), String> 
     let owner = owner_of(path).map_err(|error| format!("{}'s owner could not be read: {error}", path.display()))?;
     if !owner_allowed(&owner) {
         return Err(format!(
-            "{} is owned by {owner}, neither Administrators nor SYSTEM; the engine will not use it (design part 3.5)",
+            "{} is owned by {owner}, neither Administrators nor SYSTEM; {whose} will not use it (design part 3.5)",
             path.display()
         ));
     }
     // Rulings T3-3-b and T3-3-c, widened to every entry below (review round 1 of pull request 3 (V3)): the set would
     // follow a link below, and an entry another account owns could change its own list after the set, so either is
     // refused here, before any change.
-    check_below(path)?;
+    check_below(path, whose)?;
     set_list(path, reader_sid).map_err(|error| format!("{}'s access list could not be set: {error}", path.display()))
 }
 
@@ -104,8 +116,9 @@ pub(super) fn is_real_folder(metadata: &Metadata) -> bool {
 /// account but Administrators or SYSTEM (design part 3.5; review round 1 of pull request 3 (V3)). The walk reads each
 /// entry with `symlink_metadata`, so it never follows a link and never descends into one. An entry or a folder that
 /// cannot be read, or whose owner cannot be read, refuses the folder too, so an entry whose list excludes
-/// Administrators is refused. Err is a sentence for standard error naming the entry, with SIDs only.
-fn check_below(folder: &Path) -> Result<(), String> {
+/// Administrators is refused. Err is a sentence for standard error naming the entry and `whose` folder it is, with SIDs
+/// only.
+fn check_below(folder: &Path, whose: &str) -> Result<(), String> {
     let unreadable = |path: &Path, error: io::Error| format!("{} could not be read: {error}", path.display());
     let mut folders = vec![folder.to_path_buf()];
     while let Some(listed) = folders.pop() {
@@ -114,7 +127,7 @@ fn check_below(folder: &Path) -> Result<(), String> {
             let metadata = fs::symlink_metadata(&entry).map_err(|error| unreadable(&entry, error))?;
             if is_link(&metadata) {
                 return Err(format!(
-                    "{} is a link or a junction; the engine will not use the data folder {} (design part 3.5)",
+                    "{} is a link or a junction; {whose} will not use the data folder {} (design part 3.5)",
                     entry.display(),
                     folder.display()
                 ));
@@ -123,7 +136,7 @@ fn check_below(folder: &Path) -> Result<(), String> {
                 owner_of(&entry).map_err(|error| format!("{}'s owner could not be read: {error}", entry.display()))?;
             if !owner_allowed(&owner) {
                 return Err(format!(
-                    "{} is owned by {owner}, neither Administrators nor SYSTEM; the engine will not use the data \
+                    "{} is owned by {owner}, neither Administrators nor SYSTEM; {whose} will not use the data \
                      folder {} (design part 3.5)",
                     entry.display(),
                     folder.display()
@@ -193,7 +206,8 @@ fn system_drive() -> Option<Vec<u16>> {
 /// Windows, COM and other programs look for parts of Windows below the folder these two name. Should Windows name
 /// none, both are removed, since a foreign folder is worse than none. What this process starts afterwards inherits the
 /// two (`security::child_environment`). A program with raised rights should call it first, before another thread or a
-/// Windows call can read a foreign value. Use: `native::run_with`.
+/// Windows call can read a foreign value. Use: `native::run_with`; the desktop app's shell,
+/// task 4.
 pub fn set_windows_folder_variables() {
     let folder = windows_folder().map(|folder| OsString::from_wide(&folder));
     for name in WINDOWS_FOLDER {
@@ -205,8 +219,9 @@ pub fn set_windows_folder_variables() {
 }
 
 /// The Windows folder, such as `C:\Windows`, as UTF-16 units, from Windows itself and not from the environment; None
-/// when it cannot be read. Def: T3-3. Use: T3-3, `set_windows_folder_variables`.
-fn windows_folder() -> Option<Vec<u16>> {
+/// when it cannot be read. Def: T3-3. Use: T3-3, `set_windows_folder_variables`; the desktop app's shell, tasks 4 and
+/// 5.
+pub(super) fn windows_folder() -> Option<Vec<u16>> {
     // SAFETY: with no buffer and a size of 0, the call writes nothing and returns the size it needs, NUL included.
     let needed = unsafe { GetSystemWindowsDirectoryW(null_mut(), 0) };
     if needed == 0 {
@@ -411,6 +426,39 @@ mod tests {
             ))
         );
         assert!(read_path(&path).unwrap() == before, "a refused folder keeps its owner and list");
+    }
+
+    /// The app's folder is protected as the engine's is, and each refusal names the program it is for.
+    #[test]
+    fn the_apps_folder_gets_the_same_list_and_is_refused_for_the_app() {
+        let own = own_token().unwrap();
+        let dir = Scratch::new("folder-app");
+        let path = dir.0.join("app");
+        protect_app_folder(&path, &own.user_sid).unwrap();
+        let read = read_path(&path).unwrap();
+        assert_eq!((read.owner.as_str(), read.protected), (ADMINISTRATORS_SID, true));
+        assert_eq!(read.entries, folder_entries(&own.user_sid));
+        let kept = path.join("kept");
+        fs::write(&kept, "").unwrap();
+        for (refused, end) in [
+            (&kept, format!("will not use the data folder {} (design part 3.5)", path.display())),
+            (&path, "will not use it (design part 3.5)".to_string()),
+        ] {
+            set_owner(refused, &own.user_sid);
+            let reason = format!(
+                "{} is owned by {}, neither Administrators nor SYSTEM; the app {end}",
+                refused.display(),
+                own.user_sid
+            );
+            assert_eq!(protect_app_folder(&path, &own.user_sid), Err(reason));
+        }
+        let file = dir.0.join("file");
+        fs::write(&file, "").unwrap();
+        let reason = format!(
+            "{} is a link, a junction or a file, not a folder; the app will not use it (design part 3.5)",
+            file.display()
+        );
+        assert_eq!(protect_app_folder(&file, &own.user_sid), Err(reason));
     }
 
     #[test]

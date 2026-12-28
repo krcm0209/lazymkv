@@ -1,0 +1,11 @@
+[package]
+name = "lazymkv-app-model"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+# First used by the desktop app's third pull request; named now so that the frozen lock moves once.
+lazymkv-core = { path = "../core" }
+# The token's facts, which decide how the app starts.
+lazymkv-platform = { path = "../platform" }
