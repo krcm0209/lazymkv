@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 
 use lazymkv_core::disc::Disc;
 use lazymkv_core::lookup::discdb::DiscDbMedia;
-use lazymkv_core::lookup::name::fold_name;
 use lazymkv_core::lookup::LookupInputs;
 use lazymkv_core::plan::{plan, Plan, PlanInputs};
 use lazymkv_core::settings::Settings;
@@ -123,12 +122,6 @@ fn read_all<T>(
         }
     }
     Ok((discs, left_out))
-}
-
-/// A name's letters and digits only, lower-case: spec 8.1's folding with the spaces out too, so that `Spider-Man` and
-/// `Spider Man` are one name.
-fn letters(name: &str) -> String {
-    fold_name(name).replace(' ', "")
 }
 
 /// The plan lazymkv makes of a disc today: default settings, no library, nothing remembered or answered.

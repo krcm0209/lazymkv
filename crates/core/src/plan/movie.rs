@@ -18,6 +18,7 @@ use crate::keep::{Answers, Cuts, KeepOrLeave, Languages};
 use crate::lang::{is_english, language_name, Wanted, ISO639};
 use crate::lookup::discdb::DiscDbRecord;
 use crate::lookup::within;
+use crate::plan::guards::letters_and_digits;
 use crate::review::{sorted_unique, Note, Noted, ReviewReason};
 use crate::settings::Settings;
 
@@ -511,11 +512,16 @@ const EDITION_TRIM: &str = "()[]-:,\u{2013}\u{2014}";
 /// The edition an item title names beyond the media title (8.4 "Edition names come from TheDiscDB's title for the item"):
 /// the item title with the media title's first whole-word occurrence (ignoring ASCII case) removed, then `EDITION_TRIM`
 /// and spaces trimmed from both ends; an item title that does not contain the media title is the edition whole. None when
-/// nothing is left, or when there is no media title (the pinned form), since the film's own title cannot be told from an
-/// edition there.
+/// nothing is left, when the two titles have the same letters and digits (`letters_and_digits`: the film's own title
+/// with other spaces or punctuation), or when there is no media title (the pinned form), since the film's own title
+/// cannot be told from an edition there.
 fn item_edition(item_title: &str, media_title: Option<&str>) -> Option<String> {
     let media = media_title.map(str::trim).filter(|media| !media.is_empty())?;
     let item = item_title.trim();
+    let name = letters_and_digits(item);
+    if !name.is_empty() && name == letters_and_digits(media) {
+        return None;
+    }
     let rest = match find_word_ignoring_ascii_case(item, media) {
         Some(at) => format!("{}{}", &item[..at], &item[at + media.len()..]),
         None => item.to_string(),
@@ -1828,6 +1834,13 @@ mod tests {
         assert_eq!(item_edition("Filmmaker's Cut", Some("Film")), Some("Filmmaker's Cut".to_string()));
         assert_eq!(item_edition("Knowing", None), None);
         assert_eq!(item_edition("Knowing", Some("  ")), None);
+    }
+
+    #[test]
+    fn an_item_title_that_differs_from_the_films_in_punctuation_only_names_no_edition() {
+        assert_eq!(item_edition("Spider Man", Some("Spider-Man")), None);
+        assert_eq!(item_edition("Film: Part One", Some("Film - Part One")), None);
+        assert_eq!(item_edition("Film (Director's Cut)", Some("Film")), Some("Director's Cut".to_string()));
     }
 
     #[test]

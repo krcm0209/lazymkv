@@ -9,13 +9,14 @@ use lazymkv_core::disc::disc;
 use lazymkv_core::lookup::discdb::{match_titles, parse_dischash, DiscDbMedia};
 use lazymkv_core::lookup::tmdb::{parse_tv, TmdbRecord};
 use lazymkv_core::lookup::LookupInputs;
+use lazymkv_core::plan::guards::letters_and_digits;
 use lazymkv_core::plan::tv::fits;
 use lazymkv_core::plan::PlannedRole;
 use lazymkv_core::recording::text_mode;
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::robot::parse;
 
-use super::{asks_nothing, letters, plan_today, read_all};
+use super::{asks_nothing, plan_today, read_all};
 use crate::cmd::episode_order::Skipped;
 
 /// How far off a length may be before a candidate length rule holds the disc, in percent.
@@ -44,16 +45,16 @@ pub enum NameVerdict {
     Unknown,
 }
 
-/// The verdict on `name` for a title numbered `numbers`. Names are compared by their letters and digits (`letters`). A
-/// title of several episodes is read name by name when a slash parts it into as many names, as TheDiscDB writes them;
-/// else its one name is any of its episodes' own, or nobody's.
+/// The verdict on `name` for a title numbered `numbers`. Names are compared by their letters and digits
+/// (`letters_and_digits`). A title of several episodes is read name by name when a slash parts it into as many names,
+/// as TheDiscDB writes them; else its one name is any of its episodes' own, or nobody's.
 pub fn name_verdict(name: Option<&str>, numbers: &[u32], listed: &[Listed]) -> NameVerdict {
-    let Some(name) = name.filter(|name| !letters(name).is_empty()) else {
+    let Some(name) = name.filter(|name| !letters_and_digits(name).is_empty()) else {
         return NameVerdict::Unknown;
     };
     let numbers_named = |name: &str| -> Vec<u32> {
-        let wanted = letters(name);
-        let same = |episode: &&Listed| episode.name.as_deref().is_some_and(|name| letters(name) == wanted);
+        let wanted = letters_and_digits(name);
+        let same = |episode: &&Listed| episode.name.as_deref().is_some_and(|name| letters_and_digits(name) == wanted);
         listed.iter().filter(same).map(|episode| episode.number).collect()
     };
     let whole = numbers_named(name);

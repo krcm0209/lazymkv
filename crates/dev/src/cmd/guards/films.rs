@@ -9,12 +9,13 @@ use lazymkv_core::disc::disc;
 use lazymkv_core::lookup::discdb::{match_titles, parse_dischash, DiscDbMedia};
 use lazymkv_core::lookup::tmdb::parse_movie;
 use lazymkv_core::lookup::LookupInputs;
+use lazymkv_core::plan::guards::letters_and_digits;
 use lazymkv_core::plan::movie::TitleRule;
 use lazymkv_core::plan::PlannedRole;
 use lazymkv_core::recording::text_mode;
 use lazymkv_core::robot::parse;
 
-use super::{asks_nothing, letters, plan_today, read_all};
+use super::{asks_nothing, plan_today, read_all};
 use crate::cmd::episode_order::Skipped;
 
 /// The floors counted, in percent of TMDb's running time.
@@ -105,7 +106,8 @@ pub fn film_disc(
     };
     let plan = plan_today(&scanned, lookups).ok_or(Skipped::Unreadable)?;
     let rule = plan.evidence.title_rule;
-    let own = [media.title.as_deref(), media.full_title.as_deref()].map(|title| letters(title.unwrap_or("")));
+    let titles = [media.title.as_deref(), media.full_title.as_deref()];
+    let own = titles.map(|title| letters_and_digits(title.unwrap_or("")));
     // The names TheDiscDB gives its main movies, as far as the plan took them for cuts' names.
     let items: BTreeSet<&str> =
         record.main_movies().iter().filter_map(|title| title.item.as_ref()).map(|item| item.title.trim()).collect();
@@ -113,7 +115,7 @@ pub fn film_disc(
     for title in plan.wanted_titles() {
         if let PlannedRole::Feature { edition: Some(edition), .. } = &title.role {
             if rule == Some(TitleRule::Database) && items.iter().any(|item| item.contains(edition.as_str())) {
-                named.push(letters(edition));
+                named.push(letters_and_digits(edition));
             }
         }
     }
