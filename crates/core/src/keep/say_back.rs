@@ -73,11 +73,14 @@ fn sound(answers: &Answers) -> String {
     };
     let several = list.is_none_or(|list| list.len() > 1);
     let one_track = answers.sound_tracks == SoundTracks::First;
+    // With a kind of sound left out only the ordinary tracks are all there (KP3-E30).
+    let left_out = SOUND_KINDS.iter().any(|(key, _, _)| answers.keeps(*key) == Some(false));
+    let every = if left_out { "every ordinary track" } else { "every track" };
     let tracks = match (one_track, several) {
-        (true, true) => "one track for each language",
-        (true, false) => "one track",
-        (false, true) if list.is_some() => "every track of them",
-        (false, _) => "every track of it",
+        (true, true) => "one track for each language".to_string(),
+        (true, false) => "one track".to_string(),
+        (false, true) if list.is_some() => format!("{every} of them"),
+        (false, _) => format!("{every} of it"),
     };
     let mut said = vec![format!("You get the sound {}, {tracks}.", in_languages(list))];
     if several {
@@ -351,9 +354,9 @@ mod tests {
         assert_eq!(
             said(&example),
             [
-                "You get the sound in the movie's own language and in German, every track of them. German plays first. \
-                 Of two tracks in one language, the one for more speakers plays first. Tracks on which the makers \
-                 talk over the movie are kept.",
+                "You get the sound in the movie's own language and in German, every ordinary track of them. German \
+                 plays first. Of two tracks in one language, the one for more speakers plays first. Tracks on which \
+                 the makers talk over the movie are kept.",
                 "You get subtitles in German. They show by themselves when a movie plays in another language. If a \
                  language has ordinary ones and ones for the deaf and hard of hearing, you get both. Subtitles for the \
                  parts in another language are kept.",
@@ -430,8 +433,8 @@ mod tests {
         let one_language = said(&todays_with(&[(Key::SoundLanguages, "own"), (Key::Cuts, "cinema")]));
         assert_eq!(
             one_language[0],
-            "You get the sound in the movie's own language, every track of it. Of two tracks in one language, the one \
-             for more speakers plays first."
+            "You get the sound in the movie's own language, every ordinary track of it. Of two tracks in one language, \
+             the one for more speakers plays first."
         );
         assert_eq!(one_language[2], "If a movie has more than one version, you get the cinema version.");
     }
@@ -501,6 +504,23 @@ mod tests {
         assert!(in_one_day.contains(" is deleted 1 day after the movie is filed, or earlier"), "{in_one_day}");
         let soon = &say_back(&today, 0)[3];
         assert!(soon.contains("own copy, which is deleted soon after the movie is filed. Where "), "{soon}");
+    }
+
+    /// KP3-E30: "every track" is said only where no kind of sound is left out.
+    #[test]
+    fn with_a_kind_left_out_only_the_ordinary_tracks_are_every_one() {
+        let kinds = SOUND_KINDS.map(|(key, _, _)| key);
+        for (languages, them) in [("own,deu", "them"), ("own", "it"), ("every", "it")] {
+            let sound = |left_out: &[(Key, &str)]| {
+                let changes = [&[(Key::SoundLanguages, languages)], left_out].concat();
+                all_but(&changes)[0].clone()
+            };
+            assert!(sound(&[]).contains(&format!(", every track of {them}. ")), "{}", sound(&[]));
+            for key in kinds {
+                let said = sound(&[(key, "leave_out")]);
+                assert!(said.contains(&format!(", every ordinary track of {them}. ")), "{said}");
+            }
+        }
     }
 
     #[test]

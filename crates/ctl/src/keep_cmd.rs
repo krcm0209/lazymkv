@@ -6,15 +6,15 @@
 use std::io::{BufRead, BufReader, Read, Write};
 
 use lazymkv_core::keep::{questions, say_back, FirstSubtitles, Keep, Key, Language, Offer, Page, Question, INTRO};
-use lazymkv_core::lang::{language_name, LANGUAGE_NAMES};
+use lazymkv_core::lang::{find, language_name, LANGUAGE_NAMES};
 use lazymkv_core::settings::Settings;
 use lazymkv_dev::Args;
 use lazymkv_platform::IpcConnector;
 use serde_json::{json, Map, Value};
 
 use crate::engine_cmds::{print_json, print_problem, unrecognized, ENGINE_COMMANDS};
-use crate::peer::{Failure, Peer};
-use crate::review_cmd::{NOTHING_CHANGED, UNREADABLE_REPLY};
+use crate::peer::{Failure, Peer, UNREADABLE_REPLY};
+use crate::review_cmd::NOTHING_CHANGED;
 use crate::{argument_error, Env};
 
 #[cfg(test)]
@@ -28,19 +28,33 @@ const NO_TERMINAL: &str = "keep ask asks its questions at a terminal; use keep s
 /// The argument error of `--all` anywhere else.
 const ALL_WITHOUT_ASK: &str = "argument --all: only with ask";
 /// The message of exit 1 for an engine whose settings have no group of answers: a build from before the questions.
-const OLDER_ENGINE: &str =
-    "lazymkvctl: the engine is older than this lazymkvctl and has no questions on what to keep";
+const OLDER_ENGINE: &str = "lazymkvctl: the engine is older than this lazymkvctl and has no questions on what to keep. \
+                            Start the engine that came with this lazymkvctl.";
 /// The key of the problem that the engine names when its settings file does not read. It then sends defaults in place
 /// of the user's answers and refuses every `settings_set` (KP3-E27).
 const SETTINGS_FILE: &str = "settings.json";
 
 const NOT_ANSWERED: &str = "Not answered yet:";
-const NO_NEW_DISC: &str = "No new disc is started until they are answered: lazymkvctl keep ask";
+const NO_NEW_DISC: &str = "No new disc is started until they are answered. To answer them: lazymkvctl keep ask";
 const EVERY_ANSWERED: &str = "Every question is answered. To go through them again: lazymkvctl keep ask --all";
-const ANY_LANGUAGE: &str = "Any language: type its name or its code. ? lists them.";
+const ANY_LANGUAGE: &str = "Any language: type its name or its code. Type ? to see them all.";
 const NOT_AN_ANSWER: &str = "That is none of the answers.";
+const ONE_LANGUAGE: &str = "Only one language can be given here.";
+/// Stands above what `keep ask` was answered, while other questions are open (KP3-E29).
+const YOUR_ANSWERS: &str = "Your answers:";
 const SAVE: &str = "Save these answers? y saves them, anything else changes nothing:";
-const SAVED: &str = "Saved. They count from the next disc.";
+const SAVED: &str = "Saved. They count for every disc that starts from now on.";
+/// Stands above what `keep set` saved (KP3-E29).
+const JUST_SAVED: &str = "Saved:";
+/// The answer of a question that `KEY=` opened again.
+const NO_ANSWER: &str = "Not answered.";
+
+/// Printed when the second connection's answers are not the ones that the questions started from; exit 1.
+const CHANGED_ELSEWHERE: &str = "The answers were changed from somewhere else in the meantime, so nothing was saved.";
+/// Printed after the error when the request to save was sent and no answer to it could be read.
+const NOT_KNOWN: &str = "It is not known whether the answers were saved. lazymkvctl keep says what is saved.";
+/// Stands above the command that saves the answers of a `keep ask` whose save failed (KP3-E28).
+const SAVE_LATER: &str = "To save them later:";
 
 /// What the words after `keep` ask for.
 enum Form {
@@ -48,8 +62,9 @@ enum Form {
     Say { json: bool },
     /// `keep ask`, and with `all` every question again.
     Ask { all: bool },
-    /// `keep set`: the named keys, each with its value as the settings store it.
-    Set(Map<String, Value>),
+    /// `keep set`: the named keys in the order they were named, each once, and their values. A key without one opens
+    /// its question again.
+    Set(Vec<Key>, Keep),
 }
 
 /// The words after `keep` read as a `Form`; Err is the argument error's text.
@@ -66,13 +81,13 @@ fn form(words: &[String]) -> Result<Form, String> {
         Some((action, _)) if json => Err(format!("argument --json: not allowed with {action}")),
         Some((action, rest)) if action == "ask" => unrecognized(rest).map(|()| Form::Ask { all }),
         Some(_) if all => Err(ALL_WITHOUT_ASK.to_string()),
-        Some((_, rest)) => named_answers(rest).map(Form::Set),
+        Some((_, rest)) => named_answers(rest).map(|(keys, keep)| Form::Set(keys, keep)),
     }
 }
 
-/// The answers of `keep set`'s words. Err for a word that is no KEY=VALUE, a key that is none, and a value that the key
-/// cannot have, whatever the other answers are.
-fn named_answers(words: &[String]) -> Result<Map<String, Value>, String> {
+/// The keys and the values of `keep set`'s words; of a key that is named twice the last value counts. Err for a word
+/// that is no KEY=VALUE, a key that is none, and a value that the key cannot have, whatever the other answers are.
+fn named_answers(words: &[String]) -> Result<(Vec<Key>, Keep), String> {
     if words.is_empty() {
         return Err("the following arguments are required: KEY=VALUE".to_string());
     }
@@ -84,14 +99,17 @@ fn named_answers(words: &[String]) -> Result<Map<String, Value>, String> {
             let names = Key::ALL.map(|key| format!("'{}'", key.as_str()));
             format!("invalid choice: '{name}' (choose from {})", names.join(", "))
         })?;
-        let faults = faults(key, value);
+        let value = Some(value).filter(|value| !value.trim().is_empty());
+        let faults = value.map(|value| faults(key, value)).unwrap_or_default();
         if !faults.is_empty() {
             return Err(faults.join(" "));
         }
-        keep.set(key, Some(value))?;
-        keys.push(key);
+        keep.set(key, value)?;
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
     }
-    Ok(stored(&keep, &keys))
+    Ok((keys, keep))
 }
 
 /// Why `value` cannot be the answer to `key`, whatever the other answers are: a word that is none of the key's, no
@@ -111,8 +129,9 @@ fn stored(keep: &Keep, keys: &[Key]) -> Map<String, Value> {
 }
 
 /// `lazymkvctl keep [--json] | keep ask [--all] | keep set KEY=VALUE ...` (`argv[0]` is `keep`). Exits 0; 1 when the
-/// engine refused, cannot read its settings file or is older than the questions; 2 for an argument error, `keep ask`
-/// without a terminal included; 4 when no engine answered or it closed the connection.
+/// engine refused, cannot read its settings file or is older than the questions, or when the answers were changed while
+/// `keep ask` asked; 2 for an argument error, `keep ask` without a terminal included; 4 when no engine answered or it
+/// closed the connection.
 pub(crate) fn run(argv: &[String], env: Env) -> i32 {
     let Env { connector, stdin, out, err, interactive, .. } = env;
     let form = match form(&argv[1..]) {
@@ -125,25 +144,9 @@ pub(crate) fn run(argv: &[String], env: Env) -> i32 {
             return argument_error(err, "keep", &message);
         }
     };
-    let mut peer = match Peer::connect(connector) {
-        Ok(peer) => peer,
-        Err(message) => {
-            let _ = writeln!(err, "{message}");
-            return 4;
-        }
-    };
-    let snapshot = match peer.snapshot() {
-        Ok(snapshot) => snapshot,
-        Err(failure) => return failure.report(err),
-    };
-    if let Some(unreadable) = snapshot.problems.iter().find(|problem| problem.key == SETTINGS_FILE) {
-        print_problem(err, unreadable);
-        return 1;
-    }
-    let days = snapshot.settings.retention_days;
-    let Some(keep) = snapshot.settings.keep else {
-        let _ = writeln!(err, "{OLDER_ENGINE}");
-        return 1;
+    let (mut peer, keep, days) = match connected(connector, err) {
+        Ok(connected) => connected,
+        Err(code) => return code,
     };
     match form {
         Form::Say { json: true } => {
@@ -155,28 +158,115 @@ pub(crate) fn run(argv: &[String], env: Env) -> i32 {
             say(out, &keep, days);
             0
         }
-        Form::Set(changes) => match save(&mut peer, changes) {
+        Form::Set(keys, values) => match save(&mut peer, &values, &keys) {
             Ok((keep, days)) => {
+                say_saved(out, &keep, &keys);
                 say(out, &keep, days);
                 0
             }
             Err(failure) => failure.report(err),
         },
         Form::Ask { all } => {
-            // The engine drops a client that does not read its pushes for some minutes, as the questions may take, so
-            // the answers are saved over a connection of their own.
+            // The answers are saved over a connection of their own (`save_asked`).
             drop(peer);
             Asking { input: BufReader::new(stdin), out, days }.run(keep, all, connector, err)
         }
     }
 }
 
-/// Sends `changes` to the answers as one `settings_set`; gives the answers and `retention_days` that then stand.
-fn save(peer: &mut Peer, changes: Map<String, Value>) -> Result<(Keep, u32), Failure> {
-    let settings = peer.ask("settings_set", json!({"keep": changes}))?;
+/// A connection to the engine, the answers that stand and `retention_days`. Err is the exit code, after its message was
+/// printed.
+fn connected(connector: Option<&dyn IpcConnector>, err: &mut dyn Write) -> Result<(Peer, Keep, u32), i32> {
+    let mut peer = Peer::connect(connector).map_err(|message| {
+        let _ = writeln!(err, "{message}");
+        4
+    })?;
+    let snapshot = peer.snapshot().map_err(|failure| failure.report(err))?;
+    if let Some(unreadable) = snapshot.problems.iter().find(|problem| problem.key == SETTINGS_FILE) {
+        print_problem(err, unreadable);
+        return Err(1);
+    }
+    let Some(keep) = snapshot.settings.keep else {
+        let _ = writeln!(err, "{OLDER_ENGINE}");
+        return Err(1);
+    };
+    Ok((peer, keep, snapshot.settings.retention_days))
+}
+
+/// Sends what `keep` holds for `keys` as one `settings_set`; gives the answers and `retention_days` that then stand.
+fn save(peer: &mut Peer, keep: &Keep, keys: &[Key]) -> Result<(Keep, u32), Failure> {
+    let settings = peer.ask("settings_set", json!({"keep": stored(keep, keys)}))?;
     let settings = serde_json::from_value::<Settings>(settings).ok();
     let saved = settings.and_then(|settings| Some((settings.keep?, settings.retention_days)));
     saved.ok_or_else(|| Failure::Gone(format!("lazymkvctl: {UNREADABLE_REPLY}")))
+}
+
+/// Saves the answers of a `keep ask` that started from `before`, over a connection of their own: the engine drops a
+/// client that does not read its pushes for some minutes, as the questions may take. Nothing is sent when other answers
+/// than `before` stand by now. Err is the exit code, after its message was printed.
+fn save_asked(
+    connector: Option<&dyn IpcConnector>,
+    before: &Keep,
+    keep: &Keep,
+    changed: &[Key],
+    err: &mut dyn Write,
+) -> Result<(), i32> {
+    let (mut peer, stands, _) = connected(connector, err)?;
+    if stands != *before {
+        let _ = writeln!(err, "{CHANGED_ELSEWHERE}");
+        return Err(1);
+    }
+    save(&mut peer, keep, changed).map(|_| ()).map_err(|failure| {
+        let no_answer = matches!(failure, Failure::Gone(_));
+        let code = failure.report(err);
+        if no_answer {
+            let _ = writeln!(err, "{NOT_KNOWN}");
+        }
+        code
+    })
+}
+
+/// The command that saves what `keep` holds for `keys`, on one line however long it is, so that it can be pasted
+/// (KP3-E28). A key without an answer has no value, which opens its question.
+fn set_command(keep: &Keep, keys: &[Key]) -> String {
+    let word = |key: &Key| format!(" \"{}={}\"", key.as_str(), keep.value(*key).unwrap_or_default());
+    format!("lazymkvctl keep set{}", keys.iter().map(word).collect::<String>())
+}
+
+/// What `keep set` prints before the output of `keep`: what `keep` now holds for `keys`, and a line for each answer
+/// among them that does not count, because its question is hidden or lazymkv does nothing with it yet.
+fn say_saved(out: &mut dyn Write, keep: &Keep, keys: &[Key]) {
+    let _ = writeln!(out, "{JUST_SAVED}");
+    print_answers(out, keep, keys);
+    let _ = writeln!(out);
+    let shown = keep.shown();
+    let idle: Vec<Key> =
+        keys.iter().copied().filter(|key| keep.value(*key).is_some() && !shown.contains(key)).collect();
+    for key in &idle {
+        let why = match key {
+            Key::Extras => "lazymkv does not copy extras yet",
+            Key::Picture3d => "lazymkv does not copy the 3D picture yet",
+            _ => "it does not count while the other answers stand as they do",
+        };
+        print_wrapped(out, &format!("{} is saved, but {why}.", key.as_str()));
+    }
+    if !idle.is_empty() {
+        let _ = writeln!(out);
+    }
+}
+
+/// Each of `keys` as its question and, below it, its answer in `keep`. A key that has no question yet stands for
+/// itself, with its value.
+fn print_answers(out: &mut dyn Write, keep: &Keep, keys: &[Key]) {
+    for key in keys {
+        let question = questions().iter().find(|question| question.key == *key);
+        let answer = match question {
+            Some(question) => answer_so_far(question, keep).map(|answer| format!("{answer}.")),
+            None => keep.value(*key),
+        };
+        print_columns(out, "  ", 2, question.map_or(key.as_str(), |question| question.text));
+        print_columns(out, "    ", 4, answer.as_deref().unwrap_or(NO_ANSWER));
+    }
 }
 
 /// What `keep` prints: the answers said back, a blank line between the paragraphs, or in their place the questions that
@@ -272,25 +362,36 @@ fn prompt(question: &Question, choices: &[Choice], answered: bool) -> String {
 }
 
 /// The answer that `typed` gives, as the text that `Keep::set` takes; Err is what to say before asking again. A letter
-/// is taken in any case. "every" and "none" stand alone.
+/// is taken in any case, and so is the name or the code of a language that has a letter. "every" and "none" stand
+/// alone.
 fn typed_answer(question: &Question, choices: &[Choice], typed: &str) -> Result<String, Vec<String>> {
     let none = || vec![NOT_AN_ANSWER.to_string()];
-    let words: Vec<&str> = match question.several {
-        true => typed.split(',').map(str::trim).filter(|word| !word.is_empty()).collect(),
-        false => vec![typed],
-    };
+    let mut words: Vec<&str> = typed.split(',').map(str::trim).filter(|word| !word.is_empty()).collect();
+    if !question.several {
+        let languages = question.offers.iter().any(|offer| !matches!(offer, Offer::Answer { .. }));
+        if languages && words.len() > 1 {
+            return Err(vec![ONE_LANGUAGE.to_string()]);
+        }
+        words = vec![typed];
+    }
     let lettered = lettered(choices);
     let mut values = Vec::new();
     for word in words {
-        match lettered.iter().find(|(letter, _)| letter.eq_ignore_ascii_case(word)) {
+        let language = find(word);
+        let of_letter = lettered.iter().find(|(letter, _)| letter.eq_ignore_ascii_case(word));
+        match of_letter.or_else(|| lettered.iter().find(|(_, value)| language.as_deref() == Some(*value))) {
             Some((_, value)) => values.push(*value),
             // One letter alone is no code of a language, so it is a wrong letter.
             None if any_language(choices) && word.chars().count() > 1 => values.push(word),
             None => return Err(none()),
         }
     }
-    if values.is_empty() || (values.len() > 1 && values.iter().any(|value| ["every", "none"].contains(value))) {
+    if values.is_empty() {
         return Err(none());
+    }
+    if let Some(alone) = values.iter().find(|value| values.len() > 1 && ["every", "none"].contains(*value)) {
+        let label = label(question, alone);
+        return Err(vec![format!("\"{label}\" stands alone: give it without other answers.")]);
     }
     let answer = values.join(",");
     let faults = faults(question.key, &answer);
@@ -301,17 +402,19 @@ fn typed_answer(question: &Question, choices: &[Choice], typed: &str) -> Result<
     }
 }
 
-/// The answer to `question` that `keep` holds, in the question's own words; None while it is open.
+/// One value of `question` in the question's own words, or the name of the language, without a full stop.
+fn label<'a>(question: &Question, value: &'a str) -> &'a str {
+    let own = question.offers.iter().find_map(|offer| match offer {
+        Offer::Answer { value: offered, label, .. } if *offered == value => Some(label.trim_end_matches('.')),
+        _ => None,
+    });
+    own.or_else(|| language_name(value)).unwrap_or(value)
+}
+
+/// The answer to `question` that `keep` holds, in the question's own words without a full stop; None while it is open.
 fn answer_so_far(question: &Question, keep: &Keep) -> Option<String> {
-    let label = |value: &str| {
-        let own = question.offers.iter().find_map(|offer| match offer {
-            Offer::Answer { value: offered, label, .. } if *offered == value => Some(label.trim_end_matches('.')),
-            _ => None,
-        });
-        own.or_else(|| language_name(value)).unwrap_or(value).to_string()
-    };
-    let labels: Vec<String> = keep.value(question.key)?.split(',').map(label).collect();
-    Some(format!("{}.", labels.join(", ")))
+    let value = keep.value(question.key)?;
+    Some(value.split(',').map(|value| label(question, value)).collect::<Vec<_>>().join(", "))
 }
 
 /// Whether the answers on the languages still allow what `keep` holds for `key`, a question that is shown.
@@ -346,10 +449,17 @@ impl Asking<'_> {
             }
             Err(Ended) => return self.nothing_changed(),
         }
+        let changed: Vec<Key> = Key::ALL.into_iter().filter(|key| keep.value(*key) != before.value(*key)).collect();
         let _ = writeln!(self.out);
+        // An answer that was taken back is named among the open questions.
+        let given: Vec<Key> = changed.iter().copied().filter(|key| keep.value(*key).is_some()).collect();
+        if keep.answers().is_err() && !given.is_empty() {
+            let _ = writeln!(self.out, "{YOUR_ANSWERS}");
+            print_answers(self.out, &keep, &given);
+            let _ = writeln!(self.out);
+        }
         say(self.out, &keep, self.days);
         let _ = writeln!(self.out);
-        let changed: Vec<Key> = Key::ALL.into_iter().filter(|key| keep.value(*key) != before.value(*key)).collect();
         if changed.is_empty() {
             return self.nothing_changed();
         }
@@ -358,19 +468,15 @@ impl Asking<'_> {
             Ok(typed) if ["y", "yes"].contains(&typed.to_lowercase().as_str()) => {}
             _ => return self.nothing_changed(),
         }
-        let mut peer = match Peer::connect(connector) {
-            Ok(peer) => peer,
-            Err(message) => {
-                let _ = writeln!(err, "{message}");
-                return 4;
-            }
-        };
-        match save(&mut peer, stored(&keep, &changed)) {
-            Ok(_) => {
+        match save_asked(connector, &before, &keep, &changed, err) {
+            Ok(()) => {
                 let _ = writeln!(self.out, "{SAVED}");
                 0
             }
-            Err(failure) => failure.report(err),
+            Err(code) => {
+                let _ = writeln!(err, "{SAVE_LATER}\n{}", set_command(&keep, &changed));
+                code
+            }
         }
     }
 
@@ -381,7 +487,9 @@ impl Asking<'_> {
         let mut page: Option<Page> = None;
         for question in questions() {
             let shown = keep.shown();
+            let mut earlier = None;
             if shown.contains(&question.key) && !still_possible(keep, question.key) {
+                earlier = answer_so_far(question, keep);
                 // Taking an answer back is never refused.
                 let _ = keep.set(question.key, None);
             }
@@ -394,7 +502,7 @@ impl Asking<'_> {
             }
             self.print_heading(question, &shown, page != Some(question.page));
             page = Some(question.page);
-            if let Some(answer) = self.ask(question, keep)? {
+            if let Some(answer) = self.ask(question, keep, earlier)? {
                 // `typed_answer` took it, so it is one the key can have.
                 let _ = keep.set(question.key, Some(&answer));
             }
@@ -419,8 +527,8 @@ impl Asking<'_> {
     }
 
     /// Draws `question` as the design's part 8 does, with no mark on any answer, and reads until an answer is typed, or
-    /// Enter, which gives None.
-    fn ask(&mut self, question: &Question, keep: &Keep) -> Result<Option<String>, Ended> {
+    /// Enter, which gives None. `earlier` is an answer that was taken back because it is no longer possible.
+    fn ask(&mut self, question: &Question, keep: &Keep, earlier: Option<String>) -> Result<Option<String>, Ended> {
         let choices = choices(question, keep);
         print_wrapped(self.out, question.text);
         if let Some(detail) = question.detail {
@@ -431,7 +539,13 @@ impl Asking<'_> {
         let _ = writeln!(self.out);
         let so_far = answer_so_far(question, keep);
         if let Some(answer) = &so_far {
-            print_wrapped(self.out, &format!("Your answer so far: {answer}"));
+            print_wrapped(self.out, &format!("Your answer so far: {answer}."));
+        }
+        if let Some(earlier) = earlier {
+            // A language's name, or "The movie's own language", which stands inside the sentence here.
+            let earlier = earlier.strip_prefix("The ").map_or(earlier.clone(), |own| format!("the {own}"));
+            let gone = format!("Your earlier answer, {earlier}, is no longer possible, so this is asked again.");
+            print_wrapped(self.out, &gone);
         }
         loop {
             print_wrapped(self.out, &prompt(question, &choices, so_far.is_some()));
@@ -475,6 +589,7 @@ impl Asking<'_> {
         let mut languages: Vec<String> = named.collect();
         languages.sort();
         print_wrapped(self.out, &languages.join(", "));
+        let _ = writeln!(self.out);
     }
 
     /// One line of the user's input without the space around it, after what was printed is on the screen; Err when the

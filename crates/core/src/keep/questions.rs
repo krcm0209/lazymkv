@@ -4,9 +4,12 @@
 
 use super::Key;
 
-/// The two lines above the first question.
-pub const INTRO: [&str; 2] =
-    ["lazymkv copies a movie from the disc into your library.", "These questions are about what goes into the file."];
+/// The lines above the first question.
+pub const INTRO: [&str; 3] = [
+    "lazymkv copies a movie from the disc into your library.",
+    "These questions are about what goes into the file.",
+    "lazymkv starts no new disc until every question is answered.",
+];
 
 /// The keys whose question has no text yet, since lazymkv cannot keep these things (KO-6, KO-7).
 pub const NOT_YET: [Key; 2] = [Key::Extras, Key::Picture3d];
@@ -119,7 +122,8 @@ static QUESTIONS: [Question; 18] = [
         page: Page::First,
         text: "Should lazymkv keep everything that is on a disc, or do you want to choose?",
         detail: Some(
-            "Everything makes larger files and takes longer. Choosing takes up to 14 more questions, a few at a time.",
+            "Everything makes larger files and takes longer. After it come 3 more questions, after choosing up to 17, \
+             a few at a time.",
         ),
         several: false,
         offers: &[
@@ -426,6 +430,7 @@ static QUESTIONS: [Question; 18] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keep::Keep;
 
     /// The value, the label and what it gives, of each answer that is no language of a list.
     fn answers(question: &Question) -> Vec<(&'static str, &'static str, &'static str)> {
@@ -494,12 +499,29 @@ mod tests {
         assert_eq!(seen, 9);
     }
 
+    /// KP3-E30.
     #[test]
     fn the_first_question_counts_the_others() {
-        let others = questions().iter().filter(|one| ![Page::First, Page::PlaysFirst].contains(&one.page)).count();
-        assert_eq!(others, 14);
+        // The most that can come: nothing but the first question is answered yet, so no other answer hides one.
+        let others = |scope| {
+            let mut keep = Keep::default();
+            keep.set(Key::Scope, Some(scope)).unwrap();
+            keep.shown().len() - 1
+        };
         let detail = questions()[0].detail.unwrap();
-        assert!(detail.contains(&format!("Choosing takes up to {others} more questions")), "{detail}");
+        let counts = format!(
+            "After it come {} more questions, after choosing up to {}, a few at a time.",
+            others("everything"),
+            others("choose")
+        );
+        assert_eq!(detail, format!("Everything makes larger files and takes longer. {counts}"));
+    }
+
+    /// KP3-E30.
+    #[test]
+    fn the_first_lines_say_that_no_new_disc_starts() {
+        assert_eq!(INTRO.last(), Some(&"lazymkv starts no new disc until every question is answered."));
+        assert_eq!(INTRO.len(), 3);
     }
 
     #[test]

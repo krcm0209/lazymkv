@@ -83,9 +83,6 @@ const CUT_NAME: &str =
 /// The message of exit 4 when the engine's review document is not one this lazymkvctl reads: one of another format
 /// than `review_doc::DOC_FORMAT` (T34-R16), or one that does not read as a document.
 const UNREADABLE_DOCUMENT: &str = "lazymkvctl: the engine's review document is not one this version of lazymkvctl reads";
-/// The message of exit 4 for a line of the engine that is not a message; serde's text is left out, since it can quote
-/// the line, which can hold the owner's subtitle lines.
-pub(crate) const UNREADABLE_REPLY: &str = "the engine's reply could not be read";
 
 /// What the words after `review` ask for.
 struct Options {

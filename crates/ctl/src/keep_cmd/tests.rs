@@ -7,17 +7,21 @@ use lazymkv_dev::evidence::Ctx;
 use lazymkv_platform::fakes::{MemoryConnector, MemoryIpc};
 use lazymkv_platform::{ConnectError, IpcConnector, IpcStream, IpcTransport};
 use serde_json::{json, Value};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 use std::thread::{self, JoinHandle};
 
 const PUSH: &str = r#"{"v":1,"type":"job_update","id":null,"payload":{"id":"made-up-1"}}"#;
-const USAGE: &str = "usage: lazymkvctl keep [--json] | keep ask [--all] | keep set KEY=VALUE ...\n";
+const USAGE: &str = "usage: lazymkvctl keep [--json] | keep ask [--all] | keep set KEY=VALUE ... (KEY= opens the \
+                     question again)\n";
 const CLOSED: &str = "lazymkvctl: the engine closed the connection before replying\n";
 const NOT_AN_ANSWER: &str = "That is none of the answers.\n";
 const SAVE: &str = "Save these answers? y saves them, anything else changes nothing:\n";
-const SAVED: &str = "Saved. They count from the next disc.\n";
+const SAVED: &str = "Saved. They count for every disc that starts from now on.\n";
 const NOTHING_CHANGED: &str = "Nothing was changed.\n";
+const TO_ANSWER: &str = "No new disc is started until they are answered. To answer them: lazymkvctl keep ask";
+const NOT_KNOWN: &str = "It is not known whether the answers were saved. lazymkvctl keep says what is saved.\n";
 const LEAVE_OPEN: &str = "a or b, or Enter to leave this open:\n";
 const SEVERAL: &str = "One or more, with commas between them, or Enter to leave this open:\n";
 const COMMENTARIES: &str = "\
@@ -62,7 +66,7 @@ fn snapshot_of(settings: Settings, problems: Vec<SettingsProblem>) -> Value {
 }
 
 /// What the scripted engine does after its snapshot.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 enum Then {
     /// Answers each `settings_set` as the engine does, with the push of a job before it, which the client must skip.
     Answers,
@@ -71,20 +75,28 @@ enum Then {
     /// Closes the first connection after the snapshot, as the engine does with a client that does not read its pushes,
     /// and answers on every later one.
     DropsTheFirst,
+    /// Answers each request with an `ok` that holds no settings.
+    AnswersNothing,
+    /// Answers as `Answers` does, and changes its snapshot once, before the second connection.
+    Later(fn(&mut Value)),
 }
 
 /// Accepts every connection, and starts each with the push of a job and `snapshot`. Returns every request it read.
-fn peer(ipc: MemoryIpc, snapshot: Value, then: Then) -> JoinHandle<Vec<Value>> {
+fn peer(ipc: MemoryIpc, mut snapshot: Value, then: Then) -> JoinHandle<Vec<Value>> {
     thread::spawn(move || {
         let mut settings: Settings = serde_json::from_value(snapshot["settings"].clone()).unwrap();
         let mut requests = Vec::new();
         let mut connections = 0;
         while let Ok(IpcStream { mut reader, mut writer }) = ipc.accept() {
+            connections += 1;
+            if let (Then::Later(change), 2) = (then, connections) {
+                change(&mut snapshot);
+                settings = serde_json::from_value(snapshot["settings"].clone()).unwrap();
+            }
             // A client that has read all it wants may be gone, so a write that fails is no fault here.
             let pushed = json!({"v": 1, "type": "snapshot", "id": null, "payload": snapshot});
             let _ = writeln!(writer, "{PUSH}\n{pushed}");
-            connections += 1;
-            if then == Then::DropsTheFirst && connections == 1 {
+            if matches!(then, Then::DropsTheFirst) && connections == 1 {
                 continue;
             }
             loop {
@@ -93,13 +105,14 @@ fn peer(ipc: MemoryIpc, snapshot: Value, then: Then) -> JoinHandle<Vec<Value>> {
                     break;
                 }
                 requests.push(serde_json::from_str(&line).unwrap());
-                if then == Then::HangsUp {
+                if matches!(then, Then::HangsUp) {
                     break;
                 }
                 let Ok((id, Request::SettingsSet { changes })) = parse_request(line.trim_end()) else {
                     panic!("not a settings_set: {line}");
                 };
                 let reply = match settings.changed(changes) {
+                    Ok(_) if matches!(then, Then::AnswersNothing) => reply_ok(id, json!({})),
                     Ok(changed) => {
                         settings = changed;
                         reply_ok(id, serde_json::to_value(&settings).unwrap())
@@ -125,13 +138,13 @@ struct Ran {
 }
 
 /// `argv` run over `connector` with `stdin`, at a terminal or not: (exit code, standard output, standard error).
-fn call(argv: &[&str], connector: &MemoryConnector, stdin: &str, interactive: bool) -> (i32, String, String) {
+fn call(argv: &[&str], connector: &dyn IpcConnector, stdin: &str, interactive: bool) -> (i32, String, String) {
     let scratch = Scratch::new("ctl-keep");
     let ctx = Ctx::for_test(&scratch.0);
     let mut input = stdin.as_bytes();
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let argv: Vec<String> = argv.iter().map(|word| word.to_string()).collect();
-    let connector = Some(connector as &dyn IpcConnector);
+    let connector = Some(connector);
     let env = Env { ctx: &ctx, connector, stdin: &mut input, out: &mut out, err: &mut err, interactive };
     let code = run(&argv, env);
     (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
@@ -186,12 +199,22 @@ fn question(key: Key) -> &'static str {
     questions().iter().find(|question| question.key == key).unwrap().text
 }
 
+/// What stands under a failed save, up to the words of `keep set`.
+const LATER: &str = "To save them later:\nlazymkvctl keep set ";
+
+/// The words after `lazymkvctl` on the line that saves the answers later, as a shell reads them.
+fn later_words(err: &str) -> Vec<String> {
+    let line = err.split_once(LATER).unwrap_or_else(|| panic!("no line to save them later: {err}")).1;
+    let quoted = line.strip_suffix("\"\n").and_then(|line| line.strip_prefix('"')).unwrap();
+    ["keep", "set"].into_iter().chain(quoted.split("\" \"")).map(str::to_string).collect()
+}
+
 #[test]
 fn keep_ask_asks_says_back_and_saves_only_on_y() {
     let (out, requests) = well(with(Keep::default(), &["keep", "ask"], "a\na\na\nb\ny\n"));
     let pages = ["First, 1 of 1", "What plays first, 1 of 3", "What plays first, 2 of 3", "What plays first, 3 of 3"];
     assert_eq!(headings(&out), pages);
-    assert!(out.starts_with(&format!("{}\n{}\n\nFirst, 1 of 1\n", INTRO[0], INTRO[1])), "{out}");
+    assert!(out.starts_with(&format!("{}\n\nFirst, 1 of 1\n", INTRO.join("\n"))), "{out}");
     let chosen = json!({
         "scope": "everything", "first_language": "own", "first_track": "speakers", "first_subtitles": "none",
     });
@@ -226,17 +249,28 @@ fn enter_leaves_a_question_open_and_the_rest_is_saved() {
     assert_eq!(headings(&out), ["Sound, 3 of 4", "The rest of the disc, 1 of 1"]);
     assert!(out.contains(LEAVE_OPEN) && out.contains("\na, b or c, or Enter to leave this open:\n"), "{out}");
     assert_eq!(requests, saves(json!({"cuts": "longest"})));
+    // KP3-E29: what was answered in this run is said back too.
     let end = format!(
-        "Not answered yet: {} No new disc is started until they are answered: lazymkvctl keep ask {} {}",
-        question(Key::Commentaries),
-        SAVE.trim_end(),
-        SAVED.trim_end()
+        "
+
+Your answers:
+  Some discs hold a movie in more than one version, such as the cinema version and a longer one.
+  Which do you want?
+    The longest.
+
+Not answered yet:
+  Some discs have a track on which the makers talk over the movie. What should happen to it?
+
+{TO_ANSWER}
+
+{SAVE}{SAVED}"
     );
-    assert!(flat(&out).ends_with(&end), "{out}");
+    assert!(out.ends_with(&end), "{out}");
     // With nothing answered there is nothing to save.
     let (out, requests) = well(with(two_open, &["keep", "ask"], "\n\n"));
     assert_eq!(requests, Vec::<Value>::new());
     assert!(!out.contains(SAVE) && out.ends_with(NOTHING_CHANGED), "{out}");
+    assert!(!out.contains("Your answers:"), "{out}");
 }
 
 #[test]
@@ -255,7 +289,7 @@ fn languages_are_taken_by_name_code_and_letter() {
     assert_eq!(requests, saves(json!({"sound_languages": ["own", "deu", "fra"], "first_language": "deu"})));
     let answers = "
   a  The movie's own language.    The one it was made in.
-     Any language: type its name or its code. ? lists them.
+     Any language: type its name or its code. Type ? to see them all.
   b  Every language on the disc.
 
 ";
@@ -273,21 +307,37 @@ a, b or c, or Enter to leave this open:
     let (out, requests) =
         well(with(open, &["keep", "ask"], "Klingonese\n?\na, b\nx\nb\nger, fr\n?\nGER\ny\n"));
     assert!(out.contains(&format!("\"klingonese\" is not a language lazymkv knows.\n{SEVERAL}")), "{out}");
-    // "Every language on the disc" stands alone.
-    assert_eq!(out.matches(&format!("{NOT_AN_ANSWER}{SEVERAL}")).count(), 2, "{out}");
+    let alone = "\"Every language on the disc\" stands alone: give it without other answers.\n";
+    assert!(out.contains(&format!("{alone}{SEVERAL}{NOT_AN_ANSWER}{SEVERAL}")), "{out}");
     let list = flat(&out);
     assert_eq!(list.matches("Abkhazian (abk), Afar (aar), Afrikaans (afr),").count(), 2, "{out}");
     assert!(list.contains("Zhuang (zha), Zulu (zul) One or more"), "{out}");
+    assert_eq!(out.matches("Zulu (zul)\n\n").count(), 2, "{out}");
     // Where every language is kept, any can play first, but only one.
     assert!(out.contains("\na or any language, or Enter to leave this open:\n"), "{out}");
-    assert!(out.contains("\"ger, fr\" is not a language lazymkv knows.\n"), "{out}");
+    assert!(out.contains("Only one language can be given here.\na or any language, or Enter"), "{out}");
     assert_eq!(requests, saves(json!({"sound_languages": "every", "first_language": "deu"})));
 
-    // "No subtitles" stands alone too.
     let open = todays_with(&[(Key::SubtitleLanguages, None)]);
     let (out, requests) = well(with(open, &["keep", "ask"], "a, c\nc\ny\n"));
-    assert!(out.contains(&format!("{NOT_AN_ANSWER}{SEVERAL}")), "{out}");
+    let alone = "\"No subtitles\" stands alone: give it without other answers.\n";
+    assert!(out.contains(&format!("{alone}{SEVERAL}")), "{out}");
     assert_eq!(requests, saves(json!({"subtitle_languages": "none"})));
+}
+
+#[test]
+fn a_language_with_a_letter_is_taken_by_its_name_and_its_code_too() {
+    let open = todays_with(&[(Key::SoundLanguages, Some("own,deu,fra")), (Key::FirstLanguage, None)]);
+    for typed in ["German", "deu", "GER", "de", "b"] {
+        let (out, requests) = well(with(open.clone(), &["keep", "ask"], &format!("{typed}\ny\n")));
+        assert_eq!(requests, saves(json!({"first_language": "deu"})), "{typed}: {out}");
+    }
+    // A language without a letter is none of the answers, and one alone can be given.
+    let (out, requests) = well(with(open, &["keep", "ask"], "English\nGerman, French\nFrench\ny\n"));
+    let ask = "a, b or c, or Enter to leave this open:\n";
+    let again = format!("{ask}{NOT_AN_ANSWER}{ask}Only one language can be given here.\n{ask}");
+    assert!(out.contains(&again), "{out}");
+    assert_eq!(requests, saves(json!({"first_language": "fra"})));
 }
 
 /// KP3-E3: the page offers the movie's own language as it offers every other, only where it can be kept.
@@ -329,9 +379,12 @@ fn an_answer_no_longer_possible_is_open_again() {
     let german = [(Key::SoundLanguages, Some("own,eng,deu")), (Key::FirstLanguage, Some("deu"))];
     let typed = format!("\na, en\n{}a\n\n\n\ny\n", "\n".repeat(12));
     let (out, requests) = well(with(todays_with(&german), &["keep", "ask", "--all"], &typed));
-    let asked = "\n  a  The movie's own language.\n  b  English.\n\na or b, or Enter to leave this open:\n";
+    let asked = "\n  a  The movie's own language.\n  b  English.\n\n\
+                 Your earlier answer, German, is no longer possible, so this is asked again.\n\
+                 a or b, or Enter to leave this open:\n";
     assert!(out.contains(asked), "{out}");
     assert!(!out.contains("Your answer so far: German."), "{out}");
+    assert_eq!(out.matches("Your earlier answer").count(), 1, "{out}");
     assert_eq!(requests, saves(json!({"sound_languages": ["own", "eng"], "first_language": "own"})));
 
     // Left open, it is taken back, so that the engine takes the other answer.
@@ -340,6 +393,14 @@ fn an_answer_no_longer_possible_is_open_again() {
     assert_eq!(headings(&out), ["Sound, 1 of 4", "What plays first, 1 of 3"]);
     assert!(flat(&out).contains(&format!("Not answered yet: {} No new", question(Key::FirstLanguage))), "{out}");
     assert_eq!(requests, saves(json!({"sound_languages": ["own", "eng"], "first_language": null})));
+    // An answer that was taken back is no answer of this run.
+    let (_, listed) = out.split_once("Your answers:\n").unwrap();
+    assert!(listed.contains("    The movie's own language, English.\n\nNot answered yet:\n"), "{out}");
+
+    let own = todays_with(&[(Key::SoundLanguages, None), (Key::FirstLanguage, Some("own"))]);
+    let (out, _) = well(with(own, &["keep", "ask"], "German, fr\na\nn\n"));
+    let earlier = "Your earlier answer, the movie's own language, is no longer possible, so this is asked again.\n";
+    assert!(out.contains(earlier), "{out}");
 }
 
 /// Review Focus 5 of plan 3.
@@ -352,9 +413,10 @@ fn an_input_that_ends_saves_nothing() {
     }
     let snapshot = snapshot_of(settings_with(Keep::default()), Vec::new());
     let ran = against(snapshot, Then::HangsUp, &["keep", "ask"], "a\na\na\nb\ny\n");
-    assert_eq!((ran.code, ran.err.as_str(), ran.requests.len()), (4, CLOSED, 1));
+    assert_eq!((ran.code, ran.requests.len()), (4, 1));
+    assert!(ran.err.starts_with(CLOSED), "{}", ran.err);
     assert!(!ran.out.contains(SAVED), "{}", ran.out);
-    // An engine that closes before its snapshot.
+    // An engine that closes before its snapshot. Nothing was asked, so there is nothing to save later.
     let (ipc, connector) = MemoryIpc::new();
     let server = thread::spawn(move || drop(ipc.accept()));
     assert_eq!(call(&["keep", "ask"], &connector, "a\n", true), (4, String::new(), CLOSED.to_string()));
@@ -390,8 +452,7 @@ fn keep_says_back_what_is_kept_or_names_the_open_questions() {
     assert_eq!((out.matches("\n\n").count() + 1, requests.len()), (paragraphs, 0));
     let (out, _) = well(with(Keep::default(), &["keep"], ""));
     let all: Vec<&str> = questions().iter().map(|question| question.text).collect();
-    let end = "No new disc is started until they are answered: lazymkvctl keep ask";
-    assert_eq!(flat(&out), format!("Not answered yet: {} {end}", all.join(" ")));
+    assert_eq!(flat(&out), format!("Not answered yet: {} {TO_ANSWER}", all.join(" ")));
 }
 
 #[test]
@@ -400,7 +461,24 @@ fn keep_set_changes_single_answers_and_says_them_back() {
     let (out, requests) = well(with(todays_answers(), &words, ""));
     assert_eq!(requests, saves(json!({"commentaries": "keep", "sound_languages": ["own", "deu"]})));
     let changed = todays_with(&[(Key::Commentaries, Some("keep")), (Key::SoundLanguages, Some("own,deu"))]);
-    assert_eq!(flat(&out), said(&changed));
+    let saved = "\
+Saved:
+  Some discs have a track on which the makers talk over the movie. What should happen to it?
+    Keep it.
+  In which languages do you want the sound?
+    The movie's own language, German.
+
+You get the sound ";
+    assert!(out.starts_with(saved), "{out}");
+    let (_, stands) = out.split_once("\n\n").unwrap();
+    assert_eq!(flat(stands), said(&changed));
+
+    // Of a key that is named twice the last value counts, and it is said back once.
+    let words = ["keep", "set", "cuts=every", "commentaries=keep", "cuts=longest"];
+    let (out, requests) = well(with(todays_answers(), &words, ""));
+    assert_eq!(requests, saves(json!({"cuts": "longest", "commentaries": "keep"})));
+    assert_eq!(out.matches(question(Key::Cuts).split_once(',').unwrap().0).count(), 1, "{out}");
+    assert!(out.contains("\n    The longest.\n") && !out.contains("Every version."), "{out}");
 
     // What the earlier answers do not allow is the engine's to refuse.
     let ran = with(todays_answers(), &["keep", "set", "first_language=fr"], "");
@@ -415,11 +493,6 @@ fn keep_set_changes_single_answers_and_says_them_back() {
         (&["set", "commentaries"], "keep set takes KEY=VALUE, not \"commentaries\""),
         (&["set", "cuts=every", "commentaries=maybe"], "commentaries is \"keep\" or \"leave_out\", not \"maybe\""),
         (&["set", "sound_languages=eng,xx"], "\"xx\" is not a language lazymkv knows."),
-        (
-            &["set", "sound_languages="],
-            "With no language chosen, every movie would be without sound. Choose at least one language, or every \
-             language on the disc.",
-        ),
         (&["show"], "invalid choice: 'show' (choose from 'ask', 'set')"),
         (&["ask", "x"], "unrecognized arguments: x"),
         (&["ask", "--json"], "argument --json: not allowed with ask"),
@@ -440,6 +513,168 @@ fn keep_set_changes_single_answers_and_says_them_back() {
     assert_eq!(running(&["keep"]), (4, String::new(), format!("{}\n", crate::NOT_RUNNING)));
 }
 
+/// KP3-E29.
+#[test]
+fn keep_set_says_what_it_saved_while_questions_are_open() {
+    let (out, requests) = well(with(Keep::default(), &["keep", "set", "scope=choose", "commentaries=leave_out"], ""));
+    assert_eq!(requests, saves(json!({"scope": "choose", "commentaries": "leave_out"})));
+    let saved = "\
+Saved:
+  Should lazymkv keep everything that is on a disc, or do you want to choose?
+    I choose.
+  Some discs have a track on which the makers talk over the movie. What should happen to it?
+    Leave it out.
+
+Not answered yet:
+  In which languages do you want the sound?
+";
+    assert!(out.starts_with(saved), "{out}");
+    assert!(out.ends_with(&format!("\n\n{TO_ANSWER}\n")), "{out}");
+}
+
+/// KP3-E28.
+#[test]
+fn a_key_without_a_value_opens_its_question_again() {
+    let (out, requests) = well(with(todays_answers(), &["keep", "set", "cuts=", "commentaries=keep"], ""));
+    assert_eq!(requests, saves(json!({"cuts": null, "commentaries": "keep"})));
+    let saved = "\
+Saved:
+  Some discs hold a movie in more than one version, such as the cinema version and a longer one.
+  Which do you want?
+    Not answered.
+  Some discs have a track on which the makers talk over the movie. What should happen to it?
+    Keep it.
+
+Not answered yet:
+  Some discs hold";
+    assert!(out.starts_with(saved), "{out}");
+    // Where an empty text was refused as a list, too.
+    let (_, requests) = well(with(todays_answers(), &["keep", "set", "sound_languages=", "first_language= "], ""));
+    assert_eq!(requests, saves(json!({"sound_languages": null, "first_language": null})));
+}
+
+#[test]
+fn keep_set_names_a_key_that_does_not_count() {
+    let everything = todays_with(&[(Key::Scope, Some("everything"))]);
+    let (out, requests) = well(with(everything.clone(), &["keep", "set", "commentaries=keep"], ""));
+    assert_eq!(requests, saves(json!({"commentaries": "keep"})));
+    let saved = "\
+Saved:
+  Some discs have a track on which the makers talk over the movie. What should happen to it?
+    Keep it.
+
+commentaries is saved, but it does not count while the other answers stand as they do.
+
+You get the sound in every language on the disc";
+    assert!(out.starts_with(saved), "{out}");
+
+    let (out, requests) = well(with(todays_answers(), &["keep", "set", "extras=keep", "picture_3d=leave_out"], ""));
+    assert_eq!(requests, saves(json!({"extras": "keep", "picture_3d": "leave_out"})));
+    let saved = "\
+Saved:
+  extras
+    keep
+  picture_3d
+    leave_out
+
+extras is saved, but lazymkv does not copy extras yet.
+picture_3d is saved, but lazymkv does not copy the 3D picture yet.
+
+You get the sound ";
+    assert!(out.starts_with(saved), "{out}");
+
+    // Nothing is saved under a question that is open again.
+    let (out, _) = well(with(everything, &["keep", "set", "commentaries=", "extras="], ""));
+    assert!(out.contains("\n    Not answered.\n  extras\n    Not answered.\n\nYou get the sound"), "{out}");
+}
+
+/// Connects once, and finds no engine after that.
+struct Once(MemoryConnector, Cell<bool>);
+
+impl IpcConnector for Once {
+    fn connect(&self) -> Result<IpcStream, ConnectError> {
+        if self.1.replace(true) {
+            return Err(ConnectError::NotRunning);
+        }
+        self.0.connect()
+    }
+}
+
+/// KP3-E28: whatever stops the save, the changed answers stand in one line that saves them later.
+#[test]
+fn a_save_that_fails_loses_no_answer() {
+    let open = todays_with(&[(Key::SoundLanguages, None), (Key::FirstLanguage, Some("deu")), (Key::Cuts, None)]);
+    let typed = "a, en\n\nb\ny\n";
+    let line = format!("{LATER}\"sound_languages=own,eng\" \"first_language=\" \"cuts=longest\"\n");
+    let changes = json!({"sound_languages": ["own", "eng"], "first_language": null, "cuts": "longest"});
+
+    // Another setting that has a problem refuses every change.
+    let blank = Settings { movies_root: Some(" ".into()), ..settings_with(open.clone()) };
+    let ran = against(snapshot_of(blank, Vec::new()), Then::Answers, &["keep", "ask"], typed);
+    let refused = "lazymkvctl: settings_set refused: 1 problems\n\
+                   lazymkvctl: movies_root: movies_root is blank: a library root must be an absolute path (spec 7, \
+                   14)\n";
+    assert_eq!((ran.code, ran.err), (1, format!("{refused}{line}")));
+    assert_eq!(ran.requests, saves(changes.clone()));
+
+    // The request is sent, and no answer to it can be read.
+    let unreadable = "lazymkvctl: the engine's reply could not be read\n";
+    for (then, message) in [(Then::HangsUp, CLOSED), (Then::AnswersNothing, unreadable)] {
+        let snapshot = snapshot_of(settings_with(open.clone()), Vec::new());
+        let ran = against(snapshot, then, &["keep", "ask"], typed);
+        assert_eq!((ran.code, ran.err), (4, format!("{message}{NOT_KNOWN}{line}")));
+        assert_eq!(ran.requests, saves(changes.clone()));
+        assert!(!ran.out.contains(SAVED), "{}", ran.out);
+    }
+
+    // The engine is gone before the second connection.
+    let (ipc, connector) = MemoryIpc::new();
+    let server = peer(ipc, snapshot_of(settings_with(open.clone()), Vec::new()), Then::Answers);
+    let once = Once(connector, Cell::new(false));
+    let (code, _, err) = call(&["keep", "ask"], &once, typed, true);
+    drop(once);
+    assert_eq!((code, &err), (4, &format!("{}\n{line}", crate::NOT_RUNNING)));
+    assert_eq!(server.join().unwrap(), Vec::<Value>::new());
+
+    // The line does what it says.
+    let words = later_words(&err);
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let (_, requests) = well(with(open, &words, ""));
+    assert_eq!(requests, saves(changes));
+}
+
+#[test]
+fn answers_changed_from_somewhere_else_are_not_overwritten() {
+    let snapshot = || snapshot_of(settings_with(todays_with(&[(Key::Commentaries, None)])), Vec::new());
+    let line = format!("{LATER}\"commentaries=keep\"\n");
+    let elsewhere = Then::Later(|snapshot| snapshot["settings"]["keep"]["cuts"] = json!("longest"));
+    let ran = against(snapshot(), elsewhere, &["keep", "ask"], "a\ny\n");
+    let changed = "The answers were changed from somewhere else in the meantime, so nothing was saved.\n";
+    assert_eq!((ran.code, ran.err), (1, format!("{changed}{line}")));
+    assert_eq!(ran.requests, Vec::<Value>::new());
+    assert!(!ran.out.contains(SAVED), "{}", ran.out);
+
+    // KP3-E27: defaults in place of the answers are no such change.
+    let unreadable = Then::Later(|snapshot| {
+        snapshot["settings"] = json!(Settings::default().for_installation());
+        snapshot["problems"] = json!([{"key": "settings.json", "problem": "a made-up error"}]);
+    });
+    let ran = against(snapshot(), unreadable, &["keep", "ask"], "a\ny\n");
+    assert_eq!((ran.code, ran.err), (1, format!("lazymkvctl: settings.json: a made-up error\n{line}")));
+    assert_eq!(ran.requests, Vec::<Value>::new());
+}
+
+/// An answer that hides questions makes the count of its later pages smaller.
+#[test]
+fn a_hidden_question_is_not_counted() {
+    let open = todays_with(&[(Key::SoundTracks, None), (Key::MusicOnly, None), (Key::SimplerCopy, None)]);
+    let (out, requests) = well(with(open.clone(), &["keep", "ask"], "b\na\nn\n"));
+    assert_eq!((headings(&out), requests.len()), (vec!["Sound, 2 of 4", "Rarer sound tracks, 1 of 2"], 0), "{out}");
+    let (out, _) = well(with(open, &["keep", "ask"], "a\na\na\nn\n"));
+    let pages = ["Sound, 2 of 4", "Rarer sound tracks, 1 of 4", "Rarer sound tracks, 3 of 4"];
+    assert_eq!(headings(&out), pages);
+}
+
 #[test]
 fn keep_json_holds_the_three_parts() {
     let printed = |keep: Keep| -> Value {
@@ -456,7 +691,8 @@ fn keep_json_holds_the_three_parts() {
     let connector = MemoryConnector::failing(ConnectError::NotRunning);
     let (code, help, _) = call(&["--help"], &connector, "", false);
     assert_eq!(code, 0);
-    assert!(help.contains("\n  keep [--json] | keep ask [--all] | keep set KEY=VALUE ...\n"), "{help}");
+    let synopsis = USAGE.strip_prefix("usage: lazymkvctl ").unwrap();
+    assert!(help.contains(&format!("\n  {synopsis}")), "{help}");
 }
 
 /// Every form of the command that reaches the engine.
@@ -475,7 +711,8 @@ fn an_engine_from_before_the_questions_is_said_to_be_older() {
     }
     for argv in FORMS {
         let ran = against(snapshot.clone(), Then::Answers, argv, "a\na\na\nb\ny\n");
-        let older = "lazymkvctl: the engine is older than this lazymkvctl and has no questions on what to keep\n";
+        let older = "lazymkvctl: the engine is older than this lazymkvctl and has no questions on what to keep. Start \
+                     the engine that came with this lazymkvctl.\n";
         assert_eq!((ran.code, ran.out.as_str(), ran.err.as_str()), (1, "", older), "{argv:?}");
         assert_eq!(ran.requests, Vec::<Value>::new(), "{argv:?}");
     }

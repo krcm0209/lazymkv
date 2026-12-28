@@ -2,10 +2,10 @@ use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::review_doc::{self, IdentityCandidate, PointKind, IDENTITY_ID};
 use serde_json::json;
 
-use crate::peer::Failure;
+use crate::peer::{Failure, UNREADABLE_REPLY};
 
 use super::one_line::titled;
-use super::{Session, NOT_A_CHOICE, NUMBER_NAME, UNREADABLE_REPLY};
+use super::{Session, NOT_A_CHOICE, NUMBER_NAME};
 
 /// The most rows of a search that are printed, and that a number can pick (T34-R13).
 const SEARCH_ROWS: usize = 10;

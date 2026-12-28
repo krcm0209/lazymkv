@@ -9,8 +9,10 @@ use lazymkv_platform::IpcStream;
 use serde_json::Value;
 
 use crate::engine_cmds::{open, print_refusal, CLOSED};
-use crate::review_cmd::UNREADABLE_REPLY;
 
+/// The message of exit 4 for a line of the engine that is not a message; serde's text is left out, since it can quote
+/// the line, which can hold the owner's subtitle lines.
+pub(crate) const UNREADABLE_REPLY: &str = "the engine's reply could not be read";
 /// The message of exit 4 for a snapshot that does not read, as from a later engine; serde's text is left out.
 const UNREADABLE_SNAPSHOT: &str = "lazymkvctl: the engine's snapshot is not one this version of lazymkvctl reads";
 
