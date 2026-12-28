@@ -30,6 +30,8 @@ pub const NEEDS_RIGHTS: &str =
     "lazymkv could not start with the rights it needs. Start it again and choose Yes when Windows asks.";
 /// The window cannot be opened.
 pub const NO_WINDOW: &str = "lazymkv can't open its window. The icon still works. Restarting the PC often helps.";
+/// The app cannot start, for a reason that no other sentence names; a detail follows it.
+pub const CANNOT_START: &str = "lazymkv could not start. Restarting the PC often helps.";
 /// The name the app holds to run once is held by another program.
 pub const NAME_TAKEN: &str = "Another program uses lazymkv's name. Restart the PC and start lazymkv again.";
 
@@ -46,7 +48,38 @@ pub const HELP_TEXT: &str = "Help comes with a later version.";
 /// The tasks that start lazymkv with Windows were not made.
 pub const TASKS_NOT_MADE: &str = "lazymkv could not set itself up to start with Windows.";
 
+/// The browser cannot be opened; the address follows it.
+pub const LINK_NOT_OPENED: &str = "lazymkv could not open your browser. This is the address:";
+
+/// A sentence, and below it a detail that is not the app's own: Windows' reason, or an address.
+pub fn with_detail(sentence: &str, detail: &str) -> String {
+    format!("{sentence}\n\n{detail}")
+}
+
 /// The refusal of an argument.
 pub fn unknown_argument(argument: &str) -> String {
     format!("lazymkv does not know \"{argument}\".")
+}
+
+/// What only the trial program says, a build of `crates/ui` that is never in a release.
+pub mod trial {
+    /// The heading of its card.
+    pub const HEADING: &str = "Trial";
+    /// A made-up title in Cyrillic and Japanese letters, which the app's own fonts lack.
+    pub const TITLE: &str = "Синий чайник на Луне・月の青いやかん";
+    /// Its buttons.
+    pub const SEND_MESSAGE: &str = "Send a test message";
+    pub const NEXT_ICON: &str = "Next icon";
+    pub const OPEN_PAGE: &str = "Open a web page";
+    pub const CHANGE: &str = "Change every second";
+    pub const END: &str = "End this app";
+    /// The text of the test message.
+    pub const MESSAGE: &str = "This is a test message.";
+    /// The web page that it opens.
+    pub const PAGE: &str = "https://github.com/krcm0209/lazymkv";
+
+    /// The line that changes every second.
+    pub fn changes(count: u32) -> String {
+        format!("Changes so far: {count}")
+    }
 }

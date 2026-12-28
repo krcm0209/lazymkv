@@ -1,6 +1,8 @@
 //! What the app does on each event from the icon and the window (design part 6). No input and no output: the caller
 //! feeds the events and carries out the commands, all on one thread.
 
+use lazymkv_platform::TrayEvent;
+
 use crate::words;
 
 /// What happened at the icon or the window.
@@ -18,6 +20,18 @@ pub enum Event {
     CloseAsked,
     /// The answer to [`Command::AskClose`]; true ends the app.
     CloseAnswered(bool),
+}
+
+impl Event {
+    /// What an event of the icon is here: None for a new look of Windows, which changes only what is drawn. A click on
+    /// a message opens the window; there is no page yet that a message could lead to.
+    pub fn of_icon(event: &TrayEvent) -> Option<Event> {
+        match event {
+            TrayEvent::Open | TrayEvent::MessageClicked(_) => Some(Event::Open),
+            TrayEvent::CloseAsked => Some(Event::CloseAsked),
+            TrayEvent::LookChanged => None,
+        }
+    }
 }
 
 /// What the caller is to do.
@@ -122,6 +136,14 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_icon_opens_and_closes_and_a_new_look_is_not_for_the_shell() {
+        assert_eq!(Event::of_icon(&TrayEvent::Open), Some(Event::Open));
+        assert_eq!(Event::of_icon(&TrayEvent::MessageClicked("a tag".into())), Some(Event::Open));
+        assert_eq!(Event::of_icon(&TrayEvent::CloseAsked), Some(Event::CloseAsked));
+        assert_eq!(Event::of_icon(&TrayEvent::LookChanged), None);
+    }
 
     #[test]
     fn two_quick_clicks_open_one_window() {

@@ -1,8 +1,13 @@
 //! How the app starts: what its arguments ask for, and what the process's token allows (design parts 7.1, 7.3).
 
+use std::time::Duration;
+
 use lazymkv_platform::security::{ElevationType, TokenFacts};
 
 use crate::words;
+
+/// How long a start waits for the app that the task starts. Task Scheduler says only that it took the request.
+const TASK_STARTS: Duration = Duration::from_secs(15);
 
 /// What the arguments ask for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -71,8 +76,22 @@ pub fn decide(args: &Args, token: &TokenFacts) -> Decision {
     }
 }
 
+/// Hands this start over to an app with raised rights: to the one that runs, else to one that the task starts, else to
+/// one that Windows asks the user about, which is what `raise` does. `signal` asks an app to show its window, looks for
+/// it for as long as it is told, and gives whether there was one. `run_task` gives whether Task Scheduler took the
+/// request. None when an app showed its window, else what `raise` gave.
+pub fn hand_over<T>(
+    mut signal: impl FnMut(Duration) -> bool,
+    run_task: impl FnOnce() -> bool,
+    raise: impl FnOnce() -> T,
+) -> Option<T> {
+    if signal(Duration::ZERO) || (run_task() && signal(TASK_STARTS)) { None } else { Some(raise()) }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use lazymkv_platform::security::{ElevationType, TokenFacts};
 
     use super::*;
@@ -118,6 +137,39 @@ mod tests {
             assert_eq!(decide(&asked, &token(false, Limited)), Decision::NeedsRights);
             assert_eq!(decide(&asked, &token(false, Default)), Decision::NotAdministrator);
         }
+    }
+
+    /// What `hand_over` does when the first and the second signal and the task end like this, in its order.
+    fn handed_over(signals: [bool; 2], task: bool) -> (Option<&'static str>, Vec<String>) {
+        let done = RefCell::new(Vec::new());
+        let mut answers = signals.into_iter();
+        let signal = |wait: Duration| {
+            done.borrow_mut().push(format!("signal within {} s", wait.as_secs()));
+            answers.next().expect("two signals at most")
+        };
+        let run_task = || {
+            done.borrow_mut().push("task".into());
+            task
+        };
+        let raise = || {
+            done.borrow_mut().push("question".into());
+            "the answer"
+        };
+        (hand_over(signal, run_task, raise), done.into_inner())
+    }
+
+    #[test]
+    fn a_start_without_rights_asks_only_when_nothing_else_helps() {
+        let all = ["signal within 0 s", "task", "signal within 15 s", "question"].map(String::from);
+        // An app runs already.
+        assert_eq!(handed_over([true, false], true), (None, all[..1].to_vec()));
+        // The task starts one.
+        assert_eq!(handed_over([false, true], true), (None, all[..3].to_vec()));
+        // Task Scheduler took the request, and no app came.
+        assert_eq!(handed_over([false, false], true), (Some("the answer"), all.to_vec()));
+        // There is no task: nothing to wait for.
+        let without = [&all[..2], &all[3..]].concat();
+        assert_eq!(handed_over([false, false], false), (Some("the answer"), without));
     }
 
     #[test]

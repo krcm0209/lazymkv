@@ -33,6 +33,15 @@ impl AppLog {
     }
 }
 
+/// The entry for a crash at this file and line of the source: without the file's folder, which can name the user of the
+/// PC that built the program, and without the crash's own text, which can hold anything.
+pub fn crash(place: Option<(&str, u32)>) -> String {
+    match place {
+        Some((file, line)) => format!("crashed at {}:{line}", file.rsplit(['/', '\\']).next().unwrap_or(file)),
+        None => "crashed".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -66,6 +75,15 @@ mod tests {
         AppLog::start(&dir, "t1").line("t2", "a\r\nb\nc\rd\n");
         assert_eq!(fs::read_to_string(dir.join("app.log")).unwrap(), "t1 started\nt2 a b c d \n");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_crash_is_told_without_the_folder_of_its_file() {
+        let far = r"C:\Users\someone\.cargo\registry\src\index\gpui-0.3.0\src\app.rs";
+        assert_eq!(crash(Some((far, 12))), "crashed at app.rs:12");
+        assert_eq!(crash(Some(("crates/ui/src/page.rs", 7))), "crashed at page.rs:7");
+        assert_eq!(crash(Some(("page.rs", 7))), "crashed at page.rs:7");
+        assert_eq!(crash(None), "crashed");
     }
 
     #[test]
