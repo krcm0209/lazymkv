@@ -7,12 +7,13 @@
 //! spelling (`possible_audio_description`, `lossy_before_lossless`, `direct_mode_fallback`, `label_rule_unavailable`),
 //! which the owner confirmed (ruling OR8, 2026-10-17); the rulings plan adds a thirteenth, `unlisted_label_cut` (OR16),
 //! and phase 2 a fourteenth, `subtitle_text_unread` (design part 10.8, P19). The review reason
-//! `remembered_streams_differ` is spec 5's (the owner's ruling of 2026-12-01, the remembered-stream-list design).
+//! `remembered_streams_differ` is spec 5's (the owner's ruling of 2026-12-01, the remembered-stream-list design), and
+//! `film_too_short` is PU-1's (spec 16.1).
 //! Written from the spec (RP20); used by Tasks 4 to 18.
 
 /// A reason that holds a job for review: spec 8.8's table in its order, with 8.6 "Content"'s commentary_detected placed
-/// after audio_reference_unclear (the derived order, which `sorted_unique` sorts by). The serde and `as_str` spelling is
-/// the spec's snake_case string.
+/// after audio_reference_unclear and PU-1's film_too_short after title_ambiguous (the derived order, which
+/// `sorted_unique` sorts by). The serde and `as_str` spelling is the spec's snake_case string.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewReason {
@@ -25,6 +26,8 @@ pub enum ReviewReason {
     /// Spec 8.3 rules 3.4, 3.5, 3.6 and 4: the feature cannot be told from its rivals, rule 3's lone feature is itself a
     /// play-all of other titles (3.5's hold, ruling G1), or its runtime is far from TMDb's.
     TitleAmbiguous,
+    /// Spec 16.1 (PU-1): every title filed as the film runs under 75% of TMDb's running time.
+    FilmTooShort,
     /// Spec 8.3 rule 3.7: the rival titles are largely different content.
     MultipleFeatures,
     /// Spec 8.3 and 8.4: a cut without an edition name.
@@ -61,11 +64,12 @@ pub enum ReviewReason {
 
 impl ReviewReason {
     /// Every review reason: spec 8.8's table in its order, with commentary_detected (8.6 "Content") after
-    /// audio_reference_unclear. Spec 8.8.
-    pub const ALL: [ReviewReason; 17] = [
+    /// audio_reference_unclear and film_too_short (PU-1) after title_ambiguous. Spec 8.8.
+    pub const ALL: [ReviewReason; 18] = [
         ReviewReason::IdentityUnknown,
         ReviewReason::IdentityAmbiguous,
         ReviewReason::TitleAmbiguous,
+        ReviewReason::FilmTooShort,
         ReviewReason::MultipleFeatures,
         ReviewReason::UnnamedCut,
         ReviewReason::TvUnmapped,
@@ -88,6 +92,7 @@ impl ReviewReason {
             ReviewReason::IdentityUnknown => "identity_unknown",
             ReviewReason::IdentityAmbiguous => "identity_ambiguous",
             ReviewReason::TitleAmbiguous => "title_ambiguous",
+            ReviewReason::FilmTooShort => "film_too_short",
             ReviewReason::MultipleFeatures => "multiple_features",
             ReviewReason::UnnamedCut => "unnamed_cut",
             ReviewReason::TvUnmapped => "tv_unmapped",
@@ -305,6 +310,7 @@ mod tests {
         review_reason_identity_unknown_round_trips: ReviewReason::IdentityUnknown => "identity_unknown",
         review_reason_identity_ambiguous_round_trips: ReviewReason::IdentityAmbiguous => "identity_ambiguous",
         review_reason_title_ambiguous_round_trips: ReviewReason::TitleAmbiguous => "title_ambiguous",
+        review_reason_film_too_short_round_trips: ReviewReason::FilmTooShort => "film_too_short",
         review_reason_multiple_features_round_trips: ReviewReason::MultipleFeatures => "multiple_features",
         review_reason_unnamed_cut_round_trips: ReviewReason::UnnamedCut => "unnamed_cut",
         review_reason_tv_unmapped_round_trips: ReviewReason::TvUnmapped => "tv_unmapped",
@@ -352,6 +358,7 @@ mod tests {
                 "identity_unknown",
                 "identity_ambiguous",
                 "title_ambiguous",
+                "film_too_short",
                 "multiple_features",
                 "unnamed_cut",
                 "tv_unmapped",
@@ -376,7 +383,7 @@ mod tests {
         reason_round_trips(ReviewReason::EpisodeUnlisted, "episode_unlisted");
         let at = ReviewReason::ALL.iter().position(|reason| *reason == ReviewReason::EpisodeUnlisted).unwrap();
         assert_eq!(ReviewReason::ALL[at - 1], ReviewReason::TvUnmapped);
-        assert_eq!(ReviewReason::ALL.len(), 17);
+        assert_eq!(ReviewReason::ALL.len(), 18);
         let mixed = vec![
             ReviewReason::OriginalLanguageMissing,
             ReviewReason::EpisodeUnlisted,

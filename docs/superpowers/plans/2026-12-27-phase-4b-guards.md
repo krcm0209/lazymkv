@@ -717,7 +717,7 @@ message alone fails nothing; it only explains a scan that failed.
 **Files:**
 - Modify: `crates/core/src/job.rs` (`NotifyEvent::Test`), `crates/core/src/ipc.rs` (`Request::TestMessage`,
   `parse_request`), `crates/engine/src/notify.rs`, `crates/engine/src/owner.rs` (`on_request`),
-  `crates/ctl/src/engine_cmds.rs` (`ENGINE_COMMANDS` now 15, `exchange_of`), `README.md`'s command table, the spec (4.5,
+  `crates/ctl/src/engine_cmds.rs` (`ENGINE_COMMANDS` now 16, `exchange_of`), `README.md`'s command table, the spec (4.5,
   12)
 - Test: the test modules of `ipc.rs` and `notify.rs`; `crates/fake-tools/tests/engine_ipc.rs`, `ctl_engine.rs`
 

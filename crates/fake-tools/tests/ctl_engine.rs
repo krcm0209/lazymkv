@@ -493,6 +493,48 @@ fn review_over_the_test_pipe_gives_a_job_its_identity() {
     assert_eq!(review["overrides"]["identity"], json!({"kind": "movie", "id": 900011}), "{review}");
 }
 
+/// Phase 4b (PU-1) over the test pipe: at a terminal, a film is given that runs far longer than the disc. The sheet
+/// asks no titles, so it is not printed again, but how short the disc is for that film is said before the next
+/// question.
+#[test]
+fn review_over_the_test_pipe_says_a_picked_film_is_too_long_for_the_disc() {
+    let harness = engine_over(&["movie-direct", "movie-direct-no-identity"]);
+    let id = common::held(&harness, "movie-direct");
+    let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900011 };
+    let record = json!({"id": 900011, "title": "Made Up Film", "original_title": "Made Up Film",
+                        "release_date": "2001-02-03", "original_language": "en", "runtime": 179,
+                        "external_ids": {"imdb_id": "tt900011"}});
+    harness.http().answer(&lazymkv_clients::record_url(film), 200, record.to_string().as_bytes());
+    let (code, out, err) = ctl_as(&harness, &["review", id.as_str()], b"movie 900011\nn\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let line = "This disc holds 1 h 59 min of a film that runs 2 h 59 min. It may be one of two discs.\n";
+    let after_the_question = out.split("[Enter = leave it as it is]\n").nth(1).unwrap_or("");
+    let said = after_the_question.lines().next().unwrap_or("");
+    assert!(said.starts_with("Which film: ") && format!("{said}\n").ends_with(line), "{out}");
+    assert!(after_the_question.contains("File it now?"), "{out}");
+    assert_eq!((out.matches(line).count(), out.matches("Held since").count()), (1, 1), "{out}");
+    assert!(out.ends_with("Nothing was changed.\n"), "{out}");
+    assert_eq!(harness.state_of(&id), "NeedsReview");
+}
+
+/// The same with TMDb not answering for the given film: its running time is not known, so nothing is said of its
+/// length, and the review goes on to its last question.
+#[test]
+fn review_over_the_test_pipe_goes_on_when_tmdb_does_not_answer_for_a_picked_film() {
+    let harness = engine_over(&["movie-direct", "movie-direct-no-identity"]);
+    let id = common::held(&harness, "movie-direct");
+    let url = lazymkv_clients::record_url(TmdbIdentity { kind: TmdbKind::Movie, id: 900011 });
+    harness.http().fail(&url, lazymkv_clients::TransportError::Timeout);
+    let (code, out, err) = ctl_as(&harness, &["review", id.as_str()], b"movie 900011\nn\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(harness.http().requests().iter().any(|(asked, _)| *asked == url), "TMDb was asked for the film");
+    let after_the_question = out.split("[Enter = leave it as it is]\n").nth(1).unwrap_or("");
+    assert!(after_the_question.trim_start().starts_with("Your answers:"), "{out}");
+    assert!(after_the_question.contains("File it now?"), "{out}");
+    assert!(out.ends_with("Nothing was changed.\n"), "{out}");
+    assert_eq!(harness.state_of(&id), "NeedsReview");
+}
+
 /// Standard output shared with the test while `lazymkvctl watch` writes to it on its own thread.
 #[derive(Clone, Default)]
 struct SharedOut(Arc<Mutex<Vec<u8>>>);

@@ -2156,6 +2156,275 @@ fn a_job_filed_before_in_library_existed_is_filed_again_in_place() {
     assert!(h.record(&id).titles[0].in_library.is_some());
 }
 
+// ---- A film far shorter than TMDb's running time (phase 4b, PU-1) ----
+
+/// Another film than the disc's own, whose record `with_another_film` answers.
+const ANOTHER: i64 = 900003;
+
+/// TMDb answers `ANOTHER` with a running time of 170 min, too long for the disc's 1 h 59 min as well.
+fn with_another_film(h: &Harness) {
+    let film = TmdbIdentity { kind: TmdbKind::Movie, id: ANOTHER };
+    h.http().answer(&record_url(film), 200, &common::film_record(ANOTHER, "Another Made Up Film", 170));
+}
+
+/// The film's file once the job is filed as `ANOTHER`.
+const ANOTHER_FINAL: &str =
+    "Another Made Up Film (1999) {tmdb-900003}/Another Made Up Film (1999) {tmdb-900003} - 1080p.mkv";
+
+/// A `review_action` for `id` that names the film `film`.
+fn naming_a_film(id: &str, action: &str, film: i64) -> Value {
+    json!({"job": id, "action": action, "overrides": {"identity": {"kind": "movie", "id": film}}})
+}
+
+/// The reasons the job's last ReviewApproved or ReFinalise approves.
+fn last_approved(h: &Harness, id: &str) -> Vec<ReviewReason> {
+    let approved = |line: lazymkv_core::record::Transition| match line.event {
+        Some(Event::ReviewApproved { approved_reasons, .. } | Event::ReFinalise { approved_reasons }) => {
+            Some(approved_reasons)
+        }
+        _ => None,
+    };
+    h.transitions(id).into_iter().filter_map(approved).last().expect("an approval or a re-filing")
+}
+
+/// The reasons the last review in the job's review.json was given.
+fn last_reviewed(h: &Harness, id: &str) -> Value {
+    let review: Value = serde_json::from_slice(&fs::read(h.job_dir(id).join("review.json")).unwrap()).unwrap();
+    review["reviews"].as_array().unwrap().last().unwrap()["reasons"].clone()
+}
+
+/// Answers that keep the job's one sound track, first and as the default: a track answer that changes nothing.
+fn keeping_the_sound(h: &Harness, id: &str) -> Value {
+    let title = h.record(id).titles[0].scan_title;
+    json!({"audio": [{"title": title, "stream": 1, "action": "keep", "order": 0, "default": true}]})
+}
+
+/// Asserts that the answers saved in the job's review.json name `ANOTHER` while its plan still names its first film.
+fn another_film_is_saved_and_not_planned(h: &Harness, id: &str) {
+    let review: Value = serde_json::from_slice(&fs::read(h.job_dir(id).join("review.json")).unwrap()).unwrap();
+    assert_eq!(review["overrides"]["identity"], json!({"kind": "movie", "id": ANOTHER}));
+    assert_eq!(h.record(id).plan.unwrap().identity.tmdb, Some(common::FILM));
+}
+
+/// A disc whose main title TheDiscDB names, 1 h 59 min of a film TMDb says runs 179 min, held for `film_too_short`
+/// alone.
+fn held_half_film() -> (Harness, Client, String) {
+    let h = stand_in(&["movie-direct", "movie-direct-main-playlist"], settings());
+    h.http().answer(&record_url(common::FILM), 200, &common::film_of(&h, 179));
+    common::skip_the_scenarios_film(&h);
+    let id = common::held(&h, DISC_A);
+    assert_eq!(common::decided_reasons(&h, &id), [[ReviewReason::FilmTooShort]]);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    (h, c, id)
+}
+
+/// PU-1: the length of a film the owner names in review is checked too. The job is held once more, and a plain
+/// approval then files it.
+#[test]
+fn a_film_named_in_review_that_is_too_long_for_the_disc_is_held_once_more() {
+    let h = stand_in(&["movie-direct", "movie-direct-no-identity"], settings());
+    with_another_film(&h);
+    let id = common::held(&h, DISC_A);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("review_action", naming_a_film(&id, "approve", ANOTHER));
+    assert_eq!(common::stopped_after(&h, &id, 2), "NeedsReview", "{:?}", h.record(&id).message);
+    assert_eq!(
+        common::decided_reasons(&h, &id),
+        [[ReviewReason::IdentityUnknown], [ReviewReason::FilmTooShort]]
+    );
+    assert!(!h.library().join(ANOTHER_FINAL).exists());
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    assert_eq!(common::stopped_after(&h, &id, 3), "Filed", "{:?}", h.record(&id).message);
+    assert!(h.library().join(ANOTHER_FINAL).is_file());
+}
+
+/// PU-1: a job held as too short for one film is given another film, which is too long for the disc as well. The
+/// approval was given for the first film's length, so the job is held again; a plain approval then files it.
+#[test]
+fn a_second_film_that_is_too_long_is_held_too() {
+    let (h, mut c, id) = held_half_film();
+    with_another_film(&h);
+    c.ok("review_action", naming_a_film(&id, "approve", ANOTHER));
+    assert_eq!(common::stopped_after(&h, &id, 2), "NeedsReview", "{:?}", h.record(&id).message);
+    assert_eq!(common::decided_reasons(&h, &id)[1], [ReviewReason::FilmTooShort]);
+    assert_eq!(last_approved(&h, &id), []);
+    assert_eq!(last_reviewed(&h, &id), json!(["film_too_short"]), "review.json keeps what the owner was shown");
+    let short = h.record(&id).titles[0].decision.clone().unwrap().short;
+    assert_eq!(short.map(|short| short.runtime_min), Some(170), "the length of the film named last");
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    assert_eq!(common::stopped_after(&h, &id, 3), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(last_approved(&h, &id), [ReviewReason::FilmTooShort]);
+    assert!(h.library().join(ANOTHER_FINAL).is_file());
+}
+
+/// PU-1: an answer that names the job's own film again keeps the approval of its length, at the gate and when the filed
+/// job is filed again.
+#[test]
+fn the_same_film_named_again_is_not_held_again_for_its_length() {
+    let (h, mut c, id) = held_half_film();
+    c.ok("review_action", naming_a_film(&id, "approve", common::FILM.id));
+    assert_eq!(common::stopped_after(&h, &id, 2), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(last_approved(&h, &id), [ReviewReason::FilmTooShort]);
+    c.ok("review_action", naming_a_film(&id, "refinalise", common::FILM.id));
+    assert_eq!(common::stopped_after(&h, &id, 3), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(last_approved(&h, &id), [ReviewReason::FilmTooShort]);
+}
+
+/// PU-1: the same when a filed job is given another film: its filed decision's length was the first film's. The job is
+/// held, and the first film's file stays until the approval files it as the other film.
+#[test]
+fn a_filed_half_film_given_another_film_that_is_too_long_is_held() {
+    let (h, mut c, id) = held_half_film();
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    assert_eq!(common::stopped_after(&h, &id, 2), "Filed", "{:?}", h.record(&id).message);
+    with_another_film(&h);
+    c.ok("review_action", naming_a_film(&id, "refinalise", ANOTHER));
+    assert_eq!(common::stopped_after(&h, &id, 3), "NeedsReview", "{:?}", h.record(&id).message);
+    assert_eq!(common::decided_reasons(&h, &id)[2], [ReviewReason::FilmTooShort]);
+    assert_eq!(last_approved(&h, &id), []);
+    assert_eq!(last_reviewed(&h, &id), json!(["film_too_short"]), "review.json keeps what the owner was shown");
+    assert!(h.library().join(FINAL).is_file() && !h.library().join(ANOTHER_FINAL).exists());
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    assert_eq!(common::stopped_after(&h, &id, 4), "Filed", "{:?}", h.record(&id).message);
+    assert!(h.library().join(ANOTHER_FINAL).is_file() && !h.library().join(FINAL).exists());
+}
+
+/// PU-1, Review Focus 1: a half film filed before the check existed, so its record says nothing of its length. A track
+/// answer decides it again: it is held once, for its length, and an approval files it.
+#[test]
+fn a_filed_half_film_changed_afterwards_is_held_once() {
+    let (h, mut c, id) = held_half_film();
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    h.run_until("Filed");
+    // The record as an engine without the check wrote it: no reason, no lengths, filed without a question.
+    let path = h.job_dir(&id).join("state.json");
+    let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let decision = state["titles"][0]["decision"].as_object_mut().unwrap();
+    assert_eq!(decision.insert("reviews".to_string(), json!([])), Some(json!(["film_too_short"])));
+    assert!(decision.remove("short").is_some());
+    assert_eq!(decision.insert("disposition".to_string(), json!("auto_file")), Some(json!("needs_review")));
+    fs::write(&path, serde_json::to_string_pretty(&state).unwrap()).unwrap();
+    h.restart();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let keep = keeping_the_sound(&h, &id);
+    c.ok("review_action", json!({"job": id, "action": "refinalise", "overrides": keep}));
+    assert_eq!(common::stopped_after(&h, &id, 3), "NeedsReview", "{:?}", h.record(&id).message);
+    assert_eq!(last_approved(&h, &id), [], "the filed decision had no reason");
+    assert_eq!(common::decided_reasons(&h, &id)[2], [ReviewReason::FilmTooShort]);
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    assert_eq!(common::stopped_after(&h, &id, 4), "Filed", "{:?}", h.record(&id).message);
+    assert!(h.library().join(FINAL).is_file());
+}
+
+/// `held_half_film` approved with `ANOTHER` named while a second rip of the disc has the file-phase slot: the answer is
+/// saved and the approval waits, so the job is still held and its plan still names the first film. Gives the hold on
+/// the second rip's Probe too.
+fn another_film_waits_for_the_slot() -> (Harness, Client, String, common::ProbeHold) {
+    let (h, mut c, id) = held_half_film();
+    with_another_film(&h);
+    let (hold, _) = common::second_rip_holds_the_slot(&h, &id);
+    c.ok("review_action", naming_a_film(&id, "approve", ANOTHER));
+    assert_eq!(h.state_of(&id), "NeedsReview");
+    another_film_is_saved_and_not_planned(&h, &id);
+    (h, c, id, hold)
+}
+
+/// Asserts that the job's next decision holds it for the length of `ANOTHER` with nothing filed as that film, and that
+/// one plain approval then files it.
+fn held_for_the_other_film_then_filed(h: &Harness, c: &mut Client, id: &str, decisions: usize) {
+    assert_eq!(common::stopped_after(h, id, decisions), "NeedsReview", "{:?}", h.record(id).message);
+    assert_eq!(common::decided_reasons(h, id)[decisions - 1], [ReviewReason::FilmTooShort]);
+    assert_eq!(last_approved(h, id), []);
+    let short = h.record(id).titles[0].decision.clone().unwrap().short;
+    assert_eq!(short.map(|short| short.runtime_min), Some(170));
+    assert!(!h.library().join(ANOTHER_FINAL).exists());
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    assert_eq!(common::stopped_after(h, id, decisions + 1), "Filed", "{:?}", h.record(id).message);
+    assert_eq!(last_approved(h, id), [ReviewReason::FilmTooShort]);
+    assert!(h.library().join(ANOTHER_FINAL).is_file());
+}
+
+/// PU-1: a plain approval given while the one that named another film still waits for the slot takes its place. The
+/// saved answers name the other film, so its length is not approved by it.
+#[test]
+fn a_plain_approval_over_a_waiting_one_does_not_approve_the_other_films_length() {
+    let (h, mut c, id, hold) = another_film_waits_for_the_slot();
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    assert_eq!(common::decided_reasons(&h, &id).len(), 1, "both approvals came before the slot was free");
+    hold.release();
+    held_for_the_other_film_then_filed(&h, &mut c, &id, 2);
+}
+
+/// PU-1: the same when the second approval holds a track answer and names no film.
+#[test]
+fn a_track_answer_over_a_waiting_approval_does_not_approve_the_other_films_length() {
+    let (h, mut c, id, hold) = another_film_waits_for_the_slot();
+    let keep = keeping_the_sound(&h, &id);
+    c.ok("review_action", json!({"job": id, "action": "approve", "overrides": keep}));
+    assert_eq!(common::decided_reasons(&h, &id).len(), 1, "both approvals came before the slot was free");
+    hold.release();
+    held_for_the_other_film_then_filed(&h, &mut c, &id, 2);
+}
+
+/// PU-1: a plain approval whose saved answers cannot be read is refused, since they may name another film.
+#[test]
+fn a_plain_approval_with_an_unreadable_review_json_is_refused() {
+    let (h, mut c, id) = held_half_film();
+    let review = h.job_dir(&id).join("review.json");
+    fs::write(&review, b"not json").unwrap();
+    let refusal = c.err("review_action", json!({"job": id, "action": "approve"}));
+    assert!(refusal.starts_with(&format!("{}: ", review.display())), "{refusal}");
+    h.settle();
+    assert_eq!(h.state_of(&id), "NeedsReview");
+    assert_eq!(common::decided_reasons(&h, &id).len(), 1, "nothing was delivered");
+}
+
+/// PU-1: the engine is stopped while the approval that named another film waits for the slot. The waiting approval is
+/// lost and its saved answers are not, so a plain approval to the engine that starts again does not approve that film's
+/// length.
+#[test]
+fn a_plain_approval_after_a_restart_does_not_approve_the_other_films_length() {
+    let (h, mut c, id, hold) = another_film_waits_for_the_slot();
+    h.shutdown_handle().shutdown(true);
+    // The handle's request reaches the owner before this one, so the forced shutdown already waits for the Probe.
+    assert_eq!(c.err("review", json!({"job": id})), "the engine is stopping (design part 3.8)");
+    hold.release();
+    assert!(h.wait_for_exit(WAIT * ci_factor()), "the forced shutdown never ended");
+    drop(c);
+    h.restart();
+    another_film_is_saved_and_not_planned(&h, &id);
+    assert_eq!(common::decided_reasons(&h, &id).len(), 1, "the waiting approval was not delivered");
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    held_for_the_other_film_then_filed(&h, &mut c, &id, 2);
+}
+
+/// PU-1: a filed job is given another film, whose answer is saved, but the ReFinalise cannot be persisted, so the job
+/// stays filed as the first. A later re-filing that names no film is planned as the other one: its length is not
+/// approved by the first film's.
+#[test]
+fn a_later_refiling_does_not_approve_the_length_of_a_film_saved_before() {
+    let (h, mut c, id) = held_half_film();
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    assert_eq!(common::stopped_after(&h, &id, 2), "Filed", "{:?}", h.record(&id).message);
+    with_another_film(&h);
+    h.refuse_persists(|_, transition| matches!(transition.event, Some(Event::ReFinalise { .. })));
+    c.ok("review_action", naming_a_film(&id, "refinalise", ANOTHER));
+    let undone = "ReFinalise was not delivered: its transition could not be persisted";
+    let logged = |h: &Harness| fs::read_to_string(h.job_dir(&id).join("job.log")).unwrap().contains(undone);
+    h.wait("the undelivered ReFinalise", logged);
+    h.allow_persists();
+    another_film_is_saved_and_not_planned(&h, &id);
+    assert_eq!(h.state_of(&id), "Filed");
+    let keep = keeping_the_sound(&h, &id);
+    c.ok("review_action", json!({"job": id, "action": "refinalise", "overrides": keep}));
+    held_for_the_other_film_then_filed(&h, &mut c, &id, 3);
+}
+
 // ---- Discard (phase 3 design, part 6.8; ruling T32-R7) ----
 
 /// A job held at the disposition gate in a scripted harness, with a client that has read its snapshot.
