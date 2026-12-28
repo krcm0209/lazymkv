@@ -231,8 +231,9 @@ pub struct Plan {
     pub notes: Vec<Noted>,
     /// The versions of the film that an answer on what to keep leaves out (`MoviePlan.left_out`): each one's scan title
     /// number and duration. The check of the film's length counts them beside the titles filed as the film
-    /// (`film_too_short`, PU-1; KP3-E35). Not written when empty, so the plan of a job without such an answer reads and
-    /// writes as before.
+    /// (`film_too_short`, PU-1; KP3-E35). A plan made again keeps the list of the earlier plan, whose titles were
+    /// ripped (`made_again`). Not written when empty, so the plan of a job without such an answer reads and writes as
+    /// before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub versions_left_out: Vec<(u32, Option<u32>)>,
     /// `wanted_languages` of the identity's original language (R4, 8.6 "Languages").

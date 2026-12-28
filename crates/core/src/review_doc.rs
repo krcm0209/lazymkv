@@ -602,7 +602,8 @@ const TITLE_AMBIGUOUS: &str = "lazymkv cannot tell which title on the disc is th
 const FILM_TOO_SHORT: &str = "this disc holds far less than the whole film. It may be one of two discs.";
 /// After a held film's `short_film_line` or `longer_title_line` on its titles point, but not when the job holds
 /// path_collision or a decision of it has no final path: approving such a job as it stands holds it again
-/// (`job::blocks_filing`).
+/// (`job::blocks_filing`). Nor when a wanted title would have no sound of its own, since that approval is refused
+/// (`check_sound`, KP3-E36).
 const FILES_AS_IT_STANDS: &str = "Approving files it as it stands.";
 const MULTIPLE_FEATURES: &str =
     "the disc holds more than one title that looks like the film, and their contents differ. They may be different cuts.";
@@ -1563,16 +1564,17 @@ pub fn nothing_to_review(record: &JobRecord) -> Option<String> {
 /// sheet whose titles point takes answers, `inputs.tmdb`'s running time, when it is the sheet's film's, gives each
 /// unsettled title its difference and maybe a proposal, and the point its sentence (`review_cuts::propose`; phase 4
 /// design, part 9). The titles point of a film held for film_too_short says how short it is (PU-1), or that another
-/// title of the scan is long enough to be the film, and, unless the job holds path_collision or a decision of it has no
-/// final path, that approving files it; sentence 16 follows when no such title was ripped and remembering the film gets
-/// at one (`review_cuts::remembering_helps`), and `ReviewDoc.not_ripped` then counts them. A sheet built for another
-/// film or show than the job's own leaves that reason out. When that sheet's film is too long for the ripped titles of
-/// a held job, no film-length title was left unripped and no title of the scan is long enough for it,
-/// `DocIdentity.short` is set and the identity point, then always shown, says so. In doubt (`Item.in_doubt`) are the
-/// items that a reason of their point is about: a track the decision has in doubt (`tracks_asked_about`), and the
-/// titles of a titles point that a reason raised (`ask_about_titles`). For a job with the answers on what to keep `all`
-/// also lists the sound tracks left out for their language (KP3-E24). Def: P3-T4. Use: P3-T5, P3-T8, P3-T9,
-/// P3-T14. Changed: phase 4 pull request 3, Tasks 4, 7 and 11; pull request 4, Task 1; phase 4b, PU-1.
+/// title of the scan is long enough to be the film, and, unless the job holds path_collision, a decision of it has no
+/// final path or `check_sound` refuses it as it stands, that approving files it; sentence 16 follows when no such title
+/// was ripped and remembering the film gets at one (`review_cuts::remembering_helps`), and `ReviewDoc.not_ripped` then
+/// counts them. A sheet built for another film or show than the job's own leaves that reason out. When that sheet's
+/// film is too long for the ripped titles of a held job, no film-length title was left unripped and no title of the
+/// scan is long enough for it, `DocIdentity.short` is set and the identity point, then always shown, says so. In doubt
+/// (`Item.in_doubt`) are the items that a reason of their point is about: a track the decision has in doubt
+/// (`tracks_asked_about`), and the titles of a titles point that a reason raised (`ask_about_titles`). For a job with
+/// the answers on what to keep `all` also lists the sound tracks left out for their language (KP3-E24). Def: P3-T4.
+/// Use: P3-T5, P3-T8, P3-T9, P3-T14. Changed: phase 4 pull request 3, Tasks 4, 7 and 11; pull request 4, Task 1; phase
+/// 4b, PU-1.
 pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
     document(inputs, inputs.all)
 }
@@ -1835,7 +1837,9 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
                     };
                     let mut decisions = record.titles.iter().filter_map(|title| title.decision.as_ref());
                     let every_path = decisions.all(|decision| decision.path.is_some());
-                    if every_path && !job_reasons.contains(&ReviewReason::PathCollision) {
+                    let silent = |title: &DocTitle| is_wanted(title, &[]) && without_own_sound(title, &[]);
+                    let refused = to_keep.given() && titles.iter().any(silent);
+                    if every_path && !refused && !job_reasons.contains(&ReviewReason::PathCollision) {
                         line = format!("{line} {FILES_AS_IT_STANDS}");
                     }
                     let advised = more.iter().any(|said| said == review_tv::REMEMBER_THE_FILM);
@@ -2536,12 +2540,11 @@ pub fn check_after(doc: &ReviewDoc, earlier: &Overrides, overrides: &Overrides) 
 
 /// Ok when `overrides`, merged with those of `earlier`, leave every wanted title of `doc` with sound (KC-9, KP3-R10);
 /// the first in the sheet's order without any is refused, with `only_special_sound` where it would keep a special
-/// track, else with `no_sound`. What becomes of a sound track is its answer, else what it stands as. It counts when it
-/// is kept and not special, or when the answer is "keep" or "default": then the user says that it is the movie's own
-/// sound. Whether a title is wanted is read as the title answers are: its own answer, on a show's sheet with every
-/// other title named as it stands, else what its item stands as. Not judged are a job without the answers on what to
-/// keep, a hold after the copy, where no track is known yet, a title whose sheet lists no sound track, and a title of a
-/// filed job whose sound tracks no answer names, which is filed already.
+/// track, else with `no_sound`. Which title has none is `without_own_sound`'s. Whether a title is wanted is read as the
+/// title answers are: its own answer, on a show's sheet with every other title named as it stands, else what its item
+/// stands as. Not judged are a job without the answers on what to keep, a hold after the copy, where no track is known
+/// yet, a title whose sheet lists no sound track, and a title of a filed job whose sound tracks no answer names, which
+/// is filed already.
 ///
 /// There is no other exception (KP3-E24): what the decision made again would hold is not known here, and a track
 /// without an answer can become the movie's own sound there, though it is a commentary too. Where the title has a sound
@@ -2556,35 +2559,44 @@ fn check_sound(doc: &ReviewDoc, earlier: &Overrides, overrides: &Overrides) -> R
     };
     let named = earlier.merged(&named);
     for title in &doc.titles {
-        let tracks: Vec<(&Item, Option<&AudioOverride>)> = title
-            .items
-            .iter()
-            .filter(|item| item.kind == ItemKind::Audio)
-            .map(|item| (item, named.audio.iter().find(|entry| names(entry, item)).map(|entry| &entry.action)))
-            .collect();
-        let as_it_is_filed = doc.held == HeldAs::Filed && tracks.iter().all(|(_, answer)| answer.is_none());
-        if tracks.is_empty() || as_it_is_filed || !is_wanted(title, &named.titles) {
+        let as_it_is_filed =
+            doc.held == HeldAs::Filed && sound_with(title, &named.audio).all(|(_, answer)| answer.is_none());
+        if as_it_is_filed || !is_wanted(title, &named.titles) || !without_own_sound(title, &named.audio) {
             continue;
         }
-        let own = |(item, answer): &(&Item, Option<&AudioOverride>)| match answer {
-            Some(action) => matches!(action, AudioOverride::Keep { .. }),
-            None => item.stands != "drop" && !item.special,
-        };
-        if tracks.iter().any(own) {
-            continue;
-        }
-        let special = |(item, answer): &(&Item, Option<&AudioOverride>)| match answer {
-            Some(action) => **action == AudioOverride::Commentary && item.commentary_stays,
+        let special = |(item, answer): (&Item, Option<&AudioOverride>)| match answer {
+            Some(action) => *action == AudioOverride::Commentary && item.commentary_stays,
             None => item.stands != "drop" && item.special,
         };
         let others = doc.titles.iter().any(|other| other.key != title.key && is_wanted(other, &named.titles));
-        let refusal = match tracks.iter().any(special) {
+        let refusal = match sound_with(title, &named.audio).any(special) {
             true => only_special_sound(&title.key),
             false => no_sound(&title.key, others),
         };
         return Err(refusal + &title.sound_not_listed.then(|| sound_in_other_languages(&doc.job)).unwrap_or_default());
     }
     Ok(())
+}
+
+/// The sound tracks that the sheet lists for `title`, each with its answer among `entries`.
+fn sound_with<'a>(
+    title: &'a DocTitle,
+    entries: &'a [AudioTrackOverride],
+) -> impl Iterator<Item = (&'a Item, Option<&'a AudioOverride>)> {
+    let sound = title.items.iter().filter(|item| item.kind == ItemKind::Audio);
+    sound.map(|item| (item, entries.iter().find(|entry| names(entry, item)).map(|entry| &entry.action)))
+}
+
+/// Whether `title` lists sound tracks and none of them is the movie's own sound under the answers `entries` (KC-9).
+/// What becomes of a sound track is its answer, else what it stands as. It counts when it is kept and not special, or
+/// when the answer is "keep" or "default": then the user says that it is the movie's own sound. Use: `check_sound`,
+/// and what the sheet says of approving a short film (KP3-E36).
+fn without_own_sound(title: &DocTitle, entries: &[AudioTrackOverride]) -> bool {
+    let own = |(item, answer): (&Item, Option<&AudioOverride>)| match answer {
+        Some(action) => matches!(action, AudioOverride::Keep { .. }),
+        None => item.stands != "drop" && !item.special,
+    };
+    sound_with(title, entries).next().is_some() && !sound_with(title, entries).any(own)
 }
 
 /// Whether `entry` answers the track of `item`.

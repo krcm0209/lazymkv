@@ -289,6 +289,7 @@ them yet.
 | KP3-E33 | `lazymkvctl keep`, `keep ask` and `keep set` say that no disc starts while `setup_done` is not on, and how to set it. | One line too many. |
 | KP3-E34 | A second approval of a job that waits for its turn is judged together with the first one. Two approvals could else file a movie without sound. | An approval is refused that would have been taken. |
 | KP3-E35 | A version of the movie that the user's answer leaves out counts when lazymkv checks whether a movie is far too short (`film_too_short`, phase 4b). Else someone who wants the cinema version is asked about the longer one they left out. | A movie that is too short is filed where a longer version was left out on purpose. |
+| KP3-E36 | The sheet says "Approving files it as it stands." only where the approval would be taken. A title without any sound is refused (KP3-E24). | A sentence is missing. |
 
 KP3-E1, E2, E7 and E26 were about how the work was done (a function built one task earlier, the test harness, one task
 checked by a script in place of a reviewer, one test value) and leave nothing to rule on. KP3-E20 was replaced by E24.
@@ -296,7 +297,8 @@ checked by a script in place of a reviewer, one test value) and leave nothing to
 ### The proof
 
 Every recorded title and plan of the owner's evidence was decided twice by one build of this branch: once under the
-rules from before the questions, once under the same rules given as answers.
+rules from before the questions, once under the same rules given as answers. It was done at 62cb8cd0 and again at
+ef32ad28, after `main` with #111 was merged in, with the same result.
 
 | What was decided | How many |
 |---|---|
@@ -309,6 +311,11 @@ Titles and their roles, the kept tracks with order, names and flags, the file na
 same in all of them. What differs is what the document says: the note `title_left_out` on one movie whose long second
 title was left out without a word before (expected, the design's 9.6), `said_commentary` in place of `reviewed` for four
 tracks, the tracks in doubt for the held jobs, the note `no_english_audio` on one movie, and the settings block.
+
+Tests on the Mac, at ef32ad28: the whole of `lazymkv-core` (2834 + 1 + 6), `lazymkv-ctl` (270), `lazymkv-dev` (733) and
+`fake-tools` (1234), and the library tests of `lazymkv-engine` (556) and `lazymkv-app-model` (39), the last before the
+merge's last fixes. After the last change of code `lazymkv-core` (2835 + 1 + 6), `lazymkv-ctl` and three test files of the
+engine ran again. Nothing has run on Windows or Linux yet; CI does that.
 
 ### Known limits
 
@@ -325,6 +332,10 @@ tracks, the tracks in doubt for the held jobs, the note `no_english_audio` on on
 - A track that was left out without an entry and that TheDiscDB later describes otherwise is not asked about while the
   answers are the same.
 - A version that is left out this time loses the user's answers on its tracks in the remembered file, as before.
+- Someone who wants the cinema version and gives it another name in review can be asked once about its length, when it
+  runs under 75% of TMDb's time: titles named in review are measured by themselves.
+- Approving a short movie marks its list of titles as the user's. After a change from "the cinema version" to "every
+  version", the next rip of that disc still files the approved title alone.
 - lazymkv's own copy of the disc does not hold a variant of a title that was not ripped.
 - An older engine that rewrites `review.json` drops who was asked, so those tracks count as lazymkv's own. An older
   build reads a new remembered file without the marks, refuses one with a subtitle "commentary", and refuses the new

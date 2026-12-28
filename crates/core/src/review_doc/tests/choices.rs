@@ -1289,3 +1289,53 @@ fn a_version_left_out_is_not_got_at_by_remembering_the_film() {
     );
     assert_eq!(doc.not_ripped, 0);
 }
+
+/// KP3-E36: the sheet of a short film says that approving files it only where the approval is taken. KC-9 refuses one
+/// that leaves a wanted title without the movie's own sound.
+#[test]
+fn a_short_film_that_would_be_silent_is_not_said_to_be_filed_as_it_stands() {
+    let path = |file: &str| {
+        Some(NamedPath { root: "M:/Movies".to_string(), components: vec![], path: format!("M:/Movies/{file}.mkv") })
+    };
+    let line = format!("Titles: {}", lower_first(HALF_LINE));
+    let promised = format!("{line} {FILES_AS_IT_STANDS}");
+    let described = flagged(ENG_AC3_2CH, DESCRIPTION);
+    let today = todays_answers();
+    let for_the_blind = group(&[(Key::SoundForBlind, "keep")]);
+    // Its sound: in other languages only, only one for blind viewers, one track without a language, and its own.
+    let foreign: &[&[(u32, &str)]] = &[SPA_AC3_6CH, SPA_AC3_6CH];
+    for (streams, keep, files) in [
+        (foreign, &today, false),
+        (&[SPA_AC3_6CH, &described][..], &for_the_blind, false),
+        (&[NAMELESS_AC3_2CH][..], &today, true),
+        (&[ENG_TRUEHD_ATMOS][..], &today, true),
+    ] {
+        let movie = Movie::of("en", streams);
+        let mut held = held_as_short(movie.first(keep));
+        decided(&mut held).path = path("F");
+        let doc = short_sheet_of(&held, &movie.disc, Some(keep));
+        assert_eq!(check(&doc, &Overrides::default()).is_ok(), files, "{streams:?}");
+        assert_eq!(&titles_point(&doc).sentence, if files { &promised } else { &line }, "{streams:?}");
+        // A job from before the choices is not judged by its sound.
+        let before = short_sheet_of(&held, &movie.disc, None);
+        assert_eq!(check(&before, &Overrides::default()), Ok(()));
+        assert_eq!(titles_point(&before).sentence, promised, "{streams:?}");
+    }
+
+    // One wanted title without sound is enough, beside one that has it; not wanted, it needs none.
+    let disc = rival_disc();
+    let mut two = held_as_short(rivals(&disc));
+    two.plan.as_mut().unwrap().reviews = vec![];
+    for (title, file) in two.titles.iter_mut().zip(["F", "F - Longer"]) {
+        let decision = title.decision.as_mut().unwrap();
+        (decision.path, decision.reviews) = (path(file), vec![ReviewReason::FilmTooShort]);
+    }
+    let sentence = |two: &JobRecord| titles_point(&short_sheet_of(two, &disc, Some(&today))).sentence.clone();
+    assert_eq!(sentence(&two), promised);
+    let audio = &mut two.titles[1].decision.as_mut().unwrap().audio;
+    audio.kept = vec![];
+    audio.dropped = vec![(1, AudioDrop::Secondary), (8, AudioDrop::Secondary)];
+    assert_eq!(sentence(&two), line);
+    two.plan.as_mut().unwrap().titles[1].role = PlannedRole::NotWanted;
+    assert_eq!(sentence(&two), promised);
+}

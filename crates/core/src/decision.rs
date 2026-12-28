@@ -218,8 +218,9 @@ pub const COPY_LABEL_MAX: u32 = 99;
 /// record's kind does not match the role (a movie record for a feature, a show record for an episode); resolution from
 /// title.video_height, the edition through edition_names and edition_label; a planned Episode with season None builds no
 /// path (path None) and adds tv_unmapped; a mapped episode TMDb's season does not list adds episode_unlisted and
-/// sets `unlisted`, its path and title confidence unchanged (T42-R1, `episode_unlisted`); a film whose every title runs
-/// under 75% of the movie record's running time adds film_too_short and sets `short`, likewise (PU-1, `film_short`);
+/// sets `unlisted`, its path and title confidence unchanged (T42-R1, `episode_unlisted`); a film whose every title,
+/// and every version of it that an answer leaves out (`Plan.versions_left_out`, KP3-E35), runs under 75% of the movie
+/// record's running time adds film_too_short and sets `short`, likewise (PU-1, `film_short`);
 /// a Resolve collision answer (`overrides.collision`) for the decision's own plain final path, KeepBoth (copy
 /// Some(2 + library.copy_labels_taken) while the collision exists: the next free copy label, phase 3 design, part 6.7)
 /// or Replace, leaves path_collision unraised, and an answer for any other path resolves

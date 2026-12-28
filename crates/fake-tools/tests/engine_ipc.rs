@@ -2374,11 +2374,28 @@ fn a_filed_half_film_changed_afterwards_is_held_once() {
     assert!(h.library().join(FINAL).is_file());
 }
 
+/// Makes the held job `id` one from before the questions on what to keep: its own settings without their answers, read
+/// by the engine started again.
+fn from_before_the_questions(h: &Harness, id: &str) -> Client {
+    let path = h.job_dir(id).join("settings.json");
+    let mut own: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(own.as_object_mut().unwrap().remove("keep").is_some());
+    fs::write(&path, own.to_string()).unwrap();
+    h.restart();
+    let mut c = Client::open(h);
+    c.snapshot();
+    c
+}
+
 /// `held_half_film` approved with `ANOTHER` named while a second rip of the disc has the file-phase slot: the answer is
 /// saved and the approval waits, so the job is still held and its plan still names the first film. Gives the hold on
 /// the second rip's Probe too.
 fn another_film_waits_for_the_slot() -> (Harness, Client, String, common::ProbeHold) {
-    let (h, mut c, id) = held_half_film();
+    another_film_waits(held_half_film())
+}
+
+/// The same for this held half film.
+fn another_film_waits((h, mut c, id): (Harness, Client, String)) -> (Harness, Client, String, common::ProbeHold) {
     with_another_film(&h);
     let (hold, _) = common::second_rip_holds_the_slot(&h, &id);
     c.ok("review_action", naming_a_film(&id, "approve", ANOTHER));
@@ -2403,14 +2420,24 @@ fn held_for_the_other_film_then_filed(h: &Harness, c: &mut Client, id: &str, dec
 }
 
 /// PU-1: a plain approval given while the one that named another film still waits for the slot takes its place. The
-/// saved answers name the other film, so its length is not approved by it.
+/// saved answers name the other film, so its length is not approved by it. So it is for a job from before the questions
+/// on what to keep too, whose plain approval is not recorded.
 #[test]
 fn a_plain_approval_over_a_waiting_one_does_not_approve_the_other_films_length() {
-    let (h, mut c, id, hold) = another_film_waits_for_the_slot();
-    c.ok("review_action", json!({"job": id, "action": "approve"}));
-    assert_eq!(common::decided_reasons(&h, &id).len(), 1, "both approvals came before the slot was free");
-    hold.release();
-    held_for_the_other_film_then_filed(&h, &mut c, &id, 2);
+    for of_the_group in [true, false] {
+        let (h, mut c, id) = held_half_film();
+        if !of_the_group {
+            drop(c);
+            c = from_before_the_questions(&h, &id);
+        }
+        let (h, mut c, id, hold) = another_film_waits((h, c, id));
+        c.ok("review_action", json!({"job": id, "action": "approve"}));
+        assert_eq!(common::decided_reasons(&h, &id).len(), 1, "both approvals came before the slot was free");
+        let review: Value = serde_json::from_slice(&fs::read(h.job_dir(&id).join("review.json")).unwrap()).unwrap();
+        assert_eq!(review["reviews"].as_array().unwrap().len(), if of_the_group { 2 } else { 1 }, "{review}");
+        hold.release();
+        held_for_the_other_film_then_filed(&h, &mut c, &id, 2);
+    }
 }
 
 /// PU-1: the same when the second approval holds a track answer and names no film.
