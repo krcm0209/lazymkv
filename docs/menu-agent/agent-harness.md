@@ -74,8 +74,8 @@ Read these ten points first. Each is true of the code as built.
    `%LOCALAPPDATA%\lazymkv\menu-agent\<job>\run`: the agent program's output, the sessions' logs and pictures of the
    menus. It is kept for `retention_days` days after its newest file and removed by the next run. One thing no run
    removes: when a job was cut short while you used a runtime file of the first form, and lazymkv has used another
-   runtime since, that job's disc tree and sessions stay under `disc` and `run` in the old runtime file's folder.
-   Delete them yourself.
+   runtime since, that job's disc tree and sessions stay under `disc` and `run` in the folder that the old runtime file
+   names as `root`. Delete them yourself.
 9. **Java 8, 64-bit, for a runtime file of the second form.** lazymkv ships no Java. Install a 64-bit Java 8 with its
    own installer and leave its folder as the installer proposes. When `tool_paths.java` names a Java, that one is taken,
    and no other is looked for. Otherwise lazymkv looks at the Java 8 that the machine's registry names, and then at the
@@ -473,10 +473,17 @@ that no later disc meets what was left; every job goes on without a map. Run `la
 
 - **Which folder.** Exactly the one whose path the sentence prints. Do not write `%LOCALAPPDATA%` in its place: in a
   raised prompt of another account that name leads to that account's folder.
-- **How: this document gives no command yet.** A disc's program may have left links in the folder, and a deletion with
-  administrator rights that goes through a link deletes what the link points to. Which of Windows' own commands removes
-  only the link has not been tried. Nor has any been tried on a folder whose access list was made to resist deletion;
-  it may be refused there, with administrator rights too.
-- **Until this document gives a command**, leave the folder where it is, turn the mode off (point 5) and open an issue
-  on the project's page. lazymkv uses the folder for agent mode only.
-- **Once the folder is gone**, run `lazymkvctl menu-remove` again. It takes away what is left.
+- **When.** While no job and no menu session is going.
+- **How.** Open a Command Prompt as administrator and type this, with the printed path between the quotes:
+
+  ```text
+  rmdir /s /q "<the path the sentence prints>"
+  ```
+
+  It must be a Command Prompt. In PowerShell `rmdir` is another command, with other arguments.
+- **Links.** A disc's program may have left links in the folder. This command was tried on a folder that holds
+  junctions to a folder outside it: it removed the links and left every file outside as it was.
+- **When it is refused.** A folder whose access list was made to resist deletion was not tried, and it may be refused,
+  with administrator rights too. Then leave the folder where it is, turn the mode off (point 5) and open an issue on the
+  project's page. lazymkv uses the folder for agent mode only.
+- **Once the folder is gone**, run `lazymkvctl menu-remove` again, in an ordinary prompt. It takes away what is left.

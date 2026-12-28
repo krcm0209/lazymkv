@@ -88,8 +88,8 @@ The owner approved the plan on 2026-12-27 with all five recommended answers.
    costs every later map until the user acts. The question named one command, `lazymkvctl menu-remove`, as the way out.
    **As built that command alone does not always end it.** When the launcher itself cannot walk the folder (its known
    limit B-I1), its removal is refused too. The command's sentence then says to delete the menu work folder as an
-   administrator and to run the command again (MR3-E19). How to do that safely has not been tried, so `agent-harness.md`
-   gives no command for it yet and says to turn the mode off and report the case.
+   administrator and to run the command again (MR3-E19). `agent-harness.md` gives the command for that; what was tried
+   of it and what was not is under "What was not proven".
 5. **Which Java 8 plays the menus on a machine that has two.** The design took the registry's entry before `PATH`.
    Recommended: the newest update wins. The other answer: the registry stays first. **Answer: as recommended.** A Java
    named in `tool_paths.java` still wins over all. The cost: installing a newer Java 8 changes which one plays the
@@ -222,7 +222,7 @@ The owner has not ruled on any of them.
 | MR3-R19: what may not stand in an agent's work folder | The launcher, the programs' folder, the menu work folder and Java's home | The same, and a link in the work folder counts as inside it wherever it leads. The work folder may not lie inside Java's home either (MR3-E13) | The agent could turn such a link |
 | MR3-R21: the self-test's rows | `menu_runtime`, `menu_launcher` and `menu_java` do not look at the three paths. For a runtime file of the first form only the launcher's row says `not needed` | They hold the runtime's folder, the menu work folder and Java's folder to the gate's rules, so they can fail with those reasons too. For a file of the first form `menu_java` passes as not needed, and so does `menu_access` when no setting names the file (MR3-E18) | With an account name outside ASCII every row would pass while every job is refused. A file of the first form names its own Java |
 | The line of a failed first session | The launcher's own last words, or `no line` | For a session that was refused, the refusal's own sentence (MR3-E12) | It tells a test build, a folder that could not be cleared and a launcher that did not start apart |
-| Question 4 and MR3-R22: the way out | One command, `lazymkvctl menu-remove`, ends the state in which a session's folder cannot be removed | When the launcher cannot walk the folder, the command is refused, and its sentence says to delete the menu work folder as an administrator and to run it again (MR3-E19). It says so only after a failure of the launcher, not a refusal, and only for a folder that was there before the command. How to delete it safely has not been tried | In the case of its known limit B-I1 the launcher refuses its removal as well as every launch. The approved text named only the launches |
+| Question 4 and MR3-R22: the way out | One command, `lazymkvctl menu-remove`, ends the state in which a session's folder cannot be removed | When the launcher cannot walk the folder, the command is refused, and its sentence says to delete the menu work folder as an administrator and to run it again (MR3-E19). It says so only after a failure of the launcher, not a refusal, and only for a folder that was there before the command. The command to type is in `agent-harness.md`; it was not tried on a folder whose access list resists deletion | In the case of its known limit B-I1 the launcher refuses its removal as well as every launch. The approved text named only the launches |
 | MR3-R21: the access row's words | `missing; the next job with the mode on sets it, and so does a restart of the engine` | `missing; with the mode on, the next job or the engine's start sets it` | With the mode off a restart sets nothing |
 | `menu-remove`: a launcher that does not start | `the set-up could not be removed: <the launcher's last line, or "no answer">` for everything but busy | `the set-up could not be removed: lazymkv-menu-launch could not be started (error <n>)` | A program that never ran gave no answer to speak of, and the number says why |
 | MR3-R25: the launcher's digest | `74064ab91460e912f12438f5863962ac196274d3b5464e494b30e3c2bce74e60` | `main`'s, `ce18a56e8381a299b4abbf16cf4d63b1fd8bc37bd89603ad74d164b157ec9123` | Pull request 84 moved the crate `windows-sys` on `main` meanwhile. The rule itself stands: this step changes nothing that the digest covers |
@@ -359,7 +359,8 @@ Three sentences of the rebuild are for the code alone and reach no log: `the ses
 
 ## The proofs
 
-**The tests on the development machine (2026-12-27).** Run crate by crate as the parts were built, each with no failure:
+**The tests on the development machine (2026-12-27).** Run crate by crate as the parts were built, each with no failure.
+Later fixes changed some of these counts; CI's are the ones that stand.
 
 | Tests | Passed |
 |---|---|
@@ -388,16 +389,24 @@ The whole workspace was not run there at the end; CI does that. The code for Win
 - a first session that the launcher fails names the launcher's cause;
 - a tree without a runtime says that none was found.
 
-**CI.** What had run when this was written:
+**CI** on commit `e8659c5d` (2026-12-28 UTC) was green on all three systems, and so were CodeQL and the release
+workflow's dry run:
 
-- **Up to the engine's gate** (the runner, the bound command, the Java lookup, the access entry, the gate): Ubuntu and
-  Windows passed whole. The tests that need Windows ran there: the access entry on real folders (what the list held
-  before stays, a second try adds no second entry), a text value of the machine's registry, and links below the
-  runtime's folder.
-- **With the self-test's rows and `lazymkvctl menu-remove`:** Ubuntu and macOS passed. The Windows job had not ended.
-- **The developer's verbs, the whole-job tests and the merge of `main` that came last:** no run yet.
+| System | Passed | Failed | Ignored |
+|---|---|---|---|
+| Windows | 6154 | 0 | 15 |
+| Ubuntu | 6024 | 0 | 6 |
+| macOS | 5974 | 0 | 6 |
 
-The counts are recorded here when the pull request's last run has ended.
+- The dry run's package, `lazymkv-release-dry-run`, is 87,988,881 bytes, SHA-256
+  `fe13ab1978af9ccdbe6113351faa567135959507d9b0971a8bb42085939de893`.
+- In the run before, on `d14665e9`, Ubuntu and macOS were green and Windows failed one test,
+  `a_pending_copy_is_retried_at_the_cleanup_pass_of_an_idle_engine`, where its job stopped. The test is in an area that
+  this branch does not touch. One line was missing from a job's log; the cause is not proven. It passed in the runs
+  before and in the run on `e8659c5d`.
+- The workflow `menu-runtime` never started on this branch by itself. `menu-launch` ran once, on `f0fc10ea`, green,
+  because the merge of `main` before it brought a change of the launcher's inputs that `main` had made. This step's own
+  commits change none of its paths.
 
 **What must not have moved.** The launcher's inputs' digest is the one in MR3-R25, and nothing differs from `main` under
 `crates/menu-launch`, `packaging` and `.github`, nor in the root `Cargo.toml` and `Cargo.lock`.
@@ -423,9 +432,12 @@ The counts are recorded here when the pull request's last run has ended.
   (no right to delete the folder), and not tried.
 - **A folder with an access list made to resist deletion** was not tried. It is one of the four tries that step 2 left
   for a Windows machine before a release.
-- **How an administrator deletes the menu work folder safely.** A disc's program may have left links in it. That
-  `rmdir /s /q` removes such a link and not what it points to was not tried, and Microsoft's page of the command does
-  not say it. `agent-harness.md` therefore names no command.
+- **How an administrator deletes the menu work folder** is shown in part. A test in CI on Windows ran `rmdir /s /q`
+  on a folder that holds two junctions to a folder outside it, one of them a level deeper. The folder and the links
+  were removed, and every file outside stayed as it was. The test ran on a hosted runner, whose account is an
+  administrator. The log does not show whether the test could also make symbolic links, so nothing is claimed for them.
+  A folder whose access list resists deletion was not tried. `agent-harness.md` gives the command and says what to do
+  when it is refused.
 - **One sentence has no test:** `the menu runtime's folder cannot be used: its path cannot be read`, as the developer's
   verbs say it.
 
@@ -452,7 +464,8 @@ The counts are recorded here when the pull request's last run has ended.
   self-test calls good and whose first session fails. The way out is to put the release's `menu-runtime` folder there
   anew.
 - **A job cut short on a runtime file of the first form can leave files for good.** When lazymkv uses another runtime
-  afterwards, nothing removes that job's disc tree and sessions under the old runtime file's folder.
+  afterwards, nothing removes that job's disc tree and sessions, under `disc` and `run` in the folder that the old
+  runtime file names as `root`.
 
 ## What step 4 takes from this one
 
@@ -467,9 +480,9 @@ The counts are recorded here when the pull request's last run has ended.
   machine (MR3-R25).
 - **The four tries on a Windows machine before a release.** The rebuild answers two of them from the caller's side: what
   a program leaves, and a folder that cannot be deleted. Still to be tried is whether a folder that takes its owner's
-  rights away can be deleted after its access list has been taken back. With it goes one more try: which command deletes
-  the menu work folder as an administrator and leaves what a link in it points to alone. Its result goes into
-  `agent-harness.md`, "Taking the mode's set-up away".
+  rights away can be deleted after its access list has been taken back. With it goes one more try: whether the command
+  that `agent-harness.md` gives an administrator, `rmdir /s /q`, deletes such a folder. Its result goes into
+  "Taking the mode's set-up away" there.
 - **For the installer of phase 5.** The launcher's folder must not be writable by the user. The uninstaller calls
   `lazymkvctl menu-remove` as the user, not raised, and before it deletes the programs. The user's lock file lies
   outside the menu work folder.
