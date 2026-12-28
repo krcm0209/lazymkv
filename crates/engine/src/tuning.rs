@@ -17,7 +17,9 @@ use lazymkv_platform::{write_atomic, Reach, ShareConnector, TEMP_SUFFIX};
 use lazymkv_tools::menu_agent::job::{PLAN_FILE, STOP_FILE};
 use lazymkv_tools::{MENU_FILES_DIR, MENU_FILES_NEW};
 
-use crate::staged::{copy_checked, copy_checked_with, copy_into_job, evidence_file, tuning_dir, PARTIAL};
+use crate::staged::{
+    copy_checked, copy_checked_shared, copy_checked_with, copy_into_job, evidence_file, tuning_dir, PARTIAL,
+};
 use crate::step10a::PROXY_JSON;
 
 /// The dataset tree's folder under `tuning_root` (design part 7.5). Def: T5-19. Use: T5-19, T5-22, T33-R11.
@@ -431,7 +433,7 @@ fn refresh_file(
         return Ok(());
     }
     to.parent().map_or(Ok(()), fs::create_dir_all).map_err(|error| at(&to, &error))?;
-    copy_checked(&from, &to).map_err(|error| at(&to, &error))?;
+    copy_checked_shared(&from, &to).map_err(|error| at(&to, &error))?;
     match known {
         Some(index) => files[index] = entry,
         None => files.push(entry),
