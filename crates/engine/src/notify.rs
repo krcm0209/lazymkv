@@ -501,7 +501,7 @@ mod tests {
                 key: format!("t{at:02}-0080{at}"), scan_title: at as u32, rip_index: Some(0), attempts: 1,
                 verified: true, verify_failures: 0, read_errors: vec![], rip_reviews: vec![], decision: None,
                 filed: Some(FiledFile { path: path.to_string(), size: 1, mtime_unix: 1 }), in_library: None,
-                rip_started_ms: None, copy_index: None,
+                rip_started_ms: None, copy_index: None, read_failures: 0,
             })
             .collect();
         JobRecord {
@@ -509,6 +509,7 @@ mod tests {
             drive: "tok0".to_string(), created_unix: 1, updated_unix: 1, state: State::Filed, message: None,
             rip_again: false, profile: "job.mmcp.xml".to_string(), plan: Some(plan), titles, filed_unix: None,
             collisions: vec![], notes: vec![], tuning_copy: None, rip_deleted_unix: None, copy_read_failures: 0,
+            titles_read: 0, unread: false,
         }
     }
 

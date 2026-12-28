@@ -1022,6 +1022,8 @@ fn new_record(id: &str, meta: &DiscMeta, drive: &str, now: u64) -> JobRecord {
         tuning_copy: None,
         rip_deleted_unix: None,
         copy_read_failures: 0,
+        titles_read: 0,
+        unread: false,
     }
 }
 

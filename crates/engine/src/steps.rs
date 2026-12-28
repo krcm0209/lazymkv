@@ -48,6 +48,7 @@ use lazymkv_core::settings::{configured_root, path_inside, same_path, version_tr
 use lazymkv_core::subtitle::text::READING;
 use lazymkv_core::toolver;
 use lazymkv_core::tracks::subtitle::step10_runs;
+use lazymkv_core::unread::is_done;
 use lazymkv_core::ustar::{ustar_entry, DEFAULT_PROFILE_NAME};
 use lazymkv_core::verify::{
     failure_reviews, removed_scan_streams, rip_title, selected_streams, verify_final, verify_rip, VerifyReport,
@@ -236,6 +237,7 @@ fn new_title(planned: &PlannedTitle) -> TitleRecord {
         in_library: None,
         rip_started_ms: None,
         copy_index: None,
+        read_failures: 0,
     }
 }
 
@@ -517,12 +519,6 @@ fn direct_fallback(plan: &Plan, max: u32, why: FallBack) -> Option<(Plan, String
 /// Def: T36-8.
 fn scan_falls_back(failure: Failure) -> bool {
     matches!(failure.class, FailureClass::Unknown | FailureClass::MediaReadError)
-}
-
-/// Whether a title is done with the disc phase: verified, or kept after its second failed verification (design part
-/// 5.6 step 7).
-fn is_done(title: &TitleRecord) -> bool {
-    title.verified || title.rip_reviews.contains(&ReviewReason::VerifyFailed)
 }
 
 /// The position in `record.titles` of the first title not done, the one RipTitle and VerifyFile work on.
@@ -4562,7 +4558,7 @@ mod tests {
         let mut title = TitleRecord {
             key: "t00-00800".to_string(), scan_title: 0, rip_index: None, attempts: 1, verified: false,
             verify_failures: 0, read_errors: Vec::new(), rip_reviews: Vec::new(), decision: None, filed: None,
-            in_library: None, rip_started_ms: Some(1_700_000_000_123), copy_index: None,
+            in_library: None, rip_started_ms: Some(1_700_000_000_123), copy_index: None, read_failures: 0,
         };
         assert_eq!(rip_started_text(&title, &host).as_deref(), Some("2023-11-14 22:13:20.123"));
         title.rip_started_ms = None;

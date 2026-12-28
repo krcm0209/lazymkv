@@ -27,6 +27,7 @@ pub mod snapshot;
 pub mod subtitle;
 pub mod toolver;
 pub mod tracks;
+pub mod unread;
 pub mod ustar;
 pub mod verify;
 #[cfg(any(test, feature = "testsupport"))]

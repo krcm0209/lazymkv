@@ -378,6 +378,7 @@ mod tests {
             drive: "tok0".to_string(), created_unix: created, updated_unix: created, state, message: None,
             rip_again: false, profile: JOB_PROFILE_FILE.to_string(), plan: None, titles: vec![], filed_unix: None,
             collisions: vec![], notes: vec![], tuning_copy: None, rip_deleted_unix: None, copy_read_failures: 0,
+            titles_read: 0, unread: false,
         }
     }
 

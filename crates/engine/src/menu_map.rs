@@ -913,6 +913,8 @@ mod tests {
             tuning_copy: None,
             rip_deleted_unix: None,
             copy_read_failures: 0,
+            titles_read: 0,
+            unread: false,
         };
         let job_dir = scratch.0.join("jobs").join(JOB);
         let host = FakeHost::new("2026-12-16", 1_800_000_000);

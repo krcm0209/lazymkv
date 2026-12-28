@@ -1015,6 +1015,8 @@ mod tests {
             message: None, rip_again: false, profile: "job.mmcp.xml".to_string(), plan: None, titles: vec![],
             filed_unix: None, collisions: vec![], notes: vec![], tuning_copy: None, rip_deleted_unix: None,
             copy_read_failures: 0,
+            titles_read: 0,
+            unread: false,
         }
     }
 

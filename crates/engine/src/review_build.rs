@@ -473,7 +473,7 @@ mod tests {
         TitleRecord {
             key: key.to_string(), scan_title, rip_index: None, attempts: 0, verified: false, verify_failures: 0,
             read_errors: vec![], rip_reviews: vec![], decision: None, filed: None, in_library: None,
-            rip_started_ms: None, copy_index: Some(scan_title),
+            rip_started_ms: None, copy_index: Some(scan_title), read_failures: 0,
         }
     }
 
@@ -486,6 +486,7 @@ mod tests {
             profile: JOB_PROFILE_FILE.to_string(), plan: None,
             titles: vec![title("t02-00802", 2), title("t04-00804", 4)], filed_unix: None, collisions: vec![],
             notes: vec![], tuning_copy: None, rip_deleted_unix: None, copy_read_failures: 0,
+            titles_read: 0, unread: false,
         };
         let settings = Settings { staging_root: Some(STAGING.to_string()), ..Settings::default() };
         JobContext {

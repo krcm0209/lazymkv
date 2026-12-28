@@ -990,6 +990,8 @@ fn held_job(id: &str, state: State, rip_deleted_unix: Option<u64>) -> Job {
         tuning_copy: None,
         rip_deleted_unix,
         copy_read_failures: 0,
+        titles_read: 0,
+        unread: false,
     };
     Job {
         record,

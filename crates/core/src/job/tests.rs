@@ -124,7 +124,7 @@ fn full_overrides() -> Overrides {
 /// One event of every variant, with every value of each boolean, mode, disposition and tool field, the failure events
 /// with a MediaReadError failure (CopyFailed also with Unknown), DecisionDone also with a path collision and with no
 /// final path, and ReviewApproved also with entries in the lists of `Overrides` and with the entries of
-/// `full_overrides` (77 events).
+/// `full_overrides` (78 events).
 fn sample_events() -> Vec<Event> {
     let read = failure(FailureClass::MediaReadError);
     let mut events = vec![
