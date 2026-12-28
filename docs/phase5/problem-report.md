@@ -89,8 +89,9 @@ not ruled on them yet.
   another language mkvmerge's errors are not known as such and stay out.
 - What a sentence says after a path, but for its error number. A rename that failed gives only `[cut]`.
 - A disc that never got a fingerprint has no job, so it has no report.
-- The versions of mkvmerge, ffprobe and ffmpeg. The engine does not write them into a job, so the small form says
-  `null` for each. lazymkv's own version says which ones it came with.
+- Mostly, the versions of mkvmerge, ffprobe and ffmpeg. The engine checks each program once while it runs, and writes
+  the version into a job only when that check falls in the job. None of the 22 jobs on the mini PC had one. The small
+  form then says `null`.
 
 **What a replay cannot show**
 
