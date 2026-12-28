@@ -46,6 +46,8 @@ these:
   if its label is "Anna's birthday", that is what is searched for. This is done even when TheDiscDB knows the disc, and
   sometimes in two forms. A name that says nothing, such as `DVD_VIDEO`, is not sent. When TheDiscDB knows the disc but
   not its TMDb number, the title from TheDiscDB is searched for as well.
+- **The disc's volume label,** when you open a review, the disc's own name found nothing and the label says something
+  else. It is searched for again each time you open that review.
 - **The words you type** when you search for a film or a show in a review.
 - **The number of a film or show, and season numbers,** to fetch its title, year, original language, running time
   and episodes.
