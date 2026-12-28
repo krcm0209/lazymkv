@@ -69,7 +69,9 @@ never resumed.
 prints one line. The table runs 125 rows for the containment and 21 for Java, judges them and counts. Six test builds
 of the launcher each leave one protection out (`container`, `job`, `handles`, `lpac`, `station`, `mitigations`). They
 are made by a compiler setting, not by a cargo feature, they say `left_out=WORD` in every line, and they refuse to run
-under the launcher's own name.
+under the launcher's own name. (2026-12-28, step 4: the probe has 46 verbs and the containment table 132 rows; `make`,
+`ownimage` and `clear` and the seven rows of the four tries came in. The results below are of the 125 rows of their
+day.)
 
 **The rows since the review.** The containment table had 122 rows at the earlier launcher's proof. Three are new and
 one was built anew:
@@ -126,6 +128,11 @@ Two of these, the section and the `windows-sys` line, are more than MR2-R17 list
 the environment of the build, so the workflow refuses to build the shipped launcher when a variable that adds compiler
 flags or changes the release profile is set, and it prints the toolchain's versions.
 
+*Note of 2026-12-28 (step 4):* the launcher's digest covers one thing more and one less.
+`packaging/menu-launch/build.sh`, the one script that builds the launcher now, is an input. lazymkv's version is not:
+the version line of `[workspace.package]` and the one of the launcher's lock entry are left out, and the script refuses
+a source file that holds `CARGO_PKG_VERSION`.
+
 ## The owner's answers to the seven questions
 
 The plan asked seven questions and went ahead on the recommended answer of each. On 2026-12-19 the owner answered "Yes,
@@ -176,7 +183,8 @@ build went another way, the ruling made while building is named.
 - **MR2-R11 (the environment).** Twelve variables, built from nothing; the two paths in `JAVA_TOOL_OPTIONS` are inside
   double quotes.
 - **MR2-R12 (the test builds).** A compiler setting for six words; no cargo feature can reach it.
-- **MR2-R13 (the table's rows).** The trial's 109 and 13 new ones, 122 in all; 125 since MR2-E64, MR2-E73 and MR2-E78.
+- **MR2-R13 (the table's rows).** The trial's 109 and 13 new ones, 122 in all; 125 since MR2-E64, MR2-E73 and MR2-E78;
+  132 since step 4 (2026-12-28, MR4-R14).
 - **MR2-R14 (the table is its own conductor).** It runs every step itself and prints a private value only as `@key@`.
 - **MR2-R15 (the Java table).** The trial's 20 rows and `hello.space`: 18 judged, 3 report-only.
 - **MR2-R16 (the replays).** As question 5 says; the first disc three times an entry. Peak memory is not read.
@@ -889,15 +897,20 @@ B-M2; the others stand. "From memory" marks what rests on knowledge of Windows a
   own, and three kinds are left standing: an entry for `S-1-15-2-2` (all restricted packages), an entry for the
   container in one of the object kinds, and no list at all. A later contained session can then open that object, and
   leave data there. The reach is only what the program made in its own session folder. The trial's launcher did the
-  same.
-- **One session can stop every later launch, and the removal, until its folder is deleted** (B-I1, A-M1). The sweep
-  ends at the first folder that it cannot walk. That is a tree deeper than the walk goes (`walk_depth`), or a folder
-  whose list denies the user, for which a plain deny entry is enough (from memory). Every later launch then answers
+  same. *Tried on a hosted runner, 2026-12-28 (step 4):* the first kind can be read by a later session
+  (`leave.packages`), the two others were refused (`leave.object`, `leave.nolist`). What covers it is the runner's rule
+  of step 3, which makes a session's folder anew before the next launch. The launcher was not changed.
+- **One session can stop every later launch, and the removal, until its folder is deleted** (B-I1, A-M1). The sweep ends
+  at the first folder that it cannot walk. That is a tree deeper than the walk goes (`walk_depth`), or a folder whose
+  list denies the user, for which a plain deny entry is enough (from memory). Every later launch then answers
   `cause=setup`, for every disc. The removal walks first and stops at the same folder, so it leaves the profile behind.
-  It fails closed.
+  It fails closed. *Since 2026-12-28 (step 4)* two rows try such a list, `own.deny_folder` and `own.ownerless_folder`.
+  On a hosted runner the lists did not hold the raised launcher up, so those two answers do not count; the Windows
+  machine's are owed.
 - **"No file of the session folder can be run" rests on one setting for a file that the program made** (A-M2). Its
   list can carry the right to run it. What refuses the load is then only the ban on images with a low label, which the
-  launcher sets and reads back before the program is resumed. No row tries it.
+  launcher sets and reads back before the program is resumed. No row tries it. *Tried on a hosted runner, 2026-12-28
+  (step 4):* the row `load.own_image` was refused, and its control outside the container loaded.
 - **One launch at a time is per user** (A-M3, met by the user's lock). A launch, a set-up or a removal of the same
   user is held back whatever its work folder is, also when that user is signed in twice, since both sign-ins have the
   same local application data folder. The second is not queued: it answers `busy` at once. Two users are not held back
@@ -949,6 +962,10 @@ fail closed (A-M11); and `sid.rs` reads one pointer without a check for null.
 **Four of these deserve one try on a Windows machine before a release:** the three kinds of list (A-I1), a plain deny
 entry (A-M1), a file that the program made with the right to run it (A-M2), and a folder that also takes the owner's
 own rights away, which an ordinary delete may fail on too (B-I1's second form).
+
+*Note of 2026-12-28 (step 4):* the four tries are seven rows of the containment table now. A hosted runner has answered
+the first and the third; the second and the fourth count only on the Windows machine, where all seven are owed before a
+release. The answers are in `runtime-step-4-release.md`, "What the four tries gave so far".
 
 ## The review before the merge
 
@@ -1331,6 +1348,9 @@ published on 2026-11-30, neither yanked, both MIT OR Apache-2.0 as before. The o
   `ce18a56e8381a299b4abbf16cf4d63b1fd8bc37bd89603ad74d164b157ec9123`. A build with this digest has not been run on the
   Windows machine. CI builds it and runs both tables on a hosted runner. **Before a release ships the launcher, the
   tables are to be run on the Windows machine again**, as for any change of the digest.
+- *Note of 2026-12-28 (step 4):* the digest is now `2e019af1b2c1a299e9ebc9765b59d5aa898806a50ae8ea5e699c45cbcc757ae4`.
+  No line of the launcher's code changed; the list of the digest's inputs did ("The two digests", above). A build with
+  this digest has not run on the Windows machine either. That proof is the start of step 5.
 
 ## The teardown (S9)
 
@@ -1421,6 +1441,11 @@ For step 4:
   `menu-runtime-windows-x64` twice.
 - In a test build only `--test program` may be run; the unit tests check whole lines of the real build.
 - The four tries on a Windows machine at the end of "Known limits" come before a release.
+
+*Note of 2026-12-28:* step 4 took this list. The gate goes by the inputs' digest, the launcher is built in a call of its
+own by one script, `release.yml` does not call `menu-launch.yml`, and the tries are rows. The proof on the Windows
+machine and the two `verified` records went on to step 5 (`runtime-step-4-release.md`, "What step 5 takes from this
+one").
 
 **Open with the owner:**
 

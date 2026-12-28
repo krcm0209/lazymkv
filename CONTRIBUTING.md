@@ -99,10 +99,19 @@ command. The launcher works on Windows only; on other systems only the tests' st
 
 ### Build the release zip
 
-The **Release** workflow (`.github/workflows/release.yml`) builds the zip a user installs: the five programs, a
-minimal FFmpeg built from source, mkvmerge, and every licence. It runs on pull requests that touch the code or the
-packaging and can be started by hand, and uploads the artifact `lazymkv-release-dry-run`. It creates a draft release
-only for a pushed `v<version>` tag, and refuses while the workspace version is `0.0.0`.
+The **Release** workflow (`.github/workflows/release.yml`) builds the zip a user installs: the six programs, a minimal
+FFmpeg built from source, mkvmerge, agent mode's menu runtime, and the licences. It runs on pull requests that touch the
+code or the packaging and can be started by hand, and uploads the artifact `lazymkv-release-dry-run`. The files of the
+zip are listed in one place, `packaging/release/tree.ps1`, and a file more or less fails the build, so add a new one
+there.
+
+It creates a draft release only for a pushed `v<version>` tag. `packaging/release/gate.sh publish` refuses
+
+- while the workspace version is `0.0.0`;
+- while one of the three parts below was not checked on a real Windows machine;
+- while the sources of the libraries inside `mkvmerge.exe` are not listed (`library_sources` in `packaging/tools.json`).
+
+Today all three hold, so no release can be published yet.
 
 ### Scripts you can ignore
 
@@ -150,8 +159,8 @@ Every pull request runs `.github/workflows/ci.yml`:
 | `models` | Fetches the two OCR model files once and caches them for the other jobs. |
 
 A pull request that touches `crates/`, `packaging/`, the manifests or the toolchain pin also runs the Release dry run,
-which builds FFmpeg twice and requires the two builds to be identical, assembles the zip, and starts the engine from
-it on a Windows runner.
+which builds FFmpeg and the menu runtime twice each and requires the two builds to be identical, assembles the zip, and
+starts the launcher and the engine from it on a Windows runner.
 
 Three things that catch people out:
 
@@ -188,8 +197,9 @@ on Linux and macOS, and a port has one place to go.
 Elsewhere in the tree:
 
 - `corpus/` holds recorded test inputs ([below](#test-data-and-what-never-goes-in-this-repository)).
-- `packaging/` holds the release build: `tools.json` (the pins), `ffmpeg/` (the FFmpeg build) and `release/` (the zip's
-  assembly, its gate and its smoke test).
+- `packaging/` holds the release build: `tools.json` (the pins), `ffmpeg/` (the FFmpeg build), `menu-runtime/` (the menu
+  driver's source and build), `menu-launch/` (the launcher's build) and `release/` (the zip's assembly, its gate and its
+  smoke test).
 - `docs/` holds the design, the plans and the notes of each pull request, and `docs/images/` the README's
   illustrations. Those are hand-written SVG files with light and dark colours in one file; edit them as text and look
   at them in a browser.
@@ -220,14 +230,28 @@ to work on a rule, keep those recordings out of the repository too.
 
 ## Bundled tools and their pins
 
-`packaging/tools.json` pins everything the release carries that lazymkv does not build from its own source: the FFmpeg
-and zlib sources, the MKVToolNix release, the two OCR models and the build machine's packages, each by URL, version
-and SHA-256. FFmpeg is built from source by `packaging/ffmpeg/build.sh` in `.github/workflows/ffmpeg.yml`, twice, and
-the two results must be byte-identical and match the hashes in the manifest.
+`packaging/tools.json` has four kinds of pin:
 
-Changing a pin is more than an edit. The manifest also records that the built FFmpeg was checked on a real ripping
-machine, and that record lapses when any input changes. `bash packaging/release/gate.sh status` says where things
-stand, and a release cannot be published until the new build has been checked again.
+1. **What comes from others,** by URL, version and SHA-256: the MKVToolNix release and the two OCR models, and the
+   sources of FFmpeg, zlib, libbluray and FreeType. The build machine's packages are pinned by version.
+2. **The built FFmpeg,** by the SHA-256 of its two programs. `packaging/ffmpeg/build.sh` builds it from source in
+   `.github/workflows/ffmpeg.yml`, twice, and the two results must be byte-identical and match the manifest.
+3. **The built menu runtime,** in the same way: the driver and its two Java archives, built by
+   `packaging/menu-runtime/build.sh` in `.github/workflows/menu-runtime.yml`.
+4. **The menu launcher,** by a digest of its inputs only. Two builds of the same sources give different bytes, so the
+   manifest holds no hash of the program. `packaging/menu-launch/inputs-digest.sh` says what the inputs are. lazymkv's
+   version is not one of them.
+
+Changing a pin is more than an edit. For each of the last three the manifest also records a check on a real Windows
+machine (`verified`), and that record lapses when any input changes: a pin, a build script, the driver's source, the
+launcher's source. `bash packaging/release/gate.sh status` says where things stand, one line for each, and a release
+cannot be published until all three have been checked. FFmpeg has been. **The menu runtime and the launcher have not:**
+their records are empty until the maintainer has run the launcher's tables and a disc's menu with a package's own
+programs.
+
+So a change to the launcher's code, or to anything the menu driver is built from, asks for that check again, on a
+Windows machine with a disc's menu files. The two `inputs-digest.sh` scripts in `packaging/menu-launch/` and
+`packaging/menu-runtime/` say exactly which files those are. Say so in the pull request.
 
 lazymkv never downloads a tool, a model or any other program while it runs. Keep it that way.
 
