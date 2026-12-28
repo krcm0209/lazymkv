@@ -177,7 +177,7 @@ impl MainPage {
 
 impl Render for MainPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let skin = *cx.global::<Skin>();
+        let skin = Skin::now(window, cx);
         // Before anything is laid out: every size on the page is in rems, so it grows with the text.
         window.set_rem_size(px(16.0 * skin.factor()));
         let width = f32::from(window.viewport_size().width) / skin.factor();

@@ -13,8 +13,9 @@ use gpui_kit::base::test_support::{TextSnapshot, texts};
 use gpui_kit::private::serde_json::{self, Value};
 use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AppContext as _, Background, Bounds, ElementId, Hsla, MouseButton, Pixels, Point, Role, TestAppContext,
-    VisualTestContext, point, px, rgb, size,
+    AnyView, App, AppContext as _, Background, Bounds, Context, Entity, Hsla, IntoElement, MouseButton,
+    ParentElement as _, Pixels, Point, Render, Role, Styled as _, TestAppContext, VisualTestContext, Window, div, point,
+    px, rgb, size,
 };
 use lazymkv_app_model::colors::{Look, Rgb, look};
 use lazymkv_app_model::words;
@@ -44,10 +45,21 @@ fn start(cx: &mut TestAppContext) {
 
 /// The page in a window of this size, with Windows' text size in percent.
 fn open(cx: &mut TestAppContext, width: f32, height: f32, text_percent: u32, look: Look) -> VisualTestContext {
-    cx.set_global(Skin::new(look, text_percent));
+    open_as(cx, width, height, Skin::new(look, text_percent), |page, _| page.into())
+}
+
+/// The page in a window of this size with this skin, inside what `around` makes of it.
+fn open_as(
+    cx: &mut TestAppContext,
+    width: f32,
+    height: f32,
+    skin: Skin,
+    around: impl FnOnce(Entity<MainPage>, &mut App) -> AnyView,
+) -> VisualTestContext {
+    cx.set_global(skin);
     let window = cx.open_window(size(px(width), px(height)), |window, cx| {
         let page = cx.new(|cx| MainPage::new(window, cx));
-        Root::new(page, window, cx)
+        Root::new(around(page, cx), window, cx)
     });
     let mut cx = VisualTestContext::from_window(window.into(), cx);
     draw(&mut cx);
@@ -262,7 +274,8 @@ fn corner(button: Bounds<Pixels>) -> Point<Pixels> {
 fn a_button_answers_to_the_mouse_on_all_of_its_box(cx: &mut TestAppContext) {
     start(cx);
     // High enough that no button is below its edge.
-    let mut cx = open(cx, 1280.0, 2000.0, 100, with_marked_grounds(look(None)));
+    let skin = Skin::new(with_marked_grounds(look(None)), 100).with_mouse();
+    let mut cx = open_as(cx, 1280.0, 2000.0, skin, |page, _| page.into());
     let places = |cx: &mut VisualTestContext| controls(cx).iter().map(ElementSnapshot::bounds).collect::<Vec<_>>();
     let before = places(&mut cx);
     let (none, away) = (Vec::<[f32; 4]>::new(), point(px(1.0), px(1.0)));
@@ -287,34 +300,80 @@ fn a_button_answers_to_the_mouse_on_all_of_its_box(cx: &mut TestAppContext) {
     assert_eq!(places(&mut cx), before);
 }
 
+/// The page with a line under all of its text. GPUI's test window does not keep the letters, but it keeps such a line,
+/// in the color and as clear as the letters are.
+struct Underlined(Entity<MainPage>);
+
+impl Render for Underlined {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().underline().child(self.0.clone())
+    }
+}
+
+/// The colors of the letters that are seen on the button with this box, in a page that is `Underlined`.
+fn letters(cx: &mut VisualTestContext, button: Bounds<Pixels>) -> Vec<Hsla> {
+    cx.update(|window, _| {
+        let scale = window.scale_factor();
+        let on_button = |place: Point<Pixels>| button.contains(&place);
+        let lines = window.painted_underlines().into_iter().filter(|line| line.color.a > 0.0);
+        let lines = lines.filter(|line| {
+            on_button(point(px(line.bounds.left().0 / scale), px(line.bounds.top().0 / scale)))
+        });
+        lines.map(|line| line.color).collect()
+    })
+}
+
+fn hsla(Rgb(red, green, blue): Rgb) -> Hsla {
+    rgb(u32::from_be_bytes([0, red, green, blue])).into()
+}
+
 /// On the highlight of a contrast theme only the theme's letters for it can be read, and on any other ground only the
 /// usual ones. A key takes the ground away while the mouse stays where it is.
 #[gpui_kit::test]
 fn a_buttons_letters_change_with_its_ground(cx: &mut TestAppContext) {
     start(cx);
-    let mut cx = open(cx, 1280.0, 700.0, 100, with_marked_grounds(theme::contrast_look()));
-    // How many labels are shown in the letters for the highlight.
-    let highlighted = |cx: &mut VisualTestContext| {
-        let on_hover = ElementId::from("on-hover");
-        shown(cx).iter().filter(|text| text.path().contains(&on_hover)).count()
-    };
+    let look = with_marked_grounds(theme::contrast_look());
+    let (usual, on_highlight) = (hsla(look.palette.text), hsla(look.on_hover(look.palette.text)));
+    assert_ne!(usual, on_highlight);
+    let skin = Skin::new(look, 100).with_mouse();
+    let mut cx = open_as(cx, 1280.0, 700.0, skin, |page, cx| cx.new(|_| Underlined(page)).into());
     let help = controls(&mut cx)[1].bounds();
-    assert_eq!((ground(&mut cx, HOVER).is_empty(), highlighted(&mut cx)), (true, 0));
+    assert_eq!((ground(&mut cx, HOVER).is_empty(), letters(&mut cx, help)), (true, vec![usual]));
     move_mouse(&mut cx, corner(help));
     assert!(is_on_face(&mut cx, HOVER, help));
-    assert_eq!(highlighted(&mut cx), 1);
+    assert_eq!(letters(&mut cx, help), [on_highlight]);
     press(&mut cx, "tab");
-    assert_eq!((ground(&mut cx, HOVER).is_empty(), highlighted(&mut cx)), (true, 0));
-    move_mouse(&mut cx, help.center());
-    cx.update(|window, cx| window.pointer_down(help.center(), MouseButton::Left, cx));
+    assert_eq!((ground(&mut cx, HOVER).is_empty(), letters(&mut cx, help)), (true, vec![usual]));
+    // The mouse has not moved since the key, so the letters for the highlight are not seen when the press comes. They
+    // must hear of it all the same.
+    cx.update(|window, cx| window.pointer_down(corner(help), MouseButton::Left, cx));
     assert!(is_on_face(&mut cx, PRESSED, help));
-    assert_eq!(highlighted(&mut cx), 1);
+    assert_eq!(letters(&mut cx, help), [on_highlight]);
     // The press lasts until the mouse button is let go, wherever that is.
     let away = point(px(1.0), px(1.0));
     cx.update(|window, cx| window.pointer_move(away, Some(MouseButton::Left), cx));
-    assert_eq!((ground(&mut cx, PRESSED).is_empty(), highlighted(&mut cx)), (false, 1));
+    assert!(is_on_face(&mut cx, PRESSED, help));
+    assert_eq!(letters(&mut cx, help), [on_highlight]);
     cx.update(|window, cx| window.pointer_up(away, MouseButton::Left, cx));
-    assert_eq!((ground(&mut cx, PRESSED).is_empty(), highlighted(&mut cx)), (true, 0));
+    assert_eq!((ground(&mut cx, PRESSED).is_empty(), letters(&mut cx, help)), (true, vec![usual]));
+}
+
+/// When the mouse leaves the window, GPUI keeps the last place it had there and says only that it is gone.
+#[gpui_kit::test]
+fn no_button_answers_to_a_mouse_that_left_the_window(cx: &mut TestAppContext) {
+    start(cx);
+    let gone = Skin::new(with_marked_grounds(look(None)), 100);
+    let mut cx = open_as(cx, 1280.0, 700.0, gone.with_mouse(), |page, _| page.into());
+    let help = controls(&mut cx)[1].bounds();
+    move_mouse(&mut cx, help.center());
+    assert!(is_on_face(&mut cx, HOVER, help));
+    let mut change = |skin: Skin| {
+        cx.update(|_, cx| cx.set_global(skin));
+        draw(&mut cx);
+        ground(&mut cx, HOVER).is_empty()
+    };
+    assert!(change(gone));
+    assert!(!change(gone.with_mouse()));
 }
 
 /// The carpet gets the room that the rest of the page leaves. Where that is little it is lower, then it is gone, and
@@ -363,12 +422,15 @@ fn the_content_has_a_greatest_width_and_the_carpet_has_none(cx: &mut TestAppCont
     for (width, text_percent, beside) in [(1280.0, 100, 0.0), (1920.0, 100, 320.0), (1920.0, 150, 0.0)] {
         // High enough that the page leaves room for the carpet.
         let mut cx = open(cx, width, 2000.0, text_percent, look(None));
-        for (part, left) in [("header", beside), ("main", beside), ("carpet", 0.0)] {
+        let [_, main, carpet] = [("header", beside), ("main", beside), ("carpet", 0.0)].map(|(part, left)| {
             let bounds = cx.debug_bounds(part).unwrap_or_else(|| panic!("no {part}"));
             let at = format!("{width} px, text at {text_percent}%, {part}: {bounds:?}");
             assert!((f32::from(bounds.left()) - left).abs() <= 0.5, "{at}");
             assert!((f32::from(bounds.right()) - (width - left)).abs() <= 0.5, "{at}");
-        }
+            bounds
+        });
+        // Below the content, not beside it.
+        assert!(carpet.top() >= main.bottom() - px(0.5), "{width} px: {carpet:?} and {main:?}");
     }
 }
 

@@ -186,7 +186,10 @@ async fn draw_all(folder: &Path, cx: &mut AsyncApp) -> gpui_kit::Result<()> {
 async fn draw(shot: &Shot, file: PathBuf, cx: &mut AsyncApp) -> gpui_kit::Result<()> {
     let &Shot(name, (width, height), text_percent, contrast, shows) = shot;
     let look = if contrast { theme::contrast_look() } else { look(None) };
-    cx.update(|cx| cx.set_global(Skin::new(look, text_percent)));
+    let skin = Skin::new(look, text_percent);
+    // The test moves GPUI's mouse. The machine's own may be anywhere.
+    let skin = if shows == Shows::Buttons { skin.with_mouse() } else { skin };
+    cx.update(|cx| cx.set_global(skin));
     let bounds = Bounds { origin: point(px(0.0), px(0.0)), size: size(px(width), px(height)) };
     // Shown, since a window that is not shown does not get its size, but without taking the focus.
     let options =
@@ -262,7 +265,7 @@ struct Buttons;
 
 impl Render for Buttons {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let skin = *cx.global::<Skin>();
+        let skin = Skin::now(window, cx);
         window.set_rem_size(px(16.0 * skin.factor()));
         let Rgb(red, green, blue) = skin.look.palette.black;
         let second = |id, label| button(id, ButtonKind::Second, label, &skin, |_, _| ());

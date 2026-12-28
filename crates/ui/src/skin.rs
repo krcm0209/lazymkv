@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use gpui_kit::{App, Global, Hsla, KeyBinding, Rems, Rgba, actions, rems};
+use gpui_kit::{App, Global, Hsla, KeyBinding, Rems, Rgba, Window, actions, rems};
 use lazymkv_app_model::colors::{Look, Rgb, look};
 use lazymkv_app_model::scale::{self, Zoom};
 
@@ -42,6 +42,8 @@ pub struct Skin {
     pub look: Look,
     text_percent: u32,
     zoom: Zoom,
+    /// Whether the mouse is in the window that is drawn. In the global value only a test sets it.
+    pub(crate) mouse_here: bool,
 }
 
 impl Global for Skin {}
@@ -49,7 +51,21 @@ impl Global for Skin {}
 impl Skin {
     /// This look at Windows' text size in percent, with the app's own zoom at 100%.
     pub fn new(look: Look, text_percent: u32) -> Skin {
-        Skin { look, text_percent, zoom: Zoom::default() }
+        Skin { look, text_percent, zoom: Zoom::default(), mouse_here: false }
+    }
+
+    /// What a view draws with. When the mouse leaves the window GPUI keeps its last place, so what was under it there
+    /// would go on answering to it. GPUI draws the window again when the mouse leaves it or comes back.
+    pub fn now(window: &Window, cx: &App) -> Skin {
+        let skin = *cx.global::<Skin>();
+        Skin { mouse_here: skin.mouse_here || window.is_window_hovered(), ..skin }
+    }
+
+    /// This skin in a window that has the mouse, for tests: GPUI's test window always says that the mouse is not there.
+    /// The program that is released does not have this.
+    #[cfg(debug_assertions)]
+    pub fn with_mouse(self) -> Skin {
+        Skin { mouse_here: true, ..self }
     }
 
     /// What every size is multiplied by: Windows' text size times the app's own zoom.

@@ -5,7 +5,7 @@ use std::rc::Rc;
 use gpui_kit::base::{Button, TestTextExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AccessibleAction, App, FontWeight, InteractiveElement as _, ParentElement as _, SharedString,
+    AccessibleAction, App, Div, FontWeight, InteractiveElement as _, ParentElement as _, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled, Text, Window, div, relative, transparent_black,
 };
 use lazymkv_app_model::colors::{Look, Rgb};
@@ -79,6 +79,7 @@ fn colors(kind: ButtonKind, look: &Look) -> [Colors; 3] {
 /// A button with this label, which is also its name for a screen reader. The button itself is a box that nobody sees:
 /// its edge is the focus ring, and turns visible when the keyboard moves the focus there. The face is inside, so
 /// nothing moves when the ring appears. The box is what takes a click, so the face answers to the mouse on all of it.
+/// Nothing here looks at `disabled`, which the kit's button can be: the face would still answer to the mouse.
 pub fn button(
     id: &'static str,
     kind: ButtonKind,
@@ -116,10 +117,10 @@ pub fn button(
             .font_weight(FontWeight::SEMIBOLD),
     };
     // GPUI remembers only of an element with an id that it is pressed.
-    let face = rest
-        .dress(face.id("face"))
-        .group_hover(group.clone(), |style| hover.dress(style))
-        .group_active(group.clone(), |style| pressed.dress(style));
+    let face = rest.dress(face.id("face")).when(skin.mouse_here, |face| {
+        face.group_hover(group.clone(), |style| hover.dress(style))
+            .group_active(group.clone(), |style| pressed.dress(style))
+    });
     // Where a button gets less room than its label needs, the label wraps.
     let letters = |ink: Rgb| {
         let text = Text::new_inaccessible(label.clone()).test_text(label.clone());
@@ -131,19 +132,17 @@ pub fn button(
         // GPUI chooses the color of letters before it knows what is under the mouse, and goes by the last move of the
         // mouse. After a key, or when the page scrolled under the mouse, the ground would be right and the letters
         // not, and in a contrast theme nobody could read them. So the label is there in both colors, one exactly over
-        // the other, and which one shows is chosen together with the ground. The first one turns clear and is not
-        // hidden, since a hidden element does not hear of a press.
-        let at_rest = letters(rest.letters)
-            .id("at-rest")
-            .group_hover(group.clone(), |style| style.opacity(0.0))
-            .group_active(group.clone(), |style| style.opacity(0.0));
-        let on_hover = letters(hover.letters)
-            .id("on-hover")
-            .absolute()
-            .inset_0()
-            .invisible()
-            .group_hover(group.clone(), |style| style.visible())
-            .group_active(group.clone(), |style| style.visible());
+        // the other, and which one shows is chosen together with the ground. The other one is clear and not hidden,
+        // since a hidden element does not hear of a press, and then neither would show for as long as it lasts.
+        let answers = |label: Stateful<Div>, opacity: f32| {
+            label.when(skin.mouse_here, |label| {
+                label
+                    .group_hover(group.clone(), |style| style.opacity(opacity))
+                    .group_active(group.clone(), |style| style.opacity(opacity))
+            })
+        };
+        let at_rest = answers(letters(rest.letters).id("at-rest"), 0.0);
+        let on_hover = answers(letters(hover.letters).id("on-hover").absolute().inset_0().opacity(0.0), 1.0);
         face.child(div().relative().min_w_0().child(at_rest).child(on_hover))
     };
     let ring = color(skin.look.palette.ring);
