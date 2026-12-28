@@ -83,6 +83,8 @@ A theater lobby at night: a lit sign with black letters in a neon frame, amber d
 - **Ticket stubs** are finished work: gold for a movie, teal for episodes. The words say which, too.
 - **The lights go out** when lazymkv is not running. The page then says so in words.
 
+**The top bar** is the app's own, on the page's black, in place of Windows' title bar (Ruling SH-E37; the drawings here still lack the window's three buttons). One row holds the name, the pages, Help and, in the window's corner, Minimize, Maximize or Restore, and Close. It stays while the page scrolls below it. In a window narrower than 980 px it holds only the name and the three buttons, and the pages and Help are in a second row that scrolls with the page. The bar must do all that Windows' own does: the app tells Windows which part of it is which, so Windows itself moves the window, snaps it and offers the places for that on Maximize. The app adds what Windows then leaves out: a screen reader's press on the three buttons, and the window's menu at a right-click. A control that is put into the bar later must keep the mouse from the ground behind it, or the window moves when it is pressed.
+
 ### 5.1 Colors and letters
 
 ![Colors, letters and controls](2026-12-27-tray-app/look.svg)
@@ -103,6 +105,8 @@ The colors are fixed names in one file of `app-model`. A unit test works out eve
 | Sign red on cream | `#B3122E` | the small line on the sign | 6.2 | 4.5 |
 | Button under the mouse, pressed | `#342B4F`, `#241E36` | the ground of every button but the main one, under its letters and its edge | letters 11.6, edge 3.4 | 4.5, 3 |
 | Main button under the mouse, pressed | `#FFD772`, `#E0A521` | its ground and its edge | 8.5 | 4.5 |
+| Close under the mouse, pressed | `#B3122E`, `#8A0E24` | the ground of the button that closes the window, under its sign | 6.1 | 4.5 |
+| Thin line | `#2A2436` | between the two rows at the top of a narrow window; it says nothing | | |
 
 Every control answers to the mouse: its ground changes under it and once more while it is pressed, and nothing moves, changes its size or is animated (Ruling SH-E34, from the first trial). The fields, switches, links and choices of later pages need both states as well, and in a contrast theme both are the theme's highlight with the theme's own letters for it.
 
@@ -119,9 +123,9 @@ GPUI draws the glow of a frame, but it has no glow for text. The name "lazymkv" 
 | 1.1.1, 4.1.2 | every control has a role and a name; pictures without meaning are hidden from screen readers |
 | 1.4.1 | no state by color alone: each has a mark and a word |
 | 1.4.3, 1.4.11 | the table above, held by a test |
-| 1.4.4, 1.4.10 | text up to 200%; below 980 px of width the cards form one column; no sideways scrolling, down to 320 px in the drawings; all but the carpet is at most 1280 px wide, which grows with the text, and stands in the middle (Ruling SH-E36) |
-| 2.1.1, 2.1.2, 2.4.3 | everything by keyboard, in reading order, with no trap |
-| 2.4.7, 2.4.11 | a cream ring, 3 px wide, 3 px away from the control; the page scrolls so that it is never hidden |
+| 1.4.4, 1.4.10 | text up to 200%; below 980 px of width the cards form one column and only the name and the window's buttons stay at the top; no sideways scrolling, down to 320 px in the drawings; all but the carpet is at most 1280 px wide, which grows with the text, and stands in the middle (Ruling SH-E36) |
+| 2.1.1, 2.1.2, 2.4.3 | everything by keyboard, in reading order, with no trap; the window's own three buttons are left out as in any window, and Alt+Space, Alt+F4 and Windows with an arrow do the same |
+| 2.4.7, 2.4.11 | a cream ring, 3 px wide, 3 px away from the control; the page scrolls so that it is never hidden, and it scrolls below the top bar, not under it |
 | 2.2.2, 2.3.1 | nothing blinks, scrolls or flickers |
 | 2.5.8 | buttons are at least 44 px high; the limit is 24 |
 | 3.2.6 | Help is always at the same place, top right |
