@@ -24,11 +24,12 @@ Some words, as they are used here:
 - "The Windows machine" is the one the earlier proofs ran on; "the development machine" does not run Windows.
 
 **The result so far.** The package holds the launcher and the menu runtime, with their licence files and their sources.
-One package was built by CI and looked at file by file. It is the package of an earlier commit: the one of this step's
-last commit is not built yet (see "The final package"). **No release can be published:** the gate refuses every tag
-until the launcher and the menu runtime were proven on the Windows machine, which is step 5's, and until the sources of
-the libraries inside `mkvmerge.exe` are listed, which is a piece of work of its own. There is no tag and no release.
-Nothing of this step ran on the Windows machine.
+One package was built by CI and looked at in part: `mkvmerge.exe` and the licence notices were not checked (see "The
+first package, and the runs of its commit"). It is the package of an earlier commit: the one of this step's last commit
+is not built yet (see "The final package"). **No release can be published:** the gate refuses every tag until the
+launcher and the menu runtime were proven on the Windows machine, which is step 5's, and until the sources of the
+libraries inside `mkvmerge.exe` are listed, which is a piece of work of its own. There is no tag and no release. Nothing
+of this step ran on the Windows machine.
 
 ## What was built, and from what
 
@@ -142,8 +143,9 @@ As built. None of them is the owner's beyond the seven answers above.
 - **MR4-R10 (the sources).** The archives of libbluray and FreeType are fetched by their pins, listed in `SOURCES.txt`
   and attached. The driver's own source is the repository at the release's tag. Cost: two more downloads in each run.
 - **MR4-R11 (the smoke run asks the launcher first).** Started with no argument, the shipped launcher says how it was
-  built and makes nothing. A test build, which leaves a protection out, says so in its line and fails the run. Cost: the
-  smoke run starts no container, so it shows that the right launcher is in the package and not that it contains.
+  built and makes nothing. A test build, which leaves a protection out, says so in its line and fails the run. Cost:
+  this shows only that the launcher in the package is no test build. It does not show that it was built as the proof
+  asks, nor that it contains anything, since the smoke run starts no container.
 - **MR4-R12 (the smoke run reads the self-test).** With agent mode off, the self-test's menu rows pass whatever they
   find. So the run reads what they found: the runtime beside the engine with its files unchanged, and the launcher. The
   rows on the access entry and on Java are printed and not judged. Cost: a sentence changed in the engine must be
@@ -154,8 +156,10 @@ As built. None of them is the owner's beyond the seven answers above.
 - **MR4-R13 (the maintainer's script).** `engine-task.ps1` knows the launcher and the runtime, and checks who may write
   the runtime's two folders. Cost: it refuses a package from before this step and names the first missing file, as in
   `the release tree lacks bin\lazymkv-menu-launch.exe`. Going back to such a package needs the script of that package's
-  own commit. A deploy without a package copies the launcher of a build of the whole workspace: good for a developer's
-  own runtime file, never for a proof.
+  own commit. The script also removes the tree of an earlier package before it looks into the new one. So when the new
+  one is refused, no engine of a package is left on the machine until a deploy succeeds. A wrong hash is found before
+  that and leaves the earlier tree, and loose programs of an earlier deploy stay. A deploy without a package copies the
+  launcher of a build of the whole workspace: good for a developer's own runtime file, never for a proof.
 - **MR4-R14 (the four tries).** Seven rows and three words of the probe. Three rows report and four are judged. What
   they find goes to the owner, and nothing of the launcher or the runner was changed for it. Cost: one of them can leave
   a folder on the Windows machine that only an administrator can remove.
@@ -172,8 +176,8 @@ As built. None of them is the owner's beyond the seven answers above.
   shipped build too, so a search of the file says nothing. Cost: none known; the smoke run fails a test build.
 - **MR4-E5 (one try is not a row).** `agent-harness.md` gives an administrator a command for a session's folder that
   lazymkv cannot delete, `rmdir /s /q`. Whether it deletes a folder that takes its owner's rights away was never tried.
-  It goes to step 5's sitting, by hand. Why: the table runs without raised rights and clears its own folders. Cost: one
-  more try by hand.
+  It goes to step 5's sitting, by hand. Why: on the Windows machine the table is meant to run without raised rights, so
+  it cannot try an administrator's command, and it clears its own folders. Cost: one more try by hand.
 
 ## Every fixed sentence, and where it is written
 
@@ -308,7 +312,7 @@ FFmpeg and the models only; "The release's runtime" in `step-5-engine-step.md`; 
 
 ## Open with the owner
 
-- The rulings MR4-E1 to MR4-E5.
+- The rulings MR4-R1 to MR4-R15, beyond the seven answers, and MR4-E1 to MR4-E5.
 - libdvdcss inside `mkvmerge.exe` (answer 4): whether to ask a lawyer before release 0.1.
 - Whether the launcher is changed for the first try's answer, at the price of a moved digest, or stays as it is behind
   step 3's rule. Nothing was changed for it here.

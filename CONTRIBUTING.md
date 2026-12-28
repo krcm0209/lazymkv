@@ -232,8 +232,9 @@ to work on a rule, keep those recordings out of the repository too.
 
 `packaging/tools.json` has four kinds of pin:
 
-1. **What comes from others,** by URL, version and SHA-256: the MKVToolNix release and the two OCR models, and the
-   sources of FFmpeg, zlib, libbluray and FreeType. The build machine's packages are pinned by version.
+1. **What comes from others,** by URL and SHA-256: the MKVToolNix release, the sources of FFmpeg, zlib, libbluray and
+   FreeType, each with its version too, and the two OCR models, which have none. The build machine's packages are pinned
+   by version.
 2. **The built FFmpeg,** by the SHA-256 of its two programs. `packaging/ffmpeg/build.sh` builds it from source in
    `.github/workflows/ffmpeg.yml`, twice, and the two results must be byte-identical and match the manifest.
 3. **The built menu runtime,** in the same way: the driver and its two Java archives, built by
