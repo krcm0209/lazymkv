@@ -97,6 +97,7 @@ pub(crate) fn run(quiet: bool, user_sid: &str, probe: Probe) -> ExitCode {
     });
     // GPUI is done, so a box can come up on this thread again.
     if let Some(detail) = refusal.take() {
+        ending.line("could not start"); // the detail is not known to be free of paths
         return cannot_start(&detail);
     }
     ending.line("ended");
