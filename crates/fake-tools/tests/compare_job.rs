@@ -24,7 +24,7 @@ use lazymkv_core::record::{TitleRecord, TuningCopy};
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::{answers_of, ReviewDoc};
 use lazymkv_dev::evidence::Ctx;
-use lazymkv_engine::testkit::Harness;
+use lazymkv_engine::testkit::{patient_limits, Harness};
 use lazymkv_engine::SHARE_CHECK_MINUTES;
 use lazymkv_platform::{Reach, Spawn};
 use lazymkv_tools::Limits;
@@ -525,15 +525,7 @@ fn that_job_filed_again_after_a_track_change_compares_with_no_difference() {
 fn a_job_whose_title_was_ripped_again_after_the_share_came_back_compares_with_no_difference() {
     let h = harness(&["movie-direct-rip-stall"]);
     // engine_failures.rs's limits with a short stall, so the rip whose share is lost is ended at once.
-    h.set_limits(Limits {
-        header: Duration::from_secs(10),
-        scan: Duration::from_secs(10),
-        exit_wait: Duration::from_secs(10),
-        after_kill: Duration::from_millis(50),
-        stall: Duration::from_millis(100),
-        no_line: Duration::from_secs(10),
-        read_error_rate: 20,
-    });
+    h.set_limits(Limits { stall: Duration::from_millis(100), ..patient_limits() });
     h.restart();
     let staging = h.staging().to_str().unwrap().to_string();
     let loss = lose_at_spawn(&h, &["mkv", "disc:0", KEY]);
