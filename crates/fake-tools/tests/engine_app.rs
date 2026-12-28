@@ -19,6 +19,11 @@ const DISC_A: &str = "movie-direct";
 /// How long a test listens before it says that no overview came: longer than the second between two of them.
 const SILENCE: Duration = Duration::from_millis(1500);
 
+fn stand_in(scenarios: &[&str]) -> Harness {
+    let settings = json!({"keep_tuning_evidence": false, "drive_settle_s": 0, "drive_ready_timeout_s": 1});
+    Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), scenarios, settings)
+}
+
 fn scripted(script: Vec<(&'static str, StepScript)>) -> Harness {
     let settings = json!({"keep_tuning_evidence": false, "drive_settle_s": 0, "drive_ready_timeout_s": 1});
     Harness::new_scripted(script, settings)
@@ -213,12 +218,198 @@ fn a_client_gets_the_last_state_before_the_engine_stops() {
         set_minlength(&mut c, 200);
         set_minlength(&mut c, 201);
         stop(&h, &mut c);
-        assert_eq!(c.line(), None, "{way}: the connection ends");
-        let mut last = None;
-        while let Some(overview) = c.next_overview_within(Duration::ZERO) {
-            last = Some(minlength(&overview));
+        let (_, news) = c.to_the_end();
+        let last = news.iter().rev().find(|envelope| envelope.kind == "overview");
+        assert_eq!(last.map(|envelope| minlength(&envelope.payload)), Some(201), "{way}");
+    }
+}
+
+/// `stopping` is the last line of a connection, whatever stops the engine, and comes once.
+#[test]
+fn a_stop_says_why() {
+    fn ok(c: &mut Client, payload: Value) {
+        assert_eq!(c.ok("shutdown", payload), Value::Null);
+    }
+    fn scanning(h: &Harness) {
+        h.insert("tok0", DISC_A);
+        h.wait("the scan runs", |h| h.steps().calls() == ["RunScan"]);
+    }
+    let ways: [(&str, &str, fn(&Harness, &mut Client)); 6] = [
+        ("shutdown for an update", "update", |_, c| ok(c, json!({"force": false, "reason": "update"}))),
+        ("shutdown with no reason", "stop", |_, c| ok(c, json!({"force": false}))),
+        ("force while a step runs", "stop", |h, c| {
+            scanning(h);
+            ok(c, json!({"force": true}));
+        }),
+        ("force for a restart while a step runs", "restart", |h, c| {
+            scanning(h);
+            ok(c, json!({"force": true, "reason": "restart"}));
+        }),
+        ("the shutdown handle", "stop", |h, _| h.shutdown_handle().shutdown(false)),
+        ("the end of the program", "stop", |h, _| h.restart()),
+    ];
+    for (way, reason, stop) in ways {
+        let h = scripted(vec![("RunScan", StepScript::Hang)]);
+        let (mut c, _) = opened(&h);
+        stop(&h, &mut c);
+        let (last, news) = c.to_the_end();
+        let last = last.unwrap_or_else(|| panic!("{way}: the last line is no push of the news: {news:?}"));
+        assert_eq!((last.kind.as_str(), &last.payload), ("stopping", &json!({"reason": reason})), "{way}");
+        assert_eq!(news.iter().filter(|envelope| envelope.kind == "stopping").count(), 1, "{way}: {news:?}");
+    }
+}
+
+// ---- Notices and the message channels ----
+
+const HA_URL: &str = "http://ha.local:8123/api/webhook/hook-sentinel-7f3a";
+const HOOK_URL: &str = "http://hooks.local/hook-sentinel-1c4b";
+
+/// A stand-in harness whose notifications go to both webhooks, which answer, with a client.
+fn with_webhooks() -> (Harness, Client) {
+    let h = stand_in(&[DISC_A]);
+    h.use_webhook_sink();
+    h.secrets().set("ha_webhook_url", HA_URL).unwrap();
+    h.secrets().set("webhook_url", HOOK_URL).unwrap();
+    h.http().answer(HA_URL, 200, b"");
+    h.http().answer(HOOK_URL, 200, b"");
+    h.restart();
+    let (c, _) = opened(&h);
+    (h, c)
+}
+
+/// Each request to a webhook as its address and the object it carried.
+fn posted(h: &Harness) -> Vec<(String, Value)> {
+    let object = |body: &[u8]| serde_json::from_slice(body).unwrap();
+    h.http().posts().iter().map(|(url, _, body)| (url.clone(), object(body))).collect()
+}
+
+/// Takes the filed disc out and puts it in again, which raises `already_ripped`.
+fn insert_again(h: &Harness) {
+    h.remove("tok0");
+    h.insert("tok0", DISC_A);
+    h.deliver();
+}
+
+#[test]
+fn a_notice_is_the_object_the_webhooks_get() {
+    let (h, mut c) = with_webhooks();
+    h.insert("tok0", DISC_A);
+    h.deliver();
+    let notices = [c.next_notice(), c.next_notice()];
+    assert_eq!((&notices[0]["event"], &notices[1]["event"]), (&json!("disc_done"), &json!("filed")));
+    h.wait("four requests", |h| h.http().posts().len() == 4);
+    let twice = notices.iter().flat_map(|n| [(HA_URL.to_string(), n.clone()), (HOOK_URL.to_string(), n.clone())]);
+    assert_eq!(posted(&h), twice.collect::<Vec<_>>());
+    c.ok("settings_set", json!({"messages": {"windows": false, "home_assistant": false, "webhook": false}}));
+    insert_again(&h);
+    assert_eq!(c.next_notice()["event"], json!("already_ripped"), "a notice comes whatever the settings say");
+    // A stop waits for the notifier, so no request can still come.
+    h.restart();
+    assert_eq!(h.http().posts().len(), 4);
+}
+
+#[test]
+fn switching_a_channel_off_counts_for_the_next_message() {
+    let (h, mut c) = with_webhooks();
+    h.insert("tok0", DISC_A);
+    h.deliver();
+    h.wait("four requests", |h| h.http().posts().len() == 4);
+    let id = h.job_ids().pop().expect("the disc has a job");
+    h.wait("the job is filed", |h| h.state_of(&id) == "Filed");
+    c.ok("settings_set", json!({"messages": {"home_assistant": false}}));
+    insert_again(&h);
+    h.wait("the next message's request", |h| h.http().posts().len() > 4);
+    h.restart();
+    let after: Vec<(String, Value)> = posted(&h).split_off(4);
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert_eq!((after[0].0.as_str(), &after[0].1["event"]), (HOOK_URL, &json!("already_ripped")));
+}
+
+/// Its row passes and says so, and nobody is asked, also for an address that would not pass.
+#[test]
+fn the_selftest_asks_no_channel_that_is_switched_off() {
+    let h = scripted(vec![]);
+    h.secrets().set("ha_webhook_url", HA_URL).unwrap();
+    h.secrets().set("webhook_url", "not an address").unwrap();
+    let (mut c, _) = opened(&h);
+    c.ok("settings_set", json!({"messages": {"home_assistant": false, "webhook": false}}));
+    let result = c.ok("run_selftest", Value::Null);
+    for name in ["ha_webhook_url", "webhook_url"] {
+        let checks = result["checks"].as_array().unwrap();
+        let row = checks.iter().find(|row| row["name"] == json!(name)).unwrap_or_else(|| panic!("no {name}"));
+        assert_eq!((&row["ok"], &row["detail"]), (&json!(true), &json!("switched off; it sends nothing")), "{name}");
+    }
+    assert!(h.http().connects().is_empty(), "{:?}", h.http().connects());
+}
+
+// ---- The progress of the whole disc ----
+
+/// Makes the stand-in sleep before the first line of its response for `needle`, longer than the second between two
+/// progress pushes of a job, so that the progress which follows is pushed.
+fn pause_before(h: &Harness, scenario: &str, needle: &str) {
+    let path = h.tools().join(scenario);
+    let mut read: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let responses = read["responses"].as_array_mut().unwrap();
+    let named = |response: &&mut Value| response["args_contain"].as_array().unwrap().contains(&json!(needle));
+    let response = responses.iter_mut().find(named).unwrap_or_else(|| panic!("no response for {needle}"));
+    response["pauses"] = json!([{"after_line": 0, "ms": 1500}]);
+    fs::write(&path, read.to_string()).unwrap();
+}
+
+/// The progress payloads until the job's state is `state`.
+fn progress_until(c: &mut Client, state: &str) -> Vec<Value> {
+    let mut seen = Vec::new();
+    loop {
+        let envelope = c.push();
+        match envelope.kind.as_str() {
+            "progress" => seen.push(envelope.payload),
+            "job_update" if envelope.payload["state"]["state"] == json!(state) => return seen,
+            _ => {}
         }
-        assert_eq!(last, Some(201), "{way}");
+    }
+}
+
+fn of_step<'a>(progress: &'a [Value], step: &str, title: &str) -> Vec<&'a Value> {
+    let of = |payload: &&Value| payload["step"] == json!(step) && payload["title"] == json!(title);
+    progress.iter().filter(of).collect()
+}
+
+#[test]
+fn the_progress_of_a_rip_says_how_much_of_the_disc_is_done() {
+    // Two titles of the disc are ripped.
+    let h = stand_in(&[DISC_A, "movie-direct-rivals"]);
+    pause_before(&h, "makemkvcon64.json", "t01-00801");
+    let (mut c, _) = opened(&h);
+    h.insert("tok0", DISC_A);
+    h.deliver();
+    let progress = progress_until(&mut c, "NeedsReview");
+    let id = h.job_ids().pop().expect("the disc has a job");
+    let plan = h.record(&id).plan.expect("the job has a plan");
+    let size = |key: &str| {
+        let title = plan.wanted_titles().find(|title| title.key == key);
+        title.and_then(|title| title.size).unwrap_or_else(|| panic!("no size for {key}")) as f64
+    };
+    let (first, second) = (size("t00-00800"), size("t01-00801"));
+    let rips = of_step(&progress, "RipTitle", "t01-00801");
+    assert!(!rips.is_empty(), "no progress of the second title: {progress:?}");
+    for payload in rips {
+        let fraction = payload["fraction"].as_f64().unwrap();
+        let overall = payload["overall"].as_f64().unwrap_or_else(|| panic!("no overall in {payload}"));
+        let expected = (first + fraction * second) / (first + second);
+        assert!((overall - expected).abs() < 1e-9, "{overall} is not {expected} in {payload}");
+    }
+
+    // A remux is no part of copying the disc.
+    let h = stand_in(&[DISC_A]);
+    pause_before(&h, "mkvmerge.json", "--gui-mode");
+    let (mut c, _) = opened(&h);
+    h.insert("tok0", DISC_A);
+    h.deliver();
+    let progress = progress_until(&mut c, "Filed");
+    let remuxes = of_step(&progress, "Remux", "t00-00800");
+    assert!(!remuxes.is_empty(), "no progress of the remux: {progress:?}");
+    for payload in remuxes {
+        assert!(!payload.as_object().unwrap().contains_key("overall"), "{payload}");
     }
 }
 

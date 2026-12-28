@@ -25,7 +25,7 @@ use lazymkv_core::disc::disc;
 use lazymkv_core::ipc::{
     is_secret_name, job_summary, push_line, reply_error, reply_ok, share_credential, DriveState, DriveSummary,
     EngineInfo, JobSummary, JobUpdate, Notification, OutputStream, Overview, Progress, Push, Request, SelfTest,
-    Snapshot, StopReason, CANCELLED, SECRET_NAMES, WEBHOOK_SECRETS,
+    Snapshot, StopReason, Stopping, CANCELLED, SECRET_NAMES, WEBHOOK_SECRETS,
 };
 use lazymkv_core::job::{
     job_id, job_lookup, new_job, reduce, Action, Event, FailureClass, Held, JobLookup, NotifyEvent, State, Tool,
@@ -35,12 +35,13 @@ use lazymkv_core::plan::season::{episode_numbers_text, plan_seasons, sessions_in
 use lazymkv_core::plan::tv::{self, SeasonSession};
 use lazymkv_core::plan::{Kind, Plan};
 use lazymkv_core::profile::JOB_PROFILE_FILE;
+use lazymkv_core::progress;
 use lazymkv_core::record::{DriveRecord, DrivesFile, JobRecord, Transition, TuningCopy, DRIVES_FORMAT, JOB_FORMAT};
 use lazymkv_core::remembered::{overrides_from_value, Overrides, Remembered, TitleRole};
 use lazymkv_core::review::{Note, Noted, ReviewReason};
 use lazymkv_core::review_doc::{self, DocInputs, ReviewLabel, ReviewWith, RipCheck};
 use lazymkv_core::robot::parse;
-use lazymkv_core::settings::{configured_root, Settings, SettingsProblem};
+use lazymkv_core::settings::{configured_root, Messages, Settings, SettingsProblem};
 use lazymkv_core::snapshot::DiscMeta;
 use lazymkv_core::subtitle::text::READING;
 use lazymkv_dev::cmd::sheet::{job_record, job_search};
@@ -131,6 +132,11 @@ pub(crate) const CHECK_HOLDER: &str = "the MakeMKV check";
 /// has reported (design part 5.3: "After any kill the engine waits 10 s before the next `makemkvcon` call"; the pause
 /// runs inside the killed step): never a job ID, as `CHECK_HOLDER`. Def: T22. Use: T22.
 pub(crate) const KILLED_HOLDER: &str = "the killed MakeMKV step";
+
+/// The line of `stopping` with `reason`.
+fn stopping_line(reason: StopReason) -> String {
+    push_line(&Push::Stopping(Stopping { reason }), None)
+}
 
 /// The start of the message of a step, recording or eject that panicked (R22.11): the owner writes an engine.log line
 /// naming the job for every result whose message holds it. Def: T22. Use: T22.
@@ -1360,8 +1366,8 @@ struct Delivered {
 }
 
 impl NotifySink for Delivered {
-    fn deliver(&mut self, notification: &Notification) -> Result<(), String> {
-        self.sink.deliver(notification)
+    fn deliver(&mut self, notification: &Notification, messages: &Messages) -> Result<(), String> {
+        self.sink.deliver(notification, messages)
     }
 
     fn stop_flag(&self) -> Option<Arc<AtomicBool>> {
@@ -1712,11 +1718,13 @@ enum CheckWork {
     Timed(String),
 }
 
-/// A forced shutdown waiting for its steps to end (design part 3.8, S83): the `shutdown` request to answer and the
-/// jobs whose step it cancelled, each with that step's main action tag.
+/// A forced shutdown waiting for its steps to end (design part 3.8, S83): the `shutdown` request to answer, why, and
+/// the jobs whose step it cancelled, each with that step's main action tag.
 struct Quiet {
     client: u64,
     id: Option<u64>,
+    /// Why the engine stops, for `stopping`. Def: the desktop app's engine part, task 3.
+    reason: StopReason,
     cancelled: Vec<(String, String)>,
 }
 
@@ -1802,6 +1810,8 @@ struct Owner {
     threads: Vec<JoinHandle<()>>,
     awake_held: bool,
     stopping: bool,
+    /// Whether the clients have been told `stopping` (`say_stopping`). Def: the desktop app's engine part, task 3.
+    said_stopping: bool,
     /// At most one progress push a second per job (design part 9.2).
     gate: ProgressGate,
     /// The jobs whose running step's drive is struggling (T35-R12): set by `Msg::Struggling`, cleared when that step
@@ -2007,6 +2017,7 @@ impl Owner {
             threads: Vec::new(),
             awake_held: false,
             stopping: false,
+            said_stopping: false,
             gate: ProgressGate::new(),
             struggling: Struggling::default(),
             wait_checks: WaitChecks::default(),
@@ -2800,10 +2811,12 @@ impl Owner {
     /// Stops a running command (`stop_command`, Ruling T3-22-d), cancels every running step and the running check,
     /// drops their results and waits for every step, recording, eject and check the owner started (design part 3.5),
     /// writing the engine.log lines that come meanwhile, then releases KeepAwake and closes every client. An overview
-    /// that is still owed goes out first.
+    /// that is still owed goes out first, and `stopping` last, unless `close_and_stop` sent both.
     fn shut_down(&mut self, inbox: &Receiver<Msg>) {
+        // A stop while a forced shutdown waits keeps that shutdown's reason.
+        let reason = self.quiet.as_ref().map_or(StopReason::Stop, |quiet| quiet.reason);
         self.push_overview();
-        self.stop_command(NO_CLIENT);
+        self.stop_command(NO_CLIENT, reason);
         self.drive_stop.store(true, Ordering::SeqCst);
         for worker in &self.workers {
             worker.cancel.cancel();
@@ -2838,6 +2851,7 @@ impl Owner {
             self.parts.awake.release();
             self.awake_held = false;
         }
+        self.say_stopping(reason);
         self.parts.clients.close_all();
         // No step runs any more, and a lookup round's late end goes nowhere: a stopped engine is not busy (R24.c1).
         self.parts.busy.store(false, Ordering::SeqCst);
@@ -3660,8 +3674,11 @@ impl Owner {
         });
     }
 
-    /// Hands a notification to the notifier thread.
+    /// Tells every client of a notification, whatever the settings say, since only the desktop app shows Windows'
+    /// messages and it decides for itself; then hands it to the notifier thread. Def: T22; the desktop app's engine
+    /// part, task 3.
     fn send(&self, notification: Notification) {
+        self.parts.clients.broadcast(&push_line(&Push::Notice(notification.clone()), None));
         let _ = self.notifications.send(notification);
     }
 
@@ -4368,7 +4385,10 @@ impl Owner {
         if !fraction.is_finite() || self.parts.clients.count() == 0 || !self.gate.admit(&job, Instant::now()) {
             return;
         }
-        let progress = Progress { job, step, title, fraction: fraction.clamp(0.0, 1.0), overall: None };
+        let fraction = fraction.clamp(0.0, 1.0);
+        let record = self.jobs.get(&job).map(|held| &held.record);
+        let overall = record.and_then(|record| progress::overall(record, &step, title.as_deref(), fraction));
+        let progress = Progress { job, step, title, fraction, overall };
         self.parts.clients.broadcast(&push_line(&Push::Progress(progress), None));
     }
 
@@ -4445,7 +4465,7 @@ impl Owner {
             Request::RunSelftest => return self.queue_check(client, id, CheckWork::Selftest),
             Request::History { before } => history_page(&self.records(), self.struggling.jobs(), before.as_deref())
                 .map(|page| serde_json::to_value(page).unwrap_or(Value::Null)),
-            Request::Shutdown { force, reason: _ } => return self.shutdown(client, id, force),
+            Request::Shutdown { force, reason } => return self.shutdown(client, id, force, reason),
             Request::Command { words } => return self.command(client, id, words),
             // T36-R16: an approval that waits for the token with its place in the slot is being answered too.
             Request::ReviewAction { job, .. } if self.answering.contains_key(&job) || self.placed.contains(&job) => {
@@ -5891,7 +5911,7 @@ impl Owner {
     /// in `finish_shutdown`. A pulled disc's killed step is not a running step (M3, `is_running_step`; review round 1,
     /// V4, RR1-10): it is neither counted nor cancelled, so its job keeps waiting for its disc, and the owner still
     /// waits for it and drops its result (`step_done`, `shut_down`).
-    fn shutdown(&mut self, client: u64, id: Option<u64>, force: bool) {
+    fn shutdown(&mut self, client: u64, id: Option<u64>, force: bool, reason: StopReason) {
         // Read before the loop below bumps the generations, which would make a second worker of a job look stale.
         let running_step: Vec<bool> = self.workers.iter().map(|worker| self.is_running_step(worker)).collect();
         let mut running: Vec<String> = self
@@ -5905,13 +5925,13 @@ impl Owner {
         running.dedup();
         if running.is_empty() {
             self.reply(client, id, Ok(Value::Null));
-            self.stop_command(client);
-            return self.close_and_stop();
+            self.stop_command(client, reason);
+            return self.close_and_stop(reason);
         }
         if !force {
             return self.reply(client, id, Err(steps_running(&running)));
         }
-        self.stop_command(client);
+        self.stop_command(client, reason);
         if let Some(cancel) = &self.check_cancel {
             cancel.cancel();
         }
@@ -5936,7 +5956,7 @@ impl Owner {
         }
         self.drop_queued_refiles();
         self.push_overview();
-        self.quiet = Some(Quiet { client, id, cancelled });
+        self.quiet = Some(Quiet { client, id, reason, cancelled });
     }
 
     /// Whether `worker` is its job's running step as `cancel` counts it (M3; review round 1, V4): the worker of the
@@ -5960,35 +5980,46 @@ impl Owner {
             }
         }
         self.reply(quiet.client, quiet.id, Ok(Value::Null));
-        self.close_and_stop();
+        self.close_and_stop(quiet.reason);
     }
 
     /// Stops a running command that `shutdown` has not stopped (`stop_command`), refuses every queued check, closes
-    /// every client after what is queued for it, an overview that is still owed among it, and stops the owner (design
-    /// part 3.8).
-    fn close_and_stop(&mut self) {
+    /// every client after what is queued for it, an overview that is still owed and then `stopping` among it, and stops
+    /// the owner (design part 3.8).
+    fn close_and_stop(&mut self, reason: StopReason) {
         self.push_overview();
-        self.stop_command(NO_CLIENT);
+        self.stop_command(NO_CLIENT, reason);
         for PendingCheck { client, id, .. } in std::mem::take(&mut self.checks) {
             self.reply(client, id, Err(STOPPING.to_string()));
         }
+        self.say_stopping(reason);
         self.parts.clients.close_all();
         self.stopping = true;
         self.drive_stop.store(true, Ordering::SeqCst);
     }
 
+    /// Tells every client that the engine stops on purpose and why, once however many ways the stop goes through. It is
+    /// the last line before their connections end. Def: the desktop app's engine part, task 3.
+    fn say_stopping(&mut self, reason: StopReason) {
+        if !std::mem::replace(&mut self.said_stopping, true) {
+            self.parts.clients.broadcast(&stopping_line(reason));
+        }
+    }
+
     /// A stop of the running command (Ruling T3-22-d): its child is killed, its `command` gets ipc_server's
-    /// `STOPPING`, and its client is closed, so a relay thread waiting on a client that never reads cannot hold the
+    /// `STOPPING`, and its client is told `stopping` with `reason`, since `say_stopping` comes too late for it, and
+    /// closed, so a relay thread waiting on a client that never reads cannot hold the
     /// stop. The client of the `shutdown` being answered, `asker`, is not closed here, since that would lose the
     /// `shutdown`'s `ok`; `close_and_stop`'s `close_all` closes it after that `ok` (Ruling PF3-S21-22-4). `NO_CLIENT`
     /// closes the command's client whoever it is. Nothing when no command runs.
-    fn stop_command(&mut self, asker: u64) {
+    fn stop_command(&mut self, asker: u64, reason: StopReason) {
         let Some(command) = self.command.take() else {
             return;
         };
         self.kill_command(&command);
         self.reply(command.client, command.id, Err(STOPPING.to_string()));
         if command.client != asker {
+            self.parts.clients.send(command.client, stopping_line(reason));
             self.parts.clients.close(command.client);
         }
     }

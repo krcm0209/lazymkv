@@ -531,6 +531,9 @@ pub(crate) fn token_check(http: &dyn HttpTransport, token: Option<&str>) -> Self
 /// The detail of a webhook check whose URL is not set: the check passes, because design part 12.7 makes the generic
 /// webhook optional and part 8.6 skips an unset channel (Ruling T4-R14). Def: T4-13. Use: T4-13.
 pub(crate) const WEBHOOK_NOT_SET: &str = "not set; its notifications are skipped";
+/// The detail of a webhook check whose channel `messages` has switched off: the check passes and nothing is asked.
+/// Def: the desktop app's engine part, task 3. Use: the same.
+const WEBHOOK_OFF: &str = "switched off; it sends nothing";
 /// The detail of a webhook check whose stored value `webhook_target` does not read (Ruling T4-R14). Def: T4-13.
 /// Use: T4-13.
 pub(crate) const NOT_A_WEBHOOK_URL: &str = "the value is not an http or https URL";
@@ -763,7 +766,8 @@ impl CheckEnv {
 
     /// Every check of spec 13's self-test that needs no disc, in S80's order: the MakeMKV check (`busy` while a
     /// `makemkvcon` runs), mkvmerge, ffprobe, ffmpeg, java, the three roots, `tv_root` (`tv_root_check`, T42-R16), the
-    /// TMDb token and the two webhooks (design part 9.4, S53; design part 8.6, Ruling T4-R14), then the four of agent
+    /// TMDb token and the two webhooks (design part 9.4, S53; design part 8.6, Ruling T4-R14), a webhook that is
+    /// switched off passing unasked (the desktop app's engine part, task 3), then the four of agent
     /// mode's menu runtime (`menu_checks`, MR3-R21).
     /// `listed` runs once the MakeMKV check has ended, so the owner can free the disc-phase token the check holds
     /// (Ruling R26.c1). The root checks share one `down` map, made here, so a share that did not answer is asked
@@ -782,7 +786,11 @@ impl CheckEnv {
         checks.push(tv_root_check(settings.tv_root.as_deref(), shares, &mut down));
         checks.push(token_check(self.http.as_ref(), self.secrets.get("tmdb_token").as_deref()));
         for name in WEBHOOK_SECRETS {
-            checks.push(webhook_check(self.http.as_ref(), name, self.secrets.get(name).as_deref()));
+            checks.push(if settings.messages.allows(name) {
+                webhook_check(self.http.as_ref(), name, self.secrets.get(name).as_deref())
+            } else {
+                check(name, true, WEBHOOK_OFF.to_string())
+            });
         }
         // They hash the runtime's files, and the engine's stop waits for this thread.
         if self.cancel.is_cancelled() {

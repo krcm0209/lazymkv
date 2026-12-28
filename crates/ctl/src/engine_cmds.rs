@@ -25,7 +25,8 @@ pub(crate) const ENGINE_COMMANDS: [(&str, &str); 15] = [
     ("settings", "settings get | settings set FILE"), ("secret", "secret set NAME | secret unset NAME"),
     ("selftest", "selftest"),
     ("retry", "retry JOB"), ("cancel", "cancel JOB"), ("rip-again", "rip-again JOB"), ("approve", "approve JOB"),
-    ("stop", "stop [--force]"), ("review", "review JOB [--all] [--json] [--answer ID=WORD ...] [--yes]"),
+    ("stop", "stop [--force] [--for restart|update]"),
+    ("review", "review JOB [--all] [--json] [--answer ID=WORD ...] [--yes]"),
     ("discard", "discard JOB [--yes] [--remember \"KIND ID\"]"),
     ("sessions", "sessions | sessions close ID | sessions forget ID"),
     ("score", "score | score --json"),
@@ -182,10 +183,19 @@ fn exchange_of(name: &str, words: &[String], ctx: &Ctx, stdin: &mut dyn Read) ->
             Ok(Exchange::ask("review_action", json!({ "job": job, "action": "approve" }), Answer::Nothing))
         }
         "stop" => {
-            let mut args = Args::new(words, &["--force"]);
+            let mut args = Args::new(words, &["--force", "--for"]);
             let force = args.switch("--force");
+            let reason = args.flag("--for")?;
             nothing_left(args)?;
-            Ok(Exchange::ask("shutdown", json!({ "force": force }), Answer::Nothing))
+            let mut payload = json!({ "force": force });
+            match reason.as_deref() {
+                None => {}
+                Some(reason @ ("restart" | "update")) => payload["reason"] = json!(reason),
+                Some(other) => {
+                    return Err(format!("argument --for: invalid choice: '{other}' (choose from 'restart', 'update')"));
+                }
+            }
+            Ok(Exchange::ask("shutdown", payload, Answer::Nothing))
         }
         "sessions" => sessions(words),
         "score" => {
@@ -847,6 +857,9 @@ Why lazymkv asked (one disc can have several reasons):
             (vec!["cancel", "a-1", "b-1"], b"", "cancel"),
             (vec!["approve"], b"", "approve"),
             (vec!["stop", "--now"], b"", "stop"),
+            (vec!["stop", "--for", "lunch"], b"", "stop"),
+            (vec!["stop", "--for", "stop"], b"", "stop"),
+            (vec!["stop", "--for"], b"", "stop"),
             (vec!["sessions", "close"], b"", "sessions"),
             (vec!["sessions", "forget"], b"", "sessions"),
             (vec!["sessions", "frob", "X"], b"", "sessions"),
@@ -913,6 +926,8 @@ Why lazymkv asked (one disc can have several reasons):
             (vec!["approve", "a-1"], "review_action", json!({"job": "a-1", "action": "approve"}), ""),
             (vec!["stop"], "shutdown", json!({"force": false}), ""),
             (vec!["stop", "--force"], "shutdown", json!({"force": true}), ""),
+            (vec!["stop", "--for", "update"], "shutdown", json!({"force": false, "reason": "update"}), ""),
+            (vec!["stop", "--force", "--for=restart"], "shutdown", json!({"force": true, "reason": "restart"}), ""),
             (vec!["sessions"], "sessions", Value::Null, "[]\n"),
             (vec!["sessions", "close", "900201-s01"], "session_action",
                 json!({"id": "900201-s01", "action": "close"}), ""),

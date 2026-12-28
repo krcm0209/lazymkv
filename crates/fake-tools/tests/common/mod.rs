@@ -60,7 +60,7 @@ const NEWS: [&str; 3] = ["overview", "notice", "stopping"];
 
 /// One client over the harness's in-memory pipe: a reader thread hands each line the engine writes to `lines`; `next`
 /// is the id of the next request, and `pushes` keeps the pushes a read for a reply passed over. `news` keeps the pushes
-/// of `NEWS`, in their order, which every read but `next_overview` steps over; `passed` keeps the other lines that a
+/// of `NEWS`, in their order, which every read but those of the news steps over; `passed` keeps the other lines that a
 /// read of the news stepped over, for the next `line`.
 pub struct Client {
     pub lines: Receiver<String>,
@@ -148,6 +148,40 @@ impl Client {
     /// waits for something to happen multiplies by `ci_factor` itself.
     pub fn next_overview_within(&mut self, wait: Duration) -> Option<Value> {
         self.next_news("overview", Instant::now() + wait).ok()
+    }
+
+    /// The payload of the next `notice` push; a panic names the timeout (as `line`'s) or the closed connection.
+    pub fn next_notice(&mut self) -> Value {
+        self.next_of("notice")
+    }
+
+    /// The payload of the next `stopping` push, as `next_notice`.
+    pub fn next_stopping(&mut self) -> Value {
+        self.next_of("stopping")
+    }
+
+    fn next_of(&mut self, kind: &str) -> Value {
+        let wait = WAIT * ci_factor();
+        self.next_news(kind, Instant::now() + wait).unwrap_or_else(|error| panic!("no {kind} within {wait:?}: {error}"))
+    }
+
+    /// Reads until the engine closes the connection: the last line it wrote when that is a push of `NEWS` that no read
+    /// had taken, else None, and every push of `NEWS` not yet read, in order.
+    pub fn to_the_end(&mut self) -> (Option<Envelope>, Vec<Envelope>) {
+        let wait = WAIT * ci_factor();
+        let deadline = Instant::now() + wait;
+        let mut last = None;
+        loop {
+            match self.lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(line) => {
+                    last = news_in(&line);
+                    self.news.extend(last.clone());
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => panic!("the connection did not end within {wait:?}"),
+            }
+        }
+        (last, self.news.drain(..).collect())
     }
 
     /// The payload of the first `overview` push that is `done`; the ones before it are dropped. A panic names the

@@ -683,6 +683,9 @@ fn a_shutdown_kills_the_running_command_and_answers_it_stopping() {
         Reply::Error { message, .. } => assert_eq!(message, STOPPING),
         other => panic!("the command was answered {other:?}"),
     }
+    assert_eq!(a.next_stopping(), json!({"reason": "stop"}), "a client closed before the others hears it too");
+    let (last, news) = a.to_the_end();
+    assert!(last.is_none() && news.iter().all(|envelope| envelope.kind != "stopping"), "once: {news:?}");
 }
 
 #[test]

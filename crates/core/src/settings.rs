@@ -274,6 +274,38 @@ pub struct Settings {
     pub menu_agent_env: Vec<String>,
     /// Auto: overrides for the external programs (spec 14 "tool paths").
     pub tool_paths: ToolPaths,
+    /// All on: which channels the engine's messages go to. Def: the desktop app's engine part, task 3.
+    pub messages: Messages,
+}
+
+/// A switch for each channel of the messages to the user. An address stays stored while its channel is off. Def: the
+/// desktop app's engine part, task 3. Use: the same (the notifier and the self-test).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Messages {
+    /// Windows' own messages. The engine shows none: it tells every client, and the desktop app decides with this.
+    pub windows: bool,
+    /// The webhook of `ha_webhook_url`.
+    pub home_assistant: bool,
+    /// The webhook of `webhook_url`.
+    pub webhook: bool,
+}
+
+impl Default for Messages {
+    fn default() -> Messages {
+        Messages { windows: true, home_assistant: true, webhook: true }
+    }
+}
+
+impl Messages {
+    /// Whether the engine may call the webhook of the secret `secret`; true for a name that is no webhook's.
+    pub fn allows(&self, secret: &str) -> bool {
+        match secret {
+            "ha_webhook_url" => self.home_assistant,
+            "webhook_url" => self.webhook,
+            _ => true,
+        }
+    }
 }
 
 impl Default for Settings {
@@ -311,6 +343,7 @@ impl Default for Settings {
             menu_agent_command: AgentCommandSetting::default(),
             menu_agent_env: Vec::new(),
             tool_paths: ToolPaths::default(),
+            messages: Messages::default(),
         }
     }
 }
@@ -639,10 +672,23 @@ mod tests {
                 r#""stall_timeout_s":300,"read_error_rate":20,"exit_wait_min":30,"makemkv_min_version":"2.0.0","#,
                 r#""menu_agent_command":[],"menu_agent_env":[],"#,
                 r#""tool_paths":{"makemkvcon":null,"mkvmerge":null,"ffprobe":null,"ffmpeg":null,"java":null,"#,
-                r#""menu_runtime":null}}"#,
+                r#""menu_runtime":null},"#,
+                r#""messages":{"windows":true,"home_assistant":true,"webhook":true}}"#,
             )
         );
         assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), Settings::default());
+    }
+
+    #[test]
+    fn every_channel_is_on_until_it_is_switched_off() {
+        let all = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(all["messages"], serde_json::json!({"windows": true, "home_assistant": true, "webhook": true}));
+        let read: Settings = serde_json::from_value(serde_json::json!({"messages": {"webhook": false}})).unwrap();
+        assert_eq!((read.messages.home_assistant, read.messages.webhook), (true, false));
+        assert!(serde_json::from_value::<Settings>(serde_json::json!({"messages": {"pager": true}})).is_err());
+        assert!(read.messages.allows("ha_webhook_url") && !read.messages.allows("webhook_url"));
+        assert!(!Messages { home_assistant: false, ..Messages::default() }.allows("ha_webhook_url"));
+        assert!(Messages { windows: false, home_assistant: false, webhook: false }.allows("tmdb_token"));
     }
 
     #[test]

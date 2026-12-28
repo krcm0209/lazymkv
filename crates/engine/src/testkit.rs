@@ -42,6 +42,7 @@ use lazymkv_core::lookup::discdb::parse_dischash;
 use lazymkv_core::lookup::name::disc_name;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::record::{JobRecord, Transition, TuningCopy};
+use lazymkv_core::settings::Messages;
 use lazymkv_core::snapshot::{disc_meta, unit_key_file};
 use lazymkv_core::testsupport::{default_profile_xml, ustar_build};
 use lazymkv_platform::fakes::{
@@ -219,7 +220,7 @@ impl MemorySink {
 }
 
 impl NotifySink for MemorySink {
-    fn deliver(&mut self, notification: &Notification) -> Result<(), String> {
+    fn deliver(&mut self, notification: &Notification, _: &Messages) -> Result<(), String> {
         lock(&self.list).push(notification.clone());
         Ok(())
     }
