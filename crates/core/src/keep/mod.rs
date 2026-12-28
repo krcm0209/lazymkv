@@ -1,10 +1,13 @@
-//! What is kept of a disc: the user's answers (the what-to-keep design, part 6), today's rules as one set of those
-//! answers, and the languages of one work in their order (part 9.2). Pure: nothing here reads a file or a clock.
+//! What is kept of a disc: the user's answers (the what-to-keep design, part 6) as the settings store them and as the
+//! rules read them, today's rules as one set of those answers, and the languages of one work in their order (part 9.2).
+//! Pure: nothing here reads a file or a clock.
 
 mod languages;
+mod stored;
 mod titles;
 
 pub use languages::{own_language, Languages};
+pub use stored::{Keep, Scope};
 pub use titles::TitleRow;
 
 use crate::settings::Settings;
@@ -120,14 +123,16 @@ pub enum SubtitleLanguages {
 }
 
 /// The answer to a question of "keep it" or "leave it out".
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum KeepOrLeave {
     Keep,
     LeaveOut,
 }
 
 /// `sound_tracks`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SoundTracks {
     /// Every track of a language.
     Every,
@@ -136,7 +141,8 @@ pub enum SoundTracks {
 }
 
 /// `first_track`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FirstTrack {
     /// The one with more channels.
     Speakers,
@@ -152,7 +158,8 @@ pub enum FirstSubtitles {
 }
 
 /// `subtitles_for_deaf`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DeafSubtitles {
     /// The ordinary ones and the ones for the deaf.
     Both,
@@ -163,7 +170,8 @@ pub enum DeafSubtitles {
 }
 
 /// `cuts`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Cuts {
     /// Every version of the film, each as a file of its own.
     Every,
@@ -268,6 +276,36 @@ impl Answers {
             | Key::Cuts => return None,
         };
         Some(answer == KeepOrLeave::Keep)
+    }
+}
+
+/// The owner's rules from before the choices, given as answers: what `Answers::before_choices` holds by default, but as
+/// a group whose every shown question is answered. For tests.
+#[cfg(any(test, feature = "testsupport"))]
+pub fn todays_answers() -> Keep {
+    let english = || Language::Code("eng".to_string());
+    Keep {
+        scope: Some(Scope::Choose),
+        sound_languages: Some(SoundLanguages::List(vec![Language::Own, english()])),
+        sound_tracks: Some(SoundTracks::Every),
+        commentaries: Some(KeepOrLeave::LeaveOut),
+        sound_for_blind: Some(KeepOrLeave::LeaveOut),
+        music_only: Some(KeepOrLeave::LeaveOut),
+        picture_in_picture: Some(KeepOrLeave::LeaveOut),
+        simpler_copy: Some(KeepOrLeave::LeaveOut),
+        same_track_twice: Some(KeepOrLeave::LeaveOut),
+        first_language: Some(Language::Own),
+        first_track: Some(FirstTrack::Speakers),
+        first_subtitles: Some(FirstSubtitles::Language(english())),
+        subtitle_languages: Some(SubtitleLanguages::List(vec![english()])),
+        subtitles_for_deaf: Some(DeafSubtitles::Both),
+        foreign_parts: Some(KeepOrLeave::Keep),
+        special_subtitles: Some(KeepOrLeave::LeaveOut),
+        further_subtitles: Some(KeepOrLeave::LeaveOut),
+        cuts: Some(Cuts::Every),
+        extras: None,
+        picture_3d: None,
+        asked: Some(1),
     }
 }
 
