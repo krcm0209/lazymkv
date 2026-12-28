@@ -124,7 +124,7 @@ fn full_overrides() -> Overrides {
 /// One event of every variant, with every value of each boolean, mode, disposition and tool field, the failure events
 /// with a MediaReadError failure (CopyFailed also with Unknown), DecisionDone also with a path collision and with no
 /// final path, and ReviewApproved also with entries in the lists of `Overrides` and with the entries of
-/// `full_overrides` (75 events).
+/// `full_overrides` (77 events).
 fn sample_events() -> Vec<Event> {
     let read = failure(FailureClass::MediaReadError);
     let mut events = vec![
@@ -142,6 +142,8 @@ fn sample_events() -> Vec<Event> {
         Event::SpaceFreed,
         Event::TitleRipped,
         Event::TitleRipFailed { failure: read },
+        Event::TitleUnreadable,
+        Event::DiscUnfinished,
     ];
     for last in [false, true] {
         events.push(Event::TitleVerified { last });
@@ -2246,6 +2248,45 @@ fn reinserting_the_disc_after_a_copy_read_failure_restarts_the_copy_from_scratch
             vec![Action::EmptyCopyDirectory, Action::CopyDisc, notify(NotifyEvent::Resumed)],
         ]
     );
+}
+
+// `reduce`: a title that cannot be read is put off, and a disc with no title left to try comes out (PU5-R1, PU5-R11).
+
+#[test]
+fn an_unreadable_title_goes_on_to_the_next_one() {
+    assert_eq!(step(&State::Ripping, &Event::TitleUnreadable), (State::Ripping, vec![Action::RipTitle]));
+}
+
+#[test]
+fn an_unfinished_disc_is_ejected_and_the_job_waits_for_it() {
+    let (failed, actions) = walk(State::Ripping, &[Event::DiscUnfinished, Event::Ejected]);
+    let class = FailureClass::MediaReadError;
+    assert_eq!(failed, State::Failed { class, from: boxed(State::Ripping) });
+    assert_eq!(actions, [vec![Action::Eject], vec![notify(NotifyEvent::Failed { class })]]);
+    assert_eq!(
+        step(&failed, &Event::MediaArrived),
+        (State::Ripping, vec![Action::EmptyTitleDirectory, Action::RipTitle, notify(NotifyEvent::Resumed)])
+    );
+}
+
+#[test]
+fn an_unfinished_disc_that_cannot_be_ejected_says_both() {
+    let (failed, actions) = walk(State::Ripping, &[Event::DiscUnfinished, Event::EjectFailed]);
+    let class = FailureClass::MediaReadError;
+    assert_eq!(failed, State::Failed { class, from: boxed(State::Ripping) });
+    assert_eq!(
+        actions,
+        [vec![Action::Eject], vec![notify(NotifyEvent::Failed { class }), notify(NotifyEvent::EjectFailed)]]
+    );
+}
+
+#[test]
+fn only_ripping_takes_the_two_new_events() {
+    for state in sample_states().into_iter().filter(|state| *state != State::Ripping) {
+        for event in [Event::TitleUnreadable, Event::DiscUnfinished] {
+            assert!(rejects(&state, &event), "{state:?} + {event:?}");
+        }
+    }
 }
 
 #[test]

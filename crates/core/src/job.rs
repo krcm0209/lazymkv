@@ -478,6 +478,12 @@ pub enum Event {
     TitleRipped,
     /// 6.2 step 6: a title's rip failed, with its 10.2 class (`classify_title_failure`).
     TitleRipFailed { failure: Failure },
+    /// Spec 10.1 and 10.2 (PU5-R1, PU5-R2): a title's rip ended on read errors and the job goes on. Taken only in
+    /// Ripping, whose next RipTitle picks the title (PU5-R3).
+    TitleUnreadable,
+    /// Spec 10.1 and 10.2 (PU5-R1, PU5-R11): no title is left to try and at least one is unread. Taken only in Ripping,
+    /// which ejects the disc; Ejected or EjectFailed then fails the job.
+    DiscUnfinished,
     /// `last`: no planned (or assigned) title is left to rip or extract.
     TitleVerified { last: bool },
     /// 6.2 step 7: a mismatch; the first is re-ripped, the second goes on (the engine records verify_failed for the decision).
@@ -490,9 +496,11 @@ pub enum Event {
     TitleExtracted,
     /// 6.3 step 8: a title's extraction failed, with its 10.2 class.
     ExtractFailed { failure: Failure },
-    /// 6.2 step 8 and 6.3 step 7: the disc was ejected.
+    /// 6.2 step 8 and 6.3 step 7: the disc was ejected; also the eject of a disc with an unread title, in Ripping
+    /// (PU5-R11).
     Ejected,
-    /// 6.2 step 8 and 6.3 step 7: the eject failed; the disc is removed by hand (10.3, 12).
+    /// 6.2 step 8 and 6.3 step 7: the eject failed; the disc is removed by hand (10.3, 12). Also in Ripping, as Ejected
+    /// (PU5-R11).
     EjectFailed,
     /// 6.3 step 7: the copy job enters NeedsReview with these reasons.
     HoldForReview { reasons: Vec<ReviewReason> },
@@ -602,7 +610,8 @@ pub enum Action {
     RefreshIdentity,
     /// Section 7's space check for the next step.
     CheckSpace,
-    /// 6.2 step 6, the next planned title (or the same one again after a first verification failure).
+    /// 6.2 step 6, the next planned title (or the same one again after a first verification failure); after a title
+    /// that could not be read, the next one by PU5-R3.
     RipTitle,
     /// 6.3 step 6 and 6a.
     CopyDisc,
@@ -610,7 +619,7 @@ pub enum Action {
     ExtractTitle,
     /// 6.2 step 7 (a rip or an extraction) or 6.4 step 14 (the partial final file).
     VerifyFile,
-    /// 6.2 step 8, 6.3 step 7.
+    /// 6.2 step 8, 6.3 step 7; in Ripping, the disc that has an unread title and none left to try (PU5-R11).
     Eject,
     /// 6.4 step 9.
     Probe,
@@ -806,14 +815,26 @@ fn any_state(state: &State, event: &Event) -> Option<(State, Vec<Action>)> {
 
 /// The main line in Direct mode (10.1's first line; 6.1, 6.2 and 6.4): fingerprint, scan, plan, space, rip and verify each
 /// planned title (a first verification failure re-rips the same title, 6.2 step 7), eject, the file-phase slot, probe,
-/// subtitle evidence and decide, the disposition gate, space, remux, verify, file.
+/// subtitle evidence and decide, the disposition gate, space, remux, verify, file. A title that cannot be read is put
+/// off and the job goes on in Ripping; with no title left to try the disc is ejected from Ripping, and the eject's
+/// result, failed or not, leaves the job Failed { MediaReadError, from: Ripping } with `failed` sent (and
+/// `eject_failed` when the eject failed), which the disc inserted again resumes (spec 10.1 and 10.2; PU5-R1, PU5-R11).
 fn direct_line(state: &State, event: &Event) -> Option<(State, Vec<Action>)> {
+    let unfinished = || outcome(Failure { class: FailureClass::MediaReadError, output: None }, state);
     let next = match (state, event) {
         (State::Detected, Event::FingerprintDone) => (State::Fingerprinted, vec![Action::RunScan]),
         (State::Fingerprinted, Event::ScanDone) => (State::Scanned, vec![Action::Plan]),
         (State::Scanned, Event::PlanDone { mode }) => (State::Planned { mode: *mode }, vec![Action::CheckSpace]),
         (State::Planned { mode: Mode::Direct }, Event::SpaceOk) => (State::Ripping, vec![Action::RipTitle]),
         (State::Ripping, Event::TitleRipped) => (State::Ripping, vec![Action::VerifyFile]),
+        (State::Ripping, Event::TitleUnreadable) => (State::Ripping, vec![Action::RipTitle]),
+        (State::Ripping, Event::DiscUnfinished) => (State::Ripping, vec![Action::Eject]),
+        (State::Ripping, Event::Ejected) => unfinished(),
+        (State::Ripping, Event::EjectFailed) => {
+            let (failed, mut actions) = unfinished();
+            actions.push(notify(NotifyEvent::EjectFailed));
+            (failed, actions)
+        }
         (State::Ripping, Event::TitleVerified { last: false })
         | (State::Ripping, Event::TitleVerifyFailed { second: true, last: false })
         | (State::Ripping, Event::TitleVerifyFailed { second: false, .. }) => (State::Ripping, vec![Action::RipTitle]),
