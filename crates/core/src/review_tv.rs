@@ -3033,6 +3033,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
             name: "Dolby Digital 5.1".to_string(),
             default: true,
             original: true,
+            kind: None,
         }
     }
 

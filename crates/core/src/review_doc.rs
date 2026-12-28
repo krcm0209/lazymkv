@@ -823,6 +823,10 @@ fn described(kind: DescriptionKind) -> &'static str {
 fn audio_drop(why: &AudioDrop, no_wanted: bool) -> Option<String> {
     let text = match why {
         AudioDrop::UnwantedLanguage if no_wanted => "dropped: its language is not one you want".to_string(),
+        AudioDrop::NotFirst => {
+            "dropped: another track of its language plays first, and you keep one for each language".to_string()
+        }
+        AudioDrop::SaidCommentary => "dropped: you said it is a commentary, and commentaries are left out".to_string(),
         AudioDrop::Derived | AudioDrop::UnwantedLanguage => return None,
         AudioDrop::Flagged { .. } => {
             "dropped: the disc marks it as a director's commentary or a description for people who cannot see the picture"
@@ -2623,6 +2627,7 @@ mod tests {
             name: name.to_string(),
             default,
             original: true,
+            kind: None,
         }
     }
 
@@ -3227,6 +3232,19 @@ mod tests {
         decided(&mut derived).audio.dropped = vec![(8, crate::tracks::audio::AudioDrop::Derived)];
         let derived_doc = doc_with(&derived, &disc, true, &BTreeMap::new()).unwrap();
         assert_eq!(audio_point(&derived_doc).items, vec!["t00-00801 audio 1"]);
+    }
+
+    #[test]
+    fn a_track_left_out_by_one_for_each_language_or_as_a_commentary_says_so() {
+        let words = |why| audio_drop(&why, false).unwrap();
+        assert_eq!(
+            words(AudioDrop::NotFirst),
+            "dropped: another track of its language plays first, and you keep one for each language"
+        );
+        assert_eq!(
+            words(AudioDrop::SaidCommentary),
+            "dropped: you said it is a commentary, and commentaries are left out"
+        );
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Track metadata in the final file (design spec 8.10): the file's tracks in order (video as the scan lists it,
-//! audio in 8.6's order, subtitles forced, regular, SDH), each with its language tag and name and the four flags
-//! `mkvmerge` sets (default, forced, hearing-impaired, original), every default flag explicit, the default-subtitle
+//! audio in 8.6's order, subtitles forced, regular, SDH), each with its language tag and name and the flags
+//! `mkvmerge` sets (default, forced, hearing-impaired, original, and on a sound track commentary and
+//! visual-impaired: the what-to-keep design, part 9.4), every default flag explicit, the default-subtitle
 //! rule, and chapters kept. Pure (RP19): it reads the scan's title and the decisions of Tasks 8 (audio) and 10
 //! (subtitles). Written from the spec (RP20). Task 12's `verify_final` checks a partial file against the layout,
 //! Task 13 puts it in the `FileDecision`, Task 16 prints it.
@@ -9,7 +10,7 @@ use crate::disc::{StreamKind, Title};
 use crate::lang::is_english;
 use crate::tracks::audio::AudioDecision;
 use crate::tracks::subtitle::SubtitleDecision;
-use crate::tracks::SubtitleRole;
+use crate::tracks::{SoundKind, SubtitleRole};
 
 /// One track of the final file (spec 8.10), with the values `mkvmerge` writes for it.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -33,6 +34,14 @@ pub struct OutputTrack {
     pub hearing_impaired: bool,
     /// The original flag: the audio tracks 8.6 step 5 marks original.
     pub original: bool,
+    /// The commentary flag: a kept sound track of kind `Commentary` (the what-to-keep design, part 9.4). Written only
+    /// when true, so that a layout without it stays as it was.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub commentary: bool,
+    /// The visual-impaired flag: a kept sound track of kind `AudioDescription` (the what-to-keep design, part 9.4).
+    /// Written only when true.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub visual_impaired: bool,
 }
 
 /// The final file's tracks and chapters (spec 8.10).
@@ -46,7 +55,8 @@ pub struct Layout {
 
 /// Spec 8.10: the video streams as the scan lists them (a Dolby Vision enhancement layer kept as MakeMKV outputs it;
 /// 3D video, attribute 6 containing "MVC", left out as the job profile leaves it out), the first with the default
-/// flag; the audio tracks in the decision's order with its names and its default and original flags; the subtitle
+/// flag; the audio tracks in the decision's order with its names, its default and original flags and, from its kind,
+/// the commentary and visual-impaired flags (the what-to-keep design, part 9.4); the subtitle
 /// tracks forced, regular, SDH (a stable sort by role), each tagged with attribute 3 of its scan stream (no tag for a
 /// stream with no language, though 8.7 counted it as English: 8.10 "except streams with no language"), with their
 /// names, forced and hearing-impaired flags, and the default flag on `default_subtitle`'s track. The default audio is the kept track flagged default, else the
@@ -66,6 +76,8 @@ pub fn layout(title: &Title, audio: &AudioDecision, subtitles: &SubtitleDecision
             forced: false,
             hearing_impaired: false,
             original: false,
+            commentary: false,
+            visual_impaired: false,
         });
     }
     for track in &audio.kept {
@@ -78,6 +90,8 @@ pub fn layout(title: &Title, audio: &AudioDecision, subtitles: &SubtitleDecision
             forced: false,
             hearing_impaired: false,
             original: track.original,
+            commentary: track.kind == Some(SoundKind::Commentary),
+            visual_impaired: track.kind == Some(SoundKind::AudioDescription),
         });
     }
     let default = default_subtitle(default_audio_is_english(audio), subtitles);
@@ -95,6 +109,8 @@ pub fn layout(title: &Title, audio: &AudioDecision, subtitles: &SubtitleDecision
             forced: track.forced,
             hearing_impaired: track.hearing_impaired,
             original: false,
+            commentary: false,
+            visual_impaired: false,
         });
     }
     Layout { tracks, chapters_kept: true }
@@ -142,6 +158,7 @@ mod tests {
     use crate::disc::{Flags, Stream};
     use crate::tracks::audio::{AudioTrack, LangGroup};
     use crate::tracks::subtitle::{SubtitleCase, SubtitleTrack};
+    use crate::tracks::SoundKind;
     use serde_json::Value;
 
     /// MakeMKV's attributes 5, 6 and 7 for the fixtures' codecs.
@@ -232,6 +249,7 @@ mod tests {
             name: name.to_string(),
             default,
             original,
+            kind: None,
         }
     }
 
@@ -383,6 +401,8 @@ mod tests {
                     forced: false,
                     hearing_impaired: false,
                     original: false,
+                    commentary: false,
+                    visual_impaired: false,
                 },
                 OutputTrack {
                     stream: 1,
@@ -393,6 +413,8 @@ mod tests {
                     forced: false,
                     hearing_impaired: false,
                     original: true,
+                    commentary: false,
+                    visual_impaired: false,
                 },
                 OutputTrack {
                     stream: 2,
@@ -403,6 +425,8 @@ mod tests {
                     forced: false,
                     hearing_impaired: false,
                     original: false,
+                    commentary: false,
+                    visual_impaired: false,
                 },
                 OutputTrack {
                     stream: 3,
@@ -413,6 +437,8 @@ mod tests {
                     forced: false,
                     hearing_impaired: false,
                     original: false,
+                    commentary: false,
+                    visual_impaired: false,
                 },
                 OutputTrack {
                     stream: 5,
@@ -423,6 +449,8 @@ mod tests {
                     forced: true,
                     hearing_impaired: false,
                     original: false,
+                    commentary: false,
+                    visual_impaired: false,
                 },
                 OutputTrack {
                     stream: 4,
@@ -433,6 +461,8 @@ mod tests {
                     forced: false,
                     hearing_impaired: false,
                     original: false,
+                    commentary: false,
+                    visual_impaired: false,
                 },
                 OutputTrack {
                     stream: 6,
@@ -443,6 +473,8 @@ mod tests {
                     forced: false,
                     hearing_impaired: true,
                     original: false,
+                    commentary: false,
+                    visual_impaired: false,
                 },
             ],
             chapters_kept: true,
@@ -503,6 +535,42 @@ mod tests {
             .map(|track| (track.stream, track.default, track.original, track.forced, track.hearing_impaired))
             .collect();
         assert_eq!(flags, vec![(2, true, true, false, false), (3, false, true, false, false), (1, false, false, false, false)]);
+    }
+
+    #[test]
+    fn a_kept_commentary_and_a_description_carry_their_flags() {
+        // One track of no kind, then one of each kind. Only the first two kinds have a flag of their own.
+        let kinds = std::iter::once(None).chain(SoundKind::ALL.into_iter().map(Some));
+        let kept = audio(
+            kinds
+                .zip(1..)
+                .map(|(kind, number)| AudioTrack {
+                    kind,
+                    ..audio_track(number, Some("eng"), LangGroup::English, AC3, 2, "Dolby Digital 2.0", false, false)
+                })
+                .collect(),
+        );
+        let got = layout(&film_title(), &kept, &film_subtitles());
+        let flagged = |want: fn(&OutputTrack) -> bool| -> Vec<(StreamKind, u32)> {
+            got.tracks.iter().filter(|track| want(track)).map(|track| (track.kind, track.stream)).collect()
+        };
+        assert_eq!(flagged(|track| track.commentary), vec![(StreamKind::Audio, 2)]);
+        assert_eq!(flagged(|track| track.visual_impaired), vec![(StreamKind::Audio, 3)]);
+        let value = serde_json::to_value(&got).unwrap();
+        let keys = |key: &str| -> Vec<Value> {
+            value["tracks"].as_array().unwrap().iter().filter_map(|track| track.get(key).cloned()).collect()
+        };
+        assert_eq!(keys("commentary"), vec![Value::Bool(true)]);
+        assert_eq!(keys("visual_impaired"), vec![Value::Bool(true)]);
+        assert_eq!(serde_json::from_value::<Layout>(value).unwrap(), got);
+    }
+
+    #[test]
+    fn a_layout_written_before_the_two_flags_reads_them_as_false() {
+        let text = r#"{"tracks":[{"stream":1,"kind":"audio","language":"eng","name":"Dolby Digital 2.0","default":true,"forced":false,"hearing_impaired":false,"original":true}],"chapters_kept":true}"#;
+        let read = serde_json::from_str::<Layout>(text).unwrap();
+        assert!(!read.tracks[0].commentary && !read.tracks[0].visual_impaired);
+        assert_eq!(serde_json::to_string(&read).unwrap(), text);
     }
 
     #[test]
@@ -696,6 +764,8 @@ mod tests {
                 forced: false,
                 hearing_impaired: true,
                 original: false,
+                commentary: false,
+                visual_impaired: false,
             }],
             chapters_kept: true,
         };

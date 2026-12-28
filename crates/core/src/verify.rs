@@ -439,8 +439,8 @@ pub fn failure_reviews(report: &VerifyReport, second_failure: bool) -> Vec<Revie
 /// layout, not the scan's. Spec 6.4 step 14.
 const NOTHING_KEPT: &str = "tracks: the layout keeps no track";
 
-/// A flag property of the track (`default_track`, `forced_track`, `flag_hearing_impaired`, `flag_original`); absent or
-/// not a bool is false.
+/// A flag property of the track (`default_track`, `forced_track`, `flag_hearing_impaired`, `flag_original`,
+/// `flag_commentary`, `flag_visual_impaired`); absent or not a bool is false.
 fn file_flag(track: &MkvTrack, key: &str) -> bool {
     track.properties.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
@@ -449,7 +449,8 @@ fn file_flag(track: &MkvTrack, key: &str) -> bool {
 /// in `title`: the names of `expected_codecs`, not compared for a codec the table does not know; property
 /// `audio_channels` against attribute 14 on audio; a stream the title lacks is a difference), language (`norm_lang` on
 /// both sides; never on video, whose language 8.10 does not set), name (`track_name`; absent is none), then the four
-/// flags. Spec 6.4 step 14, 8.10.
+/// flags of every track and, on a sound track only, the commentary and visual-impaired flags (`remux_args` writes them
+/// nowhere else). Spec 6.4 step 14, 8.10; the what-to-keep design, part 9.4.
 fn final_differences(title: &Title, want: &OutputTrack, track: &MkvTrack) -> Compared {
     let mut found = Compared::default();
     match title.streams.iter().find(|stream| stream.number == want.stream) {
@@ -470,13 +471,18 @@ fn final_differences(title: &Title, want: &OutputTrack, track: &MkvTrack) -> Com
             name.unwrap_or("none")
         ));
     }
-    let flags = [
+    let every = [
         ("default", want.default, "default_track"),
         ("forced", want.forced, "forced_track"),
         ("hearing_impaired", want.hearing_impaired, "flag_hearing_impaired"),
         ("original", want.original, "flag_original"),
     ];
-    for (flag, expected, key) in flags {
+    let sound = [
+        ("commentary", want.commentary, "flag_commentary"),
+        ("visual_impaired", want.visual_impaired, "flag_visual_impaired"),
+    ];
+    let sound_only = sound.into_iter().filter(|_| want.kind == StreamKind::Audio);
+    for (flag, expected, key) in every.into_iter().chain(sound_only) {
         let got = file_flag(track, key);
         if got != expected {
             found.mismatches.push(format!("track {}: {flag} expected {expected}, file {got}", track.id));
@@ -487,7 +493,8 @@ fn final_differences(title: &Title, want: &OutputTrack, track: &MkvTrack) -> Com
 
 /// 6.4 step 14: the partial file's tracks must equal the layout exactly (order, type, language through norm_lang of
 /// property `language`, name from `track_name`, flags from the properties `default_track`, `forced_track`,
-/// `flag_hearing_impaired`, `flag_original`, an absent key being false), each track's codec and channels must be those
+/// `flag_hearing_impaired`, `flag_original`, and on a sound track `flag_commentary` and `flag_visual_impaired`, an
+/// absent key being false), each track's codec and channels must be those
 /// of the scan stream of `title` it comes from (`final_differences`), its duration be within disc::DURATION_MATCH_S of
 /// the staged file's (`staged`, the rip's `verify_rip` report: the remux reads that file, so the DVD band does not
 /// apply), and its chapter count equal the staged file's when `layout.chapters_kept` (8.10 "Chapters are kept"), or 0
@@ -1682,6 +1689,8 @@ mod tests {
             forced: flags[1],
             hearing_impaired: flags[2],
             original: flags[3],
+            commentary: false,
+            visual_impaired: false,
         }
     }
 
@@ -1777,14 +1786,27 @@ mod tests {
         let mut tracks = spanish_tracks();
         tracks[1]["properties"]["default_track"] = json!(false);
         tracks[1]["properties"]["flag_original"] = json!(false);
+        // Two flags of MakeMKV's own that the remux should have taken away.
+        tracks[1]["properties"]["flag_commentary"] = json!(true);
+        tracks[1]["properties"]["flag_visual_impaired"] = json!(true);
         tracks[3]["properties"]["forced_track"] = json!(true);
         tracks[4]["properties"]["flag_hearing_impaired"] = json!(false);
-        let report = verify_final(&spanish_layout(), &spanish_title(), &staged(7150.1, 22), &file(tracks, &[22], BLURAY_NS));
+        let mut layout = spanish_layout();
+        layout.tracks[2].commentary = true;
+        layout.tracks[2].visual_impaired = true;
+        // Only a sound track is compared on the two: `remux_args` writes them nowhere else.
+        tracks[0]["properties"]["flag_commentary"] = json!(true);
+        tracks[3]["properties"]["flag_visual_impaired"] = json!(true);
+        let report = verify_final(&layout, &spanish_title(), &staged(7150.1, 22), &file(tracks, &[22], BLURAY_NS));
         assert_eq!(
             report.mismatches,
             [
                 "track 1: default expected true, file false",
                 "track 1: original expected true, file false",
+                "track 1: commentary expected false, file true",
+                "track 1: visual_impaired expected false, file true",
+                "track 2: commentary expected true, file false",
+                "track 2: visual_impaired expected true, file false",
                 "track 3: forced expected false, file true",
                 "track 4: hearing_impaired expected true, file false",
             ]

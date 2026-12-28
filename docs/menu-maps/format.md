@@ -668,7 +668,7 @@ plain Play selects or none (`AudioFacts::menu_play`, EO-3). Without `--menu`, or
 `menu` key that is skipped, the decision is given none and is the one without the map.
 
 **The drop.** After step 1 and steps 2 to 6 and "Content" as without the menu, each confirmation gets one of eight
-outcomes (`MenuOutcome`; MA-3, and since 2026-11-24 EO-3 and EO-11). The first that holds of these three, tested in
+outcomes (`MenuOutcome`; MA-3, and since 2026-11-24 EO-3 and EO-11), or a ninth, `marked`, under other answers to what is kept than today's rules (see "Other answers" below). The first that holds of these three, tested in
 this order:
 
 1. `not_kept`: the stream is not among the kept tracks (step 1 dropped it, or the title has no such audio stream);
@@ -735,6 +735,19 @@ The decision lists every confirmation it was given with its outcome (MR-11), as 
 "outcome"}` and no content verdict (MA-3). When none is dropped, the decision is the one without the menu, the
 confirmations listed, with the review reason and the note of `reference` and `reference_would_change` added. Step 1,
 D13's duplicates and the confidence are not changed by the menu (MR-14). Audio only: subtitles are not touched.
+
+**Other answers** (since the what-to-keep work of phase 5, pull request 1; the what-to-keep design, part 5.1). All of the
+above holds for the rules from before the choices, the only ones in use until that work asks its questions. Under other
+answers the menu says what a track is, and the answer for that kind says whether it stays:
+- `marked`: the track passed the same guards and its kind is kept. It gets that kind, its name and its flag, and stands
+  after the film's own sound. It raises no note.
+- `reference` is tested before `not_kept`, since the track that others are measured against can be one that is left out.
+  A track with the same packets counts as that track (KP1-E16), unless the user has said what it is.
+- `would_leave_none` can happen: the menu names the only track in a chosen language. The job is held with
+  `no_wanted_audio`.
+- `audio_reference_unclear` is raised only where the doubt can change what is kept (KP1-R10, KP1-E17); the notes stay.
+- The note for a reference that would move reads `without the tracks the menu names (<streams>) the audio reference
+  would move from <a> to <b>; the tracks stay as they are`.
 
 Made up: stream 3 is confirmed as a commentary by c002 (`AUDIO: Commentary by Person A`), is kept, has no Keep
 override and is not the decision's reference, stream 1. Whether the content rule's verdict on stream 3 is `keep`,

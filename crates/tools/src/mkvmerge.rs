@@ -44,7 +44,8 @@ pub fn ident(ctx: &ToolCtx, program: &Path, file: &Path, out: &Path) -> io::Resu
 }
 
 /// The arguments of the remux of one staged title (design part 5.7 step 13; spec 8.10): `--gui-mode -o <partial>`,
-/// then for each layout track, in the layout's order, its language, name and four flags, then the audio and subtitle
+/// then for each layout track, in the layout's order, its language, name and four flags, on a sound track also its
+/// commentary and visual-impaired flags, yes or no (the what-to-keep design, part 9.4), then the audio and subtitle
 /// track lists, `--no-chapters` when the layout keeps none, the track order and `raw`. `staged` maps each layout
 /// stream to the raw file's track ID (S60); it gives `Err` when its tracks did not match the scan title or a layout
 /// stream has no track. A name or language the layout lacks is written empty or `und`, so that the options clear what
@@ -71,7 +72,12 @@ pub fn remux_args(partial: &Path, layout: &Layout, staged: &VerifyReport, raw: &
             ("--hearing-impaired-flag", yes_no(track.hearing_impaired)),
             ("--original-flag", yes_no(track.original)),
         ];
-        for (flag, value) in options {
+        let sound = [
+            ("--commentary-flag", yes_no(track.commentary)),
+            ("--visual-impaired-flag", yes_no(track.visual_impaired)),
+        ];
+        let sound_only = sound.into_iter().filter(|_| track.kind == StreamKind::Audio);
+        for (flag, value) in options.into_iter().chain(sound_only) {
             args.push(flag.to_string());
             args.push(format!("{id}:{value}"));
         }
@@ -243,6 +249,7 @@ mod tests {
         OutputTrack {
             stream, kind, language: language.map(str::to_string), name: name.map(str::to_string),
             default: flags[0], forced: flags[1], hearing_impaired: flags[2], original: flags[3],
+            commentary: false, visual_impaired: false,
         }
     }
 
@@ -294,10 +301,27 @@ mod tests {
             "--hearing-impaired-flag", "0:no", "--original-flag", "0:no",
             "--language", "1:eng", "--track-name", "1:DTS-HD MA 5.1", "--default-track-flag", "1:yes",
             "--forced-display-flag", "1:no", "--hearing-impaired-flag", "1:no", "--original-flag", "1:yes",
+            "--commentary-flag", "1:no", "--visual-impaired-flag", "1:no",
             "--language", "4:eng", "--track-name", "4:English (Forced)", "--default-track-flag", "4:no",
             "--forced-display-flag", "4:yes", "--hearing-impaired-flag", "4:no", "--original-flag", "4:no",
             "--audio-tracks", "1", "--subtitle-tracks", "4", "--track-order", "0:0,0:1,0:4", "raw.mkv",
         ]);
+    }
+
+    #[test]
+    fn a_commentary_flag_is_written_and_checked() {
+        let sound = |stream: u32| track(stream, StreamKind::Audio, Some("eng"), None, [false; 4]);
+        let tracks = vec![
+            OutputTrack { commentary: true, ..sound(1) },
+            OutputTrack { visual_impaired: true, ..sound(2) },
+        ];
+        let report = staged(vec![(1, Some(1)), (2, Some(2))], true);
+        let args = remux_args(Path::new("p"), &layout(tracks), &report, Path::new("raw.mkv")).unwrap();
+        let values = |flag: &str| -> Vec<String> {
+            args.windows(2).filter(|w| w[0] == flag).map(|w| w[1].clone()).collect()
+        };
+        assert_eq!(values("--commentary-flag"), ["1:yes", "2:no"]);
+        assert_eq!(values("--visual-impaired-flag"), ["1:no", "2:yes"]);
     }
 
     #[test]
