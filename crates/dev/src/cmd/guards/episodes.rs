@@ -9,7 +9,7 @@ use lazymkv_core::disc::disc;
 use lazymkv_core::lookup::discdb::{match_titles, parse_dischash, DiscDbMedia};
 use lazymkv_core::lookup::tmdb::{parse_tv, TmdbEpisode, TmdbRecord};
 use lazymkv_core::lookup::LookupInputs;
-use lazymkv_core::plan::guards::{name_verdict, NameVerdict};
+use lazymkv_core::plan::guards::{name_verdict, off_length, NameVerdict};
 use lazymkv_core::plan::tv::fits;
 use lazymkv_core::plan::PlannedRole;
 use lazymkv_core::recording::text_mode;
@@ -45,8 +45,17 @@ pub struct EpisodeCheck {
     pub name: NameVerdict,
     /// `length_ratio` against its own episodes.
     pub ratio: Option<f64>,
+    /// TMDb's entries for its numbers, which the length rule measures it against.
+    pub listed: Vec<TmdbEpisode>,
     /// Its length is off its own episodes' and fits exactly one other episode of the season (Z4-5's 15%).
     pub fits_another: bool,
+}
+
+impl EpisodeCheck {
+    /// PU-2's length rule (`off_length`) at `band` percent.
+    pub fn held_by_length(&self, band: u32) -> bool {
+        off_length(self.season.unwrap_or(0), &self.numbers, self.seconds, &self.listed, band).is_some()
+    }
 }
 
 /// What one TV disc says.
@@ -74,7 +83,7 @@ impl TvDisc {
 
     /// A length rule: some title runs more than `band` percent off its episodes' minutes.
     pub fn held_by_length(&self, band: u32) -> bool {
-        self.ratios().iter().any(|ratio| off(*ratio, band))
+        self.episodes.iter().any(|episode| episode.held_by_length(band))
     }
 
     /// The same against the disc's own measure: the median of its titles' shares counts as 100%.
@@ -159,6 +168,7 @@ pub fn tv_disc(
             seconds: title.seconds,
             name: name_verdict(episode.name.as_deref(), &numbers, listed),
             ratio: length_ratio(title.seconds, &numbers, listed),
+            listed: listed.iter().filter(|one| numbers.contains(&one.episode_number)).cloned().collect(),
             fits_another: fitting(&numbers) == Some(false) && others.count() == 1,
             numbers,
         });
@@ -247,7 +257,7 @@ pub(super) fn report(dir: &Path, answers: &Path, list: bool, out: &mut dyn Write
                 let titles: Vec<String> = disc
                     .episodes
                     .iter()
-                    .filter(|episode| episode.ratio.is_some_and(|ratio| off(ratio, LISTED_BAND)))
+                    .filter(|episode| episode.held_by_length(LISTED_BAND))
                     .map(|e| format!("{} ({} min, {})", code(e.season, &e.numbers), minutes(e), percent(e)))
                     .collect();
                 let _ = writeln!(out, "  {}: {}", entry.shown(dir), titles.join("; "));

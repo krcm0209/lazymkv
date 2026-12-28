@@ -8,13 +8,13 @@
 //! which the owner confirmed (ruling OR8, 2026-10-17); the rulings plan adds a thirteenth, `unlisted_label_cut` (OR16),
 //! and phase 2 a fourteenth, `subtitle_text_unread` (design part 10.8, P19). The review reason
 //! `remembered_streams_differ` is spec 5's (the owner's ruling of 2026-12-01, the remembered-stream-list design), and
-//! `film_too_short` is PU-1's and `episode_misnumbered` PU-2's (spec 16.1).
+//! `film_too_short` is PU-1's, `episode_misnumbered` and `episode_length_off` PU-2's (spec 16.1).
 //! Written from the spec (RP20); used by Tasks 4 to 18.
 
 /// A reason that holds a job for review: spec 8.8's table in its order, with 8.6 "Content"'s commentary_detected placed
-/// after audio_reference_unclear, PU-1's film_too_short after title_ambiguous and PU-2's episode_misnumbered after
-/// episode_unlisted (the derived order, which `sorted_unique` sorts by). The serde and `as_str` spelling is the spec's
-/// snake_case string.
+/// after audio_reference_unclear, PU-1's film_too_short after title_ambiguous and PU-2's episode_misnumbered and
+/// episode_length_off after episode_unlisted (the derived order, which `sorted_unique` sorts by). The serde and
+/// `as_str` spelling is the spec's snake_case string.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewReason {
@@ -40,6 +40,8 @@ pub enum ReviewReason {
     EpisodeUnlisted,
     /// Spec 16.1 (PU-2): a TheDiscDB-mapped episode whose name TMDb gives to other episodes of its season.
     EpisodeMisnumbered,
+    /// Spec 16.1 (PU-2): a TheDiscDB-mapped episode title whose running time is far from what TMDb gives its number.
+    EpisodeLengthOff,
     /// Spec 8.6 step 6: the original language is wanted but no stream carries it.
     OriginalLanguageMissing,
     /// Spec 8.6 step 6: no stream in a wanted language and none without a language.
@@ -67,9 +69,9 @@ pub enum ReviewReason {
 
 impl ReviewReason {
     /// Every review reason: spec 8.8's table in its order, with commentary_detected (8.6 "Content") after
-    /// audio_reference_unclear, film_too_short (PU-1) after title_ambiguous and episode_misnumbered (PU-2) after
-    /// episode_unlisted. Spec 8.8.
-    pub const ALL: [ReviewReason; 19] = [
+    /// audio_reference_unclear, film_too_short (PU-1) after title_ambiguous and episode_misnumbered and
+    /// episode_length_off (PU-2) after episode_unlisted. Spec 8.8.
+    pub const ALL: [ReviewReason; 20] = [
         ReviewReason::IdentityUnknown,
         ReviewReason::IdentityAmbiguous,
         ReviewReason::TitleAmbiguous,
@@ -79,6 +81,7 @@ impl ReviewReason {
         ReviewReason::TvUnmapped,
         ReviewReason::EpisodeUnlisted,
         ReviewReason::EpisodeMisnumbered,
+        ReviewReason::EpisodeLengthOff,
         ReviewReason::OriginalLanguageMissing,
         ReviewReason::NoWantedAudio,
         ReviewReason::AudioReferenceUnclear,
@@ -103,6 +106,7 @@ impl ReviewReason {
             ReviewReason::TvUnmapped => "tv_unmapped",
             ReviewReason::EpisodeUnlisted => "episode_unlisted",
             ReviewReason::EpisodeMisnumbered => "episode_misnumbered",
+            ReviewReason::EpisodeLengthOff => "episode_length_off",
             ReviewReason::OriginalLanguageMissing => "original_language_missing",
             ReviewReason::NoWantedAudio => "no_wanted_audio",
             ReviewReason::AudioReferenceUnclear => "audio_reference_unclear",
@@ -322,6 +326,7 @@ mod tests {
         review_reason_tv_unmapped_round_trips: ReviewReason::TvUnmapped => "tv_unmapped",
         review_reason_episode_unlisted_round_trips: ReviewReason::EpisodeUnlisted => "episode_unlisted",
         review_reason_episode_misnumbered_round_trips: ReviewReason::EpisodeMisnumbered => "episode_misnumbered",
+        review_reason_episode_length_off_round_trips: ReviewReason::EpisodeLengthOff => "episode_length_off",
         review_reason_original_language_missing_round_trips: ReviewReason::OriginalLanguageMissing => "original_language_missing",
         review_reason_no_wanted_audio_round_trips: ReviewReason::NoWantedAudio => "no_wanted_audio",
         review_reason_audio_reference_unclear_round_trips: ReviewReason::AudioReferenceUnclear => "audio_reference_unclear",
@@ -371,6 +376,7 @@ mod tests {
                 "tv_unmapped",
                 "episode_unlisted",
                 "episode_misnumbered",
+                "episode_length_off",
                 "original_language_missing",
                 "no_wanted_audio",
                 "audio_reference_unclear",
@@ -391,7 +397,7 @@ mod tests {
         reason_round_trips(ReviewReason::EpisodeUnlisted, "episode_unlisted");
         let at = ReviewReason::ALL.iter().position(|reason| *reason == ReviewReason::EpisodeUnlisted).unwrap();
         assert_eq!(ReviewReason::ALL[at - 1], ReviewReason::TvUnmapped);
-        assert_eq!(ReviewReason::ALL.len(), 19);
+        assert_eq!(ReviewReason::ALL.len(), 20);
         let mixed = vec![
             ReviewReason::OriginalLanguageMissing,
             ReviewReason::EpisodeUnlisted,

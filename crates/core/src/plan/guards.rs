@@ -1,5 +1,6 @@
 //! For the checks of phase 4b (spec 16.1, PU-1 and PU-2), which hold a disc in place of filing it: how two names
-//! are compared, whose name a title has among TMDb's episodes, and when a film runs far too short.
+//! are compared, whose name a title has among TMDb's episodes, when a film runs far too short, and when an episode's
+//! length is far off.
 
 use crate::lookup::name::fold_name;
 use crate::lookup::tmdb::TmdbEpisode;
@@ -79,6 +80,44 @@ pub fn short_film(planned: &[Option<u32>], runtime_min: Option<u32>, floor: u32)
     under.then_some(ShortFilm { seconds, runtime_min })
 }
 
+/// PU-2: a listed episode whose length is further than this from TMDb's is held.
+pub const EPISODE_LENGTH_BAND_PERCENT: u32 = 50;
+
+/// A mapped episode title whose running time is far from its episodes' minutes at TMDb.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct OffLength {
+    pub season: u32,
+    /// The title's numbers, ascending.
+    pub episodes: Vec<u32>,
+    pub seconds: u32,
+    /// The sum of the episodes' minutes at TMDb.
+    pub listed_min: u32,
+}
+
+/// None when the length is within `band` percent of the sum of the episodes' minutes (exactly on it counts as within),
+/// or when the title's length or the minutes of any of its episodes are not known (0 counts as not known).
+pub fn off_length(
+    season: u32,
+    episodes: &[u32],
+    seconds: Option<u32>,
+    listed: &[TmdbEpisode],
+    band: u32,
+) -> Option<OffLength> {
+    let seconds = seconds.filter(|&seconds| seconds > 0)?;
+    let minutes = |number: &u32| {
+        let listed = listed.iter().find(|one| one.episode_number == *number)?;
+        listed.runtime.filter(|&minutes| minutes > 0)
+    };
+    let listed_min = episodes.iter().map(minutes).sum::<Option<u32>>().filter(|&sum| sum > 0)?;
+    let whole = u64::from(listed_min) * 60;
+    if u64::from(seconds).abs_diff(whole) * 100 <= whole * u64::from(band) {
+        return None;
+    }
+    let mut episodes = episodes.to_vec();
+    episodes.sort_unstable();
+    Some(OffLength { season, episodes, seconds, listed_min })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,6 +144,42 @@ mod tests {
         assert_eq!(short_film(&[Some(60)], Some(0), 75), None);
         assert_eq!(short_film(&[Some(60), None], Some(120), 75), None);
         assert_eq!(short_film(&[], Some(120), 75), None);
+    }
+
+    /// Episodes 1, 2 and so on, each of the given minutes.
+    fn lasting(minutes: &[Option<u32>]) -> Vec<TmdbEpisode> {
+        minutes
+            .iter()
+            .zip(1..)
+            .map(|(&runtime, episode_number)| TmdbEpisode { episode_number, name: None, runtime })
+            .collect()
+    }
+
+    #[test]
+    fn a_length_is_off_only_past_the_band() {
+        let listed = lasting(&[Some(47), Some(47)]);
+        let measured = |episodes: &[u32], minutes: u32| off_length(1, episodes, Some(minutes * 60), &listed, 50);
+        let short = OffLength { season: 1, episodes: vec![1], seconds: 720, listed_min: 47 };
+        assert_eq!(measured(&[1], 12), Some(short));
+        assert_eq!(measured(&[1], 70), None, "149% is within");
+        assert!(measured(&[1], 71).is_some(), "151% is off");
+        // Two episodes are measured against the sum of their minutes, and their numbers are given ascending.
+        assert_eq!(measured(&[1, 2], 94), None);
+        assert_eq!(measured(&[1, 2], 47), None, "exactly half is within");
+        let pair = OffLength { season: 1, episodes: vec![1, 2], seconds: 2760, listed_min: 94 };
+        assert_eq!(measured(&[2, 1], 46), Some(pair));
+        assert_eq!(off_length(1, &[1], Some(3600), &lasting(&[Some(40)]), 50), None, "exactly 150% is within");
+    }
+
+    #[test]
+    fn a_length_that_is_not_known_is_never_off() {
+        let listed = lasting(&[Some(47), None]);
+        assert_eq!(off_length(1, &[1], None, &listed, 50), None);
+        assert_eq!(off_length(1, &[1], Some(0), &listed, 50), None);
+        assert_eq!(off_length(1, &[1, 2], Some(720), &listed, 50), None, "one of two has no minutes");
+        assert_eq!(off_length(1, &[3], Some(720), &listed, 50), None, "not listed");
+        assert_eq!(off_length(1, &[1], Some(720), &lasting(&[Some(0)]), 50), None);
+        assert_eq!(off_length(1, &[], Some(720), &listed, 50), None);
     }
 
     /// A season as TMDb lists it, from (number, name).

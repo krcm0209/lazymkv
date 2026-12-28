@@ -17,7 +17,10 @@ use crate::lang::wanted_languages;
 use crate::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord, TmdbSeason};
 use crate::lookup::REMEMBERED_CONFIDENCE;
 use crate::naming::{edition_label, movie_path, resolution_label, tv_path, NamedPath};
-use crate::plan::guards::{name_verdict, short_film, NameVerdict, ShortFilm, FILM_SHARE_FLOOR_PERCENT};
+use crate::plan::guards::{
+    name_verdict, off_length, short_film, NameVerdict, OffLength, ShortFilm, EPISODE_LENGTH_BAND_PERCENT,
+    FILM_SHARE_FLOOR_PERCENT,
+};
 use crate::plan::movie::{edition_names, Feature, LibraryFacts};
 use crate::plan::tv::Episode;
 use crate::plan::{assigned_feature, kept_episode, Plan, PlannedRole, PlannedTitle};
@@ -175,6 +178,10 @@ pub struct FileDecision {
     /// and then no key is written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub misnumbered: Option<MisnumberedEpisode>,
+    /// What held the title for `episode_length_off` (PU-2): `Some` exactly when `reviews` holds it; None otherwise,
+    /// and then no key is written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off_length: Option<OffLength>,
     /// What held the film for `film_too_short` (PU-1): `Some` exactly when `reviews` holds it; None otherwise, and then
     /// no key is written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -235,8 +242,10 @@ pub const COPY_LABEL_MAX: u32 = 99;
 /// path (path None) and adds tv_unmapped; a mapped episode TMDb's season does not list adds episode_unlisted and
 /// sets `unlisted`, its path and title confidence unchanged (T42-R1, `episode_unlisted`); a mapped episode whose name
 /// TMDb gives to other episodes of the season adds episode_misnumbered and sets `misnumbered`, likewise (PU-2,
-/// `episode_misnumbered`); a film whose every title runs under 75% of the movie record's running time adds
-/// film_too_short and sets `short`, likewise (PU-1, `film_short`);
+/// `episode_misnumbered`); such an episode that is not misnumbered and runs more than 50% longer or shorter than TMDb
+/// gives its numbers adds episode_length_off and sets `off_length`, likewise (PU-2, `episode_length_off`); a film whose
+/// every title runs under 75% of the movie record's running time adds film_too_short and sets `short`, likewise (PU-1,
+/// `film_short`);
 /// a Resolve collision answer (`overrides.collision`) for the decision's own plain final path, KeepBoth (copy
 /// Some(2 + library.copy_labels_taken) while the collision exists: the next free copy label, phase 3 design, part 6.7)
 /// or Replace, leaves path_collision unraised, and an answer for any other path resolves
@@ -381,6 +390,14 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
     if misnumbered.is_some() {
         reasons.push(ReviewReason::EpisodeMisnumbered);
     }
+    // A misnumbered title is not measured: its length would be compared with a wrong number.
+    let length_off = match misnumbered {
+        Some(_) => None,
+        None => episode_length_off(planned, &role, record, titles_reviewed),
+    };
+    if length_off.is_some() {
+        reasons.push(ReviewReason::EpisodeLengthOff);
+    }
     let short = film_short(plan, planned, &role, record, overrides);
     if short.is_some() {
         reasons.push(ReviewReason::FilmTooShort);
@@ -413,6 +430,7 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
         copy,
         unlisted,
         misnumbered,
+        off_length: length_off,
         short,
         confidences,
         reviews,
@@ -462,11 +480,11 @@ struct Filing {
     unmapped: bool,
 }
 
-/// What `episode_unlisted` and `episode_misnumbered` hold a title against: its season's number, its episode role and
-/// TMDb's answer for the season (None when the show's record does not list it). None when the title is not checked.
-/// Only a title TheDiscDB mapped is: its planned role an episode with a season and at least one number, not a
-/// suggestion and not remembered, in a job whose answers give no title roles (`titles_reviewed` false; then `role`, the
-/// role it is filed under, is the plan's own), with the record of a show that lists a season.
+/// What `episode_unlisted`, `episode_misnumbered` and `episode_length_off` hold a title against: its season's number,
+/// its episode role and TMDb's answer for the season (None when the show's record does not list it). None when the
+/// title is not checked. Only a title TheDiscDB mapped is: its planned role an episode with a season and at least one
+/// number, not a suggestion and not remembered, in a job whose answers give no title roles (`titles_reviewed` false;
+/// then `role`, the role it is filed under, is the plan's own), with the record of a show that lists a season.
 fn mapped_season<'a>(
     planned: &'a PlannedTitle,
     role: &PlannedRole,
@@ -529,6 +547,19 @@ fn episode_misnumbered(
     let mut episodes = mapped.episodes.clone();
     episodes.sort_unstable();
     Some(MisnumberedEpisode { season, episodes, name, fitting })
+}
+
+/// PU-2: what holds a wanted title for `episode_length_off`, or None, for the titles `mapped_season` checks: its
+/// planned length against the minutes the season's answer gives its numbers (`off_length`). A season whose answer is
+/// not in hand raises nothing.
+fn episode_length_off(
+    planned: &PlannedTitle,
+    role: &PlannedRole,
+    record: Option<&TmdbRecord>,
+    titles_reviewed: bool,
+) -> Option<OffLength> {
+    let (season, mapped, answer) = mapped_season(planned, role, record, titles_reviewed)?;
+    off_length(season, &mapped.episodes, planned.seconds, &answer?.episodes, EPISODE_LENGTH_BAND_PERCENT)
 }
 
 /// PU-1: what holds the film for `film_too_short`, or None: `short_film` over the lengths of the plan's wanted titles
@@ -2454,6 +2485,11 @@ mod tests {
         decide(&input).unwrap()
     }
 
+    /// Gives the planned title the length of two of the season's episodes.
+    fn two_long(planned: &mut PlannedTitle) {
+        planned.seconds = Some(2 * 22 * 60);
+    }
+
     #[test]
     fn an_episode_the_season_answer_does_not_list_is_held() {
         let decision = decided_episode(episode_role(Some(1), &[4], Some("Example Four")), &season_1_of_3(), None);
@@ -2483,7 +2519,7 @@ mod tests {
         assert!(decision.path.is_some());
         assert_eq!(decision.unlisted, Some(UnlistedEpisode { season: 1, episodes: vec![3, 4], listed: Some(3) }));
         // Both listed: nothing.
-        let decision = decided_episode(episode_role(Some(1), &[2, 3], None), &season_1_of_3(), None);
+        let decision = decided_planned(episode_role(Some(1), &[2, 3], None), &season_1_of_3(), None, two_long);
         assert!(decision.reviews.is_empty(), "{:?}", decision.reviews);
     }
 
@@ -2689,7 +2725,7 @@ mod tests {
         let listed = [(1, "The Train Job"), (2, "Bushwhacked"), (11, "Serenity"), (12, "Trash")];
         let record = show_with(vec![named_season(1, &listed)]);
         let own = episode_role(Some(1), &[2, 1], Some("Bushwhacked / The Train Job"));
-        let decision = decided_episode(own, &record, None);
+        let decision = decided_planned(own, &record, None, two_long);
         assert!(decision.reviews.is_empty(), "{:?}", decision.reviews);
         let others = episode_role(Some(1), &[2, 1], Some("Trash / Serenity"));
         let decision = decided_episode(others, &record, None);
@@ -2775,6 +2811,75 @@ mod tests {
         let written = serde_json::to_value(&held).unwrap();
         let key = json!({"season": 1, "episodes": [1], "name": "Serenity", "fitting": [11]});
         assert_eq!(written["misnumbered"], key);
+        assert_eq!(serde_json::from_value::<FileDecision>(written).unwrap(), held);
+    }
+
+    // ---- episode_length_off (phase 4b, PU-2) ----
+
+    /// Gives the planned title a running time of 10 minutes; the season's episodes run 22.
+    fn ten_minutes(planned: &mut PlannedTitle) {
+        planned.seconds = Some(600);
+    }
+
+    #[test]
+    fn a_mapped_episode_far_off_its_length_is_held() {
+        let role = episode_role(Some(1), &[1], Some("The Train Job"));
+        let decision = decided_planned(role, &season_1_by_name(), None, ten_minutes);
+        assert_eq!(decision.reviews, vec![ReviewReason::EpisodeLengthOff]);
+        assert_eq!(decision.disposition, Disposition::NeedsReview);
+        assert_eq!(decision.confidences.title, 0.98);
+        assert_eq!(
+            path_of(&decision),
+            r"\\nas\media\Shows\The Office (2005) {tmdb-2316}\Season 01\The Office (2005) - S01E01 - The Train Job.mkv"
+        );
+        let held = OffLength { season: 1, episodes: vec![1], seconds: 600, listed_min: 22 };
+        assert_eq!(decision.off_length, Some(held));
+    }
+
+    #[test]
+    fn an_owners_a_remembered_and_a_suggested_title_are_not_measured() {
+        let role = episode_role(Some(1), &[1], Some("The Train Job"));
+        let overrides = assigning(TitleRole::Episodes { season: 1, episodes: vec![1] });
+        let record = season_1_by_name();
+        let decisions = [
+            decided_planned(role.clone(), &record, Some(&overrides), ten_minutes),
+            decided_planned(role.clone(), &record, None, |planned| {
+                ten_minutes(planned);
+                planned.remembered = true;
+            }),
+            decided_planned(role, &record, None, |planned| {
+                ten_minutes(planned);
+                planned.suggested = true;
+            }),
+        ];
+        for decision in decisions {
+            assert!(!decision.reviews.contains(&ReviewReason::EpisodeLengthOff), "{:?}", decision.reviews);
+            assert_eq!(decision.off_length, None);
+        }
+    }
+
+    #[test]
+    fn a_title_with_another_episodes_name_is_held_for_the_name_alone() {
+        // The length would be compared with a wrong number there, so it is not said.
+        let role = episode_role(Some(1), &[1], Some("Serenity"));
+        let decision = decided_planned(role, &season_1_by_name(), None, ten_minutes);
+        assert_eq!(decision.reviews, vec![ReviewReason::EpisodeMisnumbered]);
+        assert_eq!(decision.off_length, None);
+    }
+
+    #[test]
+    fn a_decision_without_off_length_writes_no_key_and_one_without_the_key_reads() {
+        let role = episode_role(Some(1), &[1], Some("The Train Job"));
+        let decision = decided_episode(role.clone(), &season_1_by_name(), None);
+        let written = serde_json::to_value(&decision).unwrap();
+        assert!(written.get("off_length").is_none(), "{written}");
+        let read: FileDecision = serde_json::from_value(written).unwrap();
+        assert_eq!(read, decision);
+        // A held one writes the key and reads back the same.
+        let held = decided_planned(role, &season_1_by_name(), None, ten_minutes);
+        let written = serde_json::to_value(&held).unwrap();
+        let key = json!({"season": 1, "episodes": [1], "seconds": 600, "listed_min": 22});
+        assert_eq!(written["off_length"], key);
         assert_eq!(serde_json::from_value::<FileDecision>(written).unwrap(), held);
     }
 

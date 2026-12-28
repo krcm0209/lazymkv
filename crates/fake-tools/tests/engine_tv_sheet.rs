@@ -583,6 +583,82 @@ fn approve_with_no_sheet_does_not_file_misnumbered_episodes() {
     assert!(files_under(&h.shows()).is_empty(), "{:?}", files_under(&h.shows()));
 }
 
+/// Puts in the mapped season's disc with its extra of 27 minutes numbered by TheDiscDB as episodes 5 and 6, which
+/// TMDb gives 88 minutes together. The held job's ID.
+fn held_length_off(h: &Harness) -> String {
+    const LENGTH_OFF: &str = "standin-length-off";
+    const EXTRA: &str = r#""title":"Making the Stand-ins","type":"Extra""#;
+    const NUMBERED: &str = r#""title":"Making the Stand-ins","type":"Episode","season":"1","episode":"5-6""#;
+    answer_show(h);
+    let mapped = fs::read_to_string(h.tools().join("thediscdb-season-d1.json")).unwrap();
+    assert_eq!(mapped.matches(EXTRA).count(), 1, "{mapped}");
+    h.answer_disc(LENGTH_OFF, &mapped.replace(EXTRA, NUMBERED));
+    let id = common::held(h, LENGTH_OFF);
+    h.settle();
+    id
+}
+
+/// PU-2: a mapped title that runs far shorter than TMDb gives its number is held for `episode_length_off`. The number
+/// stands, so `approve` with no answer files it under that number.
+#[test]
+fn an_extra_numbered_as_an_episode_is_held_and_filed_when_approved() {
+    let h = harness();
+    let id = held_length_off(&h);
+    let off = vec![ReviewReason::EpisodeLengthOff];
+    assert_eq!(decision_reasons(&h, &id), [vec![], vec![], vec![], off.clone()]);
+    let mut c = client(&h);
+    let doc = sheet(&mut c, &id, json!({}));
+    let reasons: Vec<&[ReviewReason]> = doc.points.iter().map(|point| point.reasons.as_slice()).collect();
+    assert_eq!(reasons, [off.as_slice()]);
+    let line = "this title runs 27 min, and TMDb gives season 1, episodes 5 to 6 1 h 28 min.";
+    assert!(doc.points[0].sentence.ends_with(line), "{}", doc.points[0].sentence);
+    assert_eq!(approve(&mut c, &id, json!({})), None);
+    ended(&h, &id);
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    let filed: BTreeSet<String> = [
+        ("S01E01", "First"),
+        ("S01E02-E03", "Second and Third"),
+        ("S01E04", "Fourth"),
+        ("S01E05-E06", "Making the Stand-ins"),
+    ]
+    .map(|(code, name)| episode_file(code, Some(name)))
+    .into();
+    assert_eq!(files_under(&h.shows()), filed);
+}
+
+/// PU-2: the length was measured against the plan's show's list, so an approval that names another show does not
+/// approve `episode_length_off`: a title that does not fit that list either is held once more, and the next approval,
+/// which answers a sheet of that show, files it.
+#[test]
+fn an_approval_naming_another_show_does_not_approve_an_episodes_length() {
+    let h = harness();
+    let id = held_length_off(&h);
+    // The other show's season 1 is the mapped season's: eight episodes of 44 minutes.
+    let record = OTHER_RECORD.replace(r#""episode_count":4"#, r#""episode_count":8"#);
+    h.http().answer(&record_url(OTHER), 200, record.as_bytes());
+    let season = fs::read(h.tools().join("tmdb-season-answer.json")).unwrap();
+    h.http().answer(&season_url(OTHER.id, 1), 200, &season);
+    let mut c = client(&h);
+    let doc = sheet(&mut c, &id, json!({"identity": OTHER}));
+    let said = |point: &lazymkv_core::review_doc::Point| point.reasons.contains(&ReviewReason::EpisodeLengthOff);
+    assert!(!doc.points.iter().any(said), "{:?}", doc.points);
+    let off = vec![ReviewReason::EpisodeLengthOff];
+    assert_eq!(approve(&mut c, &id, json!({"identity": OTHER})), None);
+    assert_eq!(common::stopped_after(&h, &id, 2), "NeedsReview", "{:?}", h.record(&id).message);
+    h.settle();
+    assert_eq!(common::decided_reasons(&h, &id), [off.clone(), off]);
+    assert_eq!(h.record(&id).plan.and_then(|plan| plan.identity.tmdb), Some(OTHER));
+    assert!(files_under(&h.shows()).is_empty(), "{:?}", files_under(&h.shows()));
+    assert_eq!(approve(&mut c, &id, json!({})), None);
+    assert_eq!(common::stopped_after(&h, &id, 3), "Filed", "{:?}", h.record(&id).message);
+    h.settle();
+    let folder = "Stand-in Again (2012) {tmdb-900208}/Season 01/Stand-in Again (2012)";
+    let filed: BTreeSet<String> = ["S01E01 - First", "S01E02-E03", "S01E04 - Fourth", "S01E05-E06"]
+        .map(|code| format!("{folder} - {code}.mkv"))
+        .into();
+    assert_eq!(files_under(&h.shows()), filed);
+}
+
 /// T43-E61: the unknown TV disc answered with a film alone, no title given the film, is refused; the job stays held
 /// and nothing is saved.
 #[test]

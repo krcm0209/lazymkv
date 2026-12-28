@@ -18,6 +18,7 @@ use crate::menu::AudioRole;
 use crate::naming::{cut_name, edition_label, is_hiding_mark, EDITION_MAX_CHARS};
 use crate::plan::guards::ShortFilm;
 use crate::plan::movie::is_theatrical;
+use crate::plan::guards::OffLength;
 use crate::plan::season::episode_numbers_text;
 use crate::plan::tv::{LeftOut, SeasonSession, SuggestOrder};
 use crate::plan::{Mode, Plan, PlannedRole, PlannedTitle};
@@ -575,6 +576,8 @@ const EPISODE_UNLISTED_WAITING: &str = "TheDiscDB gives an episode number that T
      sheet.";
 const EPISODE_MISNUMBERED: &str = "TheDiscDB's number for an episode does not fit its name: TMDb gives that name to \
      another episode of the season. Filed as it stands, a media server would show the wrong episode.";
+const EPISODE_LENGTH_OFF: &str = "An episode's running time is far from what TMDb gives for its number. The title may \
+     be an extra, or hold more than one episode.";
 const ORIGINAL_LANGUAGE_MISSING: &str =
     "the film's original language is wanted, but no audio track on the disc is in that language.";
 const NO_WANTED_AUDIO: &str = "no audio track is in a language you want, and none is without a language.";
@@ -663,6 +666,7 @@ fn sentence(reason: ReviewReason) -> &'static str {
         ReviewReason::TvUnmapped => TV_UNMAPPED,
         ReviewReason::EpisodeUnlisted => EPISODE_UNLISTED,
         ReviewReason::EpisodeMisnumbered => EPISODE_MISNUMBERED,
+        ReviewReason::EpisodeLengthOff => EPISODE_LENGTH_OFF,
         ReviewReason::OriginalLanguageMissing => ORIGINAL_LANGUAGE_MISSING,
         ReviewReason::NoWantedAudio => NO_WANTED_AUDIO,
         ReviewReason::AudioReferenceUnclear => AUDIO_REFERENCE_UNCLEAR,
@@ -688,7 +692,8 @@ fn kind_of(reason: ReviewReason) -> PointKind {
         | ReviewReason::UnnamedCut
         | ReviewReason::TvUnmapped
         | ReviewReason::EpisodeUnlisted
-        | ReviewReason::EpisodeMisnumbered => PointKind::Titles,
+        | ReviewReason::EpisodeMisnumbered
+        | ReviewReason::EpisodeLengthOff => PointKind::Titles,
         ReviewReason::OriginalLanguageMissing
         | ReviewReason::NoWantedAudio
         | ReviewReason::AudioReferenceUnclear
@@ -787,6 +792,18 @@ fn misnumbered_line(key: &str, held: &MisnumberedEpisode) -> String {
         episode_numbers_text(&held.episodes),
         shown_text(&held.name),
         episode_numbers_text(&held.fitting)
+    )
+}
+
+/// PU-2: one line for the title `key` held for `episode_length_off`: how long it runs, to the nearest minute, and how
+/// long TMDb says its season and numbers run.
+fn off_length_line(key: &str, off: &OffLength) -> String {
+    format!(
+        "{key}: this title runs {}, and TMDb gives season {}, {} {}.",
+        review_cuts::hours_and_minutes(off.seconds.saturating_add(30) / 60),
+        off.season,
+        episode_numbers_text(&off.episodes),
+        review_cuts::hours_and_minutes(off.listed_min)
     )
 }
 
@@ -1251,11 +1268,12 @@ pub fn nothing_to_review(record: &JobRecord) -> Option<String> {
 /// wanted has only its title item. When the decisions of two titles hold one path, the path is the titles point's
 /// (T34-R9): path_collision is one of its reasons, its sentence ends with sentence 2, and the path gives no collision
 /// item or point. A held title whose decision holds episode_unlisted adds sentence 2 of T42-R2 to the titles point's
-/// sentence, and one held for episode_misnumbered its own line (PU-2, `review_tv::misnumbered`); the latter does not
-/// take its decision's path, so it has no collision item or point, no `final_path` and no part in a shared path. A
-/// film's sheet of a TV plan whose scan lists a film-length title that was not ripped adds sentence 16; a show's sheet
-/// adds sentences 15 and 28 (`review_tv::episodes_more`). Err is `nothing_to_review`'s refusal first, and Err for a
-/// title or stream the scan lacks. A title whose final path is in `nothing_at` (and holds no file) has its collision
+/// sentence, one held for episode_misnumbered its own line (PU-2, `review_tv::misnumbered`) and one held for
+/// episode_length_off its own (PU-2). A misnumbered title does not take its decision's path, so it has no collision
+/// item or point, no `final_path` and no part in a shared path. A film's sheet of a TV plan whose scan lists a
+/// film-length title that was not ripped adds sentence 16; a show's sheet adds sentences 15 and 28
+/// (`review_tv::episodes_more`). Err is `nothing_to_review`'s refusal first, and Err for a title or stream the scan
+/// lacks. A title whose final path is in `nothing_at` (and holds no file) has its collision
 /// point without an item and says nothing is there (phase 3 design, part 6.7). A job held after its copy gets
 /// `after_copy`'s document. The identity's list on a filed job's sheet has no session default (Z4-7). On a held film's
 /// sheet whose titles point takes answers, `inputs.tmdb`'s running time, when it is the sheet's film's, gives each
@@ -1264,11 +1282,11 @@ pub fn nothing_to_review(record: &JobRecord) -> Option<String> {
 /// title of the scan is long enough to be the film, and, unless the job holds path_collision or a decision of it has no
 /// final path, that approving files it; sentence 16 follows when no such title was ripped and remembering the film gets
 /// at one (`review_cuts::remembering_helps`), and `ReviewDoc.not_ripped` then counts them. A sheet built for another
-/// film or show than the job's own leaves that reason and episode_misnumbered out. When that sheet's film is too long
-/// for the ripped titles of a held job, no film-length title was left unripped and no title of the scan is long enough
-/// for it, `DocIdentity.short` is set and the identity point, then always shown, says so. Def: P3-T4. Use: P3-T5,
-/// P3-T8, P3-T9, P3-T14. Changed: phase 4 pull request 3, Tasks 4, 7 and 11; pull request 4, Task 1; phase 4b, PU-1
-/// and PU-2.
+/// film or show than the job's own leaves that reason, episode_misnumbered and episode_length_off out. When that
+/// sheet's film is too long for the ripped titles of a held job, no film-length title was left unripped and no title of
+/// the scan is long enough for it, `DocIdentity.short` is set and the identity point, then always shown, says so. Def:
+/// P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14. Changed: phase 4 pull request 3, Tasks 4, 7 and 11; pull request 4, Task 1;
+/// phase 4b, PU-1 and PU-2.
 pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
     let record = inputs.record;
     if let Some(refusal) = nothing_to_review(record) {
@@ -1410,14 +1428,16 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
     // PU-1: a sheet built for another film or show than the job's own measures the disc against that one, but not on a
     // filed job, which has no open point, nor when a film-length title was not ripped or any title of the scan is long
     // enough for that film, since that title may be the whole film. The job's film_too_short is about its own film and
-    // its episode_misnumbered about its own show's names (PU-2), so neither raises anything there.
+    // its episode_misnumbered and episode_length_off about its own show's names and lengths (PU-2), so none of them
+    // raises anything there.
     let other = inputs.with.identity.filter(|named| Some(*named) != plan.identity.tmdb);
     let measured = other.filter(|_| !filed && not_ripped == 0);
     let runtime = review_cuts::film_runtime(inputs.tmdb, measured)
         .filter(|minutes| review_cuts::long_enough(inputs.disc, inputs.settings, *minutes).is_empty());
     identity_shown.short = review_cuts::short_for_film(&titles, runtime);
     if other.is_some() {
-        let its_own = [ReviewReason::FilmTooShort, ReviewReason::EpisodeMisnumbered];
+        let its_own =
+            [ReviewReason::FilmTooShort, ReviewReason::EpisodeMisnumbered, ReviewReason::EpisodeLengthOff];
         job_reasons.retain(|reason| !its_own.contains(reason));
     }
     let job_reasons = sorted_unique(job_reasons);
@@ -1468,8 +1488,8 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
                 .map(|planned| format!("{} title", planned.key))
                 .collect(),
         };
-        // Sentence 2 of T42-R2 for each held title, in plan order, then each misnumbered title's line, then sentence 2
-        // of T34-R9 for each shared path.
+        // Sentence 2 of T42-R2 for each held title, in plan order, then each misnumbered title's line, then each line
+        // of a title whose length is off, in plan order, then sentence 2 of T34-R9 for each shared path.
         let unlisted = plan.titles.iter().filter(|_| !filed).filter_map(|planned| {
             let title = record.titles.iter().find(|title| title.key == planned.key)?;
             let decision = title.decision.as_ref()?;
@@ -1477,8 +1497,14 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
             Some(unlisted_line(&title.key, decision.unlisted.as_ref().filter(|_| raised)?))
         });
         let misnumbered = misnumbered.iter().map(|(title, held)| misnumbered_line(&title.key, held));
+        // The reason is not raised on a filed job's sheet or one built for another show, which say nothing of it.
+        let length_said = titles_raised.contains(&ReviewReason::EpisodeLengthOff);
+        let off_length = plan.titles.iter().filter(|_| length_said).filter_map(|planned| {
+            let title = record.titles.iter().find(|title| title.key == planned.key)?;
+            Some(off_length_line(&title.key, title.decision.as_ref()?.off_length.as_ref()?))
+        });
         let one_file = shared.iter().map(|(_, keys)| one_file(keys));
-        let mut more: Vec<String> = unlisted.chain(misnumbered).chain(one_file).collect();
+        let mut more: Vec<String> = unlisted.chain(misnumbered).chain(off_length).chain(one_file).collect();
         let sentence = match tv {
             true => {
                 // The reasons' sentences but tv_unmapped's, which the head line says, and a shared path's, which
@@ -2748,6 +2774,11 @@ mod tests {
     /// A synthetic UHD Blu-ray whose scan title 2 (playlist 00801) has video 0, English TrueHD Atmos 7.1 at 1, English
     /// stereo Dolby Digital at 8, English PGS at 9, 10 and 33, and French PGS at 11.
     fn film_disc() -> Disc {
+        disc_of_length("1:58:42")
+    }
+
+    /// `film_disc` with its title running `length`.
+    fn disc_of_length(length: &str) -> Disc {
         let streams: &[(u32, &[(u32, &str)])] = &[
             (0, UHD_VIDEO),
             (1, ENG_TRUEHD_ATMOS),
@@ -2757,7 +2788,7 @@ mod tests {
             (11, FRA_PGS),
             (33, ENG_PGS),
         ];
-        let attrs: &[(u32, &str)] = &[(8, "24"), (9, "1:58:42"), (11, "40000000000"), (16, "00801.mpls"), (26, "1,2,3")];
+        let attrs: &[(u32, &str)] = &[(8, "24"), (9, length), (11, "40000000000"), (16, "00801.mpls"), (26, "1,2,3")];
         disc(&parse(&scan_text(&[(1, "Blu-ray disc")], &[(SCAN_TITLE, attrs, streams)]))).unwrap()
     }
 
@@ -2851,6 +2882,7 @@ mod tests {
             copy: None,
             unlisted: None,
             misnumbered: None,
+            off_length: None,
             short: None,
             confidences: Confidences { identity: 0.90, title: 0.98, track: 0.60 },
             reviews: vec![ReviewReason::SubtitleAmbiguous],
@@ -4357,6 +4389,7 @@ Held since 15 Jan. A TV disc that TheDiscDB does not know. One point needs your 
             ReviewReason::FilmTooShort,
             ReviewReason::UnnamedCut,
             ReviewReason::EpisodeMisnumbered,
+            ReviewReason::EpisodeLengthOff,
         ] {
             let mut held = record(&disc);
             held.plan.as_mut().unwrap().reviews = vec![reason];
@@ -5385,6 +5418,79 @@ Files as: T:/Shows/Show (2001)/Season 01/Show (2001) - S01E04.mkv
             line(UnlistedEpisode { season: 0, episodes: vec![5], listed: Some(1) }),
             "t02-00803: season 0, episode 5; TMDb lists 1 episode in season 0."
         );
+    }
+
+    /// The fixture's job as a mapped TV disc whose title is season 1's episode 1 with its path, held for
+    /// `episode_length_off`: it runs 12 min, and TMDb gives the episode 47.
+    fn length_off_tv(disc: &Disc) -> JobRecord {
+        let mut held = mapped_tv_with_a_path(disc);
+        let mapped = crate::plan::tv::Episode { season: Some(1), episodes: vec![1], name: None };
+        held.plan.as_mut().unwrap().titles[0].role = PlannedRole::Episode(mapped);
+        let decision = decided(&mut held);
+        decision.reviews = vec![ReviewReason::EpisodeLengthOff];
+        decision.off_length = Some(OffLength { season: 1, episodes: vec![1], seconds: 720, listed_min: 47 });
+        held
+    }
+
+    /// PU-2: the number stands, so `approve` as it stands files the disc, and `n` still says not wanted.
+    #[test]
+    fn a_mapped_tv_job_held_for_an_episodes_length() {
+        let disc = disc_of_length("0:12:00");
+        let held = length_off_tv(&disc);
+        let doc = built(&held, &disc, false, &BTreeMap::new(), None);
+        assert_eq!(doc.points.len(), 1, "{:?}", doc.points);
+        let point = &doc.points[0];
+        assert_eq!((point.kind, point.answerable), (PointKind::Titles, true));
+        assert_eq!(point.reasons, vec![ReviewReason::EpisodeLengthOff]);
+        assert_eq!(
+            point.sentence,
+            "Episodes: no title is long enough to be an episode. An episode's running time is far from what TMDb gives \
+             for its number. The title may be an extra, or hold more than one episode. t00-00801: this title runs 12 \
+             min, and TMDb gives season 1, episode 1 47 min."
+        );
+        let line = doc.titles[0].episode.as_ref().unwrap();
+        assert_eq!((line.episodes.as_slice(), line.suggested), (&[1][..], false));
+        assert_eq!(doc.titles[0].items[0].stands, "1");
+        let text = render(&doc);
+        assert!(text.starts_with("Held since 15 Jan. A TV disc. One point needs your answer.\n"), "{text}");
+        let whole = "\n   t00-00801: this title runs 12 min, and TMDb gives season 1, episode 1 47 min.\n";
+        assert!(text.contains(whole), "{text}");
+        assert_eq!(check(&doc, &Overrides::default()), Ok(()));
+        let answers = answers_of(&doc, &words(&[("t00-00801 episode", "n")])).unwrap();
+        assert_eq!(answers.overrides.titles, vec![entry(SCAN_TITLE, TitleRole::Ignored)]);
+    }
+
+    /// Lengths of an hour or more, and a title of two episodes.
+    #[test]
+    fn a_length_line_names_two_episodes_and_hours() {
+        let disc = film_disc();
+        let mut held = length_off_tv(&disc);
+        let off = OffLength { season: 0, episodes: vec![1, 2], seconds: 7122, listed_min: 44 };
+        decided(&mut held).off_length = Some(off);
+        let doc = built(&held, &disc, false, &BTreeMap::new(), None);
+        let line = "t00-00801: this title runs 1 h 59 min, and TMDb gives season 0, episodes 1 to 2 44 min.";
+        assert!(doc.points[0].sentence.ends_with(line), "{}", doc.points[0].sentence);
+    }
+
+    /// The length was measured against the plan's show's list, so a sheet built for another show says nothing of it,
+    /// nor does a filed job's, which has no open point.
+    #[test]
+    fn an_episodes_length_is_not_said_for_another_show_or_a_filed_job() {
+        let disc = disc_of_length("0:12:00");
+        let held = length_off_tv(&disc);
+        let other = ReviewWith { identity: Some(TmdbIdentity { kind: TmdbKind::Tv, id: 2 }), season: None };
+        let mut filed = held.clone();
+        (filed.state, filed.filed_unix) = (State::Filed, Some(filed.updated_unix));
+        let sheets = [built_for(&held, &disc, other, None), built_for(&filed, &disc, ReviewWith::default(), None)];
+        for doc in sheets {
+            assert!(
+                doc.points.iter().all(|point| !point.reasons.contains(&ReviewReason::EpisodeLengthOff)),
+                "{:?}",
+                doc.points
+            );
+            let text = render(&doc);
+            assert!(!text.contains("running time") && !text.contains("this title runs"), "{text}");
+        }
     }
 
     /// Phase 4 design, part 8.2: a film or a show can be given on every plan, so a TV plan's identity point can be

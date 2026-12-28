@@ -2559,6 +2559,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
             copy: None,
             unlisted: None,
             misnumbered: None,
+            off_length: None,
             short: None,
             confidences: Confidences { identity: 1.0, title: 1.0, track: 1.0 },
             reviews: vec![],
