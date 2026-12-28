@@ -663,12 +663,12 @@ fn no_audio(variants: &[&str], settings: Value) -> Harness {
     h
 }
 
-/// Inserts movie-direct in tok0 and waits until the job is in `state` or Failed; a failed job fails the test with its
-/// message.
+/// Inserts movie-direct in tok0 and waits until the job is in `state` or Failed and that transition's line is in
+/// transitions.jsonl (`common::logged_state`); a failed job fails the test with its message.
 fn run_to_or_failed(h: &Harness, state: &str) -> String {
     h.insert("tok0", "movie-direct");
     let id = job_id(h);
-    h.wait(state, |h| [state, "Failed"].contains(&h.state_of(&id).as_str()));
+    h.wait(state, |h| [state, "Failed"].contains(&common::logged_state(h, &id).as_str()));
     assert_eq!(h.state_of(&id), state, "{:?}", h.record(&id).message);
     id
 }
@@ -3247,15 +3247,20 @@ fn an_extraction_whose_title_moved_scans_the_copy_again_and_extracts_it_under_it
 }
 
 /// T36-R17 and sentence 18: the copy's second scan lists the film under index 0 again, and its second extraction
-/// names another title under 0 again. The title fails with sentence 18 exactly; nothing of another title is filed.
+/// names another title under 0 again. The title fails with sentence 18 exactly; nothing of another title is filed. Each
+/// stopped extraction keeps its output.
 #[test]
 fn an_extraction_whose_title_moves_twice_fails_with_sentence_18() {
     let h = copy_harness(Some("movie-direct-copy-moved"));
     change_responses(&h, |responses| {
         let scan = |response: &&mut Value| response["stdout"] == "copy-scan-moved.txt";
         responses.iter_mut().find(scan).unwrap()["stdout"] = json!("copy-scan.txt");
-        film_extraction(responses, 2).as_object_mut().unwrap().remove("creates");
+        let second = film_extraction(responses, 2);
+        second.as_object_mut().unwrap().remove("creates");
+        second["stdout"] = json!("extract-second.txt");
     });
+    let first = fs::read_to_string(h.tools().join("extract-moved.txt")).unwrap();
+    fs::write(h.tools().join("extract-second.txt"), format!("MSG:1,0,0,\"second run\"\n{first}")).unwrap();
     let id = common::held_after_copy(&h, "movie-direct");
     let mut c = copy_client(&h);
     common::approve_titles(&mut c, &id, 0);
@@ -3272,6 +3277,19 @@ fn an_extraction_whose_title_moves_twice_fails_with_sentence_18() {
     assert_eq!(ran.len(), 2, "{ran:?}");
     assert!(ran.iter().all(|args| args.last().unwrap().ends_with(KEY) && asked_index(args) == "0"), "{ran:?}");
     assert_eq!(copy_scans(&h), 2);
+    // F14 of phase 4's acceptance: the first stopped run keeps its output, and `extract.txt` is the last run's.
+    let output = |name: &str| fs::read_to_string(h.job_dir(&id).join(KEY).join(name)).unwrap_or_default();
+    assert!(output("extract.txt").contains("second run"), "{}", output("extract.txt"));
+    let stopped = output("extract-stopped-1.txt");
+    assert!(stopped.contains("MSG:3307") && !stopped.contains("second run"), "{stopped}");
+    assert!(!output("extract-stopped-1.txt.exit.json").is_empty() && output("extract-stopped-2.txt").is_empty());
+    // As when the second run never began: with no `extract.txt`, a retry still moves the stopped run's output aside.
+    fs::remove_file(h.job_dir(&id).join(KEY).join("extract.txt")).unwrap();
+    c.ok("retry", json!({"job": id}));
+    let failed = |h: &Harness| h.transitions(&id).iter().filter(|line| line.new.as_str() == "Failed").count();
+    h.wait("the retry's failure", |h| failed(h) == 2);
+    assert_eq!(output("attempt-1/extract-stopped-1.txt"), stopped);
+    assert!(output("extract-stopped-1.txt").contains("second run") && output("extract-stopped-2.txt").is_empty());
     assert!(files_under(&extract_dir(&h, &id, KEY)).is_empty());
     assert!(!extract_dir(&h, &id, CUT_KEY).exists());
     assert!(record.titles.iter().all(|title| title.filed.is_none() && title.rip_index.is_none()));

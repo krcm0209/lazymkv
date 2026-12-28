@@ -14,6 +14,11 @@ The first half is what the pull request holds and does not hold, the owner's ans
 `job.log` lines the step writes, and the known limits. The proofs come after, in four sections; none has been run yet
 (each says so). The last section is what no step holds yet.
 
+Note of 2026-12-27: step 3 of the menu runtime (`docs/menu-agent/runtime-step-3-engine.md`) changed some of what these
+notes describe. The runtime is now also looked for beside the engine, the gate has more conditions, the plan file has a
+new form, and the runner has one more stage. These notes stay as they were written; the three places below that name the
+old line, the old form and the old stages say so.
+
 ## What this pull request holds
 
 A way for a rip job to have its disc's menu map made by the user's own agent program, when the user has named a
@@ -313,6 +318,10 @@ Every line of the engine's step starts `menu map: `. The reasons after `menu map
 only parts taken from another place are named in the table, and are shown only as printable ASCII (stage words are
 from the runner's own list).
 
+Note of 2026-12-27: since step 3 of the menu runtime the fourth line of the table is no longer written. With no runtime
+named and none beside the engine the line is `menu map: not made: no menu runtime was found`, and there are new lines
+for the launcher, Java and the runtime's folder. Every line as it is now is in `docs/menu-agent/agent-harness.md`.
+
 | Line | When | Note |
 |---|---|---|
 | `menu map: not made: the job kept no menu files` | the job has no `menu-files` folder | none |
@@ -354,6 +363,8 @@ fixed sentences of `menu-command.md` and of the runner's section there. The stag
 end record (the runner ends with the exit code of its refusal, 10 to 16, and nothing in `end.json`, which is why the
 engine reads the code), so `end.json` never holds them.
 
+Note of 2026-12-27: since step 3 of the menu runtime the stage `set-up` stands between `runtime` and `tree`.
+
 ### The files
 
 In the job folder, written by the engine:
@@ -364,6 +375,9 @@ In the job folder, written by the engine:
 | `menu-agent-plan.json` | The plan: `form` `lazymkv menu agent job v1` and exactly the keys `job`, `job_dir`, `home`, `runtime`, `disc_id_sha1`, `date`, `commands`, `env`, `menu`, `worker`, `keep_days`, `profile`. It holds the user's command line and the names of the variables, never a value. It stays in the job folder after the run; the tuning mirror does not copy it |
 | `menu-agent.stop` | The text `stop`, written to ask the runner to end. The engine removes one left from earlier before it starts a run; the mirror does not copy it |
 | `menu-map.json` | The map, copied from the run folder once it passed the checks of SC-5; Decide reads it |
+
+Note of 2026-12-27: since step 3 of the menu runtime the plan's form is `lazymkv menu agent job v2`, with four more
+keys (`launcher`, `java_home`, `java_version`, `menu_work`). A plan of the first form is refused.
 
 In the runner's work folder HOME (`%LOCALAPPDATA%\lazymkv\menu-agent`, or `<data folder>/menu-agent` where the engine
 is not raised), written by the runner with the user's rights:

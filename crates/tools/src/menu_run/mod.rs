@@ -1,23 +1,28 @@
 //! This module is for playing a disc's menu inside a contained runtime (agent mode, design step 4, pull request 2):
 //! the disc tree a session plays (`tree.rs`: the files a job keeps, and an empty sparse stand-in for every clip),
 //! the runtime file and the check of its files (`runtime.rs`), the launch through the platform's process guard
-//! (`launch.rs`), a session's pictures (`ppm.rs`), the log lines an agent is shown (`shown.rs`), one session
-//! played through a launcher (`session.rs`), the agent's one command, `lazymkv-menu` (`command.rs`) and the replayer
-//! (`replay.rs`). No error text holds a label, a reading, a log line or a name from a disc; only the agent's
-//! command prints the shown log lines, to the agent that asked.
+//! (`launch.rs`), the folders the second form of a runtime is given (`places.rs`), a session's pictures (`ppm.rs`), the
+//! log lines an agent is shown (`shown.rs`), one session played through a launcher (`session.rs`), its folder made anew
+//! after a launch of the second form (`rebuild.rs`), the second form's set-up (`setup.rs`), the agent's one command,
+//! `lazymkv-menu` (`command.rs`), and the replayer (`replay.rs`). No error text holds a label, a reading, a log line or
+//! a name from a disc; only the agent's command prints the shown log lines, to the agent that asked.
 
 pub mod bind;
 pub mod briefs;
 pub mod command;
 pub mod launch;
+pub mod places;
 pub mod ppm;
+pub mod rebuild;
 pub mod replay;
 pub mod runtime;
 pub mod session;
+pub mod setup;
 pub mod shown;
 pub mod tree;
 
 use lazymkv_core::snapshot::menu_file_name_refused;
+use runtime::Layout;
 use serde_json::{json, Value};
 
 /// The folder of a disc tree under a runs folder (ST-7).
@@ -31,10 +36,30 @@ pub const SESSION_SECONDS: u32 = 300;
 /// The seconds added to a session's time for the launcher's own start and end; past it the whole process tree is
 /// killed (the limits).
 pub const GRACE_SECONDS: u32 = 60;
+/// The seconds a launcher of the second form gets outside its own time cap, for its sweep before the program and its
+/// clean-up after it; past them it is ended (MR3-R17).
+pub const OUTSIDE_SECONDS_V2: u32 = 180;
+/// The most launches of one session, or of one set-up, while the launcher answers that it is busy (MR3-R14).
+pub const BUSY_TRIES: u32 = 30;
+/// The most characters of a session folder's path with a runtime of the second form (MR3-R8).
+pub const SESSION_PATH_MAX: usize = 200;
+/// The file of a session folder that holds the launcher's last line (MR3-R13).
+pub const LAUNCH_NAME: &str = "launch.txt";
 /// The most bytes of each of a session's two output streams that are kept: 8 MiB (the limits).
 pub const OUTPUT_MAX: usize = 8 * 1024 * 1024;
 /// The most pictures of a session that are converted (the limits).
 pub const PICTURES_MAX: usize = 500;
+
+/// The seconds a killed command's session may outlive its `maxsec` (ST-15): the launcher's grace and what it gets
+/// outside its cap, and in the second form a second for each try of a busy launcher too. What a session in the second
+/// form may wait for held files, five seconds before its launch and five after it (`menu_run/rebuild.rs`), is not
+/// counted: they add only when every other time is at its end too.
+pub fn mark_grace(layout: Layout) -> u64 {
+    match layout {
+        Layout::V1 => u64::from(GRACE_SECONDS) * 2,
+        Layout::V2 => u64::from(GRACE_SECONDS) + u64::from(OUTSIDE_SECONDS_V2) + u64::from(BUSY_TRIES),
+    }
+}
 
 /// The player settings a session runs under: the disc's region and the country and languages the player reports.
 /// They are always passed to the driver (ST-10).
@@ -126,6 +151,11 @@ pub fn plain_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_mark_outlives_the_launchers_own_time() {
+        assert_eq!((mark_grace(Layout::V1), mark_grace(Layout::V2)), (120, 270));
+    }
 
     #[test]
     fn plain_name_takes_only_the_plain_names() {

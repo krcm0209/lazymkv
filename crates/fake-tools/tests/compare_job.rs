@@ -24,7 +24,7 @@ use lazymkv_core::record::{TitleRecord, TuningCopy};
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::{answers_of, ReviewDoc};
 use lazymkv_dev::evidence::Ctx;
-use lazymkv_engine::testkit::Harness;
+use lazymkv_engine::testkit::{patient_limits, Harness};
 use lazymkv_engine::SHARE_CHECK_MINUTES;
 use lazymkv_platform::{Reach, Spawn};
 use lazymkv_tools::Limits;
@@ -525,15 +525,7 @@ fn that_job_filed_again_after_a_track_change_compares_with_no_difference() {
 fn a_job_whose_title_was_ripped_again_after_the_share_came_back_compares_with_no_difference() {
     let h = harness(&["movie-direct-rip-stall"]);
     // engine_failures.rs's limits with a short stall, so the rip whose share is lost is ended at once.
-    h.set_limits(Limits {
-        header: Duration::from_secs(10),
-        scan: Duration::from_secs(10),
-        exit_wait: Duration::from_secs(10),
-        after_kill: Duration::from_millis(50),
-        stall: Duration::from_millis(100),
-        no_line: Duration::from_secs(10),
-        read_error_rate: 20,
-    });
+    h.set_limits(Limits { stall: Duration::from_millis(100), ..patient_limits() });
     h.restart();
     let staging = h.staging().to_str().unwrap().to_string();
     let loss = lose_at_spawn(&h, &["mkv", "disc:0", KEY]);
@@ -970,4 +962,28 @@ fn a_film_of_three_alike_titles_planned_by_its_tmdb_match_compares_with_no_diffe
     let (_, saved) = settled_with_no_difference(h, &id, false);
     let kind = (saved.pointer("/plan/kind"), saved.pointer("/plan/kind_source"));
     assert_eq!(kind, (Some(&json!("movie")), Some(&json!("owner"))));
+}
+
+/// Ruling R29.c2c: a scan of the harness starts only once the job's first lookup round has ended, also when the round
+/// is slow. On Ubuntu CI on 2026-12-28 the round was slower than the guard's 5 s, so the two tests above planned their
+/// discs as ones no lookup knows. Here TheDiscDB's answer is held back: until it comes no drive listing and no scan of
+/// the job is asked for, and then the disc is planned with every answer.
+#[test]
+fn a_scan_waits_for_the_end_of_a_slow_lookup_round() {
+    let h = harness(&[]);
+    let fingerprint = h.fingerprint("movie-direct");
+    let url = lazymkv_clients::dischash_url(&fingerprint);
+    let gate = h.http().gate(&url);
+    // The MakeMKV check at the engine's start lists the drives too.
+    let at_start = h.spawns().len();
+    h.insert("tok0", "movie-direct");
+    h.wait("TheDiscDB asked", |h| h.http().requests().iter().any(|(asked, _)| *asked == url));
+    h.settle();
+    let early: Vec<Vec<String>> = h.spawns().split_off(at_start).into_iter().map(|spawn| spawn.args).collect();
+    gate.open();
+    assert!(early.iter().all(|args| !args.iter().any(|arg| arg == "info")), "{early:?}");
+    let id = format!("{}-1", fingerprint.to_ascii_lowercase());
+    h.wait("the job stops", |h| ["Filed", "NeedsReview", "Failed"].contains(&h.state_of(&id).as_str()));
+    let plan = h.record(&id).plan.expect("a plan");
+    assert_eq!((plan.kind_source, plan.identity.lookup_pending), (KindSource::TmdbMatch, false));
 }

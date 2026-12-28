@@ -2,12 +2,14 @@
 //! user's agent program itself, so it starts the runner, `lazymkv-menu-run`, with the user's ordinary rights (SC-1,
 //! SC-2), and hands it a plan file. `run_job` does the whole job in its stages: it refuses raised rights (`rights`),
 //! takes the work folder HOME's lock and makes the job's own folder `HOME/<job>` with the runner's mark (`plan`), reads
-//! and checks the runtime, refuses a root or a job folder inside HOME or HOME inside the root, and removes what earlier
-//! jobs left (`runtime`), makes the disc tree from the job's kept files (`tree`), plays one first session to see that
-//! the runtime plays at all (`first-session`, SC-13), runs the disc (`run_disc`'s stages) and removes the tree again
-//! (`clean-up`). It writes `end.json` last whenever `HOME/<job>` could be made. It only
-//! reads in the job folder (on Windows it has no right to write there). No line and no record holds a path, a label or
-//! anything an agent wrote: they hold stage words, counts and fixed sentences, or a sentence of the parts it calls.
+//! and checks the runtime (and, for one of the second form, makes its work folder), refuses a root or a job folder
+//! inside HOME or HOME inside the root, and removes what earlier jobs left (`runtime`), has the launcher of a runtime
+//! of the second form make its container profile (`set-up`), makes the disc tree from the job's kept files (`tree`),
+//! plays one first session to see that the runtime plays at all (`first-session`, SC-13), runs the disc (`run_disc`'s
+//! stages) and removes the tree again (`clean-up`). It writes `end.json` last whenever `HOME/<job>` could be made. It
+//! only reads in the job folder (on Windows it has no right to write there). No line and no record holds a path, a
+//! label or anything an agent wrote: they hold stage words, counts and fixed sentences, or a sentence of the parts it
+//! calls.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
@@ -22,14 +24,18 @@ use serde_json::{json, Map, Value};
 
 use super::command::AgentCommands;
 use super::run::{is_date, run_disc, RunLimits, RunPlan, STAGES};
-use crate::menu_run::runtime::{check_files, read_runtime, Runtime};
-use crate::menu_run::session::{run_session, Pictures, SessionRequest};
+use crate::menu_run::rebuild::KEPT_DIR;
+use crate::menu_run::places::real_path;
+use crate::menu_run::replay::refusal_words;
+use crate::menu_run::runtime::{check_files, read_runtime_file, Layout, Places, Runtime};
+use crate::menu_run::session::{run_session, take_lock as take_session_lock, Pictures, SessionRequest, Waits};
+use crate::menu_run::setup::{ask_setup, SetupEnd};
 use crate::menu_run::tree::{listing_sig, make_tree, PART_SUFFIX};
 use crate::menu_run::{plain_name, Profile, DISCS_DIR, SESSIONS_DIR};
 use crate::record::{CancelToken, Limits, ToolCtx};
 
 /// The `form` of the plan file.
-pub const JOB_FORM: &str = "lazymkv menu agent job v1";
+pub const JOB_FORM: &str = "lazymkv menu agent job v2";
 /// The plan file in the job folder, written by the engine.
 pub const PLAN_FILE: &str = "menu-agent-plan.json";
 /// The stop file in the job folder, written by the engine to end a run.
@@ -50,7 +56,7 @@ pub const FIRST_SESSION_SECONDS: u32 = 60;
 /// The script of the first session (SC-13).
 pub const FIRST_SESSION_SCRIPT: &[u8] = b"wait 3000\nstate\n";
 /// The stages a job can end in before or after the run's own (`run::STAGES`).
-pub const JOB_STAGES: [&str; 6] = ["rights", "plan", "runtime", "tree", "first-session", "clean-up"];
+pub const JOB_STAGES: [&str; 7] = ["rights", "plan", "runtime", "set-up", "tree", "first-session", "clean-up"];
 
 /// The run folder in `HOME/<job>`.
 const RUN_DIR: &str = "run";
@@ -70,7 +76,7 @@ const ENV_OWN_PREFIX: &str = "LAZYMKV_";
 const DAY_SECONDS: u64 = 86_400;
 
 /// The keys of a plan file.
-const PLAN_KEYS: [&str; 13] = [
+const PLAN_KEYS: [&str; 17] = [
     "form",
     "job",
     "job_dir",
@@ -84,6 +90,10 @@ const PLAN_KEYS: [&str; 13] = [
     "worker",
     "keep_days",
     "profile",
+    "launcher",
+    "java_home",
+    "java_version",
+    "menu_work",
 ];
 /// The keys of an end record.
 const END_KEYS: [&str; 5] = ["form", "ok", "stage", "reason", "seconds"];
@@ -108,6 +118,14 @@ const JOB_INSIDE_HOME: &str = "the job folder lies inside the work folder";
 const MARK_MAX_BYTES: u64 = 4 * 1024;
 /// A file of the runtime differs from its hash.
 const RUNTIME_CHANGED: &str = "the runtime's files changed";
+/// The menu work folder of a runtime of the second form is not there and cannot be made, or is no folder.
+const MENU_WORK_UNMADE: &str = "the menu work folder cannot be made";
+/// A runtime file of the second form, and a plan without the places it needs.
+const PLAN_UNFIT: &str = "the job plan does not fit the runtime file";
+/// The launcher answered that it was busy at every try of the set-up.
+const LAUNCHER_BUSY: &str = "the launcher was busy";
+/// The launcher's answer to the set-up is none it gives.
+const LAUNCHER_SILENT: &str = "the launcher gave no answer";
 /// The first session did not run, or left a process (SC-13).
 const NO_FIRST_SESSION: &str = "the menu runtime did not play a first session";
 /// The reason of the end record `prune` writes for a job that has none.
@@ -118,8 +136,8 @@ const PLAN_UNREAD: &str = "the job plan cannot be read";
 const PLAN_NOT_FORM: &str = "the job plan is not of its form";
 /// A plan file of another form.
 const PLAN_OTHER_FORM: &str = "the job plan is of another form";
-/// A plan whose paths are not full paths, whose command fails its check, whose date is not a date or whose menu tool
-/// or worker is not a file (checked whole before anything is made).
+/// A plan whose paths are not full paths, whose command fails its check, whose date is not a date, whose menu tool
+/// or worker is not a file or whose places are not all there (checked whole before anything is made).
 const PLAN_REFUSED: &str = "the job plan is refused";
 /// An end record that is not JSON, lacks a key, has another, holds a value of the wrong kind or an unknown stage.
 const END_NOT_FORM: &str = "the end record is not of its form";
@@ -178,6 +196,15 @@ pub struct JobPlan {
     pub keep_days: u32,
     /// The player's profile of every session and of the map.
     pub profile: Profile,
+    /// The launcher's full path, for a runtime file of the second form; it, `java_home` and `menu_work` are all there
+    /// or all `None`.
+    pub launcher: Option<String>,
+    /// Java's home, a full path.
+    pub java_home: Option<String>,
+    /// The version of the Java in `java_home`; `None` without the places.
+    pub java_version: Option<String>,
+    /// The work folder of a runtime of the second form, a full path; the runner makes it.
+    pub menu_work: Option<String>,
 }
 
 /// The object of `value` when it is of `form` and holds exactly `keys`: else `not_form`, or `other_form` for an object
@@ -214,6 +241,7 @@ impl JobPlan {
         let object = keyed(&value, &PLAN_KEYS, JOB_FORM, PLAN_NOT_FORM, PLAN_OTHER_FORM)?;
         let text = |key: &str| object[key].as_str().map(str::to_string).ok_or_else(|| PLAN_NOT_FORM.to_string());
         let path = |key: &str| text(key).map(PathBuf::from);
+        let optional = |key: &str| if object[key].is_null() { Ok(None) } else { text(key).map(Some) };
         let env = object["env"]
             .as_array()
             .and_then(|names| names.iter().map(|name| name.as_str().map(str::to_string)).collect::<Option<Vec<_>>>())
@@ -232,6 +260,10 @@ impl JobPlan {
             worker: path("worker")?,
             keep_days: keep_days.ok_or_else(|| PLAN_NOT_FORM.to_string())?,
             profile: Profile::from_value(&object["profile"])?,
+            launcher: optional("launcher")?,
+            java_home: optional("java_home")?,
+            java_version: optional("java_version")?,
+            menu_work: optional("menu_work")?,
         })
     }
 
@@ -259,6 +291,10 @@ impl JobPlan {
             "worker": path_text(&self.worker),
             "keep_days": self.keep_days,
             "profile": self.profile.to_value(),
+            "launcher": self.launcher,
+            "java_home": self.java_home,
+            "java_version": self.java_version,
+            "menu_work": self.menu_work,
         });
         serde_json::to_vec_pretty(&value).expect("a JSON value is always written")
     }
@@ -413,6 +449,25 @@ fn remove_leftovers(root: &Path, name: &str) -> bool {
     paths.iter().map(|path| remove_real_folder(path)).fold(true, |all, gone| all && gone)
 }
 
+/// Removes the copies of sessions whose folder could not be rebuilt, `WORK/kept`, whole. Only a runtime of the second
+/// form has them; in the first form's root nothing is touched. A link of that name is left alone. The session lock is
+/// held meanwhile, since a session of another HOME on the same work folder may be making its copy there; without the
+/// lock the copies stay for the next job. They stay too when `WORK/run` is something else than a real folder, since the
+/// lock would then be made through it.
+fn remove_kept(rt: &Runtime) {
+    let kept = rt.work.join(KEPT_DIR);
+    if rt.layout != Layout::V2 || !real_folder(&kept) {
+        return;
+    }
+    let sessions = rt.work.join(SESSIONS_DIR);
+    if fs::symlink_metadata(&sessions).is_ok() && !real_folder(&sessions) {
+        return;
+    }
+    if let Ok(_lock) = take_session_lock(&sessions) {
+        remove_real_folder(&kept);
+    }
+}
+
 /// Removes what an earlier job of this HOME left under the runtime's root, and each HOME/<job> whose newest file is
 /// older than `keep_days` days. The caller must hold HOME's lock: this function takes none. Never follows a link;
 /// never touches a name that is not a folder of HOME.
@@ -492,7 +547,7 @@ fn take_lock(home: &Path) -> Result<File, &'static str> {
 
 /// The first part of `plan` that is refused before anything is made, as a fixed word (the plan's key) or the fixed
 /// sentence of `AgentCommands::check`: `home`, `job_dir` or `runtime` not a full path, the command, `date` not a
-/// date, `menu` or `worker` not an existing regular file. None when the plan passes.
+/// date, `menu` or `worker` not an existing regular file, the places (`places_refusal`). None when the plan passes.
 fn plan_refusal(plan: &JobPlan) -> Option<String> {
     let paths = [("home", &plan.home), ("job_dir", &plan.job_dir), ("runtime", &plan.runtime)];
     if let Some((word, _)) = paths.iter().find(|(_, path)| !path.is_absolute()) {
@@ -506,7 +561,19 @@ fn plan_refusal(plan: &JobPlan) -> Option<String> {
     }
     let files = [("menu", &plan.menu), ("worker", &plan.worker)];
     let missing = files.iter().find(|(_, path)| !fs::metadata(path).is_ok_and(|meta| meta.is_file()));
-    missing.map(|(word, _)| word.to_string())
+    missing.map(|(word, _)| *word).or_else(|| places_refusal(plan)).map(str::to_string)
+}
+
+/// The key of the plan's places that is refused: with any of `launcher`, `java_home` and `menu_work`, the first of the
+/// three that is missing, then the first that is not a full path; without them, `java_version` when it is there.
+fn places_refusal(plan: &JobPlan) -> Option<&'static str> {
+    let places = [("launcher", &plan.launcher), ("java_home", &plan.java_home), ("menu_work", &plan.menu_work)];
+    if places.iter().all(|(_, place)| place.is_none()) {
+        return plan.java_version.as_ref().map(|_| "java_version");
+    }
+    let missing = places.iter().find(|(_, place)| place.is_none());
+    let relative = |place: &Option<String>| place.as_ref().is_some_and(|path| !Path::new(path).is_absolute());
+    missing.or_else(|| places.iter().find(|(_, place)| relative(place))).map(|(word, _)| *word)
 }
 
 /// How the stages after `plan` ended: `ok`, the stage and the reason.
@@ -585,6 +652,45 @@ fn run_job_recorded(
     (end, written)
 }
 
+/// The runtime the plan names. For a file of the second form the plan's places are needed, and its work folder is made
+/// (its parent must be there) and made a real path; a file of the first form names its own places, and the plan's are
+/// not looked at. Err is a fixed sentence.
+fn job_runtime(plan: &JobPlan) -> Result<Runtime, String> {
+    let file = read_runtime_file(&plan.runtime)?;
+    if file.layout == Layout::V1 {
+        return file.with(None);
+    }
+    let (Some(launcher), Some(java_home), Some(menu_work)) = (&plan.launcher, &plan.java_home, &plan.menu_work) else {
+        return Err(PLAN_UNFIT.to_string());
+    };
+    let work = make_menu_work(Path::new(menu_work))?;
+    file.with(Some(&Places { launcher: PathBuf::from(launcher), work, java_home: PathBuf::from(java_home) }))
+}
+
+/// Makes the one folder `path` when nothing is there, and gives its real path. A link or a file of that name is
+/// refused.
+fn make_menu_work(path: &Path) -> Result<PathBuf, &'static str> {
+    match fs::create_dir(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && real_folder(path) => {}
+        Err(_) => return Err(MENU_WORK_UNMADE),
+    }
+    real_path(path).map_err(|_| MENU_WORK_UNMADE)
+}
+
+/// The set-up of a runtime of the second form (MR3-R11). Err is the end record's reason.
+fn set_up(ctx: &ToolCtx, rt: &Runtime) -> Result<(), String> {
+    let cancel = || ctx.cancel.is_cancelled();
+    match ask_setup(&rt.launcher, &rt.work, ctx.guard, &cancel, Waits::of(rt).busy_pause) {
+        SetupEnd::Ok => Ok(()),
+        SetupEnd::Busy => Err(LAUNCHER_BUSY.to_string()),
+        SetupEnd::Failed { call, error } => {
+            Err(format!("the container profile could not be made (call={call} error={error})"))
+        }
+        SetupEnd::NoAnswer => Err(LAUNCHER_SILENT.to_string()),
+    }
+}
+
 /// The stages from `runtime` on. The disc tree, once made, is removed whatever the end; a tree that cannot be removed
 /// adds a line and changes nothing of the end.
 fn work(
@@ -595,25 +701,38 @@ fn work(
     now_unix: u64,
     on_line: &mut dyn FnMut(&str),
 ) -> Outcome {
-    let rt = match read_runtime(&plan.runtime) {
+    let rt = match job_runtime(plan) {
         Ok(rt) => rt,
         Err(reason) => return (false, "runtime", reason),
     };
-    if inside(&plan.home, &rt.root) {
+    // In the first form the two are the one root.
+    let roots = [&rt.work, &rt.programs];
+    if roots.iter().any(|root| inside(&plan.home, root)) {
         return failed("runtime", HOME_INSIDE_ROOT);
     }
-    if inside(&rt.root, &plan.home) {
+    if roots.iter().any(|root| inside(root, &plan.home)) {
         return failed("runtime", ROOT_INSIDE_HOME);
     }
     if inside(&plan.job_dir, &plan.home) {
         return failed("runtime", JOB_INSIDE_HOME);
     }
     // Under the lock, with the root known: what earlier jobs of this HOME left.
-    prune_but(&plan.home, &rt.root, plan.keep_days, now_unix, Some(&plan.job), on_line);
+    prune_but(&plan.home, &rt.work, plan.keep_days, now_unix, Some(&plan.job), on_line);
+    remove_kept(&rt);
     if check_files(&rt).is_err() {
         return failed("runtime", RUNTIME_CHANGED);
     }
-    let tree = rt.root.join(DISCS_DIR).join(&plan.job);
+    if rt.layout == Layout::V2 {
+        if let Err(reason) = set_up(ctx, &rt) {
+            return (false, "set-up", reason);
+        }
+    }
+    let tree = rt.work.join(DISCS_DIR).join(&plan.job);
+    // The work folder of the second form is the runner's own, so the folder of its disc trees is made here. A failure
+    // shows as the tree's own refusal.
+    if rt.layout == Layout::V2 {
+        let _ = fs::create_dir(rt.work.join(DISCS_DIR));
+    }
     if let Err(reason) = make_tree(&plan.job_dir, &tree) {
         return (false, "tree", reason);
     }
@@ -637,17 +756,23 @@ fn with_tree(
         Ok(sig) => sig,
         Err(reason) => return (false, "tree", reason),
     };
-    if !first_session(ctx, plan, rt, first) {
-        return failed("first-session", NO_FIRST_SESSION);
+    if let Err(reason) = first_session(ctx, plan, rt, first) {
+        return (false, "first-session", reason);
     }
     let (env, left_out) = named_env(&plan.env, get_env);
     if !left_out.is_empty() {
         on_line(&format!("JOB variables-left-out={}", left_out.len()));
     }
     let run = run_folder(&plan.home, &plan.job);
+    // The places the job's runtime was read with; a runtime of the first form has none.
+    let places = rt.java_home.clone().map(|java_home| {
+        Places { launcher: rt.launcher.clone(), work: rt.work.clone(), java_home }
+    });
     let run_plan = RunPlan {
         run: &run,
         runtime: &plan.runtime,
+        places: places.as_ref(),
+        java_version: places.as_ref().and(plan.java_version.as_deref()),
         disc: &plan.job,
         job: &plan.job,
         slug: &plan.job,
@@ -666,9 +791,10 @@ fn with_tree(
     (end.ok, end.stage, end.reason)
 }
 
-/// Plays the first session `<job>.first/s1` (SC-13): true when it ran and left no process. Its job folder below
-/// `ROOT/run` is removed afterwards, whatever its end.
-fn first_session(ctx: &ToolCtx, plan: &JobPlan, rt: &Runtime, first: &str) -> bool {
+/// Plays the first session `<job>.first/s1` (SC-13): Ok when it ran and left no process. Its job folder below
+/// `ROOT/run` is removed afterwards, whatever its end. Err is the end record's reason, which for a runtime of the
+/// second form holds what the launcher's line says went wrong, or the refusal's words when the session was refused.
+fn first_session(ctx: &ToolCtx, plan: &JobPlan, rt: &Runtime, first: &str) -> Result<(), String> {
     let session = format!("{first}/{FIRST_SESSION}");
     let req = SessionRequest {
         disc: &plan.job,
@@ -679,9 +805,19 @@ fn first_session(ctx: &ToolCtx, plan: &JobPlan, rt: &Runtime, first: &str) -> bo
         pictures: Pictures::Drop,
     };
     let cancel = || ctx.cancel.is_cancelled();
-    let played = run_session(rt, ctx.guard, &cancel, &req).is_ok_and(|end| end.ran && end.left == 0);
-    remove_real_folder(&rt.root.join(SESSIONS_DIR).join(first));
-    played
+    let played = run_session(rt, ctx.guard, &cancel, &req);
+    remove_real_folder(&rt.work.join(SESSIONS_DIR).join(first));
+    if played.as_ref().is_ok_and(|end| end.ran && end.left == 0) {
+        return Ok(());
+    }
+    if rt.layout == Layout::V1 {
+        return Err(NO_FIRST_SESSION.to_string());
+    }
+    let detail = match played {
+        Ok(end) => end.line.map_or_else(|| "no line".to_string(), |line| line.detail()),
+        Err(refused) => refusal_words(refused),
+    };
+    Err(format!("{NO_FIRST_SESSION} ({detail})"))
 }
 
 /// A host with the system clock only: the run needs the time and nothing else of a host.
@@ -836,7 +972,7 @@ mod tests {
     fn a_plan_or_end_that_is_not_of_its_form_is_refused_with_its_sentence() {
         assert_eq!(JobPlan::from_json(b"not json"), Err(PLAN_NOT_FORM.to_string()));
         assert_eq!(JobPlan::from_json(br#"{"form": "another"}"#), Err(PLAN_OTHER_FORM.to_string()));
-        assert_eq!(JobPlan::from_json(br#"{"form": "lazymkv menu agent job v1"}"#), Err(PLAN_NOT_FORM.to_string()));
+        assert_eq!(JobPlan::from_json(br#"{"form": "lazymkv menu agent job v2"}"#), Err(PLAN_NOT_FORM.to_string()));
         let end = JobEnd { ok: true, stage: "finish".to_string(), reason: "done".to_string(), seconds: 9 };
         let mut value: Value = serde_json::from_slice(&end.to_json()).unwrap();
         value["stage"] = json!("somewhere");
@@ -875,5 +1011,155 @@ mod tests {
             assert!(!marked(&scratch.0.join("j3"), "j3"), "a link is no mark");
         }
         assert!(inside(&folder, &scratch.0) && inside(&scratch.0, &scratch.0) && !inside(&scratch.0, &folder));
+    }
+
+    #[test]
+    fn the_kept_copies_are_removed_for_a_runtime_of_the_second_form_alone() {
+        use crate::testutil::{link_dir, runtime_at};
+        use lazymkv_core::testsupport::{Scratch, ScratchExt};
+        let scratch = Scratch::new("job-kept");
+        let runtime = |layout, work: &str| runtime_at(layout, scratch.0.join(work));
+        scratch.write("w1/kept/j1+a+e001/log.txt", "log");
+        remove_kept(&runtime(Layout::V1, "w1"));
+        assert!(scratch.0.join("w1/kept/j1+a+e001/log.txt").is_file());
+        fs::create_dir_all(scratch.0.join("w2")).unwrap();
+        if link_dir(&scratch.0.join("w1/kept"), &scratch.0.join("w2/kept")) {
+            remove_kept(&runtime(Layout::V2, "w2"));
+            assert!(scratch.0.join("w1/kept/j1+a+e001/log.txt").is_file(), "a link is not followed");
+        }
+        remove_kept(&runtime(Layout::V2, "w1"));
+        assert!(!scratch.0.join("w1/kept").exists());
+    }
+    #[test]
+    fn the_kept_copies_wait_for_the_session_lock_and_stay_without_it() {
+        use crate::testutil::runtime_at;
+        use lazymkv_core::testsupport::{Scratch, ScratchExt};
+        let scratch = Scratch::new("job-kept-lock");
+        let kept = |work: &str| scratch.0.join(work).join("kept/j1+a+e001/log.txt");
+        scratch.write("w1/kept/j1+a+e001/log.txt", "log");
+        let held = take_session_lock(&scratch.0.join("w1/run")).unwrap();
+        std::thread::scope(|scope| {
+            let cleaning = scope.spawn(|| remove_kept(&runtime_at(Layout::V2, scratch.0.join("w1"))));
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(kept("w1").is_file(), "another session may be making its copy");
+            drop(held);
+            cleaning.join().unwrap();
+        });
+        assert!(!scratch.0.join("w1/kept").exists());
+        // The lock cannot be taken: a file stands where the sessions' folder would be.
+        scratch.write("w2/kept/j1+a+e001/log.txt", "log");
+        scratch.write("w2/run", "a file");
+        remove_kept(&runtime_at(Layout::V2, scratch.0.join("w2")));
+        assert!(kept("w2").is_file());
+    }
+
+    /// A made-up plan that passes every check made before anything is written; its files are this test program.
+    fn good_plan(home: &Path) -> JobPlan {
+        let file = std::env::current_exe().unwrap();
+        let command = vec![file.to_string_lossy().into_owned(), "{brief}".to_string()];
+        let value = json!({"region": "A", "country": "us", "menu_lang": "eng", "audio_lang": "eng", "pg_lang": "eng"});
+        JobPlan {
+            job: "j1".to_string(),
+            job_dir: home.join("a job"),
+            home: home.join("home"),
+            runtime: home.join("runtime.json"),
+            disc_id_sha1: "0".repeat(40),
+            date: "2026-12-16".to_string(),
+            commands: AgentCommands { explorer: command, checker: None, reader: None },
+            env: Vec::new(),
+            menu: file.clone(),
+            worker: file,
+            keep_days: 7,
+            profile: Profile::from_value(&value).unwrap(),
+            launcher: None,
+            java_home: None,
+            java_version: None,
+            menu_work: None,
+        }
+    }
+
+    /// `good_plan` with the three places and Java's version.
+    fn placed_plan(home: &Path) -> JobPlan {
+        let text = |name: &str| Some(home.join(name).to_string_lossy().into_owned());
+        JobPlan {
+            launcher: text("launch"),
+            java_home: text("java"),
+            java_version: Some("1.8.0_471".to_string()),
+            menu_work: text("menu-work"),
+            ..good_plan(home)
+        }
+    }
+
+    #[test]
+    fn the_plan_file_round_trips() {
+        let scratch = lazymkv_core::testsupport::Scratch::new("job-plan-v2");
+        for plan in [placed_plan(&scratch.0), good_plan(&scratch.0)] {
+            assert_eq!(JobPlan::from_json(&plan.to_json()), Ok(plan.clone()));
+            let value: Value = serde_json::from_slice(&plan.to_json()).unwrap();
+            assert_eq!(value["form"], "lazymkv menu agent job v2");
+            for key in ["launcher", "java_home", "java_version", "menu_work"] {
+                assert!(value.get(key).is_some_and(|value| value.is_null() || value.is_string()), "{key}");
+            }
+            let mut wrong = value.clone();
+            wrong["menu_work"] = json!(1);
+            assert_eq!(JobPlan::from_json(wrong.to_string().as_bytes()), Err(PLAN_NOT_FORM.to_string()));
+        }
+    }
+
+    #[test]
+    fn a_plan_of_the_first_form_is_refused_as_another_form() {
+        let scratch = lazymkv_core::testsupport::Scratch::new("job-plan-v1");
+        let mut value: Value = serde_json::from_slice(&good_plan(&scratch.0).to_json()).unwrap();
+        for key in ["launcher", "java_home", "java_version", "menu_work"] {
+            value.as_object_mut().unwrap().remove(key);
+        }
+        value["form"] = json!("lazymkv menu agent job v1");
+        let bytes = value.to_string();
+        assert_eq!(JobPlan::from_json(bytes.as_bytes()), Err("the job plan is of another form".to_string()));
+        let file = scratch.0.join("plan.json");
+        fs::write(&file, bytes).unwrap();
+        let args = ["job".to_string(), file.to_string_lossy().into_owned()];
+        assert_eq!(run_program(&args, false), 15);
+    }
+
+    #[test]
+    fn a_plan_with_one_place_but_not_all_is_refused() {
+        let scratch = lazymkv_core::testsupport::Scratch::new("job-plan-places");
+        let all = placed_plan(&scratch.0);
+        let relative = || Some("a relative path".to_string());
+        let cases = [
+            ("launcher", JobPlan { launcher: None, ..all.clone() }),
+            ("java_home", JobPlan { java_home: None, ..all.clone() }),
+            ("menu_work", JobPlan { menu_work: None, ..all.clone() }),
+            ("launcher", JobPlan { launcher: relative(), ..all.clone() }),
+            ("java_home", JobPlan { java_home: relative(), ..all.clone() }),
+            ("menu_work", JobPlan { menu_work: relative(), ..all.clone() }),
+            ("java_version", JobPlan { java_version: Some("1.8".to_string()), ..good_plan(&scratch.0) }),
+        ];
+        for (word, plan) in cases {
+            let mut lines = Vec::new();
+            let (end, written) =
+                run_job_here(&plan, CancelToken::default(), false, &mut |line| lines.push(line.to_string()));
+            assert_eq!((end.stage.as_str(), end.reason.as_str(), written), ("plan", PLAN_REFUSED, false), "{word}");
+            assert_eq!(lines, [format!("JOB plan refused: {word}")]);
+            assert!(!plan.home.exists(), "{word}");
+        }
+        // The version may be left out when the places are there.
+        assert_eq!(plan_refusal(&JobPlan { java_version: None, ..all }), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_session_lock_is_not_made_through_a_link_named_run() {
+        use crate::testutil::{link_dir, runtime_at};
+        use lazymkv_core::testsupport::{Scratch, ScratchExt};
+        let scratch = Scratch::new("job-kept-run-link");
+        scratch.write("work/kept/j1+a+e001/log.txt", "log");
+        fs::create_dir_all(scratch.0.join("elsewhere")).unwrap();
+        if link_dir(&scratch.0.join("elsewhere"), &scratch.0.join("work/run")) {
+            remove_kept(&runtime_at(Layout::V2, scratch.0.join("work")));
+            assert_eq!(fs::read_dir(scratch.0.join("elsewhere")).unwrap().count(), 0, "nothing was made there");
+            assert!(scratch.0.join("work/kept/j1+a+e001/log.txt").is_file(), "the copies stay");
+        }
     }
 }

@@ -251,8 +251,8 @@ fn hiding_options(mutex: &str, pipe: &str) -> (NativeOptions, Arc<std::sync::ato
     (options, hidden)
 }
 
-/// OR-10: `--no-window` hides the console window before anything else, so even the elevation refusal comes after it,
-/// and the refusal still reaches standard error with exit 1.
+/// OR-10: `--no-window` hides the console window right after the arguments are read, so even the elevation refusal
+/// comes after it, and the refusal still reaches standard error with exit 1.
 #[test]
 fn no_window_hides_the_console_first_even_for_a_refusal() {
     let (mutex, pipe, data) = names("native-hide");

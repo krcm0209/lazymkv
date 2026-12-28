@@ -18,7 +18,7 @@ use lazymkv_dev::cmd::decide::{decide_doc, read_decide_inputs, rec_folder};
 use lazymkv_dev::cmd::plan::PlanOptions;
 use lazymkv_dev::evidence::Ctx;
 use lazymkv_dev::pyjson::{dumps, Style};
-use lazymkv_engine::testkit::{ci_factor, Harness};
+use lazymkv_engine::testkit::{ci_factor, patient_limits, Harness};
 use lazymkv_platform::Reach;
 use lazymkv_tools::Limits;
 use serde_json::json;
@@ -215,15 +215,7 @@ fn a_restart_after_a_late_answer_decides_with_the_refreshed_identity() {
 /// remux stand-in that hangs without a progress line on purpose is never ended by T35-R10's rule while a test holds a
 /// job in Remuxing. The limits are the harness's own and hold across every later restart.
 fn hang_without_the_stall_rule(h: &Harness) {
-    h.set_limits(Limits {
-        header: Duration::from_secs(10),
-        scan: Duration::from_secs(10),
-        exit_wait: Duration::from_secs(10),
-        after_kill: Duration::from_millis(50),
-        stall: Duration::from_secs(10),
-        no_line: Duration::from_secs(600),
-        read_error_rate: 20,
-    });
+    h.set_limits(Limits { no_line: Duration::from_secs(600), ..patient_limits() });
     h.restart();
 }
 
@@ -1567,17 +1559,8 @@ fn a_restart_in_the_second_titles_remux_files_both_editions() {
 #[test]
 fn a_restart_starts_with_no_job_struggling() {
     let h = harness(&[DISC, "movie-direct-hang"], settings());
-    let limits = |stall| Limits {
-        header: Duration::from_secs(10),
-        scan: Duration::from_secs(10),
-        exit_wait: Duration::from_secs(10),
-        after_kill: Duration::from_millis(50),
-        stall,
-        no_line: Duration::from_secs(10),
-        read_error_rate: 20,
-    };
     // The hanging rip makes no progress, so a 100 ms stall marks it at once.
-    h.set_limits(limits(Duration::from_millis(100)));
+    h.set_limits(Limits { stall: Duration::from_millis(100), ..patient_limits() });
     h.restart();
     let mut c = Client::open(&h);
     c.snapshot();
@@ -1591,7 +1574,7 @@ fn a_restart_starts_with_no_job_struggling() {
     };
     drop(c);
     // The rip that runs again after the restart is not marked within this test.
-    h.set_limits(limits(Duration::from_secs(10)));
+    h.set_limits(patient_limits());
     h.restart();
     let mut c = Client::open(&h);
     let snapshot = c.snapshot();

@@ -12,6 +12,9 @@ pub mod stale;
 pub(crate) mod testutil;
 
 use evidence::Ctx;
+/// The real path of a folder as the launcher of the menu runtime wants it spelled, for lazymkvctl's `menu-remove`,
+/// which does not depend on lazymkv-tools.
+pub use lazymkv_tools::menu_run::places::real_path;
 use lazymkv_core::recording::py_repr_str;
 use std::io::Write;
 
@@ -47,6 +50,9 @@ pub const COMMANDS: &[(&str, Command, &str)] = &[
     ("compare-job", cmd::compare_job::run as Command, "<job folder> --plan FILE [--decide KEY=FILE ...] [--plan-and-audio]"),
     ("sheet", cmd::sheet::run as Command, "<job folder> [--text DIR (one title's reading: a job with one title)] [--held] [--all]"),
     ("episode-order", cmd::episode_order::run as Command, "<dir>"),
+    ("episode-replay", cmd::episode_replay::run as Command, "<dir>"),
+    ("guards", cmd::guards::run as Command, cmd::guards::SYNOPSIS),
+    ("play-count", cmd::play_count::run as Command, "--maps DIR [--maps DIR ...] --scans DIR [--scans DIR ...]"),
     #[cfg(feature = "ocr-trial")]
     ("ocr-trial", cmd::ocr_trial::run as Command, cmd::ocr_trial::SYNOPSIS),
 ];
