@@ -9,7 +9,7 @@ TMDb by its film's name.
 **Architecture:** One change in `crates/core/src/lookup/name.rs`: `clean`, `tagged` and `is_generic` read the name's
 tokens without a trailing format phrase. The search and the plausibility follow by themselves. One small change in
 `crates/clients/src/chain.rs` drops a waiting search that no round would ask again (PU14-R7). Part B, the two
-suggestions on the sheet, is designed here and waits for the owner's answers.
+suggestions on the sheet, has a plan of its own.
 
 **Tech Stack:** Rust, `lazymkv-core` only, no new crate.
 
@@ -138,31 +138,7 @@ Each has its test in Task 1.
 
 ---
 
-## Part B, the two suggestions (waits for the owner)
+## Part B, the two suggestions
 
-What it would do. When a disc's name and TheDiscDB leave no film or show, TMDb is asked once more, by the volume label.
-What comes back is only listed on the review sheet, marked as found by the label. The identity stays unknown, so the job
-is held, and the owner types the number of the right one as today.
-
-What the public data says, on 2782 scans of shows (that data holds no film):
-
-| What is compared with the show's title | Scans it finds |
-|---|---|
-| The disc's name, as today | 1601 |
-| The volume label, where the name finds nothing | 272 more |
-| Accents and "&" evened out, where both find nothing | 1 more |
-
-The label helps because a disc's name often holds more than the title (`Example Show: Season Three (Disc 2)`), while its
-label is short (`EXAMPLE_SHOW_S3D2`). One of the three names with a phrase needs it too: the film's name is followed by
-the name of its cut in brackets, which the cleaning of part A leaves.
-
-Two choices for the owner:
-
-- **B1. Build the label's search?** It is one more request to TMDb for a disc nothing else names, and it sends the
-  volume label, which is sent today only for a disc without a name of its own. Recommended: yes.
-- **B2. Even out accents and "&"?** Recommended: only for the order of the list, with no request of its own. A result
-  that equals the name once both are evened out is listed first. It costs a few lines and finds almost nothing more.
-
-If both are answered as recommended, part B gets its own plan and pull request, because it changes the lookup round, the
-saved answers, a restart's reading of them, the six-month refetch and the sheet (`crates/clients`, `crates/engine`,
-`crates/core/src/review_doc.rs`), which other sessions are close to today.
+The owner answered both questions on 2026-12-27 as recommended: search the label as a suggestion on the sheet, and even
+out accents and "&" only to order that list. The plan is `2026-12-27-label-search-suggestions.md`.

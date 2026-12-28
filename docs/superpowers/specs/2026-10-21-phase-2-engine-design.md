@@ -414,7 +414,7 @@ A plan whose title confidence is below `auto_threshold` chooses Copy mode (spec 
 
 `makemkvcon64 -r --messages=-stdout --progress=-same [--debug] --minlength=<minlength_s> --cache=<cache_mb> --profile=<job profile> mkv disc:N <index> <staging>\<job id>\rip\<title key>\`
 
-The line reducer runs spec 6.2 step 6's index guard before the saving message. On a mismatch the engine kills the process tree, waits 10 s, scans again with the job's flags, saved as `rescan-<n>.txt`, maps the planned title to its new index by source file, segment map and duration, and retries as that step says; a third mismatch fails the title as `Unknown`.
+The line reducer runs spec 6.2 step 6's index guard before the saving message. On a mismatch the engine kills the process tree, waits 10 s, scans again with the job's flags, saved as `rescan-<n>.txt`, maps the planned title to its new index by source file, segment map and duration, and retries as that step says; a third mismatch fails the title as `Unknown`. Before each new run the stopped run's output is renamed to `rip-stopped-<n>.txt` (part 7.1; added 2026-12-27, F14 of `docs/phase4/acceptance.md`).
 
 A title succeeded when a success summary reports one title, none of `5003`, `5004` or `5037` appeared, and the folder holds exactly one `.mkv` (spec 9.4); the engine then feeds `TitleRipped`. A failed title is classed with `core::job::classify_title_failure`, using only what is known when the process exits: `ShareConnector`'s reachability and free space for staging, and whether `2019` and `2003` appeared. A licence message during a rip is fed as `LicenceMessage`. Every other failure is `Unknown`, including `DriveIncapable`, `NeedsNetwork` and `NeedsMakeMkvUpdate`, whose messages are not yet captured (spec 10.2); this is the reading of PIPE-1-interim and PIPE-3. A removed disc kills the running call, the engine feeds `MediaRemoved`, and the killed call's result is dropped (R-A7); reinsertion routes `MediaArrived` to the job (part 5.4), which rips the title again.
 
@@ -575,6 +575,7 @@ The job folder `%ProgramData%\lazymkv\jobs\<job id>\` is a recording in phase 0'
     subs-ocr\summary.json  subs-ocr\sub-<n>.frames.json
     remux-mkvmerge.txt
     decide.json  partial-mkvmerge.json  attempt-<n>\  streamhash.txt (setting off)      new in phase 2
+    rip-stopped-<n>.txt  extract-stopped-<n>.txt   (each with its run files)            new in phase 4
 ```
 
 **Phase 0 files the job folder reproduces**, each with phase 0's name and shape, as `core::recording::files` and the dev readers know them:
@@ -626,6 +627,7 @@ The job folder `%ProgramData%\lazymkv\jobs\<job id>\` is a recording in phase 0'
 | `<title key>\decide.json` | The document `lazymkv-dev decide` prints for the label [EVID-10], rendered by `dev`'s pure renderer from the `DecideInputs` value the engine built in memory from what it measured (R-B1, K5), with two extra keys, the audio content rule's version and lazymkv's version; the settings in force are in its plan section |
 | `<title key>\partial-mkvmerge.json` | `mkvmerge -J` of the partial final file (spec 6.4 step 14) |
 | `<title key>\attempt-<n>\` | The files of an earlier attempt at the title, such as the first rip before a re-rip after a failed verification, moved aside so that the files directly under `<title key>\` always describe the attempt the job kept |
+| `<title key>\rip-stopped-<n>.txt`, `<title key>\extract-stopped-<n>.txt` | Added 2026-12-27 (F14 of `docs/phase4/acceptance.md`). MakeMKV's output of a run the index guard stopped and another run followed, numbered from 1. `rip.txt` and `extract.txt` are always the last run's, so their readers are unchanged; after a third mismatch `rip.txt` is the third stopped run's |
 | `<title key>\streamhash.txt` | Written only while `keep_tuning_evidence` is off, or (empty) for a title with no audio stream (amended by the review of pull request 16, T5-R66): the second copy of the packet MD5s from step 10a's pass without decoding |
 
 `decide.json` holds only what `decide` prints. The notes the engine records on the job itself, such as `tuning_evidence_pending` and a `RecordNote` action's `label_rule_unavailable`, live in `state.json`, so part 12.7's comparison needs no exception for them (designer's call; no builder call).

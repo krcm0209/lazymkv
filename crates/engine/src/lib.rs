@@ -36,6 +36,8 @@ mod review_build;
 mod review_store;
 /// Room made from filed jobs' rips before a job waits for space (design part 9.5; T35-R21 to T35-R25). Def: T35-13.
 mod room;
+/// The `score` request's worker, which counts the job histories off the owner thread (PU-7). Def: LF-T8.
+mod score;
 mod selftest;
 mod selftest_menu;
 mod space;

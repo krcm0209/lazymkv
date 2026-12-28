@@ -414,6 +414,7 @@ SINFO:0,3,6,0,"PGS"
     use lazymkv_core::decision::{Confidences, Disposition, FileDecision};
     use lazymkv_core::disc::Disc;
     use lazymkv_core::job::{Held, State};
+    use lazymkv_core::keep::Answers;
     use lazymkv_core::lang::wanted_languages;
     use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
     use lazymkv_core::lookup::{Identity, IdentityStep, Kind, RuntimeFacts};
@@ -446,6 +447,7 @@ SINFO:0,3,6,0,"PGS"
             name: "English".to_string(),
             forced: false,
             hearing_impaired: false,
+            commentary: false,
             default: false,
             events: Some(100),
             closed_captions: false,
@@ -475,6 +477,7 @@ SINFO:0,3,6,0,"PGS"
                 name: "Dolby Digital 2.0".to_string(),
                 default: true,
                 original: true,
+                kind: None,
             }],
             dropped: vec![],
             reference: Some(1),
@@ -499,7 +502,8 @@ SINFO:0,3,6,0,"PGS"
             notes: Vec::<Noted>::new(),
             reviews: vec![ReviewReason::SubtitleAmbiguous],
         };
-        let layout = layout(scan, &audio, &subtitles);
+        let answers = Answers::before_choices(&Settings::default());
+        let layout = layout(scan, &wanted_languages(Some("en")), &audio, &subtitles, &answers);
         FileDecision {
             title_key: KEY.to_string(),
             audio,

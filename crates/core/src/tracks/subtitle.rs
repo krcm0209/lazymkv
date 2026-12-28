@@ -4,13 +4,15 @@
 //! they make) and "Dialogue group" (its picks, in the spec's order). Task 10 adds "Regular and SDH", "Commentary or
 //! trivia", "Forced", "Other tracks", the confidence table and "Text" to this file. The event start times arrive in
 //! `SubtitleFacts`: Task 12's `verify::subtitle_events` counts them from a recording with `subtitle::align::events`,
-//! phase 2 from the file being decided; nothing here reads a file (spec 4.2, RP19). Written from the spec (RP20); used
-//! by Tasks 10, 13, 16 and 18.
+//! phase 2 from the file being decided; nothing here reads a file (spec 4.2, RP19). The user's answers then say which
+//! tracks stay, in every chosen language (the what-to-keep design, parts 5.2 and 9.2 to 9.4); `SubtitleDrop::choice`
+//! names the choice behind each reason. Written from the spec (RP20); used by Tasks 10, 13, 16 and 18.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::codec::Family;
 use crate::disc::{Flags, Stream, StreamKind, Title};
+use crate::keep::{Governs, Key};
 use crate::lang::{is_english, is_no_language, norm_lang};
 use crate::lookup::discdb::DiscDbTitle;
 use crate::lookup::DescriptionKind;
@@ -19,7 +21,7 @@ use crate::settings::Settings;
 use crate::subtitle::align::aligned;
 use crate::subtitle::text::Decision;
 
-/// The roles of a kept English subtitle track (spec 8.7 "Regular and SDH" and "Forced", 8.10's order), defined in
+/// The roles of a kept subtitle track (spec 8.7 "Regular and SDH" and "Forced", 8.10's order), defined in
 /// `tracks` by Task 1 for the review overrides and re-exported here beside the rule that assigns them.
 pub use crate::tracks::SubtitleRole;
 
@@ -53,12 +55,14 @@ pub struct SubtitleFacts<'a> {
     pub unread: BTreeMap<u32, String>,
 }
 
-/// Why a subtitle stream was dropped (spec 8.7, and the overrides of spec 5 and 11). Serialised as `{"why": "<snake
-/// case>"}`. Spec 8.7.
+/// Why a subtitle stream was dropped (spec 8.7, and the overrides of spec 5 and 11), then the three reasons of the
+/// what-to-keep design (part 5.2). Serialised as `{"why": "<snake case>"}`. `choice` names the choice behind it. Spec
+/// 8.7.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case", tag = "why")]
 pub enum SubtitleDrop {
-    /// A stream in another language (8.7's first sentence), forced-only streams of that language included.
+    /// A stream in a language that is not chosen (8.7's first sentence), forced-only streams of that language included;
+    /// every stream when no subtitles are wanted.
     OtherLanguage,
     /// A derived forced-only stream that turned out empty: MakeMKV removed it (`MSG:4047`) or it has no events.
     DerivedForcedOnlyEmpty,
@@ -81,10 +85,42 @@ pub enum SubtitleDrop {
     /// A counted stream with no events that 8.7 keeps in no role: MakeMKV removed it as empty (`MSG:4047`), or 6.4 step 10
     /// measured nothing for it (two or more English streams and no evidence). Task 10.
     NoEvents,
-    /// A remembered decision dropped it (spec 5).
+    /// A remembered decision dropped it (spec 5); in the rules from before the choices also one that marks it as
+    /// commentary (`SaidCommentary`).
     Remembered,
-    /// The owner's review dropped it (spec 11 "Override tracks").
+    /// The owner's review dropped it (spec 11 "Override tracks"); in the rules from before the choices also when it
+    /// marks it as commentary (`SaidCommentary`).
     Reviewed,
+    /// An ordinary track or one for the deaf, where the language has both and one kind is kept (`subtitles_for_deaf`).
+    NotThatKind,
+    /// A track for the parts in another language, while those are left out (`foreign_parts`).
+    PartsOnly,
+    /// The user said that it is a commentary, and special subtitles are left out.
+    SaidCommentary,
+}
+
+impl SubtitleDrop {
+    /// The user's choices behind this reason, or why it is no matter of taste. The what-to-keep design, part 5.2.
+    pub fn choice(&self) -> Governs {
+        match self {
+            SubtitleDrop::OtherLanguage => Governs::Choice(&[Key::SubtitleLanguages]),
+            SubtitleDrop::DirectorsComments | SubtitleDrop::OutsideDialogueGroup | SubtitleDrop::SaidCommentary => {
+                Governs::Choice(&[Key::SpecialSubtitles])
+            }
+            SubtitleDrop::DerivedForcedOnlyUnused
+            | SubtitleDrop::Partial
+            | SubtitleDrop::ExtraDialogueTrack
+            | SubtitleDrop::ExtraForced
+            | SubtitleDrop::ClosedCaptionsUnused => Governs::Choice(&[Key::FurtherSubtitles]),
+            SubtitleDrop::DerivedForcedOnlyEmpty | SubtitleDrop::NoEvents => {
+                Governs::Fact("no subtitles were found in the track")
+            }
+            SubtitleDrop::Remembered => Governs::Fact("the user's word for this very disc, from an earlier rip of it"),
+            SubtitleDrop::Reviewed => Governs::Fact("the user's word for this very disc, from its review"),
+            SubtitleDrop::NotThatKind => Governs::Choice(&[Key::SubtitlesForDeaf]),
+            SubtitleDrop::PartsOnly => Governs::Choice(&[Key::ForeignParts]),
+        }
+    }
 }
 
 /// Spec 8.7's three alignment bands: Same when the larger aligned share is at least `subs_same_min`, Different when it is
@@ -370,6 +406,7 @@ fn only_group(groups: &[Vec<u32>], holds: impl Fn(u32) -> bool) -> Option<usize>
     }
 }
 
+pub(crate) use roles::{language_of, place_of};
 pub use roles::{
     confidence, decide_subtitles, text_disagreements, unread_detail, SubtitleCase, SubtitleDecision, SubtitleTrack,
     SUBTITLE_ALIGNMENT_CONFIDENCE, SUBTITLE_AMBIGUOUS_CONFIDENCE, SUBTITLE_FLAGS_CONFIDENCE, SUBTITLE_ONE_FULL_CONFIDENCE,
@@ -379,25 +416,30 @@ mod roles {
     //! Spec 8.7 from "Regular and SDH" to the confidence table, and 8.7 "Text" (D20, D23, section 17 row 14's
     //! fallback): the roles of the kept English subtitle tracks, the forced track, the drops of every other subtitle
     //! stream, the confidence of the subtitle decision and the reviews the text rule adds; then the remembered and
-    //! review overrides of spec 5 and 11. Built on the evidence half of this file (8.7 "Set aside first" to "Dialogue
+    //! review overrides of spec 5 and 11. Before the overrides stand the parts of the what-to-keep design: the tracks
+    //! of the other chosen languages by their marks (`by_marks`), what the answers keep (`by_answers`) and which doubts
+    //! are asked about (`treated_alike`). Built on the evidence half of this file (8.7 "Set aside first" to "Dialogue
     //! group": `set_aside`, `is_full`, `band`, `alignment_groups`, `dialogue_group`). A private module with its own
     //! `use` lines, so that its names never meet those of the evidence half; the `pub use` line above it re-exports its
     //! public items as `tracks::subtitle::*`. Written from the spec (RP20). Used by Tasks 11, 13, 16 and 18.
 
     use std::collections::{BTreeMap, BTreeSet};
 
+    use crate::codec::Family;
     use crate::disc::{Flags, StreamKind, Title};
+    use crate::keep::{Answers, DeafSubtitles, Key, Languages, SubtitleLanguages};
+    use crate::lang::{is_no_language, Wanted};
     use crate::lookup::{DescriptionKind, REMEMBERED_CONFIDENCE};
     use crate::remembered::{apply_subtitles, SubtitleOverride};
-    use crate::review::{sorted_unique, Note, Noted, ReviewReason};
+    use crate::review::{Note, Noted, ReviewReason};
     use crate::settings::Settings;
-    use crate::subtitle::text::{Decision, Role};
+    use crate::subtitle::text::{Decision, Role, COMMENTARY_NOTE};
     use crate::tracks::audio::descriptions;
-    use crate::tracks::SubtitleRole;
+    use crate::tracks::{subtitle_name, SubtitleRole};
 
     use super::{
-        alignment_groups, band, dialogue_group, english_or_none, is_full, set_aside, step10_runs, Band, DialoguePick,
-        SubtitleDrop, SubtitleFacts, FORCED_MAX_EVENTS,
+        alignment_groups, band, dialogue_group, directors_comments, english_or_none, is_full, parent_of, set_aside,
+        step10_runs, Band, DialoguePick, SetAside, SubtitleDrop, SubtitleFacts, FORCED_MAX_EVENTS,
     };
 
     // ------------------------------------------------------------------ the confidence table
@@ -421,13 +463,14 @@ mod roles {
     pub enum SubtitleCase {
         /// Row 1: flags or database descriptions decide every track.
         FlagsOrDescriptions,
-        /// Row 1: the title has no English or no-language subtitle stream.
+        /// Row 1: the title has no English or no-language subtitle stream, or English subtitles are not chosen: the
+        /// case speaks of English alone (KP2-R4).
         NoEnglish,
         /// Row 2: exactly one full English track, and the one-stream fallback of section 17 row 14 (b).
         OneFull,
         /// Row 3: alignment decided between two or more full tracks.
         Alignment,
-        /// Row 4: subtitle_ambiguous was raised.
+        /// Row 4: subtitle_ambiguous was raised. A doubt that the answers settle does not count.
         Ambiguous,
     }
 
@@ -484,37 +527,46 @@ mod roles {
     pub struct SubtitleTrack {
         /// The scan's stream number.
         pub stream: u32,
-        /// Forced, regular or SDH (8.10's order).
+        /// What the track is (8.10's order).
         pub role: SubtitleRole,
-        /// `role.name()`: "English (Forced)", "English" or "English (SDH)" (8.7).
+        /// `tracks::subtitle_name`: "English (Forced)", "English" or "English (SDH)" (8.7), "German" and so on. A track
+        /// without a language that 8.7 judges is named as an English one.
         pub name: String,
         /// True for the forced role (8.7 "Flag it forced").
         pub forced: bool,
-        /// True for the SDH role (8.7 "hearing-impaired flag"; the closed-caption stream is SDH by type).
+        /// True for the SDH role (8.7 "hearing-impaired flag"; the closed-caption stream is SDH by type), and for a
+        /// special or a further track that is closed captions.
         pub hearing_impaired: bool,
+        /// Whether a special track is known to be a commentary, which its name then says (KP2-R5). Written only when
+        /// true, so that a decision without it stays as it was.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pub commentary: bool,
         /// Always false in the SubtitleDecision; the file's default subtitle is the Layout's OutputTrack.default (8.10,
         /// `tracks::layout::default_subtitle`).
         pub default: bool,
         /// The stream's event count from 6.4 step 10; None when the step measured nothing for it.
         pub events: Option<usize>,
-        /// True for the DVD closed-caption stream.
+        /// True for the DVD closed-caption stream: the one 8.7 sets aside, and by its type a track that 8.7 does not
+        /// judge, a special or a further one.
         pub closed_captions: bool,
         /// For a forced-only stream, its parent.
         pub parent: Option<u32>,
         /// How this track was decided: "flag", "description", "count", "alignment", "closed_captions", "single",
-        /// "remembered", "reviewed".
+        /// "no_mark" (a track in another language that nothing explains), "remembered", "reviewed".
         pub decided_by: String,
     }
 
     /// One title's subtitle decision. Spec 8.7. Def: T10. Use: T11, T13, T16, T18.
     #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct SubtitleDecision {
-        /// In order forced, regular, SDH (8.10); within one role by stream number.
+        /// In the order of `place_of`, then by stream number: for each language forced, regular, SDH (8.10), and after
+        /// every language the special and the further tracks.
         pub kept: Vec<SubtitleTrack>,
         /// Every subtitle stream that is not kept, with why, by stream number (8.7's first sentence).
         pub dropped: Vec<(u32, SubtitleDrop)>,
         /// Set aside (8.7): derived forced-only streams with their parents, flagged DVD streams, the closed-caption
-        /// stream, the streams TheDiscDB describes as commentary (R6); each with a sentence; by stream number.
+        /// stream, the streams TheDiscDB describes as commentary (R6); each with a sentence; by stream number. Only
+        /// streams that 8.7 judges.
         pub set_aside: Vec<(u32, String)>,
         /// The full English and no-language tracks (8.7 "Events"), in scan order.
         pub full: Vec<u32>,
@@ -541,6 +593,12 @@ mod roles {
         pub reviews: Vec<ReviewReason>,
     }
 
+    /// Whether a verdict of the text rule carries a review of its own, as `text::before_yes` reads one: present and not
+    /// empty.
+    fn unsure(verdict: &Decision) -> bool {
+        verdict.review.as_deref().is_some_and(|review| !review.is_empty())
+    }
+
     /// The streams where the text rule's verdict differs from the decision's, with the text's role and the kept role
     /// (None when the decision drops the stream), in stream order. A stream of `text` is compared when the decision
     /// keeps it or drops it for any reason but another language (an English or no-language stream). SetAside never
@@ -563,8 +621,6 @@ mod roles {
             if matches!(why, Some(SubtitleDrop::OtherLanguage)) {
                 continue;
             }
-            // A review as text::before_yes reads one: present and not empty.
-            let reviewed = verdict.review.as_deref().is_some_and(|review| !review.is_empty());
             let differs = match verdict.role {
                 Role::SetAside => false,
                 // text::decide writes Keep only with its own review: the text asks for a review 8.7 did not raise.
@@ -573,7 +629,7 @@ mod roles {
                 Role::Regular => role != Some(SubtitleRole::Regular),
                 Role::Sdh => role != Some(SubtitleRole::Sdh),
                 Role::Forced => role != Some(SubtitleRole::Forced),
-            } || (verdict.role != Role::SetAside && reviewed);
+            } || (verdict.role != Role::SetAside && unsure(verdict));
             if differs {
                 out.push((stream, verdict.role, role));
             }
@@ -586,7 +642,9 @@ mod roles {
     /// kept role). SetAside never disagrees; Keep, and any verdict carrying the text rule's review, always disagree
     /// (text::before_yes's reading: text::decide writes Keep only with its own review). Streams dropped as another
     /// language's, and streams the decision does not list, are not compared. In stream order. The public form of the
-    /// rule's text check, kept for phase 2's review view. Def: T10. Use: T10.
+    /// rule's text check, kept for phase 2's review view. It fits only a decision made with `Answers::before_choices`:
+    /// under other answers a track can stay or go by the user's choice, which is no word against the text. Def: T10.
+    /// Use: T10.
     pub fn text_disagreements(decision: &SubtitleDecision, text: &BTreeMap<u32, Decision>) -> Vec<u32> {
         let dropped: BTreeMap<u32, SubtitleDrop> = decision.dropped.iter().cloned().collect();
         disagreements(&decision.kept, &dropped, text).into_iter().map(|(stream, _, _)| stream).collect()
@@ -596,13 +654,15 @@ mod roles {
 
     /// How a kept track was decided (`SubtitleTrack.decided_by`): by its flags (a derived forced-only stream, a DVD stream
     /// flagged forced), by TheDiscDB's description, by event counts (the one full track, a separately authored forced
-    /// track), by alignment (two or more full tracks), by the closed-caption type, or as the one English stream.
+    /// track), by alignment (two or more full tracks), by the closed-caption type, as the one English stream, or, in
+    /// another language, because no mark says what it is (KP2-R4).
     const BY_FLAG: &str = "flag";
     const BY_DESCRIPTION: &str = "description";
     const BY_COUNT: &str = "count";
     const BY_ALIGNMENT: &str = "alignment";
     const BY_CLOSED_CAPTIONS: &str = "closed_captions";
     const BY_SINGLE: &str = "single";
+    const BY_NO_MARK: &str = "no_mark";
 
     /// The set-aside sentence of a DVD stream flagged director's comments.
     const DIRECTORS_COMMENTS_LINE: &str = "DVD stream flagged director's comments (flags 1 or 2; 8.7 \"Set aside first\")";
@@ -651,28 +711,420 @@ mod roles {
             .unwrap_or_default()
     }
 
-    /// A kept track with the name and flags of its role (8.7, 8.10).
-    fn track(
-        facts: &SubtitleFacts<'_>,
-        stream: u32,
-        role: SubtitleRole,
-        decided_by: &str,
-        parent: Option<u32>,
-        closed_captions: bool,
-    ) -> SubtitleTrack {
-        SubtitleTrack {
-            stream,
-            role,
-            name: role.name().to_string(),
-            forced: role == SubtitleRole::Forced,
-            hearing_impaired: role == SubtitleRole::Sdh,
-            default: false,
-            events: facts.events.get(&stream).map(Vec::len),
-            closed_captions,
-            parent,
-            decided_by: decided_by.to_string(),
+    // ------------------------------------------------------------------ the languages and the user's answers
+
+    /// The language of a scan stream; None for a stream without a code or with one that names no language.
+    pub(crate) fn language_of(title: &Title, stream: u32) -> Option<&str> {
+        let found = title.streams.iter().find(|candidate| candidate.number == stream)?;
+        found.language.as_deref().filter(|code| !is_no_language(Some(code)))
+    }
+
+    /// The place of a track's language among `languages`: the chosen ones in their order; then one that is not chosen,
+    /// whose track the user's word keeps; then no language, which has English's place when that is chosen, since 8.7
+    /// judges both together. Two wanted tracks have the same place exactly when they count as one language.
+    fn language_place(title: &Title, languages: &Languages, stream: u32) -> usize {
+        let code = match language_of(title, stream) {
+            Some(code) => code,
+            None if languages.contains("eng") => "eng",
+            None => return usize::MAX,
+        };
+        // The codes of all its subtitles, also of the ones left out, as for sound (KP1-E4).
+        let subtitles = title.streams_of(StreamKind::Subtitles);
+        let disc: Vec<&str> = subtitles.iter().filter_map(|stream| stream.language.as_deref()).collect();
+        languages.place(code, &disc).unwrap_or(usize::MAX - 1)
+    }
+
+    /// Whether tracks of this role stand behind those of every language and never show by themselves (the what-to-keep
+    /// design, part 9.4).
+    fn stands_last(role: SubtitleRole) -> bool {
+        matches!(role, SubtitleRole::Special | SubtitleRole::Further)
+    }
+
+    /// Where a kept track stands in the file: a special or a further one behind all others, then by its language
+    /// (`language_place`), then by its role. `decide_subtitles` sorts by it and then by stream, `layout::layout` by it
+    /// alone. The what-to-keep design, parts 9.2 and 9.4.
+    pub(crate) fn place_of(title: &Title, languages: &Languages, track: &SubtitleTrack) -> (bool, usize, SubtitleRole) {
+        (stands_last(track.role), language_place(title, languages, track.stream), track.role)
+    }
+
+    /// One title's subtitle tracks with what is known of them before anything is decided.
+    struct Tracks<'a> {
+        title: &'a Title,
+        facts: &'a SubtitleFacts<'a>,
+        languages: Languages,
+        /// Whether any subtitles are wanted.
+        wanted: bool,
+        /// The user's answers for the title's tracks (`overrides_of`).
+        overrides: BTreeMap<u32, (SubtitleOverride, &'static str)>,
+        /// What 8.7 sets aside and counts. When English is not chosen it judges nothing, and every track is one of
+        /// another language.
+        aside: SetAside,
+        /// TheDiscDB's word for each track it describes.
+        described: BTreeMap<u32, Vec<DescriptionKind>>,
+        /// The text rule's decisions, where 8.7 uses them: only where 6.4 step 10 runs (two or more English or
+        /// no-language subtitle streams in the file, so that a title with one English track keeps it as "English"
+        /// without the text), and not for a title with a stream step 10 did not read (design part 10.8).
+        text: Option<&'a BTreeMap<u32, Decision>>,
+    }
+
+    impl<'a> Tracks<'a> {
+        fn of(title: &'a Title, work: &Wanted, facts: &'a SubtitleFacts<'a>, answers: &Answers) -> Tracks<'a> {
+            let languages = Languages::of_subtitles(answers, work);
+            let aside = if languages.contains("eng") {
+                set_aside(title)
+            } else {
+                let subtitles = title.streams_of(StreamKind::Subtitles);
+                SetAside {
+                    forced_only: Vec::new(),
+                    directors_comments: Vec::new(),
+                    closed_captions: None,
+                    other_language: subtitles.iter().map(|stream| stream.number).collect(),
+                    counted: Vec::new(),
+                }
+            };
+            Tracks {
+                title,
+                facts,
+                languages,
+                wanted: answers.subtitle_languages != SubtitleLanguages::None,
+                overrides: overrides_of(title, facts, answers),
+                aside,
+                described: descriptions(title, facts.discdb).1,
+                text: facts.text.filter(|_| step10_runs(title, &facts.removed) && facts.unread.is_empty()),
+            }
+        }
+
+        /// Whether 8.7 judges this track: an English one or one without a language, when English is chosen.
+        fn judges(&self, stream: u32) -> bool {
+            self.languages.contains("eng") && english_or_none(language_of(self.title, stream))
+        }
+
+        /// Whether a track is in a chosen language. One without a language is wanted with any other subtitles, since
+        /// nobody can tell what it is (the what-to-keep design, part 5.2).
+        fn wants(&self, stream: u32) -> bool {
+            language_of(self.title, stream).map_or(self.wanted, |code| self.languages.contains(code))
+        }
+
+        fn place(&self, stream: u32) -> usize {
+            language_place(self.title, &self.languages, stream)
+        }
+
+        /// Whether TheDiscDB's description of a track names this kind.
+        fn says(&self, stream: u32, kind: DescriptionKind) -> bool {
+            self.described.get(&stream).is_some_and(|kinds| kinds.contains(&kind))
+        }
+
+        /// Whether TheDiscDB describes a track as a commentary, and not as dialogue or SDH (R6, D15).
+        fn described_commentary(&self, stream: u32) -> bool {
+            self.says(stream, DescriptionKind::Commentary)
+                && !self.says(stream, DescriptionKind::Dialogue)
+                && !self.says(stream, DescriptionKind::Sdh)
+        }
+
+        /// Whether a DVD flags a track as director's comments (flags 1 or 2).
+        fn flagged_comments(&self, stream: u32) -> bool {
+            self.title.dvd_title.is_some() && directors_comments(flags_of(self.title, stream))
+        }
+
+        /// Whether a special track is known to be a commentary: by the DVD's flag, TheDiscDB, the text or the user
+        /// (KP2-R5). The text's "drop" says so only with its note of a commentary (KP2-E7).
+        fn is_commentary(&self, stream: u32) -> bool {
+            let read = self.text.and_then(|text| text.get(&stream));
+            matches!(self.overrides.get(&stream), Some((SubtitleOverride::Commentary, _)))
+                || self.flagged_comments(stream)
+                || self.described_commentary(stream)
+                || read.is_some_and(|verdict| {
+                    verdict.role == Role::Drop && verdict.note.as_deref() == Some(COMMENTARY_NOTE)
+                })
+        }
+
+        /// Whether a track that 8.7 judges is known to be empty: MakeMKV removed it as empty (MSG:4047), or 6.4 step 10
+        /// found nothing in it. One that nobody measured is not known to be.
+        fn known_empty(&self, stream: u32) -> bool {
+            let measured = self.facts.events.get(&stream);
+            self.judges(stream) && (self.facts.removed.contains(&stream) || measured.is_some_and(Vec::is_empty))
+        }
+
+        /// Whether a track is closed captions by its type.
+        fn captions(&self, stream: u32) -> bool {
+            let found = self.title.streams.iter().find(|candidate| candidate.number == stream);
+            found.is_some_and(|found| found.codec.family == Family::ClosedCaptions)
+        }
+
+        /// A kept track with the name and the flags of its role (8.7, 8.10; the what-to-keep design, part 9.4). One
+        /// that 8.7 judges counts as English.
+        fn track(&self, stream: u32, role: SubtitleRole, decided_by: &str) -> SubtitleTrack {
+            let judged = self.judges(stream);
+            let language = if judged { Some("eng") } else { language_of(self.title, stream) };
+            let commentary = role == SubtitleRole::Special && self.is_commentary(stream);
+            // Of the judged captions 8.7 sets the first aside and counts any other as an ordinary track.
+            let by_type = !judged || stands_last(role) || self.aside.closed_captions == Some(stream);
+            let closed_captions = by_type && self.captions(stream);
+            let derived = flags_of(self.title, stream).derived_forced_only();
+            SubtitleTrack {
+                stream,
+                role,
+                name: subtitle_name(language, role, commentary),
+                forced: role == SubtitleRole::Forced,
+                hearing_impaired: role == SubtitleRole::Sdh || (stands_last(role) && closed_captions),
+                commentary,
+                default: false,
+                events: self.facts.events.get(&stream).map(Vec::len),
+                closed_captions,
+                parent: derived.then(|| parent_of(&self.title.streams_of(StreamKind::Subtitles), stream)).flatten(),
+                decided_by: decided_by.to_string(),
+            }
+        }
+
+        /// How a track was decided that has no role of 8.10 and that the answers keep; None for a reason with which
+        /// `by_answers` keeps no track.
+        fn how(&self, stream: u32, why: &SubtitleDrop) -> Option<&'static str> {
+            match why {
+                SubtitleDrop::DirectorsComments | SubtitleDrop::DerivedForcedOnlyUnused => Some(BY_FLAG),
+                SubtitleDrop::ExtraForced if flags_of(self.title, stream).forced_authored() => Some(BY_FLAG),
+                SubtitleDrop::OutsideDialogueGroup if self.described_commentary(stream) => Some(BY_DESCRIPTION),
+                SubtitleDrop::ClosedCaptionsUnused => Some(BY_CLOSED_CAPTIONS),
+                SubtitleDrop::ExtraForced | SubtitleDrop::Partial => Some(BY_COUNT),
+                // A full track that is not one of the two of the dialogue.
+                SubtitleDrop::OutsideDialogueGroup | SubtitleDrop::ExtraDialogueTrack => Some(BY_ALIGNMENT),
+                SubtitleDrop::OtherLanguage
+                | SubtitleDrop::DerivedForcedOnlyEmpty
+                | SubtitleDrop::NoEvents
+                | SubtitleDrop::Remembered
+                | SubtitleDrop::Reviewed
+                | SubtitleDrop::NotThatKind
+                | SubtitleDrop::PartsOnly
+                | SubtitleDrop::SaidCommentary => None,
+            }
         }
     }
+
+    /// What a track is, before the answers say whether it stays (the what-to-keep design, part 5.2).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Kind {
+        /// The dialogue.
+        Ordinary,
+        /// The dialogue for the deaf and hard of hearing.
+        ForDeaf,
+        /// For the parts in another language: the one that is picked.
+        Parts,
+        /// The same, but not the one picked.
+        MoreParts,
+        /// No dialogue, such as a written commentary.
+        Special,
+        /// One more track of the same dialogue, or a short one that fits no other kind.
+        Further,
+        /// Nothing is in it.
+        Empty,
+    }
+
+    /// Every kind a track with something in it can turn out to be.
+    const ANY_KIND: [Kind; 5] = [Kind::Ordinary, Kind::ForDeaf, Kind::Parts, Kind::Special, Kind::Further];
+
+    impl Kind {
+        fn of_role(role: SubtitleRole) -> Kind {
+            match role {
+                SubtitleRole::Forced => Kind::Parts,
+                SubtitleRole::Regular => Kind::Ordinary,
+                SubtitleRole::Sdh => Kind::ForDeaf,
+                SubtitleRole::Special => Kind::Special,
+                SubtitleRole::Further => Kind::Further,
+            }
+        }
+
+        /// What a track is that 8.7 or its marks give no role of 8.10; None for a reason that does not say what it is.
+        fn of_drop(why: &SubtitleDrop) -> Option<Kind> {
+            match why {
+                SubtitleDrop::DirectorsComments | SubtitleDrop::OutsideDialogueGroup | SubtitleDrop::SaidCommentary => {
+                    Some(Kind::Special)
+                }
+                SubtitleDrop::DerivedForcedOnlyUnused | SubtitleDrop::ExtraForced => Some(Kind::MoreParts),
+                SubtitleDrop::Partial | SubtitleDrop::ExtraDialogueTrack | SubtitleDrop::ClosedCaptionsUnused => {
+                    Some(Kind::Further)
+                }
+                SubtitleDrop::DerivedForcedOnlyEmpty | SubtitleDrop::NoEvents => Some(Kind::Empty),
+                SubtitleDrop::OtherLanguage
+                | SubtitleDrop::Remembered
+                | SubtitleDrop::Reviewed
+                | SubtitleDrop::NotThatKind
+                | SubtitleDrop::PartsOnly => None,
+            }
+        }
+
+        /// What the text says a track can be. Its "keep" means that it cannot tell. A verdict with a review of its own
+        /// leaves both kinds of dialogue open, or every kind (KP2-E9). Only the note tells the reasons for a "drop"
+        /// apart: a commentary or trivia, a partial track, or one that is not English. Of that one nothing is wanted,
+        /// as of an empty one, so that it is asked about when it would stay (KP2-E8).
+        fn of_text(verdict: &Decision) -> &'static [Kind] {
+            match verdict.role {
+                Role::SetAside => &[],
+                Role::Regular | Role::Sdh if unsure(verdict) => &[Kind::Ordinary, Kind::ForDeaf],
+                _ if unsure(verdict) => &ANY_KIND,
+                Role::Regular => &[Kind::Ordinary],
+                Role::Sdh => &[Kind::ForDeaf],
+                Role::Forced => &[Kind::Parts],
+                Role::Keep => &ANY_KIND,
+                Role::Drop => match verdict.note.as_deref() {
+                    Some(COMMENTARY_NOTE) => &[Kind::Special],
+                    Some(note) if note == Note::PartialSubtitleDropped.as_str() => &[Kind::Further],
+                    _ => &[Kind::Empty],
+                },
+            }
+        }
+
+        /// Whether the answers keep this kind, in a language that has ordinary tracks and ones for the deaf.
+        fn stays(self, answers: &Answers) -> bool {
+            let keeps = |key| answers.keeps(key) == Some(true);
+            match self {
+                Kind::Ordinary => answers.subtitles_for_deaf != DeafSubtitles::ForDeaf,
+                Kind::ForDeaf => answers.subtitles_for_deaf != DeafSubtitles::Ordinary,
+                Kind::Parts => keeps(Key::ForeignParts),
+                Kind::MoreParts => keeps(Key::ForeignParts) && keeps(Key::FurtherSubtitles),
+                Kind::Special => keeps(Key::SpecialSubtitles),
+                Kind::Further => keeps(Key::FurtherSubtitles),
+                Kind::Empty => false,
+            }
+        }
+    }
+
+    /// Whether the answers keep all of these kinds or none, so that a doubt between them changes nothing (the
+    /// what-to-keep design, part 9.3).
+    fn treated_alike(kinds: &[Kind], answers: &Answers) -> bool {
+        let kept = kinds.iter().filter(|kind| kind.stays(answers)).count();
+        kept == 0 || kept == kinds.len()
+    }
+
+    /// What the tracks `marked` are, which are in chosen languages and which 8.7 does not judge. Only the marks of the
+    /// disc and TheDiscDB's descriptions speak here; counts and text are not read (KO-2, KP2-R4). Each track gets a
+    /// role of 8.10 in `kept` or a reason in `dropped`, as 8.7 gives them to the tracks it judges. For each language
+    /// what fits first counts. A track that no mark explains joins the `unconfirmed` ones.
+    fn by_marks(
+        tracks: &Tracks<'_>,
+        marked: &[u32],
+        kept: &mut Vec<SubtitleTrack>,
+        dropped: &mut BTreeMap<u32, SubtitleDrop>,
+        unconfirmed: &mut Vec<u32>,
+    ) {
+        let mut languages: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
+        for &stream in marked {
+            languages.entry(tracks.place(stream)).or_default().push(stream);
+        }
+        let derived = |stream: u32| flags_of(tracks.title, stream).derived_forced_only();
+        for streams in languages.into_values() {
+            // For the parts in another language, for the deaf by TheDiscDB's word, and the other closed captions.
+            let (mut parts, mut sdh, mut captions) = (Vec::new(), Vec::new(), Vec::new());
+            for stream in streams {
+                if tracks.facts.removed.contains(&stream) {
+                    let made = derived(stream);
+                    let why = if made { SubtitleDrop::DerivedForcedOnlyEmpty } else { SubtitleDrop::NoEvents };
+                    dropped.insert(stream, why);
+                } else if tracks.flagged_comments(stream) {
+                    dropped.insert(stream, SubtitleDrop::DirectorsComments);
+                } else if tracks.described_commentary(stream) {
+                    dropped.insert(stream, SubtitleDrop::OutsideDialogueGroup);
+                } else if flags_of(tracks.title, stream).has(Flags::FORCED) {
+                    parts.push(stream);
+                } else if tracks.says(stream, DescriptionKind::Sdh) {
+                    sdh.push(stream);
+                } else if tracks.captions(stream) {
+                    captions.push(stream);
+                } else if tracks.says(stream, DescriptionKind::Dialogue) {
+                    kept.push(tracks.track(stream, SubtitleRole::Regular, BY_DESCRIPTION));
+                } else {
+                    unconfirmed.push(stream);
+                    kept.push(tracks.track(stream, SubtitleRole::Regular, BY_NO_MARK));
+                }
+            }
+            // One that MakeMKV made from another track goes before one that is only flagged.
+            let picked = parts.iter().copied().find(|&stream| derived(stream)).or(parts.first().copied());
+            for stream in parts {
+                if Some(stream) == picked {
+                    kept.push(tracks.track(stream, SubtitleRole::Forced, BY_FLAG));
+                } else if derived(stream) {
+                    dropped.insert(stream, SubtitleDrop::DerivedForcedOnlyUnused);
+                } else {
+                    dropped.insert(stream, SubtitleDrop::ExtraForced);
+                }
+            }
+            for stream in captions {
+                if sdh.is_empty() {
+                    kept.push(tracks.track(stream, SubtitleRole::Sdh, BY_CLOSED_CAPTIONS));
+                } else {
+                    dropped.insert(stream, SubtitleDrop::ClosedCaptionsUnused);
+                }
+            }
+            kept.extend(sdh.into_iter().map(|stream| tracks.track(stream, SubtitleRole::Sdh, BY_DESCRIPTION)));
+        }
+    }
+
+    /// The tracks of the dialogue in `kept` that stay with every answer about its two kinds: an ordinary one and one
+    /// for the deaf without a track of the other kind in their language, and an ordinary one that nothing confirms as
+    /// the dialogue (`unconfirmed`). A track known to be empty does not count as one of the other kind (KP2-E10), and
+    /// neither does one that the user drops, calls a commentary or keeps in another role (KP2-E16).
+    fn stay_either_way(tracks: &Tracks<'_>, kept: &[SubtitleTrack], unconfirmed: &[u32]) -> BTreeSet<u32> {
+        let left_in_its_role = |track: &SubtitleTrack| match tracks.overrides.get(&track.stream) {
+            Some((SubtitleOverride::Keep { role }, _)) => *role == track.role,
+            Some(_) => false,
+            None => true,
+        };
+        let languages_with = |role: SubtitleRole| -> BTreeSet<usize> {
+            kept.iter()
+                .filter(|track| track.role == role && !tracks.known_empty(track.stream) && left_in_its_role(track))
+                .map(|track| tracks.place(track.stream))
+                .collect()
+        };
+        let ordinary = languages_with(SubtitleRole::Regular);
+        let for_deaf = languages_with(SubtitleRole::Sdh);
+        let stays = |track: &&SubtitleTrack| {
+            let language = tracks.place(track.stream);
+            match track.role {
+                SubtitleRole::Regular => !for_deaf.contains(&language) || unconfirmed.contains(&track.stream),
+                SubtitleRole::Sdh => !ordinary.contains(&language),
+                _ => false,
+            }
+        };
+        kept.iter().filter(stays).map(|track| track.stream).collect()
+    }
+
+    /// The second step, once it is known what every track is: the answers say which ones stay (the what-to-keep design,
+    /// parts 5.2 and 9.4). A track without a role of 8.10 (`dropped`) stays as a special or a further one, or keeps its
+    /// reason. One of `kept` goes when its kind is left out, but not the dialogue that `stay_either_way` names. A
+    /// partial track that stays loses its note. With `Answers::before_choices` nothing changes.
+    fn by_answers(
+        tracks: &Tracks<'_>,
+        answers: &Answers,
+        unconfirmed: &[u32],
+        kept: &mut Vec<SubtitleTrack>,
+        dropped: &mut BTreeMap<u32, SubtitleDrop>,
+        notes: &mut Vec<Noted>,
+    ) {
+        let mut added = Vec::new();
+        for (&stream, why) in dropped.iter_mut() {
+            let (Some(kind), Some(by)) = (Kind::of_drop(why), tracks.how(stream, why)) else { continue };
+            if kind.stays(answers) {
+                let role = if kind == Kind::Special { SubtitleRole::Special } else { SubtitleRole::Further };
+                added.push(tracks.track(stream, role, by));
+            } else if kind == Kind::MoreParts && !Kind::Parts.stays(answers) {
+                *why = SubtitleDrop::PartsOnly;
+            }
+        }
+        let either_way = stay_either_way(tracks, kept, unconfirmed);
+        kept.retain(|track| {
+            let stays = either_way.contains(&track.stream) || Kind::of_role(track.role).stays(answers);
+            if !stays {
+                let parts = track.role == SubtitleRole::Forced;
+                dropped.insert(track.stream, if parts { SubtitleDrop::PartsOnly } else { SubtitleDrop::NotThatKind });
+            }
+            stays
+        });
+        for track in added {
+            dropped.remove(&track.stream);
+            notes.retain(|noted| (noted.note, noted.stream) != (Note::PartialSubtitleDropped, Some(track.stream)));
+            kept.push(track);
+        }
+    }
+
+    // ------------------------------------------------------------------ the decision
 
     /// Spec 8.7 in full, in order: `set_aside`; a counted stream in the file that TheDiscDB describes as commentary
     /// (not as dialogue or SDH) is set aside and dropped (OutsideDialogueGroup; R6, D15); events from `facts.events`;
@@ -693,11 +1145,11 @@ mod roles {
     /// file holds two or more English or no-language subtitle streams, 8.7 "Text"; otherwise `facts.text` is ignored);
     /// then one subtitle_text_unread note per stream of `facts.unread`, with no review, the text being compared only
     /// when `facts.unread` is empty (design part 10.8); the confidence case; remembered then review overrides applied
-    /// last (decided_by "remembered" or "reviewed"; an override naming a stream that is not an English or no-language subtitle stream is ignored), with
-    /// confidence lookup::REMEMBERED_CONFIDENCE (1.00) and subtitle_ambiguous cleared when every English and
-    /// no-language subtitle stream of the title still in the file (not in facts.removed) has an override
-    /// (other-language streams are dropped by 8.7's first sentence; the case unchanged). A title with one English
-    /// stream and no events keeps it as Regular "English" (row 14 (b) fallback), case OneFull; when that stream is
+    /// last (decided_by "remembered" or "reviewed"; `overrides_of` says which streams they count for), with confidence
+    /// lookup::REMEMBERED_CONFIDENCE (1.00) and subtitle_ambiguous cleared when every English and no-language
+    /// subtitle stream of the title still in the file (not in facts.removed) has an override (other-language streams
+    /// are dropped by 8.7's first sentence; the case unchanged). A title with one English stream and no events keeps
+    /// it as Regular "English" (row 14 (b) fallback), case OneFull; when that stream is
     /// flagged forced (4096 without 2048) it is kept as Forced by its flag, case FlagsOrDescriptions.
     ///
     /// Where the spec leaves a choice (Task 10's list): `set_aside`'s five lists say which stream is which; a counted
@@ -710,22 +1162,42 @@ mod roles {
     /// one event but the one English stream in the file flagged forced; a not-full track that is not the forced track
     /// is dropped as NoEvents with no events and as ExtraForced with fewer than FORCED_MAX_EVENTS. Spec 8.7, D15, D20,
     /// R5, R6. Def: T10, T5-2. Use: T13, T16, T18, T5-15.
-    pub fn decide_subtitles(title: &Title, facts: &SubtitleFacts<'_>, settings: &Settings) -> SubtitleDecision {
-        let aside = set_aside(title);
-        // The English and no-language subtitle streams (Task 9's `english_or_none`, the one copy): the streams 8.7 judges.
-        let english: BTreeSet<u32> = title
+    ///
+    /// The answers (the what-to-keep design, parts 5.2 and 9.2 to 9.4). 8.7 judges the English tracks and those without
+    /// a language when English is chosen, and says what each one is. After its text comparison `by_marks` says the same
+    /// of the tracks in the other chosen languages, `by_answers` decides which of all these tracks stay, and the
+    /// overrides come last, for a track in any language (`by_override`). A doubt of 8.7 raises subtitle_ambiguous only
+    /// when the answers keep some of the kinds in doubt and leave out others (`treated_alike`);
+    /// `Answers::before_choices` always raises it, and changes nothing of the above. The case and the confidence speak
+    /// of the judged tracks alone. The settings hold the limits of the timing.
+    pub fn decide_subtitles(
+        title: &Title,
+        work: &Wanted,
+        facts: &SubtitleFacts<'_>,
+        answers: &Answers,
+        settings: &Settings,
+    ) -> SubtitleDecision {
+        let tracks = Tracks::of(title, work, facts, answers);
+        let aside = &tracks.aside;
+        // The streams that 8.7 judges: the English and no-language ones (Task 9's `english_or_none`, the one copy), or
+        // none when English is not chosen.
+        let judged: BTreeSet<u32> = title
             .streams_of(StreamKind::Subtitles)
             .iter()
-            .filter(|stream| english_or_none(stream.language.as_deref()))
             .map(|stream| stream.number)
+            .filter(|&stream| tracks.judges(stream))
             .collect();
         let mut dropped: BTreeMap<u32, SubtitleDrop> = BTreeMap::new();
         let mut aside_lines: Vec<(u32, String)> = Vec::new();
-        let mut reviews: Vec<ReviewReason> = Vec::new();
+        // The kinds that each doubt leaves open; whether it is asked about is settled once, below.
+        let mut doubts: Vec<Vec<Kind>> = Vec::new();
         let mut notes: Vec<Noted> = Vec::new();
 
-        // 8.7's first sentence: every stream in another language is dropped, forced-only ones included.
-        for &stream in &aside.other_language {
+        // 8.7's first sentence: every stream in a language that is not chosen is dropped, forced-only ones included.
+        // Those of the other chosen languages wait for `by_marks`.
+        let (marked, unwanted): (Vec<u32>, Vec<u32>) =
+            aside.other_language.iter().copied().partition(|&stream| tracks.wants(stream));
+        for stream in unwanted {
             dropped.insert(stream, SubtitleDrop::OtherLanguage);
         }
         // "Set aside first": a DVD stream flagged director's comments (flags 1 or 2) is dropped.
@@ -747,17 +1219,8 @@ mod roles {
         let present: Vec<u32> = counted.iter().copied().filter(|stream| !facts.removed.contains(stream)).collect();
         // R6 and D15: a counted stream in the file that TheDiscDB describes as commentary (and not as dialogue or SDH)
         // is confirmed commentary. It takes no part in alignment or grouping and is dropped, whatever its count.
-        let (_, described) = descriptions(title, facts.discdb);
-        let commentary: Vec<u32> = present
-            .iter()
-            .copied()
-            .filter(|stream| {
-                described.get(stream).is_some_and(|kinds| {
-                    kinds.contains(&DescriptionKind::Commentary)
-                        && !kinds.iter().any(|kind| matches!(kind, DescriptionKind::Dialogue | DescriptionKind::Sdh))
-                })
-            })
-            .collect();
+        let commentary: Vec<u32> =
+            present.iter().copied().filter(|&stream| tracks.described_commentary(stream)).collect();
         for &stream in &commentary {
             dropped.insert(stream, SubtitleDrop::OutsideDialogueGroup);
             aside_lines.push((stream, DESCRIBED_COMMENTARY_LINE.to_string()));
@@ -788,7 +1251,7 @@ mod roles {
             })
             .collect();
 
-        // "Alignment": every pair of full tracks with its band; a pair in between raises subtitle_ambiguous.
+        // "Alignment": every pair of full tracks with its band; a pair in between is a doubt.
         let mut pairs: Vec<(u32, u32, f64, Band)> = Vec::new();
         for (at, &a) in full.iter().enumerate() {
             for &b in &full[at + 1..] {
@@ -798,22 +1261,23 @@ mod roles {
         }
         let full_events: Vec<(u32, &[f64])> = full.iter().map(|&stream| (stream, events_of(facts, stream))).collect();
         let (groups, between) = alignment_groups(&full_events, settings);
+        let undecided = || vec![Kind::Ordinary, Kind::ForDeaf, Kind::Special, Kind::Further];
         if between {
-            reviews.push(ReviewReason::SubtitleAmbiguous);
+            doubts.push(undecided());
         }
 
-        // "Dialogue group": with groups and no pick, subtitle_ambiguous, and the first group stands in for the regular
-        // and SDH roles.
+        // "Dialogue group": with groups and no pick, a doubt, and the first group stands in for the regular and SDH
+        // roles.
         let forced_parents: Vec<u32> = forced_only
             .iter()
             .filter(|(stream, _)| count(*stream) > 0)
             .filter_map(|(_, parent)| *parent)
             .collect();
         // Task 9's dialogue_group picks nothing when two or more groups tie for the largest size (D15): no pick.
-        let (dialogue_index, dialogue_pick) = match dialogue_group(&groups, &forced_parents, &described) {
+        let (dialogue_index, dialogue_pick) = match dialogue_group(&groups, &forced_parents, &tracks.described) {
             Some((index, pick)) => (Some(index), Some(pick)),
             None if !groups.is_empty() => {
-                reviews.push(ReviewReason::SubtitleAmbiguous);
+                doubts.push(undecided());
                 (Some(0), None)
             }
             None => (None, None),
@@ -821,17 +1285,16 @@ mod roles {
         let mut group: Vec<u32> = dialogue_index.map(|index| groups[index].clone()).unwrap_or_default();
         group.sort_unstable();
 
-        // "Regular and SDH": up to two tracks of the group, the regular and the SDH track (R5, D20). More than two raise
-        // subtitle_ambiguous and keep one of each: as SDH a track a TheDiscDB description calls SDH ("A TheDiscDB
+        // "Regular and SDH": up to two tracks of the group, the regular and the SDH track (R5, D20). More than two are
+        // a doubt and give one of each: as SDH a track a TheDiscDB description calls SDH ("A TheDiscDB
         // description saying SDH overrides the count"), the one with the most events among them, else the track with the
         // most events; as regular, of the rest, the track with the fewest events ("fewer events means regular"), an
         // undescribed track before one described as SDH, so two described-SDH tracks are never kept while an undescribed
         // one exists (ties by scan order). The others are dropped.
-        let says_sdh =
-            |stream: u32| described.get(&stream).is_some_and(|kinds| kinds.contains(&DescriptionKind::Sdh));
+        let says_sdh = |stream: u32| tracks.says(stream, DescriptionKind::Sdh);
         let mut chosen = group.clone();
         if chosen.len() > 2 {
-            reviews.push(ReviewReason::SubtitleAmbiguous);
+            doubts.push(vec![Kind::Ordinary, Kind::ForDeaf, Kind::Further]);
             let described_sdh: Vec<u32> = chosen.iter().copied().filter(|&stream| says_sdh(stream)).collect();
             let candidates = if described_sdh.is_empty() { &chosen } else { &described_sdh };
             let most = |stream: &u32| (count(*stream), std::cmp::Reverse(*stream));
@@ -871,7 +1334,7 @@ mod roles {
                 }
                 _ => {
                     if count(*a) == count(*b) {
-                        reviews.push(ReviewReason::SubtitleAmbiguous);
+                        doubts.push(vec![Kind::Ordinary, Kind::ForDeaf]);
                     }
                     let (fewer, more) = if count(*b) >= count(*a) { (*a, *b) } else { (*b, *a) };
                     regular = Some((fewer, by_events_rule));
@@ -882,23 +1345,29 @@ mod roles {
         }
         // Section 17 row 14 (b)'s fallback: one English stream and no events (6.4 step 10 is skipped) is kept as
         // "English", unless it is flagged forced (4096 without 2048): its flag makes it the forced track, below. Two or
-        // more streams in the file and no full track leave no group: subtitle_ambiguous.
+        // more streams in the file and no full track leave no group, which is a doubt. A judged track in the file that
+        // nobody measured looks empty here. Then "empty" is one of the kinds in doubt, so that lazymkv always asks:
+        // English subtitles could be lost.
         if groups.is_empty() {
             match left_to_judge.as_slice() {
                 [only] if count(*only) == 0 && !flags_of(title, *only).forced_authored() => {
                     regular = Some((*only, BY_SINGLE))
                 }
                 [] | [_] => {}
-                _ => reviews.push(ReviewReason::SubtitleAmbiguous),
+                _ => {
+                    let unmeasured = judged
+                        .iter()
+                        .any(|stream| !facts.removed.contains(stream) && !facts.events.contains_key(stream));
+                    doubts.push(ANY_KIND.into_iter().chain(unmeasured.then_some(Kind::Empty)).collect());
+                }
             }
         }
 
         // "Commentary or trivia": a full track outside the dialogue group is dropped (R6). With no pick there is no
         // dialogue group to be outside of and nothing confirms the track as commentary: it is kept as regular under the
-        // review already raised (D20: an unconfirmed one is kept and reviewed; D15: never decided by position). The
+        // doubt already noted (D20: an unconfirmed one is kept and reviewed; D15: never decided by position). The
         // same holds with a pick for a track whose band with a track of the group is Between: 8.7 calls that pair
-        // undecided and has raised subtitle_ambiguous for it. Only a track Different from every track of a picked group
-        // is dropped.
+        // undecided, which is a doubt already. Only a track Different from every track of a picked group is dropped.
         let mut unconfirmed: Vec<u32> = Vec::new();
         for &stream in &full {
             if group.contains(&stream) {
@@ -927,13 +1396,13 @@ mod roles {
         // flagged forced below.
         let regular_stream = regular.map(|(stream, _)| stream);
         let sdh_stream = sdh.map(|(stream, _)| stream);
-        let mut forced: Option<(u32, Option<u32>, &'static str)> = None;
+        let mut forced: Option<(u32, &'static str)> = None;
         for dialogue in [regular_stream, sdh_stream].into_iter().flatten() {
             if forced.is_none() {
                 forced = forced_only
                     .iter()
                     .find(|(stream, parent)| *parent == Some(dialogue) && count(*stream) > 0)
-                    .map(|&(stream, parent)| (stream, parent, BY_FLAG));
+                    .map(|&(stream, _)| (stream, BY_FLAG));
             }
         }
         let rest: Vec<u32> = counted
@@ -957,16 +1426,16 @@ mod roles {
                     flags_of(title, stream).forced_authored()
                         && (count(stream) > 0 || (groups.is_empty() && left_to_judge == [stream]))
                 })
-                .map(|stream| (stream, None, BY_FLAG));
+                .map(|stream| (stream, BY_FLAG));
         }
         if forced.is_none() {
             forced = rest
                 .iter()
                 .copied()
                 .find(|&stream| count(stream) > 0 && count(stream) < FORCED_MAX_EVENTS)
-                .map(|stream| (stream, None, BY_COUNT));
+                .map(|stream| (stream, BY_COUNT));
         }
-        let forced_stream = forced.map(|(stream, _, _)| stream);
+        let forced_stream = forced.map(|(stream, _)| stream);
         // "Other tracks": not full with FORCED_MAX_EVENTS events or more, dropped with partial_subtitle_dropped; a stream
         // with no events (MakeMKV removed it, or 6.4 step 10 measured nothing) is dropped NoEvents; the other shorter
         // ones that are not the forced track are dropped as extra forced candidates.
@@ -999,37 +1468,46 @@ mod roles {
         }
 
         let mut kept: Vec<SubtitleTrack> = Vec::new();
-        if let Some((stream, parent, by)) = forced {
-            kept.push(track(facts, stream, SubtitleRole::Forced, by, parent, false));
+        if let Some((stream, by)) = forced {
+            kept.push(tracks.track(stream, SubtitleRole::Forced, by));
         }
         if let Some((stream, by)) = regular {
-            kept.push(track(facts, stream, SubtitleRole::Regular, by, None, false));
+            kept.push(tracks.track(stream, SubtitleRole::Regular, by));
         }
         if let Some((stream, by)) = sdh {
-            kept.push(track(facts, stream, SubtitleRole::Sdh, by, None, false));
+            kept.push(tracks.track(stream, SubtitleRole::Sdh, by));
         }
         for &stream in &unconfirmed {
-            kept.push(track(facts, stream, SubtitleRole::Regular, BY_ALIGNMENT, None, false));
+            kept.push(tracks.track(stream, SubtitleRole::Regular, BY_ALIGNMENT));
         }
         if let Some(stream) = kept_closed_captions {
-            kept.push(track(facts, stream, SubtitleRole::Sdh, BY_CLOSED_CAPTIONS, None, true));
+            kept.push(tracks.track(stream, SubtitleRole::Sdh, BY_CLOSED_CAPTIONS));
         }
 
-        // Spec 5 and 11: the remembered overrides, then the owner's, which win; they are applied last, below. A stream
-        // with an override is the owner's decision, so the text is not compared on it.
-        let overrides = overrides_of(title, facts, &english);
-
-        // 8.7 "Text": where the text's verdict differs from the counts and timing, subtitle_ambiguous and one
-        // subtitle_text_disagrees note per stream; the text never changes a role, a drop or a flag (D20). The text is
-        // read only where 6.4 step 10 runs (two or more English or no-language subtitle streams in the file): a title
-        // with one English track keeps it as "English" without the flag. A title with a stream step 10 did not read uses
-        // no text (design part 10.8).
-        if let Some(text) = facts.text.filter(|_| step10_runs(title, &facts.removed) && facts.unread.is_empty()) {
+        // 8.7 "Text": where the text's verdict differs from the counts and timing, a doubt between the two and one
+        // subtitle_text_disagrees note per stream; the text never changes a role, a drop or a flag (D20). A stream with
+        // an override (spec 5 and 11; applied last, below) is the owner's decision, so the text is not compared on it.
+        let overrides = &tracks.overrides;
+        if let Some(text) = tracks.text {
+            let either_way = stay_either_way(&tracks, &kept, &unconfirmed);
             for (stream, read, role) in disagreements(&kept, &dropped, text) {
                 if overrides.contains_key(&stream) {
                     continue;
                 }
-                reviews.push(ReviewReason::SubtitleAmbiguous);
+                let timed = role.map(Kind::of_role).or_else(|| dropped.get(&stream).and_then(Kind::of_drop));
+                let by_text = Kind::of_text(&text[&stream]);
+                let mut kinds: Vec<Kind> = timed.into_iter().chain(by_text.iter().copied()).collect();
+                // Not English by its text, but the track stays whichever kind of dialogue is wanted. The answers keep
+                // one of the two kinds at least, so that with both it is always asked about (KP2-E8).
+                if kinds.contains(&Kind::Empty) && either_way.contains(&stream) {
+                    kinds.extend([Kind::Ordinary, Kind::ForDeaf]);
+                }
+                // A track that stays whichever kind of dialogue it is has no doubt between the two (KP2-E22). The rules
+                // from before the choices ask.
+                let only_its_kind = kinds.iter().all(|kind| matches!(kind, Kind::Ordinary | Kind::ForDeaf));
+                if answers.before_choices || !(only_its_kind && either_way.contains(&stream)) {
+                    doubts.push(kinds);
+                }
                 notes.push(Noted {
                     note: Note::SubtitleTextDisagrees,
                     stream: Some(stream),
@@ -1043,13 +1521,17 @@ mod roles {
             notes.push(Noted { note: Note::SubtitleTextUnread, stream: Some(stream), detail: unread_detail(stream, reason) });
         }
 
+        // A doubt is asked about when some answer to it changes what is kept (the what-to-keep design, part 9.3); the
+        // rules from before the choices always ask.
+        let asked = doubts.iter().any(|kinds| answers.before_choices || !treated_alike(kinds, answers));
+
         // The confidence table: a review first; then nothing left to count (no English stream at all, or flags
         // decided); then every counted stream kept by its flag or its description, or dropped by its description; then
         // the number of full tracks.
-        let case = if reviews.contains(&ReviewReason::SubtitleAmbiguous) {
+        let case = if asked {
             SubtitleCase::Ambiguous
         } else if present.is_empty() {
-            if english.is_empty() {
+            if judged.is_empty() {
                 SubtitleCase::NoEnglish
             } else {
                 SubtitleCase::FlagsOrDescriptions
@@ -1067,35 +1549,34 @@ mod roles {
             SubtitleCase::OneFull
         };
 
+        by_marks(&tracks, &marked, &mut kept, &mut dropped, &mut unconfirmed);
+        by_answers(&tracks, answers, &unconfirmed, &mut kept, &mut dropped, &mut notes);
+
         // The overrides, last (decided_by "remembered" or "reviewed"): a drop replaces the rule's outcome, a keep sets
-        // the role (a forced-only stream keeps its parent). When they cover every English and no-language subtitle
-        // stream still in the file the confidence is 1.00 and the review they answer is settled (8.8); the case stays
-        // the rule's. A stream MakeMKV removed (facts.removed) is not in the file, and the owner's Override tracks
-        // choose among the file's tracks, so coverage never waits for it.
-        let judged: Vec<u32> = english.iter().copied().filter(|stream| !facts.removed.contains(stream)).collect();
-        let covered = !judged.is_empty() && judged.iter().all(|stream| overrides.contains_key(stream));
-        for (&stream, (action, by)) in &overrides {
+        // the role (a forced-only stream keeps its parent), and the word "commentary" does the one or the other as the
+        // answers say (`by_override`). When they cover every English and no-language subtitle stream still in the file
+        // the confidence is 1.00 and the review they answer is settled (8.8); the case stays the rule's. A stream
+        // MakeMKV removed (facts.removed) is not in the file, and the owner's Override tracks choose among the file's
+        // tracks, so coverage never waits for it.
+        let in_file: Vec<u32> = judged.iter().copied().filter(|stream| !facts.removed.contains(stream)).collect();
+        let covered = !in_file.is_empty() && in_file.iter().all(|stream| overrides.contains_key(stream));
+        for (&stream, (action, by)) in overrides {
             kept.retain(|kept_track| kept_track.stream != stream);
             notes.retain(|noted| noted.stream != Some(stream));
-            match action {
-                SubtitleOverride::Drop => {
-                    let why = if *by == BY_REMEMBERED { SubtitleDrop::Remembered } else { SubtitleDrop::Reviewed };
-                    dropped.insert(stream, why);
-                }
-                SubtitleOverride::Keep { role } => {
+            match by_override(&tracks, answers, stream, action, by) {
+                Ok(role) => {
                     dropped.remove(&stream);
-                    let parent =
-                        forced_only.iter().find(|(forced, _)| *forced == stream).and_then(|(_, parent)| *parent);
-                    kept.push(track(facts, stream, *role, by, parent, closed_captions == Some(stream)));
+                    kept.push(tracks.track(stream, role, by));
+                }
+                Err(why) => {
+                    dropped.insert(stream, why);
                 }
             }
         }
-        if covered {
-            reviews.clear();
-        }
+        let reviews = if asked && !covered { vec![ReviewReason::SubtitleAmbiguous] } else { Vec::new() };
         let value = if covered { REMEMBERED_CONFIDENCE } else { confidence(case) };
 
-        kept.sort_by_key(|kept_track| (kept_track.role, kept_track.stream));
+        kept.sort_by_key(|kept_track| (place_of(title, &tracks.languages, kept_track), kept_track.stream));
         aside_lines.sort_by_key(|(stream, _)| *stream);
         SubtitleDecision {
             kept,
@@ -1109,7 +1590,7 @@ mod roles {
             case,
             confidence: value,
             notes,
-            reviews: sorted_unique(reviews),
+            reviews,
         }
     }
 
@@ -1132,33 +1613,66 @@ mod roles {
     const BY_REMEMBERED: &str = "remembered";
     const BY_REVIEWED: &str = "reviewed";
 
-    /// The overrides of the title's English and no-language subtitle streams (`english`, the set `decide_subtitles`
-    /// builds with `english_or_none`), by scan stream: the remembered ones (spec 5, matched by stream signature through
-    /// `remembered::apply_subtitles`), then the owner's (spec 11), which replace a remembered one on the same stream;
-    /// each with the `decided_by` it gives. An override naming a stream that is not one of the title's subtitle streams
-    /// is ignored, and so is one naming another language's stream: 8.7's first sentence drops it, and `SubtitleRole`
-    /// names only English roles (8.7, 8.10).
+    /// The overrides of the title's subtitle streams, by scan stream: the remembered ones (spec 5, matched by stream
+    /// signature through `remembered::apply_subtitles`), then the owner's (spec 11), which replace a remembered one on
+    /// the same stream; each with the `decided_by` it gives. An override naming a stream that is not one of the title's
+    /// subtitle streams is ignored. One for a track in any language counts, chosen or not (KP2-R3); in the rules from
+    /// before the choices only one for an English track or one without a language, since 8.7's first sentence drops
+    /// every other.
     fn overrides_of(
         title: &Title,
         facts: &SubtitleFacts<'_>,
-        english: &BTreeSet<u32>,
+        answers: &Answers,
     ) -> BTreeMap<u32, (SubtitleOverride, &'static str)> {
+        let counts: BTreeSet<u32> = title
+            .streams_of(StreamKind::Subtitles)
+            .iter()
+            .filter(|stream| !answers.before_choices || english_or_none(stream.language.as_deref()))
+            .map(|stream| stream.number)
+            .collect();
         let mut out = BTreeMap::new();
         if let Some(entries) = facts.remembered {
             for (stream, action) in apply_subtitles(entries, &title.streams) {
-                if english.contains(&stream) {
+                if counts.contains(&stream) {
                     out.insert(stream, (action.clone(), BY_REMEMBERED));
                 }
             }
         }
         if let Some(reviewed) = facts.reviewed {
             for (stream, action) in reviewed {
-                if english.contains(stream) {
+                if counts.contains(stream) {
                     out.insert(*stream, (action.clone(), BY_REVIEWED));
                 }
             }
         }
         out
+    }
+
+    /// What an override makes of a track: the role it stays in, or why it is left out. "Keep" and "drop" count as they
+    /// are. "Commentary" only says what the track is, so the answers for the languages and for special subtitles say
+    /// whether it stays (KP2-R3); in the rules from before the choices it drops as "drop" does.
+    fn by_override(
+        tracks: &Tracks<'_>,
+        answers: &Answers,
+        stream: u32,
+        action: &SubtitleOverride,
+        by: &str,
+    ) -> Result<SubtitleRole, SubtitleDrop> {
+        match action {
+            SubtitleOverride::Keep { role } => Ok(*role),
+            SubtitleOverride::Commentary if !answers.before_choices => {
+                if !tracks.wants(stream) {
+                    Err(SubtitleDrop::OtherLanguage)
+                } else if Kind::Special.stays(answers) {
+                    Ok(SubtitleRole::Special)
+                } else {
+                    Err(SubtitleDrop::SaidCommentary)
+                }
+            }
+            SubtitleOverride::Drop | SubtitleOverride::Commentary => {
+                Err(if by == BY_REMEMBERED { SubtitleDrop::Remembered } else { SubtitleDrop::Reviewed })
+            }
+        }
     }
 }
 

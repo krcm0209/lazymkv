@@ -23,8 +23,8 @@ use lazymkv_clients::{HttpTransport, UreqTransport};
 use lazymkv_platform::security::TokenFacts;
 use lazymkv_platform::win::{
     fail_critical_errors, hide_console_window, on_console_stop, own_token, program_data, protect_data_folder,
-    share_connector, CredentialStore, EngineMutex, MutexRefusal, PipeServer, WinDrives, WinEjector, WinHost,
-    WinKeepAwake,
+    set_windows_folder_variables, share_connector, CredentialStore, EngineMutex, MutexRefusal, PipeServer, WinDrives,
+    WinEjector, WinHost, WinKeepAwake,
 };
 use lazymkv_platform::{
     native_guard, Bounded, DriveWatcher, Ejector, Platform, ProcessGuard, SecretStore, MUTEX_NAME, PIPE_NAME,
@@ -108,14 +108,18 @@ impl NativeOptions {
     }
 }
 
-/// Runs the engine on Windows until a `shutdown` request or the console's stop event stops it (design parts 3.1 to
-/// 3.8, and design parts 8.1 and 8.6 (T4-17); Rulings W1 to W5, W19, W26; OR-10): the arguments, with `--no-window`
-/// the console window hidden (`NativeOptions::hide_window`), the elevation check, the
-/// default data folder's place when no `--data` is given (whole-branch review F2), the mutex, the data folder, the
-/// first pipe instance, the console handler, the process's critical-error mode (`fail_critical_errors`, review round 1
-/// of pull request 3, V6), then `start`. Returns 0 after a clean stop, 1 for a refusal or a failed start, and 2 for a
-/// usage error; every refusal's text goes to `err` (Step 3 lists them). Def: T3-23; T4-17. Use: T3-23, T4-17.
+/// Runs the engine on Windows until a `shutdown` request or the console's stop event stops it (design parts 3.1 to 3.8,
+/// and design parts 8.1 and 8.6 (T4-17); Rulings W1 to W5, W19, W26; OR-10): the Windows folder's two variables
+/// (`set_windows_folder_variables`, design part 3.5), the arguments, with `--no-window` the console window hidden
+/// (`NativeOptions::hide_window`), the elevation check, the default data folder's place when no `--data` is given
+/// (whole-branch review F2), the mutex, the data folder, the first pipe instance, the console handler, the process's
+/// critical-error mode (`fail_critical_errors`, review round 1 of pull request 3, V6), then `start`. Returns 0 after a
+/// clean stop, 1 for a refusal or a failed start, and 2 for a usage error; every refusal's text goes to `err` (Step 3
+/// lists them). Def: T3-23; T4-17. Use: T3-23, T4-17.
 pub fn run_with(args: &[String], err: &mut dyn Write, mut options: NativeOptions) -> i32 {
+    // Design part 3.5: first of all, while no other thread of the engine runs and no Windows call that would follow a
+    // foreign folder was made. Every tool the engine starts inherits the two.
+    set_windows_folder_variables();
     let parsed = match start_args(args) {
         Ok(parsed) => parsed,
         Err(message) => {
@@ -123,8 +127,8 @@ pub fn run_with(args: &[String], err: &mut dyn Write, mut options: NativeOptions
             return 2;
         }
     };
-    // OR-10: before anything else, so that no console window shows on the desktop to be closed; a refusal after this
-    // still goes to standard error, into the hidden window or wherever standard error is redirected.
+    // OR-10: right after the arguments, so that no console window shows on the desktop to be closed; a refusal after
+    // this still goes to standard error, into the hidden window or wherever standard error is redirected.
     let hide_window = options.hide_window.take();
     if parsed.no_window {
         match hide_window {
@@ -361,6 +365,7 @@ pub(crate) fn binary_paths(exe: &Path) -> BinaryPaths {
 mod tests {
     use std::io;
     use std::path::{Path, PathBuf};
+    use std::process::Command;
 
     use lazymkv_platform::win::MutexRefusal;
 
@@ -385,6 +390,44 @@ mod tests {
         }
         for other in [r"D:\ProgramData", r"C:\ProgramData\lazymkv", r"C:\Data\ProgramData", r"C:\", "ProgramData", ""] {
             assert!(!same_folder(Path::new(other), registry), "{other}");
+        }
+    }
+
+    /// The process the next test starts: this test binary running only this test. It starts the engine with a usage
+    /// error, which ends the start before the mutex and the pipe, then writes the exit code and the two variables of
+    /// the Windows folder. Without LAZYMKV_TEST_HELPER it returns at once.
+    #[test]
+    #[ignore]
+    fn starting_child() {
+        if std::env::var_os("LAZYMKV_TEST_HELPER").is_none() {
+            return;
+        }
+        let code = run_with(&["extra".to_string()], &mut io::sink(), NativeOptions::production());
+        println!("\nexit {code}");
+        for name in ["SystemRoot", "windir"] {
+            println!("{name} {}", std::env::var(name).unwrap_or_default());
+        }
+    }
+
+    /// Design part 3.5: whatever the engine's environment says, the Windows folder is Windows' own, before the engine
+    /// so much as reads its arguments. That the folder is the right one is `win::job`'s test in lazymkv-platform: other
+    /// tests of this binary call `run_with` too, so this process's own `SystemRoot` may already come from it.
+    #[test]
+    fn a_start_first_takes_the_windows_folder_from_windows() {
+        const FOREIGN: &str = r"C:\lazymkv-not-windows";
+        let windows = std::env::var("SystemRoot").expect("Windows sets SystemRoot");
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "native::tests::starting_child", "--ignored", "--nocapture"])
+            .env("LAZYMKV_TEST_HELPER", "start")
+            .envs([("SystemRoot", FOREIGN), ("windir", FOREIGN)])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{text}\n{}", String::from_utf8_lossy(&output.stderr));
+        assert!(text.lines().any(|line| line == "exit 2"), "{text}");
+        for name in ["SystemRoot ", "windir "] {
+            let value = text.lines().find_map(|line| line.strip_prefix(name));
+            assert!(value.is_some_and(|value| value.eq_ignore_ascii_case(&windows)), "{name}: {value:?}");
         }
     }
 

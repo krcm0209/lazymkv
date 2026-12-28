@@ -328,7 +328,8 @@ fn a_scan_past_its_limit_is_killed_and_fails_as_unknown() {
     assert_eq!(failure, UNKNOWN);
     assert_eq!(message, "the scan did not finish within scan_timeout_min and was killed");
     // Task 10's counter: the stand-in ran once, so the driver did not retry.
-    assert_eq!(fs::read_to_string(scratch.0.join("tools/makemkvcon64.calls.json")).unwrap(), r#"{"0":1}"#);
+    let counted = fs::read_to_string(scratch.0.join("tools/makemkvcon64.calls.json")).unwrap();
+    assert_eq!(counted.trim_end(), r#"{"0":1}"#);
 }
 
 /// S57 (ruling at the final review): the scan's limit runs only until its final message, so a scan that printed

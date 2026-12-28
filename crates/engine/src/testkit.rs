@@ -77,6 +77,7 @@ use crate::owner::panic_text;
 use crate::owner::{action_tag, start_until, EngineHandle, StopAfter, TestHooks, NO_EVENT_ACTIONS};
 use crate::room::{Ask, RoomEnd};
 use crate::space::volume_of;
+use crate::steps::RoundWait;
 use crate::store::{PersistFault, PersistFaults};
 use crate::tuning::CopyFn;
 use crate::{
@@ -92,9 +93,10 @@ type ArmedRename = Arc<dyn Fn(&Path, &Path) -> Option<io::Result<()>> + Send + S
 const POLL: Duration = Duration::from_millis(20);
 /// How often a hanging scripted step looks at its cancel token.
 const HANG_POLL: Duration = Duration::from_millis(5);
-/// `wait`'s cap, times `ci_factor`.
+/// How long `wait` goes on while nothing it watches changes, times `ci_factor`, and the cap of the harness's other
+/// short waits.
 const WAIT_CAP: Duration = Duration::from_secs(10);
-/// `run_until`'s cap, times `ci_factor`.
+/// `run_until`'s cap, `wait`'s longest time and a scan's longest wait for its lookup round, times `ci_factor`.
 const RUN_UNTIL_CAP: Duration = Duration::from_secs(60);
 /// How long `settle` needs everything unchanged.
 const QUIET: Duration = Duration::from_millis(300);
@@ -102,15 +104,19 @@ const QUIET: Duration = Duration::from_millis(300);
 const BUSY_QUIET: Duration = Duration::from_secs(2);
 /// `settle`'s cap.
 const SETTLE_CAP: Duration = Duration::from_secs(10);
-/// How long a scan waits for the recorded lookups' files (R23.2). It is not scaled by `ci_factor` (Ruling R29.c2b):
-/// the recorder starts its time-limit clock before the spawn, so this wait counts against the harness's 10 s scan
-/// limit, and a scan whose lookups never answer, as a second synthetic disc's do, would be killed at that limit.
+/// How long a scan waits in `TestGuard` for the recorded lookups' files (R23.2), counted in looks `POLL` apart
+/// (`looked_for`) and not by the clock, so that a runner that stands still does not use it up. It is not scaled by
+/// `ci_factor` (Ruling R29.c2b): the recorder starts its time-limit clock before the spawn, so this wait counts against
+/// the scan limit, and a scan whose lookups never answer, as a second synthetic disc's do, waits for all of it. Slow
+/// lookups do not use it up either: RunScan has waited for their round's end before (`TestHooks::round_wait`, Ruling
+/// R29.c2c). Only a native harness, which takes no hooks, has this wait alone.
 const LOOKUP_WAIT_CAP: Duration = Duration::from_secs(5);
 
 /// What the harness's waiting bounds are multiplied by: 4 when the `CI` environment variable is set, as GitHub Actions
 /// sets it, else 1 (Rulings R29.c2, R29.c2a, R29.c2b). A shared CI runner can be several times slower than the mini
-/// PC, so `wait`'s, `run_until`'s and `fire_timers`' caps and the IPC tests' line wait stretch there; `settle`'s quiet
-/// windows and cap and a scan's wait for the recorded lookups (`LOOKUP_WAIT_CAP`) do not. Def: T29. Use: T29.
+/// PC, so `wait`'s, `run_until`'s and `fire_timers`' caps, the harness's limits (`patient_limits`) and the IPC tests'
+/// line wait stretch there; `settle`'s quiet windows and cap do not, nor does a scan's wait for the recorded lookups
+/// (`LOOKUP_WAIT_CAP`), which counts looks in place of clock time. Def: T29. Use: T29.
 pub fn ci_factor() -> u32 {
     if std::env::var_os("CI").is_some() {
         4
@@ -475,7 +481,8 @@ pub struct Harness {
     tools: PathBuf,
     /// The first scenario's name and its `disc.json`, which `insert` of that name builds (`Harness::new`).
     disc: Option<(String, Value)>,
-    /// Whether a scan waits for the recorded lookups' files (R23.2), shared with the `TestGuard`.
+    /// Whether a scan waits for its lookup round (R29.c2c) and for the recorded lookups' files (R23.2), shared with
+    /// `start`'s `round_wait` and the `TestGuard`.
     lookups_wait: Arc<AtomicBool>,
     /// The lookup URLs a scan waits for, shared with the `TestGuard`; `answer_disc` adds a disc's own.
     lookup_urls: SharedUrls,
@@ -592,6 +599,7 @@ impl Harness {
     /// - The transport is the merged `http.json` through `RecordedTransport::from_file`, with the vars `fingerprint`
     ///   and `disc_id` of the built volume, `search`, the search URL of its disc name's cleaned form, and
     ///   `search_tagged`, the search URL of its tagged form (J8's second search).
+    /// - RunScan waits for the end of the lookup round it started (R29.c2c).
     /// - Its process guard is `TestGuard` (R23.2): a scan waits up to 5 s for the recorded lookups' files,
     ///   `on_spawn`'s actions run before the spawns they name, and every spawn is kept for `spawns`.
     /// - When the merged scenarios hold `lazymkvctl.json`, it copies `fake_tool` as `lazymkvctl` (with the system's
@@ -790,6 +798,15 @@ impl Harness {
             let armed = lock(&armed_replace).clone();
             armed.and_then(|replace| replace(from, to)).unwrap_or_else(|| rename_replacing(from, to))
         });
+        // Ruling R29.c2c: a lookup round flushes about a dozen files, and where a flush is slow the looks of
+        // `TestGuard` run out before the round ends, so a scan waits for the round itself to end. No tool's limit runs
+        // yet, so the cap is the harness's longest; a test in `wait` gives up sooner on a round that stands still.
+        let waits = Arc::clone(&self.lookups_wait);
+        let round_wait: RoundWait = Arc::new(move |end: &Receiver<()>| {
+            if waits.load(Ordering::SeqCst) {
+                let _ = end.recv_timeout(RUN_UNTIL_CAP * ci_factor());
+            }
+        });
         let hooks = TestHooks {
             stop_after: Some(stop_after),
             persist_faults: Some(persist_faults),
@@ -799,6 +816,7 @@ impl Harness {
             copy_with: Some(copy_with),
             file_rename: Some(file_rename),
             file_replace: Some(file_replace),
+            round_wait: Some(round_wait),
             refresh_done: Some(refresh_done),
             agent_seam: lock(&self.agent_seam).clone(),
         };
@@ -1047,9 +1065,10 @@ impl Harness {
     /// answer 404 and each search of its name (the cleaned name, and the tagged one when the two differ once folded)
     /// answers `search_body` with 200. A scan of `disc` then waits for the status lines of these lookups in place of
     /// the scenarios' (Ruling T4-R1). The record and seasons of what the search finds are for the test to answer, and
-    /// unlike `answer_disc`'s the scan does not wait for their status lines (`tmdb <kind>/<id>`, `season-<n>`): a test
-    /// that reads a part of the plan made from them must wait for it itself, or answer the record the first round asks
-    /// with `answer_record`. Def: phase 4 pull request 3.
+    /// unlike `answer_disc`'s the `TestGuard` does not wait for their status lines (`tmdb <kind>/<id>`, `season-<n>`):
+    /// in a native harness, where a scan does not wait for the whole round (R29.c2c), a test that reads a part of the
+    /// plan made from them must wait for it itself, or answer the record the first round asks with `answer_record`.
+    /// Def: phase 4 pull request 3.
     pub fn miss_disc(&self, disc: &str, search_body: &str) {
         let (fingerprint, urls, _) = self.record_disc(disc, (404, b""), search_body.as_bytes());
         lock(&self.lookup_urls).discs.insert(fingerprint, urls);
@@ -1058,10 +1077,10 @@ impl Harness {
     /// Records `body` as the 200 answer of `record`'s URL (`record_url`), and from then on every scan waits for that
     /// record's status line, `tmdb <kind>/<id>`, as well (Ruling T4-R1). It is for a record a job's first round asks
     /// that no scenario's `http.json` holds, such as the film a search lists before the show. Answered through `http()`
-    /// alone, the scan could start between the search's line and the record's `000` line, with the round still
-    /// holding the book; Plan then counts the book empty (R23.1), names no show and writes no sessions.json, which
-    /// the Windows runs met (phase 4 pull request 5). A scan of a job whose round never asks `record` waits out the
-    /// cap. Def: phase 4 pull request 5.
+    /// alone, and with no wait for the whole round (R29.c2c, which a native harness does not have), the scan could
+    /// start between the search's line and the record's `000` line, with the round still holding the book; Plan then
+    /// counts the book empty (R23.1), names no show and writes no sessions.json, which the Windows runs met (phase 4
+    /// pull request 5). A scan of a job whose round never asks `record` waits out the cap. Def: phase 4 pull request 5.
     pub fn answer_record(&self, record: TmdbIdentity, body: &[u8]) {
         self.deliver();
         self.http.answer(&record_url(record), 200, body);
@@ -1070,9 +1089,9 @@ impl Harness {
 
     /// `answer_record` for a season: records `body` as the 200 answer of `show`'s season `season` (`season_url`), and
     /// from then on every scan waits for that season's status line, `season-<season>`, as well (Ruling T4-R1). A show's
-    /// record alone does not end the round: the seasons it lists are asked next, and a scan started between the
-    /// record's line and the season's `000` line is planned with the book counted empty, as `answer_record` tells.
-    /// Def: phase 4, finding F16.
+    /// record alone does not end the round: the seasons it lists are asked next, and without the wait for the whole
+    /// round (R29.c2c) a scan started between the record's line and the season's `000` line is planned with the book
+    /// counted empty, as `answer_record` tells. Def: phase 4, finding F16.
     pub fn answer_season(&self, show: i64, season: u32, body: &[u8]) {
         self.deliver();
         self.http.answer(&season_url(show, season), 200, body);
@@ -1175,27 +1194,25 @@ impl Harness {
         &self.steps
     }
 
-    /// Polls every 20 ms until `done` holds; panics naming `what` after 10 s, 40 s under CI (`ci_factor`). Def: T22.
-    /// Use: T22 to T29.
+    /// Polls every 20 ms until `done` holds; panics naming `what` once nothing `settle` watches has changed for 10 s,
+    /// 40 s under CI (`ci_factor`), and after 60 s, 240 s under CI, in any case. The short cap is not one for the
+    /// whole wait: a TV job makes some 50 to 90 tool runs one after another, which at the second a tool can take to
+    /// start on a Windows CI runner is more than 40 s for a healthy job. Def: T22. Use: T22 to T29.
     pub fn wait(&self, what: &str, done: impl Fn(&Harness) -> bool) {
         self.deliver();
-        let cap = WAIT_CAP * ci_factor();
-        let deadline = Instant::now() + cap;
-        while !done(self) {
-            if Instant::now() >= deadline {
-                panic!("waited {cap:?} for {what}");
-            }
-            thread::sleep(POLL);
+        let (quiet, most) = (WAIT_CAP * ci_factor(), RUN_UNTIL_CAP * ci_factor());
+        if let Err(waited) = waited_for(quiet, most, || thread::sleep(POLL), || self.quiet_marks(), || done(self)) {
+            panic!("waited {waited} for {what}");
         }
     }
 
-    /// Returns once the job files, notifications, engine.log, drives.json, ejects, step calls and keep-awake holders
-    /// are unchanged for 300 ms, or for 2 s while the running engine has a step or lookup round outstanding (10 s
-    /// cap). A step can pass 300 ms with no file changing, as a stand-in's first launch does, and a step that hangs on
-    /// purpose ends the wait after 2 s (Ruling R24.c1). A running dataset copy or recordings refresh counts as busy,
-    /// but what it writes is not watched (design part 7.5), so a test that reads the tuning root or `tuning_copy`
-    /// waits with `refreshes(id)` and `!busy()`, on the record's `tuning_copy`, or with `run_copies`, never on `settle`
-    /// alone. Def: T22. Use: T22 to T29.
+    /// Returns once the job files, lookup-status.txt among them, notifications, engine.log, drives.json, ejects, step
+    /// calls and keep-awake holders are unchanged for 300 ms, or for 2 s while the running engine has a step or lookup
+    /// round outstanding (10 s cap). A step can pass 300 ms with no file changing, as a stand-in's first launch does,
+    /// and a step that hangs on purpose ends the wait after 2 s (Ruling R24.c1). A running dataset copy or recordings
+    /// refresh counts as busy, but what it writes is not watched (design part 7.5), so a test that reads the tuning
+    /// root or `tuning_copy` waits with `refreshes(id)` and `!busy()`, on the record's `tuning_copy`, or with
+    /// `run_copies`, never on `settle` alone. Def: T22. Use: T22 to T29.
     pub fn settle(&self) {
         self.deliver();
         let cap = Instant::now() + SETTLE_CAP;
@@ -1228,7 +1245,9 @@ impl Harness {
                         let name = entry.file_name().to_string_lossy().into_owned();
                         let state = size(dir.join("state.json"));
                         let (lines, log) = (size(dir.join("transitions.jsonl")), size(dir.join("job.log")));
-                        format!("{name} {state} {lines} {log}")
+                        // A line more for each lookup asked: all that changes while a scan waits for its round.
+                        let lookups = size(dir.join("lookup-status.txt"));
+                        format!("{name} {state} {lines} {log} {lookups}")
                     })
                     .collect()
             })
@@ -1528,7 +1547,8 @@ impl Harness {
         &self.tools
     }
 
-    /// Whether a scan waits for the recorded lookups' files, true by default (R23.2). Def: T23. Use: T23 to T29.
+    /// Whether a scan waits for the end of the job's first lookup round and for the recorded lookups' files, true by
+    /// default (R23.2, R29.c2c). Def: T23. Use: T23 to T29.
     pub fn scan_waits_for_lookups(&self, wait: bool) {
         self.deliver();
         self.lookups_wait.store(wait, Ordering::SeqCst);
@@ -1802,18 +1822,77 @@ fn join_native(run: JoinHandle<i32>) -> Result<thread::Result<i32>, JoinHandle<i
     Ok(run.join())
 }
 
+/// The limits a harness starts with (`set_limits` gives others): none may end a healthy run. 10 s, four times that
+/// under CI (`ci_factor`), because the clocks of a run go on while a shared runner stands still, which one did for 22 s
+/// on 2026-12-27. A test that waits until a limit ends a run sets a shorter one.
+pub fn patient_limits() -> Limits {
+    let patient = Duration::from_secs(10) * ci_factor();
+    Limits {
+        header: patient,
+        scan: patient,
+        exit_wait: patient,
+        after_kill: Duration::from_millis(50),
+        stall: patient,
+        no_line: patient,
+        read_error_rate: 20,
+    }
+}
+
+impl Harness {
+    /// Each job's state and message, and what its tools wrote on standard error (`<out>.stderr` in the job folder),
+    /// one file at a time with its path in that folder. `drop` prints it when the test failed, as the job folders go
+    /// with the harness. It reads files only and never panics, since a panic in `drop` would end the whole test program.
+    pub fn failure_report(&self) -> String {
+        let mut report = String::new();
+        for job in entries(&self.data.join("jobs")) {
+            let id = job.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            match read_record(&job) {
+                Some(record) => report += &format!("{id}: {}, {:?}\n", record.state.as_str(), record.message),
+                None => report += &format!("{id}: no readable state.json\n"),
+            }
+            let mut folders = vec![job.clone()];
+            while let Some(folder) = folders.pop() {
+                for path in entries(&folder) {
+                    if path.is_dir() {
+                        folders.push(path);
+                    } else if path.extension().is_some_and(|extension| extension == "stderr") {
+                        let said = String::from_utf8_lossy(&fs::read(&path).unwrap_or_default()).into_owned();
+                        let name = path.strip_prefix(&job).unwrap_or(&path).display();
+                        if !said.trim().is_empty() {
+                            report += &format!("  {name}: {}\n", said.trim_end());
+                        }
+                    }
+                }
+            }
+        }
+        report
+    }
+}
+
+/// The paths in `folder`, sorted; none when it cannot be read.
+fn entries(folder: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> =
+        fs::read_dir(folder).map(|found| found.flatten().map(|entry| entry.path()).collect()).unwrap_or_default();
+    paths.sort();
+    paths
+}
+
 impl Drop for Harness {
     /// Stops a running engine and removes the scratch folder. An engine thread that panicked fails the test here, as
     /// `run_until` and `restart` do, unless the test is already panicking (ruling at the final review). A native run
     /// still going is stopped first with a forced `shutdown` through its pipe, and an exit code other than 0 fails the
     /// test the same way (Ruling T3-23-c). A held console is released first (`release_console`), so no console mirror
-    /// is left waiting (review round 1 of pull request 3, V5).
+    /// is left waiting (review round 1 of pull request 3, V5). A test that is already panicking prints `failure_report`
+    /// before its job folders go.
     fn drop(&mut self) {
         self.unhold_console();
         #[cfg(windows)]
         let native = self.stop_native();
         let engine = lock(&self.engine).take();
         let stopped = engine.map(EngineHandle::stop);
+        if thread::panicking() {
+            eprintln!("the harness's jobs at the failure:\n{}", self.failure_report());
+        }
         let _ = fs::remove_dir_all(&self.root);
         if let Some(Err(error)) = stopped {
             if !thread::panicking() {
@@ -1916,15 +1995,7 @@ impl Folders {
             faults: Arc::default(),
             engine: Mutex::default(),
             services: Mutex::new(ServicesMode::Recorded),
-            limits: Mutex::new(Limits {
-                header: Duration::from_secs(10),
-                scan: Duration::from_secs(10),
-                exit_wait: Duration::from_secs(10),
-                after_kill: Duration::from_millis(50),
-                stall: Duration::from_secs(10),
-                no_line: Duration::from_secs(10),
-                read_error_rate: 20,
-            }),
+            limits: Mutex::new(patient_limits()),
             share_limit: Mutex::default(),
             cleanup_minutes: Mutex::default(),
             cleanup_period: Mutex::default(),
@@ -2040,13 +2111,55 @@ impl ProcessGuard for TestGuard {
         if let (true, Some(folder)) = (scan && self.wait.load(Ordering::SeqCst), folder) {
             let urls = lock(&self.urls).of_job(folder);
             let status = folder.join("lookup-status.txt");
-            let deadline = Instant::now() + LOOKUP_WAIT_CAP;
-            while !urls.is_empty() && !answered(&status, &urls) && Instant::now() < deadline {
-                thread::sleep(POLL);
+            if !looked_for(LOOKUP_WAIT_CAP, || thread::sleep(POLL), || urls.is_empty() || answered(&status, &urls)) {
+                // Shown only when the test fails. The disc may now be planned as one no lookup knows.
+                eprintln!("the scan for {} went on without the answers to its lookups", folder.display());
             }
         }
         retry_busy(|| self.inner.spawn(spawn))
     }
+}
+
+/// `Harness::wait`'s rule: Ok once `found` holds, Err with how long it waited once `marks` stayed the same for `quiet`,
+/// or once `most` has passed in all. Both are counted in looks, one per `POLL`, as in `looked_for`.
+fn waited_for<M: PartialEq>(
+    quiet: Duration,
+    most: Duration,
+    pause: impl Fn(),
+    marks: impl Fn() -> M,
+    found: impl Fn() -> bool,
+) -> Result<(), String> {
+    let looks = |time: Duration| time.as_millis() / POLL.as_millis();
+    let (mut last, mut unchanged) = (marks(), 0);
+    for _ in 0..looks(most) {
+        if found() {
+            return Ok(());
+        }
+        if unchanged >= looks(quiet) {
+            return Err(format!("{quiet:?} without progress"));
+        }
+        pause();
+        let now = marks();
+        unchanged = if now == last { unchanged + 1 } else { 0 };
+        last = now;
+    }
+    if found() {
+        Ok(())
+    } else {
+        Err(format!("{most:?}"))
+    }
+}
+
+/// Whether `found` came true in the looks that fit in `cap` at one per `POLL`, with `pause` between two looks. It
+/// counts the looks and reads no clock: a runner that stands still, even for longer than `cap`, costs one look.
+fn looked_for(cap: Duration, pause: impl Fn(), found: impl Fn() -> bool) -> bool {
+    for _ in 0..cap.as_millis() / POLL.as_millis() {
+        if found() {
+            return true;
+        }
+        pause();
+    }
+    found()
 }
 
 /// The lookup URLs a scan waits for (Ruling T4-R1): the merged `http.json`'s, and, by fingerprint, those
@@ -2255,9 +2368,61 @@ fn merge_settings(defaults: &mut Value, given: Value) {
 
 #[cfg(test)]
 mod tests {
-    use super::{answered, lookup_urls_by_kind, LookupUrls, WaitedUrls};
+    use super::{answered, looked_for, lookup_urls_by_kind, waited_for, LookupUrls, WaitedUrls, POLL};
     use lazymkv_core::testsupport::Scratch;
+    use std::cell::Cell;
     use std::collections::{BTreeMap, BTreeSet};
+
+    /// A slow job can need longer than `wait`'s short cap in all, as a TV job did on Windows CI on 2026-12-27. The wait
+    /// goes on for as long as the job's files change.
+    #[test]
+    fn a_wait_goes_on_while_the_job_makes_progress() {
+        let looks = Cell::new(0);
+        let found = || {
+            looks.set(looks.get() + 1);
+            looks.get() == 30
+        };
+        let ended = waited_for(POLL * 5, POLL * 100, || (), || looks.get() / 4, found);
+        assert_eq!((ended, looks.get()), (Ok(()), 30));
+    }
+
+    #[test]
+    fn a_wait_ends_without_progress_and_at_its_longest_time() {
+        let looks = Cell::new(0);
+        let never = || {
+            looks.set(looks.get() + 1);
+            false
+        };
+        // The files change up to the third look only, and then at every look.
+        let ended = waited_for(POLL * 5, POLL * 100, || (), || looks.get().min(3), never);
+        assert_eq!((ended, looks.replace(0)), (Err("100ms without progress".to_string()), 9));
+        let ended = waited_for(POLL * 5, POLL * 100, || (), || looks.get(), never);
+        assert_eq!((ended, looks.get()), (Err("2s".to_string()), 101));
+    }
+
+    /// A runner that stands still for longer than a scan's whole wait for its lookups takes one look of it, not all, so
+    /// lookups that go on after the pause are still waited for. Without them the disc is planned as unmapped, and a rip
+    /// then asks for a title its scenario has no answer for (a Windows CI job of 2026-12-27).
+    #[test]
+    fn a_pause_longer_than_the_wait_for_lookups_does_not_end_it() {
+        let cap = POLL * 5;
+        let looks = Cell::new(0);
+        let pause = || {
+            if looks.get() == 1 {
+                std::thread::sleep(cap * 2);
+            }
+        };
+        let found_at = |look| {
+            looks.set(0);
+            looked_for(cap, pause, || {
+                looks.set(looks.get() + 1);
+                looks.get() == look
+            })
+        };
+        assert!(found_at(3), "the wait ended with the pause, at look {}", looks.get());
+        assert!(!found_at(100), "a wait for lookups that never answer ends");
+        assert_eq!(looks.get(), 6);
+    }
 
     /// A record a test answered itself (`Harness::answer_record`) is in no scenario's `http.json`, and the round asks
     /// it after the search. A scan waits for its line too, with the scenarios' lookups and with a disc's own, so it

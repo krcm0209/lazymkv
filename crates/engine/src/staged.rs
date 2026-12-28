@@ -1,7 +1,7 @@
 //! Staged, evidence and work paths, the one checked copy across volumes, and the unit's two-way error (design parts 7.1, 7.5; B1 (the worker's folder); T5-R4, T5-R39, T5-R55, T5-R56).
 
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use lazymkv_core::audio::pass::LEVEL_PREFIX;
@@ -33,6 +33,23 @@ pub(crate) fn work_dir(work_root: &Path, kind: &str, job_id: &str, key: &str) ->
 /// The checked copy with its copy step given, the fault seam of the tests (T5-R55). Def: T5-14. Use: T5-14, T5-19.
 pub(crate) fn copy_checked_with(from: &Path, to: &Path, copy: &dyn Fn(&Path, &Path) -> io::Result<u64>) -> io::Result<()> {
     let want = fs::metadata(from)?.len();
+    land_checked(from, to, want, |partial| copy(from, partial))
+}
+
+/// `copy_checked` for a file the engine may write meanwhile, as it does job.log and transitions.jsonl. On Windows
+/// `fs::copy` is `CopyFileExW`, which keeps writers out of its source while it copies, and `Store::job_log` drops a
+/// line it cannot write (CI run 52205884194). Here the source is a handle of the standard library, which shares
+/// reading, writing and deleting, and the copy is the bytes the file held when it was opened: a line appended later
+/// is left to the next copy, and a file replaced meanwhile is copied as it was. Use: `refresh_file`.
+pub(crate) fn copy_checked_shared(from: &Path, to: &Path) -> io::Result<()> {
+    let source = fs::File::open(from)?;
+    let want = source.metadata()?.len();
+    land_checked(from, to, want, |partial| io::copy(&mut source.take(want), &mut fs::File::create(partial)?))
+}
+
+/// The checked copy's frame (T5-R55): a stale `<to>.partial` removed, `copy` run into it, the flush, its size against
+/// `want`, the rename to `to`.
+fn land_checked(from: &Path, to: &Path, want: u64, copy: impl FnOnce(&Path) -> io::Result<u64>) -> io::Result<()> {
     let mut partial = to.as_os_str().to_os_string();
     partial.push(PARTIAL);
     let partial = PathBuf::from(partial);
@@ -40,7 +57,7 @@ pub(crate) fn copy_checked_with(from: &Path, to: &Path, copy: &dyn Fn(&Path, &Pa
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
-    copy(from, &partial)?;
+    copy(&partial)?;
     // On Windows FlushFileBuffers needs write access; a file renamed into place is then whole on the disk (C3).
     fs::OpenOptions::new().write(true).open(&partial)?.sync_all()?;
     let got = fs::metadata(&partial)?.len();

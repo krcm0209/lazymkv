@@ -13,6 +13,7 @@ use std::io;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
@@ -546,6 +547,17 @@ fn highest_numbered(dir: &Path, stem: &str) -> u32 {
         .unwrap_or(0)
 }
 
+/// The stem of a stopped run's output kept beside `file`, such as `rip-stopped` for `rip.txt` (`keep_stopped`).
+fn stopped_stem(file: &str) -> String {
+    format!("{}-stopped", file.trim_end_matches(".txt"))
+}
+
+/// Whether an earlier attempt's output is in the title's folder `key_dir`: `file` itself, or a stopped run's when the
+/// run after it never began (F14 of phase 4's acceptance).
+fn attempt_left(key_dir: &Path, file: &str) -> bool {
+    key_dir.join(file).is_file() || highest_numbered(key_dir, &stopped_stem(file)) > 0
+}
+
 /// The JSON file at `path`, or None when it is absent or not JSON.
 fn read_json(path: &Path) -> Option<Value> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
@@ -1019,6 +1031,9 @@ pub(crate) struct RealSteps {
     /// The replacing rename File makes over the job's own file at a title's final path, for tests only
     /// (`TestHooks::file_replace`); None renames with `rename_replacing` (ruling T33-R5). Def: T33-10.
     file_replace: Option<RenameFn>,
+    /// Called with the end of the lookup round RunScan started, for tests only (`TestHooks::round_wait`); None waits
+    /// for nothing. Def: R29.c2c.
+    round_wait: Option<RoundWait>,
     /// Tells the owner thread that the drive of a job's step is struggling, with the job's ID and the step's
     /// generation (`Msg::Struggling`; T35-R12, T35-E9); None tells nobody. Def: T35-9. Use: T35-9.
     struggling: Option<StruggleFn>,
@@ -1029,6 +1044,11 @@ pub(crate) struct RealSteps {
 /// What `RealSteps` tells of a struggling drive: the job's ID and the generation its step was handed at. Def: T35-9.
 /// Use: T35-9.
 pub(crate) type StruggleFn = Arc<dyn Fn(&str, u64) + Send + Sync>;
+
+/// What RunScan calls, for tests only, once it has started a job's first lookup round: the receiver gets one `()` when
+/// the round has ended, whether its lookups were answered or not, and RunScan goes on when the call returns. Def:
+/// R29.c2c. Use: testkit.
+pub(crate) type RoundWait = Arc<dyn Fn(&Receiver<()>) + Send + Sync>;
 
 impl RealSteps {
     /// The runner over the engine's configuration and platform parts (design part 5.2). `java_in_use` holds the last
@@ -1075,6 +1095,7 @@ impl RealSteps {
             ocr_cap_override: config.ocr_cap_override,
             file_rename: None,
             file_replace: None,
+            round_wait: None,
             struggling: None,
             agent,
         }
@@ -1106,6 +1127,13 @@ impl RealSteps {
     /// for tests only (`TestHooks::file_replace`). Def: T33-10.
     pub(crate) fn with_file_replace(mut self, replace: Option<RenameFn>) -> RealSteps {
         self.file_replace = replace;
+        self
+    }
+
+    /// The runner whose RunScan calls `wait` with the end of the lookup round it started, for tests only
+    /// (`TestHooks::round_wait`). Def: R29.c2c.
+    pub(crate) fn with_round_wait(mut self, wait: Option<RoundWait>) -> RealSteps {
+        self.round_wait = wait;
         self
     }
 
@@ -1455,7 +1483,8 @@ impl Step<'_> {
     }
 
     /// When the job's book has no lookup yet, the first round starts beside the scan (design parts 5.4 step 3, 8.2);
-    /// a book a running round holds already has its round.
+    /// a book a running round holds already has its round. Under the testkit's `round_wait` the scan waits for that
+    /// round's end here, before any tool's limit starts to count (Ruling R29.c2c); the engine itself never waits.
     fn start_lookups(&self) {
         let empty = match self.job.lookups.try_lock() {
             Ok(book) => book.states.is_empty(),
@@ -1464,6 +1493,7 @@ impl Step<'_> {
         };
         if empty {
             let steps = self.steps;
+            let (ended, end) = channel();
             spawn_round(
                 self.job.job_dir.clone(),
                 Arc::clone(&self.job.lookups),
@@ -1471,8 +1501,13 @@ impl Step<'_> {
                 steps.secrets.get("tmdb_token"),
                 steps.host.local_date(),
                 Arc::clone(&steps.store),
-                Box::new(|_| {}),
+                Box::new(move |_| {
+                    let _ = ended.send(());
+                }),
             );
+            if let Some(wait) = &steps.round_wait {
+                wait(&end);
+            }
         }
     }
 
@@ -1854,12 +1889,13 @@ impl Step<'_> {
     }
 
     /// RipTitle (design part 5.6 step 6): the first title not done, its earlier attempt moved aside, its staging folder
-    /// emptied, then the listing and the rip, with the index guard's rescan and remap up to the third mismatch. No
-    /// makemkvcon, then no mkvmerge, gives ToolMissing for that tool before any file is touched, so no title is ripped
-    /// that VerifyFile could not check (spec 10.2; review round 1, V8). A staging folder that cannot be emptied or made
-    /// gives TitleRipFailed classed by the share check, `staging_write_failure` (review round 1, V5 and RR1-8), with
-    /// `<folder>: <error>`. A drive the rip marks as struggling writes sentence 20 or 21 to job.log and is told to the
-    /// owner thread, once per kind and run (T35-R12).
+    /// emptied, then the listing and the rip, with the index guard's rescan and remap up to the third mismatch; each
+    /// stopped run but the last keeps its output under its own name (`keep_stopped`). No makemkvcon, then no mkvmerge,
+    /// gives ToolMissing for that tool before any file is touched, so no title is ripped that VerifyFile could not
+    /// check (spec 10.2; review round 1, V8). A staging folder that cannot be emptied or made gives TitleRipFailed
+    /// classed by the share check, `staging_write_failure` (review round 1, V5 and RR1-8), with `<folder>: <error>`. A
+    /// drive the rip marks as struggling writes sentence 20 or 21 to job.log and is told to the owner thread, once per
+    /// kind and run (T35-R12).
     fn rip_title(&self) -> Outcome {
         let failed = |failure| Event::TitleRipFailed { failure };
         let record = &self.job.record;
@@ -1876,7 +1912,7 @@ impl Step<'_> {
         let (_, typed) = self.planned_scan().map_err(|error| unknown(failed, error))?;
         let planned = typed.title(title.scan_title).map_err(|error| unknown(failed, error))?;
         let key_dir = self.job.job_dir.join(key);
-        if key_dir.join("rip.txt").is_file() {
+        if attempt_left(&key_dir, "rip.txt") {
             self.move_aside(&key_dir).map_err(|error| unknown(failed, error))?;
         }
         let flags = self.flags(&record.profile);
@@ -1915,6 +1951,9 @@ impl Step<'_> {
             let started_ms = self.steps.host.now_ms();
             if !self.post_title(key, move |title| title.rip_started_ms = Some(started_ms)) {
                 return Err(cancelled());
+            }
+            if moved > 0 {
+                self.keep_stopped(key, "rip.txt");
             }
             self.started(&name, &makemkvcon, &rip_args(&flags, Source::Disc(drive), index, &rip_dir));
             let ripped = self.ctx(&on_progress, |ctx| {
@@ -1978,6 +2017,29 @@ impl Step<'_> {
         })?;
         self.log(&format!("{key}: the index guard found the title moved; {name} lists it as title {index}"));
         Ok(index)
+    }
+
+    /// Before the run that follows an index mismatch: `<key>/<file>` of the run the guard stopped, and that run's files
+    /// beside it, renamed to `<stem>-stopped-<n>.txt` (n from 1), so `<file>` is always the last run's and its readers
+    /// (`RIP_LOG_NAMES`) are unchanged. An output that cannot be renamed is written over, as job.log then says; the
+    /// title goes on. Def: F14 of phase 4's acceptance.
+    fn keep_stopped(&self, key: &str, file: &str) {
+        let key_dir = self.job.job_dir.join(key);
+        let stem = stopped_stem(file);
+        let kept = format!("{stem}-{}.txt", highest_numbered(&key_dir, &stem) + 1);
+        let rename = || -> io::Result<()> {
+            for entry in fs::read_dir(&key_dir)? {
+                let entry = entry?;
+                if let Some(suffix) = entry.file_name().to_string_lossy().strip_prefix(file) {
+                    fs::rename(entry.path(), key_dir.join(format!("{kept}{suffix}")))?;
+                }
+            }
+            Ok(())
+        };
+        match rename() {
+            Ok(()) => self.log(&format!("{key}: the stopped run's output was kept as {kept}")),
+            Err(error) => self.log(&format!("{key}: the stopped run's output was not kept whole as {kept}: {error}")),
+        }
     }
 
     /// Moves every file directly under `key_dir` into `next_attempt_dir`, so the files under it always describe the
@@ -2329,7 +2391,7 @@ impl Step<'_> {
         let dir = staged_dir(staging, self.id, &plan, title);
         let mut source = self.copy_source(index).map_err(|error| unknown(failed, error))?;
         let key_dir = self.job.job_dir.join(key);
-        if key_dir.join(EXTRACT_OUTPUT).is_file() {
+        if attempt_left(&key_dir, EXTRACT_OUTPUT) {
             self.move_aside(&key_dir).map_err(|error| unknown(failed, error))?;
         }
         let flags = self.flags(&record.profile);
@@ -2350,6 +2412,9 @@ impl Step<'_> {
             let started_ms = self.steps.host.now_ms();
             if !self.post_title(key, move |title| title.rip_started_ms = Some(started_ms)) {
                 return Err(cancelled());
+            }
+            if guarded {
+                self.keep_stopped(key, EXTRACT_OUTPUT);
             }
             self.started(&name, &makemkvcon, &rip_args(&flags, Source::Copy(&copy), index, &dir));
             let extracted = self.ctx(&on_progress, |ctx| {

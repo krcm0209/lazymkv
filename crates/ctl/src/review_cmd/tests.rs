@@ -81,6 +81,7 @@ fn doc_of(points: Vec<Point>, items: Vec<Item>) -> ReviewDoc {
             candidates: Vec::new(),
             searched: false,
             default: None,
+            label_unanswered: None,
         },
         reasons: Vec::new(),
         notes: Vec::new(),
@@ -259,7 +260,7 @@ fn sdh_and_commentary() -> (Overrides, Vec<ReviewLabel>) {
     let overrides = Overrides {
         subtitles: vec![
             SubtitleTrackOverride { title: 2, stream: 9, action: SubtitleOverride::Keep { role: SubtitleRole::Sdh } },
-            SubtitleTrackOverride { title: 2, stream: 10, action: SubtitleOverride::Drop },
+            SubtitleTrackOverride { title: 2, stream: 10, action: SubtitleOverride::Commentary },
         ],
         ..Overrides::default()
     };
@@ -1324,7 +1325,7 @@ const QUESTION_4_AS_IT_IS: &str = "Which film or show is this? Type a number fro
                                    for, or \"movie\" or \"tv\" and a TMDb ID.     [Enter = leave it as it is]";
 
 fn candidate(kind: TmdbKind, id: i64, title: &str, year: Option<i32>) -> IdentityCandidate {
-    IdentityCandidate { kind, id, title: title.to_string(), year, last_filed: false }
+    IdentityCandidate { kind, id, title: title.to_string(), year, last_filed: false, by_label: false }
 }
 
 /// The identity point of the sheet: it is answered by the ID `identity`.
@@ -1616,6 +1617,33 @@ fn the_one_line_form_takes_an_identity() {
     assert_eq!(kinds(&requests), ["review", "review", "review_action"]);
     assert_eq!(requests[1]["payload"], json!({"job": JOB, "all": false, "identity": {"kind": "tv", "id": 22}}));
     assert_eq!(identity_in(&requests[2]), Some(TmdbIdentity { kind: TmdbKind::Tv, id: 22 }));
+}
+
+/// PU14-S6: the label is searched again for each sheet, so with `--yes` a number of one of its rows is refused, with
+/// the film the number means now and how to give it. Without `--yes` the printed line names the film's ID, so it
+/// stands.
+#[test]
+fn a_number_of_a_labels_row_is_not_sent_unseen() {
+    let mut listed = three_listed();
+    listed.push(IdentityCandidate { by_label: true, ..candidate(TmdbKind::Movie, 44, "Made Up Four", Some(2004)) });
+    let doc = identity_doc(listed);
+    let argv = ["review", JOB, "--answer", "identity=4", "--yes"];
+    let (code, out, err, requests) = review(&argv, &doc, vec![], "", false);
+    assert_eq!((code, out.as_str(), requests), (2, "", vec![review_request()]));
+    let says = "4 is a row found by the disc's label, and that search is made again for each sheet, so its number can \
+                mean another film. It is now: 4. film   Made Up Four (2004)   TMDb 44. To take that one, give --answer \
+                \"identity=movie 44\"";
+    assert!(err.contains(says), "{err}");
+    let (code, out, err, requests) = review(&argv[..4], &doc, vec![], "", false);
+    assert_eq!((code, err.as_str(), requests), (0, "", vec![review_request()]));
+    assert!(out.contains("--answer \"identity=movie 44\" --yes"), "{out}");
+    // Its own ID, and a number of the name's rows, are sent as before.
+    for (given, id) in [("identity=movie 44", 44), ("identity=1", 11)] {
+        let argv = ["review", JOB, "--answer", given, "--yes"];
+        let (code, _, err, requests) = review(&argv, &doc, vec![Say::Ok(Value::Null)], "", false);
+        assert_eq!((code, err.as_str()), (0, ""), "{given}");
+        assert_eq!(identity_in(&requests[1]), Some(TmdbIdentity { kind: TmdbKind::Movie, id }), "{given}");
+    }
 }
 
 #[test]
@@ -2138,6 +2166,7 @@ fn show_doc() -> ReviewDoc {
         ],
         searched: true,
         default: Some(0),
+        label_unanswered: None,
     };
     doc.titles = SHOWN.iter().map(|each| show_title(&show, *each)).collect();
     let mut identity = identity_point();

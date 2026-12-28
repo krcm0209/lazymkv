@@ -19,7 +19,7 @@ use lazymkv_core::job::{Event, Failure, FailureClass, Held, NotifyEvent, OutputC
 use lazymkv_core::plan::{staging_bytes_needed, Mode};
 use lazymkv_core::record::{JobRecord, TuningCopy};
 use lazymkv_core::review_doc::ReviewDoc;
-use lazymkv_engine::testkit::{ci_factor, Harness, StepScript};
+use lazymkv_engine::testkit::{ci_factor, patient_limits, Harness, StepScript};
 use lazymkv_engine::StepResult;
 use lazymkv_engine::{SHARE_CHECK_MINUTES, SPACE_CHECK_MINUTES, TOOL_CHECK_MINUTES};
 use lazymkv_platform::fakes::StallGate;
@@ -107,15 +107,7 @@ fn floor() -> Duration {
 
 /// The harness's own limits with `change` made.
 fn limits(change: impl FnOnce(&mut Limits)) -> Limits {
-    let mut limits = Limits {
-        header: Duration::from_secs(10),
-        scan: Duration::from_secs(10),
-        exit_wait: Duration::from_secs(10),
-        after_kill: Duration::from_millis(50),
-        stall: Duration::from_secs(10),
-        no_line: Duration::from_secs(10),
-        read_error_rate: 20,
-    };
+    let mut limits = patient_limits();
     change(&mut limits);
     limits
 }
@@ -382,7 +374,7 @@ fn a_silent_drive_listing_fails_the_job_with_sentence_10() {
 /// T35-R12: the mark of a struggling drive goes when its step is cancelled; the next `job_update` shows it cleared.
 #[test]
 fn the_mark_is_cleared_when_the_rip_is_cancelled() {
-    // The hanging rip makes no progress, so the 100 ms stall marks it; its silence ends it only after 10 s.
+    // The hanging rip makes no progress, so the 100 ms stall marks it; its silence ends it only after 10 s or more.
     let (h, mut c) = watched("movie-direct-hang", limits(|limits| limits.stall = STALL));
     insert(&h);
     let id = loop {
@@ -1968,4 +1960,42 @@ fn a_listing_that_keeps_not_answering_is_checked_half_as_often_each_time() {
     assert_eq!(fired, [m, 2 * m, 4 * m, 8 * m]);
     assert_eq!(h.timers().pending(), vec![16 * m]);
     gate.release();
+}
+
+/// A machine that stands still while a tool runs lets the tool's clocks run on: on 2026-12-27 a shared Windows runner
+/// printed nothing for 22 s in the middle of a test. The harness's own limits outlast such a pause, 3 s here and four
+/// times that under CI, so a job that meets one is filed. A rip silent before its first line stands for the pause.
+#[test]
+fn the_harness_limits_outlast_a_pause_of_the_machine() {
+    let h = harness();
+    let pause = u64::try_from((Duration::from_secs(3) * ci_factor()).as_millis()).unwrap();
+    change_responses(&h, "makemkvcon64.json", |responses| {
+        for response in responses.iter_mut().filter(|response| answers(response, "mkv")) {
+            response["pauses"] = json!([{"after_line": 0, "ms": pause}]);
+        }
+    });
+    let id = run_to(&h, "Ripping");
+    h.wait("the job ends", |h| ["Filed", "Failed"].contains(&h.state_of(&id).as_str()));
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+}
+
+/// A stand-in that cannot answer ends with exit code 2 and says why on standard error only, which the engine keeps in a
+/// file of the job folder. That folder goes with the harness, so a failed test must print it first: a CI log of
+/// 2026-12-27 held the exit code and not the reason.
+#[test]
+fn the_failure_report_says_why_a_stand_in_ended() {
+    let h = harness();
+    change_responses(&h, "makemkvcon64.json", |responses| {
+        for response in responses.iter_mut().filter(|response| answers(response, "mkv")) {
+            response["stdout"] = json!("not-there.txt");
+        }
+    });
+    let id = run_to(&h, "Failed");
+    let message = "the rip ended without a success summary (exit code 2)";
+    assert_eq!(h.record(&id).message.as_deref(), Some(message));
+
+    let report = h.failure_report();
+
+    assert!(report.contains(&format!("{id}: Failed, Some({message:?})")), "{report}");
+    assert!(report.contains("rip.txt.stderr: not-there.txt: "), "{report}");
 }
