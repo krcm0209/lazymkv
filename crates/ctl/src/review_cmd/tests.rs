@@ -1940,6 +1940,84 @@ fn a_refused_sheet_for_another_film_exits_1_and_sends_nothing() {
     assert!(!out.contains(ACCEPTED), "{out}");
 }
 
+/// What the guided review says of a job held for its film's length whose sheet does not ask which film it is.
+const ANOTHER_FILM: &str =
+    "If this disc holds another film, press Ctrl+C and run: lazymkvctl review made-up-1 --all";
+
+/// `titles_doc` of a job held for `reasons`, which its titles point carries.
+fn held_for(reasons: Vec<ReviewReason>) -> ReviewDoc {
+    let mut doc = titles_doc(["feature", "not_wanted"]);
+    doc.points[0].reasons = reasons.clone();
+    doc.reasons = reasons;
+    doc
+}
+
+/// PU-1: a wrong film found for the disc is a likely cause of the hold, and the sheet asks only about the titles. The
+/// guided review says once, before its first question, how to name another film; only the sheet was asked for by then.
+#[test]
+fn a_job_held_for_its_films_length_is_told_how_to_name_another_film() {
+    let doc = held_for(vec![ReviewReason::FilmTooShort]);
+    let first = review_doc::question(&doc.titles[0].items[0]);
+    let (code, out, err, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.starts_with(&format!("{}\n{ANOTHER_FILM}\n{first}\n", review_doc::render(&doc))), "{out}");
+    assert_eq!(out.matches(ANOTHER_FILM).count(), 1, "{out}");
+    assert_eq!(kinds(&requests), ["review", "review_action"]);
+    // The input ends at the first question, as with Ctrl+C there: nothing was sent.
+    let (code, out, _, requests) = review(&["review", JOB], &doc, vec![], "", true);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains(ANOTHER_FILM), "{out}");
+    assert_eq!(requests, vec![review_request()]);
+}
+
+/// PU-1: a sheet that says to discard the job and remember the film counts the title that was not ripped, so `r` does
+/// just that on a plain `review JOB`, where no film was asked or named: it remembers the film the sheet is about.
+/// Without that count the last question is the usual one.
+#[test]
+fn r_remembers_the_film_of_a_job_held_for_its_length() {
+    let mut doc = held_for(vec![ReviewReason::FilmTooShort]);
+    doc.not_ripped = 1;
+    let preview = Say::Ok(json!({"bytes": 41_300_000_000u64, "files": 3}));
+    let then = vec![preview, Say::Ok(Value::Null)];
+    let (code, out, err, requests) = review(&["review", JOB], &doc, then, "\n\nr\ny\ndiscard\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(!out.contains("Which film"), "{out}");
+    let last = "File it now?  y yes   n not yet   x discard the job   r discard it and remember the film     \
+                [Enter = n]\n";
+    let asked = "Discard the job and remember movie 900001?  y yes   n no     [Enter = n]\n";
+    assert!(out.contains(&format!("{last}{asked}{ASKED_KNOWN}")), "{out}");
+    assert_eq!(kinds(&requests), ["review", "discard_preview", "discard"]);
+    assert_eq!(requests[2]["payload"], json!({"job": JOB, "remember": {"kind": "movie", "id": 900001}}));
+
+    doc.not_ripped = 0;
+    let (code, out, _, requests) = review(&["review", JOB], &doc, vec![], "\n\nr\nn\n", true);
+    assert_eq!((code, requests), (0, vec![review_request()]));
+    assert!(out.contains(&format!("{FILE_IT_NOW_LINE}\nThat is not one of the choices.\n")), "{out}");
+}
+
+/// The line is for the guided questions only, and only where they do not ask which film it is.
+#[test]
+fn how_to_name_another_film_is_not_said_elsewhere() {
+    let short = held_for(vec![ReviewReason::FilmTooShort]);
+    let mut asks_the_film = short.clone();
+    asks_the_film.points.insert(0, identity_point());
+    let other_reason = held_for(vec![ReviewReason::TitleAmbiguous]);
+    let title = format!("{KEY} title=feature");
+    let cases: [(&str, &ReviewDoc, Vec<&str>, bool); 6] = [
+        ("the identity question", &asks_the_film, vec!["review", JOB], true),
+        ("another reason", &other_reason, vec!["review", JOB], true),
+        ("--json", &short, vec!["review", JOB, "--json"], true),
+        ("--answer", &short, vec!["review", JOB, "--answer", &title], true),
+        ("--yes", &short, vec!["review", JOB, "--yes"], true),
+        ("no terminal", &short, vec!["review", JOB], false),
+    ];
+    for (case, doc, argv, interactive) in cases {
+        let (code, out, err, _) = review(&argv, doc, vec![Say::Ok(Value::Null)], "\n\n\nn\n", interactive);
+        assert_eq!((code, err.as_str()), (0, ""), "{case}: {out}");
+        assert!(!out.contains("If this disc holds another film"), "{case}: {out}");
+    }
+}
+
 /// The sheet of `doc` asked again for a film that runs far longer than the disc: its identity point says so (PU-1).
 fn too_long_for(doc: &ReviewDoc) -> (ReviewDoc, String) {
     let mut again = doc.clone();

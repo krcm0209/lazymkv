@@ -144,7 +144,9 @@ pub struct ReviewDoc {
     /// The show block of a show's sheet (design part 8.1); None on a film's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show: Option<DocShow>,
-    /// Titles of the scan that fit the sheet's kind and were not ripped (Z4-9, Z4-35, T43-R23).
+    /// Titles of the scan that fit the sheet's kind and were not ripped (Z4-9, Z4-35, T43-R23). A film's sheet of a
+    /// film plan counts none, but for the titles long enough to be a film held as too short, when the sheet says to
+    /// discard the job and remember that film (PU-1).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub not_ripped: u32,
 }
@@ -179,7 +181,8 @@ pub struct DocIdentity {
     pub label_unanswered: Option<String>,
     /// How little the disc holds of the film a held job's sheet is built for, when that film is not the job's own and
     /// is far too long for the disc (PU-1). The identity point's sentence then ends with
-    /// `review_cuts::short_film_line`. None too when a film-length title was not ripped (`ReviewDoc::not_ripped`).
+    /// `review_cuts::short_film_line`. None too when a film-length title was not ripped (`ReviewDoc::not_ripped`), or
+    /// when any title of the scan is long enough to be that film.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub short: Option<ShortFilm>,
 }
@@ -548,10 +551,11 @@ const IDENTITY_AMBIGUOUS: &str = "lazymkv is not sure which film this disc holds
      or the one it found was matched by its name alone.";
 const TITLE_AMBIGUOUS: &str = "lazymkv cannot tell which title on the disc is the film. Several titles look alike, or \
      the likeliest one runs far from the film's length.";
-/// For a decision without the lengths; with them the titles point says `short_film_line`.
+/// For a decision without the lengths; with them the titles point says `short_film_line` or `longer_title_line`.
 const FILM_TOO_SHORT: &str = "this disc holds far less than the whole film. It may be one of two discs.";
-/// After a held film's `short_film_line` on its titles point, but not when the job holds path_collision or a decision
-/// of it has no final path: approving such a job as it stands holds it again (`job::blocks_filing`).
+/// After a held film's `short_film_line` or `longer_title_line` on its titles point, but not when the job holds
+/// path_collision or a decision of it has no final path: approving such a job as it stands holds it again
+/// (`job::blocks_filing`).
 const FILES_AS_IT_STANDS: &str = "Approving files it as it stands.";
 const MULTIPLE_FEATURES: &str =
     "the disc holds more than one title that looks like the film, and their contents differ. They may be different cuts.";
@@ -1230,12 +1234,14 @@ pub fn nothing_to_review(record: &JobRecord) -> Option<String> {
 /// `after_copy`'s document. The identity's list on a filed job's sheet has no session default (Z4-7). On a held film's
 /// sheet whose titles point takes answers, `inputs.tmdb`'s running time, when it is the sheet's film's, gives each
 /// unsettled title its difference and maybe a proposal, and the point its sentence (`review_cuts::propose`; phase 4
-/// design, part 9). The titles point of a film held for film_too_short says how short it is (PU-1) and, unless the job
-/// holds path_collision or a decision of it has no final path, that approving files it. A sheet built for another film
-/// or show than the job's own leaves that reason out. When that sheet's film is too long for the ripped titles of a
-/// held job, and no film-length title was left unripped, `DocIdentity.short` is set and the identity point, then always
-/// shown, says so. Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14. Changed: phase 4 pull request 3, Tasks 4, 7 and 11;
-/// pull request 4, Task 1; phase 4b, PU-1.
+/// design, part 9). The titles point of a film held for film_too_short says how short it is (PU-1), or that another
+/// title of the scan is long enough to be the film, and, unless the job holds path_collision or a decision of it has no
+/// final path, that approving files it; sentence 16 follows when no such title was ripped and remembering the film gets
+/// at one (`review_cuts::remembering_helps`), and `ReviewDoc.not_ripped` then counts them. A sheet built for another
+/// film or show than the job's own leaves that reason out. When that sheet's film is too long for the ripped titles of
+/// a held job, no film-length title was left unripped and no title of the scan is long enough for it,
+/// `DocIdentity.short` is set and the identity point, then always shown, says so. Def: P3-T4. Use: P3-T5, P3-T8, P3-T9,
+/// P3-T14. Changed: phase 4 pull request 3, Tasks 4, 7 and 11; pull request 4, Task 1; phase 4b, PU-1.
 pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
     let record = inputs.record;
     if let Some(refusal) = nothing_to_review(record) {
@@ -1360,16 +1366,19 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
     if tv && !inputs.all {
         points = review_tv::group_tracks(points, &titles, inputs.disc);
     }
-    let not_ripped = review_tv::not_ripped(inputs, plan, tv);
+    let mut not_ripped = review_tv::not_ripped(inputs, plan, tv);
     // Z4-7: the show of the last disc filed is a default on a held sheet only; a filed job's own identity stands.
     let session_order = if filed { &[][..] } else { inputs.session_order };
     let mut identity_shown = doc_identity(plan, inputs.search, session_order);
     // PU-1: a sheet built for another film or show than the job's own measures the disc against that one, but not on a
-    // filed job, which has no open point, nor when a film-length title was not ripped, since that title may be the
-    // whole film. The job's film_too_short is about its own film, so it raises nothing there.
+    // filed job, which has no open point, nor when a film-length title was not ripped or any title of the scan is long
+    // enough for that film, since that title may be the whole film. The job's film_too_short is about its own film, so
+    // it raises nothing there.
     let other = inputs.with.identity.filter(|named| Some(*named) != plan.identity.tmdb);
     let measured = other.filter(|_| !filed && not_ripped == 0);
-    identity_shown.short = review_cuts::short_for_film(&titles, review_cuts::film_runtime(inputs.tmdb, measured));
+    let runtime = review_cuts::film_runtime(inputs.tmdb, measured)
+        .filter(|minutes| review_cuts::long_enough(inputs.disc, inputs.settings, *minutes).is_empty());
+    identity_shown.short = review_cuts::short_for_film(&titles, runtime);
     if other.is_some() {
         job_reasons.retain(|reason| *reason != ReviewReason::FilmTooShort);
     }
@@ -1450,16 +1459,27 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
                 let runtime = review_cuts::film_runtime(inputs.tmdb, film).filter(|_| !filed && !ids.is_empty());
                 more.extend(runtime.and_then(|minutes| review_cuts::propose(&mut titles, minutes)));
                 // PU-1: how short the film is, from its decisions, which all hold the same lengths, in place of the
-                // reason's own sentence.
+                // reason's own sentence. Every title filed as the film is under the mark, so a title of the scan that
+                // is long enough is not filed as the film.
                 let mut said = titles_raised.clone();
                 let short = record.titles.iter().find_map(|title| title.decision.as_ref()?.short);
                 if let Some(short) = short.filter(|_| said.contains(&ReviewReason::FilmTooShort)) {
                     said.retain(|reason| *reason != ReviewReason::FilmTooShort);
-                    let mut line = review_cuts::short_film_line(&short);
+                    let long = review_cuts::long_enough(inputs.disc, inputs.settings, short.runtime_min);
+                    let mut line = match long.is_empty() {
+                        true => review_cuts::short_film_line(&short),
+                        false => review_cuts::longer_title_line(&short),
+                    };
                     let mut decisions = record.titles.iter().filter_map(|title| title.decision.as_ref());
                     let every_path = decisions.all(|decision| decision.path.is_some());
                     if every_path && !job_reasons.contains(&ReviewReason::PathCollision) {
                         line = format!("{line} {FILES_AS_IT_STANDS}");
+                    }
+                    let advised = more.iter().any(|said| said == review_tv::REMEMBER_THE_FILM);
+                    if !advised && review_cuts::remembering_helps(plan, &titles, &long, short.runtime_min) {
+                        more.insert(0, review_tv::REMEMBER_THE_FILM.to_string());
+                        // The count offers the owner `r`, which does what the advice says.
+                        not_ripped = u32::try_from(long.len()).unwrap_or(u32::MAX);
                     }
                     more.insert(0, line);
                 }
@@ -5775,11 +5795,87 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
         assert!(point.answerable);
         // The point says it, so the identity does not.
         assert_eq!(doc.identity.short, None);
+        // With `all`, which `lazymkvctl review` names to the owner, the sheet asks which film it is.
+        let all = sheet(&only_short(&disc), &disc, true);
+        assert!(identity_point(&all).answerable);
+        assert_eq!(identity_point(&all).items, vec![IDENTITY_ID.to_string()]);
         // Without the numbers, the reason's own sentence stands.
         let mut held = only_short(&disc);
         decided(&mut held).short = None;
         let said = "Titles: this disc holds far less than the whole film. It may be one of two discs.";
         assert_eq!(titles_point(&sheet(&held, &disc, false)).sentence, said);
+    }
+
+    /// What the sheet says of `HALF` when a title of the scan that is not filed as the film is long enough to be it.
+    const OTHER_LINE: &str = "The title filed as the film runs 1 h 46 min, and the film runs 2 h 59 min. Another title \
+                              on this disc is long enough to be the film.";
+    /// Sentence 16 (Z4-35).
+    const REMEMBER: &str = "If the film is a title that was not ripped, discard the job and remember the film: the \
+                            disc is then planned as a film when you put it in again.";
+
+    /// `rivals` of `disc` held only as too short: the owner made the first title the film and marked the second one
+    /// not wanted.
+    fn short_beside_a_title_not_wanted(disc: &Disc) -> JobRecord {
+        let mut held = rivals(disc);
+        let plan = held.plan.as_mut().unwrap();
+        plan.reviews = vec![];
+        plan.titles[1].role = PlannedRole::NotWanted;
+        held.titles[1].decision = None;
+        decided(&mut held).reviews = vec![];
+        held_as_short(held)
+    }
+
+    /// PU-1: the film can be on the disc and not be filed as it. The sheet then does not say that the disc holds only a
+    /// part of the film.
+    #[test]
+    fn a_short_film_beside_a_longer_title_not_wanted_says_that_title_is_long_enough() {
+        let disc = rival_disc_of(Some("2:59:00"));
+        let held = short_beside_a_title_not_wanted(&disc);
+        let doc = built_for(&held, &disc, ReviewWith::default(), None);
+        // The longer title was ripped, so nothing is said of a title that was not.
+        let said = format!("Titles: {} Approving files it as it stands.", lower_first(OTHER_LINE));
+        assert_eq!(titles_point(&doc).sentence, said);
+        assert_eq!(titles_point(&doc).reasons, vec![ReviewReason::FilmTooShort]);
+        // With no final path, approving does not file it, as for the usual line.
+        let mut nowhere = held.clone();
+        decided(&mut nowhere).path = None;
+        let doc = built_for(&nowhere, &disc, ReviewWith::default(), None);
+        assert_eq!(titles_point(&doc).sentence, format!("Titles: {}", lower_first(OTHER_LINE)));
+    }
+
+    /// The other title is measured by the rule's own mark: 75% of 179 min is 2:14:15. A title with no length is not
+    /// said to be long enough.
+    #[test]
+    fn another_title_is_long_enough_from_the_rules_own_mark_on() {
+        for (length, line) in [(Some("2:14:15"), OTHER_LINE), (Some("2:14:14"), HALF_LINE), (None, HALF_LINE)] {
+            let disc = rival_disc_of(length);
+            let doc = built_for(&short_beside_a_title_not_wanted(&disc), &disc, ReviewWith::default(), None);
+            let said = format!("Titles: {} Approving files it as it stands.", lower_first(line));
+            assert_eq!(titles_point(&doc).sentence, said, "{length:?}");
+        }
+    }
+
+    /// Remembering the film gets at a longer title that was not ripped only when the film rules choose a title of that
+    /// length (`RuntimeFacts.feature_seconds`): a film plan that left it out leaves it out again. The document counts
+    /// that title as not ripped exactly when the sheet gives the advice, since the count is what offers `r`.
+    #[test]
+    fn remembering_the_film_is_advised_only_when_the_film_rules_choose_the_longer_title() {
+        let disc = rival_disc_of(Some("2:59:00"));
+        let mut held = only_short(&disc);
+        for (chosen, more, count) in [(vec![7122], String::new(), 0), (vec![7122, 10_740], format!(" {REMEMBER}"), 1)] {
+            held.plan.as_mut().unwrap().evidence.runtime.feature_seconds = chosen;
+            let doc = built_for(&held, &disc, ReviewWith::default(), None);
+            let said = format!("Titles: {} Approving files it as it stands.{more}", lower_first(OTHER_LINE));
+            assert_eq!((titles_point(&doc).sentence.as_str(), doc.not_ripped), (said.as_str(), count));
+        }
+        // Not when the sheet is built for another film, which the longer title may not be, and not when it was ripped.
+        let named_film = tmdb_of(TmdbKind::Movie, 2, Some(119));
+        assert_eq!(built_for(&held, &disc, named(2), Some(&named_film)).not_ripped, 0);
+        let mut ripped = short_beside_a_title_not_wanted(&disc);
+        ripped.plan.as_mut().unwrap().evidence.runtime.feature_seconds = vec![10_740];
+        let doc = built_for(&ripped, &disc, ReviewWith::default(), None);
+        assert!(!titles_point(&doc).sentence.contains(REMEMBER), "{}", titles_point(&doc).sentence);
+        assert_eq!(doc.not_ripped, 0);
     }
 
     #[test]
@@ -5855,6 +5951,26 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
             assert_eq!(doc.identity.short, None, "{tmdb:?}");
             assert!(serde_json::to_value(&doc).unwrap()["identity"].get("short").is_none(), "{tmdb:?}");
         }
+    }
+
+    /// A title of the scan long enough for the named film may be that film, so nothing is said of the film's length:
+    /// whether a film plan left that title out or the owner marked it not wanted.
+    #[test]
+    fn the_sheet_of_a_film_the_owner_names_says_nothing_beside_a_title_long_enough_for_it() {
+        let long = tmdb_of(TmdbKind::Movie, 2, Some(179));
+        let disc = rival_disc_of(Some("2:59:00"));
+        let held = unknown(&disc);
+        let before = identity_point(&built_for(&held, &disc, ReviewWith::default(), None)).sentence.clone();
+        let left_out = built_for(&held, &disc, named(2), Some(&long));
+        assert_eq!((left_out.not_ripped, left_out.identity.short), (0, None));
+        assert_eq!(identity_point(&left_out).sentence, before);
+        let not_wanted = built_for(&short_beside_a_title_not_wanted(&disc), &disc, named(2), Some(&long));
+        assert_eq!(not_wanted.identity.short, None);
+        assert!(not_wanted.points.is_empty(), "{:?}", not_wanted.points);
+        // One second under the mark, and the disc is measured.
+        let disc = rival_disc_of(Some("2:14:14"));
+        let doc = built_for(&unknown(&disc), &disc, named(2), Some(&long));
+        assert_eq!(doc.identity.short, Some(ShortFilm { seconds: 7122, runtime_min: 179 }));
     }
 
     /// The first film's numbers are not the named film's, so they raise nothing on its sheet.

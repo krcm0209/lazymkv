@@ -1,4 +1,5 @@
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::{self, IdentityCandidate, PointKind, IDENTITY_ID};
 use serde_json::json;
 
@@ -74,6 +75,20 @@ impl Session<'_> {
                 Err(code) => return Identified::Failed(code),
             }
         }
+    }
+
+    /// On a job held for its film's length whose sheet does not ask which film it is, says how to be asked: a wrong
+    /// film found for the disc is a likely cause, and with `--all` the sheet has an identity point (PU-1). Said before
+    /// the first question, when only the sheet has been asked for, so leaving there changes nothing.
+    pub(super) fn say_how_to_name_another_film(&mut self) {
+        if self.asks_identity() || !self.doc.reasons.contains(&ReviewReason::FilmTooShort) {
+            return;
+        }
+        let _ = writeln!(
+            self.out,
+            "If this disc holds another film, press Ctrl+C and run: lazymkvctl review {} --all",
+            self.job
+        );
     }
 
     /// Prints the identity point's sentence when it says how little the disc holds of the film the sheet is built for

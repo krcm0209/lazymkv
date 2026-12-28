@@ -51,12 +51,14 @@ impl Session<'_> {
     /// (sentence 20) and nothing is sent, else its answers are sent (T36-R10). A show's copy hold is asked the show,
     /// the season and each line by `guided_show` (T44-R21), and a film picked there is asked the film's questions
     /// below. On a film's sheet held at the gate, another film picked asks the sheet again for it before the next
-    /// question (`settle_the_sheet`; T44-E7, PU-1).
+    /// question (`settle_the_sheet`; T44-E7, PU-1). A film held for its length whose identity is not asked is told
+    /// once, before the first question, how to name another (`say_how_to_name_another_film`).
     pub(super) fn guided(mut self) -> i32 {
         self.print_sheet();
         if self.filed() && self.doc.cannot_refile.is_some() {
             return 0;
         }
+        self.say_how_to_name_another_film();
         let mut words: Vec<(String, String)> = Vec::new();
         let mut identity: Option<String> = None;
         let mut picked = None;
