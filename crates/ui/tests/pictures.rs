@@ -1,7 +1,7 @@
 //! Pictures of the real page, with the real fonts and graphics, for a person to look at. The other tests draw into
 //! GPUI's test window, which has neither. With `LAZYMKV_PICTURES` set to a folder, this test writes them there;
 //! without it, it does nothing. A machine may have no graphics for a window, as a hosted runner can. That is no
-//! failure: the test says why there are no pictures, and passes.
+//! failure: the test says why there are no pictures, and passes. What goes wrong once a window is there is one.
 //!
 //! GPUI takes over the thread it runs on and may end the whole process, so the test starts its own program again and
 //! has that draw.
@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AppContext as _, AsyncApp, Bounds, Context, GraphicalEnvironment, IntoElement, ParentElement as _, QuitMode, Render,
-    Styled as _, Window, WindowBounds, WindowOptions, WindowingRequest, div, point, px, rems, rgb, size,
+    App, AppContext as _, AsyncApp, Bounds, Context, GraphicalEnvironment, IntoElement, ParentElement as _, QuitMode,
+    Render, Styled as _, Window, WindowBounds, WindowOptions, WindowingRequest, div, point, px, rems, rgb, size,
 };
 use lazymkv_app_model::colors::{Rgb, look};
 use lazymkv_app_model::words;
@@ -38,8 +38,9 @@ const DRAWS: &str = "LAZYMKV_DRAWS_PICTURES";
 /// The started program's exit code when it was refused a window or graphics. Its last line then says why.
 const REFUSED: i32 = 77;
 
-/// What the started program says once a window is open: what goes wrong after it is the page's fault.
-const OPENED: &str = "a window is open";
+/// What the started program says once it has a window with graphics, before the page is made and drawn for the first
+/// time. What goes wrong after it is a failure of the test.
+const OPENED: &str = "a window is there";
 
 /// What it says when the fonts are refused, which is the app's fault and not the machine's.
 const NO_FONTS: &str = "GPUI does not take the app's fonts";
@@ -69,6 +70,13 @@ fn the_real_page_in_pictures() {
     let Some(folder) = bmp::folder() else {
         return;
     };
+    // None from an earlier run may pass for one of this run.
+    for Shot(name, ..) in &SHOTS {
+        let old = folder.join(name);
+        if old.exists() {
+            fs::remove_file(&old).expect("an old picture is deleted");
+        }
+    }
     let log_file = folder.join("pictures.txt");
     let log = File::create(&log_file).expect("the file for what the program says");
     let mut child = Command::new(std::env::current_exe().expect("this program's path"))
@@ -83,20 +91,21 @@ fn the_real_page_in_pictures() {
         .expect("this program starts once more");
     let ended = wait(&mut child);
     let said = String::from_utf8_lossy(&fs::read(&log_file).expect("what the program said")).into_owned();
-    let Some(status) = ended else {
-        return skipped(&format!("not done after {} seconds", LIMIT.as_secs()));
-    };
-    if status.success() {
+    if ended.is_some_and(|status| status.success()) {
         for Shot(name, ..) in &SHOTS {
             assert!(folder.join(name).is_file(), "{name} is missing\n{said}");
         }
-    } else if status.code() == Some(REFUSED) {
-        skipped(said.trim_end().lines().last().unwrap_or("no reason given"));
-    } else {
-        let our_fault = said.contains(OPENED) || said.contains(NO_FONTS);
-        assert!(!our_fault, "the program ended with {status}\n{said}");
-        skipped(&format!("GPUI did not start, {status}"));
+        return;
     }
+    let reason = match ended {
+        None => format!("not done after {} seconds", LIMIT.as_secs()),
+        Some(status) if status.code() == Some(REFUSED) => {
+            said.trim_end().lines().last().unwrap_or("no reason given").to_owned()
+        }
+        Some(status) => format!("the program ended with {status}"),
+    };
+    assert!(!said.contains(OPENED) && !said.contains(NO_FONTS), "no pictures: {reason}\n{said}");
+    skipped(&reason);
 }
 
 /// Written past the test harness, which keeps to itself what a passing test prints.
@@ -127,6 +136,11 @@ fn draws_the_pictures() {
         return;
     }
     let folder = bmp::folder().expect("the folder's name comes with the program's environment");
+    // The test ends this program when its time is up. This is for when the test itself was ended before that.
+    thread::spawn(|| {
+        thread::sleep(LIMIT + Duration::from_secs(30));
+        std::process::exit(1);
+    });
     gpui_kit::application()
         .with_quit_mode(QuitMode::Explicit)
         .with_windowing(WindowingRequest::Headless)
@@ -164,13 +178,20 @@ async fn draw(shot: &Shot, file: PathBuf, cx: &mut AsyncApp) -> gpui_kit::Result
     // Shown, since a window that is not shown does not get its size, but without taking the focus.
     let options =
         WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), focus: false, ..Default::default() };
+    // GPUI has the window when it calls these, and draws it once before `open_window` is done.
+    let unlit_sign = |_: &mut Window, cx: &mut App| {
+        println!("\n{OPENED}");
+        cx.new(|_| UnlitSign)
+    };
+    let page = |window: &mut Window, cx: &mut App| {
+        println!("\n{OPENED}");
+        cx.new(|cx| MainPage::new(window, cx))
+    };
     let window = if shows == Shows::UnlitSign {
-        cx.update(|cx| gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| UnlitSign))).await?.0
+        cx.update(|cx| gpui_kit::open_window(options, cx, unlit_sign)).await?.0
     } else {
-        let page = |window: &mut Window, cx: &mut gpui_kit::App| cx.new(|cx| MainPage::new(window, cx));
         cx.update(|cx| gpui_kit::open_window(options, cx, page)).await?.0
     };
-    println!("\n{OPENED}");
     // Windows tells a new window its size and scale in messages, which come in between.
     cx.background_executor().timer(Duration::from_millis(300)).await;
     window.update(cx, |_, window, cx| -> gpui_kit::Result<()> {

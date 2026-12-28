@@ -76,13 +76,14 @@ jobs:
             'rust-toolchain.toml', '.cargo/config.toml') }}
 
       # SECONDS is bash's own count since the step's shell started. RUST_MIN_STACK gives the tests' threads about the
-      # stack that build.rs gives the program.
+      # stack that build.rs gives the program. --no-fail-fast runs the other test programs too when one fails, and the
+      # one that makes the page's pictures may show why.
       - name: Test
         env:
           RUST_MIN_STACK: '8388608'
           LAZYMKV_PICTURES: ${{ runner.temp }}/app-pictures
         run: |
-          cargo test --locked
+          cargo test --locked --no-fail-fast
           echo "- Test: $SECONDS s" >> "$GITHUB_STEP_SUMMARY"
 
       # Also when a test failed, since the pictures may show why.
@@ -99,7 +100,7 @@ jobs:
         env:
           RUST_MIN_STACK: '8388608'
         run: |
-          cargo test --locked --features demo
+          cargo test --locked --no-fail-fast --features demo
           echo "- Test with demo: $SECONDS s" >> "$GITHUB_STEP_SUMMARY"
 
       # Both builds write target/release/lazymkv.exe, so each program is copied out at once.
