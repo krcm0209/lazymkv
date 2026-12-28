@@ -16,7 +16,7 @@ use super::{lines, Cuts, Form, JobFiles, Made, Report, Section, ThisPc};
 use crate::disc::{disc, Disc, DiscKind};
 use crate::job::{Event, State};
 use crate::plan::tv::{disc_format, DiscFormat};
-use crate::record::{check_format, JobRecord, Transition, JOB_FORMAT};
+use crate::record::{check_format, JobRecord, TitleRecord, Transition, JOB_FORMAT};
 use crate::recording::files::Meta;
 use crate::review::{sorted_unique, Note, ReviewReason};
 use crate::robot::parse;
@@ -30,7 +30,8 @@ type Job<'a> = BTreeMap<&'a str, Option<&'a [u8]>>;
 
 /// The small form of the report of one job (PU-11, PR-R12): one part, `small.json`. It names no disc, so
 /// `disc_names` is empty. A file that is missing or broken gives `null` or an empty list for what it would have told,
-/// and the introduction names it. `version` is lazymkv's own. The error is a sentence for a person: the finished text
+/// and the introduction names it. `identity_sure` and `title_sure` are about the plan's confidences, also after a
+/// review. `version` is lazymkv's own. The error is a sentence for a person: the finished text
 /// still held something private (PR-R2), so there is no report.
 pub fn small_report(files: &JobFiles, pc: &ThisPc, version: &str) -> Result<Made, String> {
     let private = private_values(files, pc);
@@ -87,7 +88,10 @@ fn small_form(job: &Job, version: &str, left_out: &mut Vec<String>) -> Value {
         whole(job, &name, |text| tool_version(tool, text), left_out)
     });
     let outputs = outputs(job, left_out);
-    let scan = outputs.iter().find(|(name, _)| *name == "scan.txt").and_then(|(_, text)| disc(&parse(text)).ok());
+    let scanned = outputs.iter().find(|(name, _)| *name == "scan.txt").map(|(_, text)| parse(text));
+    // A scan with no line of the disc and none of a title says nothing of the disc, not that it is empty.
+    let scanned = scanned.filter(|scan| !scan.disc.is_empty() || !scan.titles.is_empty());
+    let scan = scanned.and_then(|scan| disc(&scan).ok());
     let failed_calls = failed_calls(job, left_out);
 
     let plan = record.as_ref().and_then(|record| record.plan.as_ref());
@@ -126,7 +130,7 @@ fn small_form(job: &Job, version: &str, left_out: &mut Vec<String>) -> Value {
         "titles_planned": record.as_ref().map(|_| count(plan.map_or(0, |plan| plan.wanted_titles().count()))),
         "titles_ripped": titles.map(|titles| count(titles.iter().filter(|title| title.rip_index.is_some()).count())),
         "titles_filed": titles.map(|titles| count(titles.iter().filter(|title| title.filed.is_some()).count())),
-        "read_errors": titles.map(|titles| count(titles.iter().map(|title| title.read_errors.len()).sum())),
+        "read_errors": titles.map(|titles| count(read_errors(titles))),
         "makemkv_messages": messages(&outputs),
         "failed_calls": failed_calls,
         "settings_changed": settings.as_ref().map(changed),
@@ -239,6 +243,12 @@ fn count(number: usize) -> &'static str {
     }
 }
 
+/// How many read errors the rips met: each place counts as often as it failed.
+fn read_errors(titles: &[TitleRecord]) -> usize {
+    let errors = titles.iter().flat_map(|title| &title.read_errors);
+    errors.fold(0, |sum, error| sum.saturating_add(error.count as usize))
+}
+
 /// A tool's version, from the first line of its version file: digits and dots.
 fn tool_version(tool: &str, text: &str) -> Result<String, &'static str> {
     let version = lines::version(text).ok_or(NO_VERSION)?;
@@ -348,8 +358,13 @@ fn tool(output: &str) -> &'static str {
         "mkvmerge.json" | "partial-mkvmerge.json" => "mkvmerge identify",
         "remux-mkvmerge.txt" => "mkvmerge remux",
         "ffprobe-streams.json" => "ffprobe",
-        "streamhash.txt" => "ffmpeg",
+        "streamhash-ffmpeg.txt" => "ffmpeg",
+        "evidence-mkvmerge.txt" => "mkvmerge evidence",
+        "mkvmerge-version.txt" => "mkvmerge version",
+        "ffprobe-version.txt" => "ffprobe version",
+        "ffmpeg-version.txt" => "ffmpeg version",
         _ if file.ends_with(".packets.json") => "ffprobe",
+        _ if file == "drive-list.txt" || file.starts_with("drive-list-") => "makemkv drive list",
         _ if file.starts_with("rescan-") || file.starts_with("copy-rescan-") => "makemkv scan",
         // The output of a run that the engine stopped, kept beside the last one.
         _ if file.starts_with("rip-stopped-") || file.starts_with("extract-stopped-") => "makemkv rip",
@@ -357,10 +372,11 @@ fn tool(output: &str) -> &'static str {
     }
 }
 
-/// The calls that did not end with 0, by the exit files that have a ruling, in the order of their names: the tool and
-/// its exit code, each pair once, since a pair for each title would count the titles.
+/// The calls that did not end with 0, by the exit files that have a ruling: the tool and its exit code, each pair once
+/// and in the order of the pairs, since a pair for each title would count the titles and the order of the files would
+/// follow theirs.
 fn failed_calls(job: &Job, left_out: &mut Vec<String>) -> Vec<Value> {
-    let mut calls = Vec::new();
+    let mut calls = BTreeSet::new();
     for (&name, &bytes) in job {
         let Some(output) = name.strip_suffix(".exit.json") else { continue };
         if !matches!(ruling(name), Some(Ruling::In(_))) {
@@ -369,16 +385,11 @@ fn failed_calls(job: &Job, left_out: &mut Vec<String>) -> Vec<Value> {
         let code = text(bytes).and_then(typed::<Value>).and_then(|exit| exit["exit_code"].as_i64().ok_or(ODD));
         match code {
             Ok(0) => {}
-            Ok(code) => {
-                let call = json!({ "tool": tool(output), "exit_code": code });
-                if !calls.contains(&call) {
-                    calls.push(call);
-                }
-            }
+            Ok(code) => drop(calls.insert((tool(output), code))),
             Err(fault) => once(left_out, left_out_line("A file with an exit code", fault)),
         }
     }
-    calls
+    calls.into_iter().map(|(tool, code)| json!({ "tool": tool, "exit_code": code })).collect()
 }
 
 /// A value of lazymkv's own types as its JSON object.
@@ -634,7 +645,7 @@ mod tests {
                 "identity_sure": "yes", "title_sure": "yes",
                 "reviews": ["read_errors"], "notes": ["possible_commentary"],
                 "titles_in_scan": "1", "titles_planned": "1", "titles_ripped": "1", "titles_filed": "1",
-                "read_errors": "1",
+                "read_errors": "10 or more",
                 "makemkv_messages": { "1005": "1", "3025": "2 to 9", "5011": "1" },
                 "failed_calls": [
                     { "tool": "ffprobe", "exit_code": 1 }, { "tool": "mkvmerge identify", "exit_code": 1 },
@@ -790,8 +801,26 @@ mod tests {
         }
     }
 
-    #[test]
-    fn every_text_in_the_small_form_is_from_a_fixed_list() {
+    /// The states' words and the events' tags, as `transitions.jsonl` spells them: what a step of `path` is made of.
+    const STATES: [&str; 23] = [
+        "Detected", "Fingerprinted", "Scanned", "Planned", "Ripping", "Copying", "RipVerified", "Ejected",
+        "Inspecting", "Decided", "Remuxing", "Verified", "Filed", "NeedsReview", "Extracting", "AwaitingShare",
+        "AwaitingSpace", "AwaitingMakeMkv", "AwaitingNetwork", "AwaitingLookup", "AwaitingTool", "Failed",
+        "Discarded",
+    ];
+    const EVENTS: [&str; 47] = [
+        "MediaArrived", "MediaRemoved", "FingerprintDone", "FingerprintFailed", "ScanDone", "ScanFailed", "PlanDone",
+        "PlanFailed", "SpaceOk", "SpaceShort", "SpaceFreed", "TitleRipped", "TitleRipFailed", "TitleVerified",
+        "TitleVerifyFailed", "CopyDone", "CopyFailed", "TitleExtracted", "ExtractFailed", "Ejected", "EjectFailed",
+        "HoldForReview", "FilePhaseSlot", "ProbeDone", "ProbeFailed", "DecisionDone", "DecisionFailed", "RemuxDone",
+        "RemuxFailed", "FileVerified", "FileVerifyFailed", "FileDone", "FileFailed", "FileCollided", "ShareLost",
+        "ShareBack", "LicenceMessage", "VersionMessage", "MakeMkvChanged", "NetworkNeeded", "NetworkRetry",
+        "LookupPending", "LookupAnswered", "ToolMissing", "ToolFound", "ReviewApproved", "ReviewDiscarded",
+    ];
+    const MORE_EVENTS: [&str; 3] = ["Retry", "RipAgain", "ReFinalise"];
+
+    /// The texts of a small form that no fixed list has, each with the key that it stands under.
+    fn outside(form: &Value) -> BTreeSet<String> {
         let word = |value: Value| value.as_str().unwrap().to_string();
         let mut fixed: BTreeSet<String> = [
             "lazymkv", "makemkv", "mkvmerge", "ffprobe", "ffmpeg", "disc", "kind", "uhd", "state", "failure",
@@ -799,10 +828,12 @@ mod tests {
             "notes", "titles_in_scan", "titles_planned", "titles_ripped", "titles_filed", "read_errors",
             "makemkv_messages", "failed_calls", "settings_changed", "agent_mode", "tool", "exit_code",
             "0", "1", "2 to 9", "10 or more", "yes", "no", "on", "off", "bluray", "dvd", "unknown",
-            "makemkv scan", "makemkv rip", "makemkv copy", "mkvmerge identify", "mkvmerge remux", "other",
+            "makemkv scan", "makemkv rip", "makemkv copy", "makemkv drive list", "mkvmerge identify",
+            "mkvmerge remux", "mkvmerge evidence", "mkvmerge version", "ffprobe version", "ffmpeg version", "other",
         ]
         .map(str::to_string)
         .into();
+        fixed.extend(STATES.map(str::to_string));
         fixed.extend(ReviewReason::ALL.map(|reason| reason.as_str().to_string()));
         fixed.extend(Note::ALL.map(|note| note.as_str().to_string()));
         fixed.extend(FailureClass::ALL.map(|class| class.as_str().to_string()));
@@ -818,16 +849,100 @@ mod tests {
             fixed.extend(inner.map(|(inner, _)| format!("{key}.{inner}")));
         }
 
-        for job in [filed_job("ZQ_FILM", "1:40:00", 4096, 800), early_job(), full_job(), broken_job()] {
-            let made = made(&job);
+        let mut outside = BTreeSet::new();
+        for (key, value) in form.as_object().unwrap() {
             let mut found = BTreeSet::new();
-            texts(&form(&made), &mut found);
-            for text in found {
-                let is_version = text.split('.').all(|part| part.parse::<u32>().is_ok());
-                let is_number = text.parse::<u32>().is_ok();
-                let is_step = text.split(" > ").all(|part| part.bytes().all(|c| c.is_ascii_alphabetic()));
-                assert!(fixed.contains(&text) || is_version || is_number || is_step, "{text}");
+            texts(value, &mut found);
+            found.retain(|text| match key.as_str() {
+                "lazymkv" | "makemkv" | "mkvmerge" | "ffprobe" | "ffmpeg" => {
+                    !text.split('.').all(|part| part.parse::<u32>().is_ok())
+                }
+                "path" => !is_step(text),
+                "makemkv_messages" => !fixed.contains(text) && !(text.len() <= 5 && text.parse::<u32>().is_ok()),
+                _ => !fixed.contains(text),
+            });
+            if !fixed.contains(key) {
+                found.insert(key.clone());
             }
+            outside.extend(found.into_iter().map(|text| format!("{key}: {text}")));
+        }
+        outside
+    }
+
+    /// Whether a step of `path` is a state's word, with or without an event's tag before it.
+    fn is_step(step: &str) -> bool {
+        let (event, state) = match step.split_once(" > ") {
+            Some((event, state)) => (Some(event), state),
+            None => (None, step),
+        };
+        STATES.contains(&state)
+            && event.is_none_or(|event| EVENTS.contains(&event) || MORE_EVENTS.contains(&event))
+    }
+
+    /// A job in which every text of a person or of a disc is a `Zq` word.
+    fn planted_job() -> JobFiles {
+        let mut job = filed_job("ZQ_FILM", "1:40:00", 4096, 800);
+        let mut plan = film_plan();
+        plan.identity.title = Some("Zqtitle".to_string());
+        plan.identity.original_language = Some("Zqlanguage".to_string());
+        plan.identity.evidence = vec!["Zqevidence".to_string()];
+        plan.evidence.name = disc_name(Some("Zqname"), None);
+        plan.evidence.sentences = vec!["Zqsentence".to_string()];
+        plan.evidence.labels = vec![(0, "Zqcomment".to_string())];
+        for title in &mut plan.titles {
+            title.key = "Zqkey".to_string();
+            title.source_file = Some("Zqsource".to_string());
+        }
+        let mut record = record(State::Filed, Some(plan));
+        record.id = "Zqid".to_string();
+        record.fingerprint = "Zqprint".to_string();
+        record.disc_id = Some("Zqdisc".to_string());
+        record.profile = "Zqprofile".to_string();
+        record.titles = vec![filed_title("Zqkey", 0)];
+        record.notes = vec![Noted { note: Note::PossibleCommentary, stream: None, detail: "Zqdetail".to_string() }];
+        for (name, bytes) in &mut job.files {
+            if name == "state.json" {
+                *bytes = serde_json::to_vec(&record).unwrap();
+            }
+        }
+        job.files.extend(
+            files(&[
+                ("meta.json", r#"{ "volume_label": "ZQ_FILM", "format": "Zqformat" }"#),
+                ("lookup-status.txt", "Zqstatus"),
+                ("review.json", r#"{ "Zqanswer": "Zqtext" }"#),
+                ("tmdb.json", r#"{ "title": "Zqtmdb" }"#),
+                ("t00-00800/drive-list.txt", "Zqdrive"),
+            ])
+            .files,
+        );
+        job.unreadable.push("Zqnotes.txt".to_string());
+        job
+    }
+
+    #[test]
+    fn a_word_of_a_disc_in_the_small_form_is_found() {
+        let mut form = form(&made(&early_job()));
+        form["path"] = json!(["Inception", "Inception > Filed", "Scanned > Inception"]);
+        form["state"] = json!("Inception");
+        form["kind"] = json!("1917");
+        form["makemkv_messages"] = json!({ "Inception": "1" });
+        assert_eq!(
+            outside(&form),
+            [
+                "kind: 1917", "makemkv_messages: Inception", "path: Inception", "path: Inception > Filed",
+                "path: Scanned > Inception", "state: Inception",
+            ]
+            .map(str::to_string)
+            .into()
+        );
+    }
+
+    #[test]
+    fn every_text_in_the_small_form_is_from_a_fixed_list() {
+        for job in [filed_job("ZQ_FILM", "1:40:00", 4096, 800), early_job(), full_job(), broken_job(), planted_job()] {
+            let made = made(&job);
+            assert_eq!(outside(&form(&made)), BTreeSet::new());
+            assert!(!write(&made.report).to_lowercase().contains("zq"), "{}", write(&made.report));
         }
     }
 
@@ -853,6 +968,82 @@ mod tests {
         let second = made(&filed_job("ZQ_OTHER_FILM", "2:51:07", 81_000_000_000, 17));
         assert_eq!(write(&first.report), write(&second.report));
         assert_eq!(first, second);
+    }
+
+    /// One spelling of each output of a call that the engine records an exit file for.
+    #[test]
+    fn every_output_with_an_exit_file_names_its_tool() {
+        for (output, word) in [
+            ("scan.txt", "makemkv scan"),
+            ("rescan-2.txt", "makemkv scan"),
+            ("copy-scan.txt", "makemkv scan"),
+            ("copy-rescan-3.txt", "makemkv scan"),
+            ("t00-00800/rip.txt", "makemkv rip"),
+            ("t00-00800/extract.txt", "makemkv rip"),
+            ("backup.txt", "makemkv copy"),
+            ("drive-list.txt", "makemkv drive list"),
+            ("drive-list-12.txt", "makemkv drive list"),
+            ("t00-00800/mkvmerge.json", "mkvmerge identify"),
+            ("t00-00800/partial-mkvmerge.json", "mkvmerge identify"),
+            ("t00-00800/remux-mkvmerge.txt", "mkvmerge remux"),
+            ("t00-00800/evidence-mkvmerge.txt", "mkvmerge evidence"),
+            ("t00-00800/ffprobe-streams.json", "ffprobe"),
+            ("t00-00800/subs/sub-3.packets.json", "ffprobe"),
+            ("t00-00800/streamhash-ffmpeg.txt", "ffmpeg"),
+            ("mkvmerge-version.txt", "mkvmerge version"),
+            ("ffprobe-version.txt", "ffprobe version"),
+            ("ffmpeg-version.txt", "ffmpeg version"),
+        ] {
+            let exit = format!("{output}.exit.json");
+            assert!(matches!(ruling(&exit), Some(Ruling::In(_))), "{exit}");
+            assert_eq!(tool(output), word, "{output}");
+            for part in word.split(' ') {
+                assert!(OWN_WORDS.binary_search(&part).is_ok(), "{part}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_failed_calls_are_in_the_order_of_their_tools_and_codes() {
+        let exit = |code: i32| format!(r#"{{ "exit_code": {code} }}"#);
+        let made = made(&files(&[
+            ("t00-00800/remux-mkvmerge.txt.exit.json", &exit(2)),
+            ("t01-00801/remux-mkvmerge.txt.exit.json", &exit(1)),
+            ("t02-00802/ffprobe-streams.json.exit.json", &exit(1)),
+            ("t03-00803/remux-mkvmerge.txt.exit.json", &exit(2)),
+        ]));
+        assert_eq!(
+            form(&made)["failed_calls"],
+            json!([
+                { "tool": "ffprobe", "exit_code": 1 }, { "tool": "mkvmerge remux", "exit_code": 1 },
+                { "tool": "mkvmerge remux", "exit_code": 2 }
+            ])
+        );
+    }
+
+    #[test]
+    fn read_errors_are_counted_by_how_often_each_place_failed() {
+        for (counts, step) in [(&[1][..], "1"), (&[3, 4], "2 to 9"), (&[12], "10 or more"), (&[5, 5], "10 or more")] {
+            let mut title = filed_title("t00-1", 0);
+            title.read_errors = counts
+                .iter()
+                .map(|&count| ReadError { offset: "1".to_string(), count, message: "Zqerr".to_string() })
+                .collect();
+            let mut job = record(State::Filed, None);
+            job.titles = vec![title];
+            let made = made(&files(&[("state.json", &serde_json::to_string(&job).unwrap())]));
+            assert_eq!(form(&made)["read_errors"], step, "{counts:?}");
+        }
+    }
+
+    #[test]
+    fn a_scan_that_says_nothing_of_the_disc_gives_no_count_of_titles() {
+        let failed = ("MSG:5010,0,0,\"Failed\",\"Failed\"\n", Value::Null);
+        let empty = ("CINFO:1,6209,\"Blu-ray disc\"\n", json!("0"));
+        for (scan, titles) in [failed, empty] {
+            let made = made(&files(&[("scan.txt", scan)]));
+            assert_eq!(form(&made)["titles_in_scan"], titles, "{scan}");
+        }
     }
 
     #[test]
