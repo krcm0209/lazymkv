@@ -706,8 +706,11 @@ fn only_special_sound(key: &str) -> String {
     )
 }
 
-/// How both refusals end where the title has sound tracks that the sheet does not list (KP3-E24).
-const SOUND_IN_OTHER_LANGUAGES: &str = " To see its sound tracks in other languages too, use --all.";
+/// How both refusals end where the title of `job` has sound tracks that the sheet does not list (KP3-E24). It names
+/// the command, since it is also read after one that has no `--all`.
+fn sound_in_other_languages(job: &str) -> String {
+    format!(" To see its sound tracks in other languages too: lazymkvctl review {job} --all")
+}
 
 /// The sentence of `reason`.
 fn sentence(reason: ReviewReason) -> &'static str {
@@ -2393,6 +2396,14 @@ fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), S
 /// P3-T9, P3-T14, phase 3 pull request 4 Tasks 7 and 11, phase 3 pull request 6 Task 9. Changed: phase 4 pull request
 /// 3, Task 5; pull request 4, Task 7; the what-to-keep design's plan 3, Task 7.
 pub fn check(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
+    check_after(doc, &Overrides::default(), overrides)
+}
+
+/// `check` for answers that come after those of `earlier`, which `review.json` holds already. A job can be approved
+/// again while it waits for its place, and its sheet is then still the one from before the first approval. So
+/// `check_sound` judges both together, as they are written (`Overrides::merged`); all else is judged of `overrides`
+/// alone. The what-to-keep design, plan 3, KC-9.
+pub fn check_after(doc: &ReviewDoc, earlier: &Overrides, overrides: &Overrides) -> Result<(), String> {
     // A show's sheet after the copy refuses a track answer and no title answer first (T44-R20).
     let copied_show = doc.held == HeldAs::AfterCopy && doc.show.is_some();
     if copied_show {
@@ -2456,22 +2467,22 @@ pub fn check(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
         offered(doc, &item.id, entry.action.as_str())?;
         once(&item.id)?;
     }
-    check_sound(doc, overrides)
+    check_sound(doc, earlier, overrides)
 }
 
-/// Ok when `overrides` leave every wanted title of `doc` with sound (KC-9, KP3-R10); the first in the sheet's order
-/// without any is refused, with `only_special_sound` where it would keep a special track, else with `no_sound`. What
-/// becomes of a sound track is its answer, else what it stands as. It counts when it is kept and not special, or when
-/// the answer is "keep" or "default": then the user says that it is the movie's own sound. Whether a title is wanted
-/// is read as the title answers are: its own answer, on a show's sheet with every other title named as it stands, else
-/// what its item stands as. Not judged are a job without the answers on what to keep, a hold after the copy, where no
-/// track is known yet, a title whose sheet lists no sound track, and a title of a filed job whose sound tracks no
-/// answer names, which is filed already.
+/// Ok when `overrides`, merged with those of `earlier`, leave every wanted title of `doc` with sound (KC-9, KP3-R10);
+/// the first in the sheet's order without any is refused, with `only_special_sound` where it would keep a special
+/// track, else with `no_sound`. What becomes of a sound track is its answer, else what it stands as. It counts when it
+/// is kept and not special, or when the answer is "keep" or "default": then the user says that it is the movie's own
+/// sound. Whether a title is wanted is read as the title answers are: its own answer, on a show's sheet with every
+/// other title named as it stands, else what its item stands as. Not judged are a job without the answers on what to
+/// keep, a hold after the copy, where no track is known yet, a title whose sheet lists no sound track, and a title of a
+/// filed job whose sound tracks no answer names, which is filed already.
 ///
 /// There is no other exception (KP3-E24): what the decision made again would hold is not known here, and a track
 /// without an answer can become the movie's own sound there, though it is a commentary too. Where the title has a sound
 /// track that the sheet does not list (`DocTitle.sound_not_listed`), the refusal says how to see it.
-fn check_sound(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
+fn check_sound(doc: &ReviewDoc, earlier: &Overrides, overrides: &Overrides) -> Result<(), String> {
     if !doc.with_choices || doc.held == HeldAs::AfterCopy {
         return Ok(());
     }
@@ -2479,6 +2490,7 @@ fn check_sound(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
         true => review_tv::named_as_shown(doc, overrides.clone()),
         false => overrides.clone(),
     };
+    let named = earlier.merged(&named);
     for title in &doc.titles {
         let tracks: Vec<(&Item, Option<&AudioOverride>)> = title
             .items
@@ -2506,7 +2518,7 @@ fn check_sound(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
             true => only_special_sound(&title.key),
             false => no_sound(&title.key, others),
         };
-        return Err(refusal + if title.sound_not_listed { SOUND_IN_OTHER_LANGUAGES } else { "" });
+        return Err(refusal + &title.sound_not_listed.then(|| sound_in_other_languages(&doc.job)).unwrap_or_default());
     }
     Ok(())
 }

@@ -47,7 +47,11 @@ const SAVED: &str = "Saved. They count for every disc that starts from now on.";
 /// Stands above what `keep set` saved (KP3-E29).
 const JUST_SAVED: &str = "Saved:";
 /// The answer of a question that `KEY=` opened again.
-const NO_ANSWER: &str = "Not answered.";
+const NO_ANSWER: &str = "Not answered any more.";
+/// The last line of `keep`, `keep ask` and `keep set` while `setup_done` is not on: the engine then starts no disc,
+/// whatever the answers are (KP3-R16, KP3-E33).
+const SETUP_OPEN: &str = "No disc starts yet, because the set-up is not finished. When it is, put \"setup_done\": true \
+                          into your settings file and load it with lazymkvctl settings set.";
 
 /// Printed when the second connection's answers are not the ones that the questions started from; exit 1.
 const CHANGED_ELSEWHERE: &str = "The answers were changed from somewhere else in the meantime, so nothing was saved.";
@@ -55,6 +59,22 @@ const CHANGED_ELSEWHERE: &str = "The answers were changed from somewhere else in
 const NOT_KNOWN: &str = "It is not known whether the answers were saved. lazymkvctl keep says what is saved.";
 /// Stands above the command that saves the answers of a `keep ask` whose save failed (KP3-E28).
 const SAVE_LATER: &str = "To save them later:";
+
+/// What an engine's settings say that this command needs.
+struct Stands {
+    /// The answers.
+    keep: Keep,
+    /// `retention_days`.
+    days: u32,
+    /// Whether `setup_done` is on.
+    set_up: bool,
+}
+
+/// `settings` read as `Stands`; None for an engine from before the questions.
+fn stands(settings: Settings) -> Option<Stands> {
+    let (days, set_up) = (settings.retention_days, settings.setup_done == Some(true));
+    settings.keep.map(|keep| Stands { keep, days, set_up })
+}
 
 /// What the words after `keep` ask for.
 enum Form {
@@ -144,7 +164,7 @@ pub(crate) fn run(argv: &[String], env: Env) -> i32 {
             return argument_error(err, "keep", &message);
         }
     };
-    let (mut peer, keep, days) = match connected(connector, err) {
+    let (mut peer, Stands { keep, days, set_up }) = match connected(connector, err) {
         Ok(connected) => connected,
         Err(code) => return code,
     };
@@ -156,12 +176,14 @@ pub(crate) fn run(argv: &[String], env: Env) -> i32 {
         }
         Form::Say { json: false } => {
             say(out, &keep, days);
+            say_set_up(out, set_up);
             0
         }
         Form::Set(keys, values) => match save(&mut peer, &values, &keys) {
-            Ok((keep, days)) => {
+            Ok(Stands { keep, days, set_up }) => {
                 say_saved(out, &keep, &keys);
                 say(out, &keep, days);
+                say_set_up(out, set_up);
                 0
             }
             Err(failure) => failure.report(err),
@@ -169,14 +191,13 @@ pub(crate) fn run(argv: &[String], env: Env) -> i32 {
         Form::Ask { all } => {
             // The answers are saved over a connection of their own (`save_asked`).
             drop(peer);
-            Asking { input: BufReader::new(stdin), out, days }.run(keep, all, connector, err)
+            Asking { input: BufReader::new(stdin), out, days, set_up }.run(keep, all, connector, err)
         }
     }
 }
 
-/// A connection to the engine, the answers that stand and `retention_days`. Err is the exit code, after its message was
-/// printed.
-fn connected(connector: Option<&dyn IpcConnector>, err: &mut dyn Write) -> Result<(Peer, Keep, u32), i32> {
+/// A connection to the engine and what stands there. Err is the exit code, after its message was printed.
+fn connected(connector: Option<&dyn IpcConnector>, err: &mut dyn Write) -> Result<(Peer, Stands), i32> {
     let mut peer = Peer::connect(connector).map_err(|message| {
         let _ = writeln!(err, "{message}");
         4
@@ -186,37 +207,37 @@ fn connected(connector: Option<&dyn IpcConnector>, err: &mut dyn Write) -> Resul
         print_problem(err, unreadable);
         return Err(1);
     }
-    let Some(keep) = snapshot.settings.keep else {
+    let Some(stands) = stands(snapshot.settings) else {
         let _ = writeln!(err, "{OLDER_ENGINE}");
         return Err(1);
     };
-    Ok((peer, keep, snapshot.settings.retention_days))
+    Ok((peer, stands))
 }
 
-/// Sends what `keep` holds for `keys` as one `settings_set`; gives the answers and `retention_days` that then stand.
-fn save(peer: &mut Peer, keep: &Keep, keys: &[Key]) -> Result<(Keep, u32), Failure> {
+/// Sends what `keep` holds for `keys` as one `settings_set`; gives what then stands.
+fn save(peer: &mut Peer, keep: &Keep, keys: &[Key]) -> Result<Stands, Failure> {
     let settings = peer.ask("settings_set", json!({"keep": stored(keep, keys)}))?;
     let settings = serde_json::from_value::<Settings>(settings).ok();
-    let saved = settings.and_then(|settings| Some((settings.keep?, settings.retention_days)));
-    saved.ok_or_else(|| Failure::Gone(format!("lazymkvctl: {UNREADABLE_REPLY}")))
+    settings.and_then(stands).ok_or_else(|| Failure::Gone(format!("lazymkvctl: {UNREADABLE_REPLY}")))
 }
 
 /// Saves the answers of a `keep ask` that started from `before`, over a connection of their own: the engine drops a
 /// client that does not read its pushes for some minutes, as the questions may take. Nothing is sent when other answers
-/// than `before` stand by now. Err is the exit code, after its message was printed.
+/// than those of `before` stand by now; `asked`, which the engine sets itself, is none. Gives what then stands. Err is
+/// the exit code, after its message was printed.
 fn save_asked(
     connector: Option<&dyn IpcConnector>,
     before: &Keep,
     keep: &Keep,
     changed: &[Key],
     err: &mut dyn Write,
-) -> Result<(), i32> {
-    let (mut peer, stands, _) = connected(connector, err)?;
-    if stands != *before {
+) -> Result<Stands, i32> {
+    let (mut peer, now) = connected(connector, err)?;
+    if Key::ALL.iter().any(|key| now.keep.value(*key) != before.value(*key)) {
         let _ = writeln!(err, "{CHANGED_ELSEWHERE}");
         return Err(1);
     }
-    save(&mut peer, keep, changed).map(|_| ()).map_err(|failure| {
+    save(&mut peer, keep, changed).map_err(|failure| {
         let no_answer = matches!(failure, Failure::Gone(_));
         let code = failure.report(err);
         if no_answer {
@@ -288,6 +309,14 @@ fn say(out: &mut dyn Write, keep: &Keep, days: u32) {
             }
             let _ = writeln!(out, "\n{NO_NEW_DISC}");
         }
+    }
+}
+
+/// `SETUP_OPEN` as a paragraph of its own, where `set_up` is false.
+fn say_set_up(out: &mut dyn Write, set_up: bool) {
+    if !set_up {
+        let _ = writeln!(out);
+        print_wrapped(out, SETUP_OPEN);
     }
 }
 
@@ -363,7 +392,7 @@ fn prompt(question: &Question, choices: &[Choice], answered: bool) -> String {
 
 /// The answer that `typed` gives, as the text that `Keep::set` takes; Err is what to say before asking again. A letter
 /// is taken in any case, and so is the name or the code of a language that has a letter. "every" and "none" stand
-/// alone.
+/// alone. Where languages are asked for, a comma with nothing beside it names none.
 fn typed_answer(question: &Question, choices: &[Choice], typed: &str) -> Result<String, Vec<String>> {
     let none = || vec![NOT_AN_ANSWER.to_string()];
     let mut words: Vec<&str> = typed.split(',').map(str::trim).filter(|word| !word.is_empty()).collect();
@@ -372,7 +401,9 @@ fn typed_answer(question: &Question, choices: &[Choice], typed: &str) -> Result<
         if languages && words.len() > 1 {
             return Err(vec![ONE_LANGUAGE.to_string()]);
         }
-        words = vec![typed];
+        if !languages {
+            words = vec![typed];
+        }
     }
     let lettered = lettered(choices);
     let mut values = Vec::new();
@@ -430,11 +461,12 @@ fn still_possible(keep: &Keep, key: Key) -> bool {
 /// The input ended before the last question was answered.
 struct Ended;
 
-/// `keep ask`: the user's terminal, and `retention_days`, which the pages name.
+/// `keep ask`: the user's terminal, `retention_days`, which the pages name, and whether `setup_done` is on.
 struct Asking<'a> {
     input: BufReader<&'a mut dyn Read>,
     out: &'a mut dyn Write,
     days: u32,
+    set_up: bool,
 }
 
 impl Asking<'_> {
@@ -445,6 +477,7 @@ impl Asking<'_> {
             Ok(true) => {}
             Ok(false) => {
                 let _ = writeln!(self.out, "{EVERY_ANSWERED}");
+                say_set_up(self.out, self.set_up);
                 return 0;
             }
             Err(Ended) => return self.nothing_changed(),
@@ -469,8 +502,9 @@ impl Asking<'_> {
             _ => return self.nothing_changed(),
         }
         match save_asked(connector, &before, &keep, &changed, err) {
-            Ok(()) => {
+            Ok(now) => {
                 let _ = writeln!(self.out, "{SAVED}");
+                say_set_up(self.out, now.set_up);
                 0
             }
             Err(code) => {
@@ -605,6 +639,7 @@ impl Asking<'_> {
 
     fn nothing_changed(&mut self) -> i32 {
         let _ = writeln!(self.out, "{NOTHING_CHANGED}");
+        say_set_up(self.out, self.set_up);
         0
     }
 }

@@ -24,7 +24,7 @@ const NO_SOUND_OF_TWO: &str = "title t00-00800 would have no sound. Keep at leas
 const SPECIAL_ALONE: &str = "title t00-00800 would have only a commentary or another special track, not the movie's \
      own sound. Answer \"keep\" on that track to use it all the same, or keep another one.";
 /// How a refusal ends where the title has sound in a language that is not chosen and the sheet does not list it.
-const USE_ALL: &str = " To see its sound tracks in other languages too, use --all.";
+const USE_ALL: &str = " To see its sound tracks in other languages too: lazymkvctl review job-1 --all";
 
 const SPA_AC3_6CH: &[(u32, &str)] =
     &[(1, "Audio"), (3, "spa"), (5, "A_AC3"), (6, "DD"), (7, "Dolby Digital"), (13, "640 Kb/s"), (14, "6")];
@@ -609,6 +609,46 @@ fn a_title_with_sound_is_not_approved_without_any() {
     let copy = copy_disc();
     let doc = sheet_of(&copy_hold(&copy), &copy, Some(&keep));
     assert_eq!(check(&doc, &roles(vec![entry(SECOND, TitleRole::Feature)])), Ok(()));
+}
+
+/// A second approval of a job that still waits for its place: its answers count with those of the first one, as both
+/// are written into review.json. Such a job's sheet is still the one from before the first approval.
+#[test]
+fn a_second_approval_is_judged_with_the_answers_of_the_first() {
+    let keep = todays_answers();
+    let (first, second) = (sound_id(1), sound_id(2));
+    let said = |doc: &ReviewDoc, words: &[(&String, &str)]| {
+        let words: Vec<(String, &str)> = words.iter().map(|(id, word)| (id.to_string(), *word)).collect();
+        answered(doc, &words).overrides
+    };
+    // The track without a language stands as kept, and the other one is left out for its language.
+    let movie = Movie::of("en", &[NAMELESS_AC3_2CH, GER_AC3_2CH]);
+    let doc = checked_doc_of(&movie.first(&keep), &movie.disc, Some(&keep));
+    assert_ne!(item(&doc, &first).stands, "drop");
+    assert_eq!(item(&doc, &second).stands, "drop");
+    let earlier = said(&doc, &[(&first, "drop"), (&second, "keep")]);
+    assert_eq!(check(&doc, &earlier), Ok(()));
+    let later = said(&doc, &[(&second, "drop")]);
+    assert_eq!(check(&doc, &later), Ok(()));
+    assert_eq!(check_after(&doc, &earlier, &later), Err(NO_SOUND.to_string()));
+    for words in [&[][..], &[(&second, "default")], &[(&first, "keep"), (&second, "drop")]] {
+        assert_eq!(check_after(&doc, &earlier, &said(&doc, words)), Ok(()), "{words:?}");
+    }
+
+    // Both stand as left out: an approval without words is refused, but not after one that named a track.
+    let foreign = Movie::of("en", &[SPA_AC3_6CH, GER_AC3_2CH]);
+    let doc = checked_doc_of(&foreign.first(&keep), &foreign.disc, Some(&keep));
+    let none = Overrides::default();
+    assert_eq!(check(&doc, &none), Err(NO_SOUND.to_string()));
+    assert_eq!(check_after(&doc, &said(&doc, &[(&first, "keep")]), &none), Ok(()));
+
+    // On a show's sheet the titles that the later answers leave out count as they stand there.
+    let disc = rival_disc();
+    let show = checked_doc_of(&a_show(&disc), &disc, Some(&keep));
+    let both = [(format!("{RIVAL} audio 1"), "drop"), (format!("{RIVAL} audio 8"), "drop")];
+    let (one, other) = (answered(&show, &both[..1]).overrides, answered(&show, &both[1..]).overrides);
+    assert_eq!((check(&show, &one), check(&show, &other)), (Ok(()), Ok(())));
+    assert_eq!(check_after(&show, &one, &other), Err(NO_SOUND_OF_TWO.replace(MOVIE, RIVAL)));
 }
 
 /// KP3-E24: the movie's own sound may be a track in another language. `--all` lists it, a refusal without it says so,

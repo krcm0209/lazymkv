@@ -13,8 +13,8 @@ use std::io::{BufRead, Write};
 use std::thread::{self, JoinHandle};
 
 const PUSH: &str = r#"{"v":1,"type":"job_update","id":null,"payload":{"id":"made-up-1"}}"#;
-const USAGE: &str = "usage: lazymkvctl keep [--json] | keep ask [--all] | keep set KEY=VALUE ... (KEY= opens the \
-                     question again)\n";
+const USAGE: &str = "usage: lazymkvctl keep [--json] | keep ask [--all] | keep set \"KEY=VALUE\" ... (\"KEY=\" opens \
+                     the question again)\n";
 const CLOSED: &str = "lazymkvctl: the engine closed the connection before replying\n";
 const NOT_AN_ANSWER: &str = "That is none of the answers.\n";
 const SAVE: &str = "Save these answers? y saves them, anything else changes nothing:\n";
@@ -340,6 +340,24 @@ fn a_language_with_a_letter_is_taken_by_its_name_and_its_code_too() {
     assert_eq!(requests, saves(json!({"first_language": "fra"})));
 }
 
+/// As a list is often typed.
+#[test]
+fn a_comma_at_the_end_is_no_language_of_its_own() {
+    let german = json!({"first_language": "deu"});
+    // With letters for the languages that are kept, and where any language can be named.
+    for sound in ["own,deu,fra", "every"] {
+        let open = todays_with(&[(Key::SoundLanguages, Some(sound)), (Key::FirstLanguage, None)]);
+        let (out, requests) = well(with(open, &["keep", "ask"], "German,\ny\n"));
+        assert_eq!(requests, saves(german.clone()), "{sound}: {out}");
+    }
+    let open = todays_with(&[(Key::SoundLanguages, None)]);
+    let (_, requests) = well(with(open, &["keep", "ask"], "a, en, German,\ny\n"));
+    assert_eq!(requests, saves(json!({"sound_languages": ["own", "eng", "deu"]})));
+    let words = ["keep", "set", "sound_languages=own, German,", "first_language=German,"];
+    let (_, requests) = well(with(todays_answers(), &words, ""));
+    assert_eq!(requests, saves(json!({"sound_languages": ["own", "deu"], "first_language": "deu"})));
+}
+
 /// KP3-E3: the page offers the movie's own language as it offers every other, only where it can be kept.
 #[test]
 fn the_movie_s_own_language_is_offered_only_where_it_is_kept() {
@@ -541,7 +559,7 @@ fn a_key_without_a_value_opens_its_question_again() {
 Saved:
   Some discs hold a movie in more than one version, such as the cinema version and a longer one.
   Which do you want?
-    Not answered.
+    Not answered any more.
   Some discs have a track on which the makers talk over the movie. What should happen to it?
     Keep it.
 
@@ -585,7 +603,8 @@ You get the sound ";
 
     // Nothing is saved under a question that is open again.
     let (out, _) = well(with(everything, &["keep", "set", "commentaries=", "extras="], ""));
-    assert!(out.contains("\n    Not answered.\n  extras\n    Not answered.\n\nYou get the sound"), "{out}");
+    let opened = "\n    Not answered any more.\n  extras\n    Not answered any more.\n\nYou get the sound";
+    assert!(out.contains(opened), "{out}");
 }
 
 /// Connects once, and finds no engine after that.
@@ -662,6 +681,46 @@ fn answers_changed_from_somewhere_else_are_not_overwritten() {
     let ran = against(snapshot(), unreadable, &["keep", "ask"], "a\ny\n");
     assert_eq!((ran.code, ran.err), (1, format!("lazymkvctl: settings.json: a made-up error\n{line}")));
     assert_eq!(ran.requests, Vec::<Value>::new());
+}
+
+/// The engine sets `asked` itself, so it says nothing of the answers.
+#[test]
+fn a_new_number_of_the_questions_asked_is_no_changed_answer() {
+    let open = Keep { asked: None, ..todays_with(&[(Key::Commentaries, None)]) };
+    let noted = Then::Later(|snapshot| snapshot["settings"]["keep"]["asked"] = json!(1));
+    let ran = against(snapshot_of(settings_with(open), Vec::new()), noted, &["keep", "ask"], "a\ny\n");
+    let (out, requests) = well(ran);
+    assert!(out.ends_with(SAVED), "{out}");
+    assert_eq!(requests, saves(json!({"commentaries": "keep"})));
+}
+
+/// KP3-E33: no disc starts before the set-up is finished, and nothing else in these outputs would say so.
+#[test]
+fn an_unfinished_set_up_is_said_at_the_end() {
+    let not_finished = "
+No disc starts yet, because the set-up is not finished. When it is, put \"setup_done\": true into your
+settings file and load it with lazymkvctl settings set.
+";
+    let open = todays_with(&[(Key::Commentaries, None)]);
+    let runs: [(&Keep, &[&str], &str, &str); 7] = [
+        (&todays_answers(), &["keep"], "", ""),
+        (&open, &["keep"], "", TO_ANSWER),
+        (&open, &["keep", "set", "commentaries=keep"], "", ""),
+        (&open, &["keep", "set", "cuts=every"], "", TO_ANSWER),
+        (&todays_answers(), &["keep", "ask"], "", "lazymkvctl keep ask --all"),
+        (&open, &["keep", "ask"], "\n", NOTHING_CHANGED.trim_end()),
+        (&open, &["keep", "ask"], "a\ny\n", SAVED.trim_end()),
+    ];
+    for (keep, argv, typed, end) in runs {
+        let (finished, requests) = well(with(keep.clone(), argv, typed));
+        assert!(finished.ends_with(&format!("{end}\n")) && !finished.contains("No disc starts yet"), "{finished}");
+        let settings = Settings { setup_done: Some(false), ..settings_with(keep.clone()) };
+        let ran = against(snapshot_of(settings, Vec::new()), Then::Answers, argv, typed);
+        assert_eq!(well(ran), (format!("{finished}{not_finished}"), requests), "{argv:?}");
+    }
+    let settings = Settings { setup_done: Some(false), ..settings_with(open.clone()) };
+    let ran = against(snapshot_of(settings, Vec::new()), Then::Answers, &["keep", "--json"], "");
+    assert_eq!(well(ran), well(with(open, &["keep", "--json"], "")));
 }
 
 /// An answer that hides questions makes the count of its later pages smaller.

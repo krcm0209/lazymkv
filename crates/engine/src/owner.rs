@@ -53,7 +53,7 @@ use lazymkv_platform::{
 use lazymkv_tools::CancelToken;
 use serde_json::{json, Map, Value};
 
-use crate::arrival::{read_arrival, spawn_arrival, spawn_recording, Arrival, MenuKeeping};
+use crate::arrival::{read_arrival, spawn_arrival, spawn_recording, Arrival, FailedArrival, MenuKeeping};
 use crate::cleanup::{job_id_shaped, run_pass, without_roots, CleanupJob};
 use crate::discard::spawn_preview;
 use crate::file_phase::{refreshed_plan, waiting_message, RenameFn, SlotQueue, PARTIAL_FOLDER};
@@ -128,10 +128,25 @@ pub(crate) const CHECK_HOLDER: &str = "the MakeMKV check";
 /// runs inside the killed step): never a job ID, as `CHECK_HOLDER`. Def: T22. Use: T22.
 pub(crate) const KILLED_HOLDER: &str = "the killed MakeMKV step";
 
-/// Why a new disc waits while a question on what to keep is open (the what-to-keep design, part 8).
-const ANSWERS_OPEN: &str = "lazymkv has to know first what to keep.";
-/// Why a new disc waits while `setup_done` is not on (KP3-R16).
-const SETUP_OPEN: &str = "the set-up is not finished yet.";
+/// Why a new disc waits (`new_disc_waits`), in the words of the snapshot, which the user reads, and in those of
+/// engine.log after `<drive>: no job starts: `. Both stand together, so that no reason is without its words for the
+/// log.
+#[derive(Clone, Copy)]
+struct WhyItWaits {
+    said: &'static str,
+    logged: &'static str,
+}
+
+/// A question on what to keep is open (the what-to-keep design, part 8).
+const ANSWERS_OPEN: WhyItWaits = WhyItWaits {
+    said: "lazymkv has to know first what to keep.",
+    logged: "the questions on what to keep are open",
+};
+/// `setup_done` is not on (KP3-R16). The log names the key, since that is what is missing (KP3-E33).
+const SETUP_OPEN: WhyItWaits = WhyItWaits {
+    said: "the set-up is not finished yet.",
+    logged: "the set-up is not finished (setup_done is not on)",
+};
 
 /// The start of the message of a step, recording or eject that panicked (R22.11): the owner writes an engine.log line
 /// naming the job for every result whose message holds it. Def: T22. Use: T22.
@@ -250,8 +265,8 @@ pub(crate) struct TestHooks {
 pub(crate) enum Msg {
     /// A drive event from the drive thread.
     Drive(DriveEvent),
-    /// A fingerprinted arrival, or a failed one as (drive, sentence).
-    Arrival(Result<Arrival, (String, String)>),
+    /// A fingerprinted arrival, or a failed one.
+    Arrival(Result<Arrival, FailedArrival>),
     /// A worker's result, for the job's `generation` when it was handed.
     StepDone { job: String, generation: u64, result: StepResult },
     /// A running step's progress: the running action's serde tag, the title key and the fraction (S7).
@@ -1059,8 +1074,8 @@ struct DocFacts {
 /// 6.6), giving that document and the labels' entries at `time_unix`. It is also the check of a `refinalise` on a filed
 /// job. The document is built from local files only (`local_doc`) with `facts`, which the caller builds for the
 /// answers' identity and season (phase 4 design, part 8.6), so a show's answers are checked against that show's sheet.
-/// Err is `build`'s, `check`'s or `label_entries`' refusal, or `<scan.txt>: <reason>`. Def: P3-T8. Use: P3-T12,
-/// P3-T14, P3-T16. Changed: phase 4 pull request 3, Task 7.
+/// Err is `build`'s, `check_after`'s or `label_entries`' refusal, or `<scan.txt>: <reason>`. Def: P3-T8. Use: P3-T12,
+/// P3-T14, P3-T16. Changed: phase 4 pull request 3, Task 7; the what-to-keep design's plan 3.
 fn review_answers(
     record: &JobRecord,
     job_dir: &Path,
@@ -1070,9 +1085,22 @@ fn review_answers(
     time_unix: u64,
 ) -> Result<(ReviewDoc, Vec<LabelEntry>), String> {
     let doc = local_doc(record, job_dir, facts)?;
-    review_doc::check(&doc, answers)?;
+    review_doc::check_after(&doc, &answers_before(record, job_dir, &facts.settings)?, answers)?;
     let entries = label_entries(&doc, labels, time_unix)?;
     Ok((doc, entries))
+}
+
+/// The answers that a held job's earlier approvals gave, from its `review.json`, for `review_doc::check_after`: while
+/// the job waits for its place it can be approved again, and `review_store::record` merges the new answers with these.
+/// None for a job without the answers on what to keep, whose sound is not judged, and for a filed job, whose sheet
+/// shows what its earlier answers made of it. Err is the reader's sentence for a file that does not read: `record` and
+/// the job's next decision would stop at it too. The what-to-keep design, plan 3, KC-9.
+fn answers_before(record: &JobRecord, job_dir: &Path, settings: &Settings) -> Result<Overrides, String> {
+    let held = matches!(record.state, State::NeedsReview { .. });
+    if !held || !has_answers_on_what_to_keep(settings) {
+        return Ok(Overrides::default());
+    }
+    Ok(review_store::read(job_dir)?.map(|file| file.overrides).unwrap_or_default())
 }
 
 /// Whether a job's own settings have the answers on what to keep. Only such a job's reviews record what was asked and
@@ -1105,16 +1133,16 @@ fn kept_or_discarded(store: &Store, record: &JobRecord, job_dir: &Path, facts: &
     left_as_it_stands(store, record, job_dir, facts).map(|_| ())
 }
 
-/// The document of a request with no answer and no label, or its refusal: `check`'s refusal of no answer on the job's
-/// document, which on a show's sheet with an episode still waiting for a number is sentence 24 (T43-R12). The document
-/// is built as `review_answers` builds it, with `facts`; one that cannot be built refuses nothing here, as such a
-/// request checks no answer against it (phase 2 took an empty approval with no document; T34-E14): the answer is None
-/// then, so what it would have asked is not known, and `store`'s engine.log gets the line `<id>: the review document
-/// could not be built to check the request: <error>`. But a plan held for `tv_unmapped` holds suggested numbers, which
-/// approving as it stands would file with no word from the owner (design part 8.3): while the job is held, its request
-/// is refused with the build's error (T43-E58); a filed job's is not, so `refinalise` still says `nothing_to_refile`
-/// (T43-E62). Def: phase 3 pull request 4, Task 7. Changed: phase 4 pull request 3, Task 7, and the final review's fix
-/// wave and its correction round.
+/// The document of a request with no answer and no label, or its refusal: `check_after`'s refusal of no answer beside
+/// those of `answers_before` on the job's document, which on a show's sheet with an episode still waiting for a number
+/// is sentence 24 (T43-R12). The document is built as `review_answers` builds it, with `facts`; one that cannot be
+/// built refuses nothing here, as such a request checks no answer against it (phase 2 took an empty approval with no
+/// document; T34-E14): the answer is None then, so what it would have asked is not known, and `store`'s engine.log gets
+/// the line `<id>: the review document could not be built to check the request: <error>`. But a plan held for
+/// `tv_unmapped` holds suggested numbers, which approving as it stands would file with no word from the owner (design
+/// part 8.3): while the job is held, its request is refused with the build's error (T43-E58); a filed job's is not, so
+/// `refinalise` still says `nothing_to_refile` (T43-E62). Def: phase 3 pull request 4, Task 7. Changed: phase 4 pull
+/// request 3, Task 7, and the final review's fix wave and its correction round.
 fn left_as_it_stands(
     store: &Store,
     record: &JobRecord,
@@ -1122,7 +1150,10 @@ fn left_as_it_stands(
     facts: &DocFacts,
 ) -> Result<Option<ReviewDoc>, String> {
     match local_doc(record, job_dir, facts) {
-        Ok(doc) => review_doc::check(&doc, &Overrides::default()).map(|()| Some(doc)),
+        Ok(doc) => {
+            let earlier = answers_before(record, job_dir, &facts.settings)?;
+            review_doc::check_after(&doc, &earlier, &Overrides::default()).map(|()| Some(doc))
+        }
         Err(error) if unmapped_and_held(record) => Err(error),
         Err(error) => {
             store.log(&format!("{}: the review document could not be built to check the request: {error}", record.id));
@@ -1251,32 +1282,23 @@ fn left_out_of_cleanup(state: &State, copy_runs: bool, refiling: bool) -> bool {
 
 /// Why no new disc may start, None when one may: one line for each condition, the first that holds speaks (the
 /// what-to-keep design, part 8). Only a new job asks it.
-fn new_disc_waits(settings: &Settings) -> Option<&'static str> {
+fn new_disc_waits(settings: &Settings) -> Option<WhyItWaits> {
     [answers_open(settings), setup_open(settings)].into_iter().flatten().next()
 }
 
 /// `ANSWERS_OPEN` while a question on what to keep is open.
-fn answers_open(settings: &Settings) -> Option<&'static str> {
+fn answers_open(settings: &Settings) -> Option<WhyItWaits> {
     (!open_questions(settings).is_empty()).then_some(ANSWERS_OPEN)
 }
 
 /// `SETUP_OPEN` while `setup_done` is not on.
-fn setup_open(settings: &Settings) -> Option<&'static str> {
+fn setup_open(settings: &Settings) -> Option<WhyItWaits> {
     (settings.setup_done != Some(true)).then_some(SETUP_OPEN)
 }
 
 /// The open questions of an installation's settings: every one that a fresh installation has when there is no group.
 fn open_questions(settings: &Settings) -> Vec<Key> {
     settings.keep.clone().unwrap_or_default().open()
-}
-
-/// What engine.log says of a reason of `new_disc_waits`, after `<drive>: no job starts: `.
-fn logged_reason(reason: &str) -> &str {
-    match reason {
-        ANSWERS_OPEN => "the questions on what to keep are open",
-        SETUP_OPEN => "the set-up is not finished",
-        other => other,
-    }
 }
 
 /// The plan's identity title, the `title` of a job's notifications (S42).
@@ -2104,13 +2126,14 @@ impl Owner {
             slot.number += 1;
             slot.root = Some(root.clone());
             let number = slot.number;
-            walked.push(read_arrival(&drive, &root, number, host.as_ref()).map_err(|sentence| (drive, sentence)));
+            let walk = read_arrival(&drive, &root, number, host.as_ref());
+            walked.push(walk.map_err(|sentence| FailedArrival { drive, number, sentence }));
         }
         let discs: Vec<(String, Option<String>)> = walked
             .iter()
             .map(|walk| match walk {
                 Ok(arrival) => (arrival.drive.clone(), arrival.meta.fingerprint.clone()),
-                Err((drive, _)) => (drive.clone(), None),
+                Err(failed) => (failed.drive.clone(), None),
             })
             .collect();
         let emptied: Vec<String> = self
@@ -2220,7 +2243,7 @@ impl Owner {
         let arrivals = walked.into_iter().filter(|walk| {
             let drive = match walk {
                 Ok(arrival) => &arrival.drive,
-                Err((drive, _)) => drive,
+                Err(failed) => &failed.drive,
             };
             plan.arrivals.contains(drive)
         });
@@ -2831,14 +2854,18 @@ impl Owner {
     }
 
     /// A walked arrival (design part 5.4 steps 2 and 3). A failure is never dropped: it is logged and sends `failed`
-    /// with no job, and the disc in the drive is listed as waiting no more. A stale success is dropped with a log line;
-    /// a current one is recorded in drives.json and routed, except that the walk a `settings_set` started only notes a
-    /// disc whose drive record holds its fingerprint with `handled` true (design part 9.4, L1a).
-    fn on_arrival(&mut self, outcome: Result<Arrival, (String, String)>) {
+    /// with no job, and the disc in the drive is listed as waiting no more, unless the walk was one of an earlier
+    /// arrival, which says nothing of this disc. A stale success is dropped with a log line; a current one is recorded
+    /// in drives.json and routed, except that the walk a `settings_set` started only notes a disc whose drive record
+    /// holds its fingerprint with `handled` true (design part 9.4, L1a).
+    fn on_arrival(&mut self, outcome: Result<Arrival, FailedArrival>) {
         match outcome {
-            Err((drive, sentence)) => {
+            Err(FailedArrival { drive, number, sentence }) => {
                 self.store.log(&format!("{drive}: {sentence}"));
-                self.drive(&drive).waits = None;
+                let slot = self.drive(&drive);
+                if slot.number == number {
+                    slot.waits = None;
+                }
                 let failed = NotifyEvent::Failed { class: FailureClass::Unknown };
                 self.send(Notification {
                     event: failed,
@@ -2875,7 +2902,7 @@ impl Owner {
         self.drive(&drive).waits = None;
         if let Some(reason) = self.start_or_wait(arrival) {
             let slot = self.drive(&drive);
-            let tell = reason == ANSWERS_OPEN && !slot.told;
+            let tell = reason == ANSWERS_OPEN.said && !slot.told;
             slot.told |= tell;
             slot.waits = Some(DiscWaiting { drive: drive.clone(), label, reason });
             if tell {
@@ -2946,9 +2973,9 @@ impl Owner {
                 self.feed(&id, Event::MediaArrived, None);
             }
             JobLookup::NewJob => {
-                if let Some(reason) = new_disc_waits(&settings) {
-                    self.store.log(&format!("{drive}: no job starts: {}", logged_reason(reason)));
-                    return Some(reason.to_string());
+                if let Some(why) = new_disc_waits(&settings) {
+                    self.store.log(&format!("{drive}: no job starts: {}", why.logged));
+                    return Some(why.said.to_string());
                 }
                 let id = job_id(&fingerprint, &self.known_ids().iter().map(String::as_str).collect::<Vec<_>>());
                 if self.token.take(&id) {
@@ -4648,7 +4675,7 @@ impl Owner {
                     self.parts.clients.send(client, reply_ok(id, result));
                     if answers_open(&settings).is_none() {
                         for slot in self.drives.values_mut() {
-                            slot.waits.take_if(|waits| waits.reason == ANSWERS_OPEN);
+                            slot.waits.take_if(|waits| waits.reason == ANSWERS_OPEN.said);
                         }
                     }
                     self.push_waits();
@@ -5262,15 +5289,17 @@ impl Owner {
     /// every title (`review_doc::naming_every_title`): on a show's sheet, every ripped title they leave out takes the
     /// line the sheet shows; at a hold after the copy, a film's or a show's, every title they leave out is not wanted
     /// (T36-R9, T44-R19). On a film's sheet held at the gate, or filed, they are kept as given, since `check` refuses
-    /// answers that leave out one of its titles. Err is `local_doc`'s or `check`'s refusal. Every request that carries
+    /// answers that leave out one of its titles. Err is `local_doc`'s or `check_after`'s refusal: a title is not to be
+    /// left without sound by these answers and those of an approval before them together. Every request that carries
     /// title answers is saved through it: an approval (`take_approval`) and a re-filing (`refile_kept`, F1). Def: phase
     /// 4 pull request 3, Task 7 (from phase 3 pull request 6, Task 9's `approval`). Changed: phase 4 pull request 4,
     /// Task 8 (words only).
     fn named_answers(&self, job_id: &str, answers: Overrides, tmdb: Option<TmdbRecord>) -> Result<Overrides, String> {
         let job = self.jobs.get(job_id).ok_or_else(|| no_job(job_id))?;
         let facts = self.doc_facts(job_id, answered_with(&answers), tmdb).ok_or_else(|| no_job(job_id))?;
-        let doc = local_doc(&job.record, &self.store.job_dir(job_id), &facts)?;
-        review_doc::check(&doc, &answers)?;
+        let job_dir = self.store.job_dir(job_id);
+        let doc = local_doc(&job.record, &job_dir, &facts)?;
+        review_doc::check_after(&doc, &answers_before(&job.record, &job_dir, &facts.settings)?, &answers)?;
         Ok(review_doc::naming_every_title(&doc, answers))
     }
 

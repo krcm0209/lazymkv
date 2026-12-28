@@ -139,6 +139,66 @@ fn one_notification_for_each_insertion_however_often_the_settings_change() {
     assert_eq!(sent[0], sent[1]);
 }
 
+/// The walk of an earlier insertion ends after the one of the disc that is in the drive now. Its failure is told, but
+/// it says nothing of this disc, which stays listed.
+#[test]
+fn an_older_walk_that_fails_later_leaves_the_disc_listed() {
+    let h = on(&[DISC], json!({"keep": null}));
+    h.insert_root("tok0", &h.data().join("no-volume"));
+    h.insert("tok0", DISC);
+    asked_first(&h, "tok0", 1);
+    let failed = "tok0: the volume did not appear within drive_ready_timeout_s (1 s)";
+    h.wait("the older walk fails", |h| h.engine_log().contains(failed) && h.notifications().len() == 2);
+    let (_, snapshot) = client(&h);
+    assert_eq!(snapshot["discs_waiting"], waiting(ANSWERS));
+}
+
+/// KP3-R6: an engine that starts again does not know what it told before, so it tells once more of a disc that waits.
+#[test]
+fn the_engine_started_again_tells_of_a_waiting_disc_once_more() {
+    let h = on(&[DISC], json!({"keep": null}));
+    h.insert("tok0", DISC);
+    asked_first(&h, "tok0", 1);
+    h.settle();
+    assert_eq!(h.notifications().len(), 1);
+    h.restart();
+    asked_first(&h, "tok0", 2);
+    h.settle();
+    let sent = h.notifications();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_eq!(sent[0], sent[1]);
+    let (_, snapshot) = client(&h);
+    assert_eq!(snapshot["discs_waiting"], waiting(ANSWERS));
+    assert_eq!(job_folders(&h), 0);
+}
+
+/// A disc that is to be ripped again starts a new job, so it waits as a new disc does, and stays armed until then.
+#[test]
+fn a_disc_to_be_ripped_again_waits_for_the_answers_too() {
+    let h = on(&[DISC], json!({}));
+    h.insert("tok0", DISC);
+    let [first, second] = [1, 2].map(|n| format!("{}-{n}", h.fingerprint(DISC).to_ascii_lowercase()));
+    wait_filed(&h, &first);
+    let (mut c, _) = client(&h);
+    c.ok("rip_again", json!({"job": first}));
+    c.ok("settings_set", json!({"keep": {"cuts": null}}));
+    h.remove("tok0");
+    h.insert("tok0", DISC);
+    asked_first(&h, "tok0", 1);
+    let (_, snapshot) = client(&h);
+    assert_eq!((&snapshot["keep_open"], &snapshot["discs_waiting"]), (&json!(["cuts"]), &waiting(ANSWERS)));
+    h.settle();
+    assert_eq!(h.job_ids(), [first.clone()]);
+    assert!(h.record(&first).rip_again);
+
+    c.ok("settings_set", json!({"keep": {"cuts": "every"}}));
+    // It is held for the first job's file at its path.
+    h.wait("the next job is held", |h| h.job_ids().contains(&second) && h.state_of(&second) == "NeedsReview");
+    let (_, snapshot) = client(&h);
+    assert_eq!(snapshot["discs_waiting"], json!([]));
+    assert_eq!(h.job_ids(), [first, second]);
+}
+
 #[test]
 fn a_disc_waits_until_the_set_up_is_finished() {
     let h = on(&[DISC], json!({"keep": null, "setup_done": false}));
@@ -151,7 +211,9 @@ fn a_disc_waits_until_the_set_up_is_finished() {
     assert_eq!(c.snapshot()["discs_waiting"], json!([]));
     let snapshot = c.snapshot();
     assert_eq!((&snapshot["keep_open"], &snapshot["discs_waiting"]), (&json!([]), &waiting(SET_UP)));
-    assert_eq!(h.engine_log().matches("tok0: no job starts: the set-up is not finished").count(), 1);
+    // The user reads what is missing, and engine.log names its key.
+    let logged = "tok0: no job starts: the set-up is not finished (setup_done is not on)\n";
+    assert_eq!(h.engine_log().matches(logged).count(), 1, "{}", h.engine_log());
     h.settle();
     assert_eq!((h.notifications().len(), job_folders(&h)), (1, 0));
 

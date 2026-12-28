@@ -89,13 +89,14 @@ fn sound(answers: &Answers) -> String {
             language => format!("{} plays first.", name(language)),
         });
     }
-    let better = match answers.first_track {
-        FirstTrack::Speakers => "the one for more speakers",
-        FirstTrack::Quality => "the one stored more exactly",
+    // A roughly stored track does not come first for its speakers (KP3-E32).
+    let (better, unless) = match answers.first_track {
+        FirstTrack::Speakers => ("the one for more speakers", ", unless it is stored very roughly"),
+        FirstTrack::Quality => ("the one stored more exactly", ""),
     };
     // With one track for each language the other one is not there to play second.
     let stays = if one_track { "is kept" } else { "plays first" };
-    said.push(format!("Of two tracks in one language, {better} {stays}."));
+    said.push(format!("Of two tracks in one language, {better} {stays}{unless}."));
     said.extend(kept(answers, &SOUND_KINDS));
     said.join(" ")
 }
@@ -108,6 +109,10 @@ fn subtitles(answers: &Answers) -> String {
     };
     let mut said = vec![format!("You get subtitles {}.", in_languages(list))];
     said.push(match &answers.first_subtitles {
+        // Some players show them whatever the file says (KP3-E32).
+        FirstSubtitles::None if answers.keeps(Key::ForeignParts) == Some(true) => {
+            "None show by themselves, but some players may show the ones for the parts in another language.".to_string()
+        }
         FirstSubtitles::None => "None show by themselves.".to_string(),
         FirstSubtitles::Language(first) => {
             let these = match list {
@@ -355,8 +360,8 @@ mod tests {
             said(&example),
             [
                 "You get the sound in the movie's own language and in German, every ordinary track of them. German \
-                 plays first. Of two tracks in one language, the one for more speakers plays first. Tracks on which \
-                 the makers talk over the movie are kept.",
+                 plays first. Of two tracks in one language, the one for more speakers plays first, unless it is \
+                 stored very roughly. Tracks on which the makers talk over the movie are kept.",
                 "You get subtitles in German. They show by themselves when a movie plays in another language. If a \
                  language has ordinary ones and ones for the deaf and hard of hearing, you get both. Subtitles for the \
                  parts in another language are kept.",
@@ -378,10 +383,11 @@ mod tests {
             said(&todays_with(&[(Key::Scope, "everything")])),
             [
                 "You get the sound in every language on the disc, every track of it. The movie's own language plays \
-                 first. Of two tracks in one language, the one for more speakers plays first. Tracks on which the \
-                 makers talk over the movie are kept. Tracks on which a voice describes the picture for blind viewers \
-                 are kept. Tracks with only music, or only music and effects, are kept. The sound of a small second \
-                 picture is kept. Simpler copies are kept. Second copies of a track are kept.",
+                 first. Of two tracks in one language, the one for more speakers plays first, unless it is stored \
+                 very roughly. Tracks on which the makers talk over the movie are kept. Tracks on which a voice \
+                 describes the picture for blind viewers are kept. Tracks with only music, or only music and effects, \
+                 are kept. The sound of a small second picture is kept. Simpler copies are kept. Second copies of a \
+                 track are kept.",
                 "You get subtitles in every language on the disc. The ones in English show by themselves when a movie \
                  plays in another language. If a language has ordinary ones and ones for the deaf and hard of \
                  hearing, you get both. Subtitles for the parts in another language are kept. Subtitles that are no \
@@ -428,15 +434,27 @@ mod tests {
         assert_eq!(
             several[0],
             "You get the sound in the movie's own language and in English, one track for each language. English plays \
-             first. Of two tracks in one language, the one for more speakers is kept."
+             first. Of two tracks in one language, the one for more speakers is kept, unless it is stored very roughly."
         );
         let one_language = said(&todays_with(&[(Key::SoundLanguages, "own"), (Key::Cuts, "cinema")]));
         assert_eq!(
             one_language[0],
             "You get the sound in the movie's own language, every ordinary track of it. Of two tracks in one language, \
-             the one for more speakers plays first."
+             the one for more speakers plays first, unless it is stored very roughly."
         );
         assert_eq!(one_language[2], "If a movie has more than one version, you get the cinema version.");
+    }
+
+    /// KP3-E32: a player can show the subtitles for the parts in another language by itself, whatever the file says.
+    #[test]
+    fn subtitles_that_a_player_may_show_by_itself_are_named() {
+        let with = |parts| said(&todays_with(&[(Key::FirstSubtitles, "none"), (Key::ForeignParts, parts)]))[1].clone();
+        let none = "You get subtitles in English. None show by themselves";
+        let kept = with("keep");
+        let some = ", but some players may show the ones for the parts in another language. If a language has";
+        assert!(kept.starts_with(&format!("{none}{some}")), "{kept}");
+        let left_out = with("leave_out");
+        assert!(left_out.starts_with(&format!("{none}. If a language has")), "{left_out}");
     }
 
     /// Everything but what is named, by the answers and not by `scope`.

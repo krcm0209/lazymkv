@@ -447,13 +447,18 @@ impl RememberedTitle {
 
 impl Remembered {
     /// Whether a job under `now` reads the file whole: always in the rules from before the choices, else when `now` are
-    /// the answers the file was made under, those of today's rules for a file without a group.
+    /// the answers the file was made under, those of today's rules for a file without a group. Where the first language
+    /// stands in its list is no difference (`Answers::in_the_rules_order`, KP3-E31).
     fn is_whole(&self, now: &Answers) -> bool {
         let then = match &self.keep {
             Some(keep) => keep.answers().ok(),
             None => Some(Answers::before_choices(&Settings::default())),
         };
-        now.before_choices || then.is_some_and(|then| Answers { before_choices: false, ..then } == *now)
+        let same = |then: Answers| {
+            let then = Answers { before_choices: false, ..then };
+            then.in_the_rules_order() == now.clone().in_the_rules_order()
+        };
+        now.before_choices || then.is_some_and(same)
     }
 
     /// The file with the user's entries alone, each marked (`RememberedTitle::of_the_user`). The titles, their roles
@@ -469,8 +474,9 @@ impl Remembered {
     }
 
     /// The file as a job under the answers `now` reads it (the what-to-keep design, part 9.1): whole when `now` is
-    /// `before_choices` or equals the answers of the file's `keep` (without one, those of today's rules), the mark
-    /// aside; else the user's entries alone (KP3-R11), a "keep" without its place (KP3-R14). `work` is `Plan.wanted`.
+    /// `before_choices` or equals the answers of the file's `keep` (without one, those of today's rules), the mark and
+    /// the place of the first language in its list aside; else the user's entries alone (KP3-R11), a "keep" without its
+    /// place (KP3-R14). `work` is `Plan.wanted`.
     pub fn under(&self, now: &Answers, disc: &Disc, work: &Wanted) -> Cow<'_, Remembered> {
         if self.is_whole(now) {
             return Cow::Borrowed(self);
@@ -1134,6 +1140,46 @@ mod tests {
         assert!(read_whole(&everything, &hidden));
         // The question for the first track is shown all the same.
         assert!(!read_whole(&everything, &with(&[(Key::Scope, "everything"), (Key::FirstTrack, "quality")])));
+    }
+
+    /// KP3-E31: the rules put the first language before the others of its list (`keep::Languages`), so the place where
+    /// it was typed changes nothing. The order of the others does, and so does the whole order where no subtitles come
+    /// first.
+    #[test]
+    fn the_place_of_the_first_language_in_its_list_leaves_a_file_whole() {
+        let with = |changes: &[(Key, &str)]| {
+            let mut keep = crate::keep::todays_answers();
+            for (key, value) in changes {
+                keep.set(*key, Some(value)).unwrap();
+            }
+            keep
+        };
+        let both_ways = |one: &[(Key, &str)], other: &[(Key, &str)]| {
+            let (one, other) = (with(one), with(other));
+            let whole = read_whole(&one, &other);
+            assert_eq!(read_whole(&other, &one), whole);
+            whole
+        };
+        let sound = |list| [(Key::SoundLanguages, list)];
+        assert!(both_ways(&sound("eng,own"), &[]));
+        assert!(both_ways(&sound("deu,own,eng"), &sound("own,deu,eng")));
+        assert!(!both_ways(&sound("own,eng,deu"), &sound("own,deu,eng")));
+        assert!(!both_ways(&sound("eng,own"), &[(Key::SoundLanguages, "own,eng"), (Key::FirstLanguage, "eng")]));
+
+        let subtitles = |list, first| [(Key::SubtitleLanguages, list), (Key::FirstSubtitles, first)];
+        assert!(both_ways(&subtitles("deu,eng", "eng"), &subtitles("eng,deu", "eng")));
+        assert!(!both_ways(&subtitles("eng,deu,fra", "eng"), &subtitles("eng,fra,deu", "eng")));
+        assert!(!both_ways(&subtitles("deu,eng", "none"), &subtitles("eng,deu", "none")));
+
+        // A file from before the answers, and what the user typed stays as it is.
+        let typed = with(&sound("eng,own")).answers().unwrap();
+        let scanned = blu_ray(&[(0, &[(9, "1:40:00"), (16, "00800.mpls"), (26, "1,2,3")])]);
+        let file = remembered_with(Vec::new());
+        assert_eq!(file.keep, None);
+        let read = file.under(&typed, &scanned, &crate::lang::wanted_languages(Some("en")));
+        assert!(matches!(read, Cow::Borrowed(_)));
+        let said = &crate::keep::say_back(&typed, 7)[0];
+        assert!(said.starts_with("You get the sound in English and in the movie's own language, "), "{said}");
     }
 
     #[test]

@@ -122,8 +122,8 @@ static QUESTIONS: [Question; 18] = [
         page: Page::First,
         text: "Should lazymkv keep everything that is on a disc, or do you want to choose?",
         detail: Some(
-            "Everything makes larger files and takes longer. After it come 3 more questions, after choosing up to 17, \
-             a few at a time.",
+            "Everything makes larger files and takes longer. With Everything up to 3 more questions follow, with I \
+             choose up to 17, a few at a time.",
         ),
         several: false,
         offers: &[
@@ -203,7 +203,8 @@ static QUESTIONS: [Question; 18] = [
             answer(
                 "leave_out",
                 "Leave it out.",
-                "The file is without it. Where lazymkv is not sure what a track is, the track stays in.",
+                "The file is without it. Where lazymkv is not sure what a track is, the track stays in or lazymkv asks \
+                 you.",
             ),
         ],
         since: 1,
@@ -221,7 +222,8 @@ static QUESTIONS: [Question; 18] = [
             answer(
                 "leave_out",
                 "Leave it out.",
-                "The file is without it. Where lazymkv is not sure what a track is, the track stays in.",
+                "The file is without it. Where lazymkv is not sure what a track is, the track stays in or lazymkv asks \
+                 you.",
             ),
         ],
         since: 1,
@@ -387,7 +389,7 @@ static QUESTIONS: [Question; 18] = [
         ),
         several: false,
         offers: &[
-            answer("speakers", "The one for more speakers.", ""),
+            answer("speakers", "The one for more speakers.", "Unless it is stored very roughly."),
             answer("quality", "The one stored more exactly.", ""),
         ],
         since: 1,
@@ -510,7 +512,7 @@ mod tests {
         };
         let detail = questions()[0].detail.unwrap();
         let counts = format!(
-            "After it come {} more questions, after choosing up to {}, a few at a time.",
+            "With Everything up to {} more questions follow, with I choose up to {}, a few at a time.",
             others("everything"),
             others("choose")
         );
@@ -542,6 +544,25 @@ mod tests {
         let soon = "What is left out can be had again only from the disc, or from lazymkv's own copy, which is \
                     deleted soon after the movie is filed.";
         assert_eq!((Page::Sound.lines(0), &Page::Subtitles.lines(0)[0]), (vec![soon.to_string()], &soon.to_string()));
+    }
+
+    /// KP3-E32: what holds for some discs only is said so. A roughly stored track is not played first for its many
+    /// speakers, and a track that nobody is sure about stays, or the job waits for an answer.
+    #[test]
+    fn an_answer_says_where_the_rules_do_otherwise() {
+        let question = |key| questions().iter().find(|question| question.key == key).unwrap();
+        assert_eq!(
+            answers(question(Key::FirstTrack)),
+            [
+                ("speakers", "The one for more speakers.", "Unless it is stored very roughly."),
+                ("quality", "The one stored more exactly.", ""),
+            ]
+        );
+        for key in [Key::Commentaries, Key::SoundForBlind, Key::MusicOnly] {
+            let left_out = "The file is without it. Where lazymkv is not sure what a track is, the track stays in or \
+                            lazymkv asks you.";
+            assert_eq!(answers(question(key))[1], ("leave_out", "Leave it out.", left_out));
+        }
     }
 
     #[test]

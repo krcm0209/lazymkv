@@ -7,7 +7,8 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{first_kept_subtitle, hold_two_subs, remux_subtitle_tracks, subtitle_item_id, Client, WAIT};
+use common::{first_kept_subtitle, held, hold_two_subs, remux_subtitle_tracks, subtitle_item_id};
+use common::{Client, WAIT};
 use lazymkv_core::decision::FileDecision;
 use lazymkv_core::ipc::Reply;
 use lazymkv_core::job::{Action, Event, Held, NotifyEvent, State};
@@ -331,6 +332,84 @@ fn a_question_that_names_no_track_is_not_asked_at_the_next_rip() {
             h.wait("the second job is held", |h| h.job_ids().contains(&second) && h.state_of(&second) == "NeedsReview");
             assert_eq!(decided(&second).reviews, [ReviewReason::PathCollision]);
         }
+    }
+}
+
+/// `movie-direct` with two sound tracks in place of its one: stream 1 in the language `first`, or without one, and
+/// stream 2 in German.
+fn harness_with_two_sounds(first: Option<&str>) -> Harness {
+    let settings = json!({"keep_tuning_evidence": false, "drive_settle_s": 0, "drive_ready_timeout_s": 1});
+    let h = Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &["movie-direct"], settings);
+    let scan = fs::read_to_string(h.tools().join("scan.txt")).unwrap();
+    let (sound, others): (Vec<&str>, Vec<&str>) = scan.lines().partition(|line| line.starts_with("SINFO:0,1,"));
+    let mut lines: Vec<String> = others.iter().map(|line| line.to_string()).collect();
+    // Attributes 3, 4 and 30 name the language.
+    let names_it = |line: &str| [3, 4, 30].iter().any(|at| line.starts_with(&format!("SINFO:0,1,{at},")));
+    for (stream, language) in [(1, first), (2, Some("deu"))] {
+        let own = sound.iter().filter(|line| !names_it(line));
+        lines.extend(own.map(|line| line.replacen("SINFO:0,1,", &format!("SINFO:0,{stream},"), 1)));
+        lines.extend(language.map(|code| format!("SINFO:0,{stream},3,0,\"{code}\"")));
+    }
+    fs::write(h.tools().join("scan.txt"), lines.join("\n") + "\n").unwrap();
+    let mut probed = json_file(&h.tools().join("ffprobe-streams.json"));
+    let mut second = probed["streams"][1].clone();
+    (second["index"], second["tags"]["language"]) = (json!(2), json!("ger"));
+    probed["streams"][1]["tags"] = first.map_or(json!({}), |code| json!({"language": code}));
+    probed["streams"].as_array_mut().unwrap().push(second);
+    fs::write(h.tools().join("ffprobe-streams.json"), probed.to_string()).unwrap();
+    let mut ident = json_file(&h.tools().join("ident-raw.json"));
+    let mut second = ident["tracks"][1].clone();
+    (second["id"], second["properties"]["language"]) = (json!(2), json!("ger"));
+    ident["tracks"][1]["properties"]["language"] = json!(first.unwrap_or("und"));
+    ident["tracks"].as_array_mut().unwrap().push(second);
+    fs::write(h.tools().join("ident-raw.json"), ident.to_string()).unwrap();
+    let hashes = "0,a,MD5=0f343b0931126a20f133d67c2b018a3b\n1,a,MD5=1f343b0931126a20f133d67c2b018a3b\n";
+    fs::write(h.tools().join("streamhash-1.txt"), hashes).unwrap();
+    h
+}
+
+fn json_file(path: &Path) -> Value {
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+/// KC-9 for two approvals of one job: while the file-phase slot is busy an approved job is still held, and can be
+/// approved again. The second approval is judged with the answers of the first, which are in review.json. So it cannot
+/// take the first one's sound track away and leave the movie silent, and one without words is taken where the first
+/// one named a track.
+#[test]
+fn a_second_approval_does_not_take_the_first_ones_sound_away() {
+    let answer = |stream: u32, word: &str| match word {
+        "drop" => json!({"title": 0, "stream": stream, "action": "drop"}),
+        _ => json!({"title": 0, "stream": stream, "action": "keep", "order": 0, "default": true}),
+    };
+    // Both tracks are left out for their languages; without a language the first one stands as kept.
+    for (language, stands) in [(Some("spa"), vec![]), (None, vec![1])] {
+        let h = harness_with_two_sounds(language);
+        let id = held(&h, "movie-direct");
+        let kept = |h: &Harness| -> Vec<u32> {
+            let decision = h.record(&id).titles[0].decision.clone().unwrap();
+            decision.audio.kept.iter().map(|track| track.stream).collect()
+        };
+        assert_eq!(kept(&h), stands, "{language:?}");
+        // The job of the disc's next rip holds the slot in its Probe.
+        let (slot, _) = common::second_rip_holds_the_slot(&h, &id);
+        let mut c = client(&h);
+        let mut first = json!({"job": id, "action": "approve"});
+        first["overrides"] = json!({"audio": [answer(1, "drop"), answer(2, "keep")]});
+        c.ok("review_action", first);
+        let review = h.job_dir(&id).join("review.json");
+        let recorded = json_file(&review);
+        let second = json!({"job": id, "action": "approve", "overrides": {"audio": [answer(2, "drop")]}});
+        let refused = "title t00-00800 would have no sound. Keep at least one of its sound tracks.";
+        assert_eq!(c.err("review_action", second), refused, "{language:?}");
+        assert_eq!(json_file(&review), recorded, "{language:?}");
+        c.ok("review_action", json!({"job": id, "action": "approve"}));
+        let audio = json_file(&review)["overrides"]["audio"].clone();
+        assert_eq!(audio, recorded["overrides"]["audio"], "{language:?}");
+        assert!(matches!(h.record(&id).state, State::NeedsReview { .. }), "{:?}", h.record(&id).state);
+
+        slot.release();
+        h.wait("the decision made again", |h| kept(h) == [2]);
     }
 }
 

@@ -1,7 +1,7 @@
 //! `lazymkvctl` against a stand-in for the engine, to read the questions on what to keep without one (the what-to-keep
 //! design, plan 3, Task 9): `cargo run -p lazymkv-ctl --example keep_ask -- keep ask`. The stand-in is a fresh
-//! installation with every question open. It takes the answers as the engine does and forgets them when the program
-//! ends. No file is read or written.
+//! installation that is set up, with every question open. It takes the answers as the engine does and forgets them when
+//! the program ends. No file is read or written.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, IsTerminal, Write};
@@ -34,7 +34,7 @@ fn main() {
 
 /// Answers one connection after the other: the snapshot of the settings as they stand, then each `settings_set`.
 fn engine(ipc: &MemoryIpc) {
-    let mut settings = Settings::default().for_installation();
+    let mut settings = Settings { setup_done: Some(true), ..Settings::default().for_installation() };
     while let Ok(IpcStream { mut reader, mut writer }) = ipc.accept() {
         let snapshot = Snapshot {
             jobs: Vec::new(),

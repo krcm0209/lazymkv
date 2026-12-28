@@ -29,7 +29,7 @@ pub(crate) const ENGINE_COMMANDS: [(&str, &str); 16] = [
     ("discard", "discard JOB [--yes] [--remember \"KIND ID\"]"),
     ("sessions", "sessions | sessions close ID | sessions forget ID"),
     ("score", "score | score --json"),
-    ("keep", "keep [--json] | keep ask [--all] | keep set KEY=VALUE ... (KEY= opens the question again)"),
+    ("keep", "keep [--json] | keep ask [--all] | keep set \"KEY=VALUE\" ... (\"KEY=\" opens the question again)"),
 ];
 
 /// The argument error of a request whose line, newline excluded, is longer than MAX_LINE_BYTES (engine.md "Pull

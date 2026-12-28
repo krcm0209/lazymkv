@@ -962,9 +962,10 @@ fn write_held_for_a_commentary(h: &Harness, id: &str, own: &serde_json::Value) {
 
 /// KP3-E24: the user calls the one listed sound track a commentary, and the title has another one in a language not
 /// chosen. The approval is refused, and says how to see that track; the sheet of all items lists it, and with "keep" on
-/// it the approval is taken and recorded, and the decision is made again.
+/// it the approval is taken and recorded, and the decision is made again. No sound is in the movie's own language then,
+/// so the job is held again.
 #[test]
-fn a_movie_whose_own_sound_is_in_another_language_is_filed_with_it() {
+fn sound_kept_in_another_language_is_decided_again_and_the_job_is_held_again() {
     use lazymkv_core::remembered::{AudioOverride, AudioTrackOverride};
     use lazymkv_core::tracks::audio::AudioDrop;
     let again = Event::DecisionDone {
@@ -994,7 +995,7 @@ fn a_movie_whose_own_sound_is_in_another_language_is_filed_with_it() {
     };
     let refused = approve(&[(1, AudioOverride::Commentary)], json!({"t00-00801 audio 1": "commentary"}));
     let said = "title t00-00801 would have no sound. Keep at least one of its sound tracks. To see its sound tracks in \
-                other languages too, use --all.";
+                other languages too: lazymkvctl review a-1 --all";
     assert_eq!((&refused["type"], &refused["payload"]["message"]), (&json!("error"), &json!(said)), "{refused}");
     assert!(!h.job_dir("a-1").join("review.json").exists());
 

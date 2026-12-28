@@ -106,6 +106,28 @@ impl Language {
     }
 }
 
+impl Answers {
+    /// The answers with each list of languages in the order in which `listed` reads it: the language that plays first
+    /// before the others for the sound, and for the subtitles the one of those that show by themselves. Two sets that
+    /// are equal here give the same order of tracks (KP3-E31). The answers as they are said back keep the user's order.
+    pub(crate) fn in_the_rules_order(mut self) -> Answers {
+        if let SoundLanguages::List(list) = &mut self.sound_languages {
+            to_the_front(list, Some(&self.first_language));
+        }
+        if let (SubtitleLanguages::List(list), FirstSubtitles::Language(first)) =
+            (&mut self.subtitle_languages, &self.first_subtitles)
+        {
+            to_the_front(list, Some(first));
+        }
+        self
+    }
+}
+
+/// Moves `first` to the front of a list that holds it. The others keep their order, since the sort is stable.
+fn to_the_front<T: PartialEq>(list: &mut [T], first: Option<&T>) {
+    list.sort_by_key(|each| Some(each) != first);
+}
+
 /// The languages of a list in its order, each once, with `first` moved to the front when the list holds it.
 fn listed(list: &[Language], own: Option<&Group>, first: Option<&Group>) -> Kept {
     let mut groups: Vec<Group> = Vec::new();
@@ -114,8 +136,7 @@ fn listed(list: &[Language], own: Option<&Group>, first: Option<&Group>) -> Kept
             groups.push(group);
         }
     }
-    // A stable sort: the first language moves to the front and the list keeps its order.
-    groups.sort_by_key(|group| Some(group) != first);
+    to_the_front(&mut groups, first);
     Kept::Listed(groups)
 }
 

@@ -329,9 +329,14 @@ fn words(key: Key) -> &'static [&'static str] {
     }
 }
 
-/// The JSON of one answer given as text.
+/// The JSON of one answer given as text. A comma at the end of a list of languages is no language of its own.
 fn stored_value(key: Key, text: &str) -> Result<Value, String> {
-    let text = text.trim();
+    let text = match key {
+        Key::SoundLanguages | Key::FirstLanguage | Key::FirstSubtitles | Key::SubtitleLanguages => {
+            text.trim_start().trim_end_matches(|end: char| end == ',' || end.is_whitespace())
+        }
+        _ => text.trim(),
+    };
     if let Some(word) = words(key).iter().find(|word| word.eq_ignore_ascii_case(text)) {
         return Ok(Value::from(*word));
     }
@@ -803,6 +808,35 @@ mod tests {
             }
         }
         assert_eq!(keep, before);
+    }
+
+    /// A comma at the end of a list is no language of its own, also where the list is one language or one word.
+    #[test]
+    fn a_comma_at_the_end_names_no_language() {
+        let set = |key, text| {
+            let mut keep = Keep::default();
+            keep.set(key, Some(text)).map(|()| (keep.value(key).unwrap(), keep.problems().len()))
+        };
+        for (key, text, stored) in [
+            (Key::SoundLanguages, "own,German,", "own,deu"),
+            (Key::SoundLanguages, "every,", "every"),
+            (Key::SubtitleLanguages, "None ,", "none"),
+            (Key::FirstLanguage, "German,", "deu"),
+            (Key::FirstLanguage, "own, ", "own"),
+            (Key::FirstSubtitles, "German , ,", "deu"),
+            (Key::FirstSubtitles, "none,", "none"),
+        ] {
+            assert_eq!(set(key, text), Ok((stored.to_string(), 0)), "{} {text}", key.as_str());
+        }
+        for key in [Key::FirstLanguage, Key::FirstSubtitles] {
+            assert_eq!(set(key, ","), set(key, ""));
+            assert!(set(key, ",").is_err());
+        }
+        // Two languages stay one word that nobody knows, and the other keys take no comma.
+        let mut keep = Keep::default();
+        keep.set(Key::FirstLanguage, Some("deu,eng,")).unwrap();
+        assert_eq!(keep.problems(), ["\"deu,eng\" is not a language lazymkv knows."]);
+        assert!(set(Key::Commentaries, "keep,").is_err());
     }
 
     /// A value that is added to an enum, to `words` or to the answers of its question, and not to the other two, fails
