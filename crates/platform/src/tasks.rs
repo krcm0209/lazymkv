@@ -616,8 +616,8 @@ mod tests {
         assert_eq!(*scheduler.calls.borrow(), [r"/Delete /TN lazymkv\app /F", r"register lazymkv\app"]);
     }
 
-    /// A task that can be neither removed nor looked up counts as gone, but it keeps its name. So each installation ends
-    /// the same way, and the error must not promise that the next one helps.
+    /// A task that can be neither removed nor looked up counts as gone, but it keeps its name. So each installation
+    /// ends the same way, and the error must not promise that the next one helps.
     #[test]
     fn a_task_that_shows_nothing_and_stays_is_the_same_error_each_time() {
         let hidden = [r"/Delete /TN lazymkv\app", r"/Query /TN lazymkv\app"];
