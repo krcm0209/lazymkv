@@ -997,6 +997,73 @@ fn a_question_approved_as_it_stands_is_recorded() {
     assert!(!h.job_dir("b-1").join("review.json").exists());
 }
 
+/// KC-9 and KP3-R10: whichever way it is approved, a title that would have no sound is refused, nothing is written and
+/// the job stays held. A job from before the questions on what to keep is approved as it was.
+#[test]
+fn a_title_is_not_approved_without_sound() {
+    use lazymkv_core::remembered::{AudioOverride, AudioTrackOverride};
+    use lazymkv_core::tracks::audio::AudioDrop;
+    let h = Harness::new_scripted((0..4).map(|_| ("Decide", StepScript::Hang)).collect(), json!({}));
+    let of_the_group: serde_json::Value =
+        serde_json::from_slice(&fs::read(h.data().join("settings.json")).unwrap()).unwrap();
+    let mut before = of_the_group.clone();
+    before.as_object_mut().unwrap().remove("keep");
+    // Of each kind one job as the rules decide it, and one whose two sound tracks are both left out.
+    for (id, own, silent) in
+        [("a-1", &of_the_group, false), ("a-2", &of_the_group, true), ("b-1", &before, false), ("b-2", &before, true)]
+    {
+        write_held_for_a_commentary(&h, id, own);
+        if silent {
+            let mut record = h.record(id);
+            let decision = record.titles[0].decision.as_mut().unwrap();
+            decision.audio.kept.clear();
+            decision.audio.dropped = vec![(1, AudioDrop::UnwantedLanguage), (2, AudioDrop::UnwantedLanguage)];
+            decision.reviews = vec![ReviewReason::NoWantedAudio];
+            fs::write(h.job_dir(id).join("state.json"), serde_json::to_string(&record).unwrap()).unwrap();
+        }
+    }
+    h.restart();
+    let answers = |words: &[(u32, AudioOverride)]| {
+        let audio = words.iter().map(|(stream, action)| AudioTrackOverride {
+            title: 0,
+            stream: *stream,
+            action: action.clone(),
+        });
+        serde_json::to_value(Overrides { audio: audio.collect(), ..Overrides::default() }).unwrap()
+    };
+    let approve = |id: &str, more: serde_json::Value| {
+        let mut payload = json!({"job": id, "action": "approve"});
+        payload.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        request(&h, "review_action", payload)
+    };
+    let keep = || AudioOverride::Keep { order: Some(0), default: true };
+    let both = answers(&[(1, AudioOverride::Drop), (2, AudioOverride::Drop)]);
+    let refused = "title t00-00801 would have no sound. Keep at least one of its sound tracks, or say that the title \
+                   is not wanted.";
+    for (id, more) in [
+        ("a-1", json!({"overrides": both})),
+        ("a-1", json!({"overrides": answers(&[(1, AudioOverride::Drop), (2, AudioOverride::Commentary)])})),
+        ("a-2", json!({})),
+        ("a-2", json!({"named": {"t00-00801 audio 1": "drop"}})),
+        ("a-2", json!({"overrides": answers(&[(2, AudioOverride::Commentary)])})),
+    ] {
+        let lines = h.transitions(id).len();
+        let answer = approve(id, more.clone());
+        assert_eq!(answer["payload"]["message"], json!(refused), "{id} {more}: {answer}");
+        assert_eq!(h.transitions(id).len(), lines, "{id} {more}");
+        assert!(!h.job_dir(id).join("review.json").exists(), "{id} {more}");
+    }
+    for (id, more) in [
+        ("a-1", json!({"overrides": answers(&[(2, AudioOverride::Drop)])})),
+        ("a-2", json!({"overrides": answers(&[(1, keep())])})),
+        ("b-1", json!({"overrides": both})),
+        ("b-2", json!({})),
+    ] {
+        let answer = approve(id, more);
+        assert_eq!(answer["type"], json!("ok"), "{id} {answer}");
+    }
+}
+
 /// An approval without an answer that is to be recorded is refused, as one with an answer is, while the job's
 /// review-labels.json does not read: nothing is written and the job stays held.
 #[test]

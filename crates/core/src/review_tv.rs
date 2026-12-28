@@ -802,16 +802,18 @@ pub(crate) fn files_line(doc: &ReviewDoc) -> Option<String> {
 /// Def: phase 4 pull request 3, Task 6. Use: Task 10.
 pub const EACH_LETTER: &str = "e";
 
-/// What makes the track points of two titles one group (T43-R19): the point's kind, its reasons and whether it can be
-/// answered; the signatures of the title's streams of the point's kind, in order; and for each item, in order, its
-/// stream's place among those streams, what stands, the answers it allows and its verdict.
+/// What makes the track points of two titles one group (T43-R19): the point's kind, its reasons, how it says them and
+/// whether it can be answered; the signatures of the title's streams of the point's kind, in order; and for each item,
+/// in order, its stream's place among those streams, what stands, whether it is a special sound track, the answers it
+/// allows and its verdict.
 #[derive(PartialEq)]
 struct Likeness {
     kind: PointKind,
     reasons: Vec<ReviewReason>,
+    sentence: String,
     answerable: bool,
     signatures: Vec<StreamSignature>,
-    tracks: Vec<(usize, String, Vec<String>, Vec<String>)>,
+    tracks: Vec<(usize, String, bool, Vec<String>, Vec<String>)>,
 }
 
 /// The likeness of a title's audio or subtitles point; None for any other point, or one whose title or stream the
@@ -831,11 +833,12 @@ fn likeness(point: &Point, titles: &[DocTitle], disc: &Disc) -> Option<Likeness>
         let item = title.items.iter().find(|item| &item.id == id)?;
         let place = of_kind.iter().position(|&at| Some(streams[at].number) == item.stream)?;
         let verdict = item.evidence.iter().filter(|each| each.kind == "verdict").map(|each| each.text.clone());
-        tracks.push((place, item.stands.clone(), item.answers.clone(), verdict.collect()));
+        tracks.push((place, item.stands.clone(), item.special, item.answers.clone(), verdict.collect()));
     }
     Some(Likeness {
         kind: point.kind,
         reasons: point.reasons.clone(),
+        sentence: point.sentence.clone(),
         answerable: point.answerable,
         signatures: of_kind.iter().map(|&at| signature(streams, at)).collect(),
         tracks,
@@ -2308,6 +2311,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
             reviews: vec![],
             in_doubt: Vec::new(),
             remembered_by: Vec::new(),
+            called_commentary: Vec::new(),
         };
         FileDecision {
             title_key: key(disc, number),

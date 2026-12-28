@@ -1013,6 +1013,7 @@ mod tests {
             reviews: Vec::new(),
             in_doubt: Vec::new(),
             remembered_by: Vec::new(),
+            called_commentary: Vec::new(),
         }
     }
 

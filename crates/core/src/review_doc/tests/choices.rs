@@ -1,0 +1,773 @@
+//! Tests of the sheet of a job whose own settings have the answers on what to keep (the what-to-keep design, parts 8
+//! and 9; plan 3, Task 7).
+
+use super::*;
+use crate::decision::{decide, remember, DecisionInputs, Made};
+use crate::keep::{todays_answers, Keep, Key};
+use crate::lookup::discdb::DiscDbTitle;
+use crate::menu::AudioRole;
+use crate::plan::movie::LibraryFacts;
+use crate::remembered::{matched_titles, signature, By, Remembered};
+use crate::subtitle::text::{Decision, Role, COMMENTARY_NOTE};
+use crate::tracks::audio::{AudioDrop, AudioFacts, MenuConfirmation, MenuOutcome};
+use crate::tracks::subtitle::SubtitleFacts;
+use crate::tracks::SoundKind;
+
+/// The key of `Movie`'s one title.
+const MOVIE: &str = "t00-00800";
+const NO_SOUND: &str = "title t00-00800 would have no sound. Keep at least one of its sound tracks, or say that the \
+     title is not wanted.";
+
+const SPA_AC3_6CH: &[(u32, &str)] =
+    &[(1, "Audio"), (3, "spa"), (5, "A_AC3"), (6, "DD"), (7, "Dolby Digital"), (13, "640 Kb/s"), (14, "6")];
+const GER_AC3_2CH: &[(u32, &str)] =
+    &[(1, "Audio"), (3, "deu"), (5, "A_AC3"), (6, "DD"), (7, "Dolby Digital"), (13, "192 Kb/s"), (14, "2")];
+/// The disc's flags of a commentary, and of a description for blind viewers.
+const COMMENTARY: &str = "1";
+const DESCRIPTION: &str = "4";
+
+/// `stream` with these flags.
+fn flagged(stream: &[(u32, &'static str)], flags: &'static str) -> Vec<(u32, &'static str)> {
+    stream.iter().copied().chain([(22, flags)]).collect()
+}
+
+/// Today's rules as a group, with these changes.
+fn group(changes: &[(Key, &str)]) -> Keep {
+    let mut keep = todays_answers();
+    for (key, value) in changes {
+        keep.set(*key, Some(value)).unwrap();
+    }
+    keep
+}
+
+fn sound_id(stream: u32) -> String {
+    format!("{MOVIE} audio {stream}")
+}
+
+fn sub_id(stream: u32) -> String {
+    format!("{MOVIE} sub {stream}")
+}
+
+/// `count` start times, the first at `first` seconds, one every 6 s.
+fn times(count: u32, first: f64) -> Vec<f64> {
+    (0..count).map(|line| first + 6.0 * f64::from(line)).collect()
+}
+
+/// 1,000 lines of dialogue.
+fn dialogue() -> Vec<f64> {
+    times(1000, 10.0)
+}
+
+/// The same dialogue with 200 sounds between its lines.
+fn for_the_deaf() -> Vec<f64> {
+    let mut all = dialogue();
+    all.extend(times(200, 13.0));
+    all.sort_by(f64::total_cmp);
+    all
+}
+
+/// 800 lines, none of which starts with one of the dialogue.
+fn other_lines() -> Vec<f64> {
+    times(800, 12.5)
+}
+
+/// A movie of one title, `MOVIE`, with what a rip measured of it.
+struct Movie {
+    disc: Disc,
+    plan: Plan,
+    /// The event times of its subtitle streams.
+    events: BTreeMap<u32, Vec<f64>>,
+    /// What the disc's menu calls its sound tracks.
+    menu: BTreeMap<u32, MenuConfirmation>,
+    discdb: Option<DiscDbTitle>,
+    text: Option<BTreeMap<u32, Decision>>,
+}
+
+impl Movie {
+    /// The movie on a Blu-ray with these streams after the picture (stream 0), and a TMDb original language.
+    fn of(original: &str, streams: &[&[(u32, &str)]]) -> Movie {
+        Movie::on("Blu-ray disc", (16, "00800.mpls"), original, streams)
+    }
+
+    /// The same on a DVD.
+    fn on_dvd(original: &str, streams: &[&[(u32, &str)]]) -> Movie {
+        Movie::on("DVD disc", (24, "01"), original, streams)
+    }
+
+    fn on(kind: &str, source: (u32, &str), original: &str, streams: &[&[(u32, &str)]]) -> Movie {
+        let picture = std::iter::once(UHD_VIDEO).chain(streams.iter().copied());
+        let streams: Vec<(u32, &[(u32, &str)])> = (0..).zip(picture).collect();
+        let title: &[(u32, &str)] = &[(8, "24"), (9, "1:58:42"), (11, "40000000000"), source, (26, "1,2,3")];
+        let disc = disc(&parse(&scan_text(&[(1, kind)], &[(SCAN_TITLE, title, &streams)]))).unwrap();
+        let mut plan = plan(&disc);
+        plan.titles[0].key = MOVIE.to_string();
+        plan.wanted = wanted_languages(Some(original));
+        Movie { disc, plan, events: BTreeMap::new(), menu: BTreeMap::new(), discdb: None, text: None }
+    }
+
+    /// An English movie with one sound track and, from stream 2 on, English subtitle tracks with these lines.
+    fn with_subtitles(events: &[Vec<f64>]) -> Movie {
+        let mut streams = vec![ENG_PGS; events.len() + 1];
+        streams[0] = ENG_TRUEHD_ATMOS;
+        let mut movie = Movie::of("en", &streams);
+        movie.events = (2..).zip(events.iter().cloned()).collect();
+        movie
+    }
+
+    fn calls(mut self, stream: u32, role: AudioRole) -> Movie {
+        let (choices, labels) = (vec!["c010".to_string()], vec!["Made-up label".to_string()]);
+        self.menu.insert(stream, MenuConfirmation { role, choices, labels });
+        self
+    }
+
+    /// The held job of a rip under `keep`, with what `earlier` gives under these answers, and with this job's answers.
+    fn held(&self, keep: &Keep, earlier: Option<&Remembered>, answers: &Overrides) -> JobRecord {
+        let settings = settings_of(Some(keep));
+        let earlier = earlier.map(|file| file.under(&settings.answers().unwrap(), &self.disc, &self.plan.wanted));
+        let matched = earlier.as_deref().map(|file| matched_titles(file, &self.disc)).unwrap_or_default();
+        let remembered = matched.get(&SCAN_TITLE);
+        let library = LibraryFacts::default();
+        let decision = decide(&DecisionInputs {
+            plan: &self.plan,
+            disc: &self.disc,
+            planned: &self.plan.titles[0],
+            title: self.disc.title(SCAN_TITLE).unwrap(),
+            audio: AudioFacts {
+                menu: self.menu.clone(),
+                remembered: remembered.map(|title| title.audio.as_slice()),
+                ..AudioFacts::default()
+            },
+            subtitles: SubtitleFacts {
+                events: self.events.clone(),
+                discdb: self.discdb.as_ref(),
+                text: self.text.as_ref(),
+                remembered: remembered.map(|title| title.subtitles.as_slice()),
+                ..SubtitleFacts::default()
+            },
+            record: None,
+            library: &library,
+            rip_reviews: Vec::new(),
+            read_errors: Vec::new(),
+            overrides: Some(answers),
+            remembered_differs: false,
+            settings: &settings,
+        })
+        .unwrap();
+        let mut held = record(&film_disc());
+        held.plan = Some(self.plan.clone());
+        held.titles[0].key = MOVIE.to_string();
+        held.titles[0].decision = Some(decision);
+        held
+    }
+
+    /// The held job of a first rip without an answer.
+    fn first(&self, keep: &Keep) -> JobRecord {
+        self.held(keep, None, &Overrides::default())
+    }
+
+    /// The remembered file of `held`, whose reviews asked about `asked` and named what `said` names.
+    fn file(
+        &self,
+        held: &JobRecord,
+        keep: &Keep,
+        answers: &Overrides,
+        asked: &[String],
+        said: &Answers,
+    ) -> Remembered {
+        let decision = held.titles[0].decision.clone().unwrap();
+        let (asked, named) = (asked.iter().cloned().collect(), said.named.clone());
+        let made = Made { earlier: None, keep: Some(keep), asked, named };
+        remember("5b0f8a3c9d2e4f6071829a3b4c5d6e7f", &self.disc, &self.plan, &[decision], answers, &made).unwrap()
+    }
+
+    fn sheet(&self, held: &JobRecord, keep: &Keep) -> ReviewDoc {
+        sheet_of(held, &self.disc, Some(keep))
+    }
+
+    /// The remembered entry of the subtitle stream `stream`.
+    fn subtitle_entry(&self, file: &Remembered, stream: u32) -> Option<(SubtitleOverride, Option<By>)> {
+        let streams = &self.disc.title(SCAN_TITLE).unwrap().streams;
+        let at = streams.iter().position(|each| each.number == stream).unwrap();
+        let wanted = signature(streams, at);
+        let found = file.titles[0].subtitles.iter().find(|entry| entry.signature == wanted);
+        found.map(|entry| (entry.action.clone(), entry.by))
+    }
+}
+
+/// The settings of a job with these answers on what to keep, or of one from before them.
+fn settings_of(keep: Option<&Keep>) -> Settings {
+    Settings { keep: keep.cloned(), ..shows_folder() }
+}
+
+/// The whole sheet of `record` for a job with these answers.
+fn sheet_of(record: &JobRecord, disc: &Disc, keep: Option<&Keep>) -> ReviewDoc {
+    let none = BTreeMap::new();
+    build(&DocInputs {
+        record,
+        disc,
+        staged: &none,
+        lines: &BTreeMap::new(),
+        unread: &BTreeMap::new(),
+        collisions: &none,
+        nothing_at: &BTreeSet::new(),
+        all: true,
+        rip: RipCheck::Kept,
+        search: None,
+        with: ReviewWith::default(),
+        tmdb: None,
+        tmdb_missing: None,
+        sessions: &[],
+        session_order: &[],
+        settings: &settings_of(keep),
+    })
+    .unwrap()
+}
+
+/// What `said` answers on `doc`.
+fn answered(doc: &ReviewDoc, said: &[(String, &str)]) -> Answers {
+    let words: Vec<(String, String)> = said.iter().map(|(id, word)| (id.clone(), word.to_string())).collect();
+    answers_of(doc, &words).unwrap()
+}
+
+/// `check` of what `said` answers on `doc`.
+fn checked(doc: &ReviewDoc, said: &[(String, &str)]) -> Result<(), String> {
+    check(doc, &answered(doc, said).overrides)
+}
+
+/// The item's stands word, and the verdict on it.
+fn stands(doc: &ReviewDoc, id: &str) -> (String, String) {
+    let found = item(doc, id);
+    let verdict = found.evidence.iter().find(|each| each.kind == "verdict").unwrap();
+    (found.stands.clone(), verdict.text.clone())
+}
+
+fn has_item(doc: &ReviewDoc, id: &str) -> bool {
+    doc.titles.iter().flat_map(|title| &title.items).any(|item| item.id == id)
+}
+
+fn kept_subtitles(held: &JobRecord) -> Vec<u32> {
+    held.titles[0].decision.as_ref().unwrap().subtitles.kept.iter().map(|track| track.stream).collect()
+}
+
+/// `rivals` as two episodes of one show, each with its two sound tracks.
+fn a_show(disc: &Disc) -> JobRecord {
+    let mut show = rivals(disc);
+    let plan = show.plan.as_mut().unwrap();
+    (plan.kind, plan.reviews) = (Kind::Tv, vec![]);
+    plan.identity.tmdb = Some(TmdbIdentity { kind: TmdbKind::Tv, id: 1 });
+    for (episode, planned) in (1..).zip(&mut plan.titles) {
+        let name = None;
+        planned.role =
+            PlannedRole::Episode(crate::plan::tv::Episode { season: Some(1), episodes: vec![episode], name });
+    }
+    for title in &mut show.titles {
+        let decision = title.decision.as_mut().unwrap();
+        (decision.path, decision.reviews) = (None, vec![]);
+    }
+    show
+}
+
+#[test]
+fn the_word_commentary_says_whether_the_track_stays() {
+    let movie = Movie::of("en", &[ENG_TRUEHD_ATMOS, ENG_AC3_2CH, ENG_PGS]);
+    let kept = [(Key::Commentaries, "keep"), (Key::SpecialSubtitles, "keep")];
+    let (sound, sub) = (sound_id(2), sub_id(3));
+    for (changes, sound_stays, sub_stays) in
+        [(&kept[..0], false, false), (&kept[..1], true, false), (&kept[1..], false, true), (&kept[..], true, true)]
+    {
+        let keep = group(changes);
+        let doc = movie.sheet(&movie.first(&keep), &keep);
+        for (id, name, stays) in [(&sound, "track 2", sound_stays), (&sub, "track 3", sub_stays)] {
+            let item = item(&doc, id);
+            assert_eq!(item.commentary_stays, stays, "{id} {changes:?}");
+            let word = if stays { "commentary (kept)" } else { "commentary (dropped)" };
+            let other = if stays { "commentary (dropped)" } else { "commentary (kept)" };
+            assert_eq!(answer_line(item, "commentary"), format!("{name}: {word}"));
+            for line in [question(item), group_question(item)] {
+                assert!(line.contains(&format!("   c {word}   d drop")), "{line}");
+                assert!(!line.contains(other), "{line}");
+            }
+            let written = serde_json::to_value(item).unwrap();
+            assert_eq!(written.get("commentary_stays"), stays.then_some(&serde_json::json!(true)));
+        }
+    }
+    // "Commentary" says only what a track is: one the user kept in another language, or one that is there twice, is
+    // left out by it.
+    let keep = group(&kept);
+    let movie = Movie::of("en", &[ENG_TRUEHD_ATMOS, SPA_AC3_6CH, ENG_PGS, FRA_PGS]);
+    let regular = SubtitleOverride::Keep { role: SubtitleRole::Regular };
+    let answers = Overrides {
+        audio: vec![AudioTrackOverride {
+            title: SCAN_TITLE,
+            stream: 2,
+            action: AudioOverride::Keep { order: Some(1), default: false },
+        }],
+        subtitles: vec![SubtitleTrackOverride { title: SCAN_TITLE, stream: 4, action: regular }],
+        ..Overrides::default()
+    };
+    let mut held = movie.held(&keep, None, &answers);
+    let doc = movie.sheet(&held, &keep);
+    let stays = |doc: &ReviewDoc, id: String| item(doc, &id).commentary_stays;
+    assert_eq!([sound_id(1), sound_id(2), sub_id(3), sub_id(4)].map(|id| stays(&doc, id)), [true, false, true, false]);
+    decided(&mut held).audio.dropped = vec![(2, AudioDrop::Duplicate { of: 1 })];
+    decided(&mut held).audio.kept.retain(|track| track.stream == 1);
+    assert!(!stays(&movie.sheet(&held, &keep), sound_id(2)));
+    // A job from before the choices drops it as it did, and its document has none of the new keys.
+    let written = serde_json::to_string(&sheet_of(&held, &movie.disc, None)).unwrap();
+    for key in ["commentary_stays", "special", "out_by_rules", "with_choices"] {
+        assert!(!written.contains(&format!("\"{key}\"")), "{key}");
+    }
+}
+
+#[test]
+fn a_kept_commentary_stands_as_one() {
+    let (commentary, described) = (flagged(ENG_AC3_2CH, COMMENTARY), flagged(ENG_AC3_2CH, DESCRIPTION));
+    let movie = Movie::of("en", &[ENG_TRUEHD_ATMOS, &commentary, &described]);
+    let keep = group(&[(Key::Commentaries, "keep"), (Key::SoundForBlind, "keep")]);
+    let held = movie.first(&keep);
+    let kinds: Vec<Option<SoundKind>> =
+        held.titles[0].decision.as_ref().unwrap().audio.kept.iter().map(|track| track.kind).collect();
+    assert_eq!(kinds, [None, Some(SoundKind::Commentary), Some(SoundKind::AudioDescription)]);
+    let doc = movie.sheet(&held, &keep);
+    let of = |stream: u32| {
+        let item = item(&doc, &sound_id(stream));
+        (item.stands.as_str(), item.special)
+    };
+    assert_eq!([of(1), of(2), of(3)], [("default", false), ("commentary", true), ("keep", true)]);
+    assert!(question(item(&doc, &sound_id(2))).ends_with("[Enter = c]"));
+    assert!(render(&doc).contains("As it stands: track 1 default, track 2 commentary, track 3 keep."));
+    // "Keep" says that the track is the movie's own sound, also where it is what stands (KP1-R4).
+    for (stream, order) in [(2, 1), (3, 2)] {
+        assert!(!stands_as(item(&doc, &sound_id(stream)), "keep"));
+        let said = answered(&doc, &[(sound_id(stream), "keep")]);
+        let action = AudioOverride::Keep { order: Some(order), default: false };
+        assert_eq!(said.overrides.audio, [AudioTrackOverride { title: SCAN_TITLE, stream, action }]);
+        assert_eq!(check(&doc, &said.overrides), Ok(()));
+        let again = movie.held(&keep, None, &said.overrides);
+        let own = again.titles[0].decision.as_ref().unwrap().audio.kept.iter().find(|track| track.stream == stream);
+        assert_eq!(own.unwrap().kind, None);
+    }
+    // "Commentary" is what the one stands as, and an answer on the other.
+    assert!(stands_as(item(&doc, &sound_id(2)), "commentary"));
+    assert!(answered(&doc, &[(sound_id(2), "commentary")]).overrides.is_empty());
+    assert_eq!(answered(&doc, &[(sound_id(3), "commentary")]).overrides.audio[0].action, AudioOverride::Commentary);
+    // The movie's own sound stands as it did.
+    assert!(stands_as(item(&doc, &sound_id(1)), "default") && !stands_as(item(&doc, &sound_id(1)), "keep"));
+}
+
+#[test]
+fn a_lone_commentary_says_what_is_missing() {
+    const MISSING: &str = "Audio: the only sound in your languages is a commentary or another special track, not the \
+         movie's own sound.";
+    let keep = group(&[(Key::SoundLanguages, "deu"), (Key::Commentaries, "keep"), (Key::SoundForBlind, "keep")]);
+    for (flags, word) in [(COMMENTARY, "commentary"), (DESCRIPTION, "keep")] {
+        let special = flagged(GER_AC3_2CH, flags);
+        let movie = Movie::of("es", &[SPA_AC3_6CH, &special]);
+        let held = movie.first(&keep);
+        assert_eq!(held.titles[0].decision.as_ref().unwrap().reviews, [ReviewReason::NoWantedAudio]);
+        let doc = movie.sheet(&held, &keep);
+        assert_eq!(audio_point(&doc).sentence, MISSING);
+        // It plays first, having no other beside it, and still stands as what it is.
+        assert_eq!(item(&doc, &sound_id(2)).stands, word);
+        assert!(render(&doc).contains(MISSING));
+    }
+    // With no track kept the sentence is the one of today.
+    let movie = Movie::of("es", &[SPA_AC3_6CH]);
+    let doc = movie.sheet(&movie.first(&keep), &keep);
+    assert_eq!(audio_point(&doc).sentence, format!("Audio: {NO_WANTED_AUDIO}"));
+}
+
+#[test]
+fn a_refused_drop_says_why_the_job_waits() {
+    let keep = group(&[(Key::SoundLanguages, "deu")]);
+    for (role, called) in
+        [(AudioRole::Commentary, "a commentary"), (AudioRole::AudioDescription, "a track for blind viewers")]
+    {
+        let movie = Movie::of("es", &[SPA_AC3_6CH, GER_AC3_2CH]).calls(2, role);
+        let held = movie.first(&keep);
+        let decision = held.titles[0].decision.as_ref().unwrap();
+        assert_eq!(decision.audio.menu[0].outcome, MenuOutcome::WouldLeaveNone);
+        assert_eq!(decision.reviews, [ReviewReason::NoWantedAudio]);
+        let doc = movie.sheet(&held, &keep);
+        assert_eq!(stands(&doc, &sound_id(2)), ("default".to_string(), "kept, and played by default".to_string()));
+        let sentence = format!(
+            "Audio: the disc's menu calls the only sound in your languages {called}, so it may not be the movie's own \
+             sound."
+        );
+        assert_eq!(audio_point(&doc).sentence, sentence);
+        // The user may approve it as it stands.
+        assert_eq!(checked(&doc, &[]), Ok(()));
+        // The job from before the choices says what it said.
+        let before = sheet_of(&held, &movie.disc, None);
+        assert_eq!(audio_point(&before).sentence, format!("Audio: {NO_WANTED_AUDIO}"));
+    }
+}
+
+/// KC-9 and KP3-R10.
+#[test]
+fn a_title_with_sound_is_not_approved_without_any() {
+    let refused = Err(NO_SOUND.to_string());
+    let (first, second) = (sound_id(1), sound_id(2));
+    let movie = Movie::of("en", &[ENG_TRUEHD_ATMOS, ENG_AC3_2CH, ENG_PGS]);
+    for commentaries in ["keep", "leave_out"] {
+        let keep = group(&[(Key::Commentaries, commentaries)]);
+        let doc = movie.sheet(&movie.first(&keep), &keep);
+        for word in ["drop", "commentary"] {
+            assert_eq!(checked(&doc, &[(first.clone(), "drop"), (second.clone(), word)]), refused, "{word}");
+            assert_eq!(checked(&doc, &[(second.clone(), word)]), Ok(()));
+        }
+        assert_eq!(checked(&doc, &[(first.clone(), "drop")]), Ok(()));
+        assert_eq!(checked(&doc, &[(first.clone(), "drop"), (second.clone(), "keep")]), Ok(()));
+        // A job from before the choices is approved as today.
+        let before = sheet_of(&movie.first(&keep), &movie.disc, None);
+        assert_eq!(checked(&before, &[(first.clone(), "drop"), (second.clone(), "drop")]), Ok(()));
+    }
+
+    // No answer while both stand as "drop": no track is in a chosen language.
+    let keep = todays_answers();
+    let foreign = Movie::of("en", &[SPA_AC3_6CH, SPA_AC3_6CH, ENG_PGS]);
+    let mut held = foreign.first(&keep);
+    let doc = foreign.sheet(&held, &keep);
+    assert_eq!([&first, &second].map(|id| item(&doc, id).stands.as_str()), ["drop", "drop"]);
+    assert_eq!(checked(&doc, &[]), refused);
+    assert_eq!(checked(&doc, &[(sub_id(3), "sdh")]), refused);
+    for word in ["keep", "default"] {
+        assert_eq!(checked(&doc, &[(second.clone(), word)]), Ok(()));
+    }
+    assert_eq!(check(&sheet_of(&held, &foreign.disc, None), &Overrides::default()), Ok(()));
+    // A filed job stays as it is filed, unless the answers name a sound track of the title.
+    (held.state, held.filed_unix) = (State::Filed, Some(1_800_001_000));
+    let filed = foreign.sheet(&held, &keep);
+    assert_eq!(checked(&filed, &[]), Ok(()));
+    assert_eq!(checked(&filed, &[(sub_id(3), "sdh")]), Ok(()));
+    assert_eq!(checked(&filed, &[(first.clone(), "commentary")]), refused);
+    assert_eq!(checked(&filed, &[(first.clone(), "keep")]), Ok(()));
+
+    // No answer while the one kept track is an audio description; "keep" on it makes it the movie's own sound.
+    let keep = group(&[(Key::SoundForBlind, "keep")]);
+    let described = flagged(ENG_AC3_2CH, DESCRIPTION);
+    let alone = Movie::of("en", &[SPA_AC3_6CH, &described]);
+    let doc = alone.sheet(&alone.first(&keep), &keep);
+    assert_eq!(item(&doc, &second).stands, "keep");
+    assert_eq!(checked(&doc, &[]), refused);
+    assert_eq!(checked(&doc, &[(second.clone(), "commentary")]), refused);
+    assert_eq!(checked(&doc, &[(second, "keep")]), Ok(()));
+    assert_eq!(checked(&doc, &[(first, "keep")]), Ok(()));
+
+    // A title without a sound track is filed as today.
+    let silent = Movie::of("en", &[ENG_PGS]);
+    let keep = todays_answers();
+    assert_eq!(checked(&silent.sheet(&silent.first(&keep), &keep), &[]), Ok(()));
+
+    // A title that is not wanted needs no sound, on a movie's sheet and on a show's.
+    let disc = rival_disc();
+    let both = |key: &str| [(format!("{key} audio 1"), "drop"), (format!("{key} audio 8"), "drop")];
+    let no_sound = |key: &str| Err(NO_SOUND.replace(MOVIE, key));
+    let mut titles = vec![("t00-00801 title".to_string(), "feature"), (SECOND_ID.to_string(), "not_wanted")];
+    titles.extend(both(RIVAL));
+    let doc = sheet_of(&rivals(&disc), &disc, Some(&keep));
+    assert_eq!(checked(&doc, &titles), Ok(()));
+    titles.extend(both(KEY));
+    assert_eq!(checked(&doc, &titles), no_sound(KEY));
+    let show = sheet_of(&a_show(&disc), &disc, Some(&keep));
+    assert_eq!(checked(&show, &both(RIVAL)), no_sound(RIVAL));
+    let mut lines = both(RIVAL).to_vec();
+    lines.push((format!("{RIVAL} episode"), "not_wanted"));
+    assert_eq!(checked(&show, &lines), Ok(()));
+    lines.extend(both(KEY));
+    assert_eq!(checked(&show, &lines), no_sound(KEY));
+    // So does one that stands as not wanted, unless an answer wants it again.
+    let mut set_aside = rivals(&disc);
+    set_aside.plan.as_mut().unwrap().titles[1].role = PlannedRole::NotWanted;
+    decided(&mut set_aside).reviews = vec![];
+    assert_eq!(checked(&sheet_of(&set_aside, &disc, Some(&keep)), &[]), Ok(()));
+
+    // At a hold after the copy no track is known yet.
+    let copy = copy_disc();
+    let doc = sheet_of(&copy_hold(&copy), &copy, Some(&keep));
+    assert_eq!(check(&doc, &roles(vec![entry(SECOND, TitleRole::Feature)])), Ok(()));
+}
+
+#[test]
+fn the_sheet_names_what_was_left_out() {
+    let noted = |note: Note, detail: &str| Noted { note, stream: None, detail: detail.to_string() };
+    let version = noted(Note::TitleLeftOut, "title 3 is another version of title 2, and only the longest is kept");
+    let label = noted(
+        Note::UnlistedLabelCut,
+        "title 2's label A\u{202e} Cut names a cut TheDiscDB does not list as a main movie",
+    );
+    let other = noted(Note::PossibleCommentary, "another note of the plan");
+    let own = noted(Note::OldFileKept, "a note of the job");
+    let disc = film_disc();
+    let mut held = record(&disc);
+    held.notes = vec![own.clone()];
+    held.plan.as_mut().unwrap().notes = vec![version.clone(), other, label.clone()];
+    let keep = todays_answers();
+    let version_line = "Title 3 is another version of title 2, and only the longest is kept.\n";
+    let label_line = "Title 2's label A Cut names a cut TheDiscDB does not list as a main movie.\n";
+
+    // Between the last point and the files.
+    let doc = sheet_of(&held, &disc, Some(&keep));
+    assert_eq!(doc.notes, [own.clone(), version.clone(), label.clone()]);
+    let sheet = render(&doc);
+    assert!(sheet.ends_with(&format!(".\n\n{version_line}{label_line}\nFiles as: {FINAL}\n")), "{sheet}");
+    assert!(!sheet.contains("note of the"), "{sheet}");
+    assert_eq!(job_summary(&held).notes, doc.notes);
+    // A filed job says so too, and a job held after its copy.
+    let mut filed = held.clone();
+    (filed.state, filed.filed_unix) = (State::Filed, Some(1_800_001_000));
+    assert!(render(&sheet_of(&filed, &disc, Some(&keep))).contains(version_line));
+    let copy = copy_disc();
+    let mut copied = copy_hold(&copy);
+    copied.plan.as_mut().unwrap().notes = vec![version.clone()];
+    let doc = sheet_of(&copied, &copy, Some(&keep));
+    assert_eq!(doc.notes, [version]);
+    assert!(render(&doc).ends_with(&format!("\n\n{version_line}")), "{}", render(&doc));
+
+    // Where a review or a remembered file assigned the titles, the plan's own choice is not said.
+    held.plan.as_mut().unwrap().titles[0].remembered = true;
+    let doc = sheet_of(&held, &disc, Some(&keep));
+    assert_eq!(doc.notes, [own.clone(), label.clone()]);
+    assert!(render(&doc).ends_with(&format!(".\n\n{label_line}\nFiles as: {FINAL}\n")));
+    assert_eq!(job_summary(&held).notes, [own.clone(), label]);
+
+    // A job from before the choices has the document and the sheet it had.
+    held.plan.as_mut().unwrap().titles[0].remembered = false;
+    let before = sheet_of(&held, &disc, None);
+    assert_eq!(before.notes, [own]);
+    held.plan.as_mut().unwrap().notes = vec![];
+    assert_eq!(before, sheet_of(&held, &disc, None));
+}
+
+/// KP2-E16: a track that is out only because another of its language is kept comes back when that one goes.
+#[test]
+fn drop_on_a_track_that_is_out_already_counts() {
+    let ordinary = group(&[(Key::SubtitlesForDeaf, "ordinary")]);
+    let movie = Movie::with_subtitles(&[dialogue(), for_the_deaf()]);
+    let (plain, deaf) = (sub_id(2), sub_id(3));
+    let held = movie.first(&ordinary);
+    assert_eq!(kept_subtitles(&held), [2]);
+    let doc = movie.sheet(&held, &ordinary);
+    assert_eq!([&plain, &deaf].map(|id| item(&doc, id).out_by_rules), [false, true]);
+    assert_eq!((item(&doc, &deaf).stands.as_str(), stands_as(item(&doc, &deaf), "drop")), ("drop", false));
+    // The one word alone brings the other track back, and both leave no track.
+    let one = answered(&doc, &[(plain.clone(), "commentary")]);
+    assert_eq!(kept_subtitles(&movie.held(&ordinary, None, &one.overrides)), [3]);
+    let said = answered(&doc, &[(plain.clone(), "commentary"), (deaf.clone(), "drop")]);
+    assert_eq!(
+        said.overrides.subtitles,
+        [(2, SubtitleOverride::Commentary), (3, SubtitleOverride::Drop)]
+            .map(|(stream, action)| SubtitleTrackOverride { title: SCAN_TITLE, stream, action })
+    );
+    assert_eq!(check(&doc, &said.overrides), Ok(()));
+    let mut held = movie.held(&ordinary, None, &said.overrides);
+    assert_eq!(kept_subtitles(&held), [0; 0]);
+
+    // The track left out as a commentary is not out by the word "drop", the other one is.
+    (held.state, held.filed_unix) = (State::Filed, Some(1_800_001_000));
+    let filed = movie.sheet(&held, &ordinary);
+    assert_eq!([&plain, &deaf].map(|id| item(&filed, id).out_by_rules), [true, false]);
+    let again = answered(&filed, &[(plain.clone(), "drop"), (deaf.clone(), "drop")]);
+    let dropped = SubtitleTrackOverride { title: SCAN_TITLE, stream: 2, action: SubtitleOverride::Drop };
+    assert_eq!((&again.overrides.subtitles, again.named.len()), (&vec![dropped.clone()], 2));
+    // It is stored as "drop", and the next rip takes it as the user's.
+    let mut both = said.overrides.clone();
+    both.subtitles[0] = dropped;
+    let after = movie.held(&ordinary, None, &both);
+    let file = movie.file(&after, &ordinary, &both, &[], &again);
+    for stream in [2, 3] {
+        assert_eq!(movie.subtitle_entry(&file, stream), Some((SubtitleOverride::Drop, Some(By::User))));
+    }
+    let next = movie.sheet(&movie.held(&ordinary, Some(&file), &Overrides::default()), &ordinary);
+    assert_eq!([&plain, &deaf].map(|id| item(&next, id).out_by_rules), [false, false]);
+    assert!(answered(&next, &[(deaf.clone(), "drop")]).overrides.is_empty());
+
+    // The same for sound: a track left out as a commentary is dropped by the word.
+    let keep = todays_answers();
+    let two = Movie::of("en", &[ENG_TRUEHD_ATMOS, ENG_AC3_2CH]);
+    let second = sound_id(2);
+    let said = answered(&two.sheet(&two.first(&keep), &keep), &[(second.clone(), "commentary")]).overrides;
+    let doc = two.sheet(&two.held(&keep, None, &said), &keep);
+    assert_eq!(stands(&doc, &second).0, "drop");
+    assert!(item(&doc, &second).out_by_rules);
+    let drop = answered(&doc, &[(second.clone(), "drop")]).overrides;
+    assert_eq!(drop.audio, [AudioTrackOverride { title: SCAN_TITLE, stream: 2, action: AudioOverride::Drop }]);
+    assert!(!item(&two.sheet(&two.held(&keep, None, &drop), &keep), &second).out_by_rules);
+
+    // Enter gives what stands and no answer (KP3-E1), on a kept audio description too.
+    let entered = |doc: &ReviewDoc, id: &String| {
+        let words = vec![(id.clone(), item(doc, id).stands.clone())];
+        let given = answers_given(doc, &words, &BTreeSet::from([id.clone()])).unwrap();
+        assert_eq!(given, Answers { overrides: Overrides::default(), labels: vec![], named: BTreeMap::new() }, "{id}");
+    };
+    let doc = movie.sheet(&movie.first(&ordinary), &ordinary);
+    entered(&doc, &plain);
+    entered(&doc, &deaf);
+    entered(&filed, &plain);
+    let keep = group(&[(Key::SoundForBlind, "keep")]);
+    let described = flagged(ENG_AC3_2CH, DESCRIPTION);
+    let blind = Movie::of("en", &[ENG_TRUEHD_ATMOS, &described]);
+    let doc = blind.sheet(&blind.first(&keep), &keep);
+    assert!(item(&doc, &second).special);
+    entered(&doc, &second);
+}
+
+/// KP2-R3: the word says what the track is, and its language still counts.
+#[test]
+fn a_commentary_in_another_language_stays_on_the_sheet() {
+    const OTHER: &str = "dropped: you said it is a commentary, and its language is not one you want";
+    let mut movie = Movie::of("en", &[ENG_TRUEHD_ATMOS, ENG_PGS, FRA_PGS]);
+    movie.events = BTreeMap::from([(2, dialogue()), (3, dialogue())]);
+    let french = sub_id(3);
+    let (keep, nothing) = (todays_answers(), Overrides::default());
+    let rip = |file: &Remembered, answers: &Overrides| movie.held(&keep, Some(file), answers);
+    let no_words = answered(&movie.sheet(&movie.first(&keep), &keep), &[]);
+    // The rules' own "drop" makes no item, in the first rip or in the next one.
+    let first = movie.first(&keep);
+    assert!(!has_item(&movie.sheet(&first, &keep), &french));
+    let by_rules = movie.file(&first, &keep, &nothing, &[], &no_words);
+    assert_eq!(movie.subtitle_entry(&by_rules, 3), Some((SubtitleOverride::Drop, Some(By::Rules))));
+    assert!(!has_item(&movie.sheet(&rip(&by_rules, &nothing), &keep), &french));
+
+    // The user kept it in an earlier rip, and now calls it a commentary.
+    let answer = |action| Overrides {
+        subtitles: vec![SubtitleTrackOverride { title: SCAN_TITLE, stream: 3, action }],
+        ..Overrides::default()
+    };
+    let regular = answer(SubtitleOverride::Keep { role: SubtitleRole::Regular });
+    let kept = movie.file(&movie.held(&keep, None, &regular), &keep, &regular, &[], &no_words);
+    let held = rip(&kept, &nothing);
+    assert_eq!(kept_subtitles(&held), [2, 3]);
+    let said = answered(&movie.sheet(&held, &keep), &[(french.clone(), "commentary")]);
+    assert_eq!(said.overrides, answer(SubtitleOverride::Commentary));
+    let held = rip(&kept, &said.overrides);
+    assert_eq!(kept_subtitles(&held), [2]);
+    let doc = movie.sheet(&held, &keep);
+    assert_eq!(stands(&doc, &french), ("drop".to_string(), OTHER.to_string()));
+    assert!(item(&doc, &french).out_by_rules);
+    // The next rip shows it too, and the word can be taken back.
+    let called = movie.file(&held, &keep, &said.overrides, &[], &no_words);
+    assert_eq!(movie.subtitle_entry(&called, 3), Some((SubtitleOverride::Commentary, Some(By::User))));
+    let doc = movie.sheet(&rip(&called, &nothing), &keep);
+    assert_eq!(stands(&doc, &french), ("drop".to_string(), OTHER.to_string()));
+    let back = answered(&doc, &[(french.clone(), "regular")]);
+    assert_eq!(kept_subtitles(&rip(&called, &back.overrides)), [2, 3]);
+    // The user's own "drop" stays on the sheet as well.
+    let gone = answer(SubtitleOverride::Drop);
+    let file = movie.file(&rip(&kept, &gone), &keep, &gone, &[], &no_words);
+    let doc = movie.sheet(&rip(&file, &nothing), &keep);
+    assert_eq!(stands(&doc, &french).1, "dropped: an earlier answer for this disc said so");
+    assert!(!item(&doc, &french).out_by_rules);
+}
+
+#[test]
+fn only_the_user_s_word_reads_as_the_user_s() {
+    let kept = group(&[(Key::SpecialSubtitles, "keep")]);
+    let left_out = todays_answers();
+    let said = "dropped: you said it is a commentary, and special subtitles are left out";
+    // The DVD's flag.
+    let comments = flagged(ENG_PGS, COMMENTARY);
+    let mut by_flag = Movie::on_dvd("en", &[ENG_TRUEHD_ATMOS, ENG_PGS, ENG_PGS, &comments]);
+    // TheDiscDB's description, in a list of tracks that is the scan's.
+    let subtitles = |index: u32, description: &str| {
+        serde_json::json!({"index": index, "type": "Subtitles", "name": "HDMV PGS Subtitles", "language_code": "eng",
+                           "language": "English", "description": description})
+    };
+    let listed = [
+        serde_json::json!({"index": 0, "type": "Video", "name": "MpegH HEVC Main10@L5.1"}),
+        serde_json::json!({"index": 1, "type": "Audio", "name": "TrueHD Atmos", "audio_type": "Surround 7.1",
+                           "language_code": "eng", "language": "English"}),
+        subtitles(2, ""),
+        subtitles(3, ""),
+        subtitles(4, "Commentary by the director"),
+    ];
+    let lines = [dialogue(), for_the_deaf(), other_lines()];
+    let mut by_description = Movie::with_subtitles(&lines);
+    by_description.discdb = Some(serde_json::from_value(serde_json::json!({"index": 0, "tracks": listed})).unwrap());
+    // The text, which is not sure.
+    let mut by_text = Movie::with_subtitles(&lines);
+    let review = Some("subtitle_ambiguous".to_string());
+    let read = Decision { role: Role::Drop, review, note: Some(COMMENTARY_NOTE.to_string()) };
+    by_text.text = Some(BTreeMap::from([(4, read)]));
+    by_flag.events = by_text.events.clone();
+
+    let commentary = sub_id(4);
+    for (movie, mark) in [
+        (&by_flag, "dropped: the disc marks it as a director's commentary"),
+        (&by_description, "dropped: its timing does not follow the film's dialogue"),
+        (&by_text, "dropped: its timing does not follow the film's dialogue"),
+    ] {
+        let held = movie.first(&kept);
+        let doc = movie.sheet(&held, &kept);
+        assert_eq!(stands(&doc, &commentary).0, "commentary", "{mark}");
+        // Approved as it stood, so the entry is the user's (KP3-R9), but the word was the mark's.
+        let nothing = Overrides::default();
+        let file = movie.file(&held, &kept, &nothing, &[commentary.clone()], &answered(&doc, &[]));
+        assert_eq!(movie.subtitle_entry(&file, 4), Some((SubtitleOverride::Commentary, Some(By::User))));
+        let doc = movie.sheet(&movie.held(&left_out, Some(&file), &nothing), &left_out);
+        let (word, verdict) = stands(&doc, &commentary);
+        assert_eq!(word, "drop");
+        assert!(verdict.starts_with(mark), "{verdict}");
+        // As the first rip of the disc under these answers says it.
+        assert_eq!(stands(&movie.sheet(&movie.first(&left_out), &left_out), &commentary).1, verdict);
+        assert!(item(&doc, &commentary).out_by_rules);
+    }
+
+    // A track that no mark calls a commentary is one by the user's word alone.
+    let movie = Movie::with_subtitles(&lines[..2]);
+    let doc = movie.sheet(&movie.first(&kept), &kept);
+    let word = answered(&doc, &[(sub_id(3), "commentary")]);
+    let file = movie.file(&movie.held(&kept, None, &word.overrides), &kept, &word.overrides, &[], &word);
+    let doc = movie.sheet(&movie.held(&left_out, Some(&file), &Overrides::default()), &left_out);
+    assert_eq!(stands(&doc, &sub_id(3)), ("drop".to_string(), said.to_string()));
+}
+
+/// A group's one sentence and one question speak for every title of it, so titles whose sound is held for different
+/// causes, or is not the same, are no group (T43-R19).
+#[test]
+fn titles_whose_sound_differs_in_kind_are_no_group() {
+    let disc = rival_disc();
+    let keep = group(&[(Key::Commentaries, "keep"), (Key::SoundForBlind, "keep")]);
+    let groups = |show: &JobRecord| {
+        let none = BTreeMap::new();
+        let settings = settings_of(Some(&keep));
+        let doc = build(&DocInputs {
+            record: show,
+            disc: &disc,
+            staged: &none,
+            lines: &BTreeMap::new(),
+            unread: &BTreeMap::new(),
+            collisions: &none,
+            nothing_at: &BTreeSet::new(),
+            all: false,
+            rip: RipCheck::Kept,
+            search: None,
+            with: ReviewWith::default(),
+            tmdb: None,
+            tmdb_missing: None,
+            sessions: &[],
+            session_order: &[],
+            settings: &settings,
+        })
+        .unwrap();
+        let sound = doc.points.iter().filter(|point| point.kind == PointKind::Audio);
+        sound.map(|point| (point.group.len(), point.sentence.clone())).collect::<Vec<_>>()
+    };
+    let mut show = a_show(&disc);
+    for title in &mut show.titles {
+        title.decision.as_mut().unwrap().reviews = vec![ReviewReason::CommentaryDetected];
+    }
+    assert_eq!(groups(&show).iter().map(|(titles, _)| *titles).collect::<Vec<_>>(), [2]);
+    // The second title's stereo track is one for blind viewers.
+    show.titles[1].decision.as_mut().unwrap().audio.kept[1].kind = Some(SoundKind::AudioDescription);
+    assert_eq!(groups(&show).iter().map(|(titles, _)| *titles).collect::<Vec<_>>(), [0, 0]);
+    // Both wait for the movie's own sound, the one because of what the menu says.
+    for title in &mut show.titles {
+        let decision = title.decision.as_mut().unwrap();
+        decision.reviews = vec![ReviewReason::NoWantedAudio];
+        decision.audio.kept[1].kind = Some(SoundKind::AudioDescription);
+    }
+    let said = groups(&show);
+    assert_eq!(said.len(), 1);
+    assert!(said[0].1.contains("a commentary or another special track"), "{}", said[0].1);
+}

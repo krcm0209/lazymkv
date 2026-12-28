@@ -505,6 +505,7 @@ SINFO:0,3,6,0,"PGS"
             reviews: vec![ReviewReason::SubtitleAmbiguous],
             in_doubt: Vec::new(),
             remembered_by: Vec::new(),
+            called_commentary: Vec::new(),
         };
         let answers = Answers::before_choices(&Settings::default());
         let layout = layout(scan, &wanted_languages(Some("en")), &audio, &subtitles, &answers);

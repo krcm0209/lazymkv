@@ -68,6 +68,9 @@ const NUMBER_NAME: &str =
 /// Said in place of the line that gives the answers again when an answer holds a character a shell may change (ruling
 /// T34-E28).
 const NO_PLAIN_LINE: &str = "These answers hold characters a shell may change, so no line to repeat them is printed.";
+/// Said in its place when no line gives the same answers again (`Session::as_typed`; the what-to-keep design, plan 3,
+/// Task 7).
+const NO_LINE_AGAIN: &str = "A line to repeat these answers would change more tracks than you did, so none is printed.";
 /// What is left unanswered when the titles stand as they are and two wanted titles share a final path (ruling
 /// T34-E30).
 const TITLES_UNANSWERED: &str = "which title is the film";
@@ -321,6 +324,33 @@ impl Session<'_> {
         let ids: Vec<&String> = self.doc.titles.iter().flat_map(|title| &title.items).map(|item| &item.id).collect();
         words.sort_by_key(|(id, _)| ids.iter().position(|each| *each == id).map_or(0, |at| at + 1));
         words
+    }
+
+    /// Whether `word`, given for `item`, is what the item stands as and so gives no answer: one from Enter when it is
+    /// the standing word, a typed one as `review_doc::stands_as` says it.
+    fn stands(&self, item: &Item, word: &str) -> bool {
+        match self.by_enter.contains(&item.id) {
+            true => word == item.stands,
+            false => review_doc::stands_as(item, word),
+        }
+    }
+
+    /// `words` for the line that gives them again, where every word counts as typed. A word from Enter that would be an
+    /// answer there (`review_doc::stands_as`) is left out. None when that leaves a track of a group without its word
+    /// and the group's first title has one, which would then be repeated onto the track (`review_tv::expand_groups`).
+    fn as_typed(&self, words: Vec<(String, String)>) -> Option<Vec<(String, String)>> {
+        let items = || self.doc.titles.iter().flat_map(|title| &title.items);
+        let says_more = |(id, word): &(String, String)| {
+            let item = items().find(|item| item.id == *id);
+            item.is_some_and(|item| self.stands(item, word) && !review_doc::stands_as(item, word))
+        };
+        let (left_out, kept): (Vec<_>, Vec<_>) = words.into_iter().partition(says_more);
+        let groups = self.doc.points.iter().flat_map(|point| point.group.iter().map(move |key| (point, key)));
+        let has = |words: &[(String, String)], id: &str| words.iter().any(|(each, _)| each == id);
+        let repeated = groups
+            .flat_map(|(point, key)| review_tv::group_items(&self.doc, point, key))
+            .any(|(first, id)| has(&left_out, &id) && has(&kept, &first));
+        (!repeated).then_some(kept)
     }
 
     /// The keys of the titles that `words` answer `not_wanted`.

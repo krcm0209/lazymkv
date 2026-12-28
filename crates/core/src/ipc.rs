@@ -13,7 +13,7 @@ use crate::lookup::tmdb::TmdbIdentity;
 use crate::plan::season::episodes_sentence;
 use crate::plan::Plan;
 use crate::record::JobRecord;
-use crate::review::{sorted_unique, Noted, ReviewReason};
+use crate::review::{sorted_unique, Note, Noted, ReviewReason};
 use crate::review_doc::ReviewWith;
 use crate::settings::{Settings, SettingsProblem};
 
@@ -530,7 +530,7 @@ pub struct JobSummary {
     pub updated_unix: u64,
     /// The review reasons of the plan and the titles, sorted and unique (Ruling T7-c).
     pub review_reasons: Vec<ReviewReason>,
-    /// The record's notes.
+    /// The record's notes, then the plan's on its titles (`notes_on_titles`).
     pub notes: Vec<Noted>,
     /// The failure class, Some only for a `Failed` job (Ruling T7-c).
     pub class: Option<FailureClass>,
@@ -541,10 +541,24 @@ pub struct JobSummary {
     pub struggling: bool,
 }
 
+/// What the plan's notes say of titles: each title it left out (`title_left_out`), and each label that names a cut
+/// TheDiscDB does not list (`unlisted_label_cut`; the what-to-keep design, plan 3, Task 7). Where a review or a
+/// remembered file assigned the titles, the plan's own choice is not said. Use: `job_summary`, `review_doc::build`.
+pub(crate) fn notes_on_titles(plan: &Plan) -> Vec<Noted> {
+    let assigned = plan.titles.iter().any(|title| title.remembered);
+    let said = |noted: &&Noted| match noted.note {
+        Note::TitleLeftOut => !assigned,
+        Note::UnlistedLabelCut => true,
+        _ => false,
+    };
+    plan.notes.iter().filter(said).cloned().collect()
+}
+
 /// The summary of `record` (design part 9.3). `review_reasons` is `sorted_unique` over the plan's `reviews`, each
 /// title's `rip_reviews` and each title's `decision.reviews`; `class` and `message` are Some only when the state is
 /// `Failed` (Ruling T7-c); `title` is the plan's identity title (Ruling T7-d). `struggling` is false: the record
-/// does not hold the mark (T35-R12). Def: T7. Use: T26. Changed: T35-4.
+/// does not hold the mark (T35-R12). `notes` are the record's, then `notes_on_titles`. Def: T7. Use: T26. Changed:
+/// T35-4; the what-to-keep design's plan 3, Task 7.
 pub fn job_summary(record: &JobRecord) -> JobSummary {
     let mut reasons: Vec<ReviewReason> = record.plan.iter().flat_map(|plan| plan.reviews.iter().copied()).collect();
     for title in &record.titles {
@@ -565,7 +579,7 @@ pub fn job_summary(record: &JobRecord) -> JobSummary {
         created_unix: record.created_unix,
         updated_unix: record.updated_unix,
         review_reasons: sorted_unique(reasons),
-        notes: record.notes.clone(),
+        notes: record.notes.iter().cloned().chain(record.plan.iter().flat_map(notes_on_titles)).collect(),
         class,
         message,
         struggling: false,

@@ -993,6 +993,7 @@ mod roles {
             reviews: vec![],
             in_doubt: Vec::new(),
             remembered_by: Vec::new(),
+            called_commentary: Vec::new(),
         }
     }
 
@@ -1166,6 +1167,7 @@ mod roles {
                 reviews: vec![],
                 in_doubt: Vec::new(),
                 remembered_by: Vec::new(),
+                called_commentary: Vec::new(),
             }
         );
     }
@@ -1194,6 +1196,7 @@ mod roles {
                 reviews: vec![],
                 in_doubt: Vec::new(),
                 remembered_by: Vec::new(),
+                called_commentary: Vec::new(),
             }
         );
         let regular = &decision.kept[0];
@@ -1244,6 +1247,7 @@ mod roles {
                 reviews: vec![],
                 in_doubt: Vec::new(),
                 remembered_by: Vec::new(),
+                called_commentary: Vec::new(),
             }
         );
         // Without the record the count decides: stream 3 has more events.
@@ -1294,6 +1298,7 @@ mod roles {
                 reviews: vec![],
                 in_doubt: Vec::new(),
                 remembered_by: Vec::new(),
+                called_commentary: Vec::new(),
             }
         );
         let sdh = &decision.kept[0];
@@ -1350,6 +1355,7 @@ mod roles {
                 reviews: vec![],
                 in_doubt: Vec::new(),
                 remembered_by: Vec::new(),
+                called_commentary: Vec::new(),
             }
         );
     }
@@ -1384,6 +1390,7 @@ mod roles {
                 reviews: vec![],
                 in_doubt: Vec::new(),
                 remembered_by: Vec::new(),
+                called_commentary: Vec::new(),
             }
         );
         assert_eq!(decision.kept[0].name, "English");
@@ -1419,6 +1426,7 @@ mod roles {
                 reviews: vec![],
                 in_doubt: Vec::new(),
                 remembered_by: Vec::new(),
+                called_commentary: Vec::new(),
             }
         );
     }
@@ -1474,6 +1482,7 @@ mod roles {
                 reviews: vec![],
                 in_doubt: Vec::new(),
                 remembered_by: Vec::new(),
+                called_commentary: Vec::new(),
             }
         );
         let captions = &decision.kept[1];
@@ -1953,6 +1962,7 @@ mod roles {
                 reviews: vec![],
                 in_doubt: Vec::new(),
                 remembered_by: Vec::new(),
+                called_commentary: Vec::new(),
             }
         );
     }

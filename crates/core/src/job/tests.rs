@@ -1064,6 +1064,7 @@ fn title_decision(disposition: Disposition, reviews: Vec<ReviewReason>, path: bo
             reviews: Vec::new(),
             in_doubt: Vec::new(),
             remembered_by: Vec::new(),
+            called_commentary: Vec::new(),
         },
         layout: Layout { tracks: Vec::new(), chapters_kept: true },
         resolution: Some("1080p".to_string()),

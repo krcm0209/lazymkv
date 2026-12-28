@@ -48,6 +48,9 @@ fn item(kind: ItemKind, id: String, stream: Option<u32>, stands: &str, order: Op
         proposed: None,
         tmdb_diff: None,
         in_doubt: false,
+        commentary_stays: false,
+        special: false,
+        out_by_rules: false,
     }
 }
 
@@ -107,6 +110,7 @@ fn doc_of(points: Vec<Point>, items: Vec<Item>) -> ReviewDoc {
         tv: false,
         show: None,
         not_ripped: 0,
+        with_choices: false,
     }
 }
 
@@ -2431,6 +2435,138 @@ fn the_files_and_an_unlisted_episode_are_shown_before_the_last_question() {
         file(&[15])
     );
     assert!(out.contains(&shown), "{out}");
+}
+
+/// `show_doc` with two sound tracks per title that are alike on every title, as one grouped point: one for blind
+/// viewers that is kept, and one that the user's answers leave out (the what-to-keep design, plan 3, Task 7).
+fn special_sound_doc() -> ReviewDoc {
+    let mut doc = show_doc();
+    doc.with_choices = true;
+    for title in &mut doc.titles {
+        for (stream, stands) in [(1, "default"), (4, "keep"), (5, "drop")] {
+            let id = format!("{} audio {stream}", title.key);
+            let mut track = item(ItemKind::Audio, id, Some(stream), stands, Some(1), &AUDIO_WORDS);
+            track.title = title.scan_title;
+            (track.special, track.out_by_rules) = (stream == 4, stream == 5);
+            title.items.push(track);
+        }
+    }
+    let (key, tracks) = (doc.titles[0].key.clone(), doc.titles[0].items[2..].to_vec());
+    doc.points.push(Point {
+        kind: PointKind::Audio,
+        reasons: vec![ReviewReason::CommentaryDetected],
+        title_key: Some(key),
+        sentence: "Audio, episodes 12 to 15 (3 titles with the same tracks): made up.".to_string(),
+        answerable: true,
+        items: tracks.iter().map(|track| track.id.clone()).collect(),
+        group: doc.titles.iter().map(|title| title.key.clone()).collect(),
+    });
+    doc
+}
+
+/// The sound answers an approval carries, as (title, stream, action); none for an approval without answers.
+fn sound_in(request: &Value) -> Vec<(u32, u32, AudioOverride)> {
+    if request["payload"].get("overrides").is_none() {
+        return Vec::new();
+    }
+    let (overrides, _) = answers_in_action(request, request["payload"]["action"].as_str().unwrap());
+    overrides.audio.into_iter().map(|entry| (entry.title, entry.stream, entry.action)).collect()
+}
+
+/// KP1-R4 and KP2-E16: "keep" typed for a special sound track and "drop" typed for a track that is out already are
+/// answers, and are shown and sent as such. Enter on the same tracks gives none (KP3-E1).
+#[test]
+fn a_typed_word_that_stands_and_says_more_is_an_answer() {
+    let keep = || AudioOverride::Keep { order: Some(1), default: false };
+    let mut doc = audio_doc();
+    doc.with_choices = true;
+    let [special, out] = [0, 1].map(|at| doc.titles[0].items[at].id.clone());
+    doc.titles[0].items[0].special = true;
+    doc.titles[0].items[0].order_if_kept = Some(1);
+    (doc.titles[0].items[1].stands, doc.titles[0].items[1].out_by_rules) = ("drop".to_string(), true);
+    let run = |doc: &ReviewDoc, argv: &[&str], stdin: &str| {
+        let (code, out, err, requests) = review(argv, doc, vec![Say::Ok(Value::Null)], stdin, argv.len() == 2);
+        assert_eq!((code, err.as_str()), (0, ""), "{stdin:?}: {out}");
+        assert_eq!(kinds(&requests), ["review", "review_action"], "{stdin:?}");
+        (requests[1].clone(), out)
+    };
+    let guided = ["review", JOB];
+    let (entered, _) = run(&doc, &guided, "\n\ny\n");
+    assert_eq!(entered["payload"], json!({"job": JOB, "action": "approve"}));
+    let (typed, said) = run(&doc, &guided, "k\nd\ny\n");
+    assert_eq!(sound_in(&typed), [(2, 1, keep()), (2, 8, AudioOverride::Drop)]);
+    assert_eq!(named_in(&typed).len(), 2);
+    assert!(said.contains("Your answers:\n  track 1: keep\n  track 8: drop\n"), "{said}");
+    let line = format!("lazymkvctl review {JOB} --answer \"{special}=keep\" --answer \"{out}=drop\" --yes\n");
+    assert!(said.contains(&line), "{said}");
+    let argv = ["review", JOB, "--answer", "audio 1=keep", "--answer", "audio 8=drop", "--yes"];
+    assert_eq!(run(&doc, &argv, "").0, typed);
+    // They change a filed job too, where Enter changes nothing.
+    doc.held = HeldAs::Filed;
+    for (stdin, change) in [("k\n\ny\n", (2, 1, keep())), ("\nd\ny\n", (2, 8, AudioOverride::Drop))] {
+        let (code, _, err, requests) = review(&guided, &doc, vec![Say::Ok(Value::Null)], stdin, true);
+        assert_eq!((code, err.as_str(), kinds(&requests)), (0, "", vec!["review", "review_action"]));
+        assert_eq!(requests[1]["payload"]["action"], "refinalise");
+        assert_eq!(sound_in(&requests[1]), [change]);
+    }
+    let (_, said, _, requests) = review(&guided, &doc, vec![], "\n\n", true);
+    assert_eq!(requests, [review_request()]);
+    assert!(said.ends_with(&format!("{NO_CHANGE_FILED}\n")), "{said}");
+
+    // A group's answer is every title's, and Enter there gives none.
+    let doc = special_sound_doc();
+    let (typed, said) = run(&doc, &guided, "\n\n\n\n\nk\nd\ny\n");
+    let every = [1, 2, 3].into_iter().flat_map(|title| [(title, 4, keep()), (title, 5, AudioOverride::Drop)]);
+    assert_eq!(sound_in(&typed), every.collect::<Vec<_>>());
+    assert!(said.contains("Your answers:\nTitle t00-00801:\n  track 4: keep\n  track 5: drop\n"), "{said}");
+    assert_eq!(sound_in(&run(&doc, &guided, "\n\n\n\n\n\n\ny\n").0), []);
+}
+
+/// After `e` Enter sends what stands and gives no answer. The line that gives the answers again counts every word on it
+/// as typed, so it leaves such a word out; where a group's answer would then reach the track, no line is printed.
+#[test]
+fn enter_after_e_on_a_special_track_gives_no_answer() {
+    const HEADING: &str = "To give these answers again without the questions:\n";
+    let doc = special_sound_doc();
+    let guided = |stdin: &str| {
+        let (code, out, err, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], stdin, true);
+        assert_eq!((code, err.as_str()), (0, ""), "{out}");
+        (requests[1].clone(), out)
+    };
+    let (sent, out) = guided("\n\n\n\n\ne\n\n\n\n\n\n\ny\n");
+    assert_eq!((sound_in(&sent), named_in(&sent)), (vec![], vec![]));
+    assert!(!out.contains("Your answers:"), "{out}");
+    let line = out.split(HEADING).nth(1).and_then(|rest| rest.lines().next()).unwrap_or_else(|| panic!("{out}"));
+    assert!(!line.contains("audio"), "{line}");
+    // One title's track is dropped: the line holds that alone, and sends the same request.
+    let (sent, out) = guided("\n\n\n\n\ne\n\n\nd\n\n\n\ny\n");
+    let changed = sound_in(&sent);
+    assert_eq!(changed.iter().map(|(_, stream, action)| (*stream, action.clone())).collect::<Vec<_>>(),
+               [(4, AudioOverride::Drop)]);
+    let line = out.split(HEADING).nth(1).and_then(|rest| rest.lines().next()).unwrap_or_else(|| panic!("{out}"));
+    assert_eq!(line.matches("audio").count(), 1, "{line}");
+    let words = shell_words(line);
+    let argv: Vec<&str> = words[1..].iter().map(String::as_str).collect();
+    let (code, _, err, requests) = review(&argv, &doc, vec![Say::Ok(Value::Null)], "", false);
+    assert_eq!((code, err.as_str()), (0, ""), "{line}");
+    assert_eq!(but_for_named(&requests[1]), but_for_named(&sent));
+    // The group's first title's is dropped: on a line that answer would be the group's.
+    let (sent, out) = guided("\n\n\n\n\ne\nd\n\n\n\n\n\ny\n");
+    assert_eq!(sound_in(&sent).len(), 1);
+    assert!(!out.contains(HEADING), "{out}");
+    assert!(out.contains(&format!("{}\n", super::NO_LINE_AGAIN)), "{out}");
+}
+
+/// The question and the list of answers say what the word "commentary" does to the track.
+#[test]
+fn a_question_says_whether_a_commentary_stays() {
+    let mut doc = audio_doc();
+    doc.with_choices = true;
+    doc.titles[0].items[0].commentary_stays = true;
+    let (_, out, _, _) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "c\nc\nn\n", true);
+    assert!(out.contains("track 1 is:  k keep   p keep, play by default   c commentary (kept)   d drop"), "{out}");
+    assert!(out.contains("track 8 is:  k keep   p keep, play by default   c commentary (dropped)   d drop"), "{out}");
+    assert!(out.contains("  track 1: commentary (kept)\n  track 8: commentary (dropped)\n"), "{out}");
 }
 
 /// "Not yet" sends nothing, after a sheet asked again too.

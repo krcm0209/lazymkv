@@ -600,6 +600,11 @@ mod roles {
         /// sound.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub remembered_by: Vec<(u32, By)>,
+        /// The tracks that the user called a commentary, in this job's review or for an earlier rip, and that are left
+        /// out for their language (`OtherLanguage`), ascending. The sheet lists them, so that the word can be taken
+        /// back (the what-to-keep design, plan 3, Task 7). Empty in the rules from before the choices.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub called_commentary: Vec<u32>,
     }
 
     /// Whether a verdict of the text rule carries a review of its own, as `text::before_yes` reads one: present and not
@@ -1554,7 +1559,11 @@ mod roles {
         // tracks, so coverage never waits for it.
         let in_file: Vec<u32> = judged.iter().copied().filter(|stream| !facts.removed.contains(stream)).collect();
         let covered = !in_file.is_empty() && in_file.iter().all(|stream| overrides.contains_key(stream));
+        let remembered_by = marks_of(title, facts, answers, overrides);
+        let mut called_commentary = Vec::new();
         for (&stream, (action, by)) in overrides {
+            // A remembered entry that only the rules made.
+            let by_rules = remembered_by.contains(&(stream, By::Rules));
             kept.retain(|kept_track| kept_track.stream != stream);
             notes.retain(|noted| noted.stream != Some(stream));
             match by_override(&tracks, answers, stream, action, by) {
@@ -1563,7 +1572,12 @@ mod roles {
                     kept.push(tracks.track(stream, role, by));
                 }
                 Err(why) => {
-                    dropped.insert(stream, why);
+                    if why == SubtitleDrop::OtherLanguage && !by_rules {
+                        called_commentary.push(stream);
+                    }
+                    let own = dropped.remove(&stream);
+                    let own = own.filter(|own| *by == BY_REMEMBERED && own_reason_stands(own, &why, by_rules));
+                    dropped.insert(stream, own.unwrap_or(why));
                 }
             }
         }
@@ -1621,7 +1635,8 @@ mod roles {
             notes,
             reviews,
             in_doubt,
-            remembered_by: marks_of(title, facts, answers, overrides),
+            remembered_by,
+            called_commentary,
         }
     }
 
@@ -1689,6 +1704,15 @@ mod roles {
         let entries = facts.remembered.filter(|_| !answers.before_choices).unwrap_or_default();
         let counts = |stream: &u32| matches!(overrides.get(stream), Some((_, BY_REMEMBERED)));
         subtitle_marks(entries, &title.streams).into_iter().filter(|(stream, _)| counts(stream)).collect()
+    }
+
+    /// Whether a track that a remembered entry leaves out for `why` keeps `own`, the reason the rules have in this rip
+    /// (the what-to-keep design, plan 3, Task 7). It does where the rules made the entry (`by_rules`), since the user
+    /// said nothing, and where the user approved a commentary that the disc, TheDiscDB or its timing shows to be one:
+    /// then the sheet names that and not the user's word. Neither occurs in the rules from before the choices.
+    fn own_reason_stands(own: &SubtitleDrop, why: &SubtitleDrop, by_rules: bool) -> bool {
+        let shows_it = matches!(own, SubtitleDrop::DirectorsComments | SubtitleDrop::OutsideDialogueGroup);
+        by_rules || (*why == SubtitleDrop::SaidCommentary && shows_it)
     }
 
     /// What an override makes of a track: the role it stays in, or why it is left out. "Keep" and "drop" count as they

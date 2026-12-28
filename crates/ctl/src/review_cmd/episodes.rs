@@ -255,7 +255,7 @@ impl Session<'_> {
                 (ItemKind::Episode, Some(show)) => {
                     matches!(as_shown(title, item, show, false), Shown::Word(shown) if shown == word)
                 }
-                _ => item.stands == word,
+                _ => self.stands(item, word),
             }
         };
         let changing: Vec<(String, String)> =
@@ -373,7 +373,7 @@ impl Session<'_> {
                 Asked::Enter => continue,
                 Asked::Ended => return None,
             };
-            let given = if word == item.stands { &mut self.confirmed } else { &mut words };
+            let given = if self.stands(&item, &word) { &mut self.confirmed } else { &mut words };
             if first_wanted {
                 given.push((item.id.clone(), word));
                 continue;
@@ -417,7 +417,7 @@ impl Session<'_> {
     /// word, which goes into `confirmed`; None when the input ended.
     fn answered(&mut self, item: &Item) -> Option<Option<(String, String)>> {
         match self.ask_item_as(item, &review_doc::question(item), false) {
-            Asked::Word(word) if word != item.stands => Some(Some((item.id.clone(), word))),
+            Asked::Word(word) if !self.stands(item, &word) => Some(Some((item.id.clone(), word))),
             Asked::Word(word) => {
                 self.confirmed.push((item.id.clone(), word));
                 Some(None)
@@ -427,9 +427,9 @@ impl Session<'_> {
         }
     }
 
-    /// Whether `word` changes the item `id`: it is not what the item stands as.
+    /// Whether `word` changes the item `id`: it is not what the item stands as (`stands`).
     fn changes(&self, id: &str, word: &str) -> bool {
-        self.doc.titles.iter().flat_map(|title| &title.items).any(|item| item.id == id && item.stands != word)
+        self.doc.titles.iter().flat_map(|title| &title.items).any(|item| item.id == id && !self.stands(item, word))
     }
 
     /// The items of title `key` named by `ids`, in `ids`' order.

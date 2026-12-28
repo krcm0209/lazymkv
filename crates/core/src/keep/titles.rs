@@ -431,6 +431,7 @@ mod tests {
                         reviews: Vec::new(),
                         in_doubt: Vec::new(),
                         remembered_by: Vec::new(),
+                        called_commentary: Vec::new(),
                     };
                     let answers = Answers::before_choices(&Settings::default());
                     let title = disc.title(0).expect("the title");

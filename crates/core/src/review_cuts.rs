@@ -132,6 +132,9 @@ mod tests {
                 proposed: None,
                 tmdb_diff: None,
                 in_doubt: false,
+                commentary_stays: false,
+                special: false,
+                out_by_rules: false,
             }],
             episode: None,
         }

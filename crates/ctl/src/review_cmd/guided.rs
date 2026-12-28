@@ -9,7 +9,7 @@ use super::episodes::Stop;
 use super::identity::{kind_word, Identified};
 use super::one_line::one_line;
 use super::{
-    Session, CUT_NAME, FILE_IT_AGAIN, FILE_IT_NOW, NOT_A_CHOICE, NO_CHANGE_FILED, NO_PLAIN_LINE,
+    Session, CUT_NAME, FILE_IT_AGAIN, FILE_IT_NOW, NOT_A_CHOICE, NO_CHANGE_FILED, NO_LINE_AGAIN, NO_PLAIN_LINE,
     NO_TITLE_ANSWERED,
 };
 
@@ -101,7 +101,7 @@ impl Session<'_> {
             };
             // A title with a proposal sends the word it was answered with, also one equal to what stands (T44-R7).
             // Only `feature` and `cut` are a proposal: an unknown word from a newer engine is none (`is_proposal`).
-            if word != item.stands || is_proposal(&item) {
+            if (typed && !self.stands(&item, &word)) || is_proposal(&item) {
                 words.push((item.id.clone(), word.clone()));
             } else if typed {
                 self.confirmed.push((item.id.clone(), word.clone()));
@@ -147,9 +147,13 @@ impl Session<'_> {
     }
 
     /// The line that gives `words` again without the questions, in the document's order (`one_line`), after its
-    /// heading; `NO_PLAIN_LINE` when a shell may change them. Said before the guided answers are sent, on a film's
-    /// sheet, a show's and a show's copy hold alike.
+    /// heading; `NO_PLAIN_LINE` when a shell may change them, `NO_LINE_AGAIN` when no line gives the same answers
+    /// (`as_typed`). Said before the guided answers are sent, on a film's sheet, a show's and a show's copy hold alike.
     pub(super) fn print_again(&mut self, words: Vec<(String, String)>) {
+        let Some(words) = self.as_typed(words) else {
+            let _ = writeln!(self.out, "{NO_LINE_AGAIN}");
+            return;
+        };
         match one_line(&self.job, &self.in_document_order(words)) {
             Some(line) => {
                 let _ = writeln!(self.out, "To give these answers again without the questions:");
