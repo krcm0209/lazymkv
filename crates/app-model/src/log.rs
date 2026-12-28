@@ -42,6 +42,19 @@ pub fn crash(place: Option<(&str, u32)>) -> String {
     }
 }
 
+/// The entry for a window that did not open, with GPUI's reason for it. Of the reason only Windows' error code is kept,
+/// `0x` and eight more digits. The rest can hold anything, also a path (Ruling SH-E45).
+pub fn window_failed(reason: &str) -> String {
+    let code = reason.split("0x").skip(1).find_map(|rest| {
+        let digits = rest.bytes().take_while(u8::is_ascii_hexdigit).count();
+        (digits == 8).then(|| &rest[..digits])
+    });
+    match code {
+        Some(code) => format!("window failed: 0x{code}"),
+        None => "window failed".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,6 +108,15 @@ mod tests {
         assert_eq!(crash(Some(("crates/ui/src/page.rs", 7))), "crashed at page.rs:7");
         assert_eq!(crash(Some(("page.rs", 7))), "crashed at page.rs:7");
         assert_eq!(crash(None), "crashed");
+    }
+
+    #[test]
+    fn of_the_reason_for_a_missing_window_only_the_code_is_told() {
+        let far = r"Creating DXGI factory: C:\Users\someone\d3d11.dll is not there (0x887A0004)";
+        assert_eq!(window_failed(far), "window failed: 0x887A0004");
+        for reason in ["", r"no such file: C:\Users\someone\0x12", "at 0x7FF6123456789", "0x887A000", "0x887A000é"] {
+            assert_eq!(window_failed(reason), "window failed", "{reason}");
+        }
     }
 
     #[test]

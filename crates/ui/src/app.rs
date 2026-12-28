@@ -15,7 +15,7 @@ use std::time::Duration;
 use async_channel::{Receiver, Sender};
 use gpui_kit::{AnyWindowHandle, App, AsyncApp, GraphicalEnvironment, QuitMode, Task, WindowingRequest};
 use lazymkv_app_model::colors::look;
-use lazymkv_app_model::log::{AppLog, crash};
+use lazymkv_app_model::log::{AppLog, crash, window_failed};
 use lazymkv_app_model::shell::{Command, Event, Shell};
 use lazymkv_app_model::{kept, words};
 use lazymkv_platform::win::{self, AppInstance, InstanceRefusal, TextSizeWatch, WinHost, WinTray};
@@ -298,7 +298,7 @@ impl Running {
             }
             Happened::Opened(Err(error)) => {
                 let_graphics_go(cx);
-                self.records.line(&format!("window failed: {error}"));
+                self.records.line(&window_failed(&error));
                 self.records.probe.line("window failed");
                 Event::OpenFailed
             }

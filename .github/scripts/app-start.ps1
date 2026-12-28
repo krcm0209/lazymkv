@@ -30,10 +30,10 @@
 #    button is pressed as a screen reader does it. The program must end within 15 s with exit code 0 and have written
 #    `ended`. This press and those in 6 are the only tests of their kind, since GPUI's test window cannot make one.
 #
-# At any time a line `window failed` is a failure, told with the reason from the app's log, and so is a crash in that
-# log. Everything else is only printed: whose window is in front once the app's is open, whether the taskbar took the
-# icon, a picture of the screen and one with the mouse on Close, the memory and the processor time of the 30 s, what UI
-# Automation finds in the bar, and the names of the window's buttons.
+# At any time a line `window failed` is a failure, told with the line of the app's log, where Windows' error code is if
+# there is one, and so is a crash in that log. Everything else is only printed: whose window is in front once the app's
+# is open, whether the taskbar took the icon, a picture of the screen and one with the mouse on Close, the memory and
+# the processor time of the 30 s, what UI Automation finds in the bar, and the names of the window's buttons.
 #
 # In 6 the script moves the real mouse, but only to places where the app's window is the one that is seen. For that it
 # keeps the window above all others meanwhile. It lets go of the mouse's button whatever happens. It presses keys only
@@ -281,8 +281,8 @@ function Wait-Happened([Diagnostics.Process]$Process, [string]$Line, [int]$Secon
         $ended = $Process.HasExited
         $happened = @(Get-Happened)
         if ($happened -contains 'window failed') {
-            # The app writes its log before the probe file, so the reason is there.
-            throw "the window did not open: $(@(Get-Content -LiteralPath $log) -match ' window failed: ')"
+            # The app writes its log before the probe file, so the line is there.
+            throw "the window did not open: $(@(Get-Content -LiteralPath $log) -match ' window failed')"
         }
         if (@($happened -eq $Line).Count -ge $Times) { return }
         if ($ended) { throw "the program ended with code $($Process.ExitCode) before it wrote `"$Line`"" }
