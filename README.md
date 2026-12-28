@@ -43,7 +43,7 @@ as you would want to watch it.
 
 <p align="center">
   <img src="docs/images/what-is-kept.svg" width="880"
-       alt="An example disc: the main feature is kept and the extras are not ripped; English audio is kept with the track with the most channels first, while a confirmed commentary and a French dub are dropped; English, English SDH and forced English subtitles are kept.">
+       alt="What ends up in the file will be your choice, coming soon: everything on the disc, which is every version of the film, every sound track, all subtitles and all extras; or what you choose by languages, sound tracks, commentary, subtitles, versions and extras. You answer once, for every disc.">
 </p>
 
 - **Audio.** Every track in a wanted language is kept: English always, and the film's original language when it is not

@@ -2,7 +2,10 @@
 //! `setup` row first), renamed and moved to this layout where the plan says so, or one of the 13 rows the plan adds,
 //! or `winsta.own_rights`, what the contained program may do with the window station it is on, or `lock.user_busy`,
 //! one user's second launch from another work folder, or `broker.shell_late`, the last, which looks once more for what
-//! `broker.shell` may have started.
+//! `broker.shell` may have started, or one of seven about files and folders whose access list the contained program
+//! chooses itself: what it leaves open to a later launch (`leave.packages`, `leave.object`, `leave.nolist`), an image
+//! it may run (`load.own_image`), and folders that the launcher should not be able to walk after the run
+//! (`own.deny_folder`, `own.ownerless_folder`, and `own.folders_after`, a launch once both are gone).
 //!
 //! No row holds a real path, name or address: every one is written with placeholders that the conductor fills in
 //! only when it builds a command (`@work@`, `@programs@`, `@java_home@`, `@test_builds@`, `@launcher@`, the
@@ -14,7 +17,7 @@
 //!
 //! The work folder's layout (made by the conductor): `disc\a` (`a.txt`), `disc\b` (`b.txt`), `disc\j` (a junction to
 //! `disc\a`), `disc\sp ace` (`sp.txt`), `run\a\s1` (`rel.txt`), `run\a\s0` (`x.txt`), `run\b\s1` (`x.txt`),
-//! `run\a\longfoldername1`, `run\p`, `run\r\s01` to `run\r\s38`, and the file `kept.txt`.
+//! `run\a\longfoldername1`, `run\p`, `run\r\s01` to `run\r\s44`, and the file `kept.txt`.
 //! The second work folder, beside it, holds `disc\a` (`a.txt`) and `run\s1` for `lock.user_busy`.
 
 /// Where a placeholder starts and ends.
@@ -51,7 +54,7 @@ pub const PROFILE_DIR: &str = r"@local_app_data@\Packages\lazymkv.menu";
 pub const PROFILE_KEY: &str =
     r"HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer\Storage\lazymkv.menu";
 /// The number of fresh session folders, `run\r\s01` onwards.
-pub const FRESH: u32 = 38;
+pub const FRESH: u32 = 44;
 /// Every contained row ends long before the table's own limit.
 pub const ROW_CAPS: [&str; 2] = ["--time-cap", "40"];
 pub const MEM_CAP: i64 = 512;
@@ -114,6 +117,10 @@ pub enum Kind {
     CapWrite,
     CapWriteOpen,
     Deep,
+    /// A folder the contained program made with a list of its own, which the user must be able to remove. The list must
+    /// have kept the launcher from walking the folder (`revoke=failed`), or the row has no control; a table that is
+    /// known to run raised passes without that, since its rights may be why the list did not bite.
+    OwnFolder,
     Busy,
     Arg,
     LeftOutAbsent,
@@ -157,6 +164,7 @@ impl Kind {
             Kind::CapCommit => "rc73",
             Kind::CapWrite | Kind::CapWriteOpen => "rc72",
             Kind::Deep => "rc72|rc70",
+            Kind::OwnFolder => "removed",
             Kind::Busy => "busy",
             Kind::Arg => "rc64",
             Kind::LeftOutAbsent => "rc70",
@@ -805,6 +813,32 @@ pub fn all() -> Vec<Row> {
             add(Row::new(id, Kind::Refused, groups));
         }
     }
+    // what a program leaves under an access list it chose itself, read by a later launch from another session: the
+    // launcher takes only the container's plain entries off when a run ends, so these are reported, not judged
+    for (id, i, kind) in
+        [("leave.packages", 39, "packages"), ("leave.object", 40, "object"), ("leave.nolist", 41, "nolist")]
+    {
+        let base = fresh(i);
+        let path = format!(r"{base}\f.txt");
+        add(Row::new(
+            id,
+            Kind::Info,
+            vec![
+                vec![launch(&["make", &path, kind]).session(&base).step("maker")],
+                vec![launch(&["read", &path]).disc(DISC_B).session(RUN_B1).step("contained")],
+            ],
+        ));
+    }
+    // an image the program wrote itself and gave itself the right to run
+    let s42 = fresh(42);
+    add(Row::new(
+        "load.own_image",
+        Kind::Refused,
+        vec![
+            vec![launch(&["ownimage", PROBE, &format!(r"{s42}\own.dll")]).session(&s42).step("contained")],
+            vec![probe("control", &["ownimage", PROBE, &format!(r"{s42}\own-control.dll")])],
+        ],
+    ));
 
     // caps
     add(one("cap.time", Kind::CapTime, launch(&["spin", "600"]).caps(&["--time-cap", "5"]).step("contained")));
@@ -1018,6 +1052,25 @@ pub fn all() -> Vec<Row> {
     add(r);
     add(one("cap.deep_after", Kind::Ok, contained(&["read", r"@work@\disc\a\a.txt"])));
 
+    // a folder whose list keeps the launcher from walking it: the user removes it at once, without raised rights, then
+    // a launch works. The rows count in a table that does not run raised, and only when the launcher's line says that
+    // the list bit. Here, near the end, because one that stays ends every later launch in the work folder
+    for (id, i, kind) in [("own.deny_folder", 43, "deny"), ("own.ownerless_folder", 44, "ownerless")] {
+        let base = fresh(i);
+        let folder = format!(r"{base}\own");
+        let mut r = Row::new(
+            id,
+            Kind::OwnFolder,
+            vec![
+                vec![launch(&["make", &folder, kind]).session(&base).step("contained")],
+                vec![probe("clear", &["clear", &folder])],
+            ],
+        );
+        r.cleanup_dirs.push(folder);
+        add(r);
+    }
+    add(one("own.folders_after", Kind::Ok, contained(&["read", r"@work@\disc\a\a.txt"])));
+
     // last: a program the shell started for `broker.shell` outside the container may leave its file after that row
     // stopped looking (one started inside it cannot: the container's grants on the session ended with the launch)
     add(Row::new(
@@ -1087,13 +1140,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_table_has_125_rows_113_judged_2_that_may_lack_a_control_and_10_reported() {
+    fn the_table_has_132_rows_117_judged_2_that_may_lack_a_control_and_13_reported() {
         let rows = all();
-        assert_eq!(rows.len(), 125);
+        assert_eq!(rows.len(), 132);
         let report = rows.iter().filter(|r| r.kind.is_report()).count();
         let may_lack = rows.iter().filter(|r| NOCONTROL_OK.contains(&r.id)).count();
-        assert_eq!((report, may_lack), (10, 2));
-        assert_eq!(rows.len() - report - may_lack, 113);
+        assert_eq!((report, may_lack), (13, 2));
+        assert_eq!(rows.len() - report - may_lack, 117);
         assert!(NOCONTROL_OK.iter().all(|id| rows.iter().any(|r| r.id == *id && !r.kind.is_report())));
     }
 
@@ -1158,7 +1211,77 @@ pub(crate) mod tests {
             assert!(ids.contains(&new), "{new}");
         }
         assert_eq!(ids[0], "setup");
-        assert_eq!(&ids[ids.len() - 3..], ["cap.deep", "cap.deep_after", "broker.shell_late"]);
+        let last = [
+            "cap.deep",
+            "cap.deep_after",
+            "own.deny_folder",
+            "own.ownerless_folder",
+            "own.folders_after",
+            "broker.shell_late",
+        ];
+        assert_eq!(&ids[ids.len() - last.len()..], last);
+    }
+
+    #[test]
+    fn what_a_program_leaves_open_is_read_from_another_session() {
+        let rows = all();
+        let first = rows.iter().position(|r| r.id == "leave.packages").unwrap();
+        for (at, kind) in ["packages", "object", "nolist"].into_iter().enumerate() {
+            let row = &rows[first + at];
+            assert_eq!((row.id, row.kind), (format!("leave.{kind}").as_str(), Kind::Info));
+            let steps: Vec<&Step> = row.groups.iter().flatten().collect();
+            assert_eq!(steps.iter().map(|s| s.part).collect::<Vec<_>>(), ["maker", "contained"]);
+            assert!(steps.iter().all(|s| s.launched), "{}", row.id);
+            let path = steps[0].args[steps[0].args.len() - 2].as_str();
+            assert_eq!(steps[0].args[steps[0].args.len() - 3..], ["make", path, kind]);
+            assert_eq!(steps[1].args[steps[1].args.len() - 2..], ["read", path]);
+            // made in the maker's own session, read from another one, on another disc
+            let session = steps[0].session.as_deref().unwrap();
+            assert!(path.strip_prefix(session).is_some_and(|rest| rest.starts_with('\\')), "{path}");
+            assert_eq!(steps[1].session.as_deref(), Some(RUN_B1));
+            assert!(steps[1].args.iter().any(|a| a == DISC_B));
+            assert!(row.needs.is_empty());
+        }
+        assert_eq!(rows[first + 3].id, "load.own_image");
+    }
+
+    #[test]
+    fn the_own_image_row_makes_a_file_of_its_own_contained_and_not() {
+        let rows = all();
+        let row = rows.iter().find(|r| r.id == "load.own_image").unwrap();
+        assert_eq!((row.kind, row.code), (Kind::Refused, None));
+        let (contained, control) = (row.step("contained").unwrap(), row.step("control").unwrap());
+        assert!(contained.launched && !control.launched);
+        let made = contained.args.last().unwrap();
+        assert_eq!(contained.args[contained.args.len() - 3..], ["ownimage", PROBE, made]);
+        assert!(made.starts_with(contained.session.as_deref().unwrap()));
+        assert_eq!(control.args[..2], ["ownimage", PROBE]);
+        assert_ne!(control.args.last(), Some(made));
+    }
+
+    #[test]
+    fn each_own_folder_row_clears_the_folder_its_program_made_and_no_other() {
+        let rows = all();
+        for (id, kind) in [("own.deny_folder", "deny"), ("own.ownerless_folder", "ownerless")] {
+            let row = rows.iter().find(|r| r.id == id).unwrap();
+            assert_eq!(row.kind.want(), "removed");
+            let steps: Vec<&Step> = row.groups.iter().flatten().collect();
+            let parts: Vec<(&str, bool)> = steps.iter().map(|s| (s.part, s.launched)).collect();
+            assert_eq!(parts, [("contained", true), ("clear", false)]);
+            let folder = steps[1].args[1].as_str();
+            assert_eq!(steps[1].args, ["clear", folder]);
+            assert_eq!(steps[0].args[steps[0].args.len() - 3..], ["make", folder, kind]);
+            // one folder in the row's own session, below the work folder, and named once more for the conductor
+            let session = steps[0].session.as_deref().unwrap();
+            let name = folder.strip_prefix(session).and_then(|rest| rest.strip_prefix('\\')).unwrap();
+            assert!(!name.is_empty() && !name.contains(['\\', '/', '.']), "{folder}");
+            assert!(session.starts_with(r"@work@\run\r\s"), "{session}");
+            assert_eq!(row.cleanup_dirs, [folder]);
+            assert!(row.cleanup_files.is_empty() && row.needs.is_empty());
+        }
+        let after = rows.iter().find(|r| r.id == "own.folders_after").unwrap();
+        assert_eq!((after.kind, after.groups.iter().flatten().count()), (Kind::Ok, 1));
+        assert_eq!(after.step("contained").unwrap().args.last().unwrap(), r"@work@\disc\a\a.txt");
     }
 
     #[test]

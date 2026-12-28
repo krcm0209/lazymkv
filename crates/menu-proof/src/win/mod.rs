@@ -2,10 +2,10 @@
 //! through a pointer a call returned) and carries a `// SAFETY:` line; a handle is owned, and closes on drop, from the
 //! moment a call returns it.
 //!
-//! One file an area: the files (`files`), the process's own token, environment, handles and policies (`token`),
-//! memory (`mem`), other processes (`proc`), the registry (`reg`), windows, the screen, the station and the clipboard
-//! (`ui`), sockets, names, RPC and pipes (`net`) and the two COM brokers (`com`). The table's own calls are in `table`
-//! and `station`.
+//! One file an area: the files and their access lists (`files`), the process's own token, environment, handles and
+//! policies (`token`), memory (`mem`), other processes (`proc`), the registry (`reg`), windows, the screen, the station
+//! and the clipboard (`ui`), sockets, names, RPC and pipes (`net`) and the two COM brokers (`com`). The table's own
+//! calls are in `table` and `station`.
 
 use std::io::Write;
 
@@ -38,7 +38,10 @@ pub(crate) fn run(command: Command) -> Report {
         Command::Fill { path, mb, hold } => files::fill(&path, mb, hold),
         Command::Hardlink { src, dst } => files::hardlink(&src, &dst),
         Command::Mkdeep { dir, levels } => files::mkdeep(&dir, levels),
+        Command::Make { path, kind } => files::make(&path, kind),
         Command::Loadlib(p) => files::loadlib(&p),
+        Command::Ownimage { from, path } => files::ownimage(&from, &path),
+        Command::Clear(p) => files::clear(&p),
         Command::Wdac(p) => files::wdac(&p),
         Command::Open(p) => files::open(&p),
         Command::Extend { path, mb } => files::space(&path, mb, false),
