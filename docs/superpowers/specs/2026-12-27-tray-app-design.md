@@ -265,7 +265,7 @@ A disc put in during the set-up is not copied. The engine has to learn this. Tod
 
 MakeMKV has five messages about its key, and lazymkv treats all five as a stop. Which of them a fresh install prints, and what each means, was never recorded. This is looked up and recorded before pull request 4 writes its words, since a trial that still runs must not read as "run out".
 
-lazymkv never types a key into MakeMKV. The app starts MakeMKV's window itself, outside any Job Object, so that it stays open when the app ends. Whether MakeMKV's installer may be started from here is a later question (D17). "How to get it" for Java opens a page in the documents. Which Java it names waits for the check of the menu runtime's step 3.
+lazymkv never types a key into MakeMKV. The app starts MakeMKV's window itself, outside any Job Object, so that it stays open when the app ends. Whether MakeMKV's installer may be started from here is a later question (D17). "How to get it" for Java opens a page in the documents. It names Eclipse Temurin 8 (64-bit), which passed the check of the menu runtime's step 3 (`docs/menu-agent/agent-harness.md`, point 9 of "Before you turn it on").
 
 ### 9.4 Step 2: folders
 
