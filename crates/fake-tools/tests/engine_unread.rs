@@ -28,11 +28,6 @@ const SECOND: &str = "standin-second";
 /// The titles both discs' plans want, in plan order: episode 1, episodes 2 and 3, and episode 4 of the first disc.
 const KEYS: [&str; 3] = ["t00-00801", "t01-00802", "t02-00803"];
 
-/// The number of the answer for the `disc:0` rip of `KEYS[1]` in the stand-in makemkvcon's scenario (`wait_taken`).
-const SECOND_TITLES_RIP: &str = "4";
-/// The number of the answer for the `disc:1` rip of `KEYS[0]`.
-const SECOND_DISCS_RIP: &str = "6";
-
 /// Sentence 1 for the first disc's first title.
 const T00_UNREAD: &str = "title 0 (season 1 episode 1, 44 min) could not be read";
 /// The end of sentence 2.
@@ -116,6 +111,16 @@ fn change_answer(h: &Harness, file: &str, needles: &[&str], change: impl FnOnce(
     let answer = answers.find(|answer| answer["args_contain"] == json!(needles));
     change(answer.unwrap_or_else(|| panic!("no answer for {needles:?} in {file}")));
     put(&path, &serde_json::to_vec(&scenario).unwrap());
+}
+
+/// The number by which `wait_taken` knows the answer of the stand-in makemkvcon's scenario whose needles are `needles`:
+/// its position in the file.
+fn answer_number(h: &Harness, needles: &[&str]) -> String {
+    let path = h.tools().join("makemkvcon64.json");
+    let scenario: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let mut answers = scenario["responses"].as_array().unwrap().iter();
+    let position = answers.position(|answer| answer["args_contain"] == json!(needles));
+    position.unwrap_or_else(|| panic!("no answer for {needles:?}")).to_string()
 }
 
 /// Writes `bytes` to a file beside `path` that is then renamed over it. The engine may be running, and a stand-in that
@@ -613,7 +618,7 @@ fn a_retry_behind_the_second_disc(h: &Harness) -> (String, String, Client) {
     let id = run_job(h, "tok0", DISC);
     assert_eq!(h.record(&id).state, unread());
     h.insert("tok1", SECOND);
-    wait_taken(h, SECOND_DISCS_RIP);
+    wait_taken(h, &answer_number(h, &["mkv", "disc:1", KEYS[0]]));
     let mut c = Client::open(h);
     c.snapshot();
     c.ok("retry", json!({"job": id}));
@@ -684,7 +689,7 @@ fn silent_in_the_second_rip(h: &Harness) -> String {
     hold_without_watchdogs(h);
     spoil(h.tools(), &[(KEYS[0], Bad::Fails), (KEYS[1], Bad::Silent)]);
     h.insert("tok0", DISC);
-    wait_taken(h, SECOND_TITLES_RIP);
+    wait_taken(h, &answer_number(h, &["mkv", "disc:0", KEYS[1]]));
     spoil(h.tools(), &[(KEYS[0], Bad::Fails)]);
     let id = job_of(h, DISC);
     assert_eq!(h.record(&id).titles[0].read_failures, 1);

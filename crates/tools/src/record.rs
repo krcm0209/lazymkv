@@ -120,7 +120,8 @@ pub struct Limits {
 
 impl Limits {
     /// The limits of design part 5.3: 120 s for a header call, the settings' scan and exit-wait minutes, 10 s
-    /// after a kill, and the settings' stall seconds and read error rate. Def: T11. Use: T13, T14, T23.
+    /// after a kill, the settings' stall seconds and read error rate, and the settings' read error limit minutes
+    /// (PU5-R13). Def: T11. Use: T13, T14, T23.
     pub fn from_settings(settings: &Settings) -> Limits {
         Limits {
             header: Duration::from_secs(120),

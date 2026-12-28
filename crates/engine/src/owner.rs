@@ -1359,7 +1359,8 @@ struct Job {
     settings: Settings,
     /// Bumped when the engine stops the job's running step, so its result is dropped (R-A7).
     generation: u64,
-    /// The drive holding the job's disc, None while it is out.
+    /// The drive holding the job's disc, None while it is out. It is also None from a successful eject that ends in
+    /// Failed until the drive reports the disc again (PU5-R12).
     disc: Option<String>,
     lookups: Arc<Mutex<LookupBook>>,
     /// The record edits the job's last step posted, held for the write of the transition they came with: the next

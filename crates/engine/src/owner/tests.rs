@@ -1118,6 +1118,54 @@ fn a_retry_between_the_eject_and_the_drives_removal_is_refused() {
     }
 }
 
+/// PU5-R12 and PU5-R14: a job whose scan failed on a read error waits for its disc like one that cannot read a title.
+/// With the disc out, `retry` is refused, and the disc put in again scans under the same job.
+#[test]
+fn a_retry_of_an_unscanned_disc_that_is_out_is_refused() {
+    let class = FailureClass::MediaReadError;
+    let script = vec![("RunScan", ok(Event::ScanFailed { failure: failure(class) })), ("RunScan", StepScript::Hang)];
+    let h = Harness::new_scripted(script, json!({}));
+    h.insert("tok0", "disc-a");
+    let a = id_of(&h, "disc-a");
+    h.wait("Failed", |h| reached(h, &a, "Failed"));
+    h.settle();
+    let failed = State::Failed { class, from: Box::new(State::Fingerprinted) };
+    assert_eq!(h.record(&a).state, failed);
+    h.remove("tok0");
+    h.wait("tok0 emptied", |h| h.drives_json()["drives"]["tok0"]["fingerprint"].is_null());
+    h.settle();
+    let lines = h.transitions(&a).len();
+    let reply = request(&h, "retry", json!({"job": a}));
+    assert_eq!(reply["type"], json!("error"), "{reply}");
+    assert!(reply.to_string().contains(&waits_for_its_disc(&a)), "{reply}");
+    assert_eq!((h.record(&a).state, h.transitions(&a).len()), (failed, lines));
+    h.insert("tok0", "disc-a");
+    h.wait("the scan again", |h| h.steps().calls() == ["RunScan", "RunScan"]);
+    assert_eq!(line_of(&h, &a, &Event::MediaArrived).new, State::Fingerprinted);
+    assert_eq!(h.job_ids(), [a]);
+}
+
+/// PU5-R12: a slot-loading drive may report no removal after an eject, only the arrival of the disc put in again. The
+/// job, which took the disc as out at its eject, goes on with it.
+#[test]
+fn an_arrival_without_a_removal_after_the_eject_resumes_the_job() {
+    let mut script = disc_phase();
+    script[3] = ("RipTitle", ok(Event::TitleUnreadable));
+    script[4] = ("RipTitle", ok(Event::DiscUnfinished));
+    script.push(("RipTitle", StepScript::Hang));
+    let h = Harness::new_scripted(script, json!({}));
+    h.insert("tok0", "disc-a");
+    let a = id_of(&h, "disc-a");
+    h.wait("Failed", |h| reached(h, &a, "Failed"));
+    h.settle();
+    h.insert("tok0", "disc-a");
+    h.wait("the rip again", |h| h.transitions(&a).last().unwrap().event == Some(Event::MediaArrived));
+    h.settle();
+    assert_eq!(h.record(&a).state, State::Ripping);
+    assert_eq!(h.steps().calls().last().map(String::as_str), Some("RipTitle"));
+    assert_eq!(h.job_ids(), [a]);
+}
+
 /// The hold after the copy: the job's transition HoldForReview from Ejected after the copy.
 fn the_hold(h: &Harness, id: &str) -> Transition {
     let lines = h.transitions(id);

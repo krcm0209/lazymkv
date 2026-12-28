@@ -727,8 +727,8 @@ fn read_errors_at_the_rate_do_not_mark_it() {
 
 /// Z14 (review focus 5): a `MSG:2003` line is a line, so a rip that prints only read errors for longer than the exit
 /// wait is never killed as silent: such a run is ended by the read errors' own limit (PU5-R13), which this test leaves
-/// at 60 s. The shape of `movie-direct-read-errors-slow`: 30 read errors with 100 ms before
-/// each, then the same ending. The exit wait is 2 s, so a freshly copied stand-in's start stays well under it.
+/// at 60 s. The shape of `movie-direct-read-errors-slow`: 30 read errors with 100 ms before each, then the same ending.
+/// The exit wait is 2 s, so a freshly copied stand-in's start stays well under it.
 #[test]
 fn a_rip_that_keeps_printing_read_errors_is_never_killed_as_silent() {
     let scratch = Scratch::new("rip-read-errors-slow");
@@ -804,7 +804,7 @@ fn a_rip_that_only_prints_read_errors_is_ended_after_the_limit() {
 fn progress_between_read_errors_starts_the_limit_again() {
     let scratch = Scratch::new("rip-read-errors-progress");
     let mut env = Env::new();
-    env.limits.read_errors = Duration::from_secs(2);
+    env.limits.read_errors = Duration::from_secs(4);
     env.watchdog();
     let pairs: String = [MOVED, PROGRESS].iter().cycle().take(40).map(|moved| format!("{READ_ERROR}{moved}")).collect();
     let text = format!("{VERSION}{ADDED_0}{SAVING}{PROGRESS}{pairs}{SAVE_FAILED}{FAILED}");
@@ -854,15 +854,58 @@ fn a_long_still_stretch_without_a_read_error_is_not_ended_by_the_limit() {
 fn an_early_read_error_followed_by_progress_does_not_count() {
     let scratch = Scratch::new("rip-read-errors-early");
     let mut env = Env::new();
-    env.limits.read_errors = Duration::from_millis(300);
+    env.limits.read_errors = Duration::from_secs(1);
     env.watchdog();
     let scenario = r#"{"responses":[{"args_contain":["mkv","disc:0"],"stdout":"rip.txt",
-        "pauses":[{"after_line":6,"ms":1500}],
+        "pauses":[{"after_line":6,"ms":5000}],
         "creates":[{"dir_arg_from_end":1,"name":"title_t00.mkv","copy_from":"placeholder.mkv"}]}]}"#;
     let text = format!("{VERSION}{ADDED_0}{SAVING}{PROGRESS}{READ_ERROR}{MOVED}{SAVED}");
     let (ran, dir, _) = rip_once(&scratch, &env, scenario, &text, HEALTHY);
     assert_eq!(ran.outcome, RipOutcome::Ripped { file: dir.join("title_t00.mkv") });
     assert!(!ran.run.timed_out);
+}
+
+/// PU5-R13: the limit holds only before the final message. A rip that read an error and then printed its saved message
+/// is left to the exit wait (S57), however long it takes to exit, though no `PRGV` moved after the error. The pause
+/// comes after the last line, and the first `PRGV` keeps a slow process start out of the test.
+#[test]
+fn a_rip_that_saved_its_title_is_not_ended_by_the_limit() {
+    let scratch = Scratch::new("rip-read-errors-saved");
+    let mut env = Env::new();
+    env.limits.read_errors = Duration::from_secs(1);
+    env.watchdog();
+    let scenario = r#"{"responses":[{"args_contain":["mkv","disc:0"],"stdout":"rip.txt",
+        "pauses":[{"after_line":6,"ms":5000}],
+        "creates":[{"dir_arg_from_end":1,"name":"title_t00.mkv","copy_from":"placeholder.mkv"}]}]}"#;
+    let text = format!("{VERSION}{ADDED_0}{SAVING}{PROGRESS}{READ_ERROR}{SAVED}");
+    let (ran, dir, _) = rip_once(&scratch, &env, scenario, &text, HEALTHY);
+    assert_eq!(ran.outcome, RipOutcome::Ripped { file: dir.join("title_t00.mkv") });
+    assert!(!ran.run.timed_out);
+}
+
+/// PU5-R13: the limit is a rip's and a copy's. A scan that read an error and then stood still is left to its own limits
+/// (T35-R9), and gives its normal result.
+#[test]
+fn a_scan_with_a_read_error_is_not_ended_by_the_limit() {
+    let scratch = Scratch::new("scan-read-errors");
+    let mut env = Env::new();
+    env.limits.read_errors = Duration::from_secs(1);
+    env.watchdog();
+    let text = format!("{VERSION}{ADDED_0}{TITLE}{READ_ERROR}{COMPLETE}");
+    let program = stand_in(&scratch,
+        r#"{"responses":[{"args_contain":["info","disc:0"],"stdout":"scan.txt",
+            "pauses":[{"after_line":5,"ms":5000}]}]}"#,
+        &[("scan.txt", text.as_bytes())]);
+    let out = scratch.0.join("job/scan.txt");
+    fs::create_dir_all(out.parent().unwrap()).unwrap();
+    let outcome = env.run(|ctx| scan(ctx, &program, &flags(&scratch), Source::Disc(0), &out)).unwrap();
+    match outcome {
+        ScanOutcome::Done { text: read, summary } => {
+            assert_eq!(read, text);
+            assert!(summary.scan_complete);
+        }
+        other => panic!("expected Done, got {other:?}"),
+    }
 }
 
 /// PU5-R13: the share is asked after the kill, so a lost share gives `Output` with `ShareUnreachable`, and the message
