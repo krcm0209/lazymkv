@@ -2,7 +2,7 @@
 //! Two codes are one language when they share a code after `norm_lang`, when both are codes of the film's own
 //! language, or when both are English.
 
-use super::{Answers, Language, SoundLanguages};
+use super::{Answers, FirstSubtitles, Language, SoundLanguages, SubtitleLanguages};
 use crate::lang::{is_english, is_no_language, norm_lang, Wanted};
 
 /// The codes of one language, each as `canonical` gives it.
@@ -18,9 +18,10 @@ pub struct Languages {
 enum Kept {
     /// The languages of a list, the first one first.
     Listed(Vec<Group>),
-    /// Every language. `leading` are the first language and then the film's own, one entry when they are the same,
-    /// without one that nobody knows.
-    Every { leading: Vec<Group> },
+    /// Every language. `leading` take the first places: for sound the first language and then the film's own, one
+    /// entry when they are the same; for subtitles the first language alone. One that nobody knows is left out. `own`
+    /// is the film's own language, whose several codes are one language whether or not it leads.
+    Every { leading: Vec<Group>, own: Option<Group> },
 }
 
 impl Languages {
@@ -28,24 +29,30 @@ impl Languages {
     /// language kept the film's own comes second, so that no dub plays before the film's own sound only because of its
     /// place on the disc (KP1-E21).
     pub fn of_sound(answers: &Answers, work: &Wanted) -> Languages {
-        let own: Option<Group> = own_language(work).map(|codes| codes.iter().map(|code| canonical(code)).collect());
+        let own = own_group(work);
         let first = group_of_language(&answers.first_language, own.as_ref());
         let kept = match &answers.sound_languages {
             SoundLanguages::Every => {
-                let own = own.filter(|own| Some(own) != first.as_ref());
-                Kept::Every { leading: first.into_iter().chain(own).collect() }
+                let second = own.clone().filter(|own| Some(own) != first.as_ref());
+                Kept::Every { leading: first.into_iter().chain(second).collect(), own }
             }
-            SoundLanguages::List(list) => {
-                let mut groups: Vec<Group> = Vec::new();
-                for group in list.iter().filter_map(|language| group_of_language(language, own.as_ref())) {
-                    if !groups.contains(&group) {
-                        groups.push(group);
-                    }
-                }
-                // A stable sort: the first language moves to the front and the list keeps its order.
-                groups.sort_by_key(|group| Some(group) != first.as_ref());
-                Kept::Listed(groups)
-            }
+            SoundLanguages::List(list) => listed(list, own.as_ref(), first.as_ref()),
+        };
+        Languages { kept }
+    }
+
+    /// The subtitle languages of one work, the one of the first subtitles first. With every language kept only that
+    /// one leads and the others follow the disc, also the film's own (the design's part 9.2, KP2-E2).
+    pub fn of_subtitles(answers: &Answers, work: &Wanted) -> Languages {
+        let own = own_group(work);
+        let first = match &answers.first_subtitles {
+            FirstSubtitles::None => None,
+            FirstSubtitles::Language(language) => group_of_language(language, own.as_ref()),
+        };
+        let kept = match &answers.subtitle_languages {
+            SubtitleLanguages::Every => Kept::Every { leading: first.into_iter().collect(), own },
+            SubtitleLanguages::None => Kept::Listed(Vec::new()),
+            SubtitleLanguages::List(list) => listed(list, own.as_ref(), first.as_ref()),
         };
         Languages { kept }
     }
@@ -62,9 +69,9 @@ impl Languages {
     }
 
     /// `code`'s place among the languages, 0 for the first; None for a language that is not kept. A list orders its
-    /// languages itself. When every language is kept, the first language and the film's own have the first places, also
-    /// where the disc has neither; the others follow in the order of `disc`, the codes of the disc's tracks in disc
-    /// order, and one that `disc` does not list stands after those it does.
+    /// languages itself. When every language is kept, the leading ones have the first places, also where the disc has
+    /// none of them; the others follow in the order of `disc`, the codes of the disc's tracks in disc order, and one
+    /// that `disc` does not list stands after those it does.
     pub fn place(&self, code: &str, disc: &[&str]) -> Option<usize> {
         if !self.contains(code) {
             return None;
@@ -72,15 +79,15 @@ impl Languages {
         let wanted = canonical(code);
         match &self.kept {
             Kept::Listed(groups) => groups.iter().position(|group| group.contains(&wanted)),
-            Kept::Every { leading } => {
-                let led = |code: &String| leading.iter().position(|group| group.contains(code));
+            Kept::Every { leading, own } => {
+                let led = |group: &Group| leading.iter().position(|leader| leader == group);
+                let wanted = group_of(wanted, own.as_ref());
                 if let Some(place) = led(&wanted) {
                     return Some(place);
                 }
-                // The film's own language, the only one of several codes, leads whenever it is known.
-                let mut others: Vec<String> = Vec::new();
+                let mut others: Vec<Group> = Vec::new();
                 for listed in disc.iter().filter(|code| !is_no_language(Some(code))) {
-                    let listed = canonical(listed);
+                    let listed = group_of(canonical(listed), own.as_ref());
                     if led(&listed).is_none() && !others.contains(&listed) {
                         others.push(listed);
                     }
@@ -90,6 +97,31 @@ impl Languages {
             }
         }
     }
+}
+
+impl Language {
+    /// Whether a track with this code is in this language of an answer; the film's own stands for `own_language`.
+    pub fn covers(&self, code: &str, work: &Wanted) -> bool {
+        group_of_language(self, own_group(work).as_ref()).is_some_and(|group| group.contains(&canonical(code)))
+    }
+}
+
+/// The languages of a list in its order, each once, with `first` moved to the front when the list holds it.
+fn listed(list: &[Language], own: Option<&Group>, first: Option<&Group>) -> Kept {
+    let mut groups: Vec<Group> = Vec::new();
+    for group in list.iter().filter_map(|language| group_of_language(language, own)) {
+        if !groups.contains(&group) {
+            groups.push(group);
+        }
+    }
+    // A stable sort: the first language moves to the front and the list keeps its order.
+    groups.sort_by_key(|group| Some(group) != first);
+    Kept::Listed(groups)
+}
+
+/// The film's own language as a group.
+fn own_group(work: &Wanted) -> Option<Group> {
+    own_language(work).map(|codes| codes.iter().map(|code| canonical(code)).collect())
 }
 
 /// The codes of the film's own language, spelled as `Wanted.original` has them and not as `canonical` gives them;
@@ -131,7 +163,7 @@ fn group_of_language(language: &Language, own: Option<&Group>) -> Option<Group> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keep::{Answers, Language, SoundLanguages};
+    use crate::keep::{Answers, FirstSubtitles, Language, SoundLanguages, SubtitleLanguages};
     use crate::lang::{wanted_languages, B_TO_T, ISO639};
     use crate::settings::Settings;
 
@@ -261,6 +293,60 @@ mod tests {
         let chinese = sound(SoundLanguages::Every, code("eng"), Some("cn"));
         let disc = ["fra", "eng", "yue", "chi"];
         assert_eq!(["eng", "yue", "chi", "fra"].map(|three| chinese.place(three, &disc)), [0, 1, 1, 2].map(Some));
+    }
+
+    fn subtitles(list: SubtitleLanguages, first: FirstSubtitles, original: Option<&str>) -> Languages {
+        let answers = Answers {
+            subtitle_languages: list,
+            first_subtitles: first,
+            ..Answers::before_choices(&Settings::default())
+        };
+        Languages::of_subtitles(&answers, &wanted_languages(original))
+    }
+
+    #[test]
+    fn the_default_subtitle_s_language_stands_first() {
+        let list = SubtitleLanguages::List(vec![code("eng"), code("deu")]);
+        let kept = subtitles(list, FirstSubtitles::Language(code("deu")), Some("es"));
+        assert_eq!(["deu", "eng", "fra"].map(|three| kept.place(three, &[])), [Some(0), Some(1), None]);
+    }
+
+    #[test]
+    fn today_s_subtitles_are_english() {
+        let today = Answers::before_choices(&Settings::default());
+        let kept = Languages::of_subtitles(&today, &wanted_languages(Some("es")));
+        assert_eq!(kept.place("EN", &[]), Some(0));
+        assert_eq!(kept.place("spa", &[]), None);
+        let none = subtitles(SubtitleLanguages::None, today.first_subtitles.clone(), Some("es"));
+        assert!(!none.contains("eng"));
+        assert_eq!(none.place("eng", &["eng"]), None);
+    }
+
+    #[test]
+    fn every_subtitle_language_follows_the_first_one_in_the_disc_s_order() {
+        let disc = ["fra", "eng", "spa", "deu"];
+        let places = |first| {
+            let kept = subtitles(SubtitleLanguages::Every, first, Some("es"));
+            disc.map(|three| kept.place(three, &disc).unwrap())
+        };
+        // The film's own language does not lead (ruling KP2-E2).
+        assert_eq!(places(FirstSubtitles::Language(code("deu"))), [1, 2, 3, 0]);
+        assert_eq!(places(FirstSubtitles::None), [0, 1, 2, 3]);
+        // Every code of the film's own language is still one language.
+        let chinese = subtitles(SubtitleLanguages::Every, FirstSubtitles::Language(code("eng")), Some("cn"));
+        let disc = ["yue", "fra", "chi", "eng"];
+        assert_eq!(disc.map(|three| chinese.place(three, &disc)), [1, 2, 1, 0].map(Some));
+    }
+
+    #[test]
+    fn own_covers_the_film_s_language() {
+        let covers = |three, original| Language::Own.covers(three, &wanted_languages(original));
+        assert!(covers("spa", Some("es")));
+        assert!(!covers("eng", Some("es")));
+        assert!(covers("eng", Some("en")));
+        for three in ["eng", "spa", "und"] {
+            assert!(!covers(three, None), "{three}");
+        }
     }
 
     #[test]
