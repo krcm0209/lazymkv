@@ -116,6 +116,7 @@ mod tests {
             staged_path: None,
             missing_from_copy: false,
             not_extracted: false,
+            sound_not_listed: false,
             final_path: None,
             role: stands.to_string(),
             items: vec![Item {

@@ -70,7 +70,8 @@ const NUMBER_NAME: &str =
 const NO_PLAIN_LINE: &str = "These answers hold characters a shell may change, so no line to repeat them is printed.";
 /// Said in its place when no line gives the same answers again (`Session::as_typed`; the what-to-keep design, plan 3,
 /// Task 7).
-const NO_LINE_AGAIN: &str = "A line to repeat these answers would change more tracks than you did, so none is printed.";
+const NO_LINE_AGAIN: &str = "These answers cannot be given again in one line: it would also change tracks that you \
+     left as they were.";
 /// What is left unanswered when the titles stand as they are and two wanted titles share a final path (ruling
 /// T34-E30).
 const TITLES_UNANSWERED: &str = "which title is the film";

@@ -960,6 +960,42 @@ fn write_held_for_a_commentary(h: &Harness, id: &str, own: &serde_json::Value) {
     }
 }
 
+/// KP3-E20: the user calls the one listed sound track a commentary, and the title has another one in a language not
+/// chosen. The approval is taken, the decision made again has a reason that nobody approved, and the job waits again.
+#[test]
+fn a_movie_whose_own_sound_is_in_another_language_waits_again() {
+    use lazymkv_core::remembered::{AudioOverride, AudioTrackOverride};
+    use lazymkv_core::tracks::audio::AudioDrop;
+    let again = Event::DecisionDone {
+        disposition: lazymkv_core::decision::Disposition::NeedsReview,
+        reasons: vec![ReviewReason::NoWantedAudio],
+        has_path: true,
+    };
+    let h = Harness::new_scripted(vec![("Decide", ok(again))], json!({}));
+    let own: serde_json::Value =
+        serde_json::from_slice(&fs::read(h.data().join("settings.json")).unwrap()).unwrap();
+    write_held_for_a_commentary(&h, "a-1", &own);
+    let mut record = h.record("a-1");
+    let audio = &mut record.titles[0].decision.as_mut().unwrap().audio;
+    audio.kept.retain(|track| track.stream == 1);
+    audio.dropped = vec![(2, AudioDrop::UnwantedLanguage)];
+    fs::write(h.job_dir("a-1").join("state.json"), serde_json::to_string(&record).unwrap()).unwrap();
+    h.restart();
+    let overrides = Overrides {
+        audio: vec![AudioTrackOverride { title: 0, stream: 1, action: AudioOverride::Commentary }],
+        ..Overrides::default()
+    };
+    let answer = request(&h, "review_action", json!({"job": "a-1", "action": "approve", "overrides": overrides}));
+    assert_eq!(answer["type"], json!("ok"), "{answer}");
+    let decided_again = |h: &Harness| {
+        let lines = h.transitions("a-1").into_iter();
+        lines.filter(|line| matches!(line.event, Some(Event::DecisionDone { .. }))).map(|line| line.new).next()
+    };
+    h.wait("the decision made again", |h| decided_again(h).is_some());
+    assert_eq!(decided_again(&h), Some(State::NeedsReview { held: Held::DispositionGate }));
+    assert_eq!(h.steps().calls(), ["Decide"]);
+}
+
 /// KP3-R9 and KP3-R13: an approval without an answer of a job that a question holds is recorded, with the track that
 /// was asked about, before the job goes on. A job from before the questions on what to keep, whose own settings.json
 /// has no answers to them, records nothing.
@@ -1038,8 +1074,8 @@ fn a_title_is_not_approved_without_sound() {
     };
     let keep = || AudioOverride::Keep { order: Some(0), default: true };
     let both = answers(&[(1, AudioOverride::Drop), (2, AudioOverride::Drop)]);
-    let refused = "title t00-00801 would have no sound. Keep at least one of its sound tracks, or say that the title \
-                   is not wanted.";
+    // The movie has one title, so to call it not wanted is no way out (KP3-E19).
+    let refused = "title t00-00801 would have no sound. Keep at least one of its sound tracks.";
     for (id, more) in [
         ("a-1", json!({"overrides": both})),
         ("a-1", json!({"overrides": answers(&[(1, AudioOverride::Drop), (2, AudioOverride::Commentary)])})),

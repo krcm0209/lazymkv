@@ -322,6 +322,11 @@ pub struct DocTitle {
     /// role (T36-R21, T36-E21, sentences 14 and 23). Not written when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub not_extracted: bool,
+    /// The title has a sound track that was left out for its language and that the sheet does not list, since the title
+    /// is not held for no_wanted_audio: answers that leave every listed sound track out are taken (`check_sound`). Only
+    /// for a job with the answers on what to keep. Not written when false. The what-to-keep design, plan 3, KP3-E20.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sound_not_listed: bool,
     /// The decision's final path as it stands.
     pub final_path: Option<String>,
     /// The role as it stands, in the answers' own words: `not_wanted`, `episode`, `cut <name>` for a feature with an
@@ -598,6 +603,15 @@ const NO_WANTED_AUDIO: &str = "no audio track is in a language you want, and non
 /// no_wanted_audio where a special sound track is kept (the what-to-keep design, plan 3, Task 7).
 const ONLY_SPECIAL_AUDIO: &str = "the only sound in your languages is a commentary or another special track, not the \
      movie's own sound.";
+/// The same where the one kept track in a chosen language is only suspected of being a commentary (KP3-E18).
+const MAY_BE_COMMENTARY: &str = "the only sound in your languages may be a commentary, not the movie's own sound.";
+/// The same where a track without a language is kept, beside one in another language that is left out (KP3-E18).
+const ONE_WITHOUT_LANGUAGE: &str = "no audio track is in a language you want. One track has no language on the disc \
+     and is kept, since it may be the right one.";
+const SOME_WITHOUT_LANGUAGE: &str = "no audio track is in a language you want. Some tracks have no language on the \
+     disc and are kept, since one of them may be the right one.";
+/// The same where a track in a chosen language, or one without a language, was left out for more than its language.
+const NONE_KEPT: &str = "no audio track in a language you want is kept.";
 /// The same where the disc's menu names the only track, and lazymkv did not leave it out for that (`missing_sound`).
 const MENU_SAYS_COMMENTARY: &str = "the disc's menu calls the only sound in your languages a commentary, so it may not \
      be the movie's own sound.";
@@ -676,10 +690,18 @@ pub fn tracks_after_copy(job: &str) -> String {
     format!("job {job} is held after its copy: its tracks are answered once its titles are extracted")
 }
 
-/// The refusal of an approval that would file the title `key` without sound (KC-9).
-fn no_sound(key: &str) -> String {
+/// The refusal of an approval that would file the title `key` without sound (KC-9). That the title is not wanted is a
+/// way out only while another title of the sheet would still be filed (`others`; KP3-E19).
+fn no_sound(key: &str, others: bool) -> String {
+    let or_else = if others { ", or say that the title is not wanted" } else { "" };
+    format!("title {key} would have no sound. Keep at least one of its sound tracks{or_else}.")
+}
+
+/// The same where a kept special track is what the title would have (KP3-E19). The word is `AUDIO_CHOICES`'s.
+fn only_special_sound(key: &str) -> String {
     format!(
-        "title {key} would have no sound. Keep at least one of its sound tracks, or say that the title is not wanted."
+        "title {key} would have only a commentary or another special track, not the movie's own sound. Answer \"keep\" \
+         on that track to use it all the same, or keep another one."
     )
 }
 
@@ -883,10 +905,14 @@ fn described(kind: DescriptionKind) -> &'static str {
     }
 }
 
+/// The verdict on a track that the rules left out at an earlier rip of this disc, which no answer named.
+const DROPPED_AT_THE_LAST_RIP: &str = "dropped: decided so at the last rip of this disc";
+
 /// Why an audio track was dropped, in words; None for a drop the owner cannot overrule, which is never an item
 /// (ruling T32-R2). A drop for its language is one the owner can overrule when the title is held for
-/// no_wanted_audio (`no_wanted`; ruling T32-E25), since every track of such a title is dropped so.
-fn audio_drop(why: &AudioDrop, no_wanted: bool) -> Option<String> {
+/// no_wanted_audio (`no_wanted`; ruling T32-E25), since every track of such a title is dropped so. A remembered drop
+/// is the user's answer unless the rules made it (`by_rules`, `Item.out_by_rules`).
+fn audio_drop(why: &AudioDrop, no_wanted: bool, by_rules: bool) -> Option<String> {
     let text = match why {
         AudioDrop::UnwantedLanguage if no_wanted => "dropped: its language is not one you want".to_string(),
         AudioDrop::NotFirst => {
@@ -901,6 +927,7 @@ fn audio_drop(why: &AudioDrop, no_wanted: bool) -> Option<String> {
         AudioDrop::Secondary => "dropped: the disc marks it as picture-in-picture sound".to_string(),
         AudioDrop::Duplicate { of } => format!("dropped: it is an exact copy of track {of}"),
         AudioDrop::Described { kind } => format!("dropped: TheDiscDB describes it as {}", described(*kind)),
+        AudioDrop::Remembered if by_rules => DROPPED_AT_THE_LAST_RIP.to_string(),
         AudioDrop::Remembered => "dropped: an earlier answer for this disc said so".to_string(),
         AudioDrop::Reviewed => "dropped: an earlier answer to this review said so".to_string(),
         // Menu maps design 5.4a (MA-1): the menu's word alone dropped it, which the owner's answer outranks.
@@ -915,8 +942,9 @@ fn audio_drop(why: &AudioDrop, no_wanted: bool) -> Option<String> {
     Some(text)
 }
 
-/// Why a subtitle track was dropped, in words; None for a drop the owner cannot overrule (ruling T32-R2).
-fn subtitle_drop(why: &SubtitleDrop) -> Option<&'static str> {
+/// Why a subtitle track was dropped, in words; None for a drop the owner cannot overrule (ruling T32-R2). `by_rules` is
+/// `audio_drop`'s.
+fn subtitle_drop(why: &SubtitleDrop, by_rules: bool) -> Option<&'static str> {
     let text = match why {
         SubtitleDrop::OtherLanguage
         | SubtitleDrop::DerivedForcedOnlyEmpty
@@ -930,6 +958,7 @@ fn subtitle_drop(why: &SubtitleDrop) -> Option<&'static str> {
         SubtitleDrop::ExtraDialogueTrack => "dropped: another kept track carries the same dialogue",
         SubtitleDrop::ExtraForced => "dropped: another forced track is kept",
         SubtitleDrop::ClosedCaptionsUnused => "dropped: these are the disc's closed captions, and an SDH track is kept",
+        SubtitleDrop::Remembered if by_rules => DROPPED_AT_THE_LAST_RIP,
         SubtitleDrop::Remembered => "dropped: an earlier answer for this disc said so",
         SubtitleDrop::Reviewed => "dropped: an earlier answer to this review said so",
         SubtitleDrop::NotThatKind => "dropped: you keep one kind of subtitles for each language, and this is the other",
@@ -955,8 +984,9 @@ fn subtitle_language<'a>(track: &SubtitleTrack, scan: &'a Stream) -> &'a str {
     }
 }
 
-/// What the decision did with a kept subtitle track in `language` and how it decided, in words.
-fn subtitle_kept(track: &SubtitleTrack, language: &str) -> String {
+/// What the decision did with a kept subtitle track in `language` and how it decided, in words. `by_rules` is whether a
+/// remembered role is the rules' and no answer.
+fn subtitle_kept(track: &SubtitleTrack, language: &str, by_rules: bool) -> String {
     let what = match track.role {
         SubtitleRole::Forced => format!("forced {language}"),
         SubtitleRole::Regular => format!("regular {language}"),
@@ -972,6 +1002,7 @@ fn subtitle_kept(track: &SubtitleTrack, language: &str) -> String {
         "closed_captions" => ", as the disc's closed captions",
         "single" => ", as the only full English track",
         "no_mark" => ", since nothing on the disc says what it is",
+        "remembered" if by_rules => ", as decided at the last rip of this disc",
         "remembered" => ", from an earlier answer for this disc",
         "reviewed" => ", from an earlier answer to this review",
         _ => "",
@@ -1077,23 +1108,75 @@ impl WhatToKeep {
 
     /// The same for a subtitle track, whose reason is `Remembered` or `Reviewed` for the word "drop" alone.
     fn subtitles_out_by_rules(&self, stream: u32, why: &SubtitleDrop, subtitles: &SubtitleDecision) -> bool {
-        let by_the_user = match why {
-            SubtitleDrop::Reviewed => true,
-            SubtitleDrop::Remembered => subtitles.remembered_by.contains(&(stream, By::User)),
-            _ => false,
-        };
-        self.given() && !by_the_user
+        match why {
+            SubtitleDrop::Reviewed => false,
+            SubtitleDrop::Remembered => self.remembered_by_rules(stream, subtitles),
+            _ => self.given(),
+        }
     }
 
-    /// The sentence of no_wanted_audio for a title with this sound: what the menu says of the one track it could not
-    /// leave out, else that only special tracks are kept, else that none is in a chosen language.
-    fn missing_sound(&self, sound: &AudioDecision) -> &'static str {
+    /// Whether what an earlier rip's file says of a subtitle track is the rules' and no answer of the user's.
+    fn remembered_by_rules(&self, stream: u32, subtitles: &SubtitleDecision) -> bool {
+        self.given() && !subtitles.remembered_by.contains(&(stream, By::User))
+    }
+
+    /// `DocTitle.sound_not_listed` of a wanted title with this decision.
+    fn leaves_sound_unlisted(&self, decision: &FileDecision) -> bool {
+        let other_language = |(_, why): &(u32, AudioDrop)| *why == AudioDrop::UnwantedLanguage;
+        let listed = decision.reviews.contains(&ReviewReason::NoWantedAudio);
+        self.given() && !listed && decision.audio.dropped.iter().any(other_language)
+    }
+
+    /// The sentence of no_wanted_audio for the title `scanned` with this sound, which says what is there (KP3-E18):
+    /// what the menu says of the one track it could not leave out, else what the kept tracks are, else what was left
+    /// out.
+    fn missing_sound(&self, sound: &AudioDecision, scanned: &Title) -> &'static str {
+        if !self.given() {
+            return NO_WANTED_AUDIO;
+        }
         let named = sound.menu.iter().find(|applied| applied.outcome == MenuOutcome::WouldLeaveNone);
-        match named.filter(|_| self.given()).map(|applied| applied.role) {
-            Some(AudioRole::AudioDescription) => MENU_SAYS_FOR_BLIND,
-            Some(_) => MENU_SAYS_COMMENTARY,
-            None if sound.kept.iter().any(|track| self.special(track.kind).is_some()) => ONLY_SPECIAL_AUDIO,
-            None => NO_WANTED_AUDIO,
+        if let Some(applied) = named {
+            return match applied.role {
+                AudioRole::AudioDescription => MENU_SAYS_FOR_BLIND,
+                _ => MENU_SAYS_COMMENTARY,
+            };
+        }
+        if sound.kept.iter().any(|track| track.kind.is_some()) {
+            return ONLY_SPECIAL_AUDIO;
+        }
+        // Without a suspicion a kept track in a chosen language would be the movie's own sound, and nothing be missed.
+        if sound.kept.iter().any(|track| !is_no_language(track.language.as_deref())) {
+            return MAY_BE_COMMENTARY;
+        }
+        // The tracks that were left out though they are in a chosen language, or may be, having none.
+        let language = |stream: u32| {
+            let found = scanned.streams.iter().find(|each| each.number == stream);
+            found.and_then(|each| each.language.as_deref()).filter(|code| !is_no_language(Some(code)))
+        };
+        let missed: Vec<(Option<&str>, &AudioDrop)> = sound
+            .dropped
+            .iter()
+            .filter(|(_, why)| !matches!(why, AudioDrop::Derived | AudioDrop::UnwantedLanguage))
+            .map(|(stream, why)| (language(*stream), why))
+            .filter(|(code, _)| code.is_none_or(|code| self.sound.contains(code)))
+            .collect();
+        let special = |(code, why): &(Option<&str>, &AudioDrop)| {
+            let what_it_is = matches!(
+                why,
+                AudioDrop::Flagged { .. }
+                    | AudioDrop::Secondary
+                    | AudioDrop::Described { .. }
+                    | AudioDrop::SaidCommentary
+                    | AudioDrop::Menu { .. }
+            );
+            code.is_some() && what_it_is
+        };
+        match (missed.is_empty(), sound.kept.len()) {
+            (true, 0) => NO_WANTED_AUDIO,
+            (true, 1) => ONE_WITHOUT_LANGUAGE,
+            (true, _) => SOME_WITHOUT_LANGUAGE,
+            (false, 0) if missed.iter().all(special) => ONLY_SPECIAL_AUDIO,
+            (false, _) => NONE_KEPT,
         }
     }
 }
@@ -1132,7 +1215,8 @@ fn audio_items(
         items.push(item);
     }
     for (stream, why) in &decision.audio.dropped {
-        let Some(verdict) = audio_drop(why, no_wanted) else { continue };
+        let by_rules = to_keep.sound_out_by_rules(*stream, why, &decision.audio);
+        let Some(verdict) = audio_drop(why, no_wanted, by_rules) else { continue };
         let scan = scan_stream(scanned, *stream)?;
         let what = match scan.channels {
             Some(channels) => format!("{}, {channels} channels", scan.codec.display),
@@ -1142,7 +1226,7 @@ fn audio_items(
         item.describe = describe(scan.language.as_deref(), Some(what));
         item.stands = "drop".to_string();
         item.commentary_stays = to_keep.commentary_keeps_sound(scan.language.as_deref(), Some(why));
-        item.out_by_rules = to_keep.sound_out_by_rules(*stream, why, &decision.audio);
+        item.out_by_rules = by_rules;
         item.order_if_kept = Some(kept.len() as u32);
         item.evidence.push(evidence("verdict", verdict));
         item.evidence.extend(notes_on(decision, *stream));
@@ -1168,8 +1252,9 @@ fn subtitle_items(
     let tracks = decision.subtitles.kept.iter().map(|track| (track.stream, Some(track), None));
     let called = |stream: &u32| decision.subtitles.called_commentary.contains(stream);
     let dropped = decision.subtitles.dropped.iter().filter_map(|(stream, why)| {
-        let text = subtitle_drop(why).or_else(|| called(stream).then_some(SAID_IN_ANOTHER_LANGUAGE))?;
-        Some((*stream, None, Some((why, text))))
+        let by_rules = to_keep.subtitles_out_by_rules(*stream, why, &decision.subtitles);
+        let text = subtitle_drop(why, by_rules).or_else(|| called(stream).then_some(SAID_IN_ANOTHER_LANGUAGE))?;
+        Some((*stream, None, Some((by_rules, text))))
     });
     for (stream, kept, why) in tracks.chain(dropped) {
         let scan = scan_stream(scanned, stream)?;
@@ -1184,13 +1269,15 @@ fn subtitle_items(
                 if !item.answers.iter().any(|answer| answer == word) {
                     item.answers.push(word.to_string());
                 }
-                item.evidence.push(evidence("verdict", subtitle_kept(track, subtitle_language(track, scan))));
+                let by_rules = to_keep.remembered_by_rules(stream, &decision.subtitles);
+                let verdict = subtitle_kept(track, subtitle_language(track, scan), by_rules);
+                item.evidence.push(evidence("verdict", verdict));
             }
             None => {
                 item.stands = "drop".to_string();
-                if let Some((why, text)) = why {
+                if let Some((by_rules, text)) = why {
                     item.evidence.push(evidence("verdict", text));
-                    item.out_by_rules = to_keep.subtitles_out_by_rules(stream, why, &decision.subtitles);
+                    item.out_by_rules = by_rules;
                 }
             }
         }
@@ -1502,8 +1589,10 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
         let mut nothing_at: Option<String> = None;
         // Whether the title's path is one another title's decision holds too (T34-R9).
         let mut on_shared_path = false;
+        let mut sound_not_listed = false;
         if let Some(decision) = title.decision.as_ref().filter(|_| wanted(plan, title)) {
             items.extend(audio_items(&title.key, scanned, decision, &to_keep)?);
+            sound_not_listed = to_keep.leaves_sound_unlisted(decision);
             items.extend(subtitle_items(inputs, &title.key, scanned, decision, &to_keep)?);
             on_shared_path = decision.path.as_ref().is_some_and(|path| {
                 shared.iter().any(|(shared, _)| same_path(shared, &path.path))
@@ -1546,7 +1635,7 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
             let sentence = match (&nothing_at, kind) {
                 (Some(path), PointKind::Collision) => format!("Nothing is at {path} now. {NOTHING_AT_PATH}"),
                 _ => point_sentence_with(kind, &raised, &[], |reason| match (reason, &title.decision) {
-                    (ReviewReason::NoWantedAudio, Some(decision)) => to_keep.missing_sound(&decision.audio),
+                    (ReviewReason::NoWantedAudio, Some(decision)) => to_keep.missing_sound(&decision.audio, scanned),
                     _ => sentence(reason),
                 }),
             };
@@ -1570,6 +1659,7 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
             staged_path: staged.cloned(),
             missing_from_copy: false,
             not_extracted: plan.mode == Mode::Copy && title.rip_index.is_none(),
+            sound_not_listed,
             final_path: title.decision.as_ref().and_then(|decision| decision.path.as_ref()).map(|path| path.path.clone()),
             role,
             items,
@@ -1801,6 +1891,7 @@ fn after_copy(inputs: &DocInputs<'_>, plan: &Plan, to_keep: &WhatToKeep) -> Resu
             staged_path: staged.cloned(),
             missing_from_copy: missing,
             not_extracted: false,
+            sound_not_listed: false,
             final_path: None,
             role: String::new(),
             items: vec![item],
@@ -2265,9 +2356,9 @@ fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), S
 /// id> and <second id> the default; a title has one default track` (final review, K-I1). At a hold after the copy
 /// (T36-R10) a track or collision answer is refused (pull request 6's sentence 15), then answers with no
 /// title answer (its sentence 11), before `check_titles`; on a show's sheet there they are refused before anything
-/// else, and then as `review_tv::check_episodes` says for a hold after the copy (T44-R20). Labels are not `check`'s.
-/// Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14, phase 3 pull request 4 Tasks 7 and 11, phase 3 pull request 6 Task
-/// 9. Last, answers that leave a wanted title without sound are refused (`check_sound`). Changed: phase 4 pull request
+/// else, and then as `review_tv::check_episodes` says for a hold after the copy (T44-R20). Last, answers that leave a
+/// wanted title without sound are refused (`check_sound`). Labels are not `check`'s. Def: P3-T4. Use: P3-T5, P3-T8,
+/// P3-T9, P3-T14, phase 3 pull request 4 Tasks 7 and 11, phase 3 pull request 6 Task 9. Changed: phase 4 pull request
 /// 3, Task 5; pull request 4, Task 7; the what-to-keep design's plan 3, Task 7.
 pub fn check(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
     // A show's sheet after the copy refuses a track answer and no title answer first (T44-R20).
@@ -2336,13 +2427,18 @@ pub fn check(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
     check_sound(doc, overrides)
 }
 
-/// Ok when `overrides` leave every wanted title of `doc` with sound (KC-9, KP3-R10); a title without any is refused
-/// with `no_sound`, the first in the sheet's order. What becomes of a sound track is its answer, else what it stands
-/// as. It counts when it is kept and not special, or when the answer is "keep" or "default": then the user says that
-/// it is the movie's own sound. Whether a title is wanted is read as the title answers are: its own answer, on a
-/// show's sheet with every other title named as it stands, else what its item stands as. Not judged are a job without
-/// the answers on what to keep, a hold after the copy, where no track is known yet, a title whose sheet lists no
-/// sound track, and a title of a filed job whose sound tracks no answer names, which is filed already.
+/// Ok when `overrides` leave every wanted title of `doc` with sound (KC-9, KP3-R10); the first in the sheet's order
+/// without any is refused, with `only_special_sound` where it would keep a special track, else with `no_sound`. What
+/// becomes of a sound track is its answer, else what it stands as. It counts when it is kept and not special, or when
+/// the answer is "keep" or "default": then the user says that it is the movie's own sound. Whether a title is wanted
+/// is read as the title answers are: its own answer, on a show's sheet with every other title named as it stands, else
+/// what its item stands as. Not judged are a job without the answers on what to keep, a hold after the copy, where no
+/// track is known yet, a title whose sheet lists no sound track, and a title of a filed job whose sound tracks no
+/// answer names, which is filed already.
+///
+/// A title that has a sound track the sheet does not list (`DocTitle.sound_not_listed`; KP3-E20) is not refused: the
+/// decision made again has no_wanted_audio, which nobody approved, so the job waits again with that track listed. An
+/// approval counts for the whole job, so this holds only while no title of the job has that reason.
 fn check_sound(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
     if !doc.with_choices || doc.held == HeldAs::AfterCopy {
         return Ok(());
@@ -2362,13 +2458,23 @@ fn check_sound(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
         if tracks.is_empty() || as_it_is_filed || !is_wanted(title, &named.titles) {
             continue;
         }
-        let sounds = |(item, answer): &(&Item, Option<&AudioOverride>)| match answer {
+        let own = |(item, answer): &(&Item, Option<&AudioOverride>)| match answer {
             Some(action) => matches!(action, AudioOverride::Keep { .. }),
             None => item.stands != "drop" && !item.special,
         };
-        if !tracks.iter().any(sounds) {
-            return Err(no_sound(&title.key));
+        let waits_again = title.sound_not_listed && !doc.reasons.contains(&ReviewReason::NoWantedAudio);
+        if waits_again || tracks.iter().any(own) {
+            continue;
         }
+        let special = |(item, answer): &(&Item, Option<&AudioOverride>)| match answer {
+            Some(action) => **action == AudioOverride::Commentary && item.commentary_stays,
+            None => item.stands != "drop" && item.special,
+        };
+        if tracks.iter().any(special) {
+            return Err(only_special_sound(&title.key));
+        }
+        let others = doc.titles.iter().any(|other| other.key != title.key && is_wanted(other, &named.titles));
+        return Err(no_sound(&title.key, others));
     }
     Ok(())
 }
@@ -3620,7 +3726,7 @@ mod tests {
 
     #[test]
     fn a_track_left_out_by_one_for_each_language_or_as_a_commentary_says_so() {
-        let words = |why| audio_drop(&why, false).unwrap();
+        let words = |why| audio_drop(&why, false, false).unwrap();
         assert_eq!(
             words(AudioDrop::NotFirst),
             "dropped: another track of its language plays first, and you keep one for each language"
@@ -3641,7 +3747,7 @@ mod tests {
             (SubtitleDrop::PartsOnly, "dropped: it covers only the parts in another language, and you leave those out"),
             (SubtitleDrop::SaidCommentary, "dropped: you said it is a commentary, and special subtitles are left out"),
         ] {
-            assert_eq!(subtitle_drop(&why), Some(text));
+            assert_eq!(subtitle_drop(&why, false), Some(text));
         }
     }
 

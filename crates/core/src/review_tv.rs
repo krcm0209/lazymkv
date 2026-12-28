@@ -804,8 +804,8 @@ pub const EACH_LETTER: &str = "e";
 
 /// What makes the track points of two titles one group (T43-R19): the point's kind, its reasons, how it says them and
 /// whether it can be answered; the signatures of the title's streams of the point's kind, in order; and for each item,
-/// in order, its stream's place among those streams, what stands, whether it is a special sound track, the answers it
-/// allows and its verdict.
+/// in order, its stream's place among those streams, what stands, whether it is a special sound track, whether no
+/// "drop" of the user's leaves it out, the answers it allows and its verdict.
 #[derive(PartialEq)]
 struct Likeness {
     kind: PointKind,
@@ -813,7 +813,7 @@ struct Likeness {
     sentence: String,
     answerable: bool,
     signatures: Vec<StreamSignature>,
-    tracks: Vec<(usize, String, bool, Vec<String>, Vec<String>)>,
+    tracks: Vec<(usize, String, [bool; 2], Vec<String>, Vec<String>)>,
 }
 
 /// The likeness of a title's audio or subtitles point; None for any other point, or one whose title or stream the
@@ -833,7 +833,8 @@ fn likeness(point: &Point, titles: &[DocTitle], disc: &Disc) -> Option<Likeness>
         let item = title.items.iter().find(|item| &item.id == id)?;
         let place = of_kind.iter().position(|&at| Some(streams[at].number) == item.stream)?;
         let verdict = item.evidence.iter().filter(|each| each.kind == "verdict").map(|each| each.text.clone());
-        tracks.push((place, item.stands.clone(), item.special, item.answers.clone(), verdict.collect()));
+        let marks = [item.special, item.out_by_rules];
+        tracks.push((place, item.stands.clone(), marks, item.answers.clone(), verdict.collect()));
     }
     Some(Likeness {
         kind: point.kind,

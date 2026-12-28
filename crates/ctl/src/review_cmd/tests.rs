@@ -101,6 +101,7 @@ fn doc_of(points: Vec<Point>, items: Vec<Item>) -> ReviewDoc {
             staged_path: Some("S:/made-up/title.mkv".to_string()),
             missing_from_copy: false,
             not_extracted: false,
+            sound_not_listed: false,
             final_path: Some(FINAL.to_string()),
             role: "feature".to_string(),
             items,
@@ -2233,6 +2234,7 @@ fn show_title(show: &lazymkv_core::review_doc::DocShow, (key, scan, seconds, epi
         staged_path: Some(format!("S:/staging/made-up-1/rip/{key}/title.mkv")),
         missing_from_copy: false,
         not_extracted: false,
+        sound_not_listed: false,
         final_path: None,
         role: "episode".to_string(),
         items: vec![episode],
@@ -2554,7 +2556,9 @@ fn enter_after_e_on_a_special_track_gives_no_answer() {
     let (sent, out) = guided("\n\n\n\n\ne\nd\n\n\n\n\n\ny\n");
     assert_eq!(sound_in(&sent).len(), 1);
     assert!(!out.contains(HEADING), "{out}");
-    assert!(out.contains(&format!("{}\n", super::NO_LINE_AGAIN)), "{out}");
+    let instead = "These answers cannot be given again in one line: it would also change tracks that you left as they \
+                   were.\n";
+    assert!(out.contains(instead), "{out}");
 }
 
 /// The question and the list of answers say what the word "commentary" does to the track.
