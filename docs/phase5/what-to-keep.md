@@ -106,3 +106,120 @@ expected value of today's rules changed. All other tests run in CI.
 - A simpler copy of a commentary has the kind `commentary` in the decision, so the document no longer says that it is a
   copy.
 - Pull request 4 measures by `tracks::audio::reference`, which gives the same track before and after the measuring.
+
+## Pull request 2: subtitles and titles
+
+Branch `claude/keep-choices-2-subtitles`, built on pull request 1's branch; the plan is
+`docs/superpowers/plans/2026-12-27-keep-2-subtitles-and-titles.md`. The owner approved it on 2026-12-27 with both
+recommended answers: several unexplained tracks of one language all bear that language's name, and a long title that
+does not look like a version is left out with a note.
+
+### What it changes
+
+Nothing that is kept or asked changes for anyone yet: the app still uses `Answers::before_choices` only. One word
+changes in what is stored (KP2-R9). When the user calls a subtitle a commentary, the answer and the remembered file now
+say `commentary`, where they said `drop`. The track is left out as before. An older build refuses such a file.
+
+What the rules can do with other answers:
+
+- **Subtitle languages.** None, any list, or every language. The first one leads, then the list's or the disc's order.
+  English keeps all the rules of spec 8.7. In every other language only an empty track or a mark leaves a track out.
+- **Kinds.** Ordinary subtitles, those for the deaf, those for the parts in another language, special ones (commentary,
+  trivia) and further ones are each kept or left out. A language never loses its only dialogue by such an answer.
+- **What a kept track is called.** "German", "German (SDH)", "German (Forced)", "English (Commentary)", "English
+  (Other)". The last two stand at the end and are never the default.
+- **What is asked.** `subtitle_ambiguous` holds a job only when the kinds in doubt are treated differently.
+- **Variants of a cut.** The one with sound for blind viewers takes the plain one's place when that sound is kept and it
+  has every track of the plain one. Of variants for other languages, the one with the most chosen languages is ripped.
+- **Versions of the film.** Every version, the longest, or the cinema version. The answer settles only between versions
+  that a label or TheDiscDB names; where only the structure speaks, lazymkv asks as before. On a Blu-ray it now finds
+  versions that are more than 10% shorter too, by the clips they share with the longest title.
+
+A new note, `title_left_out`, names every version, variant or long title that an answer leaves out.
+
+Every reason for leaving out a subtitle or a title names the choice behind it (`SubtitleDrop::choice`,
+`keep::titles::TitleRow`).
+
+### Rulings
+
+KP2-R1 to KP2-R10 stand in the plan, with their cost. KP2-E17 narrows KP2-R10. These were made while it was built. The
+owner has not ruled on them yet.
+
+| Ruling | What was decided, and why | If it is wrong |
+|---|---|---|
+| KP2-E2 | With subtitles in every language the first one is the user's first subtitle language, then the disc's order. KP1-E21 (the film's own language second) is about what plays first and does not hold here. | Two languages change places in a menu. |
+| KP2-E4 | A name that the public list writes with a comma stands in its usual order: "South Ndebele", "North Ndebele", "Southern Sotho". | Three names. |
+| KP2-E5 | A track in another language that TheDiscDB calls dialogue is ordinary "by description". | One word in the document. |
+| KP2-E6 | A track without a language is kept with every answer but "no subtitles". | One track more in the file. |
+| KP2-E7 | The text reading makes a track a "commentary" only by its verdict "commentary or trivia". What it calls partial or not English is "Other". | A name. |
+| KP2-E8 | A track without a language that the text calls not English is asked about, unless no answer keeps it. | One question more. |
+| KP2-E9 | A text verdict that is itself unsure is asked about when the kinds it leaves open are treated differently. | One question more. |
+| KP2-E10 | An empty track never counts as "the other kind", so it cannot push out real subtitles. | An empty track beside the real one. |
+| KP2-E11 | A variant that TheDiscDB lists as something other than the film may still take its cut's place, since its own label says what it is. | A variant is taken that TheDiscDB calls an extra. |
+| KP2-E12 | A title taken in another one's place has none of TheDiscDB's track descriptions, which belong to the title it names. | A commentary known only from TheDiscDB is asked about or kept. |
+| KP2-E13 | When every kind is kept, a track the disc tags English but whose text reads otherwise stays as "English", unasked. Nothing is lost. | A track with a wrong name. |
+| KP2-E14 | The only dialogue of a language stays unasked when TheDiscDB calls it dialogue and the text a commentary, with "for the deaf only" and special subtitles left out. | A commentary stays as "English". |
+| KP2-E15 | Where TheDiscDB lists only the variant for blind viewers and the disc has the plain one too, both are planned and lazymkv asks, as today. | One title too many in a question. |
+| KP2-E16 | A track that the user drops, calls a commentary or keeps in another role is no longer "the other kind", so the one left out for its kind comes back. Else a correction could cost a film its only dialogue. | One track more. |
+| KP2-E17 | An item title of TheDiscDB names a version only if the words right behind the film's title name an edition. A number or a Roman numeral among them, "Part", or words without an edition mean another film, and lazymkv asks. KP2-R10 alone would have left out "Red Door 2 (Extended Cut)" beside "Red Door". | One question more. |
+| KP2-E18 | A record of TheDiscDB that lists two films stops the settling also when the labels named the titles. | One question more. |
+| KP2-E19 | With "every version" or "the cinema version", a play-all of the film and short extras, beside the film itself, is asked about as another cut. The job is held and both are ripped either way. | A misleading word in a question. |
+| KP2-E20 | A main movie of TheDiscDB without a name is left out only for one that TheDiscDB's own item title names. A label alone is not enough: lazymkv asks. | One question more. |
+| KP2-E21 | A title counts as one of several in a row, and so as no version, only when the longest title itself is the play-all. A play-all of the extras says nothing about the film. | On a disc of episodes that someone calls a film, an episode is taken for a version. The job is held anyway. |
+
+KP2-E1 and E3 were about how the work was done and leave nothing in the code.
+
+### The measurement behind the versions
+
+Made on 2026-12-27 over TheDiscDB's records of 2,150 Blu-ray and Ultra HD discs. No shorter title has a share of common
+clips between none and one third, and no extra shares several clips. So one quarter is the limit (KP2-R1). 44 titles
+that are the film share no clip with the longest one, beside 330 extras: clips cannot tell those apart. The table is in
+the plan. The effect of KP2-E17 on the records was not counted: it can only add questions.
+
+### The proof
+
+Every recorded title and plan of the owner's evidence was decided twice, by a build of pull request 1's branch with
+`main` merged in (e3bd50ca) and by this branch at 1f408ce6. The 381 results are the same, byte for byte:
+
+| What was decided | How many |
+|---|---|
+| A job's decision, with its settings, its film, its remembered file and the owner's answers | 52 |
+| The same without what belongs to the job | 43 |
+| With a menu map | 52 |
+| With the text read from the subtitles | 11 |
+| A disc's plan | 23 |
+| With a made-up word of the user on every subtitle track but the first: commentary, drop, forced, regular | 200 |
+
+Tests on the Mac: the whole of `lazymkv-core` (2678 + 1 + 6) and the `review_cmd` tests of `lazymkv-ctl` (133). No old
+expected value of today's rules changed, but for the stored word "commentary". All other tests run in CI.
+
+### Known limits
+
+- In a language that is not English nothing but a mark tells a commentary from the dialogue. All its unmarked tracks are
+  kept under one name. Beside a marked track for the deaf, an unmarked commentary counts as the ordinary one, so "for
+  the deaf only" and "ordinary only" can choose wrongly there (KP2-R4).
+- A shorter version that shares no clip with the longest title is taken for an extra. On a DVD no shorter version is
+  found at all.
+- A real version is left out as a part of a play-all when the longest title consists wholly of other listed titles of 15
+  to 120 minutes and the version is a stretch of it. lazymkv then asks, but not where TheDiscDB calls the disc a film:
+  there only the note says so.
+- "Red Door Returns Extended Cut" counts as a version of "Red Door", since nothing tells "Returns" from "Ultimate".
+- Under TheDiscDB, the note on a version that is left out does not name chosen sound that only another variant of that
+  version has.
+- Two dialogue tracks of one language that are both empty both stay. A text verdict's note can say "the counts drop it"
+  of a track that an answer keeps.
+- No recorded disc was decided with other answers. The tests of other answers use made-up discs.
+
+### What the next pull requests take from this one
+
+- `title_left_out` stands in `plan.json` only, as `unlisted_label_cut` does today. The design promises the user a note,
+  so pull request 3 shows both on the sheet and in the summary.
+- A note "so title 1 is kept" can stand beside a plan whose titles a review or a remembered disc assigned. Pull request
+  3 leaves it out there.
+- Pull request 3 writes who decided an entry of a remembered file. These cases wait for it: a `drop` that only the rules
+  wrote keeps a track out after a correction; a track in a language not chosen that is called a commentary leaves the
+  sheet; and a commentary known by a mark reads later as if the user had said so.
+- On the sheet, "commentary (dropped)" is wrong where the track may stay. An answer "drop" for a track that is left out
+  already is not stored, although it can matter once the other kind comes back (KP2-E16).
+- Pull request 4 tells a track that nobody measured from an empty one, and counts in other languages.
+- Pull request 6 gives the TV rules the answers, and the extras.
