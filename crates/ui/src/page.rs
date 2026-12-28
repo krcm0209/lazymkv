@@ -1,6 +1,7 @@
-//! The one page of the window: the name and the ways to its parts at the top, the part shown now, and the carpet.
+//! What is in the window: the bar at the top with the name and the ways to the pages, the page shown now, and the
+//! carpet.
 
-use gpui_kit::base::{ScrollBounce, TestTextExt as _};
+use gpui_kit::base::{Button, ScrollBounce, TestTextExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render, Role,
@@ -8,19 +9,27 @@ use gpui_kit::{
     point, px, relative,
 };
 use lazymkv_app_model::pages::Page;
+use lazymkv_app_model::window_buttons::size_at;
 use lazymkv_app_model::words;
 
 #[cfg(feature = "demo")]
 use crate::demo::Trial;
-use crate::parts::{ButtonKind, Picture, RING, button, card, carpet, sign};
+use crate::parts::{ButtonKind, Picture, RING, bar, button, card, carpet, sign};
 use crate::skin::{Skin, TEXT_FONT, color, rem};
 
-/// Below this width, in pixels at 100%, the cards stand in one column.
+/// Below this width, in pixels at 100%, the cards stand in one column and the top of the window has two rows.
 const NARROW: f32 = 980.0;
 
 /// The greatest width of all but the carpet, in pixels at 100%. In a wider window it stands in the middle, since the
 /// sign and the cards would otherwise stretch across a large screen (Ruling SH-E36).
 const WIDEST: f32 = 1280.0;
+
+/// How high the bar is where it holds everything, and each of the two rows in a narrow window, in pixels at 100%.
+const BAR: f32 = 72.0;
+const ROW: f32 = 56.0;
+
+/// The room between Help and the window's buttons, in pixels at 100%.
+const BESIDE_HELP: f32 = 18.0;
 
 /// The name's file at the size it has on the page, in pixels at 100% (assets/README.md): its width and height, and
 /// the margin on each side that holds the glow.
@@ -43,9 +52,9 @@ impl MainPage {
     /// The page as it is when the window opens. [`crate::register`] ran before.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let this_window = window.window_handle();
-        // A key that nothing else took, also while nothing has the focus. Below the two buttons at the top there is
-        // only text, so with a large text size the keyboard could not reach it otherwise. A later control that takes
-        // one of these keys, such as a list, must stop it itself (`cx.stop_propagation()`), or the page scrolls too.
+        // A key that nothing else took, also while nothing has the focus. Below Status and Help there is only text, so
+        // with a large text size the keyboard could not reach it otherwise. A later control that takes one of these
+        // keys, such as a list, must stop it itself (`cx.stop_propagation()`), or the page scrolls too.
         let scroll_keys = cx.observe_keystrokes(move |page, event, window, cx| {
             let free = event.action.is_none() && !event.keystroke.modifiers.modified();
             if free && window.window_handle() == this_window {
@@ -87,9 +96,45 @@ impl MainPage {
         cx.notify();
     }
 
-    /// The name, Status and Help, in this order for the eye, the keyboard and a screen reader. What does not fit beside
-    /// the name goes below it; Help is always at the right.
-    fn header(&self, side: f32, skin: &Skin, cx: &Context<Self>) -> Div {
+    /// The bar at the top of the window, which stays where it is while the page scrolls: the name and the window's
+    /// buttons, and in a wide window Status and Help between them. The eye, the keyboard and a screen reader meet them
+    /// in this order, but the keyboard leaves the window's buttons out.
+    fn bar(&self, width: f32, side: f32, skin: &Skin, window: &Window, cx: &Context<Self>) -> Div {
+        let row = in_the_middle()
+            .debug_selector(|| "header".into())
+            .flex()
+            .items_center()
+            .gap_x(rem(28.0))
+            .h_full()
+            .pl(rem(side))
+            .child(self.name(skin));
+        if width < NARROW {
+            return bar(ROW, row, skin, window).debug_selector(|| "bar".into());
+        }
+        // The buttons keep the mouse from the bar behind them, or Windows would move the window by them.
+        let [status, help] = self.ways(skin, cx).map(|button| button.occlude());
+        let row = row.pr(rem(beside_the_buttons(width, side, skin.factor()))).child(at_both_ends(status, help));
+        bar(BAR, row, skin, window).debug_selector(|| "bar".into())
+    }
+
+    /// The second row of a narrow window's top, which scrolls with the page: Status and Help. Here they do not keep the
+    /// mouse from what is behind them, since that would keep the mouse wheel from the page.
+    fn second_row(&self, side: f32, skin: &Skin, cx: &Context<Self>) -> Div {
+        let [status, help] = self.ways(skin, cx);
+        div()
+            .debug_selector(|| "second-row".into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(rem(ROW))
+            .px(rem(side))
+            .border_t_1()
+            .border_color(color(skin.look.palette.line))
+            .child(at_both_ends(status, help))
+    }
+
+    /// The buttons of the pages: Status, then Help.
+    fn ways(&self, skin: &Skin, cx: &Context<Self>) -> [Button; 2] {
         let to_page = |id: &'static str, kind: ButtonKind, page: Page| {
             let view = cx.weak_entity();
             button(id, kind, page.title(), skin, move |_, cx| {
@@ -101,35 +146,14 @@ impl MainPage {
         // Help looks the same on its own page, but a screen reader is told of it as of the others.
         let help = to_page("help", ButtonKind::Quiet, Page::Help)
             .when(self.page == Page::Help, |help| help.aria_description(words::CURRENT_PAGE));
-        in_the_middle()
-            .debug_selector(|| "header".into())
-            .flex()
-            .flex_none()
-            .flex_wrap()
-            .items_center()
-            .gap_x(rem(32.0))
-            .gap_y(rem(10.0))
-            .pt(rem(16.0))
-            .px(rem(side))
-            .pb(rem(14.0))
-            .child(self.name(skin))
-            .child(
-                div()
-                    .flex()
-                    .flex_auto()
-                    .items_center()
-                    .justify_between()
-                    // The faces of the buttons stand on the page's lines, not the boxes of their focus rings.
-                    .m(rem(-RING))
-                    .child(status)
-                    .child(help),
-            )
+        [status, help]
     }
 
     /// The name: its picture, with the letters on the page's left line and the glow around them, or plain letters in a
     /// contrast theme.
     fn name(&self, skin: &Skin) -> Stateful<Div> {
-        let name = div().id("name").role(Role::Image).aria_label(words::NAME).relative().flex_none();
+        let name = div().id("name").debug_selector(|| "name".into());
+        let name = name.role(Role::Image).aria_label(words::NAME).relative().flex_none();
         if !skin.look.decorated {
             return name
                 .text_size(rem(38.0))
@@ -182,30 +206,54 @@ impl Render for MainPage {
         window.set_rem_size(px(16.0 * skin.factor()));
         let width = f32::from(window.viewport_size().width) / skin.factor();
         let side = (width * 0.025).clamp(14.0, 32.0);
+        let narrow = width < NARROW;
         let palette = &skin.look.palette;
         let content = div()
             .flex()
             .flex_col()
             .w_full()
             .min_h_full()
-            .child(self.header(side, &skin, cx))
-            .child(self.main(side, width < NARROW, &skin))
+            .children(narrow.then(|| self.second_row(side, &skin, cx)))
+            .child(self.main(side, narrow, &skin))
             .when(skin.look.decorated, |page| page.child(carpet(&self.carpet)));
-        let page = div()
-            .id("page")
+        let page = div().id("page").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(content);
+        // The kit's element around it scrolls to the control that gets the focus. It also takes the mouse wheel and
+        // scrolls the page with it, in place of GPUI's own way. Despite its name nothing bounces on Windows.
+        let page = ScrollBounce::new("scroll", &self.scroll, page);
+        div()
             .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
+            .flex()
+            .flex_col()
             .bg(color(palette.black))
             .text_color(color(palette.text))
             .font_family(TEXT_FONT)
             .text_size(rem(18.0))
             .line_height(relative(1.45))
-            .child(content);
-        // The kit's element around it scrolls to the control that gets the focus. It also takes the mouse wheel and
-        // scrolls the page with it, in place of GPUI's own way. Despite its name nothing bounces on Windows.
-        ScrollBounce::new("scroll", &self.scroll, page)
+            .child(self.bar(width, side, &skin, window, cx))
+            // Below the bar and not under it, so what the page scrolls to is always seen.
+            .child(div().debug_selector(|| "page".into()).flex_1().min_h_0().w_full().child(page))
     }
+}
+
+/// The room to the right of Help in the bar, in pixels at 100%. The window's buttons are in the window's corner, which
+/// in a very wide window is beside the row and not in it.
+fn beside_the_buttons(width: f32, side: f32, factor: f32) -> f32 {
+    let buttons = 3.0 * size_at(factor).0 / factor;
+    let beside = (width - WIDEST).max(0.0) / 2.0;
+    (buttons + BESIDE_HELP - beside).max(side)
+}
+
+/// The pages from the left, and Help at the right end of the room that there is.
+fn at_both_ends(pages: Button, help: Button) -> Div {
+    div()
+        .flex()
+        .flex_auto()
+        .items_center()
+        .justify_between()
+        // The faces of the buttons stand on the page's lines, not the boxes of their focus rings.
+        .m(rem(-RING))
+        .child(pages)
+        .child(help)
 }
 
 /// A part of the page's column that is as wide as the window, up to the greatest width.

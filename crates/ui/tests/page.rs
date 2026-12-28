@@ -14,8 +14,8 @@ use gpui_kit::private::serde_json::{self, Value};
 use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     AnyView, App, AppContext as _, Background, Bounds, Context, Entity, Hsla, IntoElement, MouseButton,
-    ParentElement as _, Pixels, Point, Render, Role, Styled as _, TestAppContext, VisualTestContext, Window, div, point,
-    px, rgb, size,
+    ParentElement as _, Pixels, Point, Render, Role, ScrollDelta, Styled as _, TestAppContext, VisualTestContext,
+    Window, div, point, px, rgb, size,
 };
 use lazymkv_app_model::colors::{Look, Rgb, look};
 use lazymkv_app_model::words;
@@ -76,9 +76,27 @@ fn press(cx: &mut VisualTestContext, key: &str) {
     draw(cx);
 }
 
-/// Every button, from the top to the bottom and from the left to the right.
+/// The names of the window's own buttons, from the left. GPUI's test window never fills the screen.
+const WINDOW_BUTTONS: [&str; 3] = [words::MINIMIZE, words::MAXIMIZE, words::CLOSE];
+
+/// Every button but the window's own, from the top to the bottom and from the left to the right.
 fn controls(cx: &mut VisualTestContext) -> Vec<ElementSnapshot> {
-    cx.update(|window, _| window.find_all_by_role(Role::Button))
+    buttons(cx).0
+}
+
+/// The window's own buttons, from the left.
+fn window_buttons(cx: &mut VisualTestContext) -> Vec<ElementSnapshot> {
+    buttons(cx).1
+}
+
+fn buttons(cx: &mut VisualTestContext) -> (Vec<ElementSnapshot>, Vec<ElementSnapshot>) {
+    let all = cx.update(|window, _| window.find_all_by_role(Role::Button));
+    all.into_iter().partition(|button| !button.label().is_some_and(|label| WINDOW_BUTTONS.contains(&label)))
+}
+
+/// Where a part of the page is, by the name it has for the tests.
+fn part(cx: &mut VisualTestContext, name: &'static str) -> Bounds<Pixels> {
+    cx.debug_bounds(name).unwrap_or_else(|| panic!("no {name}"))
 }
 
 /// The button that has the focus.
@@ -135,7 +153,9 @@ fn height(cx: &mut VisualTestContext) -> f32 {
 fn nothing_is_cut_off_at_any_width(cx: &mut TestAppContext) {
     start(cx);
     // 640 px at 200% have the room of 320.
-    for (width, text_percent) in [(1280.0, 100), (980.0, 100), (640.0, 100), (640.0, 200), (640.0, 225)] {
+    for (width, text_percent) in
+        [(1280.0, 100), (1120.0, 100), (980.0, 100), (979.0, 100), (640.0, 100), (640.0, 200), (640.0, 225)]
+    {
         let mut cx = open(cx, width, 700.0, text_percent, look(None));
         let at = format!("{width} px, text at {text_percent}%");
         let texts = shown(&mut cx);
@@ -158,12 +178,128 @@ fn nothing_is_cut_off_at_any_width(cx: &mut TestAppContext) {
             let least = 56.0 * text_percent as f32 / 100.0 - 4.0 * 0.25;
             assert!(bounds.size.height >= px(least), "{at}: {control:?}");
         }
-        for (index, control) in controls.iter().enumerate() {
-            for other in &controls[index + 1..] {
-                assert!(!control.bounds().intersects(&other.bounds()), "{at}: {control:?} and {other:?}");
+        let mut parts: Vec<_> = controls.iter().map(ElementSnapshot::bounds).collect();
+        parts.extend(window_buttons(&mut cx).iter().map(ElementSnapshot::bounds));
+        parts.push(part(&mut cx, "name"));
+        assert_eq!(parts.len(), controls.len() + 4, "{at}");
+        for (index, part) in parts.iter().enumerate() {
+            for other in &parts[index + 1..] {
+                assert!(!part.intersects(other), "{at}: {part:?} and {other:?}");
             }
         }
     }
+}
+
+/// In a contrast theme the name is letters, which in the test's font are wider than the picture.
+#[gpui_kit::test]
+fn the_letters_of_the_name_end_before_the_windows_buttons(cx: &mut TestAppContext) {
+    start(cx);
+    for (width, text_percent) in [(640.0, 100), (640.0, 225), (980.0, 100)] {
+        let mut cx = open(cx, width, 700.0, text_percent, theme::contrast_look());
+        let texts = shown(&mut cx);
+        let name = texts.iter().find(|text| text.text() == words::NAME).expect("the name").bounds();
+        let bar = part(&mut cx, "bar");
+        let first = window_buttons(&mut cx)[0].bounds();
+        let at = format!("{width} px, text at {text_percent}%: {name:?}, {first:?}, {bar:?}");
+        assert!(name.left() >= px(0.0) && name.right() <= first.left(), "{at}");
+        assert!(name.top() >= bar.top() && name.bottom() <= bar.bottom(), "{at}");
+    }
+}
+
+/// They grow with the text up to one and a half times their size, and the keyboard does not come to them.
+#[gpui_kit::test]
+fn the_windows_buttons_are_in_its_corner(cx: &mut TestAppContext) {
+    start(cx);
+    // The window's width, the text size, and the width and height of each button.
+    for (width, text_percent, (wide, high)) in [
+        (1120.0, 100, (48.0, 44.0)),
+        (1920.0, 100, (48.0, 44.0)),
+        (640.0, 100, (48.0, 44.0)),
+        (1280.0, 125, (60.0, 55.0)),
+        (640.0, 200, (72.0, 66.0)),
+        (640.0, 225, (72.0, 66.0)),
+    ] {
+        let mut cx = open(cx, width, 700.0, text_percent, look(None));
+        let buttons = window_buttons(&mut cx);
+        let at = format!("{width} px, text at {text_percent}%: {buttons:?}");
+        assert_eq!(buttons.iter().map(ElementSnapshot::label).collect::<Vec<_>>(), WINDOW_BUTTONS.map(Some), "{at}");
+        for (button, place) in buttons.iter().zip([3.0, 2.0, 1.0]) {
+            let expected = Bounds { origin: point(px(width - place * wide), px(0.0)), size: size(px(wide), px(high)) };
+            assert_eq!(button.bounds(), expected, "{at}");
+            assert_eq!(button.focused(), None, "{at}");
+        }
+    }
+}
+
+/// Where a screen reader would press one of the window's buttons, GPUI must find a listener: without one it clicks
+/// inside the window, and the button does nothing.
+#[gpui_kit::test]
+fn a_screen_reader_can_press_the_windows_buttons(cx: &mut TestAppContext) {
+    start(cx);
+    let mut cx = open(cx, 1120.0, 900.0, 100, look(None));
+    cx.simulate_accessibility_activation();
+    draw(&mut cx);
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json()).expect("the tree a screen reader is given");
+    let tree: Value = serde_json::from_str(&tree).expect("the tree as JSON");
+    let nodes = tree["nodes"].as_object().expect("the tree's parts");
+    for name in WINDOW_BUTTONS {
+        let aria: Vec<_> = nodes.values().map(|node| &node["aria"]).filter(|aria| aria["label"] == name).collect();
+        assert_eq!(aria.len(), 1, "{name}: {aria:?}");
+        assert_eq!(aria[0]["role"], "Button", "{name}");
+        assert_eq!(aria[0]["on_action"], serde_json::json!(["Click"]), "{name}");
+    }
+}
+
+/// The bar stays where it is. In a narrow window it is the name and the window's buttons, and the row with Status and
+/// Help below it scrolls with the page.
+#[gpui_kit::test]
+fn only_what_is_below_the_bar_scrolls(cx: &mut TestAppContext) {
+    start(cx);
+    // The window's width, the text size, the bar's height, and whether there is a second row.
+    for (width, text_percent, high, second) in [
+        (1120.0, 100, 72.0, false),
+        (980.0, 100, 72.0, false),
+        (979.0, 100, 56.0, true),
+        (640.0, 100, 56.0, true),
+        (1120.0, 200, 112.0, true),
+    ] {
+        // Low enough that the page scrolls.
+        let mut cx = open(cx, width, 300.0, text_percent, look(None));
+        let at = format!("{width} px, text at {text_percent}%");
+        let bar = Bounds { origin: point(px(0.0), px(0.0)), size: size(px(width), px(high)) };
+        let row = |cx: &mut VisualTestContext| cx.debug_bounds("second-row");
+        assert_eq!(part(&mut cx, "bar"), bar, "{at}");
+        assert_eq!(part(&mut cx, "page").top(), px(high), "{at}");
+        assert_eq!(row(&mut cx).map(|row| row.top()), second.then_some(px(high)), "{at}");
+        let before = (controls(&mut cx)[0].bounds(), part(&mut cx, "main"));
+        let middle = f32::from(before.0.center().y);
+        let expected = if second { high * 1.5 } else { high / 2.0 };
+        assert!((middle - expected).abs() <= 1.0, "{at}: {middle}, not {expected}");
+        let of_window = |cx: &mut VisualTestContext| {
+            window_buttons(cx).iter().map(ElementSnapshot::bounds).collect::<Vec<_>>()
+        };
+        let corner = of_window(&mut cx);
+        press(&mut cx, "end");
+        assert_eq!((part(&mut cx, "bar"), of_window(&mut cx)), (bar, corner), "{at}");
+        assert!(part(&mut cx, "main").top() < before.1.top(), "{at}");
+        assert_eq!(row(&mut cx).is_some_and(|row| row.top() < px(high)), second, "{at}");
+        let mut controls = controls(&mut cx).into_iter();
+        let status = controls.find(|control| control.label() == Some(words::PAGE_STATUS)).expect("Status").bounds();
+        assert_eq!(status == before.0, !second, "{at}: {status:?}");
+    }
+}
+
+/// The buttons in the bar keep all of the mouse from the bar behind them. Those in the second row must not, or the
+/// mouse wheel would do nothing there.
+#[gpui_kit::test]
+fn the_mouse_wheel_scrolls_the_page_on_a_button_of_the_second_row(cx: &mut TestAppContext) {
+    start(cx);
+    let mut cx = open(cx, 640.0, 300.0, 100, look(None));
+    let before = part(&mut cx, "main").top();
+    cx.update(|window, cx| window.scroll("help", ScrollDelta::Pixels(point(px(0.0), px(-30.0))), cx));
+    draw(&mut cx);
+    let after = part(&mut cx, "main").top();
+    assert!(after < before, "{before:?}, then {after:?}");
 }
 
 #[gpui_kit::test]
@@ -173,12 +309,15 @@ fn the_keyboard_reaches_everything_in_reading_order(cx: &mut TestAppContext) {
     let first = [words::PAGE_STATUS, words::PAGE_HELP];
     // The plain page does not scroll for its two buttons. A page that did can stand between two points of the screen.
     let slack = px(if cfg!(feature = "demo") { 0.5 } else { 0.0 });
+    let bar = part(&mut cx, "bar");
     for expected in first.into_iter().chain(TRIAL_BUTTONS).chain(first) {
         press(&mut cx, "tab");
         let control = focused(&mut cx);
         assert_eq!(control.label(), Some(expected));
         let bounds = control.bounds();
-        assert!(bounds.top() >= -slack && bounds.bottom() <= px(480.0) + slack, "{control:?} is out of view");
+        // Not under the bar either, which stays at the top.
+        let in_view = bounds.top() >= bar.bottom() - slack && bounds.bottom() <= px(480.0) + slack;
+        assert!(in_view, "{control:?} is out of view");
     }
     press(&mut cx, "enter");
     assert!(sees(&mut cx, words::HELP_TEXT));
@@ -248,14 +387,19 @@ fn ground(cx: &mut VisualTestContext, Rgb(red, green, blue): Rgb) -> Vec<[f32; 4
 /// Whether this ground is on the face of the button with this box, and nowhere else.
 fn is_on_face(cx: &mut VisualTestContext, color: Rgb, button: Bounds<Pixels>) -> bool {
     // The face is inside the focus ring's box, which is 6 px on each side.
-    let face = [
-        f32::from(button.left()) + 6.0,
-        f32::from(button.top()) + 6.0,
-        f32::from(button.right()) - 6.0,
-        f32::from(button.bottom()) - 6.0,
+    is_on(cx, color, button, 6.0)
+}
+
+/// Whether this ground is everywhere in this box but so many pixels at each edge, and nowhere else.
+fn is_on(cx: &mut VisualTestContext, color: Rgb, bounds: Bounds<Pixels>, edge: f32) -> bool {
+    let expected = [
+        f32::from(bounds.left()) + edge,
+        f32::from(bounds.top()) + edge,
+        f32::from(bounds.right()) - edge,
+        f32::from(bounds.bottom()) - edge,
     ];
     let found = ground(cx, color);
-    let same = |edges: &[f32; 4]| edges.iter().zip(face).all(|(edge, expected)| (edge - expected).abs() <= 1.0);
+    let same = |edges: &[f32; 4]| edges.iter().zip(expected).all(|(edge, expected)| (edge - expected).abs() <= 1.0);
     !found.is_empty() && found.iter().all(same)
 }
 
@@ -376,6 +520,68 @@ fn no_button_answers_to_a_mouse_that_left_the_window(cx: &mut TestAppContext) {
     assert!(!change(gone.with_mouse()));
 }
 
+/// Made-up grounds of the button that closes the window, and a made-up color for what is on a contrast theme's
+/// highlight.
+const CLOSE_HOVER: Rgb = Rgb(7, 8, 9);
+const CLOSE_PRESSED: Rgb = Rgb(10, 11, 12);
+const ON_HIGHLIGHT: Rgb = Rgb(13, 14, 15);
+
+/// The mouse gives each of the window's buttons a ground on all of its box, and only while it is there. A press lasts
+/// for GPUI until it hears that the mouse button is let go, which it does not when that happens outside the window.
+#[gpui_kit::test]
+fn the_windows_buttons_answer_to_the_mouse(cx: &mut TestAppContext) {
+    start(cx);
+    for look in [look(None), theme::contrast_look()] {
+        let mut look = with_marked_grounds(look);
+        let palette = &mut look.palette;
+        (palette.close_hover, palette.close_pressed, palette.ink) = (CLOSE_HOVER, CLOSE_PRESSED, ON_HIGHLIGHT);
+        let skin = Skin::new(look, 100).with_mouse();
+        let mut cx = open_as(cx, 1120.0, 900.0, skin, |page, _| page.into());
+        let buttons = window_buttons(&mut cx);
+        let away = point(px(300.0), px(1.0));
+        let nothing = |cx: &mut VisualTestContext| {
+            [HOVER, PRESSED, CLOSE_HOVER, CLOSE_PRESSED].iter().all(|&color| ground(cx, color).is_empty())
+        };
+        for button in &buttons {
+            let bounds = button.bounds();
+            let (hover, pressed) = match button.label() {
+                Some(words::CLOSE) => (CLOSE_HOVER, CLOSE_PRESSED),
+                _ => (HOVER, PRESSED),
+            };
+            move_mouse(&mut cx, bounds.center());
+            assert!(is_on(&mut cx, hover, bounds, 0.0), "{button:?}: {:?}", ground(&mut cx, hover));
+            assert!(ground(&mut cx, pressed).is_empty(), "{button:?}");
+            cx.update(|window, cx| window.pointer_down(bounds.center(), MouseButton::Left, cx));
+            assert!(is_on(&mut cx, pressed, bounds, 0.0), "{button:?}: {:?}", ground(&mut cx, pressed));
+            cx.update(|window, cx| window.pointer_move(away, Some(MouseButton::Left), cx));
+            assert!(nothing(&mut cx), "{button:?}");
+            cx.update(|window, cx| window.pointer_move(bounds.center(), Some(MouseButton::Left), cx));
+            assert!(is_on(&mut cx, pressed, bounds, 0.0), "{button:?}: {:?}", ground(&mut cx, pressed));
+            cx.update(|window, cx| window.pointer_up(bounds.center(), MouseButton::Left, cx));
+            assert!(is_on(&mut cx, hover, bounds, 0.0), "{button:?}: {:?}", ground(&mut cx, hover));
+            assert!(ground(&mut cx, pressed).is_empty(), "{button:?}");
+            // The signs of the first two are made of rectangles. On a contrast theme's highlight they have its color.
+            if !look.decorated && button.label() != Some(words::CLOSE) {
+                let sign = ground(&mut cx, ON_HIGHLIGHT);
+                let [left, top, right, bottom] =
+                    [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()].map(f32::from);
+                let inside = |&[from_left, from_top, to_right, to_bottom]: &[f32; 4]| {
+                    from_left > left && from_top > top && to_right < right && to_bottom < bottom
+                };
+                assert!(!sign.is_empty() && sign.iter().all(inside), "{button:?}: {sign:?}");
+            }
+            move_mouse(&mut cx, away);
+            assert!(nothing(&mut cx), "{button:?}");
+        }
+        // The mouse left the window from one of them.
+        move_mouse(&mut cx, buttons[2].bounds().center());
+        assert!(!nothing(&mut cx));
+        cx.update(|_, cx| cx.set_global(Skin::new(look, 100)));
+        draw(&mut cx);
+        assert!(nothing(&mut cx));
+    }
+}
+
 /// The carpet gets the room that the rest of the page leaves. Where that is little it is lower, then it is gone, and
 /// the page scrolls for its content alone.
 #[gpui_kit::test]
@@ -431,6 +637,12 @@ fn the_content_has_a_greatest_width_and_the_carpet_has_none(cx: &mut TestAppCont
         });
         // Below the content, not beside it.
         assert!(carpet.top() >= main.bottom() - px(0.5), "{width} px: {carpet:?} and {main:?}");
+        // Help ends where the content does, or 18 px before the window's buttons where those are above the content.
+        let factor = text_percent as f32 / 100.0;
+        let help = f32::from(controls(&mut cx)[1].bounds().right()) - 6.0 * factor; // its face, inside the focus ring
+        let buttons = f32::from(window_buttons(&mut cx)[0].bounds().left());
+        let expected = (width - beside - 32.0 * factor).min(buttons - 18.0 * factor);
+        assert!((help - expected).abs() <= 1.0, "{width} px, text at {text_percent}%: {help}, not {expected}");
     }
 }
 
@@ -446,8 +658,8 @@ fn the_keyboard_scrolls_the_page(cx: &mut TestAppContext) {
     assert!((f32::from(main.bottom()) - 480.0).abs() < 1.0, "{main:?}");
     // A button that gets the focus comes back into view, all of it.
     press(&mut cx, "tab");
-    let bounds = focused(&mut cx).bounds();
-    assert!(bounds.top() > px(-0.5) && bounds.bottom() < px(480.5), "{bounds:?} is out of view");
+    let (bounds, bar) = (focused(&mut cx).bounds(), part(&mut cx, "bar"));
+    assert!(bounds.top() > bar.bottom() - px(0.5) && bounds.bottom() < px(480.5), "{bounds:?} is out of view");
     for _ in 0..12 {
         press(&mut cx, "pagedown");
         if sees(&mut cx, words::CARD_TEXT) {
@@ -468,6 +680,9 @@ fn a_screen_reader_gets_names_and_no_decoration(cx: &mut TestAppContext) {
         ["Image", words::NAME, ""],
         ["Button", words::PAGE_STATUS, words::CURRENT_PAGE],
         ["Button", words::PAGE_HELP, ""],
+        ["Button", words::MINIMIZE, ""],
+        ["Button", words::MAXIMIZE, ""],
+        ["Button", words::CLOSE, ""],
         ["Label", words::SIGN_SMALL, ""],
         ["Heading", words::SIGN_TITLE, ""],
         ["Heading", words::CARD_HEADING, ""],
@@ -483,6 +698,9 @@ fn a_screen_reader_gets_names_and_no_decoration(cx: &mut TestAppContext) {
         ["Image", words::NAME, ""],
         ["Button", words::PAGE_STATUS, ""],
         ["Button", words::PAGE_HELP, words::CURRENT_PAGE],
+        ["Button", words::MINIMIZE, ""],
+        ["Button", words::MAXIMIZE, ""],
+        ["Button", words::CLOSE, ""],
         ["Heading", words::PAGE_HELP, ""],
         ["Label", words::HELP_TEXT, ""],
     ];
@@ -495,6 +713,11 @@ fn a_screen_reader_gets_names_and_no_decoration(cx: &mut TestAppContext) {
         press(&mut cx, "enter");
         assert_eq!(read(&mut cx), help);
     }
+    // In a narrow window the row with Status and Help comes after the bar.
+    let mut cx = open(cx, 640.0, 700.0, 100, look(None));
+    let (pages, of_window) = (&status[2..4], &status[4..7]);
+    let expected = [&status[..2], of_window, pages, &status[7..]].concat();
+    assert_eq!(read(&mut cx), expected);
 }
 
 #[gpui_kit::test]

@@ -46,13 +46,15 @@ const OPENED: &str = "a window is there";
 const NO_FONTS: &str = "GPUI does not take the app's fonts";
 
 /// What a picture shows.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Shows {
     Status,
     Help,
     UnlitSign,
     /// Two buttons of one kind, the second one under the mouse.
     Buttons,
+    /// The status page with the mouse on the button that closes the window.
+    CloseButton,
     /// The trial's card, which is on the status page.
     #[cfg(feature = "demo")]
     Trial,
@@ -63,17 +65,22 @@ enum Shows {
 struct Shot(&'static str, (f32, f32), u32, bool, Shows);
 
 const SHOTS: &[Shot] = &[
-    Shot("page-1120x840.bmp", (1120.0, 840.0), 100, false, Shows::Status),
+    Shot("page-1120x900.bmp", (1120.0, 900.0), 100, false, Shows::Status),
     Shot("page-640x700-text-200.bmp", (640.0, 700.0), 200, false, Shows::Status),
-    Shot("page-1120x840-contrast.bmp", (1120.0, 840.0), 100, true, Shows::Status),
-    Shot("help-1120x840.bmp", (1120.0, 840.0), 100, false, Shows::Help),
+    Shot("page-1120x900-contrast.bmp", (1120.0, 900.0), 100, true, Shows::Status),
+    Shot("help-1120x900.bmp", (1120.0, 900.0), 100, false, Shows::Help),
     Shot("unlit-sign.bmp", (1120.0, 320.0), 100, false, Shows::UnlitSign),
     Shot("buttons.bmp", (640.0, 200.0), 100, false, Shows::Buttons),
     // The only sight of the letters' color on a contrast theme's highlight: GPUI's test window has none.
     Shot("buttons-contrast.bmp", (640.0, 200.0), 100, true, Shows::Buttons),
+    // Too low for the whole page, to have the bar alone. Its other two signs are in the color of a window that is not
+    // the active one, as in all of these pictures.
+    Shot("bar.bmp", (1120.0, 200.0), 100, false, Shows::CloseButton),
+    Shot("bar-contrast.bmp", (1120.0, 200.0), 100, true, Shows::CloseButton),
+    Shot("bar-text-200.bmp", (640.0, 300.0), 200, false, Shows::CloseButton),
     // They show in which fonts Windows sets the letters that the app's own do not have.
     #[cfg(feature = "demo")]
-    Shot("trial-1120x840.bmp", (1120.0, 840.0), 100, false, Shows::Trial),
+    Shot("trial-1120x900.bmp", (1120.0, 900.0), 100, false, Shows::Trial),
     #[cfg(feature = "demo")]
     Shot("trial-640x700-text-200.bmp", (640.0, 700.0), 200, false, Shows::Trial),
 ];
@@ -188,7 +195,12 @@ async fn draw(shot: &Shot, file: PathBuf, cx: &mut AsyncApp) -> gpui_kit::Result
     let look = if contrast { theme::contrast_look() } else { look(None) };
     let skin = Skin::new(look, text_percent);
     // The test moves GPUI's mouse. The machine's own may be anywhere.
-    let skin = if shows == Shows::Buttons { skin.with_mouse() } else { skin };
+    let under_the_mouse = match shows {
+        Shows::Buttons => Some(UNDER_THE_MOUSE),
+        Shows::CloseButton => Some("close"),
+        _ => None,
+    };
+    let skin = if under_the_mouse.is_some() { skin.with_mouse() } else { skin };
     cx.update(|cx| cx.set_global(skin));
     let bounds = Bounds { origin: point(px(0.0), px(0.0)), size: size(px(width), px(height)) };
     // Shown, since a window that is not shown does not get its size, but without taking the focus.
@@ -217,7 +229,7 @@ async fn draw(shot: &Shot, file: PathBuf, cx: &mut AsyncApp) -> gpui_kit::Result
     window.update(cx, |_, window, cx| -> gpui_kit::Result<()> {
         // By keyboard, so that the picture has the focus ring as well.
         let keys: &[&str] = match shows {
-            Shows::Status | Shows::UnlitSign | Shows::Buttons => &[],
+            Shows::Status | Shows::UnlitSign | Shows::Buttons | Shows::CloseButton => &[],
             Shows::Help => &["tab", "tab", "enter"],
             // To the card's first button, which brings the title above it into view too.
             #[cfg(feature = "demo")]
@@ -228,8 +240,8 @@ async fn draw(shot: &Shot, file: PathBuf, cx: &mut AsyncApp) -> gpui_kit::Result
             window.render_frame(cx);
         }
         window.render_frame(cx);
-        if shows == Shows::Buttons {
-            window.hover(UNDER_THE_MOUSE, cx);
+        if let Some(id) = under_the_mouse {
+            window.hover(id, cx);
         }
         let image = window.render_to_image()?;
         window.remove_window();

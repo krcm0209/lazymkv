@@ -75,8 +75,11 @@ const SIZE: (f32, f32) = (48.0, 44.0);
 /// The buttons grow with the text up to this factor. Larger ones would leave a narrow window no room for the name.
 const LARGEST: f32 = 1.5;
 
-/// The side of a sign's square and the width of its lines, in pixels at 100%.
-const SIGN: (f32, f32) = (12.0, 1.3);
+/// The side of a sign's square, in pixels at 100%.
+const SIDE: f32 = 12.0;
+
+/// The width of a sign's lines, in pixels at 100%. The slanted ones of the cross have exactly this.
+pub const LINE_WIDTH: f32 = 1.3;
 
 /// The width and height of each button, in pixels, where text is this many times its usual size.
 pub fn size_at(factor: f32) -> (f32, f32) {
@@ -89,7 +92,7 @@ pub fn size_at(factor: f32) -> (f32, f32) {
 pub struct Sign {
     /// The side of its square.
     pub side: i32,
-    /// The width of its lines.
+    /// The width of its level and upright lines.
     pub line: i32,
 }
 
@@ -98,7 +101,7 @@ impl Sign {
     /// without a limit.
     pub fn at(factor: f32, scale: f32) -> Sign {
         let pixels = |length: f32| ((length * factor * scale).round() as i32).max(1);
-        Sign { side: pixels(SIGN.0), line: pixels(SIGN.1) }
+        Sign { side: pixels(SIDE), line: pixels(LINE_WIDTH) }
     }
 }
 
