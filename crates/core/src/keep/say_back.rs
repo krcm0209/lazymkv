@@ -27,7 +27,7 @@ const SOUND_KINDS: [(Key, &str, Thing); 6] = [
     (
         Key::MusicOnly,
         "Tracks with only music, or only music and effects, are kept.",
-        ("tracks with only music", "They"),
+        ("tracks with only music or only music and effects", "They"),
     ),
     (
         Key::PictureInPicture,
@@ -48,6 +48,9 @@ const SUBTITLE_KINDS: [(Key, &str, Thing); 3] = [
     (Key::SpecialSubtitles, "Subtitles that are no dialogue are kept.", ("subtitles that are no dialogue", "They")),
     (Key::FurtherSubtitles, "Further subtitles are kept.", ("further subtitles", "They")),
 ];
+
+/// The last sentence on what is left out of the file, when a kind is among it that lazymkv can be unsure about.
+const NOT_SURE: &str = " Where lazymkv is not sure what a track is, the track stays in or lazymkv asks you.";
 
 /// What these answers keep and leave out, one string for each paragraph: the sound, the subtitles, the versions, what
 /// is left out of the file and what is not copied. A paragraph with nothing to say is not there. `retention_days` is
@@ -116,7 +119,7 @@ fn subtitles(answers: &Answers) -> String {
         DeafSubtitles::Ordinary => "the ordinary ones",
         DeafSubtitles::ForDeaf => "the ones for the deaf and hard of hearing",
     };
-    said.push(format!("If a movie has ordinary ones and ones for the deaf and hard of hearing, you get {of_both}."));
+    said.push(format!("If a language has ordinary ones and ones for the deaf and hard of hearing, you get {of_both}."));
     said.extend(kept(answers, &SUBTITLE_KINDS));
     said.join(" ")
 }
@@ -136,13 +139,16 @@ fn left_out(answers: &Answers, retention_days: u32) -> String {
     }
     let one_track = answers.sound_tracks == SoundTracks::First;
     if one_track {
-        things.push(("the other tracks in the same language", "They"));
+        things.push(("the other ordinary tracks in the same language", "They"));
     }
+    // Whether a kind is among them that lazymkv can be unsure about. A copy is none, and neither is a language.
+    let mut unsure = false;
     for (key, _, thing) in SOUND_KINDS {
-        // With one track for each language the two kinds of copies are among those other tracks.
-        let said_already = one_track && matches!(key, Key::SimplerCopy | Key::SameTrackTwice);
-        if answers.keeps(key) == Some(false) && !said_already {
+        // With one track for each language the two kinds of copies are among the other ordinary tracks.
+        let copy = matches!(key, Key::SimplerCopy | Key::SameTrackTwice);
+        if answers.keeps(key) == Some(false) && !(one_track && copy) {
             things.push(thing);
+            unsure |= !copy;
         }
     }
     if answers.subtitle_languages == SubtitleLanguages::None {
@@ -151,24 +157,29 @@ fn left_out(answers: &Answers, retention_days: u32) -> String {
         if answers.subtitle_languages != SubtitleLanguages::Every {
             things.push(("subtitles in other languages", "They"));
         }
-        match answers.subtitles_for_deaf {
-            DeafSubtitles::Both => {}
+        let other_kind = match answers.subtitles_for_deaf {
+            DeafSubtitles::Both => None,
             DeafSubtitles::Ordinary => {
-                things.push(("the subtitles for the deaf and hard of hearing where a movie has ordinary ones", "They"));
+                Some("the subtitles for the deaf and hard of hearing where a language has ordinary ones")
             }
             DeafSubtitles::ForDeaf => {
-                things.push(("the ordinary subtitles where a movie has ones for the deaf and hard of hearing", "They"));
+                Some("the ordinary subtitles where a language has ones for the deaf and hard of hearing")
             }
-        }
+        };
         let not_kept = SUBTITLE_KINDS.into_iter().filter(|(key, _, _)| answers.keeps(*key) == Some(false));
-        things.extend(not_kept.map(|(_, _, thing)| thing));
+        let mut kinds: Vec<Thing> = other_kind.map(|kind| (kind, "They")).into_iter().collect();
+        kinds.extend(not_kept.map(|(_, _, thing)| thing));
+        unsure |= !kinds.is_empty();
+        things.extend(kinds);
     }
     if things.is_empty() {
         return String::new();
     }
     // A comma also between two of them: without it "talk over the movie and further subtitles" could be read as one.
     let list = with_commas(&names(&things));
-    format!("Left out of the file: {list}. {}", had_again(pronoun(&things), retention_days))
+    // Outside English a track without a mark stays whatever the answer is (KP3-E4).
+    let may_stay = if unsure { NOT_SURE } else { "" };
+    format!("Left out of the file: {list}. {}{may_stay}", had_again(pronoun(&things), retention_days))
 }
 
 fn not_copied(answers: &Answers) -> String {
@@ -297,7 +308,7 @@ mod tests {
         let mut texts: Vec<String> = INTRO.map(str::to_string).to_vec();
         for question in questions() {
             texts.push(question.page.title().to_string());
-            texts.extend(question.page.lines(7));
+            texts.extend([0, 7].into_iter().flat_map(|days| question.page.lines(days)));
             texts.push(question.text.to_string());
             texts.extend(question.detail.map(str::to_string));
             for offer in question.offers {
@@ -344,14 +355,15 @@ mod tests {
                  Of two tracks in one language, the one for more speakers plays first. Tracks on which the makers \
                  talk over the movie are kept.",
                 "You get subtitles in German. They show by themselves when a movie plays in another language. If a \
-                 movie has ordinary ones and ones for the deaf and hard of hearing, you get both. Subtitles for the \
+                 language has ordinary ones and ones for the deaf and hard of hearing, you get both. Subtitles for the \
                  parts in another language are kept.",
                 "You get every version of a movie that lazymkv finds.",
                 "Left out of the file: sound in other languages, the voice that describes the picture for blind \
-                 viewers, tracks with only music, the sound of a small second picture, simpler copies, second copies \
-                 of a track, subtitles in other languages, subtitles that are no dialogue, and further subtitles. \
-                 They can be had again only from the disc, or from lazymkv's own copy, which is deleted 7 days after \
-                 the movie is filed, or earlier when room is needed.",
+                 viewers, tracks with only music or only music and effects, the sound of a small second picture, \
+                 simpler copies, second copies of a track, subtitles in other languages, subtitles that are no \
+                 dialogue, and further subtitles. They can be had again only from the disc, or from lazymkv's own \
+                 copy, which is deleted 7 days after the movie is filed, or earlier when room is needed. Where \
+                 lazymkv is not sure what a track is, the track stays in or lazymkv asks you.",
                 "Not copied at all: extras and the 3D picture. They can be had again only from the disc.",
             ]
         );
@@ -368,9 +380,9 @@ mod tests {
                  are kept. Tracks with only music, or only music and effects, are kept. The sound of a small second \
                  picture is kept. Simpler copies are kept. Second copies of a track are kept.",
                 "You get subtitles in every language on the disc. The ones in English show by themselves when a movie \
-                 plays in another language. If a movie has ordinary ones and ones for the deaf and hard of hearing, \
-                 you get both. Subtitles for the parts in another language are kept. Subtitles that are no dialogue \
-                 are kept. Further subtitles are kept.",
+                 plays in another language. If a language has ordinary ones and ones for the deaf and hard of \
+                 hearing, you get both. Subtitles for the parts in another language are kept. Subtitles that are no \
+                 dialogue are kept. Further subtitles are kept.",
                 "You get every version of a movie that lazymkv finds.",
                 "Not copied at all: extras and the 3D picture. They can be had again only from the disc.",
             ]
@@ -382,6 +394,7 @@ mod tests {
         let one_of_each = todays_with(&[
             (Key::SoundLanguages, "deu"),
             (Key::SoundTracks, "first"),
+            (Key::Commentaries, "keep"),
             (Key::FirstTrack, "quality"),
             (Key::SubtitleLanguages, "deu,fra,own"),
             (Key::FirstSubtitles, "none"),
@@ -393,17 +406,17 @@ mod tests {
             said(&one_of_each),
             [
                 "You get the sound in German, one track. Of two tracks in one language, the one stored more exactly \
-                 is kept.",
+                 is kept. Tracks on which the makers talk over the movie are kept.",
                 "You get subtitles in German, in French, and in the movie's own language. None show by themselves. If \
-                 a movie has ordinary ones and ones for the deaf and hard of hearing, you get the ordinary ones.",
+                 a language has ordinary ones and ones for the deaf and hard of hearing, you get the ordinary ones.",
                 "If a movie has more than one version, you get the longest.",
-                "Left out of the file: sound in other languages, the other tracks in the same language, tracks on \
-                 which the makers talk over the movie, the voice that describes the picture for blind viewers, tracks \
-                 with only music, the sound of a small second picture, subtitles in other languages, the subtitles \
-                 for the deaf and hard of hearing where a movie has ordinary ones, subtitles for the parts in another \
-                 language, subtitles that are no dialogue, and further subtitles. They can be had again only from the \
-                 disc, or from lazymkv's own copy, which is deleted 7 days after the movie is filed, or earlier when \
-                 room is needed.",
+                "Left out of the file: sound in other languages, the other ordinary tracks in the same language, the \
+                 voice that describes the picture for blind viewers, tracks with only music or only music and effects, \
+                 the sound of a small second picture, subtitles in other languages, the subtitles for the deaf and \
+                 hard of hearing where a language has ordinary ones, subtitles for the parts in another language, \
+                 subtitles that are no dialogue, and further subtitles. They can be had again only from the disc, or \
+                 from lazymkv's own copy, which is deleted 7 days after the movie is filed, or earlier when room is \
+                 needed. Where lazymkv is not sure what a track is, the track stays in or lazymkv asks you.",
                 "Not copied at all: the other versions of a movie, extras, and the 3D picture. They can be had again \
                  only from the disc.",
             ]
@@ -442,19 +455,37 @@ mod tests {
         let own_copy = "can be had again only from the disc, or from lazymkv's own copy, which is deleted 7 days after \
                         the movie is filed, or earlier when room is needed.";
         assert_eq!(all_but(&[]), said(&todays_with(&[(Key::Scope, "everything")])));
-        for (key, value, says) in [
-            (Key::SoundLanguages, "own,eng", "sound in other languages. It"),
-            (Key::Commentaries, "leave_out", "tracks on which the makers talk over the movie. They"),
-            (Key::SoundForBlind, "leave_out", "the voice that describes the picture for blind viewers. It"),
-            (Key::PictureInPicture, "leave_out", "the sound of a small second picture. It"),
-            (Key::SubtitleLanguages, "none", "all subtitles. They"),
+        // KP3-E4: only of a kind can lazymkv be unsure.
+        let not_sure = " Where lazymkv is not sure what a track is, the track stays in or lazymkv asks you.";
+        for (key, value, says, a_kind) in [
+            (Key::SoundLanguages, "own,eng", "sound in other languages. It", false),
+            (Key::SoundTracks, "first", "the other ordinary tracks in the same language. They", false),
+            (Key::Commentaries, "leave_out", "tracks on which the makers talk over the movie. They", true),
+            (Key::SoundForBlind, "leave_out", "the voice that describes the picture for blind viewers. It", true),
+            (Key::MusicOnly, "leave_out", "tracks with only music or only music and effects. They", true),
+            (Key::PictureInPicture, "leave_out", "the sound of a small second picture. It", true),
+            (Key::SimplerCopy, "leave_out", "simpler copies. They", false),
+            (Key::SameTrackTwice, "leave_out", "second copies of a track. They", false),
+            (Key::SubtitleLanguages, "eng", "subtitles in other languages. They", false),
+            (Key::SubtitleLanguages, "none", "all subtitles. They", false),
+            (
+                Key::SubtitlesForDeaf,
+                "ordinary",
+                "the subtitles for the deaf and hard of hearing where a language has ordinary ones. They",
+                true,
+            ),
             (
                 Key::SubtitlesForDeaf,
                 "for_deaf",
-                "the ordinary subtitles where a movie has ones for the deaf and hard of hearing. They",
+                "the ordinary subtitles where a language has ones for the deaf and hard of hearing. They",
+                true,
             ),
+            (Key::ForeignParts, "leave_out", "subtitles for the parts in another language. They", true),
+            (Key::SpecialSubtitles, "leave_out", "subtitles that are no dialogue. They", true),
+            (Key::FurtherSubtitles, "leave_out", "further subtitles. They", true),
         ] {
-            assert_eq!(all_but(&[(key, value)])[3], format!("Left out of the file: {says} {own_copy}"));
+            let last = if a_kind { not_sure } else { "" };
+            assert_eq!(all_but(&[(key, value)])[3], format!("Left out of the file: {says} {own_copy}{last}"));
         }
         assert_eq!(all_but(&[(Key::SubtitleLanguages, "none")])[1], "You get no subtitles.");
         let two = all_but(&[(Key::Commentaries, "leave_out"), (Key::FurtherSubtitles, "leave_out")]);
@@ -462,11 +493,14 @@ mod tests {
             two[3],
             format!(
                 "Left out of the file: tracks on which the makers talk over the movie, and further subtitles. They \
-                 {own_copy}"
+                 {own_copy}{not_sure}"
             )
         );
-        let in_one_day = say_back(&todays_answers().answers().unwrap(), 1);
-        assert!(in_one_day[3].contains(" is deleted 1 day after the movie is filed"), "{}", in_one_day[3]);
+        let today = todays_answers().answers().unwrap();
+        let in_one_day = &say_back(&today, 1)[3];
+        assert!(in_one_day.contains(" is deleted 1 day after the movie is filed, or earlier"), "{in_one_day}");
+        let soon = &say_back(&today, 0)[3];
+        assert!(soon.contains("own copy, which is deleted soon after the movie is filed. Where "), "{soon}");
     }
 
     #[test]

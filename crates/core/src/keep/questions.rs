@@ -59,13 +59,14 @@ impl Page {
 }
 
 /// How something that is left out of the file can be had again; `what` begins the sentence. lazymkv's own copy goes
-/// when `retention_days` are over, or earlier when room is needed (T35-R22).
+/// when `retention_days` are over, or earlier when room is needed (T35-R22); with 0 days it goes soon.
 pub(super) fn had_again(what: &str, retention_days: u32) -> String {
-    let days = if retention_days == 1 { "1 day".to_string() } else { format!("{retention_days} days") };
-    format!(
-        "{what} can be had again only from the disc, or from lazymkv's own copy, which is deleted {days} after the \
-         movie is filed, or earlier when room is needed."
-    )
+    let deleted = match retention_days {
+        0 => "soon after the movie is filed".to_string(),
+        1 => "1 day after the movie is filed, or earlier when room is needed".to_string(),
+        days => format!("{days} days after the movie is filed, or earlier when room is needed"),
+    };
+    format!("{what} can be had again only from the disc, or from lazymkv's own copy, which is deleted {deleted}.")
 }
 
 /// One answer that a question offers, or the languages it offers.
@@ -80,8 +81,8 @@ pub enum Offer {
     },
     /// Any language of `lang::LANGUAGE_NAMES`.
     AnyLanguage,
-    /// Each language that is kept, and any language where every one is. The movie's own language is an answer of its
-    /// own beside it.
+    /// Each language that is kept, and any language where every one is: `Keep::kept_languages`. The movie's own
+    /// language is an answer of its own beside it, "own", which is offered only where it can be kept (KP3-E3).
     KeptLanguages,
 }
 
@@ -230,7 +231,11 @@ static QUESTIONS: [Question; 18] = [
         detail: None,
         several: false,
         offers: &[
-            answer("keep", "Keep it.", "You get the sound as a further track, without its small picture."),
+            answer(
+                "keep",
+                "Keep it.",
+                "You get the sound as a further track, without its small picture, if it is in one of your languages.",
+            ),
             answer("leave_out", "Leave it out.", "The file is without it."),
         ],
         since: 1,
@@ -388,10 +393,13 @@ static QUESTIONS: [Question; 18] = [
         key: Key::FirstSubtitles,
         page: Page::PlaysFirst,
         text: "When a movie plays in another language, which subtitles should show by themselves?",
-        detail: Some("You can switch subtitles on and off in your player."),
+        detail: Some(
+            "This also goes for subtitles for the parts in another language, if you keep them. You can switch \
+             subtitles on and off in your player.",
+        ),
         several: false,
         offers: &[
-            answer("own", "The movie's own language.", "If it is kept."),
+            answer("own", "The movie's own language.", ""),
             Offer::KeptLanguages,
             answer("none", "None.", ""),
         ],
@@ -509,5 +517,26 @@ mod tests {
         assert_eq!(Page::PlaysFirst.lines(7), none);
         assert_eq!(Page::RestOfDisc.lines(7), [rest]);
         assert_eq!(Page::Sound.lines(1), [own_copy.replace("7 days", "1 day")]);
+        let soon = "What is left out can be had again only from the disc, or from lazymkv's own copy, which is \
+                    deleted soon after the movie is filed.";
+        assert_eq!((Page::Sound.lines(0), &Page::Subtitles.lines(0)[0]), (vec![soon.to_string()], &soon.to_string()));
+    }
+
+    #[test]
+    fn two_texts_say_what_the_rules_do() {
+        let question = |key| questions().iter().find(|question| question.key == key).unwrap();
+        assert_eq!(
+            answers(question(Key::PictureInPicture))[0].2,
+            "You get the sound as a further track, without its small picture, if it is in one of your languages."
+        );
+        let first_subtitles = question(Key::FirstSubtitles);
+        assert_eq!(answers(first_subtitles)[0], ("own", "The movie's own language.", ""));
+        assert_eq!(
+            first_subtitles.detail,
+            Some(
+                "This also goes for subtitles for the parts in another language, if you keep them. You can switch \
+                 subtitles on and off in your player."
+            )
+        );
     }
 }

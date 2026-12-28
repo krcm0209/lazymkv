@@ -83,14 +83,14 @@ impl Keep {
         if matches!(&self.subtitle_languages, Some(SubtitleLanguages::List(list)) if list.is_empty()) {
             problems.push(NO_SUBTITLE_LANGUAGE.to_string());
         }
-        if let (Some(first), Some(kept)) = (&self.first_language, self.listed_sound()) {
-            if self.is_shown(Key::FirstLanguage) && !kept.contains(first) {
-                problems.extend(cannot_play_first(first));
-            }
+        let not_kept = |key, first| {
+            self.is_shown(key) && self.kept_languages(key).is_some_and(|kept| !kept.contains(first))
+        };
+        if let Some(first) = self.first_language.as_ref().filter(|first| not_kept(Key::FirstLanguage, first)) {
+            problems.extend(cannot_play_first(first));
         }
-        // A list of subtitle languages always shows the question on the first ones.
-        if let (Some(FirstSubtitles::Language(first)), Some(kept)) = (&self.first_subtitles, self.listed_subtitles()) {
-            if !kept.contains(first) {
+        if let Some(FirstSubtitles::Language(first)) = &self.first_subtitles {
+            if not_kept(Key::FirstSubtitles, first) {
                 problems.extend(cannot_show(first));
             }
         }
@@ -122,6 +122,27 @@ impl Keep {
         match serde_json::to_value(self).ok()?.get(key.as_str())? {
             Value::String(value) => Some(value.clone()),
             Value::Array(list) => Some(list.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(",")),
+            _ => None,
+        }
+    }
+
+    /// The languages that can be given for `first_language` or `first_subtitles`, those that are kept (KP3-E3), with
+    /// `Language::Own` among them when it is chosen. None is any language: every one is kept, or the question on them
+    /// is still open. No other key has such a list.
+    pub fn kept_languages(&self, key: Key) -> Option<&[Language]> {
+        if self.everything() {
+            return None;
+        }
+        match key {
+            Key::FirstLanguage => match &self.sound_languages {
+                Some(SoundLanguages::List(list)) => Some(list),
+                Some(SoundLanguages::Every) | None => None,
+            },
+            Key::FirstSubtitles => match &self.subtitle_languages {
+                Some(SubtitleLanguages::List(list)) => Some(list),
+                Some(SubtitleLanguages::None) => Some(&[]),
+                Some(SubtitleLanguages::Every) | None => None,
+            },
             _ => None,
         }
     }
@@ -190,25 +211,9 @@ impl Keep {
         self.subtitle_languages == Some(SubtitleLanguages::None)
     }
 
-    /// The list that says which sound languages are kept; None when every language is, and while nobody has said.
-    fn listed_sound(&self) -> Option<&[Language]> {
-        match &self.sound_languages {
-            Some(SoundLanguages::List(list)) if !self.everything() => Some(list),
-            _ => None,
-        }
-    }
-
-    /// The same for the subtitles.
-    fn listed_subtitles(&self) -> Option<&[Language]> {
-        match &self.subtitle_languages {
-            Some(SubtitleLanguages::List(list)) if !self.everything() => Some(list),
-            _ => None,
-        }
-    }
-
     /// The sound language that plays first without a question, because no other can be kept.
     fn only_sound_language(&self) -> Option<&Language> {
-        match self.listed_sound() {
+        match self.kept_languages(Key::FirstLanguage) {
             Some([only]) => Some(only),
             _ => None,
         }
@@ -686,6 +691,28 @@ mod tests {
         assert_eq!(keep, todays_answers());
     }
 
+    /// KP3-E3: what `first_language` and `first_subtitles` can be.
+    #[test]
+    fn only_a_language_that_is_kept_can_be_the_first() {
+        let keys = [Key::FirstLanguage, Key::FirstSubtitles];
+        let kept = |changes: &[(Key, Option<&str>)]| {
+            let keep = todays_with(changes);
+            keys.map(|key| keep.kept_languages(key).map(<[Language]>::to_vec))
+        };
+        let both = |value| [(Key::SoundLanguages, value), (Key::SubtitleLanguages, value)];
+        for (list, languages) in
+            [("deu,fra", vec![code("deu"), code("fra")]), ("deu,own", vec![code("deu"), Language::Own])]
+        {
+            assert_eq!(kept(&both(Some(list))), [Some(languages.clone()), Some(languages)]);
+        }
+        assert_eq!(kept(&both(Some("every"))), [None, None]);
+        assert_eq!(kept(&both(None)), [None, None]);
+        assert_eq!(kept(&[(Key::Scope, Some("everything"))]), [None, None]);
+        // While `scope` is open the lists count, and without subtitles none can show.
+        assert_eq!(kept(&[(Key::Scope, None)]), [Some(vec![Language::Own, code("eng")]), Some(vec![code("eng")])]);
+        assert_eq!(kept(&[(Key::SubtitleLanguages, Some("none"))])[1], Some(vec![]));
+    }
+
     #[test]
     fn every_refusal_is_a_plain_sentence() {
         let problems = |changes: &[(Key, Option<&str>)]| todays_with(changes).problems();
@@ -802,6 +829,9 @@ mod tests {
             } else {
                 assert_eq!(offered, words(question.key));
             }
+            // What a later question's `before` says is one of its answers (KP3-R4).
+            assert!(question.before.is_none_or(|before| offered.contains(&before)));
+            assert_eq!(question.before.is_some(), question.since > 1, "{}", question.key.as_str());
             for value in offered {
                 let mut keep = Keep::default();
                 keep.set(question.key, Some(value)).unwrap();
